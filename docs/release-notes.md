@@ -192,6 +192,11 @@
   no longer deadlocks on the unfinished guest facts. A `yard profile disable` on unfinished facts
   now holds the installed view until `yard init` completes the refresh.
 
+### Android emulator
+
+- Give a yard that runs the Android emulator at least 3 vCPUs. With 2, the emulator's own two
+  vCPUs starve the yard, and boot runs into the 20-minute readiness limit.
+
 ### Rollback to 0.32.0
 
 - **Before rollback,** in each yard that uses `user-dotfiles`, run
