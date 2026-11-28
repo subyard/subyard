@@ -76,7 +76,9 @@ type fakeRunner struct {
 	calls    [][]string
 	contexts []context.Context
 	handler  func(string, []string, []string, io.Reader) ([]byte, []byte, error)
-	missing  map[string]bool
+	// contextHandler, when set, replaces handler and also receives the call's context.
+	contextHandler func(context.Context, string, []string, []string, io.Reader) ([]byte, []byte, error)
+	missing        map[string]bool
 }
 
 type requestDeadlineRunner struct {
@@ -262,6 +264,9 @@ func (runner *fakeRunner) Run(
 	call := append([]string{name}, arguments...)
 	runner.calls = append(runner.calls, call)
 	runner.contexts = append(runner.contexts, ctx)
+	if runner.contextHandler != nil {
+		return runner.contextHandler(ctx, name, arguments, environment, stdin)
+	}
 	if runner.handler != nil {
 		return runner.handler(name, arguments, environment, stdin)
 	}

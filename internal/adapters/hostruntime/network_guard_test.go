@@ -16,6 +16,20 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
+// TestMain lets the shell identity twin run this test executable as its engine dispatcher, so the
+// test needs no engine build from the checkout.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "_nm-guard-file-id" {
+		identity := NetworkManagerFileID(os.Args[2])
+		if identity == "" {
+			os.Exit(1)
+		}
+		fmt.Println(identity)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
 func testNetworkGuard(
 	binaries map[string]bool,
 	run func(string, ...string) ([]byte, error),
@@ -354,12 +368,16 @@ func TestNetworkManagerFileIDMatchesShell(t *testing.T) {
 	testkit.WriteFile(t, guard, []byte("[device-subyard]\n"), 0o644)
 	command := exec.Command("bash", "-c", `. "$1"; power_nm_file_id "$2"`, "_",
 		filepath.Join("..", "..", "..", "scripts", "lib-power.sh"), guard)
-	command.Env = append(os.Environ(), "LC_ALL=C")
+	dispatcher, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	command.Env = append(os.Environ(), "LC_ALL=C", "SUBYARD_DISPATCHER_PATH="+dispatcher)
 	output, err := command.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := strings.TrimSpace(string(output)), NetworkManagerFileID(guard); got != want {
+	if got, want := strings.TrimSpace(string(output)), NetworkManagerFileID(guard); got == "" || got != want {
 		t.Fatalf("shell identity %q, Go identity %q", got, want)
 	}
 }
