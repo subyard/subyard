@@ -22,6 +22,10 @@ class IncompleteTree(Exception):
     pass
 
 
+class AmbiguousNavigationName(IncompleteTree):
+    pass
+
+
 def process_identity(pid):
     process = Path('/proc') / str(pid)
     fields = (process / 'stat').read_text().rsplit(')', 1)[1].split()
@@ -154,9 +158,14 @@ def complete_tree(read, deadline, diagnostics):
 
 
 def coherent_observation(read, observe, deadline, diagnostics, api_error, site):
+    ambiguity = None
     def attempt(end):
+        nonlocal ambiguity
         try:
-            return observe(read(end))
+            value = observe(read(end))
+        except AmbiguousNavigationName as error:
+            ambiguity = error
+            raise
         except api_error as error:
             point = {'function': 'coherent_observation', 'line': 0}
             diagnostic = False
@@ -182,7 +191,14 @@ def coherent_observation(read, observe, deadline, diagnostics, api_error, site):
             if error.domain == 'atspi_error' and error.code in (0, 1):
                 raise IncompleteTree() from error
             raise
-    return complete_tree(attempt, deadline, diagnostics)
+        ambiguity = None
+        return value
+    try:
+        return complete_tree(attempt, deadline, diagnostics)
+    except TimeoutError:
+        if ambiguity is not None and time.monotonic() >= deadline:
+            raise ambiguity from None
+        raise
 
 
 def default_scope(items, atspi):
@@ -362,10 +378,16 @@ def navigation_snapshot(items, pid, atspi):
         child = row.get_child_at_index(0)
         valid(child, atspi.Role.LABEL)
         assert child.get_parent() == row, 'focus_target_unavailable'
+        row_name = row.get_name()
+        name = row_name or child.get_name()
+        if not name:
+            raise AmbiguousNavigationName(f'Navigation row {index} has an empty name')
+        if name in order:
+            raise AmbiguousNavigationName(
+                f'Navigation row {index} repeats name {name[:128]!r} from row {order.index(name)}')
         rows.append(row)
-        owners.append(not row.get_name())
-        order.append(row.get_name() or child.get_name())
-    assert all(order) and len(set(order)) == len(order), 'focus_target_unavailable'
+        owners.append(not row_name)
+        order.append(name)
     focused = [node for node in items if node.get_state_set().contains(atspi.StateType.FOCUSED)]
     # Closing the focused SSH panel can leave scope visible without a focus target.
     assert len(focused) <= 1, 'focus_target_unavailable'
@@ -984,10 +1006,13 @@ def main():
                     if detail is not None:
                         result.setdefault('focus_trace', []).append(dict(detail, target=name, owner_row=True))
                     return snapshot
+                def validate_navigation(deadline=None):
+                    snapshot = nodes(lambda items: navigation_snapshot(items, pid, Atspi),
+                                     'final-focus', deadline=deadline)
+                    index = snapshot['focused']
+                    assert (index is not None and snapshot['owners'][index]
+                            and snapshot['order'][index] == name), 'focus_target_unavailable'
                 if diagnostic:
-                    def validate_navigation(deadline):
-                        assert nodes(lambda items: focus_matches(items, pid, name, Atspi, True),
-                                     'final-focus', deadline=deadline), 'focus_target_unavailable'
                     diagnostic_navigate_owner(read_navigation, lambda key: keys('-k', key), name,
                         result.setdefault('owner_navigation', []), result.setdefault('focus_rejection', {}),
                         lambda: read_deadline if read_deadline is not None else time.monotonic() + 20,
@@ -996,7 +1021,7 @@ def main():
                 else:
                     navigate_owner(read_navigation, lambda key: keys('-k', key), name,
                                    result.setdefault('owner_navigation', []))
-                    assert nodes(lambda items: focus_matches(items, pid, name, Atspi, True), 'final-focus'), 'focus_target_unavailable'
+                    validate_navigation()
                 return
             def read_control():
                 def observe(items):
@@ -1437,7 +1462,9 @@ def main():
                    'duplicate_owned_accessible_application', 'accessible_depth_exceeded',
                    'accessible_node_limit_exceeded', 'accessible_children_unavailable', 'foreign_accessible_node', 'local_scope_changed',
                    'accessible_child_limit_exceeded', 'accessible_text_limit_exceeded', 'focus_target_unavailable', 'decline_registered_host', 'cancel_changed_store', 'repair_changed_owner', 'repair_missing_replacement', 'unicode_gtk_text_mismatch', 'draft_restart_missing', 'refresh_replaced_editor', 'refresh_reset_caret', 'refresh_reset_selection', 'owned_x11_window_unavailable', 'owned_x11_window_changed', 'x11_capture_failed', 'ime_initial_editor_not_empty', 'ime_preedit_committed_early', 'ime_editor_replaced', 'ime_committed_text_mismatch', 'ime_draft_restart_missing', 'ime_draft_unavailable'}
-        if isinstance(error, AssertionError) and str(error) in reasons:
+        if isinstance(error, AmbiguousNavigationName):
+            result.update(failure_reason='ambiguous_navigation_name', failure_detail=str(error))
+        elif isinstance(error, AssertionError) and str(error) in reasons:
             result['failure_reason'] = str(error)
         traceback = error.__traceback__
         while traceback is not None:

@@ -1737,7 +1737,7 @@ class EvidenceChecks(unittest.TestCase):
             exec(compile(ast.Module(body=[host],type_ignores=[]),'actual-ui-host','exec'),namespace)
             namespace['host']();self.assertEqual(observed,[selected_host])
 
-    def test_navigation_relationship_replacement_recollects_before_another_key(self):
+    def test_navigation_recollects_incomplete_snapshot_before_another_key(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'veranda/desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
         atspi = SimpleNamespace(Role=SimpleNamespace(LIST=31, LIST_ITEM=32, LABEL=29),
@@ -1753,9 +1753,10 @@ class EvidenceChecks(unittest.TestCase):
             def get_child_count(self): return len(self.children)
             def get_child_at_index(self, index): return self.children[index]
             def get_state_set(self): return SimpleNamespace(contains=lambda state: state in self.states)
-        for fault in ('null-row', 'null-label', 'nonmember-row', 'nonmember-label'):
+        for fault in ('null-row', 'null-label', 'nonmember-row', 'nonmember-label', 'empty-name', 'duplicate-name'):
             reads, commands, diagnostics = [], [], {}
             deadline = driver.time.monotonic() + 20
+            retries = 2 if fault.endswith('-name') else 1
             def read(end):
                 self.assertEqual(end, deadline)
                 self.assertEqual(commands, [] if not reads else ['Home'])
@@ -1765,12 +1766,13 @@ class EvidenceChecks(unittest.TestCase):
                     row = Node(32, states=('showing', 'focused') if index == (1 if len(reads) == 1 else 0) else ('showing',))
                     label = Node(29, name); row.parent = nav; label.parent = row
                     row.children = [label]; nav.children.append(row); items.extend((row, label))
-                if len(reads) == 2:
+                if 2 <= len(reads) < 2 + retries:
                     row = nav.children[0]; label = row.children[0]
                     if fault == 'null-row': nav.children[0] = None
                     elif fault == 'null-label': row.children[0] = None
                     elif fault == 'nonmember-row': items.remove(row)
-                    else: items.remove(label)
+                    elif fault == 'nonmember-label': items.remove(label)
+                    else: label.name = '' if fault == 'empty-name' else 'Remote owner'
                 return items
             def send(key):
                 self.assertEqual(len(reads), 1)
@@ -1779,7 +1781,7 @@ class EvidenceChecks(unittest.TestCase):
                 driver.navigate_owner(lambda: driver.coherent_observation(read,
                     lambda items: driver.navigation_snapshot(items, 7, atspi), deadline,
                     diagnostics, RuntimeError, 'navigation'), send, 'Local owner')
-            self.assertEqual((len(reads), commands, diagnostics), (3, ['Home'], {'incomplete_tree_retries': 1}))
+            self.assertEqual((len(reads), commands, diagnostics), (2 + retries, ['Home'], {'incomplete_tree_retries': retries}))
 
     def test_navigation_missing_relationship_expires_supplied_deadline_without_input(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'veranda/desktop/wayland-input.py')
@@ -1821,7 +1823,7 @@ class EvidenceChecks(unittest.TestCase):
         for fault in ('valid', 'list-role', 'list-name', 'list-pid', 'row-pid', 'label-pid', 'row-role', 'label-role',
                       'foreign-nonmember-row', 'wrong-role-nonmember-row', 'hidden-nonmember-row',
                       'defunct-nonmember-row', 'row-parent',
-                      'label-parent', 'hidden', 'defunct', 'duplicate-list', 'duplicate-row', 'multiple-focus',
+                      'label-parent', 'hidden', 'defunct', 'duplicate-list', 'duplicate-row', 'empty-name', 'multiple-focus',
                       'foreign-focus', 'hidden-focus', 'defunct-focus'):
             nav = Node(31, 'Owner hosts and yards'); row = Node(32, states=('showing', 'focused'))
             label = Node(29, 'Local owner'); nav.children = [row]; row.parent = nav
@@ -1845,6 +1847,7 @@ class EvidenceChecks(unittest.TestCase):
             elif fault == 'defunct': row.states.add('defunct')
             elif fault == 'duplicate-list': items.append(Node(31, nav.name))
             elif fault == 'duplicate-row': nav.children.append(row)
+            elif fault == 'empty-name': label.name = ''
             elif fault == 'multiple-focus': label.states.add('focused')
             elif fault.endswith('-focus'):
                 row.states.remove('focused')
@@ -1857,6 +1860,22 @@ class EvidenceChecks(unittest.TestCase):
             with self.subTest(fault=fault):
                 if fault == 'valid':
                     self.assertEqual(driver.navigation_snapshot(items, 7, atspi)['focused'], 0)
+                elif fault in ('empty-name', 'duplicate-row'):
+                    now, reads, diagnostics = [0.0], [], {}
+                    def read(end):
+                        reads.append(end)
+                        return items
+                    message = "row 0 has an empty name" if fault == 'empty-name' else "row 1 repeats name 'Local owner' from row 0"
+                    with patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
+                            patch.object(driver.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)):
+                        with self.assertRaisesRegex(driver.AmbiguousNavigationName, message):
+                            driver.navigate_owner(lambda: driver.coherent_observation(read,
+                                lambda items: driver.navigation_snapshot(items, 7, atspi), .12,
+                                diagnostics, RuntimeError, 'navigation'), commands.append, 'Local owner')
+                    self.assertEqual(reads, [.12, .12, .12])
+                    self.assertEqual(now[0], .12)
+                    self.assertEqual(diagnostics, {'incomplete_tree_retries': 3})
+                    self.assertEqual(commands, [])
                 else:
                     reads, diagnostics = [], {}
                     def read(end): reads.append(end); return items
@@ -2086,18 +2105,22 @@ class EvidenceChecks(unittest.TestCase):
             row.parent=nav;label=Node(29,name);label.parent=row;row.children=[label]
         items=[frame,nav,*rows,*(row.children[0] for row in rows),control]
         for scenario,mode in ((scenario,mode) for scenario in ('owner-focus-restore','connect','remote-restore','local-restore')
-                              for mode in ('slow','stable','converged','incomplete-original','expired-original','success')):
+                              for mode in ('slow','stable','converged','incomplete-original','expired-original','success','ambiguous-final')):
             clock=[0.0];reads=[];keys=[];result={};original=[];auxiliary=[];final_getters=[];timeouts=[]
+            success = mode in ('success', 'ambiguous-final')
             def nodes(observe,site='navigation',deadline=None):
                 deadline=deadline if deadline is not None else driver.time.monotonic()+20
                 reads.append(deadline)
                 for node in [*rows,control]:node.states.discard('focused');node.states.discard('selected')
-                (rows[1] if mode=='success' or mode=='converged' and len(reads)==4 else rows[0] if len(reads)<3 else control).states.add('focused')
-                (rows[1] if mode=='success' else rows[0] if len(reads)<3 else rows[1]).states.add('selected')
+                (rows[1] if success or mode=='converged' and len(reads)==4 else rows[0] if len(reads)<3 else control).states.add('focused')
+                (rows[1] if success else rows[0] if len(reads)<3 else rows[1]).states.add('selected')
                 def original_read(end):
                     if mode=='incomplete-original' and len(reads)==3:
                         clock[0]+=.04;raise driver.IncompleteTree()
                     if mode=='expired-original' and len(reads)==3:clock[0]=deadline
+                    if site == 'final-focus':
+                        final_getters.append(end)
+                    rows[1].children[0].name = 'Local' if mode == 'ambiguous-final' and len(final_getters) == 1 else 'Remote'
                     return items
                 try:return driver.coherent_observation(original_read,observe,deadline,{},RuntimeError,site)
                 except TimeoutError as error:timeouts.append(error);raise
@@ -2106,9 +2129,6 @@ class EvidenceChecks(unittest.TestCase):
                 auxiliary.append(len(reads))
                 if mode=='slow' and len(reads)>=3:clock[0]=args[-1]
                 return collector(*args)
-            final_predicate=driver.focus_matches
-            def final(*args):
-                final_getters.append(len(reads));return final_predicate(*args)
             strict=driver.navigate_owner
             def retain(*args):
                 try:return strict(*args)
@@ -2118,12 +2138,12 @@ class EvidenceChecks(unittest.TestCase):
             source=ast.parse((ROOT/'veranda/desktop/wayland-input.py').read_text())
             actual=next(node for node in ast.walk(source) if isinstance(node,ast.FunctionDef) and node.name=='focus')
             namespace=dict(driver.__dict__,nodes=nodes,pid=7,Atspi=atspi,scenario=scenario,result=result,
-                           read_deadline=None,keys=lambda *args:keys.append(args),diagnostic_navigate_owner=timed,focus_matches=final,navigate_owner=retain)
+                           read_deadline=None,keys=lambda *args:keys.append(args),diagnostic_navigate_owner=timed,navigate_owner=retain)
             exec(compile(ast.Module(body=[actual],type_ignores=[]),'actual owner-focus callsite','exec'),namespace)
             with self.subTest(scenario=scenario,mode=mode),patch.object(driver.time,'monotonic',side_effect=lambda:clock[0]), \
                  patch.object(driver.time,'sleep'),patch.object(driver,'opaque_focus_relations',side_effect=slow), \
                  patch.dict(namespace,{'opaque_focus_relations':slow}),patch.object(driver,'navigate_owner',side_effect=retain):
-                if mode=='success':namespace['focus']('Remote',owner_row=True)
+                if success:namespace['focus']('Remote',owner_row=True)
                 elif mode in ('incomplete-original','expired-original'):
                     with self.assertRaises(TimeoutError) as caught:namespace['focus']('Remote',owner_row=True)
                     self.assertIs(caught.exception,timeouts[0])
@@ -2131,9 +2151,10 @@ class EvidenceChecks(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError,'focus_target_unavailable') as caught:
                         namespace['focus']('Remote',owner_row=True)
                     self.assertIs(caught.exception,original[0])
-            if mode=='success':
+            if success:
                 self.assertEqual(keys,[]);self.assertEqual(len(reads),2)
-                self.assertEqual(final_getters,[2]);self.assertEqual(auxiliary,[])
+                self.assertEqual(final_getters, [reads[-1]] * (2 if mode == 'ambiguous-final' else 1))
+                self.assertEqual(auxiliary,[])
             else:
                 self.assertEqual(keys,[('-k','Home'),('-k','Down')]);self.assertEqual(final_getters,[])
                 if mode in ('incomplete-original','expired-original'):
