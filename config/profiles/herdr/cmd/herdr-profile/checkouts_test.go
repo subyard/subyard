@@ -303,6 +303,7 @@ func TestNestedCheckoutsAndWorktreesFollowTheirFolders(t *testing.T) {
 	if err := registrationReady(socket, workspaces); err != nil {
 		t.Fatal(err)
 	}
+	assertGroups(t, workspaces, "example", "example/src/linked", "example/src/private", "example/wt-feature")
 
 	// A removed worktree goes with its layout; a live nested checkout stays pending.
 	herdr.setTabs(t, "example/wt-feature", `[{"id":"tab"}]`)
@@ -322,6 +323,7 @@ func TestNestedCheckoutsAndWorktreesFollowTheirFolders(t *testing.T) {
 	if got := herdr.spaces(t); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("after removal: %v", got)
 	}
+	assertGroups(t, workspaces, "example", "example/src/linked", "example/src/private")
 	dir, _ := stateDir()
 	state, err := loadRegistrations(dir)
 	if err != nil || state["example/src/private"].Pending != "space has live terminals" || state["example/src/linked"].ID == "" {
@@ -482,5 +484,30 @@ func TestReadinessLeavesNewNestedCheckoutsToTheTimer(t *testing.T) {
 		src, src, src+"/private"))
 	if err := registrationReady(socket, workspaces); err == nil {
 		t.Fatal("renamed project appeared ready")
+	}
+}
+
+// assertGroups checks the groups file that sync wrote for one project and its checkouts.
+func assertGroups(t *testing.T, workspaces, id string, nested ...string) {
+	t.Helper()
+	home, _ := os.UserHomeDir()
+	data, err := os.ReadFile(groupsPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	validateGroups(t, data)
+	var document groupsDocument
+	if err := json.Unmarshal(data, &document); err != nil || len(document.Groups) != 1 {
+		t.Fatalf("groups: %s, %v", data, err)
+	}
+	group := document.Groups[0]
+	ids := []string{spaceID(id)}
+	for _, key := range nested {
+		ids = append(ids, spaceID(key))
+	}
+	if group.ID != id || group.Title != "Example" || group.Main != filepath.Join(workspaces, id, "src") ||
+		fmt.Sprint(group.Folders) != fmt.Sprint([]string{filepath.Join(workspaces, id)}) ||
+		len(group.Spaces) != len(ids) || group.Spaces[0] != ids[0] || !slices.Equal(slices.Sorted(slices.Values(group.Spaces)), slices.Sorted(slices.Values(ids))) {
+		t.Fatalf("group %+v, want spaces %v", group, ids)
 	}
 }

@@ -154,6 +154,26 @@ project_ready=1
 
 stage 'verify a fresh up: kick, key-only SSH and ClientAlive convergence'
 yard herdr up --yes > "$state/up.log" 2>&1
+groups_file=/home/dev/.config/herdr-grouped-spaces/groups.json
+# Usage: await_groups '[["PROJECT", ["CHECKOUT", ...]], ...]'
+# The registered projects in layout order, each with its checkouts other than src.
+await_groups() {
+  local attempt
+  for ((attempt=0; attempt<30; attempt++)); do
+    if guest_dev cat "$groups_file" > "$state/groups.json" 2>/dev/null &&
+      guest_dev python3 -c 'import glob, json
+print(json.dumps({json.load(open(path))["name"]: path[:-len("/.subyard-meta.json")]
+                  for path in glob.glob("/srv/workspaces/*/.subyard-meta.json")}))' > "$state/projects.json" &&
+      client groups "$1" > "$state/groups-check.log" 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  cat "$state/groups-check.log" "$state/groups.json" >&2 || true
+  fail "project groups did not converge: $1"
+}
+await_groups '[]'
+[ "$(guest stat -c '%a %U' "$groups_file")" = '600 dev' ] || fail 'the groups file mode or owner is not exact'
 for project_name in live pristine; do
   mkdir "$state/host/$project_name"
   git -C "$state/host/$project_name" init -q
@@ -163,6 +183,8 @@ for project_name in live pristine; do
     commit -qm 'Fixture project'
   yard sync "$state/host/$project_name" --name "$project_name" --yes > "$state/sync-$project_name.log" 2>&1
 done
+# Each project hook adds the project's group.
+await_groups '[["live", []], ["pristine", []]]'
 verify_ready() {
   local status attempt
   for ((attempt=0; attempt<30; attempt++)); do
@@ -215,7 +237,7 @@ reject_key() {
   if key_login "$1" > "$state/rejected.log" 2>&1; then fail "unexpected login for client $1"; fi
   grep -Fq 'Permission denied (publickey)' "$state/rejected.log"
 }
-client() { python3 -I "$fixture/client.py" "$1" "$state" "$address" "$port"; }
+client() { python3 -I "$fixture/client.py" "$1" "$state" "$address" "$port" "${@:2}"; }
 
 stage 'verify client pairing and the A/B/A raw RPC reconnect'
 reject_key a
@@ -292,9 +314,11 @@ has_space() { grep -Fxq "$1 $2" "$state/spaces"; }
 # The nested clone appears through the periodic scan, the sibling worktree through the hook it runs.
 await_spaces has_space pristine/private "$workspace/src/private"
 await_spaces has_space pristine/wt-fixture "$workspace/wt-fixture"
+await_groups '[["live", []], ["pristine", ["src/private", "wt-fixture"]]]'
 guest_dev git -C "$workspace/src" worktree remove "$workspace/wt-fixture"
 lacks_worktree() { ! grep -q '^pristine/wt-fixture ' "$state/spaces" && has_space pristine/private "$workspace/src/private"; }
 await_spaces lacks_worktree
+await_groups '[["live", []], ["pristine", ["src/private"]]]'
 
 stage 'verify up and update hand an older Core over to the pin with a live terminal'
 terminal_pid="$(cat "$state/terminal-pid")"
@@ -387,6 +411,10 @@ yard remove live --yes > "$state/remove-live.log" 2>&1
 client removed
 status="$(yard herdr status)"
 grep -Fq 'space contains user layout' <<< "$status"
+# A kept space of a removed project leaves no group.
+await_groups '[]'
+status="$(yard herdr status)"
+grep -Fxq 'Project groups: 0 in ~/.config/herdr-grouped-spaces/groups.json' <<< "$status"
 
 stage 'verify stop/start restores the proxy and starts Core from the kick'
 yard stop --yes > "$state/stop.log" 2>&1
@@ -410,6 +438,8 @@ verify_down() {
 }
 yard herdr down --yes > "$state/down.log" 2>&1
 verify_down
+# Down keeps the groups file for the next Core.
+guest test -f "$groups_file" || fail 'down removed the groups file'
 if guest_dev kill -0 "$terminal_pid" 2>/dev/null; then fail 'terminal survived down'; fi
 # Make the installed runtime stale so the release update really reinstalls its assets.
 # An older candidate leaves a different valid digest and different assets.

@@ -518,7 +518,7 @@ func syncLayout(socket, workspaces, dir string, state map[string]registration, r
 			}
 		}
 		// The present checkouts are reconciled; report what kept the rest unchanged.
-		return plan.inventory.refusal()
+		return domain.CollectRefusals(syncGroups(workspaces, plan), plan.inventory.refusal())
 	}
 	return errors.New("Herdr document or project inventory kept changing; retry sync")
 }

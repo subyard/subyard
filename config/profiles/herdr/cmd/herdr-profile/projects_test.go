@@ -138,6 +138,7 @@ func TestCheckoutRemovalMatrix(t *testing.T) {
 
 func TestSyncRetriesCASConflict(t *testing.T) {
 	useLibrary(t)
+	t.Setenv("HOME", testkit.TempDir(t))
 	root, stateDir := projectFixture(t), testkit.TempDir(t)
 	state := map[string]registration{}
 	const empty = `"result":{"value":null,"version":0}`
