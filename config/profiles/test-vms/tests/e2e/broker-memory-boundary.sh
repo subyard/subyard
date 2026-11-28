@@ -724,6 +724,10 @@ assert_guest_page_reporting() {
       || die "held guest $guest has no virtio balloon device"
     [ "$(printf '%s\n' "$features" | wc -l)" = 1 ] && [ "${features:5:1}" = 1 ] \
       || die "held guest $guest did not negotiate balloon Free Page Reporting"
+    # Broker VMs are headless: no emulated GPU whose console can stall power-off.
+    ssh -F "$HELD_CONFIG" -T -o ConnectTimeout=10 "e2e-vm-$guest" -- \
+      '! ls -d /sys/bus/virtio/drivers/virtio_gpu/virtio* /sys/class/drm/card* >/dev/null 2>&1' </dev/null \
+      || die "held guest $guest has an emulated display"
   done
   before="$(guest_qemu_rss_kib 1)"
   ssh -F "$HELD_CONFIG" -T -o ConnectTimeout=10 e2e-vm-1 -- \
@@ -739,7 +743,7 @@ assert_guest_page_reporting() {
   done
   [ "$((filled - freed))" -ge $((256 * 1024)) ] \
     || die "freed guest RAM stayed resident in QEMU (before_kib=$before filled_kib=$filled freed_kib=$freed)"
-  printf '  [ ok ] guests negotiate Free Page Reporting; freed guest RAM returned to the host before_kib=%s filled_kib=%s freed_kib=%s\n' \
+  printf '  [ ok ] headless guests negotiate Free Page Reporting; freed guest RAM returned to the host before_kib=%s filled_kib=%s freed_kib=%s\n' \
     "$before" "$filled" "$freed"
 }
 

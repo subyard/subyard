@@ -92,7 +92,8 @@ project data, credentials or project caches. On x86_64, broker VMs support ACPI 
 with RTC wakeup, and their virtio balloon offers Free Page Reporting, so RAM a guest frees
 returns to the host instead of staying resident in QEMU. They have no emulated display, so a
 guest's framebuffer console cannot stall its power-off. Other architectures do not receive
-the broker's low-level override and keep freed guest RAM resident until the VM stops.
+the broker's low-level override, keep their emulated display and keep freed guest RAM
+resident until the VM stops.
 
 Bases refresh on recipe changes, explicit request or after seven days. They take distro updates
 only then: leased guests have the apt-daily timers masked, so an unattended upgrade cannot change
