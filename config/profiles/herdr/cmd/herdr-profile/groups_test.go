@@ -373,3 +373,53 @@ func TestGroupsFilesMatchTheModContract(t *testing.T) {
 		validateGroups(t, data)
 	}
 }
+
+// A project that a scan problem hides keeps its group while its spaces stay;
+// one proven absent loses it.
+func TestGroupsKeepProjectsHiddenByScanProblems(t *testing.T) {
+	_, main := projectCheckout("example", "Example", "")
+	_, nested := projectCheckout("example", "Example", "src/private")
+	spaces := ownedSpaces(t, checkoutSpace("example", main), checkoutSpace("example/src/private", nested))
+	partial := desired(nil)
+	partial.Partial = true
+	kept := desired(nil)
+	kept.Kept = map[string]bool{"example": true}
+	for name, test := range map[string]struct {
+		inventory inventory
+		groups    int
+	}{"partial scan": {partial, 1}, "project problem": {kept, 1}, "proven absent": {desired(nil, "example", "example/src/private"), 0}} {
+		document := planGroups(testWorkspaces, test.inventory, spaces)
+		if len(document.Groups) != test.groups {
+			t.Fatalf("%s: %+v", name, document)
+		}
+		if test.groups == 1 {
+			group := document.Groups[0]
+			if group.ID != "example" || group.Title != "Example" || group.Main != "/srv/workspaces/example/src" ||
+				!slices.Equal(group.Spaces, []string{spaceID("example"), spaceID("example/src/private")}) {
+				t.Fatalf("%s: %+v", name, group)
+			}
+		}
+	}
+}
+
+func TestPublishGroupsLeavesAFileWrittenDuringTheWrite(t *testing.T) {
+	home := testkit.TempDir(t)
+	path := groupsPath(home)
+	const foreign = `{"schema":1,"generator":"other","groups":[]}`
+	groupsFault = func(point safefs.Point) error {
+		if point == safefs.AfterStage {
+			testkit.WriteFile(t, path, []byte(foreign), 0o600)
+		}
+		return nil
+	}
+	defer func() { groupsFault = nil }()
+	if err := publishGroups(path, planGroups(testWorkspaces, desired(nil), nil)); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != foreign {
+		t.Fatalf("a concurrently written file was replaced: %s", data)
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(path)); len(entries) != 1 {
+		t.Fatalf("staging files remain: %v", entries)
+	}
+}

@@ -154,6 +154,7 @@ project_ready=1
 
 stage 'verify a fresh up: kick, key-only SSH and ClientAlive convergence'
 yard herdr up --yes > "$state/up.log" 2>&1
+client() { python3 -I "$fixture/client.py" "$1" "$state" "$address" "$port" "${@:2}"; }
 groups_file=/home/dev/.config/herdr-grouped-spaces/groups.json
 # Usage: await_groups '[["PROJECT", ["CHECKOUT", ...]], ...]'
 # The registered projects in layout order, each with its checkouts other than src.
@@ -237,7 +238,6 @@ reject_key() {
   if key_login "$1" > "$state/rejected.log" 2>&1; then fail "unexpected login for client $1"; fi
   grep -Fq 'Permission denied (publickey)' "$state/rejected.log"
 }
-client() { python3 -I "$fixture/client.py" "$1" "$state" "$address" "$port" "${@:2}"; }
 
 stage 'verify client pairing and the A/B/A raw RPC reconnect'
 reject_key a

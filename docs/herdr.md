@@ -129,7 +129,9 @@ groups. Mobile clients and desktops without the mod ignore the file.
 Subyard never replaces a groups file it did not write: a file whose `generator`
 is not `subyard`, one that is not JSON, a symlink or a file over 256 KiB stays
 unchanged, and `yard herdr status` names it. Remove or rename such a file to let
-Subyard write its own. Over the mod's limits, the file keeps the first 200
+Subyard write its own. Subyard replaces edits to a file it wrote; to keep your
+own groups, set another `generator`. A scan problem that hides a project keeps
+its group while its spaces stay. Over the mod's limits, the file keeps the first 200
 projects and 500 space IDs per project, dropping space lists when needed to stay
 under 256 KiB, and `status` reports what it left out; folders still group the
 spaces it no longer lists. `down` keeps the file: it is inert without the mod,

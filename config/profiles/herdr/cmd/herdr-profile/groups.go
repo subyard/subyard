@@ -92,17 +92,21 @@ func groupTitleOf(name string) string {
 }
 
 // planGroups makes one group per registered project, in the order its spaces
-// first appear in the layout; projects without a space follow by ID. A group
+// first appear in the layout; projects without a space follow by ID. A project
+// that a scan problem hides keeps its group while it keeps its spaces. A group
 // lists the project's Subyard-owned spaces, its main checkout first.
 func planGroups(workspaces string, inventory inventory, spaces []space) groupsDocument {
 	members := make(map[string][]string)
+	titles := make(map[string]string)
 	var order []string
 	for _, entry := range spaces {
 		id := entry.Subyard.ProjectID
 		if !entry.owned() {
 			continue
 		}
-		if _, registered := inventory.Checkouts[id]; !registered {
+		if project, registered := inventory.Checkouts[id]; registered {
+			titles[id] = project.Name
+		} else if !inventory.retains(id) {
 			continue
 		}
 		if _, seen := members[id]; !seen {
@@ -110,13 +114,16 @@ func planGroups(workspaces string, inventory inventory, spaces []space) groupsDo
 		}
 		if entry.Subyard.Checkout == "" {
 			members[id] = append([]string{entry.ID}, members[id]...)
+			if _, registered := titles[id]; !registered {
+				titles[id] = entry.Subyard.Name
+			}
 		} else {
 			members[id] = append(members[id], entry.ID)
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(inventory.Checkouts)) {
 		if _, seen := members[key]; !seen && !strings.Contains(key, "/") {
-			members[key] = nil
+			members[key], titles[key] = nil, inventory.Checkouts[key].Name
 			order = append(order, key)
 		}
 	}
@@ -140,7 +147,7 @@ func planGroups(workspaces string, inventory inventory, spaces []space) groupsDo
 			listed = listed[:groupSpaces]
 		}
 		document.Groups = append(document.Groups, spaceGroup{
-			ID: group, Title: groupTitleOf(inventory.Checkouts[id].Name), Main: inventory.Checkouts[id].Folder,
+			ID: group, Title: groupTitleOf(titles[id]), Main: filepath.Join(workspaces, id, "src"),
 			Folders: []string{filepath.Join(workspaces, id)}, Spaces: listed,
 		})
 	}
@@ -239,7 +246,22 @@ func publishGroups(path string, document groupsDocument) error {
 	if err != nil || current.owner == groupsForeign || bytes.Equal(current.data, data) {
 		return err
 	}
-	return safefs.WriteFile(path, data, safefs.Options{Mode: 0o600, ParentMode: 0o700, Fault: groupsFault})
+	pending, err := safefs.Create(path, safefs.Options{Mode: 0o600, ParentMode: 0o700, Fault: groupsFault})
+	if err != nil {
+		return fmt.Errorf("Herdr project groups file could not be written: %w", err)
+	}
+	defer pending.Abort()
+	if _, err := pending.File().Write(data); err != nil {
+		return fmt.Errorf("Herdr project groups file could not be written: %w", err)
+	}
+	// Leave a file that another writer replaced meanwhile; the next reconcile reclassifies it.
+	if again, err := readGroups(path); err != nil || again.owner != current.owner || !bytes.Equal(again.data, current.data) {
+		return err
+	}
+	if err := pending.Commit(); err != nil {
+		return fmt.Errorf("Herdr project groups file could not be written: %w", err)
+	}
+	return nil
 }
 
 // groupsFault interrupts the groups file write in tests.
