@@ -1,14 +1,20 @@
 package testvms_test
 
 import (
+	"encoding/json"
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/profile"
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 func TestDisabledBackendPublication(t *testing.T) {
@@ -205,5 +211,45 @@ func TestDisabledBackendHistoricalMarkerEntersAdoptionAsFound(t *testing.T) {
 	}
 	if _, err := owner.ProjectInstancePublication(marker, marker, map[string]string{"NESTED_E2E_VMS": "0"}); err == nil {
 		t.Fatal("strict continuation admitted a historical disabled marker")
+	}
+}
+
+// Legacy continuation binds the disabled backend's published recipe to the
+// settings this release resolves. A marker that a supported earlier release
+// published with its shipped defaults must still project, so changing the
+// shipped default of a published setting breaks continuation of every such
+// yard. The fields below are the defaults the v0.28.0 anchor published.
+func TestAnchorPublishedDefaultsProjectUnderShippedDefaults(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", "..", ".."))
+	definitions, err := profile.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(definitions, func(definition profile.Definition) bool { return definition.Name == "test-vms" })
+	if index < 0 || definitions[index].InstancePublication == nil {
+		t.Fatal("test-vms publication declaration is missing")
+	}
+	owner := definitions[index]
+	home := testkit.TempDir(t)
+	loaded, err := config.Load(config.LoadOptions{RepositoryRoot: root, OperatorHome: home, YardName: "default", Environment: map[string]string{"SUBYARD_CONFIG_HOME": filepath.Join(home, "config")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment := maps.Clone(loaded.Environment)
+	// Continuation projects only a disabled backend, and binds the owner to
+	// the admitted yard name.
+	environment["NESTED_E2E_VMS"], environment["YARD_NAME"] = "0", "default"
+	// The anchor shipped E2E_VM_CPU=auto: two thirds of the host CPUs, 1 to 4.
+	cpu := min(4, max(1, runtime.NumCPU()*2/3))
+	anchor := strings.Join([]string{"0", strings.Repeat("a", 64), "images:debian/13/cloud", strconv.Itoa(cpu), "4GiB", "20GiB", "2", "300", "default", "0GiB", "24GiB", "5GiB", "4GiB", "512MiB"}, ":")
+	marker := map[string]string{owner.InstancePublication.SchemaKey: "1", owner.InstancePublication.RevisionKey: anchor}
+	projected, err := owner.ProjectInstancePublication(marker, marker, environment)
+	if err != nil {
+		t.Fatalf("anchor-published defaults no longer project under the shipped defaults: %v", err)
+	}
+	// Continuation grants hash this canonical recipe; it must keep the anchor's values.
+	var canonical struct{ Settings map[string]string }
+	if err := json.Unmarshal([]byte(projected[owner.InstancePublication.RevisionKey]), &canonical); err != nil || canonical.Settings["E2E_VM_OVERHEAD"] != "512MiB" || canonical.Settings["E2E_VM_CPU"] != strconv.Itoa(cpu) {
+		t.Fatalf("canonical recipe changed the anchor's published settings: %v %v", canonical.Settings, err)
 	}
 }
