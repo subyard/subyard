@@ -3874,14 +3874,33 @@ class LiveRetry(unittest.TestCase):
 
 
 class HostedInventory(unittest.TestCase):
-    def test_hosted_ids_are_exact_declared_commands_and_unknown_ids_fail_closed(self):
-        declared = m.commands(root, "0.0.0", m.profile_inventory(root))
-        self.assertEqual(len(m.CI_HOSTED_CHECKS), 25)
-        self.assertEqual(set(m.hosted_checks(root, "0.0.0", m.profile_inventory(root))), m.CI_HOSTED_CHECKS)
-        self.assertTrue(all(declared[name] for name in m.CI_HOSTED_CHECKS))
-        with patch.object(m, "CI_HOSTED_CHECKS", m.CI_HOSTED_CHECKS | {"vm:unknown"}):
+    def test_hosted_inventory_uses_exact_commands_reviewed_for_controller_and_candidate(self):
+        added = {"vm:integration-selection/default", "profile:user-dotfiles", "profile:user-skills"}
+        inventory = m.profile_inventory(root)
+        current = set(m.hosted_checks(root, "0.0.0", inventory))
+        self.assertEqual(current, m.CI_HOSTED_CHECKS)
+        self.assertEqual(len(current), 28)
+        self.assertTrue(added <= current)
+
+        # The same controller can prepare or resume a frozen 25-job candidate.
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            frozen = Path(directory)
+            catalog = frozen / m.CORE_VM_CATALOG
+            catalog.parent.mkdir(parents=True)
+            shutil.copyfile(root / m.CORE_VM_CATALOG, catalog)
+            source = frozen / "dev/release-acceptance.py"
+            previous = current - added
+            source.write_text(f"CI_HOSTED_CHECKS = frozenset({previous!r})\nraise AssertionError('candidate executed')\n")
+            self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(previous))
+            # A runnable command outside the controller's reviewed set stays local.
+            with patch.object(m, "CI_HOSTED_CHECKS", current - {"profile:github"}):
+                self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(previous - {"profile:github"}))
+            source.write_text("CI_HOSTED_CHECKS = frozenset({'vm:unknown'})\n")
             with self.assertRaisesRegex(ValueError, "unknown CI hosted checks: vm:unknown"):
-                m.hosted_checks(root, "0.0.0", m.profile_inventory(root))
+                m.hosted_checks(frozen, "0.0.0", inventory)
+            source.write_text("CI_HOSTED_CHECKS = frozenset(read_ids())\n")
+            with self.assertRaisesRegex(ValueError, "invalid pinned CI_HOSTED_CHECKS"):
+                m.hosted_checks(frozen, "0.0.0", inventory)
 
 
 unittest.main()
