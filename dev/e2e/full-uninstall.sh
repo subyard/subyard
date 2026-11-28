@@ -127,7 +127,7 @@ for pid,birth in metadata["pids"].items():
  try:
   fields=pathlib.Path("/proc",pid,"stat").read_text().rsplit(")",1)[1].split()
   if fields[0]!="Z" and fields[19]==birth:raise SystemExit("approved producer process remains")
- except FileNotFoundError:pass
+ except (FileNotFoundError,ProcessLookupError):pass
 for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
  try:arguments=path.read_bytes().split(b"\0")
  except (FileNotFoundError,ProcessLookupError):continue
@@ -182,7 +182,7 @@ while time.monotonic()<deadline:
   try:
    fields=pathlib.Path("/proc",str(pid),"stat").read_text().rsplit(")",1)[1].split()
    if fields[0]!="Z" and fields[19]==processes[pid][1]:live.append(pid)
-  except FileNotFoundError:pass
+  except (FileNotFoundError,ProcessLookupError):pass
  if not live:break
  time.sleep(0.1)
 else:raise SystemExit("owned interrupted physical helpers did not settle within 30 seconds")
@@ -490,7 +490,7 @@ for unit in sys.argv[3:]:
  for pid in subprocess.check_output(["systemctl","show",unit,"--property=MainPID,ControlPID","--value"],text=True).splitlines():
   if pid.isdigit() and pid!="0":
    try:records[pid]=pathlib.Path("/proc",pid,"stat").read_text().rsplit(")",1)[1].split()[19]
-   except FileNotFoundError:pass
+   except (FileNotFoundError,ProcessLookupError):pass
 for path in pathlib.Path("/proc").glob("[0-9]*/cmdline"):
  try:
   arguments=path.read_bytes().split(b"\0")
