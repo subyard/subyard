@@ -22,7 +22,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	cfg := fixtureConfig(t)
 	cfg.RecipeRoot = testkit.TempDir(t)
 	testkit.WriteFile(t, filepath.Join(cfg.RecipeRoot, "manifest.sha256"), []byte("fixture recipe"), 0600)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Only a guard against a hung request; every wait below ends on completed work.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	building, finishBuild := make(chan struct{}, 2), make(chan struct{})
 	var release sync.Once
 	var requests sync.WaitGroup
@@ -46,7 +47,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	refreshedFingerprint := strings.Repeat("d", 64)
 	// Each request has its own fakeRunner call log; only the simulated Incus
 	// state is shared. No fixture lock serializes the blocked recipe execution.
-	handler := func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
+	handler := func(callCtx context.Context, _ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
 		command := strings.Join(args, " ")
 		if strings.HasSuffix(command, "bash /opt/subyard-base-recipe/scripts/e2e-lab/base.sh") {
 			select {
@@ -213,8 +214,10 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 					return nil, nil, errors.New("synthetic missing tool")
 				}
 				if validationFault == "tools-timeout" {
-					time.Sleep(40 * time.Millisecond)
-					return nil, nil, context.DeadlineExceeded
+					// Like a native command killed at the validation deadline: return
+					// only once that deadline has expired.
+					<-callCtx.Done()
+					return nil, nil, callCtx.Err()
 				}
 			}
 			if strings.Contains(command, "cloud-init clean --logs --machine-id --seed") {
@@ -251,7 +254,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	now := time.Now()
 	newRuntime := func() *Runtime {
 		rt := &Runtime{
-			Config: cfg, Runner: &fakeRunner{handler: handler}, Stdout: io.Discard, Stderr: io.Discard,
+			Config: cfg, Runner: &fakeRunner{contextHandler: handler}, Stdout: io.Discard, Stderr: io.Discard,
 			Now:            func() time.Time { return now },
 			memoryProbe:    func() (MemoryCapacity, error) { return MemoryCapacity{Available: 64 << 30}, nil },
 			diskUsageProbe: func(context.Context) (uint64, error) { return 10 << 30, nil },
@@ -358,14 +361,19 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			validationFault = phase
 			refresh := newRuntime()
 			if phase == "tools-timeout" {
-				refresh.Config.BootTimeout = 20 * time.Millisecond
+				// The same budget also covers the in-memory agent and cloud-init
+				// waits before validation, so it stays far above a scheduling stall.
+				refresh.Config.BootTimeout = time.Second
 			}
 			refreshErr := refresh.RefreshBase(ctx, store, EnvironmentPair)
 			if refreshErr == nil {
 				t.Fatal("invalid base published")
 			}
-			if want := map[string]string{"tools": "error", "tools-timeout": "timeout"}[phase]; want != "" && failureOutcome(refreshErr) != want {
-				t.Errorf("base-tools failure outcome = %s, want %s: %v", failureOutcome(refreshErr), want, refreshErr)
+			if want := map[string]string{"tools": "error", "tools-timeout": "timeout"}[phase]; want != "" {
+				var readiness *readinessFailure
+				if !errors.As(refreshErr, &readiness) || readiness.Phase != "base-tools" || failureOutcome(refreshErr) != want {
+					t.Errorf("base-tools failure outcome = %s, want %s: %v", failureOutcome(refreshErr), want, refreshErr)
+				}
 			}
 			if phase == "registry-write" && !errors.Is(refreshErr, syscall.ENOTDIR) {
 				t.Fatalf("actual registry write failure missing: %v", refreshErr)
