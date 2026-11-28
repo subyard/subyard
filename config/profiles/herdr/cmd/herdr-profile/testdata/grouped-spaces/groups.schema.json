@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/subyard/herdr-grouped-spaces/blob/master/docs/groups.schema.json",
   "title": "Grouped Spaces groups file, schema 1",
-  "description": "$HOME/.config/herdr-grouped-spaces/groups.json; see docs/groups-file.md. The mod also limits the file to 256 KiB.",
+  "description": "$HOME/.config/herdr-grouped-spaces/groups.json; see docs/groups-file.md. The mod also limits the file to 256 KiB. Describes the files a schema 1 reader uses: schema 1, or a newer schema with compatible 1 (see Versioning in that page).",
   "type": "object",
   "required": [
     "schema",
@@ -10,7 +10,13 @@
   ],
   "properties": {
     "schema": {
-      "const": 1
+      "type": "integer",
+      "minimum": 1,
+      "description": "The format the file is written in; 1 for docs/groups-file.md."
+    },
+    "compatible": {
+      "const": 1,
+      "description": "The oldest reader schema that reads this file correctly (an integer from 1 to schema). Only 1 is readable by a schema 1 reader."
     },
     "generator": {
       "type": "string"
@@ -91,6 +97,11 @@
                 "ansi14",
                 "ansi15"
               ]
+            },
+            {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,63}$",
+              "description": "An unknown name is read as no color (the default dot)."
             }
           ]
         },
@@ -137,5 +148,19 @@
         }
       ]
     }
-  }
+  },
+  "anyOf": [
+    {
+      "properties": {
+        "schema": {
+          "const": 1
+        }
+      }
+    },
+    {
+      "required": [
+        "compatible"
+      ]
+    }
+  ]
 }

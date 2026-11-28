@@ -16,7 +16,10 @@ export const THEME_COLORS = Object.freeze([
   "working", "blocked", "done", "idle", "unknown",
   ...Array.from({ length: 16 }, (_, i) => `ansi${i}`),
 ]);
-const isColor = (v) => typeof v === "string" && (HEX.test(v) || THEME_COLORS.includes(v));
+// A color name a later Herdr or schema may add: read as no color (the default dot).
+const NAME = /^[a-z][a-z0-9_]{0,63}$/;
+const isColor = (v) => typeof v === "string" && (HEX.test(v) || NAME.test(v));
+const knownColor = (v) => (HEX.test(v) || THEME_COLORS.includes(v) ? v : null);
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isPath = (v) => typeof v === "string" && v.startsWith("/") && v.length <= 4096 && !v.includes("\0");
@@ -37,7 +40,8 @@ function utf8Length(text) {
 const invalid = (problems) => ({ status: "invalid", problems });
 
 // text: the file's content, or null when it is absent.
-// -> { status: "ok", groups } | { status: "missing" | "invalid" | "unsupported", problems }
+// -> { status: "ok", groups, notice? } | { status: "missing" | "invalid" | "unsupported", problems }
+// notice: a newer schema that declares this one compatible was read (docs/groups-file.md#versioning).
 // Every independent problem is listed, in file order; any problem means the file is not used.
 export function parseGroups(text) {
   if (text === null || text === undefined) return { status: "missing", problems: [] };
@@ -45,16 +49,20 @@ export function parseGroups(text) {
   if (text.length > LIMITS.bytes || utf8Length(text) > LIMITS.bytes) return invalid(["the file is larger than 256 KiB"]);
   let doc;
   try {
-    doc = JSON.parse(text.replace(/^﻿/, ""));
+    doc = JSON.parse(text.replace(/^\uFEFF/, ""));
   } catch {
     return invalid(["the file is not valid JSON"]);
   }
   if (!isObject(doc)) return invalid(["the file is not a JSON object"]);
   const problems = [];
+  const schema = Number.isInteger(doc.schema) && doc.schema >= 1 ? doc.schema : null;
   if (!("schema" in doc)) problems.push("schema: missing");
-  else if (!Number.isInteger(doc.schema)) problems.push("schema: must be an integer");
-  else if (doc.schema !== SCHEMA) {
-    return { status: "unsupported", problems: [`schema ${doc.schema} is not supported; this version reads schema ${SCHEMA}`] };
+  else if (schema === null) problems.push("schema: must be an integer of at least 1");
+  const compatible = doc.compatible;
+  if ("compatible" in doc && (!Number.isInteger(compatible) || compatible < 1 || (schema !== null && compatible > schema))) {
+    problems.push("compatible: must be an integer from 1 to schema");
+  } else if (schema !== null && schema !== SCHEMA && !(compatible <= SCHEMA)) {
+    return { status: "unsupported", problems: [`schema ${schema} is not supported; this version reads schema ${SCHEMA}`] };
   }
   const groups = [];
   if (!("groups" in doc)) problems.push("groups: missing");
@@ -70,7 +78,10 @@ export function parseGroups(text) {
       groups.push(group);
     });
   }
-  return problems.length ? invalid(problems) : { status: "ok", groups };
+  if (problems.length) return invalid(problems);
+  return schema > SCHEMA
+    ? { status: "ok", groups, notice: `written for schema ${schema}; showing what schema ${SCHEMA} understands` }
+    : { status: "ok", groups };
 }
 
 function parseGroup(g, at, problems) {
@@ -107,7 +118,7 @@ function parseGroup(g, at, problems) {
   return {
     id: g.id,
     title: g.title || g.id,
-    color: g.color ?? null,
+    color: "color" in g ? knownColor(g.color) : null,
     main: "main" in g ? trim(g.main) : trimmed[0] ?? null,
     folders: trimmed,
     spaces: [...spaces],
