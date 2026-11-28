@@ -161,8 +161,9 @@ def coherent_observation(read, observe, deadline, diagnostics, api_error, site):
     ambiguity = None
     def attempt(end):
         nonlocal ambiguity
+        ambiguity = None
         try:
-            value = observe(read(end))
+            return observe(read(end))
         except AmbiguousNavigationName as error:
             ambiguity = error
             raise
@@ -191,8 +192,6 @@ def coherent_observation(read, observe, deadline, diagnostics, api_error, site):
             if error.domain == 'atspi_error' and error.code in (0, 1):
                 raise IncompleteTree() from error
             raise
-        ambiguity = None
-        return value
     try:
         return complete_tree(attempt, deadline, diagnostics)
     except TimeoutError:
@@ -384,7 +383,7 @@ def navigation_snapshot(items, pid, atspi):
             raise AmbiguousNavigationName(f'Navigation row {index} has an empty name')
         if name in order:
             raise AmbiguousNavigationName(
-                f'Navigation row {index} repeats name {name[:128]!r} from row {order.index(name)}')
+                f'Navigation row {index} has the same name as row {order.index(name)}')
         rows.append(row)
         owners.append(not row_name)
         order.append(name)

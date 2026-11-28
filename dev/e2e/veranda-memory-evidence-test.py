@@ -1346,6 +1346,23 @@ class EvidenceChecks(unittest.TestCase):
         self.assertGreater(diagnostics['last_diagnostic_read_error']['line'], 0)
         self.assertNotIn('unsafe diagnostic payload', json.dumps(diagnostics))
 
+    def test_coherent_read_reports_timeout_after_ambiguity_gives_way_to_incomplete_tree(self):
+        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'veranda/desktop/wayland-input.py')
+        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
+        now, deadlines, diagnostics = [0.0], [], {}
+        def read(end):
+            deadlines.append(end)
+            if len(deadlines) > 1:
+                raise driver.IncompleteTree()
+        def observe(items):
+            raise driver.AmbiguousNavigationName('Navigation row 0 has an empty name')
+        with patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(driver.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)):
+            with self.assertRaisesRegex(TimeoutError, 'accessible_tree_unavailable'):
+                driver.coherent_observation(read, observe, .1, diagnostics, RuntimeError, 'navigation')
+        self.assertEqual(deadlines, [.1, .1])
+        self.assertEqual(diagnostics, {'incomplete_tree_retries': 2})
+
     def test_local_restore_draft_inspection_returns_to_overview_before_saved_context(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'veranda/desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
@@ -1865,13 +1882,15 @@ class EvidenceChecks(unittest.TestCase):
                     def read(end):
                         reads.append(end)
                         return items
-                    message = "row 0 has an empty name" if fault == 'empty-name' else "row 1 repeats name 'Local owner' from row 0"
+                    message = ('Navigation row 0 has an empty name' if fault == 'empty-name'
+                               else 'Navigation row 1 has the same name as row 0')
                     with patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
                             patch.object(driver.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)):
-                        with self.assertRaisesRegex(driver.AmbiguousNavigationName, message):
+                        with self.assertRaises(driver.AmbiguousNavigationName) as caught:
                             driver.navigate_owner(lambda: driver.coherent_observation(read,
                                 lambda items: driver.navigation_snapshot(items, 7, atspi), .12,
                                 diagnostics, RuntimeError, 'navigation'), commands.append, 'Local owner')
+                    self.assertEqual(str(caught.exception), message)
                     self.assertEqual(reads, [.12, .12, .12])
                     self.assertEqual(now[0], .12)
                     self.assertEqual(diagnostics, {'incomplete_tree_retries': 3})
@@ -2104,16 +2123,28 @@ class EvidenceChecks(unittest.TestCase):
         for row,name in zip(rows,['Local','Remote']):
             row.parent=nav;label=Node(29,name);label.parent=row;row.children=[label]
         items=[frame,nav,*rows,*(row.children[0] for row in rows),control]
+        final_rejections = ('other-owner', 'non-owner', 'no-focus')
+        modes = ('slow', 'stable', 'converged', 'incomplete-original', 'expired-original', 'success', 'ambiguous-final',
+                 *final_rejections)
         for scenario,mode in ((scenario,mode) for scenario in ('owner-focus-restore','connect','remote-restore','local-restore')
-                              for mode in ('slow','stable','converged','incomplete-original','expired-original','success','ambiguous-final')):
+                              for mode in modes):
             clock=[0.0];reads=[];keys=[];result={};original=[];auxiliary=[];final_getters=[];timeouts=[]
             success = mode in ('success', 'ambiguous-final')
+            reaches_final = success or mode in final_rejections
             def nodes(observe,site='navigation',deadline=None):
                 deadline=deadline if deadline is not None else driver.time.monotonic()+20
                 reads.append(deadline)
                 for node in [*rows,control]:node.states.discard('focused');node.states.discard('selected')
-                (rows[1] if success or mode=='converged' and len(reads)==4 else rows[0] if len(reads)<3 else control).states.add('focused')
-                (rows[1] if success else rows[0] if len(reads)<3 else rows[1]).states.add('selected')
+                (rows[1] if reaches_final or mode=='converged' and len(reads)==4 else rows[0] if len(reads)<3 else control).states.add('focused')
+                (rows[1] if reaches_final or len(reads)>=3 else rows[0]).states.add('selected')
+                rows[1].name = ''
+                if site == 'final-focus' and mode in final_rejections:
+                    if mode == 'non-owner':
+                        rows[1].name = 'Remote'  # The same name must not qualify a non-owner row.
+                    else:
+                        rows[1].states.discard('focused')
+                        if mode == 'other-owner':
+                            rows[0].states.add('focused')
                 def original_read(end):
                     if mode=='incomplete-original' and len(reads)==3:
                         clock[0]+=.04;raise driver.IncompleteTree()
@@ -2144,6 +2175,12 @@ class EvidenceChecks(unittest.TestCase):
                  patch.object(driver.time,'sleep'),patch.object(driver,'opaque_focus_relations',side_effect=slow), \
                  patch.dict(namespace,{'opaque_focus_relations':slow}),patch.object(driver,'navigate_owner',side_effect=retain):
                 if success:namespace['focus']('Remote',owner_row=True)
+                elif mode in final_rejections:
+                    with self.assertRaisesRegex(AssertionError, '^focus_target_unavailable$'):
+                        namespace['focus']('Remote', owner_row=True)
+                    self.assertEqual(keys, [])
+                    self.assertEqual(final_getters, [reads[1]])
+                    self.assertEqual(auxiliary, [3])  # Post-rejection diagnostics are a separate read.
                 elif mode in ('incomplete-original','expired-original'):
                     with self.assertRaises(TimeoutError) as caught:namespace['focus']('Remote',owner_row=True)
                     self.assertIs(caught.exception,timeouts[0])
@@ -2151,6 +2188,8 @@ class EvidenceChecks(unittest.TestCase):
                     with self.assertRaisesRegex(AssertionError,'focus_target_unavailable') as caught:
                         namespace['focus']('Remote',owner_row=True)
                     self.assertIs(caught.exception,original[0])
+            if mode in final_rejections:
+                continue
             if success:
                 self.assertEqual(keys,[]);self.assertEqual(len(reads),2)
                 self.assertEqual(final_getters, [reads[-1]] * (2 if mode == 'ambiguous-final' else 1))
