@@ -881,7 +881,7 @@ restores its marked override before teardown. It runs in the ordinary `checks` m
 creates a container, without booting a further VM. See the [focused probe recipe](test-vms.md#test-lanes-and-gates).
 
 The Veranda GUI SHORT scenarios run here only, not in release acceptance, so they never gate a CLI or
-engine release: `veranda:x11`, `veranda:wayland` and the manual `veranda:x11-remote-ui` and
+engine release: `veranda:x11`, `veranda:wayland`, `veranda:x11-remote-ui` and the manual
 `veranda:wayland-ime` lease one VM each through
 `dev/e2e/veranda-short.sh`, as the [Veranda SHORT recipe](../veranda/desktop/README.md#disposable-x11-and-wayland-short)
 does. A separate `veranda-bundle` job builds the GUI and a matching engine with the stable version
