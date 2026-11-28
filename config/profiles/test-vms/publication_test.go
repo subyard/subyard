@@ -3,12 +3,15 @@ package testvms_test
 import (
 	"maps"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/profile"
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 func TestDisabledBackendPublication(t *testing.T) {
@@ -205,5 +208,37 @@ func TestDisabledBackendHistoricalMarkerEntersAdoptionAsFound(t *testing.T) {
 	}
 	if _, err := owner.ProjectInstancePublication(marker, marker, map[string]string{"NESTED_E2E_VMS": "0"}); err == nil {
 		t.Fatal("strict continuation admitted a historical disabled marker")
+	}
+}
+
+// Legacy continuation binds the disabled backend's published recipe to the
+// settings this release resolves. A marker that a supported earlier release
+// published with its shipped defaults must still project, so changing the
+// shipped default of a published setting breaks continuation of every such
+// yard. The fields below are the defaults the v0.28.0 anchor published.
+func TestAnchorPublishedDefaultsProjectUnderShippedDefaults(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", "..", ".."))
+	definitions, err := profile.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(definitions, func(definition profile.Definition) bool { return definition.Name == "test-vms" })
+	if index < 0 || definitions[index].InstancePublication == nil {
+		t.Fatal("test-vms publication declaration is missing")
+	}
+	owner := definitions[index]
+	home := testkit.TempDir(t)
+	loaded, err := config.Load(config.LoadOptions{RepositoryRoot: root, OperatorHome: home, YardName: "default", Environment: map[string]string{"SUBYARD_CONFIG_HOME": filepath.Join(home, "config")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment := maps.Clone(loaded.Environment)
+	// Continuation projects only a disabled backend, and binds the owner to
+	// the admitted yard name.
+	environment["NESTED_E2E_VMS"], environment["YARD_NAME"] = "0", "default"
+	anchor := strings.Join([]string{"0", strings.Repeat("a", 64), "images:debian/13/cloud", environment["E2E_VM_CPU"], "4GiB", "20GiB", "2", "300", "default", "0GiB", "24GiB", "5GiB", "4GiB", "512MiB"}, ":")
+	marker := map[string]string{owner.InstancePublication.SchemaKey: "1", owner.InstancePublication.RevisionKey: anchor}
+	if _, err := owner.ProjectInstancePublication(marker, marker, environment); err != nil {
+		t.Fatalf("anchor-published defaults no longer project under the shipped defaults: %v", err)
 	}
 }

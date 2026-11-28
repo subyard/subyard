@@ -65,9 +65,6 @@
 - On x86_64, test-vms broker VMs have no emulated display, so a guest's framebuffer console
   cannot stall its power-off. A VM that is running during the update keeps its display until
   it is deleted at release.
-- The default per-VM admission overhead `E2E_VM_OVERHEAD` is 256 MiB instead of 512 MiB; a
-  broker without its own value admits a 4 GiB pair with 12.5 GiB available instead of 13 GiB.
-  Measured QEMU memory outside guest RAM was 60–120 MiB per VM.
 - The test yard's inner Incus pool lives at the Incus default path on the yard root instead of
   `/srv/incus-e2e/storage`, which newer Incus cannot mount read-only inside a nested container.
   Existing test yards keep their pool. Provisioning removes a stale `/srv/incus-e2e` directory
