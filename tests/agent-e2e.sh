@@ -3474,6 +3474,14 @@ wait "$hung_runner" 2>/dev/null || :
 # Exited group members release the lock; wait until none remains.
 for _ in $(seq 100); do pgrep -g "$hung_runner" >/dev/null || break; sleep 0.1; done
 [ -n "$killed_root" ] && [ -d "$killed_root" ] || fail "a killed runner left no recoverable run root: $killed_root"
+# Broker reads keep no local scratch: they neither enter a run root nor run its entry sweep.
+for read_mode in --status --logs --errors '--observe -' '--incident 00000000000000000001-0123456789abcdef'; do
+  # shellcheck disable=SC2086 # The mode and its value are separate arguments.
+  run_runner_fixture busy $read_mode >/dev/null 2>&1 || :
+  [ "$(run_temp_roots)" = "$killed_root" ] || fail "broker read $read_mode entered a run root: $(run_temp_roots)"
+done
+broker_read_request --purpose --status --slot 2 -- true && fail 'a lease command was taken for a broker read'
+broker_read_request --slot 2 -- dev/agent-e2e.sh --status && fail 'a guest command argument was taken for a broker read'
 run_runner_fixture busy --help >/dev/null
 [ -z "$(run_temp_roots)" ] || fail "the next runner kept run roots: $(run_temp_roots)"
 

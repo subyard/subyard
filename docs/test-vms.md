@@ -79,6 +79,8 @@ Their restricted project permits nesting with isolated ID maps. Autostart is
 disabled. Acquire pins the current container base built from the architecture-matched upstream image.
 Release or expiry fences access and deletes the allocation. Failed deletion
 keeps the slot draining until the broker verifies that its project is empty.
+Container expiry is covered only by a host-free fake-clock test; expiry on real Incus is not
+exercised by any lane.
 
 Admission reserves provisioning RAM and builder promises against the lower of visible
 memory/cgroup headroom and verified physical-owner available RAM. Swap adds no RAM headroom;

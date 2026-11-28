@@ -123,6 +123,7 @@ cleanup_acceptance() {
     wait "$cleanup_pid" 2>/dev/null
     cleanup_rc=3
   fi
+  release_run_temp || cleanup_rc=3
   install -m 0600 /dev/null "$OUTPUT/result"
   printf 'original_exit_code=%s\ncapture_exit_code=%s\ncleanup_exit_code=%s\n' \
     "$original" "$capture_rc" "$cleanup_rc" >"$OUTPUT/result"

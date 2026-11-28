@@ -43,6 +43,7 @@ finish() {
   fi
   find "$LOCAL_TEMP" -depth -delete >/dev/null 2>&1 || cleanup_rc=3
   release_lease || cleanup_rc=3
+  release_run_temp || cleanup_rc=3
   phase_marker cleanup/release end "$((SECONDS - started))" "$cleanup_rc"
   install -m 0600 /dev/null "$OUTPUT/result"
   printf 'original_exit_code=%s\ncapture_exit_code=%s\ncleanup_exit_code=%s\n' \

@@ -224,17 +224,31 @@ cleanup_guest() {
   unset 'GUEST_DIRS[$vm]'
 }
 
-# A lane controller that sources this file calls it with its original arguments after validating
-# them and before its first local state. A direct run then re-executes once inside an owned run root
-# (dev/test-run-temp.py), so a killed controller leaves scratch only where the next run removes it.
+# A direct run keeps local scratch in its own locked root under /tmp (dev/test-run-temp.py). This
+# runner and each lane controller that sources it call this with their original arguments, after
+# validating them and before their first local state: the process re-executes once in place inside
+# the root, so signals still reach it directly. Its exit calls release_run_temp; the next run's entry
+# sweep removes a root that a killed run left behind.
 enter_lane_run_temp() {
   [ "${BASH_SOURCE[${#BASH_SOURCE[@]}-1]}" = "$0" ] || return 0
-  python3 "$REPO_ROOT/dev/test-run-temp.py" inside && return 0
-  exec bash "$REPO_ROOT/dev/with-test-temp.sh" bash "$0" "$@"
+  python3 "$REPO_ROOT/dev/test-run-temp.py" check \
+    || exec python3 "$REPO_ROOT/dev/test-run-temp.py" enter bash "$0" "$@"
 }
 
-# A direct run keeps local scratch in its own locked root under /tmp (dev/test-run-temp.py);
-# the next run or host-free runner removes a root that a killed run left behind.
+# Broker reads (--status, --logs, --errors, --observe, --incident) keep no local scratch.
+broker_read_request() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --) return 1 ;;
+      --status | --logs | --errors | --observe | --incident) return 0 ;;
+      --yard | --owner | --pool | --slot | --type | --disk | --vm-count | --image | --vm | --ssh \
+        | --ssh-stdin | -n | --purpose | --wait) [ "$#" -ge 2 ] || return 1; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  return 1
+}
+
 release_run_temp() {
   [ "${SUBYARD_RUN_TEMP_OWNER:-}" = "$$" ] && [ -n "${SUBYARD_RUN_TEMP_FD:-}" ] || return 0
   exec {SUBYARD_RUN_TEMP_FD}<&-
@@ -620,8 +634,7 @@ main() {
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  python3 "$REPO_ROOT/dev/test-run-temp.py" check \
-    || exec python3 "$REPO_ROOT/dev/test-run-temp.py" enter bash "$0" "$@"
+  broker_read_request "$@" || enter_lane_run_temp "$@"
   trap 'release_run_temp' EXIT
   main "$@"
 fi

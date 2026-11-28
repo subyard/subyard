@@ -128,6 +128,7 @@ controller_main() {
           ;;
       esac
     fi
+    release_run_temp || cleanup_failed=1
     [ "$cleanup_failed" = 0 ] || rc=3
     exit "$rc"
   }

@@ -159,12 +159,10 @@ def retain(path):
 
 
 def main():
-    if sys.argv[1] in ("check", "inside"):
-        # check: the caller is the runner that entered the root; inside: any process of the run.
+    if sys.argv[1] == "check":
         try:
             _, path = inherited()
-            return_code = not ((sys.argv[1] == "inside"
-                                or os.environ.get("SUBYARD_RUN_TEMP_ENTERED") == str(os.getppid()))
+            return_code = not (os.environ.get("SUBYARD_RUN_TEMP_ENTERED") == str(os.getppid())
                                and os.environ.get("TMPDIR") == str(path)
                                and os.environ.get("GOTMPDIR") == str(path))
         except (KeyError, OSError, ValueError):
@@ -216,7 +214,7 @@ def main():
                 os.close(parent)
         return
     if sys.argv[1] != "enter":
-        raise ValueError("expected check, inside, enter, clean, retain or sweep")
+        raise ValueError("expected check, enter, clean, retain or sweep")
     try:
         fd, path = inherited()
     except (KeyError, OSError, ValueError):
@@ -242,7 +240,8 @@ def main():
     os.set_inheritable(inherited_fd, True)
     os.environ.update(SUBYARD_RUN_TEMP=str(path), SUBYARD_RUN_TEMP_FD=str(inherited_fd),
                       SUBYARD_RUN_TEMP_ENTERED=str(os.getpid()), TMPDIR=str(path), GOTMPDIR=str(path),
-                      PYTHONDONTWRITEBYTECODE="1")
+                      # Owner coordination of temporary data homes goes with the run root.
+                      SUBYARD_OWNER_LOCK_ROOT=str(path), PYTHONDONTWRITEBYTECODE="1")
     os.execvp(sys.argv[2], sys.argv[2:])
 
 

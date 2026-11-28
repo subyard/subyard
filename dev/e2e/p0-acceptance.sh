@@ -609,6 +609,7 @@ cleanup() {
       ;;
     esac
   fi
+  release_run_temp || cleanup_failed=1
   [ "$cleanup_failed" = 0 ] || rc=3
   exit "$rc"
 }
@@ -659,7 +660,7 @@ EOF
 
 start_capacity_monitors() {
   local vm flag log
-  CAPACITY_LOG_DIR="$(mktemp -d /tmp/subyard-p0-capacity.XXXXXX)"
+  CAPACITY_LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/subyard-p0-capacity.XXXXXX")"
   for ((vm=1; vm<=VM_COUNT; vm++)); do
     flag="$CAPACITY_LOG_DIR/vm$vm.running"
     log="$CAPACITY_LOG_DIR/vm$vm.tsv"
@@ -966,7 +967,7 @@ transport_probes() {
   command -v setsid >/dev/null 2>&1 || die 'setsid is required'
   PROBE_MARKER="/tmp/subyard-p0-disconnect-$TOKEN.ready"
   PROBE_NAME="subyard-p0-disconnect-$TOKEN"
-  PROBE_LOG="$(mktemp /tmp/subyard-p0-disconnect.XXXXXX)"
+  PROBE_LOG="$(mktemp "${TMPDIR:-/tmp}/subyard-p0-disconnect.XXXXXX")"
   # Without a pty, sshd leaves a remote command running after a disconnect; like the RPC server,
   # the probe ends on its stdin EOF. A held local stdin keeps the channel open until the kill.
   disconnect_command="$(quote_ssh_command runuser -u dev -- env HOME=/home/dev USER=dev LOGNAME=dev \

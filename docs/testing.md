@@ -748,10 +748,12 @@ and `GOTMPDIR` (and `SUBYARD_OWNER_LOCK_ROOT`, below) pointing into it. Nested r
 reuse that root. The runner holds an exclusive flock on the directory itself, inherited
 by children; the owner removes its root only once unlocked, otherwise the next run does.
 `dev/agent-e2e.sh` and the lane controllers that source it (P0 and the core and profile
-`tests/e2e` controllers, through `enter_lane_run_temp` after argument validation) keep their
-local lane scratch in the same kind of root, so a killed lane controller leaves only a root
-that the next lane controller or host-free run removes. In a `subyard-dev` yard a daily
-timer also removes such roots once they are older than seven days.
+`tests/e2e` controllers) re-execute in place inside the same kind of root through
+`enter_lane_run_temp`, after argument validation, and release it on exit. A killed lane
+controller leaves only a root that the next lane controller or host-free run removes. Broker
+reads (`--status`, `--logs`, `--errors`, `--observe`, `--incident`) keep no scratch and skip it.
+In a `subyard-dev` yard a daily timer also removes such roots once they are older than seven
+days.
 The next invocation removes abandoned sibling roots only after taking their lock and
 validating an inode-bound receipt. Cleanup uses pinned directory fds and does not cross
 mounts. Unknown directories, symlinks, incomplete or invalid receipts, and live locks

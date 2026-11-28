@@ -344,6 +344,7 @@ CLIENT_CONFIG=synthetic-config
 quote_ssh_command() { printf '%q ' "$@"; }
 LEASE_SLOT=slot-001
 lane_record() { :; }
+release_run_temp() { :; }
 release_lease() { touch "$RELEASED"; [ "$FAULT" != cleanup-stalled ] || sleep 100; return "$CLEANUP_FAILURE"; }
 ''' + functions + f'\ntrap cleanup_acceptance EXIT\nexit {original}\n'
                 started = time.monotonic()
