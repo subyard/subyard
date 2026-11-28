@@ -100,9 +100,42 @@ hint. Use `yard herdr restart` to refresh Core's login environment.
 `yard herdr down` removes the managed listener and SSH drop-in, disables the
 checkout discovery timer, then leaves the yard's SSH configuration to its
 remaining settings. It stops the whole Core,
-including running programs. Project layout and authorization lines are retained.
+including running programs. Project layout, authorization lines and the project
+groups file are retained.
 A local Herdr command or a separately authorized SSH connection can start Core
 again. A guest reboot loses running processes. Kept panes can return as shells.
+
+## Project groups in Herdr Desktop
+
+With the [Grouped Spaces](https://github.com/subyard/herdr-grouped-spaces) mod,
+Herdr Desktop shows each registered project as one foldable group on the yard
+machine: the `src` space first, then nested repositories and worktrees. Install
+the mod on each desktop; in a terminal inside Herdr, ask your coding agent:
+
+```text
+Read ~/.config/herdr-app/AGENTS.md, then add this layout: https://github.com/subyard/herdr-grouped-spaces
+```
+
+The mod's README also describes `install.sh` and how to update. Subyard writes
+the mod's groups file, `~/.config/herdr-grouped-spaces/groups.json` of the
+development user, whenever it reconciles spaces: `up`, `sync`, project hooks and
+the discovery timer. Each project gets a group with its project ID, its name as
+the title, `src` as the main checkout, the project directory as the folder, and
+the IDs of its Subyard spaces. The file is replaced atomically with mode `0600`,
+only when its content changes. A removed project's group goes at the next
+reconcile; a space kept for its layout or live terminals then shows outside the
+groups. Mobile clients and desktops without the mod ignore the file.
+
+Subyard never replaces a groups file it did not write: a file whose `generator`
+is not `subyard`, one that is not JSON, a symlink or a file over 256 KiB stays
+unchanged, and `yard herdr status` names it. Remove or rename such a file to let
+Subyard write its own. Subyard replaces edits to a file it wrote; to keep your
+own groups, set another `generator`. A scan problem that hides a project keeps
+its group while its spaces stay. Over the mod's limits, the file keeps the first 200
+projects and 500 space IDs per project, dropping space lists when needed to stay
+under 256 KiB, and `status` reports what it left out; folders still group the
+spaces it no longer lists. `down` keeps the file: it is inert without the mod,
+and the groups stay in place when Core starts again.
 
 Desktop Herdr has an upstream telemetry setting under Settings → Privacy.
 Protocol and desktop acceptance exercise the connection path. Official clients

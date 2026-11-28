@@ -119,7 +119,12 @@ func observe(socket string, human bool) error {
 			fmt.Printf("Clean startup marker: %s. Use yard herdr restart to refresh the login environment.\n", core.CleanStart)
 		}
 	}
-	return domain.CollectRefusals(err, homeErr, pathErr, reportPending())
+	pendingErr := reportPending()
+	var groupsErr error
+	if homeErr == nil {
+		groupsErr = reportGroups(home)
+	}
+	return domain.CollectRefusals(err, homeErr, pathErr, pendingErr, groupsErr)
 }
 
 func versionBelow(candidate, floor string) bool {
