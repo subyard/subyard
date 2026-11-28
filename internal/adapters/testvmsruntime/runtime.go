@@ -26,10 +26,14 @@ const provisionedGuestCount = 2
 // default; override that fixed ICH9 setting so x86_64 guests can suspend to RAM.
 // The existing virtio balloon also offers Free Page Reporting, so guest pages
 // freed after a workload return to the host instead of staying resident in
-// QEMU. Other architectures retain Incus's default low-level restriction.
+// QEMU. The keyless qemu_gpu section removes the emulated display, as on VM
+// yards: after device shutdown at power-off, guest framebuffer console writes
+// hit the reset virtio-gpu queue, and the resulting warning storm keeps the
+// guest from powering off. Other architectures retain Incus's default
+// low-level restriction.
 func vmLowLevelPolicy(architecture string) (lowlevel, rawQEMU string) {
 	if architecture == "x86_64" {
-		return "allow", "[global][0]\ndriver = \"ICH9-LPC\"\nproperty = \"disable_s3\"\nvalue = \"0\"\n\n[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n"
+		return "allow", "[global][0]\ndriver = \"ICH9-LPC\"\nproperty = \"disable_s3\"\nvalue = \"0\"\n\n[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n\n[device \"qemu_gpu\"]\n"
 	}
 	return "", ""
 }

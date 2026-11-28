@@ -1666,7 +1666,7 @@ func TestVMLowLevelPolicyIsFixedAndArchitectureScoped(t *testing.T) {
 		t.Run(architecture, func(t *testing.T) {
 			lowlevel, rawQEMU := vmLowLevelPolicy(architecture)
 			if architecture == "x86_64" {
-				if lowlevel != "allow" || rawQEMU != "[global][0]\ndriver = \"ICH9-LPC\"\nproperty = \"disable_s3\"\nvalue = \"0\"\n\n[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n" {
+				if lowlevel != "allow" || rawQEMU != "[global][0]\ndriver = \"ICH9-LPC\"\nproperty = \"disable_s3\"\nvalue = \"0\"\n\n[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n\n[device \"qemu_gpu\"]\n" {
 					t.Fatalf("unexpected x86_64 low-level policy: %q, %q", lowlevel, rawQEMU)
 				}
 			} else if lowlevel != "" || rawQEMU != "" {
@@ -1699,7 +1699,7 @@ func TestExistingVMReconcilesSleepAndDropsLegacyRawAppArmorPolicy(t *testing.T) 
 		"incus config unset "+cfg.vm(1)+" raw.apparmor --project "+cfg.Project) {
 		t.Fatal("legacy raw.apparmor was not removed")
 	}
-	rawQEMU := "incus config set " + cfg.vm(1) + " raw.qemu.conf [global][0]\ndriver = \"ICH9-LPC\"\nproperty = \"disable_s3\"\nvalue = \"0\"\n\n[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n --project " + cfg.Project
+	rawQEMU := "incus config set " + cfg.vm(1) + " raw.qemu.conf [global][0]\ndriver = \"ICH9-LPC\"\nproperty = \"disable_s3\"\nvalue = \"0\"\n\n[device \"qemu_balloon\"]\nfree-page-reporting = \"on\"\n\n[device \"qemu_gpu\"]\n --project " + cfg.Project
 	if strings.Contains(callsText(runner.calls), rawQEMU) != (imageArchitecture() == "x86_64") {
 		t.Fatalf("VM sleep config does not match architecture: %s", callsText(runner.calls))
 	}
