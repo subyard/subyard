@@ -171,6 +171,12 @@
   exact version, and refuses others as `incompatible_engine` with the supported lines. A Veranda
   built for 0.32.0 accepts only 0.32.0; update it together with the owner.
 
+### Update recovery
+
+- A repair `yard migrate` after a failed core-guest-runtime apply, such as a guest file collision,
+  no longer deadlocks on the unfinished guest facts. A `yard profile disable` on unfinished facts
+  now holds the installed view until `yard init` completes the refresh.
+
 ### Rollback to 0.32.0
 
 - **Before rollback,** in each yard that uses `user-dotfiles`, run
