@@ -726,7 +726,7 @@ assert_guest_page_reporting() {
       || die "held guest $guest did not negotiate balloon Free Page Reporting"
     # Broker VMs are headless: no emulated GPU whose console can stall power-off.
     ssh -F "$HELD_CONFIG" -T -o ConnectTimeout=10 "e2e-vm-$guest" -- \
-      '! ls -d /sys/bus/virtio/drivers/virtio_gpu/virtio* /sys/class/drm/card* >/dev/null 2>&1' </dev/null \
+      '! grep -qsx 0x0010 /sys/bus/virtio/devices/*/device && ! ls -d /sys/class/drm/card* >/dev/null 2>&1' </dev/null \
       || die "held guest $guest has an emulated display"
   done
   before="$(guest_qemu_rss_kib 1)"
