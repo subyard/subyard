@@ -90,7 +90,8 @@ network/archive tools and the product Incus installer). `android-test` selects l
 Android SDK and emulator setup belong to the separate Android workflow. Images contain no
 project data, credentials or project caches. On x86_64, broker VMs support ACPI S3 (`deep`)
 with RTC wakeup, and their virtio balloon offers Free Page Reporting, so RAM a guest frees
-returns to the host instead of staying resident in QEMU. Other architectures do not receive
+returns to the host instead of staying resident in QEMU. They have no emulated display, so a
+guest's framebuffer console cannot stall its power-off. Other architectures do not receive
 the broker's low-level override and keep freed guest RAM resident until the VM stops.
 
 Bases refresh on recipe changes, explicit request or after seven days. They take distro updates

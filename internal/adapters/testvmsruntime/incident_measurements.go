@@ -150,7 +150,7 @@ func instanceEvidence(body string) string {
 	if observed == policy {
 		result["vm_policy"] = "incus-default"
 		if policy != "" {
-			result["vm_policy"] = "subyard-x86-s3-reporting-v2"
+			result["vm_policy"] = "subyard-x86-s3-reporting-headless-v3"
 		}
 	} else if observed != "" {
 		result["vm_policy_sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(observed)))
