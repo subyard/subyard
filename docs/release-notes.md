@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Herdr
+
+- Herdr writes `~/.config/herdr-grouped-spaces/groups.json` in the yard, one group per registered
+  project, for the [Grouped Spaces](https://github.com/subyard/herdr-grouped-spaces) desktop mod.
+  A file written by another tool is left alone and named in `yard herdr status`.
+
+### Rollback to 0.33.0
+
+- `~/.config/herdr-grouped-spaces/groups.json` stays valid but stops updating; delete it in the
+  yard if you do not want stale groups.
+
+## 0.33.0
+
 ### Before you update
 
 - **Yards that do not select `user-dotfiles` lose their agent instruction files.** The profile is
@@ -187,9 +200,6 @@
   `subyard-herdr-discovery.timer`. A checkout proven deleted loses its space once no terminal in
   it is live; no terminal is stopped, and `yard herdr sync --restore` reopens closed spaces.
   Orca and Herdr share the checkout discovery library. See [Herdr](herdr.md).
-- Herdr writes `~/.config/herdr-grouped-spaces/groups.json` in the yard, one group per registered
-  project, for the [Grouped Spaces](https://github.com/subyard/herdr-grouped-spaces) desktop mod.
-  A file written by another tool is left alone and named in `yard herdr status`.
 
 ### Logs and clients
 
@@ -245,8 +255,6 @@
     remove `/etc/systemd/system/subyard-herdr-discovery.timer` and
     `/etc/systemd/system/subyard-herdr-discovery.service`, then run `systemctl daemon-reload`.
   - `~/.subyard/logs/rpc-errors.log` stays and is ignored.
-  - `~/.config/herdr-grouped-spaces/groups.json` stays valid but stops updating; delete it in the
-    yard if you do not want stale groups.
 - **After updating again,** set the unset settings again before
   `yard -Y NAME profile enable user-dotfiles`, or, if the yard inherited its selection before,
   run `yard -Y NAME config unset ENVIRONMENT_PROFILES --scope yard` to return to the default
