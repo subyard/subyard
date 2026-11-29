@@ -747,11 +747,14 @@ Makefile entrypoints give each invocation a private root under `/tmp`, with `TMP
 and `GOTMPDIR` (and `SUBYARD_OWNER_LOCK_ROOT`, below) pointing into it. Nested runners
 reuse that root. The runner holds an exclusive flock on the directory itself, inherited
 by children; the owner removes its root only once unlocked, otherwise the next run does.
-`dev/agent-e2e.sh` and the lane controllers that source it (P0 and the core and profile
-`tests/e2e` controllers) re-execute in place inside the same kind of root through
-`enter_lane_run_temp`, after argument validation, and release it on exit. A killed lane
-controller leaves only a root that the next lane controller or host-free run removes. Broker
-reads (`--status`, `--logs`, `--errors`, `--observe`, `--incident`) keep no scratch and skip it.
+Descendants started with closed descriptors (the Python `subprocess` default, `sudo`, `ssh`)
+do not hold the lock, so a root can be removed while such a process still writes into it.
+Lane controllers that source `dev/agent-e2e.sh` (P0 and the core and profile `tests/e2e`
+controllers) re-execute in place inside the same kind of root through `enter_lane_run_temp`
+after argument validation; `dev/agent-e2e.sh` itself does so only for commands that take a
+lease, after parsing them. Both release the root on exit. A killed lane controller leaves only
+a root that the next lane controller or host-free run removes. Broker reads, `--prepare` and
+`--help` keep no scratch and never enter a root or sweep.
 In a `subyard-dev` yard a daily timer also removes such roots once they are older than seven
 days.
 The next invocation removes abandoned sibling roots only after taking their lock and
