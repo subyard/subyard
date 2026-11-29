@@ -161,6 +161,16 @@ if [ "$YARD_KIND" = container ]; then
     *) die "Incus AppArmor capability unknown: invalid prepared state; retry init" ;;
   esac
 fi
+# The Docker AppArmor mask binds /dev/null, the source earlier releases expect. A host inside a
+# user namespace (an unprivileged container) cannot bind that device node read-only into the
+# yard, so there the mask binds an empty regular file under the data root instead.
+docker_apparmor_source=/dev/null
+if [ "$docker_apparmor_required" = 1 ]; then
+  uid_map="$(cat "${SUBYARD_PROC_ROOT:-/proc}/self/uid_map")" \
+    || die "cannot read this host's user namespace map; retry init"
+  # shellcheck disable=SC2086 # Normalize the map's column spacing.
+  [ "$(printf '%s ' $uid_map)" = '0 0 4294967295 ' ] || docker_apparmor_source="$SUBYARD_HOME/docker-apparmor-disabled"
+fi
 
 announce_confirm "Subyard Phase 2 — create yard instance" \
   "Create Incus instance '$YARD_INSTANCE_NAME' ($YARD_KIND) from $YARD_IMAGE (fallback $YARD_IMAGE_FALLBACK)." \
@@ -282,18 +292,15 @@ fi
 # only the indicator in that compatibility mode; on ordinary AppArmor-enabled hosts Docker keeps
 # its normal docker-default confinement.
 docker_apparmor_device=subyard-docker-apparmor
-docker_apparmor_source="$SUBYARD_HOME/docker-apparmor-disabled"
 docker_apparmor_drift=0
 if [ "$docker_apparmor_required" = 1 ]; then
-  existing_source="$(device_get "$docker_apparmor_device" source)"
   device_exists "$docker_apparmor_device" \
     && [ "$(device_get "$docker_apparmor_device" type)" = disk ] \
-    && { [ "$existing_source" = /dev/null ] || [ "$existing_source" = "$docker_apparmor_source" ]; } \
+    && [ "$(device_get "$docker_apparmor_device" source)" = "$docker_apparmor_source" ] \
     && [ "$(device_get "$docker_apparmor_device" path)" = /sys/module/apparmor/parameters/enabled ] \
     && [ "$(device_get "$docker_apparmor_device" readonly)" = true ] \
     || docker_apparmor_drift=1
-  if [ "$docker_apparmor_drift" = 1 ] || [ "$existing_source" != /dev/null ]; then
-    # An empty regular file can be bind-mounted read-only inside an unprivileged host.
+  if [ "$docker_apparmor_source" != /dev/null ]; then
     if [ ! -e "$docker_apparmor_source" ] && [ ! -L "$docker_apparmor_source" ]; then
       (set -C; umask 022; : > "$docker_apparmor_source") 2>/dev/null || true
     fi

@@ -2089,19 +2089,34 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 			Paths: domain.RuntimePaths{DataHome: deviceRoot},
 		},
 		HostDeviceRoot: deviceRoot,
+		ProcRoot:       filepath.Join(deviceRoot, "proc"),
 	}
+	writeUIDMap(t, runtime.ProcRoot, identityUIDMap)
 	assertStageConverged(t, runtime, true, "matching instance")
 	runtime.Environment[1] = "INCUS_SERVICE_ENV=INCUS_SECURITY_APPARMOR=false"
 	assertStageConverged(t, runtime, false, "missing disabled-Incus AppArmor mask")
+	maskFile := filepath.Join(deviceRoot, "docker-apparmor-disabled")
 	incus.Reconcile.Instance.LocalDevices["subyard-docker-apparmor"] = map[string]string{
 		"type": "disk", "source": "/dev/null",
 		"path": "/sys/module/apparmor/parameters/enabled", "readonly": "true",
 	}
-	assertStageConverged(t, runtime, true, "running yard with the legacy device-node mask")
-	incus.Reconcile.Instance.LocalDevices["subyard-docker-apparmor"]["source"] = filepath.Join(deviceRoot, "docker-apparmor-disabled")
-	assertStageConverged(t, runtime, false, "missing mask source")
-	testkit.WriteFile(t, filepath.Join(deviceRoot, "docker-apparmor-disabled"), nil, 0644)
-	assertStageConverged(t, runtime, true, "disabled-Incus AppArmor mask")
+	// An ordinary host keeps exactly the /dev/null mask that earlier releases expect.
+	assertStageConverged(t, runtime, true, "disabled-Incus AppArmor mask on an ordinary host")
+	testkit.WriteFile(t, maskFile, nil, 0644)
+	incus.Reconcile.Instance.LocalDevices["subyard-docker-apparmor"]["source"] = maskFile
+	assertStageConverged(t, runtime, false, "file-backed mask on an ordinary host")
+	// A host inside a user namespace cannot bind /dev/null and needs the empty mask file.
+	writeUIDMap(t, runtime.ProcRoot, "0 1000000 1000000000\n")
+	assertStageConverged(t, runtime, true, "file-backed mask on a user-namespaced host")
+	testkit.WriteFile(t, maskFile, []byte("foreign"), 0644)
+	assertStageConverged(t, runtime, false, "non-empty mask file")
+	if err := os.Remove(maskFile); err != nil {
+		t.Fatal(err)
+	}
+	assertStageConverged(t, runtime, false, "missing mask file")
+	incus.Reconcile.Instance.LocalDevices["subyard-docker-apparmor"]["source"] = "/dev/null"
+	assertStageConverged(t, runtime, false, "device-node mask on a user-namespaced host")
+	writeUIDMap(t, runtime.ProcRoot, identityUIDMap)
 	runtime.Environment[1] = "INCUS_SERVICE_ENV="
 	assertStageConverged(t, runtime, false, "stale restored-Incus AppArmor mask")
 	delete(incus.Reconcile.Instance.LocalDevices, "subyard-docker-apparmor")

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -91,4 +93,22 @@ func parseIncusAppArmor(output string) (bool, error) {
 		}
 	}
 	return disabled, nil
+}
+
+// dockerAppArmorMaskSource is the source the Docker AppArmor mask binds: /dev/null, as earlier
+// releases expect, except on a host inside a user namespace (an unprivileged container), which
+// cannot bind that device node read-only into the yard and binds an empty data-root file instead.
+func (runtime Runtime) dockerAppArmorMaskSource() (string, error) {
+	root := runtime.ProcRoot
+	if root == "" {
+		root = "/proc"
+	}
+	uidMap, err := os.ReadFile(filepath.Join(root, "self", "uid_map"))
+	if err != nil {
+		return "", fmt.Errorf("read the host user namespace map: %w", err)
+	}
+	if strings.Join(strings.Fields(string(uidMap)), " ") == "0 0 4294967295" {
+		return "/dev/null", nil
+	}
+	return filepath.Join(runtime.Yard.Paths.DataHome, "docker-apparmor-disabled"), nil
 }

@@ -42,9 +42,8 @@ exit "${PROBE_EXIT:-0}"
 		},
 	}
 	if mask {
-		testkit.WriteFile(t, filepath.Join(root, "docker-apparmor-disabled"), nil, 0644)
 		instance.LocalDevices["subyard-docker-apparmor"] = map[string]string{
-			"type": "disk", "source": filepath.Join(root, "docker-apparmor-disabled"),
+			"type": "disk", "source": "/dev/null",
 			"path": "/sys/module/apparmor/parameters/enabled", "readonly": "true",
 		}
 	}
@@ -53,8 +52,10 @@ exit "${PROBE_EXIT:-0}"
 		Instances:  map[string]ports.InstanceInfo{"subyard/yard": instance},
 		Reconcile:  ports.ReconcileState{InstanceFound: true, VolumeFound: true, Instance: instance},
 	}
+	writeUIDMap(t, filepath.Join(root, "proc"), identityUIDMap)
 	return Runtime{
 		RepositoryRoot: root, Incus: incus, ConfigWriter: incus, HostDeviceRoot: root,
+		ProcRoot:      filepath.Join(root, "proc"),
 		NetworkPolicy: &networkPolicyFixture{},
 		Environment:   []string{"PATH=" + root, "PROBE_OUTPUT=" + output},
 		Yard: domain.Context{
@@ -234,4 +235,15 @@ printf '%s\n' "$SUBYARD_PREPARED_INCUS_APPARMOR" > "$CAPTURE"
 			t.Fatal("successful Apply skipped power metadata")
 		}
 	}
+}
+
+// identityUIDMap is the user namespace map of a host outside any user namespace.
+const identityUIDMap = "         0          0 4294967295\n"
+
+func writeUIDMap(t *testing.T, procRoot, uidMap string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(procRoot, "self"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(procRoot, "self", "uid_map"), []byte(uidMap), 0644)
 }

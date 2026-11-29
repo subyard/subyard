@@ -27,6 +27,12 @@ export YARD_NAME=test-yard
 export PATH="$TMP/bin:$PATH"
 export MOCK_INCUS_LOG="$TMP/incus.log"
 export MOCK_INCUS_DEVICES=''
+export MOCK_MASK_SOURCE=/dev/null
+# The host's user namespace map decides the mask source: identity on ordinary hosts.
+mkdir -p "$TMP/proc-ordinary/self" "$TMP/proc-namespaced/self"
+printf '         0          0 4294967295\n' > "$TMP/proc-ordinary/self/uid_map"
+printf '         0    1000000 1000000000\n' > "$TMP/proc-namespaced/self/uid_map"
+export SUBYARD_PROC_ROOT="$TMP/proc-ordinary"
 export MOCK_INCUS_APPARMOR_ENV=''
 export MOCK_PROBE_EXIT=0
 export MOCK_POWER_STATE=STOPPED
@@ -129,7 +135,7 @@ case "${1:-} ${2:-} ${3:-}" in
   'config device get')
     case "${5:-}:${6:-}" in
       subyard-docker-apparmor:type) printf 'disk\n' ;;
-      subyard-docker-apparmor:source) printf '/dev/null\n' ;;
+      subyard-docker-apparmor:source) printf '%s\n' "$MOCK_MASK_SOURCE" ;;
       subyard-docker-apparmor:path) printf '/sys/module/apparmor/parameters/enabled\n' ;;
       subyard-docker-apparmor:readonly) printf 'true\n' ;;
     esac
@@ -215,21 +221,52 @@ run_create() {
   return "$rc"
 }
 
+mask_file="$SUBYARD_HOME/docker-apparmor-disabled"
+mask_add() {
+  printf 'config device add yard subyard-docker-apparmor disk --project subyard source=%s path=/sys/module/apparmor/parameters/enabled readonly=true\n' "$1"
+}
 MOCK_INCUS_APPARMOR_ENV='INCUS_SECURITY_APPARMOR=false'
+
+# An ordinary host binds /dev/null, exactly as earlier releases do, and keeps that mask converged.
 MOCK_INCUS_DEVICES=''
 run_create
-grep -Fxq \
-  "config device add yard subyard-docker-apparmor disk --project subyard source=$SUBYARD_HOME/docker-apparmor-disabled path=/sys/module/apparmor/parameters/enabled readonly=true" \
-  "$MOCK_INCUS_LOG" \
-  || fail 'yard did not hide the unavailable AppArmor indicator from Docker'
-
-[ -f "$SUBYARD_HOME/docker-apparmor-disabled" ] && [ ! -s "$SUBYARD_HOME/docker-apparmor-disabled" ] || fail 'mask must be an empty regular file'
-unlink "$SUBYARD_HOME/docker-apparmor-disabled"
+grep -Fxq "$(mask_add /dev/null)" "$MOCK_INCUS_LOG" \
+  || fail 'yard did not hide the unavailable AppArmor indicator from Docker with /dev/null'
+[ ! -e "$mask_file" ] || fail 'ordinary host created a mask file'
 MOCK_POWER_STATE=RUNNING MOCK_INCUS_DEVICES=subyard-docker-apparmor run_create
-[ ! -e "$SUBYARD_HOME/docker-apparmor-disabled" ] || fail 'legacy yard created an unused mask file'
 ! grep -Eq '^(stop |config device (add|remove) yard subyard-docker-apparmor )' "$MOCK_INCUS_LOG" \
-  || fail 'legacy yard was stopped or its working mask was replaced'
-! grep -Fq 'guarded yard restart' "$TMP/output" || fail 'converged legacy mask requested a restart'
+  || fail 'ordinary host stopped the yard or replaced its /dev/null mask'
+! grep -Fq 'guarded yard restart' "$TMP/output" || fail 'converged /dev/null mask requested a restart'
+[ ! -e "$mask_file" ] || fail 'ordinary host created a mask file for a converged yard'
+# A file source on an ordinary host is drift back to /dev/null.
+MOCK_MASK_SOURCE="$mask_file" MOCK_INCUS_DEVICES=subyard-docker-apparmor run_create
+# The mock keeps listing the removed device, so the replacement add is not logged here.
+grep -Fxq 'config device remove yard subyard-docker-apparmor --project subyard' "$MOCK_INCUS_LOG" \
+  || fail 'ordinary host kept a file-backed mask'
+
+# A host inside a user namespace binds an empty regular file instead, and keeps that converged.
+SUBYARD_PROC_ROOT="$TMP/proc-namespaced"
+MOCK_INCUS_DEVICES=''
+run_create
+grep -Fxq "$(mask_add "$mask_file")" "$MOCK_INCUS_LOG" \
+  || fail 'user-namespaced host did not bind the mask file'
+[ -f "$mask_file" ] && [ ! -L "$mask_file" ] && [ ! -s "$mask_file" ] || fail 'mask must be an empty regular file'
+MOCK_POWER_STATE=RUNNING MOCK_MASK_SOURCE="$mask_file" MOCK_INCUS_DEVICES=subyard-docker-apparmor run_create
+! grep -Eq '^(stop |config device (add|remove) yard subyard-docker-apparmor )' "$MOCK_INCUS_LOG" \
+  || fail 'user-namespaced host replaced its converged file mask'
+MOCK_INCUS_DEVICES=subyard-docker-apparmor run_create
+grep -Fxq 'config device remove yard subyard-docker-apparmor --project subyard' "$MOCK_INCUS_LOG" \
+  || fail 'user-namespaced host kept an unusable /dev/null mask'
+printf 'foreign\n' > "$mask_file"
+if MOCK_INCUS_DEVICES='' run_create; then fail 'non-empty mask file was accepted'; fi
+grep -Fq 'invalid Docker AppArmor mask source' "$TMP/output" || fail 'missing invalid mask source diagnostic'
+unlink "$mask_file"
+mkdir "$TMP/proc-unreadable"
+SUBYARD_PROC_ROOT="$TMP/proc-unreadable"
+if MOCK_INCUS_DEVICES='' run_create; then fail 'unreadable user namespace map was accepted'; fi
+! grep -Eq '^(init |config (set|unset|device (add|remove)) |storage volume create |start |stop )' "$MOCK_INCUS_LOG" \
+  || fail 'unreadable user namespace map allowed mutation'
+SUBYARD_PROC_ROOT="$TMP/proc-ordinary"
 MOCK_INCUS_APPARMOR_ENV=''
 MOCK_INCUS_DEVICES='subyard-docker-apparmor'
 run_create

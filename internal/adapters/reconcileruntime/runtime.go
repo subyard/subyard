@@ -122,7 +122,9 @@ type Runtime struct {
 	SRVPool           string
 	SRVVolume         string
 	HostDeviceRoot    string
-	NetworkPolicy     YardNetworkPolicy
+	// ProcRoot replaces /proc for the host's user namespace map when supplied.
+	ProcRoot      string
+	NetworkPolicy YardNetworkPolicy
 	// ACLToolsAvailable overrides the native read-only prerequisite probe when supplied.
 	ACLToolsAvailable func() (bool, error)
 }
@@ -735,10 +737,14 @@ func (runtime Runtime) instanceConverged(ctx context.Context, diagnostics *[]str
 			dockerAppArmor["readonly"] != "true" {
 			return false, nil
 		}
-		if source := dockerAppArmor["source"]; source != "/dev/null" {
-			if source != filepath.Join(runtime.Yard.Paths.DataHome, "docker-apparmor-disabled") {
-				return false, nil
-			}
+		source, err := runtime.dockerAppArmorMaskSource()
+		if err != nil {
+			return false, err
+		}
+		if dockerAppArmor["source"] != source {
+			return false, nil
+		}
+		if source != "/dev/null" {
 			info, err := os.Lstat(source)
 			if errors.Is(err, os.ErrNotExist) {
 				return false, nil
