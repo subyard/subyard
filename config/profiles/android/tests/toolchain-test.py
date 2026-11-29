@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import sys
 import tempfile
-import time
 import zipfile
 from unittest.mock import patch
 
@@ -398,6 +397,10 @@ def failure_report_checks():
                                    toolchain.METADATA.read_text(), flags=re.S))
         log = failed(['licenses', manifest], environment)
         assert log == 'android toolchain: licenses failed: ToolchainError: SDK repository license is missing\n', log
+        # Malformed XML is reported as the failed step, without a traceback or paths.
+        metadata.write_text(toolchain.METADATA.read_text() + '<')
+        log = failed(['licenses', manifest], environment)
+        assert log == 'android toolchain: licenses failed: ParseError\n', log
         assert not (sdk / 'licenses').exists()
         archive = root / 'private-archive.zip'
         log = failed(['install', manifest, 'platform-tools', str(archive)], environment)

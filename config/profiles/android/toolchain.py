@@ -588,7 +588,7 @@ def entry(arguments):
         print(f'android toolchain: invalid configuration: {exc}', file=sys.stderr)
         return 1
     except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration,
-            subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile) as exc:
+            subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile, ET.ParseError) as exc:
         # Do not disclose caller paths, URLs or native command output.
         for line in failure_report(step_name(arguments), exc):
             print(line, file=sys.stderr)
