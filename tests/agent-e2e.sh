@@ -3480,9 +3480,14 @@ for read_mode in --status --logs --errors '--observe -' '--incident 000000000000
   run_runner_fixture busy $read_mode >/dev/null 2>&1 || :
   [ "$(run_temp_roots)" = "$killed_root" ] || fail "broker read $read_mode entered a run root: $(run_temp_roots)"
 done
-broker_read_request --purpose --status --slot 2 -- true && fail 'a lease command was taken for a broker read'
-broker_read_request --slot 2 -- dev/agent-e2e.sh --status && fail 'a guest command argument was taken for a broker read'
-run_runner_fixture busy --help >/dev/null
+# A run that takes a lease enters a run root whatever other modes its options named, and its entry
+# removes the killed run's root.
+: > "$RUNNER_FIXTURE/acquire-tmpdir"
+run_runner_fixture busy --status --slot 2 --ssh 1 >/dev/null 2>&1 || :
+case "$(cat "$RUNNER_FIXTURE/acquire-tmpdir")" in
+  "/tmp/$run_temp_prefix"*) ;;
+  *) fail "a lease run with a read option took its lease outside a run root: $(cat "$RUNNER_FIXTURE/acquire-tmpdir")" ;;
+esac
 [ -z "$(run_temp_roots)" ] || fail "the next runner kept run roots: $(run_temp_roots)"
 
 # Exact unavailable and invalid responses are reported immediately with their redacted contract fields.

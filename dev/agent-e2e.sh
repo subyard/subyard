@@ -224,29 +224,15 @@ cleanup_guest() {
   unset 'GUEST_DIRS[$vm]'
 }
 
-# A direct run keeps local scratch in its own locked root under /tmp (dev/test-run-temp.py). This
-# runner and each lane controller that sources it call this with their original arguments, after
-# validating them and before their first local state: the process re-executes once in place inside
-# the root, so signals still reach it directly. Its exit calls release_run_temp; the next run's entry
-# sweep removes a root that a killed run left behind.
+# Lease runs keep local scratch in their own locked root under /tmp (dev/test-run-temp.py). This
+# runner, before it takes a lease, and each lane controller that sources it, after validating its
+# arguments and before its first local state, call this with their original arguments: the process
+# re-executes once in place inside the root, so signals still reach it directly. Its exit calls
+# release_run_temp; the next run's entry sweep removes a root that a killed run left behind.
 enter_lane_run_temp() {
   [ "${BASH_SOURCE[${#BASH_SOURCE[@]}-1]}" = "$0" ] || return 0
   python3 "$REPO_ROOT/dev/test-run-temp.py" check \
     || exec python3 "$REPO_ROOT/dev/test-run-temp.py" enter bash "$0" "$@"
-}
-
-# Broker reads (--status, --logs, --errors, --observe, --incident) keep no local scratch.
-broker_read_request() {
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      --) return 1 ;;
-      --status | --logs | --errors | --observe | --incident) return 0 ;;
-      --yard | --owner | --pool | --slot | --type | --disk | --vm-count | --image | --vm | --ssh \
-        | --ssh-stdin | -n | --purpose | --wait) [ "$#" -ge 2 ] || return 1; shift 2 ;;
-      *) shift ;;
-    esac
-  done
-  return 1
 }
 
 release_run_temp() {
@@ -449,6 +435,8 @@ run_direct_ssh() {
 
 # Take the run's lease; from here the exit trap owns guest, lease and local cleanup.
 acquire_run_lease() {
+  # Broker reads and preparation never get here, so they neither enter a run root nor sweep.
+  [ "${BASH_SOURCE[0]}" != "$0" ] || enter_lane_run_temp "${AGENT_E2E_ARGS[@]}"
   trap cleanup_on_exit EXIT
   trap 'cleanup_on_exit interrupted 130' INT
   trap 'cleanup_on_exit interrupted 143' TERM
@@ -634,7 +622,6 @@ main() {
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  broker_read_request "$@" || enter_lane_run_temp "$@"
-  trap 'release_run_temp' EXIT
+  AGENT_E2E_ARGS=("$@")
   main "$@"
 fi

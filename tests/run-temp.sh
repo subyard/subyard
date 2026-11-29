@@ -367,24 +367,42 @@ import uuid
 
 root = Path(sys.argv[1])
 SOURCES = re.compile(r'^\s*\. "\$ROOT/([^"]+\.sh)"', re.M)
-ALLOCATION = re.compile(r'LOCAL_TEMP="\$\(mktemp -d "\$\{TMPDIR:-/tmp\}/')
+LOCAL_TEMP = re.compile(r'LOCAL_TEMP="\$\(mktemp [^\n]*')
+IN_RUN_ROOT = re.compile(r'LOCAL_TEMP="\$\(mktemp -d "\$\{TMPDIR:-/tmp\}/')
 FIXED_TMP = re.compile(r'mktemp (?:-d )?"?/tmp/')
+EXIT_TRAP = re.compile(r"""^\s*trap (?:'([^']*)'|([A-Za-z_][A-Za-z0-9_]*)) EXIT\b""", re.M)
+RELEASES = ('release_run_temp', 'cleanup_on_exit')
+
+
+def function_body(text, name):
+    match = re.search(rf'^(\s*){name}\(\) {{\n', text, re.M)
+    if not match:
+        return ''
+    end = re.compile(rf'^{match.group(1)}}}$', re.M).search(text, match.end())
+    return text[match.end():end.start() if end else len(text)]
+
+
 # Every core and profile controller that sources the runner and allocates local lease scratch
-# enters a run root first, keeps all its local scratch there and releases the root on exit.
+# enters a run root first, keeps all its local scratch there and releases the root from its exit trap.
 controllers = 0
 for path in sorted([*root.glob('dev/e2e/*.sh'), *root.glob('config/profiles/*/tests/e2e/*.sh')]):
     text = path.read_text()
-    if 'dev/agent-e2e.sh' not in SOURCES.findall(text) or not ALLOCATION.search(text):
+    allocations = list(LOCAL_TEMP.finditer(text))
+    if 'dev/agent-e2e.sh' not in SOURCES.findall(text) or not allocations:
         continue
     controllers += 1
+    for allocation in allocations:
+        assert IN_RUN_ROOT.match(allocation.group()), f'{path}: lease scratch outside the run root: {allocation.group()}'
     entry = text.find('enter_lane_run_temp "')
-    assert -1 < entry < ALLOCATION.search(text).start(), f'{path} allocates scratch before entering a run root'
+    assert -1 < entry < allocations[0].start(), f'{path} allocates scratch before entering a run root'
     # A controller that also runs as its guest side dispatches on SUBYARD_E2E_VM first.
     local = text.split('case "${SUBYARD_E2E_VM:-}" in', 1)[0]
     for line in local.splitlines():
         assert not FIXED_TMP.search(line) or 'guest ' in line, f'{path}: local scratch outside the run root: {line}'
     owned = text + ''.join((root / name).read_text() for name in SOURCES.findall(text) if name != 'dev/agent-e2e.sh')
-    assert 'release_run_temp' in owned or 'cleanup_on_exit' in owned, f'{path} keeps its run root after exit'
+    handlers = [inline or function_body(owned, name) for inline, name in EXIT_TRAP.findall(local)]
+    assert any(release in handler for handler in handlers for release in RELEASES), \
+        f'{path}: no exit trap releases its run root'
 assert controllers >= 10, controllers
 
 prefix = f'subyard-test-run-{os.getuid()}-controller-{uuid.uuid4().hex}-'
