@@ -454,13 +454,14 @@ verify_offline_activation_repair() {
   ok 'activation repair without any release source restored the removed artifact'
 }
 
-# Published releases copy the host Codex instructions into the yard; the candidate no longer
-# copies them and removes the unchanged copy it inherits.
+# Releases 0.32.0 and older copy the host Codex instructions into the yard; the candidate no
+# longer copies them and removes the unchanged copy it inherits.
 INSTRUCTION_COPY=/home/dev/.codex/AGENTS.md
-# On update the default yard gains the default-selected user-dotfiles profile, whose shipped
-# install.sh links the instruction paths that the instruction-copy checks and every rollback to
-# 0.32.0 and older refuse, so the lane disables the profile as the rollback recovery says; its
-# uninstall.sh removes the links. No instruction path is left behind.
+# After update the default yard selects the default-selected user-dotfiles profile: an update
+# from 0.32.0 or older adds it, and a 0.33.0 baseline already selects it. Its shipped install.sh
+# links the instruction paths that the instruction-copy checks and every rollback to 0.32.0 and
+# older refuse, so the lane disables the profile as the rollback recovery says; its uninstall.sh
+# removes the links. No instruction path is left behind.
 disable_user_dotfiles() {
   local path
   operator_yard -Y default profile disable user-dotfiles --yes >"$STATE_ROOT/user-dotfiles-disable.log" 2>&1 \

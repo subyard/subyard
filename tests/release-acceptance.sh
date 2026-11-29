@@ -3410,6 +3410,7 @@ while True: time.sleep(1)
             "published-upgrade/anchor": ["anchor", "claude opencode pi"],
             "published-upgrade/0.31.0": ["0.31.0", "all"],
             "published-upgrade/0.32.0": ["0.32.0", "all"],
+            "published-upgrade/0.33.0": ["0.33.0", "all"],
         })
         for role in ("anchor", "hop"):
             pin = getattr(upgrade_verifier, "published_" + role)(root)
@@ -3482,9 +3483,9 @@ while True: time.sleep(1)
             "previous release 99.0.0: missing catalog check with all agents"])
         for previous in ("0.28.0", "0.28.1"):
             self.assertEqual(published_baseline_refusals(root, catalog, previous), [])
-        catalog["checks"] = [entry for entry in catalog["checks"] if entry["id"] != "published-upgrade/0.32.0"]
-        self.assertEqual(published_baseline_refusals(root, catalog, "0.32.0"), [
-            "previous release 0.32.0: missing catalog check with all agents"])
+        catalog["checks"] = [entry for entry in catalog["checks"] if entry["id"] != "published-upgrade/0.33.0"]
+        self.assertEqual(published_baseline_refusals(root, catalog, "0.33.0"), [
+            "previous release 0.33.0: missing catalog check with all agents"])
 
     def test_core_vm_check_wrapper_runs_the_declared_command_on_its_slot(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
@@ -3875,7 +3876,7 @@ class LiveRetry(unittest.TestCase):
 class HostedInventory(unittest.TestCase):
     def test_hosted_ids_are_exact_declared_commands_and_unknown_ids_fail_closed(self):
         declared = m.commands(root, "0.0.0", m.profile_inventory(root))
-        self.assertEqual(len(m.CI_HOSTED_CHECKS), 24)
+        self.assertEqual(len(m.CI_HOSTED_CHECKS), 25)
         self.assertEqual(set(m.hosted_checks(root, "0.0.0", m.profile_inventory(root))), m.CI_HOSTED_CHECKS)
         self.assertTrue(all(declared[name] for name in m.CI_HOSTED_CHECKS))
         with patch.object(m, "CI_HOSTED_CHECKS", m.CI_HOSTED_CHECKS | {"vm:unknown"}):
