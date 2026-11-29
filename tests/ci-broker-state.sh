@@ -105,7 +105,31 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
         assert expected in out, (expected, out[:2000])
     assert "[earlier output omitted]" not in out and len(out) < 1 << 20, len(out)
     large = out[out.index("-- large-11.json"):out.index("-- oversized.json")]
-    assert len(large) < 41 << 10, len(large)
+    assert len(large) < 49 << 10, len(large)
+
+    # In a two-VM incident the failed VM's stop evidence comes first, and both VMs' stop
+    # evidence is spent before any guest or other field.
+    stop = ("state", "info_log", "qmp_log", "console_log")
+    for marker in ("readiness", "force_stop_vm"):
+        for path in (state / "spool/incidents").iterdir():
+            path.unlink()
+        diagnostics = {f"vm_{vm}_{field}": f"vm{vm}-{field}-old\n" + "x" * 12000 + f"\nvm{vm}-{field}-newest"
+                       for vm in (1, 2) for field in stop + ("guest_journal", "guest_jobs")}
+        diagnostics["service_journal"] = "s" * 12000
+        if marker == "readiness":
+            diagnostics["readiness"] = json.dumps({"vm": "e2e-vm-2", "last_probe": "error_kind=vm_stopped"})
+        else:
+            diagnostics["force_stop_vm"] = "e2e-vm-2"
+        (state / "spool/incidents/pair.json").write_text(json.dumps({"incident_id": "pair", "diagnostics": diagnostics}))
+        result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result
+        incident = result.stdout[result.stdout.index("-- pair.json"):result.stdout.index("== Incus and broker journal")]
+        printed = [line[:-1] for line in incident.splitlines() if line.endswith(":") and line.startswith("vm_")]
+        assert printed[:8] == [f"vm_{vm}_{field}" for vm in (2, 1) for field in stop], (marker, printed)
+        for vm in (1, 2):
+            for field in stop:
+                assert f"vm{vm}-{field}-newest" in incident, (marker, vm, field)
+        assert "omitted fields: " in incident and "vm_1_guest_journal" in incident.split("omitted fields: ")[1], incident[-300:]
 
     # Unreadable state still prints the journal and Incus sections.
     for name in ("leases.json", "images.json"):

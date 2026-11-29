@@ -17,25 +17,43 @@ import json
 import re
 import sys
 
-FIELD = 6144
+FIELD = 5 << 10
 # The broker writes incidents up to 2 MiB (maxIncidentBytes in events.go). Twelve incidents at
 # this budget, the events and the journals stay well inside the final 1 MiB tail cut, so the
 # leading state sections are never dropped.
 INCIDENT_FILE = 2 << 20
-INCIDENT = 40 << 10
-# Native readiness, then each VM's stop evidence, then everything else in name order.
-ORDER = ("readiness", "resource", "builder_incident", "failure_reason")
-VM = ("state", "info_log", "qmp_log", "console_log", "instance", "allocation_verified",
-      "guest_jobs", "guest_journal")
+# Two VMs' four stop fields at FIELD each fit in one incident's budget.
+INCIDENT = 48 << 10
+# Native readiness, then every VM's stop evidence, then the other VM fields, each failed VM first
+# (as the broker collects them), then everything else in name order.
+ORDER = ("readiness", "resource", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
+STOP = ("state", "info_log", "qmp_log", "console_log")
+VM = ("instance", "allocation_verified", "guest_jobs", "guest_journal")
 
 
-def rank(name):
+def failed_vm(diagnostics):
+    # Broker VM names end with their selector: e2e-vm-2 is vm_2, a builder's e2e-base-1 is vm_1.
+    names = [diagnostics.get("force_stop_vm")]
+    try:
+        names.append(json.loads(diagnostics.get("readiness") or "{}").get("vm"))
+    except (AttributeError, TypeError, ValueError):
+        pass
+    for name in names:
+        match = re.search(r"-([0-9]+)$", name) if isinstance(name, str) else None
+        if match:
+            return int(match[1])
+    return None
+
+
+def rank(name, failed):
     if name in ORDER:
-        return (0, ORDER.index(name), 0, name)
+        return (0, ORDER.index(name), 0, 0, name)
     match = re.fullmatch(r"vm_([0-9]+)_(.+)", name)
-    if match and match[2] in VM:
-        return (1, int(match[1]), VM.index(match[2]), name)
-    return (2, 0, 0, name)
+    if match and match[2] in STOP + VM:
+        selector = int(match[1])
+        tier, order = (1, STOP.index(match[2])) if match[2] in STOP else (2, VM.index(match[2]))
+        return (tier, selector != failed, selector, order, name)
+    return (3, 0, 0, 0, name)
 
 
 def tail(text):
@@ -66,7 +84,8 @@ for line in sys.stdin:
     print(header[:FIELD])
     if isinstance(diagnostics, dict):
         remaining, omitted = INCIDENT - min(len(header), FIELD), []
-        for name in sorted(diagnostics, key=rank):
+        failed = failed_vm(diagnostics)
+        for name in sorted(diagnostics, key=lambda item: rank(item, failed)):
             value = diagnostics[name]
             text = "%s:\n%s" % (name, tail(value if isinstance(value, str) else json.dumps(value)))
             size = len(text.encode("utf-8", "surrogateescape")) + 1
