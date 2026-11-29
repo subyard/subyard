@@ -27,11 +27,11 @@ jobs:
         shell: bash
         run: |
           copies=config/profiles/herdr/cmd/herdr-profile/testdata/grouped-spaces
-          upstream=https://github.com/subyard/herdr-grouped-spaces
+          upstream=https://github.com/Dmitry-Borodin/herdr-grouped-spaces
           # Resolve master once so both downloads come from the same revision.
           revision=$(git ls-remote --exit-code "$upstream.git" refs/heads/master)
           commit=${revision%%$'\t'*}
-          raw_url="https://raw.githubusercontent.com/subyard/herdr-grouped-spaces/$commit"
+          raw_url="https://raw.githubusercontent.com/Dmitry-Borodin/herdr-grouped-spaces/$commit"
           drift="$RUNNER_TEMP/herdr-mod-copy-drift.md"
           body="$RUNNER_TEMP/herdr-mod-copy-issue.md"
           : > "$drift"
