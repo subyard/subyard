@@ -5,7 +5,7 @@
 ### Herdr
 
 - Herdr writes `~/.config/herdr-grouped-spaces/groups.json` in the yard, one group per registered
-  project, for the [Grouped Spaces](https://github.com/subyard/herdr-grouped-spaces) desktop mod.
+  project, for the [Grouped Spaces](https://github.com/Dmitry-Borodin/herdr-grouped-spaces) desktop mod.
   A file written by another tool is left alone and named in `yard herdr status`.
 
 ### Rollback to 0.33.0
