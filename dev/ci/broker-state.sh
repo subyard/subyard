@@ -8,9 +8,63 @@
 set -uo pipefail
 
 section() { printf '\n== %s\n' "$*"; }
+newest() {
+  find "$state/spool/$1" -maxdepth 1 -type f -name '*.json' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 12
+}
+
+incidents="$(cat <<'PY'
+import json
+import re
+import sys
+
+FIELD = 6144
+# Native readiness, then each VM's stop evidence, then everything else in name order.
+ORDER = ("readiness", "resource", "builder_incident", "failure_reason")
+VM = ("state", "info_log", "qmp_log", "console_log", "instance", "allocation_verified",
+      "guest_jobs", "guest_journal")
+
+
+def rank(name):
+    if name in ORDER:
+        return (0, ORDER.index(name), 0, name)
+    match = re.fullmatch(r"vm_([0-9]+)_(.+)", name)
+    if match and match[2] in VM:
+        return (1, int(match[1]), VM.index(match[2]), name)
+    return (2, 0, 0, name)
+
+
+def tail(text):
+    data = text.encode("utf-8", "surrogateescape")
+    if len(data) <= FIELD:
+        return text
+    return "[earlier %d bytes omitted]\n" % (len(data) - FIELD) + data[-FIELD:].decode("utf-8", "replace")
+
+
+for line in sys.stdin:
+    path = line.split(" ", 1)[1].rstrip("\n")
+    print("--", path.rsplit("/", 1)[-1])
+    raw = b""
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read(1 << 20)
+        record = json.loads(raw)
+        if not isinstance(record, dict):
+            raise ValueError("incident is not an object")
+    except (OSError, ValueError) as error:
+        print("unparsed incident (%s):" % type(error).__name__)
+        print(raw[:8192].decode("utf-8", "replace"))
+        continue
+    diagnostics = record.pop("diagnostics", None)
+    print(json.dumps(record, sort_keys=True))
+    if isinstance(diagnostics, dict):
+        for name in sorted(diagnostics, key=rank):
+            value = diagnostics[name]
+            print("%s:\n%s" % (name, tail(value if isinstance(value, str) else json.dumps(value))))
+PY
+)"
 
 collect() {
-  local state="${SUBYARD_CI_BROKER_STATE:-/var/lib/subyard/test-vms}" configured kind
+  local state="${SUBYARD_CI_BROKER_STATE:-/var/lib/subyard/test-vms}" configured
   # SUBYARD_CI_BROKER_STATE exists only so host-free tests can use a fixture state directory.
   if [ -z "${SUBYARD_CI_BROKER_STATE:-}" ] && [ -r /etc/subyard/test-vms.env ]; then
     configured="$(sed -n 's/^E2E_VM_STATE_DIR=//p' /etc/subyard/test-vms.env | tail -n 1)"
@@ -63,15 +117,16 @@ if isinstance(images, dict):
     print("images.json:", json.dumps(summary, indent=1, sort_keys=True))
 PY
 
-  for kind in events incidents; do
-    section "newest spooled broker $kind"
-    find "$state/spool/$kind" -maxdepth 1 -type f -name '*.json' -printf '%T@ %p\n' 2>/dev/null \
-      | sort -n | tail -n 12 | while read -r _ path; do
-          printf -- '-- %s\n' "${path##*/}"
-          head -c 8192 -- "$path"
-          printf '\n'
-        done
+  section 'newest spooled broker events'
+  newest events | while read -r _ path; do
+    printf -- '-- %s\n' "${path##*/}"
+    head -c 8192 -- "$path"
+    printf '\n'
   done
+  # A whole-file byte cap cut the VM state, QMP and console evidence that explains a stop.
+  # Print the readiness and per-VM native evidence first, each field with its own tail cap.
+  section 'newest spooled broker incidents'
+  newest incidents | python3 -I -c "$incidents"
 
   # Each read is bounded on its own, so a hung daemon costs one section, not the rest.
   section 'Incus and broker journal'

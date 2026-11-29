@@ -34,7 +34,7 @@ enter_lane_run_temp "${LANE_ARGS[@]}"
 LOCAL_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"
 LEASE_PURPOSE=amnezia-acceptance
 # The enclosing runner keeps its fixed work deadline and 300-second TERM grace.
-# Capture (110+2 and 20+2 seconds) and cleanup (under 95 seconds) fit inside that grace.
+# Capture (110+2, 5+2, 20+2 and 5+2 seconds) and cleanup (under 95 seconds) fit inside that grace.
 install -d -m 0700 "$ROOT/.build/test-runs"
 OUTPUT="$(mktemp -d "$ROOT/.build/test-runs/amnezia.XXXXXX")"
 chmod 0700 "$OUTPUT"
@@ -59,7 +59,22 @@ diagnose_failure() {
   timeout --signal=TERM --kill-after=2 5 python3 \
     "$ROOT/config/profiles/amnezia/tests/e2e/failure-capture.py" validate "$OUTPUT/failure.tar" || rc=1
   capture_native_failure
+  publish_capture_summary "$rc"
   return "$rc"
+}
+# The private archive stays local; hosted runners vanish, so the check log carries the
+# capture outcome, its transport errors and the masked public summary of the archive.
+publish_capture_summary() {
+  local rc="$1"
+  install -m 0600 /dev/null "$OUTPUT/capture-summary"
+  if [ "$rc" != 0 ] || ! timeout --signal=TERM --kill-after=2 5 python3 \
+    "$ROOT/config/profiles/amnezia/tests/e2e/failure-capture.py" summary "$OUTPUT/failure.tar" \
+    >"$OUTPUT/capture-summary" 2>/dev/null; then
+    printf 'amnezia_capture_summary unavailable\n' >>"$OUTPUT/capture-summary"
+  fi
+  sed 's/^/amnezia_capture_result /' "$OUTPUT/capture-result"
+  tail -c 4096 "$OUTPUT/capture-transport.log" | sed 's/^/amnezia_capture_transport /'
+  cat "$OUTPUT/capture-summary"
 }
 # GUI failure evidence is optional: its absence never changes the capture result.
 capture_native_failure() {

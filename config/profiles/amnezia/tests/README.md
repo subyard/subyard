@@ -26,6 +26,10 @@ unless a page can show a client configuration or key or its controls could not b
 control roles with fixture-known labels only, and the saved-server count. A failure before
 that (the pre-launch settings refusal, a registration timeout, an update page seen while
 registering) leaves that archive empty, with its reason in the lane log.
+Any owner failure also leaves the private `failure.tar` there. Failed native probes are
+evidence, so `capture_exit_code` is nonzero only when the archive was lost or incomplete. The
+lane log carries `capture-result`, the capture transport errors and a public summary: probe
+exit codes, owner kernel fault lines and the VPN VM's boot ID and boot list, addresses masked.
 The `setup` diagnostic stops after the stock app installs its native server, before
 sharing clients. It keeps the ordinary 360-second installation completion gate;
 failures retain whether the stock app showed an error, its numeric code when the

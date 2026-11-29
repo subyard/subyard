@@ -1705,6 +1705,9 @@ later failure-state writes fail; an unavailable readiness outcome is explicit. B
 staging cleanup, the builder records its actual project/name in the existing incident spool.
 Its pending capture and immutable incident receipt survive in the image registry; an evidence
 or registry-receipt write failure preserves staging for retry.
+An agent wait for a builder or slot VM ends with `VM stopped during boot` once Incus reports the
+VM `STOPPED` for 30 seconds, the window a guest reboot served by a new QEMU process stays inside,
+instead of spending the whole boot budget; the incident keeps the VM's native evidence as usual.
 Manual refresh has no allocation lease and uses the reserved incident identity `slot-000`, with
 zero generation/epoch and no lease attribution; it never creates a pool slot. Builder incidents
 retain the producing yard source and identify `resource_kind=base_builder` in diagnostics.
