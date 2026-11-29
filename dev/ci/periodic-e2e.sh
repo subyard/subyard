@@ -216,14 +216,59 @@ controller_env() {
     PYTHONDONTWRITEBYTECODE=1 "$@"
 }
 
+sample_runner_margin() {
+  exec python3 -B -c '
+from pathlib import Path
+from select import select
+
+resources = ("cpu", "memory", "io")
+peak = {}
+available = float("inf")
+swap_used = 0
+while True:
+    mem = {key: int(value) for key, value, *_ in
+           map(str.split, Path("/proc/meminfo").read_text().splitlines())}
+    available = min(available, mem["MemAvailable:"])
+    swap_used = max(swap_used, mem["SwapTotal:"] - mem["SwapFree:"])
+    for resource in resources:
+        try:
+            lines = Path("/proc/pressure", resource).read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            kind, avg10, *_ = line.split()
+            key = (resource, kind)
+            peak[key] = max(peak.get(key, 0), float(avg10.split("=")[1]))
+    # No data is sent on stdin. Readiness means the writer closed the pipe.
+    if select([0], [], [], 10)[0]:
+        break
+
+summary = "Runner resource margin mem_total_kib={} min_mem_available_kib={} max_swap_used_kib={}".format(
+    mem["MemTotal:"], available, swap_used)
+for resource in resources:
+    for kind in ("some", "full"):
+        value = peak.get((resource, kind))
+        pct = "n/a" if value is None else f"{value:.2f}"
+        summary += f" max_psi_{resource}_{kind}_avg10_pct={pct}"
+print(f"{summary}\n::notice::{summary}")
+'
+}
+
 run_check() {
-  local status=0
+  local status=0 sampler_fd sampler_pid
   cd "$WORKSPACE"
-  if [ "${1:-}" = run_collector_selection ]; then
-    SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" "$@" </dev/null || status=$?
-  else
-    controller_env "$@" </dev/null 2>&1 | tee "$LOGS/check.log" || status=$?
-  fi
+  exec {sampler_fd}> >(sample_runner_margin)
+  sampler_pid=$!
+  # Close the sampler pipe for the check and all of its descendants.
+  (
+    if [ "${1:-}" = run_collector_selection ]; then
+      SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" "$@" </dev/null
+    else
+      controller_env "$@" </dev/null 2>&1 | tee "$LOGS/check.log"
+    fi
+  ) {sampler_fd}>&- || status=$?
+  exec {sampler_fd}>&-
+  wait "$sampler_pid" || true
   # The runner is gone afterwards, and only these events hold a refusal's or quarantine's reason.
   # Checks lease through either the service route or the yard route, with separate histories.
   [ "$status" = 0 ] || controller_env dev/agent-e2e.sh --logs --slot 1 -n 50 </dev/null \

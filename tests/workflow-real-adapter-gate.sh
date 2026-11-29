@@ -508,17 +508,43 @@ for group in default_plan.values():
 with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     bundle = Path(directory) / "bundle"
     bundle.touch()
+    proc = Path(directory) / "proc"
+    pressure = proc / "pressure"
+    pressure.mkdir(parents=True)
+    (proc / "meminfo").write_text(
+        "MemTotal: 16777216 kB\nMemAvailable: 1048576 kB\nSwapTotal: 2048 kB\nSwapFree: 1536 kB\n")
+    metrics = "Runner resource margin mem_total_kib=16777216 min_mem_available_kib=1048576 max_swap_used_kib=512"
+    psi = []
+    for resource, values in (("cpu", ("3.25", "0.00")), ("memory", ("1.50", "0.25")), ("io", ("2.75", "0.50"))):
+        lines = []
+        for kind, value in zip(("some", "full"), values):
+            lines.append(f"{kind} avg10={value} avg60=99.00 avg300=99.00 total=100\n")
+            psi.append((f"max_psi_{resource}_{kind}_avg10_pct", value))
+        (pressure / resource).write_text("".join(lines))
     wrapper = (root / "dev/ci/periodic-e2e.sh").read_text()
     wrapper = wrapper.replace("WORKSPACE=/srv/workspaces/Subyard/src", f"WORKSPACE={directory}")
+    wrapper = wrapper.replace("/proc/", f"{proc}/")
+    wrapper = wrapper.replace("\nrequire_runner\n", "\nkeep_diagnostics() { :; }\nrequire_runner\n")
     wrapper, count = re.subn(r"(?ms)^check_probes\(\) \{.*?^\}",
                             'check_probes() { BUNDLE="$2"; shift 2; run_check "$@"; }', wrapper)
     assert count == 1
-    for image in images:
-        assert subprocess.check_output(
-            ["bash", "-c", wrapper, "periodic-e2e.sh", "check", "fixture", str(bundle),
-             "--image", image, "printenv", "SUBYARD_E2E_LEASE_IMAGE"],
+    controller = """
+import os, sys
+assert not any(int(fd) > 2 and os.path.exists(f"/proc/self/fd/{fd}") for fd in os.listdir("/proc/self/fd"))
+print(os.environ["SUBYARD_E2E_LEASE_IMAGE"])
+sys.exit(int(sys.argv[1]))
+"""
+    for image, status in zip(images, (0, 23, 0)):
+        if status:
+            pressure.rename(proc / "pressure-disabled")
+        result = subprocess.run(
+            ["timeout", "-k", "1s", "5s", "bash", "-c", wrapper, "periodic-e2e.sh", "check", "fixture", str(bundle),
+             "--image", image, "python3", "-c", controller, str(status)],
             env=dict(os.environ, RUNNER_TEMP=directory, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted"),
-            text=True).strip() == image
+            text=True, capture_output=True)
+        assert result.returncode == status, result
+        summary = metrics + "".join(f" {key}={value if pressure.exists() else 'n/a'}" for key, value in psi)
+        assert result.stdout.splitlines() == [image, summary, f"::notice::{summary}"], result
 entries = {entry["id"]: entry["command"][2:] for group in default_plan.values() for entry in group["include"]}
 plan = {kind: {"include": [entry | {"command": entries[entry["id"]]} for entry in group["include"]]}
         for kind, group in default_plan.items()}
