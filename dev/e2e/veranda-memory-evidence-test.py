@@ -899,7 +899,7 @@ class EvidenceChecks(unittest.TestCase):
                 failure = None
                 with patch.dict(os.environ, XDG_DATA_HOME=temporary), patch.object(Path, 'read_bytes', read):
                     try: exec(actual, namespace)
-                    except (TimeoutError, AssertionError) as error: failure = error
+                    except (TimeoutError, AssertionError, driver.InconsistentNavigation) as error: failure = error
                 self.assertEqual(len(commands), 1)  # No resend, including text/persistence timeouts.
                 self.assertEqual(clock_reads, [True])
                 self.assertTrue(deadlines and all(end == 120 for end in deadlines))
@@ -914,6 +914,8 @@ class EvidenceChecks(unittest.TestCase):
                     if fault in ('wrong-text', 'incomplete-text', 'foreign-scope', 'duplicate-draft'):
                         self.assertIsInstance(failure, TimeoutError); self.assertEqual(clock[0], 120)
                         self.assertEqual(namespace['stage'], 'host-unicode-committed-entry' if fault in ('wrong-text', 'incomplete-text') else 'host-unicode-persisted-draft')
+                    elif fault in ('malformed-tree', 'unowned-editor', 'ambiguous-editor'):
+                        self.assertIsInstance(failure, driver.InconsistentNavigation)
                     else: self.assertIsInstance(failure, AssertionError)
                 if fault in ('wrong-text', 'incomplete-text'):
                     self.assertEqual(persisted, []); self.assertEqual(reads, [])
@@ -1355,7 +1357,7 @@ class EvidenceChecks(unittest.TestCase):
             if len(deadlines) > 1:
                 raise driver.IncompleteTree()
         def observe(items):
-            raise driver.AmbiguousNavigationName('Navigation row 0 has an empty name')
+            raise driver.InconsistentNavigation('Navigation row 0 has an empty name')
         with patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
                 patch.object(driver.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)):
             with self.assertRaisesRegex(TimeoutError, 'accessible_tree_unavailable'):
@@ -1626,7 +1628,7 @@ class EvidenceChecks(unittest.TestCase):
         self.assertFalse(driver.selected_scope(driver.navigation_context(items,7,atspi),'owner / default'))
         self.assertEqual(nav.child_reads,2)  # Selection reuses the validated rows, not a second fetch.
         rows[1].states.remove('selected')
-        with self.assertRaises(AssertionError):driver.navigation_context(items,7,atspi)
+        with self.assertRaises(driver.InconsistentNavigation):driver.navigation_context(items,7,atspi)
         rows[1].states.add('selected')
         rows[1].states.remove('selected');rows[0].states.add('selected');heading.name='owner / default'
         self.assertTrue(driver.selected_scope(driver.navigation_context(items,7,atspi),'owner / default'))
@@ -1661,12 +1663,13 @@ class EvidenceChecks(unittest.TestCase):
             with self.subTest(project_activation=fault):
                 if fault=='valid':namespace['harness']()('owner / default','test')
                 else:
-                    with self.assertRaises(AssertionError):namespace['harness']()('owner / default','test')
+                    error = driver.InconsistentNavigation if fault in ('multiple-focus', 'foreign', 'hidden', 'stale-scope') else AssertionError
+                    with self.assertRaises(error):namespace['harness']()('owner / default','test')
                 self.assertEqual(commands,[('-k','space')] if fault=='valid' else [])
         heading.name='wrong context'
-        self.assertFalse(driver.selected_scope(driver.navigation_context(items,7,atspi),'owner / default'))
+        with self.assertRaises(driver.InconsistentNavigation):driver.navigation_context(items,7,atspi)
         rows[1].states.add('selected')
-        with self.assertRaises(AssertionError):driver.navigation_context(items,7,atspi)
+        with self.assertRaises(driver.InconsistentNavigation):driver.navigation_context(items,7,atspi)
 
         ui_tab=next(node for node in ast.walk(ast.parse((ROOT/'veranda/desktop/wayland-input.py').read_text()))
                     if isinstance(node,ast.FunctionDef) and node.name=='tab')
@@ -1702,7 +1705,8 @@ class EvidenceChecks(unittest.TestCase):
             with self.subTest(ui_tab=fault):
                 if fault=='valid':namespace['tab']('Yards','owner')
                 else:
-                    with self.assertRaises(AssertionError):namespace['tab']('Yards','owner')
+                    error = driver.InconsistentNavigation if fault in ('multiple-focus', 'foreign', 'hidden') else AssertionError
+                    with self.assertRaises(error):namespace['tab']('Yards','owner')
                 self.assertEqual(commands,['F6','Tab',('-k','space')] if fault=='valid' else ['F6','Tab'])
 
         for fault in ('valid','changed-selection','f6-stays','post-f6-reentry'):
@@ -1754,157 +1758,128 @@ class EvidenceChecks(unittest.TestCase):
             exec(compile(ast.Module(body=[host],type_ignores=[]),'actual-ui-host','exec'),namespace)
             namespace['host']();self.assertEqual(observed,[selected_host])
 
-    def test_navigation_recollects_incomplete_snapshot_before_another_key(self):
+    def test_navigation_recollects_each_inconsistency_without_an_extra_key(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'veranda/desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
         atspi = SimpleNamespace(Role=SimpleNamespace(LIST=31, LIST_ITEM=32, LABEL=29),
             StateType=SimpleNamespace(SHOWING='showing', FOCUSED='focused', DEFUNCT='defunct', SELECTED='selected'))
-        class Node:
-            def __init__(self, role, name='', states=('showing',)):
-                self.role, self.name, self.states = role, name, set(states)
-                self.parent, self.children = None, []
-            def get_role(self): return self.role
-            def get_name(self): return self.name
-            def get_process_id(self): return 7
-            def get_parent(self): return self.parent
-            def get_child_count(self): return len(self.children)
-            def get_child_at_index(self, index): return self.children[index]
-            def get_state_set(self): return SimpleNamespace(contains=lambda state: state in self.states)
-        for fault in ('null-row', 'null-label', 'nonmember-row', 'nonmember-label', 'empty-name', 'duplicate-name'):
-            reads, commands, diagnostics = [], [], {}
-            deadline = driver.time.monotonic() + 20
-            retries = 2 if fault.endswith('-name') else 1
-            def read(end):
-                self.assertEqual(end, deadline)
-                self.assertEqual(commands, [] if not reads else ['Home'])
-                reads.append(True)
-                nav = Node(31, 'Owner hosts and yards'); items = [nav]
-                for index, name in enumerate(('Local owner', 'Remote owner')):
-                    row = Node(32, states=('showing', 'focused') if index == (1 if len(reads) == 1 else 0) else ('showing',))
-                    label = Node(29, name); row.parent = nav; label.parent = row
-                    row.children = [label]; nav.children.append(row); items.extend((row, label))
-                if 2 <= len(reads) < 2 + retries:
-                    row = nav.children[0]; label = row.children[0]
-                    if fault == 'null-row': nav.children[0] = None
-                    elif fault == 'null-label': row.children[0] = None
-                    elif fault == 'nonmember-row': items.remove(row)
-                    elif fault == 'nonmember-label': items.remove(label)
-                    else: label.name = '' if fault == 'empty-name' else 'Remote owner'
-                return items
-            def send(key):
-                self.assertEqual(len(reads), 1)
-                commands.append(key)
-            with self.subTest(fault=fault), patch.object(driver.time, 'sleep'):
-                driver.navigate_owner(lambda: driver.coherent_observation(read,
-                    lambda items: driver.navigation_snapshot(items, 7, atspi), deadline,
-                    diagnostics, RuntimeError, 'navigation'), send, 'Local owner')
-            self.assertEqual((len(reads), commands, diagnostics), (2 + retries, ['Home'], {'incomplete_tree_retries': retries}))
 
-    def test_navigation_missing_relationship_expires_supplied_deadline_without_input(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'veranda/desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LIST=31, LIST_ITEM=32, LABEL=29),
-            StateType=SimpleNamespace(SHOWING='showing', DEFUNCT='defunct'))
-        nav = SimpleNamespace(get_role=lambda: 31, get_name=lambda: 'Owner hosts and yards',
-            get_process_id=lambda: 7, get_state_set=lambda: SimpleNamespace(contains=lambda state: state == 'showing'),
-            get_child_count=lambda: 1, get_child_at_index=lambda index: None)
-        now, deadlines, commands, diagnostics = [0.0], [], [], {}
-        def read(end): deadlines.append(end); return [nav]
-        with patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
-                patch.object(driver.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)):
-            with self.assertRaisesRegex(TimeoutError, 'accessible_tree_unavailable'):
-                driver.navigate_owner(lambda: driver.coherent_observation(read,
-                    lambda items: driver.navigation_snapshot(items, 7, atspi), .12,
-                    diagnostics, RuntimeError, 'navigation'), commands.append, 'Local owner')
-        self.assertEqual(deadlines, [.12, .12, .12])
-        self.assertEqual(now[0], .12)
-        self.assertEqual(commands, [])
-        self.assertEqual(diagnostics, {'incomplete_tree_retries': 3})
-
-    def test_navigation_snapshot_rejects_unowned_or_ambiguous_lists_before_input(self):
-        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'veranda/desktop/wayland-input.py')
-        driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
-        atspi = SimpleNamespace(Role=SimpleNamespace(LIST=31, LIST_ITEM=32, LABEL=29),
-                                StateType=SimpleNamespace(SHOWING='showing', FOCUSED='focused', DEFUNCT='defunct', SELECTED='selected'))
         class Node:
-            def __init__(self, role, name='', states=('showing',)):
-                self.role, self.name, self.states, self.pid = role, name, set(states), 7
-                self.parent, self.children = None, []
+            def __init__(self, role, name='', parent=None):
+                self.role, self.name, self.parent = role, name, parent
+                self.pid, self.states, self.children = 7, {'showing'}, []
+
             def get_role(self): return self.role
             def get_name(self): return self.name
             def get_process_id(self): return self.pid
             def get_parent(self): return self.parent
             def get_child_count(self): return len(self.children)
             def get_child_at_index(self, index): return self.children[index]
-            def get_state_set(self): return SimpleNamespace(contains=lambda state: state in self.states)
-        for fault in ('valid', 'list-role', 'list-name', 'list-pid', 'row-pid', 'label-pid', 'row-role', 'label-role',
-                      'foreign-nonmember-row', 'wrong-role-nonmember-row', 'hidden-nonmember-row',
-                      'defunct-nonmember-row', 'row-parent',
-                      'label-parent', 'hidden', 'defunct', 'duplicate-list', 'duplicate-row', 'empty-name', 'multiple-focus',
-                      'foreign-focus', 'hidden-focus', 'defunct-focus'):
-            nav = Node(31, 'Owner hosts and yards'); row = Node(32, states=('showing', 'focused'))
-            label = Node(29, 'Local owner'); nav.children = [row]; row.parent = nav
-            row.children = [label]; label.parent = row; items = [nav, row, label]
-            if fault == 'list-role': nav.role = 39
-            elif fault == 'list-name': nav.name = 'Other list'
-            elif fault == 'list-pid': nav.pid = 8
-            elif fault == 'row-pid': row.pid = 8
-            elif fault == 'label-pid': label.pid = 8
-            elif fault == 'row-role': row.role = 39
-            elif fault == 'label-role': label.role = 39
-            elif fault.endswith('-nonmember-row'):
-                items.remove(row)
-                if fault == 'foreign-nonmember-row': row.pid = 8
-                elif fault == 'wrong-role-nonmember-row': row.role = 39
-                elif fault == 'hidden-nonmember-row': row.states.remove('showing')
-                else: row.states.add('defunct')
-            elif fault == 'row-parent': row.parent = Node(31)
-            elif fault == 'label-parent': label.parent = nav
-            elif fault == 'hidden': row.states.discard('showing')
-            elif fault == 'defunct': row.states.add('defunct')
-            elif fault == 'duplicate-list': items.append(Node(31, nav.name))
-            elif fault == 'duplicate-row': nav.children.append(row)
-            elif fault == 'empty-name': label.name = ''
-            elif fault == 'multiple-focus': label.states.add('focused')
-            elif fault.endswith('-focus'):
-                row.states.remove('focused')
-                focus=Node(43,'Refresh',states=('showing','focused'))
-                if fault=='foreign-focus':focus.pid=8
-                elif fault=='hidden-focus':focus.states.remove('showing')
-                else:focus.states.add('defunct')
-                items.append(focus)
-            commands = []
-            with self.subTest(fault=fault):
-                if fault == 'valid':
-                    self.assertEqual(driver.navigation_snapshot(items, 7, atspi)['focused'], 0)
-                elif fault in ('empty-name', 'duplicate-row'):
-                    now, reads, diagnostics = [0.0], [], {}
-                    def read(end):
-                        reads.append(end)
-                        return items
-                    message = ('Navigation row 0 has an empty name' if fault == 'empty-name'
-                               else 'Navigation row 1 has the same name as row 0')
-                    with patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
-                            patch.object(driver.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0] + seconds)):
-                        with self.assertRaises(driver.AmbiguousNavigationName) as caught:
-                            driver.navigate_owner(lambda: driver.coherent_observation(read,
-                                lambda items: driver.navigation_snapshot(items, 7, atspi), .12,
-                                diagnostics, RuntimeError, 'navigation'), commands.append, 'Local owner')
-                    self.assertEqual(str(caught.exception), message)
-                    self.assertEqual(reads, [.12, .12, .12])
-                    self.assertEqual(now[0], .12)
-                    self.assertEqual(diagnostics, {'incomplete_tree_retries': 3})
-                    self.assertEqual(commands, [])
-                else:
-                    reads, diagnostics = [], {}
-                    def read(end): reads.append(end); return items
-                    with self.assertRaises(AssertionError):
-                        driver.navigate_owner(lambda: driver.coherent_observation(read,
-                            lambda items: driver.navigation_snapshot(items, 7, atspi), driver.time.monotonic() + 20,
-                            diagnostics, RuntimeError, 'navigation'), commands.append, 'Local owner')
-                    self.assertEqual(len(reads), 1)
-                    self.assertEqual(diagnostics, {})
-                    self.assertEqual(commands, [])
+            def get_state_set(self): return SimpleNamespace(contains=self.states.__contains__)
+
+        def snapshot(focused):
+            nav = Node(31, 'Owner hosts and yards')
+            row, remote = Node(32, parent=nav), Node(32, parent=nav)
+            label = Node(29, 'Local', row)
+            remote_label = Node(29, 'Remote', remote)
+            nav.children = [row, remote]
+            row.children, remote.children = [label], [remote_label]
+            nav.children[focused].states.update(('focused', 'selected'))
+            panel = Node(39)
+            heading = Node(29, nav.children[focused].children[0].name, panel)
+            control = Node(43, parent=panel)
+            items = [nav, row, remote, label, remote_label, panel, heading, control]
+            problems = {
+                'list missing': (lambda: items.remove(nav), 'snapshot has 0 matching lists, expected 1'),
+                'list name': (lambda: setattr(nav, 'name', ''), 'snapshot has 0 matching lists, expected 1'),
+                'list role': (lambda: setattr(nav, 'role', 39), 'snapshot has 0 matching lists, expected 1'),
+                'list duplicate': (lambda: items.append(Node(31, nav.name)), 'snapshot has 2 matching lists, expected 1'),
+                'list PID': (lambda: setattr(nav, 'pid', 8), 'list has a foreign PID'),
+                'list hidden': (lambda: nav.states.clear(), 'list is not showing'),
+                'list defunct': (lambda: nav.states.add('defunct'), 'list is defunct'),
+                'list empty': (nav.children.clear, 'list has 0 rows, expected 1–64'),
+                'list oversized': (lambda: nav.children.extend([row] * 63), 'list has 65 rows, expected 1–64'),
+                'row missing': (lambda: nav.children.__setitem__(0, None), 'row 0 is missing'),
+                'row outside': (lambda: items.remove(row), 'row 0 is outside the owned snapshot'),
+                'row PID': (lambda: setattr(row, 'pid', 8), 'row 0 has a foreign PID'),
+                'row role': (lambda: setattr(row, 'role', 39), 'row 0 has the wrong role'),
+                'row hidden': (lambda: row.states.discard('showing'), 'row 0 is not showing'),
+                'row defunct': (lambda: row.states.add('defunct'), 'row 0 is defunct'),
+                'row parent': (lambda: setattr(row, 'parent', panel), 'row 0 has the wrong list parent'),
+                'row childless': (row.children.clear, 'row 0 has 0 children, expected 1'),
+                'row too many children': (lambda: row.children.append(label), 'row 0 has 2 children, expected 1'),
+                'label missing': (lambda: row.children.__setitem__(0, None), 'row 0 label is missing'),
+                'label outside': (lambda: items.remove(label), 'row 0 label is outside the owned snapshot'),
+                'label PID': (lambda: setattr(label, 'pid', 8), 'row 0 label has a foreign PID'),
+                'label role': (lambda: setattr(label, 'role', 39), 'row 0 label has the wrong role'),
+                'label hidden': (lambda: label.states.clear(), 'row 0 label is not showing'),
+                'label defunct': (lambda: label.states.add('defunct'), 'row 0 label is defunct'),
+                'label parent': (lambda: setattr(label, 'parent', panel), 'row 0 label has the wrong row parent'),
+                'name empty': (lambda: setattr(label, 'name', ''), 'row 0 has an empty name'),
+                'name duplicate': (lambda: setattr(remote_label, 'name', 'Local'), 'row 1 has the same name as row 0'),
+                'multiple focused': (lambda: control.states.add('focused'), 'snapshot has 2 focused nodes, expected at most 1'),
+                'no selection': (lambda: row.states.discard('selected'), 'snapshot has selected row indices [], expected exactly one'),
+                'multiple selected': (lambda: remote.states.add('selected'), 'snapshot has selected row indices [0, 1], expected exactly one'),
+                'heading missing': (lambda: items.remove(heading), 'row 0 has 0 matching workspace headings, expected 1'),
+                'heading empty': (lambda: setattr(heading, 'name', ''), 'row 0 has 0 matching workspace headings, expected 1'),
+                'heading role': (lambda: setattr(heading, 'role', 39), 'row 0 has 0 matching workspace headings, expected 1'),
+                'heading PID': (lambda: setattr(heading, 'pid', 8), 'row 0 has 0 matching workspace headings, expected 1'),
+                'heading hidden': (lambda: heading.states.clear(), 'row 0 has 0 matching workspace headings, expected 1'),
+                'heading defunct': (lambda: heading.states.add('defunct'), 'row 0 has 0 matching workspace headings, expected 1'),
+                'heading parent missing': (lambda: items.remove(panel), 'row 0 has 0 matching workspace headings, expected 1'),
+                'heading parent PID': (lambda: setattr(panel, 'pid', 8), 'row 0 has 0 matching workspace headings, expected 1'),
+                'heading in navigation': (lambda: setattr(heading, 'parent', row), 'row 0 has 0 matching workspace headings, expected 1'),
+                'heading duplicate': (lambda: items.append(Node(29, heading.name, panel)),
+                                      'row 0 has 2 matching workspace headings, expected 1'),
+            }
+
+            def focus_control(pid, states):
+                row.states.discard('focused')
+                control.pid, control.states = pid, states | {'focused'}
+
+            for kind, pid, states, detail in (
+                ('PID', 8, {'showing'}, 'has a foreign PID'),
+                ('hidden', 7, set(), 'is not showing'),
+                ('defunct', 7, {'showing', 'defunct'}, 'is defunct'),
+            ):
+                problems[f'focused node {kind}'] = (
+                    lambda pid=pid, states=states: focus_control(pid, states), f'focused node {detail}')
+            return items, problems
+
+        deadline = .12
+        for fault, (_, expected_detail) in snapshot(0)[1].items():
+            for persistent in (False, True):
+                clock, reads, keys, diagnostics = [0.0], [], [], {}
+
+                def read(end):
+                    self.assertEqual(end, deadline)
+                    self.assertEqual(keys, ['Home'] if reads else [])
+                    items, problems = snapshot(0 if reads else 1)
+                    if reads and (persistent or len(reads) < 3):
+                        problems[fault][0]()
+                    reads.append(end)
+                    return items
+
+                def navigate():
+                    driver.navigate_owner(lambda: driver.coherent_observation(
+                        read, lambda items: driver.navigation_context(items, 7, atspi),
+                        deadline, diagnostics, RuntimeError, 'navigation'), keys.append, 'Local')
+
+                with self.subTest(fault=fault, persistent=persistent), \
+                        patch.object(driver.time, 'monotonic', side_effect=lambda: clock[0]), \
+                        patch.object(driver.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+                    if persistent:
+                        with self.assertRaises(driver.InconsistentNavigation) as caught:
+                            navigate()
+                        self.assertEqual(str(caught.exception), 'Navigation ' + expected_detail)
+                        self.assertEqual(clock[0], deadline)
+                    else:
+                        navigate()
+                        self.assertLess(clock[0], deadline)
+                    self.assertEqual(reads, [deadline] * 4)
+                    self.assertEqual(keys, ['Home'])
+                    self.assertEqual(diagnostics, {'incomplete_tree_retries': 3 if persistent else 2})
 
     def test_owner_focus_mode_is_one_local_lifetime(self):
         spec = importlib.util.spec_from_file_location('gtk_short', ROOT / 'veranda/desktop/wayland-short.py')
@@ -2774,7 +2749,7 @@ class EvidenceChecks(unittest.TestCase):
                         else:
                             self.assertEqual(calls, ['names', 'names', 'names', 'scope'])
                     else:
-                        with self.assertRaises(TimeoutError if fault == 'wrong-scope' else AssertionError):
+                        with self.assertRaises(TimeoutError if fault == 'wrong-scope' else driver.InconsistentNavigation):
                             exec(actual, namespace)
                         self.assertFalse(result)
                     self.assertEqual(commands, [])
@@ -3237,17 +3212,21 @@ class EvidenceChecks(unittest.TestCase):
         actual = ast.fix_missing_locations(ast.Module(body=[ast.Try(
             body=[ast.Expr(value=ast.Call(func=ast.Name(id='own_outer', ctx=ast.Load()), args=[], keywords=[]))],
             handlers=[handler], orelse=[], finalbody=[])], type_ignores=[]))
-        for deeper_foreign in (False, True):
-            with self.subTest(deeper_foreign=deeper_foreign):
+        for failure in ('focus', 'structure', 'foreign'):
+            with self.subTest(failure=failure):
                 result = {'original_exit_code': 1}; collectors = []
-                namespace = dict(vars(driver), result=result, stage='synthetic-stage', deeper_foreign=deeper_foreign, ime_observation=None,
+                detail = 'Navigation row 0 has the wrong list parent'
+                owned_error = (driver.InconsistentNavigation(detail) if failure == 'structure'
+                               else AssertionError('focus_target_unavailable'))
+                namespace = dict(vars(driver), result=result, stage='synthetic-stage', deeper_foreign=failure == 'foreign',
+                                 ime_observation=None, owned_error=owned_error,
                                  retain_failure_diagnostics=lambda value, collect: collectors.append(collect))
                 private = 'PRIVATE_TRACE_MARKER'
                 exec(compile("def foreign_private_frame():\n    raise RuntimeError('" + private + "')\n",
                              '/private/' + private, 'exec'), namespace)
                 source = ("def own_outer():\n    own_inner()\n"
                           "def own_inner():\n    if deeper_foreign:\n        foreign_private_frame()\n"
-                          "    else:\n        raise AssertionError('focus_target_unavailable')\n")
+                          "    else:\n        raise owned_error\n")
                 exec(compile(source, driver.__file__, 'exec'), namespace)
                 with patch.object(driver.subprocess, 'run') as rpc, \
                         patch.object(driver.subprocess, 'check_output') as read, \
@@ -3256,12 +3235,15 @@ class EvidenceChecks(unittest.TestCase):
                     rpc.assert_not_called(); read.assert_not_called(); capture.assert_not_called()
                 self.assertEqual(result['original_exit_code'], 1)
                 self.assertEqual(result['failure_stage'], 'synthetic-stage')
-                self.assertEqual(result['failure_type'], 'RuntimeError' if deeper_foreign else 'AssertionError')
-                if deeper_foreign:
+                self.assertEqual(result['failure_type'], 'RuntimeError' if failure == 'foreign' else type(owned_error).__name__)
+                if failure == 'foreign':
                     self.assertNotIn('failure_reason', result)
+                elif failure == 'structure':
+                    self.assertEqual(result['failure_reason'], 'inconsistent_navigation_snapshot')
+                    self.assertEqual(result['failure_detail'], detail)
                 else:
                     self.assertEqual(result['failure_reason'], 'focus_target_unavailable')
-                self.assertEqual(result['failure_source_frame'], {'function': 'own_inner', 'line': 5 if deeper_foreign else 7})
+                self.assertEqual(result['failure_source_frame'], {'function': 'own_inner', 'line': 5 if failure == 'foreign' else 7})
                 self.assertEqual(len(collectors), 1)  # Existing diagnostic callback remains deferred.
                 self.assertNotIn(private, json.dumps(result))
                 self.assertNotIn(driver.__file__, json.dumps(result))
