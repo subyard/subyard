@@ -130,7 +130,12 @@ case "${1:-} ${2:-} ${3:-}" in
     case " $* " in *' --vm '*) : > "$MOCK_INSTANCE_FILE.fresh" ;; esac ;;
   'profile get default') ;;
   'config device list')
-    tr ' ' '\n' <<<"$MOCK_INCUS_DEVICES"
+    # A device this run removed and did not re-add is gone.
+    if [ -s "$MOCK_INSTANCE_FILE.removed" ]; then
+      tr ' ' '\n' <<<"$MOCK_INCUS_DEVICES" | grep -Fvx -f "$MOCK_INSTANCE_FILE.removed" || :
+    else
+      tr ' ' '\n' <<<"$MOCK_INCUS_DEVICES"
+    fi
     ;;
   'config device get')
     case "${5:-}:${6:-}" in
@@ -140,7 +145,12 @@ case "${1:-} ${2:-} ${3:-}" in
       subyard-docker-apparmor:readonly) printf 'true\n' ;;
     esac
     ;;
-  'config device add' | 'config device remove') ;;
+  'config device remove') printf '%s\n' "$5" >> "$MOCK_INSTANCE_FILE.removed" ;;
+  'config device add')
+    if [ -f "$MOCK_INSTANCE_FILE.removed" ]; then
+      grep -Fvx -- "$5" "$MOCK_INSTANCE_FILE.removed" > "$MOCK_INSTANCE_FILE.removed.next" || :
+      mv -- "$MOCK_INSTANCE_FILE.removed.next" "$MOCK_INSTANCE_FILE.removed"
+    fi ;;
   'config get yard')
     [ "${4:-}" != security.nesting ] || printf 'true\n'
     if [ "${4:-}" = volatile.uuid ]; then
@@ -214,6 +224,7 @@ run_create() {
   local rc=0
   : > "$MOCK_INCUS_LOG"
   : > "$MOCK_CAPTURE_FILE"
+  : > "$MOCK_INSTANCE_FILE.removed"
   bash "$ROOT/scripts/03-create-subyard.sh" --yes >"$TMP/output" 2>&1 || rc=$?
   if [ -s "$MOCK_CAPTURE_FILE" ]; then
     [ ! -e "$(cat "$MOCK_CAPTURE_FILE")" ] || fail 'private image metadata capture survived the operation'
@@ -240,9 +251,9 @@ MOCK_POWER_STATE=RUNNING MOCK_INCUS_DEVICES=subyard-docker-apparmor run_create
 [ ! -e "$mask_file" ] || fail 'ordinary host created a mask file for a converged yard'
 # A file source on an ordinary host is drift back to /dev/null.
 MOCK_MASK_SOURCE="$mask_file" MOCK_INCUS_DEVICES=subyard-docker-apparmor run_create
-# The mock keeps listing the removed device, so the replacement add is not logged here.
 grep -Fxq 'config device remove yard subyard-docker-apparmor --project subyard' "$MOCK_INCUS_LOG" \
-  || fail 'ordinary host kept a file-backed mask'
+  && grep -Fxq "$(mask_add /dev/null)" "$MOCK_INCUS_LOG" \
+  || fail 'ordinary host did not replace a file-backed mask with /dev/null'
 
 # A host inside a user namespace binds an empty regular file instead, and keeps that converged.
 SUBYARD_PROC_ROOT="$TMP/proc-namespaced"
@@ -256,7 +267,8 @@ MOCK_POWER_STATE=RUNNING MOCK_MASK_SOURCE="$mask_file" MOCK_INCUS_DEVICES=subyar
   || fail 'user-namespaced host replaced its converged file mask'
 MOCK_INCUS_DEVICES=subyard-docker-apparmor run_create
 grep -Fxq 'config device remove yard subyard-docker-apparmor --project subyard' "$MOCK_INCUS_LOG" \
-  || fail 'user-namespaced host kept an unusable /dev/null mask'
+  && grep -Fxq "$(mask_add "$mask_file")" "$MOCK_INCUS_LOG" \
+  || fail 'user-namespaced host did not replace an unusable /dev/null mask with the file'
 printf 'foreign\n' > "$mask_file"
 if MOCK_INCUS_DEVICES='' run_create; then fail 'non-empty mask file was accepted'; fi
 grep -Fq 'invalid Docker AppArmor mask source' "$TMP/output" || fail 'missing invalid mask source diagnostic'

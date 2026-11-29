@@ -2114,6 +2114,22 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 		t.Fatal(err)
 	}
 	assertStageConverged(t, runtime, false, "missing mask file")
+	empty := filepath.Join(deviceRoot, "empty")
+	testkit.WriteFile(t, empty, nil, 0644)
+	if err := os.Symlink(empty, maskFile); err != nil {
+		t.Fatal(err)
+	}
+	assertStageConverged(t, runtime, false, "symlink at the mask path")
+	if err := os.Remove(maskFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(maskFile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	assertStageConverged(t, runtime, false, "directory at the mask path")
+	if err := os.Remove(maskFile); err != nil {
+		t.Fatal(err)
+	}
 	incus.Reconcile.Instance.LocalDevices["subyard-docker-apparmor"]["source"] = "/dev/null"
 	assertStageConverged(t, runtime, false, "device-node mask on a user-namespaced host")
 	writeUIDMap(t, runtime.ProcRoot, identityUIDMap)

@@ -175,6 +175,18 @@ func TestAppArmorApplyRechecksBeforePowerMutation(t *testing.T) {
 	}
 }
 
+// An unreadable user namespace map leaves the mask source unknown: an error, never a guess.
+func TestAppArmorMaskSourceNeedsReadableUserNamespaceMap(t *testing.T) {
+	runtime, _ := appArmorRuntime(t, "INCUS_SECURITY_APPARMOR=false", true)
+	if err := os.Remove(filepath.Join(runtime.ProcRoot, "self", "uid_map")); err != nil {
+		t.Fatal(err)
+	}
+	converged, err := runtime.CheckStage(context.Background(), ports.ReconcileStageInstance)
+	if converged || err == nil || !strings.Contains(err.Error(), "read the host user namespace map") {
+		t.Fatalf("unreadable map: converged=%v err=%v", converged, err)
+	}
+}
+
 func TestAppArmorVMDoesNotProbe(t *testing.T) {
 	for _, mask := range []bool{false, true} {
 		runtime, incus := appArmorRuntime(t, "", mask)
