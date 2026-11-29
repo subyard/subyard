@@ -42,7 +42,7 @@ jobs:
             copy=${pair%%:*}
             source=${pair#*:}
             raw_file="$RUNNER_TEMP/herdr-mod-copy-download"
-            status=$(curl --silent --show-error --retry 2 --max-time 30 \
+            status=$(curl --location --silent --show-error --retry 2 --max-time 30 \
               --output "$raw_file" --write-out '%{http_code}' "$raw_url/$source")
             case "$status" in
               200) upstream_hash=$(sha256sum < "$raw_file") ;;
@@ -70,7 +70,13 @@ jobs:
               printf '\nSee `%s/SOURCE.md` for the copy and provenance update instructions.\n' "$copies"
             } > "$body"
           fi
+      - name: Record comparison failure for the issue
+        if: failure()
+        run: |
+          printf 'The Grouped Spaces copy check failed: %s/%s/actions/runs/%s\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >"$RUNNER_TEMP/herdr-mod-copy-issue.md"
       - name: Reconcile the copy drift issue
+        if: success() || failure()
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

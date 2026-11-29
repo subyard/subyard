@@ -40,10 +40,6 @@ Each job builds its own runtime. The Go and shell jobs use `./tests/run.sh --go`
 checks before its build and runs the full profile suites including the installer prerequisite.
 Local and Release verification use the full `make verify` entrypoint.
 
-`herdr-mod-copy-check.yml` compares the Herdr Grouped Spaces contract fixtures on Subyard's
-default branch with the mod's `master` every Monday at 05:37 UTC and on manual dispatch.
-It opens or updates a drift issue when the SHA-256 hashes differ and closes it when the copies match.
-
 ## Veranda and dependency audits
 
 `make verify-veranda` runs client formatting, Clippy with
@@ -55,6 +51,10 @@ dispatch. The macOS run (`veranda-macos.yml`) is scheduled daily, runs on releas
 manual dispatch, and is not a merge gate, because hosted macOS arm64 capacity is scarce.
 The GTK desktop job runs the same format/Clippy checks for `veranda/desktop/Cargo.toml`;
 local desktop compilation also requires `libgtk-4-dev`.
+
+`herdr-mod-copy-check.yml` compares the Herdr Grouped Spaces contract fixtures on Subyard's
+default branch with the mod's `master` every Monday at 05:37 UTC and on manual dispatch.
+It opens or updates a drift issue when the SHA-256 hashes differ and closes it when the copies match.
 
 Dependency audits use current vulnerability databases separately from `make lint`/`make verify`.
 `dependency-audit.yml` runs daily at 04:47 UTC, on manual dispatch, and on pushes changing
