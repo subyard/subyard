@@ -1646,7 +1646,7 @@ Local incident collection has a five-second budget with one-second native probes
 the failed VM state, one guest console log read after lifecycle completion and QMP logs,
 without a responsive guest agent. Console output can retain kernel suspend or panic evidence. Project and bounded
 service journal observations follow. Empty responses, probe failures and exhausted budgets are recorded as missing measurements;
-the existing artifact redaction and size limits apply. QMP sections retain the latest 64 KiB after
+the existing artifact redaction and size limits apply. QMP and console sections retain the latest 64 KiB after
 redacting the complete log, with an explicit truncation marker; other sections retain their existing
 limits. Force-stop events link the fresh incident
 and report the graceful command and forced-stop durations when available.

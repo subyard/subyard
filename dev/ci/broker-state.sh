@@ -18,6 +18,11 @@ import re
 import sys
 
 FIELD = 6144
+# The broker writes incidents up to 2 MiB (maxIncidentBytes in events.go). Twelve incidents at
+# this budget, the events and the journals stay well inside the final 1 MiB tail cut, so the
+# leading state sections are never dropped.
+INCIDENT_FILE = 2 << 20
+INCIDENT = 40 << 10
 # Native readiness, then each VM's stop evidence, then everything else in name order.
 ORDER = ("readiness", "resource", "builder_incident", "failure_reason")
 VM = ("state", "info_log", "qmp_log", "console_log", "instance", "allocation_verified",
@@ -46,7 +51,9 @@ for line in sys.stdin:
     raw = b""
     try:
         with open(path, "rb") as stream:
-            raw = stream.read(1 << 20)
+            raw = stream.read(INCIDENT_FILE + 1)
+        if len(raw) > INCIDENT_FILE:
+            raise ValueError("incident exceeds the broker size limit")
         record = json.loads(raw)
         if not isinstance(record, dict):
             raise ValueError("incident is not an object")
@@ -55,11 +62,21 @@ for line in sys.stdin:
         print(raw[:8192].decode("utf-8", "replace"))
         continue
     diagnostics = record.pop("diagnostics", None)
-    print(json.dumps(record, sort_keys=True))
+    header = json.dumps(record, sort_keys=True)
+    print(header[:FIELD])
     if isinstance(diagnostics, dict):
+        remaining, omitted = INCIDENT - min(len(header), FIELD), []
         for name in sorted(diagnostics, key=rank):
             value = diagnostics[name]
-            print("%s:\n%s" % (name, tail(value if isinstance(value, str) else json.dumps(value))))
+            text = "%s:\n%s" % (name, tail(value if isinstance(value, str) else json.dumps(value)))
+            size = len(text.encode("utf-8", "surrogateescape")) + 1
+            if size > remaining:
+                omitted.append(name)
+                continue
+            remaining -= size
+            print(text)
+        if omitted:
+            print("[incident budget reached; omitted fields: %s]" % ", ".join(omitted))
 PY
 )"
 

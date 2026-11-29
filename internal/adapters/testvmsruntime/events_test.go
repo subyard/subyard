@@ -682,9 +682,11 @@ func TestEventRecorderKeepsRecentQMPRecordsAfterFullRedaction(t *testing.T) {
 		t.Fatal("fixture must cross the raw tail boundary inside a private key")
 	}
 	diagnostics := map[string]string{"vm_1_qmp_log": qmp, "vm_2_qmp_log": qmp}
-	for _, section := range []string{"project", "service_journal", "vm_1_info_log", "vm_2_info_log", "vm_1_console_log", "vm_2_console_log"} {
+	for _, section := range []string{"project", "service_journal", "vm_1_info_log", "vm_2_info_log"} {
 		diagnostics[section] = ordinary
 	}
+	console := strings.Repeat("early firmware line\n", 20000) + "latest console line\n"
+	diagnostics["vm_1_console_log"], diagnostics["vm_2_console_log"] = console, console
 	incident, err := recorder.SaveIncident(slot, errors.New("stop timeout"), diagnostics)
 	if err != nil {
 		t.Fatal(err)
@@ -715,8 +717,16 @@ func TestEventRecorderKeepsRecentQMPRecordsAfterFullRedaction(t *testing.T) {
 				t.Fatalf("recent bounded QMP evidence missing in %s", section)
 			}
 		}
+		for _, section := range []string{"vm_1_console_log", "vm_2_console_log"} {
+			value := artifact.Diagnostics[section]
+			if len(value) > 64<<10 || !strings.HasPrefix(value, "[earlier log omitted]\n") ||
+				!strings.HasSuffix(value, "latest console line\n") {
+				t.Fatalf("newest console evidence missing in %s", section)
+			}
+		}
 		for section := range diagnostics {
-			if !strings.HasSuffix(section, "_qmp_log") && artifact.Diagnostics[section] != ordinary[:256<<10] {
+			if !strings.HasSuffix(section, "_qmp_log") && !strings.HasSuffix(section, "_console_log") &&
+				artifact.Diagnostics[section] != ordinary[:256<<10] {
 				t.Fatalf("ordinary section retention changed: %s", section)
 			}
 		}

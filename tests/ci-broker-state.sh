@@ -82,6 +82,31 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
     # Each field keeps its own newest bytes, so one large field cannot hide another.
     assert incident.count("bytes omitted]") == 2 and len(incident) < 20000, len(incident)
 
+    # The broker writes incidents up to 2 MiB; a full spool of large ones keeps the leading sections.
+    for index in range(12):
+        large = {"incident_id": f"large-{index}", "diagnostics": {
+            "readiness": "large-readiness", "vm_1_state": "STOPPED",
+            "service_journal": "j" * (1536 << 10) + "\nnewest-journal-line",
+            **{f"zz_field_{field:02d}": "f" * 8000 for field in range(10)}}}
+        path = state / f"spool/incidents/large-{index:02d}.json"
+        path.write_text(json.dumps(large))
+        os.utime(path, (2000 + index, 2000 + index))
+        assert 1 << 20 < path.stat().st_size < 2 << 20
+    oversized = state / "spool/incidents/oversized.json"
+    oversized.write_text(json.dumps({"incident_id": "oversized", "diagnostics": {"x": "o" * (2 << 20)}}))
+    os.utime(oversized, (3000, 3000))
+    result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result
+    out = result.stdout
+    for expected in ("state directory: ", "leases.json slots:", '"lease.acquire"', "-- large-11.json",
+                     '"incident_id": "large-11"', "vm_1_state:\nSTOPPED", "newest-journal-line",
+                     "[incident budget reached; omitted fields: zz_field_",
+                     "unparsed incident (ValueError):\n{\"incident_id\": \"oversized\""):
+        assert expected in out, (expected, out[:2000])
+    assert "[earlier output omitted]" not in out and len(out) < 1 << 20, len(out)
+    large = out[out.index("-- large-11.json"):out.index("-- oversized.json")]
+    assert len(large) < 41 << 10, len(large)
+
     # Unreadable state still prints the journal and Incus sections.
     for name in ("leases.json", "images.json"):
         (state / name).write_text("{")

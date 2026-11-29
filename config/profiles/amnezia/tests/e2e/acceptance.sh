@@ -34,7 +34,7 @@ enter_lane_run_temp "${LANE_ARGS[@]}"
 LOCAL_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"
 LEASE_PURPOSE=amnezia-acceptance
 # The enclosing runner keeps its fixed work deadline and 300-second TERM grace.
-# Capture (110+2, 5+2, 20+2 and 5+2 seconds) and cleanup (under 95 seconds) fit inside that grace.
+# Capture (110+2, 5+2, 20+2, 5+2 and 5+2 seconds) and cleanup (under 95 seconds) fit inside that grace.
 install -d -m 0700 "$ROOT/.build/test-runs"
 OUTPUT="$(mktemp -d "$ROOT/.build/test-runs/amnezia.XXXXXX")"
 chmod 0700 "$OUTPUT"
@@ -73,7 +73,9 @@ publish_capture_summary() {
     printf 'amnezia_capture_summary unavailable\n' >>"$OUTPUT/capture-summary"
   fi
   sed 's/^/amnezia_capture_result /' "$OUTPUT/capture-result"
-  tail -c 4096 "$OUTPUT/capture-transport.log" | sed 's/^/amnezia_capture_transport /'
+  tail -c 4096 "$OUTPUT/capture-transport.log" \
+    | timeout --signal=TERM --kill-after=2 5 python3 "$ROOT/config/profiles/amnezia/tests/e2e/failure-capture.py" mask \
+    | sed 's/^/amnezia_capture_transport /'
   cat "$OUTPUT/capture-summary"
 }
 # GUI failure evidence is optional: its absence never changes the capture result.

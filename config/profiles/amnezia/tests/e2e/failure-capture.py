@@ -54,7 +54,7 @@ MEMBERS = sorted(['result.json', *[name + suffix for name in PROBES for suffix i
 # Recovery phases alone write these files; elsewhere their absence is not a capture failure.
 OPTIONAL = {'steps', 'down'}
 # Only these lines leave the private archive, and only with addresses masked.
-KERNEL_FAULT = re.compile(r'segfault at|traps:|general protection|BUG:|Oops|soft lockup|hard LOCKUP|'
+KERNEL_FAULT = re.compile(r'segfault at|traps:|general protection|BUG:|Oops|panic|reboot:|soft lockup|hard LOCKUP|'
                           r'rcu_.*stall|blocked for more than|Out of memory|oom-kill|kvm|vsock|Call Trace', re.I)
 # The boot probe prints a boot ID, /proc/uptime and journalctl --list-boots rows; nothing else leaves.
 STAMP = r'[A-Z][a-z]{2} [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [A-Z0-9+-]{1,6}'
@@ -148,13 +148,22 @@ def summary(path):
         for name, item in sorted(result['probes'].items()):
             print('amnezia_capture_probe name={} exit_code={} timed_out={} absent={} truncated={}'.format(
                 name, item.get('exit_code'), item.get('timed_out'), item.get('absent'), item.get('truncated')))
+        # The VPN VM console is read through Incus even when its agent stalls.
         for member, prefix, keep in (('owner-kernel.stdout', 'amnezia_capture_owner_kernel', KERNEL_FAULT),
+                                     ('console.stdout', 'amnezia_capture_vpn_console', KERNEL_FAULT),
                                      ('boot.stdout', 'amnezia_capture_vpn_boot', None)):
             text = archive.extractfile(member).read().decode('utf-8', 'replace')
             lines = [line for line in text.splitlines()
                      if (BOOT.fullmatch(line) if keep is None else keep.search(line))]
             for line in lines[-40:]:
                 print(prefix, ADDRESS.sub('[address]', line)[:400])
+    return 0
+
+
+def mask():
+    # Transport errors can name the owner's address, for example "connect to host <address>".
+    for line in sys.stdin.buffer.read().decode('utf-8', 'replace').splitlines():
+        print(ADDRESS.sub('[address]', line)[:400])
     return 0
 
 
@@ -166,6 +175,8 @@ if __name__ == '__main__':
             sys.exit(validate(sys.argv[2]))
         elif len(sys.argv) == 3 and sys.argv[1] == 'summary':
             sys.exit(summary(sys.argv[2]))
+        elif sys.argv[1:] == ['mask']:
+            sys.exit(mask())
         else:
             sys.exit(2)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError):

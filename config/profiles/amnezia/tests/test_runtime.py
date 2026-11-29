@@ -317,7 +317,7 @@ esac
                 ssh.write_text('''#!/bin/sh
 case "$*" in
   *"python3 - collect"*)
-    [ "$FAULT" != transport ] || exit 19
+    [ "$FAULT" != transport ] || { echo 'ssh: connect to host 10.236.86.147 port 22: Connection refused' >&2; exit 19; }
     [ "$FAULT" != stalled ] || exec sleep 100
     [ "$FAULT" != signal-during-capture ] || sleep 0.3
     cmp -s - "$CAPTURE" || exit 18
@@ -381,6 +381,10 @@ release_lease() { touch "$RELEASED"; [ "$FAULT" != cleanup-stalled ] || sleep 10
                     self.assertIn(f'amnezia_capture_result transport_exit_code={transport_code}\n'.encode(), observed.stdout)
                     self.assertIn(b'amnezia_capture_probe name=observe exit_code=255 ' if not lost
                                   else b'amnezia_capture_summary unavailable\n', observed.stdout)
+                    if fault == 'transport':
+                        self.assertIn(b'amnezia_capture_transport ssh: connect to host [address] port 22: '
+                                      b'Connection refused\n', observed.stdout)
+                    self.assertNotRegex(observed.stdout.decode(), r'[0-9]{1,3}(\.[0-9]{1,3}){3}')
                 else:
                     self.assertNotIn(b'amnezia_capture', observed.stdout)
                 self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in output.iterdir()))
@@ -584,6 +588,8 @@ esac
                   '[ 20.000000] bash[4242]: segfault at 0 ip 00005f0a sp 00007ffd error 4 in bash[5f0a,1000+e0000]\n'
                   '[ 21.000000] vsock: peer 10.236.86.147 fe80::1:2 52:54:00:12:34:56 timed out\n'
                   '[ 22.000000] audit: private-kernel-canary\n')
+        console = ('[    1.000000] Linux version 6.12\n[    2.000000] private-console-canary\n'
+                   '[  300.000000] Kernel panic - not syncing: Fatal exception at 10.236.86.147\n')
         for steps, ran, expected in (('absent', True, 0), ('foreign', True, 1), ('absent', False, 1)):
             with self.subTest(steps=steps, ran=ran), tempfile.TemporaryDirectory(dir='/tmp') as temporary:
                 directory = Path(temporary)
@@ -594,6 +600,7 @@ esac
 case "$*" in
   *user.subyard.managed*) echo true ;;
   *list-boots*) printf '%s' '{boot}' ;;
+  console*) printf '%s' '{console}' ;;
   *) echo private-native-canary; exit {0 if ran else 255} ;;
 esac
 ''')
@@ -646,13 +653,17 @@ esac
                 self.assertIn('amnezia_capture_probe name=steps exit_code=None timed_out=False absent=True truncated=False', lines)
                 self.assertIn('amnezia_capture_owner_kernel [ 20.000000] bash[4242]: segfault at 0 ip 00005f0a sp 00007ffd '
                               'error 4 in bash[5f0a,1000+e0000]', lines)
+                self.assertIn('amnezia_capture_vpn_console [  300.000000] Kernel panic - not syncing: Fatal exception '
+                              'at [address]', lines)
+                self.assertEqual(sum(line.startswith('amnezia_capture_vpn_console') for line in lines), 1)
                 self.assertIn('amnezia_capture_vpn_boot 8a1f6c1e-51d2-4b4c-9d55-2f0e7c3b9a10', lines)
                 self.assertIn('amnezia_capture_vpn_boot   0 fedcba9876543210fedcba9876543210 Sun 2026-11-29 15:27:50 UTC '
                               'Sun 2026-11-29 15:28:44 UTC', lines)
                 self.assertEqual(sum(line.startswith('amnezia_capture_vpn_boot') for line in lines), 5)
                 self.assertIn('amnezia_capture_owner_kernel [ 21.000000] vsock: peer [address] [address] [address] timed out', lines)
                 self.assertNotRegex(summary.stdout, r'[0-9]{1,3}(\.[0-9]{1,3}){3}')
-                for private in ('private-boot-canary', 'private-native-canary', 'private-kernel-canary', 'link up'):
+                for private in ('private-boot-canary', 'private-native-canary', 'private-kernel-canary',
+                                'private-console-canary', 'link up'):
                     self.assertNotIn(private, summary.stdout)
 
     def test_capture_refuses_unowned_instances(self):
