@@ -40,6 +40,10 @@ Each job builds its own runtime. The Go and shell jobs use `./tests/run.sh --go`
 checks before its build and runs the full profile suites including the installer prerequisite.
 Local and Release verification use the full `make verify` entrypoint.
 
+`herdr-mod-copy-check.yml` compares the Herdr Grouped Spaces contract fixtures on Subyard's
+default branch with the mod's `master` every Monday at 05:37 UTC and on manual dispatch.
+It opens or updates a drift issue when the SHA-256 hashes differ and closes it when the copies match.
+
 ## Veranda and dependency audits
 
 `make verify-veranda` runs client formatting, Clippy with
