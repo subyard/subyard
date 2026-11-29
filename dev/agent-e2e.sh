@@ -298,6 +298,81 @@ build_bundle() {
   printf '%s\0' "${paths[@]}" | LC_ALL=C sort -z | tar -C "$root" --null -T - -cf - | gzip -n > "$bundle"
 }
 
+# Guests get the staged go.mod toolchain from this controller, never by a lane-time download.
+# /usr/local/bin precedes the distribution go for users, root and sudo secure_path.
+GUEST_GO_PREFIX=/usr/local/lib/subyard-e2e-go GUEST_GO_LINKS=/usr/local/bin
+GUEST_GO_SOURCE='' GUEST_GO_VERSION='' GUEST_GO_BUNDLE='' GUEST_GO_HASH=''
+# shellcheck disable=SC2016 # expanded by the guest shell
+GUEST_GO_CHECK='test "$(readlink "$3/go")" = "$1/bin/go" && test "$(GOTOOLCHAIN=local "$3/go" env GOVERSION)" = "$2"'
+# A concurrent install of the same version may win the rename; links swap atomically.
+# shellcheck disable=SC2016 # expanded by the guest shell
+GUEST_GO_INSTALL='set -eu; bundle=$1 target=$2 version=$3 links=$4; current() { GOTOOLCHAIN=local "$1" env GOVERSION 2>/dev/null || :; }; install -d -m 0755 "${target%/*}"; if [ "$(current "$target/bin/go")" != "$version" ]; then staged=$(mktemp -d "$target.staged.XXXXXX"); tar --no-same-owner -xzf "$bundle" -C "$staged"; [ "$(current "$staged/bin/go")" = "$version" ]; chmod 0755 "$staged"; mv -T "$staged" "$target" 2>/dev/null || { rm -rf -- "$staged"; [ "$(current "$target/bin/go")" = "$version" ]; }; fi; for tool in go gofmt; do ln -sfn "$target/bin/$tool" "$links/.$tool.$$"; mv -T "$links/.$tool.$$" "$links/$tool"; done; [ "$(current "$links/go")" = "$version" ]'
+
+go_mod_toolchain() {
+  awk '$1 == "toolchain" && NF == 2 { t = $2 } $1 == "go" && NF == 2 { g = "go" $2 }
+    END { if (t != "") print t; else if (g != "") print g }'
+}
+
+# Selects the exact toolchain of the bundle's go.mod; none for a bundle without go.mod.
+resolve_bundle_toolchain() {
+  local bundle="$1" hash="$2" module version=''
+  [ "$GUEST_GO_SOURCE" != "$hash" ] || return 0
+  module="$(tar -xzOf "$bundle" go.mod 2>/dev/null)" || module=''
+  if [ -n "$module" ]; then
+    version="$(go_mod_toolchain <<<"$module")"
+    [[ "$version" =~ ^go1\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?$ ]] \
+      || { printf 'agent-e2e: staged go.mod names no exact Go toolchain\n' >&2; return 2; }
+  fi
+  GUEST_GO_SOURCE="$hash" GUEST_GO_VERSION="$version"
+}
+
+# Packs this controller's copy of that exact toolchain once per process.
+pack_guest_toolchain() {
+  local version="$1" arch="$2" values reported host_os host_arch goroot
+  if [ "$GUEST_GO_BUNDLE" = "${LOCAL_TEMP:?}/go-$version-$arch.tar.gz" ] && [ -n "$GUEST_GO_HASH" ]; then
+    return 0
+  fi
+  values="$(cd / && GOTOOLCHAIN="$version" GOFLAGS='' go env GOVERSION GOHOSTOS GOHOSTARCH GOROOT)" \
+    || { printf 'agent-e2e: controller cannot provide Go toolchain %s\n' "$version" >&2; return 2; }
+  { read -r reported; read -r host_os; read -r host_arch; read -r goroot; } <<<"$values"
+  [ "$reported" = "$version" ] && [ "$host_os/$host_arch" = "linux/$arch" ] && [ -x "$goroot/bin/go" ] \
+    || { printf 'agent-e2e: controller Go toolchain is %s for %s/%s, guest needs %s for linux/%s\n' \
+      "$reported" "$host_os" "$host_arch" "$version" "$arch" >&2; return 2; }
+  GUEST_GO_BUNDLE="$LOCAL_TEMP/go-$version-$arch.tar.gz" GUEST_GO_HASH=''
+  tar -C "$goroot" --owner=0 --group=0 --numeric-owner -cf - . | gzip -1 -n > "$GUEST_GO_BUNDLE" \
+    || { printf 'agent-e2e: could not pack Go toolchain %s\n' "$version" >&2; return 2; }
+  GUEST_GO_HASH="$(sha256sum "$GUEST_GO_BUNDLE" | awk '{print $1}')"
+}
+
+# Only a guest without the exact toolchain costs a pack and transfer, or needs Go here.
+ensure_guest_toolchain() {
+  local vm="$1" directory="$2" bundle="$3" hash="$4" version target machine arch actual_hash
+  resolve_bundle_toolchain "$bundle" "$hash" || return 2
+  version="$GUEST_GO_VERSION"
+  [ -n "$version" ] || return 0
+  target="$GUEST_GO_PREFIX/$version"
+  if guest "$vm" sh -c "$GUEST_GO_CHECK" sh "$target" "$version" "$GUEST_GO_LINKS" </dev/null >/dev/null 2>&1; then
+    return 0
+  fi
+  machine="$(guest "$vm" uname -m </dev/null)" \
+    || { printf 'agent-e2e: VM%s architecture query failed\n' "$vm" >&2; return 2; }
+  case "$machine" in
+    x86_64) arch=amd64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) printf 'agent-e2e: VM%s architecture %s has no Go toolchain mapping\n' "$vm" "$machine" >&2; return 2 ;;
+  esac
+  pack_guest_toolchain "$version" "$arch" || return 2
+  info "VM$vm: installing $version from this controller" >&2
+  guest "$vm" dd "of=$directory/go-toolchain.tar.gz" status=none < "$GUEST_GO_BUNDLE" \
+    || { printf 'agent-e2e: VM%s Go toolchain transfer failed\n' "$vm" >&2; return 2; }
+  actual_hash="$(guest "$vm" sha256sum "$directory/go-toolchain.tar.gz" </dev/null | awk '{print $1}')" \
+    || { printf 'agent-e2e: VM%s Go toolchain checksum query failed\n' "$vm" >&2; return 2; }
+  [ "$actual_hash" = "$GUEST_GO_HASH" ] \
+    || { printf 'agent-e2e: VM%s Go toolchain checksum mismatch\n' "$vm" >&2; return 2; }
+  guest "$vm" sudo -n sh -c "$GUEST_GO_INSTALL" sh "$directory/go-toolchain.tar.gz" "$target" "$version" "$GUEST_GO_LINKS" </dev/null \
+    || { printf 'agent-e2e: VM%s Go toolchain %s installation failed\n' "$vm" "$version" >&2; return 2; }
+}
+
 write_guest_command() {
 	local vm="$1" directory="$2"; shift 2
 	printf '#!/usr/bin/env bash\nset -euo pipefail\n'
@@ -359,6 +434,7 @@ prepare_guest() {
     || { printf 'agent-e2e: VM%s source directory creation failed\n' "$vm" >&2; return 2; }
   guest "$vm" tar -xzf "$directory/worktree.tar.gz" -C "$directory/src" </dev/null \
     || { printf 'agent-e2e: VM%s worktree extraction failed\n' "$vm" >&2; return 2; }
+  ensure_guest_toolchain "$vm" "$directory" "$bundle" "$expected_hash" || return 2
   PREPARED_DIRECTORY="$directory"
 }
 

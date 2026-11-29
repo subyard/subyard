@@ -397,6 +397,115 @@ late_cleanup_path="$TMP/late-cleanup-path"
 command_transfer_state="$TMP/command-transfer-state"
 cleanup_retry_state="$TMP/cleanup-retry-state"
 : > "$staging_bundle"
+# Guests receive the staged go.mod toolchain from this controller instead of downloading it.
+go_fixture="$TMP/go-toolchain"
+mkdir -p "$go_fixture/goroot/bin" "$go_fixture/controller-bin" "$go_fixture/absent-bin" "$go_fixture/racer-bin" \
+  "$go_fixture/links" "$go_fixture/prefix" "$go_fixture/race" \
+  "$go_fixture/local" "$go_fixture/run" "$go_fixture/module" "$go_fixture/plain" "$go_fixture/go-only" "$go_fixture/no-go"
+cat > "$go_fixture/goroot/bin/go" <<'GO'
+#!/bin/sh
+[ "$*" = 'env GOVERSION' ] && [ "$GOTOOLCHAIN" = local ] || exit 64
+printf 'go1.26.11\n'
+GO
+cp "$go_fixture/goroot/bin/go" "$go_fixture/goroot/bin/gofmt"
+cat > "$go_fixture/controller-bin/go" <<'GO'
+#!/bin/sh
+printf '%s %s\n' "$GOTOOLCHAIN" "$*" >> "$GO_FIXTURE_CALLS"
+[ "$*" = 'env GOVERSION GOHOSTOS GOHOSTARCH GOROOT' ] || exit 64
+printf '%s\nlinux\namd64\n%s\n' "${GO_FIXTURE_REPORTED:-$GOTOOLCHAIN}" "$GO_FIXTURE_ROOT"
+GO
+cat > "$go_fixture/absent-bin/go" <<'GO'
+#!/bin/sh
+printf 'absent %s\n' "$*" >> "$GO_FIXTURE_CALLS"
+exit 127
+GO
+# A concurrent installer of the same target wins the rename right after staging starts.
+cat > "$go_fixture/racer-bin/mktemp" <<'MKTEMP'
+#!/bin/sh
+staged="$(/usr/bin/mktemp "$@")" || exit
+mkdir -p "${2%.staged.*}/bin"
+cp "$GO_FIXTURE_RACER" "${2%.staged.*}/bin/go"
+printf '%s\n' "$staged"
+MKTEMP
+chmod 0755 "$go_fixture/goroot/bin/go" "$go_fixture/goroot/bin/gofmt" "$go_fixture/controller-bin/go" \
+  "$go_fixture/absent-bin/go" "$go_fixture/racer-bin/mktemp"
+sed 's/go1[.]26[.]11/go1.26.10/' "$go_fixture/goroot/bin/go" > "$go_fixture/stale-go"
+chmod 0755 "$go_fixture/stale-go"
+printf 'module example.test\n\ngo 1.26.9\n\ntoolchain go1.26.11\n' > "$go_fixture/module/go.mod"
+printf 'plain\n' > "$go_fixture/plain/tracked.txt"
+printf 'module example.test\n\ngo 1.26.9\n' > "$go_fixture/go-only/go.mod"
+printf 'module example.test\n' > "$go_fixture/no-go/go.mod"
+for fixture in module plain go-only no-go; do
+  # Worktree bundles name members without a leading ./.
+  (cd "$go_fixture/$fixture" && find . -type f -printf '%P\n' | tar -czf "$go_fixture/$fixture.tar.gz" -T -)
+done
+go_toolchain_state="$(
+  set -euo pipefail
+  export GO_FIXTURE_CALLS="$go_fixture/controller-calls" GO_FIXTURE_ROOT="$go_fixture/goroot"
+  PATH="$go_fixture/controller-bin:$PATH" LOCAL_TEMP="$go_fixture/local"
+  GUEST_GO_PREFIX="$go_fixture/prefix" GUEST_GO_LINKS="$go_fixture/links" GUEST_DIRS=()
+  : > "$go_fixture/guest-calls"
+  # Run guest commands here, as the guest root would, inside a local run directory.
+  guest() {
+    local argument
+    local -a command=()
+    shift
+    if [ "$1" = sudo ] && [ "$2" = -n ]; then shift 2; fi
+    printf '%s\n' "$1" >> "$go_fixture/guest-calls"
+    case "$1" in
+      findmnt) printf 'ext4\n'; return ;;
+      uname) printf '%s\n' "${GO_FIXTURE_MACHINE:-x86_64}"; return ;;
+      mktemp) printf '/var/tmp/subyard-worktree.go\n'; mkdir "$go_fixture/run/subyard-worktree.go"; return ;;
+      sha256sum) [ -z "${GO_FIXTURE_GUEST_HASH:-}" ] || { printf '%s  %s\n' "$GO_FIXTURE_GUEST_HASH" "$2"; return; } ;;
+    esac
+    for argument in "$@"; do command+=("${argument//\/var\/tmp\//$go_fixture/run/}"); done
+    "${command[@]}"
+  }
+  calls() { paste -sd, "$go_fixture/guest-calls"; : > "$go_fixture/guest-calls"; }
+  ensure_guest_toolchain 1 "$go_fixture/run" "$go_fixture/plain.tar.gz" plain
+  printf 'plain=%s\n' "$(calls)"
+  for machine in aarch64 riscv64; do
+    rc=0; GO_FIXTURE_MACHINE="$machine" ensure_guest_toolchain 1 "$go_fixture/run" "$go_fixture/module.tar.gz" module \
+      2>"$go_fixture/error" || rc=$?
+    printf '%s=%s|%s|%s\n' "$machine" "$rc" "$(calls)" "$(cat "$go_fixture/error")"
+  done
+  rc=0; GO_FIXTURE_REPORTED=go1.26.10 ensure_guest_toolchain 1 "$go_fixture/run" "$go_fixture/module.tar.gz" module 2>/dev/null || rc=$?
+  printf 'mismatched-controller=%s|%s\n' "$rc" "$(calls)"
+  rc=0; GO_FIXTURE_GUEST_HASH="$(printf %064d 0)" ensure_guest_toolchain 1 "$go_fixture/run" "$go_fixture/module.tar.gz" module 2>/dev/null || rc=$?
+  printf 'corrupt-transfer=%s|%s|%s\n' "$rc" "$(calls)" "$(ls -A "$go_fixture/links")"
+  prepare_guest 1 "$go_fixture/module.tar.gz" "$(sha256sum "$go_fixture/module.tar.gz" | awk '{print $1}')" >/dev/null 2>&1
+  printf 'prepare=%s|%s|%s\n' "$(calls)" "$(readlink "$go_fixture/links/go")" "$(ls -A "$go_fixture/links" | paste -sd,)"
+  # A guest that has the toolchain needs no Go on this controller.
+  PATH="$go_fixture/absent-bin:$PATH" ensure_guest_toolchain 2 "$go_fixture/run" "$go_fixture/module.tar.gz" module
+  printf 'installed=%s\n' "$(calls)"
+  for racer in goroot/bin/go stale-go; do
+    rm -rf -- "$go_fixture/race/prefix"
+    mkdir -p "$go_fixture/race/prefix" "$go_fixture/race/links"
+    rc=0; GO_FIXTURE_RACER="$go_fixture/$racer" PATH="$go_fixture/racer-bin:$PATH" sh -c "$GUEST_GO_INSTALL" sh \
+      "$GUEST_GO_BUNDLE" "$go_fixture/race/prefix/go1.26.11" go1.26.11 "$go_fixture/race/links" 2>/dev/null || rc=$?
+    printf 'race-%s=%s|%s\n' "${racer##*/}" "$rc" "$(ls -A "$go_fixture/race/prefix" | paste -sd,)"
+  done
+  printf 'controller=%s\n' "$(paste -sd, "$GO_FIXTURE_CALLS")"
+  resolve_bundle_toolchain "$go_fixture/go-only.tar.gz" go-only
+  printf 'go-only=%s\n' "$GUEST_GO_VERSION"
+  rc=0; resolve_bundle_toolchain "$go_fixture/no-go.tar.gz" no-go 2>/dev/null || rc=$?
+  printf 'no-go=%s\n' "$rc"
+)" || fail "guest Go toolchain staging failed: $go_toolchain_state"
+expected_go_state="plain=
+aarch64=2|sh,uname|agent-e2e: controller Go toolchain is go1.26.11 for linux/amd64, guest needs go1.26.11 for linux/arm64
+riscv64=2|sh,uname|agent-e2e: VM1 architecture riscv64 has no Go toolchain mapping
+mismatched-controller=2|sh,uname
+corrupt-transfer=2|sh,uname,dd,sha256sum|
+prepare=findmnt,mktemp,dd,sha256sum,mkdir,tar,sh,uname,dd,sha256sum,sh|$go_fixture/prefix/go1.26.11/bin/go|go,gofmt
+installed=sh
+race-go=0|go1.26.11
+race-stale-go=1|go1.26.11
+controller=go1.26.11 env GOVERSION GOHOSTOS GOHOSTARCH GOROOT,go1.26.11 env GOVERSION GOHOSTOS GOHOSTARCH GOROOT,go1.26.11 env GOVERSION GOHOSTOS GOHOSTARCH GOROOT
+go-only=go1.26.9
+no-go=2"
+[ "$go_toolchain_state" = "$expected_go_state" ] \
+  || fail "guest Go toolchain staging diverged: $go_toolchain_state"
+
 for staging_fs in tmpfs ramfs ''; do
   : > "$TMP/staging-fs-calls"
   (

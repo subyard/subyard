@@ -2,6 +2,7 @@
 """Real native exporters, isolated homes, deterministic local providers only."""
 import argparse
 import base64
+import datetime
 from contextlib import closing
 import hashlib
 import http.server
@@ -289,6 +290,115 @@ def wait_sessions(data, agent, expected, stderr=b''):
     except Exception:
         pass  # Diagnostics must not replace the original binding failure.
     raise AssertionError(agent+': native exported session IDs did not bind to managed runs')
+
+
+def instant_ns(value):
+    try:
+        return round(datetime.datetime.fromisoformat(value).timestamp()*1_000_000)*1000
+    except (TypeError, ValueError):
+        return None
+
+
+def cursor_ns(cursor):
+    """Owner event IDs, and so cursors, start with their UTC nanosecond time."""
+    return int(cursor[:20]) if isinstance(cursor, str) and re.fullmatch('[0-9]{20}-[0-9a-f]{16}', cursor) else None
+
+
+def resource_observers(data):
+    states = {}
+    for path in sorted((data/'sources').glob('observer-*.json')):
+        try:
+            states[path.name] = json.loads(path.read_text())
+        except FileNotFoundError:
+            continue  # A merge retires completed readers.
+    return states
+
+
+def broker_spool_mark(data):
+    """Sealed broker segments and the open segment's identity and size at this moment."""
+    spool = data/'spool'
+    while True:
+        sealed = sorted(path.name for path in spool.glob('broker.*.sealed'))
+        try:
+            with open(spool/'broker.open', 'rb') as segment:
+                fields = segment.readline().split()
+                current = ('.'.join(part.decode() for part in fields[1:4]), os.fstat(segment.fileno()).st_size)
+        except FileNotFoundError:
+            current = None
+        # Sealing renames the open segment; read again until no rename raced the listing.
+        if sorted(path.name for path in spool.glob('broker.*.sealed')) == sealed:
+            return sealed, current
+
+
+def broker_spool_drained(data, mark):
+    """The collector has stored every broker record spooled before the mark."""
+    sealed, segment = mark
+    spool = data/'spool'
+    if any((spool/name).exists() for name in sealed):
+        return False
+    if segment is None:
+        return True
+    rows = query(data, 'SELECT offset FROM spool_offsets WHERE id=?', (segment[0],))
+    if rows and rows[0][0] >= segment[1]:
+        return True
+    # A segment sealed after the mark is removed, and its offset retired, only once fully stored.
+    current = broker_spool_mark(data)[1]
+    return not (spool/(segment[0]+'.sealed')).exists() and (current is None or current[0] != segment[0])
+
+
+def wait_allocation_binding(data, agent, run, done_ns):
+    """Return the run's bound allocations once stored, or fail when the observer proves they never will be.
+
+    Binding is eventual. The launcher polls each resource owner every 30s: a poll merges the held acquire
+    intent into its owner's observer, replays that owner's history one page per poll, and spools the
+    association for the collector. This wait has no deadline of its own; a poller that stops entirely
+    is bounded by the caller: profile-lifecycle.py runs the exercise under RESOURCE_EXERCISE_TIMEOUT
+    (3860 s), while broker-memory-boundary.sh and android-pool-runtime.sh are bounded only by their
+    lane budget.
+    """
+    sql = 'SELECT DISTINCT allocations.object_id FROM allocations JOIN associations USING(origin_id,object_id) WHERE associations.agent_run_id=?'
+    consumes, spool_mark, reported = {}, None, None
+    while True:
+        allocations = query(data, sql, (run,))
+        if allocations:
+            return allocations
+        observers = resource_observers(data)
+        bound = {name for name, state in observers.items()
+                 if any(isinstance(binding, dict) and binding.get('agent_run_id') == run
+                        for binding in (state.get('associations') or {}).values())}
+        for name, state in observers.items():
+            seen = instant_ns(state.get('last_seen'))
+            # The first read is a baseline; later consumes after the tool finished count.
+            history = consumes.setdefault(name, dict(seen=seen, entries=[]))
+            if seen != history['seen']:
+                history['seen'] = seen
+                if seen is not None and seen > done_ns:
+                    history['entries'].append((state.get('cursor'), name in bound))
+        def at_head(name):
+            # Read past the tool's completion: two bound consumes without new events, or a later event.
+            cursors = [cursor for cursor, has_binding in consumes[name]['entries'] if has_binding]
+            return bool(cursors) and (len(cursors) >= 2 and cursors[-1] == cursors[-2] or (cursor_ns(cursors[-1]) or 0) >= done_ns)
+        head = any(at_head(name) for name in bound)
+        # Every consume follows a merge of all pending intents, so two without a binding lost it.
+        unregistered = not bound and any(len(history['entries']) >= 2 for history in consumes.values())
+        if head and spool_mark is None:
+            spool_mark = broker_spool_mark(data)
+        drained = spool_mark is not None and broker_spool_drained(data, spool_mark)
+        # Ordinals stand in for route identities.
+        order = sorted(consumes)
+        facts = dict(check='native-resource-binding', agent=agent, observers=len(observers),
+                     bound=[order.index(name)+1 for name in sorted(bound)],
+                     consumes_after_tool=[len(consumes[name]['entries']) for name in order],
+                     offline=[order.index(name)+1 for name in sorted(observers) if observers[name].get('offline')],
+                     observer_at_head=head, spool_drained=drained, registration_lost=unregistered)
+        if facts != reported:
+            print(json.dumps(facts, sort_keys=True), flush=True)
+            reported = facts
+        if unregistered or drained:
+            allocations = query(data, sql, (run,))
+            assert allocations, agent+': actual native tool acquire did not bind its allocation: '+json.dumps(facts, sort_keys=True)
+            return allocations
+        time.sleep(0.2)
 
 
 def wait_shared_scope(data, run_id, timeout=40):
@@ -776,19 +886,15 @@ def exercise(args):
             finally:
                 provider.shutdown()
                 provider.server_close()
+        # The held acquire and its release happened before the tool returned.
+        done_ns = time.time_ns()
         if agent != 'codex':
             require_command_success(receipt, agent)
         runs = (wait_claude_sessions(args.data_dir, {session}, result, token) if agent == 'claude'
                 else wait_sessions(args.data_dir, agent, {session}))
         assert len(runs) == 1
         run = next(iter(runs))
-        deadline = time.monotonic()+45
-        while time.monotonic() < deadline:
-            allocations = query(args.data_dir, 'SELECT DISTINCT allocations.object_id FROM allocations JOIN associations USING(origin_id,object_id) WHERE associations.agent_run_id=?', (run,))
-            if allocations:
-                break
-            time.sleep(0.2)
-        assert allocations, agent+': actual native tool acquire did not bind its allocation'
+        allocations = wait_allocation_binding(args.data_dir, agent, run, done_ns)
         assert json.loads(query(args.data_dir, 'SELECT body FROM runs WHERE agent_run_id=?', (run,))[0][0])['project_id'] == 'telemetry-fixture'
         identities.append(dict(agent=agent, agent_run_id=run, session_id=session, object_ids=[row[0] for row in allocations]))
     assert identities[0]['agent_run_id'] != identities[1]['agent_run_id']
