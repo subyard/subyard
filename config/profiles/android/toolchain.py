@@ -12,10 +12,8 @@ import signal
 import subprocess
 import sys
 import tarfile
-import secrets
 import shutil
 import tempfile
-import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -34,13 +32,6 @@ LICENSES = ('android-sdk-license',)
 
 class ToolchainError(ValueError):
     """A refusal whose message is fixed text without paths, URLs or native command output."""
-
-
-class SDKManagerError(ToolchainError):
-    """A failed SDK manager run: its status and its sanitized error lines."""
-    def __init__(self, message, lines=()):
-        super().__init__(message)
-        self.lines = list(lines)
 
 
 class ConfigurationError(ValueError):
@@ -450,32 +441,12 @@ def licenses_ready(sdk, entries):
     return all(license_hashes(Path(sdk) / 'licenses' / license) for license in required)
 
 
-def run_session(command, **kwargs):
-    """Run a command in its own session and stop anything it leaves there (the Android CLI
-    starts a background metrics upload) before its staging directory is removed."""
-    timeout = kwargs.pop('timeout')
-    kwargs.pop('check', None)
-    process = subprocess.Popen(command, start_new_session=True, **kwargs)
-    deadline = time.monotonic() + timeout
-    try:
-        while os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
-            if time.monotonic() >= deadline:
-                raise subprocess.TimeoutExpired(command, timeout)
-            time.sleep(0.2)
-    finally:
-        # The unreaped leader keeps the process group id reserved for this signal.
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
-    if process.returncode:
-        raise subprocess.CalledProcessError(process.returncode, command)
-
-
+# Staging that earlier releases used to record licenses through the SDK manager.
 LICENSE_STAGING = {'schema': 1, 'kind': 'subyard-android-license-staging'}
 
 
 def sweep_license_staging(sdk):
-    """Remove only marker-owned license staging an interrupted run left in the SDK root."""
+    """Remove only marker-owned license staging an interrupted earlier run left in the SDK root."""
     for stage in Path(sdk).glob('.subyard-licenses-*'):
         if stage.is_symlink() or not stage.is_dir() or not re.fullmatch(r'\.subyard-licenses-[a-f0-9]{24}', stage.name):
             continue
@@ -487,33 +458,6 @@ def sweep_license_staging(sdk):
             shutil.rmtree(stage, ignore_errors=True)
 
 
-# Only the last error lines of native output are reported, each bounded and with paths, URLs
-# and hosts masked.
-OUTPUT_TAIL_BYTES = 65536
-OUTPUT_TAIL_LINES = 20
-OUTPUT_LINE_CHARACTERS = 512
-ERROR_LINE = re.compile(r'(?i)error|exception|fail|fatal|cannot|could not|unable|denied|refused|timed? ?out'
-                        r'|not found|no space|invalid|unknown host|unreachable')
-URL = re.compile(r'(?i)\b[a-z][a-z0-9+.-]*://\S+')
-# A path may contain spaces, so it runs to a quote, bracket, comma, ': ' or the end of the
-# line; over-masking the rest of a message is preferred to disclosing part of a path.
-PATH = re.compile(r'(?<![\w<>.~-])(?:\.\.?/|~/|/)(?=\S).*?(?=\s*(?:[\'"(),\[\]]|:\s|:$|$))')
-# Host names, in any case, end in an alphabetic label; a two-label name with a common file
-# suffix (run.sh, package.xml) and a Java class name (java.net.ConnectException) are kept.
-# IPv6 addresses are bracketed, contain '::' or have all eight groups (and a port). Every
-# label and group is delimited, so matching is linear.
-FILE_SUFFIX = r'(?:xml|zip|jar|aar|apk|dex|log|json|properties|txt|so|sh|py|class|java|kt|gz|tgz|tar|bin|pem|sig)'
-LABEL = r'[a-z0-9](?:[a-z0-9-]*[a-z0-9])?'
-NAME_END = r'(?![\w$-]|\.\w)'
-HOST = re.compile(r'(?<![\w.-])(?!(?-i:(?:[a-z][a-z0-9_]*\.)+[A-Z][\w$]*)' + NAME_END + ')'
-                  r'(?:(?:' + LABEL + r'\.){2,}|' + LABEL + r'\.(?!' + FILE_SUFFIX + NAME_END + '))'
-                  r'[a-z]{2,63}' + NAME_END +
-                  r'|(?<![\w.-])\d{1,3}(?:\.\d{1,3}){3}(?![\w-]|\.\d)'
-                  r'|\[[0-9a-f.%]*(?::[0-9a-f.%]*){2,}\]'
-                  r'|(?<![\w:.])(?=[0-9a-f:]*::)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])'
-                  r'|(?<![\w:.])[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){7,8}(?![\w:])', re.IGNORECASE)
-
-
 def exit_description(returncode):
     if returncode < 0:
         with contextlib.suppress(ValueError):
@@ -522,39 +466,37 @@ def exit_description(returncode):
     return f'exited with status {returncode}'
 
 
-def error_lines(output, stage, sdk):
-    """The last error lines of a staged command output, bounded and without staging, SDK or
-    other paths, URLs or host names; an unreadable output has none."""
-    try:
-        with open(output, 'rb') as stream:
-            start = max(0, stream.seek(0, os.SEEK_END) - OUTPUT_TAIL_BYTES)
-            stream.seek(start)
-            text = stream.read().decode('utf-8', 'replace')
-    except OSError:
-        return []
-    lines = re.split(r'[\r\n]+', text)
-    if start:
-        lines = lines[1:]  # The first line after the seek may be partial.
-    reported = []
-    for line in [line.strip() for line in lines if ERROR_LINE.search(line)][-OUTPUT_TAIL_LINES:]:
-        if len(line) > OUTPUT_LINE_CHARACTERS:
-            # Drop the cut token so a truncated path, URL or host cannot escape masking.
-            kept = line[:OUTPUT_LINE_CHARACTERS].rsplit(None, 1)
-            line = (kept[0] if len(kept) > 1 else '') + ' ...'
-        line = line.replace(str(stage), '<staging>').replace(str(sdk), '<sdk>')
-        line = HOST.sub('<host>', PATH.sub('<path>', URL.sub('<url>', line)))
-        reported.append(''.join(character if character.isprintable() else '?' for character in line))
-    return reported
+# Java's String.trim() removes every character up to U+0020 from both ends.
+JAVA_TRIM = ''.join(chr(code) for code in range(0x21))
 
 
-def accept_licenses(sdk, entries, java_home, run=run_session):
-    """Record Google's SDK licenses the supported way: the installed SDK manager accepts them
-    while installing one default package into a private staging root; only its license files
-    are kept. Existing accepted hashes are preserved."""
+def license_hash(text):
+    """The hash the SDK manager records for an accepted license: SHA-1 of the UTF-8 license
+    text as its repository parser normalizes it (TrimStringAdapter: drop blanks after
+    whitespace, join single line breaks with a space, collapse spaces, Java trim)."""
+    text = re.sub(r'(?<=[ \t\n\x0b\f\r])[ \t]*', '', text)
+    text = re.sub(r'(?<!\n)\n(?!\n)', ' ', text)
+    text = re.sub(r' +', ' ', text).strip(JAVA_TRIM)
+    return hashlib.sha1(text.encode('utf-8'), usedforsecurity=False).hexdigest()
+
+
+def vendored_license_hash(metadata, license):
+    """The accepted-license hash for one license id of the vendored repository metadata."""
+    root = ET.fromstring(Path(metadata).read_bytes())
+    found = [element for element in root.iter() if element.tag.rpartition('}')[2] == 'license'
+             and element.get('id') == license]
+    if len(found) != 1 or len(found[0]) or not (found[0].text or '').strip():
+        raise ToolchainError('SDK repository license is missing')
+    return license_hash(found[0].text)
+
+
+def accept_licenses(sdk, entries, metadata=METADATA):
+    """Accept Google's SDK licenses offline: for each default package's license without an
+    accepted hash, record the hash the SDK manager would record for its text in the vendored
+    repository metadata. Existing records are kept."""
     sdk = Path(sdk)
     packages = [name for name in entries if name != 'jdk']
     required = sorted({entries[name]['license'] for name in packages})
-    # An interrupted run's staging is removed even when the licenses are already recorded.
     sweep_license_staging(sdk)
     if licenses_ready(sdk, entries):
         print('android provision: licenses state=reused', file=sys.stderr)
@@ -562,48 +504,15 @@ def accept_licenses(sdk, entries, java_home, run=run_session):
     licenses = sdk / 'licenses'
     if licenses.is_symlink() or (licenses.exists() and not licenses.is_dir()):
         raise ToolchainError('SDK license directory is not a managed directory')
-    stage = sdk / ('.subyard-licenses-' + secrets.token_hex(12))
-    stage.mkdir(mode=0o700)
-    try:
-        (stage / '.subyard-owner.json').write_text(json.dumps(LICENSE_STAGING) + '\n')
-        for directory in ('sdk', 'home', 'tmp'):
-            (stage / directory).mkdir()
-        output = stage / 'sdkmanager.log'
-        for license in required:
-            # Prefer the small platform-tools archive as the staging package for each license.
-            probe = next(name for name in sorted(packages, key=lambda name: name != 'platform-tools')
-                         if entries[name]['license'] == license)
-            # The SDK manager's own output stays in staging; a failure reports its error lines.
-            failure = None
-            with open(output, 'ab') as stream:
-                try:
-                    run([str(sdk / 'cmdline-tools/latest/bin/sdkmanager'), '--sdk_root=' + str(stage / 'sdk'), probe],
-                        env=dict(os.environ, JAVA_HOME=str(java_home), HOME=str(stage / 'home'),
-                                 TMPDIR=str(stage / 'tmp'), ANDROID_USER_HOME=str(stage / 'home/.android'),
-                                 XDG_CACHE_HOME=str(stage / 'home/.cache')),
-                        stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT,
-                        timeout=900, check=True)
-                except subprocess.CalledProcessError as exc:
-                    failure = 'SDK manager ' + exit_description(exc.returncode)
-                except subprocess.TimeoutExpired as exc:
-                    failure = f'SDK manager timed out after {exc.timeout:g}s'
-            if failure:
-                raise SDKManagerError(failure, error_lines(output, stage, sdk))
-        licenses.mkdir(mode=0o755, exist_ok=True)
-        for license in required:
-            accepted = license_hashes(stage / 'sdk/licenses' / license)
-            if not accepted:
-                raise SDKManagerError('SDK manager did not record the required license',
-                                      error_lines(output, stage, sdk))
-            target = licenses / license
-            merged = license_hashes(target)
-            merged += [value for value in accepted if value not in merged]
-            staged = stage / (license + '.new')
-            staged.write_text(''.join('\n' + value for value in merged))
-            staged.chmod(0o644)
-            staged.replace(target)
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
+    accepted = {license: vendored_license_hash(metadata, license) for license in required}
+    licenses.mkdir(mode=0o755, exist_ok=True)
+    for license, value in accepted.items():
+        if license_hashes(licenses / license):
+            continue  # Already accepted: the existing record is kept unchanged.
+        staged = licenses / ('.' + license + '.new')
+        staged.write_text('\n' + value)
+        staged.chmod(0o644)
+        os.replace(staged, licenses / license)
     print('Android: accepted Google Android SDK licenses for ' + ', '.join(packages), file=sys.stderr)
     return True
 
@@ -635,7 +544,7 @@ def main(arguments):
     elif action == 'metadata':
         converge_metadata(sdk_root(os.environ), entries, Path(manifest).with_name('toolchain-metadata.xml'))
     elif action == 'licenses':
-        accept_licenses(sdk_root(os.environ), entries, os.environ.get('JAVA_HOME', entries['jdk']['destination']))
+        accept_licenses(sdk_root(os.environ), entries, Path(manifest).with_name('toolchain-metadata.xml'))
     else:
         raise ToolchainError('unknown toolchain operation')
     return 0
@@ -656,9 +565,8 @@ def step_name(arguments):
 
 
 def failure_report(step, exc):
-    """Lines naming the failed step and its cause. Only fixed refusal text, exit statuses, error
-    codes and sanitized SDK manager error lines are shown: never caller paths, URLs or other
-    native command output."""
+    """Lines naming the failed step and its cause. Only fixed refusal text, exit statuses and
+    error codes are shown: never caller paths, URLs or native command output."""
     if isinstance(exc, ToolchainError):
         detail = str(exc)
     elif isinstance(exc, subprocess.CalledProcessError):
@@ -669,12 +577,7 @@ def failure_report(step, exc):
         detail = errno.errorcode[exc.errno] + ' ' + os.strerror(exc.errno)
     else:
         detail = ''
-    lines = [f'android toolchain: {step} failed: {type(exc).__name__}' + (': ' + detail if detail else '')]
-    if isinstance(exc, SDKManagerError):
-        lines += ['android toolchain: SDK manager error: ' + line for line in exc.lines]
-        if not exc.lines:
-            lines.append('android toolchain: SDK manager output has no error lines')
-    return lines
+    return [f'android toolchain: {step} failed: {type(exc).__name__}' + (': ' + detail if detail else '')]
 
 
 def entry(arguments):

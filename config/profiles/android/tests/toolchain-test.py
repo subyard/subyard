@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Executable regression for configuration convergence and archive validation."""
 import copy
+import hashlib
 import io
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -172,72 +174,72 @@ def default_package_checks():
                     'build-tools;36.0.0: unsupported SDK license',
                     'ndk;27.0.1: unsupported default SDK package identifier']
         assert message.split('; ') == expected, message
-        # Licenses are recorded by the installed SDK manager in private staging, then merged.
+        # Licenses are accepted offline: the hash the SDK manager records for the vendored text.
         sdk = root / 'sdk'
         sdk.mkdir()
         assert not toolchain.licenses_ready(sdk, entries)
-        calls = []
-        def sdk_manager(command, **kwargs):
-            calls.append((command, kwargs))
-            staged = Path(command[1].removeprefix('--sdk_root='))
-            assert kwargs['stdin'] == toolchain.subprocess.DEVNULL and kwargs['check'] is True
-            assert Path(kwargs['env']['HOME']).parent == staged.parent
-            (staged / 'licenses').mkdir(parents=True)
-            (staged / 'licenses/android-sdk-license').write_text('\n' + 'a' * 40)
-        (sdk / 'licenses').mkdir()
-        (sdk / 'licenses/android-sdk-license').write_text('not-a-hash\n' + 'b' * 40 + '\n')
-        assert toolchain.licenses_ready(sdk, entries)
-        (sdk / 'licenses/android-sdk-license').write_text('not-a-hash\n')
-        with patch.object(toolchain.sys, 'stderr', new=io.StringIO()) as log:
-            assert toolchain.accept_licenses(sdk, entries, '/opt/jdk-17', run=sdk_manager)
-        assert [command[2] for command, _ in calls] == ['platform-tools']
-        assert calls[0][0][0] == str(sdk / 'cmdline-tools/latest/bin/sdkmanager')
-        assert log.getvalue() == 'Android: accepted Google Android SDK licenses for ' + ', '.join(packages) + '\n'
-        assert toolchain.license_hashes(sdk / 'licenses/android-sdk-license') == ['a' * 40]
-        assert not list(sdk.glob('.licenses-*'))
-        (sdk / 'licenses/android-sdk-license').write_text('b' * 40 + '\n')
-        stale = sdk / ('.subyard-licenses-' + 'e' * 24)
-        stale.mkdir()
-        (stale / '.subyard-owner.json').write_text(json.dumps(toolchain.LICENSE_STAGING))
-        with patch.object(toolchain.sys, 'stderr', new=io.StringIO()) as log:
-            assert not toolchain.accept_licenses(sdk, entries, '/opt/jdk-17', run=AssertionError)
-        # Interrupted staging is swept even when the licenses are already recorded.
-        assert not stale.exists()
-        assert log.getvalue() == 'android provision: licenses state=reused\n'
-        (sdk / 'licenses/android-sdk-license').unlink()
-        def silent(command, **kwargs):
-            Path(command[1].removeprefix('--sdk_root=')).mkdir(exist_ok=True)
-        rejected(lambda: toolchain.accept_licenses(sdk, entries, '/opt/jdk-17', run=silent))
-        assert not (sdk / 'licenses/android-sdk-license').exists()
-        # The SDK manager's session is stopped, including helpers it leaves running.
-        marker = root / 'late-helper'
-        helper = ('import pathlib, time; time.sleep(1); pathlib.Path(' + repr(str(marker)) + ').touch()')
-        quiet = dict(stdin=toolchain.subprocess.DEVNULL, stdout=toolchain.subprocess.DEVNULL,
-                     stderr=toolchain.subprocess.DEVNULL, check=True)
-        toolchain.run_session([sys.executable, '-c', 'import subprocess, sys; subprocess.Popen([sys.executable, "-c", '
-                               + repr(helper) + '])'], timeout=10, **quiet)
-        time.sleep(1.5)
-        assert not marker.exists()
-        for command, error in (([sys.executable, '-c', 'raise SystemExit(7)'], toolchain.subprocess.CalledProcessError),
-                               ([sys.executable, '-c', 'import time; time.sleep(30)'], toolchain.subprocess.TimeoutExpired)):
-            try:
-                toolchain.run_session(command, timeout=1, **quiet)
-            except error:
-                pass
-            else:
-                raise AssertionError('failed SDK manager run accepted')
-        # An interrupted license staging directory is marker-owned and removed by the next run.
+        # Google's SDK manager records this hash for the current android-sdk-license text.
+        assert toolchain.vendored_license_hash(toolchain.METADATA, 'android-sdk-license') == \
+            '24333f8a63b6825ea9c5514f83c2829b004d1fee'
+        # Its repository parser drops blanks after whitespace, joins single line breaks with a
+        # space, keeps blank lines, collapses spaces and trims.
+        assert toolchain.license_hash(' \n Terms  and\n   conditions\n\n\t1. Intro \nend \nnext\n') == \
+            hashlib.sha1(b'Terms and conditions\n\n1. Intro end next').hexdigest()
+        # Only the requested license id counts.
+        licensed = root / 'licensed.xml'
+        licensed.write_text(toolchain.METADATA.read_text().replace(
+            '<license id="android-sdk-license"', '<license id="android-sdk-preview-license" type="text">Preview</license>'
+            '<license id="android-sdk-license"', 1))
+        assert toolchain.vendored_license_hash(licensed, 'android-sdk-license') == \
+            '24333f8a63b6825ea9c5514f83c2829b004d1fee'
+        offline = (patch.object(toolchain.subprocess, 'run', side_effect=AssertionError('process started')),
+                   patch.object(toolchain.subprocess, 'Popen', side_effect=AssertionError('process started')),
+                   patch.object(toolchain.urllib.request, 'urlopen', side_effect=AssertionError('network used')))
+        def accept(metadata=toolchain.METADATA):
+            with offline[0], offline[1], offline[2], \
+                    patch.object(toolchain.sys, 'stderr', new=io.StringIO()) as log:
+                return toolchain.accept_licenses(sdk, entries, metadata), log.getvalue()
+        # Earlier releases' interrupted staging is marker-owned and removed; other entries stay.
         interrupted = sdk / ('.subyard-licenses-' + 'c' * 24)
         interrupted.mkdir()
         (interrupted / '.subyard-owner.json').write_text(json.dumps(toolchain.LICENSE_STAGING))
-        (interrupted / 'home').mkdir()
         foreign = sdk / ('.subyard-licenses-' + 'd' * 24)
         foreign.mkdir()
-        (sdk / 'licenses/android-sdk-license').unlink(missing_ok=True)
-        with patch.object(toolchain.sys, 'stderr', new=io.StringIO()):
-            assert toolchain.accept_licenses(sdk, entries, '/opt/jdk-17', run=sdk_manager)
+        assert accept() == (True, 'Android: accepted Google Android SDK licenses for ' + ', '.join(packages) + '\n')
+        license_file = sdk / 'licenses/android-sdk-license'
+        assert toolchain.license_hashes(license_file) == ['24333f8a63b6825ea9c5514f83c2829b004d1fee']
+        assert license_file.stat().st_mode & 0o777 == 0o644 and sorted(path.name for path in (sdk / 'licenses').iterdir()) == ['android-sdk-license']
         assert not interrupted.exists() and foreign.is_dir()
-        assert sorted(path.name for path in sdk.glob('.subyard-licenses-*')) == [foreign.name]
+        # Existing hashes are kept and count as accepted.
+        license_file.write_text('not-a-hash\n' + 'b' * 40 + '\n')
+        assert toolchain.licenses_ready(sdk, entries)
+        stale = sdk / ('.subyard-licenses-' + 'e' * 24)
+        stale.mkdir()
+        (stale / '.subyard-owner.json').write_text(json.dumps(toolchain.LICENSE_STAGING))
+        assert accept() == (False, 'android provision: licenses state=reused\n')
+        assert not stale.exists() and license_file.read_text() == 'not-a-hash\n' + 'b' * 40 + '\n'
+        license_file.write_text('not-a-hash\n')
+        assert accept()[0] and toolchain.license_hashes(license_file) == ['24333f8a63b6825ea9c5514f83c2829b004d1fee']
+        # A recorded license stays unchanged while another one is accepted.
+        mixed = copy.deepcopy(entries)
+        mixed['build-tools;36.0.0']['license'] = 'android-sdk-preview-license'
+        license_file.write_text('b' * 40 + '\n')
+        with patch.object(toolchain.sys, 'stderr', new=io.StringIO()):
+            assert toolchain.accept_licenses(sdk, mixed, licensed)
+        assert license_file.read_text() == 'b' * 40 + '\n'
+        assert toolchain.license_hashes(sdk / 'licenses/android-sdk-preview-license') == [toolchain.license_hash('Preview')]
+        (sdk / 'licenses/android-sdk-preview-license').unlink()
+        # A license the vendored metadata does not carry, or an unmanaged directory, is refused.
+        license_file.unlink()
+        unlicensed = root / 'unlicensed.xml'
+        unlicensed.write_text(re.sub(r'<license id="android-sdk-license".*?</license>', '',
+                                     toolchain.METADATA.read_text(), flags=re.S))
+        rejected(lambda: accept(unlicensed))
+        assert not license_file.exists()
+        (sdk / 'licenses').rmdir()
+        (sdk / 'licenses').symlink_to(root)
+        rejected(lambda: accept())
+        (sdk / 'licenses').unlink()
     print('ok: Android default SDK packages, minor API levels, all refusals and license acceptance')
 
 
@@ -374,137 +376,54 @@ def metadata_checks():
     print('ok: Android vendored package metadata, offline convergence and retired earlier defaults')
 
 
-FAILING_SDK_MANAGER = '''#!/bin/sh
-echo "Downloading https://dl.google.com/android/repository/platform-tools.zip..."
-printf 'Unzipping 10%%\\r50%%\\r'
-echo "Error: Failed to fetch https://dl.google.com/android/cli/latest from dl.google.com/142.250.1.1:443: java.net.ConnectException"
-echo "Warning: using $1"
-echo "Error: JAVA_HOME is invalid: $JAVA_HOME/bin/java"
-echo "Error: cannot write $ANDROID_USER_HOME/cli"
-[ "$FAKE_SDK_MANAGER" = killed ] && kill -9 $$
-exit 3
-'''
-
-
 def failure_report_checks():
-    """A failed toolchain operation names its step and cause without paths, URLs or hosts."""
+    """A failed toolchain operation names its step and cause without paths or URLs."""
     def failed(arguments, environment):
         with patch.dict(toolchain.os.environ, environment), \
                 patch.object(toolchain.platform, 'machine', return_value='x86_64'), \
                 patch.object(toolchain.sys, 'stderr', new=io.StringIO()) as log:
             assert toolchain.entry(arguments) == 1
         return log.getvalue()
-    manifest = str(PROFILE / 'toolchain.json')
     with tempfile.TemporaryDirectory(prefix='subyard-android-toolchain-', dir='/tmp') as temporary:
         root = Path(temporary)
         sdk = root / 'sdk'
-        manager = sdk / 'cmdline-tools/latest/bin/sdkmanager'
-        manager.parent.mkdir(parents=True)
-        manager.write_text(FAILING_SDK_MANAGER)
-        manager.chmod(0o755)
-        environment = {'ANDROID_SDK_ROOT': str(sdk), 'JAVA_HOME': str(root / 'jdk'), 'FAKE_SDK_MANAGER': 'exit'}
+        sdk.mkdir()
+        profile = root / 'profile'
+        profile.mkdir()
+        manifest = str(profile / 'toolchain.json')
+        (profile / 'toolchain.json').write_text((PROFILE / 'toolchain.json').read_text())
+        environment = {'ANDROID_SDK_ROOT': str(sdk)}
+        metadata = profile / 'toolchain-metadata.xml'
+        metadata.write_text(re.sub(r'<license id="android-sdk-license".*?</license>', '',
+                                   toolchain.METADATA.read_text(), flags=re.S))
         log = failed(['licenses', manifest], environment)
-        assert log.splitlines() == [
-            'android toolchain: licenses failed: SDKManagerError: SDK manager exited with status 3',
-            'android toolchain: SDK manager error: Error: Failed to fetch <url> from <host>/<host>:443: '
-            'java.net.ConnectException',
-            'android toolchain: SDK manager error: Error: JAVA_HOME is invalid: <path>',
-            'android toolchain: SDK manager error: Error: cannot write <staging>/home/.android/cli'], log
-        assert str(root) not in log and 'google' not in log and '142.250' not in log, log
-        assert not list(sdk.glob('.subyard-licenses-*')) and not (sdk / 'licenses').exists()
-        environment['FAKE_SDK_MANAGER'] = 'killed'
-        log = failed(['licenses', manifest], environment)
-        assert log.splitlines()[0] == ('android toolchain: licenses failed: SDKManagerError: '
-                                       'SDK manager terminated by signal SIGKILL'), log
-        assert len(log.splitlines()) == 4, log
+        assert log == 'android toolchain: licenses failed: ToolchainError: SDK repository license is missing\n', log
+        assert not (sdk / 'licenses').exists()
         archive = root / 'private-archive.zip'
         log = failed(['install', manifest, 'platform-tools', str(archive)], environment)
         assert log == ('android toolchain: install platform-tools failed: FileNotFoundError: '
                        'ENOENT No such file or directory\n'), log
-        log = failed(['install', manifest, str(archive), str(archive)], environment)
-        assert log == 'android toolchain: install failed: KeyError\n', log
-        log = failed([str(archive)], environment)
-        assert log == 'android toolchain: operation failed: ValueError\n', log
-        # A stalled SDK manager reports the timeout and its error lines.
-        entries = toolchain.selected(PROFILE / 'toolchain.json', environment={}, architecture='x86_64')
-        def stalled(command, **kwargs):
-            kwargs['stdout'].write(b'Waiting for ' + str(root).encode() + b'\nError: download stalled\n')
-            raise toolchain.subprocess.TimeoutExpired(command, kwargs['timeout'])
-        try:
-            toolchain.accept_licenses(sdk, entries, root / 'jdk', run=stalled)
-        except toolchain.SDKManagerError as exc:
-            assert toolchain.failure_report('licenses', exc) == [
-                'android toolchain: licenses failed: SDKManagerError: SDK manager timed out after 900s',
-                'android toolchain: SDK manager error: Error: download stalled']
-        else:
-            raise AssertionError('stalled SDK manager accepted')
-        def unrecorded(command, **kwargs):
-            kwargs['stdout'].write(b'Done\n')
-        try:
-            toolchain.accept_licenses(sdk, entries, root / 'jdk', run=unrecorded)
-        except toolchain.SDKManagerError as exc:
-            assert toolchain.failure_report('licenses', exc) == [
-                'android toolchain: licenses failed: SDKManagerError: SDK manager did not record the required license',
-                'android toolchain: SDK manager output has no error lines']
-        else:
-            raise AssertionError('unrecorded license accepted')
-        assert not list(sdk.glob('.subyard-licenses-*'))
-        # Step names carry only package identifiers; an OSError without errno shows its class.
-        log = failed(['component-check', manifest, 'build-tools;99.0.0'], environment)
-        assert log == 'android toolchain: component-check build-tools;99.0.0 failed: KeyError\n', log
         log = failed(['install', manifest, 'jdk', str(archive)], environment)
         assert log == 'android toolchain: install jdk failed: FileNotFoundError: ENOENT No such file or directory\n', log
+        log = failed(['install', manifest, str(archive), str(archive)], environment)
+        assert log == 'android toolchain: install failed: KeyError\n', log
+        log = failed(['component-check', manifest, 'build-tools;99.0.0'], environment)
+        assert log == 'android toolchain: component-check build-tools;99.0.0 failed: KeyError\n', log
+        log = failed([str(archive)], environment)
+        assert log == 'android toolchain: operation failed: ValueError\n', log
         with patch.object(toolchain, 'converge_metadata', side_effect=OSError(str(archive))):
             log = failed(['metadata', manifest], environment)
         assert log == 'android toolchain: metadata failed: OSError\n', log
-        # Output lines: masking, bounds and the tail of error lines.
-        stage = sdk / ('.subyard-licenses-' + 'f' * 24)
-        output = root / 'sdkmanager.log'
-        def reported(text):
-            output.write_bytes(text.encode() if isinstance(text, str) else text)
-            return toolchain.error_lines(output, stage, sdk)
-        assert reported('\n'.join([
-            'Error: Failed to fetch from dl.google.com/2a00:1450:4001:82a:0:0:0:200e:443',
-            'Error: connect to [2001:db8::1]:443 refused; also 2001:db8::7 and 10.0.0.1',
-            'Error: cannot parse package.xml in platform-tools_r35.0.2-linux.zip at 21:48:49 for 36.0.0',
-            'Error: cannot open /home/user name/My Files/x.zip: Permission denied',
-            'Error: missing ../secret dir/file and ~/private, see ' + str(sdk) + '/platform-tools',
-            f'Error: staged {stage}/home/.android (unreadable) next to {sdk}/emulator',
-            'Error: control \x1b[31m and bell \x07 characters',
-            'Error: connect 2a00:1450:4001:82a:0:0:0:200e port 443 failed; bind [2001:DB8::1] denied',
-            'Error: proxy Proxy.Corp.Example:3128 refused',
-            'Error: fetch get.example.sh failed; run.sh and package.XML kept',
-            'Error: com.android.repository.api.RepoException near Example.COM'])) == [
-            'Error: Failed to fetch from <host>/<host>',
-            'Error: connect to <host>:443 refused; also <host> and <host>',
-            'Error: cannot parse package.xml in platform-tools_r35.0.2-linux.zip at 21:48:49 for 36.0.0',
-            'Error: cannot open <path>: Permission denied',
-            'Error: missing <path>, see <sdk>/platform-tools',
-            'Error: staged <staging>/home/.android (unreadable) next to <sdk>/emulator',
-            'Error: control ?[31m and bell ? characters',
-            'Error: connect <host> port 443 failed; bind <host> denied',
-            'Error: proxy <host>:3128 refused',
-            'Error: fetch <host> failed; run.sh and package.XML kept',
-            'Error: com.android.repository.api.RepoException near <host>']
-        # The last 20 error lines are kept, so trailing noise never hides the exception headline.
-        lines = [f'Error: line {number}' for number in range(25)]
-        assert reported('\n'.join(['java.net.UnknownHostException: dl.google.com'] + lines[:1] +
-                                  ['at frame'] * 40 + lines[1:])) == lines[5:]
-        assert reported('java.net.UnknownHostException: dl.google.com\n' + 'at frame\n' * 40) == [
-            'java.net.UnknownHostException: <host>']
-        # Only the last 64 KiB are read, and the possibly partial first line after the seek is skipped.
-        assert reported('Error: early\n' + 'x' * toolchain.OUTPUT_TAIL_BYTES + ' error tail\nError: late\n') == [
-            'Error: late']
-        # A long line is cut before masking, dropping the cut token; matching stays linear.
-        started = time.monotonic()
-        long = reported('Error: ' + 'word ' * 100 + 'dl.google.' + 'a.' * 20000 + 'com\n')
-        assert long == ['Error: ' + 'word ' * 100 + '...'], long
-        long = reported('Error ' + 'a.' * 20000 + '\n' + 'Error: /' + 'x' * 1000 + '\n')
-        assert long == ['Error ...', 'Error: ...'] and time.monotonic() - started < 2, long
-        started = time.monotonic()
-        assert reported(('Error: [' + ':' * 500 + '\n') * 20) == ['Error: [' + ':' * 500] * 20
-        assert time.monotonic() - started < 1
-    print('ok: Android toolchain failures name the step and cause without paths, URLs or hosts')
+        # A failed or killed archive extraction names its exit status or signal.
+        for error, detail in ((toolchain.subprocess.CalledProcessError(9, ['unzip', str(archive)]), 'exited with status 9'),
+                              (toolchain.subprocess.CalledProcessError(-9, ['unzip', str(archive)]),
+                               'terminated by signal SIGKILL'),
+                              (toolchain.subprocess.TimeoutExpired(['unzip', str(archive)], 120), 'timed out after 120s')):
+            with patch.object(toolchain, 'install', side_effect=error):
+                log = failed(['install', manifest, 'platform-tools', str(archive)], environment)
+            assert log == (f'android toolchain: install platform-tools failed: {type(error).__name__}: '
+                           f'command {detail}\n'), log
+    print('ok: Android toolchain failures name the step and cause without paths or URLs')
 
 
 def main():
