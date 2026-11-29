@@ -279,6 +279,40 @@ exit "$COLLECTOR_EXIT"
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertTrue((directory / "summary").read_text().endswith("\nrecorded builds\n"))
 
+    def test_hosted_check_heartbeat_reports_runner_state_until_the_check_ends(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+            directory = Path(temporary)
+            proc = directory / "proc"
+            (proc / "pressure").mkdir(parents=True)
+            (proc / "meminfo").write_text("MemTotal:       16384000 kB\nMemAvailable:    1234567 kB\n")
+            (proc / "pressure/cpu").write_text("some avg10=1.50 avg60=0.20 avg300=0.00 total=1\n")
+            (proc / "pressure/memory").write_text("some avg10=0.25 avg60=0 avg300=0 total=2\nfull avg10=0.10 avg60=0 avg300=0 total=3\n")
+            workspace = directory / "workspace"
+            workspace.mkdir()
+            (directory / "bundle").write_text("bundle\n")
+            script = (root / "dev/ci/periodic-e2e.sh").read_text().split("\nrequire_runner\n")[0]
+            script = script.replace("WORKSPACE=/srv/workspaces/Subyard/src", "WORKSPACE=" + shlex.quote(str(workspace)))
+            # The check ends only after the runner state of its own phase reached the job log.
+            script += r"""
+install -d -m 0700 "$LOGS"
+BUNDLE="$FIXTURE/bundle"
+# A descendant that outlives the check must not hold the heartbeat open.
+run_check bash -c 'printf "E2E_PHASE phase=guest state=start duration_seconds=0 exit_code=0 vm=1\n"
+  (until [ -e "$2" ]; do sleep 0.01; done) >/dev/null 2>&1 &
+  until grep -q "phase=guest:start" "$1"; do sleep 0.01; done' _ "$FIXTURE/heartbeat" "$FIXTURE/released" 2>"$FIXTURE/heartbeat"
+: > "$FIXTURE/released"
+"""
+            env = {**os.environ, "RUNNER_TEMP": str(directory), "HOME": str(directory / "home"), "FIXTURE": str(directory),
+                   "HEARTBEAT_PROC": str(proc), "HEARTBEAT_SECONDS": "0.01"}
+            result = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = (directory / "heartbeat").read_text().splitlines()
+            self.assertTrue(lines)
+            for line in lines:
+                self.assertRegex(line, r"^periodic-e2e heartbeat: elapsed_seconds=[0-9]+ mem_available_kib=1234567 "
+                                 r"phase=(none|guest:start) psi_cpu=some:1\.50 psi_memory=some:0\.25/full:0\.10 psi_io=unknown$")
+            self.assertIn("phase=guest:start", lines[-1])
+
     def test_hosted_diagnostics_subcommand_reads_both_routes_without_a_candidate_bundle(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
             directory = Path(temporary)

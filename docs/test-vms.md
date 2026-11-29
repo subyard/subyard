@@ -59,7 +59,8 @@ and reconciling the yard retires them (a held lease's keeper still releases it a
 For use from any yard without a checkout, see the
 [`subyard-test-vms` skill](../config/profiles/test-vms-client/skills/subyard-test-vms/SKILL.md).
 `dev/agent-e2e.sh` sources that same client and adds worktree copying, lanes and phase evidence;
-its lease is bound to the wrapper and launching process.
+its lease is bound to the wrapper and launching process. Guests get the Go toolchain that the
+staged `go.mod` selects from the controller as `/usr/local/bin/go`, so lanes do not download it.
 
 ### Capacity and test scope
 

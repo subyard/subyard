@@ -216,14 +216,49 @@ controller_env() {
     PYTHONDONTWRITEBYTECODE=1 "$@"
 }
 
+# One values-free line: runner memory and pressure, and the check's last phase marker.
+heartbeat_line() {
+  local elapsed="$1" proc="${HEARTBEAT_PROC:-/proc}" memory='' phase='' resource pressure line
+  [ ! -r "$proc/meminfo" ] || memory="$(awk '$1 == "MemAvailable:" && $2 ~ /^[0-9]+$/ {print $2; exit}' "$proc/meminfo")" || true
+  [ ! -r "$LOGS/check.log" ] \
+    || phase="$(sed -n -E 's/^E2E_PHASE phase=([a-z0-9/_-]+) state=(start|end) .*/\1:\2/p' "$LOGS/check.log" | tail -n 1)" || true
+  line="periodic-e2e heartbeat: elapsed_seconds=$elapsed mem_available_kib=${memory:-unknown} phase=${phase:-none}"
+  for resource in cpu memory io; do
+    pressure=''
+    [ ! -r "$proc/pressure/$resource" ] || pressure="$(awk '$1 ~ /^(some|full)$/ {
+        for (i = 2; i <= NF; i++) if ($i ~ /^avg10=[0-9.]+$/) { sub("avg10=", "", $i); out = out (out == "" ? "" : "/") $1 ":" $i } }
+      END { print out }' "$proc/pressure/$resource")" || true
+    line+=" psi_$resource=${pressure:-unknown}"
+  done
+  # One write, so stopping the heartbeat never leaves a partial line.
+  printf '%s\n' "$line"
+}
+
+# A lost hosted runner keeps no later diagnostics, so the log carries runner state until the check ends.
+# It beats until its input closes; no signal can race the shutdown.
+heartbeat() {
+  local started=$SECONDS rc
+  while :; do
+    read -r -t "${HEARTBEAT_SECONDS:-60}" _ && continue
+    rc=$?
+    [ "$rc" -gt 128 ] || return 0
+    heartbeat_line "$((SECONDS - started))" >&2
+  done
+}
+
 run_check() {
-  local status=0
+  local status=0 beat beat_pid
   cd "$WORKSPACE"
+  exec {beat}> >(heartbeat)
+  beat_pid=$!
+  # Only this shell holds the heartbeat's input.
   if [ "${1:-}" = run_collector_selection ]; then
-    SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" "$@" </dev/null || status=$?
+    SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" "$@" </dev/null {beat}>&- || status=$?
   else
-    controller_env "$@" </dev/null 2>&1 | tee "$LOGS/check.log" || status=$?
+    controller_env "$@" </dev/null {beat}>&- 2>&1 | tee "$LOGS/check.log" {beat}>&- || status=$?
   fi
+  exec {beat}>&-
+  wait "$beat_pid" || true
   # The runner is gone afterwards, and only these events hold a refusal's or quarantine's reason.
   # Checks lease through either the service route or the yard route, with separate histories.
   [ "$status" = 0 ] || controller_env dev/agent-e2e.sh --logs --slot 1 -n 50 </dev/null \
