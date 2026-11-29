@@ -227,12 +227,14 @@ cleanup_guest() {
 # Lease runs keep local scratch in their own locked root under /tmp (dev/test-run-temp.py). This
 # runner, before it takes a lease, and each lane controller that sources it, after validating its
 # arguments and before its first local state, call this with their original arguments: the process
-# re-executes once in place inside the root, so signals still reach it directly. Its exit calls
-# release_run_temp; the next run's entry sweep removes a root that a killed run left behind.
+# re-executes once in place inside the root, so signals still reach it directly. Until the caller
+# installs its own exit trap, which must call release_run_temp, an exit releases the root; the next
+# run's entry sweep removes a root that a killed run left behind.
 enter_lane_run_temp() {
   [ "${BASH_SOURCE[${#BASH_SOURCE[@]}-1]}" = "$0" ] || return 0
   python3 "$REPO_ROOT/dev/test-run-temp.py" check \
     || exec python3 "$REPO_ROOT/dev/test-run-temp.py" enter bash "$0" "$@"
+  [ -n "$(trap -p EXIT)" ] || trap release_run_temp EXIT
 }
 
 release_run_temp() {

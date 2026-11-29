@@ -421,7 +421,8 @@ set -euo pipefail
 . "$REAL_ROOT/dev/agent-e2e.sh"
 REPO_ROOT="$FIXTURE_ROOT"
 enter_lane_run_temp "$@"
-if [ "${1:-}" = --exit ]; then release_run_temp; exit 0; fi
+# A controller that fails before it installs its own exit trap (a local preflight) still releases.
+if [ "${1:-}" = --exit ]; then exit 7; fi
 LOCAL_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"
 child=''
 cleanup() {
@@ -484,8 +485,8 @@ wait "$child"
         process.wait(timeout=10)
         group_gone(process)
         assert scratch.is_dir() and (scratch.parent / '.test-run.json').is_file(), scratch
-        subprocess.run(['bash', str(controller), '--exit'], env=environment, check=True, timeout=60)
-        assert not roots(), roots()
+        early = subprocess.run(['bash', str(controller), '--exit'], env=environment, timeout=60)
+        assert early.returncode == 7 and not roots(), (early.returncode, roots())
     finally:
         for path in roots():
             shutil.rmtree(path)
