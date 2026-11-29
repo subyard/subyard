@@ -487,13 +487,26 @@ def sweep_license_staging(sdk):
             shutil.rmtree(stage, ignore_errors=True)
 
 
-# Only error lines from the tail of native output are reported, with paths, URLs and hosts masked.
+# Only the last error lines of native output are reported, each bounded and with paths, URLs
+# and hosts masked.
+OUTPUT_TAIL_BYTES = 65536
 OUTPUT_TAIL_LINES = 20
+OUTPUT_LINE_CHARACTERS = 512
 ERROR_LINE = re.compile(r'(?i)error|exception|fail|fatal|cannot|could not|unable|denied|refused|timed? ?out'
                         r'|not found|no space|invalid|unknown host|unreachable')
 URL = re.compile(r'(?i)\b[a-z][a-z0-9+.-]*://\S+')
-ABSOLUTE_PATH = re.compile(r'(?<![\w<>.-])/[^\s:\'"]+')
-HOST = re.compile(r'\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b(?![\w-]|\.\w)|\b\d{1,3}(?:\.\d{1,3}){3}\b')
+# A path may contain spaces, so it runs to a quote, bracket, comma, ': ' or the end of the
+# line; over-masking the rest of a message is preferred to disclosing part of a path.
+PATH = re.compile(r'(?<![\w<>.~-])(?:\.\.?/|~/|/)(?=\S).*?(?=\s*(?:[\'"(),\[\]]|:\s|:$|$))')
+# Host names end in an alphabetic label that is not a common file suffix; IPv6 addresses are
+# bracketed, follow a '/', or contain '::'. Every label is delimited, so matching is linear.
+FILE_SUFFIX = r'(?:xml|zip|jar|aar|apk|dex|log|json|properties|txt|so|sh|py|class|java|kt|gz|tgz|tar|bin|pem|sig)'
+HOST = re.compile(r'(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?!' + FILE_SUFFIX + r'(?![\w-]|\.\w))'
+                  r'[a-z]{2,63}(?![\w-]|\.\w)'
+                  r'|(?<![\w.-])\d{1,3}(?:\.\d{1,3}){3}(?![\w-]|\.\d)'
+                  r'|(?i:\[[0-9a-f:.%]*:[0-9a-f:.%]*:[0-9a-f:.%]*\]'
+                  r'|(?<=/)(?:[0-9a-f]{0,4}:){2,8}[0-9a-f]{0,4}(?![\w:])'
+                  r'|(?<![\w:.])(?=[0-9a-f:]*::)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:]))')
 
 
 def exit_description(returncode):
@@ -505,21 +518,26 @@ def exit_description(returncode):
 
 
 def error_lines(output, stage, sdk):
-    """Error lines among the last lines of a staged command output, without staging or SDK
-    paths, URLs or host names; an unreadable output has none."""
+    """The last error lines of a staged command output, bounded and without staging, SDK or
+    other paths, URLs or host names; an unreadable output has none."""
     try:
         with open(output, 'rb') as stream:
-            stream.seek(max(0, stream.seek(0, os.SEEK_END) - 65536))
+            start = max(0, stream.seek(0, os.SEEK_END) - OUTPUT_TAIL_BYTES)
+            stream.seek(start)
             text = stream.read().decode('utf-8', 'replace')
     except OSError:
         return []
-    lines = [line.strip() for line in re.split(r'[\r\n]+', text) if line.strip()][-OUTPUT_TAIL_LINES:]
+    lines = re.split(r'[\r\n]+', text)
+    if start:
+        lines = lines[1:]  # The first line after the seek may be partial.
     reported = []
-    for line in lines:
-        if not ERROR_LINE.search(line):
-            continue
+    for line in [line.strip() for line in lines if ERROR_LINE.search(line)][-OUTPUT_TAIL_LINES:]:
+        if len(line) > OUTPUT_LINE_CHARACTERS:
+            # Drop the cut token so a truncated path, URL or host cannot escape masking.
+            kept = line[:OUTPUT_LINE_CHARACTERS].rsplit(None, 1)
+            line = (kept[0] if len(kept) > 1 else '') + ' ...'
         line = line.replace(str(stage), '<staging>').replace(str(sdk), '<sdk>')
-        line = HOST.sub('<host>', ABSOLUTE_PATH.sub('<path>', URL.sub('<url>', line)))
+        line = HOST.sub('<host>', PATH.sub('<path>', URL.sub('<url>', line)))
         reported.append(''.join(character if character.isprintable() else '?' for character in line))
     return reported
 

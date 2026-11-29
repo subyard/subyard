@@ -449,6 +449,50 @@ def failure_report_checks():
         else:
             raise AssertionError('unrecorded license accepted')
         assert not list(sdk.glob('.subyard-licenses-*'))
+        # Step names carry only package identifiers; an OSError without errno shows its class.
+        log = failed(['component-check', manifest, 'build-tools;99.0.0'], environment)
+        assert log == 'android toolchain: component-check build-tools;99.0.0 failed: KeyError\n', log
+        log = failed(['install', manifest, 'jdk', str(archive)], environment)
+        assert log == 'android toolchain: install jdk failed: FileNotFoundError: ENOENT No such file or directory\n', log
+        with patch.object(toolchain, 'converge_metadata', side_effect=OSError(str(archive))):
+            log = failed(['metadata', manifest], environment)
+        assert log == 'android toolchain: metadata failed: OSError\n', log
+        # Output lines: masking, bounds and the tail of error lines.
+        stage = sdk / ('.subyard-licenses-' + 'f' * 24)
+        output = root / 'sdkmanager.log'
+        def reported(text):
+            output.write_bytes(text.encode() if isinstance(text, str) else text)
+            return toolchain.error_lines(output, stage, sdk)
+        assert reported('\n'.join([
+            'Error: Failed to fetch from dl.google.com/2a00:1450:4001:82a:0:0:0:200e:443',
+            'Error: connect to [2001:db8::1]:443 refused; also 2001:db8::7 and 10.0.0.1',
+            'Error: cannot parse package.xml in platform-tools_r35.0.2-linux.zip at 21:48:49 for 36.0.0',
+            'Error: cannot open /home/user name/My Files/x.zip: Permission denied',
+            'Error: missing ../secret dir/file and ~/private, see ' + str(sdk) + '/platform-tools',
+            f'Error: staged {stage}/home/.android (unreadable) next to {sdk}/emulator',
+            'Error: control \x1b[31m and bell \x07 characters'])) == [
+            'Error: Failed to fetch from <host>/<host>',
+            'Error: connect to <host>:443 refused; also <host> and <host>',
+            'Error: cannot parse package.xml in platform-tools_r35.0.2-linux.zip at 21:48:49 for 36.0.0',
+            'Error: cannot open <path>: Permission denied',
+            'Error: missing <path>, see <sdk>/platform-tools',
+            'Error: staged <staging>/home/.android (unreadable) next to <sdk>/emulator',
+            'Error: control ?[31m and bell ? characters']
+        # The last 20 error lines are kept, so trailing noise never hides the exception headline.
+        lines = [f'Error: line {number}' for number in range(25)]
+        assert reported('\n'.join(['java.net.UnknownHostException: dl.google.com'] + lines[:1] +
+                                  ['at frame'] * 40 + lines[1:])) == lines[5:]
+        assert reported('java.net.UnknownHostException: dl.google.com\n' + 'at frame\n' * 40) == [
+            'java.net.UnknownHostException: <host>']
+        # Only the last 64 KiB are read, and the possibly partial first line after the seek is skipped.
+        assert reported('Error: early\n' + 'x' * toolchain.OUTPUT_TAIL_BYTES + ' error tail\nError: late\n') == [
+            'Error: late']
+        # A long line is cut before masking, dropping the cut token; matching stays linear.
+        started = time.monotonic()
+        long = reported('Error: ' + 'word ' * 100 + 'dl.google.' + 'a.' * 20000 + 'com\n')
+        assert long == ['Error: ' + 'word ' * 100 + '...'], long
+        long = reported('Error ' + 'a.' * 20000 + '\n' + 'Error: /' + 'x' * 1000 + '\n')
+        assert long == ['Error ...', 'Error: ...'] and time.monotonic() - started < 2, long
     print('ok: Android toolchain failures name the step and cause without paths, URLs or hosts')
 
 
