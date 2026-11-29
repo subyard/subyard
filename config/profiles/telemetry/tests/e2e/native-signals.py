@@ -351,7 +351,10 @@ def wait_allocation_binding(data, agent, run, done_ns):
 
     Binding is eventual. The launcher polls each resource owner every 30s: a poll merges the held acquire
     intent into its owner's observer, replays that owner's history one page per poll, and spools the
-    association for the collector. The exercise's outer budget bounds a poller that stops entirely.
+    association for the collector. This wait has no deadline of its own; a poller that stops entirely
+    is bounded by the caller: profile-lifecycle.py runs the exercise under RESOURCE_EXERCISE_TIMEOUT
+    (3860 s), while broker-memory-boundary.sh and android-pool-runtime.sh are bounded only by their
+    lane budget.
     """
     sql = 'SELECT DISTINCT allocations.object_id FROM allocations JOIN associations USING(origin_id,object_id) WHERE associations.agent_run_id=?'
     consumes, spool_mark, reported = {}, None, None
