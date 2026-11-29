@@ -54,7 +54,8 @@ local desktop compilation also requires `libgtk-4-dev`.
 
 `herdr-mod-copy-check.yml` compares the Herdr Grouped Spaces contract fixtures on Subyard's
 default branch with the mod's `master` every Monday at 05:37 UTC and on manual dispatch.
-It opens or updates a drift issue when the SHA-256 hashes differ and closes it when the copies match.
+It opens or updates a drift issue when the SHA-256 hashes differ and closes it when the copies match;
+a failed check also reports in the same issue.
 
 Dependency audits use current vulnerability databases separately from `make lint`/`make verify`.
 `dependency-audit.yml` runs daily at 04:47 UTC, on manual dispatch, and on pushes changing
