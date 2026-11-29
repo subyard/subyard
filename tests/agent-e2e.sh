@@ -1168,7 +1168,7 @@ for network_cleanup_case in empty used foreign-owner query-failure malformed; do
 done
 nested_cleanup_function="$TMP/nested-teardown-cleanup.sh"
 # Map the guest-only path guard into controller-owned fixture storage.
-sed -n '/^cleanup()/,/^}$/p' "$nested_teardown_script" \
+sed -n '/^mask_addresses()/,/^}$/p;/^cleanup()/,/^}$/p' "$nested_teardown_script" \
   | sed "s|/var/tmp/subyard-nested-teardown|$TMP/subyard-nested-teardown|g" > "$nested_cleanup_function"
 for nested_cleanup_case in success teardown-failure backend-failure; do
   nested_cleanup_state="$(mktemp -d "$TMP/subyard-nested-teardown.cleanup.XXXXXX")"
@@ -1179,16 +1179,26 @@ for nested_cleanup_case in success teardown-failure backend-failure; do
     NESTED_CLEANUP_STATE="$nested_cleanup_state" bash -c '
       set -eu
       . "$NESTED_CLEANUP_FUNCTION"
-      yard() { [ "$NESTED_CLEANUP_CASE" != teardown-failure ]; }
+      yard() { echo "Error: instance yard-x at 10.1.2.3 is running"; [ "$NESTED_CLEANUP_CASE" != teardown-failure ]; }
       incus() { [ "$1 $2" = "project show" ]; }
       remove_owned_outer_backend() { [ "$NESTED_CLEANUP_CASE" != backend-failure ]; }
       sudo() { shift; "$@"; }
       STATE="$NESTED_CLEANUP_STATE"
       OUTER_PROJECT=owned-project
       cleanup
-    ' >/dev/null 2>&1
+    ' >"$TMP/nested-cleanup.out" 2>&1
   nested_cleanup_rc=$?
   set -e
+  # A refused teardown keeps its own output, masked, instead of discarding it.
+  if [ "$nested_cleanup_case" = teardown-failure ]; then
+    grep -Fxq 'nested-teardown-boundary: teardown exit=1' "$TMP/nested-cleanup.out" \
+      && grep -Fxq 'nested-teardown-boundary: teardown: Error: instance yard-x at [address] is running' \
+        "$TMP/nested-cleanup.out" \
+      || fail "nested teardown cleanup discarded the failed teardown output: $(cat "$TMP/nested-cleanup.out")"
+  else
+    ! grep -Fq 'teardown' "$TMP/nested-cleanup.out" \
+      || fail "nested teardown cleanup printed a successful teardown: $(cat "$TMP/nested-cleanup.out")"
+  fi
   case "$nested_cleanup_case" in
     success)
       [ "$nested_cleanup_rc" = 0 ] && [ ! -e "$nested_cleanup_state" ] \
@@ -1201,6 +1211,53 @@ for nested_cleanup_case in success teardown-failure backend-failure; do
       ;;
   esac
 done
+# A failed nested yard prints its owner's kernel faults and the console from the first guest
+# fault, with the guest kernel version, addresses masked; the newest lines without a fault.
+nested_evidence_source="$(fixture_functions "$nested_teardown_script" mask_addresses console_fault_window failed_yard_evidence)"
+nested_evidence_output="$(NESTED_EVIDENCE_SOURCE="$nested_evidence_source" bash -c '
+  set -u
+  eval "$NESTED_EVIDENCE_SOURCE"
+  FIXTURE_STARTED=now OUTER_INSTANCE=yard-x OUTER_PROJECT=project-x
+  timeout() { shift; "$@"; }
+  sudo() {
+    printf "%s\n" "kernel: tap0: entered promiscuous mode" \
+      "kernel: kvm: vcpu 0 nested VM-entry failed at 10.26.73.66" \
+      "kernel: mce: [Hardware Error]: Machine check events logged"
+  }
+  incus() {
+    case "$1" in
+      info) printf "Status: RUNNING\n  inet: 10.26.73.66/24\n" ;;
+      console)
+        printf "[ 0.0] Linux version 6.12.117+deb13-amd64 (build)\n"
+        for line in $(seq 1 150); do printf "[ 1.%s] early boot %s\n" "$line" "$line"; done
+        printf "[ 15.8] Oops: general protection fault, probably for non-canonical address\n"
+        for line in $(seq 1 300); do printf "[ 16.%s] after fault %s\n" "$line" "$line"; done ;;
+    esac
+  }
+  failed_yard_evidence 2>&1
+')"
+for expected in 'nested-teardown-boundary: fixture qemu_oom_kill=absent' \
+  'kernel: kvm: vcpu 0 nested VM-entry failed at [address]' \
+  'kernel: mce: [Hardware Error]: Machine check events logged' '  inet: [address]/24' \
+  'nested-teardown-boundary: console kernel=[ 0.0] Linux version 6.12.117+deb13-amd64 (build)' \
+  'nested-teardown-boundary: console fault at line 152 of 452' '[ 1.131] early boot 131' \
+  '[ 15.8] Oops: general protection fault, probably for non-canonical address' '[ 16.179] after fault 179'; do
+  grep -Fxq -- "$expected" <<<"$nested_evidence_output" \
+    || fail "nested failure evidence lacks '$expected': $nested_evidence_output"
+done
+for unexpected in 'promiscuous' '10.26.73.66' '[ 1.130] early boot 130' '[ 16.180] after fault 180'; do
+  ! grep -Fq -- "$unexpected" <<<"$nested_evidence_output" \
+    || fail "nested failure evidence kept '$unexpected': $nested_evidence_output"
+done
+nested_console_output="$(NESTED_EVIDENCE_SOURCE="$nested_evidence_source" bash -c '
+  eval "$NESTED_EVIDENCE_SOURCE"
+  seq 1 250 | sed "s/^/quiet boot /" | console_fault_window
+')"
+[ "$(sed -n 1p <<<"$nested_console_output")" = 'nested-teardown-boundary: console kernel=unknown' ] \
+  && [ "$(sed -n 2p <<<"$nested_console_output")" = 'quiet boot 151' ] \
+  && [ "$(tail -n 1 <<<"$nested_console_output")" = 'quiet boot 250' ] \
+  && [ "$(wc -l <<<"$nested_console_output")" = 101 ] \
+  || fail "nested console without a fault did not keep its newest 100 lines: $nested_console_output"
 nested_bridge_create_line="$(grep -nF 'incus network create "$OUTER_BRIDGE" ipv4.address=auto ipv6.address=none' \
   "$nested_teardown_script" | cut -d: -f1)"
 nested_yard_init_line="$(grep -nF 'yard init --yes' "$nested_teardown_script" \
