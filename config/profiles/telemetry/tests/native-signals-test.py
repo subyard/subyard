@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import ast
 import base64
+import datetime
 from contextlib import closing, redirect_stdout
 import hashlib
 import importlib.util
@@ -919,6 +920,120 @@ if (resolve_bastion_route) >/dev/null 2>&1; then exit 1; else [ "$?" = 2 ]; fi
             self.assertFalse(diagnostic['scope_present'])
             self.assertEqual(diagnostic['shared'], 'not_observed')
             self.assertEqual(diagnostic['reason'], 'shared_scope_projection_missing')
+
+
+class ResourceBindingWaitTest(unittest.TestCase):
+    """The allocation wait ends on observer and collector progress, never on a fixed deadline."""
+    # Owner cursors carry their event time: CURSOR precedes the tool's end at second 1, LATER follows it.
+    RUN, CURSOR, LATER = 'run-1', '00000000000500000000-0123456789abcdef', '00000000002000000000-0123456789abcdef'
+    SEGMENT = 'broker.0123456789abcdef0123456789abcdef.0000000000000000'
+
+    def world(self, data, steps):
+        (data/'sources').mkdir()
+        (data/'spool').mkdir()
+        with closing(sqlite3.connect(data/'telemetry.sqlite')) as db:
+            db.executescript(
+                'CREATE TABLE allocations(object_id TEXT, body TEXT, source_time TEXT, origin_id TEXT);'
+                'CREATE TABLE associations(association_id TEXT, object_id TEXT, agent_run_id TEXT, quality TEXT,'
+                ' start_time TEXT, end_time TEXT, shared INTEGER, body TEXT, origin_id TEXT);'
+                'CREATE TABLE spool_offsets(id TEXT PRIMARY KEY, offset INTEGER NOT NULL, terminal INTEGER NOT NULL);')
+        (data/'spool/broker.open').write_bytes(b'1 ' + self.SEGMENT.replace('.', ' ').encode() + b'\n{"record":1}\n')
+
+        def observer(name, second, cursor, bound):
+            associations = {'correlation': {'agent_run_id': self.RUN}} if bound else {}
+            state = dict(last_seen=datetime.datetime.fromtimestamp(second, datetime.timezone.utc).isoformat(), cursor=cursor, associations=associations)
+            (data/'sources'/('observer-'+name+'.json')).write_text(json.dumps(state))
+
+        def drained():
+            with closing(sqlite3.connect(data/'telemetry.sqlite')) as db, db:
+                db.execute('INSERT OR REPLACE INTO spool_offsets VALUES(?,?,0)', (self.SEGMENT, (data/'spool/broker.open').stat().st_size))
+
+        def bind():
+            with closing(sqlite3.connect(data/'telemetry.sqlite')) as db, db:
+                db.execute("INSERT INTO allocations VALUES('allocation-1','{}','t','origin')")
+                db.execute("INSERT INTO associations VALUES('a','allocation-1',?,'explicit','t','',0,'{}','origin')", (self.RUN,))
+
+        def sealed(present):
+            path = data/'spool'/'broker.fedcba9876543210fedcba9876543210.0000000000000000.sealed'
+            path.write_bytes(b'') if present else path.unlink()
+
+        def retired():
+            # The collector stored, sealed and removed the marked segment; a new one is open.
+            (data/'spool/broker.open').write_bytes(b'1 broker 00000000000000000000000000000001 0000000000000000\n')
+
+        actions = dict(observer=observer, drained=drained, bind=bind, sealed=sealed, retired=retired)
+        pending = list(steps)
+
+        def step(_seconds):
+            # One launcher or collector step per wait iteration; an exhausted world means a missed condition.
+            if not pending:
+                raise AssertionError('wait did not end on the recorded progress')
+            for name, *arguments in pending.pop(0):
+                actions[name](*arguments)
+        return step
+
+    def wait(self, steps, done_ns=1_000_000_000):
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory)
+            step = self.world(data, steps)
+            output = io.StringIO()
+            with patch.object(fixture.time, 'sleep', step), redirect_stdout(output):
+                try:
+                    return fixture.wait_allocation_binding(data, 'codex', self.RUN, done_ns), output.getvalue()
+                except AssertionError as error:
+                    return error, output.getvalue()
+
+    def test_late_binding_after_a_replay_beyond_the_old_window_is_accepted(self):
+        result, _ = self.wait([[('observer', 'a', 0, '-', False)], [('observer', 'a', 31, self.CURSOR, False)],
+                               [('observer', 'a', 61, '-', True)], [], [('observer', 'a', 91, self.CURSOR, True)],
+                               [('bind',)]])
+        self.assertEqual(result, [('allocation-1',)])
+
+    def test_consumes_before_the_binding_merged_never_prove_the_head(self):
+        result, _ = self.wait([[('observer', 'a', 0, '-', False)], [('observer', 'a', 31, self.CURSOR, False)],
+                               [('observer', 'a', 61, self.CURSOR, True), ('drained',)], [], [('bind',)]])
+        self.assertEqual(result, [('allocation-1',)])
+
+    def test_head_without_binding_waits_for_the_collector_then_fails_with_observer_state(self):
+        result, output = self.wait([[('observer', 'a', 0, '-', True)], [('observer', 'a', 31, self.CURSOR, True)],
+                                    [('observer', 'a', 61, self.CURSOR, True)], [], [('drained',)]])
+        self.assertIsInstance(result, AssertionError)
+        self.assertIn('did not bind its allocation', str(result))
+        facts = json.loads(output.splitlines()[-1])
+        self.assertEqual((facts['observer_at_head'], facts['spool_drained'], facts['bound'], facts['consumes_after_tool']),
+                         (True, True, [1], [2]))
+
+    def test_collector_progress_after_the_head_still_binds(self):
+        result, _ = self.wait([[('observer', 'a', 0, '-', True)], [('observer', 'a', 31, self.LATER, True)],
+                               [], [('bind',)]])
+        self.assertEqual(result, [('allocation-1',)])
+
+    def test_a_later_owner_event_proves_the_head(self):
+        result, _ = self.wait([[('observer', 'a', 0, '-', True)], [('observer', 'a', 31, self.LATER, True)], [('drained',)]])
+        self.assertIsInstance(result, AssertionError)
+        self.assertIn('did not bind its allocation', str(result))
+
+    def test_consumes_before_the_tool_finished_never_prove_the_head(self):
+        result, _ = self.wait([[('observer', 'a', 0, '-', True)], [('observer', 'a', 31, self.CURSOR, True)],
+                               [('observer', 'a', 61, self.CURSOR, True), ('drained',)], [], [('bind',)]], done_ns=100_000_000_000)
+        self.assertEqual(result, [('allocation-1',)])
+
+    def test_sealed_broker_segments_drain_before_the_verdict(self):
+        result, _ = self.wait([[('observer', 'a', 0, '-', True), ('sealed', True)], [('observer', 'a', 31, self.LATER, True), ('drained',)],
+                               [], [('sealed', False), ('bind',)]])
+        self.assertEqual(result, [('allocation-1',)])
+
+    def test_a_segment_sealed_and_retired_after_the_head_counts_as_stored(self):
+        result, _ = self.wait([[('observer', 'a', 0, '-', True)], [('observer', 'a', 31, self.LATER, True)], [], [('retired',)]])
+        self.assertIsInstance(result, AssertionError)
+        self.assertIn('did not bind its allocation', str(result))
+
+    def test_intent_missing_after_two_merges_fails(self):
+        result, output = self.wait([[('observer', 'b', 0, self.CURSOR, False)], [('observer', 'b', 31, self.CURSOR, False)],
+                                    [('observer', 'b', 61, self.CURSOR, False)]])
+        self.assertIsInstance(result, AssertionError)
+        self.assertIn('did not bind its allocation', str(result))
+        self.assertTrue(json.loads(output.splitlines()[-1])['registration_lost'])
 
 
 if __name__ == '__main__':
