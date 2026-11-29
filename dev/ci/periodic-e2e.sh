@@ -221,53 +221,84 @@ sample_runner_margin() {
 from pathlib import Path
 from select import select
 
+proc = Path("/proc")
 resources = ("cpu", "memory", "io")
+events = ("oom_kill", "pswpout")
 peak = {}
-available = float("inf")
-swap_used = 0
+available = swap_used = start = None
+finished = False
+
+def rows(path):
+    try:
+        return [line.split() for line in (proc / path).read_text().splitlines()]
+    except OSError:
+        return []
+
 while True:
-    mem = {key: int(value) for key, value, *_ in
-           map(str.split, Path("/proc/meminfo").read_text().splitlines())}
-    available = min(available, mem["MemAvailable:"])
-    swap_used = max(swap_used, mem["SwapTotal:"] - mem["SwapFree:"])
+    mem = {key: int(value) for key, value, *_ in rows("meminfo")}
+    if "MemAvailable:" in mem:
+        current = mem["MemAvailable:"]
+        available = current if available is None else min(available, current)
+    if "SwapTotal:" in mem and "SwapFree:" in mem:
+        current = mem["SwapTotal:"] - mem["SwapFree:"]
+        swap_used = current if swap_used is None else max(swap_used, current)
+    totals = {}
     for resource in resources:
-        try:
-            lines = Path("/proc/pressure", resource).read_text().splitlines()
-        except OSError:
-            continue
-        for line in lines:
-            kind, avg10, *_ = line.split()
+        for kind, *fields in rows(f"pressure/{resource}"):
             key = (resource, kind)
-            peak[key] = max(peak.get(key, 0), float(avg10.split("=")[1]))
-    # No data is sent on stdin. Readiness means the writer closed the pipe.
-    if select([0], [], [], 10)[0]:
+            values = dict(field.split("=") for field in fields)
+            # The rolling avg10 can include activity before the check.
+            peak[key] = max(peak.get(key, 0), float(values["avg10"]))
+            totals[key] = int(values["total"])
+    totals.update((key, int(value)) for key, value in rows("vmstat") if key in events)
+    if start is None:
+        start = totals
+        print(flush=True)
+    if finished:
         break
+    # The writer closing the pipe wakes us for a final sample.
+    finished = bool(select([0], [], [], 2)[0])
+
+def delta(key):
+    return totals[key] - start[key] if key in start and key in totals else "n/a"
 
 summary = "Runner resource margin mem_total_kib={} min_mem_available_kib={} max_swap_used_kib={}".format(
-    mem["MemTotal:"], available, swap_used)
+    mem.get("MemTotal:", "n/a"), available if available is not None else "n/a",
+    swap_used if swap_used is not None else "n/a")
 for resource in resources:
     for kind in ("some", "full"):
-        value = peak.get((resource, kind))
+        key = (resource, kind)
+        value = peak.get(key)
         pct = "n/a" if value is None else f"{value:.2f}"
         summary += f" max_psi_{resource}_{kind}_avg10_pct={pct}"
+        summary += f" psi_{resource}_{kind}_total_us_delta={delta(key)}"
+summary += " oom_kill_delta={} pswpout_pages_delta={}".format(*(delta(event) for event in events))
 print(f"{summary}\n::notice::{summary}")
 '
 }
 
 run_check() {
-  local status=0 sampler_fd sampler_pid
+  local status=0 sampler_fd sampler_pid sampler_output
   cd "$WORKSPACE"
-  exec {sampler_fd}> >(sample_runner_margin)
-  sampler_pid=$!
-  # Close the sampler pipe for the check and all of its descendants.
+  coproc { sample_runner_margin; }
+  sampler_pid=$! sampler_fd=${COPROC[1]:-}
+  if [ -n "$sampler_fd" ] && exec {sampler_output}<&"${COPROC[0]:-}"; then
+    # Start the check only after the sampler has read its baseline counters.
+    read -r -u "$sampler_output" _ || true
+  else
+    exec {sampler_fd}>/dev/null {sampler_output}</dev/null
+  fi
+  # Close the sampler pipes for the check and all of its descendants.
   (
     if [ "${1:-}" = run_collector_selection ]; then
       SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" "$@" </dev/null
     else
       controller_env "$@" </dev/null 2>&1 | tee "$LOGS/check.log"
     fi
-  ) {sampler_fd}>&- || status=$?
+  ) {sampler_fd}>&- {sampler_output}<&- || status=$?
   exec {sampler_fd}>&-
+  cat <&"$sampler_output" || true
+  exec {sampler_output}<&-
   wait "$sampler_pid" || true
   # The runner is gone afterwards, and only these events hold a refusal's or quarantine's reason.
   # Checks lease through either the service route or the yard route, with separate histories.
