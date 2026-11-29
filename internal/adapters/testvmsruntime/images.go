@@ -218,7 +218,7 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 		if err != nil {
 			return err
 		}
-		upstream, _, upstreamErr := rt.upstreamImage(ctx)
+		upstream, _, upstreamErr := rt.upstreamImage(ctx, environmentImageType(grant.Environment.Name))
 		if upstreamErr != nil {
 			registry.LastError = "upstream_lookup_failed"
 			if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
@@ -280,20 +280,10 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 			return err
 		}
 		// Persist the pin before exposing the image to instance creation.
-		if err := store.withLock(true, func(pool *LeasePool) error {
-			slot, err := findSlot(pool, grant.SlotID)
-			if err != nil {
-				return err
-			}
-			if slot.State != SlotProvisioning || slot.LeaseID != grant.LeaseID || slot.LeaseEpoch != grant.LeaseEpoch {
-				return ErrLeaseLost
-			}
-			slot.BaseFingerprint = base.Fingerprint
-			return nil
-		}); err != nil {
+		grant.BaseFingerprint = base.Fingerprint
+		if err := store.pinBase(grant); err != nil {
 			return err
 		}
-		grant.BaseFingerprint = base.Fingerprint
 		child.Config.Image = base.Fingerprint
 		return nil
 	})
@@ -317,13 +307,13 @@ func (rt *Runtime) listImages(ctx context.Context, arguments ...string) ([]incus
 	return images, nil
 }
 
-func (rt *Runtime) upstreamImage(ctx context.Context) (incusImage, string, error) {
+func (rt *Runtime) upstreamImage(ctx context.Context, kind string) (incusImage, string, error) {
 	remote, selector, hasRemote := strings.Cut(rt.Config.Image, ":")
 	if !hasRemote {
 		selector = remote
 		remote = "local"
 	}
-	images, err := rt.listImages(ctx, remote+":", selector, "type=virtual-machine")
+	images, err := rt.listImages(ctx, remote+":", selector, "type="+kind)
 	if err != nil {
 		return incusImage{}, "", err
 	}
@@ -334,7 +324,7 @@ func (rt *Runtime) upstreamImage(ctx context.Context) (incusImage, string, error
 		for _, alias := range candidate.Aliases {
 			match = match || alias.Name == selector
 		}
-		if !match || candidate.Type != "virtual-machine" || candidate.Architecture != imageArchitecture() {
+		if !match || candidate.Type != kind || candidate.Architecture != imageArchitecture() {
 			continue
 		}
 		if selected != nil {
@@ -343,7 +333,7 @@ func (rt *Runtime) upstreamImage(ctx context.Context) (incusImage, string, error
 		selected = candidate
 	}
 	if selected == nil || !imageFingerprint.MatchString(selected.Fingerprint) {
-		return incusImage{}, "", errors.New("upstream VM image fingerprint unavailable")
+		return incusImage{}, "", errors.New("upstream image fingerprint unavailable")
 	}
 	return *selected, remote + ":" + selected.Fingerprint, nil
 }
@@ -357,7 +347,7 @@ func (rt *Runtime) verifyBase(ctx context.Context, owner string, base BaseImage)
 	if err := json.Unmarshal([]byte(body), &image); err != nil {
 		return err
 	}
-	if image.Fingerprint != base.Fingerprint || image.Type != "virtual-machine" || image.Public ||
+	if image.Fingerprint != base.Fingerprint || image.Type != environmentImageType(base.Environment) || image.Public ||
 		image.Architecture != base.Architecture || image.Properties["user.subyard.base_owner"] != owner ||
 		image.Properties["user.subyard.base_key"] != base.Key || image.Properties["user.subyard.base_recipe"] != base.Recipe {
 		return errBaseMismatch
@@ -384,7 +374,7 @@ func (rt *Runtime) cachedBaseUsable(ctx context.Context, owner string, base Base
 }
 
 func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseGrant, registry *ImageRegistry, recipe string) (result BaseImage, buildErr error) {
-	upstream, source, err := rt.upstreamImage(ctx)
+	upstream, source, err := rt.upstreamImage(ctx, environmentImageType(grant.Environment.Name))
 	if err != nil {
 		return result, err
 	}
@@ -466,19 +456,22 @@ users:
     lock_passwd: true
 ssh_pwauth: false
 `
-	args := []string{"init", source, vm, "--vm", "--project", cfg.Project,
-		"-c", "limits.cpu=" + fmt.Sprint(spec.CPU), "-c", "limits.memory=" + spec.Memory,
-		"-c", "boot.autostart=false",
+	args := []string{"init", source, vm, "--project", cfg.Project,
 		"-c", "user.subyard.managed=" + managedMarker, "-c", "user.subyard.base_owner=" + registry.Owner,
 		"-c", "user.subyard.base_key=" + buildKey, "-c", "cloud-init.user-data=" + cloud}
-	if _, rawQEMU := vmLowLevelPolicy(imageArchitecture()); rawQEMU != "" {
-		args = append(args, "-c", "raw.qemu.conf="+rawQEMU)
+	if !cfg.systemContainer() {
+		args = append(args, "--vm")
+	}
+	for _, setting := range cfg.instanceSettings() {
+		args = append(args, "-c", setting)
 	}
 	if _, err := builder.incus(ctx, args...); err != nil {
 		return result, err
 	}
-	if err := builder.prepareBuilderCloudInit(ctx, registry); err != nil {
-		return result, err
+	if !cfg.systemContainer() {
+		if err := builder.prepareBuilderCloudInit(ctx, registry); err != nil {
+			return result, err
+		}
 	}
 	if err := builder.startVM(ctx, vm); err != nil {
 		return result, err
@@ -524,9 +517,13 @@ sha256sum -c manifest.sha256 >/dev/null`); err != nil {
 	validationCtx, cancelValidation := context.WithTimeout(ctx, cfg.BootTimeout)
 	validationErr := builder.checkGuestTools(validationCtx, vm)
 	if validationErr == nil {
-		_, validationErr = builder.guest(validationCtx, vm, nil, "sh", "-eu", "-c",
-			`incus --version >/dev/null; test -d "/lib/modules/$(uname -r)"
-test "$(systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer | tr '\n' ' ')" = 'masked masked '`)
+		check := `incus --version >/dev/null; test -d "/lib/modules/$(uname -r)"`
+		if cfg.systemContainer() {
+			check = `incus --version >/dev/null; test -x /usr/bin/getfacl; test -x /usr/bin/setfacl; cd /var/lib/subyard/product-image; sha256sum -c SHA256SUMS`
+		}
+		check += `
+test "$(systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer | tr '\n' ' ')" = 'masked masked '`
+		_, validationErr = builder.guest(validationCtx, vm, nil, "sh", "-eu", "-c", check)
 	}
 	if validationErr == nil {
 		validationErr = validationCtx.Err()

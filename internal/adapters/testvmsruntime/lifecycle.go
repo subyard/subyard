@@ -308,12 +308,22 @@ func (runtime *Runtime) finishDrainingSlot(
 	child.useLeaseSlot(slot)
 	runtime.recordObservation(ctx, slot, "pre_stop")
 	started := runtime.Now()
-	evidence, stopErr := child.stopRetainedWithEvidence(ctx)
-	if stopErr != nil {
-		stopErr = &drainStepError{step: "fence-and-stop", err: stopErr}
-	} else if slot.Environment != nil {
-		if deleteErr := child.deleteAllocation(ctx); deleteErr != nil {
+	var evidence stopEvidence
+	var stopErr error
+	if child.Config.systemContainer() {
+		if fenceErr := child.restrictAgentAccess("released"); fenceErr != nil {
+			stopErr = &drainStepError{step: "fence-and-stop", err: fenceErr}
+		} else if deleteErr := child.deleteAllocation(ctx); deleteErr != nil {
 			stopErr = &drainStepError{step: "delete-allocation", err: deleteErr}
+		}
+	} else {
+		evidence, stopErr = child.stopRetainedWithEvidence(ctx)
+		if stopErr != nil {
+			stopErr = &drainStepError{step: "fence-and-stop", err: stopErr}
+		} else if slot.Environment != nil {
+			if deleteErr := child.deleteAllocation(ctx); deleteErr != nil {
+				stopErr = &drainStepError{step: "delete-allocation", err: deleteErr}
+			}
 		}
 	}
 	if evidence.duration = runtime.Now().Sub(started); evidence.duration < 0 {
@@ -344,7 +354,7 @@ func (runtime *Runtime) finishDrainingSlot(
 		ResourceGeneration: slot.ResourceGeneration,
 		LeaseEpoch:         slot.LeaseEpoch,
 		FromState:          SlotDraining,
-		ToState:            SlotQuarantined,
+		ToState:            slot.failedDrainState(),
 		DurationMS:         evidence.duration.Milliseconds(),
 		Error:              stopErr.Error(),
 		Step:               failureStep(stopErr),
@@ -353,6 +363,9 @@ func (runtime *Runtime) finishDrainingSlot(
 		Allocation:         publicResourceAllocation(slot),
 		agentClientID:      slot.ClientID,
 	})
+	if slot.failedDrainState() == SlotDraining {
+		return errors.Join(finishErr, stopErr)
+	}
 	incidentErr := runtime.handleQuarantineLocked(ctx, store, slot.SlotID, stopErr)
 	return errors.Join(finishErr, incidentErr, stopErr)
 }
@@ -934,16 +947,30 @@ func (runtime *Runtime) deleteAllocation(ctx context.Context) error {
 		if err := runtime.requireAllocationMarker(ctx, vm); err != nil {
 			return err
 		}
-		state, err := instanceColumn(ctx, runtime.incus, runtime.Config.Project, vm, "s")
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(state) != "STOPPED" {
-			return fmt.Errorf("VM %q is not stopped before deletion", vm)
+		if runtime.Config.systemContainer() {
+			kind, err := instanceColumn(ctx, runtime.incus, runtime.Config.Project, vm, "t")
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(kind) != "CONTAINER" {
+				return fmt.Errorf("%s is not a container in this allocation", vm)
+			}
+		} else {
+			state, err := instanceColumn(ctx, runtime.incus, runtime.Config.Project, vm, "s")
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(state) != "STOPPED" {
+				return fmt.Errorf("VM %q is not stopped before deletion", vm)
+			}
 		}
 	}
 	for _, vm := range names {
-		if _, err := runtime.incus(ctx, "delete", vm, "--project", runtime.Config.Project); err != nil {
+		args := []string{"delete", vm, "--project", runtime.Config.Project}
+		if runtime.Config.systemContainer() {
+			args = append(args, "--force")
+		}
+		if _, err := runtime.incus(ctx, args...); err != nil {
 			return err
 		}
 	}
@@ -958,6 +985,14 @@ func (runtime *Runtime) deleteAllocation(ctx context.Context) error {
 	}
 	if len(remaining) != 0 {
 		return errors.New("allocation instances remain after deletion")
+	}
+	if runtime.Config.systemContainer() {
+		// Retire nested permissions before the same project may receive a VM.
+		for _, key := range []string{"restricted.containers.lowlevel", "restricted.containers.nesting", "restricted.containers.privilege"} {
+			if _, err := runtime.incus(ctx, "project", "set", runtime.Config.Project, key, ""); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

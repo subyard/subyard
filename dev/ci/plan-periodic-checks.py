@@ -20,7 +20,8 @@ def optional_vm(name, duration, *guest_env):
 
 
 # Checks that boot a VM inside the leased VM. On AMD hosted runners such a VM boots far too slowly
-# under the runner's hypervisor for these checks to finish, so they run only on Intel runners.
+# under the runner's hypervisor for these checks to finish, so on the vm tier they run only on Intel
+# runners. On the runner tier the hosted job itself is the host and nothing nests.
 NESTED = {"p0-release-smoke", "p0:release", "p0:nested-teardown", "profile:amnezia",
           "profile:telemetry/local", "profile:telemetry/resources",
           "profile:android/gradle", "profile:android/memory-lease", "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
@@ -40,7 +41,10 @@ PERIODIC_ONLY = [{"id": "periodic:config-sync",
                  optional_vm("cleanup-acceptance", "60m", "env",
                              "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh"),
                  optional_vm("sudo-terminal-ownership", "45m"),
-                 optional_vm("zabbly-download-smoke", "15m")]
+                 optional_vm("zabbly-download-smoke", "15m"),
+                 # A system-container lease on the candidate pool: acquire, guest SSH, release, empty project.
+                 {"id": "periodic:container-pool", "tier": "system-container",
+                  "command": ["bash", "dev/ci/container-pool.sh", *SLOT]}]
 # Both NM guard lanes keep their ordinary candidate bundle and own their lease/reboots.
 PERIODIC_ONLY += [{"id": f"periodic:nm-guard/{lane}", "optional": True,
                    "command": ["timeout", "--signal=TERM", "--kill-after=600s", "90m",
@@ -74,7 +78,9 @@ def veranda_short(name, options):
 
 def plan(root=ROOT, image=IMAGES[0]):
     module = collector()
-    declared = module.commands(root, "0.0.0", module.profile_inventory(root), periodic=True)
+    inventory = module.profile_inventory(root)
+    declarations = module.check_declarations(root, inventory)
+    declared = module.commands(root, "0.0.0", inventory, periodic=True)
     # The same release checks the collector runs: every shipped profile lane, the core VM catalog
     # with its agent upgrade baselines, and the release smoke check, plus periodic-only lanes.
     include = [{"id": name, "command": command + SLOT} for name, command in declared.items()
@@ -100,6 +106,8 @@ def plan(root=ROOT, image=IMAGES[0]):
             or owners != [{checks[0] for checks in split_checks.values()}]):
         raise SystemExit("plan-periodic-checks: each P0 split lane needs exactly one release catalog check, "
                          "all required by the split-covered full check")
+    for lane, (check_id,) in split_checks.items():
+        declarations["p0:" + lane] = declarations[check_id]
     include = [check for check in include if [check["id"]] not in split_checks.values()]
     # The workflow's pool gate already runs boundary. The cleanup lane verifies a previous
     # lane's leftovers, and a fresh runner has none.
@@ -119,7 +127,7 @@ def plan(root=ROOT, image=IMAGES[0]):
                             "command": published_upgrade(version, "none" if expectation in ("direct", "anchor", "hop") else "refusal")})
     include += [{"id": "p0:init-settings", "manual": True,
                  "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "init-settings", *SLOT]}]
-    include += PERIODIC_ONLY
+    include.extend(check.copy() for check in PERIODIC_ONLY)
     include += [veranda_short(name, options) for name, options in VERANDA.items()]
     include += [veranda_short(name, options) | {"manual": True} for name, options in VERANDA_MANUAL.items()]
     missing = sorted(SPLIT - set(declared))
@@ -130,9 +138,15 @@ def plan(root=ROOT, image=IMAGES[0]):
         raise SystemExit("plan-periodic-checks: unknown nested checks: " + " ".join(unknown))
     # Every planned command leases through the hosted controller. Its image flag
     # applies to every acquisition without changing the release lane entrypoints.
-    include = [check | {"command": ["--image", image, *check["command"]]} for check in include]
-    return {"checks": {"include": [c for c in include if c["id"] not in NESTED]},
-            "nested": {"include": [c for c in include if c["id"] in NESTED]}}
+    # Catalog declarations own placement; periodic-only checks carry their own. A runner-tier
+    # job is the ubuntu-24.04 hosted runner itself, whatever image the run's leases use.
+    for check in include:
+        tier = module.resolve_tier(declarations.get(check["id"], check))
+        check["tier"] = tier
+        check["command"] = ["--image", "ubuntu-24.04" if tier == "runner" else image, *check["command"]]
+    nested = [check for check in include if check["id"] in NESTED and check["tier"] == "vm"]
+    return {"checks": {"include": [c for c in include if c not in nested]},
+            "nested": {"include": nested}}
 
 
 if __name__ == "__main__":

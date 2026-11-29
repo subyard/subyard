@@ -52,8 +52,10 @@ exit "${PROBE_EXIT:-0}"
 		Instances:  map[string]ports.InstanceInfo{"subyard/yard": instance},
 		Reconcile:  ports.ReconcileState{InstanceFound: true, VolumeFound: true, Instance: instance},
 	}
+	writeUIDMap(t, filepath.Join(root, "proc"), identityUIDMap)
 	return Runtime{
 		RepositoryRoot: root, Incus: incus, ConfigWriter: incus, HostDeviceRoot: root,
+		ProcRoot:      filepath.Join(root, "proc"),
 		NetworkPolicy: &networkPolicyFixture{},
 		Environment:   []string{"PATH=" + root, "PROBE_OUTPUT=" + output},
 		Yard: domain.Context{
@@ -173,6 +175,18 @@ func TestAppArmorApplyRechecksBeforePowerMutation(t *testing.T) {
 	}
 }
 
+// An unreadable user namespace map leaves the mask source unknown: an error, never a guess.
+func TestAppArmorMaskSourceNeedsReadableUserNamespaceMap(t *testing.T) {
+	runtime, _ := appArmorRuntime(t, "INCUS_SECURITY_APPARMOR=false", true)
+	if err := os.Remove(filepath.Join(runtime.ProcRoot, "self", "uid_map")); err != nil {
+		t.Fatal(err)
+	}
+	converged, err := runtime.CheckStage(context.Background(), ports.ReconcileStageInstance)
+	if converged || err == nil || !strings.Contains(err.Error(), "read the host user namespace map") {
+		t.Fatalf("unreadable map: converged=%v err=%v", converged, err)
+	}
+}
+
 func TestAppArmorVMDoesNotProbe(t *testing.T) {
 	for _, mask := range []bool{false, true} {
 		runtime, incus := appArmorRuntime(t, "", mask)
@@ -233,4 +247,15 @@ printf '%s\n' "$SUBYARD_PREPARED_INCUS_APPARMOR" > "$CAPTURE"
 			t.Fatal("successful Apply skipped power metadata")
 		}
 	}
+}
+
+// identityUIDMap is the user namespace map of a host outside any user namespace.
+const identityUIDMap = "         0          0 4294967295\n"
+
+func writeUIDMap(t *testing.T, procRoot, uidMap string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(procRoot, "self"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(procRoot, "self", "uid_map"), []byte(uidMap), 0644)
 }

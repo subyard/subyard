@@ -207,6 +207,18 @@ CONFIG
   incus_builds | tee "$LOGS/incus-builds.log"
 }
 
+prepare_runner_host() {
+  # Match the disposable broker guest's operator and dependency-only Incus installation.
+  sudo -n useradd --create-home --shell /bin/bash dev
+  sudo -n chmod 0711 /home/dev
+  printf '%s\n' 'dev ALL=(ALL) NOPASSWD:ALL' | sudo -n tee /etc/sudoers.d/90-subyard-e2e-dev >/dev/null
+  sudo -n chmod 0440 /etc/sudoers.d/90-subyard-e2e-dev
+  sudo -n visudo -cf /etc/sudoers.d/90-subyard-e2e-dev
+  sudo -n bash -euc '. "$1/scripts/e2e-lab/base.sh"; base_install_incus "$1"; base_prepare_platform' bash "$WORKSPACE"
+  sudo -n usermod -aG incus-admin,kvm dev
+  bash "$WORKSPACE/dev/ci/runner-lease.sh" prepare
+}
+
 controller_env() {
   env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" \
     SUBYARD_E2E_CANDIDATE_BUNDLE="$BUNDLE" \
@@ -343,9 +355,14 @@ check_probes() {
   probe prepare-host prepare_host
   probe docker-removed drop_docker
   probe_after prepare-host candidate install_candidate "$BUNDLE"
-  probe_after candidate candidate-runtime install_runtime
-  probe_after candidate-runtime test-vms-service install_pool "$id"
-  probe_after test-vms-service "check:$id" run_check "$@"
+  if [ "${SUBYARD_E2E_TIER:-vm}" = runner ]; then
+    probe_after candidate runner-host prepare_runner_host
+    probe_after runner-host "check:$id" run_check "$@"
+  else
+    probe_after candidate candidate-runtime install_runtime
+    probe_after candidate-runtime test-vms-service install_pool "$id"
+    probe_after test-vms-service "check:$id" run_check "$@"
+  fi
   probe facts-after facts
   write_summary
 }

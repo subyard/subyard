@@ -2074,7 +2074,7 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 				LocalDevices: map[string]map[string]string{
 					"srv": {"source": "yard-srv", "path": "/srv", "pool": "default"},
 					"subyard-e2e-routes": {
-						"type": "disk", "source": "/data/e2e/routes",
+						"type": "disk", "source": filepath.Join(deviceRoot, "e2e", "routes"),
 						"path": "/var/lib/subyard/e2e-routes", "readonly": "true",
 					},
 				},
@@ -2086,18 +2086,53 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 		Environment: []string{"PATH=" + bin, "INCUS_SERVICE_ENV="},
 		Yard: domain.Context{
 			IncusProject: "subyard", YardInstanceName: "yard", YardKind: domain.YardContainer,
-			Paths: domain.RuntimePaths{DataHome: "/data"},
+			Paths: domain.RuntimePaths{DataHome: deviceRoot},
 		},
 		HostDeviceRoot: deviceRoot,
+		ProcRoot:       filepath.Join(deviceRoot, "proc"),
 	}
+	writeUIDMap(t, runtime.ProcRoot, identityUIDMap)
 	assertStageConverged(t, runtime, true, "matching instance")
 	runtime.Environment[1] = "INCUS_SERVICE_ENV=INCUS_SECURITY_APPARMOR=false"
 	assertStageConverged(t, runtime, false, "missing disabled-Incus AppArmor mask")
+	maskFile := filepath.Join(deviceRoot, "docker-apparmor-disabled")
 	incus.Reconcile.Instance.LocalDevices["subyard-docker-apparmor"] = map[string]string{
 		"type": "disk", "source": "/dev/null",
 		"path": "/sys/module/apparmor/parameters/enabled", "readonly": "true",
 	}
-	assertStageConverged(t, runtime, true, "disabled-Incus AppArmor mask")
+	// An ordinary host keeps exactly the /dev/null mask that earlier releases expect.
+	assertStageConverged(t, runtime, true, "disabled-Incus AppArmor mask on an ordinary host")
+	testkit.WriteFile(t, maskFile, nil, 0644)
+	incus.Reconcile.Instance.LocalDevices["subyard-docker-apparmor"]["source"] = maskFile
+	assertStageConverged(t, runtime, false, "file-backed mask on an ordinary host")
+	// A host inside a user namespace cannot bind /dev/null and needs the empty mask file.
+	writeUIDMap(t, runtime.ProcRoot, "0 1000000 1000000000\n")
+	assertStageConverged(t, runtime, true, "file-backed mask on a user-namespaced host")
+	testkit.WriteFile(t, maskFile, []byte("foreign"), 0644)
+	assertStageConverged(t, runtime, false, "non-empty mask file")
+	if err := os.Remove(maskFile); err != nil {
+		t.Fatal(err)
+	}
+	assertStageConverged(t, runtime, false, "missing mask file")
+	empty := filepath.Join(deviceRoot, "empty")
+	testkit.WriteFile(t, empty, nil, 0644)
+	if err := os.Symlink(empty, maskFile); err != nil {
+		t.Fatal(err)
+	}
+	assertStageConverged(t, runtime, false, "symlink at the mask path")
+	if err := os.Remove(maskFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(maskFile, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	assertStageConverged(t, runtime, false, "directory at the mask path")
+	if err := os.Remove(maskFile); err != nil {
+		t.Fatal(err)
+	}
+	incus.Reconcile.Instance.LocalDevices["subyard-docker-apparmor"]["source"] = "/dev/null"
+	assertStageConverged(t, runtime, false, "device-node mask on a user-namespaced host")
+	writeUIDMap(t, runtime.ProcRoot, identityUIDMap)
 	runtime.Environment[1] = "INCUS_SERVICE_ENV="
 	assertStageConverged(t, runtime, false, "stale restored-Incus AppArmor mask")
 	delete(incus.Reconcile.Instance.LocalDevices, "subyard-docker-apparmor")
@@ -2139,7 +2174,7 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 	incus.Reconcile.Instance.LocalDevices = map[string]map[string]string{
 		"srv": {"source": "yard-srv", "path": "/srv", "pool": "default"},
 		"subyard-e2e-routes": {
-			"type": "disk", "source": "/data/e2e/routes",
+			"type": "disk", "source": filepath.Join(deviceRoot, "e2e", "routes"),
 			"path": "/var/lib/subyard/e2e-routes", "readonly": "true",
 		},
 	}

@@ -16,6 +16,7 @@ fixture_functions() { # source file, then function names
   for name; do sed -n "/^$name() {/,/^}$/p" "$source"; done
 }
 bash "$ROOT/tests/helpers/vm-page-reporting.sh"
+bash "$ROOT/tests/helpers/runner-lease.sh"
 export SUBYARD_E2E_STATE_DIR="$TMP/client"
 
 grep -Fq 'SUBYARD_E2E_ROUTE_REGISTRY:-/var/lib/subyard/e2e-routes' \
@@ -851,13 +852,19 @@ saved_count="$VM_COUNT"
 saved_cpu="$GRANT_CPU_PER_VM"
 saved_memory="$GRANT_MEMORY_PER_VM"
 saved_disk="$GRANT_DISK_PER_VM"
-for contract in subyard-pair:2 subyard-pair:1 android-test:1; do
+for contract in subyard-pair:2 subyard-pair:1 android-test:1 system-container:1; do
   ENVIRONMENT_TYPE="${contract%:*}" VM_COUNT="${contract#*:}"
   GRANT_CPU_PER_VM=4 GRANT_MEMORY_PER_VM=4GiB GRANT_DISK_PER_VM=20GiB
   if [ "$ENVIRONMENT_TYPE" = android-test ]; then
     GRANT_MEMORY_PER_VM=8GiB GRANT_DISK_PER_VM=40GiB
   fi
   write_guest_command 1 "$TMP" true > "$TMP/count-command.sh"
+  remote="$(ssh() { printf '%s' "${!#}"; }; guest 1 runuser -u dev -- env)"
+  if [ "$ENVIRONMENT_TYPE" = system-container ]; then
+    [ "$remote" = 'env SHIFT_MODE=acl runuser -u dev -- env' ] || fail 'container fixture needs ACL mounts'
+  else
+    [ "$remote" = 'runuser -u dev -- env' ] || fail 'VM mount mode overridden'
+  fi
   sed -n '/^export SUBYARD_E2E_/p' "$TMP/count-command.sh" > "$TMP/resource-exports.sh"
   chmod 0600 "$TMP/count-command.sh" "$TMP/resource-exports.sh"
   env -i PATH=/usr/bin:/bin bash --noprofile --norc -c '
@@ -3184,6 +3191,13 @@ for grant_filter in 'del(.grant.environment)' '.grant.environment.lifecycle = "r
   fi
 done
 (
+  ENVIRONMENT_TYPE=system-container
+  resolve_vm_count
+  container_grant="$(jq -c '.grant.environment |= (.type = "system-container" | .disk_per_vm = "" | .memory_per_vm = "")' <<<"$structured_response")"
+  parse_lease_grant "$container_grant"
+  [ "${#VM_IP[@]}" = 2 ] && [ -z "$GRANT_MEMORY_PER_VM$GRANT_DISK_PER_VM" ] || fail 'unexpected container grant'
+) || fail 'container grant was rejected'
+(
   ENVIRONMENT_TYPE=android-test
   VM_COUNT=1
   android_grant="$(jq -c '.grant.environment.type = "android-test" | .grant.environment.vm_count = 1 | .grant.environment.memory_per_vm = "8GiB" | .grant.environment.disk_per_vm = "40GiB" | .grant.targets = [.grant.targets[0]]' <<<"$structured_response")"
@@ -3283,6 +3297,9 @@ grep -Fq 'SLOT     STATE' <<<"$rendered_status" \
   || fail "human pool status omitted active-holder attribution"
 ! grep -Fq '0001-01-01' <<<"$rendered_status" \
   || fail "human pool status exposed zero timestamps"
+failed_status="$(jq '.pool.slots[1] += {state:"draining",failure_reason:"container cleanup failed"}' <<<"$status_fixture")"
+grep -Fxq 'slot-002: container cleanup failed' <<<"$(render_pool_status "$failed_status")" \
+  || fail "human pool status omitted the cleanup failure"
 long_project=Project-abcdefghijklmnopqrstuvwxyz0123456789
 long_status="$(jq -c --arg project "$long_project" \
   '.pool.slots[0].project = $project' <<<"$status_fixture")"
@@ -3298,6 +3315,12 @@ mkdir -p "$fixture/dev" "$fixture/scripts/lib" "$fixture/config/profiles/test-vm
 cp "$ROOT/dev/agent-e2e.sh" "$RUNNER_UNDER_TEST"
 cp -R "$ROOT/config/profiles/test-vms-client/skills/subyard-test-vms" "$fixture/config/profiles/test-vms-client/skills/"
 cp "$ROOT/scripts/lib/runtime.sh" "$fixture/scripts/lib/runtime.sh"
+# A fixture prefix keeps the runner's own run roots apart from real host-free runs.
+run_temp_prefix="subyard-agent-e2e-root-$(id -u)-$$-"
+sed "s/^PREFIX = \"syr.\"$/PREFIX = \"$run_temp_prefix\"/" "$ROOT/dev/test-run-temp.py" \
+  > "$fixture/dev/test-run-temp.py"
+grep -Fxq "PREFIX = \"$run_temp_prefix\"" "$fixture/dev/test-run-temp.py" \
+  || fail 'runner fixture kept the real run root prefix'
 
 new_runner_fixture() {
   local name="$1" key
@@ -3335,6 +3358,7 @@ status_without_v2='{"schema_version":1,"status":"ok","pool":{"schema_version":1,
 grant='{"schema_version":1,"status":"ok","grant":{"environment":{"type":"subyard-pair","vm_count":2,"cpu_per_vm":4,"memory_per_vm":"4GiB","disk_per_vm":"20GiB","lifecycle":"disposable-v1"},"base_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","slot_id":"slot-002","resource_generation":1,"lease_id":"aabbccdd","lease_epoch":2,"capability":"eeff0011","data_user":"subyard-e2e-slot-2","targets":[{"selector":1,"name":"e2e-vm-1","address":"10.42.2.11","host_key_type":"ssh-ed25519","host_key_blob":"YWJjZA=="},{"selector":2,"name":"e2e-vm-2","address":"10.42.2.12","host_key_type":"ssh-ed25519","host_key_blob":"YWJjZA=="}]}}'
 wrong_grant='{"schema_version":1,"status":"ok","grant":{"environment":{"type":"subyard-pair","vm_count":2,"cpu_per_vm":4,"memory_per_vm":"4GiB","disk_per_vm":"20GiB","lifecycle":"disposable-v1"},"base_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","slot_id":"slot-001","resource_generation":1,"lease_id":"badc0ffe","lease_epoch":3,"capability":"facefeed","data_user":"subyard-e2e-slot-1","targets":[{"selector":1,"name":"e2e-vm-1","address":"10.42.1.11","host_key_type":"ssh-ed25519","host_key_blob":"YWJjZA=="},{"selector":2,"name":"e2e-vm-2","address":"10.42.1.12","host_key_type":"ssh-ed25519","host_key_blob":"YWJjZA=="}]}}'
 case "$command" in
+  *dpkg*--print-architecture*) printf 'image=debian-13 arch=amd64'; exit 0 ;;
   status)
     printf '%s\n' "$command" >> "$FAKE_FACADE_LOG"
     if [ "$FAKE_SCENARIO" = status-without-v2 ]; then
@@ -3349,6 +3373,8 @@ case "$command" in
     ;;
   acquire-v3\ *|acquire\ *)
     printf '%s\n' "$command" >> "$FAKE_FACADE_LOG"
+    printf '%s\n' "${TMPDIR:-}" > "${FAKE_FACADE_LOG%/*}/acquire-tmpdir"
+    [ "$FAKE_SCENARIO" != hang ] || exec sleep 600
     read -r _ request_type _ _ request_yard request_project request_run request_purpose _ _ _ request_count request_disk <<<"$command"
     grant="$(jq -c --arg yard "$request_yard" --arg project "$request_project" \
       --arg run "$request_run" --arg purpose "$request_purpose" \
@@ -3537,6 +3563,41 @@ status_json="$(run_runner_fixture busy --status --json)"
 grep -Fq '"status":"ok"' <<<"$status_json" \
   && [ "$(cat "$RUNNER_FIXTURE/facade.log")" = status ] \
   || fail "slotless informational mode acquired a lease or failed"
+
+# A run keeps local scratch in its own locked root and removes it; the next run removes a root
+# that a killed run left behind.
+run_temp_roots() { find /tmp -maxdepth 1 -name "$run_temp_prefix*" | sort; }
+new_runner_fixture run-temp
+run_runner_fixture busy --slot 2 -- true >/dev/null 2>&1 || :
+run_root="$(cat "$RUNNER_FIXTURE/acquire-tmpdir")"
+case "$run_root" in "/tmp/$run_temp_prefix"*) ;; *) fail "runner scratch outside its run root: $run_root" ;; esac
+[ ! -e "$run_root" ] || fail 'a finished runner left its run root'
+: > "$RUNNER_FIXTURE/acquire-tmpdir"
+RUNNER_FIXTURE="$RUNNER_FIXTURE" RUNNER_UNDER_TEST="$RUNNER_UNDER_TEST" candidate_hash="$candidate_hash" \
+  setsid bash -c "$(declare -f run_runner_fixture); run_runner_fixture hang --slot 2 -- true" >/dev/null 2>&1 &
+hung_runner=$!
+for _ in $(seq 100); do [ ! -s "$RUNNER_FIXTURE/acquire-tmpdir" ] || break; sleep 0.1; done
+killed_root="$(cat "$RUNNER_FIXTURE/acquire-tmpdir")"
+kill -KILL -- "-$hung_runner"
+wait "$hung_runner" 2>/dev/null || :
+# Exited group members release the lock; wait until none remains.
+for _ in $(seq 100); do pgrep -g "$hung_runner" >/dev/null || break; sleep 0.1; done
+[ -n "$killed_root" ] && [ -d "$killed_root" ] || fail "a killed runner left no recoverable run root: $killed_root"
+# Broker reads keep no local scratch: they neither enter a run root nor run its entry sweep.
+for read_mode in --status --logs --errors '--observe -' '--incident 00000000000000000001-0123456789abcdef'; do
+  # shellcheck disable=SC2086 # The mode and its value are separate arguments.
+  run_runner_fixture busy $read_mode >/dev/null 2>&1 || :
+  [ "$(run_temp_roots)" = "$killed_root" ] || fail "broker read $read_mode entered a run root: $(run_temp_roots)"
+done
+# A run that takes a lease enters a run root whatever other modes its options named, and its entry
+# removes the killed run's root.
+: > "$RUNNER_FIXTURE/acquire-tmpdir"
+run_runner_fixture busy --status --slot 2 --ssh 1 >/dev/null 2>&1 || :
+case "$(cat "$RUNNER_FIXTURE/acquire-tmpdir")" in
+  "/tmp/$run_temp_prefix"*) ;;
+  *) fail "a lease run with a read option took its lease outside a run root: $(cat "$RUNNER_FIXTURE/acquire-tmpdir")" ;;
+esac
+[ -z "$(run_temp_roots)" ] || fail "the next runner kept run roots: $(run_temp_roots)"
 
 # Exact unavailable and invalid responses are reported immediately with their redacted contract fields.
 new_runner_fixture attribution-v2-required
@@ -3873,7 +3934,7 @@ done
 # With the collector's lane ID, the lane's own client and runner record each lease event.
 lane_id=0123456789abcdef0123456789abcdef
 lane_records() { sed -n "s/^E2E_LEASE lane=$lane_id run=[0-9a-f]\{8\} slot=slot-002 event=//p" "$1"; }
-lane_grant="grant type=subyard-pair vms=2 base=$(printf 'a%.0s' {1..64})"
+lane_grant="grant type=subyard-pair vms=2 base=$(printf 'a%.0s' {1..64}) image=debian-13 arch=amd64"
 for lane_case in phase-success:--vm:1 phase-direct-failure:--ssh:1 capacity:--wait:1s busy:--ssh:1 busy:--wait:1s; do
   IFS=: read -r lane_scenario lane_mode lane_value <<<"$lane_case"
   new_runner_fixture "lane-$lane_scenario-$lane_mode"
@@ -4553,6 +4614,17 @@ BOOTSTRAP_INSTALLER
       || fail 'Incus bootstrap changed persistent parent contents or permissions'
   done
   [ "$(wc -l < "$BOOTSTRAP_CALL_LOG")" = 2 ] || fail 'Incus bootstrap skipped the installer'
+  # A frozen candidate uses its verified dispatcher even when a source builder exists.
+  install -d "$ROOT/.subyard-acceptance"
+  touch "$ROOT/.subyard-acceptance/candidate.json"
+  cat > "$ROOT/tests/helpers/release-candidate.sh" <<'FROZEN_DISPATCHER'
+release_candidate_prepare() { [ "$1" = "$ROOT" ] && printf '%s\n' "$ROOT/frozen/yard-engine"; }
+FROZEN_DISPATCHER
+  . "$ROOT/tests/helpers/test-context.sh"
+  prepare_test_incus_dispatcher "$ROOT"
+  [ "$SUBYARD_DISPATCHER_PATH" = "$ROOT/frozen/yard-engine" ] || fail 'frozen dispatcher was rebuilt'
+  printf 'release_candidate_prepare() { return 2; }\n' > "$ROOT/tests/helpers/release-candidate.sh"
+  if prepare_test_incus_dispatcher "$ROOT"; then fail 'invalid candidate triggered a source rebuild'; fi
   [ "$(cat "$ROOT/.build/yard")" = 'lane engine' ] || fail 'Incus bootstrap changed the lane engine'
   chmod 0755 "$P0_CAPACITY_PLATFORM_ROOT/incus"
 )

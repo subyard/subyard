@@ -109,6 +109,31 @@ with tempfile.TemporaryDirectory(prefix='subyard-run-temp-test-', dir='/tmp') as
         assert len(diagnostic.getvalue().splitlines()) == 1 and str(root) in diagnostic.getvalue()
         run('true')
 
+        # The timer sweep removes only abandoned roots created more than the given days ago.
+        # Every entry sweeps unlocked roots, so all three exist before any is abandoned.
+        aged = [blocked(name) for name in ('aged-old', 'aged-new', 'aged-live')]
+        for process, _ in aged[:2]:
+            os.kill(process.pid, signal.SIGKILL)
+            process.wait(timeout=10)
+        for _, root in (aged[0], aged[2]):
+            old = time.time() - 8 * 86400
+            os.utime(root / module.RECEIPT, (old, old), follow_symlinks=False)
+        unrelated = Path(tempfile.mkdtemp(prefix='subyard-run-temp-unrelated-', dir='/tmp'))
+        os.utime(unrelated, (time.time() - 30 * 86400,) * 2)
+        try:
+            for days in ('0', 'x'):
+                assert subprocess.run(['python3', str(helper), 'sweep', days], env=environment,
+                                      capture_output=True).returncode != 0, days
+            subprocess.run(['python3', str(helper), 'sweep', '7'], env=environment, check=True)
+            assert [root.exists() for _, root in aged] == [False, True, True], aged
+            assert unrelated.is_dir()
+        finally:
+            os.kill(aged[2][0].pid, signal.SIGKILL)
+            aged[2][0].wait(timeout=10)
+            unrelated.rmdir()
+        run('true')
+        assert not roots(), roots()
+
         # Failed cleanup preserves the command status, including a successful command.
         original = helper.read_text()
         helper.write_text(original.replace('if sys.argv[1] == "clean":',
@@ -325,4 +350,145 @@ sys.exit(23)
                 shutil.rmtree(path)
         run('true')
 print('ok: test run cleanup, crash recovery, inherited ownership and log retention')
+PY
+
+# Lane controllers that source dev/agent-e2e.sh keep their scratch in an owned run root.
+python3 -B - "$ROOT" <<'PY'
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+root = Path(sys.argv[1])
+SOURCES = re.compile(r'^\s*\. "\$ROOT/([^"]+\.sh)"', re.M)
+LOCAL_TEMP = re.compile(r'LOCAL_TEMP="\$\(mktemp [^\n]*')
+IN_RUN_ROOT = re.compile(r'LOCAL_TEMP="\$\(mktemp -d "\$\{TMPDIR:-/tmp\}/')
+FIXED_TMP = re.compile(r'mktemp (?:-d )?"?/tmp/')
+EXIT_TRAP = re.compile(r"""^\s*trap (?:'([^']*)'|([A-Za-z_][A-Za-z0-9_]*)) EXIT\b""", re.M)
+RELEASES = ('release_run_temp', 'cleanup_on_exit')
+
+
+def function_body(text, name):
+    match = re.search(rf'^(\s*){name}\(\) {{\n', text, re.M)
+    if not match:
+        return ''
+    end = re.compile(rf'^{match.group(1)}}}$', re.M).search(text, match.end())
+    return text[match.end():end.start() if end else len(text)]
+
+
+# Every core and profile controller that sources the runner and allocates local lease scratch
+# enters a run root first, keeps all its local scratch there and releases the root from its exit trap.
+controllers = 0
+for path in sorted([*root.glob('dev/e2e/*.sh'), *root.glob('config/profiles/*/tests/e2e/*.sh')]):
+    text = path.read_text()
+    allocations = list(LOCAL_TEMP.finditer(text))
+    if 'dev/agent-e2e.sh' not in SOURCES.findall(text) or not allocations:
+        continue
+    controllers += 1
+    for allocation in allocations:
+        assert IN_RUN_ROOT.match(allocation.group()), f'{path}: lease scratch outside the run root: {allocation.group()}'
+    entry = text.find('enter_lane_run_temp "')
+    assert -1 < entry < allocations[0].start(), f'{path} allocates scratch before entering a run root'
+    # A controller that also runs as its guest side dispatches on SUBYARD_E2E_VM first.
+    local = text.split('case "${SUBYARD_E2E_VM:-}" in', 1)[0]
+    for line in local.splitlines():
+        assert not FIXED_TMP.search(line) or 'guest ' in line, f'{path}: local scratch outside the run root: {line}'
+    owned = text + ''.join((root / name).read_text() for name in SOURCES.findall(text) if name != 'dev/agent-e2e.sh')
+    handlers = [inline or function_body(owned, name) for inline, name in EXIT_TRAP.findall(local)]
+    assert any(release in handler for handler in handlers for release in RELEASES), \
+        f'{path}: no exit trap releases its run root'
+assert controllers >= 10, controllers
+
+prefix = f'subyard-test-run-{os.getuid()}-controller-{uuid.uuid4().hex}-'
+environment = {k: v for k, v in os.environ.items() if not k.startswith('SUBYARD_RUN_TEMP')}
+environment['TMPDIR'] = '/tmp'
+with tempfile.TemporaryDirectory(prefix='subyard-controller-run-root-', dir='/tmp') as temporary:
+    fixture = Path(temporary)
+    (fixture / 'dev').mkdir()
+    (fixture / 'dev/test-run-temp.py').write_text((root / 'dev/test-run-temp.py').read_text().replace(
+        'PREFIX = "syr."', f'PREFIX = {prefix!r}'))
+    controller = fixture / 'controller.sh'
+    # The shape of the lane controllers: their cleanup first restores default signal handling, then
+    # takes a while for guest cleanup and lease release while the controller still waits on a child.
+    controller.write_text('''#!/usr/bin/env bash
+set -euo pipefail
+. "$REAL_ROOT/dev/agent-e2e.sh"
+REPO_ROOT="$FIXTURE_ROOT"
+enter_lane_run_temp "$@"
+# A controller that fails before it installs its own exit trap (a local preflight) still releases.
+if [ "${1:-}" = --exit ]; then exit 7; fi
+LOCAL_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"
+child=''
+cleanup() {
+  local rc=$?
+  trap - EXIT INT TERM
+  set +e
+  [ -z "$child" ] || { kill "$child" 2>/dev/null; wait "$child" 2>/dev/null; }
+  sleep 1
+  find "$LOCAL_TEMP" -depth -delete
+  release_run_temp
+  printf 'cleanup %s\\n' "$rc" >> "$FIXTURE_ROOT/log"
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+sleep 600 &
+child=$!
+printf '%s\\n' "$LOCAL_TEMP" > "$FIXTURE_ROOT/ready"
+wait "$child"
+''')
+    environment.update(REAL_ROOT=str(root), FIXTURE_ROOT=str(fixture))
+
+    def roots():
+        return set(Path('/tmp').glob(prefix + '*'))
+
+    def start():
+        (fixture / 'ready').unlink(missing_ok=True)
+        process = subprocess.Popen(['bash', str(controller)], env=environment, start_new_session=True,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        deadline = time.monotonic() + 60
+        while not (fixture / 'ready').is_file() or not (fixture / 'ready').read_text().endswith('\n'):
+            assert process.poll() is None and time.monotonic() < deadline, process.stderr.read()
+            time.sleep(.05)
+        scratch = Path((fixture / 'ready').read_text().strip())
+        assert scratch.parent.name.startswith(prefix) and scratch.parent.parent == Path('/tmp'), scratch
+        return process, scratch
+
+    def group_gone(process):
+        deadline = time.monotonic() + 30
+        while subprocess.run(['pgrep', '-g', str(process.pid)], capture_output=True).returncode == 0:
+            assert time.monotonic() < deadline, 'controller group did not exit'
+            time.sleep(.05)
+
+    try:
+        # A group-wide interrupt (release collector, timeout, Ctrl-C) reaches the controller once,
+        # so its cleanup runs to the end and removes the run root.
+        for number, code in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
+            (fixture / 'log').unlink(missing_ok=True)
+            process, scratch = start()
+            os.killpg(process.pid, number)
+            assert process.wait(timeout=60) == code, (number, process.returncode, process.stderr.read())
+            group_gone(process)
+            log = (fixture / 'log').read_text() if (fixture / 'log').exists() else ''
+            assert log == f'cleanup {code}\n', f'{number!r} cut the controller cleanup short: {log!r}'
+            assert not scratch.parent.exists() and not roots(), (number, roots())
+        # A killed controller leaves only its unlocked root; the next controller run removes it.
+        process, scratch = start()
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=10)
+        group_gone(process)
+        assert scratch.is_dir() and (scratch.parent / '.test-run.json').is_file(), scratch
+        early = subprocess.run(['bash', str(controller), '--exit'], env=environment, timeout=60)
+        assert early.returncode == 7 and not roots(), (early.returncode, roots())
+    finally:
+        for path in roots():
+            shutil.rmtree(path)
+print('ok: sourced lane controllers keep scratch in owned run roots and finish cleanup on interrupt')
 PY

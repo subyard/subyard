@@ -369,6 +369,7 @@ assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
                                 "836bbd8229d65149c75731a2f9ea46f2aa45e241",
                                 "14d5180368026f77db2f4890ec5b3d0fd9706a24",
                                 "bf7eea8d8a2ddc4073a7fe7d4be8a6ce6475a13e",
+                                "dcccabd1926c795ef9749c89e770a89875eeaf50",
                                 a.git_blob_sha((root / ".github/workflows/release-vm.yml").read_bytes())}
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
 workflow = (root / ".github/workflows/periodic-e2e.yml").read_text()
@@ -498,12 +499,13 @@ print("ok: periodic schedule tracks commit coverage and supersedes retries per l
 for image in images:
     selected = json.loads(subprocess.check_output(planner + ["--image", image], cwd=root, text=True))
     assert selected == {
-        kind: {"include": [entry | {"command": ["--image", image, *entry["command"][2:]]}
+        kind: {"include": [entry | {"command": ["--image", ubuntu if entry["tier"] == "runner" else image, *entry["command"][2:]]}
                            for entry in group["include"]]}
         for kind, group in default_plan.items()
     }
 for group in default_plan.values():
-    assert all(entry["command"][:2] == ["--image", "debian-13"] for entry in group["include"])
+    assert all(entry["command"][:2] == ["--image", ubuntu if entry["tier"] == "runner" else debian]
+               for entry in group["include"])
 # Exercise both hosted check paths through the real probe and its log pipeline.
 def write_proc_sample(proc, available, swap_free, avgs, totals, kills, swap_out, with_psi):
     proc.mkdir()
@@ -618,7 +620,7 @@ entries = {entry["id"]: entry["command"][2:] for group in default_plan.values() 
 plan = {kind: {"include": [entry | {"command": entries[entry["id"]]} for entry in group["include"]]}
         for kind, group in default_plan.items()}
 commands = a.commands(root, "0.0.0", a.profile_inventory(root))
-config_sync = {"id": "periodic:config-sync",
+config_sync = {"id": "periodic:config-sync", "tier": "vm",
                "command": ["timeout", "--signal=TERM", "--kill-after=600s", "45m",
                            "bash", "dev/e2e/config-sync-acceptance.sh", "--slot", "1"]}
 assert plan["checks"]["include"].count(config_sync) == 1
@@ -630,7 +632,7 @@ assert not any(entry["id"].split(":")[-1] == "config-sync" or
                for entry in release_entries), "config sync leaked into release acceptance"
 apparmor_id = "vm:incus-apparmor-probe"
 apparmor = [entry for group in plan.values() for entry in group["include"] if entry["id"] == apparmor_id]
-assert apparmor == [{"id": apparmor_id, "command": [
+assert apparmor == [{"id": apparmor_id, "tier": "vm", "command": [
     "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
     "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"]}]
 assert apparmor[0] in plan["checks"]["include"]  # Containers need no Intel-only nested VM job.
@@ -643,7 +645,7 @@ for name, duration, guest_env in (
     ("zabbly-download-smoke", "15m", []),
 ):
     check_id = "periodic:" + name
-    optional_vm[check_id] = {"id": check_id, "optional": True, "command": [
+    optional_vm[check_id] = {"id": check_id, "tier": "vm", "optional": True, "command": [
         "timeout", "--signal=TERM", "--kill-after=600s", duration,
         "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
         "--purpose", name, "--", *guest_env, "bash", f"dev/e2e/{name}.sh",
@@ -652,15 +654,20 @@ for name, duration, guest_env in (
             if entry["id"] == check_id] == [optional_vm[check_id]]
     assert optional_vm[check_id] in plan["checks"]["include"]
 nm_checks = [entry for entry in plan["checks"]["include"] if entry["id"].startswith("periodic:nm-guard/")]
-assert nm_checks == [{"id": f"periodic:nm-guard/{lane}", "optional": True,
+assert nm_checks == [{"id": f"periodic:nm-guard/{lane}", "tier": "vm", "optional": True,
                       "command": ["timeout", "--signal=TERM", "--kill-after=600s", "90m",
                                   "bash", "dev/e2e/nm-admin-uplink.sh", "--slot", "1",
                                   "--lane", lane]}
                      for lane in ("fresh", "upgrade")]
 assert not {entry["id"] for entry in nm_checks} & set(commands)
+container_pool = {"id": "periodic:container-pool", "tier": "system-container",
+                  "command": ["bash", "dev/ci/container-pool.sh", "--slot", "1"]}
+# The container proof is its own matrix job: a container defect cannot skip VM checks.
+assert plan["checks"]["include"].count(container_pool) == 1
+assert container_pool["id"] not in commands
 # Adding periodic-only checks must preserve every existing matrix entry, including Veranda.
 p.PERIODIC_ONLY = []
-added_ids = {config_sync["id"], apparmor_id, *optional_vm, *(entry["id"] for entry in nm_checks)}
+added_ids = {config_sync["id"], apparmor_id, container_pool["id"], *optional_vm, *(entry["id"] for entry in nm_checks)}
 assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in added_ids]}
         for kind, group in default_plan.items()} == p.plan(root)
 # Execute the workflow's actual default/dispatch filtering, without running any VM commands.
@@ -668,7 +675,7 @@ plan = default_plan
 selection = workflow.split('          plan="$(python3 -B dev/ci/plan-periodic-checks.py --image "$LEASE_IMAGE")"\n', 1)[1]
 selection = selection.split('          if [ -n "$RETRY" ]; then', 1)[0]
 assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:init-settings")["manual"]
-for only in ("", "p0:init-settings", config_sync["id"],
+for only in ("", "p0:init-settings", config_sync["id"], container_pool["id"],
              *optional_vm, *(entry["id"] for entry in nm_checks)):
     selected = json.loads(subprocess.check_output(
         ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
@@ -711,6 +718,30 @@ for lane in ("power-systemd", "legacy-continuation"):
     assert entries["p0:" + lane] == ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, "--slot", "1"]
 import subprocess
 from unittest.mock import patch
+declared = a.check_declarations(root, a.profile_inventory(root))
+actual_tiers = {item["id"]: item["tier"] for matrix in default_plan.values() for item in matrix["include"]}
+# Placement comes only from the catalogs: each declared check keeps its declared tier, and
+# split P0 lanes take their owning catalog check's declaration.
+for name, entry in declared.items():
+    if name in actual_tiers:
+        assert actual_tiers[name] == a.resolve_tier(entry)
+        assert a.resolve_tier(entry, "full") == "vm"
+assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
+    name for name, entry in declared.items() if name in actual_tiers and a.resolve_tier(entry) != "vm"} | {container_pool["id"]}
+assert {item["id"] for item in default_plan["nested"]["include"]} == {
+    name for name in p.NESTED if actual_tiers[name] == "vm"}
+declared["vm:p0-legacy-continuation"] = {"tier": "runner", "needs": ["kvm"]}
+declared["vm:staging-reliability"] = declared["vm:staging-reliability"] | {"tier": "vm"}
+declared["vm:p0-yard-maintenance"] = {"tier": "runner", "needs": ["kvm"]}
+with patch.object(p, "collector", return_value=a), patch.object(a, "check_declarations", return_value=declared):
+    moved = p.plan(root)
+    tiers = {item["id"]: item["tier"] for matrix in moved.values() for item in matrix["include"]}
+    assert tiers["p0:legacy-continuation"] == tiers["vm:p0-yard-maintenance"] == "runner"
+    # A nested check on the runner tier is no longer nested and is not retried on Intel.
+    nested = {item["id"] for item in moved["nested"]["include"]}
+    assert "vm:p0-yard-maintenance" not in nested and "vm:staging-reliability" in nested
+    runner = [item for item in moved["checks"]["include"] if item["id"] == "vm:p0-yard-maintenance"]
+    assert runner[0]["command"][:2] == ["--image", "ubuntu-24.04"]
 lanes_command = ["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"]
 listing = subprocess.check_output(lanes_command, cwd=root, text=True)
 native_output = subprocess.check_output

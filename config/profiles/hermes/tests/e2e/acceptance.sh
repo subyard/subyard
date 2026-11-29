@@ -2,6 +2,8 @@
 # Controller for Hermes' single-VM disposable acceptance.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
+# The original arguments, for enter_lane_run_temp.
+LANE_ARGS=("$@")
 slot=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -19,6 +21,7 @@ VM_COUNT_REQUESTED=1
 VM_COUNT=1
 LEASE_PURPOSE=hermes-profile
 set_requested_slot "$slot" --slot
+enter_lane_run_temp "${LANE_ARGS[@]}"
 install -d -m 0700 "$ROOT/.build/test-runs"
 OUTPUT="$(mktemp -d "$ROOT/.build/test-runs/hermes.XXXXXX")"
 chmod 0700 "$OUTPUT"
@@ -40,6 +43,7 @@ finish() {
   fi
   find "$LOCAL_TEMP" -depth -delete >/dev/null 2>&1 || cleanup_rc=3
   release_lease || cleanup_rc=3
+  release_run_temp || cleanup_rc=3
   phase_marker cleanup/release end "$((SECONDS - started))" "$cleanup_rc"
   install -m 0600 /dev/null "$OUTPUT/result"
   printf 'original_exit_code=%s\ncapture_exit_code=%s\ncleanup_exit_code=%s\n' \

@@ -225,7 +225,7 @@ A native-only checkout gets neutral guidance. The diagnostic environment value
 | Contract | Owning unit checks | Local integration | Physical gate | Trigger |
 | --- | --- | --- | --- | --- |
 | Read-only installation check | `go:application`: `TestConformance*` golden JSON/text and contract errors; owning release, host, credential, config, project-store and journal inspection checks; `go:adapters/hostruntime`: `TestHostCheckPreflightGoldenAndInspection` pins `check --host` output | `go:cli`: `TestInstallationCheck*` with non-writable homes and every independent finding, admission and usage cases | `p0:peer`: `yard check --json` is `ok` on the clean release install | `yard check`, its owners or `check --host` changes |
-| Incus AppArmor capability and nested Docker compatibility | `go:adapters/reconcileruntime`: `TestAppArmor*` | `tests/create-subyard-docker-apparmor.sh`: shell probe failure, exact mask and restored-state convergence | Periodic-only `vm:incus-apparmor-probe`: installed candidate, real Incus/systemd transitions, failed probes preserve Docker and runtime, override restoration and teardown | AppArmor/nested Docker handling in `scripts/01-install-incus.sh`, `scripts/03-create-subyard.sh`, or AppArmor-related reconciliation in `internal/adapters/reconcileruntime/{apparmor.go,runtime.go}` |
+| Incus AppArmor capability and nested Docker compatibility | `go:adapters/reconcileruntime`: `TestAppArmor*` | `tests/create-subyard-docker-apparmor.sh`: shell probe failure, exact mask (`/dev/null`, or an empty data-root file only on a host inside a user namespace) and restored-state convergence | Periodic-only `vm:incus-apparmor-probe`: installed candidate, real Incus/systemd transitions, failed probes preserve Docker and runtime, override restoration and teardown | AppArmor/nested Docker handling in `scripts/01-install-incus.sh`, `scripts/03-create-subyard.sh`, or AppArmor-related reconciliation in `internal/adapters/reconcileruntime/{apparmor.go,runtime.go}` |
 | Cache cleanup and project-preserving recreation | `go:cli`: soft and hard cleanup contracts | Cleanup assessment, registry round-trip, and interruption checkpoint tests | Optional Periodic-only `periodic:cleanup-acceptance`: named and default containers, subyard-dev cache removal and Go rebuild, interrupted hard cleanup and recreation preserving projects, registrations, and power intent | Cleanup policies, recovery, or cache declarations |
 | Operator terminal ownership of sudo | `go:cli`: `TestRootStepPrivilegesAuthorizeBeforeBoundedAdapter` | `tests/runtime-privilege-reexec.sh`: dispatcher and elevated context | Optional Periodic-only `periodic:sudo-terminal-ownership`: real sudo password retry and caching, no-terminal refusal, cancellation, and Incus lifecycle on a disposable VM | Root authorization, PTY forwarding, or privileged lifecycle changes |
 | Agent Git and sudo approval prompts | `config/agents/shared/tests/git-approval-hook-test.py`, run by `config/agents/claude/tests/provision.sh` against the installed hook | `config/agents/claude/tests/provision.sh` and `tests/codex-agent-provision.sh`: managed policy, hook registration and drift | Optional Periodic-only `profile:orca/codex-permissions`: native Claude and Codex prompts, plus a probe of Codex with the hook stubbed that records which shell forms Codex runs without asking; `profile:orca/managed-agents`: prompts in Orca terminal and chat; `vm:published-upgrade/0.31.0`: ordinary init splits a synthetic retained combined Codex policy into the selected sudo-only policy | Hook or policy changes, and every Claude or Codex version bump: rerun `profile:orca/codex-permissions` and its probe, and update the hook's Codex word rule when the probe result changes |
@@ -747,6 +747,16 @@ Makefile entrypoints give each invocation a private root under `/tmp`, with `TMP
 and `GOTMPDIR` (and `SUBYARD_OWNER_LOCK_ROOT`, below) pointing into it. Nested runners
 reuse that root. The runner holds an exclusive flock on the directory itself, inherited
 by children; the owner removes its root only once unlocked, otherwise the next run does.
+Descendants started with closed descriptors (the Python `subprocess` default, `sudo`, `ssh`)
+do not hold the lock, so a root can be removed while such a process still writes into it.
+Lane controllers that source `dev/agent-e2e.sh` (P0 and the core and profile `tests/e2e`
+controllers) re-execute in place inside the same kind of root through `enter_lane_run_temp`
+after argument validation; `dev/agent-e2e.sh` itself does so only for commands that take a
+lease, after parsing them. Both release the root on exit. A killed lane controller leaves only
+a root that the next lane controller or host-free run removes. Broker reads, `--prepare` and
+`--help` keep no scratch and never enter a root or sweep.
+In a `subyard-dev` yard a daily timer also removes such roots once they are older than seven
+days.
 The next invocation removes abandoned sibling roots only after taking their lock and
 validating an inode-bound receipt. Cleanup uses pinned directory fds and does not cross
 mounts. Unknown directories, symlinks, incomplete or invalid receipts, and live locks
@@ -873,6 +883,14 @@ with `Nested VM checks on Intel, attempt N, for run X`. A retry runs each check 
 at once and is repeated up to 30 times; checks that never reached Intel fail that last run as not run.
 Only the `reschedule` job may
 start runs, and the `supersede` job cancels replaced ones; neither checks out code.
+
+Each matrix entry carries the tier its catalog declares; periodic-only checks declare their own.
+A `vm` or `system-container` check leases from the candidate pool on its runner. A `runner`
+check skips the pool: `dev/ci/runner-lease.sh` grants the ubuntu-24.04 hosted job itself as the
+single guest, so it reports `image=ubuntu-24.04` whatever the run's lease image is, and nothing
+nests, so a nested check declared `runner` is not retried on Intel. `periodic:container-pool`
+proves a system-container lease on the candidate pool (acquire, SSH, release, empty slot project)
+as its own job, so a container defect does not skip the VM checks behind the `pool` gate.
 
 Periodic-only `vm:incus-apparmor-probe` installs the packaged candidate on one standard VM and
 checks failed AppArmor probes, both real Incus AppArmor transitions and nested Docker preservation.

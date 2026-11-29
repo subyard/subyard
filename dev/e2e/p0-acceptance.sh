@@ -99,7 +99,7 @@ RUNNER_KILL_GRACE_SECONDS=10
 usage() {
   cat <<'EOF'
 Usage:
-  dev/e2e/p0-acceptance.sh --slot N
+  dev/e2e/p0-acceptance.sh --slot N [--image IMAGE]
   dev/e2e/p0-acceptance.sh --slot N --lane NAME
   dev/e2e/p0-acceptance.sh --list-lanes
 
@@ -134,6 +134,11 @@ parse_arguments() {
         [ "$slot_seen" = 0 ] || die '--slot may be specified only once'
         set_requested_slot "$2" --slot
         slot_seen=1
+        shift 2
+        ;;
+      --image)
+        [ "$#" -ge 2 ] || die '--image needs a supported image name'
+        allocation_option --image "$2"
         shift 2
         ;;
       --lane)
@@ -604,6 +609,7 @@ cleanup() {
       ;;
     esac
   fi
+  release_run_temp || cleanup_failed=1
   [ "$cleanup_failed" = 0 ] || rc=3
   exit "$rc"
 }
@@ -614,8 +620,8 @@ capacity_cache_snapshot() {
     bytes() {
       if [ -e "$1" ]; then du -sx -B1 "$1" | awk "{print \$1}"; else printf "0\n"; fi
     }
-    build="$(env -u GOCACHE go env GOCACHE)"
-    modules="$(env -u GOMODCACHE go env GOMODCACHE)"
+    build="$(env -u GOCACHE GOTOOLCHAIN=local go env GOCACHE)"
+    modules="$(env -u GOMODCACHE GOTOOLCHAIN=local go env GOMODCACHE)"
     printf "%s\t%s\n" "$(bytes "$build")" "$(bytes "$modules")"
   '
 }
@@ -654,7 +660,7 @@ EOF
 
 start_capacity_monitors() {
   local vm flag log
-  CAPACITY_LOG_DIR="$(mktemp -d /tmp/subyard-p0-capacity.XXXXXX)"
+  CAPACITY_LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/subyard-p0-capacity.XXXXXX")"
   for ((vm=1; vm<=VM_COUNT; vm++)); do
     flag="$CAPACITY_LOG_DIR/vm$vm.running"
     log="$CAPACITY_LOG_DIR/vm$vm.tsv"
@@ -961,7 +967,7 @@ transport_probes() {
   command -v setsid >/dev/null 2>&1 || die 'setsid is required'
   PROBE_MARKER="/tmp/subyard-p0-disconnect-$TOKEN.ready"
   PROBE_NAME="subyard-p0-disconnect-$TOKEN"
-  PROBE_LOG="$(mktemp /tmp/subyard-p0-disconnect.XXXXXX)"
+  PROBE_LOG="$(mktemp "${TMPDIR:-/tmp}/subyard-p0-disconnect.XXXXXX")"
   # Without a pty, sshd leaves a remote command running after a disconnect; like the RPC server,
   # the probe ends on its stdin EOF. A held local stdin keeps the channel open until the kill.
   disconnect_command="$(quote_ssh_command runuser -u dev -- env HOME=/home/dev USER=dev LOGNAME=dev \
@@ -1424,6 +1430,7 @@ full_final_verify() {
   || die '--lane full needs a frozen candidate: run python3 dev/release-acceptance.py prepare and export SUBYARD_E2E_CANDIDATE_BUNDLE and SUBYARD_E2E_CANDIDATE_SHA256'
 [ "${P0_SPLIT_COVERED:-0}" = 0 ] || split_covered_by_collector \
   || die '--split-covered runs only under the release collector, whose receipt for this candidate bundle declares the split lane checks'
+enter_lane_run_temp "$@"
 LOCAL_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"
 LEASE_PURPOSE="p0-$P0_LANE"
 [ "$P0_LANE" != full-uninstall ] || ENVIRONMENT_TYPE=android-test

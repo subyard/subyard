@@ -13,6 +13,11 @@ E2E_ERRORS_HINT='dev/agent-e2e.sh --errors'
 # shellcheck source=config/profiles/test-vms-client/skills/subyard-test-vms/client.sh
 . "$REPO_ROOT/config/profiles/test-vms-client/skills/subyard-test-vms/client.sh"
 
+if [ "${SUBYARD_E2E_TIER:-}" = runner ]; then
+  # shellcheck source=dev/ci/runner-lease.sh
+  . "$REPO_ROOT/dev/ci/runner-lease.sh"
+fi
+
 PREPARED_DIRECTORY=""
 E2E_ACTIVE_PHASE=""
 E2E_PHASE_STARTED=0
@@ -55,7 +60,7 @@ Usage:
   dev/agent-e2e.sh [--owner ID] [--pool ID] --errors [--slot N] [-n 1..200] [--json]
   dev/agent-e2e.sh [--owner ID] [--pool ID] --observe CURSOR|-
   dev/agent-e2e.sh [--owner ID] [--pool ID] --incident ID
-  dev/agent-e2e.sh [--owner ID] [--pool ID] --slot N [--wait DURATION] [--purpose LABEL] [--type subyard-pair|android-test] [--vm-count 1|2] [--disk 50GiB] [--image debian-13|ubuntu-24.04|ubuntu-26.04] [--vm 1|2|both] -- COMMAND [ARG...]
+  dev/agent-e2e.sh [--owner ID] [--pool ID] --slot N [--wait DURATION] [--purpose LABEL] [--type subyard-pair|system-container|android-test] [--vm-count 1|2] [--disk 50GiB] [--image debian-13|ubuntu-24.04|ubuntu-26.04] [--vm 1|2|both] -- COMMAND [ARG...]
   dev/agent-e2e.sh [--owner ID] [--pool ID] --slot N [--purpose LABEL] [--vm-count 1|2] [--disk 50GiB] [--image debian-13|ubuntu-24.04|ubuntu-26.04] --ssh 1|2 [-- COMMAND [ARG...]]
   dev/agent-e2e.sh [--owner ID] [--pool ID] --slot N [--purpose LABEL] [--vm-count 1|2] [--disk 50GiB] [--image debian-13|ubuntu-24.04|ubuntu-26.04] --ssh-stdin 1|2 -- COMMAND [ARG...]
   dev/agent-e2e.sh [--owner ID] [--pool ID] --slot N [--vm-count 1|2] [--disk 50GiB] [--image debian-13|ubuntu-24.04|ubuntu-26.04] --verify-boundary
@@ -219,6 +224,26 @@ cleanup_guest() {
   unset 'GUEST_DIRS[$vm]'
 }
 
+# Lease runs keep local scratch in their own locked root under /tmp (dev/test-run-temp.py). This
+# runner, before it takes a lease, and each lane controller that sources it, after validating its
+# arguments and before its first local state, call this with their original arguments: the process
+# re-executes once in place inside the root, so signals still reach it directly. Until the caller
+# installs its own exit trap, which must call release_run_temp, an exit releases the root; the next
+# run's entry sweep removes a root that a killed run left behind.
+enter_lane_run_temp() {
+  [ "${BASH_SOURCE[${#BASH_SOURCE[@]}-1]}" = "$0" ] || return 0
+  python3 "$REPO_ROOT/dev/test-run-temp.py" check \
+    || exec python3 "$REPO_ROOT/dev/test-run-temp.py" enter bash "$0" "$@"
+  [ -n "$(trap -p EXIT)" ] || trap release_run_temp EXIT
+}
+
+release_run_temp() {
+  [ "${SUBYARD_RUN_TEMP_OWNER:-}" = "$$" ] && [ -n "${SUBYARD_RUN_TEMP_FD:-}" ] || return 0
+  exec {SUBYARD_RUN_TEMP_FD}<&-
+  SUBYARD_RUN_TEMP_FD=''
+  python3 "$REPO_ROOT/dev/test-run-temp.py" clean
+}
+
 cleanup_on_exit() {
   local rc=${2:-$?} vm cleanup_failed=0 started=$SECONDS
   trap - EXIT
@@ -243,6 +268,7 @@ cleanup_on_exit() {
       ;;
     esac
   fi
+  release_run_temp || cleanup_failed=1
   # Keep the workload/signal outcome; cleanup has its own terminal phase.
   [ "$cleanup_failed" = 0 ] || [ "$rc" != 0 ] || rc=3
   phase_marker cleanup/release end "$((SECONDS - started))" "$((cleanup_failed * 3))"
@@ -487,6 +513,8 @@ run_direct_ssh() {
 
 # Take the run's lease; from here the exit trap owns guest, lease and local cleanup.
 acquire_run_lease() {
+  # Broker reads and preparation never get here, so they neither enter a run root nor sweep.
+  [ "${BASH_SOURCE[0]}" != "$0" ] || enter_lane_run_temp "${AGENT_E2E_ARGS[@]}"
   trap cleanup_on_exit EXIT
   trap 'cleanup_on_exit interrupted 130' INT
   trap 'cleanup_on_exit interrupted 143' TERM
@@ -671,4 +699,7 @@ main() {
   ok "selected VM checks passed; run-specific worktrees removed"
 }
 
-[ "${BASH_SOURCE[0]}" != "$0" ] || main "$@"
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  AGENT_E2E_ARGS=("$@")
+  main "$@"
+fi

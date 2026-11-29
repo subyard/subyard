@@ -192,6 +192,7 @@ cleanup_default_broker() {
       /tmp/subyard-github-e2e.*|"${TMPDIR:-/tmp}"/subyard-github-e2e.*)
         find "$LOCAL_TEMP" -depth -delete >/dev/null 2>&1 || cleanup_failed=1 ;;
     esac
+    release_run_temp || cleanup_failed=1
     [ "$cleanup_failed" = 0 ] || [ "$rc" != 0 ] || rc=3
     phase_marker cleanup/release end "$((SECONDS - cleanup_started))" "$((cleanup_failed * 3))"
     printf 'github_e2e_controller_result original_exit_code=%s cleanup_exit_code=%s final_exit_code=%s\n' \
