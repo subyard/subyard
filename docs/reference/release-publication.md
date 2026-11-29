@@ -872,7 +872,7 @@ The separate nightly/manual Deep CI adds only what that gate cannot find: it bui
 runs every Go package twice with the race detector in shuffled order to expose order-dependent
 and intermittent tests, and fuzzes each fuzz target for one minute.
 Both workflows use standard Ubuntu runners, read-only repository permissions and no artifact uploads.
-Veranda and live P0 acceptance remain separate checks.
+Live P0 acceptance remains a separate check.
 
 #### Exact-candidate hosted release checks
 

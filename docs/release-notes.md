@@ -8,6 +8,12 @@
   project, for the [Grouped Spaces](https://github.com/subyard/herdr-grouped-spaces) desktop mod.
   A file written by another tool is left alone and named in `yard herdr status`.
 
+### Veranda
+
+- Veranda moved to its own repository, [subyard/veranda](https://github.com/subyard/veranda),
+  with its own versions and releases, and is tested there against published Subyard releases.
+  Subyard keeps the Yard RPC contract in `api/yard-rpc/v1`.
+
 ### Rollback to 0.33.0
 
 - `~/.config/herdr-grouped-spaces/groups.json` stays valid but stops updating; delete it in the

@@ -38,9 +38,9 @@ Read by task; links are relative to this skill.
 - Name the shared primitive for each invariant (writes, private directories, refusal collection,
   resume); a hand-written substitute is a first-round review finding. The interruption harness
   and the refusal table test run before review.
-- For ordinary checks, inherit shared Go caches and developer Cargo/Rustup homes; use the
-  [development cache workflow](../../../docs/development.md#toolchain) for shared Cargo
-  intermediates and separate final outputs. Do not copy build caches into evidence directories.
+- For ordinary checks, inherit shared Go caches as the
+  [development cache workflow](../../../docs/development.md#toolchain) describes. Do not copy
+  build caches into evidence directories.
   Preserve deliberate cold-cache and UID-isolation fixtures.
 - Changes to profile runtime formats, migration registries, or agent integration sources must
   pass `TestPublishedRollbackGate` against the latest published baseline. Provide the existing

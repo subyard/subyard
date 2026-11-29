@@ -25,14 +25,6 @@
 # prod-guard refuses against — operator-specific, host-only.
 /config/prod-fingerprints
 
-# Native Veranda client artifacts and retained retired-stack caches.
-/veranda/client/target/
-/veranda/desktop/target/
-/veranda/node_modules/
-/veranda/.svelte-kit/
-/veranda/build/
-/veranda/src-tauri/target/
-
 # Generated Python bytecode.
 __pycache__/
 *.py[co]
