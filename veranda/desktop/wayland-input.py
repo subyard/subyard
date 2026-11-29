@@ -22,6 +22,10 @@ class IncompleteTree(Exception):
     pass
 
 
+class InconsistentNavigation(IncompleteTree):
+    pass
+
+
 def process_identity(pid):
     process = Path('/proc') / str(pid)
     fields = (process / 'stat').read_text().rsplit(')', 1)[1].split()
@@ -182,7 +186,26 @@ def coherent_observation(read, observe, deadline, diagnostics, api_error, site):
             if error.domain == 'atspi_error' and error.code in (0, 1):
                 raise IncompleteTree() from error
             raise
-    return complete_tree(attempt, deadline, diagnostics)
+
+    # A cut read leaves the previous outcome intact. A late coherent result
+    # clears it for a generic timeout. A late named error still gets reported.
+    outcome = None
+    def recorded(end):
+        nonlocal outcome
+        try:
+            value = attempt(end)
+        except IncompleteTree as error:
+            outcome = error
+            raise
+        outcome = None
+        return value
+
+    try:
+        return complete_tree(recorded, deadline, diagnostics)
+    except TimeoutError:
+        if isinstance(outcome, InconsistentNavigation) and time.monotonic() >= deadline:
+            raise outcome from None
+        raise
 
 
 def default_scope(items, atspi):
@@ -336,44 +359,70 @@ def focus_matches(items, pid, name, atspi, owner_row=False):
 
 
 def navigation_snapshot(items, pid, atspi):
-    def valid(node, role):
+    # GTK can replace the rows while AT-SPI is reading them. Discard the
+    # entire sample before testing focus or using it to send another key.
+    def validate(node, location, role=None):
         if node is None:
-            raise IncompleteTree()
+            raise InconsistentNavigation(f'Navigation {location} is missing')
+        if node.get_process_id() != pid:
+            raise InconsistentNavigation(f'Navigation {location} has a foreign PID')
+        if role is not None and node.get_role() != role:
+            raise InconsistentNavigation(f'Navigation {location} has the wrong role')
         states = node.get_state_set()
-        assert (node.get_process_id() == pid and node.get_role() == role
-                and states.contains(atspi.StateType.SHOWING)
-                and not states.contains(atspi.StateType.DEFUNCT)), 'focus_target_unavailable'
+        if states.contains(atspi.StateType.DEFUNCT):
+            raise InconsistentNavigation(f'Navigation {location} is defunct')
+        if not states.contains(atspi.StateType.SHOWING):
+            raise InconsistentNavigation(f'Navigation {location} is not showing')
         if node not in items:
-            raise IncompleteTree()
+            raise InconsistentNavigation(f'Navigation {location} is outside the owned snapshot')
         return states
     lists = [node for node in items if node.get_role() == atspi.Role.LIST
              and node.get_name() == 'Owner hosts and yards']
-    assert len(lists) == 1, 'focus_target_unavailable'
+    if len(lists) != 1:
+        raise InconsistentNavigation(f'Navigation snapshot has {len(lists)} matching lists, expected 1')
     navigation = lists[0]
-    valid(navigation, atspi.Role.LIST)
-    assert 0 < navigation.get_child_count() <= 64, 'focus_target_unavailable'
+    validate(navigation, 'list', atspi.Role.LIST)
+    row_count = navigation.get_child_count()
+    if not 0 < row_count <= 64:
+        raise InconsistentNavigation(f'Navigation list has {row_count} rows, expected 1–64')
     rows, order, owners, selected = [], [], [], []
-    for index in range(navigation.get_child_count()):
+    for index in range(row_count):
         row = navigation.get_child_at_index(index)
-        states = valid(row, atspi.Role.LIST_ITEM)
+        states = validate(row, f'row {index}', atspi.Role.LIST_ITEM)
         if states.contains(atspi.StateType.SELECTED):
             selected.append(index)
-        assert row.get_parent() == navigation and row.get_child_count() == 1, 'focus_target_unavailable'
+        if row.get_parent() != navigation:
+            raise InconsistentNavigation(f'Navigation row {index} has the wrong list parent')
+        child_count = row.get_child_count()
+        if child_count != 1:
+            raise InconsistentNavigation(f'Navigation row {index} has {child_count} children, expected 1')
         child = row.get_child_at_index(0)
-        valid(child, atspi.Role.LABEL)
-        assert child.get_parent() == row, 'focus_target_unavailable'
+        validate(child, f'row {index} label', atspi.Role.LABEL)
+        if child.get_parent() != row:
+            raise InconsistentNavigation(f'Navigation row {index} label has the wrong row parent')
+        row_name = row.get_name()
+        name = row_name or child.get_name()
+        if not name:
+            raise InconsistentNavigation(f'Navigation row {index} has an empty name')
+        if name in order:
+            raise InconsistentNavigation(
+                f'Navigation row {index} has the same name as row {order.index(name)}')
         rows.append(row)
-        owners.append(not row.get_name())
-        order.append(row.get_name() or child.get_name())
-    assert all(order) and len(set(order)) == len(order), 'focus_target_unavailable'
+        owners.append(not row_name)
+        order.append(name)
     focused = [node for node in items if node.get_state_set().contains(atspi.StateType.FOCUSED)]
     # Closing the focused SSH panel can leave scope visible without a focus target.
-    assert len(focused) <= 1, 'focus_target_unavailable'
+    if len(focused) > 1:
+        raise InconsistentNavigation(f'Navigation snapshot has {len(focused)} focused nodes, expected at most 1')
+    focused_index = None
     if focused:
-        valid(focused[0], focused[0].get_role())
+        node = focused[0]
+        if node in rows:
+            focused_index = rows.index(node)
+        validate(node, 'focused node' if focused_index is None else f'focused row {focused_index}')
     return {'order': order, 'owners': owners,
             'selected_indices': selected,
-            'focused': rows.index(focused[0]) if focused and focused[0] in rows else None}
+            'focused': focused_index}
 
 
 def focused_button(items, pid, name, atspi):
@@ -552,15 +601,23 @@ def focus_target(read_named, read_workspace, send, name, workspace=False, trace=
 def navigation_context(items, pid, atspi):
     snapshot = navigation_snapshot(items, pid, atspi)
     selected = snapshot['selected_indices']
-    assert len(selected) == 1, 'local_scope_changed'
-    scope = snapshot['order'][selected[0]]
-    headings = [node for node in items if node.get_process_id() == pid
-                and node.get_role() == atspi.Role.LABEL and node.get_name() == scope
-                and node.get_state_set().contains(atspi.StateType.SHOWING)
-                and not node.get_state_set().contains(atspi.StateType.DEFUNCT)
-                and node.get_parent() in items and node.get_parent().get_process_id() == pid
-                and node.get_parent().get_role() != atspi.Role.LIST_ITEM]
-    return dict(snapshot, selected=selected[0], scope=scope, heading=len(headings) == 1)
+    if len(selected) != 1:
+        raise InconsistentNavigation(f'Navigation snapshot has selected row indices {selected}, expected exactly one')
+    index = selected[0]
+    scope = snapshot['order'][index]
+    headings = 0
+    for node in items:
+        if node.get_process_id() != pid or node.get_role() != atspi.Role.LABEL or node.get_name() != scope:
+            continue
+        states = node.get_state_set()
+        if not states.contains(atspi.StateType.SHOWING) or states.contains(atspi.StateType.DEFUNCT):
+            continue
+        parent = node.get_parent()
+        if parent in items and parent.get_process_id() == pid and parent.get_role() != atspi.Role.LIST_ITEM:
+            headings += 1
+    if headings != 1:
+        raise InconsistentNavigation(f'Navigation row {index} has {headings} matching workspace headings, expected 1')
+    return dict(snapshot, selected=index, scope=scope, heading=True)
 
 
 def selected_scope(snapshot, expected):
@@ -984,10 +1041,13 @@ def main():
                     if detail is not None:
                         result.setdefault('focus_trace', []).append(dict(detail, target=name, owner_row=True))
                     return snapshot
+                def validate_navigation(deadline=None):
+                    snapshot = nodes(lambda items: navigation_snapshot(items, pid, Atspi),
+                                     'final-focus', deadline=deadline)
+                    index = snapshot['focused']
+                    assert (index is not None and snapshot['owners'][index]
+                            and snapshot['order'][index] == name), 'focus_target_unavailable'
                 if diagnostic:
-                    def validate_navigation(deadline):
-                        assert nodes(lambda items: focus_matches(items, pid, name, Atspi, True),
-                                     'final-focus', deadline=deadline), 'focus_target_unavailable'
                     diagnostic_navigate_owner(read_navigation, lambda key: keys('-k', key), name,
                         result.setdefault('owner_navigation', []), result.setdefault('focus_rejection', {}),
                         lambda: read_deadline if read_deadline is not None else time.monotonic() + 20,
@@ -996,7 +1056,7 @@ def main():
                 else:
                     navigate_owner(read_navigation, lambda key: keys('-k', key), name,
                                    result.setdefault('owner_navigation', []))
-                    assert nodes(lambda items: focus_matches(items, pid, name, Atspi, True), 'final-focus'), 'focus_target_unavailable'
+                    validate_navigation()
                 return
             def read_control():
                 def observe(items):
@@ -1437,7 +1497,9 @@ def main():
                    'duplicate_owned_accessible_application', 'accessible_depth_exceeded',
                    'accessible_node_limit_exceeded', 'accessible_children_unavailable', 'foreign_accessible_node', 'local_scope_changed',
                    'accessible_child_limit_exceeded', 'accessible_text_limit_exceeded', 'focus_target_unavailable', 'decline_registered_host', 'cancel_changed_store', 'repair_changed_owner', 'repair_missing_replacement', 'unicode_gtk_text_mismatch', 'draft_restart_missing', 'refresh_replaced_editor', 'refresh_reset_caret', 'refresh_reset_selection', 'owned_x11_window_unavailable', 'owned_x11_window_changed', 'x11_capture_failed', 'ime_initial_editor_not_empty', 'ime_preedit_committed_early', 'ime_editor_replaced', 'ime_committed_text_mismatch', 'ime_draft_restart_missing', 'ime_draft_unavailable'}
-        if isinstance(error, AssertionError) and str(error) in reasons:
+        if isinstance(error, InconsistentNavigation):
+            result.update(failure_reason='inconsistent_navigation_snapshot', failure_detail=str(error))
+        elif isinstance(error, AssertionError) and str(error) in reasons:
             result['failure_reason'] = str(error)
         traceback = error.__traceback__
         while traceback is not None:
