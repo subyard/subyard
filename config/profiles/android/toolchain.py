@@ -498,15 +498,20 @@ URL = re.compile(r'(?i)\b[a-z][a-z0-9+.-]*://\S+')
 # A path may contain spaces, so it runs to a quote, bracket, comma, ': ' or the end of the
 # line; over-masking the rest of a message is preferred to disclosing part of a path.
 PATH = re.compile(r'(?<![\w<>.~-])(?:\.\.?/|~/|/)(?=\S).*?(?=\s*(?:[\'"(),\[\]]|:\s|:$|$))')
-# Host names end in an alphabetic label that is not a common file suffix; IPv6 addresses are
-# bracketed, follow a '/', or contain '::'. Every label is delimited, so matching is linear.
+# Host names, in any case, end in an alphabetic label; a two-label name with a common file
+# suffix (run.sh, package.xml) and a Java class name (java.net.ConnectException) are kept.
+# IPv6 addresses are bracketed, contain '::' or have all eight groups (and a port). Every
+# label and group is delimited, so matching is linear.
 FILE_SUFFIX = r'(?:xml|zip|jar|aar|apk|dex|log|json|properties|txt|so|sh|py|class|java|kt|gz|tgz|tar|bin|pem|sig)'
-HOST = re.compile(r'(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?!' + FILE_SUFFIX + r'(?![\w-]|\.\w))'
-                  r'[a-z]{2,63}(?![\w-]|\.\w)'
+LABEL = r'[a-z0-9](?:[a-z0-9-]*[a-z0-9])?'
+NAME_END = r'(?![\w$-]|\.\w)'
+HOST = re.compile(r'(?<![\w.-])(?!(?-i:(?:[a-z][a-z0-9_]*\.)+[A-Z][\w$]*)' + NAME_END + ')'
+                  r'(?:(?:' + LABEL + r'\.){2,}|' + LABEL + r'\.(?!' + FILE_SUFFIX + NAME_END + '))'
+                  r'[a-z]{2,63}' + NAME_END +
                   r'|(?<![\w.-])\d{1,3}(?:\.\d{1,3}){3}(?![\w-]|\.\d)'
-                  r'|(?i:\[[0-9a-f:.%]*:[0-9a-f:.%]*:[0-9a-f:.%]*\]'
-                  r'|(?<=/)(?:[0-9a-f]{0,4}:){2,8}[0-9a-f]{0,4}(?![\w:])'
-                  r'|(?<![\w:.])(?=[0-9a-f:]*::)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:]))')
+                  r'|\[[0-9a-f.%]*(?::[0-9a-f.%]*){2,}\]'
+                  r'|(?<![\w:.])(?=[0-9a-f:]*::)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])'
+                  r'|(?<![\w:.])[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){7,8}(?![\w:])', re.IGNORECASE)
 
 
 def exit_description(returncode):

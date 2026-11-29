@@ -470,14 +470,22 @@ def failure_report_checks():
             'Error: cannot open /home/user name/My Files/x.zip: Permission denied',
             'Error: missing ../secret dir/file and ~/private, see ' + str(sdk) + '/platform-tools',
             f'Error: staged {stage}/home/.android (unreadable) next to {sdk}/emulator',
-            'Error: control \x1b[31m and bell \x07 characters'])) == [
+            'Error: control \x1b[31m and bell \x07 characters',
+            'Error: connect 2a00:1450:4001:82a:0:0:0:200e port 443 failed; bind [2001:DB8::1] denied',
+            'Error: proxy Proxy.Corp.Example:3128 refused',
+            'Error: fetch get.example.sh failed; run.sh and package.XML kept',
+            'Error: com.android.repository.api.RepoException near Example.COM'])) == [
             'Error: Failed to fetch from <host>/<host>',
             'Error: connect to <host>:443 refused; also <host> and <host>',
             'Error: cannot parse package.xml in platform-tools_r35.0.2-linux.zip at 21:48:49 for 36.0.0',
             'Error: cannot open <path>: Permission denied',
             'Error: missing <path>, see <sdk>/platform-tools',
             'Error: staged <staging>/home/.android (unreadable) next to <sdk>/emulator',
-            'Error: control ?[31m and bell ? characters']
+            'Error: control ?[31m and bell ? characters',
+            'Error: connect <host> port 443 failed; bind <host> denied',
+            'Error: proxy <host>:3128 refused',
+            'Error: fetch <host> failed; run.sh and package.XML kept',
+            'Error: com.android.repository.api.RepoException near <host>']
         # The last 20 error lines are kept, so trailing noise never hides the exception headline.
         lines = [f'Error: line {number}' for number in range(25)]
         assert reported('\n'.join(['java.net.UnknownHostException: dl.google.com'] + lines[:1] +
@@ -493,6 +501,9 @@ def failure_report_checks():
         assert long == ['Error: ' + 'word ' * 100 + '...'], long
         long = reported('Error ' + 'a.' * 20000 + '\n' + 'Error: /' + 'x' * 1000 + '\n')
         assert long == ['Error ...', 'Error: ...'] and time.monotonic() - started < 2, long
+        started = time.monotonic()
+        assert reported(('Error: [' + ':' * 500 + '\n') * 20) == ['Error: [' + ':' * 500] * 20
+        assert time.monotonic() - started < 1
     print('ok: Android toolchain failures name the step and cause without paths, URLs or hosts')
 
 
