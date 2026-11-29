@@ -504,21 +504,116 @@ for image in images:
     }
 for group in default_plan.values():
     assert all(entry["command"][:2] == ["--image", "debian-13"] for entry in group["include"])
-# Run the hosted dispatch and controller environment with VM provisioning stubbed.
+# Exercise both hosted check paths through the real probe and its log pipeline.
+def write_proc_sample(proc, available, swap_free, avgs, totals, kills, swap_out, with_psi):
+    proc.mkdir()
+    (proc / "meminfo").write_text(
+        f"MemTotal: 16777216 kB\nMemAvailable: {available} kB\nSwapTotal: 2048 kB\nSwapFree: {swap_free} kB\n")
+    (proc / "vmstat").write_text(f"oom_kill {kills}\npswpout {swap_out}\n")
+    if with_psi:
+        pressure = proc / "pressure"
+        pressure.mkdir()
+        for index, resource in enumerate(("cpu", "memory", "io")):
+            (pressure / resource).write_text("".join(
+                f"{kind} avg10={avgs[i]:.2f} avg60=99.00 avg300=99.00 total={totals[i]}\n"
+                for i, kind in enumerate(("some", "full"), 2 * index)))
+
 with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-    bundle = Path(directory) / "bundle"
-    bundle.touch()
     wrapper = (root / "dev/ci/periodic-e2e.sh").read_text()
-    wrapper = wrapper.replace("WORKSPACE=/srv/workspaces/Subyard/src", f"WORKSPACE={directory}")
+    wrapper = wrapper.replace("WORKSPACE=/srv/workspaces/Subyard/src", 'WORKSPACE="$RUNNER_TEMP"')
+    wrapper = wrapper.replace('Path("/proc")', 'Path("proc")')
+    wrapper = wrapper.replace("\nrequire_runner\n", "\nkeep_diagnostics() { :; }\nrequire_runner\n")
     wrapper, count = re.subn(r"(?ms)^check_probes\(\) \{.*?^\}",
-                            'check_probes() { BUNDLE="$2"; shift 2; run_check "$@"; }', wrapper)
+                            dedent("""\
+                                check_probes() {
+                                  local name="check:$1"
+                                  BUNDLE="$2"
+                                  shift 2
+                                  probe "$name" run_check "$@"
+                                  passed "$name"
+                                }"""), wrapper)
     assert count == 1
-    for image in images:
-        assert subprocess.check_output(
-            ["bash", "-c", wrapper, "periodic-e2e.sh", "check", "fixture", str(bundle),
-             "--image", image, "printenv", "SUBYARD_E2E_LEASE_IMAGE"],
-            env=dict(os.environ, RUNNER_TEMP=directory, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted"),
-            text=True).strip() == image
+    # Synchronize fixture changes with complete samples. The first wait still uses the
+    # real interval. Once the middle sample is taken, advance only when the pipe closes.
+    wrapper = wrapper.replace("from select import select", dedent("""\
+        from select import select as wait_for_stop
+        from time import sleep
+
+        def select(readers, writers, errors, interval):
+            if Path("first-sampled").exists():
+                Path("middle-sampled").touch()
+                interval = None
+            else:
+                Path("first-sampled").touch()
+                while not Path("middle-ready").exists():
+                    sleep(0.01)
+            return wait_for_stop(readers, writers, errors, interval)
+        """))
+    controller = """
+import json, os, sys
+from pathlib import Path
+from time import sleep
+
+assert not any(int(fd) > 2 and os.path.exists(f"/proc/self/fd/{fd}") for fd in os.listdir("/proc/self/fd"))
+assert os.environ["SUBYARD_E2E_ROUTE_REGISTRY"].endswith("/.subyard/e2e/routes")
+print(os.environ["SUBYARD_E2E_LEASE_IMAGE"])
+Path("next-proc").symlink_to("middle", target_is_directory=True)
+Path("next-proc").replace("proc")
+Path("middle-ready").touch()
+while not Path("middle-sampled").exists():
+    sleep(0.01)
+Path("next-proc").symlink_to("end", target_is_directory=True)
+Path("next-proc").replace("proc")
+if sys.argv[1] == "run":
+    runs = Path(sys.argv[3]) / "runs"
+    runs.mkdir(parents=True)
+    (runs / "fixture.json").write_text(json.dumps({
+        "state": "finished", "capture_status": "recorded", "selected": [sys.argv[5]], "selected_status": "passed",
+    }))
+else:
+    sys.exit(int(sys.argv[1]))
+"""
+    for image, status, collector in zip(images, (0, 0, 23), (False, True, False)):
+        lane = Path(directory) / image
+        (lane / "dev").mkdir(parents=True)
+        bundle = lane / "bundle"
+        bundle.touch()
+        (lane / "dev/release-acceptance.py").write_text(controller)
+        agent = lane / "dev/agent-e2e.sh"
+        agent.write_text("#!/bin/sh\nexit 0\n")
+        agent.chmod(0o700)
+        with_psi = not status
+        write_proc_sample(lane / "start", 4096, 1792, (2, 1, 6, 1, 3, 2), (1000, 300, 2000, 500, 3000, 750),
+                          13, 210, with_psi)
+        write_proc_sample(lane / "middle", 1024, 1024, (8, 3, 5, 4, 7, 3), (1010, 301, 2020, 515, 3050, 780),
+                          14, 214, with_psi)
+        write_proc_sample(lane / "end", 2048, 1536, (4, 2, 4, 2, 5, 2), (1040, 306, 2060, 520, 3070, 785),
+                          16, 222, with_psi)
+        (lane / "proc").symlink_to("start", target_is_directory=True)
+        command = (["run_collector_selection", str(lane / "collector"), "fixture"] if collector
+                   else ["python3", "dev/release-acceptance.py", str(status)])
+        result = subprocess.run(
+            ["timeout", "-k", "1s", "8s", "bash", "-c", wrapper, "periodic-e2e.sh", "check", "fixture", str(bundle),
+             "--image", image, *command],
+            env=dict(os.environ, RUNNER_TEMP=str(lane), GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted"),
+            text=True, capture_output=True)
+        evidence = (image, result.returncode, result.stdout, result.stderr)
+        assert result.returncode == bool(status), evidence
+        logs = lane / "hosted-logs"
+        expected_status = f"fail({status})" if status else "pass"
+        assert (logs / "results.tsv").read_text().split("\t")[:2] == ["check:fixture", expected_status], evidence
+        summary = "Runner resource margin mem_total_kib=16777216 min_mem_available_kib=1024 max_swap_used_kib=1024"
+        for key, peak, delta in zip(("cpu_some", "cpu_full", "memory_some", "memory_full", "io_some", "io_full"),
+                                    ("8.00", "3.00", "6.00", "4.00", "7.00", "3.00"), (40, 6, 60, 20, 70, 35)):
+            summary += f" max_psi_{key}_avg10_pct={peak if with_psi else 'n/a'}"
+            summary += f" psi_{key}_total_us_delta={delta if with_psi else 'n/a'}"
+        summary += " oom_kill_delta=3 pswpout_pages_delta=12"
+        reports = [summary, f"::notice::{summary}"]
+        assert [line for line in result.stdout.splitlines()
+                if line.startswith(("Runner resource margin", "::notice::"))] == reports, evidence
+        check_output = [image, "Native collector aggregate exit: 0"] if collector else [image]
+        assert (logs / "check-fixture.log").read_text().splitlines() == check_output + reports, evidence
+        assert (logs / "check.log").exists() != collector, evidence
 entries = {entry["id"]: entry["command"][2:] for group in default_plan.values() for entry in group["include"]}
 plan = {kind: {"include": [entry | {"command": entries[entry["id"]]} for entry in group["include"]]}
         for kind, group in default_plan.items()}
