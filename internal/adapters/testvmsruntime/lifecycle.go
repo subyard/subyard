@@ -311,9 +311,10 @@ func (runtime *Runtime) finishDrainingSlot(
 	var evidence stopEvidence
 	var stopErr error
 	if child.Config.systemContainer() {
-		stopErr = child.restrictAgentAccess("released")
-		if stopErr == nil {
-			stopErr = child.deleteAllocation(ctx)
+		if fenceErr := child.restrictAgentAccess("released"); fenceErr != nil {
+			stopErr = &drainStepError{step: "fence-and-stop", err: fenceErr}
+		} else if deleteErr := child.deleteAllocation(ctx); deleteErr != nil {
+			stopErr = &drainStepError{step: "delete-allocation", err: deleteErr}
 		}
 	} else {
 		evidence, stopErr = child.stopRetainedWithEvidence(ctx)

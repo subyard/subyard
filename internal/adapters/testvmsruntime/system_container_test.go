@@ -65,7 +65,8 @@ func TestSystemContainerPool(t *testing.T) {
 	brokerMust(t, err)
 	if !slices.ContainsFunc(events.Events, func(event BrokerEvent) bool {
 		return event.Kind == "lease.stop_failed" && event.SlotID == grant.SlotID && event.LeaseEpoch == grant.LeaseEpoch &&
-			event.ResourceGeneration == grant.ResourceGeneration && event.ToState == SlotDraining && strings.Contains(event.Error, fakeIncusUnavailable)
+			event.ResourceGeneration == grant.ResourceGeneration && event.ToState == SlotDraining && event.Step == "delete-allocation" &&
+			strings.Contains(event.Error, fakeIncusUnavailable)
 	}) {
 		t.Fatal("missing attributed cleanup failure event")
 	}
