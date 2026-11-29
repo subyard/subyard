@@ -374,12 +374,91 @@ def metadata_checks():
     print('ok: Android vendored package metadata, offline convergence and retired earlier defaults')
 
 
+FAILING_SDK_MANAGER = '''#!/bin/sh
+echo "Downloading https://dl.google.com/android/repository/platform-tools.zip..."
+printf 'Unzipping 10%%\\r50%%\\r'
+echo "Error: Failed to fetch https://dl.google.com/android/cli/latest from dl.google.com/142.250.1.1:443: java.net.ConnectException"
+echo "Warning: using $1"
+echo "Error: JAVA_HOME is invalid: $JAVA_HOME/bin/java"
+echo "Error: cannot write $ANDROID_USER_HOME/cli"
+[ "$FAKE_SDK_MANAGER" = killed ] && kill -9 $$
+exit 3
+'''
+
+
+def failure_report_checks():
+    """A failed toolchain operation names its step and cause without paths, URLs or hosts."""
+    def failed(arguments, environment):
+        with patch.dict(toolchain.os.environ, environment), \
+                patch.object(toolchain.platform, 'machine', return_value='x86_64'), \
+                patch.object(toolchain.sys, 'stderr', new=io.StringIO()) as log:
+            assert toolchain.entry(arguments) == 1
+        return log.getvalue()
+    manifest = str(PROFILE / 'toolchain.json')
+    with tempfile.TemporaryDirectory(prefix='subyard-android-toolchain-', dir='/tmp') as temporary:
+        root = Path(temporary)
+        sdk = root / 'sdk'
+        manager = sdk / 'cmdline-tools/latest/bin/sdkmanager'
+        manager.parent.mkdir(parents=True)
+        manager.write_text(FAILING_SDK_MANAGER)
+        manager.chmod(0o755)
+        environment = {'ANDROID_SDK_ROOT': str(sdk), 'JAVA_HOME': str(root / 'jdk'), 'FAKE_SDK_MANAGER': 'exit'}
+        log = failed(['licenses', manifest], environment)
+        assert log.splitlines() == [
+            'android toolchain: licenses failed: SDKManagerError: SDK manager exited with status 3',
+            'android toolchain: SDK manager error: Error: Failed to fetch <url> from <host>/<host>:443: '
+            'java.net.ConnectException',
+            'android toolchain: SDK manager error: Error: JAVA_HOME is invalid: <path>',
+            'android toolchain: SDK manager error: Error: cannot write <staging>/home/.android/cli'], log
+        assert str(root) not in log and 'google' not in log and '142.250' not in log, log
+        assert not list(sdk.glob('.subyard-licenses-*')) and not (sdk / 'licenses').exists()
+        environment['FAKE_SDK_MANAGER'] = 'killed'
+        log = failed(['licenses', manifest], environment)
+        assert log.splitlines()[0] == ('android toolchain: licenses failed: SDKManagerError: '
+                                       'SDK manager terminated by signal SIGKILL'), log
+        assert len(log.splitlines()) == 4, log
+        archive = root / 'private-archive.zip'
+        log = failed(['install', manifest, 'platform-tools', str(archive)], environment)
+        assert log == ('android toolchain: install platform-tools failed: FileNotFoundError: '
+                       'ENOENT No such file or directory\n'), log
+        log = failed(['install', manifest, str(archive), str(archive)], environment)
+        assert log == 'android toolchain: install failed: KeyError\n', log
+        log = failed([str(archive)], environment)
+        assert log == 'android toolchain: operation failed: ValueError\n', log
+        # A stalled SDK manager reports the timeout and its error lines.
+        entries = toolchain.selected(PROFILE / 'toolchain.json', environment={}, architecture='x86_64')
+        def stalled(command, **kwargs):
+            kwargs['stdout'].write(b'Waiting for ' + str(root).encode() + b'\nError: download stalled\n')
+            raise toolchain.subprocess.TimeoutExpired(command, kwargs['timeout'])
+        try:
+            toolchain.accept_licenses(sdk, entries, root / 'jdk', run=stalled)
+        except toolchain.SDKManagerError as exc:
+            assert toolchain.failure_report('licenses', exc) == [
+                'android toolchain: licenses failed: SDKManagerError: SDK manager timed out after 900s',
+                'android toolchain: SDK manager error: Error: download stalled']
+        else:
+            raise AssertionError('stalled SDK manager accepted')
+        def unrecorded(command, **kwargs):
+            kwargs['stdout'].write(b'Done\n')
+        try:
+            toolchain.accept_licenses(sdk, entries, root / 'jdk', run=unrecorded)
+        except toolchain.SDKManagerError as exc:
+            assert toolchain.failure_report('licenses', exc) == [
+                'android toolchain: licenses failed: SDKManagerError: SDK manager did not record the required license',
+                'android toolchain: SDK manager output has no error lines']
+        else:
+            raise AssertionError('unrecorded license accepted')
+        assert not list(sdk.glob('.subyard-licenses-*'))
+    print('ok: Android toolchain failures name the step and cause without paths, URLs or hosts')
+
+
 def main():
     # Production remains x86_64-only; synthetic coverage also runs on ARM CI.
     rejected(lambda: toolchain.selected(PROFILE / 'toolchain.json', environment={}, architecture='aarch64'))
     selected_checks()
     default_package_checks()
     metadata_checks()
+    failure_report_checks()
 
 
 if __name__ == '__main__':

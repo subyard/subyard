@@ -102,6 +102,11 @@ staging and keeps only the license files it records; it logs
 `Android: accepted Google Android SDK licenses for <packages>`. Existing hashes are kept, and the
 setup check reports a missing license record as drift.
 
+A failed toolchain step logs `android toolchain: <step> failed: <error>`, naming the step (for
+example `install platform-tools` or `licenses`) and its fixed refusal, exit status or error code.
+A failed SDK manager run adds the error lines from the end of its output, with staging, SDK and
+other absolute paths, URLs and host names masked.
+
 System images use the manifest's explicit `latest-stable` policy for the requested API, variant
 and ABI. The pool refreshes upstream metadata at most daily, verifies the installed package and
 revision, and keeps immutable image revisions under its existing cache keys and prune controls.
