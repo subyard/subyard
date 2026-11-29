@@ -158,15 +158,9 @@ def complete_tree(read, deadline, diagnostics):
 
 
 def coherent_observation(read, observe, deadline, diagnostics, api_error, site):
-    navigation_error = None
     def attempt(end):
-        nonlocal navigation_error
-        navigation_error = None
         try:
             return observe(read(end))
-        except InconsistentNavigation as error:
-            navigation_error = error
-            raise
         except api_error as error:
             point = {'function': 'coherent_observation', 'line': 0}
             diagnostic = False
@@ -192,11 +186,25 @@ def coherent_observation(read, observe, deadline, diagnostics, api_error, site):
             if error.domain == 'atspi_error' and error.code in (0, 1):
                 raise IncompleteTree() from error
             raise
+
+    # A cut read leaves the previous outcome intact. A late coherent result
+    # clears it for a generic timeout. A late named error still gets reported.
+    outcome = None
+    def recorded(end):
+        nonlocal outcome
+        try:
+            value = attempt(end)
+        except IncompleteTree as error:
+            outcome = error
+            raise
+        outcome = None
+        return value
+
     try:
-        return complete_tree(attempt, deadline, diagnostics)
+        return complete_tree(recorded, deadline, diagnostics)
     except TimeoutError:
-        if navigation_error is not None and time.monotonic() >= deadline:
-            raise navigation_error from None
+        if isinstance(outcome, InconsistentNavigation) and time.monotonic() >= deadline:
+            raise outcome from None
         raise
 
 

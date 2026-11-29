@@ -1365,6 +1365,75 @@ class EvidenceChecks(unittest.TestCase):
         self.assertEqual(deadlines, [.1, .1])
         self.assertEqual(diagnostics, {'incomplete_tree_retries': 2})
 
+    def test_coherent_read_reports_last_completed_outcome_at_expiry(self):
+        spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'veranda/desktop/wayland-input.py')
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+
+        class ApiError(Exception):
+            domain, code = 'atspi_error', 1
+
+        cases = (
+            ((('A', .4), ('cut', .7)), 'A', 1),
+            ((('A', .2), ('B', .2), ('cut', .7)), 'B', 2),
+            ((('A', .2), ('plain', .2), ('cut', .7)), 'timeout', 2),
+            ((('A', .2), ('API', .2), ('cut', .7)), 'timeout', 2),
+            ((('A', .4), ('value', .7)), 'timeout', 1),
+            ((('A', .4), ('B', .7)), 'B', 2),
+            ((('A', .4), ('fatal', .2)), 'fatal', 1),
+        )
+        deadline = 1.0
+        for steps, verdict, retries in cases:
+            clock, reads, observations, diagnostics = [0.0], [], [], {}
+            errors = {
+                'A': driver.InconsistentNavigation('Navigation row 0 has an empty name'),
+                'B': driver.InconsistentNavigation('Navigation row 1 has the wrong list parent'),
+                'API': ApiError(),
+                'fatal': AssertionError('local_scope_changed'),
+                'timeout': TimeoutError('accessible_tree_unavailable'),
+            }
+            pending = iter(steps)
+
+            def read(end):
+                self.assertEqual(end, deadline)
+                outcome, duration = next(pending)
+                reads.append(outcome)
+                if outcome == 'cut':
+                    leaf = SimpleNamespace(get_process_id=lambda: 7, get_child_count=lambda: 0,
+                                           get_state_set=lambda: SimpleNamespace(contains=lambda state: False))
+                    def child_at(index):
+                        self.assertEqual(index, 0)
+                        clock[0] += duration
+                        return leaf
+                    root = SimpleNamespace(get_process_id=leaf.get_process_id, get_child_count=lambda: 1,
+                                           get_state_set=leaf.get_state_set, get_child_at_index=child_at)
+                    return driver.owned_tree(root, 7, 'defunct', end)
+                clock[0] += duration
+                if outcome == 'plain':
+                    raise driver.IncompleteTree()
+                return outcome
+
+            def observe(outcome):
+                observations.append(outcome)
+                if outcome in errors:
+                    raise errors[outcome]
+                return outcome
+
+            with self.subTest(outcomes=[outcome for outcome, _ in steps]), \
+                    patch.object(driver.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(driver.time, 'sleep', side_effect=lambda seconds: clock.__setitem__(0, clock[0] + seconds)):
+                expected = errors[verdict]
+                with self.assertRaises(type(expected)) as caught:
+                    driver.coherent_observation(read, observe, deadline, diagnostics, ApiError, 'navigation')
+                self.assertEqual(str(caught.exception), str(expected))
+                if verdict != 'timeout':
+                    self.assertIs(caught.exception, expected)
+                self.assertEqual(reads, [outcome for outcome, _ in steps])
+                self.assertEqual(observations, [outcome for outcome in reads if outcome not in ('plain', 'cut')])
+                self.assertEqual(diagnostics['incomplete_tree_retries'], retries)
+                self.assertEqual(diagnostics.get('read_error_count', 0), reads.count('API'))
+                self.assertEqual(clock[0] < deadline, verdict == 'fatal')
+
     def test_local_restore_draft_inspection_returns_to_overview_before_saved_context(self):
         spec = importlib.util.spec_from_file_location('gtk_input', ROOT / 'veranda/desktop/wayland-input.py')
         driver = importlib.util.module_from_spec(spec); spec.loader.exec_module(driver)
