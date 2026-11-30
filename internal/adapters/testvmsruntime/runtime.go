@@ -1083,6 +1083,10 @@ func (runtime *Runtime) waitFor(
 			probeErr = context.DeadlineExceeded
 		}
 		lastFailure = readinessProbeMetadata(probeErr)
+		if stopped := (*vmStoppedError)(nil); errors.As(probeErr, &stopped) {
+			return &readinessFailure{Label: label, Budget: runtime.Config.BootTimeout,
+				StartedAt: started, ObservedAt: now, LastProbe: lastFailure}
+		}
 		if !now.Before(deadline) || waitCtx.Err() != nil {
 			continue
 		}
@@ -1105,7 +1109,10 @@ func (runtime *Runtime) waitFor(
 
 func readinessProbeMetadata(err error) string {
 	var commandError *CommandError
+	var stopped *vmStoppedError
 	switch {
+	case errors.As(err, &stopped) && stopped != nil:
+		return stopped.Error()
 	case errors.As(err, &commandError) && commandError != nil:
 		return fmt.Sprintf("error_kind=command_error exit_code=%d duration=%s", commandError.ExitCode, commandError.Duration)
 	case errors.Is(err, context.DeadlineExceeded):
@@ -1135,6 +1142,9 @@ type readinessFailure struct {
 func (failure *readinessFailure) Error() string {
 	if failure.LastProbe == "error_kind=not_observed" {
 		return failure.Label + "; readiness outcome unavailable"
+	}
+	if strings.HasPrefix(failure.LastProbe, "error_kind=vm_stopped ") {
+		return fmt.Sprintf("%s: VM stopped during boot; last readiness probe: %s", failure.Label, failure.LastProbe)
 	}
 	return fmt.Sprintf("%s did not become ready within %s; last readiness probe: %s",
 		failure.Label, failure.Budget, failure.LastProbe)

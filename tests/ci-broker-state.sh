@@ -38,6 +38,20 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
                   "incident_slot": {"slot_id": "slot-001", "lease_epoch": 1, "client_id": secret}}}))
     (state / "spool/events/0001.json").write_text('{"kind":"lease.acquire","token":"tok-value"}')
     (state / "spool/incidents/0001.json").write_text('{"incident_id":"i-1","error":"redacted"}')
+    # A large journal sorts before the VM fields and once pushed the stop evidence past the cap.
+    (state / "spool/incidents/0002.json").write_text(json.dumps({
+        "incident_id": "i-2", "failure_reason": "waiting for e2e-base-1 Incus agent: VM stopped during boot",
+        "diagnostics": {
+            "allocation_pressure": "{}", "capacity": "memory capacity {}",
+            "service_journal": "journal-line\n" * 4000 + 'level=warn msg="Instance stopped" reason=disconnect\n',
+            "vm_1_qmp_log": "QUERY: {}\n" * 2000 + "[t] REPLY: last-qmp-reply\n",
+            "vm_1_console_log": "console private_key=console-secret\n",
+            "vm_1_info_log": "Name: e2e-base-1\nStatus: STOPPED\n\nLog:\nqemu-stderr-line\n",
+            "vm_1_state": "STOPPED",
+            "readiness": json.dumps({"phase": "incus-agent", "last_probe": "error_kind=vm_stopped"})}}))
+    (state / "spool/incidents/0003.json").write_text('{"incident_id":"i-3", truncated')
+    for index, name in enumerate(("0001.json", "0002.json", "0003.json")):
+        os.utime(state / "spool/incidents" / name, (1000 + index, 1000 + index))
     for tool in ("journalctl", "incus", "df"):
         (tools / tool).write_text(f"#!/bin/sh\necho {tool} ran\n")
         (tools / tool).chmod(0o700)
@@ -52,11 +66,70 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
     out = result.stdout
     for expected in ("--env WORKER_KEY=ssh-key [redacted] --env x=1: exit status 1", '"state": "quarantined"',
                      '"token":"[redacted]"', "agent key ssh-key [redacted]", "private-key [redacted]",
-                     "base_build_failed", "builder-preparation", '"lease.acquire"', '"incident_id":"i-1"',
-                     "journalctl ran", "incus ran", "df ran"):
+                     "base_build_failed", "builder-preparation", '"lease.acquire"', '"incident_id": "i-1"',
+                     "journalctl ran", "incus ran", "df ran", "vm_1_state:\nSTOPPED\n", "[t] REPLY: last-qmp-reply",
+                     'msg="Instance stopped" reason=disconnect', "qemu-stderr-line", "private_key=[redacted]",
+                     "unparsed incident (JSONDecodeError):\n{\"incident_id\":\"i-3\", truncated"):
         assert expected in out, (expected, out)
-    for leaked in (secret, "AAAAC3Nzworker", "AAAAB3journal", "tok-value", "keybody"):
+    for leaked in (secret, "AAAAC3Nzworker", "AAAAB3journal", "tok-value", "keybody", "console-secret"):
         assert leaked not in out + result.stderr, (leaked, out)
+    incident = out[out.index("-- 0002.json"):out.index("-- 0003.json")]
+    names = [line[:-1] for line in incident.splitlines() if line in (
+        "readiness:", "vm_1_state:", "vm_1_info_log:", "vm_1_qmp_log:", "vm_1_console_log:", "allocation_pressure:",
+        "service_journal:")]
+    assert names == ["readiness", "vm_1_state", "vm_1_info_log", "vm_1_qmp_log", "vm_1_console_log",
+                     "allocation_pressure", "service_journal"], names
+    # Each field keeps its own newest bytes, so one large field cannot hide another.
+    assert incident.count("bytes omitted]") == 2 and len(incident) < 20000, len(incident)
+
+    # The broker writes incidents up to 2 MiB; a full spool of large ones keeps the leading sections.
+    for index in range(12):
+        large = {"incident_id": f"large-{index}", "diagnostics": {
+            "readiness": "large-readiness", "vm_1_state": "STOPPED",
+            "service_journal": "j" * (1536 << 10) + "\nnewest-journal-line",
+            **{f"zz_field_{field:02d}": "f" * 8000 for field in range(10)}}}
+        path = state / f"spool/incidents/large-{index:02d}.json"
+        path.write_text(json.dumps(large))
+        os.utime(path, (2000 + index, 2000 + index))
+        assert 1 << 20 < path.stat().st_size < 2 << 20
+    oversized = state / "spool/incidents/oversized.json"
+    oversized.write_text(json.dumps({"incident_id": "oversized", "diagnostics": {"x": "o" * (2 << 20)}}))
+    os.utime(oversized, (3000, 3000))
+    result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result
+    out = result.stdout
+    for expected in ("state directory: ", "leases.json slots:", '"lease.acquire"', "-- large-11.json",
+                     '"incident_id": "large-11"', "vm_1_state:\nSTOPPED", "newest-journal-line",
+                     "[incident budget reached; omitted fields: zz_field_",
+                     "unparsed incident (ValueError):\n{\"incident_id\": \"oversized\""):
+        assert expected in out, (expected, out[:2000])
+    assert "[earlier output omitted]" not in out and len(out) < 1 << 20, len(out)
+    large = out[out.index("-- large-11.json"):out.index("-- oversized.json")]
+    assert len(large) < 49 << 10, len(large)
+
+    # In a two-VM incident the failed VM's stop evidence comes first, and both VMs' stop
+    # evidence is spent before any guest or other field.
+    stop = ("state", "info_log", "qmp_log", "console_log")
+    for marker in ("readiness", "force_stop_vm"):
+        for path in (state / "spool/incidents").iterdir():
+            path.unlink()
+        diagnostics = {f"vm_{vm}_{field}": f"vm{vm}-{field}-old\n" + "x" * 12000 + f"\nvm{vm}-{field}-newest"
+                       for vm in (1, 2) for field in stop + ("guest_journal", "guest_jobs")}
+        diagnostics["service_journal"] = "s" * 12000
+        if marker == "readiness":
+            diagnostics["readiness"] = json.dumps({"vm": "e2e-vm-2", "last_probe": "error_kind=vm_stopped"})
+        else:
+            diagnostics["force_stop_vm"] = "e2e-vm-2"
+        (state / "spool/incidents/pair.json").write_text(json.dumps({"incident_id": "pair", "diagnostics": diagnostics}))
+        result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result
+        incident = result.stdout[result.stdout.index("-- pair.json"):result.stdout.index("== Incus and broker journal")]
+        printed = [line[:-1] for line in incident.splitlines() if line.endswith(":") and line.startswith("vm_")]
+        assert printed[:8] == [f"vm_{vm}_{field}" for vm in (2, 1) for field in stop], (marker, printed)
+        for vm in (1, 2):
+            for field in stop:
+                assert f"vm{vm}-{field}-newest" in incident, (marker, vm, field)
+        assert "omitted fields: " in incident and "vm_1_guest_journal" in incident.split("omitted fields: ")[1], incident[-300:]
 
     # Unreadable state still prints the journal and Incus sections.
     for name in ("leases.json", "images.json"):

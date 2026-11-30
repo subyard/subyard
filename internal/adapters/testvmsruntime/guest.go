@@ -48,9 +48,38 @@ users:
 `
 }
 
+// A guest reboot that Incus serves with a new QEMU process passes through STOPPED for
+// about two seconds. Only STOPPED held across this window means no boot is in progress,
+// as in scripts/lib/host.sh incus_wait_instance_agent.
+const vmStoppedWindow = 30 * time.Second
+
+// vmStoppedError ends an agent wait: nothing restarts a VM that stopped during boot.
+type vmStoppedError struct{ held time.Duration }
+
+func (err *vmStoppedError) Error() string {
+	return fmt.Sprintf("error_kind=vm_stopped status=STOPPED held=%s", err.held)
+}
+
 func (runtime *Runtime) waitAgent(ctx context.Context, vm string) error {
+	var stoppedSince time.Time
 	if err := runtime.waitFor(ctx, "waiting for "+vm+" Incus agent", func(ctx context.Context) error {
 		_, err := runtime.guest(ctx, vm, nil, "true")
+		if err == nil {
+			return nil
+		}
+		// An unreadable state is not evidence of a stop; keep waiting on the agent.
+		state, stateErr := instanceColumn(ctx, runtime.incus, runtime.Config.Project, vm, "s")
+		if stateErr != nil || strings.TrimSpace(state) != "STOPPED" {
+			stoppedSince = time.Time{}
+			return err
+		}
+		now := runtime.Now()
+		if stoppedSince.IsZero() {
+			stoppedSince = now
+		}
+		if held := now.Sub(stoppedSince); held >= vmStoppedWindow {
+			return &vmStoppedError{held: held.Round(time.Second)}
+		}
 		return err
 	}); err != nil {
 		return guestReadinessFailure(err, vm, "incus-agent")

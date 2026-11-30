@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import signal
 import stat
@@ -32,16 +33,36 @@ PROBES = {
     'container': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'docker', 'inspect',
                   '--format', '{{.State.Status}}|{{.State.Running}}|{{.State.Restarting}}|{{.State.ExitCode}}',
                   'amnezia-awg2'],
-    'console': ['incus', 'console', INSTANCE, '--project', PROJECT, '--show-log'],
+    # The newest console bytes explain a stall; a long log must not fail the probe.
+    'console': ['bash', '-o', 'pipefail', '-c', 'incus console "$1" --project "$2" --show-log | tail -c 60000',
+                'console', INSTANCE, PROJECT],
+    # The VPN VM's boot identity and history show whether it restarted under the failed step.
+    'boot': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c',
+             'cat /proc/sys/kernel/random/boot_id /proc/uptime; journalctl --list-boots --no-pager | tail -n 5'],
     'owner-memory': ['free', '-b'],
     'owner-power': ['systemctl', 'show', 'subyard-power-reconcile.service', '-p', 'LoadState',
                     '-p', 'ActiveState', '-p', 'SubState', '-p', 'Result', '-p', 'ExecMainStatus', '-p', 'NRestarts'],
     'owner-oom': ['bash', '-o', 'pipefail', '-c', 'journalctl -k -b --no-pager -n 200 | '
                   '{ grep -iE "out of memory|oom-kill|killed process" || test "$?" = 1; } | tail -n 30'],
+    # Kernel faults of the owner itself, such as a segfault or a hypervisor stall.
+    'owner-kernel': ['bash', '-o', 'pipefail', '-c',
+                     'sudo -n journalctl -k -b --no-pager -o short-monotonic -n 400 | tail -c 60000'],
     'steps': ['cat', '/var/tmp/subyard-amnezia-profile-e2e/recovery.steps'],
     'down': ['cat', '/var/tmp/subyard-amnezia-profile-e2e/recovery-state-mount.down'],
 }
 MEMBERS = sorted(['result.json', *[name + suffix for name in PROBES for suffix in ('.stdout', '.stderr')]])
+# Recovery phases alone write these files; elsewhere their absence is not a capture failure.
+OPTIONAL = {'steps', 'down'}
+# Only these lines leave the private archive, and only with addresses masked.
+KERNEL_FAULT = re.compile(r'segfault at|traps:|general protection|BUG:|Oops|panic|reboot:|soft lockup|hard LOCKUP|'
+                          r'rcu_.*stall|blocked for more than|Out of memory|oom-kill|kvm|vsock|Call Trace', re.I)
+# The boot probe prints a boot ID, /proc/uptime and journalctl --list-boots rows; nothing else leaves.
+STAMP = r'[A-Z][a-z]{2} [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [A-Z0-9+-]{1,6}'
+BOOT = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9]+\.[0-9]+ [0-9]+\.[0-9]+|'
+                  r' *IDX BOOT ID +FIRST ENTRY +LAST ENTRY *| *-?[0-9]+ [0-9a-f]{32} ' + STAMP + ' ' + STAMP)
+# IPv4, IPv6 (four or more groups, or compressed) and MAC addresses; clock times stay readable.
+ADDRESS = re.compile(r'\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b|\b(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}\b|'
+                     r'\b(?:[0-9a-f]{1,4}:)*[0-9a-f]{0,4}::(?:[0-9a-f]{1,4}:)*[0-9a-f]{1,4}\b', re.I)
 
 
 def child_limits():
@@ -62,13 +83,14 @@ def collect():
                 os.chmod(path, 0o600)
             started = time.monotonic()
             code = None
-            timed_out = False
+            timed_out = absent = False
             try:
                 allowed = name == 'managed' or owned
-                if name in ('steps', 'down'):
+                if name in OPTIONAL:
                     path = Path(command[1])
-                    info = path.lstat()
-                    allowed = (owned and stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+                    absent = owned and not path.exists() and not path.is_symlink()
+                    info = None if absent else path.lstat()
+                    allowed = (not absent and owned and stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
                                and not path.parent.is_symlink()
                                and (path.parent / '.marker').read_text() == 'subyard-amnezia-e2e-v1\n')
                 if allowed:
@@ -86,7 +108,7 @@ def collect():
                 for output in files:
                     output.close()
             sizes = [path.stat().st_size for path in paths]
-            results[name] = dict(exit_code=code, timed_out=timed_out,
+            results[name] = dict(exit_code=code, timed_out=timed_out, absent=absent,
                                  duration_seconds=round(time.monotonic() - started, 3),
                                  stdout_bytes=sizes[0], stderr_bytes=sizes[1],
                                  truncated=any(size >= LIMIT for size in sizes))
@@ -113,9 +135,36 @@ def validate(path):
             return 1
         if set(result['probes']) != set(PROBES) or any(not isinstance(item, dict) for item in result['probes'].values()):
             return 1
-        # Failed probes are useful evidence, but capture completeness stays explicit.
-        return int(any(item['exit_code'] != 0 or item['timed_out'] or item['truncated']
-                       for item in result['probes'].values()))
+        # A failed, stalled or truncated probe is evidence of the failure, not a capture failure.
+        # The capture is complete when every probe ran, or is an optional file that is absent.
+        return int(any(item.get('exit_code') is None and not (name in OPTIONAL and item.get('absent') is True)
+                       for name, item in result['probes'].items()))
+
+
+def summary(path):
+    # Public lines for the uploaded check log: probe outcomes, kernel faults and VPN VM boots.
+    with tarfile.open(path) as archive:
+        result = json.load(archive.extractfile('result.json'))
+        for name, item in sorted(result['probes'].items()):
+            print('amnezia_capture_probe name={} exit_code={} timed_out={} absent={} truncated={}'.format(
+                name, item.get('exit_code'), item.get('timed_out'), item.get('absent'), item.get('truncated')))
+        # The VPN VM console is read through Incus even when its agent stalls.
+        for member, prefix, keep in (('owner-kernel.stdout', 'amnezia_capture_owner_kernel', KERNEL_FAULT),
+                                     ('console.stdout', 'amnezia_capture_vpn_console', KERNEL_FAULT),
+                                     ('boot.stdout', 'amnezia_capture_vpn_boot', None)):
+            text = archive.extractfile(member).read().decode('utf-8', 'replace')
+            lines = [line for line in text.splitlines()
+                     if (BOOT.fullmatch(line) if keep is None else keep.search(line))]
+            for line in lines[-40:]:
+                print(prefix, ADDRESS.sub('[address]', line)[:400])
+    return 0
+
+
+def mask():
+    # Transport errors can name the owner's address, for example "connect to host <address>".
+    for line in sys.stdin.buffer.read().decode('utf-8', 'replace').splitlines():
+        print(ADDRESS.sub('[address]', line)[:400])
+    return 0
 
 
 if __name__ == '__main__':
@@ -124,6 +173,10 @@ if __name__ == '__main__':
             collect()
         elif len(sys.argv) == 3 and sys.argv[1] == 'validate':
             sys.exit(validate(sys.argv[2]))
+        elif len(sys.argv) == 3 and sys.argv[1] == 'summary':
+            sys.exit(summary(sys.argv[2]))
+        elif sys.argv[1:] == ['mask']:
+            sys.exit(mask())
         else:
             sys.exit(2)
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError):

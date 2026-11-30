@@ -1646,7 +1646,7 @@ Local incident collection has a five-second budget with one-second native probes
 the failed VM state, one guest console log read after lifecycle completion and QMP logs,
 without a responsive guest agent. Console output can retain kernel suspend or panic evidence. Project and bounded
 service journal observations follow. Empty responses, probe failures and exhausted budgets are recorded as missing measurements;
-the existing artifact redaction and size limits apply. QMP sections retain the latest 64 KiB after
+the existing artifact redaction and size limits apply. QMP and console sections retain the latest 64 KiB after
 redacting the complete log, with an explicit truncation marker; other sections retain their existing
 limits. Force-stop events link the fresh incident
 and report the graceful command and forced-stop durations when available.
@@ -1705,6 +1705,9 @@ later failure-state writes fail; an unavailable readiness outcome is explicit. B
 staging cleanup, the builder records its actual project/name in the existing incident spool.
 Its pending capture and immutable incident receipt survive in the image registry; an evidence
 or registry-receipt write failure preserves staging for retry.
+An agent wait for a builder or slot VM ends with `VM stopped during boot` once Incus reports the
+VM `STOPPED` for 30 seconds, the window a guest reboot served by a new QEMU process stays inside,
+instead of spending the whole boot budget; the incident keeps the VM's native evidence as usual.
 Manual refresh has no allocation lease and uses the reserved incident identity `slot-000`, with
 zero generation/epoch and no lease attribution; it never creates a pool slot. Builder incidents
 retain the producing yard source and identify `resource_kind=base_builder` in diagnostics.

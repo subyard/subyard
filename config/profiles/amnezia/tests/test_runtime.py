@@ -317,7 +317,7 @@ esac
                 ssh.write_text('''#!/bin/sh
 case "$*" in
   *"python3 - collect"*)
-    [ "$FAULT" != transport ] || exit 19
+    [ "$FAULT" != transport ] || { echo 'ssh: connect to host 10.236.86.147 port 22: Connection refused' >&2; exit 19; }
     [ "$FAULT" != stalled ] || exec sleep 100
     [ "$FAULT" != signal-during-capture ] || sleep 0.3
     cmp -s - "$CAPTURE" || exit 18
@@ -369,12 +369,24 @@ release_lease() { touch "$RELEASED"; [ "$FAULT" != cleanup-stalled ] || sleep 10
                 self.assertTrue((directory / 'released').exists())
                 receipt = (output / 'result').read_text()
                 self.assertIn(f'original_exit_code={original}\n', receipt)
-                self.assertIn(f'capture_exit_code={1 if original else 0}\n', receipt)
+                # Failed native probes are evidence; only a lost or incomplete archive fails capture.
+                lost = original and fault in ('transport', 'stalled')
+                self.assertIn(f'capture_exit_code={1 if lost else 0}\n', receipt)
                 self.assertIn(f'cleanup_exit_code={3 if cleanup else 0}\n', receipt)
                 if original:
                     capture_result = (output / 'capture-result').read_text()
                     transport_code = 19 if fault == 'transport' else 124 if fault == 'stalled' else 0
                     self.assertIn(f'transport_exit_code={transport_code}\n', capture_result)
+                    # Hosted runners vanish: the check log itself carries the public capture outcome.
+                    self.assertIn(f'amnezia_capture_result transport_exit_code={transport_code}\n'.encode(), observed.stdout)
+                    self.assertIn(b'amnezia_capture_probe name=observe exit_code=255 ' if not lost
+                                  else b'amnezia_capture_summary unavailable\n', observed.stdout)
+                    if fault == 'transport':
+                        self.assertIn(b'amnezia_capture_transport ssh: connect to host [address] port 22: '
+                                      b'Connection refused\n', observed.stdout)
+                    self.assertNotRegex(observed.stdout.decode(), r'[0-9]{1,3}(\.[0-9]{1,3}){3}')
+                else:
+                    self.assertNotIn(b'amnezia_capture', observed.stdout)
                 self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in output.iterdir()))
                 if original and fault not in ('transport', 'stalled'):
                     with tarfile.open(output / 'failure.tar') as archive:
@@ -565,6 +577,94 @@ esac
                 self.assertLessEqual(archive.getmember('observe.stdout').size, capture.LIMIT)
                 result = json.load(archive.extractfile('result.json'))
                 self.assertTrue(result['probes']['observe']['truncated'])
+
+    def test_capture_is_complete_with_failed_probes_and_publishes_only_masked_faults(self):
+        capture = load_module('amnezia_capture_summary_test', PROFILE / 'tests/e2e/failure-capture.py')
+        boot = ('8a1f6c1e-51d2-4b4c-9d55-2f0e7c3b9a10\n12.50 20.00\nprivate-boot-canary\n'
+                'IDX BOOT ID                          FIRST ENTRY                 LAST ENTRY\n'
+                ' -1 0123456789abcdef0123456789abcdef Sun 2026-11-29 15:20:01 UTC Sun 2026-11-29 15:27:44 UTC\n'
+                '  0 fedcba9876543210fedcba9876543210 Sun 2026-11-29 15:27:50 UTC Sun 2026-11-29 15:28:44 UTC\n')
+        kernel = ('[ 10.000000] eth0: link up 10.236.86.147\n'
+                  '[ 20.000000] bash[4242]: segfault at 0 ip 00005f0a sp 00007ffd error 4 in bash[5f0a,1000+e0000]\n'
+                  '[ 21.000000] vsock: peer 10.236.86.147 fe80::1:2 52:54:00:12:34:56 timed out\n'
+                  '[ 22.000000] audit: private-kernel-canary\n')
+        console = ('[    1.000000] Linux version 6.12\n[    2.000000] private-console-canary\n'
+                   '[  300.000000] Kernel panic - not syncing: Fatal exception at 10.236.86.147\n')
+        for steps, ran, expected in (('absent', True, 0), ('foreign', True, 1), ('absent', False, 1)):
+            with self.subTest(steps=steps, ran=ran), tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+                directory = Path(temporary)
+                tools = directory / 'bin'
+                tools.mkdir()
+                fixture = directory / 'fixture'
+                (tools / 'incus').write_text(f'''#!/bin/sh
+case "$*" in
+  *user.subyard.managed*) echo true ;;
+  *list-boots*) printf '%s' '{boot}' ;;
+  console*) printf '%s' '{console}' ;;
+  *) echo private-native-canary; exit {0 if ran else 255} ;;
+esac
+''')
+                (tools / 'sudo').write_text(f"#!/bin/sh\nprintf '%s' '{kernel}'\n")
+                for name in ('free', 'systemctl', 'journalctl'):
+                    (tools / name).write_text('#!/bin/sh\necho synthetic-native-state\n')
+                for tool in tools.iterdir():
+                    tool.chmod(0o700)
+                env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}")
+                if steps == 'foreign':
+                    # A recovery file without the private mode is never read: its probe did not run.
+                    fixture.mkdir()
+                    (fixture / '.marker').write_text('subyard-amnezia-e2e-v1\n')
+                    (fixture / 'recovery.steps').write_text('private-steps\n')
+                    (fixture / 'recovery.steps').chmod(0o644)
+                    script = (f"import runpy,sys\nsys.argv=['capture','collect']\n"
+                              f"g=runpy.run_path({str(PROFILE / 'tests/e2e/failure-capture.py')!r}, run_name='lib')\n"
+                              f"g['PROBES']['steps']=['cat',{str(fixture / 'recovery.steps')!r}]\ng['collect']()\n")
+                    observed = subprocess.run(['python3', '-c', script], capture_output=True, timeout=20, env=env)
+                else:
+                    observed = subprocess.run(['python3', str(PROFILE / 'tests/e2e/failure-capture.py'), 'collect'],
+                                              capture_output=True, timeout=20, env=env)
+                self.assertEqual(observed.returncode, 0, observed.stderr)
+                archive = directory / 'failure.tar'
+                archive.write_bytes(observed.stdout)
+                archive.chmod(0o600)
+                if not ran:
+                    # A probe that ran and failed is evidence; one that never ran makes capture incomplete.
+                    with tarfile.open(archive) as source:
+                        result = json.load(source.extractfile('result.json'))
+                    self.assertEqual(result['probes']['observe']['exit_code'], 255)
+                    self.assertEqual(capture.validate(archive), 0)
+                    result['probes']['observe']['exit_code'] = None
+                    rebuilt = directory / 'rebuilt.tar'
+                    with tarfile.open(archive) as source, tarfile.open(rebuilt, 'w') as target:
+                        for item in source.getmembers():
+                            data = source.extractfile(item).read()
+                            if item.name == 'result.json':
+                                data = json.dumps(result).encode()
+                                item.size = len(data)
+                            target.addfile(item, io.BytesIO(data))
+                    archive = rebuilt
+                self.assertEqual(capture.validate(archive), expected)
+                if steps == 'foreign':
+                    continue
+                summary = subprocess.run(['python3', str(PROFILE / 'tests/e2e/failure-capture.py'), 'summary', str(archive)],
+                                         capture_output=True, text=True, timeout=10)
+                self.assertEqual(summary.returncode, 0, summary.stderr)
+                lines = summary.stdout.splitlines()
+                self.assertIn('amnezia_capture_probe name=steps exit_code=None timed_out=False absent=True truncated=False', lines)
+                self.assertIn('amnezia_capture_owner_kernel [ 20.000000] bash[4242]: segfault at 0 ip 00005f0a sp 00007ffd '
+                              'error 4 in bash[5f0a,1000+e0000]', lines)
+                self.assertIn('amnezia_capture_vpn_console [  300.000000] Kernel panic - not syncing: Fatal exception '
+                              'at [address]', lines)
+                self.assertEqual(sum(line.startswith('amnezia_capture_vpn_console') for line in lines), 1)
+                self.assertIn('amnezia_capture_vpn_boot 8a1f6c1e-51d2-4b4c-9d55-2f0e7c3b9a10', lines)
+                self.assertIn('amnezia_capture_vpn_boot   0 fedcba9876543210fedcba9876543210 Sun 2026-11-29 15:27:50 UTC '
+                              'Sun 2026-11-29 15:28:44 UTC', lines)
+                self.assertEqual(sum(line.startswith('amnezia_capture_vpn_boot') for line in lines), 5)
+                self.assertIn('amnezia_capture_owner_kernel [ 21.000000] vsock: peer [address] [address] [address] timed out', lines)
+                self.assertNotRegex(summary.stdout, r'[0-9]{1,3}(\.[0-9]{1,3}){3}')
+                for private in ('private-boot-canary', 'private-native-canary', 'private-kernel-canary',
+                                'private-console-canary', 'link up'):
+                    self.assertNotIn(private, summary.stdout)
 
     def test_capture_refuses_unowned_instances(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:

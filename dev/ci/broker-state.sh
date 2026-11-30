@@ -8,9 +8,99 @@
 set -uo pipefail
 
 section() { printf '\n== %s\n' "$*"; }
+newest() {
+  find "$state/spool/$1" -maxdepth 1 -type f -name '*.json' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 12
+}
+
+incidents="$(cat <<'PY'
+import json
+import re
+import sys
+
+FIELD = 5 << 10
+# The broker writes incidents up to 2 MiB (maxIncidentBytes in events.go). Twelve incidents at
+# this budget, the events and the journals stay well inside the final 1 MiB tail cut, so the
+# leading state sections are never dropped.
+INCIDENT_FILE = 2 << 20
+# Two VMs' four stop fields at FIELD each fit in one incident's budget.
+INCIDENT = 48 << 10
+# Native readiness, then every VM's stop evidence, then the other VM fields, each failed VM first
+# (as the broker collects them), then everything else in name order.
+ORDER = ("readiness", "resource", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
+STOP = ("state", "info_log", "qmp_log", "console_log")
+VM = ("instance", "allocation_verified", "guest_jobs", "guest_journal")
+
+
+def failed_vm(diagnostics):
+    # Broker VM names end with their selector: e2e-vm-2 is vm_2, a builder's e2e-base-1 is vm_1.
+    names = [diagnostics.get("force_stop_vm")]
+    try:
+        names.append(json.loads(diagnostics.get("readiness") or "{}").get("vm"))
+    except (AttributeError, TypeError, ValueError):
+        pass
+    for name in names:
+        match = re.search(r"-([0-9]+)$", name) if isinstance(name, str) else None
+        if match:
+            return int(match[1])
+    return None
+
+
+def rank(name, failed):
+    if name in ORDER:
+        return (0, ORDER.index(name), 0, 0, name)
+    match = re.fullmatch(r"vm_([0-9]+)_(.+)", name)
+    if match and match[2] in STOP + VM:
+        selector = int(match[1])
+        tier, order = (1, STOP.index(match[2])) if match[2] in STOP else (2, VM.index(match[2]))
+        return (tier, selector != failed, selector, order, name)
+    return (3, 0, 0, 0, name)
+
+
+def tail(text):
+    data = text.encode("utf-8", "surrogateescape")
+    if len(data) <= FIELD:
+        return text
+    return "[earlier %d bytes omitted]\n" % (len(data) - FIELD) + data[-FIELD:].decode("utf-8", "replace")
+
+
+for line in sys.stdin:
+    path = line.split(" ", 1)[1].rstrip("\n")
+    print("--", path.rsplit("/", 1)[-1])
+    raw = b""
+    try:
+        with open(path, "rb") as stream:
+            raw = stream.read(INCIDENT_FILE + 1)
+        if len(raw) > INCIDENT_FILE:
+            raise ValueError("incident exceeds the broker size limit")
+        record = json.loads(raw)
+        if not isinstance(record, dict):
+            raise ValueError("incident is not an object")
+    except (OSError, ValueError) as error:
+        print("unparsed incident (%s):" % type(error).__name__)
+        print(raw[:8192].decode("utf-8", "replace"))
+        continue
+    diagnostics = record.pop("diagnostics", None)
+    header = json.dumps(record, sort_keys=True)
+    print(header[:FIELD])
+    if isinstance(diagnostics, dict):
+        remaining, omitted = INCIDENT - min(len(header), FIELD), []
+        failed = failed_vm(diagnostics)
+        for name in sorted(diagnostics, key=lambda item: rank(item, failed)):
+            value = diagnostics[name]
+            text = "%s:\n%s" % (name, tail(value if isinstance(value, str) else json.dumps(value)))
+            size = len(text.encode("utf-8", "surrogateescape")) + 1
+            if size > remaining:
+                omitted.append(name)
+                continue
+            remaining -= size
+            print(text)
+        if omitted:
+            print("[incident budget reached; omitted fields: %s]" % ", ".join(omitted))
+PY
+)"
 
 collect() {
-  local state="${SUBYARD_CI_BROKER_STATE:-/var/lib/subyard/test-vms}" configured kind
+  local state="${SUBYARD_CI_BROKER_STATE:-/var/lib/subyard/test-vms}" configured
   # SUBYARD_CI_BROKER_STATE exists only so host-free tests can use a fixture state directory.
   if [ -z "${SUBYARD_CI_BROKER_STATE:-}" ] && [ -r /etc/subyard/test-vms.env ]; then
     configured="$(sed -n 's/^E2E_VM_STATE_DIR=//p' /etc/subyard/test-vms.env | tail -n 1)"
@@ -63,15 +153,16 @@ if isinstance(images, dict):
     print("images.json:", json.dumps(summary, indent=1, sort_keys=True))
 PY
 
-  for kind in events incidents; do
-    section "newest spooled broker $kind"
-    find "$state/spool/$kind" -maxdepth 1 -type f -name '*.json' -printf '%T@ %p\n' 2>/dev/null \
-      | sort -n | tail -n 12 | while read -r _ path; do
-          printf -- '-- %s\n' "${path##*/}"
-          head -c 8192 -- "$path"
-          printf '\n'
-        done
+  section 'newest spooled broker events'
+  newest events | while read -r _ path; do
+    printf -- '-- %s\n' "${path##*/}"
+    head -c 8192 -- "$path"
+    printf '\n'
   done
+  # A whole-file byte cap cut the VM state, QMP and console evidence that explains a stop.
+  # Print the readiness and per-VM native evidence first, each field with its own tail cap.
+  section 'newest spooled broker incidents'
+  newest incidents | python3 -I -c "$incidents"
 
   # Each read is bounded on its own, so a hung daemon costs one section, not the rest.
   section 'Incus and broker journal'

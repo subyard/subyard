@@ -570,27 +570,72 @@ remove_owned_outer_backend() {
   return "$failed"
 }
 
+# Hosted logs are public: mask IPv4, MAC and IPv6 addresses in native evidence.
+mask_addresses() {
+  sed -E -e 's/\b([0-9]{1,3}\.){3}[0-9]{1,3}\b/[address]/g' \
+    -e 's/\b([0-9A-Fa-f]{1,4}:){4,7}[0-9A-Fa-f]{1,4}\b/[address]/g' \
+    -e 's/\b([0-9A-Fa-f]{1,4}:)*[0-9A-Fa-f]{0,4}::([0-9A-Fa-f]{1,4}:)*[0-9A-Fa-f]{1,4}\b/[address]/g'
+}
+
+# A nested guest that faulted keeps its first Oops far above the newest console lines.
+# Print its kernel version, then the console from 20 lines before the first fault
+# (at most 200 lines), or the newest 100 lines when nothing faulted.
+console_fault_window() {
+  tail -c 2097152 | awk '
+    { line[NR] = $0 }
+    !version && /Linux version [^ ]+/ { version = $0 }
+    !fault && /Oops|BUG:|Kernel panic|panic\(|general protection fault/ { fault = NR }
+    END {
+      print "nested-teardown-boundary: console kernel=" (version ? version : "unknown")
+      if (fault) {
+        first = fault > 20 ? fault - 20 : 1
+        print "nested-teardown-boundary: console fault at line " fault " of " NR
+      } else {
+        first = NR > 100 ? NR - 99 : 1
+      }
+      last = first + 199 < NR ? first + 199 : NR
+      for (i = first; i <= last; i++) print line[i]
+    }' | mask_addresses
+}
+
+failed_yard_evidence() {
+  local oom_state
+  if oom_state="$(timeout 10 sudo -n journalctl -k --no-pager --since "$FIXTURE_STARTED" |
+    awk '/Out of memory: Killed process [0-9]+ \(qemu/ {found=1}
+      END {print found ? "present" : "absent"}')"; then
+    printf 'nested-teardown-boundary: fixture qemu_oom_kill=%s\n' "$oom_state" >&2
+  else
+    printf 'nested-teardown-boundary: fixture qemu_oom_kill=unknown\n' >&2
+  fi
+  printf '\n== failed nested yard: owner kernel faults ==\n' >&2
+  timeout 10 sudo -n journalctl -k --no-pager --since "$FIXTURE_STARTED" \
+    | grep -iE 'kvm|mce|machine check|nested|BUG|Oops|panic|segfault|general protection' \
+    | tail -n 60 | mask_addresses >&2
+  printf '\n== failed nested yard: instance and console ==\n' >&2
+  timeout 10 incus info "$OUTER_INSTANCE" --project "$OUTER_PROJECT" --show-log | mask_addresses >&2
+  timeout 10 incus console "$OUTER_INSTANCE" --project "$OUTER_PROJECT" --show-log \
+    | console_fault_window >&2
+}
+
 cleanup() {
-  local rc=$? cleanup_failed=0 oom_state
+  local rc=$? cleanup_failed=0 teardown_output teardown_rc
   trap - EXIT INT TERM
   set +e
   if [ "$rc" != 0 ] && [ -n "$OUTER_INSTANCE" ] \
     && [ "$(incus config get "$OUTER_INSTANCE" user.subyard.managed \
       --project "$OUTER_PROJECT" 2>/dev/null)" = true ]; then
-    if oom_state="$(timeout 10 sudo -n journalctl -k --no-pager --since "$FIXTURE_STARTED" |
-      awk '/Out of memory: Killed process [0-9]+ \(qemu/ {found=1}
-        END {print found ? "present" : "absent"}')"; then
-      printf 'nested-teardown-boundary: fixture qemu_oom_kill=%s\n' "$oom_state" >&2
-    else
-      printf 'nested-teardown-boundary: fixture qemu_oom_kill=unknown\n' >&2
-    fi
-    printf '\n== failed nested yard: instance and console ==\n' >&2
-    timeout 10 incus info "$OUTER_INSTANCE" --project "$OUTER_PROJECT" --show-log >&2
-    timeout 10 incus console "$OUTER_INSTANCE" --project "$OUTER_PROJECT" --show-log \
-      | tail -n 100 >&2
+    failed_yard_evidence
   fi
   if [ -n "$OUTER_PROJECT" ] && incus project show "$OUTER_PROJECT" >/dev/null 2>&1; then
-    yard teardown --yes >/dev/null 2>&1 || { rc=3; cleanup_failed=1; }
+    teardown_output="$(yard teardown --yes 2>&1)"
+    teardown_rc=$?
+    # A failed run or teardown keeps what teardown refused, for example a running VM without an agent.
+    if [ "$teardown_rc" != 0 ] || [ "$rc" != 0 ]; then
+      printf 'nested-teardown-boundary: teardown exit=%s\n' "$teardown_rc" >&2
+      printf '%s\n' "$teardown_output" | tail -n 120 | mask_addresses \
+        | sed 's/^/nested-teardown-boundary: teardown: /' >&2
+    fi
+    [ "$teardown_rc" = 0 ] || { rc=3; cleanup_failed=1; }
   fi
   remove_owned_outer_backend || { rc=3; cleanup_failed=1; }
   if [ "$cleanup_failed" = 0 ] && [ -n "$STATE" ] && [[ "$STATE" = /var/tmp/subyard-nested-teardown.* ]] \
@@ -670,6 +715,9 @@ OUTER_DATA_HOME_METADATA="$(outer_data_home_metadata)"
 yard start --yes
 [ "$(incus config get "$OUTER_INSTANCE" user.subyard.managed --project "$OUTER_PROJECT")" = true ] \
   || die 'outer instance is not marker-owned'
+# Passing runs record the nested guest kernel too, for comparison with a failed copy.
+printf 'nested-teardown-boundary: fixture kernel=%s\n' "$(timeout 10 incus exec "$OUTER_INSTANCE" \
+  --project "$OUTER_PROJECT" -- uname -r 2>/dev/null || printf unknown)"
 require_outer_docker_ready
 ensure_outer_foreign_ipv4
 assert_outer_vm_ssh_address fresh-init

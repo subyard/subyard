@@ -275,11 +275,12 @@ func (recorder EventRecorder) SaveIncident(
 	return artifact, nil
 }
 
-// Sections that keep only their redacted latest 64 KiB.
+// Sections that keep only their redacted latest 64 KiB. A console ring buffer
+// ends with the boot that failed, so its head is the least useful part.
 func guestLogTailSection(name string) bool {
 	switch name {
 	case "vm_1_qmp_log", "vm_2_qmp_log", "vm_1_guest_jobs", "vm_2_guest_jobs",
-		"vm_1_guest_journal", "vm_2_guest_journal":
+		"vm_1_guest_journal", "vm_2_guest_journal", "vm_1_console_log", "vm_2_console_log":
 		return true
 	}
 	return false
