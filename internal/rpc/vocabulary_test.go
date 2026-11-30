@@ -32,8 +32,9 @@ func TestGeneratedVocabulary(t *testing.T) {
 	var manifest struct {
 		Revision, RPCVersion int
 		Capabilities         map[string]struct {
-			Since    int
-			Sessions []string
+			Since      int
+			Sessions   []string
+			Deprecated *int
 		}
 		Methods    map[string]struct{ Capability string }
 		ErrorCodes map[ErrorCode]struct{ Since int }
@@ -63,7 +64,8 @@ func TestGeneratedVocabulary(t *testing.T) {
 	for _, session := range []string{"workspace", "owner-services"} {
 		var want []string
 		for name, capability := range manifest.Capabilities {
-			if capability.Since > manifest.Revision {
+			if capability.Since > manifest.Revision || capability.Deprecated != nil &&
+				(*capability.Deprecated < capability.Since || *capability.Deprecated > manifest.Revision) {
 				t.Errorf("invalid capability %s", name)
 			}
 			if slices.Contains(capability.Sessions, session) {

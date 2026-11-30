@@ -517,6 +517,8 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   `dev/e2e/published-upgrade-baselines.tsv`. Add its all-agent published-upgrade check to
   `dev/e2e/release-vm-checks.json` and `CI_HOSTED_CHECKS` in `dev/release-acceptance.py`, so
   the next release accepts a direct upgrade from the previous published release.
+  In the same PR, run `python3 dev/freeze-rpc-contract.py` to freeze the release's
+  [Yard RPC contract revision](../../api/yard-rpc/v1/README.md#vocabulary-evolution) from its tag.
 
 ### One release candidate
 

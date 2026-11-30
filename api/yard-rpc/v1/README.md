@@ -261,13 +261,28 @@ unknown schemas themselves.
 ## Vocabulary evolution
 
 The manifest's `revision` identifies a contract snapshot; clients branch only on
-negotiated capabilities, never on `revision`. Changes are additive: retain existing
-wire names, meanings and identifiers. `since` is the first manifest revision that
-records an entry (revision 1 includes the existing vocabulary). Capabilities declare
-`stability`, supported `sessions` (`workspace` or `owner-services`), and optional
-`deprecated` metadata. Deprecation does not remove support. Explicit `ident` values
-resolve generated identifier collisions and remain stable. New manifest sections
-are allowed; DTOs and their schemas remain handwritten.
+negotiated capabilities, never on `revision`. Revision 1 is the contract of
+Subyard 0.32.0 and revision 2 that of 0.33.0, whose manifest still reads
+`revision: 1`. Every change to this directory,
+README included, needs the next revision after the latest released one.
+Released revisions are frozen unchanged in
+[`../revisions`](../revisions): `rN/` holds the tree and `released.json` maps
+each published release to its revision and pins each revision's tree digest
+(SHA-256 of the sorted `sha256sum` listing).
+
+Changes are additive: retain existing wire names, meanings and identifiers.
+Vocabulary names are never removed, renamed or reused, and their entries are not
+rewritten; a breaking change gets a new name such as `profile-list-v2`. `since` is
+the first manifest revision that records an entry (revision 1 includes the
+existing vocabulary). Capabilities declare `stability`, supported `sessions`
+(`workspace` or `owner-services`), and `deprecated`: `null`, or the revision that
+deprecated the capability, set once and never changed. Deprecation does not
+remove support. Explicit `ident` values resolve generated identifier collisions
+and remain stable. New manifest sections are allowed; DTOs and their schemas
+remain handwritten. Schemas accept the golden fixtures of every released
+revision, and current fixtures, without the members a released schema does not
+know, validate against that revision's schemas. Host-free
+`TestYardRPCContractRevisions` enforces these rules on every change.
 
 A new error code that requires new client behavior requires a new capability.
 Clients handle unknown codes generically, ignore unknown capabilities and fields,
@@ -281,4 +296,6 @@ exact plans and complete operation steps); method gates do not replace those gua
 
 Run `make rpc-vocabulary` after editing the manifest. `make rpc-vocabulary-check`
 rejects stale generated files; contract tests compare schemas and documented methods.
-Clients regenerate their own vocabulary from a published release of this contract.
+Clients regenerate their own vocabulary from a published release of this
+contract. After a release is published,
+`python3 dev/freeze-rpc-contract.py` freezes its contract from the release tag.

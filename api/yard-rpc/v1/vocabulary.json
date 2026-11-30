@@ -1,5 +1,5 @@
 {
-  "revision": 1,
+  "revision": 3,
   "rpcVersion": 1,
   "capabilities": {
     "snapshot": {
@@ -7,14 +7,16 @@
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "ordered-events": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "cancellation": {
       "since": 1,
@@ -22,7 +24,8 @@
       "sessions": [
         "workspace",
         "owner-services"
-      ]
+      ],
+      "deprecated": null
     },
     "deadlines": {
       "since": 1,
@@ -30,56 +33,64 @@
       "sessions": [
         "workspace",
         "owner-services"
-      ]
+      ],
+      "deprecated": null
     },
     "commands": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "context": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "projects": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "yard-status": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "yard-status-profile-dashboards-v1": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "credential-metadata": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "credential-status": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "operation-plan": {
       "since": 1,
@@ -87,7 +98,8 @@
       "sessions": [
         "workspace",
         "owner-services"
-      ]
+      ],
+      "deprecated": null
     },
     "operation-execute": {
       "since": 1,
@@ -95,70 +107,80 @@
       "sessions": [
         "workspace",
         "owner-services"
-      ]
+      ],
+      "deprecated": null
     },
     "resync": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "owner-inventory-v1": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "release-readiness-v1": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "profile-list-v1": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "settings-list-v1": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "host-sync-status-v1": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "session-prepare-v1": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "yard-bootstrap-v1": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "credential-prepare-v1": {
       "since": 1,
       "stability": "stable",
       "sessions": [
         "workspace"
-      ]
+      ],
+      "deprecated": null
     },
     "operation-exact-plan-v1": {
       "since": 1,
@@ -166,7 +188,8 @@
       "sessions": [
         "workspace",
         "owner-services"
-      ]
+      ],
+      "deprecated": null
     },
     "operation-steps-v1": {
       "since": 1,
@@ -174,7 +197,8 @@
       "sessions": [
         "workspace",
         "owner-services"
-      ]
+      ],
+      "deprecated": null
     },
     "owner-services-v1": {
       "since": 1,
@@ -182,7 +206,8 @@
       "sessions": [
         "workspace",
         "owner-services"
-      ]
+      ],
+      "deprecated": null
     },
     "rpc-v1": {
       "since": 1,
@@ -190,7 +215,8 @@
       "sessions": [
         "workspace",
         "owner-services"
-      ]
+      ],
+      "deprecated": null
     }
   },
   "methods": {

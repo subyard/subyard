@@ -16,6 +16,7 @@ config/skills/*  product
 config/*SKILL.md  product
 */testdata/*  fixtures and tools
 */fixtures/*  fixtures and tools
+api/yard-rpc/revisions/*  fixtures and tools
 dev/*  fixtures and tools
 internal/testkit/*  fixtures and tools
 .github/*  fixtures and tools

@@ -11,11 +11,11 @@
       "type": "object", "minProperties": 1,
       "additionalProperties": {
         "allOf": [{"$ref": "#/$defs/entry"}],
-        "required": ["since", "stability", "sessions"],
+        "required": ["since", "stability", "sessions", "deprecated"],
         "properties": {
           "stability": {"enum": ["experimental", "stable"]},
           "sessions": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["workspace", "owner-services"]}},
-          "deprecated": {"type": "object", "required": ["since"], "properties": {"since": {"type": "integer", "minimum": 1}}}
+          "deprecated": {"type": ["integer", "null"], "minimum": 1}
         }
       }
     },
