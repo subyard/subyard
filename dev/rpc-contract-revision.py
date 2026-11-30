@@ -22,12 +22,15 @@ import pathlib
 import subprocess
 import sys
 import tarfile
+import time
 
 CONTRACT = "api/yard-rpc/v1"
 REVISIONS = "api/yard-rpc/revisions"
 SECTIONS = ("capabilities", "methods", "errorCodes", "events")
-# The first release whose contract is frozen; every published baseline since then must be frozen.
-FIRST_FROZEN = "0.30.0"
+# The first supported contract revision and the first release that ships it; every published
+# baseline since that release must be frozen. Older contracts are not supported.
+FIRST_REVISION = 3
+FIRST_FROZEN = "0.34.0"
 
 
 def version_key(version):
@@ -69,14 +72,17 @@ def load(root):
     return json.loads((root / REVISIONS / "revisions.json").read_text())
 
 
-def save(root, manifest):
+def render(manifest):
     # One line per revision: pin and freeze edits of a revision always touch the same line.
     items = sorted(manifest["revisions"].items(), key=lambda item: int(item[0]))
     lines = ["{", f'  "schemaVersion": {manifest["schemaVersion"]},', '  "revisions": {']
     lines += [f"    {json.dumps(key)}: {json.dumps(value, sort_keys=True)}" + ("," if index < len(items) - 1 else "")
               for index, (key, value) in enumerate(items)]
-    lines += ["  }", "}", ""]
-    (root / REVISIONS / "revisions.json").write_text("\n".join(lines))
+    return "\n".join([*lines, "  }", "}", ""])
+
+
+def save(root, manifest):
+    (root / REVISIONS / "revisions.json").write_text(render(manifest))
 
 
 def latest_released(revisions):
@@ -93,8 +99,6 @@ def misordered(revisions):
 def pin(root, manifest):
     revisions = manifest["revisions"]
     released = latest_released(revisions)
-    if not released:
-        raise SystemExit("rpc-contract-revision: no released revision is frozen")
     path = root / CONTRACT / "vocabulary.json"
     text = path.read_text()
     vocabulary = json.loads(text)
@@ -103,14 +107,15 @@ def pin(root, manifest):
         manifest["revisions"] = {key: value for key, value in revisions.items() if int(key) <= released}
         save(root, manifest)
         return released
-    target = released + 1
-    previous = json.loads((root / REVISIONS / f"r{released}" / "vocabulary.json").read_text())
+    # Before the first release nothing is compared: only missing since values are filled.
+    target = released + 1 if released else FIRST_REVISION
+    previous = json.loads((root / REVISIONS / f"r{released}" / "vocabulary.json").read_text()) if released else None
     vocabulary["revision"] = target
     for section in SECTIONS:
         for name, entry in vocabulary[section].items():
-            before = previous.get(section, {}).get(name)
+            before = (previous or {}).get(section, {}).get(name)
             # Methods carry no since; their capability does.
-            if before is None and section != "methods":
+            if section != "methods" and (previous is None and "since" not in entry or previous and before is None):
                 entry["since"] = target
             # A deprecation added after the latest release belongs to the open revision.
             if section == "capabilities" and entry.get("deprecated") is not None and (before or {}).get("deprecated") is None:
@@ -126,6 +131,8 @@ def pin(root, manifest):
 
 
 def freeze(root, manifest, version):
+    if version_key(version) < version_key(FIRST_FROZEN):
+        raise SystemExit(f"rpc-contract-revision: v{version} predates the first supported contract release {FIRST_FROZEN}")
     revisions = manifest["revisions"]
     files = tagged_contract(root, f"v{version}")
     digest = tree_digest(files)
@@ -165,6 +172,8 @@ def freeze(root, manifest, version):
 
 def verify(root, manifest, remote):
     refusals = []
+    if (root / REVISIONS / "revisions.json").read_text() != render(manifest):
+        refusals.append("revisions.json must keep one line per revision; run python3 dev/rpc-contract-revision.py pin")
     frozen = set()
     for key, value in sorted(manifest["revisions"].items(), key=lambda item: int(item[0])):
         if not value.get("releases"):
@@ -181,8 +190,12 @@ def verify(root, manifest, remote):
                 # Fetch only the tag's commit into a shallow checkout; never make a full clone shallow.
                 shallow = subprocess.run(["git", "-C", str(root), "rev-parse", "--is-shallow-repository"],
                                          capture_output=True, text=True, check=False).stdout.strip() == "true"
-                subprocess.run(["git", "-C", str(root), "fetch", "-q", "--no-tags", *(["--depth=1"] if shallow else []),
-                                remote, f"refs/tags/{tag}:refs/tags/{tag}"], check=False)
+                for attempt in range(3):  # Tolerate a transient fetch failure.
+                    if subprocess.run(["git", "-C", str(root), "fetch", "-q", "--no-tags",
+                                       *(["--depth=1"] if shallow else []), remote,
+                                       f"refs/tags/{tag}:refs/tags/{tag}"], check=False).returncode == 0:
+                        break
+                    time.sleep(2 * (attempt + 1))
             try:
                 digest = tree_digest(tagged_contract(root, tag))
             except (subprocess.CalledProcessError, SystemExit):

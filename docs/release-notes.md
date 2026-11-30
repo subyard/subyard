@@ -23,9 +23,9 @@
 ### Yard RPC
 
 - `rpc.negotiate` reports `contractRevision`, the Yard RPC contract revision the engine implements.
-  This release's contract is revision 3; 0.32.0 has revision 1 and 0.33.0 revision 2.
-- A client may refuse an engine below its minimum `contractRevision` (absent means below 3) and
-  names the outdated side; features stay capability-gated.
+  This release's contract, revision 3, is the first supported one; 0.34.0 is the minimum engine
+  for external clients. A client may refuse an engine below its minimum `contractRevision` (absent means older)
+  and names the outdated side; features stay capability-gated.
 - Enumerated response values are open: schemas list the known values as `examples`, and clients
   treat other values as unknown. Frame types and the exact-plan decision fields stay closed.
 - Each release publishes the Yard RPC contract as `subyard-VERSION-yard-rpc-v1.tar.gz` with a

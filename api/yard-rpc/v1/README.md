@@ -56,7 +56,8 @@ Call `rpc.negotiate` before other methods, with `{}` params. The result follows
 [`negotiate.schema.json`](negotiate.schema.json): `version`, `protocolMin`,
 `protocolMax`, `engineVersion`, `contractRevision` and `capabilities`.
 `contractRevision` is the [contract revision](#vocabulary-evolution) the engine
-implements; engines before revision 3 omit it, which counts as below 3. A client
+implements; engines before 0.34.0 omit it and are older than any supported
+contract revision. A client
 may refuse an engine below its minimum revision, and compares revisions to tell
 whether the engine or the client is outdated, so its message names the side to
 update. Features stay capability-gated; there is no upper bound, and a newer
@@ -290,8 +291,9 @@ unknown schemas themselves.
 
 The manifest's `revision` identifies a contract snapshot, which `rpc.negotiate`
 reports as `contractRevision`; features stay gated by negotiated capabilities.
-Revision 1 is the contract of Subyard 0.30.0 through 0.32.0 and revision 2
-that of 0.33.0, whose manifest still reads `revision: 1`. In the Subyard repository,
+Revision 3, first shipped by Subyard 0.34.0, is the oldest supported contract:
+0.34.0 is the minimum engine for external clients, and an engine without
+`contractRevision` is older than supported. In the Subyard repository,
 [`api/yard-rpc/revisions/revisions.json`](https://github.com/Subyard/Subyard/blob/master/api/yard-rpc/revisions/revisions.json)
 pins the tree digest (SHA-256 of the sorted `sha256sum` listing) of every
 revision on its own line; a released revision also lists its releases and is
@@ -308,8 +310,8 @@ changes therefore conflict on that line and the later one pins again.
 Changes are additive: retain existing wire names, meanings and identifiers.
 Vocabulary names are never removed, renamed or reused, and their entries are not
 rewritten; a breaking change gets a new name such as `profile-list-v2`. `since` is
-the first manifest revision that records an entry (revision 1 includes the
-existing vocabulary). Capabilities declare `stability`, supported `sessions`
+the first manifest revision that records an entry; entries with `since` 1 or 2
+predate the supported contracts and are part of revision 3. Capabilities declare `stability`, supported `sessions`
 (`workspace` or `owner-services`), and `deprecated`: `null`, or the revision that
 deprecated the capability, set once and never changed. Deprecation does not
 remove support. Explicit `ident` values resolve generated identifier collisions
@@ -358,5 +360,6 @@ freeze rewrites the line that every contract change edits, a contract pull reque
 pre-freeze branch conflicts and must pin again; it cannot merge stale revision
 numbers. CI runs `python3 dev/rpc-contract-revision.py verify --fetch origin`,
 which compares every released revision and snapshot with the contract of each
-of its release tags and requires every published baseline since 0.30.0 to be
-frozen.
+of its release tags and requires every published baseline since 0.34.0 to be
+frozen. Until 0.34.0 is published, no revision is released and the checks
+cover only the pin and the vocabulary rules.
