@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Profile-owned pinned toolchain selection and verified staged installation."""
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -11,10 +12,8 @@ import signal
 import subprocess
 import sys
 import tarfile
-import secrets
 import shutil
 import tempfile
-import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -29,6 +28,10 @@ PACKAGE = re.compile(r'platforms;android-[1-9][0-9]*(?:\.[0-9]+)?|build-tools;[0
 BASE_PACKAGES = ('cmdline-tools;latest', 'platform-tools', 'emulator')
 # License identifiers whose acceptance the installed SDK manager records under licenses/.
 LICENSES = ('android-sdk-license',)
+
+
+class ToolchainError(ValueError):
+    """A refusal whose message is fixed text without paths, URLs or native command output."""
 
 
 class ConfigurationError(ValueError):
@@ -51,7 +54,7 @@ def selected(path, *, environment, architecture, metadata=None):
     manifest = json.loads(Path(path).read_text())
     if (type(manifest['schema']) is not int or manifest['schema'] != 1 or manifest['architecture'] != architecture
             or manifest['architecture'] != 'x86_64' or manifest['image_policy'] != 'latest-stable'):
-        raise ValueError('unsupported toolchain configuration')
+        raise ToolchainError('unsupported toolchain configuration')
     errors = []
     jdk = manifest['jdk']
     version = re.fullmatch(r'([1-9][0-9]*)(?:\.\d+)*\+\d+', jdk['version'])
@@ -137,7 +140,7 @@ def payload_digest(directory):
         elif path.is_dir():
             value = ('directory', relative)
         else:
-            raise ValueError('invalid toolchain payload')
+            raise ToolchainError('invalid toolchain payload')
         identity.update(json.dumps(value, separators=(',', ':')).encode())
     return identity.hexdigest()
 
@@ -182,10 +185,10 @@ def verify(directory, name, entry, receipt=True):
 
 def install(archive, destination, name, entry):
     if digest(archive, entry['digest_algorithm']) != entry['digest']:
-        raise ValueError('toolchain archive checksum mismatch')
+        raise ToolchainError('toolchain archive checksum mismatch')
     destination = Path(destination)
     if destination.is_symlink() or (destination.exists() and not destination.is_dir()):
-        raise ValueError('toolchain destination is not a managed directory')
+        raise ToolchainError('toolchain destination is not a managed directory')
     destination.parent.mkdir(parents=True, exist_ok=True)
     # Stage beside the destination: never expose partial extraction as an installed component.
     with tempfile.TemporaryDirectory(prefix='.toolchain-', dir=destination.parent) as temporary:
@@ -200,15 +203,15 @@ def install(archive, destination, name, entry):
                 for member in package.infolist():
                     path = Path(member.filename)
                     if path.is_absolute() or '..' in path.parts:
-                        raise ValueError('unsafe toolchain archive path')
+                        raise ToolchainError('unsafe toolchain archive path')
                     # Reject archive symlinks before invoking unzip.
                     if (member.external_attr >> 16) & 0o170000 == 0o120000:
-                        raise ValueError('unsafe toolchain archive symlink')
+                        raise ToolchainError('unsafe toolchain archive symlink')
             subprocess.run(['unzip', '-q', str(archive), '-d', str(unpack)], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120)
         roots = list(unpack.iterdir())
         if len(roots) != 1 or not verify(roots[0], name, entry, receipt=False):
-            raise ValueError('extracted toolchain does not match configuration')
+            raise ToolchainError('extracted toolchain does not match configuration')
         root = roots[0]
         (root / '.subyard-toolchain.json').write_text(json.dumps(dict(archive=entry['digest'],
             algorithm=entry['digest_algorithm'], version=entry['version'],
@@ -257,7 +260,7 @@ def metadata_ready(directory, name, version):
 def repository_root(text):
     root = re.search(r'<sdk:sdk-repository\s([^>]*)>', text)
     if root is None:
-        raise ValueError('unsupported SDK repository metadata')
+        raise ToolchainError('unsupported SDK repository metadata')
     return root
 
 
@@ -281,17 +284,17 @@ def package_xml(document, name, digest):
     declarations = dict(re.findall(r'xmlns:([A-Za-z0-9_-]+)="([^"]*)"', root.group(1)))
     prefixes = [prefix for prefix, uri in declarations.items() if uri == COMMON]
     if len(prefixes) != 1:
-        raise ValueError('unsupported SDK repository metadata')
+        raise ToolchainError('unsupported SDK repository metadata')
     candidates = repository_blocks(text, name, digest)
     if len(candidates) != 1:
-        raise ValueError('SDK repository metadata has no unique entry for the verified archive')
+        raise ToolchainError('SDK repository metadata has no unique entry for the verified archive')
     block = candidates[0]
     license = re.search(r'<uses-license ref="([^"]+)"', block)
     if license is None:
-        raise ValueError('SDK repository entry has no license')
+        raise ToolchainError('SDK repository entry has no license')
     licenses = re.findall(r'<license id="' + re.escape(license.group(1)) + r'"[^>]*>.*?</license>', text, re.S)
     if len(licenses) != 1:
-        raise ValueError('SDK repository license is missing')
+        raise ToolchainError('SDK repository license is missing')
     body = re.sub(r'\s*<channelRef [^>]*/>', '', block)
     body = re.sub(r'\s*<archives>.*?</archives>', '', body, flags=re.S)
     body = re.sub(r'^<remotePackage [^>]*>', '<localPackage path="' + name + '" obsolete="false">', body)
@@ -306,7 +309,7 @@ def fetch_repository(url):
     with urllib.request.urlopen(url, timeout=60) as response:
         data = response.read(32 * 1024 * 1024 + 1)
     if len(data) > 32 * 1024 * 1024:
-        raise ValueError('SDK repository metadata too large')
+        raise ToolchainError('SDK repository metadata too large')
     ET.fromstring(data)
     return data
 
@@ -329,7 +332,7 @@ def vendor_metadata(manifest, metadata=None, fetch=fetch_repository):
     root = repository_root(live)
     licenses = re.findall(r'<license id="android-sdk-license"[^>]*>.*?</license>', live, re.S)
     if len(licenses) != 1:
-        raise ValueError('SDK repository license is missing')
+        raise ToolchainError('SDK repository license is missing')
     current = metadata.read_text() if metadata.exists() else ''
     current_root = repository_root(current).group(1) if current else root.group(1)
     blocks, sources, missing = [], [], []
@@ -413,7 +416,7 @@ def converge_metadata(sdk, entries, metadata=METADATA):
         try:
             if (receipt.get('algorithm') != 'sha1' or not re.fullmatch('[a-f0-9]{40}', str(receipt.get('archive')))
                     or receipt.get('payload_sha256') != payload_digest(directory)):
-                raise ValueError('earlier default changed since installation')
+                raise ToolchainError('earlier default changed since installation')
             write_metadata(directory, package_xml(repository(), name, receipt['archive']))
             written.append(name)
         except (OSError, ValueError, ET.ParseError):
@@ -438,32 +441,12 @@ def licenses_ready(sdk, entries):
     return all(license_hashes(Path(sdk) / 'licenses' / license) for license in required)
 
 
-def run_session(command, **kwargs):
-    """Run a command in its own session and stop anything it leaves there (the Android CLI
-    starts a background metrics upload) before its staging directory is removed."""
-    timeout = kwargs.pop('timeout')
-    kwargs.pop('check', None)
-    process = subprocess.Popen(command, start_new_session=True, **kwargs)
-    deadline = time.monotonic() + timeout
-    try:
-        while os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
-            if time.monotonic() >= deadline:
-                raise subprocess.TimeoutExpired(command, timeout)
-            time.sleep(0.2)
-    finally:
-        # The unreaped leader keeps the process group id reserved for this signal.
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
-    if process.returncode:
-        raise subprocess.CalledProcessError(process.returncode, command)
-
-
+# Staging that earlier releases used to record licenses through the SDK manager.
 LICENSE_STAGING = {'schema': 1, 'kind': 'subyard-android-license-staging'}
 
 
 def sweep_license_staging(sdk):
-    """Remove only marker-owned license staging an interrupted run left in the SDK root."""
+    """Remove only marker-owned license staging an interrupted earlier run left in the SDK root."""
     for stage in Path(sdk).glob('.subyard-licenses-*'):
         if stage.is_symlink() or not stage.is_dir() or not re.fullmatch(r'\.subyard-licenses-[a-f0-9]{24}', stage.name):
             continue
@@ -475,56 +458,67 @@ def sweep_license_staging(sdk):
             shutil.rmtree(stage, ignore_errors=True)
 
 
-def accept_licenses(sdk, entries, java_home, run=run_session):
-    """Record Google's SDK licenses the supported way: the installed SDK manager accepts them
-    while installing one default package into a private staging root; only its license files
-    are kept. Existing accepted hashes are preserved."""
+def exit_description(returncode):
+    if returncode < 0:
+        with contextlib.suppress(ValueError):
+            return 'terminated by signal ' + signal.Signals(-returncode).name
+        return f'terminated by signal {-returncode}'
+    return f'exited with status {returncode}'
+
+
+# Java's String.trim() removes every character up to U+0020 from both ends.
+JAVA_TRIM = ''.join(chr(code) for code in range(0x21))
+
+
+def license_hash(text):
+    """The hash the SDK manager records for an accepted license: SHA-1 of the UTF-8 license
+    text as its repository parser normalizes it (TrimStringAdapter: drop blanks after
+    whitespace, join single line breaks with a space, collapse spaces, Java trim)."""
+    text = re.sub(r'(?<=[ \t\n\x0b\f\r])[ \t]*', '', text)
+    text = re.sub(r'(?<!\n)\n(?!\n)', ' ', text)
+    text = re.sub(r' +', ' ', text).strip(JAVA_TRIM)
+    return hashlib.sha1(text.encode('utf-8'), usedforsecurity=False).hexdigest()
+
+
+def vendored_license_hash(metadata, license):
+    """The accepted-license hash for one license id of the vendored repository metadata."""
+    root = ET.fromstring(Path(metadata).read_bytes())
+    found = [element for element in root.iter() if element.tag.rpartition('}')[2] == 'license'
+             and element.get('id') == license]
+    if len(found) != 1 or len(found[0]) or not (found[0].text or '').strip():
+        raise ToolchainError('SDK repository license is missing')
+    return license_hash(found[0].text)
+
+
+def accept_licenses(sdk, entries, metadata=METADATA):
+    """Accept Google's SDK licenses offline: for each default package's license without an
+    accepted hash, record the hash the SDK manager would record for its text in the vendored
+    repository metadata. Existing records are kept."""
     sdk = Path(sdk)
     packages = [name for name in entries if name != 'jdk']
     required = sorted({entries[name]['license'] for name in packages})
-    # An interrupted run's staging is removed even when the licenses are already recorded.
     sweep_license_staging(sdk)
     if licenses_ready(sdk, entries):
         print('android provision: licenses state=reused', file=sys.stderr)
         return False
     licenses = sdk / 'licenses'
     if licenses.is_symlink() or (licenses.exists() and not licenses.is_dir()):
-        raise ValueError('SDK license directory is not a managed directory')
-    stage = sdk / ('.subyard-licenses-' + secrets.token_hex(12))
-    stage.mkdir(mode=0o700)
-    try:
-        (stage / '.subyard-owner.json').write_text(json.dumps(LICENSE_STAGING) + '\n')
-        for directory in ('sdk', 'home', 'tmp'):
-            (stage / directory).mkdir()
-        for license in required:
-            # Prefer the small platform-tools archive as the staging package for each license.
-            probe = next(name for name in sorted(packages, key=lambda name: name != 'platform-tools')
-                         if entries[name]['license'] == license)
-            run([str(sdk / 'cmdline-tools/latest/bin/sdkmanager'), '--sdk_root=' + str(stage / 'sdk'), probe],
-                env=dict(os.environ, JAVA_HOME=str(java_home), HOME=str(stage / 'home'), TMPDIR=str(stage / 'tmp'),
-                         ANDROID_USER_HOME=str(stage / 'home/.android'), XDG_CACHE_HOME=str(stage / 'home/.cache')),
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=900, check=True)
-        licenses.mkdir(mode=0o755, exist_ok=True)
-        for license in required:
-            accepted = license_hashes(stage / 'sdk/licenses' / license)
-            if not accepted:
-                raise ValueError('SDK manager did not record the required license')
-            target = licenses / license
-            merged = license_hashes(target)
-            merged += [value for value in accepted if value not in merged]
-            staged = stage / (license + '.new')
-            staged.write_text(''.join('\n' + value for value in merged))
-            staged.chmod(0o644)
-            staged.replace(target)
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
+        raise ToolchainError('SDK license directory is not a managed directory')
+    accepted = {license: vendored_license_hash(metadata, license) for license in required}
+    licenses.mkdir(mode=0o755, exist_ok=True)
+    for license, value in accepted.items():
+        if license_hashes(licenses / license):
+            continue  # Already accepted: the existing record is kept unchanged.
+        staged = licenses / ('.' + license + '.new')
+        staged.write_text('\n' + value)
+        staged.chmod(0o644)
+        os.replace(staged, licenses / license)
     print('Android: accepted Google Android SDK licenses for ' + ', '.join(packages), file=sys.stderr)
     return True
 
 
-def main():
-    action, manifest, *args = sys.argv[1:]
+def main(arguments):
+    action, manifest, *args = arguments
     if action == 'vendor-metadata':
         # Developer-only: needs the network; provisioning never fetches metadata.
         vendor_metadata(manifest)
@@ -550,21 +544,56 @@ def main():
     elif action == 'metadata':
         converge_metadata(sdk_root(os.environ), entries, Path(manifest).with_name('toolchain-metadata.xml'))
     elif action == 'licenses':
-        accept_licenses(sdk_root(os.environ), entries, os.environ.get('JAVA_HOME', entries['jdk']['destination']))
+        accept_licenses(sdk_root(os.environ), entries, Path(manifest).with_name('toolchain-metadata.xml'))
     else:
-        raise ValueError('unknown toolchain operation')
+        raise ToolchainError('unknown toolchain operation')
     return 0
 
 
-if __name__ == '__main__':
+STEPS = ('vendor-metadata', 'defaults', 'plan', 'check', 'component-check', 'install', 'metadata', 'licenses')
+
+
+def step_name(arguments):
+    """The failed operation, named by its action and package identifier, never by a path."""
+    action = arguments[0] if arguments else ''
+    if action not in STEPS:
+        return 'operation'
+    if (action in ('component-check', 'install') and len(arguments) > 2
+            and (arguments[2] == 'jdk' or PACKAGE.fullmatch(arguments[2]))):
+        return action + ' ' + arguments[2]
+    return action
+
+
+def failure_report(step, exc):
+    """Lines naming the failed step and its cause. Only fixed refusal text, exit statuses and
+    error codes are shown: never caller paths, URLs or native command output."""
+    if isinstance(exc, ToolchainError):
+        detail = str(exc)
+    elif isinstance(exc, subprocess.CalledProcessError):
+        detail = 'command ' + exit_description(exc.returncode)
+    elif isinstance(exc, subprocess.TimeoutExpired):
+        detail = f'command timed out after {exc.timeout:g}s'
+    elif isinstance(exc, OSError) and exc.errno in errno.errorcode:
+        detail = errno.errorcode[exc.errno] + ' ' + os.strerror(exc.errno)
+    else:
+        detail = ''
+    return [f'android toolchain: {step} failed: {type(exc).__name__}' + (': ' + detail if detail else '')]
+
+
+def entry(arguments):
     try:
-        sys.exit(main())
+        return main(arguments)
     except ConfigurationError as exc:
         # Manifest/selection refusals name only profile fields and package identifiers.
         print(f'android toolchain: invalid configuration: {exc}', file=sys.stderr)
-        sys.exit(1)
+        return 1
     except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration,
-            subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile):
+            subprocess.SubprocessError, tarfile.TarError, zipfile.BadZipFile, ET.ParseError) as exc:
         # Do not disclose caller paths, URLs or native command output.
-        print('android toolchain: invalid configuration, archive or installed component', file=sys.stderr)
-        sys.exit(1)
+        for line in failure_report(step_name(arguments), exc):
+            print(line, file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(entry(sys.argv[1:]))

@@ -166,7 +166,7 @@ done <<< "$toolchain_plan"
 # AGP sees archive-installed components on a read-only SDK only through package.xml; write the
 # SDK manager's metadata for the verified archives (and earlier profile defaults still on disk).
 python3 "$PROFILE_DIR/toolchain.py" metadata "$TOOLCHAIN_MANIFEST"
-# Google SDK licenses are accepted automatically through the installed SDK manager; the
+# Google SDK licenses are accepted automatically and offline from the vendored metadata; the
 # helper logs the accepted packages and keeps existing hashes.
 python3 "$PROFILE_DIR/toolchain.py" licenses "$TOOLCHAIN_MANIFEST"
 printf 'android provision: toolchain elapsed_seconds=%s installed_bytes=%s\n' \

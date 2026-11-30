@@ -96,11 +96,15 @@ SDK/JDK mounts remain read-only in L2 environments. The profile currently keeps 
 API 34/35/36 compatibility; changing the JDK major requires matching manifest pins and `JDK_VERSION`
 in `profile.conf`. The profile derives its JDK environment and mount paths from that setting.
 
-Google Android SDK licenses are accepted automatically. When `licenses/android-sdk-license` has no
-accepted hash, provisioning lets the installed SDK manager install one default package into private
-staging and keeps only the license files it records; it logs
-`Android: accepted Google Android SDK licenses for <packages>`. Existing hashes are kept, and the
-setup check reports a missing license record as drift.
+Google Android SDK licenses are accepted automatically and offline. When
+`licenses/android-sdk-license` has no accepted hash, provisioning records the hash the SDK manager
+derives from that license's text in the vendored `toolchain-metadata.xml` (the text the generated
+`package.xml` files carry); it logs `Android: accepted Google Android SDK licenses for <packages>`.
+Existing hashes are kept, and the setup check reports a missing license record as drift.
+
+A failed toolchain step logs `android toolchain: <step> failed: <error>`, naming the step (for
+example `install platform-tools` or `licenses`) and its fixed refusal, exit status or error code,
+without paths, URLs or native command output.
 
 System images use the manifest's explicit `latest-stable` policy for the requested API, variant
 and ABI. The pool refreshes upstream metadata at most daily, verifies the installed package and
