@@ -40,8 +40,13 @@ PROBES = {
     'boot': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c',
              'cat /proc/sys/kernel/random/boot_id /proc/uptime; journalctl --list-boots --no-pager | tail -n 5'],
     'owner-memory': ['free', '-b'],
-    'owner-power': ['systemctl', 'show', 'subyard-power-reconcile.service', '-p', 'LoadState',
-                    '-p', 'ActiveState', '-p', 'SubState', '-p', 'Result', '-p', 'ExecMainStatus', '-p', 'NRestarts'],
+    # Keep the existing five-second probe budget while retaining contention failures.
+    'owner-power': ['bash', '-o', 'pipefail', '-c',
+                    'systemctl show subyard-power-reconcile.service '
+                    'subyard-amnezia-priority-{100,1000}.service '
+                    '-p Id -p LoadState -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts; '
+                    'sudo -n journalctl --no-pager -n 60 '
+                    '-u subyard-amnezia-priority-100.service -u subyard-amnezia-priority-1000.service'],
     'owner-oom': ['bash', '-o', 'pipefail', '-c', 'journalctl -k -b --no-pager -n 200 | '
                   '{ grep -iE "out of memory|oom-kill|killed process" || test "$?" = 1; } | tail -n 30'],
     # Kernel faults of the owner itself, such as a segfault or a hypervisor stall.
@@ -56,6 +61,11 @@ OPTIONAL = {'steps', 'down'}
 # Only these lines leave the private archive, and only with addresses masked.
 KERNEL_FAULT = re.compile(r'segfault at|traps:|general protection|BUG:|Oops|panic|reboot:|soft lockup|hard LOCKUP|'
                           r'rcu_.*stall|blocked for more than|Out of memory|oom-kill|kvm|vsock|Call Trace', re.I)
+PRIORITY = re.compile(r'(?:Id|LoadState|ActiveState|SubState|Result|ExecMainStatus|NRestarts)=.*|'
+                      r'.*AssertionError: (?:ordinary yard workload did not start|'
+                      r'CPU workload ended before measurement|both yards must receive CPU time|'
+                      r'VPN client probe did not finish under CPU contention|'
+                      r'CPU contention ended before VPN probe)')
 # The boot probe prints a boot ID, /proc/uptime and journalctl --list-boots rows; nothing else leaves.
 STAMP = r'[A-Z][a-z]{2} [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [A-Z0-9+-]{1,6}'
 BOOT = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9]+\.[0-9]+ [0-9]+\.[0-9]+|'
@@ -149,7 +159,8 @@ def summary(path):
             print('amnezia_capture_probe name={} exit_code={} timed_out={} absent={} truncated={}'.format(
                 name, item.get('exit_code'), item.get('timed_out'), item.get('absent'), item.get('truncated')))
         # The VPN VM console is read through Incus even when its agent stalls.
-        for member, prefix, keep in (('owner-kernel.stdout', 'amnezia_capture_owner_kernel', KERNEL_FAULT),
+        for member, prefix, keep in (('owner-power.stdout', 'amnezia_capture_owner_priority', PRIORITY),
+                                     ('owner-kernel.stdout', 'amnezia_capture_owner_kernel', KERNEL_FAULT),
                                      ('console.stdout', 'amnezia_capture_vpn_console', KERNEL_FAULT),
                                      ('boot.stdout', 'amnezia_capture_vpn_boot', None)):
             text = archive.extractfile(member).read().decode('utf-8', 'replace')

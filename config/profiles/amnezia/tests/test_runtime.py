@@ -546,6 +546,25 @@ capture_native_failure
         source = (PROFILE / 'tests/e2e/acceptance.sh').read_text()
         self.assertLess(source.rindex('native_admin admin-check'), source.rindex('native_app discover'))
 
+    def test_capture_retains_failed_contention_unit_evidence(self):
+        capture = load_module('amnezia_capture_priority_test', PROFILE / 'tests/e2e/failure-capture.py')
+        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+            tools = Path(temporary)
+            (tools / 'systemctl').write_text('#!/bin/sh\nprintf "unit %s\\n" "$*"\nexit 1\n')
+            (tools / 'sudo').write_text('#!/bin/sh\nshift\nexec "$@"\n')
+            (tools / 'journalctl').write_text('#!/bin/sh\nprintf "journal %s\\n" "$*"\necho "AssertionError: ordinary yard workload did not start"\n')
+            for tool in tools.iterdir():
+                tool.chmod(0o700)
+            observed = subprocess.run(capture.PROBES['owner-power'], capture_output=True, text=True,
+                                      env=dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"))
+            self.assertEqual(observed.returncode, 0, observed.stderr)
+            self.assertIn('subyard-amnezia-priority-100.service', observed.stdout)
+            self.assertIn('subyard-amnezia-priority-1000.service', observed.stdout)
+            self.assertIn('ExecMainStatus', observed.stdout)
+            self.assertIn('AssertionError: ordinary yard workload did not start', observed.stdout)
+            self.assertTrue(capture.PRIORITY.fullmatch('AssertionError: ordinary yard workload did not start'))
+            self.assertFalse(capture.PRIORITY.fullmatch('private-priority-canary'))
+
     def test_capture_rejects_unsafe_archives_and_caps_native_output(self):
         capture = load_module('amnezia_capture_test', PROFILE / 'tests/e2e/failure-capture.py')
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
@@ -604,11 +623,12 @@ case "$*" in
   *) echo private-native-canary; exit {0 if ran else 255} ;;
 esac
 ''')
-                (tools / 'sudo').write_text(f"#!/bin/sh\nprintf '%s' '{kernel}'\n")
+                (tools / 'sudo').write_text(f"#!/bin/sh\ncase \"$*\" in *priority*) shift; exec \"$@\" ;; esac\nprintf '%s' '{kernel}'\n")
                 for name in ('free', 'systemctl', 'journalctl'):
                     (tools / name).write_text('#!/bin/sh\necho synthetic-native-state\n')
                 for tool in tools.iterdir():
                     tool.chmod(0o700)
+                (tools / 'journalctl').write_text('#!/bin/sh\necho "AssertionError: ordinary yard workload did not start"\necho private-priority-canary\n')
                 env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}")
                 if steps == 'foreign':
                     # A recovery file without the private mode is never read: its probe did not run.
@@ -650,6 +670,8 @@ esac
                                          capture_output=True, text=True, timeout=10)
                 self.assertEqual(summary.returncode, 0, summary.stderr)
                 lines = summary.stdout.splitlines()
+                self.assertIn('amnezia_capture_owner_priority AssertionError: ordinary yard workload did not start', lines)
+                self.assertNotIn('private-priority-canary', summary.stdout)
                 self.assertIn('amnezia_capture_probe name=steps exit_code=None timed_out=False absent=True truncated=False', lines)
                 self.assertIn('amnezia_capture_owner_kernel [ 20.000000] bash[4242]: segfault at 0 ip 00005f0a sp 00007ffd '
                               'error 4 in bash[5f0a,1000+e0000]', lines)
