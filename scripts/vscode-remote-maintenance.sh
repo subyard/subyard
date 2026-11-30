@@ -44,6 +44,31 @@ ssh_session_active() {
   return 1
 }
 
+ssh_diagnostics() {
+  # Never read cmdline or environment: they can contain credentials. ss reports
+  # kernel command names, PIDs and endpoints; /proc adds sshd without sockets.
+  printf 'SSH guard diagnostics (at most 20 connections and 20 processes):\n'
+  printf 'connections: local peer process\n'
+  if command -v ss >/dev/null 2>&1; then
+    ss -Htnp state established '( sport = :22 )' 2>/dev/null \
+      | head -n 20 | cut -c 1-400
+  else
+    printf 'ss unavailable\n'
+  fi
+  printf 'processes: pid command\n'
+  count=0
+  for proc in "$PROC_ROOT"/[0-9]*; do
+    comm="$(tr -d '\n' 2>/dev/null < "$proc/comm" || true)"
+    case "$comm" in
+      sshd | sshd-session)
+        printf '%s %s\n' "${proc##*/}" "$comm"
+        count=$((count + 1))
+        [ "$count" -lt 20 ] || break
+        ;;
+    esac
+  done
+}
+
 check_active() {
   if ! target_identity; then
     printf 'unknown\n'
@@ -55,6 +80,7 @@ check_active() {
 }
 
 case "${1:-}" in
+  diagnose-ssh) ssh_diagnostics ;;
   check-active) check_active ;;
   check-ssh) if ssh_session_active; then printf 'active\n'; else printf 'idle\n'; fi ;;
   *) printf 'usage: check-active\n' >&2; exit 2 ;;

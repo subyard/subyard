@@ -138,6 +138,7 @@ case "$action" in
             warn "could not verify SSH connections in '$SSH_HOST'; stopping as approved in the operation plan"
             ;;
           *:active)
+            ssh_listener_diagnostics
             ssh_listener_restore || warn "could not restore the yard SSH listener after cancelling stop"
             die "An SSH connection is still active in '$SSH_HOST' — close remote clients and shells, then retry. If the SSH agent is unlocked, run '$(yard_cmd_hint) ssh-agent lock'. Use '$(yard_cmd_hint) stop --force' only for emergency shutdown."
             ;;

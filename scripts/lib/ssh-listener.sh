@@ -67,3 +67,12 @@ ssh_listener_restore() {
     ' >/dev/null 2>&1 || return 1
   SSH_LISTENER_RESTORE_NEEDED=0
 }
+
+ssh_listener_diagnostics() {
+  # Best effort: diagnostics must neither hang shutdown refusal nor replace it.
+  if ! timeout --kill-after=1s 5s incus exec "$SSH_LISTENER_INSTANCE" "${SSH_LISTENER_PROJECT[@]}" -- \
+      sh -s -- diagnose-ssh < "$SCRIPT_DIR/vscode-remote-maintenance.sh" 2>/dev/null \
+      | LC_ALL=C tr -cd '\11\12\40-\176' | head -c 12288 >&2; then
+    printf 'SSH guard diagnostics unavailable or incomplete\n' >&2
+  fi
+}
