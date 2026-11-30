@@ -456,6 +456,22 @@ restriction. `GITHUB_TOKEN` cannot grant it. Resolve the permission failure thro
 authorized credentials/workflow policy while retaining the pinned SHA and unfinished state;
 never substitute current branch HEAD.
 
+### Build provenance
+
+After verification and freezing, preparation signs a SLSA build provenance attestation for every
+file in `.build/release/`, bound to the `release.yml` run. Published assets keep these bytes, so
+the attestation covers them. The installer does not verify attestations; verify a downloaded
+asset with the GitHub CLI:
+
+```sh
+gh attestation verify FILE --repo subyard/subyard \
+  --signer-workflow subyard/subyard/.github/workflows/release.yml
+gh release verify-asset vX.Y.Z FILE --repo subyard/subyard
+```
+
+The first command checks the build provenance; the second checks that the file is an asset of
+that immutable release.
+
 ## Agent release workflow
 
 Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodin/dev-flow) process and the Subyard parameters in

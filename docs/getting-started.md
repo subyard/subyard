@@ -7,6 +7,8 @@ Linux VM and follow the steps below.
 Release runtimes support amd64 and arm64. The host also needs `curl`, `jq`,
 `sha256sum`, `tar`, and `gzip`. The release installer downloads and verifies a self-contained
 runtime, so the operator CLI does not need Go or a source checkout at runtime.
+Release assets carry GitHub build provenance attestations; see
+[build provenance](reference/release-publication.md#build-provenance) to verify a download.
 
 ## Install a release
 
