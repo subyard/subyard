@@ -210,7 +210,7 @@ func serviceYard(environment map[string]string) string {
 }
 
 func serviceEnvironment(definition Definition, yard string, environment map[string]string) []string {
-	env := make([]string, 0, len(environment)+1)
+	env := make([]string, 0, len(environment))
 	for key, value := range environment {
 		if key != "SUBYARD_PROFILE_SELECTED" {
 			env = append(env, key+"="+value)

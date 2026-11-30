@@ -2,7 +2,7 @@
 # guest.sh against local sources and unreachable ones, as the current user.
 set -euo pipefail
 guest="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/guest.sh"
-work="$(mktemp -d /tmp/subyard-user-dotfiles-test.XXXXXX)" # Git fixtures stay outside any checkout
+work="$(mktemp -d "${TMPDIR:-/tmp}/subyard-user-dotfiles-test.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'user-dotfiles guest test: %s\n' "$*" >&2; exit 1; }
 run() { HOME="$work/home" bash "$guest" "$@"; }
