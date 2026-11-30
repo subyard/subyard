@@ -13,11 +13,11 @@ import (
 )
 
 // rpcPlanRequestSession is a host-free owner session where every operation.plan request
-// fixture can plan: the release gate is ready, a named-yard preset exists and the sample
-// profile has a configuration.
+// fixture can plan: the release gate is ready, the shipped keys command is declared, a
+// named-yard preset exists and the sample profile has a configuration.
 func rpcPlanRequestSession(t *testing.T) *rpcHandler {
 	t.Helper()
-	fixture := blockedGateAdmissionFixture(t)
+	fixture := blockedGateAdmissionFixture(t, "keys|")
 	writeCLIFile(t, fixture.readyMarker, "ready\n", 0o600)
 	root := fixture.cli.options.RepositoryRoot
 	script, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config/projects-changed.sh"))
@@ -33,6 +33,10 @@ func rpcPlanRequestSession(t *testing.T) *rpcHandler {
 	handler := operationSession(t, fixture)
 	// A preset owns its port; the command environment must not override it.
 	delete(handler.cli.baseEnv, "SSH_PORT")
+	// An initialized credential ledger outside the checkout.
+	keys := filepath.Join(testkit.TempDir(t), "keys")
+	handler.loaded.Environment["SUBYARD_KEYS_ROOT"] = keys
+	installCLICredentialStore(t, keys)
 	return handler
 }
 
@@ -40,12 +44,13 @@ func rpcPlanRequestSession(t *testing.T) *rpcHandler {
 // invocation forms released clients send, to the engine. Each must reach operation preparation,
 // so renaming a command, subcommand or flag they use fails here.
 func TestYardRPCPlanRequestsReachPreparation(t *testing.T) {
-	// Refusals this fixture reaches inside preparation because it lacks a configuration source;
-	// every other form plans completely.
+	// Refusals this fixture reaches inside preparation, after the arguments are parsed, because
+	// it lacks a configuration source or pinned credential tools; every other form plans completely.
 	inPreparation := map[string]string{
 		"request-plan-config-sync-connect": "configuration source checkout must not overlap",
 		"request-plan-config-sync-pull":    "no source is registered",
 		"request-plan-config-sync-push":    "no source is registered",
+		"request-plan-keys-sync":           "pinned SOPS is missing",
 	}
 	paths, err := filepath.Glob(filepath.Join(repositoryRoot(t), "api/yard-rpc/v1/fixtures/request-plan-*.json"))
 	if err != nil || len(paths) == 0 {

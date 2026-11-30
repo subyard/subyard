@@ -277,7 +277,7 @@ owner action. Native `folderPath` and launch details stay out of frontend IPC.
 frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
 (lifecycle, init with and without a bootstrap profile, provision, `config set`,
-`config unset` and `config sync`); host-free tests require each to reach
+`config unset`, `config sync` and `keys sync`); host-free tests require each to reach
 operation preparation, so renaming a command, subcommand or flag they use fails. Frames use
 compact JSON with sorted object keys, without a trailing newline. The illustrative
 exact digest is not a usable owner plan capability. Go's focused
@@ -314,8 +314,8 @@ changes therefore conflict on that line and the later one pins again.
 Changes are additive: retain existing wire names, meanings and identifiers.
 Vocabulary names are never removed, renamed or reused, and their entries are not
 rewritten; a breaking change gets a new name such as `profile-list-v2`. `since` is
-the first manifest revision that records an entry; entries with `since` 1 or 2
-predate the supported contracts and are part of revision 3. Capabilities declare `stability`, supported `sessions`
+the first manifest revision that records an entry; revision 3, the first
+supported contract, records every entry it shipped with. Capabilities declare `stability`, supported `sessions`
 (`workspace` or `owner-services`), and `deprecated`: `null`, or the revision that
 deprecated the capability, set once and never changed. Deprecation does not
 remove support. Explicit `ident` values resolve generated identifier collisions
