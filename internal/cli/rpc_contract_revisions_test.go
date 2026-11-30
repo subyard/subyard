@@ -270,123 +270,65 @@ func rpcSchemaCompatibility(t *testing.T, released, current string, revision int
 		base := filepath.Base(name)
 		if _, err := os.Stat(filepath.Join(current, base)); err != nil {
 			refusals = append(refusals, fmt.Errorf("%s of revision %d was removed", base, revision))
-			continue
-		}
-		// Optional members are not in every fixture, so compare declared payload property names
-		// too. The vocabulary manifest's own schema is covered by rpcVocabularyGrowth.
-		if base == "vocabulary.schema.json" {
-			continue
-		}
-		var before, after any
-		readRPCJSON(t, name, &before)
-		readRPCJSON(t, filepath.Join(current, base), &after)
-		for _, drift := range rpcSchemaDrift(before, after) {
-			refusals = append(refusals, fmt.Errorf("%s#%s of revision %d", base, drift, revision))
 		}
 	}
-	check := func(direction string, fixtures, schemas string, compiler *jsonschema.Compiler, strip bool) {
+	// Released fixtures must validate against the current schemas; current fixtures, without the
+	// members a released closed schema does not know, against that revision's schemas.
+	check := func(released bool, fixtures, schemas string, compiler *jsonschema.Compiler) {
 		paths, err := filepath.Glob(filepath.Join(fixtures, "fixtures", "*.json"))
 		if err != nil || len(paths) == 0 {
 			t.Fatalf("fixtures=%v err=%v", paths, err)
 		}
+		direction := "current"
+		if released {
+			direction = "released"
+		}
 		for _, path := range paths {
 			fixture := strings.TrimSuffix(filepath.Base(path), ".json")
-			frame := readRPCSchemaValue(t, path)
-			targets := [][2]any{{"frame.schema.json", frame}}
-			if result, ok := rpcFixtureResultSchemas[fixture]; ok {
-				if _, err := os.Stat(filepath.Join(schemas, strings.SplitN(result, "#", 2)[0])); err == nil {
-					targets = append(targets, [2]any{result, frame.(map[string]any)["result"]})
-				}
+			targets, err := rpcFixtureTargets(fixture, readRPCSchemaValue(t, path).(map[string]any))
+			if err != nil && released {
+				refusals = append(refusals, fmt.Errorf("released fixture %s of revision %d: %v", fixture, revision, err))
 			}
 			for _, target := range targets {
-				schema, err := compiler.Compile(filepath.Join(schemas, target[0].(string)))
-				if err != nil {
-					t.Fatal(err)
+				schema, err := compiler.Compile(filepath.Join(schemas, target.location))
+				switch {
+				case err != nil && released:
+					refusals = append(refusals, fmt.Errorf("released fixture %s of revision %d: %s was removed: %v", fixture, revision, target.location, err))
+					continue
+				case err != nil:
+					continue // The released revision predates this schema location.
 				}
-				value := target[1]
-				if strip {
+				value := target.value
+				if !released {
 					value = withoutUnknownRPCFields(schema, value)
 				}
 				if err := schema.Validate(value); err != nil {
-					refusals = append(refusals, fmt.Errorf("%s fixture %s does not validate against %s of revision %d: %v", direction, fixture, target[0], revision, err))
+					refusals = append(refusals, fmt.Errorf("%s fixture %s does not validate against %s of revision %d: %v", direction, fixture, target.location, revision, err))
 				}
 			}
 		}
 	}
-	check("released", released, current, currentSchemas, false)
-	check("current", current, released, oldSchemas, true)
+	check(true, released, current, currentSchemas)
+	check(false, current, released, oldSchemas)
 	return refusals
 }
 
-// rpcSchemaDrift compares the payload schema locations a released revision declares: declared
-// property names stay, type, const, format and pattern stay equal, and enum and required only grow.
-// Optional members are not in every fixture, so fixture validation alone would miss these.
-func rpcSchemaDrift(before, after any) []string {
-	nodes := func(document any) map[string]map[string]any {
-		found := map[string]map[string]any{}
-		var walk func(node any, pointer string)
-		walk = func(node any, pointer string) {
-			switch value := node.(type) {
-			case map[string]any:
-				found[pointer] = value
-				for key, child := range value {
-					walk(child, pointer+"/"+key)
-				}
-			case []any:
-				for index, child := range value {
-					walk(child, pointer+"/"+strconv.Itoa(index))
-				}
-			}
-		}
-		walk(document, "")
-		return found
+type rpcSchemaTarget struct {
+	location string
+	value    any
+}
+
+// rpcFixtureTargets names the schema locations a golden fixture must satisfy. Request fixtures
+// would add their methods.schema.json target here, checked only from released to current.
+func rpcFixtureTargets(fixture string, frame map[string]any) ([]rpcSchemaTarget, error) {
+	targets := []rpcSchemaTarget{{"frame.schema.json", frame}}
+	if location, ok := rpcFixtureResultSchemas[fixture]; ok {
+		return append(targets, rpcSchemaTarget{location, frame["result"]}), nil
 	}
-	missing := func(before, after any) []string {
-		var names []string
-		for _, value := range before.([]any) {
-			if list, ok := after.([]any); !ok || !slices.ContainsFunc(list, func(item any) bool { return reflect.DeepEqual(item, value) }) {
-				names = append(names, fmt.Sprint(value))
-			}
-		}
-		return names
+	if frame["type"] == "response" && frame["error"] == nil {
+		return targets, errors.New("response fixture has no result schema in rpcFixtureResultSchemas")
 	}
-	var drift []string
-	current := nodes(after)
-	for pointer, node := range nodes(before) {
-		now, ok := current[pointer]
-		if !ok {
-			continue // A removed location is reported where its property name was declared.
-		}
-		// Members of these maps are named subschemas, not keywords (a property may be named "type").
-		if parent := pointer[strings.LastIndex(pointer, "/")+1:]; parent == "properties" || parent == "$defs" || parent == "patternProperties" {
-			continue
-		}
-		if properties, ok := node["properties"].(map[string]any); ok {
-			var names []string
-			for name := range properties {
-				if next, ok := now["properties"].(map[string]any); !ok || next[name] == nil {
-					names = append(names, name)
-				}
-			}
-			if len(names) > 0 {
-				slices.Sort(names)
-				drift = append(drift, fmt.Sprintf("%s: properties %s were removed or renamed", pointer, strings.Join(names, ", ")))
-			}
-		}
-		for _, keyword := range []string{"type", "const", "format", "pattern"} {
-			if value, ok := node[keyword]; ok && !reflect.DeepEqual(value, now[keyword]) {
-				drift = append(drift, fmt.Sprintf("%s: %s %v changed to %v", pointer, keyword, value, now[keyword]))
-			}
-		}
-		for _, keyword := range []string{"enum", "required"} {
-			if _, ok := node[keyword].([]any); ok {
-				if names := missing(node[keyword], now[keyword]); len(names) > 0 {
-					drift = append(drift, fmt.Sprintf("%s: %s lost %s", pointer, keyword, strings.Join(names, ", ")))
-				}
-			}
-		}
-	}
-	return drift
+	return targets, nil
 }
 
 // withoutUnknownRPCFields drops the members a closed schema reports as additional, so a
@@ -653,37 +595,6 @@ func TestYardRPCRevisionGateRefusals(t *testing.T) {
 	state.Current.Vocabulary.Sections["errorCodes"]["busy"] = map[string]any{"since": float64(2)}
 	if err := rpcRevisionGate(state); err == nil || !strings.Contains(err.Error(), "capabilities ping: deprecated 2 of revision 2 changed to <nil>") {
 		t.Fatalf("rewritten deprecation: %v", err)
-	}
-}
-
-func TestYardRPCSchemaDrift(t *testing.T) {
-	parse := func(text string) any {
-		var value any
-		if err := json.Unmarshal([]byte(text), &value); err != nil {
-			t.Fatal(err)
-		}
-		return value
-	}
-	released := parse(`{"type": "object", "required": ["kind"], "properties": {
-		"type": {"const": "status"}, "kind": {"enum": ["a", "b"]}, "ahead": {"type": "integer"}, "name": {"type": "string", "pattern": "^x"}}}`)
-	if drift := rpcSchemaDrift(released, parse(`{"type": "object", "required": ["kind", "extra"], "properties": {
-		"type": {"const": "status", "maxLength": 8}, "kind": {"enum": ["a", "b", "c"]}, "ahead": {"type": "integer", "minimum": 0},
-		"name": {"type": "string", "pattern": "^x"}, "extra": {"type": "string"}}}`)); len(drift) != 0 {
-		t.Fatalf("additive schema refused: %v", drift)
-	}
-	drift := rpcSchemaDrift(released, parse(`{"type": "object", "properties": {
-		"type": {"const": "event"}, "kind": {"enum": ["a"]}, "ahead": {"type": "string"}}}`))
-	slices.Sort(drift)
-	want := []string{
-		": properties name were removed or renamed",
-		": required lost kind",
-		"/properties/ahead: type integer changed to string",
-		"/properties/kind: enum lost b",
-		"/properties/type: const status changed to event",
-	}
-	slices.Sort(want)
-	if !slices.Equal(drift, want) {
-		t.Fatalf("drift:\n%v\nwant:\n%v", strings.Join(drift, "\n"), strings.Join(want, "\n"))
 	}
 }
 

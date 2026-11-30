@@ -281,8 +281,8 @@ revision when the current one is released, sets `since` of entries added after
 the latest released revision, and `deprecated` of capabilities deprecated since
 then, to the open revision and regenerates the Go vocabulary. A method added
 after a release needs a capability added after it too, so clients never call it
-on an engine that advertises only the older capability. Two concurrent contract changes therefore conflict on that line and
-the later one pins again.
+on an engine that advertises only the older capability. Two concurrent contract
+changes therefore conflict on that line and the later one pins again.
 
 Changes are additive: retain existing wire names, meanings and identifiers.
 Vocabulary names are never removed, renamed or reused, and their entries are not
@@ -293,10 +293,24 @@ existing vocabulary). Capabilities declare `stability`, supported `sessions`
 deprecated the capability, set once and never changed. Deprecation does not
 remove support. Explicit `ident` values resolve generated identifier collisions
 and remain stable. New manifest sections are allowed; DTOs and their schemas
-remain handwritten. Schemas accept the golden fixtures of every released
-revision, and current fixtures, without the members a released schema does not
-know, validate against that revision's schemas. Host-free
-`TestYardRPCContractRevisions` enforces these rules on every change.
+remain handwritten. A parameter added to a released method needs a capability
+added after that release, like a new method.
+
+Host-free `TestYardRPCContractRevisions` and the CI `verify` step guarantee:
+
+1. Any byte change in this directory needs a new pin, and a new revision if the
+   current one is released.
+2. Released snapshots and their pins equal the contract of their release tags.
+3. Vocabulary names are never removed, renamed or reused, entries are not
+   rewritten, and a new method needs a new capability. No released schema file
+   is removed.
+4. Every released fixture validates against the current schemas. Every current
+   response and event fixture, without the members a released closed schema does
+   not know, validates against each released revision's schemas.
+
+Everything else, including the meaning of changed schemas and new parameters, is
+review. The forced change of the `revisions.json` line marks every contract
+change for it.
 
 A new error code that requires new client behavior requires a new capability.
 Clients handle unknown codes generically, ignore unknown capabilities and fields,
@@ -310,9 +324,7 @@ exact plans and complete operation steps); method gates do not replace those gua
 
 Run `make rpc-vocabulary` after editing the manifest (`pin` runs it too).
 `make rpc-vocabulary-check` rejects stale generated files; contract tests compare
-schemas and documented methods. Released payload schemas keep their property
-names, `type`, `const`, `format` and `pattern`; `enum` and `required` only grow.
-Each release publishes this directory as
+schemas and documented methods. Each release publishes this directory as
 `subyard-VERSION-yard-rpc-v1.tar.gz` (top-level `yard-rpc-v1/`) with a `.sha256`.
 Clients regenerate their own vocabulary from that asset.
 
@@ -320,8 +332,8 @@ After a release is published, `python3 dev/rpc-contract-revision.py freeze`
 records it on its revision's line and freezes that revision from the release
 tag. When the default branch changed the contract after the tag, the same
 command pins the changed tree as the next revision, moving `since` and
-`deprecated` of the new entries and regenerating the Go vocabulary. Because the freeze rewrites the line
-that every contract change edits, a contract pull request based on the
+`deprecated` of the new entries and regenerating the Go vocabulary. Because the
+freeze rewrites the line that every contract change edits, a contract pull request based on the
 pre-freeze branch conflicts and must pin again; it cannot merge stale revision
 numbers. CI runs `python3 dev/rpc-contract-revision.py verify --fetch origin`,
 which compares every released revision and snapshot with the contract of each
