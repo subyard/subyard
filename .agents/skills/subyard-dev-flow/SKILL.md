@@ -114,9 +114,9 @@ Read by task; links are relative to this skill.
 - By default a change ships as one PR: the first commit adds the mechanism without changing
   behavior, the second changes behavior, and the first review round goes commit by commit.
   Moving existing code onto shared primitives goes in separate PRs.
-- Run GitHub commands as `subyard-github run -- gh …`. The body is the describer's output plus
-  `python3 dev/pr-stats.py --base origin/BASE --review-cycles N --purpose AREA=TEXT ... [--check NAME=URL ...]`;
-  `--review-cycles` counts dev-flow rounds.
+- Run GitHub commands as `subyard-github run -- gh …`. The body is the describer's output plus the
+  dev-flow statistics block with the areas in `dev/pr-areas`:
+  `python3 ~/.agents/skills/dev-flow/scripts/pr-stats.py --areas dev/pr-areas --base origin/BASE --review-cycles N --purpose AREA=TEXT ... [--check NAME=URL ...]`.
 - Create with `gh pr create --base BASE --title TITLE --body-file FILE`, adding `--label bug` for a
   defect fix and `--draft` while owed checks must still pass; then `gh pr ready NUMBER`. Update the
   body with `gh pr edit NUMBER --body-file FILE`.

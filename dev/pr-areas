@@ -1,0 +1,38 @@
+# Code areas for the pull request statistics of the dev-flow skill (scripts/pr-stats.py).
+# One rule per line: PATTERN AREA. First match wins; `*` also matches `/`.
+# Areas appear in the table in the order they are first named. The first two rules set that
+# order without changing which area a path gets: no path matches both them and an earlier rule.
+go.mod  product
+dev/e2e/*  tests
+tests/fixtures/*  fixtures and tools
+tests/*  tests
+*/tests/*  tests
+dev/e2e/*  tests
+*_test.go  tests
+*-test.py  tests
+*-test.sh  tests
+*-test.mjs  tests
+*_tests.rs  tests
+config/skills/*  product
+config/*SKILL.md  product
+*/testdata/*  fixtures and tools
+*/fixtures/*  fixtures and tools
+dev/*  fixtures and tools
+internal/testkit/*  fixtures and tools
+.github/*  fixtures and tools
+Makefile  fixtures and tools
+.golangci.yml  fixtures and tools
+.gitignore  fixtures and tools
+.agents/*  documentation
+.claude/*  documentation
+docs/*  documentation
+*.md  documentation
+LICENSE  documentation
+cmd/*  product
+internal/*  product
+scripts/*  product
+config/*  product
+bin/*  product
+api/*  product
+completions/*  product
+go.sum  product
