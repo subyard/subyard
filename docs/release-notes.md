@@ -6,7 +6,11 @@
 
 - Herdr writes `~/.config/herdr-grouped-spaces/groups.json` in the yard, one group per registered
   project, for the [Grouped Spaces](https://github.com/Dmitry-Borodin/herdr-grouped-spaces) desktop mod.
-  A file written by another tool is left alone and named in `yard herdr status`.
+  Subyard marks its groups with `x-subyard` and changes only those: groups from other writers
+  or written by hand keep their content and place, and other top-level keys stay, following the
+  mod's several-writers rules. A file that is not a JSON object, has no `schema` of 1, has `groups`
+  that are not a list, is a symlink or is over 1 MiB is left alone and named in
+  `yard herdr status`.
 
 ### Veranda
 

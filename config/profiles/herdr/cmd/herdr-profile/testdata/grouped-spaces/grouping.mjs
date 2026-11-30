@@ -5,9 +5,9 @@
 export const SCHEMA = 1;
 // Relative to the home folder of the machine that owns the spaces.
 export const FILE = ".config/herdr-grouped-spaces/groups.json";
-export const LIMITS = { bytes: 256 * 1024, groups: 200, folders: 64, spaces: 500, title: 80 };
-
-const ID = /^[A-Za-z0-9._-]{1,64}$/;
+// The group id pattern docs/groups.schema.json states; a test keeps them equal.
+export const ID = /^[A-Za-z0-9._-]{1,64}$/;
+const TITLE = 80;
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 // Herdr's theme color names (herdr.d.ts, theme()).
 export const THEME_COLORS = Object.freeze([
@@ -16,37 +16,50 @@ export const THEME_COLORS = Object.freeze([
   "working", "blocked", "done", "idle", "unknown",
   ...Array.from({ length: 16 }, (_, i) => `ansi${i}`),
 ]);
-// A color name a later Herdr or schema may add: read as no color (the default dot).
-const NAME = /^[a-z][a-z0-9_]{0,63}$/;
-const isColor = (v) => typeof v === "string" && (HEX.test(v) || NAME.test(v));
-const knownColor = (v) => (HEX.test(v) || THEME_COLORS.includes(v) ? v : null);
+const knownColor = (v) => (typeof v === "string" && (HEX.test(v) || THEME_COLORS.includes(v)) ? v : null);
+// Control characters and bidi overrides would break the header line.
+const UNSHOWN = /[\p{Cc}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const isPath = (v) => typeof v === "string" && v.startsWith("/") && v.length <= 4096 && !v.includes("\0");
-// "/srv/a/" and "/srv/a" are one folder; "/" stays "/".
-const trim = (path) => path.replace(/\/+$/, "") || "/";
+// Absolute: POSIX "/…", a drive "C:\…" or "C:/…", or UNC "\\server\share\…" (the schema's path
+// pattern; a test keeps them equal).
+export const ABSOLUTE = /^(\/|[A-Za-z]:[\\/]|\\\\)/;
+const isPath = (v) => typeof v === "string" && ABSOLUTE.test(v) && !v.includes("\0");
+const DRIVE = /^[a-z]:$/;
+// A path as compared: POSIX exactly; Windows forms (a drive, or UNC with "\\" or "//") with "/"
+// for "\" and in lower case. Repeated separators count once (UNC keeps its leading two), and
+// there is no trailing slash except at a root ("/", "c:/").
+function key(path) {
+  const unc = path.startsWith("\\\\") || /^\/\/[^\\/]/.test(path);
+  const windows = unc || !path.startsWith("/");
+  const p = windows ? path.replace(/\\/g, "/").toLowerCase() : path;
+  const t = (unc ? "/" : "") + p.replace(/\/{2,}/g, "/").replace(/\/+$/, "");
+  if (t === "" || t === "/") return unc ? "//" : "/";
+  return DRIVE.test(t) ? `${t}/` : t;
+}
+// The path and the folders that hold it, longest first; a UNC path stops at its server.
+function ancestors(path) {
+  const out = [path];
+  const unc = path.startsWith("//");
+  for (let p = path; !p.endsWith("/");) {
+    const i = p.lastIndexOf("/");
+    if (i < 0 || (unc && i <= 1)) break;
+    p = i === 0 ? "/" : DRIVE.test(p.slice(0, i)) ? p.slice(0, i + 1) : p.slice(0, i);
+    out.push(p);
+  }
+  return out;
+}
 // The machine a row or space lives on, as a key: "" for this computer.
 export const machineKey = (machine) => machine ?? "";
-
-function utf8Length(text) {
-  let n = 0;
-  for (const ch of text) {
-    const c = ch.codePointAt(0);
-    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-  }
-  return n;
-}
 
 const invalid = (problems) => ({ status: "invalid", problems });
 
 // text: the file's content, or null when it is absent.
-// -> { status: "ok", groups, notice? } | { status: "missing" | "invalid" | "unsupported", problems }
-// notice: a newer schema that declares this one compatible was read (docs/groups-file.md#versioning).
-// Every independent problem is listed, in file order; any problem means the file is not used.
+// -> { status: "ok", groups, problems } | { status: "missing" | "invalid", problems }
+// "invalid": the file as a whole is unusable. "ok": problems name the groups that were skipped.
 export function parseGroups(text) {
   if (text === null || text === undefined) return { status: "missing", problems: [] };
   if (typeof text !== "string") return invalid(["the file is not text"]);
-  if (text.length > LIMITS.bytes || utf8Length(text) > LIMITS.bytes) return invalid(["the file is larger than 256 KiB"]);
   let doc;
   try {
     doc = JSON.parse(text.replace(/^\uFEFF/, ""));
@@ -55,102 +68,77 @@ export function parseGroups(text) {
   }
   if (!isObject(doc)) return invalid(["the file is not a JSON object"]);
   const problems = [];
-  const schema = Number.isInteger(doc.schema) && doc.schema >= 1 ? doc.schema : null;
   if (!("schema" in doc)) problems.push("schema: missing");
-  else if (schema === null) problems.push("schema: must be an integer of at least 1");
-  const compatible = doc.compatible;
-  if ("compatible" in doc && (!Number.isInteger(compatible) || compatible < 1 || (schema !== null && compatible > schema))) {
-    problems.push("compatible: must be an integer from 1 to schema");
-  } else if (schema !== null && schema !== SCHEMA && !(compatible <= SCHEMA)) {
-    return { status: "unsupported", problems: [`schema ${schema} is not supported; this version reads schema ${SCHEMA}`] };
-  }
-  const groups = [];
+  else if (Number.isInteger(doc.schema) && doc.schema > SCHEMA) problems.push(`schema ${doc.schema} is not supported; this version reads schema ${SCHEMA}`);
+  else if (doc.schema !== SCHEMA) problems.push(`schema: must be ${SCHEMA}`);
   if (!("groups" in doc)) problems.push("groups: missing");
   else if (!Array.isArray(doc.groups)) problems.push("groups: must be an array");
-  else {
-    if (doc.groups.length > LIMITS.groups) problems.push(`groups: more than ${LIMITS.groups} groups`);
-    const seen = new Map();
-    doc.groups.forEach((g, i) => {
-      const group = parseGroup(g, `groups[${i}]`, problems);
-      if (!group) return;
-      if (seen.has(group.id)) problems.push(`groups[${i}].id: "${group.id}" is already used by groups[${seen.get(group.id)}]`);
-      else seen.set(group.id, i);
-      groups.push(group);
-    });
-  }
   if (problems.length) return invalid(problems);
-  return schema > SCHEMA
-    ? { status: "ok", groups, notice: `written for schema ${schema}; showing what schema ${SCHEMA} understands` }
-    : { status: "ok", groups };
+  const groups = [];
+  const seen = new Map();
+  doc.groups.forEach((g, i) => {
+    const at = `groups[${i}]`;
+    if (!isObject(g)) return problems.push(`${at}: skipped, not an object`);
+    if (typeof g.id !== "string" || !ID.test(g.id)) return problems.push(`${at}: skipped, its id does not match [A-Za-z0-9._-]{1,64}`);
+    if (seen.has(g.id)) return problems.push(`${at}: skipped, id "${g.id}" is already used by groups[${seen.get(g.id)}]`);
+    seen.set(g.id, i);
+    const group = parseGroup(g);
+    if (!group) return problems.push(`${at} "${g.id}": skipped, no folder or space`);
+    groups.push(group);
+  });
+  return { status: "ok", groups, problems };
 }
 
-function parseGroup(g, at, problems) {
-  if (!isObject(g)) {
-    problems.push(`${at}: must be an object`);
-    return null;
-  }
-  const before = problems.length;
-  if (!("id" in g)) problems.push(`${at}.id: missing`);
-  else if (typeof g.id !== "string" || !ID.test(g.id)) problems.push(`${at}.id: must match [A-Za-z0-9._-]{1,64}`);
-  if ("title" in g && (typeof g.title !== "string" || [...g.title].length > LIMITS.title)) {
-    problems.push(`${at}.title: must be a string of up to ${LIMITS.title} characters`);
-  }
-  if ("color" in g && !isColor(g.color)) {
-    problems.push(`${at}.color: must be a theme color name or #rrggbb`);
-  }
-  if ("main" in g && !isPath(g.main)) problems.push(`${at}.main: must be an absolute path (no ~)`);
-  const list = (field, limit, valid, what) => {
-    if (!(field in g)) return [];
-    const value = g[field];
-    if (!Array.isArray(value)) {
-      problems.push(`${at}.${field}: must be an array`);
-      return null;
-    }
-    if (value.length > limit) problems.push(`${at}.${field}: more than ${limit} entries`);
-    value.forEach((v, k) => { if (!valid(v)) problems.push(`${at}.${field}[${k}]: must be ${what}`); });
-    return value;
-  };
-  const folders = list("folders", LIMITS.folders, isPath, "an absolute path (no ~)");
-  const spaces = list("spaces", LIMITS.spaces, (v) => typeof v === "string" && v.length > 0 && v.length <= 256, "a space id");
-  if (folders && spaces && !folders.length && !spaces.length) problems.push(`${at}: needs at least one entry in folders or spaces`);
-  if (problems.length > before) return typeof g.id === "string" ? { id: g.id } : null;
-  const trimmed = folders.map(trim);
+// A group's fields; a field or entry of the wrong kind is read as absent.
+function parseGroup(g) {
+  const folders = Array.isArray(g.folders) ? g.folders.filter(isPath).map(key) : [];
+  const spaces = Array.isArray(g.spaces) ? g.spaces.filter((v) => typeof v === "string" && v.length > 0) : [];
+  if (!folders.length && !spaces.length) return null;
+  const title = typeof g.title === "string" ? [...g.title.replace(UNSHOWN, " ")].slice(0, TITLE).join("").trim() : "";
   return {
     id: g.id,
-    title: g.title || g.id,
-    color: "color" in g ? knownColor(g.color) : null,
-    main: "main" in g ? trim(g.main) : trimmed[0] ?? null,
-    folders: trimmed,
-    spaces: [...spaces],
+    title: title || g.id,
+    color: knownColor(g.color),
+    main: isPath(g.main) ? key(g.main) : folders[0] ?? null,
+    folders,
+    spaces,
   };
 }
 
-// path is inside folder, by whole path segments ("/srv/ab" is not inside "/srv/a").
-function inside(path, folder) {
-  if (folder === "/") return path.startsWith("/");
-  return path === folder || path.startsWith(folder + "/");
+// A lookup for groups: space id -> first group, folder -> first group, and file order.
+const indexes = new WeakMap();
+function index(groups) {
+  let found = indexes.get(groups);
+  if (found) return found;
+  found = { spaces: new Map(), folders: new Map(), order: new Map() };
+  groups.forEach((g, i) => {
+    found.order.set(g, i);
+    for (const s of g.spaces) if (!found.spaces.has(s)) found.spaces.set(s, g);
+    for (const f of g.folders) if (!found.folders.has(f)) found.folders.set(f, g);
+  });
+  indexes.set(groups, found);
+  return found;
 }
 
-// The longest folder of any group that holds path; the first group wins a tie.
-function longest(groups, path) {
-  if (!path || !path.startsWith("/")) return null;
-  path = trim(path);
-  let best = null, length = -1;
-  for (const g of groups) for (const f of g.folders) {
-    if (f.length > length && inside(path, f)) {
-      best = g;
-      length = f.length;
-    }
+// The group of the longest folder that holds path, by whole path segments ("/srv/ab" is not
+// inside "/srv/a"); the earlier group wins a tie.
+function longest(at, path) {
+  if (!isPath(path)) return null;
+  for (const p of ancestors(key(path))) {
+    const g = at.folders.get(p);
+    if (g) return g;
   }
-  return best;
+  return null;
 }
 
 // The group a row belongs to: by space id, else by folder, else (a linked worktree) by its repo.
 export function matchGroup(row, groups) {
+  const at = index(groups);
   const m = row.machine;
   const own = m && row.id.startsWith(m + "/") ? row.id.slice(m.length + 1) : row.id;
-  for (const g of groups) if (g.spaces.includes(row.id) || g.spaces.includes(own)) return g;
-  return longest(groups, row.folder) ?? (row.linked ? longest(groups, row.repo) : null);
+  const byId = [at.spaces.get(row.id), at.spaces.get(own)].filter(Boolean);
+  if (byId.length) return byId.reduce((a, b) => (at.order.get(b) < at.order.get(a) ? b : a));
+  return longest(at, row.folder) ?? (row.linked ? longest(at, row.repo) : null);
 }
 
 // rows: the shipped sidebar's rows in its order, { id, machine, folder, repo, linked, tree }
@@ -186,12 +174,12 @@ export function arrange(rows, stateByMachine) {
     for (const [g, list] of members) {
       const rank = (u) => {
         const head = u.rows[0];
-        if (g.main && head.folder && trim(head.folder) === g.main) return 0;
+        if (g.main && isPath(head.folder) && key(head.folder) === g.main) return 0;
         return head.linked ? 2 : 1;
       };
-      const key = JSON.stringify([machine || null, g.id]);
+      const groupKey = JSON.stringify([machine || null, g.id]);
       for (const [r0, , u] of list.map((u, i) => [rank(u), i, u]).sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
-        for (const r of u.rows) groupOf[r.id] = { key, title: g.title, color: g.color, rank: r0 };
+        for (const r of u.rows) groupOf[r.id] = { key: groupKey, title: g.title, color: g.color, rank: r0 };
         sorted.push(u);
       }
     }

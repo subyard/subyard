@@ -156,8 +156,8 @@ stage 'verify a fresh up: kick, key-only SSH and ClientAlive convergence'
 yard herdr up --yes > "$state/up.log" 2>&1
 client() { python3 -I "$fixture/client.py" "$1" "$state" "$address" "$port" "${@:2}"; }
 groups_file=/home/dev/.config/herdr-grouped-spaces/groups.json
-# Usage: await_groups '[["PROJECT", ["CHECKOUT", ...]], ...]'
-# The registered projects in layout order, each with its checkouts other than src.
+# Usage: await_groups '["PROJECT", ...]'
+# The registered projects by name in file order (a new group goes last).
 await_groups() {
   local attempt
   for ((attempt=0; attempt<30; attempt++)); do
@@ -185,7 +185,7 @@ for project_name in live pristine; do
   yard sync "$state/host/$project_name" --name "$project_name" --yes > "$state/sync-$project_name.log" 2>&1
 done
 # Each project hook adds the project's group.
-await_groups '[["live", []], ["pristine", []]]'
+await_groups '["live", "pristine"]'
 verify_ready() {
   local status attempt
   for ((attempt=0; attempt<30; attempt++)); do
@@ -314,11 +314,9 @@ has_space() { grep -Fxq "$1 $2" "$state/spaces"; }
 # The nested clone appears through the periodic scan, the sibling worktree through the hook it runs.
 await_spaces has_space pristine/private "$workspace/src/private"
 await_spaces has_space pristine/wt-fixture "$workspace/wt-fixture"
-await_groups '[["live", []], ["pristine", ["src/private", "wt-fixture"]]]'
 guest_dev git -C "$workspace/src" worktree remove "$workspace/wt-fixture"
 lacks_worktree() { ! grep -q '^pristine/wt-fixture ' "$state/spaces" && has_space pristine/private "$workspace/src/private"; }
 await_spaces lacks_worktree
-await_groups '[["live", []], ["pristine", ["src/private"]]]'
 
 stage 'verify up and update hand an older Core over to the pin with a live terminal'
 terminal_pid="$(cat "$state/terminal-pid")"
@@ -414,7 +412,7 @@ grep -Fq 'space contains user layout' <<< "$status"
 # A kept space of a removed project leaves no group.
 await_groups '[]'
 status="$(yard herdr status)"
-grep -Fxq 'Project groups: 0 in ~/.config/herdr-grouped-spaces/groups.json' <<< "$status"
+grep -Fxq 'Project groups: 0 from Subyard, 0 other in ~/.config/herdr-grouped-spaces/groups.json' <<< "$status"
 
 stage 'verify stop/start restores the proxy and starts Core from the kick'
 yard stop --yes > "$state/stop.log" 2>&1
