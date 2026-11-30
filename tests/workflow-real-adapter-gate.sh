@@ -364,6 +364,11 @@ assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
                                 "dcccabd1926c795ef9749c89e770a89875eeaf50",
                                 a.git_blob_sha((root / ".github/workflows/release-vm.yml").read_bytes())}
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
+# release-vm.yml runs hosted checks on any runner CPU; only the Periodic nested job skips AMD and
+# excluded Intel models. A check that boots a VM inside the leased VM must stay off that list.
+assert not a.CI_HOSTED_CHECKS & p.NESTED, (
+    "nested VM checks in CI_HOSTED_CHECKS would run on hosted release runners without CPU gating: "
+    + ", ".join(sorted(a.CI_HOSTED_CHECKS & p.NESTED)))
 workflow = (root / ".github/workflows/periodic-e2e.yml").read_text()
 planner = ["python3", "-B", "dev/ci/plan-periodic-checks.py"]
 default_plan = json.loads(subprocess.check_output(planner, cwd=root, text=True))
