@@ -126,19 +126,25 @@ func TestBuilderEventRecordsExplainStop(t *testing.T) {
 		runner := &streamingRunner{fakeRunner: &fakeRunner{}, output: many.String()}
 		events := recordsOf(t, newRuntime(runner).watchVMEvents(context.Background(), eventBuilderVM).attach(cause))
 		last := fmt.Sprintf("record %03d %s", 2*vmEventLines-1, strings.Repeat("x", 400))
+		// The byte budget cuts at a record boundary, and the pointer counts only the kept records.
+		lines := strings.Split(events.records, "\n")
 		if len(events.records) > vmEventBytes || !strings.HasSuffix(events.records, last) ||
-			strings.Contains(events.records, fmt.Sprintf("record %03d ", vmEventLines-1)) || events.count != vmEventLines {
+			!strings.HasPrefix(lines[0], "16:00:00.000 debug record ") ||
+			events.count != len(lines) || events.count >= vmEventLines {
 			t.Fatalf("%d records in %d bytes are not the newest bounded records", events.count, len(events.records))
+		}
+		if !strings.Contains(events.Error(), fmt.Sprintf(": %d records in", len(lines))) {
+			t.Fatalf("pointer = %q", events.Error())
 		}
 	})
 
 	t.Run("ended stream keeps a bounded stderr tail", func(t *testing.T) {
 		runner := &streamingRunner{fakeRunner: &fakeRunner{}, end: errors.New("exit status 1"),
-			stderr: strings.Repeat("y", 2*vmEventStderrBytes) + "Error: not authorized\n"}
+			stderr: strings.Repeat("y", 2*vmEventStderrBytes) + "Error: not\nauthorized\n"}
 		watch := newRuntime(runner).watchVMEvents(context.Background(), eventBuilderVM)
 		<-watch.done
 		events := recordsOf(t, watch.attach(cause))
-		want := "event stream ended\nexit status 1\nstderr: " + strings.Repeat("y", vmEventStderrBytes-len("Error: not authorized\n")) + "Error: not authorized"
+		want := "event stream ended | exit status 1\nstderr: " + strings.Repeat("y", vmEventStderrBytes-len("Error: not\nauthorized\n")) + "Error: not | authorized"
 		if events.records != want || events.count != 0 {
 			t.Fatalf("ended stream records = %q", events.records)
 		}

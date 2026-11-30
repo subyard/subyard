@@ -152,6 +152,7 @@ func (log *vmEventLog) record(line []byte) {
 	default:
 		return
 	}
+	text = strings.ReplaceAll(text, "\n", " ")
 	stamp := event.Timestamp.UTC().Format("15:04:05.000")
 	if text == log.last && len(log.lines) > 0 {
 		log.repeats++
@@ -179,23 +180,31 @@ func (log *vmEventLog) attach(err error) error {
 	}
 	log.mu.Lock()
 	defer log.mu.Unlock()
-	lines := slices.Clone(log.lines)
+	// Each record and each trailer is one line, so the kept lines count the stored records.
+	var trailer []string
 	if log.ended != nil {
-		lines = append(lines, log.ended.Error())
+		trailer = append(trailer, strings.ReplaceAll(log.ended.Error(), "\n", " | "))
 		if stderr := strings.TrimSpace(string(log.stderr)); stderr != "" {
-			lines = append(lines, "stderr: "+stderr)
+			trailer = append(trailer, "stderr: "+strings.ReplaceAll(stderr, "\n", " | "))
 		}
 	}
-	records := sanitizeBrokerText(strings.Join(lines, "\n"))
+	// Redact the complete text before the cut: a secret can cross its boundary.
+	records := sanitizeBrokerText(strings.Join(append(slices.Clone(log.lines), trailer...), "\n"))
 	if len(records) > vmEventBytes {
 		start := len(records) - vmEventBytes
+		if next := strings.IndexByte(records[start:], '\n'); next >= 0 {
+			start += next + 1
+		}
 		for !utf8.RuneStart(records[start]) {
 			start++
 		}
 		records = records[start:]
 	}
-	if records == "" {
+	count := 0
+	if records != "" {
+		count = max(0, strings.Count(records, "\n")+1-len(trailer))
+	} else {
 		records = "no events recorded"
 	}
-	return errors.Join(err, &vmEventsError{vm: log.vm, records: records, count: len(log.lines)})
+	return errors.Join(err, &vmEventsError{vm: log.vm, records: records, count: count})
 }
