@@ -117,25 +117,28 @@ Read ~/.config/herdr-app/AGENTS.md, then add this layout: https://github.com/Dmi
 ```
 
 The mod's README also describes `install.sh` and how to update. Subyard writes
-the mod's groups file, `~/.config/herdr-grouped-spaces/groups.json` of the
-development user, whenever it reconciles spaces: `up`, `sync`, project hooks and
-the discovery timer. Each project gets a group with its project ID, its name as
-the title, `src` as the main checkout, the project directory as the folder, and
-the IDs of its Subyard spaces. The file is replaced atomically with mode `0600`,
-only when its content changes. A removed project's group goes at the next
-reconcile; a space kept for its layout or live terminals then shows outside the
-groups. Mobile clients and desktops without the mod ignore the file.
+its groups into the mod's groups file, `~/.config/herdr-grouped-spaces/groups.json`
+of the development user, whenever it reconciles spaces: `up`, `sync`, project
+hooks and the discovery timer. Each registered project gets a group with its
+project ID, its name as the title, `src` as the main checkout, the project
+directory as the folder, and an `x-subyard` field that marks it as Subyard's and
+names the project; the folder places all of the project's spaces. The file is
+replaced atomically with mode `0600`, only when Subyard's groups change. A removed
+project's group goes at the next reconcile; a space kept for its layout or live
+terminals then shows outside Subyard's groups. A scan problem that hides a project
+keeps its group. Mobile clients and desktops without the mod ignore the file.
 
-Subyard never replaces a groups file it did not write: a file whose `generator`
-is not `subyard`, one that is not JSON, a symlink or a file over 256 KiB stays
-unchanged, and `yard herdr status` names it. Remove or rename such a file to let
-Subyard write its own. Subyard replaces edits to a file it wrote; to keep your
-own groups, set another `generator`. A scan problem that hides a project keeps
-its group while its spaces stay. Over the mod's limits, the file keeps the first 200
-projects and 500 space IDs per project, dropping space lists when needed to stay
-under 256 KiB, and `status` reports what it left out; folders still group the
-spaces it no longer lists. `down` keeps the file: it is inert without the mod,
-and the groups stay in place when Core starts again.
+The file can hold groups from other writers too, as the mod's
+[several writers](https://github.com/Dmitry-Borodin/herdr-grouped-spaces/blob/master/docs/groups-file.md#several-writers)
+rules describe. Only a group's `x-subyard` field makes it Subyard's. Every other
+group keeps its content and place, other top-level keys stay after `groups`, and
+Subyard's new groups go after the existing ones, sorted by project ID. When another
+group already uses a project's ID, Subyard's group gets a hashed ID instead. A file
+that is not a JSON object, has no `schema` of 1 or no `groups` list, is a symlink or
+is over 1 MiB stays unchanged, and `yard herdr status` names it; status otherwise
+counts Subyard's and other groups. Sync refuses a change that would make the file
+larger than 1 MiB. `down` keeps the file: it is inert without the mod, and the
+groups stay in place when Core starts again.
 
 Desktop Herdr has an upstream telemetry setting under Settings → Privacy.
 Protocol and desktop acceptance exercise the connection path. Official clients

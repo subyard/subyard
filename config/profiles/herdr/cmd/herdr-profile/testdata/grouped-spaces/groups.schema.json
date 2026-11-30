@@ -1,166 +1,31 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/subyard/herdr-grouped-spaces/blob/master/docs/groups.schema.json",
+  "$id": "https://raw.githubusercontent.com/Dmitry-Borodin/herdr-grouped-spaces/master/docs/groups.schema.json",
   "title": "Grouped Spaces groups file, schema 1",
-  "description": "$HOME/.config/herdr-grouped-spaces/groups.json; see docs/groups-file.md. The mod also limits the file to 256 KiB. Describes the files a schema 1 reader uses: schema 1, or a newer schema with compatible 1 (see Versioning in that page).",
+  "description": "$HOME/.config/herdr-grouped-spaces/groups.json, at most 1 MiB; see docs/groups-file.md. Group ids must also be unique in the file, which a schema cannot check.",
   "type": "object",
-  "required": [
-    "schema",
-    "groups"
-  ],
+  "required": ["schema", "groups"],
   "properties": {
-    "schema": {
-      "type": "integer",
-      "minimum": 1,
-      "description": "The format the file is written in; 1 for docs/groups-file.md."
-    },
-    "compatible": {
-      "const": 1,
-      "description": "The oldest reader schema that reads this file correctly (an integer from 1 to schema). Only 1 is readable by a schema 1 reader."
-    },
-    "generator": {
-      "type": "string"
-    },
-    "groups": {
-      "type": "array",
-      "maxItems": 200,
-      "items": {
-        "$ref": "#/$defs/group"
-      }
-    }
+    "schema": { "const": 1 },
+    "groups": { "type": "array", "items": { "$ref": "#/$defs/group" } }
   },
   "$defs": {
-    "path": {
-      "type": "string",
-      "pattern": "^/",
-      "maxLength": 4096
-    },
+    "path": { "type": "string", "pattern": "^(/|[A-Za-z]:[\\\\/]|\\\\\\\\)" },
     "group": {
       "type": "object",
-      "required": [
-        "id"
-      ],
+      "required": ["id"],
       "properties": {
-        "id": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9._-]{1,64}$"
-        },
-        "title": {
-          "type": "string",
-          "maxLength": 80
-        },
-        "color": {
-          "anyOf": [
-            {
-              "type": "string",
-              "pattern": "^#[0-9A-Fa-f]{6}$"
-            },
-            {
-              "enum": [
-                "background",
-                "surface",
-                "canvas",
-                "chrome",
-                "popover",
-                "raised",
-                "hover",
-                "selected",
-                "border",
-                "input",
-                "foreground",
-                "muted",
-                "dim",
-                "accent",
-                "accent_foreground",
-                "solid",
-                "solid_foreground",
-                "selection",
-                "working",
-                "blocked",
-                "done",
-                "idle",
-                "unknown",
-                "ansi0",
-                "ansi1",
-                "ansi2",
-                "ansi3",
-                "ansi4",
-                "ansi5",
-                "ansi6",
-                "ansi7",
-                "ansi8",
-                "ansi9",
-                "ansi10",
-                "ansi11",
-                "ansi12",
-                "ansi13",
-                "ansi14",
-                "ansi15"
-              ]
-            },
-            {
-              "type": "string",
-              "pattern": "^[a-z][a-z0-9_]{0,63}$",
-              "description": "An unknown name is read as no color (the default dot)."
-            }
-          ]
-        },
-        "main": {
-          "$ref": "#/$defs/path"
-        },
-        "folders": {
-          "type": "array",
-          "maxItems": 64,
-          "items": {
-            "$ref": "#/$defs/path"
-          }
-        },
-        "spaces": {
-          "type": "array",
-          "maxItems": 500,
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          }
-        }
+        "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+        "title": { "type": "string" },
+        "color": { "type": "string", "description": "#rrggbb or a Herdr theme color name such as ansi4 or accent." },
+        "main": { "$ref": "#/$defs/path" },
+        "folders": { "type": "array", "items": { "$ref": "#/$defs/path" } },
+        "spaces": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       },
       "anyOf": [
-        {
-          "required": [
-            "folders"
-          ],
-          "properties": {
-            "folders": {
-              "minItems": 1
-            }
-          }
-        },
-        {
-          "required": [
-            "spaces"
-          ],
-          "properties": {
-            "spaces": {
-              "minItems": 1
-            }
-          }
-        }
+        { "required": ["folders"], "properties": { "folders": { "minItems": 1 } } },
+        { "required": ["spaces"], "properties": { "spaces": { "minItems": 1 } } }
       ]
     }
-  },
-  "anyOf": [
-    {
-      "properties": {
-        "schema": {
-          "const": 1
-        }
-      }
-    },
-    {
-      "required": [
-        "compatible"
-      ]
-    }
-  ]
+  }
 }

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the pinned Core JSON-RPC protocol through the real SSH proxy."""
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -139,26 +138,20 @@ def reconnect(state, fixture, discovered):
     print(f"herdr-lifecycle: A/B/A reconnect preserved tab and terminal PID {terminal['pid']}")
 
 
-def space_id(key):
-    return "subyard-" + hashlib.sha256(key.encode()).hexdigest()[:32]
-
-
 def check_groups(state, expected):
-    """Compare the groups file with the registered projects: [[name, [checkout paths]], ...]."""
+    """Compare the groups file with the registered projects, by name in file order."""
     document = json.loads((state / "groups.json").read_text())
     workspaces = json.loads((state / "projects.json").read_text())
-    assert document["schema"] == 1 and document["generator"] == "subyard", document
-    assert "x-subyard" not in document, document
-    assert [group["title"] for group in document["groups"]] == [name for name, _ in expected], document
-    for group, (name, checkouts) in zip(document["groups"], expected):
+    assert list(document) == ["schema", "groups"] and document["schema"] == 1, document
+    assert [group["title"] for group in document["groups"]] == expected, document
+    for group, name in zip(document["groups"], expected):
         workspace = workspaces[name]
         project = workspace.rsplit("/", 1)[1]
-        spaces = [space_id(project)] + [space_id(f"{project}/{path}") for path in checkouts]
-        assert {key: value for key, value in group.items() if key != "spaces"} == {
+        assert group == {
             "id": project, "title": name, "main": f"{workspace}/src", "folders": [workspace],
+            "x-subyard": {"project": project},
         }, group
-        assert group["spaces"][0] == spaces[0] and sorted(group["spaces"]) == sorted(spaces), group
-    print(f"herdr-lifecycle: project groups match {[name for name, _ in expected]}")
+    print(f"herdr-lifecycle: project groups match {expected}")
 
 
 def main():
