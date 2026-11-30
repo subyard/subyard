@@ -14,10 +14,11 @@ yard [-Y NAME] init
 
 Subyard provides the skills but does not own them. Every `yard init` updates each clone under
 `~/.local/share/subyard-user-skills/OWNER/REPO` to its source's default branch, as described under
-[Refresh](#rules); agents see new skills from their next session. A clone with local changes,
-another branch checked out or diverged commits, or a source that cannot be reached, is left as
-it is with a warning, and init completes; update such a clone yourself, for example with
-`git pull`. Subyard never deletes a clone; it clones a configured source only when its directory
+[Refresh](#rules). Skills are linked into the clone, so changed skill files, including scripts
+they run, take effect at once, and agents see new skills from their next session. A clone with
+local changes, another branch checked out or diverged commits, or a source that cannot be
+reached, is left as it is with a warning, and init completes; update such a clone yourself, for
+example with `git pull`. Subyard never deletes a clone; it clones a configured source only when its directory
 is missing or empty, so a deleted clone or store comes back on the next apply while that source
 is configured and reachable.
 

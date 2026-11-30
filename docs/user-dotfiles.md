@@ -45,11 +45,12 @@ or an update of the clone. Fix the script and run it in the clone yourself.
 Every `yard init` updates the clone, `~/.local/share/subyard-user-dotfiles/OWNER/REPO`, to its
 source's default branch as [user skills](user-skills.md#rules) are refreshed: only a clean clone on
 that branch is fast-forwarded; one with local changes, another branch or diverged commits, or a
-source that cannot be reached, is left as it is with a warning, and init completes. Files that the
-install linked into the clone change with it, and agents read changed instruction files from
-their next session. The install does not run again: new upstream code runs only when you run it.
-After an update that changes what the install does, run the install script again yourself, for
-example `./install.sh`. Subyard never resets or deletes the clone.
+source that cannot be reached, is left as it is with a warning, and init completes. The install
+does not run again, but files that it linked into the clone, such as shell startup files or agent
+settings and hooks, change with the clone and take effect at once; agents read changed
+instruction files from their next session. Only files that the install copied or generated keep
+their old content: after an update that changes what the install does, run the install script
+again yourself, for example `./install.sh`. Subyard never resets or deletes the clone.
 
 ## Disable
 
