@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installed-candidate clone/link: nonfatal source failure and retry on the next init.
+# Installed-candidate clone/link: nonfatal source failure, retry and update on the next init.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd -P)"
@@ -179,10 +179,28 @@ done
 yard "$first" init --yes
 [ "$(ready "$first")" = true ] || die 'the profile is not ready after retry'
 
+printf 'user-skills_e2e_stage=update\n'
+# shellcheck disable=SC2016
+as_dev "$first" sh -euc '
+work="$(mktemp -d)"
+git clone -q "$HOME/lane-skills.git" "$work"
+mkdir -p "$work/skills/lane-update"
+printf -- "---\nname: lane-update\ndescription: Lane update.\n---\n" > "$work/skills/lane-update/SKILL.md"
+git -C "$work" add -A
+git -C "$work" -c user.name=lane -c user.email=lane@example.org commit -q -m update
+git -C "$work" push -q origin HEAD
+'
+[ "$(ready "$first")" = false ] || die 'a pending source update reported ready'
+# A repeat init of an otherwise converged yard fast-forwards the clean clone.
+yard "$first" init --yes
+[ "$(as_dev "$first" readlink /home/dev/.agents/skills/lane-update)" = "$clone/skills/lane-update" ] \
+  || die 'repeat init did not update the clone'
+[ "$(ready "$first")" = true ] || die 'the profile is not ready after the update'
+
 printf 'user-skills_e2e_stage=disable\n'
 yard "$first" profile disable user-skills --yes
 for harness in .agents/skills .claude/skills .config/opencode/skills .pi/agent/skills .hermes/skills; do
   ! as_dev "$first" test -L "/home/dev/$harness/lane-skill" || die "disable kept link $harness"
 done
 as_dev "$first" test -f "$clone/skills/lane-skill/SKILL.md" || die 'disable removed the clone'
-printf 'ok: user-skills selection, unavailable source warning, retry, links and disable\n'
+printf 'ok: user-skills selection, unavailable source warning, retry, links, update on repeat init and disable\n'

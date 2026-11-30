@@ -12,12 +12,14 @@ yard [-Y NAME] config set USER_SKILL_SOURCES 'https://github.com/OWNER/skills gi
 yard [-Y NAME] init
 ```
 
-Subyard provides the skills but does not own or update them. To update, ask an agent in the
-yard to run `git pull` in the clone under `~/.local/share/subyard-user-skills/OWNER/REPO`; agents
-see the new skills from their next session, and `yard init` is not needed. Subyard never updates
-or deletes a clone; it clones a configured source only when its directory is missing or empty,
-so a deleted clone or store comes back on the next apply while that source is configured and
-reachable.
+Subyard provides the skills but does not own them. `yard init` updates each clone under
+`~/.local/share/subyard-user-skills/OWNER/REPO` when its source has new commits on the default
+branch, as described under [Update](#rules); agents see the new skills from their next session.
+A clone with local changes, local commits that diverged, another branch checked out, or an
+unreachable source is left as is with a warning, and init completes; update such a clone by hand
+with `git pull`. Subyard never deletes a clone; it clones a configured source only when its
+directory is missing or empty, so a deleted clone or store comes back on the next apply while
+that source is configured and reachable.
 
 ## Rules
 
@@ -39,7 +41,17 @@ accepts skipped sources.
   `git clone` with `GIT_ALLOW_PROTOCOL=https:ssh:file:subyard-github` (`subyard-github` is the
   GitHub profile's broker transport), no terminal prompt and no input, stopped after 60 seconds
   (killed 10 seconds later), into a sibling temporary directory that is then moved into place.
-  A non-empty directory is never touched.
+  A non-empty directory is never replaced.
+- **Update.** For an existing clone whose `origin/HEAD` names the default branch, check asks
+  the source for that branch with `git ls-remote` (stopped after 15 seconds) and reports drift
+  when it differs from the clone's `origin/BRANCH`, or when a clean clone on that branch is
+  behind `origin/BRANCH`; an unreachable source is no drift. So `yard profile status
+  user-skills` shows `ready: false` while an update is pending, and the next `yard init`
+  applies it. Apply runs `git fetch` with the clone settings above, then fast-forwards the
+  branch with `git merge --ff-only` only when the clone is on that branch, has no local changes
+  (untracked files included) and has no local commits that are not in `origin/BRANCH`. Local
+  commits on top of the current upstream are no update. Otherwise, and when the fetch fails,
+  apply warns with the reason and keeps the clone. Verify never contacts the source.
 - **Link.** Each `skills/<skill>/SKILL.md`, except `subyard-*` names, is linked as
   `<harness>/<skill>` → `<store>/<name>/skills/<skill>` in `~/.agents/skills`,
   `~/.claude/skills`, `~/.config/opencode/skills`, `~/.pi/agent/skills` and `~/.hermes/skills`,
@@ -64,5 +76,5 @@ Out of scope:
 
 - relative or differently spelled links into the store;
 - a hand-made link with our exact spelling, which is treated as ours;
-- updating clones or deciding whether a source is trusted;
+- merging, rebasing or resetting a clone that cannot fast-forward, or deciding whether a source is trusted;
 - a `.tmp-*` directory left in the store after the clone is killed with SIGKILL.

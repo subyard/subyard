@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# As the yard developer: clone the dotfiles source and install it once; uninstall on disable.
+# As the yard developer: clone and update the dotfiles source, install it once and after each
+# update; uninstall on disable.
 # Rules: docs/user-dotfiles.md.
 # Usage: guest.sh check|verify|apply [URL [INSTALL_COMMAND]]; an empty URL disables.
 # Check and verify print "work" for drift.
@@ -15,6 +16,46 @@ segment='[A-Za-z0-9][A-Za-z0-9._-]*'
 work=0
 skipped() {
   case "$mode" in check) work=1 ;; apply) printf 'user-dotfiles: warning: %s\n' "$1" >&2 ;; esac
+}
+update_clone() { # <clone> <name>: fast-forward a clean clone on its default branch; check reports a pending update
+  local git=(env GIT_CEILING_DIRECTORIES="${1%/*}" GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
+    GIT_ALLOW_PROTOCOL=https:ssh:file:subyard-github git -C "$1")
+  local branch tip='' remote current reason
+  [ "$mode" != verify ] || return 0
+  if [ ! -e "$1/.git" ] || ! branch="$("${git[@]}" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)"; then
+    [ "$mode" = check ] || printf 'user-dotfiles: warning: did not update %s: it is not a Git clone with a default branch\n' "$2" >&2
+    return 0
+  fi
+  branch="${branch#origin/}"
+  if [ "$mode" = check ]; then
+    # Read-only; a source that cannot be reached now has no pending update.
+    tip="$(timeout -k 5 15 "${git[@]}" ls-remote origin "refs/heads/$branch" </dev/null 2>/dev/null)" || tip=''
+    tip="${tip%%[[:space:]]*}"
+  elif ! timeout -k 10 60 "${git[@]}" fetch -q origin </dev/null >/dev/null 2>&1; then
+    printf 'user-dotfiles: warning: did not update %s: could not fetch it; fix Git access, then retry yard init\n' "$2" >&2
+    return 0
+  fi
+  remote="$("${git[@]}" rev-parse -q --verify "refs/remotes/origin/$branch^{commit}" 2>/dev/null)" || remote=''
+  if [ -n "$tip" ] && [ "$tip" != "$remote" ]; then work=1; return 0; fi
+  # Current, or local commits on top of it: nothing to update.
+  if [ -z "$remote" ] || "${git[@]}" merge-base --is-ancestor "$remote" HEAD 2>/dev/null; then return 0; fi
+  current="$("${git[@]}" symbolic-ref -q --short HEAD 2>/dev/null)" || current=''
+  if [ "$current" != "$branch" ]; then
+    reason="it is not on its default branch $branch"
+  elif [ -n "$("${git[@]}" status --porcelain 2>/dev/null)" ]; then
+    reason='it has local changes'
+  elif ! "${git[@]}" merge-base --is-ancestor HEAD "$remote" 2>/dev/null; then
+    reason="its $branch has diverged from origin/$branch"
+  elif [ "$mode" = check ]; then
+    work=1
+    return 0
+  elif "${git[@]}" merge -q --ff-only "$remote" </dev/null >/dev/null 2>&1; then
+    updated=1
+    return 0
+  else
+    reason='the fast-forward failed'
+  fi
+  [ "$mode" = check ] || printf 'user-dotfiles: warning: did not update %s: %s; update it by hand\n' "$2" "$reason" >&2
 }
 run_script() { # <clone> <relative script>: run it in the clone; on failure warn with its output
   local log rc=0 first='' interpreter argument
@@ -96,6 +137,12 @@ fi
 if [ -n "$installed" ] && [ "$installed" != "$name" ] && { [ -n "$name" ] || [ -z "$url" ]; }; then
   if [ "$mode" = apply ]; then uninstall_clone "$installed"; installed=''; else work=1; fi
 fi
+# An existing clone is updated first; an installed one runs its install again after an update.
+updated=0
+if [ -n "$name" ] && [ -n "$(ls -A "$store/$name" 2>/dev/null)" ]; then
+  update_clone "$store/$name" "$name"
+  if [ "$updated" = 1 ] && [ "$installed" = "$name" ]; then install_clone "$store/$name"; fi
+fi
 # Not yet installed, or its clone is gone: clone when needed, then install once.
 if [ -n "$name" ] && { [ "$installed" != "$name" ] || [ -z "$(ls -A "$store/$name" 2>/dev/null)" ]; }; then
   clone="$store/$name"
@@ -103,7 +150,7 @@ if [ -n "$name" ] && { [ "$installed" != "$name" ] || [ -z "$(ls -A "$store/$nam
     check) work=1 ;;
     verify) ;; # Apply warned about a source it could not clone; check reports it for retry.
     apply)
-      # An existing clone is reused as is: the yard never pulls or replaces it.
+      # An existing clone is reused; it was updated above and is never replaced.
       if [ -z "$(ls -A "$clone" 2>/dev/null)" ]; then
         mkdir -p "${clone%/*}"
         temporary="$(mktemp -d "${clone%/*}/.tmp-${clone##*/}.XXXXXX")"

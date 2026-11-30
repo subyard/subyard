@@ -8,6 +8,14 @@
   project, for the [Grouped Spaces](https://github.com/Dmitry-Borodin/herdr-grouped-spaces) desktop mod.
   A file written by another tool is left alone and named in `yard herdr status`.
 
+### User skills and dotfiles
+
+- `yard init` updates the [user skill](user-skills.md) and [dotfiles](user-dotfiles.md) clones
+  in the yard when their sources have new commits on the default branch: a clean clone on that
+  branch is fast-forwarded, and the dotfiles install runs again. A clone with local changes,
+  diverged commits or another branch, or an unreachable source, is left as is with a warning.
+  `yard profile status` shows `ready: false` while an update is pending.
+
 ### Veranda
 
 - Veranda moved to its own repository, [subyard/veranda](https://github.com/subyard/veranda),
@@ -18,6 +26,7 @@
 
 - `~/.config/herdr-grouped-spaces/groups.json` stays valid but stops updating; delete it in the
   yard if you do not want stale groups.
+- `yard init` stops updating user skill and dotfiles clones; run `git pull` in them yourself.
 
 ## 0.33.0
 

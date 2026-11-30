@@ -37,15 +37,19 @@ Right after the first clone, the profile runs, as the yard developer in the clon
 An executable script runs directly; one that is not executable runs through the interpreter on
 its `#!` line, or `bash` without one, and its mode is never changed. It gets no input and a
 300-second limit. A failure is an init warning with the exit status and the last 50 lines of the script's
-output. The install runs once per enable: `yard init` never runs it again, also after a failure.
-Fix the script and run it in the clone yourself.
+output. The install runs once per enable and again after `yard init` updates the clone, so the
+script should be safe to run again. A failed install is not retried until the next update: fix
+the script and run it in the clone yourself.
 
 ## Updating
 
-Subyard never pulls, resets or deletes the clone, `~/.local/share/subyard-user-dotfiles/OWNER/REPO`.
-To update, run `git pull` in the clone, then run its install script again yourself, for example
-`./install.sh`; agents read changed instruction files from their next session. `yard init` is not
-needed.
+`yard init` updates the clone, `~/.local/share/subyard-user-dotfiles/OWNER/REPO`, when its source
+has new commits on the default branch, the same way as [user skills](user-skills.md#rules), and
+then runs the install again; agents read changed instruction files from their next session. A
+clone with local changes, local commits that diverged, another branch checked out, or an
+unreachable source is left as is with a warning, and init completes. Update such a clone by hand
+with `git pull`, then run its install script again yourself, for example `./install.sh`.
+Subyard never resets or deletes the clone.
 
 ## Disable
 
@@ -72,8 +76,11 @@ init retries. Apply prints a warning for each skipped item; check reports drift,
 - **Clone.** Only when the clone directory is missing or empty: one `git clone` with
   `GIT_ALLOW_PROTOCOL=https:ssh:file:subyard-github`, no terminal prompt and no input, stopped
   after 60 seconds, into a sibling temporary directory that is then moved into place. A failed
-  clone is skipped with a warning and retried by the next apply. An existing clone is reused as
-  it is.
+  clone is skipped with a warning and retried by the next apply. An existing clone is reused.
+- **Update.** As for [user skills](user-skills.md#rules): check compares the default branch of
+  the source with the clone, apply fetches and fast-forwards only a clean clone on that branch
+  without diverged local commits, and warns otherwise. After a fast-forward of the installed
+  clone, apply runs the install again.
 - **Install record.** `~/.local/share/subyard-user-dotfiles/.installed` names the installed
   `OWNER/REPO`. Apply writes it before the install runs and removes it after the uninstall; a
   missing record or clone is drift that the next apply installs again.
@@ -104,5 +111,5 @@ wrote the yard's remaining selection to its `ENVIRONMENT_PROFILES`; if the yard 
 selection before, `yard -Y NAME config unset ENVIRONMENT_PROFILES --scope yard` returns it to
 the default selection instead of the enable.
 
-Out of scope: updating the clone, deciding whether a source is trusted, and what the
-repository's scripts do.
+Out of scope: merging, rebasing or resetting a clone that cannot fast-forward, deciding whether
+a source is trusted, and what the repository's scripts do.

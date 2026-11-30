@@ -138,8 +138,9 @@ run apply
 links_are ''
 # A bracketed IPv6 SCP host is stripped whole; the existing clone is used as is.
 mkdir -p "$store/owner/ipv6/skills/v6" && printf 'v6\n' >"$store/owner/ipv6/skills/v6/SKILL.md"
-run apply 'git@[::1]:owner/ipv6.git'
+run apply 'git@[::1]:owner/ipv6.git' 2>"$work/stderr"
 [ "$(readlink "$skills/v6")" = "$store/owner/ipv6/skills/v6" ] || fail 'bracketed SCP host misparsed'
+grep -qF 'warning: did not update owner/ipv6: it is not a Git clone with a default branch' "$work/stderr" || fail 'missing not-a-clone warning'
 # GitHub sources rewritten to the GitHub broker transport clone; other helper transports stay refused.
 repo owner/brokered via-broker
 mkdir -p "$work/bin"
@@ -163,4 +164,57 @@ brokered() { PATH="$work/bin:$PATH" GIT_CONFIG_GLOBAL="$work/gitconfig" FAKE_GIT
 brokered apply https://github.com/owner/brokered https://other.example/owner/more 2>"$work/stderr"
 [ "$(readlink "$skills/via-broker")" = "$store/owner/brokered/skills/via-broker" ] || fail 'broker transport refused'
 grep -q 'warning: could not clone owner/more;' "$work/stderr" || fail 'allowed an unlisted transport'
+# An existing clone is fast-forwarded only when clean and on its default branch; otherwise it
+# is left as is with a warning. Check is read-only and reports only an update apply can make.
+repo owner/upd first
+upstream="$work/owner/upd" upd="file://$work/owner/upd" uclone="$store/owner/upd"
+branch="$(git -C "$upstream" symbolic-ref --short HEAD)"
+publish() { mkdir -p "$upstream/skills/$1" && printf 'x\n' >"$upstream/skills/$1/SKILL.md" \
+  && git -C "$upstream" add -A && git -C "$upstream" -c user.name=t -c user.email=t@example.org commit -qm "$1"; }
+head_of() { git -C "$1" rev-parse HEAD; }
+run apply "$upd"
+publish second
+before="$(head_of "$uclone")" tracked="$(git -C "$uclone" rev-parse "origin/$branch")"
+[ "$(run check "$upd")" = work ] && [ -z "$(run verify "$upd")" ] || fail 'check missed a pending update'
+[ "$(head_of "$uclone")" = "$before" ] && [ "$(git -C "$uclone" rev-parse "origin/$branch")" = "$tracked" ] || fail 'check changed the clone'
+run apply "$upd" 2>"$work/stderr"
+[ "$(head_of "$uclone")" = "$(head_of "$upstream")" ] && [ ! -s "$work/stderr" ] || fail 'clean clone not fast-forwarded'
+[ "$(readlink "$skills/second")" = "$uclone/skills/second" ] || fail 'a new skill was not linked after the update'
+[ -z "$(run check "$upd")" ] || fail 'an updated clone reports drift'
+blocked() { # <case> <expected warning>: apply keeps the clone and warns; check is then converged
+  publish "$1"
+  before="$(head_of "$uclone")"
+  [ "$(run check "$upd")" = work ] || fail "$1: check missed the upstream change"
+  run apply "$upd" 2>"$work/stderr"
+  [ "$(head_of "$uclone")" = "$before" ] || fail "$1: the clone was moved"
+  grep -qF "user-skills: warning: did not update owner/upd: $2; update it by hand" "$work/stderr" || fail "$1: missing warning"
+  [ -z "$(run check "$upd")" ] || fail "$1: a blocked update stays drift"
+}
+printf 'mine\n' >"$uclone/local-note"
+blocked dirty 'it has local changes'
+[ "$(cat "$uclone/local-note")" = mine ] || fail 'dirty: lost a local change'
+rm -f -- "$uclone/local-note"
+git -C "$uclone" merge -q --ff-only "origin/$branch"
+git -C "$uclone" checkout -qb feature
+blocked branch "it is not on its default branch $branch"
+[ "$(git -C "$uclone" symbolic-ref --short HEAD)" = feature ] || fail 'branch: switched the branch'
+git -C "$uclone" checkout -q "$branch" && git -C "$uclone" merge -q --ff-only "origin/$branch"
+git -C "$uclone" -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m local
+blocked diverged "its $branch has diverged from origin/$branch"
+git -C "$uclone" reset -q --hard "origin/$branch"
+# Local commits on top of the current upstream are not drift.
+git -C "$uclone" -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m ahead
+before="$(head_of "$uclone")"
+run apply "$upd" 2>"$work/stderr"
+[ ! -s "$work/stderr" ] && [ "$(head_of "$uclone")" = "$before" ] || fail 'local commits on top: warned or moved'
+[ -z "$(run check "$upd")" ] || fail 'local commits on top report drift'
+git -C "$uclone" reset -q --hard "origin/$branch"
+# An unreachable source is converged for check; apply warns and completes.
+mv -T "$upstream" "$work/upd-away"
+[ -z "$(run check "$upd")" ] || fail 'unreachable: check reported drift'
+run apply "$upd" 2>"$work/stderr"
+grep -qF 'user-skills: warning: did not update owner/upd: could not fetch it; fix Git access, then retry yard init' "$work/stderr" \
+  || fail 'unreachable: missing warning'
+[ "$(readlink "$skills/second")" = "$uclone/skills/second" ] || fail 'unreachable: lost links'
+mv -T "$work/upd-away" "$upstream"
 printf 'ok: user-skills guest hook\n'
