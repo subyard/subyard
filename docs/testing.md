@@ -19,7 +19,8 @@ Test selection still follows the skill's risk-based policy.
 
 ## Static checks and dependency audits
 
-`make lint` runs golangci-lint, actionlint (including ShellCheck on workflow `run:` blocks),
+`make lint` runs golangci-lint with a curated gosec rule set over the Go code in `cmd`, `internal`
+and `config`, actionlint (including ShellCheck on workflow `run:` blocks),
 offline zizmor over `.github/workflows`, and Ruff's `F` rules over every tracked Python file.
 `make verify` and CI's `verify-go` job include this gate. The pinned official Linux amd64/arm64
 tools are downloaded with SHA-256 verification and cached in `.build/tools`.

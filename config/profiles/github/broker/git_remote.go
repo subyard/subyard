@@ -402,7 +402,7 @@ func nativeList(ctx context.Context, target string, push bool, stderr io.Writer)
 }
 
 func nativeBatch(ctx context.Context, target, verb string, batch []string, options []gitOption, stderr io.Writer) (string, error) {
-	args := []string{}
+	var args []string
 	values := map[string]string{}
 	for _, option := range options {
 		values[option.name] = option.value

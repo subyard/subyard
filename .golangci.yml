@@ -12,10 +12,43 @@ linters:
   enable:
     - exhaustive
     - forbidigo
+    - gosec
     - staticcheck
     - unused
     - ineffassign
   settings:
+    gosec:
+      # Curated rules with a low false-positive rate; broad rules stay off.
+      includes:
+        - G102
+        - G103
+        - G106
+        - G107
+        - G108
+        - G109
+        - G111
+        - G114
+        - G201
+        - G203
+        - G303
+        - G305
+        - G401
+        - G402
+        - G403
+        - G404
+        - G405
+        - G406
+        - G407
+        - G501
+        - G502
+        - G503
+        - G504
+        - G505
+        - G506
+        - G507
+        - G701
+        - G705
+        - G706
     forbidigo:
       forbid:
         - pattern: '^os\.CreateTemp$'
