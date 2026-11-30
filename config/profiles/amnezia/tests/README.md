@@ -70,3 +70,9 @@ generic VM capability. See [Amnezia acceptance coverage](../../../../docs/amnezi
 `bash dev/test-profiles.sh` discovers profile host-free runners for CI. Files under
 profile `tests/` directories are never included in runtime release bundles.
 `bash dev/test-profiles.sh --e2e --slot N` discovers profile live entrypoints instead.
+
+The VM2 host control uses a fixture-owned HTTP listener on leased VM1 and compares
+VM2's public IPv4 route and policy rules before/after each client proof. It checks
+host network isolation without depending on a public control website or DNS.
+Systemd notification gates listener readiness, and fixture cleanup stops it.
+Tunneled HTTPS, DNS, 1200-byte MTU payload and IPv6 denial checks remain separate.

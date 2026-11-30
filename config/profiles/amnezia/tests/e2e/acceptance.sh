@@ -91,6 +91,7 @@ capture_native_failure() {
   printf 'native_failure_transport_exit_code=%s\nnative_failure_archive_bytes=%s\n' \
     "${codes[0]}" "$(stat -c %s "$OUTPUT/native-failure.tar")" >>"$OUTPUT/capture-result"
 }
+CONTROL_SERVER_STARTED=0
 cleanup_acceptance_resources() {
   local cleanup_rc=0 vm command rc
   if [ -n "$LEASE_KEEPER_PID" ]; then
@@ -101,6 +102,9 @@ cleanup_acceptance_resources() {
   for vm in "${!GUEST_DIRS[@]}"; do
     rc=0
     command="$(quote_ssh_command sudo -n find "${GUEST_DIRS[$vm]}" -depth -delete)"
+    if [ "$vm" = 1 ] && [ "$CONTROL_SERVER_STARTED" = 1 ]; then
+      command="$(quote_ssh_command sudo -n sh -ceu 'systemctl disable --now subyard-amnezia-control.service; unlink /etc/systemd/system/subyard-amnezia-control.service; systemctl daemon-reload; exec find "$1" -depth -delete' sh "${GUEST_DIRS[$vm]}")"
+    fi
     case "${GUEST_DIRS[$vm]}" in
       /var/tmp/subyard-worktree.*)
         timeout --foreground --signal=TERM --kill-after=2 8 ssh -F "$CLIENT_CONFIG" -T "e2e-vm-$vm" -- "$command" \
@@ -162,6 +166,18 @@ bundle_hash="$(sha256sum "$bundle" | awk '{print $1}')"
 printf 'amnezia_source_bundle_sha256=%s base_fingerprint=%s lane=%s\n' "$bundle_hash" "$BASE_FINGERPRINT" "$lane"
 prepare_guest 1 "$bundle" "$bundle_hash"
 prepare_guest 2 "$bundle" "$bundle_hash"
+
+# The peer is on VM1's ordinary host network, outside VM2's client namespace.
+# A persistent unit also returns after the owner-host reboot exercised by this lane.
+guest 1 sudo -n bash -ceu '
+  unit=/etc/systemd/system/subyard-amnezia-control.service
+  [ ! -e "$unit" ] && [ ! -L "$unit" ]
+  printf "[Unit]\nAfter=network-online.target\nWants=network-online.target\n[Service]\nType=notify\nExecStart=/usr/bin/python3 %s serve %s\n[Install]\nWantedBy=multi-user.target\n" "$1" "$2" > "$unit"
+  chmod 0644 "$unit"
+  systemctl daemon-reload
+  systemctl enable --now subyard-amnezia-control.service
+' sh "${GUEST_DIRS[1]}/src/config/profiles/amnezia/tests/e2e/control-probe.py" "${VM_IP[1]}" </dev/null
+CONTROL_SERVER_STARTED=1
 
 owner_phase() {
   local phase="$1" directory="${GUEST_DIRS[1]}" command

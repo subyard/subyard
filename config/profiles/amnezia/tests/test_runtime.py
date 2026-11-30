@@ -43,6 +43,51 @@ def result(stdout=b'', code=0):
 
 
 class AcceptanceDiagnosticsTest(unittest.TestCase):
+    def test_owned_control_listener_notifies_readiness_and_rejects_foreign_responses(self):
+        import socket
+        import threading
+        control = load_module('amnezia_owned_control_test', PROFILE / 'tests/e2e/control-probe.py')
+        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+            notify = str(Path(temporary) / 'notify')
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+                receiver.bind(notify)
+                receiver.settimeout(3)
+                server = control.http.server.HTTPServer(('127.0.0.1', 0), control.Handler)
+                with mock.patch.object(control.http.server, 'HTTPServer', return_value=server), \
+                        mock.patch.dict(os.environ, NOTIFY_SOCKET=notify):
+                    worker = threading.Thread(target=control.serve, args=('127.0.0.1',))
+                    worker.start()
+                    try:
+                        self.assertEqual(receiver.recv(32), b'READY=1')
+                        control.probe('127.0.0.1', server.server_port)
+                        connection = mock.MagicMock()
+                        response = connection.getresponse.return_value
+                        response.status, response.read.return_value = 200, b'not the owned endpoint'
+                        with mock.patch.object(control.http.client, 'HTTPConnection', return_value=connection), \
+                                self.assertRaises(AssertionError):
+                            control.probe('127.0.0.1', server.server_port)
+                        with self.assertRaises(ValueError):
+                            control.probe('::1', server.server_port)
+                    finally:
+                        server.shutdown()
+                        worker.join(3)
+                    self.assertFalse(worker.is_alive())
+
+    def test_host_route_control_detects_policy_changes_and_tunnel_escape(self):
+        control = load_module('amnezia_control_route_test', PROFILE / 'tests/e2e/control-probe.py')
+        route = {'dev': 'eth0', 'gateway': '192.0.2.1', 'prefsrc': '192.0.2.2', 'cache': []}
+        rules = [{'priority': 32766, 'table': 'main'}]
+        def state(value, policy=rules):
+            with mock.patch.object(control.subprocess, 'check_output', side_effect=[
+                    json.dumps([value]).encode(), json.dumps(policy).encode()]):
+                return control.route_state()
+        original = state(route)
+        self.assertEqual(state(dict(route, cache=['ignored'])), original)
+        self.assertNotEqual(state(dict(route, gateway='192.0.2.3')), original)
+        self.assertNotEqual(state(route, rules + [{'priority': 1, 'table': 1234}]), original)
+        with self.assertRaises(AssertionError):
+            state(dict(route, dev='awg0'))
+
     def test_https_probe_retries_with_timings_and_peer_deltas_but_requires_full_download(self):
         source = (PROFILE/'tests/e2e/client.sh').read_text()
         acceptance = 'download_metrics='+source.split('download_metrics=', 1)[1].split('\nsh /tmp/subyard-amnezia-dns-probe.sh', 1)[0]

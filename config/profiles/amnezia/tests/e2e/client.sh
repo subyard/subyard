@@ -134,8 +134,12 @@ if [ -n "$private_ip" ]; then
   ping -n -c 1 -W 2 "$private_ip" >/dev/null 2>&1 \
     || die 'VM2 cannot reach the private probe before connecting the VPN'
 fi
-curl -4 --noproxy '*' -fsS --max-time 15 --output /dev/null https://example.com/ \
-  || die 'VM2 control Internet is unavailable before connecting the VPN'
+# Host namespace isolation: a real peer request plus unchanged public IPv4 routing.
+# Internet download, DNS, MTU and IPv6 policy are checked separately inside the tunnel.
+control_probe="$ROOT/config/profiles/amnezia/tests/e2e/control-probe.py"
+host_route_before="$(python3 "$control_probe" route)"
+python3 "$control_probe" probe "$owner_ip" \
+  || die 'VM2 owned control peer is unavailable before connecting the VPN'
 
 docker image inspect "$AMNEZIA_IMAGE" >/dev/null 2>&1 || die "native server image was not transferred"
 if owned_container; then
@@ -254,6 +258,8 @@ printf 'ok: handshake_age_s=%s tunnel_rx_bytes=%s tunnel_tx_bytes=%s ping_avg_ms
   "$age" "$1" "$2" "$ping_avg_ms" "$bytes" "$download_seconds" "$download_bytes_per_second" "$private_result"
 CLIENT
 
-curl -4 --noproxy '*' -fsS --max-time 15 --output /dev/null https://example.com/ \
-  || die 'VM2 control Internet failed while the private client tunnel was active'
-printf 'ok: VM2 control Internet remains available; client container retained for repeat probe or load\n'
+[ "$(python3 "$control_probe" route)" = "$host_route_before" ] \
+  || die 'VM2 host public IPv4 routing changed while the private client tunnel was active'
+python3 "$control_probe" probe "$owner_ip" \
+  || die 'VM2 owned control peer failed while the private client tunnel was active'
+printf 'ok: VM2 owned control peer and public IPv4 routing preserved; client container retained\n'
