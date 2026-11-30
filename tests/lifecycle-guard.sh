@@ -17,7 +17,9 @@ cat > "$TMP/bin/incus" <<'SH'
 set -euo pipefail
 session_state() {
   if [ -n "${MOCK_SESSION_STATE_FILE:-}" ]; then
-    cat "$MOCK_SESSION_STATE_FILE"
+    value="$(cat "$MOCK_SESSION_STATE_FILE")"
+    printf '%s\n' "$value"
+    [ "$value" != active ] || printf 'check_active_reason=sshd\n' >&2
     printf 'idle\n' > "$MOCK_SESSION_STATE_FILE"
   else
     printf '%s\n' "${MOCK_VSCODE_STATE:-idle}"
@@ -182,9 +184,9 @@ if grep -Fxq stop "$MOCK_INCUS_LOG"; then fail "active-window guard reached incu
 grep -Fxq ssh-restore "$MOCK_INCUS_LOG" || fail "blocked stop did not restore the SSH listener"
 grep -Fq '127.0.0.1:45678 127.0.0.1:33222 users:(("ssh",pid=456,fd=3))' "$TMP/out" \
   || fail 'host-side client identity missing'
-grep -Fxq 'host-ss -Htnp state established ( dport = :33222 )' "$MOCK_INCUS_LOG" \
+grep -Fxq 'host-ss -Htnp state established ( dst 127.0.0.1 and dport = :33222 )' "$MOCK_INCUS_LOG" \
   || fail 'host diagnostics did not use the configured SSH destination port'
-grep -Fxq 'check_active_reason=sshd' "$TMP/out" || fail 'stop discarded original check reason'
+[ "$(grep -cFx 'check_active_reason=sshd' "$TMP/out")" = 1 ] || fail 'stop did not report original reason once'
 grep -Fq 'peer=192.0.2.45:54321 pid=123 command=sshd' "$TMP/out" \
   || fail 'active-session refusal omitted SSH diagnostics'
 diagnostic_line="$(grep -nFx ssh-diagnostics "$MOCK_INCUS_LOG" | cut -d: -f1)"
@@ -268,7 +270,8 @@ for approved in active unknown idle; do
   grep -Fxq profile-stop "$MOCK_INCUS_LOG" || fail "approved stop did not pause the profile"
   if grep -Fxq ssh-restore "$MOCK_INCUS_LOG"; then fail "approved stop restored the SSH listener"; fi
   case "$approved" in
-    active) grep -Fq 'interrupting active SSH connections' "$TMP/out" \
+    active) [ "$(grep -cFx 'check_active_reason=sshd' "$TMP/out")" = 1 ] || fail 'approved interruption reason was repeated'
+      grep -Fq 'interrupting active SSH connections' "$TMP/out" \
       || fail "approved stop did not report interrupted sessions" ;;
     unknown) grep -Fq 'could not verify SSH connections' "$TMP/out" \
       || fail "approved stop did not report the unknown session state" ;;
@@ -344,6 +347,7 @@ fi
 unset MOCK_SESSION_STATE_FILE
 [ "$(grep -cFx vscode-probe "$MOCK_INCUS_LOG")" = 2 ] || fail 'stop did not observe SSH child exit'
 grep -Fxq stop "$MOCK_INCUS_LOG" || fail 'closed SSH child prevented stop'
+if grep -Fq check_active_reason= "$TMP/out"; then fail 'successful closing-session stop printed a reason'; fi
 if grep -Fxq profile-stop "$MOCK_INCUS_LOG" || grep -Fxq profile-start "$MOCK_INCUS_LOG"; then
   fail 'closing-session wait mutated an inactive profile'
 fi

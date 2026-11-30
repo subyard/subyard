@@ -72,7 +72,7 @@ ssh_listener_diagnostics() {
   # Best effort: diagnostics must neither hang shutdown refusal nor replace it.
   printf 'SSH guard host clients: local peer process\n' >&2
   # Guest peers are proxies. The host destination port identifies actual clients.
-  if ! timeout --kill-after=1s 5s ss -Htnp state established "( dport = :$SSH_PORT )" 2>/dev/null \
+  if ! timeout --kill-after=1s 5s ss -Htnp state established "( dst 127.0.0.1 and dport = :$SSH_PORT )" 2>/dev/null \
       | LC_ALL=C tr -cd '\11\12\40-\176' | head -n 20 | cut -c 1-400 >&2; then
     printf 'SSH guard host diagnostics unavailable or incomplete\n' >&2
   fi

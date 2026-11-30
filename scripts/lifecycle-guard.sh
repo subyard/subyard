@@ -58,7 +58,7 @@ fi
 # the all-user SSH session check that teardown uses before that account exists.
 NEVER_PROVISIONED=0
 vscode_remote_state() {
-  local result line observed=unknown
+  local result line observed=unknown reason=
   local -a probe=(--env VSCODE_USER="$DEV_USER" -- sh -s -- check-active)
   [ "$NEVER_PROVISIONED" = 0 ] || probe=(-- sh -s -- check-ssh)
   if result="$(incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" "${probe[@]}" \
@@ -68,13 +68,12 @@ vscode_remote_state() {
     while IFS= read -r line; do
       case "$line" in active | idle | unknown) observed="$line" ;; esac
       if [[ "$line" =~ ^check_active_reason=(sshd|extensionHost\ pid=[0-9]+|command-shell\ pid=[0-9]+)$ ]]; then
-        printf '%s\n' "$line" >&2
+        reason="$line"
       fi
     done <<< "$result"
-    result="$observed"
-    case "$result" in idle | active | unknown) printf '%s\n' "$result" ;; *) printf 'unknown\n' ;; esac
+    printf '%s|%s\n' "$observed" "$reason"
   else
-    printf 'unknown\n'
+    printf 'unknown|\n'
   fi
 }
 
@@ -129,22 +128,24 @@ case "$action" in
         paused_profiles="$("$SCRIPT_DIR/profile-services.sh" --pause)" \
           || die 'could not pause profile owner services before checking SSH sessions'
         [ -z "$paused_profiles" ] || PROFILE_RESTORE_NEEDED=1
-        vcstate="$(vscode_remote_state)"
+        IFS='|' read -r vcstate vcreason <<< "$(vscode_remote_state)"
         # Remote sshd children can briefly outlive any closed transport,
         # including init's login probe when no profile service was paused.
         for _ in {1..10}; do
           [ "$vcstate" = active ] || break
           sleep 0.2
-          vcstate="$(vscode_remote_state)"
+          IFS='|' read -r vcstate vcreason <<< "$(vscode_remote_state)"
         done
         case "$interrupt_sessions:$vcstate" in
           1:active)
+            [ -z "$vcreason" ] || printf '%s\n' "$vcreason" >&2
             warn "interrupting active SSH connections to '$SSH_HOST', as approved in the operation plan"
             ;;
           1:unknown)
             warn "could not verify SSH connections in '$SSH_HOST'; stopping as approved in the operation plan"
             ;;
           *:active)
+            [ -z "$vcreason" ] || printf '%s\n' "$vcreason" >&2
             ssh_listener_diagnostics
             ssh_listener_restore || warn "could not restore the yard SSH listener after cancelling stop"
             die "An SSH connection is still active in '$SSH_HOST' — close remote clients and shells, then retry. If the SSH agent is unlocked, run '$(yard_cmd_hint) ssh-agent lock'. Use '$(yard_cmd_hint) stop --force' only for emergency shutdown."

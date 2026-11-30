@@ -61,14 +61,12 @@ grep -Fxq '123 sshd-session ppid=42 uid=1001' "$TMP/diagnostics" || fail 'SSH di
 ! grep -Fq secret-canary "$TMP/diagnostics" || fail 'SSH diagnostics exposed command arguments'
 grep -Fxq -- '-Htnp state established ( sport = :22 )' "$MOCK_SS_ARGS" \
   || fail 'SSH diagnostics did not restrict sockets to established SSH connections'
-grep -Fxq 'check_active_reason=sshd' "$TMP/diagnostics" || fail 'SSH activation reason missing'
 grep -Fq 'LISTEN 0 128 0.0.0.0:22' "$TMP/diagnostics" || fail 'SSH listener diagnostics missing'
 # Remove only the fake process identities; retain their fixtures and editor command.
 for number in $(seq 123 150); do : > "$SUBYARD_PROC_ROOT/$number/comm"; done
 for reason in extensionHost command-shell; do
   printf '%s\0%s\0' "$HOME/.vscode-server/server" "--type=$reason" > "$SUBYARD_PROC_ROOT/123/cmdline"
   PATH="$TMP/bin:$PATH" sh "$ROOT/scripts/vscode-remote-maintenance.sh" diagnose-ssh > "$TMP/diagnostics"
-  grep -Fxq "check_active_reason=$reason pid=123" "$TMP/diagnostics" || fail 'VS Code activation reason missing'
   out="$(sh "$ROOT/scripts/vscode-remote-maintenance.sh" check-active 2> "$TMP/reason")"
   [ "$out" = active ] || fail 'VS Code observation protocol changed'
   grep -Fxq "check_active_reason=$reason pid=123" "$TMP/reason" || fail 'original VS Code check reason missing'

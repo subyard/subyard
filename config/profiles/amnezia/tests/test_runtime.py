@@ -570,7 +570,7 @@ capture_native_failure
         capture = load_module('amnezia_capture_traceback_test', PROFILE / 'tests/e2e/failure-capture.py')
         for exception, expected in (
                 ("subprocess.CalledProcessError: Command '['secret-canary']' returned non-zero exit status 124.",
-                 'subprocess.CalledProcessError'),
+                 'subprocess.CalledProcessError: returned non-zero exit status 124.'),
                 ('AssertionError', 'AssertionError'),
                 ('RuntimeError: CPU contention probe interrupted', 'RuntimeError: CPU contention probe interrupted'),
                 ('ValueError: secret-canary', 'ValueError'),

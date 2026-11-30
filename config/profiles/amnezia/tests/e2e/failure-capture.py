@@ -85,6 +85,10 @@ def priority_lines(text):
         found = PRIORITY_EXCEPTION.fullmatch(line)
         if found:
             exception = line if line in PRIORITY_MESSAGES else found[1]
+            if found[1] in ('subprocess.CalledProcessError', 'CalledProcessError'):
+                status = re.search(r' returned non-zero exit status ([0-9]+)\.$', line)
+                if status:
+                    exception += f': returned non-zero exit status {status[1]}.'
     if exception:
         yield exception
 

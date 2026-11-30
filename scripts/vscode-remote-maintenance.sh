@@ -49,13 +49,6 @@ ssh_diagnostics() {
   # Never publish cmdline or environment: they can contain credentials. ss reports
   # kernel command names, PIDs and endpoints; /proc adds sshd without sockets.
   printf 'SSH guard diagnostics (at most 20 connections and 20 processes):\n'
-  if ssh_session_active; then
-    printf 'check_active_reason=sshd\n'
-  elif target_identity && any_active; then
-    printf 'check_active_reason=%s pid=%s\n' "$ROOT_ACTIVE_REASON" "$ROOT_ACTIVE_PID"
-  else
-    printf 'check_active_reason=no-longer-active-or-unknown\n'
-  fi
   printf 'guest connections (proxy peers): local peer process\n'
   if command -v ss >/dev/null 2>&1; then
     ss -Htnp state established '( sport = :22 )' 2>/dev/null \
