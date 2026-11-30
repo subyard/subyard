@@ -1,13 +1,12 @@
 # Code areas for the pull request statistics of the dev-flow skill (scripts/pr-stats.py).
 # One rule per line: PATTERN AREA. First match wins; `*` also matches `/`.
 # Areas appear in the table in the order they are first named. The first two rules set that
-# order without changing which area a path gets: no path matches both them and an earlier rule.
+# order without changing which area a path gets: no rule they now precede matches the same paths.
 go.mod  product
 dev/e2e/*  tests
 tests/fixtures/*  fixtures and tools
 tests/*  tests
 */tests/*  tests
-dev/e2e/*  tests
 *_test.go  tests
 *-test.py  tests
 *-test.sh  tests
