@@ -256,7 +256,11 @@ matching `.frame` files contain their production-encoded frames. Frames use
 compact JSON with sorted object keys, without a trailing newline. The illustrative
 exact digest is not a usable owner plan capability. Go's focused
 `TestYardRPCGoldenFrames` checks byte equality against the production codec.
-Client tests, such as Veranda's, consume these same published files. Fixtures use
+Client tests, such as Veranda's, consume these same published files. Schemas
+describe what the engine emits; some are closed (`additionalProperties: false`)
+for the owner's own checks. A client must not reject a response by validating it
+strictly against a schema, its own or a published one: later revisions add
+members, which clients ignore. Fixtures use
 only synthetic identities and paths. Schema/profile changes require an explicit
 compatible contract change or typed incompatibility; clients must not migrate
 unknown schemas themselves.
@@ -266,12 +270,16 @@ unknown schemas themselves.
 The manifest's `revision` identifies a contract snapshot; clients branch only on
 negotiated capabilities, never on `revision`. Revision 1 is the contract of
 Subyard 0.32.0 and revision 2 that of 0.33.0, whose manifest still reads
-`revision: 1`. Every change to this directory,
-README included, needs the next revision after the latest released one.
-Released revisions are frozen unchanged in
-[`../revisions`](../revisions): `rN/` holds the tree and `released.json` maps
-each published release to its revision and pins each revision's tree digest
-(SHA-256 of the sorted `sha256sum` listing).
+`revision: 1`. [`../revisions/revisions.json`](../revisions/revisions.json)
+pins the tree digest (SHA-256 of the sorted `sha256sum` listing) of every
+revision on its own line; a released revision also lists its releases and is
+frozen unchanged in `../revisions/rN/`. Only the latest revision may be
+unreleased. After any change to this directory, README included, run
+`python3 dev/rpc-contract-revision.py pin`: it pins the tree, opening the next
+revision when the current one is released, sets `since` of entries added after
+the latest released revision to the open revision and regenerates the Go
+vocabulary. Two concurrent contract changes therefore conflict on that line and
+the later one pins again.
 
 Changes are additive: retain existing wire names, meanings and identifiers.
 Vocabulary names are never removed, renamed or reused, and their entries are not
@@ -297,9 +305,20 @@ run in input order, so a pipelined negotiate+call uses the same capability set.
 Feature capabilities can additionally constrain method parameters (for example,
 exact plans and complete operation steps); method gates do not replace those guards.
 
-Run `make rpc-vocabulary` after editing the manifest. `make rpc-vocabulary-check`
-rejects stale generated files; contract tests compare schemas and documented methods.
-Each release publishes this directory as `subyard-VERSION-yard-rpc-v1.tar.gz`
-(top-level `yard-rpc-v1/`) with a `.sha256`. Clients regenerate their own
-vocabulary from that asset. After a release is published,
-`python3 dev/freeze-rpc-contract.py` freezes its contract from the release tag.
+Run `make rpc-vocabulary` after editing the manifest (`pin` runs it too).
+`make rpc-vocabulary-check` rejects stale generated files; contract tests compare
+schemas and documented methods. Each release publishes this directory as
+`subyard-VERSION-yard-rpc-v1.tar.gz` (top-level `yard-rpc-v1/`) with a `.sha256`.
+Clients regenerate their own vocabulary from that asset.
+
+After a release is published, `python3 dev/rpc-contract-revision.py freeze`
+records it on its revision's line and freezes that revision from the release
+tag. When the default branch changed the contract after the tag, the same
+command pins the changed tree as the next revision, moving `since` of the new
+entries and regenerating the Go vocabulary. Because the freeze rewrites the line
+that every contract change edits, a contract pull request based on the
+pre-freeze branch conflicts and must pin again; it cannot merge stale revision
+numbers. CI runs `python3 dev/rpc-contract-revision.py verify --fetch origin`,
+which compares every released revision and snapshot with the contract of each
+of its release tags and requires every published baseline since 0.32.0 to be
+frozen.

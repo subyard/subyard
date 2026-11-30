@@ -719,7 +719,8 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 			name := strings.TrimSuffix(filepath.Base(path), ".json")
 			if resultSchema, ok := rpcFixtureResultSchemas[name]; ok {
 				validate(t, resultSchema, schemaValue.(map[string]any)["result"])
-				if revision, ok := value.(map[string]any)["result"].(map[string]any)["contractRevision"]; name == "negotiate" && (!ok || revision != float64(rpc.ContractRevision)) {
+				// The illustrative golden keeps its revision; TestGeneratedVocabulary checks the live value.
+				if revision, ok := value.(map[string]any)["result"].(map[string]any)["contractRevision"].(float64); name == "negotiate" && (!ok || revision < 1 || revision > rpc.ContractRevision) {
 					t.Fatalf("negotiate golden contractRevision %v, vocabulary %d", revision, rpc.ContractRevision)
 				}
 			} else if strings.HasPrefix(name, "error-") {

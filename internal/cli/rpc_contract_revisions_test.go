@@ -24,12 +24,17 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
 
-// Released Yard RPC v1 contract revisions are frozen in api/yard-rpc/revisions/rN and pinned
-// by tree digest in released.json; dev/freeze-rpc-contract.py writes both from a release tag.
+// api/yard-rpc/revisions/revisions.json pins the tree digest of every Yard RPC v1 contract
+// revision, one line each; released revisions list their releases and are frozen in rN.
+// dev/rpc-contract-revision.py writes both; its verify command binds them to release tags in CI.
+type rpcContractRevision struct {
+	Releases []string `json:"releases"`
+	SHA256   string   `json:"sha256"`
+}
+
 type rpcContractManifest struct {
-	SchemaVersion int               `json:"schemaVersion"`
-	Releases      map[string]int    `json:"releases"`
-	Revisions     map[string]string `json:"revisions"`
+	SchemaVersion int                            `json:"schemaVersion"`
+	Revisions     map[string]rpcContractRevision `json:"revisions"`
 }
 
 type rpcVocabulary struct {
@@ -55,67 +60,83 @@ var rpcVocabularySections = []string{"capabilities", "methods", "errorCodes", "e
 // Revisions frozen before this gate existed keep the revision field they shipped with.
 var rpcShippedRevisionLabels = map[int]int{2: 1}
 
+const rpcPinCommand = "python3 dev/rpc-contract-revision.py pin"
+
 // rpcRevisionGate reports every independent refusal of the contract revision rules.
 func rpcRevisionGate(state rpcContractState) error {
 	var refusals []error
-	latest := len(state.Manifest.Revisions)
+	pinned := len(state.Manifest.Revisions)
 	if state.Manifest.SchemaVersion != 1 {
-		refusals = append(refusals, fmt.Errorf("released.json schemaVersion %d is not 1", state.Manifest.SchemaVersion))
-	}
-	for revision := 1; revision <= latest; revision++ {
-		pin, pinned := state.Manifest.Revisions[strconv.Itoa(revision)]
-		snapshot, frozen := state.Snapshots[revision]
-		switch {
-		case !pinned:
-			refusals = append(refusals, fmt.Errorf("released revisions must be numbered 1..%d; revision %d is missing", latest, revision))
-		case !frozen:
-			refusals = append(refusals, fmt.Errorf("released revision %d has no frozen snapshot r%d", revision, revision))
-		case snapshot.Digest != pin:
-			refusals = append(refusals, fmt.Errorf("released revision %d is immutable: snapshot r%d digest %s differs from pinned %s", revision, revision, snapshot.Digest, pin))
-		default:
-			if shipped, legacy := rpcShippedRevisionLabels[revision]; snapshot.Vocabulary.Revision != revision && (!legacy || snapshot.Vocabulary.Revision != shipped) {
-				refusals = append(refusals, fmt.Errorf("snapshot r%d declares revision %d", revision, snapshot.Vocabulary.Revision))
-			}
-			refusals = append(refusals, rpcVocabularyGrowth(snapshot.Vocabulary, state.Current.Vocabulary, revision)...)
-		}
-	}
-	for revision := range state.Snapshots {
-		if revision < 1 || revision > latest {
-			refusals = append(refusals, fmt.Errorf("snapshot r%d is not pinned in released.json", revision))
-		}
+		refusals = append(refusals, fmt.Errorf("revisions.json schemaVersion %d is not 1", state.Manifest.SchemaVersion))
 	}
 	type release struct {
 		version  semver.Version
 		revision int
 	}
 	var releases []release
-	for name, revision := range state.Manifest.Releases {
-		version, err := semver.Parse(name)
-		if err != nil || revision < 1 || revision > latest {
-			refusals = append(refusals, fmt.Errorf("release %s maps to unknown revision %d", name, revision))
+	for revision := 1; revision <= pinned; revision++ {
+		pin, ok := state.Manifest.Revisions[strconv.Itoa(revision)]
+		snapshot, frozen := state.Snapshots[revision]
+		switch {
+		case !ok:
+			refusals = append(refusals, fmt.Errorf("revisions.json must pin revisions 1..%d; revision %d is missing", pinned, revision))
 			continue
+		case len(pin.Releases) == 0:
+			if revision < pinned {
+				refusals = append(refusals, fmt.Errorf("revision %d is unreleased but not the latest pinned revision", revision))
+			}
+			if frozen {
+				refusals = append(refusals, fmt.Errorf("unreleased revision %d has a frozen snapshot r%d", revision, revision))
+			}
+			continue
+		case !frozen:
+			refusals = append(refusals, fmt.Errorf("released revision %d has no frozen snapshot r%d", revision, revision))
+		case snapshot.Digest != pin.SHA256:
+			refusals = append(refusals, fmt.Errorf("released revision %d is immutable: snapshot r%d differs from its pinned digest", revision, revision))
+		default:
+			if shipped, legacy := rpcShippedRevisionLabels[revision]; snapshot.Vocabulary.Revision != revision && (!legacy || snapshot.Vocabulary.Revision != shipped) {
+				refusals = append(refusals, fmt.Errorf("snapshot r%d declares revision %d", revision, snapshot.Vocabulary.Revision))
+			}
+			refusals = append(refusals, rpcVocabularyGrowth(snapshot.Vocabulary, state.Current.Vocabulary, revision)...)
 		}
-		releases = append(releases, release{version, revision})
+		for _, name := range pin.Releases {
+			version, err := semver.Parse(name)
+			if err != nil {
+				refusals = append(refusals, fmt.Errorf("revision %d lists invalid release %q", revision, name))
+				continue
+			}
+			releases = append(releases, release{version, revision})
+		}
 	}
-	slices.SortFunc(releases, func(left, right release) int { return left.version.Compare(right.version) })
+	for revision := range state.Snapshots {
+		if revision < 1 || revision > pinned {
+			refusals = append(refusals, fmt.Errorf("snapshot r%d is not pinned in revisions.json", revision))
+		}
+	}
+	slices.SortStableFunc(releases, func(left, right release) int { return left.version.Compare(right.version) })
 	for index := 1; index < len(releases); index++ {
-		if releases[index].revision < releases[index-1].revision {
-			refusals = append(refusals, fmt.Errorf("release %s maps to revision %d, older than release %s", releases[index].version, releases[index].revision, releases[index-1].version))
+		previous, next := releases[index-1], releases[index]
+		if previous.version.Equals(next.version) {
+			refusals = append(refusals, fmt.Errorf("release %s is listed by revisions %d and %d", next.version, previous.revision, next.revision))
+		} else if next.revision < previous.revision {
+			refusals = append(refusals, fmt.Errorf("release %s maps to revision %d, older than release %s", next.version, next.revision, previous.version))
 		}
 	}
-	if _, frozen := state.Manifest.Releases[state.Published]; !frozen {
-		refusals = append(refusals, fmt.Errorf("published release %s has no frozen Yard RPC contract; run python3 dev/freeze-rpc-contract.py from the repository root", state.Published))
+	if !slices.ContainsFunc(releases, func(item release) bool { return item.version.String() == state.Published }) {
+		refusals = append(refusals, fmt.Errorf("published release %s has no frozen Yard RPC contract; run python3 dev/rpc-contract-revision.py freeze", state.Published))
 	}
-	if latest > 0 {
-		want, change := latest, "equals"
-		if state.Current.Digest != state.Manifest.Revisions[strconv.Itoa(latest)] {
-			want, change = latest+1, "differs from"
+	if len(releases) == 0 {
+		refusals = append(refusals, errors.New("revisions.json lists no released revision"))
+	}
+	current := state.Current.Vocabulary.Revision
+	if pin, ok := state.Manifest.Revisions[strconv.Itoa(current)]; current != pinned || !ok {
+		refusals = append(refusals, fmt.Errorf("vocabulary.json revision %d is not the latest pinned revision %d; run %s", current, pinned, rpcPinCommand))
+	} else if state.Current.Digest != pin.SHA256 {
+		state := "pin"
+		if len(pin.Releases) > 0 {
+			state = "released contract"
 		}
-		if state.Current.Vocabulary.Revision != want {
-			refusals = append(refusals, fmt.Errorf("api/yard-rpc/v1 %s released revision %d; vocabulary.json revision must be %d, not %d", change, latest, want, state.Current.Vocabulary.Revision))
-		}
-	} else {
-		refusals = append(refusals, errors.New("released.json pins no revision"))
+		refusals = append(refusals, fmt.Errorf("api/yard-rpc/v1 differs from the %s of revision %d; run %s", state, current, rpcPinCommand))
 	}
 	return domain.CollectRefusals(refusals...)
 }
@@ -141,7 +162,7 @@ func rpcVocabularyGrowth(previous, current rpcVocabulary, revision int) []error 
 				}
 			}
 			for _, key := range keys {
-				if key != "deprecated" && !reflect.DeepEqual(before[key], after[key]) {
+				if (key != "deprecated" || section != "capabilities") && !reflect.DeepEqual(before[key], after[key]) {
 					refusals = append(refusals, fmt.Errorf("%s %s: %s %v of revision %d changed to %v", section, name, key, before[key], revision, after[key]))
 				}
 			}
@@ -158,8 +179,13 @@ func rpcVocabularyGrowth(previous, current rpcVocabulary, revision int) []error 
 			if _, existed := previous.Sections[section][name]; existed {
 				continue
 			}
-			if since, ok := entry["since"].(float64); !ok || since <= float64(revision) {
-				refusals = append(refusals, fmt.Errorf("%s %s is new after revision %d but declares since %v", section, name, revision, entry["since"]))
+			// Methods carry no since; their capability does.
+			if section == "methods" {
+				if capability, _ := entry["capability"].(string); current.Sections["capabilities"][capability] == nil {
+					refusals = append(refusals, fmt.Errorf("methods %s binds undeclared capability %v", name, entry["capability"]))
+				}
+			} else if since, ok := entry["since"].(float64); !ok || since <= float64(revision) {
+				refusals = append(refusals, fmt.Errorf("%s %s is new after revision %d but declares since %v; run %s", section, name, revision, entry["since"], rpcPinCommand))
 			}
 		}
 	}
@@ -170,7 +196,7 @@ func TestYardRPCContractRevisions(t *testing.T) {
 	root := repositoryRoot(t)
 	revisions := filepath.Join(root, "api/yard-rpc/revisions")
 	var state rpcContractState
-	readRPCJSON(t, filepath.Join(revisions, "released.json"), &state.Manifest)
+	readRPCJSON(t, filepath.Join(revisions, "revisions.json"), &state.Manifest)
 	state.Current = readRPCSnapshot(t, filepath.Join(root, "api/yard-rpc/v1"))
 	state.Snapshots = map[int]rpcContractSnapshot{}
 	entries, err := os.ReadDir(revisions)
@@ -180,7 +206,7 @@ func TestYardRPCContractRevisions(t *testing.T) {
 	for _, entry := range entries {
 		match := regexp.MustCompile(`^r([1-9][0-9]*)$`).FindStringSubmatch(entry.Name())
 		switch {
-		case entry.Name() == "released.json" && entry.Type().IsRegular():
+		case entry.Name() == "revisions.json" && entry.Type().IsRegular():
 		case match != nil && entry.IsDir():
 			revision, _ := strconv.Atoi(match[1])
 			state.Snapshots[revision] = readRPCSnapshot(t, filepath.Join(revisions, entry.Name()))
@@ -194,8 +220,12 @@ func TestYardRPCContractRevisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	latest := semver.Version{}
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		if version, err := semver.Parse(strings.Fields(line)[0]); err != nil {
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if version, err := semver.Parse(fields[0]); err != nil {
 			t.Fatal(err)
 		} else if version.GT(latest) {
 			latest = version
@@ -222,8 +252,28 @@ func rpcSchemaCompatibility(t *testing.T, released, current string, revision int
 		t.Fatal(err)
 	}
 	for _, name := range names {
-		if _, err := os.Stat(filepath.Join(current, filepath.Base(name))); err != nil {
-			refusals = append(refusals, fmt.Errorf("%s of revision %d was removed", filepath.Base(name), revision))
+		base := filepath.Base(name)
+		if _, err := os.Stat(filepath.Join(current, base)); err != nil {
+			refusals = append(refusals, fmt.Errorf("%s of revision %d was removed", base, revision))
+			continue
+		}
+		// Optional members are not in every fixture, so compare declared payload property names
+		// too. The vocabulary manifest's own schema is covered by rpcVocabularyGrowth.
+		if base == "vocabulary.schema.json" {
+			continue
+		}
+		after := rpcSchemaProperties(t, filepath.Join(current, base))
+		for pointer, properties := range rpcSchemaProperties(t, name) {
+			var missing []string
+			for _, property := range properties {
+				if !slices.Contains(after[pointer], property) {
+					missing = append(missing, property)
+				}
+			}
+			if len(missing) > 0 {
+				slices.Sort(missing)
+				refusals = append(refusals, fmt.Errorf("%s#%s: properties %s of revision %d were removed or renamed", base, pointer, strings.Join(missing, ", "), revision))
+			}
 		}
 	}
 	check := func(direction string, fixtures, schemas string, compiler *jsonschema.Compiler, strip bool) {
@@ -258,6 +308,32 @@ func rpcSchemaCompatibility(t *testing.T, released, current string, revision int
 	check("released", released, current, currentSchemas, false)
 	check("current", current, released, oldSchemas, true)
 	return refusals
+}
+
+// rpcSchemaProperties maps each schema location that declares properties to their names.
+func rpcSchemaProperties(t *testing.T, path string) map[string][]string {
+	t.Helper()
+	var document any
+	readRPCJSON(t, path, &document)
+	found := map[string][]string{}
+	var walk func(node any, pointer string)
+	walk = func(node any, pointer string) {
+		switch value := node.(type) {
+		case map[string]any:
+			if properties, ok := value["properties"].(map[string]any); ok {
+				found[pointer] = slices.Collect(maps.Keys(properties))
+			}
+			for key, child := range value {
+				walk(child, pointer+"/"+key)
+			}
+		case []any:
+			for index, child := range value {
+				walk(child, pointer+"/"+strconv.Itoa(index))
+			}
+		}
+	}
+	walk(document, "")
+	return found
 }
 
 // withoutUnknownRPCFields drops the members a closed schema reports as additional, so a
@@ -343,7 +419,7 @@ func readRPCSnapshot(t *testing.T, directory string) rpcContractSnapshot {
 		}
 		return filepath.ToSlash(name)
 	}
-	// Byte order, like LC_ALL=C sort of a sha256sum listing in dev/freeze-rpc-contract.py.
+	// Byte order, like LC_ALL=C sort of a sha256sum listing in dev/rpc-contract-revision.py.
 	slices.SortFunc(paths, func(left, right string) int { return strings.Compare(relative(left), relative(right)) })
 	for _, path := range paths {
 		content, err := os.ReadFile(path)
@@ -406,9 +482,12 @@ func TestYardRPCRevisionGateRefusals(t *testing.T) {
 			"events":       {"snapshot.ready": {"since": float64(1)}},
 		}}
 	}
+	// Revision 1 is released as 1.0.0 and current; revision 2 is pinned but unreleased.
 	released := func() rpcContractState {
 		return rpcContractState{
-			Manifest: rpcContractManifest{SchemaVersion: 1, Releases: map[string]int{"1.0.0": 1}, Revisions: map[string]string{"1": "one"}},
+			Manifest: rpcContractManifest{SchemaVersion: 1, Revisions: map[string]rpcContractRevision{
+				"1": {Releases: []string{"1.0.0"}, SHA256: "one"},
+			}},
 			Snapshots: map[int]rpcContractSnapshot{1: {Digest: "one", Vocabulary: vocabulary(1, map[string]map[string]any{
 				"ping": {"since": float64(1), "sessions": []any{"workspace"}},
 			})}},
@@ -418,56 +497,79 @@ func TestYardRPCRevisionGateRefusals(t *testing.T) {
 			Published: "1.0.0",
 		}
 	}
+	open := func() rpcContractState {
+		state := released()
+		state.Manifest.Revisions["2"] = rpcContractRevision{SHA256: "two"}
+		state.Current.Digest, state.Current.Vocabulary.Revision = "two", 2
+		return state
+	}
 	if err := rpcRevisionGate(released()); err != nil {
 		t.Fatalf("unchanged contract refused: %v", err)
 	}
-	changed := released()
-	changed.Current.Digest = "two"
-	changed.Current.Vocabulary.Revision = 2
-	changed.Current.Vocabulary.Sections["capabilities"]["ping"]["deprecated"] = float64(2)
-	changed.Current.Vocabulary.Sections["capabilities"]["ping-v2"] = map[string]any{"since": float64(2), "deprecated": nil}
-	if err := rpcRevisionGate(changed); err != nil {
+	additive := open()
+	sections := additive.Current.Vocabulary.Sections
+	sections["capabilities"]["ping"]["deprecated"] = float64(2)
+	sections["capabilities"]["ping-v2"] = map[string]any{"since": float64(2), "deprecated": nil}
+	sections["methods"]["system.describe"] = map[string]any{"capability": "ping-v2"}
+	sections["errorCodes"]["busy"] = map[string]any{"since": float64(2)}
+	if err := rpcRevisionGate(additive); err != nil {
 		t.Fatalf("additive revision refused: %v", err)
 	}
 	for _, test := range []struct {
 		name   string
+		state  func() rpcContractState
 		mutate func(*rpcContractState)
 		want   []string
 	}{
-		{"unbumped change", func(state *rpcContractState) { state.Current.Digest = "two" },
-			[]string{"differs from released revision 1; vocabulary.json revision must be 2, not 1"}},
-		{"bump without change", func(state *rpcContractState) { state.Current.Vocabulary.Revision = 2 },
-			[]string{"equals released revision 1; vocabulary.json revision must be 1, not 2"}},
-		{"mutated snapshot", func(state *rpcContractState) {
+		{"released contract changed without a new revision", released, func(state *rpcContractState) { state.Current.Digest = "two" },
+			[]string{"api/yard-rpc/v1 differs from the released contract of revision 1; run " + rpcPinCommand}},
+		{"open revision not repinned", open, func(state *rpcContractState) { state.Current.Digest = "three" },
+			[]string{"api/yard-rpc/v1 differs from the pin of revision 2"}},
+		{"revision without a pin", released, func(state *rpcContractState) { state.Current.Vocabulary.Revision = 2 },
+			[]string{"vocabulary.json revision 2 is not the latest pinned revision 1"}},
+		{"released pin and snapshot rewritten", released, func(state *rpcContractState) {
 			state.Snapshots[1] = rpcContractSnapshot{Digest: "edited", Vocabulary: state.Snapshots[1].Vocabulary}
-		},
-			[]string{"released revision 1 is immutable"}},
-		{"unpinned snapshot", func(state *rpcContractState) { state.Snapshots[2] = state.Snapshots[1] },
-			[]string{"snapshot r2 is not pinned"}},
-		{"stale freeze", func(state *rpcContractState) { state.Published = "1.1.0" },
+		}, []string{"released revision 1 is immutable: snapshot r1 differs from its pinned digest"}},
+		{"unpinned and unreleased snapshots", open, func(state *rpcContractState) {
+			state.Snapshots[2], state.Snapshots[3] = state.Snapshots[1], state.Snapshots[1]
+		}, []string{"unreleased revision 2 has a frozen snapshot r2", "snapshot r3 is not pinned in revisions.json"}},
+		{"release moved to an older revision", open, func(state *rpcContractState) {
+			state.Manifest.Revisions["1"] = rpcContractRevision{Releases: []string{"1.0.0", "1.2.0"}, SHA256: "one"}
+			state.Manifest.Revisions["2"] = rpcContractRevision{Releases: []string{"1.0.0", "1.1.0"}, SHA256: "two"}
+			state.Snapshots[2] = rpcContractSnapshot{Digest: "two", Vocabulary: state.Current.Vocabulary}
+		}, []string{"release 1.0.0 is listed by revisions 1 and 2", "release 1.2.0 maps to revision 1, older than release 1.1.0"}},
+		{"stale freeze", released, func(state *rpcContractState) { state.Published = "1.1.0" },
 			[]string{"published release 1.1.0 has no frozen Yard RPC contract"}},
 		// Independent refusals are all reported, not only the first.
-		{"removed, rewritten and reused", func(state *rpcContractState) {
-			state.Current.Digest = "two"
+		{"removed and rewritten", open, func(state *rpcContractState) {
 			sections := state.Current.Vocabulary.Sections
 			delete(sections["methods"], "system.ping")
 			sections["errorCodes"]["internal"]["since"] = float64(2)
 			sections["events"]["snapshot.ready"]["group"] = "other"
+			sections["events"]["snapshot.ready"]["deprecated"] = float64(2)
 			sections["capabilities"]["ping"]["sessions"] = []any{"owner-services"}
 			sections["capabilities"]["ping"]["deprecated"] = float64(1)
 			sections["capabilities"]["fresh"] = map[string]any{"since": float64(1)}
+			sections["methods"]["system.fresh"] = map[string]any{"capability": "missing"}
 		}, []string{
 			"methods system.ping of revision 1 was removed or renamed",
 			"errorCodes internal: since 1 of revision 1 changed to 2",
 			"events snapshot.ready: group <nil> of revision 1 changed to other",
+			"events snapshot.ready: deprecated <nil> of revision 1 changed to 2",
 			"capabilities ping: sessions [workspace] of revision 1 changed to [owner-services]",
 			"capabilities ping: deprecated 1 must be a revision after released revision 1",
 			"capabilities fresh is new after revision 1 but declares since 1",
-			"vocabulary.json revision must be 2, not 1",
+			"methods system.fresh binds undeclared capability missing",
 		}},
+		// A name cannot come back with another meaning: re-adding it rewrites the released entry.
+		{"name reused", open, func(state *rpcContractState) {
+			sections := state.Current.Vocabulary.Sections
+			sections["methods"]["system.ping"] = map[string]any{"capability": "ping-v2"}
+			sections["capabilities"]["ping-v2"] = map[string]any{"since": float64(2), "deprecated": nil}
+		}, []string{"methods system.ping: capability ping of revision 1 changed to ping-v2"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			state := released()
+			state := test.state()
 			test.mutate(&state)
 			err := rpcRevisionGate(state)
 			if err == nil {
@@ -478,15 +580,21 @@ func TestYardRPCRevisionGateRefusals(t *testing.T) {
 					t.Errorf("missing refusal %q in:\n%v", want, err)
 				}
 			}
+			if strings.Contains(err.Error(), "edited") {
+				t.Error("refusal printed a computed digest")
+			}
 		})
 	}
 	// A deprecation, once released, is never rewritten.
-	state := changed
-	state.Manifest.Revisions["2"], state.Manifest.Releases["1.1.0"], state.Published = "two", 2, "1.1.0"
-	state.Snapshots[2] = state.Current
+	state := additive
+	state.Manifest.Revisions["2"] = rpcContractRevision{Releases: []string{"1.1.0"}, SHA256: "two"}
+	state.Manifest.Revisions["3"] = rpcContractRevision{SHA256: "three"}
+	state.Snapshots[2], state.Published = additive.Current, "1.1.0"
 	state.Current = rpcContractSnapshot{Digest: "three", Vocabulary: vocabulary(3, map[string]map[string]any{
 		"ping": {"since": float64(1), "sessions": []any{"workspace"}, "deprecated": nil}, "ping-v2": {"since": float64(2), "deprecated": nil},
 	})}
+	state.Current.Vocabulary.Sections["methods"]["system.describe"] = map[string]any{"capability": "ping-v2"}
+	state.Current.Vocabulary.Sections["errorCodes"]["busy"] = map[string]any{"since": float64(2)}
 	if err := rpcRevisionGate(state); err == nil || !strings.Contains(err.Error(), "capabilities ping: deprecated 2 of revision 2 changed to <nil>") {
 		t.Fatalf("rewritten deprecation: %v", err)
 	}
