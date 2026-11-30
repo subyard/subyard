@@ -1,20 +1,20 @@
 ---
-title: Architecture of the CLI, control plane and Subyard Veranda
+title: Architecture of the CLI and control plane
 status: architecture and design constraints
-updated: 2026-10-11
+updated: 2026-11-29
 note: >
   Current architectural boundaries and accepted design constraints. The implementation guide
-  describes shipped interfaces; Veranda requirements do not claim that future GUI features are shipped.
+  describes shipped interfaces.
 ---
 
-# Architecture of the CLI, control plane and Subyard Veranda
+# Architecture of the CLI and control plane
 
 This reference explains current system boundaries and the decisions that constrain further work.
 [Control-plane implementation](../control-plane.md) describes the current components and implemented
 interfaces. The production CLI/control plane is a Go engine with narrow Bash physical adapters.
-Veranda's native client provides local/SSH RPC, trust storage and session contracts. GTK4 through
-gtk4-rs is the selected UI; the GUI and cross-platform delivery remain
-accepted design constraints, not claims of a shipped desktop application.
+Veranda, the native desktop client, lives in [subyard/veranda](https://github.com/subyard/veranda),
+is versioned and released separately and is tested against published Subyard releases. Subyard keeps
+the Yard RPC contract [`api/yard-rpc/v1`](../../api/yard-rpc/v1/README.md) and its server.
 
 The runtime layers `L0 host → L1 yard → optional L2 project-env → nested test runtime` and profiles as
 an orthogonal axis remain unchanged. A profile describes toolchains, caches, environment and devices
@@ -28,19 +28,18 @@ across L1 and/or L2; it is not another runtime layer. See [Workflows](../workflo
   **Veranda - Nice view into every yard.**
 - Go owns the Linux owner-side engine, CLI/control plane and official Incus client. Bash owns
   bounded platform integration and safety guards for host/Incus/network/storage/systemd and profile
-  hooks. Rust supplies Veranda's native client and GTK4 presentation through gtk4-rs.
-  Tauri/WebKitGTK is excluded because of its unacceptable idle memory footprint.
+  hooks.
 - Veranda uses versioned Yard RPC. It duplicates neither owner domain logic nor Incus access.
 - Each operation has exactly one production implementation path. A compatibility shim may redirect
   a call but owns no business logic.
-- The accepted delivery contract places Yard and Veranda in one public monorepo under one product
-  tag `vMAJOR.MINOR.PATCH`, with separately installable artifacts. The core installer and `yard update`
-  remain CLI/engine-only; Veranda is delivered separately.
-- The accepted compatibility policy supports Veranda with the engine release line it ships with and
-  the previous one, the [engine window](decisions-and-glossary.md#veranda-engine-window).
-  Yard RPC versions and capabilities form an independent wire contract for typed negotiation,
-  feature gating and actionable incompatibility diagnostics, without promising a wider
-  cross-version compatibility matrix.
+- Veranda lives in [subyard/veranda](https://github.com/subyard/veranda) with its own version,
+  releases and CI, which tests it against published Subyard releases. This repository keeps the
+  Yard RPC contract `api/yard-rpc/v1` and its server. The core installer and `yard update` remain
+  CLI/engine-only.
+- [Client compatibility](decisions-and-glossary.md#veranda-engine-window) is by API: the negotiated
+  protocol range is hard admission and capabilities are the runtime gate. Yard RPC versions and
+  capabilities form an independent wire contract for typed negotiation, feature gating and
+  actionable incompatibility diagnostics.
 
 The shared `Orchestrator` owns policy/confirmation, and core CLI/RPC commands share preparation in
 [`internal/cli/prepared_command.go`](../../internal/cli/prepared_command.go). Exact owner plans bind
@@ -55,8 +54,8 @@ evaluation implementation.
 
 ## 2. System topology
 
-The owner engine and CLI use the topology below. Veranda's local fleet is implemented; its remote
-and Windows/macOS paths are accepted design constraints.
+The owner engine and its clients use the topology below; Veranda's local, remote and
+Windows/macOS paths are described in its own repository.
 
 ```text
 Linux
@@ -68,10 +67,10 @@ Windows/macOS                                 │    ├─ Incus Go client → 
   Veranda ── SSH stdio ──────────────────────┘    └─ structured runner → Bash adapters
 ```
 
-- The Linux CLI can use the local engine or select a remote owner-host. Veranda must use the same
-  owner-side boundary for its planned remote mode.
-- Planned Windows/macOS Veranda clients are remote-only by default: first run offers SSH to a Linux
-  owner-host. They require no local Incus, Go engine or privileged helper.
+- The Linux CLI can use the local engine or select a remote owner-host. Clients use the same
+  owner-side boundary for remote access.
+- Windows/macOS clients are designed to be remote-only: they reach a Linux owner-host over SSH and require no
+  local Incus, Go engine or privileged helper.
 - Local and remote use the same RPC contract; only the transport differs.
 - The engine has neither a public TCP API nor a mandatory persistent daemon.
 
@@ -128,8 +127,7 @@ OwnerHost (L0)
 |---|---|---|---|
 | CLI/control plane | Go | command registry, config/context, state/transactions, cross-yard routing, operation identity/audit, Incus operations/events, credential metadata/revision/trust/assignment/sync decisions, RPC | host-specific implementation details, profile process identity and secret payload |
 | System/safety adapters | Bash | fresh-host bootstrap, bounded host `check/plan/apply/verify` mechanics, Incus/storage/network/UFW, mounts/idmap, systemd, destructive guards/rollback, pinned credential tools, protected crypto/materialization, profile/consumer hooks | command registry, cross-yard/credential business policy, RPC |
-| Veranda native client | Rust | app lifecycle, capabilities, local/SSH transport, app-local connection/trust store and consent, credential references, typed presentation boundary | Incus, owner state/plans/mutations, ledger payload |
-| Veranda native UI | Rust/gtk4-rs | presentation, navigation, client state machine, progress/diagnostics | domain validation and authoritative operation result |
+| Veranda (separate repository) | Rust/gtk4-rs | desktop client over Yard RPC: local/SSH transport, app-local connection/trust store, presentation | Incus, owner state/plans/mutations, domain validation, ledger payload |
 | In-yard desired state | Go-owned reconcile + Bash/component hooks | packages/users/files/services in an already created L1 | host/Incus/control plane |
 
 In-yard provisioning uses Go-owned reconciliation with Bash/component hooks, rather than an
@@ -309,158 +307,41 @@ Physical acceptance should reuse the yard-safe conformance expectations rather t
 orchestration. Use the [VM guide](../test-vms.md) and [real-host acceptance guide](../real-host-acceptance.md)
 for current ownership, execution and release requirements.
 
-## 7. Veranda architecture
+## 7. Yard RPC clients
 
-The current candidate provides local and pinned SSH fleet views, app-local connection trust,
-typed owner operations and native session launches. The following constraints govern the
-implementation; platform, reliability and resource acceptance remain pending.
-See [Veranda](../veranda/README.md) for the implemented scope and verification limits.
+Veranda and other clients live outside this repository; see
+[subyard/veranda](https://github.com/subyard/veranda) for the desktop client's architecture,
+resource budgets and delivery. The engine side of the boundary is fixed here:
 
-```text
-public Subyard monorepo
-  ├─ cmd/yard + internal/             Go engine/CLI and RPC contracts
-  └─ veranda/
-       ├─ GTK4 UI through gtk4-rs (implementation and qualification in progress)
-       └─ typed presentation calls → native Rust client
-            ├─ local child: yard rpc --stdio
-            └─ SSH session: yard rpc --stdio on owner-host
-```
-
-- The UI has no arbitrary shell/file access; the native client exposes only typed, bounded actions.
-- The Rust shell contains no owner domain rules and does not parse human CLI output.
-- On every OS, connection/trust metadata lives in one Veranda app-local store in a private app-data
-  directory. The native shell owns versioned records keyed by authoritative HostID, destinations,
-  credential references and pinned public host keys; CLI controller registrations have separate
-  authority. The GUI neither writes the CLI store nor registers desktop connections on remote owners.
-- Private keys/passphrases/tokens are not copied into app state/UI/logs. Authentication uses the
-  system SSH agent or key/keychain references. The store has bounded typed IPC, private
-  permissions/ACLs, atomic updates and a captured-baseline stale guard. Native read-only assessment,
-  consent, commit and verify follow the common confirmation policy; first-use host keys are explicitly
-  accepted before a trusted RPC session, and replacement requires separate repair consent. Owner
-  exact plans serve domain mutations.
-- The UI explicitly distinguishes `connecting`, `connected`, `reconnecting`, `stale`, `incompatible`
-  and `disconnected`. Losing a connection is not an operation's final result.
-- Owner-mutating UI shows the server-side plan and confirms the exact operation payload; authoritative
-  validation and results remain with the engine.
-- Event bursts are coalesced/batched, I/O does not block the UI thread, and subscriptions close with
-  their view/session.
-- The first `Profiles` version uses current shipped profiles and Subyard owner-side
-  selection/provision semantics; a future declarative component registry is not a dependency.
-  The optional `profile.json` contract has `schema_version: 1`; existing profiles without a descriptor
-  and resource-only profiles also appear in the narrow typed RPC projection. Veranda does not read
-  package paths, run hooks or create its own registry/allowlist.
-- A checkbox changes only selection through an owner exact plan. Deselecting does not uninstall;
-  provisioning/reconcile remains a separate explicit owner-side operation under the current contract.
-  `Applied` comes only from an actual owner check, not selection. A missing or inapplicable check
-  gives `Unavailable`/`Not applicable`; a stopped yard is not started just to read its state.
-- An engine outside the [Veranda engine window](decisions-and-glossary.md#veranda-engine-window),
-  incompatible RPC/profile schemas or missing required capabilities cause `incompatible` before
-  the corresponding mutations. The UI reports Veranda/Subyard versions and says which side to
-  update. There is no automatic conversion or fallback through human CLI output.
-- The Go engine and Rust client do not import each other's implementation types. The
-  [versioned RPC contract](../control-plane.md#rpc) defines the engine/client boundary. Contract
-  changes require conformance coverage for the engine and client, with separate typed presentation
-  coverage at the native UI boundary. No shared runtime/library is introduced between the
-  engine and Veranda.
+- Clients use only the [versioned RPC contract](../control-plane.md#rpc) published in
+  [`api/yard-rpc/v1`](../../api/yard-rpc/v1/README.md). They contain no owner domain rules, do not
+  parse human CLI output and get no direct Incus or host shell access.
+- Owner-mutating clients show the server-side plan and confirm the exact operation payload;
+  authoritative validation and results remain with the engine.
+- The profile projection uses current shipped profiles and owner-side selection/provision semantics.
+  Selection changes only through an owner exact plan; `Applied` comes only from an actual owner check.
+- Incompatible RPC/profile schemas or missing required capabilities are refused before the
+  corresponding mutations, with actionable diagnostics. There is no automatic conversion or fallback
+  through human CLI output.
+- The Go engine does not import client implementation types, and no shared runtime/library is
+  introduced between the engine and a client. Contract changes require engine conformance coverage
+  (`TestYardRPCGoldenFrames` and the schema checks).
 
 ## 8. Performance, reliability and delivery
 
-<a id="veranda-resource-budgets"></a>
+### 8.1. Reliability and delivery
 
-### 8.1. Veranda resource requirements (2026-10-05)
-
-The requirements and methodology were accepted on 2026-10-05. Minimizing resource use takes priority.
-Targets guide optimization; limits are release acceptance requirements. These are chosen requirements,
-not results of an already completed benchmark. Spare budget does not justify extra processes,
-polling, caches or dependencies.
-Tauri/WebKitGTK was rejected on 2026-10-09 after historical idle measurements of roughly
-500–600 MiB RSS. Its temporary 640 MiB software-rendering exception is revoked. Native UI
-candidates must meet the limits below; [historical measurements](../veranda/webview-memory-reference.md)
-remain available for comparison, without further WebView acceptance or optimization work.
-
-The 2026-10-10 [matched native comparison](../veranda/native-framework-comparison.md) recorded
-62.48 MiB desktop RSS for the patched Slint prototype, 76.72 MiB for GTK4 and 86.93 MiB for
-Qt Widgets. Framework research is complete; GTK4 through gtk4-rs was selected on 2026-10-11.
-The measured GTK frontend used C and a Rust bridge, so its 10-yard/100-project result is historical
-selection evidence, not a gtk4-rs measurement or a substitute for the final application limits below.
-
-| Metric | Target | Limit |
-| --- | --- | --- |
-| Cold process start to first controllable fleet/error screen, p95 | ≤ 1 s | ≤ 2 s |
-| Idle RAM, summed RSS of app-owned processes | ≤ 128 MiB | ≤ 256 MiB |
-| Peak RAM during refresh/switch/event burst | ≤ 256 MiB | ≤ 384 MiB |
-| Idle CPU, summed across processes, average over 120 s | ≤ 0.1% of one logical CPU | ≤ 0.5% of one logical CPU |
-| Compressed GUI artifact / installed app payload | ≤ 20 / 40 MiB | ≤ 40 / 80 MiB |
-| Switch of an already loaded host/yard to paint, p95 | ≤ 50 ms | ≤ 100 ms |
-| Local snapshot request → paint, p95 | ≤ 500 ms | ≤ 1 s |
-| Received RPC event → paint, p95 | ≤ 50 ms | ≤ 150 ms |
-| Remote reconnect after network restoration to fresh fleet, p95 | ≤ 2 s | ≤ 5 s |
-| Retained RSS growth after 20 measured connect/disconnect cycles | ≤ 5 MiB | ≤ 10 MiB |
-
-Methodology for the first Linux release check:
-
-- Baseline: Debian 13 amd64, 4 logical CPUs, 8 GiB RAM, SSD, graphical Wayland session at
-  1920×1080 and 60 Hz. Record the actual CPU/GPU, kernel, compositor, UI toolkit and rendering backend
-  for comparability; debug/dev servers are excluded. Windows/macOS repeat the requirements in their
-  release lanes with recorded OS/toolkit versions.
-- Ordinary workload: one owner, 20 yards and 200 project names. Stress: 5 owners, 100 yards,
-  1000 project names and a burst of 100 events/s for 10 s. External terminals/editors, Incus and
-  guest workloads are outside the app resource budget.
-- RSS and CPU include the Rust shell, all app-owned helper/SSH processes and the local
-  `yard rpc` child. Sum RSS explicitly without subtracting shared pages; Linux PSS may be reported
-  separately. Measure idle after 30 s of quiescence with the window open and no input/events/network
-  traffic; the app must not repaint continuously. Measure peaks under ordinary and stress workloads.
-- Cold process start means a new app session with no surviving children, with a warm OS file cache;
-  record p95 over 30 launches. Measure the first launch with a cold OS cache separately. An available,
-  prepared local owner must provide a useful fleet within the same startup limit; an error screen
-  does not substitute for a successful fleet on a healthy owner.
-- UI/event timings start on the client. Local snapshot timing includes the engine round trip; report
-  remote snapshot total time and RTT separately, while processing an already received response
-  obeys the UI latency budget. Reconnect includes backoff, SSH, negotiation and snapshot with
-  RTT ≤ 50 ms, a pinned host key and an available SSH agent; manual credential entry is outside the gate.
-- As clarified on 2026-10-07, routine cycle checks use 20 measured connect/disconnect cycles after
-  warmup. Compare median idle RSS of the first and last 10 cycles with the same workload and
-  quiescence. This shorter check has less sensitivity to slow accumulation than 100 cycles;
-  record the actual cycle count and do not reinterpret earlier results. Extend to 100 only for
-  observed growth, noisy or ambiguous retention, or a specific recovery regression requiring
-  longer exposure. Orphan processes, open sessions/subscriptions and unbounded queues are
-  forbidden regardless of RSS. App-owned engine/SSH children terminate when the app exits.
-- Package budgets include assets and bundled helpers; the CLI/engine ships separately. System
-  WebViews and other OS prerequisites are outside the GUI artifact, but report their additional
-  download/disk cost on a clean machine separately. Typed replay fixtures prove only client resource
-  use/latency; real local/SSH sessions require separate checks.
-
-### 8.2. Reliability and delivery
-
-The engine delivery boundaries are current; combined Veranda release and platform packaging below
-are accepted requirements for the GUI release.
-
-- GUI development and targeted local/SSH checks can proceed independently of unrelated acceptance
-  work. Affected features need their own fixes and acceptance before release. Required full, artifact
-  and profile release checks remain; targeted GUI evidence does not replace them.
-- The engine retains a separate delivery baseline; check Veranda against the requirements above
-  before optimization and on the final release candidate.
 - No permanent polling or background process without a demonstrated need.
-- Veranda's accepted first release target is Linux local + remote. Planned Windows/macOS clients
-  use the same remote-only RPC flow; platform packaging/signing/notarization does not change domain
-  architecture.
-- One `vMAJOR.MINOR.PATCH` tag publishes existing self-contained Yard runtime artifacts and separate
-  Veranda platform packages. A release is ready only after every declared artifact is built and
-  verified; platform signing jobs use isolated protected environments, without requiring a separate
-  repository or release cadence.
+- One `vMAJOR.MINOR.PATCH` tag publishes the self-contained Yard runtime artifacts. Veranda is
+  released from its own repository with its own version.
 - `subyard-install.sh` and `yard update` retain their CLI/engine-only contract. Veranda installs and
-  updates separately; a common release provides matched versions rather than a transactional update
-  across desktops and remote Linux owner-hosts.
-- A Veranda release supports its own engine line and the previous one, the
-  [engine window](decisions-and-glossary.md#veranda-engine-window). RPC protocol versions change
-  independently of product SemVer; capabilities extend the additive surface. A missing required
-  capability or an engine outside the window makes the UI `incompatible` with precise update
-  instructions.
+  updates separately.
+- RPC protocol versions change independently of product SemVer; capabilities extend the additive
+  surface. A client refuses an engine outside its protocol range or without a required capability
+  (see [client compatibility](decisions-and-glossary.md#veranda-engine-window)).
 - Current RPC v1 remains `min=1,max=1`; there is no requirement to implement a multi-version RPC
-  server in advance or promise N-1/N+1 wire-protocol compatibility. Decide whether a transitional
-  v1+v2 release is needed at the first actual breaking wire change. Until then, release GUI
-  acceptance covers the same-version pair, the out-of-window refusal and diagnostics; host-free
-  tests cover the previous engine line and the newer-engine refusal.
+  server in advance. Decide whether a transitional v1+v2 release is needed at the first actual
+  breaking wire change.
 - Update/rollback support explicit config/state migration. Rollback means the previous release,
   not two production implementations in one version.
 
@@ -479,12 +360,12 @@ legacy compatibility and recovery cases; the
 A persistent Yard daemon is not required by the current architecture. Introduce one only after a
 separate decision establishes at least one of these scenarios:
 
-- notifications while Veranda is closed;
+- notifications while no client is connected;
 - schedules;
 - operations that must survive all clients disconnecting;
 - a shared queue/lease for multiple clients.
 
-Even then, `yardd` implements the same versioned Yard RPC and gives Veranda no direct Incus or host
+Even then, `yardd` implements the same versioned Yard RPC and gives clients no direct Incus or host
 shell access.
 
 This gate concerns Yard engine operations. A long agent turn on provisioned `opencode serve`,
@@ -496,7 +377,7 @@ approval. Reconnection returns to the same session and shows accumulated results
 explicit cancellation remains separate. This initial disconnect contract assumes that the agent
 server, yard and owner-host keep running; it does not promise restart-safe execution or failover.
 Agent transcripts, turns, questions and approvals remain with the agent server/client rather than
-being added to Yard RPC or Veranda. For SSH access guidance, see
+being added to Yard RPC or its clients. For SSH access guidance, see
 [SSH agent transport](../ssh-agent.md).
 
 ## 10. Related documents

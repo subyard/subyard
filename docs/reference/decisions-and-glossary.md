@@ -889,60 +889,27 @@ dependency integrity and licensing. YAML convenience alone is insufficient.
 
 <a id="veranda-direction"></a>
 
-## Veranda: accepted direction
+## Veranda: separate client repository
 
-Veranda retains a native Rust client for local and pinned SSH fleet views, connection/trust
-management and typed owner operations over versioned Yard RPC. Tauri/WebKitGTK is excluded:
-roughly 500–600 MiB idle RSS is unacceptable, and its temporary 640 MiB exception is revoked.
-Historical [memory measurements](../veranda/webview-memory-reference.md) remain for comparison.
-GTK4 through **gtk4-rs** was selected on 2026-10-11; framework research and comparative
-measurements are complete. The [historical matched comparison](../veranda/native-framework-comparison.md)
-recorded 62.48 MiB summed desktop RSS for Slint, 76.72 MiB for GTK4 and 86.93 MiB for Qt Widgets,
-with the real Rust/Go backend and 10 yards/100 projects. GTK used a C frontend and Rust bridge;
-the shipped gtk4-rs UI needs its own application acceptance. Slint required four pinned correctness
-forks, while the measured GTK/Qt libraries were unpatched. Full UI, startup, resource,
-keyboard, accessibility and session acceptance precedes delivery. Replacing the UI does not
-require a Go/RPC rewrite. Platform, reliability and resource acceptance remain pending;
-Windows/macOS are intended to reach Linux owners remotely. Minimize resources according to
-[architecture budgets](control-plane-architecture.md#veranda-resource-budgets).
+Veranda, the native desktop client, lives in its own public repository,
+[subyard/veranda](https://github.com/subyard/veranda). It is versioned and released separately
+from Subyard and is tested in its own CI against published Subyard releases; Subyard does not run
+Veranda tests and is not gated by them. The client's UI, resource budgets, connection/trust store
+and delivery decisions are recorded there. Subyard keeps the Yard RPC contract
+[`api/yard-rpc/v1`](../../api/yard-rpc/v1/README.md) and its server and is responsible for
+providing that API without breaking it. Core bootstrap and `yard update` remain CLI/engine-only.
 
-The accepted distribution contract keeps Yard/Veranda in one public monorepo/product SemVer
-release with separate artifacts. Core bootstrap/update remains CLI/engine-only; GUI installation
-is separate. Veranda supports the engine window below; RPC protocol versions negotiate
-independently. Shared behavior must have conformance coverage against the [RPC
-contract](../control-plane.md#rpc); GUI source lives in `veranda/`.
+<a id="veranda-engine-window"></a>**Client compatibility.** Compatibility is by API, not by
+Subyard release. The negotiated protocol range is hard admission; capabilities are the runtime
+gate: a required capability admits an engine and a feature capability enables a function. Clients
+do not infer support from an engine version, which they only show in the UI, refusals and logs.
+The engine stays client-agnostic: negotiation parameters stay empty and Go keeps no client version
+list. There is no fallback through CLI output.
 
-<a id="veranda-engine-window"></a>**Veranda engine window.** A Veranda release supports two
-Subyard engine release lines: its own line N and the previous published line N−1. A line is
-`MAJOR.MINOR`, and every patch release belongs to its line. `veranda/compatibility.json` names
-both lines. Veranda admits an owner when its negotiated engine version is a stable release on
-one of them, or equals Veranda's own version (same-build development and test pairs), and the
-owner advertises every required capability. Inside the window only capabilities gate features;
-Veranda never infers support from a version. A required capability must already exist on N−1;
-a capability new in N is a feature capability, whose absence hides that feature or refuses it
-by name. Outside the window Veranda refuses the connection as `incompatible_engine` before any
-owner call, names its own version, the supported lines and the owner's version, and says to
-update Veranda for a newer stable engine and to install a supported Subyard release otherwise.
-The window is strict: Veranda N refuses N+1. The engine stays client-agnostic: negotiation
-parameters stay empty and Go keeps no Veranda version list. Tests cover the N−1 line through
-fixtures published with its first release `N−1.0`; later patch releases of both lines are
-admitted untested and rely on the additive v1 contract. The window moves when a new line
-starts, not at patch releases; a release gate is to check that it names the release's own
-line. There is no wider matrix and no fallback through CLI output.
-
-Profile editing uses current shipped optional schema 1
-and descriptorless/resource-only profiles without depending on a future registry. Owner
-projection must separate selection from observed provision; deselection does not delete
-artifacts. Product/schema/capability mismatch must give actionable guidance toward a supported
-release rather than frontend migration/fallback.
-
-The native connection/trust requirement assigns an app-local store to the Rust shell on every
-OS: authoritative HostID, destination, credential references, and pinned public keys. CLI
-controller store remains a separate authority. System SSH agent/keychain references
-authenticate; private payload must never enter UI/state. Native writes require typed consent,
-atomic stale guards, and verification; owner mutations use exact-plan engine. Focused GUI
-development can proceed before full P0, while unresolved defects/obligations remain
-feature-release prerequisites and required release gates stand.
+The owner's profile projection uses current shipped optional schema 1 and descriptorless/resource-only
+profiles without depending on a future registry. It separates selection from observed provision;
+deselection does not delete artifacts. Product/schema/capability mismatch must give actionable
+guidance toward a supported release rather than client-side migration or fallback.
 
 <a id="evidence-and-acceptance-scope"></a>
 
@@ -969,7 +936,7 @@ decision snapshots.
 | Term | Meaning |
 | --- | --- |
 | Subyard | Development isolation product; yard CLI, sy alias |
-| Veranda | Graphical client with a read-only local fleet; remote and mutating features remain design requirements |
+| Veranda | Native desktop client in the separate [subyard/veranda](https://github.com/subyard/veranda) repository; reaches owners only through Yard RPC |
 | OwnerHost / HostID | Physical owner authority and its stable operator-controlled identity |
 | YardRef / YardSelector | HostID+yard identity / user selection input |
 | AccessKind / YardKind | Local-remote transport relationship / container-VM runtime kind |

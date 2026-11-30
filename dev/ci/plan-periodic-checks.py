@@ -51,11 +51,6 @@ PERIODIC_ONLY += [{"id": f"periodic:nm-guard/{lane}", "optional": True,
                                "bash", "dev/e2e/nm-admin-uplink.sh", *SLOT,
                                "--lane", lane]}
                   for lane in ("fresh", "upgrade")]
-# Veranda GUI SHORT scenarios (veranda/desktop/README.md). They gate no CLI or engine release, so
-# they are periodic only and use their own bundle, which adds the GUI and engine ELFs. A manual
-# check runs only when a dispatch names it.
-VERANDA = {"veranda:x11": ["--x11"], "veranda:wayland": [], "veranda:x11-remote-ui": ["--x11", "--remote", "--ui"]}
-VERANDA_MANUAL = {"veranda:wayland-ime": ["--ime"]}
 
 
 def collector():
@@ -68,12 +63,6 @@ def collector():
 def published_upgrade(version, agents):
     return ["dev/agent-e2e.sh", "--slot", "1", "--purpose", "published-upgrade", "--vm-count", "1",
             "--vm", "1", "--", "bash", "dev/e2e/published-upgrade.sh", version, agents]
-
-
-def veranda_short(name, options):
-    return {"id": name, "bundle": "veranda-bundle",
-            "command": ["dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1",
-                        "--purpose", name.replace(":", "-"), "--", "bash", "dev/e2e/veranda-short.sh", *options]}
 
 
 def plan(root=ROOT, image=IMAGES[0]):
@@ -128,8 +117,6 @@ def plan(root=ROOT, image=IMAGES[0]):
     include += [{"id": "p0:init-settings", "manual": True,
                  "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "init-settings", *SLOT]}]
     include.extend(check.copy() for check in PERIODIC_ONLY)
-    include += [veranda_short(name, options) for name, options in VERANDA.items()]
-    include += [veranda_short(name, options) | {"manual": True} for name, options in VERANDA_MANUAL.items()]
     missing = sorted(SPLIT - set(declared))
     if missing:
         raise SystemExit("plan-periodic-checks: split checks left the collector: " + " ".join(missing))

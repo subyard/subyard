@@ -57,14 +57,6 @@ ci_triggers="$(awk '/^on:$/ {inside=1; next} inside && /^[^[:space:]]/ {exit} in
 YAML
 )" ]] || fail 'core CI must run on master and release branch pushes and unfiltered pull requests'
 
-veranda_workflow="$ROOT/.github/workflows/veranda.yml"
-veranda_pr="$(awk '/^  pull_request:$/ {getline; print}' "$veranda_workflow")"
-veranda_push="$(awk '/^  push:$/ {getline; print; getline; print; getline; print}' "$veranda_workflow")"
-[[ "$veranda_pr" == '    paths: ['* ]] \
-  && [[ "$veranda_push" == "$(printf '%s\n' "    branches: [master, 'release/**']" "    tags: ['v*']" "$veranda_pr")" ]] \
-  && grep -Fxq '  workflow_dispatch:' "$veranda_workflow" \
-  || fail 'Veranda CI must share path filters for PRs and allowed branch pushes and retain tag and manual runs'
-
 grep -Fxq '  workflow_dispatch:' "$DEEP_WORKFLOW" \
   && grep -Fxq '  schedule:' "$DEEP_WORKFLOW" \
   || fail 'deep CI must support manual and nightly runs'
@@ -665,7 +657,7 @@ container_pool = {"id": "periodic:container-pool", "tier": "system-container",
 # The container proof is its own matrix job: a container defect cannot skip VM checks.
 assert plan["checks"]["include"].count(container_pool) == 1
 assert container_pool["id"] not in commands
-# Adding periodic-only checks must preserve every existing matrix entry, including Veranda.
+# Adding periodic-only checks must preserve every existing matrix entry.
 p.PERIODIC_ONLY = []
 added_ids = {config_sync["id"], apparmor_id, container_pool["id"], *optional_vm, *(entry["id"] for entry in nm_checks)}
 assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in added_ids]}

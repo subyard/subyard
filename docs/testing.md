@@ -40,17 +40,7 @@ Each job builds its own runtime. The Go and shell jobs use `./tests/run.sh --go`
 checks before its build and runs the full profile suites including the installer prerequisite.
 Local and Release verification use the full `make verify` entrypoint.
 
-## Veranda and dependency audits
-
-`make verify-veranda` runs client formatting, Clippy with
-`--locked --all-targets -- -D warnings`, and native tests, locally and in Veranda CI.
-Install `stable` with Clippy and rustfmt for formatting, Clippy and tests.
-Veranda CI runs the native client on Linux (x86-64 and arm64) and Windows on path-filtered pull
-requests and pushes to `master` and `release/**`. It also runs on `v*` tag pushes and manual
-dispatch. The macOS run (`veranda-macos.yml`) is scheduled daily, runs on release tags and on
-manual dispatch, and is not a merge gate, because hosted macOS arm64 capacity is scarce.
-The GTK desktop job runs the same format/Clippy checks for `veranda/desktop/Cargo.toml`;
-local desktop compilation also requires `libgtk-4-dev`.
+## Dependency audits
 
 `herdr-mod-copy-check.yml` compares the Herdr Grouped Spaces contract fixtures on Subyard's
 default branch with the mod's `master` every Monday at 05:37 UTC and on manual dispatch.
@@ -59,8 +49,7 @@ a failed check also reports in the same issue.
 
 Dependency audits use current vulnerability databases separately from `make lint`/`make verify`.
 `dependency-audit.yml` runs daily at 04:47 UTC, on manual dispatch, and on pushes changing
-Go module files, either Veranda Cargo lockfile, or the audit workflow. Run
-`bash dev/audit-go.sh` and `bash dev/audit-rust.sh` locally to audit Go and both Rust lockfiles.
+Go module files or the audit workflow. Run `bash dev/audit-go.sh` locally to audit Go dependencies.
 Go audits block on every symbol-reachable ID outside
 [`dev/govulncheck-allowlist.json`](../dev/govulncheck-allowlist.json), matching govulncheck's
 default symbol-level policy: these are the called findings that make govulncheck's own text
@@ -92,7 +81,7 @@ the core contract suite already includes this check.
 
 CI publishes the full Go report and policy result in the job log; its step summary is
 capped at 900000 bytes, with a truncation notice pointing to the full job log.
-OSV-Scanner findings remain blocking. These checks need network access; tool downloads and
+These checks need network access; tool downloads and
 Go build/module caches are reused without adding tool dependencies to `go.mod`.
 
 ## Keep tests proportional
@@ -254,7 +243,7 @@ A native-only checkout gets neutral guidance. The diagnostic environment value
 | Host registration consent and trust | `go:cli`: `TestSSHTrustUsesTypedConsentAndDoesNotConsumeCommandPayload` covers interactive and automated consent | `go:cli`: `TestHostAddPinsFingerprintAndRegistersInitialSnapshotTogether` checks one confirmation and atomic trust/inventory registration | `dev/e2e/entity-naming-lifecycle.sh`: direct, alias and proxy SSH registration uses explicit `--yes` | Host registration or SSH trust changes |
 | Crypto and SSH adapter compatibility | Owning crypto, trust and transport packages | `e2e:adapter-contracts`, `e2e:credential-tools`, `e2e:ssh-credential-peer`: pinned real tools and loopback SSH | `e2e:ssh-unknown-host`, `p0:peer`: separate host identities, routing and failure/reconnect | Adapter/tool/trust changes |
 | GitHub broker status, loaded identity and issuer | Owning `config/profiles/github/broker` tests; required `TestConnectionFixtureIssuerLocal` and runtime skew/refusal cases | `TestClientHandlerAndFakeGitHubContractOverUnixSocket`: production handler/client plus synthetic upstream; `config/profiles/github/tests/run.sh --preflight` runs required cases once and checks JSON pass/skip counts | Owning GitHub acceptance: installed broker and client identities | Broker protocol/consumer changes; local Go/Python prerequisites, T0/T1 |
-| Shared RPC implementations | Go shared frame contracts and Rust golden/fault tests; Rust engine-window admission table; current decoders over the previous engine line's published fixtures | Linux Veranda native Rust client builds the current Go engine, negotiates and queries it, then refuses version skew; existing Python subprocess owner retains the fault matrix and admits the previous engine line | Existing Veranda owner/SSH lanes | RPC schema/client/server changes; stable Rust, Python and Go, T1; cold build separate |
+| Shared RPC implementations | `go:rpc`: shared frame contracts; `go:architecture`: `TestYardRPCContractLayout` | `go:cli`: `TestYardRPCGoldenFrames` checks the published fixtures against the production codec, plus typed owner queries over the published schemas | Clients such as [Veranda](https://github.com/subyard/veranda) test against published Subyard releases in their own repositories | RPC schema/server changes; Go, T1 |
 | Installed credential timer ownership and intent | Owning credential/release adapter checks, including verified ancestor replacement | `tests/installed-runtime-refresh.sh`: production validator on exact-mode `/tmp` files; receipt/no-receipt, altered/foreign/symlink/mode refusal with no writes or manager calls; stopped/disabled intent | `config/profiles/github/tests/e2e/acceptance.sh --installed-worker --slot N`: real user manager, installed runtime admission, due worker and SSH/SOPS peer result | Keys unit/sandbox, installer/refresh or shared admission changes; local checks T0/T1, actual worker T3 |
 | Periodic hosted VM image selection | `tests/workflow-real-adapter-gate.sh` checks the dispatch choices, all planned commands, pool boundary and Intel retry | Owning client and broker tests check lease request negotiation, grant validation and Incus alias selection | Periodic E2E on the selected OS, including both optional `periodic:nm-guard/fresh` and `periodic:nm-guard/upgrade` lanes | Changes to Periodic image routing, supported lease images or the NM guard fixture |
 | Test-VM client handles and skill delivery | `config/profiles/test-vms-client/tests/run.sh`: host-access refusal and selection, skill/client delivery with Hermes links and deselection, session handles against a fake facade | `tests/agent-e2e.sh`: the runner built on the same client | `config/profiles/test-vms-client/tests/e2e/acceptance.sh --slot N`: installed candidate provisions the profile into a Hermes-preset yard, then deselection and init retire it; installed copy outside a checkout acquires, runs root commands in two calls of one lease, releases; runner `--verify-boundary` | Shared client, its profile hook or skill, or facade lease protocol changes |
@@ -295,7 +284,7 @@ T0 is the smallest named regression (aim for 60 seconds); T1 is the affected own
 set (aim for about three minutes). T2 is the complete host-free suite, T3 the affected physical
 lane, and T4 full P0. These are selection levels, not a sequence required for every edit.
 Measure only necessary checks; report cold toolchain/download/build prerequisites separately.
-Use existing Go `-run`, Cargo test filters, Python owning tests and profile `--preflight` modes.
+Use existing Go `-run`, Python owning tests and profile `--preflight` modes.
 Check the native summary has a nonzero case count and the intended case actually passed.
 Unexpected required skips, missing cases and empty selections are incomplete, even with exit zero.
 
@@ -903,15 +892,6 @@ The inner Incus must start with AppArmor enabled; the fixture refuses a disabled
 restores its marked override before teardown. It runs in the ordinary `checks` matrix because it
 creates a container, without booting a further VM. See the [focused probe recipe](test-vms.md#test-lanes-and-gates).
 
-The Veranda GUI SHORT scenarios run here only, not in release acceptance, so they never gate a CLI or
-engine release: `veranda:x11`, `veranda:wayland`, `veranda:x11-remote-ui` and the manual
-`veranda:wayland-ime` lease one VM each through
-`dev/e2e/veranda-short.sh`, as the [Veranda SHORT recipe](../veranda/desktop/README.md#disposable-x11-and-wayland-short)
-does. A separate `veranda-bundle` job builds the GUI and a matching engine with the stable version
-`VERANDA_VERSION` and adds them to a copy of the candidate bundle; other checks keep the unchanged
-candidate bundle and still run if that build fails, while the Veranda checks then fail. These checks
-measure no resource budgets.
-
 The periodic-only `periodic:config-sync` check runs by default and can be selected with `checks`.
 It leases a standard pair for installed configuration sync over SSH/Git, using the ordinary candidate
 bundle. Its controller budget is 45 minutes plus 10 minutes for TERM cleanup; a hosted run took
@@ -922,7 +902,7 @@ The optional `periodic:nm-guard/fresh` and `periodic:nm-guard/upgrade` checks us
 lease image and run by default. They are outside release acceptance.
 
 A manual dispatch can name the check ids to run in `checks`. A check the planner marks `manual`, such
-as `veranda:wayland-ime`, runs only when named there. The separate Stale runs workflow cancels
+as `p0:init-settings`, runs only when named there. The separate Stale runs workflow cancels
 runs of any workflow whose latest attempt has been queued or in progress for over a day, because such
 a run holds its concurrency group.
 
@@ -951,48 +931,6 @@ against the shipped rules for that evidence; real client approve/deny needs sepa
 For a native Claude download, installation and repeat-provision smoke test, use
 `dev/agent-e2e.sh --slot N --vm-count 1 --vm 1 --purpose claude-install -- bash config/agents/claude/tests/e2e/acceptance.sh --install-only`.
 This mode needs no account or model API and does not run the separate SDK permission scenarios.
-
-## Run Veranda host-free checks
-
-Install Python 3 and the current stable Rust toolchain selected by
-[`rust-toolchain.toml`](../rust-toolchain.toml), plus the module-selected Go toolchain on Linux
-for the native owner process contract, then run from the repository root:
-
-```sh
-make verify-veranda
-```
-
-The target runs `python3 dev/check-veranda.py`; override the interpreter with
-`make verify-veranda PYTHON=python` when needed. CI runs the same entrypoint with
-`python` and current stable Rust for native tests. The native client has no npm/WebKit dependencies.
-The entrypoint explicitly selects `+stable` for formatting, Clippy and tests,
-including when `RUSTUP_TOOLCHAIN` is set.
-The target and entrypoint do not install toolchains. `make verify` retains its
-separate core and shipped-profile scope.
-
-The runner temporary-path contract runs first, then on Linux the resource probe isolation,
-memory probe accounting, bundle packaging and Cargo cache reuse tests;
-a failed prerequisite stops the run. Next, Rust formatting, Clippy, and native client
-tests with `--locked` run in that order, reporting every independent failure.
-Python fixtures use the entrypoint's own interpreter.
-`python3 dev/check-veranda.py --rust-only` skips the Python prerequisites and runs
-formatting, Clippy, and native tests in the same order.
-On Linux that suite runs once with a child-only `TMPDIR` alias to a private real
-directory under an owned `/tmp` fixture. This exercises symlink temporary paths
-without mutating the parent environment or parallel Rust tests' global state;
-cleanup failure fails the check. Non-Linux runs explicitly skip the Linux probes.
-
-A local Linux pass does not verify native ARM, macOS or Windows; those remain
-separate CI matrix results. Desktop launches, real local/SSH owners, package
-installation/upgrade/rollback and physical resource acceptance remain separate
-[Veranda delivery gates](../veranda/README.md#delivery-gates).
-
-Before a long Veranda VM scenario, use the same build in the target environment for
-preparation, launch, one real product action, normal closure and cleanup. Verify actual
-API responses and UI states. On the first failure, preserve the result, distinguish fixture
-and product causes, repair the cause and repeat the short check before the long scenario.
-Check nonzero executed test counts and calibrate the producer's actual offered, dispatched
-and completed load. Reuse unaffected passes and retain the original acceptance criteria.
 
 ## Extended/manual diagnostics
 
@@ -1023,8 +961,8 @@ singleton. Commands and exact coverage are documented in
 | Tier | Evidence |
 | --- | --- |
 | T0 | An exact regression test for the defect or failure mode. The engineer or agent defines it from the observed failure. Target: at most 60 seconds. |
-| T1 | Affected host-free package, race, shell, CLI, frontend, or Rust checks. Typical target: at most 3 minutes; broader owning checks may take longer. |
-| T2 | The full host-free suite, `./tests/run.sh`. Veranda retains its separate host-free checks. |
+| T1 | Affected host-free package, race, shell, CLI or frontend checks. Typical target: at most 3 minutes; broader owning checks may take longer. |
+| T2 | The full host-free suite, `./tests/run.sh`. |
 | T3 | Existing targeted E2E lanes or real-host checks for affected physical boundaries. |
 | T4 | A fresh full P0 of a frozen candidate: `dev/e2e/p0-acceptance.sh --slot N --lane full` with `SUBYARD_E2E_CANDIDATE_BUNDLE` and `SUBYARD_E2E_CANDIDATE_SHA256` from `dev/release-acceptance.py prepare`; release acceptance runs it as `vm:p0-full` with `--split-covered` plus the separate `vm:p0-power-systemd` and `vm:p0-legacy-continuation` checks. |
 

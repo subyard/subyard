@@ -915,7 +915,7 @@ printf -v long_progress '%1048576s' ''
 for progress_file in terminal-progress.in terminal-progress.out; do
   install -m 0600 /dev/null "$TMP/$progress_file"
 done
-printf 'VERANDA_MEMORY_CASE {"padding":"%s"}\n' "$long_progress" > "$TMP/terminal-progress.in"
+printf 'STRUCTURED_FRAME {"padding":"%s"}\n' "$long_progress" > "$TMP/terminal-progress.in"
 unset long_progress
 timeout 5 bash -c '
   set -euo pipefail

@@ -27,10 +27,8 @@ choices that widen it.
 - [Hermes yard](hermes.md) — prepare a dedicated yard while leaving Hermes installation and
   authentication to its upstream workflow.
 - [GitHub App access](github.md) — provide short-lived GitHub authentication to selected yards.
-- [Veranda desktop client](../veranda/README.md) — build and run the current read-only desktop
-  implementation.
-- [Veranda UX contract](veranda/README.md) — review the product model, interaction contract and
-  wireframes for the desktop client.
+- [Veranda desktop client](https://github.com/subyard/veranda) — the native desktop client, developed
+  and released in its own repository against the [Yard RPC contract](../api/yard-rpc/v1/README.md).
 
 ## Contributor guides
 
@@ -49,8 +47,8 @@ profile rather than a generic Subyard service.
 
 - [Decisions and glossary](reference/decisions-and-glossary.md) — current accepted decisions,
   their rationale and project terminology.
-- [Architecture](reference/control-plane-architecture.md) — CLI, control-plane and Veranda design,
-  ownership boundaries and resource budgets.
+- [Architecture](reference/control-plane-architecture.md) — CLI and control-plane design, the Yard RPC
+  client boundary and ownership boundaries.
 - [Release transitions](reference/resumable-release-transition-design.md) — migration, activation
   and recovery invariants, decision matrices and design tradeoffs.
 - [Rust release-owner evaluation](reference/rust-release-owner-evaluation.md) — stopped;
