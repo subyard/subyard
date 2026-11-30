@@ -303,7 +303,7 @@ token_sites = {
     "periodic-e2e.yml": {
         ("changes", "Compare with the last finished run", "GH_TOKEN: ${{ github.token }}"),
         ("supersede", "Replace earlier runs on this branch", "GH_TOKEN: ${{ github.token }}"),
-        ("reschedule", "Retry nested VM checks that landed on AMD", "GH_TOKEN: ${{ github.token }}"),
+        ("reschedule", "Retry nested VM checks that landed on an excluded CPU", "GH_TOKEN: ${{ github.token }}"),
     },
 }
 for filename, allowed in token_sites.items():
@@ -487,6 +487,78 @@ legacy_runs = [manual_retry, legacy_retry, legacy_manual, legacy_main]
 assert exercise_step("supersede", debian, legacy_runs, {}, run_id=20) == (0, "", ["cancel 10", "cancel 25"])
 assert exercise_step("supersede", ubuntu, legacy_runs, {}, run_id=20) == (0, "", [])
 print("ok: periodic schedule tracks commit coverage and supersedes retries per lease image")
+
+# A nested check runs only on Intel models other than the Xeon Platinum 8573C. Reschedule retries
+# each check whose copies all skipped it, found by the CPU step's exact name.
+nested_steps = re.split(r"(?m)^      - ", periodic_jobs["nested"])
+cpu_step = next(step for step in nested_steps if step.startswith("name: Require a runner CPU"))
+cpu_name = cpu_step.split("\n", 1)[0].removeprefix("name: ")
+assert "\n        id: cpu\n" in cpu_step
+assert workflow.count(cpu_name) == 2 and f'.name == "{cpu_name}" and .conclusion == "success"' in periodic_jobs["reschedule"]
+cpu_script = dedent(cpu_step.split("        run: |\n", 1)[1])
+assert cpu_script.count("/proc/cpuinfo") == 2
+
+def exercise_cpu(vendor, model):
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        cpuinfo, output, summary = (Path(directory) / name for name in ("cpuinfo", "output", "summary"))
+        cpuinfo.write_text(f"processor\t: 0\nvendor_id\t: {vendor}\nmodel name\t: {model}\n\n"
+                           "processor\t: 1\nvendor_id\t: OtherVendor\nmodel name\t: Other\n")
+        output.touch()
+        summary.touch()
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", cpu_script.replace("/proc/cpuinfo", str(cpuinfo))],
+                                cwd=root, capture_output=True, text=True,
+                                env=dict(os.environ, CHECK_ID="p0-release-smoke", GITHUB_OUTPUT=str(output),
+                                         GITHUB_STEP_SUMMARY=str(summary)))
+        assert result.returncode == 0, result.stderr
+        warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
+        return output.read_text(), warnings, summary.read_text()
+
+for model in ("INTEL(R) XEON(R) PLATINUM 6975P-C", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"):
+    assert exercise_cpu("GenuineIntel", model) == ("run=true\n", [], ""), model
+ran, warnings, summary = exercise_cpu("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C")
+assert ran == "run=false\n" and len(warnings) == 1, warnings
+assert warnings[0].startswith("::warning title=Rescheduled, nested VMs corrupt memory on the Xeon Platinum 8573C::")
+assert summary.startswith("### p0-release-smoke\nNot run on this INTEL(R) XEON(R) PLATINUM 8573C runner.")
+assert "corrupted memory" in summary and "rescheduled on another runner" in summary
+ran, warnings, summary = exercise_cpu("AuthenticAMD", "AMD EPYC 7763 64-Core Processor")
+assert ran == "run=false\n" and len(warnings) == 1, warnings
+assert warnings[0].startswith("::warning title=Rescheduled, nested VMs are too slow on AMD::")
+assert summary.startswith("### p0-release-smoke\nNot run on this AMD EPYC 7763 64-Core Processor runner.")
+
+reschedule_script = dedent(periodic_jobs["reschedule"].split("        run: |\n", 1)[1])
+fake_actions = r"""
+gh() {
+  case "$1" in
+    api) printf '%s\n' "$JOBS" ;;
+    workflow) printf '%s\n' "$*" >> "$TRACE" ;;
+    *) return 92 ;;
+  esac
+}
+"""
+
+def nested_job(name, ran):
+    return {"name": name, "steps": [{"name": cpu_name, "conclusion": "success"},
+                                     {"name": "Run the check", "conclusion": "success" if ran else "skipped"}]}
+
+def exercise_reschedule(jobs):
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        trace, summary = Path(directory) / "trace", Path(directory) / "summary"
+        trace.touch()
+        summary.touch()
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", fake_actions + reschedule_script], cwd=root,
+                                env=dict(os.environ, JOBS=json.dumps([{"jobs": jobs}]), TRACE=str(trace),
+                                         GH_REPO="owner/repo", RUN_ID="10", RUN_ATTEMPT="1", REF="master",
+                                         ORIGIN="10", ATTEMPT="0", NESTED_ATTEMPTS="30", LEASE_IMAGE=debian,
+                                         GITHUB_STEP_SUMMARY=str(summary)))
+        return result.returncode, trace.read_text().splitlines(), summary.read_text()
+
+# Copy 1 skipped on a Xeon Platinum 8573C and copy 2 on AMD; p0:release ran on one copy.
+code, dispatched, _ = exercise_reschedule([nested_job("p0-release-smoke #1", False), nested_job("p0-release-smoke #2", False),
+                                           nested_job("p0:release #1", True), nested_job("p0:release #2", False)])
+assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0-release-smoke -f origin=10 -f attempt=1 -f image={debian}"])
+code, dispatched, summary = exercise_reschedule([nested_job("p0:release #1", True)])
+assert (code, dispatched) == (0, []) and summary == "Every nested VM check ran on a supported Intel runner.\n"
+print("ok: nested VM checks skip AMD and the Xeon Platinum 8573C and reschedule on other runners")
 
 for image in images:
     selected = json.loads(subprocess.check_output(planner + ["--image", image], cwd=root, text=True))

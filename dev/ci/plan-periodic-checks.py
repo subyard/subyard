@@ -21,7 +21,8 @@ def optional_vm(name, duration, *guest_env):
 
 # Checks that boot a VM inside the leased VM. On AMD hosted runners such a VM boots far too slowly
 # under the runner's hypervisor for these checks to finish, so on the vm tier they run only on Intel
-# runners. On the runner tier the hosted job itself is the host and nothing nests.
+# runners, and not on the Xeon Platinum 8573C (see the nested job in periodic-e2e.yml). On the
+# runner tier the hosted job itself is the host and nothing nests.
 NESTED = {"p0-release-smoke", "p0:release", "p0:nested-teardown", "profile:amnezia",
           "profile:telemetry/local", "profile:telemetry/resources",
           "profile:android/gradle", "profile:android/memory-lease", "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",

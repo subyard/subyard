@@ -878,7 +878,10 @@ checks that candidate update preserves it, then migrates it with `config sync`.
 
 Checks that boot a VM inside the leased VM run only on Intel runners. Hosted runners are Azure
 Hyper-V VMs on Intel or AMD CPUs, and the runner label cannot choose one. On AMD, virtualization
-nested this deep is so slow that these checks cannot finish. On an AMD runner the job explains the
+nested this deep is so slow that these checks cannot finish. The Intel Xeon Platinum 8573C is
+treated like AMD: with the edk2-stable202611 OVMF of the Zabbly Incus 6.0.7 builds, VMs nested
+there intermittently ran with corrupted memory (a firmware invalid opcode, once a guest kernel
+fault). On an AMD or 8573C runner the job explains the
 skip, and a `reschedule` job dispatches runs at the branch's latest commit with titles starting
 with `Nested VM checks on Intel, attempt N, for run X`. A retry runs each check on three runners
 at once and is repeated up to 30 times; checks that never reached Intel fail that last run as not run.
