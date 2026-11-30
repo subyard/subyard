@@ -88,15 +88,16 @@ func (ProcessRunner) LookPath(name string) (string, error) { return exec.LookPat
 // streamRunner runs a command that writes until its context ends, such as `incus monitor`.
 // Runners without it run no background readers.
 type streamRunner interface {
-	Stream(ctx context.Context, name string, arguments []string, stdout io.Writer) error
+	Stream(ctx context.Context, name string, arguments []string, stdout, stderr io.Writer) error
 }
 
-func (ProcessRunner) Stream(ctx context.Context, name string, arguments []string, stdout io.Writer) error {
+func (ProcessRunner) Stream(ctx context.Context, name string, arguments []string, stdout, stderr io.Writer) error {
 	command := exec.CommandContext(ctx, name, arguments...)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
 	command.WaitDelay = 2 * time.Second
 	command.Stdin = strings.NewReader("")
 	command.Stdout = stdout
+	command.Stderr = stderr
 	return command.Run()
 }

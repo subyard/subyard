@@ -434,7 +434,9 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 		}
 		captureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if err := rt.captureBuilderFailure(captureCtx, registry); err != nil {
+		var events *vmEventsError
+		errors.As(buildErr, &events)
+		if err := rt.captureBuilderFailure(captureCtx, registry, events); err != nil {
 			buildErr = errors.Join(buildErr, err)
 		}
 	}()
@@ -468,7 +470,8 @@ ssh_pwauth: false
 	if _, err := builder.incus(ctx, args...); err != nil {
 		return result, err
 	}
-	// Runs before the evidence defer above, so a quarantine reason carries the stop records.
+	// Runs before the evidence defer above, so the builder and slot incidents store the records;
+	// the error text, and so the broker event and quarantine reason, only point at them.
 	events := builder.watchVMEvents(ctx, vm)
 	defer func() { buildErr = events.attach(buildErr) }()
 	if !cfg.systemContainer() {
@@ -760,7 +763,7 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 			if len(names) != 1 {
 				return errors.New("failed builder evidence target ambiguous")
 			}
-			if err := rt.saveBuilderIncident(ctx, builder, registry, false); err != nil {
+			if err := rt.saveBuilderIncident(ctx, builder, registry, false, nil); err != nil {
 				return err
 			}
 		}
@@ -790,7 +793,7 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		if !instanceAbsent {
 			return errors.New("failed builder evidence unavailable before cleanup")
 		}
-		if err := rt.saveBuilderIncident(ctx, builder, registry, true); err != nil {
+		if err := rt.saveBuilderIncident(ctx, builder, registry, true, nil); err != nil {
 			return err
 		}
 	}
@@ -1070,7 +1073,7 @@ func verifyBuilderInstances(ctx context.Context, builder *Runtime, registry *Ima
 	return nil
 }
 
-func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageRegistry) error {
+func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageRegistry, events *vmEventsError) error {
 	build := registry.Build
 	if build == nil || build.Failure == nil || build.IncidentID != "" {
 		return nil
@@ -1099,10 +1102,12 @@ func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageReg
 	if err := verifyBuilderInstances(ctx, builder, registry, names); err != nil {
 		return err
 	}
-	return rt.saveBuilderIncident(ctx, builder, registry, false)
+	return rt.saveBuilderIncident(ctx, builder, registry, false, events)
 }
 
-func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, registry *ImageRegistry, instanceAbsent bool) error {
+// events, when the failing build recorded them, keep the builder's Incus records in its own
+// incident: a manual refresh has no slot incident to carry them.
+func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, registry *ImageRegistry, instanceAbsent bool, events *vmEventsError) error {
 	build := registry.Build
 	if build.Failure.Project != build.Project || build.Failure.VM != builder.Config.vm(1) || !brokerSlotID.MatchString(build.IncidentSlot.SlotID) {
 		return errors.New("invalid failed builder evidence identity")
@@ -1121,7 +1126,11 @@ func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, re
 	diagnostics["resource"] = incidentJSON(map[string]string{
 		"resource_kind": "base_builder", "project": build.Project, "vm": build.Failure.VM, "build_key": build.Key,
 	})
-	artifact, err := rt.eventRecorder().SaveIncident(build.IncidentSlot, build.Failure, diagnostics)
+	cause := error(build.Failure)
+	if events != nil {
+		cause = errors.Join(build.Failure, events)
+	}
+	artifact, err := rt.eventRecorder().SaveIncident(build.IncidentSlot, cause, diagnostics)
 	if err != nil {
 		return fmt.Errorf("persist builder incident before cleanup: %w", err)
 	}

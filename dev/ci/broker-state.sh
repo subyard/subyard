@@ -26,7 +26,7 @@ INCIDENT_FILE = 2 << 20
 INCIDENT = 48 << 10
 # Native readiness, then every VM's stop evidence, then the other VM fields, each failed VM first
 # (as the broker collects them), then everything else in name order.
-ORDER = ("readiness", "resource", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
+ORDER = ("readiness", "resource", "builder_incident", "builder_incus_events", "failure_reason", "force_stop_vm", "force_stop_state")
 STOP = ("state", "info_log", "qmp_log", "console_log")
 VM = ("instance", "allocation_verified", "guest_jobs", "guest_journal")
 

@@ -19,10 +19,24 @@ import (
 // ring buffer. Only the live event stream carries the debug records that explain a stop: who
 // requested it, the QMP SHUTDOWN reason, the QEMU exit and the host cleanup, each timestamped.
 const (
-	vmEventLines     = 30
-	vmEventTailBytes = 2 << 10
-	vmEventLineBytes = 64 << 10
+	builderEventsSection = "builder_incus_events"
+	vmEventLines         = 200
+	vmEventBytes         = 64 << 10
+	vmEventLineBytes     = 64 << 10
+	vmEventStderrBytes   = 1 << 10
 )
+
+// vmEventsError carries a failed builder's newest event records into its incidents.
+// Its text is only a pointer: broker event errors and quarantine reasons are cut short.
+type vmEventsError struct {
+	vm, records string
+	count       int
+}
+
+func (err *vmEventsError) Error() string {
+	return fmt.Sprintf("incus events for %s: %d records in incident section %s",
+		err.vm, err.count, builderEventsSection)
+}
 
 // vmEventLog keeps the newest native lifecycle and log records of one VM.
 type vmEventLog struct {
@@ -33,13 +47,28 @@ type vmEventLog struct {
 	partial     []byte
 	lines       []string
 	last        string
+	first       string
 	repeats     int
+	stderr      []byte
 	closing     bool
 	ended       error
 }
 
-// watchVMEvents streams the Incus events of vm until attach. A runner without
-// streaming support records nothing and attach leaves errors unchanged.
+type vmEventStderr struct{ log *vmEventLog }
+
+func (writer vmEventStderr) Write(data []byte) (int, error) {
+	log := writer.log
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	log.stderr = append(log.stderr, data...)
+	if extra := len(log.stderr) - vmEventStderrBytes; extra > 0 {
+		log.stderr = log.stderr[extra:]
+	}
+	return len(data), nil
+}
+
+// watchVMEvents streams the Incus events of vm in the runtime's project until attach.
+// A runner without streaming support records nothing and attach leaves errors unchanged.
 func (runtime *Runtime) watchVMEvents(ctx context.Context, vm string) *vmEventLog {
 	log := &vmEventLog{project: runtime.Config.Project, vm: vm, done: make(chan struct{})}
 	streamer, ok := runtime.Runner.(streamRunner)
@@ -50,8 +79,9 @@ func (runtime *Runtime) watchVMEvents(ctx context.Context, vm string) *vmEventLo
 	ctx, log.cancel = context.WithCancel(ctx)
 	go func() {
 		defer close(log.done)
-		err := streamer.Stream(ctx, runtime.Config.Incus, []string{"monitor", "--all-projects",
-			"--type=lifecycle", "--type=logging", "--format=json"}, log)
+		// Project-less logging records reach a project listener too (Incus 6.0.7 events.go).
+		err := streamer.Stream(ctx, runtime.Config.Incus, []string{"monitor", "--project", log.project,
+			"--type=lifecycle", "--type=logging", "--format=json"}, log, vmEventStderr{log})
 		log.mu.Lock()
 		if !log.closing {
 			log.ended = errors.Join(errors.New("event stream ended"), err)
@@ -107,23 +137,29 @@ func (log *vmEventLog) record(line []byte) {
 			}
 		}
 	case "lifecycle":
-		var record struct{ Action, Name, Project string }
+		var record struct {
+			Action, Name, Project string
+			Requestor             *struct{ Username, Protocol, Address string }
+		}
 		if json.Unmarshal(event.Metadata, &record) != nil || record.Name != log.vm ||
 			cmp.Or(record.Project, event.Project) != log.project {
 			return
 		}
 		text = "lifecycle " + record.Action
+		if requestor := record.Requestor; requestor != nil {
+			text += fmt.Sprintf(" requestor=%s/%s@%s", requestor.Protocol, requestor.Username, requestor.Address)
+		}
 	default:
 		return
 	}
-	stamp := event.Timestamp.UTC().Format("15:04:05.000") + " "
+	stamp := event.Timestamp.UTC().Format("15:04:05.000")
 	if text == log.last && len(log.lines) > 0 {
 		log.repeats++
-		log.lines[len(log.lines)-1] = fmt.Sprintf("%s%s (x%d)", stamp, text, log.repeats+1)
+		log.lines[len(log.lines)-1] = fmt.Sprintf("%s..%s %s (x%d)", log.first, stamp, text, log.repeats+1)
 		return
 	}
-	log.last, log.repeats = text, 0
-	log.lines = append(log.lines, stamp+text)
+	log.last, log.first, log.repeats = text, stamp, 0
+	log.lines = append(log.lines, stamp+" "+text)
 	if len(log.lines) > vmEventLines {
 		log.lines = log.lines[1:]
 	}
@@ -144,19 +180,22 @@ func (log *vmEventLog) attach(err error) error {
 	log.mu.Lock()
 	defer log.mu.Unlock()
 	lines := slices.Clone(log.lines)
-	if len(lines) == 0 {
-		lines = append(lines, "no events recorded")
-	}
 	if log.ended != nil {
 		lines = append(lines, log.ended.Error())
+		if stderr := strings.TrimSpace(string(log.stderr)); stderr != "" {
+			lines = append(lines, "stderr: "+stderr)
+		}
 	}
-	tail := sanitizeBrokerText(strings.Join(lines, "\n"))
-	if len(tail) > vmEventTailBytes {
-		start := len(tail) - vmEventTailBytes
-		for !utf8.RuneStart(tail[start]) {
+	records := sanitizeBrokerText(strings.Join(lines, "\n"))
+	if len(records) > vmEventBytes {
+		start := len(records) - vmEventBytes
+		for !utf8.RuneStart(records[start]) {
 			start++
 		}
-		tail = tail[start:]
+		records = records[start:]
 	}
-	return errors.Join(err, fmt.Errorf("incus events for %s:\n%s", log.vm, tail))
+	if records == "" {
+		records = "no events recorded"
+	}
+	return errors.Join(err, &vmEventsError{vm: log.vm, records: records, count: len(log.lines)})
 }

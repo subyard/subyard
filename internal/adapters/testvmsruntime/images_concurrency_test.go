@@ -252,9 +252,21 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 		return nil, nil, nil
 	}
 	now := time.Now()
+	// Every runtime streams the builder's native events; each keeps its own output.
+	type eventRuntime struct {
+		runner *streamingRunner
+		stdout *strings.Builder
+	}
+	var runtimesMu sync.Mutex
+	var runtimes []eventRuntime
 	newRuntime := func() *Runtime {
+		runner := &streamingRunner{fakeRunner: &fakeRunner{contextHandler: handler}, output: builderStopEvents}
+		stdout := &strings.Builder{}
+		runtimesMu.Lock()
+		runtimes = append(runtimes, eventRuntime{runner, stdout})
+		runtimesMu.Unlock()
 		rt := &Runtime{
-			Config: cfg, Runner: &fakeRunner{contextHandler: handler}, Stdout: io.Discard, Stderr: io.Discard,
+			Config: cfg, Runner: runner, Stdout: stdout, Stderr: io.Discard,
 			Now:            func() time.Time { return now },
 			memoryProbe:    func() (MemoryCapacity, error) { return MemoryCapacity{Available: 64 << 30}, nil },
 			diskUsageProbe: func(context.Context) (uint64, error) { return 10 << 30, nil },
@@ -332,6 +344,25 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			t.Fatal("concurrent requests did not finish")
 		}
 	}
+	// A successful build ends its event stream, attaches no records and reports both stop durations.
+	runtimesMu.Lock()
+	streamed := 0
+	for _, built := range runtimes {
+		if built.runner.active.Load() != 0 {
+			t.Fatal("event stream outlived its build")
+		}
+		if built.runner.streams.Load() == 0 {
+			continue
+		}
+		streamed++
+		if output := built.stdout.String(); strings.Count(output, "  [ ok ] stopped e2e-base-1 after 0s\n") != 2 || strings.Contains(output, builderEventsSection) {
+			t.Fatalf("successful build output:\n%s", output)
+		}
+	}
+	runtimesMu.Unlock()
+	if streamed != 1 {
+		t.Fatalf("%d builds streamed events, want 1", streamed)
+	}
 	mu.Lock()
 	gotBuilds, gotPublications, gotDeletions := builds, publications, deletions
 	mu.Unlock()
@@ -373,6 +404,18 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				var readiness *readinessFailure
 				if !errors.As(refreshErr, &readiness) || readiness.Phase != "base-tools" || failureOutcome(refreshErr) != want {
 					t.Errorf("base-tools failure outcome = %s, want %s: %v", failureOutcome(refreshErr), want, refreshErr)
+				}
+			}
+			var events *vmEventsError
+			if !errors.As(refreshErr, &events) || events.records != builderStopRecords {
+				t.Fatalf("failed build lost its event records: %v", refreshErr)
+			}
+			if phase != "registry-write" {
+				// A manual refresh has no slot incident: the builder incident keeps the records.
+				captured, err := refresh.eventRecorder().Export()
+				if err != nil || len(captured.Incidents) == 0 ||
+					captured.Incidents[len(captured.Incidents)-1].Diagnostics[builderEventsSection] != builderStopRecords {
+					t.Fatalf("builder incident lost the event records: %+v %v", captured.Incidents, err)
 				}
 			}
 			if phase == "registry-write" && !errors.Is(refreshErr, syscall.ENOTDIR) {

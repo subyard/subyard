@@ -248,6 +248,9 @@ func (recorder EventRecorder) SaveIncident(
 			artifact.Diagnostics[name] = redactBrokerText(value, 256<<10)
 		}
 	}
+	if events := (*vmEventsError)(nil); errors.As(cause, &events) {
+		artifact.Diagnostics[builderEventsSection] = redactBrokerText(events.records, 256<<10)
+	}
 	if err := validateIncidentArtifact(artifact); err != nil {
 		return IncidentArtifact{}, err
 	}
