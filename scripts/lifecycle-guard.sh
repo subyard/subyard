@@ -122,14 +122,13 @@ case "$action" in
           || die 'could not pause profile owner services before checking SSH sessions'
         [ -z "$paused_profiles" ] || PROFILE_RESTORE_NEEDED=1
         vcstate="$(vscode_remote_state)"
-        # Remote sshd children can briefly outlive the closed transport.
-        if [ "$PROFILE_RESTORE_NEEDED" = 1 ]; then
-          for _ in {1..10}; do
-            [ "$vcstate" = active ] || break
-            sleep 0.2
-            vcstate="$(vscode_remote_state)"
-          done
-        fi
+        # Remote sshd children can briefly outlive any closed transport,
+        # including init's login probe when no profile service was paused.
+        for _ in {1..10}; do
+          [ "$vcstate" = active ] || break
+          sleep 0.2
+          vcstate="$(vscode_remote_state)"
+        done
         case "$interrupt_sessions:$vcstate" in
           1:active)
             warn "interrupting active SSH connections to '$SSH_HOST', as approved in the operation plan"

@@ -15,6 +15,14 @@ export MOCK_SYSTEMCTL_LOG="$TMP/systemctl.log"
 cat > "$TMP/bin/incus" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
+session_state() {
+  if [ -n "${MOCK_SESSION_STATE_FILE:-}" ]; then
+    cat "$MOCK_SESSION_STATE_FILE"
+    printf 'idle\n' > "$MOCK_SESSION_STATE_FILE"
+  else
+    printf '%s\n' "${MOCK_VSCODE_STATE:-idle}"
+  fi
+}
 case "${1:-}" in
   info) exit 0 ;;
   list) [ "${*: -1}" != ns ] || printf '%s,' "$2"; cat "$MOCK_INCUS_STATE" ;;
@@ -51,12 +59,12 @@ case "${1:-}" in
       *'check-ssh'*)
         printf 'all-user-ssh-probe\n' >> "$MOCK_INCUS_LOG"
         case "$*" in *VSCODE_USER*) exit 91 ;; esac
-        printf '%s\n' "${MOCK_VSCODE_STATE:-idle}"
+        session_state
         ;;
       *)
         printf 'vscode-probe\n' >> "$MOCK_INCUS_LOG"
         [ "${MOCK_VSCODE_RC:-0}" = 0 ] || exit "$MOCK_VSCODE_RC"
-        printf '%s\n' "${MOCK_VSCODE_STATE:-idle}"
+        session_state
         ;;
     esac
     ;;
@@ -317,6 +325,28 @@ printf 'inactive\n' > "$MOCK_PROFILE_STATE_FILE"
 if grep -Fxq profile-stop "$MOCK_INCUS_LOG" || grep -Fxq profile-start "$MOCK_INCUS_LOG"; then
   fail "inactive profile service was mutated"
 fi
+
+# Closing SSH children get the same grace when no owner service was paused.
+reset_case
+printf 'inactive\n' > "$MOCK_PROFILE_STATE_FILE"
+export MOCK_SESSION_STATE_FILE="$TMP/closing-session"
+printf 'active\n' > "$MOCK_SESSION_STATE_FILE"
+if ! "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1; then
+  fail 'closing SSH child was refused immediately when no profile was paused'
+fi
+unset MOCK_SESSION_STATE_FILE
+[ "$(grep -cFx vscode-probe "$MOCK_INCUS_LOG")" = 2 ] || fail 'stop did not observe SSH child exit'
+grep -Fxq stop "$MOCK_INCUS_LOG" || fail 'closed SSH child prevented stop'
+if grep -Fxq profile-stop "$MOCK_INCUS_LOG" || grep -Fxq profile-start "$MOCK_INCUS_LOG"; then
+  fail 'closing-session wait mutated an inactive profile'
+fi
+reset_case
+printf 'inactive\n' > "$MOCK_PROFILE_STATE_FILE"
+MOCK_VSCODE_STATE=active
+if "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1; then
+  fail 'persistent SSH session without paused profiles bypassed refusal'
+fi
+if grep -Fxq stop "$MOCK_INCUS_LOG"; then fail 'persistent session reached shutdown'; fi
 
 printf 'STOPPED\n' > "$MOCK_INCUS_STATE"
 : > "$MOCK_INCUS_LOG"
