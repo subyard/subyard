@@ -52,9 +52,9 @@ are counted from the successful preparation jobs and not repeated; `release-acce
 `--only NAME --rerun` replaces a counted result with a local run. A locally prepared candidate runs them.
 
 After downloading the preparation artifact, `prepare` also dispatches `release-vm.yml` asynchronously
-for the 28 exact IDs in `CI_HOSTED_CHECKS`. An older candidate's request holds only the IDs that both
-its pinned source and the current controller list. Repeating preparation recomputes that set and refuses
-a retained request whose IDs differ. The workflow needs a branch whose head is the candidate
+for the 28 exact IDs in `CI_HOSTED_CHECKS`. When this controller prepares an older candidate, its request
+holds only the IDs that both its pinned source and this controller list. Repeating preparation recomputes
+that set and refuses a retained request whose IDs differ. The workflow needs a branch whose head is the candidate
 commit and a reviewed workflow blob in `CI_HOSTED_POLICIES`; otherwise it reports the refusal and
 leaves those checks open. It downloads the exact preparation run/attempt artifact, uses the shared
 hosted pool setup, and runs one fresh collector selection per job (up to 12 jobs at once, each bounded to

@@ -487,7 +487,7 @@ CI_COUNTED_POLICIES = frozenset({
     "dd4bdf5d464a4cbf830fd0aa136b757e178b3beb",
     # prepare attests build provenance of the frozen assets; commands unchanged.
     "e0a8d077cba8ddd5982cd3c17c6e1a848cc185c5",
-    # host-free-verify pins the acl prerequisite of the default-ACL transport identity test.
+    # host-free-verify installs acl for the default-ACL transport identity test.
     "71f7ec83f04f6a01b62419b2c95d54dcc1460a98",
 })
 
