@@ -573,7 +573,8 @@ capture_native_failure
                  'subprocess.CalledProcessError'),
                 ('AssertionError', 'AssertionError'),
                 ('RuntimeError: CPU contention probe interrupted', 'RuntimeError: CPU contention probe interrupted'),
-                ('ValueError: secret-canary', 'ValueError')):
+                ('ValueError: secret-canary', 'ValueError'),
+                ('subprocess.TimeoutExpired: private command timed out', 'subprocess.TimeoutExpired')):
             traceback = ('Id=subyard-amnezia-priority-100.service\n'
                          'private-canary Id=secret\nTraceback (most recent call last):\n'
                          '  File "/private-canary/cpu-priority.py", line 108, in main\n'

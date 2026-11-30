@@ -46,7 +46,7 @@ ssh_session_active() {
 }
 
 ssh_diagnostics() {
-  # Never read cmdline or environment: they can contain credentials. ss reports
+  # Never publish cmdline or environment: they can contain credentials. ss reports
   # kernel command names, PIDs and endpoints; /proc adds sshd without sockets.
   printf 'SSH guard diagnostics (at most 20 connections and 20 processes):\n'
   if ssh_session_active; then
@@ -85,7 +85,11 @@ ssh_diagnostics() {
 check_active() {
   if ! target_identity; then
     printf 'unknown\n'
-  elif ssh_session_active || any_active; then
+  elif ssh_session_active; then
+    printf 'check_active_reason=sshd\n' >&2
+    printf 'active\n'
+  elif any_active; then
+    printf 'check_active_reason=%s pid=%s\n' "$ROOT_ACTIVE_REASON" "$ROOT_ACTIVE_PID" >&2
     printf 'active\n'
   else
     printf 'idle\n'
@@ -95,6 +99,13 @@ check_active() {
 case "${1:-}" in
   diagnose-ssh) ssh_diagnostics ;;
   check-active) check_active ;;
-  check-ssh) if ssh_session_active; then printf 'active\n'; else printf 'idle\n'; fi ;;
+  check-ssh)
+    if ssh_session_active; then
+      printf 'check_active_reason=sshd\n' >&2
+      printf 'active\n'
+    else
+      printf 'idle\n'
+    fi
+    ;;
   *) printf 'usage: check-active\n' >&2; exit 2 ;;
 esac

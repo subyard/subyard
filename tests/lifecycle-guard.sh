@@ -21,6 +21,8 @@ session_state() {
     printf 'idle\n' > "$MOCK_SESSION_STATE_FILE"
   else
     printf '%s\n' "${MOCK_VSCODE_STATE:-idle}"
+    # Exercise either delivery order of Incus stdout/stderr streams.
+    [ "${MOCK_VSCODE_STATE:-idle}" != active ] || printf 'check_active_reason=sshd\n' >&2
   fi
 }
 case "${1:-}" in
@@ -51,6 +53,10 @@ case "${1:-}" in
         printf '%s\n' "${MOCK_PROVISIONED:-provisioned}"
         ;;
       *'diagnose-ssh'*)
+        case "$*" in
+          *'--env VSCODE_USER=dev -- sh -s -- diagnose-ssh') ;;
+          *) exit 93 ;;
+        esac
         printf 'ssh-diagnostics\n' >> "$MOCK_INCUS_LOG"
         [ "${MOCK_DIAGNOSTICS_HANG:-0}" = 0 ] || exec tail -f /dev/null
         printf 'peer=192.0.2.45:54321 pid=123 command=sshd\n'
@@ -178,6 +184,7 @@ grep -Fq '127.0.0.1:45678 127.0.0.1:33222 users:(("ssh",pid=456,fd=3))' "$TMP/ou
   || fail 'host-side client identity missing'
 grep -Fxq 'host-ss -Htnp state established ( dport = :33222 )' "$MOCK_INCUS_LOG" \
   || fail 'host diagnostics did not use the configured SSH destination port'
+grep -Fxq 'check_active_reason=sshd' "$TMP/out" || fail 'stop discarded original check reason'
 grep -Fq 'peer=192.0.2.45:54321 pid=123 command=sshd' "$TMP/out" \
   || fail 'active-session refusal omitted SSH diagnostics'
 diagnostic_line="$(grep -nFx ssh-diagnostics "$MOCK_INCUS_LOG" | cut -d: -f1)"

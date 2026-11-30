@@ -58,12 +58,20 @@ fi
 # the all-user SSH session check that teardown uses before that account exists.
 NEVER_PROVISIONED=0
 vscode_remote_state() {
-  local result
+  local result line observed=unknown
   local -a probe=(--env VSCODE_USER="$DEV_USER" -- sh -s -- check-active)
   [ "$NEVER_PROVISIONED" = 0 ] || probe=(-- sh -s -- check-ssh)
   if result="$(incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" "${probe[@]}" \
-      < "$SCRIPT_DIR/vscode-remote-maintenance.sh" 2>/dev/null)"; then
-    result="${result##*$'\n'}"
+      < "$SCRIPT_DIR/vscode-remote-maintenance.sh" 2>&1)"; then
+    # Preserve the reason from this exact observation, even if it disappears
+    # before a refused stop collects its detailed socket/process snapshot.
+    while IFS= read -r line; do
+      case "$line" in active | idle | unknown) observed="$line" ;; esac
+      if [[ "$line" =~ ^check_active_reason=(sshd|extensionHost\ pid=[0-9]+|command-shell\ pid=[0-9]+)$ ]]; then
+        printf '%s\n' "$line" >&2
+      fi
+    done <<< "$result"
+    result="$observed"
     case "$result" in idle | active | unknown) printf '%s\n' "$result" ;; *) printf 'unknown\n' ;; esac
   else
     printf 'unknown\n'

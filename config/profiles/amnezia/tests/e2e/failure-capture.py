@@ -63,7 +63,7 @@ KERNEL_FAULT = re.compile(r'segfault at|traps:|general protection|BUG:|Oops|pani
                           r'rcu_.*stall|blocked for more than|Out of memory|oom-kill|kvm|vsock|Call Trace', re.I)
 PRIORITY = re.compile(r'^(?:Id|LoadState|ActiveState|SubState|Result|ExecMainStatus|NRestarts)=')
 PRIORITY_FRAME = re.compile(r'^\s*File "(?:[^"\n]*/)?cpu-priority\.py", line ([0-9]+), in ([\w<>]+)$')
-PRIORITY_EXCEPTION = re.compile(r'^((?:[\w]+\.)*(?:[A-Z]\w*(?:Error|Exception)|Exception|KeyboardInterrupt|SystemExit))(?::.*)?$')
+PRIORITY_EXCEPTION = re.compile(r'^((?:[\w]+\.)*[A-Z]\w*)(?::.*)?$')
 PRIORITY_MESSAGES = {
     'AssertionError: ordinary yard workload did not start',
     'AssertionError: CPU workload ended before measurement',

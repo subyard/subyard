@@ -76,8 +76,8 @@ ssh_listener_diagnostics() {
       | LC_ALL=C tr -cd '\11\12\40-\176' | head -n 20 | cut -c 1-400 >&2; then
     printf 'SSH guard host diagnostics unavailable or incomplete\n' >&2
   fi
-  if ! timeout --kill-after=1s 5s incus exec "$SSH_LISTENER_INSTANCE" "${SSH_LISTENER_PROJECT[@]}" -- \
-      --env VSCODE_USER="${DEV_USER:-dev}" sh -s -- diagnose-ssh < "$SCRIPT_DIR/vscode-remote-maintenance.sh" 2>/dev/null \
+  if ! timeout --kill-after=1s 5s incus exec "$SSH_LISTENER_INSTANCE" "${SSH_LISTENER_PROJECT[@]}" \
+      --env VSCODE_USER="${DEV_USER:-dev}" -- sh -s -- diagnose-ssh < "$SCRIPT_DIR/vscode-remote-maintenance.sh" 2>/dev/null \
       | LC_ALL=C tr -cd '\11\12\40-\176' | head -c 12288 >&2; then
     printf 'SSH guard diagnostics unavailable or incomplete\n' >&2
   fi

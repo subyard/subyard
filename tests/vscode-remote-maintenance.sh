@@ -25,8 +25,9 @@ out="$(VSCODE_USER=missing-user sh "$ROOT/scripts/vscode-remote-maintenance.sh" 
 [ "$out" = idle ] || fail "SSH-only probe included a background editor or required a user"
 for process in sshd sshd-session; do
   printf '%s\n' "$process" > "$SUBYARD_PROC_ROOT/123/comm"
-  out="$(VSCODE_USER=missing-user sh "$ROOT/scripts/vscode-remote-maintenance.sh" check-ssh)"
+  out="$(VSCODE_USER=missing-user sh "$ROOT/scripts/vscode-remote-maintenance.sh" check-ssh 2> "$TMP/reason")"
   [ "$out" = active ] || fail "SSH-only probe missed $process without the developer account"
+  grep -Fxq 'check_active_reason=sshd' "$TMP/reason" || fail 'original SSH check reason missing'
   out="$(VSCODE_USER=missing-user sh "$ROOT/scripts/vscode-remote-maintenance.sh" check-active)"
   [ "$out" = unknown ] || fail "SSH-only action changed check-active's missing-user protocol"
 done
@@ -68,6 +69,9 @@ for reason in extensionHost command-shell; do
   printf '%s\0%s\0' "$HOME/.vscode-server/server" "--type=$reason" > "$SUBYARD_PROC_ROOT/123/cmdline"
   PATH="$TMP/bin:$PATH" sh "$ROOT/scripts/vscode-remote-maintenance.sh" diagnose-ssh > "$TMP/diagnostics"
   grep -Fxq "check_active_reason=$reason pid=123" "$TMP/diagnostics" || fail 'VS Code activation reason missing'
+  out="$(sh "$ROOT/scripts/vscode-remote-maintenance.sh" check-active 2> "$TMP/reason")"
+  [ "$out" = active ] || fail 'VS Code observation protocol changed'
+  grep -Fxq "check_active_reason=$reason pid=123" "$TMP/reason" || fail 'original VS Code check reason missing'
 done
 if sh "$ROOT/scripts/vscode-remote-maintenance.sh" sync >/dev/null 2>&1; then
   fail "retired extension-sync action is still accepted"
