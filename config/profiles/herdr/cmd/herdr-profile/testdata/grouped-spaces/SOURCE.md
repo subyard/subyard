@@ -1,6 +1,6 @@
 # Grouped Spaces contract copy
 
-Unmodified copies from https://github.com/subyard/herdr-grouped-spaces (Apache-2.0) at
+Unmodified copies from https://github.com/Dmitry-Borodin/herdr-grouped-spaces (Apache-2.0) at
 commit `080e0117b4c84dbb9231bf89dcf12a7a1c150ace`, used by the groups file contract test:
 
 | File | Source path | SHA-256 |

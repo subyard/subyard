@@ -17,7 +17,7 @@ import (
 )
 
 // The groups file of the Grouped Spaces Herdr Desktop mod, schema 1:
-// https://github.com/subyard/herdr-grouped-spaces/blob/master/docs/groups-file.md
+// https://github.com/Dmitry-Borodin/herdr-grouped-spaces/blob/master/docs/groups-file.md
 const (
 	groupsFile      = ".config/herdr-grouped-spaces/groups.json"
 	groupsGenerator = "subyard"

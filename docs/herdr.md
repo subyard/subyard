@@ -107,13 +107,13 @@ again. A guest reboot loses running processes. Kept panes can return as shells.
 
 ## Project groups in Herdr Desktop
 
-With the [Grouped Spaces](https://github.com/subyard/herdr-grouped-spaces) mod,
+With the [Grouped Spaces](https://github.com/Dmitry-Borodin/herdr-grouped-spaces) mod,
 Herdr Desktop shows each registered project as one foldable group on the yard
 machine: the `src` space first, then nested repositories and worktrees. Install
 the mod on each desktop; in a terminal inside Herdr, ask your coding agent:
 
 ```text
-Read ~/.config/herdr-app/AGENTS.md, then add this layout: https://github.com/subyard/herdr-grouped-spaces
+Read ~/.config/herdr-app/AGENTS.md, then add this layout: https://github.com/Dmitry-Borodin/herdr-grouped-spaces
 ```
 
 The mod's README also describes `install.sh` and how to update. Subyard writes
