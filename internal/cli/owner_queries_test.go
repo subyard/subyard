@@ -909,3 +909,22 @@ func TestOwnerProfileRPCMetadataMatchesPublishedSchema(t *testing.T) {
 		check("profile", rowSchema, row.(map[string]any), []string{"requested", "effective", "reason", "sourceGroup"})
 	}
 }
+
+// Methods whose schema declares closed empty params refuse unknown members, as the schema says.
+func TestRPCClosedEmptyParams(t *testing.T) {
+	handler := operationSession(t, newConfigApplyRepairFixture(t, false))
+	emit := func(string, any) (uint64, error) { return 1, nil }
+	for _, method := range []string{rpc.MethodCommandList, rpc.MethodContextGet, rpc.MethodSystemPing} {
+		for _, params := range []string{``, `null`, `{}`} {
+			if _, err := handler.Handle(context.Background(), rpc.Call{Method: method, Params: json.RawMessage(params)}, emit); err != nil {
+				t.Errorf("%s refused params %q: %v", method, params, err)
+			}
+		}
+		for _, params := range []string{`{"unknown":1}`, `[]`, `{} {}`} {
+			_, err := handler.Handle(context.Background(), rpc.Call{Method: method, Params: json.RawMessage(params)}, emit)
+			if fault, ok := err.(*rpc.Error); !ok || fault.Code != rpc.CodeInvalidParams {
+				t.Errorf("%s accepted params %s: %#v", method, params, err)
+			}
+		}
+	}
+}

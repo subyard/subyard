@@ -4267,8 +4267,14 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		}
 		return handler.cli.rpcOperation(call.OperationID).queryIntegrationStatus(ctx, handler.loaded, params.ID)
 	case rpc.MethodCommandList:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
 		return handler.commands(), nil
 	case rpc.MethodContextGet:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
 		return handler.loaded.Context, nil
 	case rpc.MethodKeysPrepare:
 		var params struct {
@@ -4788,6 +4794,9 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		snapshot.Revision = revision
 		return snapshot, nil
 	case rpc.MethodSystemPing:
+		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
+			return nil, err
+		}
 		if _, err := emit(rpc.EventOperationStarted, map[string]any{"method": call.Method}); err != nil {
 			return nil, err
 		}
