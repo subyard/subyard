@@ -44,6 +44,7 @@ case "${1:-}" in
         ;;
       *'diagnose-ssh'*)
         printf 'ssh-diagnostics\n' >> "$MOCK_INCUS_LOG"
+        [ "${MOCK_DIAGNOSTICS_HANG:-0}" = 0 ] || exec tail -f /dev/null
         printf 'peer=192.0.2.45:54321 pid=123 command=sshd\n'
         exit "${MOCK_DIAGNOSTICS_RC:-0}"
         ;;
@@ -117,12 +118,19 @@ case "$3" in
   *) exit 2 ;;
 esac
 SH
+cat > "$TMP/bin/ss" <<'SH'
+#!/bin/sh
+printf 'host-ss %s\n' "$*" >> "$MOCK_INCUS_LOG"
+printf '0 0 127.0.0.1:45678 127.0.0.1:33222 users:(("ssh",pid=456,fd=3))\n'
+SH
+chmod +x "$TMP/bin/ss"
 chmod +x "$TMP/bin/fixture-owner" "$TMP/bin/engine"
 export SUBYARD_DISPATCHER_PATH="$TMP/bin/engine"
 export PATH="$TMP/bin:$PATH"
 # shellcheck source=tests/helpers/test-context.sh
 . "$ROOT/tests/helpers/test-context.sh"
 setup_test_context "$TMP" test-project test-yard
+export SSH_PORT=33222
 export SUBYARD_CONFIG_LOADED=1
 export SUBYARD_ENGINE_CONTEXT=1
 export SUBYARD_NO_AUDIT=1
@@ -158,6 +166,10 @@ grep -Fq "ssh-agent lock" "$TMP/out" \
   || fail "active-session failure does not name the SSH agent forwarder: $(tr '\n' ' ' < "$TMP/out")"
 if grep -Fxq stop "$MOCK_INCUS_LOG"; then fail "active-window guard reached incus stop"; fi
 grep -Fxq ssh-restore "$MOCK_INCUS_LOG" || fail "blocked stop did not restore the SSH listener"
+grep -Fq '127.0.0.1:45678 127.0.0.1:33222 users:(("ssh",pid=456,fd=3))' "$TMP/out" \
+  || fail 'host-side client identity missing'
+grep -Fxq 'host-ss -Htnp state established ( dport = :33222 )' "$MOCK_INCUS_LOG" \
+  || fail 'host diagnostics did not use the configured SSH destination port'
 grep -Fq 'peer=192.0.2.45:54321 pid=123 command=sshd' "$TMP/out" \
   || fail 'active-session refusal omitted SSH diagnostics'
 diagnostic_line="$(grep -nFx ssh-diagnostics "$MOCK_INCUS_LOG" | cut -d: -f1)"
@@ -183,6 +195,19 @@ grep -Fq 'An SSH connection is still active' "$TMP/out" || fail 'diagnostics rep
 grep -Fxq ssh-restore "$MOCK_INCUS_LOG" || fail 'failed diagnostics prevented listener restoration'
 if grep -Fxq stop "$MOCK_INCUS_LOG"; then fail 'failed diagnostics reached incus stop'; fi
 unset MOCK_DIAGNOSTICS_RC
+reset_case
+MOCK_VSCODE_STATE=active
+export MOCK_DIAGNOSTICS_HANG=1
+started=$SECONDS
+rc=0
+timeout --kill-after=1s 10s "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] || fail "hanging diagnostic did not produce the stop refusal: $rc"
+[ "$((SECONDS - started))" -le 9 ] || fail 'hanging diagnostic exceeded its refusal bound'
+grep -Fq 'SSH guard diagnostics unavailable or incomplete' "$TMP/out" || fail 'diagnostic deadline missing'
+grep -Fq 'An SSH connection is still active' "$TMP/out" || fail 'hanging diagnostic replaced the refusal'
+grep -Fxq ssh-restore "$MOCK_INCUS_LOG" || fail 'hanging diagnostic prevented listener restoration'
+if grep -Fxq stop "$MOCK_INCUS_LOG"; then fail 'hanging diagnostic permitted shutdown'; fi
+unset MOCK_DIAGNOSTICS_HANG
 reset_case
 MOCK_VSCODE_STATE=active
 "$ROOT/scripts/lifecycle-guard.sh" stop --force > "$TMP/out" 2>&1

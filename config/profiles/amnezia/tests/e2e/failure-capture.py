@@ -45,7 +45,7 @@ PROBES = {
                     'systemctl show subyard-power-reconcile.service '
                     'subyard-amnezia-priority-{100,1000}.service '
                     '-p Id -p LoadState -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts; '
-                    'sudo -n journalctl --no-pager -n 60 '
+                    'sudo -n journalctl --no-pager -o cat -n 60 '
                     '-u subyard-amnezia-priority-100.service -u subyard-amnezia-priority-1000.service'],
     'owner-oom': ['bash', '-o', 'pipefail', '-c', 'journalctl -k -b --no-pager -n 200 | '
                   '{ grep -iE "out of memory|oom-kill|killed process" || test "$?" = 1; } | tail -n 30'],
@@ -61,11 +61,34 @@ OPTIONAL = {'steps', 'down'}
 # Only these lines leave the private archive, and only with addresses masked.
 KERNEL_FAULT = re.compile(r'segfault at|traps:|general protection|BUG:|Oops|panic|reboot:|soft lockup|hard LOCKUP|'
                           r'rcu_.*stall|blocked for more than|Out of memory|oom-kill|kvm|vsock|Call Trace', re.I)
-PRIORITY = re.compile(r'(?:Id|LoadState|ActiveState|SubState|Result|ExecMainStatus|NRestarts)=.*|'
-                      r'.*AssertionError: (?:ordinary yard workload did not start|'
-                      r'CPU workload ended before measurement|both yards must receive CPU time|'
-                      r'VPN client probe did not finish under CPU contention|'
-                      r'CPU contention ended before VPN probe)')
+PRIORITY = re.compile(r'^(?:Id|LoadState|ActiveState|SubState|Result|ExecMainStatus|NRestarts)=')
+PRIORITY_FRAME = re.compile(r'^\s*File "(?:[^"\n]*/)?cpu-priority\.py", line ([0-9]+), in ([\w<>]+)$')
+PRIORITY_EXCEPTION = re.compile(r'^((?:[\w]+\.)*(?:[A-Z]\w*(?:Error|Exception)|Exception|KeyboardInterrupt|SystemExit))(?::.*)?$')
+PRIORITY_MESSAGES = {
+    'AssertionError: ordinary yard workload did not start',
+    'AssertionError: CPU workload ended before measurement',
+    'AssertionError: both yards must receive CPU time',
+    'AssertionError: VPN client probe did not finish under CPU contention',
+    'AssertionError: CPU contention ended before VPN probe',
+    'RuntimeError: CPU contention probe interrupted',
+}
+
+
+def priority_lines(text):
+    exception = None
+    for line in text.splitlines():
+        if PRIORITY.search(line):
+            yield line
+        frame = PRIORITY_FRAME.fullmatch(line)
+        if frame:
+            yield f'File "cpu-priority.py", line {frame[1]}, in {frame[2]}'
+        found = PRIORITY_EXCEPTION.fullmatch(line)
+        if found:
+            exception = line if line in PRIORITY_MESSAGES else found[1]
+    if exception:
+        yield exception
+
+
 # The boot probe prints a boot ID, /proc/uptime and journalctl --list-boots rows; nothing else leaves.
 STAMP = r'[A-Z][a-z]{2} [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [A-Z0-9+-]{1,6}'
 BOOT = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9]+\.[0-9]+ [0-9]+\.[0-9]+|'
@@ -164,8 +187,9 @@ def summary(path):
                                      ('console.stdout', 'amnezia_capture_vpn_console', KERNEL_FAULT),
                                      ('boot.stdout', 'amnezia_capture_vpn_boot', None)):
             text = archive.extractfile(member).read().decode('utf-8', 'replace')
-            lines = [line for line in text.splitlines()
-                     if (BOOT.fullmatch(line) if keep is None else keep.search(line))]
+            lines = (list(priority_lines(text)) if keep is PRIORITY else
+                     [line for line in text.splitlines()
+                      if (BOOT.fullmatch(line) if keep is None else keep.search(line))])
             for line in lines[-40:]:
                 print(prefix, ADDRESS.sub('[address]', line)[:400])
     return 0

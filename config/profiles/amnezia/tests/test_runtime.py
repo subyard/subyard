@@ -562,8 +562,30 @@ capture_native_failure
             self.assertIn('subyard-amnezia-priority-1000.service', observed.stdout)
             self.assertIn('ExecMainStatus', observed.stdout)
             self.assertIn('AssertionError: ordinary yard workload did not start', observed.stdout)
-            self.assertTrue(capture.PRIORITY.fullmatch('AssertionError: ordinary yard workload did not start'))
-            self.assertFalse(capture.PRIORITY.fullmatch('private-priority-canary'))
+            self.assertTrue(capture.PRIORITY.search('ExecMainStatus=1'))
+            self.assertFalse(capture.PRIORITY.search('private-canary Id=secret'))
+            self.assertFalse(capture.PRIORITY.search('private-priority-canary'))
+
+    def test_priority_summary_keeps_traceback_frames_and_last_exception_without_secrets(self):
+        capture = load_module('amnezia_capture_traceback_test', PROFILE / 'tests/e2e/failure-capture.py')
+        for exception, expected in (
+                ("subprocess.CalledProcessError: Command '['secret-canary']' returned non-zero exit status 124.",
+                 'subprocess.CalledProcessError'),
+                ('AssertionError', 'AssertionError'),
+                ('RuntimeError: CPU contention probe interrupted', 'RuntimeError: CPU contention probe interrupted'),
+                ('ValueError: secret-canary', 'ValueError')):
+            traceback = ('Id=subyard-amnezia-priority-100.service\n'
+                         'private-canary Id=secret\nTraceback (most recent call last):\n'
+                         '  File "/private-canary/cpu-priority.py", line 108, in main\n'
+                         '    subprocess.run(secret_canary, check=True)\n'
+                         '  File "/usr/lib/python3.13/subprocess.py", line 571, in run\n'
+                         '    raise CalledProcessError(retcode, process.args)\n' + exception)
+            with self.subTest(exception=exception):
+                self.assertEqual(list(capture.priority_lines(traceback)), [
+                    'Id=subyard-amnezia-priority-100.service',
+                    'File "cpu-priority.py", line 108, in main', expected])
+        self.assertEqual(list(capture.priority_lines('TypeError: private-canary\nValueError: secret-canary')),
+                         ['ValueError'])
 
     def test_capture_rejects_unsafe_archives_and_caps_native_output(self):
         capture = load_module('amnezia_capture_test', PROFILE / 'tests/e2e/failure-capture.py')

@@ -23,7 +23,8 @@ root_active() { # <server-root>
     case "$cmd" in
       *"$root/"*)
         case "$cmd" in
-          *--type=extensionHost* | *command-shell*) return 0 ;;
+          *--type=extensionHost*) ROOT_ACTIVE_REASON=extensionHost; ROOT_ACTIVE_PID=${proc##*/}; return 0 ;;
+          *command-shell*) ROOT_ACTIVE_REASON=command-shell; ROOT_ACTIVE_PID=${proc##*/}; return 0 ;;
         esac
         ;;
     esac
@@ -48,20 +49,32 @@ ssh_diagnostics() {
   # Never read cmdline or environment: they can contain credentials. ss reports
   # kernel command names, PIDs and endpoints; /proc adds sshd without sockets.
   printf 'SSH guard diagnostics (at most 20 connections and 20 processes):\n'
-  printf 'connections: local peer process\n'
+  if ssh_session_active; then
+    printf 'check_active_reason=sshd\n'
+  elif target_identity && any_active; then
+    printf 'check_active_reason=%s pid=%s\n' "$ROOT_ACTIVE_REASON" "$ROOT_ACTIVE_PID"
+  else
+    printf 'check_active_reason=no-longer-active-or-unknown\n'
+  fi
+  printf 'guest connections (proxy peers): local peer process\n'
   if command -v ss >/dev/null 2>&1; then
     ss -Htnp state established '( sport = :22 )' 2>/dev/null \
       | head -n 20 | cut -c 1-400
+    printf 'guest listening sockets: local process\n'
+    ss -Hltnp '( sport = :22 )' 2>/dev/null | head -n 20 | cut -c 1-400
   else
     printf 'ss unavailable\n'
   fi
-  printf 'processes: pid command\n'
+  printf 'processes: pid command ppid uid\n'
   count=0
   for proc in "$PROC_ROOT"/[0-9]*; do
     comm="$(tr -d '\n' 2>/dev/null < "$proc/comm" || true)"
     case "$comm" in
       sshd | sshd-session)
-        printf '%s %s\n' "${proc##*/}" "$comm"
+        # stat's fields after the closing comm parenthesis begin with state, PPID.
+        ppid="$(awk '{sub(/^.*\) /, ""); print $2}' "$proc/stat" 2>/dev/null || true)"
+        uid="$(awk '$1 == "Uid:" {print $2}' "$proc/status" 2>/dev/null || true)"
+        printf '%s %s ppid=%s uid=%s\n' "${proc##*/}" "$comm" "${ppid:-unavailable}" "${uid:-unavailable}"
         count=$((count + 1))
         [ "$count" -lt 20 ] || break
         ;;
