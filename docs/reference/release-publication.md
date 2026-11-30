@@ -212,15 +212,18 @@ candidate directory when moving evidence between operator machines.
 ### Workflow ref selection
 
 The dispatched workflow ref supplies the workflow definitions, preparation source and publication
-fetch tooling. `prepare` and `publish` accept only branches whose head is the exact candidate commit.
+fetch tooling. `prepare` and `publish` accept only the default branch or a `release/**` branch, the
+deployment branches of the `release` environment, whose head is the exact candidate commit.
 The default branch is preferred when its head equals the candidate; otherwise candidate-headed
-branches are tried in name order. Identical workflow files on a different commit do not qualify:
+`release/**` branches are tried in name order. Other candidate-headed branches are listed as not
+allowed. Identical workflow files on a different commit do not qualify:
 candidate code must run in its own branch's cache scope. Preparation checks out the workflow SHA
 and verifies that both `github.sha` and checkout HEAD equal `inputs.commit` before executing source
 code; Go caching remains disabled. A ref is compatible only when its
 `.github/workflows/release.yml`, `.github/workflows/release-publish.yml`
 and `dev/release-assets.sh` blobs equal the candidate's and the candidate's `release.yml` blob is a
-registered preparation policy. An explicit `--workflow-ref BRANCH` must name a branch and gets the same check.
+registered preparation policy. An explicit `--workflow-ref BRANCH` must name an allowed branch and gets
+the same check.
 `prepare` also refuses a new request when tag `vX.Y.Z` already exists, naming the owning candidate
 when the tag belongs to this commit. Refusals list every examined ref and happen before dispatch.
 
@@ -448,8 +451,8 @@ artifact blocks success; preserve state for investigation. Never roll back a pub
 rebuild accepted bytes or substitute another preparation run.
 
 The publishing job runs in the `release` GitHub environment, whose deployment branches are
-`master` and `release/**`. A publication dispatched from another candidate-headed branch fails
-before its first step; publish from the default branch or a `release/X.Y.Z-SHORT12` branch.
+`master` and `release/**`. [Workflow ref selection](#workflow-ref-selection) refuses other branches
+before dispatch, because the environment would fail such a run before its first step.
 
 A candidate whose workflows differ from the default branch may hit GitHub's `Workflows:write`
 restriction. `GITHUB_TOKEN` cannot grant it. Resolve the permission failure through separately

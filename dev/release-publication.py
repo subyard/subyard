@@ -1020,6 +1020,25 @@ def release_branch(version, commit):
     return "release/" + version + "-" + commit[:12]
 
 
+# The `release` environment of release-publish.yml deploys only from these branches.
+RELEASE_REF_PREFIX = "release/"
+
+
+def allowed_workflow_ref(ref, default):
+    return ref == default or ref.startswith(RELEASE_REF_PREFIX)
+
+
+def allowed_workflow_refs(default):
+    return "the default branch " + default + " or a " + RELEASE_REF_PREFIX + "** branch"
+
+
+def default_branch(github):
+    value = github.api("")
+    if not isinstance(value, dict) or not isinstance(value.get("default_branch"), str):
+        raise ValueError("invalid GitHub branch inventory")
+    return value["default_branch"]
+
+
 def workflow_file_blob(github, path, ref):
     value = github.api("contents/" + path + "?ref=" + urllib.parse.quote(ref, safe=""), missing=True)
     if value is None:
@@ -1033,9 +1052,10 @@ def workflow_file_blob(github, path, ref):
 def select_workflow_ref(github, version, commit, explicit=None):
     """Return a ref whose dispatched workflows run this candidate unchanged, and refusals.
 
-    Every ref must have the candidate as its head. Prefer the default branch when it
-    qualifies, then other candidate branches in name order. Never create or push a branch."""
-    refusals, refs, branches = [], [], {}
+    Every ref must have the candidate as its head and be the default branch or a release/**
+    branch. Prefer the default branch when it qualifies, then release branches in name order.
+    Never create or push a branch."""
+    refusals, refs, branches, details, disallowed = [], [], {}, [], []
     candidate = {path: workflow_file_blob(github, path, commit) for path in WORKFLOW_REF_FILES}
     absent = [path for path, blob in candidate.items() if blob is None]
     hint = len(absent) in (0, len(WORKFLOW_REF_FILES))
@@ -1055,21 +1075,27 @@ def select_workflow_ref(github, version, commit, explicit=None):
         if not WORKFLOW_REF_PATTERN.fullmatch(explicit) or ".." in explicit or explicit.endswith(("/", ".lock")):
             refusals.append("invalid --workflow-ref " + shlex.quote(explicit))
         else:
+            default = default_branch(github)
+            allowed = allowed_workflow_ref(explicit, default)
+            if not allowed:
+                refusals.append("--workflow-ref " + explicit + " is not allowed; use " + allowed_workflow_refs(default))
             branches[explicit] = github.api("git/ref/heads/" + urllib.parse.quote(explicit, safe="/"), missing=True)
             # workflow_dispatch runs only a branch or tag; a commit SHA would fail after dispatch intent.
             if branches[explicit] is None:
                 refusals.append("--workflow-ref " + explicit + " is not a branch")
-            else:
+            elif allowed:
                 refs = [explicit]
     elif not absent:
-        default = github.api("")
+        default = default_branch(github)
         heads = github.api("commits/" + commit + "/branches-where-head")
-        if (not isinstance(default, dict) or not isinstance(default.get("default_branch"), str)
-            or not isinstance(heads, list)
+        if (not isinstance(heads, list)
             or any(not isinstance(item, dict) or not isinstance(item.get("name"), str) for item in heads)):
             raise ValueError("invalid GitHub branch inventory")
-        refs = [default["default_branch"]] + sorted({item["name"] for item in heads} - {default["default_branch"]})
-    compatible, details = None, []
+        others = sorted({item["name"] for item in heads} - {default})
+        refs = [default] + [name for name in others if allowed_workflow_ref(name, default)]
+        disallowed = [name + ": not allowed; use " + allowed_workflow_refs(default)
+                      for name in others if not allowed_workflow_ref(name, default)]
+    compatible = None
     for ref in refs if not absent else []:
         branch = branches.get(ref) if ref in branches else github.api(
             "git/ref/heads/" + urllib.parse.quote(ref, safe="/"), missing=True)
@@ -1094,6 +1120,7 @@ def select_workflow_ref(github, version, commit, explicit=None):
             details.append(ref + ": " + "; ".join(differs))
         elif at_candidate and compatible is None:
             compatible = ref
+    details.extend(disallowed)
     if details and compatible is None:
         refusals.append("no workflow ref runs candidate " + commit + " unchanged:\n" +
                         "\n".join("    " + line for line in details))

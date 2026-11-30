@@ -1585,9 +1585,9 @@ class Contracts(unittest.TestCase):
                 "--defer-profile", "profile:sample", "--deferral-reason", "Known profile issue; postpone this check",
                 "--deferral-authorization-reference", "operator:fixture"]
         with patch.object(sys, "argv", argv), patch.object(m, "GitHub", return_value=self.github), patch.object(m, "discover", return_value=run):
-            self.github.files["0.26.y"] = {**self.github.files["master"], "dev/release-assets.sh": "e" * 40}
-            with patch.object(sys, "argv", argv + ["--workflow-ref", "0.26.y"]), \
-                 self.assertRaisesRegex(ValueError, "0.26.y: dev/release-assets.sh differs from the candidate"):
+            self.github.files["release/0.26.y"] = {**self.github.files["master"], "dev/release-assets.sh": "e" * 40}
+            with patch.object(sys, "argv", argv + ["--workflow-ref", "release/0.26.y"]), \
+                 self.assertRaisesRegex(ValueError, "release/0.26.y: dev/release-assets.sh differs from the candidate"):
                 m.main()
             self.assertFalse((candidate / "publication.json").exists())
             # Identical workflow files cannot publish through a different branch head.
@@ -1610,7 +1610,7 @@ class Contracts(unittest.TestCase):
             self.github.files["master"][".github/workflows/release-publish.yml"] = "e" * 40
             self.github.branch_heads["master"] = "d" * 40
             self.assertEqual(m.main(), 0)
-            with patch.object(sys, "argv", argv + ["--workflow-ref", "0.26.y"]), \
+            with patch.object(sys, "argv", argv + ["--workflow-ref", "release/0.26.y"]), \
                  self.assertRaisesRegex(ValueError, "already uses workflow ref master"):
                 m.main()
             retained = (candidate / "publication.json").read_bytes()
@@ -2319,7 +2319,7 @@ class WorkflowRef(unittest.TestCase):
         self.github.branch_heads["master"] = "d" * 40
         self.github.heads.remove("master")
 
-    def hotfix_branch(self, name="0.26.y"):
+    def hotfix_branch(self, name="release/0.26.y"):
         self.github.files[name] = dict(self.github.files[self.commit])
         self.github.heads.append(name)
 
@@ -2349,11 +2349,33 @@ class WorkflowRef(unittest.TestCase):
         self.hotfix_branch("a-branch")
         self.assertEqual(m.select_workflow_ref(self.github, "1.2.3", self.commit), ("master", []))
         self.move_master()
-        self.hotfix_branch("0.26.y")
-        self.assertEqual(m.select_workflow_ref(self.github, "1.2.3", self.commit), ("0.26.y", []))
+        self.hotfix_branch("release/0.26.y")
+        self.assertEqual(m.select_workflow_ref(self.github, "1.2.3", self.commit), ("release/0.26.y", []))
         self.assertEqual(self.prepare(), 0)
-        self.assertEqual(self.dispatched, ["0.26.y"])
-        self.assertEqual(json.loads(self.request.read_text())["workflow_ref"], "0.26.y")
+        self.assertEqual(self.dispatched, ["release/0.26.y"])
+        self.assertEqual(json.loads(self.request.read_text())["workflow_ref"], "release/0.26.y")
+
+    def test_only_default_and_release_branches_are_dispatch_refs(self):
+        allowed = "use the default branch master or a release/** branch"
+        # A candidate-headed branch outside the release environment's deployment branches.
+        self.move_master()
+        self.hotfix_branch("a-branch")
+        message = self.refused()
+        self.assertIn("    a-branch: not allowed; " + allowed + "\n", message)
+        self.assertLess(message.index("master: head "), message.index("a-branch: not allowed"))
+        self.assertIn("git push origin " + self.branch, message)
+        message = self.refused("--workflow-ref", "a-branch")
+        self.assertIn("--workflow-ref a-branch is not allowed; " + allowed, message)
+        self.assertNotIn("a-branch: head", message)
+        message = self.refused("--workflow-ref", "missing-branch")
+        self.assertIn("--workflow-ref missing-branch is not allowed; " + allowed, message)
+        self.assertIn("--workflow-ref missing-branch is not a branch", message)
+        # A release branch at the candidate passes, selected or explicit; the other branch stays unused.
+        self.hotfix_branch(self.branch)
+        self.assertEqual(m.select_workflow_ref(self.github, "1.2.3", self.commit), (self.branch, []))
+        self.assertEqual(m.select_workflow_ref(self.github, "1.2.3", self.commit, self.branch), (self.branch, []))
+        self.assertEqual(self.prepare("--workflow-ref", self.branch), 0)
+        self.assertEqual(self.dispatched, [self.branch])
 
     def test_identical_workflow_files_do_not_allow_a_non_candidate_default_head(self):
         self.github.branch_heads["master"] = "d" * 40
@@ -2364,15 +2386,15 @@ class WorkflowRef(unittest.TestCase):
             self.assertIn("git push origin " + self.branch, message)
         self.hotfix_branch()
         self.assertEqual(self.prepare(), 0)
-        self.assertEqual(self.dispatched, ["0.26.y"])
+        self.assertEqual(self.dispatched, ["release/0.26.y"])
 
     def test_candidate_head_inventory_is_rechecked_before_selection(self):
         self.move_master()
         self.hotfix_branch()
-        self.github.branch_heads["0.26.y"] = "c" * 40
-        self.assertIn("0.26.y: head " + "c" * 40 + " is not candidate", self.refused())
-        del self.github.files["0.26.y"]
-        self.assertIn("0.26.y: branch not found", self.refused())
+        self.github.branch_heads["release/0.26.y"] = "c" * 40
+        self.assertIn("release/0.26.y: head " + "c" * 40 + " is not candidate", self.refused())
+        del self.github.files["release/0.26.y"]
+        self.assertIn("release/0.26.y: branch not found", self.refused())
 
     def test_undispatched_retained_preparation_can_retarget_a_validated_candidate_branch(self):
         self.request.parent.mkdir(parents=True)
@@ -2451,8 +2473,8 @@ class WorkflowRef(unittest.TestCase):
         for invalid in ("../master", "-x", "branch/", "a b"):
             with self.subTest(ref=invalid):
                 self.assertIn("invalid --workflow-ref", self.refused("--workflow-ref=" + invalid))
-        self.assertEqual(self.prepare("--workflow-ref", "0.26.y"), 0)
-        self.assertEqual(self.dispatched, ["0.26.y"])
+        self.assertEqual(self.prepare("--workflow-ref", "release/0.26.y"), 0)
+        self.assertEqual(self.dispatched, ["release/0.26.y"])
 
     def test_occupied_stable_tag_refuses_with_every_independent_refusal(self):
         self.move_master()
@@ -2484,7 +2506,7 @@ class WorkflowRef(unittest.TestCase):
         retained = self.request.read_bytes()
         self.hotfix_branch()
         with self.assertRaises(ValueError) as refused:
-            self.prepare("--workflow-ref", "0.26.y")
+            self.prepare("--workflow-ref", "release/0.26.y")
         self.assertIn("already uses workflow ref master; repeat the command without --workflow-ref "
                       "or with --workflow-ref master", str(refused.exception))
         self.assertEqual(self.dispatched, ["master"] * 3)
