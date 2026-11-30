@@ -323,6 +323,9 @@ func rpcSchemaCompatibility(t *testing.T, released, current string, revision int
 				refusals = append(refusals, fmt.Errorf("released fixture %s of revision %d: %v", fixture, revision, err))
 			}
 			for _, target := range targets {
+				if target.releasedOnly && !released {
+					continue
+				}
 				schema, err := compiler.Compile(filepath.Join(schemas, target.location))
 				switch {
 				case err != nil && released:
@@ -349,17 +352,26 @@ func rpcSchemaCompatibility(t *testing.T, released, current string, revision int
 type rpcSchemaTarget struct {
 	location string
 	value    any
+	// A request a released client sent must stay valid; a newer client's request is not
+	// required to be accepted by an older engine.
+	releasedOnly bool
 }
 
-// rpcFixtureTargets names the schema locations a golden fixture must satisfy. Request fixtures
-// would add their methods.schema.json target here, checked only from released to current.
+// rpcFixtureTargets returns the schemas a golden fixture validates against: the frame, plus
+// the method params of a request, the result of a response or the data of an event.
 func rpcFixtureTargets(fixture string, frame map[string]any) ([]rpcSchemaTarget, error) {
-	targets := []rpcSchemaTarget{{"frame.schema.json", frame}}
-	if location, ok := rpcFixtureResultSchemas[fixture]; ok {
-		return append(targets, rpcSchemaTarget{location, frame["result"]}), nil
-	}
-	if frame["type"] == "response" && frame["error"] == nil {
-		return targets, errors.New("response fixture has no result schema in rpcFixtureResultSchemas")
+	targets := []rpcSchemaTarget{{location: "frame.schema.json", value: frame}}
+	location, mapped := rpcFixturePayloadSchemas[fixture]
+	switch {
+	case frame["type"] == "request":
+		request := map[string]any{"method": frame["method"], "params": frame["params"]}
+		return append(targets, rpcSchemaTarget{location: "methods.schema.json", value: request, releasedOnly: true}), nil
+	case mapped && frame["type"] == "event":
+		return append(targets, rpcSchemaTarget{location: location, value: frame["data"]}), nil
+	case mapped:
+		return append(targets, rpcSchemaTarget{location: location, value: frame["result"]}), nil
+	case frame["type"] == "response" && frame["error"] == nil:
+		return targets, errors.New("response fixture has no result schema in rpcFixturePayloadSchemas")
 	}
 	return targets, nil
 }

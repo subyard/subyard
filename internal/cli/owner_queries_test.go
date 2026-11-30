@@ -715,12 +715,17 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			validate(t, "frame.schema.json", schemaValue)
 			name := strings.TrimSuffix(filepath.Base(path), ".json")
-			if resultSchema, ok := rpcFixtureResultSchemas[name]; ok {
-				validate(t, resultSchema, schemaValue.(map[string]any)["result"])
+			targets, err := rpcFixtureTargets(name, schemaValue.(map[string]any))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range targets {
+				validate(t, target.location, target.value)
+			}
+			if name == "negotiate" {
 				// The illustrative golden keeps its revision; TestGeneratedVocabulary checks the live value.
-				if revision, ok := value.(map[string]any)["result"].(map[string]any)["contractRevision"].(float64); name == "negotiate" && (!ok || revision < 1 || revision > rpc.ContractRevision) {
+				if revision, ok := value.(map[string]any)["result"].(map[string]any)["contractRevision"].(float64); !ok || revision < 1 || revision > rpc.ContractRevision {
 					t.Fatalf("negotiate golden contractRevision %v, vocabulary %d", revision, rpc.ContractRevision)
 				}
 			} else if strings.HasPrefix(name, "error-") {
@@ -728,8 +733,6 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 				if _, ok := fault["data"]; !ok {
 					t.Fatalf("error fixture lacks data: %s", name)
 				}
-			} else if name != "snapshot-ready" {
-				t.Fatalf("fixture lacks result schema: %s", name)
 			}
 			var frame bytes.Buffer
 			if err := rpc.NewCodec(nil, &frame).Write(value); err != nil {
@@ -742,12 +745,31 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 			if !bytes.Equal(frame.Bytes(), golden) || int(binary.BigEndian.Uint32(golden[:4])) != len(golden)-4 {
 				t.Fatal("golden frame differs from production codec")
 			}
+			if strings.HasPrefix(name, "request-") {
+				request, err := rpc.NewCodec(bytes.NewReader(golden), nil).ReadRequest()
+				if err != nil || request.Version != 1 || request.Method != rpc.MethodOperationPlan {
+					t.Fatalf("request=%#v err=%v", request, err)
+				}
+				return
+			}
 			decoded, err := rpc.NewCodec(bytes.NewReader(golden), nil).ReadResponse()
 			if err != nil || decoded.Version != 1 {
 				t.Fatalf("response=%#v err=%v", decoded, err)
 			}
 			var typed any
 			switch filepath.Base(path) {
+			case "operation-execute.json":
+				typed = &struct {
+					Plan   domain.OperationPlan `json:"plan"`
+					Result domain.AdapterResult `json:"result"`
+				}{}
+			case "incus-lifecycle.json":
+				// The event payload round-trips through the type the engine emits.
+				decoded.Result = nil
+				if err := json.Unmarshal(decoded.Data, &decoded.Result); err != nil {
+					t.Fatal(err)
+				}
+				typed = &domain.OperationEvent{}
 			case "profile-list.json":
 				typed = &ownerapi.ProfileList{}
 			case "settings-list.json":

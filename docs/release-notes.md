@@ -28,6 +28,8 @@
   and names the outdated side; features stay capability-gated.
 - `command.list`, `context.get` and `system.ping` refuse unknown params with `invalid_params`, as
   their closed schemas declare.
+- Golden fixtures cover the `operation.plan` invocation forms clients send, `operation.execute`,
+  `operation.discard` and the `incus.lifecycle` event, whose payload has its own schema.
 - Enumerated response values are open: schemas list the known values as `examples`, and clients
   treat other values as unknown. Frame types and the exact-plan decision fields stay closed.
 - Each release publishes the Yard RPC contract as `subyard-VERSION-yard-rpc-v1.tar.gz` with a

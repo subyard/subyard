@@ -22,13 +22,17 @@ func init() {
 	rpc.StrictErrorCodes = true
 }
 
-// rpcFixtureResultSchemas names the result schema of each golden response fixture.
-var rpcFixtureResultSchemas = map[string]string{
+// rpcFixturePayloadSchemas names the result schema of each golden response fixture.
+// rpcFixturePayloadSchemas maps a response fixture to its result schema and an event fixture
+// to its data schema; request fixtures are checked against methods.schema.json.
+var rpcFixturePayloadSchemas = map[string]string{
 	"negotiate": "negotiate.schema.json", "context": "context.schema.json",
 	"owner-inventory": "owner-inventory.schema.json", "yard-status": "core-results.schema.json#/$defs/status",
 	"profile-list": "profile-list.schema.json", "settings-list": "settings-list.schema.json",
 	"host-sync-status": "host-sync-status.schema.json", "operation-exact": "operation-exact.schema.json",
 	"session-shell": "session-prepare.schema.json", "session-vscode": "session-prepare.schema.json",
+	"operation-execute": "core-results.schema.json#/$defs/execute", "operation-discard": "core-results.schema.json#/$defs/discard",
+	"incus-lifecycle": "incus-lifecycle.schema.json",
 }
 
 func rpcSchemaCompiler(t *testing.T) *jsonschema.Compiler {

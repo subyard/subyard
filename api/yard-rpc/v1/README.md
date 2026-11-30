@@ -140,7 +140,7 @@ engine compatibility surface, not a client fallback.
 | `yard.status` | `{}` | `core-results.schema.json#/$defs/status` |
 | `credential.list` | `{}` | `core-results.schema.json#/$defs/credentials` |
 | `credential.status` | `{}` | `core-results.schema.json#/$defs/credentialStatus` |
-| `incus.events` | optional `types` (at most 8) | typed event stream, then `eventsClosed` |
+| `incus.events` | optional `types` (at most 8) | typed event stream (`incus.lifecycle` data: `incus-lifecycle.schema.json`), then `eventsClosed` |
 | `system.snapshot`, `system.resync` | `{}` | `core-results.schema.json#/$defs/snapshot` |
 | `system.ping` | `{}` | `core-results.schema.json#/$defs/ping` |
 | `profile.list` | `{}` | `profile-list.schema.json`, capability `profile-list-v1` |
@@ -273,8 +273,12 @@ owner action. Native `folderPath` and launch details stay out of frontend IPC.
 
 ## Golden fixtures
 
-`fixtures/*.json` are human-readable illustrative response/event payloads;
-matching `.frame` files contain their production-encoded frames. Frames use
+`fixtures/*.json` are human-readable illustrative request, response and event
+frames; matching `.frame` files contain their production-encoded frames. The
+`request-plan-*` fixtures are the `operation.plan` invocation forms clients send
+(lifecycle, init with and without a bootstrap profile, provision, `config set`,
+`config unset` and `config sync`); host-free tests require each to reach
+operation preparation, so renaming a command, subcommand or flag they use fails. Frames use
 compact JSON with sorted object keys, without a trailing newline. The illustrative
 exact digest is not a usable owner plan capability. Go's focused
 `TestYardRPCGoldenFrames` checks byte equality against the production codec.
@@ -327,9 +331,12 @@ Host-free `TestYardRPCContractRevisions` and the CI `verify` step guarantee:
 3. Vocabulary names are never removed, renamed or reused, entries are not
    rewritten, and a new method needs a new capability. No released schema file
    is removed.
-4. Every released fixture validates against the current schemas. Every current
+4. Every released fixture validates against the current schemas; a released
+   request fixture's params also validate against the current
+   `methods.schema.json`. Every current
    response and event fixture, without the members a released closed schema does
    not know, validates against each released revision's schemas.
+5. Every `request-plan-*` fixture reaches operation preparation.
 
 Everything else, including the meaning of changed schemas and new parameters, is
 review. The forced change of the `revisions.json` line marks every contract

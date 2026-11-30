@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-config-unset",
+  "operationId": "operation-config-unset",
+  "method": "operation.plan",
+  "params": {
+    "command": "config",
+    "arguments": [
+      "unset",
+      "ENVIRONMENT_PROFILES",
+      "--scope",
+      "yard",
+      "--local"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}
