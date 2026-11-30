@@ -132,7 +132,7 @@ func TestBuilderCleanupRequiresPhysicalProofAndRecoversUncommittedImages(t *test
 						// Retry must not retrieve the consumptive console or rewrite evidence.
 						body, _ := os.ReadFile(filepath.Join(recorder.incidentDirectory(), artifact.IncidentID+".json"))
 						retryRuntime := Runtime{Config: cfg, Events: &recorder}
-						if err := retryRuntime.captureBuilderFailure(context.Background(), &registry); err != nil {
+						if err := retryRuntime.captureBuilderFailure(context.Background(), &registry, nil); err != nil {
 							t.Fatal(err)
 						}
 						later, _ := os.ReadFile(filepath.Join(recorder.incidentDirectory(), artifact.IncidentID+".json"))
@@ -178,7 +178,7 @@ func TestBuilderCleanupRequiresPhysicalProofAndRecoversUncommittedImages(t *test
 				if err := writeJSONAtomic(runtime.imageRegistryPath(), registry); err != nil {
 					t.Fatal(err)
 				}
-				captureErr := runtime.captureBuilderFailure(context.Background(), &registry)
+				captureErr := runtime.captureBuilderFailure(context.Background(), &registry, nil)
 				if (failure == "evidence" || failure == "evidence_receipt") && captureErr != nil {
 					t.Fatal(captureErr)
 				}

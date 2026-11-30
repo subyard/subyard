@@ -25,10 +25,12 @@ INCIDENT_FILE = 2 << 20
 # Two VMs' four stop fields at FIELD each fit in one incident's budget.
 INCIDENT = 48 << 10
 # Native readiness, then every VM's stop evidence, then the other VM fields, each failed VM first
-# (as the broker collects them), then everything else in name order.
+# (as the broker collects them), then the builder's Incus event records, then everything else in
+# name order.
 ORDER = ("readiness", "resource", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
 STOP = ("state", "info_log", "qmp_log", "console_log")
 VM = ("instance", "allocation_verified", "guest_jobs", "guest_journal")
+AFTER_VM = ("builder_incus_events",)
 
 
 def failed_vm(diagnostics):
@@ -53,7 +55,9 @@ def rank(name, failed):
         selector = int(match[1])
         tier, order = (1, STOP.index(match[2])) if match[2] in STOP else (2, VM.index(match[2]))
         return (tier, selector != failed, selector, order, name)
-    return (3, 0, 0, 0, name)
+    if name in AFTER_VM:
+        return (3, AFTER_VM.index(name), 0, 0, name)
+    return (4, 0, 0, 0, name)
 
 
 def tail(text):

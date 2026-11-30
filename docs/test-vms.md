@@ -1708,6 +1708,16 @@ or registry-receipt write failure preserves staging for retry.
 An agent wait for a builder or slot VM ends with `VM stopped during boot` once Incus reports the
 VM `STOPPED` for 30 seconds, the window a guest reboot served by a new QEMU process stays inside,
 instead of spending the whole boot budget; the incident keeps the VM's native evidence as usual.
+While the builder VM exists, the broker reads the native `incus monitor` lifecycle and debug log
+records of the builder project for it. A failed build stores the newest 200 records (at most 64 KiB,
+repeats collapsed as `first..last (xN)`, lifecycle requestors included, and a bounded monitor stderr
+tail if the stream ended early) in the `builder_incus_events` section of its builder and slot
+incidents; its error only names that section and the number of records stored. If the builder's
+evidence capture fails, the builder incident that cleanup writes later has no records; the slot
+incident keeps them. Like `builder_incident`, the section is visible to operators and in CI
+diagnostics only, never in an agent's incident archive. The records time who requested a stop,
+the QMP shutdown reason, the QEMU exit and the host cleanup, which the warning-level journal and a
+self-stopped VM's empty console do not keep. Each successful builder stop prints its duration.
 Manual refresh has no allocation lease and uses the reserved incident identity `slot-000`, with
 zero generation/epoch and no lease attribution; it never creates a pool slot. Builder incidents
 retain the producing yard source and identify `resource_kind=base_builder` in diagnostics.

@@ -48,6 +48,8 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
             "vm_1_console_log": "console private_key=console-secret\n",
             "vm_1_info_log": "Name: e2e-base-1\nStatus: STOPPED\n\nLog:\nqemu-stderr-line\n",
             "vm_1_state": "STOPPED",
+            "vm_1_guest_journal": "guest-journal-line\n",
+            "builder_incus_events": "16:00:12.750 debug Instance stopped reason=guest-shutdown target=stop",
             "readiness": json.dumps({"phase": "incus-agent", "last_probe": "error_kind=vm_stopped"})}}))
     (state / "spool/incidents/0003.json").write_text('{"incident_id":"i-3", truncated')
     for index, name in enumerate(("0001.json", "0002.json", "0003.json")):
@@ -75,10 +77,12 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
         assert leaked not in out + result.stderr, (leaked, out)
     incident = out[out.index("-- 0002.json"):out.index("-- 0003.json")]
     names = [line[:-1] for line in incident.splitlines() if line in (
-        "readiness:", "vm_1_state:", "vm_1_info_log:", "vm_1_qmp_log:", "vm_1_console_log:", "allocation_pressure:",
-        "service_journal:")]
+        "readiness:", "vm_1_state:", "vm_1_info_log:", "vm_1_qmp_log:", "vm_1_console_log:", "vm_1_guest_journal:",
+        "builder_incus_events:", "allocation_pressure:", "service_journal:")]
+    # The builder's event records follow every VM field, so they cannot push out a guest journal.
     assert names == ["readiness", "vm_1_state", "vm_1_info_log", "vm_1_qmp_log", "vm_1_console_log",
-                     "allocation_pressure", "service_journal"], names
+                     "vm_1_guest_journal", "builder_incus_events", "allocation_pressure", "service_journal"], names
+    assert "reason=guest-shutdown target=stop" in incident, incident
     # Each field keeps its own newest bytes, so one large field cannot hide another.
     assert incident.count("bytes omitted]") == 2 and len(incident) < 20000, len(incident)
 
