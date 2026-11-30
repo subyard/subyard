@@ -144,6 +144,20 @@ func TestScopedProfileServiceObservationRetainsOneBoundedCheck(t *testing.T) {
 	}
 }
 
+func TestRefreshProfilesRunsTheInitRefreshAction(t *testing.T) {
+	root := testkit.TempDir(t)
+	script := filepath.Join(root, "scripts/profile-services.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, script, []byte("#!/bin/bash\nprintf 'refresh %s\\n' \"$*\" >&2\nexit 1\n"), 0o700)
+	var stderr bytes.Buffer
+	runtime := Runtime{RepositoryRoot: root, Environment: []string{"PATH=" + os.Getenv("PATH")}, Stderr: &stderr}
+	if err := runtime.RefreshProfiles(context.Background()); err == nil || stderr.String() != "refresh --init-refresh\n" {
+		t.Fatalf("refresh: err=%v stderr=%q", err, stderr.String())
+	}
+}
+
 type networkPolicyFixture struct {
 	checkErr  error
 	ensureErr error

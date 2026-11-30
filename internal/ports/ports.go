@@ -278,6 +278,8 @@ type InitPlatform interface {
 	ApplyInstalledRuntime(context.Context, string, string, string, string) error
 	ProjectHooksApplicable(context.Context) (bool, error)
 	RunProjectHooks(context.Context) error
+	// RefreshProfiles is best effort: its error is only an init warning.
+	RefreshProfiles(context.Context) error
 	Teardown(context.Context) error
 }
 

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# As the yard developer: clone the dotfiles source and install it once; uninstall on disable.
+# As the yard developer: clone the dotfiles source, install it once and update it on init;
+# uninstall on disable.
 # Rules: docs/user-dotfiles.md.
-# Usage: guest.sh check|verify|apply [URL [INSTALL_COMMAND]]; an empty URL disables.
-# Check and verify print "work" for drift.
+# Usage: guest.sh check|verify|apply|refresh [URL [INSTALL_COMMAND]]; an empty URL disables.
+# Check and verify print "work" for drift. Refresh only updates an existing clone; it never
+# clones or installs.
 set -euo pipefail
 mode="$1"
 url="${2:-}"
@@ -15,6 +17,38 @@ segment='[A-Za-z0-9][A-Za-z0-9._-]*'
 work=0
 skipped() {
   case "$mode" in check) work=1 ;; apply) printf 'user-dotfiles: warning: %s\n' "$1" >&2 ;; esac
+}
+update_clone() { # <clone> <name>: fetch, then fast-forward a clean clone on its default branch; else warn
+  local git=(env GIT_CEILING_DIRECTORIES="${1%/*}" GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0
+    GIT_ALLOW_PROTOCOL=https:ssh:file:subyard-github git -C "$1")
+  local branch remote current changes reason
+  if [ ! -e "$1/.git" ]; then
+    reason='it is not a Git clone'
+  elif ! timeout -k 10 60 "${git[@]}" fetch -q origin </dev/null >/dev/null 2>&1 \
+    || ! timeout -k 10 60 "${git[@]}" remote set-head origin -a </dev/null >/dev/null 2>&1; then
+    reason='could not fetch it; fix Git access, then retry yard init'
+  elif ! branch="$("${git[@]}" symbolic-ref -q refs/remotes/origin/HEAD 2>/dev/null)" \
+    || ! remote="$("${git[@]}" rev-parse -q --verify "$branch^{commit}" 2>/dev/null)"; then
+    reason='its source has no default branch'
+  elif "${git[@]}" merge-base --is-ancestor "$remote" HEAD 2>/dev/null; then
+    return 0 # current, or local commits on top of it
+  else
+    branch="${branch#refs/remotes/origin/}"
+    current="$("${git[@]}" symbolic-ref -q HEAD 2>/dev/null)" || current=''
+    if [ "$current" != "refs/heads/$branch" ]; then
+      reason="it is not on its default branch $branch"
+    elif ! changes="$("${git[@]}" status --porcelain 2>/dev/null)" || [ -n "$changes" ]; then
+      reason='it has local changes'
+    elif ! "${git[@]}" merge-base --is-ancestor HEAD "$remote" 2>/dev/null; then
+      reason="its $branch has diverged from origin/$branch"
+    elif "${git[@]}" merge -q --ff-only "$remote" </dev/null >/dev/null 2>&1; then
+      return 0
+    else
+      reason='the fast-forward failed'
+    fi
+    reason="$reason; update it by hand"
+  fi
+  printf 'user-dotfiles: warning: did not update %s: %s\n' "$2" "$reason" >&2
 }
 run_script() { # <clone> <relative script>: run it in the clone; on failure warn with its output
   local log rc=0 first='' interpreter argument
@@ -91,6 +125,10 @@ if [ -n "$url" ]; then
     name=''
     skipped 'skipped the source: its path has no valid owner/repo; fix USER_DOTFILES_SOURCE'
   fi
+fi
+if [ "$mode" = refresh ]; then
+  if [ -n "$name" ] && [ -n "$(ls -A "$store/$name" 2>/dev/null)" ]; then update_clone "$store/$name" "$name"; fi
+  exit 0
 fi
 # Disabled, or the source moved to another repository: uninstall what was installed.
 if [ -n "$installed" ] && [ "$installed" != "$name" ] && { [ -n "$name" ] || [ -z "$url" ]; }; then

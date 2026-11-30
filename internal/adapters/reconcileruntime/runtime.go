@@ -2530,6 +2530,12 @@ func (runtime Runtime) ApplyProfileService(ctx context.Context, name string, art
 	return runtime.runScript(ctx, runtime.Stderr, "profile-services.sh", "--yes", name)
 }
 
+// RefreshProfiles runs the best-effort init refresh of profile owner services.
+// Its failure is a warning for the caller; profiles report details themselves.
+func (runtime Runtime) RefreshProfiles(ctx context.Context) error {
+	return runtime.runScript(ctx, runtime.Stderr, "profile-services.sh", "--init-refresh")
+}
+
 // TeardownInventory is read-only and must be called when the reset is planned.
 func (runtime Runtime) TeardownInventory(ctx context.Context) ([]ports.TeardownResource, error) {
 	if runtime.Incus == nil {

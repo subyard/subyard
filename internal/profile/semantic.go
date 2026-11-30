@@ -76,6 +76,9 @@ func (definition *Definition) validateSemantic() error {
 		}
 
 	}
+	if definition.InitRefresh && definition.OwnerService == "" {
+		return errors.New("init refresh requires an owner service")
+	}
 	if definition.StartupReadiness != "" && !relative(definition.StartupReadiness) {
 		return errors.New("startup readiness path escapes profile")
 	}

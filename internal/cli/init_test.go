@@ -98,6 +98,8 @@ type initPlatformFixture struct {
 	teardowns                 int
 	projectHooks              int
 	projectHooksErr           error
+	profileRefreshes          int
+	profileRefreshErr         error
 	hooksApplicable           bool
 	hooksBeforeProfileRuntime bool
 	readyOnProfileRuntime     string
@@ -138,6 +140,11 @@ func (fixture *initPlatformFixture) RunProjectHooks(context.Context) error {
 	fixture.hooksBeforeProfileRuntime = !fixture.converged[ports.ReconcileStageProfileRuntimes]
 	fixture.projectHooks++
 	return fixture.projectHooksErr
+}
+
+func (fixture *initPlatformFixture) RefreshProfiles(context.Context) error {
+	fixture.profileRefreshes++
+	return fixture.profileRefreshErr
 }
 
 func (fixture *initPlatformFixture) ObserveProfileRuntimes(context.Context) (map[string]ports.RuntimeObservation, error) {
@@ -1845,5 +1852,33 @@ func TestInitReportsEveryUnobservablePendingRecordOwner(t *testing.T) {
 		if !strings.Contains(output.String(), "observe profile runtime "+owner+" for its pending activation record") {
 			t.Fatalf("the refusal omitted %s: %s", owner, output.String())
 		}
+	}
+}
+
+// The best-effort profile refresh runs on every init, pending, hooks-only or
+// converged, never for init --configs, and its failure is only a warning.
+func TestInitRefreshesProfilesOnEveryInitAsWarningOnly(t *testing.T) {
+	cliFixture := newFixture(t, withWorkingDir(""))
+	root, environment := cliFixture.Root, cliFixture.Environment
+	platform := newInitPlatformFixture()
+	platform.profileRefreshErr = errors.New("fixture source unreachable")
+	const warning = "Warning: yard default: profile refresh did not complete: fixture source unreachable"
+	for index, scenario := range []string{"pending", "hooks only", "converged"} {
+		platform.hooksApplicable = scenario != "converged"
+		var stdout, stderr bytes.Buffer
+		program := cliFixture.New(Options{RepositoryRoot: root, Program: "yard", Arguments: []string{"init", "--yes"},
+			Environment: environment, WorkingDir: root, Stdout: &stdout, Stderr: &stderr, InitPlatform: platform})
+		code := program.Run(context.Background())
+		if code != 0 || platform.profileRefreshes != index+1 || strings.Count(stdout.String()+stderr.String(), warning) != 1 {
+			t.Fatalf("%s: code=%d refreshes=%d stdout=%q stderr=%q", scenario, code, platform.profileRefreshes, stdout.String(), stderr.String())
+		}
+	}
+	if !slices.Equal(platform.applied, []ports.ReconcileStageID{ports.ReconcileStageProject, ports.ReconcileStageFinalize}) || platform.projectHooks != 2 {
+		t.Fatalf("refresh changed init stages: applied=%v hooks=%d", platform.applied, platform.projectHooks)
+	}
+	program := cliFixture.New(Options{RepositoryRoot: root, Program: "yard", Arguments: []string{"init", "--configs", "--yes"},
+		Environment: environment, WorkingDir: root, Stdout: io.Discard, Stderr: io.Discard, InitPlatform: platform})
+	if code := program.Run(context.Background()); code != 0 || platform.profileRefreshes != 3 {
+		t.Fatalf("init --configs: code=%d refreshes=%d", code, platform.profileRefreshes)
 	}
 }

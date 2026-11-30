@@ -122,4 +122,57 @@ grep -q 'warning: could not clone missing/other; .*retry yard profile enable use
 [ "$(run check "$bad")" = work ] && [ -z "$(run verify "$bad")" ] || fail 'unreachable source handling'
 [ -z "$(find "$store" -name '.tmp-*')" ] || fail 'left a temporary clone after a failure'
 [ ! -e "$store/.installed" ] || fail 'recorded an install without a clone'
+# Refresh fast-forwards a clean installed clone and never installs again; readiness stays offline.
+upstream="$work/owner/scripts" clone="$store/owner/scripts"
+commit() { git -C "$1" -c user.name=t -c user.email=t@example.org commit -q "${@:2}"; }
+head_of() { git -C "$1" rev-parse HEAD; }
+git -C "$clone" checkout -q -- setup.sh
+run apply "$scripts"
+: >"$work/home/runs"
+printf 'new\n' >"$upstream/notes" && git -C "$upstream" add -A && commit "$upstream" -m notes
+[ -z "$(run check "$scripts")" ] && [ -z "$(run verify "$scripts")" ] || fail 'an upstream commit is drift'
+run refresh "$scripts" 2>"$work/stderr"
+[ "$(head_of "$clone")" = "$(head_of "$upstream")" ] && [ ! -s "$work/stderr" ] || fail 'refresh did not fast-forward a clean clone'
+runs_are ''
+# A dirty or unreachable clone is kept with a warning.
+commit "$upstream" --allow-empty -m later
+before="$(head_of "$clone")"
+printf 'mine\n' >"$clone/notes"
+run refresh "$scripts" 2>"$work/stderr"
+[ "$(head_of "$clone")" = "$before" ] && [ "$(cat "$clone/notes")" = mine ] || fail 'dirty: the clone was changed'
+grep -qxF 'user-dotfiles: warning: did not update owner/scripts: it has local changes; update it by hand' "$work/stderr" \
+  || fail "dirty: missing warning: $(cat "$work/stderr")"
+git -C "$clone" checkout -q -- notes
+kept() { # <case> <expected reason>: refresh keeps the clone and warns
+  before="$(head_of "$clone")"
+  run refresh "$scripts" 2>"$work/stderr"
+  [ "$(head_of "$clone")" = "$before" ] || fail "$1: the clone was moved"
+  grep -qxF "user-dotfiles: warning: did not update owner/scripts: $2" "$work/stderr" || fail "$1: missing warning: $(cat "$work/stderr")"
+}
+branch="$(git -C "$upstream" symbolic-ref --short HEAD)"
+git -C "$clone" checkout -qb feature
+kept branch "it is not on its default branch $branch; update it by hand"
+git -C "$clone" checkout -q "$branch"
+commit "$clone" --allow-empty -m local
+kept diverged "its $branch has diverged from origin/$branch; update it by hand"
+git -C "$clone" reset -q --hard "origin/$branch"
+mv -T "$upstream" "$work/scripts-away"
+kept unreachable 'could not fetch it; fix Git access, then retry yard init'
+mv -T "$work/scripts-away" "$upstream"
+# After a failed install, refresh updates the clone and does not retry the install.
+run apply
+: >"$work/home/runs"
+FAIL=3 run apply "$scripts" 2>/dev/null
+runs_are ./install.sh
+: >"$work/home/runs"
+commit "$upstream" --allow-empty -m after-failure
+FAIL=3 run refresh "$scripts" 2>"$work/stderr"
+[ "$(head_of "$clone")" = "$(head_of "$upstream")" ] && [ ! -s "$work/stderr" ] || fail 'failed install: refresh did not update'
+runs_are ''
+[ -z "$(run check "$scripts")" ] || fail 'failed install: refresh made it drift'
+# Refresh never clones a missing source.
+repo owner/fresh "install.sh=$script"
+run refresh "file://$work/owner/fresh" 2>"$work/stderr"
+[ ! -e "$store/owner/fresh" ] && [ ! -s "$work/stderr" ] || fail 'refresh cloned a missing source'
+runs_are ''
 printf 'ok: user-dotfiles guest hook\n'

@@ -52,6 +52,7 @@ type Definition struct {
 	DisabledWhen               map[string]string              `json:"disabled_when,omitempty"`
 	SelectedProvisionOnly      bool                           `json:"selected_provision_only,omitempty"`
 	OwnerService               string                         `json:"owner_service,omitempty"`
+	InitRefresh                bool                           `json:"init_refresh,omitempty"`
 	StartupReadiness           string                         `json:"startup_readiness,omitempty"`
 	InfrastructureService      *InfrastructureService         `json:"infrastructure_service,omitempty"`
 	InstancePublication        *RevisionedSettingsPublication `json:"instance_publication,omitempty"`

@@ -37,15 +37,20 @@ Right after the first clone, the profile runs, as the yard developer in the clon
 An executable script runs directly; one that is not executable runs through the interpreter on
 its `#!` line, or `bash` without one, and its mode is never changed. It gets no input and a
 300-second limit. A failure is an init warning with the exit status and the last 50 lines of the script's
-output. The install runs once per enable: `yard init` never runs it again, also after a failure.
-Fix the script and run it in the clone yourself.
+output. The install runs once per enable: `yard init` never runs it again, also after a failure
+or an update of the clone. Fix the script and run it in the clone yourself.
 
 ## Updating
 
-Subyard never pulls, resets or deletes the clone, `~/.local/share/subyard-user-dotfiles/OWNER/REPO`.
-To update, run `git pull` in the clone, then run its install script again yourself, for example
-`./install.sh`; agents read changed instruction files from their next session. `yard init` is not
-needed.
+Every `yard init` updates the clone, `~/.local/share/subyard-user-dotfiles/OWNER/REPO`, to its
+source's default branch as [user skills](user-skills.md#rules) are refreshed: only a clean clone on
+that branch is fast-forwarded; one with local changes, another branch or diverged commits, or a
+source that cannot be reached, is left as it is with a warning, and init completes. The install
+does not run again, but files that it linked into the clone, such as shell startup files or agent
+settings and hooks, change with the clone and take effect at once; agents read changed
+instruction files from their next session. Only files that the install copied or generated keep
+their old content: after an update that changes what the install does, run the install script
+again yourself, for example `./install.sh`. Subyard never resets or deletes the clone.
 
 ## Disable
 
@@ -62,7 +67,9 @@ clone the same way before the new one is cloned and installed.
 converged. Check reports drift, apply converges, and the post-apply check (verify) accepts
 skipped work, so init and `yard profile enable user-dotfiles` complete and the next enable or
 init retries. Apply prints a warning for each skipped item; check reports drift, so status shows
-`ready: false`.
+`ready: false`. Check and verify never contact the source. The profile declares `init_refresh`:
+every `yard init` runs the best-effort refresh described under [Updating](#updating), which
+never clones, installs or changes readiness.
 
 - **Name.** `OWNER/REPO` comes from the URL as for [user skills](user-skills.md#rules): the
   query, fragment, authority or SCP host are dropped and the last two path segments are kept,
@@ -72,8 +79,8 @@ init retries. Apply prints a warning for each skipped item; check reports drift,
 - **Clone.** Only when the clone directory is missing or empty: one `git clone` with
   `GIT_ALLOW_PROTOCOL=https:ssh:file:subyard-github`, no terminal prompt and no input, stopped
   after 60 seconds, into a sibling temporary directory that is then moved into place. A failed
-  clone is skipped with a warning and retried by the next apply. An existing clone is reused as
-  it is.
+  clone is skipped with a warning and retried by the next apply. Apply reuses an existing clone
+  as it is.
 - **Install record.** `~/.local/share/subyard-user-dotfiles/.installed` names the installed
   `OWNER/REPO`. Apply writes it before the install runs and removes it after the uninstall; a
   missing record or clone is drift that the next apply installs again.
@@ -104,5 +111,5 @@ wrote the yard's remaining selection to its `ENVIRONMENT_PROFILES`; if the yard 
 selection before, `yard -Y NAME config unset ENVIRONMENT_PROFILES --scope yard` returns it to
 the default selection instead of the enable.
 
-Out of scope: updating the clone, deciding whether a source is trusted, and what the
-repository's scripts do.
+Out of scope: merging, rebasing, switching or resetting a clone that cannot fast-forward,
+deciding whether a source is trusted, and what the repository's scripts do.

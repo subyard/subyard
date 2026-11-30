@@ -12,6 +12,14 @@
   that are not a list, is a symlink or is over 1 MiB is left alone and named in
   `yard herdr status`.
 
+### User skills and dotfiles
+
+- Every `yard init` updates the [user skill](user-skills.md) and [dotfiles](user-dotfiles.md)
+  clones in the yard to their sources' default branches, like `git pull`: a clean clone on that
+  branch is fast-forwarded, and newly added skills are linked. A clone with local changes,
+  another branch or diverged commits, or a source that cannot be reached, is left as is with a
+  warning, and init completes. The dotfiles install does not run again after an update.
+
 ### Veranda
 
 - Veranda moved to its own repository, [subyard/veranda](https://github.com/subyard/veranda),
@@ -22,6 +30,7 @@
 
 - `~/.config/herdr-grouped-spaces/groups.json` stays valid but stops updating; delete it in the
   yard if you do not want stale groups.
+- `yard init` stops updating user skill and dotfiles clones; run `git pull` in them yourself.
 
 ## 0.33.0
 

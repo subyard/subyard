@@ -2873,6 +2873,15 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
   the code with the remediation as its hint.
   Scoped disable invokes only that profile's `--remove`, carrying metadata bindings for its declared
   managed paths so replacement artifacts fail stale guards before deletion.
+- `init_refresh: true` (requires `owner_service`) asks for a best-effort refresh on every
+  `yard init` except `--configs`: after the reconcile stages are applied, or without them when
+  init is converged, including a no-op init. Core runs `--init-refresh` once per
+  selected declaring profile, in package order, each in its own process group stopped after
+  5 minutes. A failure or timeout never stops the next profile and is only a warning in the init
+  output; the hook prints its own warnings to stderr. The refresh is not part of the plan, the
+  confirmation, readiness or the init result; `--check` therefore neither reports what only the
+  refresh changes nor contacts the sources it updates. Use it for work such as updating an external
+  source that a stale plan or a network failure must not block.
 - `startup_readiness` optionally names an executable Bash hook relative to the profile
   (it may be the same file as `owner_service`). Core calls it with `--startup-check`,
   prepared engine context and `SUBYARD_PROFILE_SELECTED=1`, for the applied profile selection.
