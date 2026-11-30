@@ -92,11 +92,29 @@ apt-get install -y -qq \
   python3 python3-venv pipx
 git lfs install --system >/dev/null 2>&1 || true
 
-# yq (mikefarah single binary; not reliably packaged).
-if ! command -v yq >/dev/null 2>&1; then
+# yq (mikefarah single binary; not reliably packaged): pinned release, verified SHA-256.
+yq_install() (
+  yq_version=4.54.3
   arch="$(dpkg --print-architecture)"
-  curl -fsSL "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${arch}" \
-    -o /usr/local/bin/yq && chmod +x /usr/local/bin/yq
+  case "$arch" in
+    amd64) yq_sha=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973 ;;
+    arm64) yq_sha=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67 ;;
+    *) echo "yq v$yq_version is not pinned for architecture $arch" >&2; exit 1 ;;
+  esac
+  yq_tmp="$(mktemp /usr/local/bin/.yq.XXXXXX)"
+  # After a successful move the name is gone, so removal is a no-op.
+  trap 'rm -f -- "$yq_tmp"' EXIT
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    --retry 4 --retry-all-errors --connect-timeout 20 --speed-limit 1024 --speed-time 120 \
+    --output "$yq_tmp" "https://github.com/mikefarah/yq/releases/download/v${yq_version}/yq_linux_${arch}" \
+    || { echo "could not download yq v$yq_version ($arch)" >&2; exit 1; }
+  printf '%s  %s\n' "$yq_sha" "$yq_tmp" | sha256sum --check --status \
+    || { echo "checksum mismatch for yq v$yq_version ($arch)" >&2; exit 1; }
+  chmod 0755 "$yq_tmp"
+  mv -fT -- "$yq_tmp" /usr/local/bin/yq
+)
+if ! command -v yq >/dev/null 2>&1; then
+  yq_install
 fi
 
 # A yard may itself host a nested Incus bridge. Keep Docker from changing the yard's global

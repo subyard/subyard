@@ -485,6 +485,8 @@ CI_COUNTED_POLICIES = frozenset({
     "4e5dd6d76dec4c405ebaaa8a6972925cabcdfce3",
     # Test tools install through dev/ci/apt-install.sh; commands unchanged.
     "dd4bdf5d464a4cbf830fd0aa136b757e178b3beb",
+    # prepare attests build provenance of the frozen assets; commands unchanged.
+    "e0a8d077cba8ddd5982cd3c17c6e1a848cc185c5",
 })
 
 

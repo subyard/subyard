@@ -2,7 +2,8 @@ name: Stale runs
 
 # GitHub can leave a run queued or in progress after every job has finished. Such a run holds its
 # concurrency group, so later runs of that workflow wait forever. No run here legitimately takes
-# a day: hosted jobs stop after their timeouts, and no workflow waits for an approval. A rerun
+# a day: hosted jobs stop after their timeouts, and no workflow waits for an approval (the
+# `release` environment of publication limits deployment branches and has no reviewers). A rerun
 # restarts the clock: its age counts from the latest attempt's start, not the run's creation
 # (creation only while GitHub reports no start).
 on:

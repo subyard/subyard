@@ -50,7 +50,7 @@ func TestBaseRecipeInstallerContract(t *testing.T) {
 				if header.Typeflag != tar.TypeReg || !filepath.IsLocal(header.Name) {
 					t.Fatalf("unsafe production recipe entry: %+v", header)
 				}
-				path := filepath.Join(root, header.Name)
+				path := filepath.Join(root, header.Name) //nolint:gosec // G305: filepath.IsLocal above rejects absolute and parent-relative names
 				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 					t.Fatal(err)
 				}
