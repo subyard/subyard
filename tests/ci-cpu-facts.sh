@@ -1,0 +1,174 @@
+#!/usr/bin/env bash
+# Host-free contract for the CPU facts of nested VM failures: dev/e2e/cpu-facts.sh prints the
+# CPU, KVM nesting, Incus, QEMU and OVMF facts of one level and the CPU of each running VM,
+# bounded and without other QEMU arguments; hosted runs print it on the runner and once per
+# leased VM, and only when the hosted wrapper asks for it.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+TMP="$(mktemp -d -t subyard-ci-cpu-facts.XXXXXX)"
+trap 'rm -rf -- "$TMP"' EXIT
+fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+function_source() { sed -n "/^$2() {/,/^}$/p" "$1"; }
+FACTS="$ROOT/dev/e2e/cpu-facts.sh"
+unset SUBYARD_E2E_CPU_FACTS
+
+cpuinfo() { # <model name> <flags>
+  printf 'processor\t: %s\nvendor_id\t: GenuineIntel\ncpu family\t: 6\nmodel\t\t: 207\n' "$3"
+  printf 'model name\t: %s\nstepping\t: 2\nmicrocode\t: 0xffffffff\ncpu MHz\t\t: 2100.000\n' "$1"
+  printf 'flags\t\t: %s\nvmx flags\t: vnmi ept vpid\nbugs\t\t: spectre_v1\n\n' "$2"
+}
+
+# The fixture machine: a runner CPU, KVM nesting, two OVMF builds and a QEMU command line.
+fixture="$TMP/root"
+mkdir -p "$fixture/proc/4242" "$fixture/sys/module/kvm_intel/parameters" "$fixture/opt/incus/share/qemu" "$fixture/usr/share/OVMF"
+{ cpuinfo 'INTEL(R) XEON(R) PLATINUM 8573C' 'fpu vme de pse hypervisor' 0
+  cpuinfo 'Second CPU' 'second-cpu-flags' 1; } > "$fixture/proc/cpuinfo"
+printf 'Y\n' > "$fixture/sys/module/kvm_intel/parameters/nested"
+printf 'code\n' > "$fixture/opt/incus/share/qemu/OVMF_CODE.4MB.fd"
+printf 'vars\n' > "$fixture/opt/incus/share/qemu/OVMF_VARS.4MB.fd"
+printf 'debian\n' > "$fixture/usr/share/OVMF/OVMF_CODE_4M.fd"
+printf '%s\0' /opt/incus/bin/qemu-system-x86_64 -S -name private-guest-name -cpu 'host,migratable=no,+invtsc' \
+  -readconfig /run/incus/private.conf > "$fixture/proc/4242/cmdline"
+
+bin="$TMP/bin"
+mkdir "$bin"
+cat > "$bin/incus" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$1" >> "$INCUS_CALLS"
+case "$1" in
+  query) printf '{"environment":{"driver":"lxc | qemu","driver_version":"6.0.7 | 10.1.2"}}\n' ;;
+  list) printf '%s\n' "$VMS" ;;
+  exec)
+    [ "$2" = p0-vm ] || { printf 'Error: VM agent isn'"'"'t currently running\n' >&2; exit 1; }
+    printf 'processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: Guest CPU\nflags\t\t: fpu guest-flag\n\n' ;;
+  *) exit 64 ;;
+esac
+EOF
+cat > "$bin/dpkg-query" <<'EOF'
+#!/bin/bash
+printf 'ii incus=1:6.0.7-debian13-202611270623\nii incus-base=1:6.0.7-debian13-202611270623\nrc incus-old=1\n'
+EOF
+cat > "$bin/systemctl" <<'EOF'
+#!/bin/bash
+[ "$*" = 'is-active --quiet incus.service' ] && [ "${INCUS_ACTIVE:-1}" = 1 ]
+EOF
+chmod 0700 "$bin/incus" "$bin/dpkg-query" "$bin/systemctl"
+export INCUS_CALLS="$TMP/incus-calls"
+vm() { printf '{"project":"%s","name":"%s","type":"%s","status":"%s","state":{"pid":%s}}' "$@"; }
+VMS="[$(vm subyard-p0-real-incus p0-vm virtual-machine Running 4242),$(vm subyard-p0-real-incus p0-container container Running 1),$(vm default stopped virtual-machine Stopped 0),$(vm other silent virtual-machine Running 4343)]"
+export VMS
+
+output="$(PATH="$bin:$PATH" SUBYARD_CPU_FACTS_ROOT="$fixture" bash "$FACTS" lease)" || fail "cpu facts failed: $output"
+code_sum="$(sha256sum "$fixture/opt/incus/share/qemu/OVMF_CODE.4MB.fd" | awk '{print $1}')"
+debian_sum="$(sha256sum "$fixture/usr/share/OVMF/OVMF_CODE_4M.fd" | awk '{print $1}')"
+expected="cpu-facts host=lease vendor_id: GenuineIntel
+cpu-facts host=lease cpu_family: 6
+cpu-facts host=lease model: 207
+cpu-facts host=lease model_name: INTEL(R) XEON(R) PLATINUM 8573C
+cpu-facts host=lease stepping: 2
+cpu-facts host=lease microcode: 0xffffffff
+cpu-facts host=lease flags: fpu vme de pse hypervisor
+cpu-facts host=lease vmx_flags: vnmi ept vpid
+cpu-facts host=lease bugs: spectre_v1
+cpu-facts host=lease kvm_intel_nested: Y
+cpu-facts host=lease incus_packages: incus=1:6.0.7-debian13-202611270623 incus-base=1:6.0.7-debian13-202611270623
+cpu-facts host=lease firmware: sha256:${code_sum:0:32} /opt/incus/share/qemu/OVMF_CODE.4MB.fd
+cpu-facts host=lease firmware: sha256:${debian_sum:0:32} /usr/share/OVMF/OVMF_CODE_4M.fd
+cpu-facts host=lease incus_drivers: lxc | qemu 6.0.7 | 10.1.2
+cpu-facts host=lease vm=subyard-p0-real-incus/p0-vm qemu_cpu: host,migratable=no,+invtsc
+cpu-facts host=lease vm=subyard-p0-real-incus/p0-vm vendor_id: GenuineIntel
+cpu-facts host=lease vm=subyard-p0-real-incus/p0-vm model_name: Guest CPU
+cpu-facts host=lease vm=subyard-p0-real-incus/p0-vm flags: fpu guest-flag
+cpu-facts host=lease vm=other/silent qemu_cpu: unavailable
+cpu-facts host=lease vm=other/silent cpuinfo: unavailable (agent not answering)"
+[ "$output" = "$expected" ] || fail "unexpected cpu facts:
+$output"
+
+# A dormant daemon stays dormant: no Incus client call can activate it through its socket.
+: > "$INCUS_CALLS"
+output="$(PATH="$bin:$PATH" INCUS_ACTIVE=0 SUBYARD_CPU_FACTS_ROOT="$fixture" bash "$FACTS" lease)" \
+  || fail 'cpu facts with an inactive daemon failed'
+[ ! -s "$INCUS_CALLS" ] || fail "called Incus with an inactive daemon: $(cat "$INCUS_CALLS")"
+[ "$(tail -n 1 <<<"$output")" = 'cpu-facts host=lease incus: daemon inactive' ] \
+  && grep -Fq 'cpu-facts host=lease incus_packages: incus=' <<<"$output" \
+  && grep -Fxq "cpu-facts host=lease firmware: sha256:${code_sum:0:32} /opt/incus/share/qemu/OVMF_CODE.4MB.fd" <<<"$output" \
+  || fail "facts with an inactive daemon: $output"
+
+# Values are bounded and at most four running VMs are read.
+cpuinfo 'Long' "$(printf 'f%.0s' {1..5000})" 0 > "$fixture/proc/cpuinfo"
+VMS="[$(for index in 1 2 3 4 5 6; do [ "$index" = 1 ] || printf ,; vm p "vm-$index" virtual-machine Running 0; done)]"
+output="$(PATH="$bin:$PATH" SUBYARD_CPU_FACTS_ROOT="$fixture" bash "$FACTS" runner)" || fail 'bounded cpu facts failed'
+flags="$(sed -n 's/^cpu-facts host=runner flags: //p' <<<"$output")"
+[ "${#flags}" = 4096 ] || fail "flags were not bounded: ${#flags}"
+[ "$(grep -c ' qemu_cpu: ' <<<"$output")" = 4 ] && ! grep -q 'vm=p/vm-5' <<<"$output" \
+  || fail "more than four VMs were read: $output"
+
+# Without Incus only the CPU and KVM facts remain; a failing Incus costs only its own lines.
+tools="$TMP/tools"
+mkdir "$tools"
+for tool in bash awk tr head sed find sort sha256sum cut timeout jq cat; do ln -s "$(command -v "$tool")" "$tools/$tool"; done
+output="$(PATH="$tools" SUBYARD_CPU_FACTS_ROOT="$fixture" "$tools/bash" "$FACTS" runner)" || fail 'cpu facts without Incus failed'
+[ "$(tail -n 1 <<<"$output")" = 'cpu-facts host=runner incus: not installed' ] \
+  && grep -Fxq 'cpu-facts host=runner kvm_intel_nested: Y' <<<"$output" || fail "facts without Incus: $output"
+printf '#!/bin/bash\nexit 1\n' > "$tools/incus"
+chmod 0700 "$tools/incus"
+ln -s "$bin/dpkg-query" "$tools/dpkg-query"
+ln -s "$bin/systemctl" "$tools/systemctl"
+output="$(PATH="$tools" SUBYARD_CPU_FACTS_ROOT="$TMP/missing" "$tools/bash" "$FACTS" runner)" || fail 'cpu facts with a failing Incus failed'
+for line in 'cpu-facts host=runner cpuinfo: unavailable' 'cpu-facts host=runner incus_drivers: unavailable' \
+  'cpu-facts host=runner vms: unavailable'; do
+  grep -Fxq "$line" <<<"$output" || fail "facts with a failing Incus lack '$line': $output"
+done
+for label in '' Runner 'a b'; do
+  if bash "$FACTS" "$label" >/dev/null 2>&1; then fail "accepted level label '$label'"; fi
+done
+if bash "$FACTS" runner extra >/dev/null 2>&1; then fail 'accepted an extra argument'; fi
+grep -Fq 'private' <<<"$(PATH="$bin:$PATH" VMS="[$(vm p p0-vm virtual-machine Running 4242)]" \
+  SUBYARD_CPU_FACTS_ROOT="$fixture" bash "$FACTS" lease)" && fail 'printed QEMU arguments other than -cpu'
+
+# A leased VM prints its facts once, before its first command, and only on hosted runs.
+eval "$(function_source "$ROOT/dev/agent-e2e.sh" show_guest_cpu_facts)"
+# shellcheck disable=SC2034 # read by the evaluated show_guest_cpu_facts
+declare -A GUEST_CPU_FACTS=()
+guest() { printf '%s|%s\n' "$E2E_GUEST_TIMEOUT" "$*" >> "$TMP/guest-calls"; [ "$1" != 2 ] || return 1; }
+show_guest_cpu_facts 1 /var/tmp/subyard-worktree.a
+[ ! -e "$TMP/guest-calls" ] || fail 'printed guest CPU facts outside hosted runs'
+export SUBYARD_E2E_CPU_FACTS=1
+show_guest_cpu_facts 1 /var/tmp/subyard-worktree.a
+show_guest_cpu_facts 1 /var/tmp/subyard-worktree.b
+failed="$(show_guest_cpu_facts 2 /var/tmp/subyard-worktree.c)" || fail 'unavailable guest facts failed the run'
+[ "$failed" = 'agent-e2e: VM2 CPU facts unavailable' ] || fail "unavailable guest facts: $failed"
+[ "$(cat "$TMP/guest-calls")" = '120|1 sudo -n bash /var/tmp/subyard-worktree.a/src/dev/e2e/cpu-facts.sh lease
+120|2 sudo -n bash /var/tmp/subyard-worktree.c/src/dev/e2e/cpu-facts.sh lease' ] \
+  || fail "guest CPU fact calls: $(cat "$TMP/guest-calls")"
+unset SUBYARD_E2E_CPU_FACTS
+
+# The hosted wrapper asks lane controllers and hosted release acceptance for them and prints the
+# runner's own facts with the other runner facts.
+eval "$(grep -x 'DOCKER_MIRROR=.*' "$ROOT/dev/ci/periodic-e2e.sh")"
+eval "$(function_source "$ROOT/dev/ci/periodic-e2e.sh" controller_env)"
+# shellcheck disable=SC2034 # read by the evaluated controller_env
+BUNDLE="$TMP/bundle" WORKSPACE="$TMP"
+: > "$BUNDLE"
+[ "$(controller_env printenv SUBYARD_E2E_CPU_FACTS)" = 1 ] || fail 'hosted lane controllers do not ask for CPU facts'
+eval "$(function_source "$ROOT/dev/ci/periodic-e2e.sh" run_collector_selection)"
+install -d -m 0700 "$TMP/collector-bin"
+printf '#!/bin/sh\nprintf %%s "$SUBYARD_E2E_CPU_FACTS" > "$FACTS_SEEN"\n' > "$TMP/collector-bin/python3"
+chmod 0700 "$TMP/collector-bin/python3"
+PATH="$TMP/collector-bin:$PATH" FACTS_SEEN="$TMP/collector-facts" run_collector_selection "$TMP/out" check >/dev/null 2>&1 || true
+[ "$(cat "$TMP/collector-facts")" = 1 ] || fail 'hosted release acceptance does not ask for CPU facts'
+# The wrapper's facts are defined from a file in dev/ci, beside the real dev/e2e, so the script
+# path resolves as on a runner; a wrong relative path finds no script and prints no CPU facts.
+mkdir -p "$TMP/wrapper/dev/ci"
+ln -s "$ROOT/dev/e2e" "$TMP/wrapper/dev/e2e"
+function_source "$ROOT/dev/ci/periodic-e2e.sh" facts > "$TMP/wrapper/dev/ci/periodic-e2e.sh"
+# shellcheck source=/dev/null
+. "$TMP/wrapper/dev/ci/periodic-e2e.sh"
+incus_builds() { :; }
+sudo() {
+  [ "$1 $2 $4" = '-n bash runner' ] || return 1
+  SUBYARD_CPU_FACTS_ROOT="$fixture" bash "$3" runner
+}
+output="$(set +e; facts 2>&1)"
+grep -Fxq 'cpu-facts host=runner model_name: Long' <<<"$output" || fail "runner facts lack the CPU facts: $output"
+printf 'ok: nested VM failures record CPU, KVM, Incus, QEMU and OVMF facts of the runner, leased VM and nested VMs\n'

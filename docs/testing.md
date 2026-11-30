@@ -857,7 +857,14 @@ tails [listed in hosted check diagnostics](reference/release-publication.md#exac
 `diagnostics-JOB_INDEX-ATTEMPT` and `nested-diagnostics-JOB_INDEX-ATTEMPT`. Their `runner/check.log`
 contains check output, including native cleanup output, and their broker event records survive
 interruption when final steps can run. Their redacted `runner/broker-state.log` adds the test
-yard broker's slot failure reasons, image build state, spool and Incus and broker journals. Logs are staged under the runner temporary directory rather
+yard broker's slot failure reasons, image build state, spool and Incus and broker journals.
+For nested VM failures, `dev/e2e/cpu-facts.sh` prints `cpu-facts` lines at each level: the
+runner's in its `facts` steps, each leased VM's once before its first command, and on a nested VM
+readiness or nested-teardown failure the leased VM's again with the failed VM's. They name the CPU
+model, microcode, flags and VMX flags, KVM nesting, the Incus packages, QEMU version and OVMF
+builds (a 32-digit SHA-256 prefix, which snapshot redaction keeps), the `-cpu` argument QEMU got
+for each running VM and, when its agent answers, the CPU it sees. While `incus.service` is
+inactive no Incus client call is made, so a dormant daemon stays dormant. Logs are staged under the runner temporary directory rather
 than the managed candidate workspace; the upload path therefore matches the capture path. Jobs run
 as root on the runner and hold no secrets, so the workflow never runs pull request code.
 
@@ -872,7 +879,10 @@ checks that candidate update preserves it, then migrates it with `config sync`.
 
 Checks that boot a VM inside the leased VM run only on Intel runners. Hosted runners are Azure
 Hyper-V VMs on Intel or AMD CPUs, and the runner label cannot choose one. On AMD, virtualization
-nested this deep is so slow that these checks cannot finish. On an AMD runner the job explains the
+nested this deep is so slow that these checks cannot finish. The Intel Xeon Platinum 8573C is
+treated like AMD: with the edk2-stable202611 OVMF of the Zabbly Incus 6.0.7 builds, VMs nested
+there intermittently ran with corrupted memory (a firmware invalid opcode, once a guest kernel
+fault). On an AMD or 8573C runner the job explains the
 skip, and a `reschedule` job dispatches runs at the branch's latest commit with titles starting
 with `Nested VM checks on Intel, attempt N, for run X`. A retry runs each check on three runners
 at once and is repeated up to 30 times; checks that never reached Intel fail that last run as not run.

@@ -1217,9 +1217,16 @@ nested_evidence_source="$(fixture_functions "$nested_teardown_script" mask_addre
 nested_evidence_output="$(NESTED_EVIDENCE_SOURCE="$nested_evidence_source" bash -c '
   set -u
   eval "$NESTED_EVIDENCE_SOURCE"
-  FIXTURE_STARTED=now OUTER_INSTANCE=yard-x OUTER_PROJECT=project-x
+  FIXTURE_STARTED=now OUTER_INSTANCE=yard-x OUTER_PROJECT=project-x ROOT=/fixture
   timeout() { shift; "$@"; }
   sudo() {
+    case "$*" in
+      "-n bash /fixture/dev/e2e/cpu-facts.sh lease")
+        printf "cpu-facts host=lease vm=project-x/yard-x qemu_cpu: host\n"
+        return ;;
+      "-n journalctl "*) ;;
+      *) return 90 ;;
+    esac
     printf "%s\n" "kernel: tap0: entered promiscuous mode" \
       "kernel: kvm: vcpu 0 nested VM-entry failed at 10.26.73.66" \
       "kernel: mce: [Hardware Error]: Machine check events logged"
@@ -1241,7 +1248,8 @@ for expected in 'nested-teardown-boundary: fixture qemu_oom_kill=absent' \
   'kernel: mce: [Hardware Error]: Machine check events logged' '  inet: [address]/24' \
   'nested-teardown-boundary: console kernel=[ 0.0] Linux version 6.12.117+deb13-amd64 (build)' \
   'nested-teardown-boundary: console fault at line 152 of 452' '[ 1.131] early boot 131' \
-  '[ 15.8] Oops: general protection fault, probably for non-canonical address' '[ 16.179] after fault 179'; do
+  '[ 15.8] Oops: general protection fault, probably for non-canonical address' '[ 16.179] after fault 179' \
+  '== failed nested yard: CPU of the owner and the yard ==' 'cpu-facts host=lease vm=project-x/yard-x qemu_cpu: host'; do
   grep -Fxq -- "$expected" <<<"$nested_evidence_output" \
     || fail "nested failure evidence lacks '$expected': $nested_evidence_output"
 done
@@ -4205,6 +4213,7 @@ P0_REAL_INCUS_WAIT_PNG="$TMP/real-incus-vga.png" \
     eval "$P0_REAL_INCUS_WAIT_FUNCTION"
     PROJECT=test-project
     MARKER=test-marker
+    ROOT=/fixture
     TMP="$P0_REAL_INCUS_WAIT_TMP"
     mkdir -m 0700 "$TMP"
     die() { return 2; }
@@ -4224,6 +4233,8 @@ P0_REAL_INCUS_WAIT_PNG="$TMP/real-incus-vga.png" \
           printf "123 (qemu-system-x86) S"
           for _ in $(seq 1 18); do printf " 0"; done
           printf " %s\n" "$start" ;;
+        "bash /fixture/dev/e2e/cpu-facts.sh lease")
+          printf "cpu-facts host=lease vm=test-project/test-instance qemu_cpu: host\n" ;;
         "find /proc/123/fd "*|"find /proc/124/fd "*)
           if [ "$case_name" != no-kvm-fds ]; then
             printf "/dev/kvm\nanon_inode:kvm-vm\nanon_inode:[kvm-vcpu]\n"
@@ -4347,6 +4358,9 @@ P0_REAL_INCUS_WAIT_PNG="$TMP/real-incus-vga.png" \
         ! grep -Fq unprinted-private-target "$output"
         [ "$(stat -c %a "$TMP/test-instance-agent.stderr")" = 600 ]
         if [ "$kind" = virtual-machine ]; then
+          # Whatever the QEMU process checks found, the CPU facts of both levels are printed.
+          grep -Fq "query=cpu-facts exit_status=0" "$output"
+          grep -Fxq "cpu-facts host=lease vm=test-project/test-instance qemu_cpu: host" "$output"
           case "$case_name" in
             identity-drift|start-drift|unsafe-comm|foreign-marker|failed-queries)
               ! grep -q "^P0_INCUS_QEMU " "$output"
