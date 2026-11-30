@@ -515,14 +515,15 @@ def exercise_cpu(vendor, model):
 
 for model in ("INTEL(R) XEON(R) PLATINUM 6975P-C", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"):
     assert exercise_cpu("GenuineIntel", model) == ("run=true\n", [], ""), model
+assert exercise_cpu("GenuineIntel", "Intel(R) Xeon(R) Platinum 8573c")[0] == "run=false\n"
 ran, warnings, summary = exercise_cpu("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C")
 assert ran == "run=false\n" and len(warnings) == 1, warnings
-assert warnings[0].startswith("::warning title=Rescheduled, nested VMs corrupt memory on the Xeon Platinum 8573C::")
+assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs corrupt memory on the Xeon Platinum 8573C::")
 assert summary.startswith("### p0-release-smoke\nNot run on this INTEL(R) XEON(R) PLATINUM 8573C runner.")
 assert "corrupted memory" in summary and "rescheduled on another runner" in summary
 ran, warnings, summary = exercise_cpu("AuthenticAMD", "AMD EPYC 7763 64-Core Processor")
 assert ran == "run=false\n" and len(warnings) == 1, warnings
-assert warnings[0].startswith("::warning title=Rescheduled, nested VMs are too slow on AMD::")
+assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs are too slow on AMD::")
 assert summary.startswith("### p0-release-smoke\nNot run on this AMD EPYC 7763 64-Core Processor runner.")
 
 reschedule_script = dedent(periodic_jobs["reschedule"].split("        run: |\n", 1)[1])
