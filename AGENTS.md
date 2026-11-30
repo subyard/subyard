@@ -49,9 +49,3 @@ ask the operator.
 
 Use the [testing reading map](docs/testing.md#reading-map-by-task-type) to choose the
 sections to read for the task.
-
-Host-free tests and manual local reproductions must keep disposable Git repositories and
-short-lived test worktrees under `/tmp`, outside managed workspace trees, even when `TMPDIR`
-points into the checkout. Create test worktrees from fixture-owned repositories. Keep `.build`
-for artifacts and logs; run catalog/load reproductions only on leased disposable VMs as
-described in the testing guides.

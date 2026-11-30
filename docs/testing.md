@@ -704,11 +704,11 @@ changes. Outside a Git work-tree root the check is skipped.
 The runner also sets `PYTHONDONTWRITEBYTECODE=1`.
 
 `make test`, `./tests/run.sh`, the host-free profile runners and `dev/process-coverage.sh`
-place disposable fixtures in `/tmp`, independently of a workspace-local `TMPDIR`, so Orca
-cannot discover them in the working project. When invoking an individual test script or `go test` directly, use
-`TMPDIR=/tmp`. Manual local reproductions must also create disposable Git repositories and
-short-lived test worktrees under `/tmp`, outside managed workspace trees. `.gitignore` does
-not prevent Orca from discovering nested Git roots, including those under `.build`.
+point `TMPDIR` into `/tmp`, independently of a workspace-local `TMPDIR`, so
+Orca cannot discover their fixtures in the working project. Tests create disposable Git
+repositories and worktrees under `$TMPDIR`. When invoking an individual test script or `go test`
+directly while `TMPDIR` points into a workspace, use `TMPDIR=/tmp`: `.gitignore` does not prevent
+Orca from discovering nested Git roots, including those under `.build`.
 Test worktrees must belong to fixture repositories.
 Reserve `.build` for artifacts and logs; persistent development worktrees can remain there.
 Representative local discovery tests share one Git directory across their checkout paths;
