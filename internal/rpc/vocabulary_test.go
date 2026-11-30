@@ -82,9 +82,15 @@ func TestGeneratedVocabulary(t *testing.T) {
 		}
 		response := readResponse(t, NewCodec(&output, nil))
 		encoded, _ := json.Marshal(response.Result)
-		var negotiated struct{ Capabilities []string }
+		var negotiated struct {
+			Capabilities     []string
+			ContractRevision int
+		}
 		if err := json.Unmarshal(encoded, &negotiated); err != nil {
 			t.Fatal(err)
+		}
+		if negotiated.ContractRevision != manifest.Revision {
+			t.Fatalf("%s: negotiated contract revision %d, manifest %d", session, negotiated.ContractRevision, manifest.Revision)
 		}
 		slices.Sort(want)
 		slices.Sort(negotiated.Capabilities)

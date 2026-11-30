@@ -20,6 +20,14 @@
   another branch or diverged commits, or a source that cannot be reached, is left as is with a
   warning, and init completes. The dotfiles install does not run again after an update.
 
+### Yard RPC
+
+- `rpc.negotiate` reports `contractRevision`, the Yard RPC contract revision the engine implements.
+  This release's contract is revision 3; 0.32.0 has revision 1 and 0.33.0 revision 2.
+- Each release publishes the Yard RPC contract as `subyard-VERSION-yard-rpc-v1.tar.gz` with a
+  `.sha256`, so clients build against the exact contract of a release.
+- Capabilities in `vocabulary.json` always carry `deprecated`: `null` or the deprecating revision.
+
 ### Veranda
 
 - Veranda moved to its own repository, [subyard/veranda](https://github.com/subyard/veranda),

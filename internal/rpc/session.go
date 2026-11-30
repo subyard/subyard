@@ -222,7 +222,7 @@ func (session Session) Serve(ctx context.Context, input io.Reader, output io.Wri
 			negotiated.Store(true)
 			_ = enqueue(Response{Version: ProtocolVersion, Type: "response", ID: request.ID, Result: map[string]any{
 				"version": ProtocolVersion, "protocolMin": ProtocolVersion, "protocolMax": ProtocolVersion,
-				"engineVersion": session.EngineVersion, "capabilities": session.Capabilities,
+				"engineVersion": session.EngineVersion, "contractRevision": ContractRevision, "capabilities": session.Capabilities,
 			}})
 			continue
 		}

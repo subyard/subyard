@@ -155,7 +155,9 @@ and serialize publication with setup, updates, and full uninstall.
 
 `make package VERSION=<version>` writes amd64 or arm64 Linux engine artifacts and a complete
 `subyard-<version>-linux-<arch>.tar.gz` runtime under `.build/release/`, each with a detached SHA-256,
-compatibility manifest and provenance. Runtime releases use the
+compatibility manifest and provenance. It also writes the
+[Yard RPC contract](../api/yard-rpc/v1/README.md) as `subyard-<version>-yard-rpc-v1.tar.gz` with a
+detached SHA-256. Runtime releases use the
 [prepare → accept → publish flow](reference/release-publication.md): CI builds exact assets,
 acceptance defaults to host-free/local checks, and publication verifies the immutable release.
 Long core/profile VM checks run only on explicit request (`accept --with-vms` or a collector

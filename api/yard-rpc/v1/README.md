@@ -54,8 +54,11 @@ hold no request or result values.
 
 Call `rpc.negotiate` before other methods, with `{}` params. The result follows
 [`negotiate.schema.json`](negotiate.schema.json): `version`, `protocolMin`,
-`protocolMax`, `engineVersion`, and `capabilities`. Clients admit an engine by
-protocol range and capabilities only; `engineVersion` is informational. A client
+`protocolMax`, `engineVersion`, `contractRevision` and `capabilities`.
+`contractRevision` is the [contract revision](#vocabulary-evolution) the engine
+implements; engines before revision 3 omit it. Clients admit an engine by
+protocol range and capabilities only; `engineVersion` and `contractRevision` are
+informational. A client
 requiring a capability must reject its absence; it must not infer support from a version or attempt a human
 CLI fallback. Unsupported profile descriptors fail through the
 existing catalog loader, rather than being translated into another profile schema.
@@ -296,6 +299,7 @@ exact plans and complete operation steps); method gates do not replace those gua
 
 Run `make rpc-vocabulary` after editing the manifest. `make rpc-vocabulary-check`
 rejects stale generated files; contract tests compare schemas and documented methods.
-Clients regenerate their own vocabulary from a published release of this
-contract. After a release is published,
+Each release publishes this directory as `subyard-VERSION-yard-rpc-v1.tar.gz`
+(top-level `yard-rpc-v1/`) with a `.sha256`. Clients regenerate their own
+vocabulary from that asset. After a release is published,
 `python3 dev/freeze-rpc-contract.py` freezes its contract from the release tag.

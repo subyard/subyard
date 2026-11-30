@@ -719,6 +719,9 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 			name := strings.TrimSuffix(filepath.Base(path), ".json")
 			if resultSchema, ok := rpcFixtureResultSchemas[name]; ok {
 				validate(t, resultSchema, schemaValue.(map[string]any)["result"])
+				if revision, ok := value.(map[string]any)["result"].(map[string]any)["contractRevision"]; name == "negotiate" && (!ok || revision != float64(rpc.ContractRevision)) {
+					t.Fatalf("negotiate golden contractRevision %v, vocabulary %d", revision, rpc.ContractRevision)
+				}
 			} else if strings.HasPrefix(name, "error-") {
 				fault := schemaValue.(map[string]any)["error"].(map[string]any)
 				if _, ok := fault["data"]; !ok {

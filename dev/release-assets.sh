@@ -29,6 +29,8 @@ assets=(
   subyard-install.sh
   subyard-install-runtime-release.sh
   subyard-install-runtime-release.sh.sha256
+  "subyard-$VERSION-yard-rpc-v1.tar.gz"
+  "subyard-$VERSION-yard-rpc-v1.tar.gz.sha256"
 )
 for arch in amd64 arm64; do
   for prefix in "yard-$VERSION-linux-$arch" "subyard-$VERSION-linux-$arch.tar.gz"; do

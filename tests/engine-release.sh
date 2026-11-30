@@ -115,9 +115,10 @@ rpc_negotiate() { # <engine> <engine-version> <protocol-version> <compatible|inc
     compatible)
       jq -e '.version == 1 and .id == "negotiate" and .error == null and
         .result.version == 1 and .result.protocolMin == 1 and .result.protocolMax == 1 and
-        .result.engineVersion == $engineVersion and
+        .result.engineVersion == $engineVersion and .result.contractRevision == $revision and
         (.result.capabilities | index("snapshot") != null)' \
-        --arg engineVersion "$engine_version" "$body" >/dev/null \
+        --arg engineVersion "$engine_version" --argjson revision "$(jq -e .revision "$ROOT/api/yard-rpc/v1/vocabulary.json")" \
+        "$body" >/dev/null \
         || fail "$label rejected the supported rolling RPC version" ;;
     incompatible)
       jq -e '.version == 1 and .id == "negotiate" and
@@ -182,6 +183,19 @@ grep -Fq 'YARD_RELEASE_REPOSITORY:-Subyard/Subyard' "$release/subyard-install.sh
 [ -r "$bundle_one" ] && [ -r "$bundle_one.sha256" ] \
   && [ -r "$bundle_one.manifest.json" ] && [ -r "$bundle_one.provenance.json" ] \
   || fail 'self-contained runtime bundle contract is missing'
+# Clients receive the published Yard RPC contract tree exactly, with fixed public modes.
+contract_one="$release/subyard-1.0.0-test-yard-rpc-v1.tar.gz"
+(cd "$release" && sha256sum --check --status subyard-1.0.0-test-yard-rpc-v1.tar.gz.sha256) \
+  && [ "$(stat -c '%a' "$contract_one")" = 644 ] \
+  || fail 'Yard RPC contract asset or its checksum is missing'
+mkdir "$TMP/rpc-contract"
+tar -xzf "$contract_one" -C "$TMP/rpc-contract"
+diff -r "$ROOT/api/yard-rpc/v1" "$TMP/rpc-contract/yard-rpc-v1" >/dev/null \
+  && [ "$(find "$TMP/rpc-contract" -mindepth 1 -maxdepth 1 -printf '%f\n')" = yard-rpc-v1 ] \
+  || fail 'Yard RPC contract asset differs from api/yard-rpc/v1'
+[ -z "$(tar -tvzf "$contract_one" | awk '($1 != "drwxr-xr-x" && $1 != "-rw-r--r--") || $2 != "0/0"')" ] \
+  || fail 'Yard RPC contract asset has non-public modes or owners'
+cp "$contract_one" "$TMP/rpc-contract-amd64.tar.gz"
 jq -e '.schemaVersion == 1 and .kind == "runtime" and .version == "1.0.0-test" and
   .rpc.min == 1 and .rpc.max == 1 and .migrationSchema == 1 and
   .minimumConfigLayout == 1 and .configLayout == 1' "$bundle_one.manifest.json" >/dev/null \
@@ -953,6 +967,8 @@ fi
   || fail 'corrupt cached installer became executable'
 
 artifact_arm="$("$ROOT/dev/package-engine.sh" --output-dir "$release" --version 1.0.0-test --arch arm64)"
+cmp -s "$contract_one" "$TMP/rpc-contract-amd64.tar.gz" \
+  || fail 'Yard RPC contract asset differs between architectures'
 jq -e '.os == "linux" and .arch == "arm64" and .version == "1.0.0-test"' \
   "$artifact_arm.manifest.json" >/dev/null \
   || fail 'arm64 release contract was not published'
@@ -967,10 +983,10 @@ tar -xOf "$release/subyard-1.0.0-test-linux-arm64.tar.gz" \
 printf 'must not be published\n' > "$release/unexpected-build-note"
 publish_list="$TMP/publish-assets.list"
 "$ROOT/dev/release-assets.sh" --release-dir "$release" --version 1.0.0-test > "$publish_list"
-[ "$(wc -l < "$publish_list")" -eq 19 ] \
+[ "$(wc -l < "$publish_list")" -eq 21 ] \
   && ! grep -Fq '.build.lock' "$publish_list" \
   && ! grep -Fq 'unexpected-build-note' "$publish_list" \
-  || fail 'release publishing does not use the exact 19-asset allowlist'
+  || fail 'release publishing does not use the exact 21-asset allowlist'
 while IFS= read -r publish_asset; do
   [ -f "$publish_asset" ] && [ ! -L "$publish_asset" ] \
     || fail "release allowlist contains an invalid asset: $publish_asset"

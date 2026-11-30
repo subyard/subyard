@@ -115,7 +115,8 @@ def fixture(directory, lanes=(), external_required=None, inventory_entries=0, op
     assets = prepared / "assets"
     assets.mkdir()
     version = "1.2.3"
-    names = ["subyard-install.sh", "subyard-install-runtime-release.sh", "subyard-install-runtime-release.sh.sha256"]
+    names = ["subyard-install.sh", "subyard-install-runtime-release.sh", "subyard-install-runtime-release.sh.sha256",
+             f"subyard-{version}-yard-rpc-v1.tar.gz", f"subyard-{version}-yard-rpc-v1.tar.gz.sha256"]
     for arch in ("amd64", "arm64"):
         for artifact in (f"yard-{version}-linux-{arch}", f"subyard-{version}-linux-{arch}.tar.gz"):
             names += [artifact, artifact + ".sha256", artifact + ".manifest.json", artifact + ".provenance.json"]

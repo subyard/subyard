@@ -107,6 +107,15 @@ printf '{"schemaVersion":1,"artifact":"%s","sha256":"%s","version":"%s","sourceR
   "$(basename "$artifact")" "$artifact_hash" "$VERSION" "$revision" "$generated" \
   > "$artifact.provenance.json"
 chmod 0644 "$artifact.sha256" "$artifact.manifest.json" "$artifact.provenance.json"
+# The architecture-independent Yard RPC contract clients build against; byte-identical per arch.
+contract="subyard-$VERSION-yard-rpc-v1.tar.gz"
+[ -z "$(find "$REPO/api/yard-rpc/v1" ! -type f ! -type d -print -quit)" ] \
+  || { printf 'package-engine: Yard RPC contract holds a non-regular file\n' >&2; exit 1; }
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=a=rX,u+w \
+  --transform 's,^v1,yard-rpc-v1,' -C "$REPO/api/yard-rpc" -cf - v1 | gzip -n > "$OUTPUT_DIR/$contract"
+chmod 0644 "$OUTPUT_DIR/$contract"
+( cd "$OUTPUT_DIR" && sha256sum "$contract" > "$contract.sha256" )
+chmod 0644 "$OUTPUT_DIR/$contract.sha256"
 
 fi
 
