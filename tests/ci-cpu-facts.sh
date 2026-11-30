@@ -5,7 +5,7 @@
 # leased VM, and only when the hosted wrapper asks for it.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-TMP="$(mktemp -d /tmp/subyard-ci-cpu-facts.XXXXXX)"
+TMP="$(mktemp -d -t subyard-ci-cpu-facts.XXXXXX)"
 trap 'rm -rf -- "$TMP"' EXIT
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 function_source() { sed -n "/^$2() {/,/^}$/p" "$1"; }
