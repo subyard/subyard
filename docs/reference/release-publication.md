@@ -447,6 +447,10 @@ Immutable releases must already be enabled. A mutable published release or expir
 artifact blocks success; preserve state for investigation. Never roll back a published release,
 rebuild accepted bytes or substitute another preparation run.
 
+The publishing job runs in the `release` GitHub environment, whose deployment branches are
+`master` and `release/**`. A publication dispatched from another candidate-headed branch fails
+before its first step; publish from the default branch or a `release/X.Y.Z-SHORT12` branch.
+
 A candidate whose workflows differ from the default branch may hit GitHub's `Workflows:write`
 restriction. `GITHUB_TOKEN` cannot grant it. Resolve the permission failure through separately
 authorized credentials/workflow policy while retaining the pinned SHA and unfinished state;
