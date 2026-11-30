@@ -468,6 +468,9 @@ ssh_pwauth: false
 	if _, err := builder.incus(ctx, args...); err != nil {
 		return result, err
 	}
+	// Runs before the evidence defer above, so a quarantine reason carries the stop records.
+	events := builder.watchVMEvents(ctx, vm)
+	defer func() { buildErr = events.attach(buildErr) }()
 	if !cfg.systemContainer() {
 		if err := builder.prepareBuilderCloudInit(ctx, registry); err != nil {
 			return result, err
@@ -504,7 +507,7 @@ sha256sum -c manifest.sha256 >/dev/null`); err != nil {
 	if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
 		return result, err
 	}
-	if err := builder.stopRunningVM(ctx, vm); err != nil {
+	if err := builder.stopBuilder(ctx, vm); err != nil {
 		return result, err
 	}
 	if err := builder.startVM(ctx, vm); err != nil {
@@ -567,7 +570,7 @@ sync`
 	if _, err := builder.guest(ctx, vm, nil, "sh", "-c", sanitize); err != nil {
 		return result, err
 	}
-	if err := builder.stopRunningVM(ctx, vm); err != nil {
+	if err := builder.stopBuilder(ctx, vm); err != nil {
 		return result, err
 	}
 	if _, err := builder.incus(ctx, "publish", vm, "--project", cfg.Project,
@@ -603,6 +606,16 @@ sync`
 	registry.Bases = registry.Bases[:len(registry.Bases)-1] // Caller publishes current selection.
 	registry.RetryAfter = time.Time{}
 	return result, nil
+}
+
+// stopBuilder reports each graceful stop's duration: its distance from the 60-second budget.
+func (runtime *Runtime) stopBuilder(ctx context.Context, vm string) error {
+	started := runtime.Now()
+	if err := runtime.stopRunningVM(ctx, vm); err != nil {
+		return err
+	}
+	fmt.Fprintf(runtime.Stdout, "  [ ok ] stopped %s after %s\n", vm, runtime.Now().Sub(started).Round(time.Second))
+	return nil
 }
 
 func (rt *Runtime) admitBuild(ctx context.Context, store LeaseStore, pending LeaseGrant, ram, disk uint64, registry *ImageRegistry) error {
