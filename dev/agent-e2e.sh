@@ -23,6 +23,7 @@ E2E_ACTIVE_PHASE=""
 E2E_PHASE_STARTED=0
 E2E_PHASE_VM=""
 declare -A GUEST_DIRS=()
+declare -A GUEST_CPU_FACTS=()
 lease_attribution() { resolve_workspace_attribution "$REPO_ROOT"; }
 # Controller-only timings contain fixed fields, never command or lease data.
 phase_marker() {
@@ -464,11 +465,22 @@ prepare_guest() {
   PREPARED_DIRECTORY="$directory"
 }
 
+# Hosted Periodic runs set SUBYARD_E2E_CPU_FACTS=1: each leased VM's CPU and virtualization facts
+# are printed once, before its first command, so a later nested VM failure has them.
+show_guest_cpu_facts() {
+  local vm="$1" directory="$2"
+  [ "${SUBYARD_E2E_CPU_FACTS:-}" = 1 ] && [ -z "${GUEST_CPU_FACTS[$vm]:-}" ] || return 0
+  GUEST_CPU_FACTS[$vm]=1
+  E2E_GUEST_TIMEOUT=120 guest "$vm" sudo -n bash "$directory/src/dev/e2e/cpu-facts.sh" lease </dev/null 2>&1 \
+    || printf 'agent-e2e: VM%s CPU facts unavailable\n' "$vm"
+}
+
 run_guest() {
   local vm="$1" bundle="$2" expected_hash="$3" directory rc=0; shift 3
   phase_start transport "$vm"
   prepare_guest "$vm" "$bundle" "$expected_hash" || { rc=$?; phase_end "$rc"; return "$rc"; }
   directory="$PREPARED_DIRECTORY"
+  show_guest_cpu_facts "$vm" "$directory"
   write_guest_command "$vm" "$directory" "$@" \
     | guest "$vm" dd "of=$directory/run.sh" status=none \
     || { printf 'agent-e2e: VM%s command transfer failed\n' "$vm" >&2; phase_end 2; return 2; }

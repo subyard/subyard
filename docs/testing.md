@@ -857,7 +857,13 @@ tails [listed in hosted check diagnostics](reference/release-publication.md#exac
 `diagnostics-JOB_INDEX-ATTEMPT` and `nested-diagnostics-JOB_INDEX-ATTEMPT`. Their `runner/check.log`
 contains check output, including native cleanup output, and their broker event records survive
 interruption when final steps can run. Their redacted `runner/broker-state.log` adds the test
-yard broker's slot failure reasons, image build state, spool and Incus and broker journals. Logs are staged under the runner temporary directory rather
+yard broker's slot failure reasons, image build state, spool and Incus and broker journals.
+For nested VM failures, `dev/e2e/cpu-facts.sh` prints `cpu-facts` lines at each level: the
+runner's in its `facts` steps, each leased VM's once before its first command, and on a nested VM
+readiness or nested-teardown failure the leased VM's again with the failed VM's. They name the CPU
+model, microcode, flags and VMX flags, KVM nesting, the Incus packages, QEMU version and OVMF
+builds, the `-cpu` argument QEMU got for each running VM and, when its agent answers, the CPU it
+sees. Logs are staged under the runner temporary directory rather
 than the managed candidate workspace; the upload path therefore matches the capture path. Jobs run
 as root on the runner and hold no secrets, so the workflow never runs pull request code.
 

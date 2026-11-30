@@ -35,6 +35,7 @@ workflow-real-adapter-gate.sh
 ci-apt-install.sh
 ci-broker-state.sh
 ci-docker-mirror.sh
+ci-cpu-facts.sh
 pr-areas.sh
 cli-fixture-slice-check.sh
 litdiff.sh

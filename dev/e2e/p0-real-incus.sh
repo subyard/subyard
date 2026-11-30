@@ -489,6 +489,14 @@ wait_ready() {
     if capture_vga_screenshot "$name" >&2; then status=0; else status=$?; fi
     printf 'P0_INCUS_DIAGNOSTIC instance=%s query=vga-capture exit_status=%s\n' \
       "$name" "$status" >&2
+    # The CPU this leased VM sees and the CPU its QEMU gives the failed VM.
+    if timeout --foreground 120 sudo -n bash "$ROOT/dev/e2e/cpu-facts.sh" lease >&2; then
+      status=0
+    else
+      status=$?
+    fi
+    printf 'P0_INCUS_DIAGNOSTIC instance=%s query=cpu-facts exit_status=%s\n' \
+      "$name" "$status" >&2
   fi
   die "$name did not become ready (last state: ${state:-unknown})"
 }

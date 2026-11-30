@@ -615,6 +615,9 @@ failed_yard_evidence() {
   timeout 10 incus info "$OUTER_INSTANCE" --project "$OUTER_PROJECT" --show-log | mask_addresses >&2
   timeout 10 incus console "$OUTER_INSTANCE" --project "$OUTER_PROJECT" --show-log \
     | console_fault_window >&2
+  printf '\n== failed nested yard: CPU of the owner and the yard ==\n' >&2
+  timeout 120 sudo -n bash "$ROOT/dev/e2e/cpu-facts.sh" lease >&2 \
+    || printf 'nested-teardown-boundary: CPU facts unavailable\n' >&2
 }
 
 cleanup() {

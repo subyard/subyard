@@ -86,6 +86,8 @@ facts() {
   . /etc/os-release && printf 'os: %s\n' "$PRETTY_NAME"
   printf 'cpus: %s\n' "$(nproc)"
   lscpu | grep -E '^(Model name|Virtualization|Hypervisor vendor)' || true
+  # The runner level of nested VM failures; leased VMs print theirs through SUBYARD_E2E_CPU_FACTS.
+  sudo -n bash "$(dirname "${BASH_SOURCE[0]}")/../e2e/cpu-facts.sh" runner || true
   free -h
   df -h / /mnt /var/tmp 2>/dev/null || true
   ls -l /dev/kvm 2>&1 || true
@@ -224,7 +226,7 @@ controller_env() {
     SUBYARD_E2E_CANDIDATE_BUNDLE="$BUNDLE" \
     SUBYARD_E2E_CANDIDATE_SHA256="$(sha256sum "$BUNDLE" | awk '{print $1}')" \
     SUBYARD_E2E_CONTROLLER_WORKSPACE="$WORKSPACE" \
-    SUBYARD_E2E_DOCKER_MIRROR="$DOCKER_MIRROR" \
+    SUBYARD_E2E_DOCKER_MIRROR="$DOCKER_MIRROR" SUBYARD_E2E_CPU_FACTS=1 \
     PYTHONDONTWRITEBYTECODE=1 "$@"
 }
 
@@ -336,7 +338,7 @@ run_collector_selection() {
   local output="$1" check_id="$2" native_status=0
   # Hosted jobs have their own time limits; keep the capacity bound well inside them.
   # Release acceptance on hosted runners shares their Docker Hub egress, like Periodic lanes.
-  SUBYARD_E2E_CAPACITY_WAIT="${SUBYARD_E2E_CAPACITY_WAIT:-30m}" SUBYARD_E2E_DOCKER_MIRROR="$DOCKER_MIRROR" \
+  SUBYARD_E2E_CAPACITY_WAIT="${SUBYARD_E2E_CAPACITY_WAIT:-30m}" SUBYARD_E2E_DOCKER_MIRROR="$DOCKER_MIRROR" SUBYARD_E2E_CPU_FACTS=1 \
     python3 -B "$WORKSPACE/dev/release-acceptance.py" run --output "$output" --only "$check_id" --slots slot-1 || native_status=$?
   printf 'Native collector aggregate exit: %s\n' "$native_status"
   # Full receipt remains incomplete; only one requested terminal selection defines this job.
