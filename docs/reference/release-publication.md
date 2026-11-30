@@ -463,17 +463,19 @@ never substitute current branch HEAD.
 
 After verification and freezing, preparation signs a SLSA build provenance attestation for every
 file in `.build/release/`, bound to the `release.yml` run. Published assets keep these bytes, so
-the attestation covers them. The installer does not verify attestations; verify a downloaded
-asset with the GitHub CLI:
+the attestation covers them. Provenance exists only from the first release prepared with this
+workflow; 0.33.0 and older releases have none. The installer does not verify attestations; verify
+a downloaded asset with the GitHub CLI:
 
 ```sh
 gh attestation verify FILE --repo subyard/subyard \
-  --signer-workflow subyard/subyard/.github/workflows/release.yml
+  --cert-identity-regex '^https://github\.com/subyard/subyard/\.github/workflows/release\.yml@refs/heads/(master|release/.+)$'
 gh release verify-asset vX.Y.Z FILE --repo subyard/subyard
 ```
 
-The first command checks the build provenance; the second checks that the file is an asset of
-that immutable release.
+The first command checks that `release.yml` built the file from `master` or a `release/**`
+branch; a signer workflow without a ref would accept any branch. Only the second command ties the
+file to the published immutable release, so run both.
 
 ## Agent release workflow
 
@@ -502,9 +504,9 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   before preparation. A hotfix gets a release branch that the agent creates and pushes from
   the hotfix base; release-task PRs target it. At the candidate commit the agent creates and
   pushes the branch named by the refusal (`git branch release/X.Y.Z-SHORT12 FULL_SHA`, then
-  `git push origin release/X.Y.Z-SHORT12`), then repeats `prepare` without `--workflow-ref`. Any
-  pushed branch whose head is the candidate is selected automatically, as described in
-  [workflow ref selection](#workflow-ref-selection). As soon as the release branch has the fixes,
+  `git push origin release/X.Y.Z-SHORT12`), then repeats `prepare` without `--workflow-ref`. Only
+  the default branch and `release/**` branches whose head is the candidate are selected
+  automatically, as described in [workflow ref selection](#workflow-ref-selection). As soon as the release branch has the fixes,
   the agent opens a PR returning them to the default branch and asks for the operator's OK once
   its CI checks pass; the release is complete only after it merges.
 
