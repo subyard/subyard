@@ -26,6 +26,8 @@ import tarfile
 CONTRACT = "api/yard-rpc/v1"
 REVISIONS = "api/yard-rpc/revisions"
 SECTIONS = ("capabilities", "methods", "errorCodes", "events")
+# The first release whose contract is frozen; every published baseline since then must be frozen.
+FIRST_FROZEN = "0.32.0"
 
 
 def version_key(version):
@@ -81,6 +83,13 @@ def latest_released(revisions):
     return max((int(key) for key, value in revisions.items() if value.get("releases")), default=0)
 
 
+def misordered(revisions):
+    """Releases sorted by version must map to non-decreasing revisions, as the Go gate requires."""
+    releases = sorted(((version_key(version), int(key)) for key, value in revisions.items()
+                       for version in value.get("releases", [])))
+    return any(later[1] < earlier[1] for earlier, later in zip(releases, releases[1:]))
+
+
 def pin(root, manifest):
     revisions = manifest["revisions"]
     released = latest_released(revisions)
@@ -99,8 +108,13 @@ def pin(root, manifest):
     vocabulary["revision"] = target
     for section in SECTIONS:
         for name, entry in vocabulary[section].items():
-            if name not in previous.get(section, {}) and "since" in entry:
+            before = previous.get(section, {}).get(name)
+            # Methods carry no since; their capability does.
+            if before is None and section != "methods":
                 entry["since"] = target
+            # A deprecation added after the latest release belongs to the open revision.
+            if section == "capabilities" and entry.get("deprecated") is not None and (before or {}).get("deprecated") is None:
+                entry["deprecated"] = target
     updated = json.dumps(vocabulary, indent=2) + "\n"
     if updated != text:
         path.write_text(updated)
@@ -120,12 +134,10 @@ def freeze(root, manifest, version):
             if value["sha256"] != digest:
                 raise SystemExit(f"rpc-contract-revision: v{version} differs from its frozen revision {key}")
             return int(key)
-    frozen = [release for value in revisions.values() for release in value.get("releases", [])]
-    if frozen and version_key(version) < max(map(version_key, frozen)):
-        raise SystemExit(f"rpc-contract-revision: {version} is older than a frozen release")
     released, current = latest_released(revisions), max(map(int, revisions))
-    matched = [int(key) for key, value in revisions.items() if value["sha256"] == digest and int(key) >= released]
+    matched = [int(key) for key, value in revisions.items() if value["sha256"] == digest]
     if matched:
+        # Includes a patch release on an older line that ships an already released contract.
         revision = max(matched)
     elif current > released and json.loads(files["vocabulary.json"])["revision"] == current:
         # The default branch changed the contract after the tag; the tag's tree is this revision.
@@ -135,6 +147,9 @@ def freeze(root, manifest, version):
     entry = revisions[str(revision)]
     entry["sha256"] = digest
     entry["releases"] = sorted({*entry.get("releases", []), version}, key=version_key)
+    if misordered(revisions):
+        raise SystemExit(f"rpc-contract-revision: v{version} would map to revision {revision}, "
+                         "older than the revision of an earlier release")
     snapshot = root / REVISIONS / f"r{revision}"
     if snapshot.exists():
         if tree_digest(directory_files(snapshot)) != digest:
@@ -163,8 +178,11 @@ def verify(root, manifest, remote):
             present = subprocess.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
                                      stdout=subprocess.DEVNULL, check=False).returncode == 0
             if not present and remote:
-                subprocess.run(["git", "-C", str(root), "fetch", "-q", "--no-tags", "--depth=1", remote,
-                                f"refs/tags/{tag}:refs/tags/{tag}"], check=False)
+                # Fetch only the tag's commit into a shallow checkout; never make a full clone shallow.
+                shallow = subprocess.run(["git", "-C", str(root), "rev-parse", "--is-shallow-repository"],
+                                         capture_output=True, text=True, check=False).stdout.strip() == "true"
+                subprocess.run(["git", "-C", str(root), "fetch", "-q", "--no-tags", *(["--depth=1"] if shallow else []),
+                                remote, f"refs/tags/{tag}:refs/tags/{tag}"], check=False)
             try:
                 digest = tree_digest(tagged_contract(root, tag))
             except (subprocess.CalledProcessError, SystemExit):
@@ -172,14 +190,12 @@ def verify(root, manifest, remote):
                 continue
             if digest != value["sha256"]:
                 refusals.append(f"revision {key}: the {tag} contract differs from the pinned revision")
-    if frozen:
-        first = min(map(version_key, frozen))
-        for version in published_versions(root):
-            if version_key(version) >= first and version not in frozen:
-                refusals.append(f"published release {version} has no frozen contract; run "
-                                f"python3 dev/rpc-contract-revision.py freeze --version {version}")
-    else:
-        refusals.append("no released revision is frozen")
+    for version in published_versions(root):
+        if version_key(version) >= version_key(FIRST_FROZEN) and version not in frozen:
+            refusals.append(f"published release {version} has no frozen contract; run "
+                            f"python3 dev/rpc-contract-revision.py freeze --version {version}")
+    if misordered(manifest["revisions"]):
+        refusals.append("a later release maps to an older revision")
     for refusal in sorted(set(refusals)):
         print(f"rpc-contract-revision: {refusal}", file=sys.stderr)
     return 1 if refusals else 0

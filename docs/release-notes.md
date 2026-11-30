@@ -27,6 +27,8 @@
 - Each release publishes the Yard RPC contract as `subyard-VERSION-yard-rpc-v1.tar.gz` with a
   `.sha256`, so clients build against the exact contract of a release.
 - Capabilities in `vocabulary.json` always carry `deprecated`: `null` or the deprecating revision.
+  It replaces the former optional `deprecated` object with a `since` member, which no capability
+  used; vocabulary readers that parsed that object read the revision number instead.
 
 ### Veranda
 

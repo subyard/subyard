@@ -97,7 +97,7 @@ func rpcRevisionGate(state rpcContractState) error {
 			if shipped, legacy := rpcShippedRevisionLabels[revision]; snapshot.Vocabulary.Revision != revision && (!legacy || snapshot.Vocabulary.Revision != shipped) {
 				refusals = append(refusals, fmt.Errorf("snapshot r%d declares revision %d", revision, snapshot.Vocabulary.Revision))
 			}
-			refusals = append(refusals, rpcVocabularyGrowth(snapshot.Vocabulary, state.Current.Vocabulary, revision)...)
+			refusals = append(refusals, rpcVocabularyGrowth(snapshot.Vocabulary, state.Current.Vocabulary, revision, revision == rpcLatestReleased(state.Manifest))...)
 		}
 		for _, name := range pin.Releases {
 			version, err := semver.Parse(name)
@@ -141,9 +141,20 @@ func rpcRevisionGate(state rpcContractState) error {
 	return domain.CollectRefusals(refusals...)
 }
 
+func rpcLatestReleased(manifest rpcContractManifest) int {
+	latest := 0
+	for key, pin := range manifest.Revisions {
+		if revision, err := strconv.Atoi(key); err == nil && len(pin.Releases) > 0 && revision > latest {
+			latest = revision
+		}
+	}
+	return latest
+}
+
 // rpcVocabularyGrowth allows only additions after a released revision: names stay, entries keep
 // their metadata, and a capability's deprecated changes once, from null to a later revision.
-func rpcVocabularyGrowth(previous, current rpcVocabulary, revision int) []error {
+// Additions are judged once, against the latest released revision.
+func rpcVocabularyGrowth(previous, current rpcVocabulary, revision int, latest bool) []error {
 	var refusals []error
 	if previous.RPCVersion != current.RPCVersion {
 		refusals = append(refusals, fmt.Errorf("rpcVersion changed from %d in revision %d; a new protocol needs its own contract directory", previous.RPCVersion, revision))
@@ -171,18 +182,22 @@ func rpcVocabularyGrowth(previous, current rpcVocabulary, revision int) []error 
 			}
 			if was, now := before["deprecated"], after["deprecated"]; was != nil && !reflect.DeepEqual(was, now) {
 				refusals = append(refusals, fmt.Errorf("capabilities %s: deprecated %v of revision %d changed to %v", name, was, revision, now))
-			} else if since, ok := now.(float64); was == nil && now != nil && (!ok || since <= float64(revision)) {
+			} else if since, ok := now.(float64); latest && was == nil && now != nil && (!ok || since <= float64(revision)) {
 				refusals = append(refusals, fmt.Errorf("capabilities %s: deprecated %v must be a revision after released revision %d", name, now, revision))
 			}
 		}
 		for name, entry := range current.Sections[section] {
-			if _, existed := previous.Sections[section][name]; existed {
+			if _, existed := previous.Sections[section][name]; existed || !latest {
 				continue
 			}
-			// Methods carry no since; their capability does.
+			// Methods carry no since; a new method needs a new capability, or clients would call
+			// it on a released engine that advertises the old capability without the method.
 			if section == "methods" {
-				if capability, _ := entry["capability"].(string); current.Sections["capabilities"][capability] == nil {
+				capability, _ := entry["capability"].(string)
+				if current.Sections["capabilities"][capability] == nil {
 					refusals = append(refusals, fmt.Errorf("methods %s binds undeclared capability %v", name, entry["capability"]))
+				} else if previous.Sections["capabilities"][capability] != nil {
+					refusals = append(refusals, fmt.Errorf("methods %s is new after revision %d but binds its capability %s; add a new capability", name, revision, capability))
 				}
 			} else if since, ok := entry["since"].(float64); !ok || since <= float64(revision) {
 				refusals = append(refusals, fmt.Errorf("%s %s is new after revision %d but declares since %v; run %s", section, name, revision, entry["since"], rpcPinCommand))
@@ -262,18 +277,11 @@ func rpcSchemaCompatibility(t *testing.T, released, current string, revision int
 		if base == "vocabulary.schema.json" {
 			continue
 		}
-		after := rpcSchemaProperties(t, filepath.Join(current, base))
-		for pointer, properties := range rpcSchemaProperties(t, name) {
-			var missing []string
-			for _, property := range properties {
-				if !slices.Contains(after[pointer], property) {
-					missing = append(missing, property)
-				}
-			}
-			if len(missing) > 0 {
-				slices.Sort(missing)
-				refusals = append(refusals, fmt.Errorf("%s#%s: properties %s of revision %d were removed or renamed", base, pointer, strings.Join(missing, ", "), revision))
-			}
+		var before, after any
+		readRPCJSON(t, name, &before)
+		readRPCJSON(t, filepath.Join(current, base), &after)
+		for _, drift := range rpcSchemaDrift(before, after) {
+			refusals = append(refusals, fmt.Errorf("%s#%s of revision %d", base, drift, revision))
 		}
 	}
 	check := func(direction string, fixtures, schemas string, compiler *jsonschema.Compiler, strip bool) {
@@ -310,30 +318,75 @@ func rpcSchemaCompatibility(t *testing.T, released, current string, revision int
 	return refusals
 }
 
-// rpcSchemaProperties maps each schema location that declares properties to their names.
-func rpcSchemaProperties(t *testing.T, path string) map[string][]string {
-	t.Helper()
-	var document any
-	readRPCJSON(t, path, &document)
-	found := map[string][]string{}
-	var walk func(node any, pointer string)
-	walk = func(node any, pointer string) {
-		switch value := node.(type) {
-		case map[string]any:
-			if properties, ok := value["properties"].(map[string]any); ok {
-				found[pointer] = slices.Collect(maps.Keys(properties))
+// rpcSchemaDrift compares the payload schema locations a released revision declares: declared
+// property names stay, type, const, format and pattern stay equal, and enum and required only grow.
+// Optional members are not in every fixture, so fixture validation alone would miss these.
+func rpcSchemaDrift(before, after any) []string {
+	nodes := func(document any) map[string]map[string]any {
+		found := map[string]map[string]any{}
+		var walk func(node any, pointer string)
+		walk = func(node any, pointer string) {
+			switch value := node.(type) {
+			case map[string]any:
+				found[pointer] = value
+				for key, child := range value {
+					walk(child, pointer+"/"+key)
+				}
+			case []any:
+				for index, child := range value {
+					walk(child, pointer+"/"+strconv.Itoa(index))
+				}
 			}
-			for key, child := range value {
-				walk(child, pointer+"/"+key)
+		}
+		walk(document, "")
+		return found
+	}
+	missing := func(before, after any) []string {
+		var names []string
+		for _, value := range before.([]any) {
+			if list, ok := after.([]any); !ok || !slices.ContainsFunc(list, func(item any) bool { return reflect.DeepEqual(item, value) }) {
+				names = append(names, fmt.Sprint(value))
 			}
-		case []any:
-			for index, child := range value {
-				walk(child, pointer+"/"+strconv.Itoa(index))
+		}
+		return names
+	}
+	var drift []string
+	current := nodes(after)
+	for pointer, node := range nodes(before) {
+		now, ok := current[pointer]
+		if !ok {
+			continue // A removed location is reported where its property name was declared.
+		}
+		// Members of these maps are named subschemas, not keywords (a property may be named "type").
+		if parent := pointer[strings.LastIndex(pointer, "/")+1:]; parent == "properties" || parent == "$defs" || parent == "patternProperties" {
+			continue
+		}
+		if properties, ok := node["properties"].(map[string]any); ok {
+			var names []string
+			for name := range properties {
+				if next, ok := now["properties"].(map[string]any); !ok || next[name] == nil {
+					names = append(names, name)
+				}
+			}
+			if len(names) > 0 {
+				slices.Sort(names)
+				drift = append(drift, fmt.Sprintf("%s: properties %s were removed or renamed", pointer, strings.Join(names, ", ")))
+			}
+		}
+		for _, keyword := range []string{"type", "const", "format", "pattern"} {
+			if value, ok := node[keyword]; ok && !reflect.DeepEqual(value, now[keyword]) {
+				drift = append(drift, fmt.Sprintf("%s: %s %v changed to %v", pointer, keyword, value, now[keyword]))
+			}
+		}
+		for _, keyword := range []string{"enum", "required"} {
+			if _, ok := node[keyword].([]any); ok {
+				if names := missing(node[keyword], now[keyword]); len(names) > 0 {
+					drift = append(drift, fmt.Sprintf("%s: %s lost %s", pointer, keyword, strings.Join(names, ", ")))
+				}
 			}
 		}
 	}
-	walk(document, "")
-	return found
+	return drift
 }
 
 // withoutUnknownRPCFields drops the members a closed schema reports as additional, so a
@@ -561,6 +614,9 @@ func TestYardRPCRevisionGateRefusals(t *testing.T) {
 			"capabilities fresh is new after revision 1 but declares since 1",
 			"methods system.fresh binds undeclared capability missing",
 		}},
+		{"new method on a released capability", open, func(state *rpcContractState) {
+			state.Current.Vocabulary.Sections["methods"]["system.extra"] = map[string]any{"capability": "ping"}
+		}, []string{"methods system.extra is new after revision 1 but binds its capability ping; add a new capability"}},
 		// A name cannot come back with another meaning: re-adding it rewrites the released entry.
 		{"name reused", open, func(state *rpcContractState) {
 			sections := state.Current.Vocabulary.Sections
@@ -597,6 +653,37 @@ func TestYardRPCRevisionGateRefusals(t *testing.T) {
 	state.Current.Vocabulary.Sections["errorCodes"]["busy"] = map[string]any{"since": float64(2)}
 	if err := rpcRevisionGate(state); err == nil || !strings.Contains(err.Error(), "capabilities ping: deprecated 2 of revision 2 changed to <nil>") {
 		t.Fatalf("rewritten deprecation: %v", err)
+	}
+}
+
+func TestYardRPCSchemaDrift(t *testing.T) {
+	parse := func(text string) any {
+		var value any
+		if err := json.Unmarshal([]byte(text), &value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	released := parse(`{"type": "object", "required": ["kind"], "properties": {
+		"type": {"const": "status"}, "kind": {"enum": ["a", "b"]}, "ahead": {"type": "integer"}, "name": {"type": "string", "pattern": "^x"}}}`)
+	if drift := rpcSchemaDrift(released, parse(`{"type": "object", "required": ["kind", "extra"], "properties": {
+		"type": {"const": "status", "maxLength": 8}, "kind": {"enum": ["a", "b", "c"]}, "ahead": {"type": "integer", "minimum": 0},
+		"name": {"type": "string", "pattern": "^x"}, "extra": {"type": "string"}}}`)); len(drift) != 0 {
+		t.Fatalf("additive schema refused: %v", drift)
+	}
+	drift := rpcSchemaDrift(released, parse(`{"type": "object", "properties": {
+		"type": {"const": "event"}, "kind": {"enum": ["a"]}, "ahead": {"type": "string"}}}`))
+	slices.Sort(drift)
+	want := []string{
+		": properties name were removed or renamed",
+		": required lost kind",
+		"/properties/ahead: type integer changed to string",
+		"/properties/kind: enum lost b",
+		"/properties/type: const status changed to event",
+	}
+	slices.Sort(want)
+	if !slices.Equal(drift, want) {
+		t.Fatalf("drift:\n%v\nwant:\n%v", strings.Join(drift, "\n"), strings.Join(want, "\n"))
 	}
 }
 

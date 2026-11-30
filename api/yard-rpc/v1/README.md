@@ -270,15 +270,18 @@ unknown schemas themselves.
 The manifest's `revision` identifies a contract snapshot; clients branch only on
 negotiated capabilities, never on `revision`. Revision 1 is the contract of
 Subyard 0.32.0 and revision 2 that of 0.33.0, whose manifest still reads
-`revision: 1`. [`../revisions/revisions.json`](../revisions/revisions.json)
+`revision: 1`. In the Subyard repository,
+[`api/yard-rpc/revisions/revisions.json`](https://github.com/Subyard/Subyard/blob/master/api/yard-rpc/revisions/revisions.json)
 pins the tree digest (SHA-256 of the sorted `sha256sum` listing) of every
 revision on its own line; a released revision also lists its releases and is
-frozen unchanged in `../revisions/rN/`. Only the latest revision may be
+frozen unchanged in `api/yard-rpc/revisions/rN/`. Only the latest revision may be
 unreleased. After any change to this directory, README included, run
 `python3 dev/rpc-contract-revision.py pin`: it pins the tree, opening the next
 revision when the current one is released, sets `since` of entries added after
-the latest released revision to the open revision and regenerates the Go
-vocabulary. Two concurrent contract changes therefore conflict on that line and
+the latest released revision, and `deprecated` of capabilities deprecated since
+then, to the open revision and regenerates the Go vocabulary. A method added
+after a release needs a capability added after it too, so clients never call it
+on an engine that advertises only the older capability. Two concurrent contract changes therefore conflict on that line and
 the later one pins again.
 
 Changes are additive: retain existing wire names, meanings and identifiers.
@@ -307,15 +310,17 @@ exact plans and complete operation steps); method gates do not replace those gua
 
 Run `make rpc-vocabulary` after editing the manifest (`pin` runs it too).
 `make rpc-vocabulary-check` rejects stale generated files; contract tests compare
-schemas and documented methods. Each release publishes this directory as
+schemas and documented methods. Released payload schemas keep their property
+names, `type`, `const`, `format` and `pattern`; `enum` and `required` only grow.
+Each release publishes this directory as
 `subyard-VERSION-yard-rpc-v1.tar.gz` (top-level `yard-rpc-v1/`) with a `.sha256`.
 Clients regenerate their own vocabulary from that asset.
 
 After a release is published, `python3 dev/rpc-contract-revision.py freeze`
 records it on its revision's line and freezes that revision from the release
 tag. When the default branch changed the contract after the tag, the same
-command pins the changed tree as the next revision, moving `since` of the new
-entries and regenerating the Go vocabulary. Because the freeze rewrites the line
+command pins the changed tree as the next revision, moving `since` and
+`deprecated` of the new entries and regenerating the Go vocabulary. Because the freeze rewrites the line
 that every contract change edits, a contract pull request based on the
 pre-freeze branch conflicts and must pin again; it cannot merge stale revision
 numbers. CI runs `python3 dev/rpc-contract-revision.py verify --fetch origin`,
