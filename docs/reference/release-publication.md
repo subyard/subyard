@@ -52,7 +52,9 @@ are counted from the successful preparation jobs and not repeated; `release-acce
 `--only NAME --rerun` replaces a counted result with a local run. A locally prepared candidate runs them.
 
 After downloading the preparation artifact, `prepare` also dispatches `release-vm.yml` asynchronously
-for the 25 exact IDs in `CI_HOSTED_CHECKS`. The workflow needs a branch whose head is the candidate
+for the 28 exact IDs in `CI_HOSTED_CHECKS`. When this controller prepares an older candidate, its request
+holds only the IDs that both its pinned source and this controller list. Repeating preparation recomputes
+that set and refuses a retained request whose IDs differ. The workflow needs a branch whose head is the candidate
 commit and a reviewed workflow blob in `CI_HOSTED_POLICIES`; otherwise it reports the refusal and
 leaves those checks open. It downloads the exact preparation run/attempt artifact, uses the shared
 hosted pool setup, and runs one fresh collector selection per job (up to 12 jobs at once, each bounded to
@@ -884,10 +886,12 @@ Keep receipts/logs local and follow the [cleanup policy](../testing.md#evidence-
 removing them. For publication, use the [release flow](release-publication.md), which
 imports exact CI assets and submits bound acceptance without repackaging.
 
-GitHub CI runs the full core gate, profile host-free checks, warning-level ShellCheck and
-`bash tests/real-host/adapter-contracts.sh` in one `verify` job on pull requests and pushes to
-`master` and `release/**`. Release preparation and publication use explicit workflow dispatches on a
-branch whose head is the candidate commit, with no tag-triggered publication. A non-head release
+On pull requests and pushes to `master` and `release/**`, the required `verify` job aggregates
+three CI jobs. `verify-go` runs lint, Go checks and CLI reference freshness. `verify-shell` runs
+warning-level ShellCheck, core shell checks and `bash tests/real-host/adapter-contracts.sh`.
+`verify-profiles` checks the shipped profile inventory, permissions and host-free suites.
+Release preparation and publication use explicit workflow dispatches on a branch whose head
+is the candidate commit, with no tag-triggered publication. A non-head release
 needs a release branch pushed at that commit first, even when its workflow files match the default
 branch. Preparation checks out the workflow SHA and requires it and HEAD to equal the input commit
 before source execution. Basic native ARM64 engine build,
@@ -896,7 +900,8 @@ no local agent access or workflow authorization.
 The separate nightly/manual Deep CI adds only what that gate cannot find: it builds the runtime,
 runs every Go package twice with the race detector in shuffled order to expose order-dependent
 and intermittent tests, and fuzzes each fuzz target for one minute.
-Both workflows use standard Ubuntu runners, read-only repository permissions and no artifact uploads.
+CI and Deep CI use standard Ubuntu runners with read-only repository permissions. CI uploads
+failed-job diagnostics and retains profile test logs for seven days. Deep CI uploads no artifacts.
 Live P0 acceptance remains a separate check.
 
 #### Exact-candidate hosted release checks

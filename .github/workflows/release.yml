@@ -83,7 +83,7 @@ jobs:
           cache: false
       - name: Install test tools
         run: |
-          bash dev/ci/apt-install.sh binutils curl gcc jq openssh-server ripgrep shellcheck zsh
+          bash dev/ci/apt-install.sh acl binutils curl gcc jq openssh-server ripgrep shellcheck zsh
           if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi

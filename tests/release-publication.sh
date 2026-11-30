@@ -2158,6 +2158,8 @@ class Contracts(unittest.TestCase):
         self.assertIn("release-candidate-${{ github.run_attempt }}", prep)
         verify = prep.split("  host-free-verify:\n", 1)[1].split("\n  prepare:", 1)[0]
         self.assertIn("needs: validate", verify)
+        packages = next(line.split() for line in verify.splitlines() if "bash dev/ci/apt-install.sh " in line)
+        self.assertIn("acl", packages)
         self.assertNotIn("ui-browser-test.py", verify)
         self.assertIn("Preserve failed host-free diagnostics", verify)
         self.assertIn("needs: [host-free-verify, native-engine-arm64]", prep)
@@ -2908,7 +2910,7 @@ class HostedChecks(unittest.TestCase):
     def test_start_requires_candidate_head_branch_and_resumes_one_request(self):
         (self.directory / "ci-hosted.json").unlink()
         self.github.heads = []
-        with patch.object(m.a, "source_declares", return_value=True), patch.object(m.a, "hosted_checks", return_value=["profile:sample"]), \
+        with patch.object(m.a, "hosted_checks", return_value=["profile:sample"]), \
              patch.object(m, "dispatch", return_value=self.run) as dispatch, redirect_stdout(io.StringIO()) as report:
             m.start_ci_hosted(self.github, self.directory, self.identity)
             dispatch.assert_not_called()
@@ -2921,6 +2923,11 @@ class HostedChecks(unittest.TestCase):
             self.assertEqual(first["request"], second["request"])
             self.assertEqual(first["workflow_ref"], "release-branch")
             self.assertTrue(dispatch.call_args.kwargs["asynchronous"])
+            self.assertEqual(json.loads(dispatch.call_args.args[2]["checks"]), first["checks"])
+            m.write_json(self.directory / "ci-hosted.json", {**first, "checks": []})
+            self.assertEqual(m.hosted_open(self.directory, self.output), [])
+            with self.assertRaisesRegex(ValueError, "check inventory changed"):
+                m.start_ci_hosted(self.github, self.directory, self.identity)
 
     def test_export_preserves_incomplete_aggregate_and_uses_terminal_selection(self):
         spec = importlib.util.spec_from_file_location("hosted_export", ROOT / "dev/ci/release-vm.py")

@@ -60,6 +60,8 @@ PREPARATION_WORKFLOW_POLICIES = {
     "dd4bdf5d464a4cbf830fd0aa136b757e178b3beb": PREPARATION_JOBS,
     # prepare attests build provenance of the frozen assets; jobs and commands unchanged.
     "e0a8d077cba8ddd5982cd3c17c6e1a848cc185c5": PREPARATION_JOBS,
+    # host-free-verify installs acl for the default-ACL transport identity test.
+    "71f7ec83f04f6a01b62419b2c95d54dcc1460a98": PREPARATION_JOBS,
 }
 
 
@@ -1387,8 +1389,6 @@ def hosted_run_job(github, identity, name, metadata):
 def start_ci_hosted(github, directory, identity):
     output = directory / "acceptance"
     root, receipt = a.load_bound(output)
-    if not a.source_declares(root, "dev/release-acceptance.py", "CI_HOSTED_CHECKS"):
-        return
     names = a.hosted_checks(root, identity["version"], receipt["profiles"])
     path = directory / "ci-hosted.json"
     if path.exists():
@@ -1396,6 +1396,8 @@ def start_ci_hosted(github, directory, identity):
         if state.get("identity_sha256") != identity_hash(identity) or state.get("checks") != names:
             raise ValueError("retained hosted request candidate or check inventory changed")
     else:
+        if not names:
+            return
         policy = workflow_file_blob(github, ".github/workflows/release-vm.yml", identity["commit"])
         if policy not in a.CI_HOSTED_POLICIES:
             for name in names:
@@ -1443,10 +1445,12 @@ def hosted_artifact(github, artifact, destination):
 
 def hosted_open(directory, output):
     """Hosted checks of a dispatched request that are not yet passed in the local receipt."""
-    if not (directory / "ci-hosted.json").exists():
+    path = directory / "ci-hosted.json"
+    if not path.exists():
         return []
+    requested = json.loads(path.read_text())["checks"]
     checks = json.loads((output / "receipt.json").read_text())["checks"]
-    return sorted(name for name in a.CI_HOSTED_CHECKS if name in checks and checks[name].get("status") != "passed")
+    return sorted(name for name in a.CI_HOSTED_CHECKS.intersection(requested) if name in checks and checks[name].get("status") != "passed")
 
 
 def accept_checks(github, directory, identity, slots, only, with_vms, previous, wait_seconds):

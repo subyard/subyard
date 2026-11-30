@@ -487,6 +487,8 @@ CI_COUNTED_POLICIES = frozenset({
     "dd4bdf5d464a4cbf830fd0aa136b757e178b3beb",
     # prepare attests build provenance of the frozen assets; commands unchanged.
     "e0a8d077cba8ddd5982cd3c17c6e1a848cc185c5",
+    # host-free-verify installs acl for the default-ACL transport identity test.
+    "71f7ec83f04f6a01b62419b2c95d54dcc1460a98",
 })
 
 
@@ -497,13 +499,13 @@ CI_HOSTED_CHECKS = frozenset({
     "profile:orca/managed-agents", "profile:orca/identity-rename",
     "vm:published-upgrade/anchor", "vm:published-upgrade/0.31.0",
     "vm:published-upgrade/0.32.0", "vm:published-upgrade/0.33.0",
-    "vm:integration-selection/container",
+    "vm:integration-selection/default", "vm:integration-selection/container",
     "vm:integration-selection/special", "vm:disabled-components",
     "profile:test-vms/full-uninstall", "profile:github", "vm:p0-full-uninstall",
     # Split from vm:p0-full, whose --split-covered matrix keeps only the nested-VM stages.
     "vm:p0-power-systemd", "vm:p0-legacy-continuation",
     "profile:subyard-dev", "profile:openclaw", "profile:git-fetch", "profile:hermes",
-    "profile:telemetry/published-rollback",
+    "profile:telemetry/published-rollback", "profile:user-dotfiles", "profile:user-skills",
 })
 # release-vm.yml Git blobs reviewed to execute one exact collector selection per job.
 CI_HOSTED_POLICIES = frozenset({
@@ -521,11 +523,21 @@ CI_HOSTED_POLICIES = frozenset({
 
 
 def hosted_checks(root, version, inventory):
+    # A hosted job runs the candidate's exporter, which accepts only its pinned inventory.
+    node = source_definition(root, "dev/release-acceptance.py", "CI_HOSTED_CHECKS")
+    if node is None:
+        return []
+    match node:
+        case ast.Assign(value=ast.Call(func=ast.Name(id="frozenset"), args=[ast.Set(elts=items)], keywords=[])) if all(
+                isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items):
+            pinned = {item.value for item in items}
+        case _:
+            raise ValueError("invalid pinned CI_HOSTED_CHECKS declaration")
     declared = commands(root, version, inventory)
-    unknown = sorted(CI_HOSTED_CHECKS - {name for name, command in declared.items() if command})
+    unknown = sorted(pinned - {name for name, command in declared.items() if command})
     if unknown:
         raise ValueError("unknown CI hosted checks: " + ",".join(unknown))
-    return sorted(CI_HOSTED_CHECKS)
+    return sorted(pinned & CI_HOSTED_CHECKS)
 
 
 def validate_hosted_binding(name, result, candidate, manifest):
@@ -548,17 +560,20 @@ def git_blob_sha(data):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def source_declares(root, relative, name):
-    """Whether pinned candidate source defines a top-level name, so historical candidates keep their contract."""
+def source_definition(root, relative, name):
+    """Find a top-level declaration without executing pinned candidate code."""
     path = root / relative
-    if not path.is_file():
-        return False
-    for node in ast.parse(path.read_text()).body:
-        if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name == name:
-            return True
-        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == name for target in node.targets):
-            return True
-    return False
+    if path.is_file():
+        for node in ast.parse(path.read_text()).body:
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name == name:
+                return node
+            if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == name for target in node.targets):
+                return node
+    return None
+
+
+def source_declares(root, relative, name):
+    return source_definition(root, relative, name) is not None
 
 
 def counts_ci_preparation(root):
