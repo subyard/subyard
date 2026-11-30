@@ -5,8 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -109,4 +113,60 @@ func TestAdvisoryDeclarationsAreClosed(t *testing.T) {
 	if err != nil || metadata.definition().Advisories["storage-capacity"] != "run cleanup" {
 		t.Fatalf("valid advisory declaration: %v", err)
 	}
+}
+
+// Init refresh runs, in order, only selected owner services that declare it,
+// each under its own bound. A failed or hanging owner is reported and never
+// stops the next one.
+func TestInitRefreshRunsDeclaredSelectedOwnersBestEffort(t *testing.T) {
+	if _, err := Decode("sample", []byte(`{"schema_version":1,"init_refresh":true}`)); err == nil {
+		t.Fatal("accepted init refresh without an owner service")
+	}
+	root := testkit.TempDir(t)
+	log := filepath.Join(root, "refresh.log")
+	owner := func(name, body string) string {
+		return fmt.Sprintf("#!/bin/bash\nprintf '%%s %%s %%s\\n' %s \"$*\" \"$SUBYARD_PROFILE_SELECTED\" >>%q\n%s\n", name, log, body)
+	}
+	selected := []string{"default"}
+	fixture(t, root, "a-hanging", owner("a-hanging", `[ -z "$HANG" ] || { sleep 600 & wait; }`), Definition{InitRefresh: true, DefaultYards: selected})
+	fixture(t, root, "b-failing", owner("b-failing", "printf 'b-failing: warning: kept the clone\\n' >&2\nexit 3"), Definition{InitRefresh: true, DefaultYards: selected})
+	fixture(t, root, "c-refreshing", owner("c-refreshing", ""), Definition{InitRefresh: true, DefaultYards: selected})
+	fixture(t, root, "d-plain", owner("d-plain", ""), Definition{DefaultYards: selected})
+	fixture(t, root, "e-unselected", owner("e-unselected", ""), Definition{InitRefresh: true})
+	env := map[string]string{"SUBYARD_ENGINE_CONTEXT": "1", "SUBYARD_ENGINE_CONTEXT_SCHEMA": "1"}
+	if err := RunServices(context.Background(), root, []string{"--init-refresh", "c-refreshing"}, env, io.Discard, io.Discard); err == nil {
+		t.Fatal("accepted a scoped init refresh")
+	}
+	readLog := func() string {
+		t.Helper()
+		data, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(log); err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	want := "a-hanging --init-refresh 1\nb-failing --init-refresh 1\nc-refreshing --init-refresh 1\n"
+	var stderr bytes.Buffer
+	err := RunServices(context.Background(), root, []string{"--init-refresh"}, env, io.Discard, &stderr)
+	if err == nil || err.Error() != "profile b-failing refresh: exit status 3" || stderr.String() != "b-failing: warning: kept the clone\n" || readLog() != want {
+		t.Fatalf("init refresh: err=%v stderr=%q", err, stderr.String())
+	}
+	env["HANG"] = "1"
+	started := time.Now()
+	err = runInitRefresh(context.Background(), root, mustLoad(t, root), env, 3*time.Second, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "profile a-hanging refresh: stopped after 3s") || !strings.Contains(err.Error(), "profile b-failing refresh") || readLog() != want || time.Since(started) > time.Minute {
+		t.Fatalf("hanging init refresh: err=%v elapsed=%s", err, time.Since(started))
+	}
+}
+
+func mustLoad(t *testing.T, root string) []Definition {
+	t.Helper()
+	definitions, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return definitions
 }

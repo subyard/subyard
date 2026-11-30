@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -100,7 +101,7 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 		return errors.New("invalid profile service arguments")
 	}
 	action := arguments[0]
-	if !slices.Contains([]string{"--check", "--yes", "--pause", "--resume", "--remove", "--wait-ready"}, action) || len(arguments) == 2 && !slices.Contains([]string{"--check", "--yes", "--remove", "--resume"}, action) {
+	if !slices.Contains([]string{"--check", "--yes", "--pause", "--resume", "--remove", "--wait-ready", "--init-refresh"}, action) || len(arguments) == 2 && !slices.Contains([]string{"--check", "--yes", "--remove", "--resume"}, action) {
 		return errors.New("invalid profile service action")
 	}
 	definitions, err := Load(root)
@@ -109,6 +110,9 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 	}
 	if action == "--wait-ready" {
 		return waitStartupReadiness(ctx, root, definitions, environment, time.Second)
+	}
+	if action == "--init-refresh" {
+		return runInitRefresh(ctx, root, definitions, environment, InitRefreshTimeout, stdout, stderr)
 	}
 	selectedResume := []string{}
 	if len(arguments) == 2 {
@@ -123,26 +127,11 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 		}
 	}
 	paused := []Definition{}
-	yard := environment["SUBYARD_YARD"]
-	// The prepared shell context represents the default yard with an empty selector.
-	if yard == "" {
-		yard = "default"
-	}
+	yard := serviceYard(environment)
 	run := func(definition Definition, action string, output io.Writer) error {
-		env := make([]string, 0, len(environment)+1)
-		for key, value := range environment {
-			if key != "SUBYARD_PROFILE_SELECTED" {
-				env = append(env, key+"="+value)
-			}
-		}
-		selected := "0"
-		if definition.Selected(yard, environment) {
-			selected = "1"
-		}
-		env = append(env, "SUBYARD_PROFILE_SELECTED="+selected)
 		command := exec.CommandContext(ctx, "bash", filepath.Join(definition.Root, definition.OwnerService), action)
 		command.Dir = root
-		command.Env = env
+		command.Env = serviceEnvironment(definition, yard, environment)
 		command.Stdout = output
 		command.Stderr = stderr
 		var diagnostic serviceReadinessBuffer
@@ -207,4 +196,59 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 		}
 	}
 	return nil
+}
+
+// InitRefreshTimeout bounds one profile's best-effort refresh after init.
+const InitRefreshTimeout = 5 * time.Minute
+
+// The prepared shell context represents the default yard with an empty selector.
+func serviceYard(environment map[string]string) string {
+	if yard := environment["SUBYARD_YARD"]; yard != "" {
+		return yard
+	}
+	return "default"
+}
+
+func serviceEnvironment(definition Definition, yard string, environment map[string]string) []string {
+	env := make([]string, 0, len(environment)+1)
+	for key, value := range environment {
+		if key != "SUBYARD_PROFILE_SELECTED" {
+			env = append(env, key+"="+value)
+		}
+	}
+	selected := "0"
+	if definition.Selected(yard, environment) {
+		selected = "1"
+	}
+	return append(env, "SUBYARD_PROFILE_SELECTED="+selected)
+}
+
+// runInitRefresh runs `--init-refresh` of every selected owner service that
+// declares `init_refresh`, each under its own deadline. A failure never stops
+// the next profile; the joined failures are only the caller's warnings.
+func runInitRefresh(ctx context.Context, root string, definitions []Definition, environment map[string]string, timeout time.Duration, stdout, stderr io.Writer) error {
+	yard := serviceYard(environment)
+	var failures []error
+	for _, definition := range definitions {
+		if !definition.InitRefresh || definition.OwnerService == "" || !definition.Selected(yard, environment) {
+			continue
+		}
+		bounded, cancel := context.WithTimeout(ctx, timeout)
+		command := exec.CommandContext(bounded, "bash", filepath.Join(definition.Root, definition.OwnerService), "--init-refresh")
+		command.Dir = root
+		command.Env = serviceEnvironment(definition, yard, environment)
+		command.Stdout, command.Stderr = stdout, stderr
+		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
+		command.WaitDelay = time.Second
+		err := command.Run()
+		if err != nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+			err = fmt.Errorf("stopped after %s", timeout)
+		}
+		cancel()
+		if err != nil {
+			failures = append(failures, fmt.Errorf("profile %s refresh: %w", definition.Name, err))
+		}
+	}
+	return errors.Join(failures...)
 }

@@ -21,5 +21,6 @@
     }
   ],
   "default_yards": ["default"],
-  "owner_service": "owner.sh"
+  "owner_service": "owner.sh",
+  "init_refresh": true
 }

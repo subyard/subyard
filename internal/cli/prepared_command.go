@@ -709,6 +709,10 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 			return domain.AdapterResult{}, fmt.Errorf("%w: previously converged action requires new work", domain.ErrPlanStale)
 		}
 		if !delta.Changed {
+			// A converged init still runs its best-effort profile refresh.
+			if prepared.initExecution != nil && (admission == nil || admission.kind != admissionRead) {
+				prepared.initExecution.refreshProfiles(ctx, diagnostics)
+			}
 			return prepared.commitResult(ctx, noOp)
 		}
 		if prepared.initExecution != nil {

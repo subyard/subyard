@@ -190,8 +190,8 @@ git -C "$work" add -A
 git -C "$work" -c user.name=lane -c user.email=lane@example.org commit -q -m update
 git -C "$work" push -q origin HEAD
 '
-[ "$(ready "$first")" = false ] || die 'a pending source update reported ready'
-# A repeat init of an otherwise converged yard fast-forwards the clean clone.
+# Readiness stays offline; the refresh of a repeat converged init fast-forwards the clean clone.
+[ "$(ready "$first")" = true ] || die 'a source update changed readiness'
 yard "$first" init --yes
 [ "$(as_dev "$first" readlink /home/dev/.agents/skills/lane-update)" = "$clone/skills/lane-update" ] \
   || die 'repeat init did not update the clone'

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installed-candidate clone and install: no host instruction copy, nonfatal source failure,
-# retry on the next init, one install run whose links every agent reads, update and install again
-# on a repeat init, and uninstall on disable.
+# retry on the next init, one install run whose links every agent reads, update without a new
+# install on a repeat init, and uninstall on disable.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd -P)"
@@ -219,11 +219,11 @@ printf "%s\n" "Updated lane instructions." > "$work/agents/AGENTS.md"
 git -C "$work" -c user.name=lane -c user.email=lane@example.org commit -q -a -m update
 git -C "$work" push -q origin HEAD
 '
-[ "$(ready "$first")" = false ] || die 'a pending source update reported ready'
-# A repeat init of an otherwise converged yard fast-forwards the clean clone and installs again.
+# Readiness stays offline; the refresh of a repeat converged init fast-forwards the clean clone.
+[ "$(ready "$first")" = true ] || die 'a source update changed readiness'
 yard "$first" init --yes
 [ "$(as_dev "$first" cat "${links[0]}")" = 'Updated lane instructions.' ] || die 'repeat init did not update the clone'
-[ "$(runs)" = $'install\ninstall' ] || die "install did not run again after the update: $(runs)"
+[ "$(runs)" = install ] || die "the update ran the install again: $(runs)"
 [ "$(ready "$first")" = true ] || die 'the profile is not ready after the update'
 
 printf 'user-dotfiles_e2e_stage=disable\n'
@@ -231,6 +231,6 @@ yard "$first" profile disable user-dotfiles --yes
 for link in "${links[@]}"; do
   ! as_dev "$first" test -L "$link" || die "uninstall kept link $link"
 done
-[ "$(runs)" = $'install\ninstall\nuninstall' ] || die "disable did not run uninstall.sh once: $(runs)"
+[ "$(runs)" = $'install\nuninstall' ] || die "disable did not run uninstall.sh once: $(runs)"
 as_dev "$first" test -f "$clone/agents/AGENTS.md" || die 'disable removed the clone'
-printf 'ok: user-dotfiles no host copy, unavailable source warning, retry, install once, update and install again on repeat init, uninstall on disable\n'
+printf 'ok: user-dotfiles no host copy, unavailable source warning, retry, install once, update on repeat init without a new install, uninstall on disable\n'

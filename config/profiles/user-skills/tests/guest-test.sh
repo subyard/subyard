@@ -2,7 +2,7 @@
 # guest.sh against local sources and unreachable ones, as the current user.
 set -euo pipefail
 guest="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/guest.sh"
-work="$(mktemp -d "${TMPDIR:-/tmp}/subyard-user-skills-test.XXXXXX")"
+work="$(mktemp -d /tmp/subyard-user-skills-test.XXXXXX)" # Git fixtures stay outside any checkout
 trap 'rm -rf -- "$work"' EXIT
 fail() { printf 'user-skills guest test: %s\n' "$*" >&2; exit 1; }
 run() { HOME="$work/home" bash "$guest" "$@"; }
@@ -138,9 +138,8 @@ run apply
 links_are ''
 # A bracketed IPv6 SCP host is stripped whole; the existing clone is used as is.
 mkdir -p "$store/owner/ipv6/skills/v6" && printf 'v6\n' >"$store/owner/ipv6/skills/v6/SKILL.md"
-run apply 'git@[::1]:owner/ipv6.git' 2>"$work/stderr"
+run apply 'git@[::1]:owner/ipv6.git'
 [ "$(readlink "$skills/v6")" = "$store/owner/ipv6/skills/v6" ] || fail 'bracketed SCP host misparsed'
-grep -qF 'warning: did not update owner/ipv6: it is not a Git clone with a default branch' "$work/stderr" || fail 'missing not-a-clone warning'
 # GitHub sources rewritten to the GitHub broker transport clone; other helper transports stay refused.
 repo owner/brokered via-broker
 mkdir -p "$work/bin"
@@ -149,7 +148,7 @@ cat >"$work/bin/git-remote-subyard-github" <<'HELPER'
 # Fake broker: serve https://github.com/OWNER/REPO from the fixture repository $FAKE_GITHUB/OWNER/REPO.
 while read -r command service; do
   case "$command" in
-    capabilities) printf 'connect\n\n' ;;
+    capabilities) [ -z "$FAKE_HANG" ] || exec sleep 600; printf 'connect\n\n' ;;
     connect) printf '\n'; exec git "${service#git-}" "$FAKE_GITHUB/${2#*://*/}" ;;
     *) exit 1 ;;
   esac
@@ -164,57 +163,84 @@ brokered() { PATH="$work/bin:$PATH" GIT_CONFIG_GLOBAL="$work/gitconfig" FAKE_GIT
 brokered apply https://github.com/owner/brokered https://other.example/owner/more 2>"$work/stderr"
 [ "$(readlink "$skills/via-broker")" = "$store/owner/brokered/skills/via-broker" ] || fail 'broker transport refused'
 grep -q 'warning: could not clone owner/more;' "$work/stderr" || fail 'allowed an unlisted transport'
-# An existing clone is fast-forwarded only when clean and on its default branch; otherwise it
-# is left as is with a warning. Check is read-only and reports only an update apply can make.
+# Refresh fetches, follows the source's default branch, and fast-forwards only a clean clone on
+# it; otherwise it keeps the clone and warns. Check and verify never run Git.
 repo owner/upd first
 upstream="$work/owner/upd" upd="file://$work/owner/upd" uclone="$store/owner/upd"
 branch="$(git -C "$upstream" symbolic-ref --short HEAD)"
-publish() { mkdir -p "$upstream/skills/$1" && printf 'x\n' >"$upstream/skills/$1/SKILL.md" \
-  && git -C "$upstream" add -A && git -C "$upstream" -c user.name=t -c user.email=t@example.org commit -qm "$1"; }
+commit() { git -C "$1" -c user.name=t -c user.email=t@example.org commit -q "${@:2}"; }
+publish() { mkdir -p "$upstream/skills/$1" && printf 'x\n' >"$upstream/skills/$1/SKILL.md" && git -C "$upstream" add -A && commit "$upstream" -m "$1"; }
 head_of() { git -C "$1" rev-parse HEAD; }
+mkdir -p "$work/nogit"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/git-calls"\nexit 1\n' "$work" >"$work/nogit/git"
+chmod +x "$work/nogit/git"
 run apply "$upd"
 publish second
-before="$(head_of "$uclone")" tracked="$(git -C "$uclone" rev-parse "origin/$branch")"
-[ "$(run check "$upd")" = work ] && [ -z "$(run verify "$upd")" ] || fail 'check missed a pending update'
-[ "$(head_of "$uclone")" = "$before" ] && [ "$(git -C "$uclone" rev-parse "origin/$branch")" = "$tracked" ] || fail 'check changed the clone'
-run apply "$upd" 2>"$work/stderr"
-[ "$(head_of "$uclone")" = "$(head_of "$upstream")" ] && [ ! -s "$work/stderr" ] || fail 'clean clone not fast-forwarded'
-[ "$(readlink "$skills/second")" = "$uclone/skills/second" ] || fail 'a new skill was not linked after the update'
-[ -z "$(run check "$upd")" ] || fail 'an updated clone reports drift'
-blocked() { # <case> <expected warning>: apply keeps the clone and warns; check is then converged
-  publish "$1"
+before="$(head_of "$uclone")"
+for mode in check verify; do
+  [ -z "$(PATH="$work/nogit:$PATH" run "$mode" "$upd")" ] || fail "$mode: an upstream commit is drift"
+done
+[ ! -e "$work/git-calls" ] || fail "readiness ran Git: $(cat "$work/git-calls")"
+run apply "$upd"
+[ "$(head_of "$uclone")" = "$before" ] || fail 'apply updated the clone'
+run refresh "$upd" 2>"$work/stderr"
+[ "$(head_of "$uclone")" = "$(head_of "$upstream")" ] && [ ! -s "$work/stderr" ] || fail 'refresh did not fast-forward a clean clone'
+[ "$(readlink "$skills/second")" = "$uclone/skills/second" ] || fail 'refresh did not link a new skill'
+[ -z "$(run check "$upd")" ] || fail 'a refreshed clone reports drift'
+# Behind after a manual fetch: readiness stays offline and ready, refresh fast-forwards.
+publish third
+git -C "$uclone" fetch -q origin
+[ -z "$(run check "$upd")" ] || fail 'a fetched update is drift'
+run refresh "$upd" 2>"$work/stderr"
+[ "$(head_of "$uclone")" = "$(head_of "$upstream")" ] && [ ! -s "$work/stderr" ] || fail 'refresh missed a fetched update'
+kept() { # <case> <expected reason>: refresh keeps the clone and warns
   before="$(head_of "$uclone")"
-  [ "$(run check "$upd")" = work ] || fail "$1: check missed the upstream change"
-  run apply "$upd" 2>"$work/stderr"
+  run refresh "$upd" 2>"$work/stderr"
   [ "$(head_of "$uclone")" = "$before" ] || fail "$1: the clone was moved"
-  grep -qF "user-skills: warning: did not update owner/upd: $2; update it by hand" "$work/stderr" || fail "$1: missing warning"
-  [ -z "$(run check "$upd")" ] || fail "$1: a blocked update stays drift"
+  grep -qxF "user-skills: warning: did not update owner/upd: $2" "$work/stderr" || fail "$1: missing warning: $(cat "$work/stderr")"
 }
+publish dirty
 printf 'mine\n' >"$uclone/local-note"
-blocked dirty 'it has local changes'
+kept dirty 'it has local changes; update it by hand'
 [ "$(cat "$uclone/local-note")" = mine ] || fail 'dirty: lost a local change'
 rm -f -- "$uclone/local-note"
-git -C "$uclone" merge -q --ff-only "origin/$branch"
 git -C "$uclone" checkout -qb feature
-blocked branch "it is not on its default branch $branch"
-[ "$(git -C "$uclone" symbolic-ref --short HEAD)" = feature ] || fail 'branch: switched the branch'
-git -C "$uclone" checkout -q "$branch" && git -C "$uclone" merge -q --ff-only "origin/$branch"
-git -C "$uclone" -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m local
-blocked diverged "its $branch has diverged from origin/$branch"
+kept branch "it is not on its default branch $branch; update it by hand"
+git -C "$uclone" checkout -q "$branch"
+commit "$uclone" --allow-empty -m local
+kept diverged "its $branch has diverged from origin/$branch; update it by hand"
 git -C "$uclone" reset -q --hard "origin/$branch"
-# Local commits on top of the current upstream are not drift.
-git -C "$uclone" -c user.name=t -c user.email=t@example.org commit -q --allow-empty -m ahead
+commit "$uclone" --allow-empty -m ahead
 before="$(head_of "$uclone")"
-run apply "$upd" 2>"$work/stderr"
+run refresh "$upd" 2>"$work/stderr"
 [ ! -s "$work/stderr" ] && [ "$(head_of "$uclone")" = "$before" ] || fail 'local commits on top: warned or moved'
-[ -z "$(run check "$upd")" ] || fail 'local commits on top report drift'
 git -C "$uclone" reset -q --hard "origin/$branch"
-# An unreachable source is converged for check; apply warns and completes.
+# A renamed default branch of the source is followed; the clone on the old one is kept.
+git -C "$upstream" branch -m "$branch" trunk
+publish renamed
+kept renamed 'it is not on its default branch trunk; update it by hand'
+git -C "$upstream" branch -m trunk "$branch"
+git -C "$uclone" remote set-head origin "$branch"
 mv -T "$upstream" "$work/upd-away"
-[ -z "$(run check "$upd")" ] || fail 'unreachable: check reported drift'
-run apply "$upd" 2>"$work/stderr"
-grep -qF 'user-skills: warning: did not update owner/upd: could not fetch it; fix Git access, then retry yard init' "$work/stderr" \
-  || fail 'unreachable: missing warning'
+kept unreachable 'could not fetch it; fix Git access, then retry yard init'
 [ "$(readlink "$skills/second")" = "$uclone/skills/second" ] || fail 'unreachable: lost links'
 mv -T "$work/upd-away" "$upstream"
+# Refresh never clones a missing source.
+run refresh "$upd" "file://$work/owner/more" 2>"$work/stderr"
+[ ! -e "$store/owner/more" ] && [ "$(head_of "$uclone")" = "$(head_of "$upstream")" ] || fail 'refresh cloned or skipped an update'
+# Through the GitHub broker transport, and bounded when it hangs.
+mkdir -p "$work/owner/brokered/skills/later" && printf 'x\n' >"$work/owner/brokered/skills/later/SKILL.md"
+git -C "$work/owner/brokered" add -A && commit "$work/owner/brokered" -m later
+brokered refresh https://github.com/owner/brokered 2>"$work/stderr"
+[ "$(readlink "$skills/later")" = "$store/owner/brokered/skills/later" ] && [ ! -s "$work/stderr" ] || fail 'broker refresh did not update'
+real_timeout="$(command -v timeout)"
+mkdir -p "$work/fast-bin"
+printf '#!/bin/sh\n# The same command under a 1-second limit.\nshift 3\nexec %s -k 1 1 "$@"\n' "$real_timeout" >"$work/fast-bin/timeout"
+chmod +x "$work/fast-bin/timeout"
+SECONDS=0
+PATH="$work/fast-bin:$work/bin:$PATH" GIT_CONFIG_GLOBAL="$work/gitconfig" FAKE_GITHUB="$work" FAKE_HANG=1 \
+  run refresh https://github.com/owner/brokered 2>"$work/stderr"
+[ "$SECONDS" -lt 30 ] || fail "a hanging source took $SECONDS seconds"
+grep -qxF 'user-skills: warning: did not update owner/brokered: could not fetch it; fix Git access, then retry yard init' "$work/stderr" \
+  || fail "hanging source: missing warning: $(cat "$work/stderr")"
 printf 'ok: user-skills guest hook\n'

@@ -1084,6 +1084,7 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 		}
 	}
 	if execution.hooksOnly() {
+		execution.refreshProfiles(ctx, output)
 		// Every stage, profile runtimes included, was verified current above. A
 		// retirement that cannot observe its owner keeps the record and never
 		// skips the hook retry; it is reported afterwards.
@@ -1193,6 +1194,7 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 	if err := reconciler.Apply(ctx, approved); err != nil {
 		return err
 	}
+	execution.refreshProfiles(ctx, output)
 	// A retirement that cannot observe its owner keeps the record but never skips
 	// the hook retry or finalize (a stopped yard booted for repair must stop
 	// again); it is reported after finalize.
@@ -1292,6 +1294,18 @@ func (execution *initExecution) retryProjectHooks(ctx context.Context) error {
 		return fmt.Errorf("project hook verification failed; retry init: %w", err)
 	}
 	return nil
+}
+
+// refreshProfiles runs after the profile stage on every init, converged or not,
+// except init --configs. It is best effort: a failure is a warning and never
+// changes the plan, readiness or the init result.
+func (execution *initExecution) refreshProfiles(ctx context.Context, output io.Writer) {
+	if execution.mode == initConfigs {
+		return
+	}
+	if err := execution.platform.RefreshProfiles(ctx); err != nil {
+		fmt.Fprintf(output, "  Warning: yard %s: profile refresh did not complete: %v\n", execution.loaded.Context.YardName, err)
+	}
 }
 
 func (execution *initExecution) checkNativePlans(ctx context.Context, beforeWrites bool) error {

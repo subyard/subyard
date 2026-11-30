@@ -10,11 +10,11 @@
 
 ### User skills and dotfiles
 
-- `yard init` updates the [user skill](user-skills.md) and [dotfiles](user-dotfiles.md) clones
-  in the yard when their sources have new commits on the default branch: a clean clone on that
-  branch is fast-forwarded, and the dotfiles install runs again. A clone with local changes,
-  diverged commits or another branch, or an unreachable source, is left as is with a warning.
-  `yard profile status` shows `ready: false` while an update is pending.
+- Every `yard init` updates the [user skill](user-skills.md) and [dotfiles](user-dotfiles.md)
+  clones in the yard to their sources' default branches, like `git pull`: a clean clone on that
+  branch is fast-forwarded, and newly added skills are linked. A clone with local changes,
+  another branch or diverged commits, or a source that cannot be reached, is left as is with a
+  warning, and init completes. The dotfiles install does not run again after an update.
 
 ### Veranda
 

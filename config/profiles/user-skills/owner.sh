@@ -13,6 +13,7 @@ selected=${SUBYARD_PROFILE_SELECTED:-0}
 case "$1" in
   --check) mode=check ;;
   --yes) mode=apply ;;
+  --init-refresh) mode=refresh ;;
   --remove) mode=apply; selected=0 ;;
   --pause|--resume) exit 0 ;;
   *) exit 2 ;;
@@ -31,4 +32,4 @@ output="$(incus exec "$YARD_INSTANCE_NAME" --project "$INCUS_PROJECT" -- \
   runuser -u "$DEV_USER" -- bash -s -- "$mode" "${sources[@]}" <"$profile/guest.sh")" \
   || { printf 'user-skills: clone or link operation failed\n' >&2; exit 2; }
 # A transport failure never reads as drift (exit 1).
-[ -z "$output" ] || [ "$mode" = apply ] || exit 1
+[ -z "$output" ] || [ "$mode" = apply ] || [ "$mode" = refresh ] || exit 1
