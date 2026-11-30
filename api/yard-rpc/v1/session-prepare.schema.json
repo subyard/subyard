@@ -7,14 +7,18 @@
       "const": 1
     },
     "kind": {
-      "enum": [
+      "type": "string",
+      "maxLength": 8192,
+      "examples": [
         "shell",
         "resources",
         "vscode"
       ]
     },
     "scope": {
-      "enum": [
+      "type": "string",
+      "maxLength": 8192,
+      "examples": [
         "yard",
         "host"
       ]

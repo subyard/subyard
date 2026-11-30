@@ -56,11 +56,13 @@ Call `rpc.negotiate` before other methods, with `{}` params. The result follows
 [`negotiate.schema.json`](negotiate.schema.json): `version`, `protocolMin`,
 `protocolMax`, `engineVersion`, `contractRevision` and `capabilities`.
 `contractRevision` is the [contract revision](#vocabulary-evolution) the engine
-implements; engines before revision 3 omit it. Clients admit an engine by
-protocol range and capabilities only; `engineVersion` and `contractRevision` are
-informational. A client
-requiring a capability must reject its absence; it must not infer support from a version or attempt a human
-CLI fallback. Unsupported profile descriptors fail through the
+implements; engines before revision 3 omit it, which counts as below 3. A client
+may refuse an engine below its minimum revision, and compares revisions to tell
+whether the engine or the client is outdated, so its message names the side to
+update. Features stay capability-gated; there is no upper bound, and a newer
+engine is admitted by protocol range and capabilities. `engineVersion` is for
+display only. A client requiring a capability must reject its absence; it must
+not infer support from a version or attempt a human CLI fallback. Unsupported profile descriptors fail through the
 existing catalog loader, rather than being translated into another profile schema.
 
 Requests may include an RFC 3339 `deadline`. Cancellation sends a `type:"cancel"`
@@ -88,7 +90,26 @@ revision with the complete core snapshot. Replies themselves need not carry
 sequence/revision. Detect gaps or reordering, mark affected observations stale,
 and obtain a fresh snapshot. A new session starts its own ordered stream.
 During a sustained event storm a resync snapshot can itself be followed by a
-gap, so observations may stay stale until the storm ends.
+gap, so observations may stay stale until the storm ends. An event's `revision`
+need not equal its `sequence`.
+
+## Forward-compatible values
+
+Enumerated values are open: a schema lists known values in `examples`, and a
+client treats any other value as unknown (shown generically, never an error)
+rather than rejecting the response. A client must not reject a response by
+validating it strictly against a schema, its own or a published one: later
+revisions add members, which clients ignore. These values are closed, and a
+new value needs a new method or request selector:
+
+- frame `type` and `version`; in protocol 1 the server sends only `response`
+  and `event` frames;
+- exact-plan `effect`, `confirmation`, `confirmationRequest.default` and
+  `steps[].decision`, and the plan's `schema` and `stepSchema`;
+- each result's `schemaVersion`, which never changes for a method.
+
+An incompatible result is a new method or a new request selector (such as
+`stepSchema`), not only a new capability name on the same method.
 
 ## Current methods
 
@@ -267,10 +288,10 @@ unknown schemas themselves.
 
 ## Vocabulary evolution
 
-The manifest's `revision` identifies a contract snapshot; clients branch only on
-negotiated capabilities, never on `revision`. Revision 1 is the contract of
-Subyard 0.32.0 and revision 2 that of 0.33.0, whose manifest still reads
-`revision: 1`. In the Subyard repository,
+The manifest's `revision` identifies a contract snapshot, which `rpc.negotiate`
+reports as `contractRevision`; features stay gated by negotiated capabilities.
+Revision 1 is the contract of Subyard 0.30.0 through 0.32.0 and revision 2
+that of 0.33.0, whose manifest still reads `revision: 1`. In the Subyard repository,
 [`api/yard-rpc/revisions/revisions.json`](https://github.com/Subyard/Subyard/blob/master/api/yard-rpc/revisions/revisions.json)
 pins the tree digest (SHA-256 of the sorted `sha256sum` listing) of every
 revision on its own line; a released revision also lists its releases and is
@@ -337,5 +358,5 @@ freeze rewrites the line that every contract change edits, a contract pull reque
 pre-freeze branch conflicts and must pin again; it cannot merge stale revision
 numbers. CI runs `python3 dev/rpc-contract-revision.py verify --fetch origin`,
 which compares every released revision and snapshot with the contract of each
-of its release tags and requires every published baseline since 0.32.0 to be
+of its release tags and requires every published baseline since 0.30.0 to be
 frozen.

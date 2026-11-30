@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "revisions": {
-    "1": {"releases": ["0.32.0"], "sha256": "c3530618a86fedba188330f73c6a4aa803cf9db643eee9947af5dc3d70607aec"},
+    "1": {"releases": ["0.30.0", "0.31.0", "0.32.0"], "sha256": "c3530618a86fedba188330f73c6a4aa803cf9db643eee9947af5dc3d70607aec"},
     "2": {"releases": ["0.33.0"], "sha256": "f86f5e2fccad11bd70fb6cf703b21a0d64c98341c8a4a0d29c88f280edac97fb"},
-    "3": {"sha256": "07122d2465972ad00cc1772edd59923acaf3389968e59f6ce6f7b9e769eba091"}
+    "3": {"sha256": "eebf8cd049ffcd28e801fb3756b97cfe11a6f0bb90f1d5e63bf8f3b0d6f5a019"}
   }
 }

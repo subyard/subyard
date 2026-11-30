@@ -27,7 +27,7 @@ CONTRACT = "api/yard-rpc/v1"
 REVISIONS = "api/yard-rpc/revisions"
 SECTIONS = ("capabilities", "methods", "errorCodes", "events")
 # The first release whose contract is frozen; every published baseline since then must be frozen.
-FIRST_FROZEN = "0.32.0"
+FIRST_FROZEN = "0.30.0"
 
 
 def version_key(version):

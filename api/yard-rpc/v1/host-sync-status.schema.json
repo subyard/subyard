@@ -14,13 +14,19 @@
       "type": "boolean"
     },
     "automation": {
-      "const": "manual"
+      "type": "string",
+      "maxLength": 8192,
+      "examples": [
+        "manual"
+      ]
     },
     "offline": {
       "const": true
     },
     "registration": {
-      "enum": [
+      "type": "string",
+      "maxLength": 8192,
+      "examples": [
         "configured",
         "not-configured",
         "broken"
@@ -118,7 +124,9 @@
       "type": "object",
       "properties": {
         "state": {
-          "enum": [
+          "type": "string",
+          "maxLength": 8192,
+          "examples": [
             "available",
             "unavailable"
           ]

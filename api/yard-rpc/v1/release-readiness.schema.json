@@ -5,7 +5,8 @@
   "type": "object",
   "properties": {
     "status": {
-      "enum": ["ready", "migration-required", "recovering", "operator-action-required", "unknown"]
+      "type": "string", "maxLength": 8192,
+      "examples": ["ready", "migration-required", "recovering", "operator-action-required", "unknown"]
     },
     "code": {"type": "string", "maxLength": 8192},
     "message": {"type": "string", "maxLength": 8192},

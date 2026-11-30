@@ -272,16 +272,45 @@ func rpcSchemaCompatibility(t *testing.T, released, current string, revision int
 			refusals = append(refusals, fmt.Errorf("%s of revision %d was removed", base, revision))
 		}
 	}
+	// Carve-out: a released closed enum or const the current schema opened (no enum or const at
+	// the same schema location) accepts new values, which clients treat as unknown. The current
+	// schema, which TestYardRPCGoldenFrames checks, still bounds the value.
+	openedEnum := func(failure *jsonschema.ValidationError) bool {
+		file, pointer, _ := strings.Cut(failure.SchemaURL, "#")
+		var node any
+		readRPCJSON(t, filepath.Join(current, filepath.Base(file)), &node)
+		for _, token := range strings.Split(strings.TrimPrefix(pointer, "/"), "/") {
+			if token == "" {
+				continue
+			}
+			token = strings.NewReplacer("~1", "/", "~0", "~").Replace(token)
+			switch value := node.(type) {
+			case map[string]any:
+				node = value[token]
+			case []any:
+				index, err := strconv.Atoi(token)
+				if err != nil || index >= len(value) {
+					return false
+				}
+				node = value[index]
+			default:
+				return false
+			}
+		}
+		schema, ok := node.(map[string]any)
+		if !ok {
+			return false
+		}
+		_, enum := schema["enum"]
+		_, constant := schema["const"]
+		return !enum && !constant
+	}
 	// Released fixtures must validate against the current schemas; current fixtures, without the
 	// members a released closed schema does not know, against that revision's schemas.
 	check := func(released bool, fixtures, schemas string, compiler *jsonschema.Compiler) {
 		paths, err := filepath.Glob(filepath.Join(fixtures, "fixtures", "*.json"))
 		if err != nil || len(paths) == 0 {
 			t.Fatalf("fixtures=%v err=%v", paths, err)
-		}
-		direction := "current"
-		if released {
-			direction = "released"
 		}
 		for _, path := range paths {
 			fixture := strings.TrimSuffix(filepath.Base(path), ".json")
@@ -298,12 +327,12 @@ func rpcSchemaCompatibility(t *testing.T, released, current string, revision int
 				case err != nil:
 					continue // The released revision predates this schema location.
 				}
-				value := target.value
-				if !released {
-					value = withoutUnknownRPCFields(schema, value)
-				}
-				if err := schema.Validate(value); err != nil {
-					refusals = append(refusals, fmt.Errorf("%s fixture %s does not validate against %s of revision %d: %v", direction, fixture, target.location, revision, err))
+				if released {
+					if err := schema.Validate(target.value); err != nil {
+						refusals = append(refusals, fmt.Errorf("released fixture %s does not validate against %s of revision %d: %v", fixture, target.location, revision, err))
+					}
+				} else if failures := rpcOlderClientErrors(schema, target.value, openedEnum); len(failures) > 0 {
+					refusals = append(refusals, fmt.Errorf("current fixture %s does not validate against %s of revision %d: %s", fixture, target.location, revision, strings.Join(failures, "; ")))
 				}
 			}
 		}
@@ -331,19 +360,22 @@ func rpcFixtureTargets(fixture string, frame map[string]any) ([]rpcSchemaTarget,
 	return targets, nil
 }
 
-// withoutUnknownRPCFields drops the members a closed schema reports as additional, so a
-// response passes an older schema exactly when older clients can ignore its new fields.
-func withoutUnknownRPCFields(schema *jsonschema.Schema, value any) any {
+// rpcOlderClientErrors validates a value as an older client reads it: members a closed object
+// does not know are dropped, and a failed enum or const that tolerated accepts (a value the
+// current contract opened) is ignored. Only the remaining failures are returned.
+func rpcOlderClientErrors(schema *jsonschema.Schema, value any, tolerated func(*jsonschema.ValidationError) bool) []string {
 	for range 8 {
 		var failure *jsonschema.ValidationError
-		if err := schema.Validate(value); !errors.As(err, &failure) {
-			return value
+		if err := schema.Validate(value); err == nil {
+			return nil
+		} else if !errors.As(err, &failure) {
+			return []string{err.Error()}
 		}
-		removals, ok := unknownRPCFields(failure)
-		if !ok {
-			return value
+		found := rpcClassifyFailure(failure, tolerated)
+		if len(found.unknown) == 0 {
+			return found.errors
 		}
-		for _, removal := range removals {
+		for _, removal := range found.unknown {
 			object := value
 			for _, token := range removal.location {
 				switch node := object.(type) {
@@ -359,39 +391,52 @@ func withoutUnknownRPCFields(schema *jsonschema.Schema, value any) any {
 			}
 		}
 	}
-	return value
+	return []string{"unknown members did not converge"}
 }
 
 type rpcUnknownFields struct {
 	location, names []string
 }
 
-// unknownRPCFields succeeds only when additional properties are the sole failures; for oneOf
-// and anyOf, one branch must fail only that way.
-func unknownRPCFields(failure *jsonschema.ValidationError) ([]rpcUnknownFields, bool) {
+type rpcFailureClasses struct {
+	unknown []rpcUnknownFields
+	errors  []string
+}
+
+// rpcClassifyFailure splits a validation failure into unknown members and real errors. For
+// oneOf and anyOf it follows the branch with the fewest real errors, then fewest unknown members.
+func rpcClassifyFailure(failure *jsonschema.ValidationError, tolerated func(*jsonschema.ValidationError) bool) rpcFailureClasses {
 	switch failed := failure.ErrorKind.(type) {
 	case *kind.AdditionalProperties:
-		return []rpcUnknownFields{{failure.InstanceLocation, failed.Properties}}, true
-	case *kind.OneOf, *kind.AnyOf:
-		for _, branch := range failure.Causes {
-			if removals, ok := unknownRPCFields(branch); ok {
-				return removals, true
-			}
+		return rpcFailureClasses{unknown: []rpcUnknownFields{{failure.InstanceLocation, failed.Properties}}}
+	case *kind.Enum, *kind.Const:
+		if tolerated != nil && tolerated(failure) {
+			return rpcFailureClasses{}
 		}
-		return nil, false
+	case *kind.OneOf, *kind.AnyOf:
+		if len(failure.Causes) > 0 {
+			var best *rpcFailureClasses
+			for _, branch := range failure.Causes {
+				found := rpcClassifyFailure(branch, tolerated)
+				if best == nil || len(found.errors) < len(best.errors) ||
+					len(found.errors) == len(best.errors) && len(found.unknown) < len(best.unknown) {
+					best = &found
+				}
+			}
+			return *best
+		}
 	}
 	if len(failure.Causes) == 0 {
-		return nil, false
+		lines := strings.Split(strings.TrimSpace(failure.Error()), "\n")
+		return rpcFailureClasses{errors: []string{strings.TrimSpace(strings.TrimPrefix(lines[len(lines)-1], "- "))}}
 	}
-	var removals []rpcUnknownFields
+	var found rpcFailureClasses
 	for _, cause := range failure.Causes {
-		found, ok := unknownRPCFields(cause)
-		if !ok {
-			return nil, false
-		}
-		removals = append(removals, found...)
+		next := rpcClassifyFailure(cause, tolerated)
+		found.unknown = append(found.unknown, next.unknown...)
+		found.errors = append(found.errors, next.errors...)
 	}
-	return removals, true
+	return found
 }
 
 func readRPCSnapshot(t *testing.T, directory string) rpcContractSnapshot {
@@ -598,10 +643,11 @@ func TestYardRPCRevisionGateRefusals(t *testing.T) {
 	}
 }
 
-func TestYardRPCUnknownFieldsAreOnlyDroppedWhereSchemasAreClosed(t *testing.T) {
+func TestYardRPCOlderClientErrors(t *testing.T) {
 	compiler := jsonschema.NewCompiler()
 	document, err := jsonschema.UnmarshalJSON(strings.NewReader(`{"oneOf": [
-		{"type": "object", "properties": {"kind": {"const": "a"}, "inner": {"type": "object", "properties": {"x": {}}, "additionalProperties": false}}, "required": ["kind"], "additionalProperties": false},
+		{"type": "object", "properties": {"kind": {"const": "a"}, "state": {"enum": ["on", "off"]}, "count": {"type": "integer"},
+			"inner": {"type": "object", "properties": {"x": {}}, "additionalProperties": false}}, "required": ["kind"], "additionalProperties": false},
 		{"type": "object", "properties": {"kind": {"const": "b"}, "y": {"type": "string"}}, "required": ["kind", "y"]}]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -613,17 +659,20 @@ func TestYardRPCUnknownFieldsAreOnlyDroppedWhereSchemasAreClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	openState := func(failure *jsonschema.ValidationError) bool { return strings.HasSuffix(failure.SchemaURL, "/state") }
 	for input, want := range map[string]string{
-		`{"kind":"a","added":1,"inner":{"x":1,"added":2}}`: `{"inner":{"x":1},"kind":"a"}`,
-		`{"kind":"b","y":1,"added":1}`:                     `{"added":1,"kind":"b","y":1}`, // a real type change stays invalid
+		`{"kind":"a","added":1,"inner":{"x":1,"added":2}}`: ``,
+		`{"kind":"a","state":"paused"}`:                    ``, // a value the current contract opened
+		`{"kind":"b","y":1,"added":1}`:                     `at '/y': got number, want string`,
+		// Unknown members are dropped even beside a real error, which alone is reported.
+		`{"kind":"a","added":1,"count":"x"}`: `at '/count': got string, want integer`,
 	} {
 		value, err := jsonschema.UnmarshalJSON(strings.NewReader(input))
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, _ := json.Marshal(withoutUnknownRPCFields(schema, value))
-		if string(got) != want {
-			t.Errorf("%s: got %s want %s", input, got, want)
+		if got := strings.Join(rpcOlderClientErrors(schema, value, openState), "; "); got != want {
+			t.Errorf("%s: got %q want %q", input, got, want)
 		}
 	}
 }

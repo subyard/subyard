@@ -338,7 +338,8 @@ resource budgets and delivery. The engine side of the boundary is fixed here:
   updates separately.
 - RPC protocol versions change independently of product SemVer; capabilities extend the additive
   surface. A client refuses an engine outside its protocol range or without a required capability
-  (see [client compatibility](decisions-and-glossary.md#veranda-engine-window)).
+  (see [client compatibility](decisions-and-glossary.md#veranda-engine-window)), and may refuse one
+  below its minimum `contractRevision`, naming the outdated side; there is no upper revision bound.
 - Current RPC v1 remains `min=1,max=1`; there is no requirement to implement a multi-version RPC
   server in advance. Decide whether a transitional v1+v2 release is needed at the first actual
   breaking wire change.

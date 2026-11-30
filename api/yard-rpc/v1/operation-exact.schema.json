@@ -34,7 +34,9 @@
           ]
         },
         "target": {
-          "enum": [
+          "type": "string",
+          "maxLength": 8192,
+          "examples": [
             "local-controller",
             "local-owner",
             "remote-owner"
@@ -127,7 +129,9 @@
               "type": "string"
             },
             "effect": {
-              "enum": [
+              "type": "string",
+              "maxLength": 8192,
+              "examples": [
                 "read",
                 "session",
                 "bounded-write",
@@ -144,7 +148,9 @@
                 "null"
               ],
               "items": {
-                "enum": [
+                "type": "string",
+                "maxLength": 8192,
+                "examples": [
                   "local-metadata",
                   "yard-runtime",
                   "host-os",
@@ -160,7 +166,9 @@
               }
             },
             "recovery": {
-              "enum": [
+              "type": "string",
+              "maxLength": 8192,
+              "examples": [
                 "not-needed",
                 "reversible",
                 "recreatable",

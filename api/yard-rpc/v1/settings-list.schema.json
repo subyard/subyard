@@ -20,13 +20,17 @@
             "maxLength": 8192
           },
           "kind": {
-            "enum": [
+            "type": "string",
+            "maxLength": 8192,
+            "examples": [
               "scalar",
               "file"
             ]
           },
           "type": {
-            "enum": [
+            "type": "string",
+            "maxLength": 8192,
+            "examples": [
               "string",
               "boolean",
               "integer",
@@ -70,7 +74,9 @@
           "scopes": {
             "type": "array",
             "items": {
-              "enum": [
+              "type": "string",
+              "maxLength": 8192,
+              "examples": [
                 "shipped",
                 "shared",
                 "host",
@@ -88,7 +94,9 @@
             "maxLength": 8192
           },
           "application": {
-            "enum": [
+            "type": "string",
+            "maxLength": 8192,
+            "examples": [
               "next command",
               "yard init",
               "config apply"
@@ -132,7 +140,9 @@
                   "maxLength": 8192
                 },
                 "status": {
-                  "enum": [
+                  "type": "string",
+                  "maxLength": 8192,
+                  "examples": [
                     "effective",
                     "overridden",
                     "unset"
