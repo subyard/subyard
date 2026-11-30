@@ -50,14 +50,19 @@ command -v incus >/dev/null 2>&1 || { fact "$label" incus 'not installed'; exit 
 # Upstream rebuilds keep one version string; the package names the bundled QEMU and OVMF build.
 fact "$label" incus_packages "$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}=${Version}\n' 'incus*' \
   </dev/null 2>/dev/null | awk '$1 == "ii" {printf "%s%s", sep, $2; sep = " "}')"
-fact "$label" incus_drivers "$(timeout 10 incus query /1.0 </dev/null 2>/dev/null \
-  | jq -r '.environment | "\(.driver) \(.driver_version)"' 2>/dev/null || printf unavailable)"
 firmware="$(find "$root/opt/incus/share/qemu" "$root/usr/share/OVMF" -maxdepth 1 -type f \
   -name 'OVMF_CODE*' 2>/dev/null | sort | awk -v max="$MAX_FIRMWARE" 'NR <= max')"
 while IFS= read -r path; do
   [ -n "$path" ] || continue
-  fact "$label" firmware "$(sha256sum "$path" 2>/dev/null | awk '{print $1}') ${path#"$root"}"
+  # A 32-digit prefix identifies the build; diagnostic snapshots redact 64-digit hex runs.
+  fact "$label" firmware "sha256:$(sha256sum "$path" 2>/dev/null | cut -c1-32) ${path#"$root"}"
 done <<<"$firmware"
+# Like scripts/01-install-incus.sh: a client call would activate a dormant daemon through its
+# socket, and a fresh lease must reach its check with Incus as the base left it.
+command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet incus.service \
+  || { fact "$label" incus 'daemon inactive'; exit 0; }
+fact "$label" incus_drivers "$(timeout 10 incus query /1.0 </dev/null 2>/dev/null \
+  | jq -r '.environment | "\(.driver) \(.driver_version)"' 2>/dev/null || printf unavailable)"
 
 vms="$(timeout 10 incus list --all-projects --format json </dev/null 2>/dev/null | jq -r --argjson max "$MAX_VMS" '
   [.[] | select(.type == "virtual-machine" and .status == "Running")

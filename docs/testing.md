@@ -862,8 +862,9 @@ For nested VM failures, `dev/e2e/cpu-facts.sh` prints `cpu-facts` lines at each 
 runner's in its `facts` steps, each leased VM's once before its first command, and on a nested VM
 readiness or nested-teardown failure the leased VM's again with the failed VM's. They name the CPU
 model, microcode, flags and VMX flags, KVM nesting, the Incus packages, QEMU version and OVMF
-builds, the `-cpu` argument QEMU got for each running VM and, when its agent answers, the CPU it
-sees. Logs are staged under the runner temporary directory rather
+builds (a 32-digit SHA-256 prefix, which snapshot redaction keeps), the `-cpu` argument QEMU got
+for each running VM and, when its agent answers, the CPU it sees. While `incus.service` is
+inactive no Incus client call is made, so a dormant daemon stays dormant. Logs are staged under the runner temporary directory rather
 than the managed candidate workspace; the upload path therefore matches the capture path. Jobs run
 as root on the runner and hold no secrets, so the workflow never runs pull request code.
 
