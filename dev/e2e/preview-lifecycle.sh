@@ -120,7 +120,7 @@ print_fixture_logs() {
     printf 'preview-lifecycle: %s\n' "${log##*/}" >&2
     tail -n 30 "$log" >&2
   done < <(find "$STATE" -maxdepth 1 -type f -name '*.log' -printf '%T@\t%p\n' \
-    | sort -nr | sed -n '1,3p' || true)
+    | sort -nr | sed -n '1,3p' | tac || true)
 }
 yard() {
   if ! id -nG | tr ' ' '\n' | grep -Fx >/dev/null incus-admin \
@@ -219,9 +219,6 @@ cleanup_state() {
     fi
   fi
   stop_sessions
-  if [ -f "$STATE/isolation-enabled" ]; then
-    yard network isolation off --yes > "$STATE/isolation-cleanup.log" 2>&1 || failed=1
-  fi
   if [ -f "$STATE/sshd.pid" ]; then
     sudo -n python3 - "$STATE" <<'PY' || failed=1
 import os, pathlib, signal, sys
@@ -254,6 +251,9 @@ PY
       failed=1
     fi
   done
+  if [ -f "$STATE/isolation-enabled" ]; then
+    yard network isolation off --yes > "$STATE/isolation-cleanup.log" 2>&1 || failed=1
+  fi
   if [ -f "$SUBYARD_CONFIG_HOME/yards/preview-remote/config.env" ]; then
     yard remote remove preview-remote --yes > "$STATE/cleanup-remote.log" 2>&1 || failed=1
   fi
@@ -290,7 +290,11 @@ PY
   fi
   return "$failed"
 }
-if [ "$PHASE" = owner-cleanup ]; then cleanup_state; exit; fi
+if [ "$PHASE" = owner-cleanup ]; then
+  trap 'rc=$?; if [ "$rc" -ne 0 ]; then print_fixture_logs; fi' EXIT
+  cleanup_state
+  exit
+fi
 [ ! -e "$STATE" ] && [ ! -L "$STATE" ] || fail 'fixture state already exists'
 sudo -n true || fail 'disposable VM requires passwordless sudo'
 if [ "$KIND" = vm ] && ! command -v qemu-system-x86_64 >/dev/null 2>&1; then

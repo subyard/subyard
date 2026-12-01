@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host-free HTTP and process contracts for the foreground preview helper."""
 
+import fcntl
 import http.client
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import runpy
 import selectors
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -33,6 +35,86 @@ LAUNCH = (
     "settings['URL'] = 'http://%s:%d/' % settings['ADDRESS']; "
     "sys.exit(helper['main']())"
 )
+
+
+class PreviewControllerCleanupTest(unittest.TestCase):
+    def test_controller_bounds_log_retention_and_preserves_active_runs(self):
+        repository = HELPER.parents[2]
+        with tempfile.TemporaryDirectory(prefix="subyard-preview-retain-", dir="/tmp") as temporary:
+            root = Path(temporary)
+            script = root / "dev/e2e/preview-acceptance.sh"
+            script.parent.mkdir(parents=True)
+            shutil.copyfile(repository / "dev/e2e/preview-acceptance.sh", script)
+            shutil.copyfile(repository / "dev/test-run-temp.py", root / "dev/test-run-temp.py")
+            (root / "dev/agent-e2e.sh").write_text("""
+LEASE_REQUESTED_SLOT=''
+declare -A GUEST_DIRS=()
+set_requested_slot() { LEASE_REQUESTED_SLOT="$1"; }
+enter_lane_run_temp() { :; }
+release_run_temp() { :; }
+release_lease() { :; }
+acquire_lease() {
+  if flock -xn "$CLEANUP_LOG_DIR" true; then exit 24; fi
+  exit 23
+}
+""")
+            logs = root / ".build/test-runs"
+            active = logs / "preview.active"
+            active.mkdir(parents=True)
+            other = logs / "hermes.other"
+            other.mkdir()
+            os.utime(active, (0, 0))
+            os.utime(other, (0, 0))
+            for index in range(12):
+                old = logs / f"preview.old-{index}"
+                old.mkdir()
+                os.utime(old, (index + 1, index + 1))
+            fd = os.open(active, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                result = subprocess.run(
+                    ["bash", str(script), "--slot", "1"], capture_output=True, timeout=10,
+                    env=dict(os.environ, TMPDIR=temporary),
+                )
+                self.assertEqual(result.returncode, 23, result.stderr)
+                self.assertTrue(active.is_dir())
+                self.assertTrue(other.is_dir())
+                self.assertEqual(len(list(logs.glob("preview.*"))), 11)
+                output = Path(os.fsdecode(result.stdout.split(b"cleanup logs in ", 1)[1].strip()))
+                self.assertEqual(output.parent, logs)
+                self.assertTrue((output / "release-lease.log").is_file())
+            finally:
+                os.close(fd)
+
+    def test_cleanup_reports_each_failure_and_keeps_full_logs(self):
+        source = (HELPER.parents[2] / "dev/e2e/preview-acceptance.sh").read_text()
+        cleanup = source[source.index("cleanup_step() {"):source.index("trap cleanup_acceptance EXIT")]
+        with tempfile.TemporaryDirectory(prefix="subyard-preview-cleanup-", dir="/tmp") as log_dir:
+            program = r'''
+set -euo pipefail
+CLEANUP_LOG_DIR=$1
+LOCAL_TEMP=/tmp/subyard-agent-e2e.fixture
+declare -A GUEST_DIRS=([1]=fixture [2]=fixture)
+failure() { seq 1 30 | sed "s/^/$1 /" >&2; return 7; }
+payload() { failure owner-cleanup; }
+cleanup_guest() { failure "cleanup-guest-$1"; }
+release_lease() { failure release-lease; }
+find() { failure local-cleanup; }
+release_run_temp() { failure release-run-temp; }
+'''
+            result = subprocess.run(
+                ["bash", "-c", program + cleanup + "\ntrap cleanup_acceptance EXIT\nexit 5", "bash", log_dir],
+                capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertIn(b"cleanup failed (workload exit 5)", result.stderr)
+            for step in ("owner-cleanup", "cleanup-guest-1", "cleanup-guest-2",
+                         "release-lease", "local-cleanup", "release-run-temp"):
+                with self.subTest(step=step):
+                    self.assertIn(f"{step} failed (exit 7)".encode(), result.stderr)
+                    self.assertIn(f"{step} 30\n".encode(), result.stderr)
+                    self.assertNotIn(f"{step} 1\n".encode(), result.stderr)
+                    self.assertIn(f"{step} 1\n", (Path(log_dir) / f"{step}.log").read_text())
 
 
 class PreviewPresetCleanupTest(unittest.TestCase):
@@ -63,23 +145,35 @@ class PreviewPresetCleanupTest(unittest.TestCase):
         self.neighbor.write_text("ALLOWS_PROJECTS=true\n")
         self.neighbor.chmod(0o644)
         source = (HELPER.parents[2] / "dev/e2e/preview-lifecycle.sh").read_text()
-        self.cleanup = source[source.index("cleanup_canonical_preset() {"):source.index('\nif [ "$PHASE" = owner-cleanup ]')]
+        fixture_logs = source[source.index("print_fixture_logs() {"):source.index("\nyard() {")]
+        self.cleanup = fixture_logs + "\n" + source[source.index("cleanup_canonical_preset() {"):source.index('\n[ ! -e "$STATE" ]')]
         create = source.split("<<'PRESET_RECEIPT'\n", 1)[1].split("\nPRESET_RECEIPT", 1)[0]
         subprocess.run([sys.executable, "-c", create, str(self.state), str(self.runtime), str(self.preset)], check=True)
 
     def cleanup_fixture(self):
         assignments = {"STATE": self.state, "MARKER": self.marker, "NAME": "named", "RUN_ID": "1234abcd", "VM": "2", "KIND": "container", "HOME": self.state, "SUBYARD_CONFIG_HOME": self.state / "config"}
-        program = "\n".join(key + "=" + shlex.quote(str(value)) for key, value in assignments.items()) + "\n"
+        program = "set -euo pipefail\nPHASE=owner-cleanup\n"
+        program += "\n".join(key + "=" + shlex.quote(str(value)) for key, value in assignments.items()) + "\n"
         program += '''stop_sessions() { :; }
 incus() { printf true; }
 yard() {
   # Model only the owning admission prerequisite, not the core inventory parser.
   [ ! -e "$STATE/runtime/releases/fixture/config/yards/profiles/canonical-no-projects.env" ] || return 1
+  if [ "$*" = "network isolation off --yes" ]; then
+    [ -f "$STATE/teardown-complete" ] || return 1
+    printf 'isolation disabled after teardown\\n'
+    return
+  fi
+  if [ -f "$STATE/fail-teardown" ]; then
+    printf 'fixture teardown refused\\n' >&2
+    return 7
+  fi
+  touch "$STATE/teardown-complete"
   printf 'teardown reached after sealed fixture restoration\\n'
 }
 sudo() { [ "$1:$2" = -n:find ]; }
 '''
-        result = subprocess.run(["bash", "-c", program + self.cleanup + "\ncleanup_state\n"], capture_output=True, timeout=10)
+        result = subprocess.run(["bash", "-c", program + self.cleanup], capture_output=True, timeout=10)
         self.assertEqual(self.config.read_text(), self.before)
         self.assertEqual(self.neighbor.read_text(), "ALLOWS_PROJECTS=true\n")
         return result
@@ -90,6 +184,24 @@ sudo() { [ "$1:$2" = -n:find ]; }
         self.assertFalse(self.preset.exists())
         self.assertFalse((self.state / "canonical-preset.json").exists())
         self.assertIn(b"teardown reached after sealed fixture restoration", (self.state / "cleanup-named.log").read_bytes())
+
+    def test_disables_isolation_after_teardown(self):
+        (self.state / "isolation-enabled").touch()
+        result = self.cleanup_fixture()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.state / "isolation-cleanup.log").read_text(), "isolation disabled after teardown\n")
+
+    def test_owner_cleanup_failure_keeps_newest_fixture_log_in_tail(self):
+        (self.state / "fail-teardown").touch()
+        older = self.state / "older.log"
+        older.write_text("older fixture output\n" * 30)
+        os.utime(older, (0, 0))
+        result = self.cleanup_fixture()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"preview-lifecycle: older.log", result.stderr)
+        self.assertEqual(result.stderr.splitlines()[-2:], [
+            b"preview-lifecycle: cleanup-named.log", b"fixture teardown refused",
+        ])
 
     def test_changed_preset_identity_or_content_is_retained(self):
         for drift in ("content", "ownership", "symlink", "parent"):
