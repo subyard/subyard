@@ -313,6 +313,77 @@ class FakeGitHub:
             raise ValueError("fixture lost response " + point)
 
 
+class ReadRetries(unittest.TestCase):
+    def test_dispatch_retries_discovery_and_wait_reads_without_repeating_dispatch(self):
+        run = {"id": 123, "run_attempt": 1, "status": "completed", "conclusion": "success",
+               "html_url": "https://fixture/run", "display_title": "Subyard fixture-request"}
+        responses = [(0, None), (1, "HTTP 503"), (0, {"workflow_runs": [run]}),
+                     (1, "HTTP 500"), (0, run)]
+        def request(command, **kwargs):
+            code, value = responses.pop(0)
+            return subprocess.CompletedProcess(command, code, stdout=json.dumps(value) if not code else "",
+                                               stderr=value if code else "")
+        with tempfile.TemporaryDirectory() as raw, patch.object(m.time, "monotonic", return_value=0), \
+             patch.object(m.time, "sleep") as sleep, patch.object(m.subprocess, "run", side_effect=request) as requested:
+            path = Path(raw) / "request.json"
+            state = {"request": "fixture-request", "workflow_ref": "master"}
+            self.assertEqual(m.dispatch(m.GitHub(), "release.yml", {}, state, path), run)
+            self.assertEqual(json.loads(path.read_text())["status"], "passed")
+            commands = [call.args[0] for call in requested.call_args_list]
+            self.assertEqual([command[command.index("--method") + 1] for command in commands],
+                             ["POST", "GET", "GET", "GET", "GET"])
+            self.assertEqual(commands[1], commands[2])
+            self.assertEqual(commands[3], commands[4])
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [2, 2])
+
+    def test_wait_reads_recover_but_permanent_errors_and_writes_do_not_retry(self):
+        for error, method, retry, expected in (
+            ("HTTP 500", "GET", True, 2), ("HTTP 503", "GET", True, 2),
+            ("HTTP 429", "GET", True, 2), ("dial tcp: connection reset by peer", "GET", True, 2),
+            ("HTTP 408", "GET", True, 1), ("HTTP 403", "GET", True, 1),
+            ("HTTP 404", "GET", True, 1), ("HTTP 503", "POST", True, 1),
+            ("HTTP 503", "GET", False, 1), ("unknown flag: --fixture", "GET", True, 1)):
+            with self.subTest(error=error, method=method, retry=retry), \
+                 patch.object(m.time, "monotonic", return_value=0), patch.object(m.time, "sleep") as sleep, \
+                 patch.object(m.subprocess, "run", side_effect=[
+                     subprocess.CompletedProcess([], 1, stdout="", stderr=error),
+                     subprocess.CompletedProcess([], 0, stdout='{"ok":true}', stderr="")]) as run:
+                github = m.GitHub()
+                if expected == 2:
+                    self.assertEqual(github.api("actions/runs/123", method, retry_until=120 if retry else None), {"ok": True})
+                else:
+                    with self.assertRaises(ValueError):
+                        github.api("actions/runs/123", method, retry_until=120 if retry else None)
+                self.assertEqual(run.call_count, expected)
+                self.assertEqual(sleep.call_args_list, [unittest.mock.call(2)] if expected == 2 else [])
+
+    def test_read_retry_attempts_and_wall_time_are_bounded(self):
+        for duration, budget, calls, delays in ((0, 120, 6, [2, 4, 8, 16, 32]),
+                                                (20, 120, 5, [2, 4, 8, 16]),
+                                                (0, 3, 2, [2, 1])):
+            now = 0
+            def clock():
+                return now
+            def sleep(seconds):
+                nonlocal now
+                now += seconds
+            def request(*args, **kwargs):
+                nonlocal now
+                self.assertLess(now, budget)
+                self.assertLessEqual(kwargs["timeout"], budget - now)
+                now += min(duration, kwargs["timeout"])
+                raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+            with self.subTest(duration=duration, budget=budget), \
+                 patch.object(m.time, "monotonic", side_effect=clock), \
+                 patch.object(m.time, "sleep", side_effect=sleep) as sleeping, \
+                 patch.object(m.subprocess, "run", side_effect=request) as run:
+                with self.assertRaisesRegex(ValueError, "GitHub API failed"):
+                    m.GitHub().api("actions/runs/123", retry_until=budget)
+                self.assertEqual(run.call_count, calls)
+                self.assertEqual([call.args[0] for call in sleeping.call_args_list], delays)
+                self.assertLessEqual(now, budget)
+
+
 class Downloads(unittest.TestCase):
     def test_attestation_blob_reads_only_fixed_repository_and_bounded_bytes(self):
         github = m.GitHub()
@@ -1383,7 +1454,7 @@ class Contracts(unittest.TestCase):
         run = {"id": 456, "status": "completed", "conclusion": "success", "run_attempt": 1,
                "html_url": "https://fixture/run"}
         original_api = github.api
-        def api(path, method="GET", payload=None, missing=False):
+        def api(path, method="GET", payload=None, missing=False, **kwargs):
             if path.endswith("/dispatches"):
                 self.assertNotIn("next_action_at", json.loads((candidate / "publication.json").read_text()))
                 dispatched.append(copy.deepcopy(payload["inputs"]))
@@ -1568,7 +1639,7 @@ class Contracts(unittest.TestCase):
         dispatched = []
         run = {"id": 456, "status": "completed", "conclusion": "success", "run_attempt": 1, "html_url": "https://fixture/run"}
         original_api = self.github.api
-        def api(path, method="GET", payload=None, missing=False):
+        def api(path, method="GET", payload=None, missing=False, **kwargs):
             if path.endswith("/dispatches"):
                 self.assertEqual(payload["ref"], "master")
                 dispatched.append(copy.deepcopy(payload["inputs"]))
@@ -2201,7 +2272,7 @@ class Contracts(unittest.TestCase):
         class Retry:
             repository = "fixture/repository"
             calls = []
-            def api(self, path, method="GET", payload=None):
+            def api(self, path, method="GET", payload=None, **kwargs):
                 self.calls.append((path, method, payload))
                 return retried
         github = Retry()
@@ -2273,7 +2344,7 @@ class Contracts(unittest.TestCase):
         run = {"id": 456, "status": "in_progress", "run_attempt": 1, "html_url": "https://fixture/run"}
         class Watching:
             repository = "fixture/repository"
-            def api(self, path, method="GET", payload=None):
+            def api(self, path, method="GET", payload=None, **kwargs):
                 raise KeyboardInterrupt
         with patch.object(m, "discover", return_value=run):
             with self.assertRaises(KeyboardInterrupt):

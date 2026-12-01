@@ -98,5 +98,31 @@ exit 98
 
     result, calls, _, _ = run(args=())
     assert result.returncode == 2 and "usage:" in result.stderr and calls == [], result
-print("ok: CI apt helper disables the runner's Microsoft source, sets IPv4 with retries and fails at the failing apt step")
+    # Execute the real guest bootstrap prefixes with only /etc relocated. All later
+    # package operations (including profile installs) inherit the same apt policy.
+    (tools / "apt-get").write_text("""#!/bin/bash
+printf '%s\\n' "$*" >> "$TRACE"
+grep -Fxq 'Acquire::Retries "5";' "$CONF" || exit 96
+grep -Fxq 'Acquire::ForceIPv4 "true";' "$CONF" || exit 97
+""")
+    (tools / "apt-get").chmod(0o700)
+    for kind in ("yard", "base"):
+        conf = fixture / "apt.conf.d/99force-ipv4"
+        conf.unlink(missing_ok=True)
+        trace = fixture / "guest-trace"
+        trace.unlink(missing_ok=True)
+        if kind == "yard":
+            script = (root / "scripts/04-provision-subyard.sh").read_text()
+            script = script.split("cat <<'EOS'\n", 1)[1].split("\ngit lfs install", 1)[0]
+        else:
+            script = (root / "scripts/e2e-lab/base.sh").read_text()
+            script = script.split("# The runtime executes this file", 1)[0] + "\nbase_update_distro\n"
+        script = script.replace("/etc/apt/apt.conf.d", str(fixture / "apt.conf.d"))
+        result = subprocess.run(["bash", "-euc", script], capture_output=True, text=True,
+                                env=dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
+                                         CONF=str(conf), TRACE=str(trace)))
+        assert result.returncode == 0, (kind, result.stderr)
+        assert len(trace.read_text().splitlines()) == (3 if kind == "yard" else 2)
+        assert conf.stat().st_mode & 0o777 == 0o644, oct(conf.stat().st_mode)
+print("ok: runner, yard and base-image apt policy enables bounded retries before package operations")
 PY

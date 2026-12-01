@@ -31,6 +31,17 @@
 - `~/.config/herdr-grouped-spaces/groups.json` stays valid but stops updating; delete it in the
   yard if you do not want stale groups.
 - `yard init` stops updating user skill and dotfiles clones; run `git pull` in them yourself.
+- Codex packages in `/opt/subyard/codex/releases` remain valid; no retry-specific cleanup is
+  needed. Run `yard init` after rollback to reconcile them. Preserve user authorization.
+
+### External source reliability
+
+- Codex release metadata and GitHub reads while waiting for release workflows retry transient
+  network errors, HTTP 429 and 5xx with growing backoff, at most six attempts within two minutes.
+  Other HTTP 4xx responses stop immediately. Workflow writes keep their existing behavior.
+- Yard provisioning and disposable base images enable apt's own five download retries, as
+  hosted CI runners already do. The setting in `/etc/apt/apt.conf.d/99force-ipv4` remains until
+  the older release next provisions the yard; no package installation or test is rerun.
 
 ## 0.33.0
 

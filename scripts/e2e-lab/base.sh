@@ -8,8 +8,10 @@ base_update_distro() {
   export DEBIAN_FRONTEND=noninteractive
   # Like the yard, the builder's bridge has no IPv6 route. Apt does not retry an unreachable
   # IPv6 address, which also leaves a retryable IPv4 failure unretried, so steer apt to IPv4.
-  printf 'Acquire::ForceIPv4 "true";\n' > /etc/apt/apt.conf.d/99force-ipv4
-  apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq
+  # Persist retries for upgrade, Incus installation and later guest package reads too.
+  printf '%s\n' 'Acquire::ForceIPv4 "true";' 'Acquire::Retries "5";' \
+    | install -m 0644 /dev/stdin /etc/apt/apt.conf.d/99force-ipv4
+  apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq
   apt-get -o Dpkg::Options::=--force-confold -y -qq upgrade
 }
 
