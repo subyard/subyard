@@ -811,9 +811,10 @@ For profile-owned live checks, use `bash dev/test-profiles.sh --e2e --slot N` or
 forwards arguments. Each profile owns its fixtures, assertions and lease cleanup.
 
 Release acceptance inventories core and all shipped profiles against the same candidate, including
-host-free checks and the compatibility matrix. Each release lane runs at its declared tier or
-stronger. A full release uses VMs for every physical check. Release smoke runs on three VM images,
-and eligible VM checks run through Release VM checks on GitHub-hosted runners.
+host-free checks and the compatibility matrix. With a schema version 2 catalog, each release lane
+runs at its [declared placement tier](reference/release-publication.md#release-levels) or stronger,
+and a full release uses VMs for every physical check. Release smoke runs on three VM images, and
+eligible VM checks run through Release VM checks on GitHub-hosted runners.
 
 #### Periodic E2E on hosted runners
 

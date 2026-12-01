@@ -624,11 +624,14 @@ SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
   dev/e2e/nm-admin-uplink.sh --slot "$slot" --lane upgrade
 ```
 
-`dev/e2e/p0-acceptance.sh --slot N` runs smoke on one image, and `--lane full` runs the full P0
-matrix. `--list-lanes` lists the lanes without a slot. Release acceptance runs each lane at its
-declared tier or stronger and uses VMs for every physical check in a full release. It runs smoke
-on Debian 13, Ubuntu 24.04 and Ubuntu 26.04, and runs eligible VM checks through Release VM checks
-on GitHub-hosted runners.
+`dev/e2e/p0-acceptance.sh --slot N` runs smoke on one image. Add `--image IMAGE` to select
+another release smoke image by hand. `--lane full` runs the full P0 matrix, and `--list-lanes`
+lists the lanes without a slot.
+
+With a schema version 2 catalog, each release lane runs at its
+[declared placement tier](reference/release-publication.md#release-levels) or stronger, and a
+full release uses VMs for every physical check. Release smoke runs on Debian 13, Ubuntu 24.04 and
+Ubuntu 26.04. Eligible VM checks run through Release VM checks on GitHub-hosted runners.
 
 During the full owner compatibility chain, before current `yard init`, VM1 seeds the legacy
 convergence fixture with:
