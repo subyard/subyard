@@ -200,9 +200,12 @@ with tempfile.TemporaryDirectory(prefix="subyard-apt-probe-") as directory, \
     expected = ("Default routes (IPv4): default -4 fixture route",
                 "Default routes (IPv6): default -6 fixture route", "nameserver 127.0.0.53",
                 "nameserver 192.0.2.53", "nameserver 2001:db8::53", "Configured APT mirrors: 3",
-                "127.0.0.1 resolved: 127.0.0.1", "127.0.0.1 HTTP probe: 503",
-                "127.0.0.1 HTTP probe: TimeoutError", f"{invalid} HTTP probe: UnicodeEncodeError")
+                f"http://127.0.0.1:{mirror.server_port} resolved: 127.0.0.1",
+                f"http://127.0.0.1:{mirror.server_port} HTTP probe: 503",
+                f"http://127.0.0.1:{stalled.server_port} HTTP probe: TimeoutError")
     for detail in expected:
         assert detail in result.stdout.splitlines(), (detail, result.stdout)
+    assert any(line.startswith(f"http://{invalid}:80 HTTP probe: Unicode")
+               for line in result.stdout.splitlines()), result.stdout
 print("ok: builder network probe reads late stub and upstream resolvers and bounds a stalled mirror")
 PY

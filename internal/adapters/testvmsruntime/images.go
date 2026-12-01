@@ -1227,43 +1227,48 @@ import http.client
 import socket
 import sys
 
-scheme, host, port, path = sys.argv[1:]
+scheme, host, port, path, mirror = sys.argv[1:]
 try:
     try:
         peers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         addresses = ", ".join(sorted({peer[4][0] for peer in peers}))
     except OSError as error:
         addresses = type(error).__name__
-    sys.stdout.write(f"{host} resolved: {addresses[:240]}\\n")
+    sys.stdout.write(f"{mirror} resolved: {addresses[:240]}\\n")
     connect = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
     with contextlib.closing(connect(host, int(port), timeout=2)) as peer:
         peer.request("HEAD", path)
         result = peer.getresponse().status
 except Exception as error:
     result = type(error).__name__
-sys.stdout.write(f"{host} HTTP probe: {result}\\n")
+sys.stdout.write(f"{mirror} HTTP probe: {result}\\n")
 """
 
 with concurrent.futures.ThreadPoolExecutor() as workers:
-    probes = {workers.submit(subprocess.check_output,
-                            [sys.executable, "-u", "-c", probe_script, scheme, host, str(port), path],
-                            timeout=2): host for (scheme, host, port), path in mirrors.items()}
+    probes = {}
+    for (scheme, host, port), path in mirrors.items():
+        authority = f"[{host}]" if ":" in host else host
+        mirror = f"{scheme}://{authority}:{port}"
+        command = [sys.executable, "-u", "-c", probe_script, scheme, host, str(port), path, mirror]
+        probes[workers.submit(subprocess.check_output, command, timeout=2)] = mirror
     for future in concurrent.futures.as_completed(probes):
-        host = probes[future]
+        mirror = probes[future]
         try:
             sys.stdout.write(future.result().decode(errors="replace"))
         except subprocess.TimeoutExpired as error:
             sys.stdout.write((error.output or b"").decode(errors="replace"))
-            emit(f"{host} HTTP probe: TimeoutError")
+            emit(f"{mirror} HTTP probe: TimeoutError")
         except Exception as error:
-            emit(f"{host} HTTP probe: {type(error).__name__}")`
+            emit(f"{mirror} HTTP probe: {type(error).__name__}")`
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 9*time.Second)
 	defer cancel()
 	output, err := rt.guest(probeCtx, vm, nil, "timeout", "--kill-after=1", "7", "python3", "-u", "-c", script)
 	if err != nil {
 		var native *CommandError
 		if errors.As(err, &native) && native.Message != strings.TrimSpace(output) {
-			output = redactBrokerText(output, 2300) + "\n" + native.Message
+			message := sanitizeBrokerText(native.Message)
+			tail := message[max(0, len(message)-512):]
+			output = redactBrokerText(output, 2300) + "\n" + strings.ToValidUTF8(tail, "")
 		}
 		output = "APT network snapshot incomplete: " + readinessProbeMetadata(err) + "\n" + output
 	}

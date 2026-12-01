@@ -62,7 +62,7 @@ const builderGuestLogFixture = "\x00reboot journal\x00previous boot journal\x00c
 func TestBuilderAPTNetworkEvidenceRetainsProbeFailure(t *testing.T) {
 	runner := &fakeRunner{handler: func(_ string, _, _ []string, _ io.Reader) ([]byte, []byte, error) {
 		return []byte("partial routes\n" + strings.Repeat("x", 4096)), nil,
-			&CommandError{Name: "incus", ExitCode: 1, Message: "probe stderr: RuntimeError"}
+			&CommandError{Name: "incus", ExitCode: 1, Message: strings.Repeat("x", 4096) + "\nprobe stderr: RuntimeError"}
 	}}
 	rt := &Runtime{Config: fixtureConfig(t), Runner: runner}
 	output := rt.builderAPTNetworkEvidence(context.Background(), "e2e-base-1")

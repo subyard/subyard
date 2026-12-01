@@ -43,7 +43,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	const aptNetworkFixture = "Default routes (IPv4): default via 192.0.2.1\n" +
 		"Default routes (IPv6): (none reported)\nDNS resolver (/etc/resolv.conf):\n" +
 		"nameserver 192.0.2.53\nConfigured APT mirrors: 1\n" +
-		"mirror.example resolved: 192.0.2.10\nmirror.example HTTP probe: 503\n"
+		"http://mirror.example:80 resolved: 192.0.2.10\nhttp://mirror.example:80 HTTP probe: 503\n"
 	var aptNetworkProbes int
 	var metadataAttached bool
 	var builderMetadata string
