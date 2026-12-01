@@ -156,6 +156,15 @@ func (session Session) Serve(ctx context.Context, input io.Reader, output io.Wri
 				response.Error = &Error{Code: CodeInternal, Message: response.Error.Message, Data: response.Error.Data}
 			}
 			err := codec.Write(response)
+			// Only the codec's pre-write size refusal is safe to replace on this stream.
+			if _, tooLarge := err.(frameSizeError); tooLarge && response.Type == "response" {
+				response.Result = nil
+				response.Error = &Error{
+					Code:    CodeQueryTooLarge,
+					Message: "RPC response exceeds the protocol frame limit",
+				}
+				err = codec.Write(response)
+			}
 			watchdog.Stop()
 			if stalled.Load() {
 				err = errWriteStall

@@ -212,6 +212,69 @@ func TestCodecHandlesPartialIOAndOversize(t *testing.T) {
 	}
 }
 
+func TestSessionRefusesOversizedResponsesAndDeliversFrameAtLimit(t *testing.T) {
+	const operationID = "ping-operation"
+	const oversizedErrorID = "big-error"
+	exactRequest := Request{
+		Version: ProtocolVersion, Type: "request", ID: "at-limit",
+		OperationID: operationID, Method: MethodSystemPing,
+	}
+	envelope, err := json.Marshal(Response{
+		Version: ProtocolVersion, Type: "response", ID: exactRequest.ID,
+		OperationID: operationID, Result: "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	atLimit := strings.Repeat("x", MaxFrameSize-len(envelope))
+	handler := HandlerFunc(func(_ context.Context, call Call, _ Emit) (any, error) {
+		switch call.ID {
+		case exactRequest.ID:
+			return atLimit, nil
+		case oversizedErrorID:
+			return nil, &Error{Code: CodeInternal, Message: strings.Repeat("x", MaxFrameSize)}
+		default:
+			return atLimit + "x", nil
+		}
+	})
+	client, server := net.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- (Session{Capabilities: CapabilitiesForSession("workspace"), Handler: handler}).Serve(
+			context.Background(), server, server)
+	}()
+	t.Cleanup(func() {
+		_ = client.Close()
+		if err := <-done; err != nil {
+			t.Errorf("session ended with an error: %v", err)
+		}
+	})
+	codec := NewCodec(client, client)
+	writeRequest(t, codec, Request{Version: ProtocolVersion, Type: "request", ID: "n", Method: MethodRpcNegotiate})
+	if response := readResponse(t, codec); response.Error != nil {
+		t.Fatal(response.Error)
+	}
+	// "too-big!" and "at-limit" have the same encoded length.
+	for _, id := range []string{"too-big!", oversizedErrorID} {
+		oversizedRequest := exactRequest
+		oversizedRequest.ID = id
+		writeRequest(t, codec, oversizedRequest)
+		refusal := readResponse(t, codec)
+		if refusal.Type != "response" || refusal.ID != id || refusal.OperationID != operationID ||
+			refusal.Error == nil || refusal.Error.Code != CodeQueryTooLarge || refusal.Result != nil {
+			t.Fatalf("unexpected refusal for %q: type=%q id=%q operationId=%q error=%v result type=%T",
+				id, refusal.Type, refusal.ID, refusal.OperationID, refusal.Error, refusal.Result)
+		}
+	}
+	writeRequest(t, codec, exactRequest)
+	response := readResponse(t, codec)
+	if response.ID != exactRequest.ID || response.OperationID != operationID ||
+		response.Error != nil || response.Result != atLimit {
+		t.Fatalf("frame at the limit was not delivered intact: id=%q operationId=%q error=%v",
+			response.ID, response.OperationID, response.Error)
+	}
+}
+
 func TestDisconnectCancelsOperation(t *testing.T) {
 	cancelled := make(chan struct{})
 	handler := HandlerFunc(func(ctx context.Context, _ Call, _ Emit) (any, error) {
