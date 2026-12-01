@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-init-profile",
+  "operationId": "operation-init-profile",
+  "method": "operation.plan",
+  "params": {
+    "command": "init",
+    "arguments": [
+      "--profile",
+      "sample-preset"
+    ],
+    "exact": true,
+    "stepSchema": 1,
+    "targetYard": "new-yard"
+  }
+}

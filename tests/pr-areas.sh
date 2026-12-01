@@ -39,6 +39,8 @@ cases = {
     "config/agents/claude/provision.sh": "product",
     "api/yard-rpc/v1/fixtures/context.json": "fixtures and tools",
     "api/yard-rpc/v1/README.md": "documentation",
+    "api/yard-rpc/v1/vocabulary.json": "product",
+    "api/yard-rpc/revisions/r3/README.md": "fixtures and tools",
     ".agents/skills/subyard-dev-flow/SKILL.md": "documentation",
     ".github/workflows/ci.yml": "fixtures and tools",
     "docs/development.md": "documentation",

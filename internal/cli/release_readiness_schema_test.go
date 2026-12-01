@@ -127,7 +127,12 @@ func TestReleaseReadinessMatchesClosedSchema(t *testing.T) {
 	if rule.Type != "array" || rule.MaxItems != 33 || rule.Items.MinLength != 1 || rule.Items.MaxLength != 512 || slices.Contains(schema.Required, "warnings") {
 		t.Fatal("warnings must be optional and bounded to 32 plus one summary")
 	}
-	for _, payload := range []string{`{"status":"ready","extra":true}`, `{"status":"ready","warnings":[7]}`, `{"warnings":[]}`, `{"status":"invalid"}`,
+	// The status set is open: clients treat an unknown status as unknown.
+	if !accepts([]byte(`{"status":"future-status"}`)) {
+		t.Fatal("schema rejects an unknown readiness status")
+	}
+	for _, payload := range []string{`{"status":"ready","extra":true}`, `{"status":"ready","warnings":[7]}`, `{"warnings":[]}`, `{"status":7}`,
+		`{"status":"` + strings.Repeat("x", 8193) + `"}`,
 		`{"status":"ready","warnings":["` + strings.Repeat("x", 513) + `"]}`,
 		`{"status":"ready","warnings":[` + strings.TrimSuffix(strings.Repeat(`"warning",`, 34), ",") + `]}`} {
 		if accepts([]byte(payload)) {

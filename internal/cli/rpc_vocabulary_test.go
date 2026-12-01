@@ -22,10 +22,27 @@ func init() {
 	rpc.StrictErrorCodes = true
 }
 
+// rpcFixturePayloadSchemas maps a response fixture to its result schema and an event fixture
+// to its data schema; request fixtures are checked against methods.schema.json.
+var rpcFixturePayloadSchemas = map[string]string{
+	"negotiate": "negotiate.schema.json", "context": "context.schema.json",
+	"owner-inventory": "owner-inventory.schema.json", "yard-status": "core-results.schema.json#/$defs/status",
+	"profile-list": "profile-list.schema.json", "settings-list": "settings-list.schema.json",
+	"host-sync-status": "host-sync-status.schema.json", "operation-exact": "operation-exact.schema.json",
+	"session-shell": "session-prepare.schema.json", "session-vscode": "session-prepare.schema.json",
+	"operation-execute": "core-results.schema.json#/$defs/execute", "operation-discard": "core-results.schema.json#/$defs/discard",
+	"incus-lifecycle": "incus-lifecycle.schema.json",
+}
+
 func rpcSchemaCompiler(t *testing.T) *jsonschema.Compiler {
 	t.Helper()
+	return rpcSchemaCompilerFor(t, filepath.Join(repositoryRoot(t), "api/yard-rpc/v1"))
+}
+
+func rpcSchemaCompilerFor(t *testing.T, contract string) *jsonschema.Compiler {
+	t.Helper()
 	compiler := jsonschema.NewCompiler()
-	paths, err := filepath.Glob(filepath.Join(repositoryRoot(t), "api/yard-rpc/v1/*.schema.json"))
+	paths, err := filepath.Glob(filepath.Join(contract, "*.schema.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

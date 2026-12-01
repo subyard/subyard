@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Host-free contract for dev/rpc-contract-revision.py on a disposable Git history:
+# post-release freeze of a moved default branch, in-flight conflict and tag-bound verification.
+# Tags and versions derive from the checked-in revisions.json and published baselines, so the
+# test stays valid after every real freeze; before 0.34.0 it simulates the first freeze.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-rpc-contract.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
+export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
+fail() { printf 'rpc-contract-revision: %s\n' "$*" >&2; exit 1; }
+
+repo="$TMP/repo"
+contract="$repo/api/yard-rpc/v1"
+tool() { python3 -B "$repo/dev/rpc-contract-revision.py" "$@"; }
+commit() { git -C "$repo" add -A && git -C "$repo" commit -q -m "$1"; }
+digest_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["revisions"][sys.argv[2]]["sha256"])' \
+  "$repo/api/yard-rpc/revisions/revisions.json" "$1"; }
+vocabulary() { jq -c "$1" "$contract/vocabulary.json"; }
+
+git init -q --initial-branch=master "$repo"
+mkdir -p "$repo/dev/e2e" "$repo/internal/rpc" "$repo/api/yard-rpc"
+cp "$ROOT/dev/rpc-contract-revision.py" "$ROOT/dev/generate-rpc-vocabulary.py" "$repo/dev/"
+cp "$ROOT/internal/rpc/vocabulary_gen.go" "$repo/internal/rpc/"
+# Released history: one tag per release listed in revisions.json, carrying its frozen snapshot.
+python3 - "$ROOT/api/yard-rpc/revisions/revisions.json" > "$TMP/releases" <<'PY'
+import json, sys
+revisions = json.load(open(sys.argv[1]))["revisions"]
+key = lambda item: tuple(int(part) for part in item[0].split("."))
+for version, revision in sorted(((v, k) for k, value in revisions.items() for v in value.get("releases", [])), key=key):
+    print(version, revision)
+PY
+while read -r version revision; do
+  rm -rf "$contract"
+  cp -r "$ROOT/api/yard-rpc/revisions/r$revision" "$contract"
+  commit "release $version"
+  git -C "$repo" tag "v$version"
+done < "$TMP/releases"
+rm -rf "$contract"
+cp -r "$ROOT/api/yard-rpc/v1" "$contract"
+cp -r "$ROOT/api/yard-rpc/revisions" "$repo/api/yard-rpc/revisions"
+# The real baselines plus a blank line, which the tool skips.
+{ cat "$ROOT/dev/e2e/published-upgrade-baselines.tsv"; printf '\n'; } > "$repo/dev/e2e/published-upgrade-baselines.tsv"
+commit 'current contract'
+tool verify || fail 'the checked-in revisions do not verify against their tags'
+edit_vocabulary() { # <jq filter>
+  jq --argjson revision "$(vocabulary .revision)" "$1" "$contract/vocabulary.json" > "$TMP/vocabulary.json"
+  python3 -c 'import json,sys; open(sys.argv[2],"w").write(json.dumps(json.load(open(sys.argv[1])),indent=2)+"\n")' \
+    "$TMP/vocabulary.json" "$contract/vocabulary.json"
+  tool pin >/dev/null
+}
+add_error_code() { edit_vocabulary ".errorCodes[\"$1\"] = {since: \$revision}"; }
+revision_releases() { jq -c ".revisions[\"$1\"].releases // []" "$repo/api/yard-rpc/revisions/revisions.json"; }
+# Precondition: the latest revision is open. Right after a real freeze it is released, so open one.
+if [ "$(revision_releases "$(vocabulary .revision)")" != '[]' ]; then
+  add_error_code fixture_open
+  commit 'open a revision'
+fi
+current="$(vocabulary .revision)"
+[ "$(revision_releases "$current")" = '[]' ] || fail 'the fixture does not start with an open revision'
+# Fixture releases follow the latest real release: the next two minors.
+read -r first second < <(python3 - "$TMP/releases" "$repo/dev/e2e/published-upgrade-baselines.tsv" <<'PY'
+import sys
+versions = [line.split()[0] for path in sys.argv[1:] for line in open(path) if line.split()]
+major, minor, _ = max(tuple(int(part) for part in version.split(".")) for version in versions)
+print(f"{major}.{minor + 1}.0 {major}.{minor + 2}.0")
+PY
+)
+
+# A freeze before the release tag is fetched names the missing tag instead of failing in git.
+printf '%s a b direct\n' "$first" > "$TMP/baselines"
+cp "$repo/dev/e2e/published-upgrade-baselines.tsv" "$TMP/baselines.saved"
+cat "$TMP/baselines" >> "$repo/dev/e2e/published-upgrade-baselines.tsv"
+tool freeze 2>"$TMP/notag.err" && fail 'freeze ran without the release tag'
+grep -Fq "release tag v$first is not available locally; fetch it first" "$TMP/notag.err" \
+  || fail 'missing tag refusal is unclear'
+cp "$TMP/baselines.saved" "$repo/dev/e2e/published-upgrade-baselines.tsv"
+
+# Release the open revision, then change the contract on the default branch after the tag.
+git -C "$repo" tag "v$first"
+add_error_code brand_new
+# Pin fills a missing since; a deprecation written as the current revision follows it.
+edit_vocabulary '.errorCodes.no_since = {} | .capabilities.snapshot.deprecated = $revision'
+[ "$(vocabulary .errorCodes.no_since.since)" = "$current" ] || fail 'pin did not set a missing since'
+[ "$(vocabulary .revision)" = "$current" ] || fail 'pin opened a revision while the current one is unreleased'
+commit 'add brand_new after the tag'
+pre_freeze="$(git -C "$repo" rev-parse HEAD)"
+printf '%s a b direct\n' "$first" >> "$repo/dev/e2e/published-upgrade-baselines.tsv"
+tool verify 2>"$TMP/stale.err" && fail 'verify accepted an unfrozen published release'
+grep -Fq "published release $first has no frozen contract" "$TMP/stale.err" || fail 'stale freeze refusal is missing'
+
+# One command freezes the tag, opens the next revision for the moved branch and keeps it green.
+tool freeze >/dev/null
+next=$((current + 1))
+[ "$(vocabulary .revision)" = "$next" ] && [ "$(vocabulary .errorCodes.brand_new.since)" = "$next" ] \
+  && [ "$(vocabulary .errorCodes.no_since.since)" = "$next" ] \
+  && [ "$(vocabulary .capabilities.snapshot.deprecated)" = "$next" ] \
+  || fail 'freeze did not move post-tag entries and deprecations to the next revision'
+grep -Fq "const ContractRevision = $next" "$repo/internal/rpc/vocabulary_gen.go" \
+  || fail 'freeze did not regenerate the Go vocabulary'
+[ "$(revision_releases "$current")" = "[\"$first\"]" ] || fail 'freeze did not record the release on its revision'
+git -C "$repo" archive "v$first" api/yard-rpc/v1 | tar -x -C "$TMP" --strip-components=3 --one-top-level=tagged
+diff -r "$TMP/tagged" "$repo/api/yard-rpc/revisions/r$current" >/dev/null || fail 'frozen snapshot differs from the tag'
+tool verify || fail 'freeze left revisions that do not verify'
+commit "freeze $first"
+[ "$(tool pin)" = "Yard RPC contract revision $next" ] && git -C "$repo" diff --quiet \
+  || fail 'pin after freeze is not a no-op'
+
+# The next release ships the unchanged branch: its freeze adds no revision.
+git -C "$repo" tag "v$second"
+printf '%s a b direct\n' "$second" >> "$repo/dev/e2e/published-upgrade-baselines.tsv"
+tool freeze >/dev/null
+[ "$(revision_releases "$next")" = "[\"$second\"]" ] && [ "$(vocabulary .revision)" = "$next" ] \
+  || fail 'freeze of an unchanged branch did not release the open revision'
+commit "freeze $second"
+
+# A patch release on an older line ships an already released contract and maps to it; a later
+# release mapped to an older revision, or one before the first supported release, is refused.
+patch="${first%.0}.1"
+git -C "$repo" tag "v$patch" "v$first"
+tool freeze --version "$patch" >/dev/null || fail 'freeze refused a patch release on an older line'
+[ "$(revision_releases "$current")" = "[\"$first\",\"$patch\"]" ] || fail 'the older-line patch release is not on its revision'
+tool verify || fail 'the older-line patch release does not verify'
+commit "freeze $patch"
+git -C "$repo" tag "v${second%.0}.1" "v$first"
+tool freeze --version "${second%.0}.1" 2>"$TMP/order.err" && fail 'freeze mapped a later release to an older revision'
+grep -Fq 'older than the revision of an earlier release' "$TMP/order.err" || fail 'release order refusal is missing'
+git -C "$repo" tag v0.33.9 "v$first"
+tool freeze --version 0.33.9 2>"$TMP/floor.err" && fail 'freeze accepted a release before the first supported contract'
+grep -Fq 'predates the first supported contract release' "$TMP/floor.err" || fail 'first release refusal is missing'
+git -C "$repo" diff --quiet || fail 'a refused freeze changed files'
+
+# Fetching a missing tag never turns a complete clone shallow.
+git clone -q "$repo" "$TMP/clone"
+git -C "$TMP/clone" tag -d "v$first" >/dev/null
+python3 -B "$TMP/clone/dev/rpc-contract-revision.py" verify --fetch origin || fail 'verify --fetch failed in a full clone'
+[ "$(git -C "$TMP/clone" rev-parse --is-shallow-repository)" = false ] || fail 'verify --fetch made a full clone shallow'
+
+# A contract pull request based before the freeze conflicts instead of merging stale revisions.
+git -C "$repo" checkout -q -b in-flight "$pre_freeze"
+add_error_code in_flight
+commit 'in-flight contract change'
+git -C "$repo" checkout -q master
+if git -C "$repo" merge -q --no-edit in-flight >/dev/null 2>&1; then
+  fail 'an in-flight contract change merged without a conflict'
+fi
+git -C "$repo" diff --name-only --diff-filter=U > "$TMP/conflicts"
+grep -Fxq api/yard-rpc/revisions/revisions.json "$TMP/conflicts" \
+  || fail 'the in-flight conflict is not on revisions.json'
+git -C "$repo" merge --abort
+
+# A rewritten snapshot with a matching pin, a release remapped to another revision, or a
+# reformatted revisions.json is refused.
+manifest_edit() { # <python statement on manifest, tool, snapshots>
+  python3 - "$repo/api/yard-rpc/revisions/revisions.json" "$repo/dev/rpc-contract-revision.py" "$1" <<'PY'
+import importlib.util, json, pathlib, sys
+spec = importlib.util.spec_from_file_location("tool", sys.argv[2]); tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+path = pathlib.Path(sys.argv[1]); snapshots = path.parent
+manifest = json.loads(path.read_text())
+exec(sys.argv[3])
+tool.save(path.parents[3], manifest)
+PY
+}
+printf ' ' >> "$repo/api/yard-rpc/revisions/r$current/README.md"
+manifest_edit "manifest['revisions']['$current']['sha256'] = tool.tree_digest(tool.directory_files(snapshots / 'r$current'))"
+tool verify 2>"$TMP/tamper.err" && fail 'verify accepted a rewritten released snapshot'
+grep -Fq "revision $current: the v$first contract differs from the pinned revision" "$TMP/tamper.err" \
+  || fail 'tampered snapshot refusal is missing'
+grep -Eq '[0-9a-f]{64}' "$TMP/tamper.err" && fail 'verify printed a digest'
+git -C "$repo" checkout -q -- api/yard-rpc
+manifest_edit "manifest['revisions']['$current']['releases'].append(manifest['revisions']['$next'].pop('releases').pop())"
+rm -r "$repo/api/yard-rpc/revisions/r$next"
+tool verify 2>"$TMP/remap.err" && fail 'verify accepted a release remapped to another revision'
+grep -Fq "revision $current: the v$second contract differs from the pinned revision" "$TMP/remap.err" \
+  || fail 'remapped release refusal is missing'
+git -C "$repo" checkout -q -- api/yard-rpc
+jq . "$repo/api/yard-rpc/revisions/revisions.json" > "$TMP/expanded.json"
+cp "$TMP/expanded.json" "$repo/api/yard-rpc/revisions/revisions.json"
+tool verify 2>"$TMP/layout.err" && fail 'verify accepted revisions.json without one line per revision'
+grep -Fq 'one line per revision' "$TMP/layout.err" || fail 'layout refusal is missing'
+printf 'rpc-contract-revision: freeze, in-flight conflict and tag verification pass\n'

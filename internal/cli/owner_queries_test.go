@@ -697,14 +697,6 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	results := map[string]string{
-		"negotiate": "negotiate.schema.json", "context": "context.schema.json",
-		"owner-inventory": "owner-inventory.schema.json", "yard-status": "core-results.schema.json#/$defs/status",
-		"profile-list": "profile-list.schema.json", "settings-list": "settings-list.schema.json",
-		"host-sync-status": "host-sync-status.schema.json", "operation-exact": "operation-exact.schema.json",
-		"session-shell": "session-prepare.schema.json", "session-vscode": "session-prepare.schema.json",
-	}
-
 	files, err := filepath.Glob(filepath.Join(repositoryRoot(t), "api/yard-rpc/v1/fixtures/*.json"))
 	if err != nil || len(files) < 4 {
 		t.Fatalf("fixtures=%v err=%v", files, err)
@@ -723,17 +715,24 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			validate(t, "frame.schema.json", schemaValue)
 			name := strings.TrimSuffix(filepath.Base(path), ".json")
-			if resultSchema, ok := results[name]; ok {
-				validate(t, resultSchema, schemaValue.(map[string]any)["result"])
+			targets, err := rpcFixtureTargets(name, schemaValue.(map[string]any))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range targets {
+				validate(t, target.location, target.value)
+			}
+			if name == "negotiate" {
+				// The illustrative golden keeps its revision; TestGeneratedVocabulary checks the live value.
+				if revision, ok := value.(map[string]any)["result"].(map[string]any)["contractRevision"].(float64); !ok || revision < 1 || revision > rpc.ContractRevision {
+					t.Fatalf("negotiate golden contractRevision %v, vocabulary %d", revision, rpc.ContractRevision)
+				}
 			} else if strings.HasPrefix(name, "error-") {
 				fault := schemaValue.(map[string]any)["error"].(map[string]any)
 				if _, ok := fault["data"]; !ok {
 					t.Fatalf("error fixture lacks data: %s", name)
 				}
-			} else if name != "snapshot-ready" {
-				t.Fatalf("fixture lacks result schema: %s", name)
 			}
 			var frame bytes.Buffer
 			if err := rpc.NewCodec(nil, &frame).Write(value); err != nil {
@@ -746,12 +745,31 @@ func TestYardRPCGoldenFrames(t *testing.T) {
 			if !bytes.Equal(frame.Bytes(), golden) || int(binary.BigEndian.Uint32(golden[:4])) != len(golden)-4 {
 				t.Fatal("golden frame differs from production codec")
 			}
+			if strings.HasPrefix(name, "request-") {
+				request, err := rpc.NewCodec(bytes.NewReader(golden), nil).ReadRequest()
+				if err != nil || request.Version != 1 || request.Method != rpc.MethodOperationPlan {
+					t.Fatalf("request=%#v err=%v", request, err)
+				}
+				return
+			}
 			decoded, err := rpc.NewCodec(bytes.NewReader(golden), nil).ReadResponse()
 			if err != nil || decoded.Version != 1 {
 				t.Fatalf("response=%#v err=%v", decoded, err)
 			}
 			var typed any
 			switch filepath.Base(path) {
+			case "operation-execute.json":
+				typed = &struct {
+					Plan   domain.OperationPlan `json:"plan"`
+					Result domain.AdapterResult `json:"result"`
+				}{}
+			case "incus-lifecycle.json":
+				// The event payload round-trips through the type the engine emits.
+				decoded.Result = nil
+				if err := json.Unmarshal(decoded.Data, &decoded.Result); err != nil {
+					t.Fatal(err)
+				}
+				typed = &domain.OperationEvent{}
 			case "profile-list.json":
 				typed = &ownerapi.ProfileList{}
 			case "settings-list.json":
@@ -911,5 +929,24 @@ func TestOwnerProfileRPCMetadataMatchesPublishedSchema(t *testing.T) {
 	rowSchema := properties["profiles"].(map[string]any)["items"].(map[string]any)
 	for _, row := range wire["profiles"].([]any) {
 		check("profile", rowSchema, row.(map[string]any), []string{"requested", "effective", "reason", "sourceGroup"})
+	}
+}
+
+// Methods whose schema declares closed empty params refuse unknown members, as the schema says.
+func TestRPCClosedEmptyParams(t *testing.T) {
+	handler := operationSession(t, newConfigApplyRepairFixture(t, false))
+	emit := func(string, any) (uint64, error) { return 1, nil }
+	for _, method := range []string{rpc.MethodCommandList, rpc.MethodContextGet, rpc.MethodSystemPing} {
+		for _, params := range []string{``, `null`, `{}`} {
+			if _, err := handler.Handle(context.Background(), rpc.Call{Method: method, Params: json.RawMessage(params)}, emit); err != nil {
+				t.Errorf("%s refused params %q: %v", method, params, err)
+			}
+		}
+		for _, params := range []string{`{"unknown":1}`, `[]`, `{} {}`} {
+			_, err := handler.Handle(context.Background(), rpc.Call{Method: method, Params: json.RawMessage(params)}, emit)
+			if fault, ok := err.(*rpc.Error); !ok || fault.Code != rpc.CodeInvalidParams {
+				t.Errorf("%s accepted params %s: %#v", method, params, err)
+			}
+		}
 	}
 }

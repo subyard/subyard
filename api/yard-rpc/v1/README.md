@@ -54,10 +54,16 @@ hold no request or result values.
 
 Call `rpc.negotiate` before other methods, with `{}` params. The result follows
 [`negotiate.schema.json`](negotiate.schema.json): `version`, `protocolMin`,
-`protocolMax`, `engineVersion`, and `capabilities`. Clients admit an engine by
-protocol range and capabilities only; `engineVersion` is informational. A client
-requiring a capability must reject its absence; it must not infer support from a version or attempt a human
-CLI fallback. Unsupported profile descriptors fail through the
+`protocolMax`, `engineVersion`, `contractRevision` and `capabilities`.
+`contractRevision` is the [contract revision](#vocabulary-evolution) the engine
+implements; engines before 0.34.0 omit it and are older than any supported
+contract revision. A client
+may refuse an engine below its minimum revision, and compares revisions to tell
+whether the engine or the client is outdated, so its message names the side to
+update. Features stay capability-gated; there is no upper bound, and a newer
+engine is admitted by protocol range and capabilities. `engineVersion` is for
+display only. A client requiring a capability must reject its absence; it must
+not infer support from a version or attempt a human CLI fallback. Unsupported profile descriptors fail through the
 existing catalog loader, rather than being translated into another profile schema.
 
 Requests may include an RFC 3339 `deadline`. Cancellation sends a `type:"cancel"`
@@ -85,7 +91,29 @@ revision with the complete core snapshot. Replies themselves need not carry
 sequence/revision. Detect gaps or reordering, mark affected observations stale,
 and obtain a fresh snapshot. A new session starts its own ordered stream.
 During a sustained event storm a resync snapshot can itself be followed by a
-gap, so observations may stay stale until the storm ends.
+gap, so observations may stay stale until the storm ends. An event's `revision`
+need not equal its `sequence`.
+
+## Forward-compatible values
+
+Enumerated values are open: a schema lists known values in `examples`, and a
+client treats any other value as unknown (shown generically, never an error)
+rather than rejecting the response. A client must not reject a response by
+validating it strictly against a schema, its own or a published one: later
+revisions add members, which clients ignore. These values are closed, and a
+new value needs a new method or request selector:
+
+- frame `type` and `version`; in protocol 1 the server sends only `response`
+  and `event` frames;
+- exact-plan `effect`, `confirmation`, `confirmationRequest.default` and
+  `steps[].decision`, and the plan's `schema` and `stepSchema`;
+- each result's `schemaVersion`, which never changes for a method;
+- every value a schema fixes with `const`, such as `protocolMin`, `protocolMax`,
+  `descriptorVersion`, a `schema` member, the VS Code `address` and
+  `remoteAuthentication`, and the `true` flags.
+
+An incompatible result is a new method or a new request selector (such as
+`stepSchema`), not only a new capability name on the same method.
 
 ## Current methods
 
@@ -115,7 +143,7 @@ engine compatibility surface, not a client fallback.
 | `yard.status` | `{}` | `core-results.schema.json#/$defs/status` |
 | `credential.list` | `{}` | `core-results.schema.json#/$defs/credentials` |
 | `credential.status` | `{}` | `core-results.schema.json#/$defs/credentialStatus` |
-| `incus.events` | optional `types` (at most 8) | typed event stream, then `eventsClosed` |
+| `incus.events` | optional `types` (at most 8) | typed event stream (`incus.lifecycle` data: `incus-lifecycle.schema.json`), then `eventsClosed` |
 | `system.snapshot`, `system.resync` | `{}` | `core-results.schema.json#/$defs/snapshot` |
 | `system.ping` | `{}` | `core-results.schema.json#/$defs/ping` |
 | `profile.list` | `{}` | `profile-list.schema.json`, capability `profile-list-v1` |
@@ -248,26 +276,76 @@ owner action. Native `folderPath` and launch details stay out of frontend IPC.
 
 ## Golden fixtures
 
-`fixtures/*.json` are human-readable illustrative response/event payloads;
-matching `.frame` files contain their production-encoded frames. Frames use
+`fixtures/*.json` are human-readable illustrative request, response and event
+frames; matching `.frame` files contain their production-encoded frames. The
+`request-plan-*` fixtures are the `operation.plan` invocation forms clients send
+(lifecycle, init with and without a bootstrap profile, provision, `config set`,
+`config unset`, `config sync` and `keys sync`); host-free tests require each, and
+each released copy, to reach operation preparation, so renaming a command,
+subcommand or flag a released client uses fails. Frames use
 compact JSON with sorted object keys, without a trailing newline. The illustrative
 exact digest is not a usable owner plan capability. Go's focused
 `TestYardRPCGoldenFrames` checks byte equality against the production codec.
-Client tests, such as Veranda's, consume these same published files. Fixtures use
+Client tests, such as Veranda's, consume these same published files. Schemas
+describe what the engine emits; some are closed (`additionalProperties: false`)
+for the owner's own checks. A client must not reject a response by validating it
+strictly against a schema, its own or a published one: later revisions add
+members, which clients ignore. Fixtures use
 only synthetic identities and paths. Schema/profile changes require an explicit
 compatible contract change or typed incompatibility; clients must not migrate
 unknown schemas themselves.
 
 ## Vocabulary evolution
 
-The manifest's `revision` identifies a contract snapshot; clients branch only on
-negotiated capabilities, never on `revision`. Changes are additive: retain existing
-wire names, meanings and identifiers. `since` is the first manifest revision that
-records an entry (revision 1 includes the existing vocabulary). Capabilities declare
-`stability`, supported `sessions` (`workspace` or `owner-services`), and optional
-`deprecated` metadata. Deprecation does not remove support. Explicit `ident` values
-resolve generated identifier collisions and remain stable. New manifest sections
-are allowed; DTOs and their schemas remain handwritten.
+The manifest's `revision` identifies a contract snapshot, which `rpc.negotiate`
+reports as `contractRevision`; features stay gated by negotiated capabilities.
+Revision 3, first shipped by Subyard 0.34.0, is the oldest supported contract:
+0.34.0 is the minimum engine for external clients, and an engine without
+`contractRevision` is older than supported. In the Subyard repository,
+[`api/yard-rpc/revisions/revisions.json`](https://github.com/Subyard/Subyard/blob/master/api/yard-rpc/revisions/revisions.json)
+pins the tree digest (SHA-256 of the sorted `sha256sum` listing) of every
+revision on its own line; a released revision also lists its releases and is
+frozen unchanged in `api/yard-rpc/revisions/rN/`. Only the latest revision may be
+unreleased. After any change to this directory, README included, run
+`python3 dev/rpc-contract-revision.py pin`: it pins the tree, opening the next
+revision when the current one is released, sets `since` of entries added after
+the latest released revision, and `deprecated` of capabilities deprecated since
+then, to the open revision and regenerates the Go vocabulary. A method added
+after a release needs a capability added after it too, so clients never call it
+on an engine that advertises only the older capability. Two concurrent contract
+changes therefore conflict on that line and the later one pins again.
+
+Changes are additive: retain existing wire names, meanings and identifiers.
+Vocabulary names are never removed, renamed or reused, and their entries are not
+rewritten; a breaking change gets a new name such as `profile-list-v2`. `since` is
+the first manifest revision that records an entry; revision 3, the first
+supported contract, records every entry it shipped with. Capabilities declare `stability`, supported `sessions`
+(`workspace` or `owner-services`), and `deprecated`: `null`, or the revision that
+deprecated the capability, set once and never changed. Deprecation does not
+remove support. Explicit `ident` values resolve generated identifier collisions
+and remain stable. New manifest sections are allowed; DTOs and their schemas
+remain handwritten. A parameter added to a released method needs a capability
+added after that release, like a new method.
+
+Host-free `TestYardRPCContractRevisions` and the CI `verify` step guarantee:
+
+1. Any byte change in this directory needs a new pin, and a new revision if the
+   current one is released.
+2. Released snapshots and their pins equal the contract of their release tags.
+3. Vocabulary names are never removed, renamed or reused, entries are not
+   rewritten, and a new method needs a new capability. No released schema file
+   is removed.
+4. Every released fixture validates against the current schemas; a released
+   request fixture's params also validate against the current
+   `methods.schema.json`. Every current
+   response and event fixture, without the members a released closed schema does
+   not know, validates against each released revision's schemas.
+5. Every current `request-plan-*` fixture, and every released one frozen in
+   `api/yard-rpc/revisions/rN/fixtures/`, reaches operation preparation.
+
+Everything else, including the meaning of changed schemas and new parameters, is
+review. The forced change of the `revisions.json` line marks every contract
+change for it.
 
 A new error code that requires new client behavior requires a new capability.
 Clients handle unknown codes generically, ignore unknown capabilities and fields,
@@ -279,6 +357,21 @@ run in input order, so a pipelined negotiate+call uses the same capability set.
 Feature capabilities can additionally constrain method parameters (for example,
 exact plans and complete operation steps); method gates do not replace those guards.
 
-Run `make rpc-vocabulary` after editing the manifest. `make rpc-vocabulary-check`
-rejects stale generated files; contract tests compare schemas and documented methods.
-Clients regenerate their own vocabulary from a published release of this contract.
+Run `make rpc-vocabulary` after editing the manifest (`pin` runs it too).
+`make rpc-vocabulary-check` rejects stale generated files; contract tests compare
+schemas and documented methods. Each release publishes this directory as
+`subyard-VERSION-yard-rpc-v1.tar.gz` (top-level `yard-rpc-v1/`) with a `.sha256`.
+Clients regenerate their own vocabulary from that asset.
+
+After a release is published, `python3 dev/rpc-contract-revision.py freeze`
+records it on its revision's line and freezes that revision from the release
+tag. When the default branch changed the contract after the tag, the same
+command pins the changed tree as the next revision, moving `since` and
+`deprecated` of the new entries and regenerating the Go vocabulary. Because the
+freeze rewrites the line that every contract change edits, a contract pull request based on the
+pre-freeze branch conflicts and must pin again; it cannot merge stale revision
+numbers. CI runs `python3 dev/rpc-contract-revision.py verify --fetch origin`,
+which compares every released revision and snapshot with the contract of each
+of its release tags and requires every published baseline since 0.34.0 to be
+frozen. Until 0.34.0 is published, no revision is released and the checks
+cover only the pin and the vocabulary rules.

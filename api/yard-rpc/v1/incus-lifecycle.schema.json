@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "incus-lifecycle.schema.json",
+  "description": "Payload of an incus.lifecycle event. Its sequence and revision belong to the Incus stream and never replace the frame's. Metadata is allowlisted by the engine.",
+  "type": "object",
+  "properties": {
+    "operationId": {
+      "type": "string",
+      "maxLength": 8192
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "kind": {
+      "type": "string",
+      "maxLength": 8192,
+      "examples": [
+        "lifecycle"
+      ]
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "data": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "project": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 8192
+        },
+        "requestor": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "operationId",
+    "sequence",
+    "revision",
+    "kind",
+    "at"
+  ],
+  "additionalProperties": false
+}

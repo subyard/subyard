@@ -903,6 +903,10 @@ providing that API without breaking it. Core bootstrap and `yard update` remain 
 Subyard release. The negotiated protocol range is hard admission; capabilities are the runtime
 gate: a required capability admits an engine and a feature capability enables a function. Clients
 do not infer support from an engine version, which they only show in the UI, refusals and logs.
+`rpc.negotiate` reports the engine's `contractRevision`; revision 3 (0.34.0) is the oldest supported
+contract and an engine without it is older. A client may refuse
+an engine below its minimum revision and uses the comparison to name the outdated side; features
+stay capability-gated and there is no upper bound.
 The engine stays client-agnostic: negotiation parameters stay empty and Go keeps no client version
 list. There is no fallback through CLI output.
 

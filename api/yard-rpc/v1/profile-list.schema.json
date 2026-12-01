@@ -37,7 +37,9 @@
                 "maxLength": 8192
               },
               "status": {
-                "enum": [
+                "type": "string",
+                "maxLength": 8192,
+                "examples": [
                   "effective",
                   "overridden",
                   "unset"
@@ -123,7 +125,9 @@
             "type": "boolean"
           },
           "provisionScope": {
-            "enum": [
+            "type": "string",
+            "maxLength": 8192,
+            "examples": [
               "shared",
               "dedicated"
             ]
@@ -132,7 +136,9 @@
             "type": "boolean"
           },
           "eligibility": {
-            "enum": [
+            "type": "string",
+            "maxLength": 8192,
+            "examples": [
               "allowed",
               "exclusive-role",
               "dedicated-role-required",
@@ -141,7 +147,9 @@
             ]
           },
           "convergence": {
-            "enum": [
+            "type": "string",
+            "maxLength": 8192,
+            "examples": [
               "unknown",
               "not-applicable",
               "current",
@@ -149,7 +157,9 @@
             ]
           },
           "diagnostic": {
-            "enum": [
+            "type": "string",
+            "maxLength": 8192,
+            "examples": [
               "not-selected",
               "role-restricted",
               "yard-unavailable",

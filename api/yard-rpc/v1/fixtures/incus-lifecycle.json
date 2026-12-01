@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "type": "event",
+  "id": "incus-events",
+  "operationId": "incus-events",
+  "sequence": 2,
+  "revision": 2,
+  "event": "incus.lifecycle",
+  "data": {
+    "operationId": "",
+    "sequence": 1,
+    "revision": 1,
+    "kind": "lifecycle",
+    "at": "2026-01-01T00:00:00Z",
+    "data": {
+      "action": "instance-started",
+      "source": "/1.0/instances/yard",
+      "project": "subyard",
+      "location": "none",
+      "requestor": {
+        "username": "root",
+        "protocol": "unix",
+        "address": "@"
+      }
+    }
+  }
+}

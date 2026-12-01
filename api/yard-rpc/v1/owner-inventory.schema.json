@@ -19,7 +19,7 @@
       "items": {
         "type": "object",
         "properties": {
-          "role": {"enum": ["infrastructure-service"]},
+          "role": {"type": "string", "maxLength": 8192, "examples": ["infrastructure-service"]},
           "service": {"type": "string", "maxLength": 128},
           "pool": {"type": "string", "maxLength": 128},
           "name": {
@@ -27,7 +27,9 @@
             "maxLength": 8192
           },
           "kind": {
-            "enum": [
+            "type": "string",
+            "maxLength": 8192,
+            "examples": [
               "container",
               "vm"
             ]
@@ -78,7 +80,8 @@
                   "maxLength": 8192
                 },
                 "identityVersion": {
-                  "enum": [
+                  "type": "integer",
+                  "examples": [
                     0,
                     2
                   ]

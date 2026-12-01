@@ -16,6 +16,10 @@
       "type": "string",
       "maxLength": 8192
     },
+    "contractRevision": {
+      "type": "integer",
+      "minimum": 1
+    },
     "capabilities": {
       "type": "array",
       "items": {

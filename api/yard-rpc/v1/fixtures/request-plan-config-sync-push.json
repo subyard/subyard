@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-config-sync-push",
+  "operationId": "operation-config-sync-push",
+  "method": "operation.plan",
+  "params": {
+    "command": "config",
+    "arguments": [
+      "sync",
+      "push"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

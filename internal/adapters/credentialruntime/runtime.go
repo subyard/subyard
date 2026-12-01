@@ -359,18 +359,17 @@ func (runtime *Runtime) requireInitialized() error {
 	return runtime.requireTools()
 }
 
+// requireTools checks the tools in a fixed order, so the first missing one is reported stably.
 func (runtime *Runtime) requireTools() error {
-	for name, path := range map[string]string{
-		"git": runtime.git, "ssh-keygen": runtime.sshKeygen,
-	} {
-		if _, err := exec.LookPath(path); err != nil {
-			return fmt.Errorf("%s is required for encrypted credential ledgers", name)
+	for _, tool := range [][2]string{{"git", runtime.git}, {"ssh-keygen", runtime.sshKeygen}} {
+		if _, err := exec.LookPath(tool[1]); err != nil {
+			return fmt.Errorf("%s is required for encrypted credential ledgers", tool[0])
 		}
 	}
-	for name, path := range map[string]string{"SOPS": runtime.sops, "age": runtime.ageKeygen} {
-		info, err := os.Stat(path)
+	for _, tool := range [][2]string{{"SOPS", runtime.sops}, {"age", runtime.ageKeygen}} {
+		info, err := os.Stat(tool[1])
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-			return fmt.Errorf("pinned %s is missing — run: yard init", name)
+			return fmt.Errorf("pinned %s is missing — run: yard init", tool[0])
 		}
 	}
 	return nil

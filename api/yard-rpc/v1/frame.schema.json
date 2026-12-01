@@ -288,7 +288,9 @@
       "type": "object",
       "properties": {
         "source": {
-          "enum": [
+          "type": "string",
+          "maxLength": 8192,
+          "examples": [
             "config",
             "release-gate"
           ]

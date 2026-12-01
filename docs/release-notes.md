@@ -20,6 +20,24 @@
   another branch or diverged commits, or a source that cannot be reached, is left as is with a
   warning, and init completes. The dotfiles install does not run again after an update.
 
+### Yard RPC
+
+- `rpc.negotiate` reports `contractRevision`, the Yard RPC contract revision the engine implements.
+  This release's contract, revision 3, is the first supported one; 0.34.0 is the minimum engine
+  for external clients. A client may refuse an engine below its minimum `contractRevision` (absent means older)
+  and names the outdated side; features stay capability-gated.
+- `command.list`, `context.get` and `system.ping` refuse unknown params with `invalid_params`, as
+  their closed schemas declare.
+- Golden fixtures cover the `operation.plan` invocation forms clients send, `operation.execute`,
+  `operation.discard` and the `incus.lifecycle` event, whose payload has its own schema.
+- Enumerated response values are open: schemas list the known values as `examples`, and clients
+  treat other values as unknown. Frame types and the exact-plan decision fields stay closed.
+- Each release publishes the Yard RPC contract as `subyard-VERSION-yard-rpc-v1.tar.gz` with a
+  `.sha256`, so clients build against the exact contract of a release.
+- Capabilities in `vocabulary.json` always carry `deprecated`: `null` or the deprecating revision.
+  It replaces the former optional `deprecated` object with a `since` member, which no capability
+  used; vocabulary readers that parsed that object read the revision number instead.
+
 ### Veranda
 
 - Veranda moved to its own repository, [subyard/veranda](https://github.com/subyard/veranda),
