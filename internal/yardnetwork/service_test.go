@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 )
 
 type memoryHost struct {
@@ -842,6 +843,53 @@ func TestBatchRemovalUsesOriginalIntentAcrossInterruption(t *testing.T) {
 			}
 			if !h.snapshot.Yards[2].InstanceFound || h.snapshot.Yards[2].InstanceInfo.Status != "Running" || !h.snapshot.Yards[2].ACL.Exists || !maps.Equal(h.snapshot.Yards[2].ProfileDevices["control"], foreign) || h.snapshot.Yards[2].ProjectConfig["user.operator.control"] != "preserve" {
 				t.Fatal("foreign endpoint or ACL rule lost")
+			}
+		})
+	}
+}
+
+func TestApprovedNetworkSurvivesVolatileInstanceConfig(t *testing.T) {
+	h := newMemoryHost()
+	s := memoryService(h)
+	ctx := context.Background()
+	h.snapshot.Yards[0].InstanceInfo.Config = map[string]string{"volatile.uuid": "original"}
+	on := true
+	plan, err := s.Prepare(ctx, fixtureYards(h), Change{Isolation: &on})
+	if err != nil || len(plan.Updates) == 0 {
+		t.Fatalf("prepare network update: %v", err)
+	}
+	h.snapshot.Yards[0].InstanceInfo.Config["volatile.last_state.power"] = "RUNNING"
+	fresh, err := s.Prepare(ctx, fixtureYards(h), Change{Isolation: &on})
+	if err != nil || fresh.Fingerprint != plan.Fingerprint || fresh.StateBinding() != plan.StateBinding() {
+		t.Fatalf("volatile config changed plan binding: %v", err)
+	}
+
+	if err := s.Apply(ctx, plan); err != nil {
+		t.Fatalf("unchanged running status and network inputs: %v", err)
+	}
+}
+
+func TestApprovedNetworkRefusesChangedInstanceInputs(t *testing.T) {
+	for name, change := range map[string]func(*ports.InstanceInfo){
+		"uuid":  func(instance *ports.InstanceInfo) { instance.Config["volatile.uuid"] = "replacement" },
+		"power": func(instance *ports.InstanceInfo) { instance.Status = "Stopped" },
+		"device": func(instance *ports.InstanceInfo) {
+			instance.LocalDevices = map[string]map[string]string{"extra": {"type": "disk"}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newMemoryHost()
+			s := memoryService(h)
+			ctx := context.Background()
+			h.snapshot.Yards[0].InstanceInfo.Config = map[string]string{"volatile.uuid": "original"}
+			on := true
+			plan, err := s.Prepare(ctx, fixtureYards(h), Change{Isolation: &on})
+			if err != nil {
+				t.Fatal(err)
+			}
+			change(&h.snapshot.Yards[0].InstanceInfo)
+			if err := s.Apply(ctx, plan); !errors.Is(err, domain.ErrPlanStale) {
+				t.Fatalf("changed instance inputs admitted: %v", err)
 			}
 		})
 	}

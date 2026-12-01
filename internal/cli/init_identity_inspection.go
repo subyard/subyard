@@ -349,14 +349,6 @@ func startIdentityInspectionPower(ctx context.Context, power application.PowerSe
 	return expected, nil
 }
 func identityInspectionInstanceBinding(instance ports.InstanceInfo) string {
-	devices := make([]string, 0, len(instance.Devices))
-	for name := range instance.Devices {
-		devices = append(devices, name)
-	}
-	instance.Config = maps.Clone(instance.Config)
-	instance.LocalConfig = maps.Clone(instance.LocalConfig)
 	instance.Status = ""
-	reconcileruntime.NormalizeInstanceLifecycleConfig(instance.Config, devices, instance.Type == domain.YardVM)
-	reconcileruntime.NormalizeInstanceLifecycleConfig(instance.LocalConfig, devices, instance.Type == domain.YardVM)
-	return operationStateDigest(instance)
+	return operationStateDigest(instance.LifecycleBinding())
 }

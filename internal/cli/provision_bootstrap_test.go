@@ -105,6 +105,37 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			if err := bootstrap.refresh(context.Background(), program); err != nil {
 				t.Fatalf("unchanged native prerequisites rejected: %v", err)
 			}
+			t.Run("volatile instance config", func(t *testing.T) {
+				const key = "volatile.last_state.power"
+				before, present := incus.Reconcile.Instance.Config[key]
+				t.Cleanup(func() {
+					if present {
+						incus.Reconcile.Instance.Config[key] = before
+					} else {
+						delete(incus.Reconcile.Instance.Config, key)
+					}
+				})
+				incus.Reconcile.Instance.Config[key] = "RUNNING"
+				if err := bootstrap.refresh(context.Background(), program); err != nil {
+					t.Fatalf("unchanged provision prerequisites: %v", err)
+				}
+			})
+			t.Run("changed instance UUID", func(t *testing.T) {
+				config := incus.Reconcile.Instance.Config
+				before, present := config["volatile.uuid"]
+				t.Cleanup(func() {
+					if present {
+						config["volatile.uuid"] = before
+					} else {
+						delete(config, "volatile.uuid")
+					}
+				})
+				config["volatile.uuid"] = "replacement"
+				if err := bootstrap.refresh(context.Background(), program); !errors.Is(err, domain.ErrPlanStale) {
+					t.Fatalf("changed instance identity admitted: %v", err)
+				}
+			})
+
 			incus.Reconcile.ProjectConfig["user.subyard.data_home"] = "/foreign"
 			if err := bootstrap.apply(context.Background(), program); !errors.Is(err, domain.ErrPlanStale) {
 				t.Fatalf("changed project authority admitted before hook: %v", err)

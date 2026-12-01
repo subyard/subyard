@@ -70,6 +70,9 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	if err := json.Unmarshal(capturedBytes, &captured); err != nil {
 		return Plan{}, err
 	}
+	for i := range captured.Yards {
+		captured.Yards[i].InstanceInfo = captured.Yards[i].InstanceInfo.LifecycleBinding()
+	}
 	plan := Plan{Before: stored, Change: change, Snapshot: captured}
 	known := map[string]bool{}
 	for _, y := range snapshot.Yards {
@@ -197,7 +200,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 		Stored   StoredPolicy
 		Snapshot Snapshot
 		Change   Change
-	}{stored, snapshot, change})
+	}{stored, captured, change})
 	if err != nil {
 		return Plan{}, err
 	}

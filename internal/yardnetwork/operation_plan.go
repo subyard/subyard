@@ -166,6 +166,10 @@ func (approved Plan) OperationSteps(fresh Plan) []domain.OperationStep {
 }
 
 func (plan Plan) StateBinding() string {
+	plan.Updates = slices.Clone(plan.Updates)
+	for i := range plan.Updates {
+		plan.Updates[i].Yard.InstanceInfo = plan.Updates[i].Yard.InstanceInfo.LifecycleBinding()
+	}
 	return planDigest(struct {
 		Plan     Plan
 		Snapshot Snapshot

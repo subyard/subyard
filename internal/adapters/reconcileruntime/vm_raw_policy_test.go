@@ -145,7 +145,7 @@ func TestLifecycleOutputsBindTheStartWrittenRawQEMUConfig(t *testing.T) {
 		if raw != "" {
 			values["raw.qemu.conf"] = raw
 		}
-		NormalizeInstanceLifecycleConfig(values, nil, virtualMachine)
+		ports.NormalizeInstanceLifecycleConfig(values, nil, virtualMachine)
 		return values["raw.qemu.conf"]
 	}
 	for _, pair := range [][2]string{{"", domain.VMRawQEMUConfig(false)}, {reportingOnlyQEMUConfig, domain.VMRawQEMUConfig(true)}} {
