@@ -489,6 +489,8 @@ CI_COUNTED_POLICIES = frozenset({
     "e0a8d077cba8ddd5982cd3c17c6e1a848cc185c5",
     # host-free-verify installs acl for the default-ACL transport identity test.
     "71f7ec83f04f6a01b62419b2c95d54dcc1460a98",
+    # host-free-verify installs python3-websocket for the real CDP timeout exception test.
+    "0ef67f88483eef59ffd15a1801e2be133aecb26f",
 })
 
 
