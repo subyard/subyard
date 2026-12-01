@@ -58,6 +58,16 @@
         "~/.codex/AGENTS.md",
         "~/.config/opencode/AGENTS.md"
       ]
+    },
+    {
+      "component": "agents",
+      "throughVersion": "0.33.0",
+      "reason": "Codex packages installed while retrying transient release metadata failures remain after rollback; the installed file layout and runtime format are unchanged.",
+      "recovery": "No retry-specific cleanup is needed. Run yard init after rollback to reconcile retained packages under /opt/subyard/codex/releases. Preserve user authorization and operator-owned content.",
+      "sourceDigest": "51cb24b10224e68882208731b7a20ff1cb7c8e7e41ddd65135a6b7f3ce953818",
+      "files": [
+        "/opt/subyard/codex/releases"
+      ]
     }
   ]
 }

@@ -307,6 +307,10 @@ def write_json(path, value):
     a.sync_directory(path.parent)
 
 
+class GitHubReadDeadline(ValueError):
+    """The caller's read budget cannot accommodate another attempt."""
+
+
 class GitHub:
     def __init__(self, repository=REPOSITORY):
         if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
@@ -314,30 +318,64 @@ class GitHub:
         self.repository = repository
         self.prefix = "repos/" + repository + "/"
 
-    def _refresh_token(self, result):
+    def _refresh_token(self, result, timeout=20):
         stderr = result.stderr.decode(errors="replace") if isinstance(result.stderr, bytes) else result.stderr
-        if BROKER_RUN_CONTEXT not in os.environ or "(HTTP 401)" not in stderr:
+        if BROKER_RUN_CONTEXT not in os.environ or "(HTTP 401)" not in stderr or timeout <= 0:
             return False
         try:
             refreshed = subprocess.run(["subyard-github", "run", "--repo", self.repository, "--", "printenv", "GH_TOKEN"],
-                                       text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        except OSError:
+                                       text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
             return False
         if refreshed.returncode or not refreshed.stdout.strip():
             return False
         os.environ["GH_TOKEN"] = refreshed.stdout.strip()
         return True
 
-    def api(self, path, method="GET", payload=None, missing=False):
+    def api(self, path, method="GET", payload=None, missing=False, retry_until=None):
         # An empty path reads the repository itself.
         command = ["gh", "api", self.prefix + path if path else self.prefix.rstrip("/"), "--method", method]
         if payload is not None:
             command += ["--input", "-"]
-        for attempt in range(2):
-            result = subprocess.run(command, input=canonical(payload) if payload is not None else None,
-                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            if not result.returncode or attempt or not self._refresh_token(result):
+        retry = method == "GET" and retry_until is not None
+        deadline = min(retry_until, time.monotonic() + 120) if retry else None
+        refreshed, delay = False, 2
+        for attempt in range(6 if retry else 1):
+            for token_attempt in range(2):
+                options = {}
+                if retry:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        if token_attempt:
+                            break  # Preserve the 401 if its refreshed retry cannot start.
+                        raise GitHubReadDeadline("GitHub read retry deadline exhausted")
+                    options["timeout"] = min(20, remaining)
+                try:
+                    result = subprocess.run(command, input=canonical(payload) if payload is not None else None,
+                                            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
+                except subprocess.TimeoutExpired:
+                    result = subprocess.CompletedProcess(command, 1, stdout="", stderr="request timed out")
+                if not result.returncode or token_attempt or refreshed or not self._refresh_token(
+                        result, timeout=min(20, max(0, deadline - time.monotonic())) if retry else 20):
+                    break
+                refreshed = True
+            if not result.returncode:
                 break
+            status = re.search(r"HTTP ([0-9]{3})", result.stderr)
+            transient = (status[1] == "429" or status[1].startswith("5")) if status else bool(re.search(
+                r"(?i)error connecting to |dial tcp|connection (?:reset|refused)|(?:request|i/o) timed? ?out|"
+                r"unexpected EOF|TLS handshake timeout|no such host|temporary failure in name resolution|"
+                r"network is unreachable|net/http: request canceled|http2:|stream error", result.stderr))
+            remaining = deadline - time.monotonic() if retry else 0
+            if retry and transient and remaining <= 0:
+                raise GitHubReadDeadline("GitHub read retry deadline exhausted")
+            if not retry or not transient or attempt == 5:
+                break
+            if remaining <= delay:
+                raise GitHubReadDeadline("GitHub read retry deadline exhausted")
+            print(f"GitHub GET {path} failed (attempt {attempt + 1}/6); retrying in {delay}s", flush=True)
+            time.sleep(delay)
+            delay *= 2
         if result.returncode:
             if missing and "(HTTP 404)" in result.stderr:
                 return None
@@ -347,10 +385,11 @@ class GitHub:
                              "; inspect workflow permissions (historical workflow changes may require Workflows:write), then retry; never change the pinned SHA")
         return json.loads(result.stdout) if result.stdout.strip() else None
 
-    def pages(self, path, key=None):
+    def pages(self, path, key=None, retry_until=None):
         rows = []
         for page in range(1, 1001):
-            value = self.api(path + ("&" if "?" in path else "?") + f"per_page=100&page={page}")
+            value = self.api(path + ("&" if "?" in path else "?") + f"per_page=100&page={page}",
+                             **({"retry_until": retry_until} if retry_until is not None else {}))
             items = value[key] if key else value
             rows.extend(items)
             if len(items) < 100:
@@ -1289,8 +1328,9 @@ def verify_release_assets(github, release_id, expected):
                 raise ValueError("remote asset hash mismatch; never overwrite")
 
 
-def discover(github, workflow, request):
-    matches = [run for run in github.pages(f"actions/workflows/{workflow}/runs?event=workflow_dispatch", "workflow_runs")
+def discover(github, workflow, request, retry_until=None):
+    matches = [run for run in github.pages(f"actions/workflows/{workflow}/runs?event=workflow_dispatch", "workflow_runs",
+                                          **({"retry_until": retry_until} if retry_until is not None else {}))
                if run["display_title"] == "Subyard " + request]
     if len(matches) > 1:
         raise ValueError("ambiguous dispatch identity")
@@ -1309,7 +1349,10 @@ def dispatch(github, workflow, inputs, state, path, asynchronous=False):
         github.api(f"actions/workflows/{workflow}/dispatches", "POST", {"ref": state["workflow_ref"], "inputs": dispatched_inputs})
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
-        run = discover(github, workflow, request)
+        try:
+            run = discover(github, workflow, request, retry_until=deadline)
+        except GitHubReadDeadline:
+            break
         if asynchronous:
             if run:
                 state.update(run_id=run["id"], run_attempt=run["run_attempt"], status=run["status"])
@@ -1330,7 +1373,10 @@ def dispatch(github, workflow, inputs, state, path, asynchronous=False):
                     write_json(path, state)
                     github.api(f"actions/runs/{run['id']}/rerun", "POST")
                 while time.monotonic() < deadline:
-                    run = github.api(f"actions/runs/{run['id']}")
+                    try:
+                        run = github.api(f"actions/runs/{run['id']}", retry_until=deadline)
+                    except GitHubReadDeadline:
+                        raise ValueError("rerun outcome unknown; repeat command to discover retained attempt") from None
                     if run["run_attempt"] >= target:
                         break
                     time.sleep(2)
@@ -1342,7 +1388,10 @@ def dispatch(github, workflow, inputs, state, path, asynchronous=False):
             try:
                 last_report = 0
                 while True:
-                    run = github.api(f"actions/runs/{run['id']}")
+                    try:
+                        run = github.api(f"actions/runs/{run['id']}", retry_until=time.monotonic() + 120)
+                    except GitHubReadDeadline:
+                        raise ValueError("run status unknown; repeat command resumes the same request") from None
                     if state.get("run_attempt") != run["run_attempt"]:
                         clear_completion(state)
                     state["run_attempt"] = run["run_attempt"]
@@ -1365,6 +1414,10 @@ def dispatch(github, workflow, inputs, state, path, asynchronous=False):
                 state["status"] = "interrupted"
                 write_json(path, state)
                 raise
+        # A dispatch can take time to appear; keep discovery reads spaced and bounded.
+        if deadline - time.monotonic() <= 2:
+            break
+        time.sleep(2)
     raise ValueError("dispatch outcome unknown; repeat command to discover retained request, do not duplicate dispatch")
 
 

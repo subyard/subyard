@@ -393,6 +393,7 @@ func TestEnsureGuestToolsReconcilesShellToolsOnRetainedVM(t *testing.T) {
 	}
 	script := installArguments[len(installArguments)-1]
 	if strings.Count(script, "apt-get") != 2 ||
+		!strings.Contains(script, "apt_options='Acquire::Retries=5'") ||
 		!strings.Contains(script, " update -qq") ||
 		!strings.Contains(script, " install -y -qq") ||
 		strings.Contains(script, "\ntimeout ") {

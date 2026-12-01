@@ -29,8 +29,12 @@ count=0
 count=$((count + 1))
 printf '%s\n' "$count" > "$ZABBLY_TEST_COUNT"
 case "$ZABBLY_TEST_SCENARIO" in
-  transient)
-    if [ "$count" -lt 3 ]; then printf '000'; exit 7; fi
+  transient|curl-16|curl-35)
+    if [ "$count" -lt 3 ]; then
+      printf '000'
+      [ "$ZABBLY_TEST_SCENARIO" != transient ] || exit 7
+      exit "${ZABBLY_TEST_SCENARIO#curl-}"
+    fi
     printf 'new-key\n' > "$output"
     printf '200'
     ;;
@@ -68,13 +72,20 @@ export PATH="$TMP/bin:$PATH"
 
 # shellcheck source=scripts/lib/download.sh
 . "$ROOT/scripts/lib/download.sh"
-sleep() { :; }
+unset SECONDS
+SECONDS=0
+sleep() {
+  printf '%s\n' "$1" >> "$ZABBLY_TEST_SLEEP_LOG"
+  SECONDS=$((SECONDS + ${ZABBLY_TEST_SLEEP_ELAPSED:-$1}))
+}
 
 run_scenario() {
   local scenario="$1" destination="$2"
   export ZABBLY_TEST_SCENARIO="$scenario"
   export ZABBLY_TEST_COUNT="$TMP/$scenario.count"
   export ZABBLY_TEST_CURL_LOG="$TMP/$scenario.curl.log"
+  export ZABBLY_TEST_SLEEP_LOG="$TMP/$scenario.sleep.log"
+  : > "$ZABBLY_TEST_SLEEP_LOG"
   rm -f "$ZABBLY_TEST_COUNT"
   rm -f "$ZABBLY_TEST_CURL_LOG"
   subyard_download_https_atomic \
@@ -82,9 +93,11 @@ run_scenario() {
 }
 
 key="$TMP/keyrings/zabbly.asc"
-run_scenario transient "$key"
-[ "$(cat "$key")" = new-key ] || fail "transient success did not publish the payload"
-[ "$(cat "$ZABBLY_TEST_COUNT")" -eq 3 ] || fail "transient failure did not retry to success"
+for scenario in transient curl-16 curl-35; do
+  run_scenario "$scenario" "$key"
+  [ "$(cat "$key")" = new-key ] || fail "$scenario success did not publish the payload"
+  [ "$(cat "$ZABBLY_TEST_COUNT")" -eq 3 ] || fail "$scenario failure did not retry to success"
+done
 [ "$(stat -c '%a' "$key")" = 640 ] || fail "published key has the wrong mode"
 [ "$(stat -c '%u:%g' "$key")" = "$(id -u):$(id -g)" ] \
   || fail "published key has the wrong owner"
@@ -111,6 +124,13 @@ for scenario in exhausted permanent-http permanent-tls empty partial; do
       ;;
   esac
 done
+
+# A two-second remainder cannot accommodate the next two-second pause and a read.
+if ZABBLY_TEST_SLEEP_ELAPSED=43 run_scenario exhausted "$key"; then
+  fail 'download accepted an exhausted deadline'
+fi
+[ "$(cat "$ZABBLY_TEST_COUNT")" -eq 2 ] || fail 'download started a request after its budget'
+[ "$(cat "$ZABBLY_TEST_SLEEP_LOG")" = 1 ] || fail 'download slept when no attempt could follow'
 
 run_scenario success "$key"
 [ "$(cat "$key")" = new-key ] || fail "successful refresh did not replace the existing key"

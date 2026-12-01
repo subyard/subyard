@@ -77,7 +77,11 @@ info "provisioning inside $YARD_INSTANCE_NAME (packages, Docker, user, /srv, ser
 export DEBIAN_FRONTEND=noninteractive
 # The yard bridge is IPv4-only (ipv6.address=none), so steer apt to IPv4 — mirrors that
 # resolve to AAAA records would otherwise be tried over an unreachable IPv6 path first.
-printf 'Acquire::ForceIPv4 "true";\n' > /etc/apt/apt.conf.d/99force-ipv4
+printf '%s\n' 'Acquire::ForceIPv4 "true";' \
+  | install -m 0644 /dev/stdin /etc/apt/apt.conf.d/99force-ipv4
+# Apt retries individual downloads, never package installation or profile hooks.
+printf '%s\n' 'Acquire::Retries "5";' \
+  | install -m 0644 /dev/stdin /etc/apt/apt.conf.d/99subyard-retries
 # Provisioning does not reinstall installed packages, and a recreated yard starts
 # from a new root filesystem, so kept archives are not reused. Drop downloaded
 # archives after each successful install, and those an earlier provisioning kept.

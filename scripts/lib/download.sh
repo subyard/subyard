@@ -13,9 +13,9 @@ _subyard_download_retryable() {
     esac
   fi
   case "$curl_status" in
-    # Proxy/host lookup, connection, partial transfer, timeout, empty reply,
+    # Proxy/host lookup, connection/TLS handshake, partial transfer, timeout, empty reply,
     # send/receive and HTTP/2 stream failures are safe to retry.
-    5 | 6 | 7 | 18 | 28 | 52 | 55 | 56 | 92 | 124) return 0 ;;
+    5 | 6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92 | 124) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -86,12 +86,11 @@ subyard_download_https_atomic() {
       break
     fi
 
-    printf 'Subyard: HTTPS download failed (attempt %s/%s); retrying in %ss\n' \
-      "$attempt" "$attempts" "$delay" >&2
     elapsed=$((SECONDS - started))
     remaining=$((total_timeout - elapsed))
-    [ "$remaining" -gt 0 ] || { curl_status=124; break; }
-    [ "$delay" -le "$remaining" ] || delay=$remaining
+    [ "$delay" -lt "$remaining" ] || { curl_status=124; break; }
+    printf 'Subyard: HTTPS download failed (attempt %s/%s); retrying in %ss\n' \
+      "$attempt" "$attempts" "$delay" >&2
     sleep "$delay" || { rm -f -- "$temporary"; return 1; }
     delay=$((delay * 2))
     attempt=$((attempt + 1))
