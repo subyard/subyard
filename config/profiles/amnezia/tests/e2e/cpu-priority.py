@@ -39,6 +39,32 @@ def interrupted(_signal, _frame):
     raise RuntimeError('CPU contention probe interrupted')
 
 
+def wait_marker(project, name, ready):
+    command = ['timeout', '30', 'incus', 'exec', name, '--project', project,
+               '--', 'sh', '-ec',
+               'for attempt in $(seq 1 50); do test -s "$1" && exit 0; sleep 0.2; done; exit 1',
+               'sh', ready]
+    # Drain stderr to EOF with constant storage, preserving the original timeout
+    # and result. The public capture filters this private journal record.
+    tail = b''
+    total = 0
+    with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as child:
+        try:
+            for chunk in iter(lambda: child.stderr.read(4096), b''):
+                total += len(chunk)
+                tail = (tail + chunk)[-4096:]
+            code = child.wait()
+        except BaseException:
+            child.kill()  # Match subprocess.run's cancellation behavior.
+            raise
+    if code:
+        print('amnezia_priority_exec ' + json.dumps({
+            'project': project, 'instance': name, 'marker': Path(ready).name,
+            'exit_code': code, 'stderr_bytes': total, 'stderr_truncated': total > len(tail),
+            'stderr': tail.decode('utf-8', 'replace')}), file=sys.stderr, flush=True)
+        raise subprocess.CalledProcessError(code, command, stderr=tail)
+
+
 def main():
     assert os.geteuid() == 0 and len(sys.argv) == 3
     assert Path('/run/subyard-e2e-lease.json').is_file(), 'allocated owner required'
@@ -104,11 +130,7 @@ def main():
         for pid in workers:
             os.sched_setaffinity(pid, {cpu})
         for project, name, ready, _ in markers:
-            subprocess.run(['timeout', '30', 'incus', 'exec', name, '--project', project,
-                            '--', 'sh', '-ec',
-                            'for attempt in $(seq 1 50); do test -s "$1" && exit 0; sleep 0.2; done; exit 1',
-                            'sh', ready], check=True,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            wait_marker(project, name, ready)
         time.sleep(3)
         before = usage(vm_group), usage(work_group)
         write_result(fixture / f'priority-{weight}.ready', {'ready': True})

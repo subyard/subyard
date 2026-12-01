@@ -611,6 +611,72 @@ capture_native_failure
             self.assertFalse(capture.PRIORITY.search('private-canary Id=secret'))
             self.assertFalse(capture.PRIORITY.search('private-priority-canary'))
 
+    def test_readiness_exec_preserves_result_and_bounded_stderr_without_retry(self):
+        priority = load_module('amnezia_priority_exec_test', PROFILE / 'tests/e2e/cpu-priority.py')
+        capture = load_module('amnezia_priority_exec_capture_test', PROFILE / 'tests/e2e/failure-capture.py')
+        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+            root = Path(temporary)
+            tool = root / 'incus'
+            tool.write_text("#!" + sys.executable + "\n" + '''
+import os,sys
+from pathlib import Path
+root=Path(os.environ['FIXTURE'])
+with (root/'calls').open('a') as output: output.write('call\\n')
+assert sys.argv[1:6] == ['exec','yard-vpn-e2e','--project','subyard-vpn-e2e','--']
+sys.stderr.write('x'*20000+'\\nError: Failed connecting to agent: read vsock 192.0.2.1:8443: i/o timeout; token=private-canary\\n')
+sys.exit(int(os.environ['RESULT']))
+''')
+            tool.chmod(0o700)
+            for code in (0, 1, 124, 255):
+                journal = io.StringIO()
+                with self.subTest(code=code), mock.patch.dict(os.environ,
+                        PATH=f"{root}:{os.environ['PATH']}", FIXTURE=temporary, RESULT=str(code)), \
+                        contextlib.redirect_stderr(journal):
+                    if code:
+                        with self.assertRaises(subprocess.CalledProcessError) as failure:
+                            priority.wait_marker('subyard-vpn-e2e', 'yard-vpn-e2e',
+                                                 '/run/subyard-amnezia-priority-workload-100-0.pid')
+                        self.assertEqual(failure.exception.returncode, code)
+                        self.assertEqual(len(failure.exception.stderr), 4096)
+                    else:
+                        priority.wait_marker('subyard-vpn-e2e', 'yard-vpn-e2e',
+                                             '/run/subyard-amnezia-priority-workload-100-0.pid')
+                        self.assertEqual(journal.getvalue(), '')
+                    if code:
+                        record = json.loads(journal.getvalue().removeprefix('amnezia_priority_exec '))
+                        self.assertGreater(record['stderr_bytes'], 20000)
+                        self.assertTrue(record['stderr_truncated'])
+                        public = '\n'.join(capture.priority_lines(journal.getvalue()))
+                        self.assertIn(f'exit_code={code}', public)
+                        self.assertIn('marker=subyard-amnezia-priority-workload-100-0.pid', public)
+                        self.assertIn('Failed connecting to agent; read vsock; i/o timeout', public)
+                        self.assertNotIn('private-canary', public)
+                        self.assertNotIn('192.0.2.1', public)
+            self.assertEqual((root / 'calls').read_text().splitlines(), ['call'] * 4)
+
+    def test_readiness_exec_cancellation_stops_the_local_command(self):
+        priority = load_module('amnezia_priority_exec_cancel_test', PROFILE / 'tests/e2e/cpu-priority.py')
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.stderr.read.side_effect = RuntimeError('CPU contention probe interrupted')
+        with mock.patch.object(priority.subprocess, 'Popen', return_value=process), self.assertRaises(RuntimeError):
+            priority.wait_marker('subyard-vpn-e2e', 'yard-vpn-e2e',
+                                 '/run/subyard-amnezia-priority-workload-100-0.pid')
+        process.kill.assert_called_once_with()
+
+    def test_priority_exec_public_summary_rejects_unknown_payloads_and_masks_stderr(self):
+        capture = load_module('amnezia_priority_exec_safe_test', PROFILE / 'tests/e2e/failure-capture.py')
+        record = dict(project='subyard-work-e2e', instance='yard-work-e2e',
+                      marker='subyard-amnezia-priority-workload-1000-1.pid', exit_code=255,
+                      stderr_bytes=30, stderr_truncated=False, stderr='private-key-canary')
+        def public(item):
+            return list(capture.priority_lines('amnezia_priority_exec ' + json.dumps(item)))
+        self.assertIn('[unrecognized or empty stderr redacted]', public(record)[1])
+        self.assertNotIn('private-key-canary', str(public(record)))
+        self.assertEqual(public(dict(record, project='private-canary', instance=None)), [])
+        self.assertEqual(public(dict(record, marker='/private-canary')), [])
+        self.assertEqual(list(capture.priority_lines('amnezia_priority_exec not-json')), [])
+
     def test_priority_summary_keeps_traceback_frames_and_last_exception_without_secrets(self):
         capture = load_module('amnezia_capture_traceback_test', PROFILE / 'tests/e2e/failure-capture.py')
         for exception, expected in (

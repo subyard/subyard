@@ -74,9 +74,40 @@ PRIORITY_MESSAGES = {
 }
 
 
+# Only native error phrases leave the private journal: no argv, credentials,
+# paths, addresses or arbitrary remote error payloads are published.
+EXEC_ERROR = re.compile(
+    r"VM agent (?:isn't|is not) (?:currently )?running|Instance is not running|Instance is frozen|"
+    r"Timed out waiting for websockets to connect|Failed connecting to agent|Failed to connect to the agent|"
+    r"context deadline exceeded|context canceled|i/o timeout|connection refused|connection reset by peer|"
+    r"resource temporarily unavailable|cannot allocate memory|too many open files|permission denied|"
+    r"no such file or directory|exec format error|unexpected EOF|\bEOF\b|bad handshake|broken pipe|"
+    r"use of closed network connection|(?:read|write|dial) vsock|signal: (?:killed|terminated)", re.I)
+
+
+def priority_exec_lines(line):
+    try:
+        item = json.loads(line.removeprefix('amnezia_priority_exec '))
+        targets = {'subyard-vpn-e2e': 'yard-vpn-e2e', 'subyard-work-e2e': 'yard-work-e2e'}
+        if (item['project'] not in targets or targets[item['project']] != item['instance'] or
+                not re.fullmatch(r'subyard-amnezia-priority-workload-(100|1000)-[01]\.pid', item['marker']) or
+                type(item['exit_code']) is not int or type(item['stderr_bytes']) is not int or
+                type(item['stderr_truncated']) is not bool or not isinstance(item['stderr'], str)):
+            return []
+        metadata = ('amnezia_priority_exec project={project} instance={instance} marker={marker} '
+                    'exit_code={exit_code} stderr_bytes={stderr_bytes} truncated={stderr_truncated}').format(**item)
+        phrases = list(dict.fromkeys(match[0] for match in EXEC_ERROR.finditer(item['stderr'][-4096:])))
+        error = '; '.join(phrases[-8:]) if phrases else '[unrecognized or empty stderr redacted]'
+        return [metadata, 'amnezia_priority_exec_stderr ' + error]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
 def priority_lines(text):
     exception = None
     for line in text.splitlines():
+        if line.startswith('amnezia_priority_exec '):
+            yield from priority_exec_lines(line)
         if PRIORITY.search(line):
             yield line
         frame = PRIORITY_FRAME.fullmatch(line)

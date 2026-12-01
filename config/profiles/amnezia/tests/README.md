@@ -31,6 +31,9 @@ evidence, so `capture_exit_code` is nonzero only when the archive was lost or in
 lane log carries `capture-result`, the capture transport errors and a public summary: probe
 exit codes, kernel fault lines of the owner and of the VPN VM console, and the VPN VM's boot
 ID and boot list, addresses masked.
+CPU readiness exec failures retain the last 4 KiB of stderr in the private journal.
+The public summary identifies the instance, marker and exit code and includes only
+allowlisted native error phrases; unknown stderr remains private.
 The `setup` diagnostic stops after the stock app installs its native server, before
 sharing clients. It keeps the ordinary 360-second installation completion gate;
 failures retain whether the stock app showed an error, its numeric code when the
