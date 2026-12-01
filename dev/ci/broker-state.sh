@@ -31,9 +31,10 @@ BUILDER_INCIDENT = 64 << 10
 ORDER = ("readiness", "resource", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
 STOP = ("state", "info_log", "qmp_log", "console_log")
 VM = ("instance", "allocation_verified", "guest_jobs", "guest_journal")
-BUILDER_GUEST = ("builder_previous_boot_journal", "builder_apt_term", "builder_current_boot_journal",
+BUILDER_GUEST = ("builder_previous_boot_reboot_journal", "builder_previous_boot_journal",
+                 "builder_apt_term", "builder_current_boot_journal",
                  "builder_apt_history", "builder_cloud_init", "builder_last")
-AFTER_VM = BUILDER_GUEST[:2] + ("builder_incus_events", "builder_toolchain_output") + BUILDER_GUEST[2:] + (
+AFTER_VM = BUILDER_GUEST[:3] + ("builder_incus_events", "builder_toolchain_output") + BUILDER_GUEST[3:] + (
     "builder_guest_log_status",)
 
 

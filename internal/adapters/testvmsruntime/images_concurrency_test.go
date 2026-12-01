@@ -39,6 +39,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	var recipeCompleted, stoppedAfterRecipe, restartedAfterRecipe, agentAfterRestart, cloudAfterRestart, toolsAfterRestart, sanitized bool
 	var validationFault string
 	var guestLogAttempts int
+	var rebootPolls int
 	var metadataAttached bool
 	var builderMetadata string
 	var owner, buildKey string
@@ -112,6 +113,9 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 		case "profile device list default --project " + project:
 			return []byte("root\neth0"), nil, nil
 		case "list e2e-base-1 --project " + project + " -f csv -c ns":
+			if validationFault == "toolchain-reset" && guestLogAttempts == 1 && rebootPolls == 1 {
+				return []byte("e2e-base-1,STOPPED"), nil, nil
+			}
 			if builderRunning {
 				return []byte("e2e-base-1,RUNNING"), nil, nil
 			}
@@ -196,10 +200,15 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				if validationFault == "toolchain-reset" && guestLogAttempts == 1 {
 					return nil, nil, errors.New("agent reconnecting")
 				}
-				return []byte("\x00previous boot journal\x00current journal\x00apt term\x00apt history\x00cloud-init\x00last"), nil, nil
+				return []byte(builderGuestLogFixture), nil, nil
 			}
 			if validationFault == "toolchain-reset" {
 				switch {
+				case guestLogAttempts == 1 && strings.HasSuffix(command, "-- true"):
+					rebootPolls++
+					if rebootPolls < 3 {
+						return nil, nil, errors.New("agent reconnecting")
+					}
 				case strings.Contains(command, "command -v git"):
 					return nil, nil, errors.New("toolchain missing")
 				case strings.Contains(command, "apt-get"):
@@ -410,7 +419,12 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			refresh := newRuntime()
 			guestLogAttempts = 0
 			if phase == "toolchain-reset" {
-				refresh.Sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+				clock := now
+				refresh.Now = func() time.Time { return clock }
+				refresh.Sleep = func(ctx context.Context, delay time.Duration) error {
+					clock = clock.Add(delay)
+					return ctx.Err()
+				}
 			}
 			if phase == "tools-timeout" {
 				// The same budget also covers the in-memory agent and cloud-init
@@ -451,8 +465,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				}
 				if phase == "toolchain-reset" {
 					output := diagnostics["builder_toolchain_output"]
-					if guestLogAttempts != 2 || len(output) > 64<<10 || !strings.HasSuffix(output, "apt unpacking package\n\nvsock reset") {
-						t.Fatalf("missing bounded install evidence after %d log attempts (%d output bytes)", guestLogAttempts, len(output))
+					if guestLogAttempts != 2 || rebootPolls != 3 || len(output) > 64<<10 || !strings.HasSuffix(output, "apt unpacking package\n\nvsock reset") {
+						t.Fatalf("missing bounded install evidence after %d log attempts and %d agent probes (%d output bytes)", guestLogAttempts, rebootPolls, len(output))
 					}
 				}
 			}

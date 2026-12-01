@@ -60,7 +60,7 @@ func (err *vmStoppedError) Error() string {
 	return fmt.Sprintf("error_kind=vm_stopped status=STOPPED held=%s", err.held)
 }
 
-func (runtime *Runtime) waitAgent(ctx context.Context, vm string) error {
+func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm string) error {
 	var stoppedSince time.Time
 	if err := runtime.waitFor(ctx, "waiting for "+vm+" Incus agent", func(ctx context.Context) error {
 		_, err := runtime.guest(ctx, vm, nil, "true")
@@ -83,6 +83,13 @@ func (runtime *Runtime) waitAgent(ctx context.Context, vm string) error {
 		return err
 	}); err != nil {
 		return guestReadinessFailure(err, vm, "incus-agent")
+	}
+	return nil
+}
+
+func (runtime *Runtime) waitAgent(ctx context.Context, vm string) error {
+	if err := runtime.waitAgentReachable(ctx, vm); err != nil {
+		return err
 	}
 	fmt.Fprintf(runtime.Stdout, "  [ ok ] %s Incus agent is ready\n", vm)
 	// Reap the native command before returning: diagnostics must not compete
