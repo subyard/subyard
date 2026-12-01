@@ -314,6 +314,51 @@ class FakeGitHub:
 
 
 class ReadRetries(unittest.TestCase):
+    def test_running_status_deadline_keeps_request_and_resume_guidance(self):
+        now = 0
+        run = {"id": 123, "run_attempt": 1, "status": "in_progress", "conclusion": None,
+               "html_url": "https://fixture/run", "display_title": "Subyard fixture-request"}
+        def clock():
+            return now
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+        def request(command, **kwargs):
+            nonlocal now
+            if "workflows/" in command[2]:
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"workflow_runs": [run]}), stderr="")
+            now += kwargs["timeout"]
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        with tempfile.TemporaryDirectory() as raw, patch.object(m.time, "monotonic", side_effect=clock), \
+             patch.object(m.time, "sleep", side_effect=sleep), patch.object(m.subprocess, "run", side_effect=request):
+            path = Path(raw) / "request.json"
+            state = {"request": "fixture-request", "workflow_ref": "master", "dispatch_started": True}
+            with self.assertRaisesRegex(ValueError, "^run status unknown; repeat command resumes the same request$"):
+                m.dispatch(m.GitHub(), "release.yml", {}, state, path)
+            self.assertEqual(json.loads(path.read_text())["status"], "running")
+            self.assertEqual(state["run_id"], 123)
+            self.assertEqual(state["request"], "fixture-request")
+            self.assertLessEqual(now, 120)
+
+    def test_discovery_polls_are_spaced_within_deadline(self):
+        now, polls = 0, []
+        def clock():
+            return now
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+        def discover(*args, **kwargs):
+            polls.append(now)
+            return None
+        with tempfile.TemporaryDirectory() as raw, patch.object(m.time, "monotonic", side_effect=clock), \
+             patch.object(m.time, "sleep", side_effect=sleep), patch.object(m, "discover", side_effect=discover):
+            state = {"request": "fixture-request", "workflow_ref": "master", "dispatch_started": True}
+            with self.assertRaisesRegex(ValueError, "^dispatch outcome unknown"):
+                m.dispatch(m.GitHub(), "release.yml", {}, state, Path(raw) / "request.json")
+            self.assertGreater(len(polls), 1)
+            self.assertTrue(all(right - left >= 2 for left, right in zip(polls, polls[1:])))
+            self.assertLessEqual(now, 120)
+
     def test_deadlines_preserve_discovery_and_rerun_outcome_messages(self):
         for rerun in (False, True):
             now, timeouts = 0, []
@@ -329,8 +374,9 @@ class ReadRetries(unittest.TestCase):
                 if command[command.index("--method") + 1] == "POST":
                     return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
                 timeout = kwargs["timeout"]
-                now += min(timeout, 0.7)
-                if timeout < 0.7:
+                duration = 0.7 if rerun else 0.6
+                now += min(timeout, duration)
+                if timeout < duration:
                     timeouts.append(timeout)
                     raise subprocess.TimeoutExpired(command, timeout)
                 value = {"workflow_runs": [run] if rerun else []} if "workflows/" in command[2] else run
@@ -2628,6 +2674,30 @@ class WorkflowRef(unittest.TestCase):
 
 
 class BrokerRepository(unittest.TestCase):
+    def test_refresh_is_bounded_and_preserves_401_when_no_retry_fits(self):
+        for budget, refreshed in ((5, True), (5, False), (None, False)):
+            now = 0
+            def clock():
+                return now
+            def request(command, **kwargs):
+                nonlocal now
+                if command[0] == "gh":
+                    now += 1
+                    return subprocess.CompletedProcess(command, 1, stdout="", stderr="gh: failed (HTTP 401)")
+                expected_timeout = 4 if budget else 20
+                self.assertEqual(kwargs["timeout"], expected_timeout)
+                now += kwargs["timeout"]
+                if not refreshed:
+                    raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+                return subprocess.CompletedProcess(command, 0, stdout="fixture-refreshed", stderr="")
+            with self.subTest(budget=budget, refreshed=refreshed), \
+                 patch.dict(os.environ, {m.BROKER_RUN_CONTEXT: "{}"}), \
+                 patch.object(m.time, "monotonic", side_effect=clock), \
+                 patch.object(m.subprocess, "run", side_effect=request) as calls:
+                with self.assertRaisesRegex(ValueError, "GitHub API failed: GET actions/runs/123 HTTP 401"):
+                    m.GitHub().api("actions/runs/123", retry_until=budget)
+                self.assertEqual(calls.call_count, 2)
+
     def test_expired_broker_token_is_refreshed_once(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as raw:
             directory = Path(raw)

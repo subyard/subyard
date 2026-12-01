@@ -86,12 +86,11 @@ subyard_download_https_atomic() {
       break
     fi
 
-    printf 'Subyard: HTTPS download failed (attempt %s/%s); retrying in %ss\n' \
-      "$attempt" "$attempts" "$delay" >&2
     elapsed=$((SECONDS - started))
     remaining=$((total_timeout - elapsed))
-    [ "$remaining" -gt 0 ] || { curl_status=124; break; }
-    [ "$delay" -le "$remaining" ] || delay=$remaining
+    [ "$delay" -lt "$remaining" ] || { curl_status=124; break; }
+    printf 'Subyard: HTTPS download failed (attempt %s/%s); retrying in %ss\n' \
+      "$attempt" "$attempts" "$delay" >&2
     sleep "$delay" || { rm -f -- "$temporary"; return 1; }
     delay=$((delay * 2))
     attempt=$((attempt + 1))

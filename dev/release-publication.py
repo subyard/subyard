@@ -316,14 +316,14 @@ class GitHub:
         self.repository = repository
         self.prefix = "repos/" + repository + "/"
 
-    def _refresh_token(self, result):
+    def _refresh_token(self, result, timeout=20):
         stderr = result.stderr.decode(errors="replace") if isinstance(result.stderr, bytes) else result.stderr
-        if BROKER_RUN_CONTEXT not in os.environ or "(HTTP 401)" not in stderr:
+        if BROKER_RUN_CONTEXT not in os.environ or "(HTTP 401)" not in stderr or timeout <= 0:
             return False
         try:
             refreshed = subprocess.run(["subyard-github", "run", "--repo", self.repository, "--", "printenv", "GH_TOKEN"],
-                                       text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        except OSError:
+                                       text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
             return False
         if refreshed.returncode or not refreshed.stdout.strip():
             return False
@@ -344,6 +344,8 @@ class GitHub:
                 if retry:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
+                        if token_attempt:
+                            break  # Preserve the 401 if its refreshed retry cannot start.
                         raise GitHubReadDeadline("GitHub read retry deadline exhausted")
                     options["timeout"] = min(20, remaining)
                 try:
@@ -351,7 +353,8 @@ class GitHub:
                                             text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
                 except subprocess.TimeoutExpired:
                     result = subprocess.CompletedProcess(command, 1, stdout="", stderr="request timed out")
-                if not result.returncode or token_attempt or refreshed or not self._refresh_token(result):
+                if not result.returncode or token_attempt or refreshed or not self._refresh_token(
+                        result, timeout=min(20, max(0, deadline - time.monotonic())) if retry else 20):
                     break
                 refreshed = True
             if not result.returncode:
@@ -1383,7 +1386,10 @@ def dispatch(github, workflow, inputs, state, path, asynchronous=False):
             try:
                 last_report = 0
                 while True:
-                    run = github.api(f"actions/runs/{run['id']}", retry_until=time.monotonic() + 120)
+                    try:
+                        run = github.api(f"actions/runs/{run['id']}", retry_until=time.monotonic() + 120)
+                    except GitHubReadDeadline:
+                        raise ValueError("run status unknown; repeat command resumes the same request") from None
                     if state.get("run_attempt") != run["run_attempt"]:
                         clear_completion(state)
                     state["run_attempt"] = run["run_attempt"]
@@ -1406,6 +1412,10 @@ def dispatch(github, workflow, inputs, state, path, asynchronous=False):
                 state["status"] = "interrupted"
                 write_json(path, state)
                 raise
+        # A dispatch can take time to appear; keep discovery reads spaced and bounded.
+        if deadline - time.monotonic() <= 2:
+            break
+        time.sleep(2)
     raise ValueError("dispatch outcome unknown; repeat command to discover retained request, do not duplicate dispatch")
 
 
