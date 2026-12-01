@@ -78,7 +78,8 @@ The VM2 host control uses a fixture-owned HTTP listener on leased VM1 and compar
 VM2's public IPv4 route, policy rules and host OUTPUT filter digest before/after
 each client proof. The digest includes reachable OUTPUT chains and referenced
 nftables sets/maps, using available nftables and IPv4/IPv6 iptables observers;
-packet counters and unrelated forwarding rules are excluded. It checks
+packet counters, lazy empty accepting OUTPUT chains and unrelated forwarding rules
+are excluded. Mismatches log route/rule snapshots and a bounded OUTPUT diff. It checks
 host network isolation without depending on a public control website or DNS.
 Systemd notification gates listener readiness, and fixture cleanup stops it.
 Tunneled HTTPS, DNS, 1200-byte MTU payload and IPv6 denial checks remain separate.

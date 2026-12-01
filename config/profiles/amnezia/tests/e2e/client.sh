@@ -258,8 +258,11 @@ printf 'ok: handshake_age_s=%s tunnel_rx_bytes=%s tunnel_tx_bytes=%s ping_avg_ms
   "$age" "$1" "$2" "$ping_avg_ms" "$bytes" "$download_seconds" "$download_bytes_per_second" "$private_result"
 CLIENT
 
-[ "$(python3 "$control_probe" route)" = "$host_route_before" ] \
-  || die 'VM2 host IPv4 routing or OUTPUT filtering changed while the private client tunnel was active'
+host_route_after="$(python3 "$control_probe" route)"
+if [ "$host_route_after" != "$host_route_before" ]; then
+  printf '%s\n%s\n' "$host_route_before" "$host_route_after" | python3 "$control_probe" diff >&2
+  die 'VM2 host IPv4 routing or OUTPUT filtering changed while the private client tunnel was active'
+fi
 python3 "$control_probe" probe "$owner_ip" \
   || die 'VM2 owned control peer failed while the private client tunnel was active'
 printf 'ok: VM2 owned control peer, IPv4 routing and OUTPUT filtering preserved; client container retained\n'

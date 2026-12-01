@@ -82,7 +82,7 @@ class AcceptanceDiagnosticsTest(unittest.TestCase):
         route = {'dev': 'eth0', 'gateway': '192.0.2.1', 'prefsrc': '192.0.2.2', 'cache': []}
         rules = [{'priority': 32766, 'table': 'main'}]
         def state(value, policy=rules, firewall='filter-before'):
-            with mock.patch.object(control, 'output_filter_digest', return_value=firewall), \
+            with mock.patch.object(control, 'output_filter_rules', return_value=firewall), \
                     mock.patch.object(control.subprocess, 'check_output', side_effect=[
                     json.dumps([value]).encode(), json.dumps(policy).encode()]):
                 return control.route_state()
@@ -115,6 +115,10 @@ class AcceptanceDiagnosticsTest(unittest.TestCase):
                         json.dumps({'nftables': nft_records}).encode(), iptables, iptables]):
                 return control.output_filter_digest()
         original = digest()
+        empty = chain('OUTPUT', hook='output', type='filter', policy='accept')
+        self.assertEqual(digest([], ''), digest([empty], '*filter\n:OUTPUT ACCEPT [9:99]\nCOMMIT\n'))
+        self.assertNotEqual(digest([], ''), digest([chain('OUTPUT', hook='output', type='filter', policy='drop')], ''))
+        self.assertNotEqual(digest([], ''), digest([empty, rule('OUTPUT', [{'drop': None}])], ''))
         unchanged = copy.deepcopy(records)
         unchanged[3]['rule']['expr'][0]['counter']['packets'] = 9999
         unchanged[6]['set']['elem'].reverse()
@@ -147,6 +151,7 @@ class AcceptanceDiagnosticsTest(unittest.TestCase):
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", CALLS=str(root / 'calls'))
             observed = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env=env)
             self.assertEqual((observed.returncode, observed.stdout.strip()), (0, '17 1'), observed.stderr)
+            self.assertIn('StartLimitIntervalSec=0\n', unit.read_text())
             self.assertIn('Restart=on-failure\nRestartSec=1\n', unit.read_text())
             self.assertEqual(stat.S_IMODE(unit.stat().st_mode), 0o644)
             calls = (root / 'calls').read_text()
@@ -154,8 +159,72 @@ class AcceptanceDiagnosticsTest(unittest.TestCase):
             unit.write_text('foreign unit')
             observed = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env=env)
             self.assertEqual(observed.stdout.strip(), '1 0')
+            self.assertIn('amnezia-control: refusing an existing listener unit:', observed.stderr)
             self.assertEqual(unit.read_text(), 'foreign unit')
             self.assertEqual((root / 'calls').read_text(), calls)
+
+    def test_host_control_mismatch_prints_states_and_bounded_selected_rule_diff(self):
+        control = load_module('amnezia_control_diff_test', PROFILE / 'tests/e2e/control-probe.py')
+        before = dict(route={'dev': 'eth0', 'gateway': '192.0.2.1'}, rules=[{'table': 'main'}],
+                      output_filter_sha256='before', output_filter_rules={'nft': [
+                          {'rule': {'comment': 'private-canary', 'expr': [{'accept': None}]}}]})
+        after = copy.deepcopy(before)
+        after['route']['gateway'] = '192.0.2.2'
+        after['rules'] = [{'table': 'kill-switch'}]
+        after['output_filter_sha256'] = 'after'
+        after['output_filter_rules']['nft'][0]['rule']['expr'] = [{'drop': None}]
+        def report():
+            output = io.StringIO()
+            control.report_mismatch(before, after, output)
+            return output.getvalue()
+        text = report()
+        self.assertIn('amnezia_host_control_before ', text)
+        self.assertIn('"gateway": "192.0.2.1"', text)
+        self.assertIn('"gateway": "192.0.2.2"', text)
+        self.assertIn('"table": "kill-switch"', text)
+        self.assertIn('amnezia_host_output_diff -nft ', text)
+        self.assertIn('amnezia_host_output_diff +nft ', text)
+        self.assertIn('"accept": null', text)
+        self.assertIn('"drop": null', text)
+        self.assertNotIn('private-canary', text)
+        after['output_filter_rules']['nft'] = [{'rule': {'expr': [{'drop': i}]}} for i in range(5000)]
+        text = report()
+        self.assertIn('amnezia_host_output_diff truncated=true', text)
+        self.assertLess(len(text), 30000)
+        self.assertLessEqual(sum(line.startswith('amnezia_host_output_diff ') for line in text.splitlines()), 61)
+        after['output_filter_rules']['nft'] = [{'set': {'elem': ['192.0.2.1'] * 5000}}]
+        self.assertIn('[line truncated]', report())
+
+    def test_control_cleanup_attempts_every_step_and_retains_first_failure(self):
+        source = (PROFILE / 'tests/e2e/acceptance.sh').read_text()
+        cleanup = re.search(r"^CONTROL_SERVER_CLEANUP='(.*?)'\n", source, re.M | re.S)[1]
+        for failure, expected in (('disable', 17), ('reload', 19), ('disable+reload', 17), ('unlink', 1), ('none', 0)):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+                root = Path(temporary)
+                unit = root / 'control.service'
+                directory = root / 'guest'
+                directory.mkdir()
+                (directory / 'file').write_text('fixture')
+                if failure != 'unlink':
+                    unit.write_text('fixture unit')
+                tool = root / 'systemctl'
+                tool.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n'
+                                'case "$FAILURE:$1" in disable*:disable) exit 17 ;; *reload:daemon-reload) exit 19 ;; esac\n')
+                tool.chmod(0o700)
+                script = cleanup.replace('/etc/systemd/system/subyard-amnezia-control.service', str(unit))
+                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+                           CALLS=str(root / 'calls'), FAILURE=failure)
+                observed = subprocess.run(['sh', '-ceu', script, 'sh', str(directory)],
+                                          capture_output=True, text=True, env=env)
+                self.assertEqual(observed.returncode, expected, observed.stderr)
+                self.assertFalse(unit.exists())
+                self.assertFalse(directory.exists())
+                self.assertEqual((root / 'calls').read_text().splitlines(),
+                                 ['disable --now subyard-amnezia-control.service', 'daemon-reload'])
+                if expected:
+                    self.assertIn(f'step={failure.split("+")[0]} exit_code={expected}', observed.stderr)
+                    if failure == 'disable+reload':
+                        self.assertIn('step=reload exit_code=19', observed.stderr)
 
     def test_https_probe_retries_with_timings_and_peer_deltas_but_requires_full_download(self):
         source = (PROFILE/'tests/e2e/client.sh').read_text()

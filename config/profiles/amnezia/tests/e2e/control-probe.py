@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Owned peer reachability and host routing, outside the private VPN client."""
 from contextlib import closing
+import difflib
 import hashlib
 import http.client
 import http.server
@@ -58,7 +59,9 @@ def nft_output_rules(records):
             return [clean(v) for v in value]
         return value
     pending = {(c['family'], c['table'], c['name']) for c in chains
-               if c.get('hook') == 'output' and c.get('type') == 'filter'}
+               if c.get('hook') == 'output' and c.get('type') == 'filter'
+               and not (c.get('policy') == 'accept' and not any(
+                   (r['family'], r['table'], r['chain']) == (c['family'], c['table'], c['name']) for r in rules))}
     visited, objects, visited_objects = set(), set(), set()
     while pending or objects - visited_objects:
         if not pending:
@@ -86,6 +89,9 @@ def nft_output_rules(records):
 
 def iptables_output_rules(text):
     lines = text.splitlines()
+    if any(line.startswith(':OUTPUT ACCEPT ') for line in lines) and not any(
+            line.startswith('-A OUTPUT ') for line in lines):
+        return []
     chains = {line.split()[0][1:] for line in lines if line.startswith(':')}
     pending, visited, selected = {'OUTPUT'}, set(), []
     while pending:
@@ -106,7 +112,7 @@ def iptables_output_rules(text):
     return selected
 
 
-def output_filter_digest():
+def output_filter_rules():
     policies = {}
     if shutil.which('nft'):
         data = json.loads(subprocess.check_output(['nft', '-j', 'list', 'ruleset'], timeout=5))
@@ -116,6 +122,12 @@ def output_filter_digest():
             data = subprocess.check_output([tool, '-t', 'filter'], text=True, timeout=5)
             policies[tool] = iptables_output_rules(data)
     assert policies, 'no host OUTPUT filter observer available'
+    return policies
+
+
+def output_filter_digest(policies=None):
+    if policies is None:
+        policies = output_filter_rules()
     return hashlib.sha256(json.dumps(policies, sort_keys=True).encode()).hexdigest()
 
 
@@ -125,8 +137,47 @@ def route_state():
     route, = query('route', 'get', '1.1.1.1')
     assert route.get('dev') and route['dev'] != 'awg0', 'VM2 host public route entered the VPN'
     # Ignore counters/cache flags; retain the actual public route and policy rules.
+    filters = output_filter_rules()
     return {'route': {key: route.get(key) for key in ('dev', 'gateway', 'prefsrc', 'table')},
-            'rules': query('rule', 'show'), 'output_filter_sha256': output_filter_digest()}
+            'rules': query('rule', 'show'), 'output_filter_sha256': output_filter_digest(filters),
+            'output_filter_rules': filters}
+
+
+def report_mismatch(before, after, output=sys.stderr):
+    # Comments do not explain packet policy and may contain arbitrary text.
+    def public(value):
+        if isinstance(value, dict):
+            return {k: public(v) for k, v in value.items() if k != 'comment'}
+        if isinstance(value, list):
+            return [public(v) for v in value]
+        if isinstance(value, str) and value.startswith('-A '):
+            words = shlex.split(value)
+            if '--comment' in words:
+                index = words.index('--comment')
+                del words[index:index + 2]
+            return shlex.join(words)
+        return value
+    for label, state in (('before', before), ('after', after)):
+        view = {key: state[key] for key in ('route', 'rules', 'output_filter_sha256')}
+        line = json.dumps(public(view), sort_keys=True)
+        print(f'amnezia_host_control_{label} {line[:8192]}', file=output)
+        if len(line) > 8192:
+            print(f'amnezia_host_control_{label} truncated=true', file=output)
+    def lines(state):
+        for backend, rules in sorted(state['output_filter_rules'].items()):
+            for rule in rules:
+                yield backend + ' ' + json.dumps(public(rule), sort_keys=True) + '\n'
+    diff = difflib.unified_diff(list(lines(before)), list(lines(after)), fromfile='before', tofile='after')
+    budget = 8192
+    for index, line in enumerate(diff):
+        text = line.rstrip()
+        if len(text) > 1000:
+            text = text[:980] + ' [line truncated]'
+        if index >= 60 or len(text) + 1 > budget:
+            print('amnezia_host_output_diff truncated=true', file=output)
+            break
+        print('amnezia_host_output_diff ' + text, file=output)
+        budget -= len(text) + 1
 
 
 def probe(address, port=PORT):
@@ -150,9 +201,11 @@ def serve(address):
 if __name__ == '__main__':
     if sys.argv[1:] == ['route']:
         print(json.dumps(route_state(), sort_keys=True))
+    elif sys.argv[1:] == ['diff']:
+        report_mismatch(json.loads(sys.stdin.readline()), json.loads(sys.stdin.readline()))
     elif len(sys.argv) == 3 and sys.argv[1] == 'probe':
         probe(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == 'serve':
         serve(sys.argv[2])
     else:
-        raise SystemExit('usage: control-probe.py route|probe IPV4|serve IPV4')
+        raise SystemExit('usage: control-probe.py route|diff|probe IPV4|serve IPV4')
