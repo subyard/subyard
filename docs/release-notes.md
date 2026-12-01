@@ -15,6 +15,9 @@
 - Before rolling back to a release older than 0.33.0, Subyard checks each yard for settings and
   explicit profile or integration selections the target cannot read. A refusal lists the
   affected inputs and how to remove them. The target release still inspects the rollback plan.
+- When a retained release refuses rollback with a public diagnostic, `yard update --rollback`
+  shows its reason and next step. The refusal also includes any declared agent cleanup paths
+  and recovery instructions.
 
 ### Herdr
 

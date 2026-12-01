@@ -483,8 +483,8 @@ seed_host_instruction_copy() {
 # A symlink at the instruction path in the yard, such as a user-dotfiles install link: the rollback,
 # or init after it, refuses it, keeps the link and its target, and succeeds and copies the
 # file again once the operator removes it. The candidate's inventory no longer records the
-# path, so the retained release's rollback inspection refuses it without its detail; the
-# candidate then names the declared agent boundary's paths and recovery.
+# path. A rollback refusal includes the declared boundary and recovery alongside
+# the retained release's public diagnostic when available.
 verify_symlinked_instruction_file() { # <rollback command...>
   local link="$INSTRUCTION_COPY" output rc=0
   local step='replace it with a regular file or remove it, then run yard -Y default init --configs'
@@ -500,7 +500,10 @@ verify_symlinked_instruction_file() { # <rollback command...>
       || grep -Fq "$preserve" <<<"$output" \
       || die 'init refused the symlinked instruction file without its path and step'
   else
-    for want in 'the retained release cannot provide a safe rollback plan' 'Paths: /etc/claude-code/CLAUDE.md, ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md' \
+    { grep -Fq "$link is not a readable regular file" <<<"$output" && grep -Fq "$step" <<<"$output"; } \
+      || grep -Fq 'the retained release cannot provide a safe rollback plan' <<<"$output" \
+      || die 'rollback refused the symlink without a diagnosis'
+    for want in 'Paths: /etc/claude-code/CLAUDE.md, ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md' \
       'profile disable user-dotfiles (runs uninstall.sh, keeps the clone) and move leftovers at these paths away'; do
       grep -Fq -- "$want" <<<"$output" || die "the rollback refusal does not name: $want"
     done
