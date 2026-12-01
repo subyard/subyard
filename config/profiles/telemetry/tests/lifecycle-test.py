@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import errno
+import fcntl
 import json
 import hashlib
 import importlib.util
@@ -572,7 +573,17 @@ assert launcher.launch(args) == 0
             def wait_for_collector():
                 # Restarting is asynchronous; let policy publication and sealing finish.
                 deadline = time.monotonic()+10
-                while not (data/'control.sock').exists() or any((data/'spool').glob('*.open')):
+                while True:
+                    try:
+                        with socket.socket(socket.AF_UNIX) as control, \
+                             records.directory_lock(data, fcntl.LOCK_SH|fcntl.LOCK_NB), \
+                             records.directory_lock(data/'spool', fcntl.LOCK_EX|fcntl.LOCK_NB):
+                            control.setblocking(False)
+                            control.connect(str(data/'control.sock'))
+                            if not any((data/'spool').glob('*.open')):
+                                return
+                    except (BlockingIOError, FileNotFoundError, ConnectionRefusedError):
+                        pass
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(.05)
 

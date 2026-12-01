@@ -12,7 +12,6 @@ import stat
 from pathlib import Path
 import sys
 import subprocess
-import time
 import tempfile
 import threading
 import unittest
@@ -463,27 +462,28 @@ class Resources(unittest.TestCase):
 
     def test_collector_projects_one_owner_interval_and_actual_cpu(self):
         binary = records.collector_binary()
-        data = self.root / 'data'
-        data.mkdir(mode=0o700)
+        data = prepare(self.root / 'data')
         token = self.root / 'auth'
         token.write_text('synthetic-fixture-token-0123456789abcdef')
         token.chmod(0o600)
-        process = subprocess.Popen([str(binary), 'serve', '--data-dir', str(data), '--listen', '127.0.0.1:0',
-                                    '--auth-file', str(token)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            deadline = time.monotonic() + 10
-            while not (data / 'control.sock').exists() and time.monotonic() < deadline and process.poll() is None:
-                time.sleep(0.02)
-            self.assertIsNone(process.poll())
-            self.assertTrue((data / 'control.sock').exists())
+        wait_for_records = resource_observer.wait_for_records
 
-            def wait_for_spool():
-                # A previous emit may still be open while the collector seals it.
-                deadline = time.monotonic() + 10
-                while any((data/'spool').glob('*.open')):
-                    self.assertLess(time.monotonic(), deadline)
-                    time.sleep(.05)
+        def collect_records(data, identities, timeout=15):
+            # Admit each batch offline, then prove ingestion with the real collector.
+            # Stop it before producers resume so periodic sealing cannot drop an emit.
+            process = subprocess.Popen([str(binary), 'serve', '--data-dir', str(data), '--listen', '127.0.0.1:0',
+                                        '--auth-file', str(token)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                wait_for_records(data, identities, timeout)
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
 
+        with patch.object(resource_observer, 'wait_for_records', side_effect=collect_records):
             config = dict(self.config, owner_id='a' * 64)
             config['associations'] = {'broker-run': dict(agent_run_id='agent-run', start_time='2026-10-24T00:00:05Z',
                                       slot_id='slot-001', resource_generation=2, lease_epoch=3)}
@@ -557,7 +557,6 @@ class Resources(unittest.TestCase):
             source_root = records.private_directory(data/'sources')
             source_path = self.seed_reader(data, request['transport'], owner_id='a'*64, source_id='late-source', cursor=EVENT)
             late_run = '01234567-0123-4123-8123-0123456789ab'
-            wait_for_spool()
             self.assertTrue(records.emit(data,'run',dict(agent_run_id=late_run,state='starting')))
             late = dict(slot_id='slot-002',resource_generation=4,lease_epoch=5,state='draining',acquired_at=NOW,
                 context=dict(run='late-correlation'),environment=dict(vm_count=1,cpu_per_vm=2,memory_per_vm='1GiB'))
@@ -595,7 +594,6 @@ class Resources(unittest.TestCase):
             # declared grant generation disagrees with the real native event.
             wrong_request = self.held('wrong-correlation',6)
             wrong_request.update(slot_id='slot-003',lease_epoch='7')
-            wait_for_spool()
             self.assertTrue(records.emit(data,'run',dict(agent_run_id='wrong-generation',state='starting')))
             self.assertTrue(correlation.register(data,'wrong-generation',wrong_request))
             wrong_allocation = dict(late,slot_id='slot-003',resource_generation=5,lease_epoch=7,
@@ -638,13 +636,6 @@ class Resources(unittest.TestCase):
                 worker.join(timeout=5)
                 self.assertFalse(worker.is_alive())
                 self.assertEqual(failures, [])
-        finally:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
 
     def test_expiry_does_not_close_the_resource_interval(self):
         event = self.page()['events'][0]
