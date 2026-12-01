@@ -1140,3 +1140,13 @@ func assertCredentialFileContains(t *testing.T, path, expected string) {
 		t.Fatalf("%s does not contain %q: %q err=%v", path, expected, payload, err)
 	}
 }
+
+func TestRequireToolsReportsTheFirstMissingToolStably(t *testing.T) {
+	missing := filepath.Join(testkit.TempDir(t), "missing")
+	runtime := &Runtime{git: "/bin/true", sshKeygen: "/bin/true", sops: missing, ageKeygen: missing}
+	for range 50 {
+		if err := runtime.requireTools(); err == nil || err.Error() != "pinned SOPS is missing — run: yard init" {
+			t.Fatalf("requireTools()=%v", err)
+		}
+	}
+}

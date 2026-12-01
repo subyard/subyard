@@ -49,6 +49,10 @@ def directory_files(directory):
 
 
 def tagged_contract(root, tag):
+    if subprocess.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
+                      stdout=subprocess.DEVNULL, check=False).returncode != 0:
+        raise SystemExit(f"rpc-contract-revision: release tag {tag} is not available locally; "
+                         f"fetch it first: git fetch origin tag {tag}")
     archive = subprocess.check_output(["git", "-C", str(root), "archive", tag, CONTRACT])
     files = {}
     with tarfile.open(fileobj=io.BytesIO(archive)) as release:

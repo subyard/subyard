@@ -69,6 +69,15 @@ print(f"{major}.{minor + 1}.0 {major}.{minor + 2}.0")
 PY
 )
 
+# A freeze before the release tag is fetched names the missing tag instead of failing in git.
+printf '%s a b direct\n' "$first" > "$TMP/baselines"
+cp "$repo/dev/e2e/published-upgrade-baselines.tsv" "$TMP/baselines.saved"
+cat "$TMP/baselines" >> "$repo/dev/e2e/published-upgrade-baselines.tsv"
+tool freeze 2>"$TMP/notag.err" && fail 'freeze ran without the release tag'
+grep -Fq "release tag v$first is not available locally; fetch it first" "$TMP/notag.err" \
+  || fail 'missing tag refusal is unclear'
+cp "$TMP/baselines.saved" "$repo/dev/e2e/published-upgrade-baselines.tsv"
+
 # Release the open revision, then change the contract on the default branch after the tag.
 git -C "$repo" tag "v$first"
 add_error_code brand_new

@@ -107,7 +107,10 @@ new value needs a new method or request selector:
   and `event` frames;
 - exact-plan `effect`, `confirmation`, `confirmationRequest.default` and
   `steps[].decision`, and the plan's `schema` and `stepSchema`;
-- each result's `schemaVersion`, which never changes for a method.
+- each result's `schemaVersion`, which never changes for a method;
+- every value a schema fixes with `const`, such as `protocolMin`, `protocolMax`,
+  `descriptorVersion`, a `schema` member, the VS Code `address` and
+  `remoteAuthentication`, and the `true` flags.
 
 An incompatible result is a new method or a new request selector (such as
 `stepSchema`), not only a new capability name on the same method.
@@ -277,8 +280,9 @@ owner action. Native `folderPath` and launch details stay out of frontend IPC.
 frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
 (lifecycle, init with and without a bootstrap profile, provision, `config set`,
-`config unset`, `config sync` and `keys sync`); host-free tests require each to reach
-operation preparation, so renaming a command, subcommand or flag they use fails. Frames use
+`config unset`, `config sync` and `keys sync`); host-free tests require each, and
+each released copy, to reach operation preparation, so renaming a command,
+subcommand or flag a released client uses fails. Frames use
 compact JSON with sorted object keys, without a trailing newline. The illustrative
 exact digest is not a usable owner plan capability. Go's focused
 `TestYardRPCGoldenFrames` checks byte equality against the production codec.
@@ -336,7 +340,8 @@ Host-free `TestYardRPCContractRevisions` and the CI `verify` step guarantee:
    `methods.schema.json`. Every current
    response and event fixture, without the members a released closed schema does
    not know, validates against each released revision's schemas.
-5. Every `request-plan-*` fixture reaches operation preparation.
+5. Every current `request-plan-*` fixture, and every released one frozen in
+   `api/yard-rpc/revisions/rN/fixtures/`, reaches operation preparation.
 
 Everything else, including the meaning of changed schemas and new parameters, is
 review. The forced change of the `revisions.json` line marks every contract
