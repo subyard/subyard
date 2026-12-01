@@ -16,7 +16,7 @@ import tempfile
 import threading
 import unittest
 import uuid
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -81,6 +81,16 @@ class Resources(unittest.TestCase):
         resource_observer.wait_for_records(self.root, {('producer:source', 'committed')}, timeout=0)
         with self.assertRaises(resource_observer.Failure):
             resource_observer.wait_for_records(self.root, {('producer:source', 'foreign')}, timeout=0)
+
+    def test_spool_drain_reports_collector_exit_without_waiting(self):
+        for polls in ((0,), (23,), (None, 23)):
+            with self.subTest(polls=polls), patch.object(resource_observer.time, 'sleep') as sleep:
+                process = Mock()
+                process.poll.side_effect = polls
+                sleep.side_effect = [None, AssertionError('waited after collector exit')]
+                with self.assertRaisesRegex(resource_observer.Failure, f'collector exited.*exit code {polls[-1]}'):
+                    resource_observer.wait_for_records(self.root, {('producer:source', 'pending')}, process=process)
+                self.assertEqual(sleep.call_count, len(polls)-1)
 
     def test_observer_key_diagnostic_is_closed_and_does_not_render_payload(self):
         for field in ('transport','secret-private-field'):
@@ -474,7 +484,7 @@ class Resources(unittest.TestCase):
             process = subprocess.Popen([str(binary), 'serve', '--data-dir', str(data), '--listen', '127.0.0.1:0',
                                         '--auth-file', str(token)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                wait_for_records(data, identities, timeout)
+                wait_for_records(data, identities, timeout, process=process)
             finally:
                 process.terminate()
                 try:
