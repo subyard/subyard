@@ -42,8 +42,19 @@ class CDP:
 
         self.deadline = deadline
         self.next_id = 1
-        self.context = f"endpoint={url} awaited=WebSocket-handshake"
+        self.awaited = "WebSocket-handshake"
+        self.last_discarded = ""
+        self.inspector_event = ""
         self.socket = websocket.create_connection(url, timeout=self._remaining(), suppress_origin=True)
+
+    @property
+    def context(self) -> str:
+        fields = [f"awaited={self.awaited}"]
+        if self.last_discarded:
+            fields.append(f"last_discarded={self.last_discarded}")
+        if self.inspector_event:
+            fields.append(f"inspector_event={self.inspector_event}")
+        return " ".join(fields)
 
     def _remaining(self) -> float:
         remaining = self.deadline - time.monotonic()
@@ -57,7 +68,7 @@ class CDP:
         payload: dict[str, Any] = {"id": request_id, "method": method}
         if params is not None:
             payload["params"] = params
-        self.context = f"awaited={method}-response"
+        self.awaited = f"{method}-response"
         self.socket.settimeout(self._remaining())
         self.socket.send(json.dumps(payload, separators=(",", ":")))
         while True:
@@ -67,6 +78,14 @@ class CDP:
                 raise ConnectionError("DevTools WebSocket closed before command response")
             response = json.loads(frame)
             if response.get("id") != request_id:
+                # Only protocol method names are safe; event params can contain secrets.
+                event = response.get("method")
+                if isinstance(event, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9]*\.[A-Za-z][A-Za-z0-9]*", event):
+                    self.last_discarded = event
+                    if event in ("Inspector.targetCrashed", "Inspector.detached"):
+                        self.inspector_event = event
+                else:
+                    self.last_discarded = "command-response" if "id" in response else "unknown"
                 continue
             if "error" in response:
                 # Error messages can contain evaluated values; keep only the code.
@@ -179,6 +198,8 @@ def wait_for_api(cdp: CDP, deadline: float, require_reloaded: bool = False) -> s
                 state += "-in-new-renderer"
         except StageFailure as error:
             state = f"awaited=globalThis.api-object last={error.stage} {error.summary}"
+        except TimeoutError as error:
+            raise StageFailure("renderer-ready", f"{state} {describe_error(error)}") from error
         time.sleep(0.1)
     raise StageFailure("renderer-ready", state)
 
@@ -326,6 +347,8 @@ def main() -> int:
         endpoint = discover_page(args.log, deadline)
         stage = "devtools-websocket"
         cdp = CDP(endpoint, deadline)
+        stage = "devtools-inspector"
+        cdp.call("Inspector.enable")
         stage = "renderer-ready"
         object_id = wait_for_api(cdp, deadline)
         stage = "pairing"
@@ -347,17 +370,19 @@ def main() -> int:
         return 0
     except StageFailure as error:
         context = f" endpoint={endpoint}" if endpoint else ""
+        if cdp is not None:
+            context += f" {cdp.context}"
         summary = f" {error.summary}" if error.summary else ""
         print(f"orca-desktop: {error.stage} failed{context}{summary}", file=sys.stderr)
         return 1
     except Exception as error:
-        context = f"endpoint={endpoint}" if endpoint else ""
+        context = f" endpoint={endpoint}" if endpoint else ""
         if cdp is not None:
             context += f" {cdp.context}"
         elif stage == "devtools-websocket":
             context += " awaited=WebSocket-handshake"
         secrets = (pairing_code, pairing_code.removeprefix("orca://pair?code="))
-        print(f"orca-desktop: {stage} failed {context} {describe_error(error, secrets)}", file=sys.stderr)
+        print(f"orca-desktop: {stage} failed{context} {describe_error(error, secrets)}", file=sys.stderr)
         return 1
     finally:
         if cdp is not None:

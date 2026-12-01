@@ -47,6 +47,8 @@ class Socket:
         result = next(self.results)
         if result == 'closed':
             return ''
+        if 'method' in result or 'id' in result:
+            return json.dumps(result)
         return json.dumps(dict(id=self.calls[-1]['id'], **result))
 
     def close(self):
@@ -57,6 +59,13 @@ class Socket:
 def endpoint(replies):
     """Real loopback HTTP discovery, with request-driven readiness instead of sleeps."""
     requests = []
+    requested_timeouts = []
+    real_urlopen = desktop.urllib.request.urlopen
+
+    def urlopen(url, *, timeout):
+        requested_timeouts.append(timeout)
+        # Fake time bounds polling, never real I/O under CPU contention.
+        return real_urlopen(url, timeout=30)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -71,10 +80,13 @@ def endpoint(replies):
             if reply == 'page':
                 reply = [dict(type='page', webSocketDebuggerUrl=page)]
             data = json.dumps(reply).encode()
-            self.send_response(200)
-            self.send_header('Content-Length', str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     with HTTPServer(('127.0.0.1', 0), Handler) as server:
         port = server.server_port
@@ -91,8 +103,10 @@ def endpoint(replies):
                 pairing.write_text('orca://pair?code=PRIVATE-PAIRING')
                 pairing.chmod(0o600)
                 args = SimpleNamespace(log=log, pairing_file=pairing, timeout=60,
-                                       expected_repo_label='repo', expected_repo_path='/repo')
-                yield args, page, requests
+                                       expected_repo_label='repo', expected_repo_path='/repo',
+                                       requested_timeouts=requested_timeouts)
+                with patch.object(desktop.urllib.request, 'urlopen', side_effect=urlopen):
+                    yield args, page, requests
         finally:
             server.shutdown()
             worker.join()
@@ -133,13 +147,15 @@ class Desktop(unittest.TestCase):
         for reply, expected in (([], 'awaited=page-target-with-loopback-WebSocket'),
                                 ({'private': 'PRIVATE-BODY'}, 'exception=ValueError')):
             with self.subTest(reply=reply), endpoint([reply]) as (args, page, _):
+                self.clock.now = 0
                 with self.assertRaises(desktop.StageFailure) as caught:
-                    desktop.discover_page(args.log, self.clock.now + 0.3)
+                    desktop.discover_page(args.log, 0.3)
                 error = caught.exception
                 self.assertEqual(error.stage, 'page-discovery')
                 self.assertIn(page.split('/devtools/')[0].replace('ws:', 'http:') + '/json/list', error.summary)
                 self.assertIn(expected, error.summary)
                 self.assertNotIn('PRIVATE-BODY', error.summary)
+                self.assertEqual(args.requested_timeouts[0], 0.3)
 
     def test_listener_not_open_reports_real_error(self):
         with endpoint(['page']) as (args, _, _), \
@@ -174,7 +190,7 @@ class Desktop(unittest.TestCase):
             self.assertIn('exception=TimeoutError message="timed out"', output)
 
     def test_dropped_websocket_reports_pending_command_and_closes(self):
-        socket = Socket(['closed'])
+        socket = Socket([dict(result={}), 'closed'])
         with endpoint(['page']) as (args, page, _):
             status, output = self.run_driver(args, socket)
             self.assertEqual(status, 1)
@@ -183,7 +199,7 @@ class Desktop(unittest.TestCase):
             self.assertIn('awaited=Runtime.evaluate-response exception=ConnectionError', output)
             self.assertIn('DevTools WebSocket closed before command response', output)
             self.assertTrue(socket.closed)
-            self.assertEqual(len(socket.calls), 1)
+            self.assertEqual([call['method'] for call in socket.calls], ['Inspector.enable', 'Runtime.evaluate'])
 
     def test_waits_for_api_after_context_and_global_object_are_ready(self):
         socket = Socket([
@@ -202,7 +218,7 @@ class Desktop(unittest.TestCase):
                          ['Runtime.evaluate'] * 3 + ['Runtime.callFunctionOn', 'Runtime.evaluate', 'Runtime.callFunctionOn'])
 
     def test_api_deadline_retains_last_command_error_without_payload(self):
-        socket = Socket([dict(error=dict(code=-32000, message='PRIVATE-CDP-ERROR'))] * 4)
+        socket = Socket([dict(result={}), *[dict(error=dict(code=-32000, message='PRIVATE-CDP-ERROR'))] * 4])
         with endpoint(['page']) as (args, _, _):
             args.timeout = 0.3
             status, output = self.run_driver(args, socket)
@@ -211,6 +227,54 @@ class Desktop(unittest.TestCase):
             self.assertIn('awaited=globalThis.api-object last=devtools-command method=Runtime.evaluate code=-32000', output)
             self.assertNotIn('PRIVATE-', output)
             self.assertTrue(socket.closed)
+
+    def test_deadline_expiring_inside_cdp_retains_last_renderer_state(self):
+        socket = Socket([dict(result={}), dict(result=dict(result={}))])
+        send = socket.send
+
+        def expire_on_second_evaluation(payload):
+            send(payload)
+            if len(socket.calls) == 3:
+                self.clock.now = 0.3
+
+        with endpoint(['page']) as (args, _, _), \
+                patch.object(socket, 'send', side_effect=expire_on_second_evaluation):
+            args.timeout = 0.3
+            status, output = self.run_driver(args, socket)
+            self.assertEqual(status, 1)
+            self.assertIn('renderer-ready failed', output)
+            self.assertIn('awaited=globalThis-objectId exception=TimeoutError message="DevTools deadline expired"', output)
+            self.assertTrue(socket.closed)
+
+    def test_discarded_event_names_and_renderer_failure_survive_without_payloads(self):
+        for event, terminal in (
+            ('Inspector.targetCrashed', ['closed']),
+            ('Inspector.detached', [dict(error=dict(code=-32000, message='PRIVATE-CDP-ERROR'))] * 4),
+        ):
+            with self.subTest(event=event), endpoint(['page']) as (args, _, _):
+                self.clock.now = 0
+                args.timeout = 0.3
+                socket = Socket([
+                    dict(result={}),
+                    dict(method=event, params=dict(reason='PRIVATE-INSPECTOR-REASON')),
+                    dict(method='Runtime.consoleAPICalled', params=dict(args=['PRIVATE-CONSOLE-PAYLOAD'])),
+                    *terminal,
+                ])
+                status, output = self.run_driver(args, socket)
+                self.assertEqual(status, 1)
+                self.assertIn('renderer-ready failed', output)
+                self.assertIn('last_discarded=Runtime.consoleAPICalled', output)
+                self.assertIn(f'inspector_event={event}', output)
+                self.assertNotIn('PRIVATE-', output)
+                self.assertEqual(socket.calls[0]['method'], 'Inspector.enable')
+                self.assertTrue(socket.closed)
+
+    def test_startup_error_without_endpoint_has_one_separator(self):
+        with endpoint(['page']) as (args, _, _):
+            args.pairing_file.unlink()
+            status, output = self.run_driver(args)
+            self.assertEqual(status, 1)
+            self.assertTrue(output.startswith('orca-desktop: startup failed exception=FileNotFoundError '), output)
 
     def test_diagnostics_redact_pairing_and_handshake_headers_and_body(self):
         error = ValueError('orca://pair?code=PRIVATE-PAIRING PRIVATE-PAIRING -+-+- PRIVATE-HEADERS -+-+- PRIVATE-BODY')
