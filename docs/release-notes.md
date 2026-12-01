@@ -10,6 +10,12 @@
   `producer_spool_capacity`. Legacy markers keep the capacity label. Counts in the
   new ledgers while an older collector runs become visible on the next upgrade.
 
+### Rollback configuration
+
+- Before rolling back to a release older than 0.33.0, Subyard checks each yard for settings and
+  explicit profile or integration selections the target cannot read. A refusal lists the
+  affected inputs and how to remove them. The target release still inspects the rollback plan.
+
 ### Herdr
 
 - Herdr writes `~/.config/herdr-grouped-spaces/groups.json` in the yard, one group per registered
