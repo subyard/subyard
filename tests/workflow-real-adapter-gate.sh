@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ "${SUBYARD_TEST_PROCESS_OWNER:-}" = "$PPID" ] \
+  || exec python3 "$ROOT/dev/test-processes.py" bash "$0" "$@"
 TEST_LIB_DIE_STATUS=1
 # shellcheck source=tests/helpers/test-lib.sh
 . "$ROOT/tests/helpers/test-lib.sh"
@@ -618,6 +620,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             else:
                 Path("first-sampled").touch()
                 while not Path("middle-ready").exists():
+                    assert Path.cwd().is_dir(), "sampler fixture directory lost"
                     sleep(0.01)
             return wait_for_stop(readers, writers, errors, interval)
         """))
@@ -633,6 +636,7 @@ Path("next-proc").symlink_to("middle", target_is_directory=True)
 Path("next-proc").replace("proc")
 Path("middle-ready").touch()
 while not Path("middle-sampled").exists():
+    assert Path.cwd().is_dir(), "controller fixture directory lost"
     sleep(0.01)
 Path("next-proc").symlink_to("end", target_is_directory=True)
 Path("next-proc").replace("proc")

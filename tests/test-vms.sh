@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ "${SUBYARD_TEST_PROCESS_OWNER:-}" = "$PPID" ] \
+  || exec python3 "$ROOT/dev/test-processes.py" bash "$0" "$@"
 # shellcheck source=tests/helpers/test-lib.sh
 . "$ROOT/tests/helpers/test-lib.sh"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-test-vms.XXXXXX")"
@@ -43,6 +45,7 @@ expect_failure() {
   package_calls="$TMP/package-calls"
   apt-get() { printf '%s\n' "$*" >> "$package_calls"; }
   version_ok() { return 0; }
+  sleep() { return 1; }
   mkdir "$TMP/metadata-bin"
   printf '#!/bin/sh\nexit 0\n' > "$TMP/metadata-bin/mkisofs"
   chmod 0700 "$TMP/metadata-bin/mkisofs"
@@ -53,7 +56,6 @@ install -y -qq --no-install-recommends incus qemu-system-x86 qemu-utils ovmf ope
 EOF
   cmp "$TMP/package-expected" "$package_calls" || fail 'package requests changed'
   # Isolate command lookup from any system mkisofs, leaving only the tested shell functions.
-  sleep() { return 1; }
   expect_failure env PATH="$TMP/missing" /bin/bash -c '
     subyard_download_https_atomic() { :; }
     . "$1"

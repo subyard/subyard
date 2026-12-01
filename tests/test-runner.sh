@@ -3,6 +3,8 @@
 set -euo pipefail
 export TMPDIR="${SUBYARD_RUN_TEMP:-/tmp}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ "${SUBYARD_TEST_PROCESS_OWNER:-}" = "$PPID" ] \
+  || exec python3 "$ROOT/dev/test-processes.py" bash "$0" "$@"
 # shellcheck source=tests/helpers/test-lib.sh
 . "$ROOT/tests/helpers/test-lib.sh"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/subyard-test-runner.XXXXXX")"
@@ -16,7 +18,7 @@ trap cleanup EXIT
 fixture="$tmp/source with spaces"
 mkdir -p "$fixture"/{bin,cmd,internal,scripts/lib,dev,config/profiles,config/agents,tests/suites,tests/helpers} "$tmp/tools"
 cp "$ROOT/tests/run.sh" "$fixture/tests/run.sh"
-cp "$ROOT/dev/test-run-temp.py" "$ROOT/dev/with-test-temp.sh" "$fixture/dev/"
+cp "$ROOT/dev/test-run-temp.py" "$ROOT/dev/test-processes.py" "$ROOT/dev/with-test-temp.sh" "$fixture/dev/"
 cp "$ROOT/tests/helpers/go-permission-umasks.sh" "$fixture/tests/helpers/go-permission-umasks.sh"
 cp "$ROOT/tests/helpers/permission-umasks.sh" "$fixture/tests/helpers/permission-umasks.sh"
 printf '#!/usr/bin/env bash\n' > "$fixture/bin/yard"
@@ -276,8 +278,8 @@ def interrupted_case(name, sig, expected_status):
         rows = list(csv.DictReader(summary_file, delimiter='\t'))
     checks = [row for row in rows if row['kind'] == 'check']
     runs = [row for row in rows if row['kind'] == 'run']
-    if status != expected_status:
-        raise AssertionError(f'{name}: native status {status}, expected {expected_status}')
+    if status != -sig:
+        raise AssertionError(f'{name}: native status {status}, expected signal {-sig}')
     summary_code = str(expected_status)
     if not checks or (checks[-1]['suite'], checks[-1]['check'], checks[-1]['status'], checks[-1]['exit_code']) != (
             'go', 'go-race', 'failed', summary_code):
@@ -539,6 +541,7 @@ for index in range(5):
 environment = {key: value for key, value in os.environ.items()
                if not key.startswith('SUBYARD_RUN_TEMP')}
 signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
 
 
 def state(pid):

@@ -12,6 +12,8 @@ case "$#:${1:-}" in
 esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+[ "${SUBYARD_TEST_PROCESS_OWNER:-}" = "$PPID" ] \
+  || exec python3 "$ROOT/dev/test-processes.py" bash "$0" "$@"
 # Disposable fixtures must not become workspace repositories in Orca.
 if ! python3 "$ROOT/dev/test-run-temp.py" check; then
   exec python3 "$ROOT/dev/test-run-temp.py" enter bash "$0" "$@"
@@ -167,7 +169,7 @@ if [ "$selection" != go ]; then
   run_check syntax check_syntax
   while IFS= read -r test_name; do
     case "$test_name" in '' | '# '*) continue ;; esac
-    run_check "tests/$test_name" bash "$ROOT/tests/$test_name"
+    run_check "tests/$test_name" python3 "$ROOT/dev/test-processes.py" bash "$ROOT/tests/$test_name"
   done < "$ROOT/tests/suites/preflight.list"
 fi
 run_check go-toolchain command -v go
@@ -198,7 +200,7 @@ for suite in unit contract integration; do
     if [ "$selection" = shell ] && [ "$test_name" = install-incus-data-home.sh ]; then
       continue
     fi
-    run_check "tests/$test_name" bash "$ROOT/tests/$test_name"
+    run_check "tests/$test_name" python3 "$ROOT/dev/test-processes.py" bash "$ROOT/tests/$test_name"
   done < "$ROOT/tests/suites/$suite.list"
 done
 run_check checkout-unchanged check_checkout_unchanged
