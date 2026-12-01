@@ -86,13 +86,20 @@ func (codec *Codec) ReadResponse() (Response, error) {
 	return response, nil
 }
 
+// frameSizeError is returned by Write before any frame bytes are written.
+type frameSizeError int
+
+func (size frameSizeError) Error() string {
+	return fmt.Sprintf("RPC frame size %d is outside the allowed range", size)
+}
+
 func (codec *Codec) Write(value any) error {
 	payload, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("encode RPC frame: %w", err)
 	}
 	if len(payload) == 0 || len(payload) > MaxFrameSize {
-		return fmt.Errorf("RPC frame size %d is outside the allowed range", len(payload))
+		return frameSizeError(len(payload))
 	}
 	header := make([]byte, 4)
 	binary.BigEndian.PutUint32(header, uint32(len(payload)))
