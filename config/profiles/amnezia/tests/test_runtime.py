@@ -2,6 +2,7 @@
 """Behavioral checks for Amnezia's owner handler and guest runtime."""
 import contextlib
 import copy
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -43,6 +44,56 @@ def result(stdout=b'', code=0):
 
 
 class AcceptanceDiagnosticsTest(unittest.TestCase):
+    def test_controller_bounds_log_retention_on_success_and_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            script = root / 'config/profiles/amnezia/tests/e2e/acceptance.sh'
+            script.parent.mkdir(parents=True)
+            shutil.copyfile(PROFILE / 'tests/e2e/acceptance.sh', script)
+            (root / 'dev').mkdir()
+            shutil.copyfile(PROFILE.parents[2] / 'dev/test-run-temp.py', root / 'dev/test-run-temp.py')
+            (root / 'dev/agent-e2e.sh').write_text("""LEASE_REQUESTED_SLOT=''
+LEASE_KEEPER_PID=''
+declare -A GUEST_DIRS=()
+set_requested_slot() { LEASE_REQUESTED_SLOT="$1"; }
+enter_lane_run_temp() { :; }
+release_run_temp() { :; }
+release_lease() { :; }
+acquire_lease() {
+  if [ "$FIXTURE_RESULT" = 0 ]; then
+    for index in {1..11}; do mkdir "${OUTPUT%/*}/amnezia.new-$index"; done
+    touch -d @0 "$OUTPUT"
+    python3 "$ROOT/dev/test-run-temp.py" retain "${OUTPUT%/*}" amnezia.
+    test -d "$OUTPUT"
+  fi
+  exit "$FIXTURE_RESULT"
+}
+""")
+            logs = root / '.build/test-runs'
+            active = logs / 'amnezia.active'
+            active.mkdir(parents=True)
+            os.utime(active, (0, 0))
+            for name in ('run.x', 'hermes.x'):
+                (logs / name).mkdir()
+                os.utime(logs / name, (0, 0))
+            for index in range(10):
+                older = logs / f'amnezia.old-{index}'
+                older.mkdir()
+                os.utime(older, (index + 1, index + 1))
+            fd = os.open(active, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                for code, count in ((23, 11), (0, 12)):
+                    observed = subprocess.run(['bash', str(script), '--slot', '1'], capture_output=True,
+                                              env=dict(os.environ, TMPDIR=temporary, FIXTURE_RESULT=str(code)),
+                                              text=True, timeout=10)
+                    self.assertEqual(observed.returncode, code, observed.stderr)
+                    self.assertTrue(active.is_dir())
+                    self.assertEqual(len(list(logs.glob('amnezia.*'))), count)
+                    self.assertTrue((logs / 'run.x').is_dir() and (logs / 'hermes.x').is_dir())
+            finally:
+                os.close(fd)
+
     def test_owned_control_listener_notifies_readiness_and_rejects_foreign_responses(self):
         import socket
         import threading

@@ -9,7 +9,7 @@ fixture_parent="${TMPDIR:-/tmp}"
 TMP="$(mktemp -d "$fixture_parent/subyard-engine-release.XXXXXX")"
 incus_pid=''
 cleanup() {
-  local rc=$?
+  local rc=$? logs log_fd
   trap - EXIT
   set +e
   if [ -n "$incus_pid" ]; then
@@ -24,13 +24,20 @@ cleanup() {
         logs="$SUBYARD_TEST_LOG_DIR/engine-release"
         mkdir -p "$logs"
       else
-        mkdir -p "$SOURCE_ROOT/.build/test-runs"
-        logs="$(mktemp -d "$SOURCE_ROOT/.build/test-runs/run.XXXXXX")"
+        mkdir -p "$SOURCE_ROOT/.build/test-runs" \
+          && logs="$(mktemp -d "$SOURCE_ROOT/.build/test-runs/run.XXXXXX")" \
+          && exec {log_fd}<"$logs" \
+          && flock -x "$log_fd" || logs=''
       fi
-      (cd "$TMP"; find . -type f -name '*.log' -print0 | tar --null -T - -cf -) | tar -C "$logs" -xf -
-      printf 'engine-release: failure logs: %s\n' "$logs" >&2
+      if [ -n "$logs" ]; then
+        (cd "$TMP"; find . -type f -name '*.log' -print0 | tar --null -T - -cf -) | tar -C "$logs" -xf -
+        printf 'engine-release: failure logs: %s\n' "$logs" >&2
+      fi
     fi
     rm -rf -- "${TMP:?}" || { [ "$rc" -ne 0 ] || rc=1; }
+  fi
+  if [ -z "${SUBYARD_TEST_LOG_DIR:-}" ]; then
+    python3 "$SOURCE_ROOT/dev/test-run-temp.py" retain "$SOURCE_ROOT/.build/test-runs"
   fi
   exit "$rc"
 }

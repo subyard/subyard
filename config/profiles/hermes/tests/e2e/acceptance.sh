@@ -25,6 +25,9 @@ enter_lane_run_temp "${LANE_ARGS[@]}"
 install -d -m 0700 "$ROOT/.build/test-runs"
 OUTPUT="$(mktemp -d "$ROOT/.build/test-runs/hermes.XXXXXX")"
 chmod 0700 "$OUTPUT"
+exec {output_lock}<"$OUTPUT"
+flock -x "$output_lock"
+python3 "$ROOT/dev/test-run-temp.py" retain "$ROOT/.build/test-runs" hermes.
 LOCAL_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"
 finish() {
   local original=$? capture_rc=0 cleanup_rc=0 started
