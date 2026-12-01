@@ -2,6 +2,68 @@
 # Real exec, directory locks, interruption and conservative recovery, without the full suite.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+[ "${SUBYARD_TEST_PROCESS_OWNER:-}" = "$PPID" ] \
+  || exec python3 "$ROOT/dev/test-processes.py" bash "$0" "$@"
+python3 -B - "$ROOT/dev/test-processes.py" <<'PY'
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+helper = sys.argv[1]
+with tempfile.TemporaryDirectory() as temporary:
+    root = Path(temporary)
+    worker = root / 'worker.py'
+    worker.write_text('''import os, signal, subprocess, sys, time
+from pathlib import Path
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], start_new_session=True)
+Path(sys.argv[1]).write_text(f'{os.getpid()} {child.pid}')
+if sys.argv[2] == 'leak': sys.exit(0)
+while True: time.sleep(1)
+''')
+    def alive(pid):
+        try:
+            return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] not in ('Z', 'X')
+        except FileNotFoundError:
+            return False
+
+    for mode, sig, expected in (('term', signal.SIGTERM, 143), ('int', signal.SIGINT, 130),
+                                ('killed-runner', signal.SIGKILL, -signal.SIGKILL),
+                                ('killed-runner-group', signal.SIGKILL, -signal.SIGKILL), ('leak', None, 1),
+                                ('killed-caller', signal.SIGKILL, -signal.SIGKILL)):
+        marker = root / mode
+        command = [sys.executable, helper, sys.executable, str(worker), str(marker), mode]
+        if mode == 'killed-caller':
+            command = [sys.executable, '-c', 'import subprocess,sys,time; subprocess.Popen(sys.argv[1:]); time.sleep(600)', *command]
+        with (root / (mode + '.log')).open('w') as log:
+            process = subprocess.Popen(command, stdout=log, stderr=log, start_new_session=True)
+            pids = []
+            try:
+                deadline = time.monotonic() + 10
+                while not marker.exists() or len(marker.read_text().split()) != 2:
+                    assert process.poll() is None and time.monotonic() < deadline, mode
+                    time.sleep(.02)
+                pids = list(map(int, marker.read_text().split()))
+                if sig:
+                    (os.killpg if mode == 'killed-runner-group' else os.kill)(process.pid, sig)
+                assert process.wait(timeout=15) == expected, mode
+                deadline = time.monotonic() + 15
+                while any(map(alive, pids)):
+                    assert time.monotonic() < deadline, (mode, pids)
+                    time.sleep(.02)
+            finally:
+                for pid in [process.pid, *pids]:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                process.wait(timeout=5)
+print('ok: interrupted checks, killed callers and detached child leaks drain')
+PY
 python3 -B - "$ROOT" <<'PY'
 import fcntl
 import importlib.util

@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ "${SUBYARD_TEST_PROCESS_OWNER:-}" = "$PPID" ] \
+  || exec python3 "$ROOT/dev/test-processes.py" bash "$0" "$@"
 TEST_LIB_DIE_STATUS=1
 # shellcheck source=tests/helpers/test-lib.sh
 . "$ROOT/tests/helpers/test-lib.sh"
@@ -609,7 +611,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     # real interval. Once the middle sample is taken, advance only when the pipe closes.
     wrapper = wrapper.replace("from select import select", dedent("""\
         from select import select as wait_for_stop
-        from time import sleep
+        from time import monotonic, sleep
 
         def select(readers, writers, errors, interval):
             if Path("first-sampled").exists():
@@ -617,14 +619,16 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
                 interval = None
             else:
                 Path("first-sampled").touch()
+                deadline = monotonic() + 5
                 while not Path("middle-ready").exists():
+                    assert Path.cwd().is_dir() and monotonic() < deadline, "sampler fixture owner lost"
                     sleep(0.01)
             return wait_for_stop(readers, writers, errors, interval)
         """))
     controller = """
 import json, os, sys
 from pathlib import Path
-from time import sleep
+from time import monotonic, sleep
 
 assert not any(int(fd) > 2 and os.path.exists(f"/proc/self/fd/{fd}") for fd in os.listdir("/proc/self/fd"))
 assert os.environ["SUBYARD_E2E_ROUTE_REGISTRY"].endswith("/.subyard/e2e/routes")
@@ -632,7 +636,9 @@ print(os.environ["SUBYARD_E2E_LEASE_IMAGE"])
 Path("next-proc").symlink_to("middle", target_is_directory=True)
 Path("next-proc").replace("proc")
 Path("middle-ready").touch()
+deadline = monotonic() + 5
 while not Path("middle-sampled").exists():
+    assert Path.cwd().is_dir() and monotonic() < deadline, "controller fixture owner lost"
     sleep(0.01)
 Path("next-proc").symlink_to("end", target_is_directory=True)
 Path("next-proc").replace("proc")

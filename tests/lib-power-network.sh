@@ -156,8 +156,7 @@ case "${1:-}" in
   stop) printf 'stop\n' >> "$MOCK_INCUS_LOG"; exit "${MOCK_INCUS_STOP_RC:-0}" ;;
   exec)
     if [ "${MOCK_INCUS_EXEC_HANG:-0}" = 1 ]; then
-      /bin/sleep 30
-      exit 1
+      exec /bin/sleep 30
     fi
     if [[ " $* " = *" -- sh -eu -c "* ]]; then
       [ -z "${MOCK_INCUS_EXEC_DELAY:-}" ] || /bin/sleep "$MOCK_INCUS_EXEC_DELAY"

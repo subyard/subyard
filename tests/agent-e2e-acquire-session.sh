@@ -3,6 +3,8 @@
 # shellcheck disable=SC2089,SC2090
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[ "${SUBYARD_TEST_PROCESS_OWNER:-}" = "$PPID" ] \
+  || exec python3 "$ROOT/dev/test-processes.py" bash "$0" "$@"
 # shellcheck source=tests/helpers/test-lib.sh
 . "$ROOT/tests/helpers/test-lib.sh"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-acquire-session.XXXXXX")"
@@ -31,14 +33,20 @@ for scenario in ready disconnect; do
       [ "$frame" = keepalive ] || exit 21
       if [ "$scenario" = disconnect ]; then return 23; fi
       # Early credentials must be available in the parent before ready arrives.
-      while [ ! -e "$LOCAL_TEMP/parent-has-grant" ]; do sleep 0.1; done
+      while [ ! -e "$LOCAL_TEMP/parent-has-grant" ]; do
+        [ -d "$LOCAL_TEMP" ] && kill -0 "$PPID" 2>/dev/null || return 1
+        sleep 0.1
+      done
       printf '%s\n' "$ready"
       while IFS= read -r frame; do [ "$frame" != ack ] || return 0; done
       return 22
     }
     # The real session function runs in this shell so its credentials survive.
     if [ "$scenario" = ready ]; then
-      (while [ ! -s "$LOCAL_TEMP/acquire-replies" ]; do sleep 0.1; done; touch "$LOCAL_TEMP/parent-has-grant") &
+      (while [ ! -s "$LOCAL_TEMP/acquire-replies" ]; do
+        [ -d "$LOCAL_TEMP" ] && kill -0 "$$" 2>/dev/null || exit 1
+        sleep 0.1
+      done; touch "$LOCAL_TEMP/parent-has-grant") &
       lease_acquire_stream 'acquire-v4 fixture' || exit 24
       [ "$LEASE_ID:$LEASE_CAPABILITY:$LEASE_EPOCH" = aabb:ccdd:1 ] || exit 25
       [ "$ACQUIRE_RESPONSE" = "$ready" ] || exit 26
@@ -109,7 +117,10 @@ late_frame_case() {
       return
     fi
     if [ "$fixture_mode" = drained ]; then
-      while [ ! -e "$LOCAL_TEMP/parent-saw-eof" ]; do sleep 0.05; done
+      while [ ! -e "$LOCAL_TEMP/parent-saw-eof" ]; do
+        [ -d "$LOCAL_TEMP" ] && kill -0 "$PPID" 2>/dev/null || return 1
+        sleep 0.05
+      done
     fi
     printf '%s\n' "$reservation_json"
     IFS= read -r frame
