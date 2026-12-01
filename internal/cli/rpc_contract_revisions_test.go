@@ -336,7 +336,7 @@ func rpcSchemaCompatibility(t *testing.T, released, current string, revision int
 				}
 				if released {
 					if err := schema.Validate(target.value); err != nil {
-						refusals = append(refusals, fmt.Errorf("released fixture %s does not validate against %s of revision %d: %v", fixture, target.location, revision, err))
+						refusals = append(refusals, fmt.Errorf("released fixture %s of revision %d does not validate against the current %s: %v", fixture, revision, target.location, err))
 					}
 				} else if failures := rpcOlderClientErrors(schema, target.value); len(failures) > 0 {
 					refusals = append(refusals, fmt.Errorf("current fixture %s does not validate against %s of revision %d: %s", fixture, target.location, revision, strings.Join(failures, "; ")))

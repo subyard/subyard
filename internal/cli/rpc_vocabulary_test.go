@@ -22,7 +22,6 @@ func init() {
 	rpc.StrictErrorCodes = true
 }
 
-// rpcFixturePayloadSchemas names the result schema of each golden response fixture.
 // rpcFixturePayloadSchemas maps a response fixture to its result schema and an event fixture
 // to its data schema; request fixtures are checked against methods.schema.json.
 var rpcFixturePayloadSchemas = map[string]string{
