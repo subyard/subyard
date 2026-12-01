@@ -174,7 +174,7 @@ func (runtime *Runtime) inspectionFailure(parsed options, err error) (Prepared, 
 	var public publicReleaseInspectionError
 	if errors.As(err, &public) {
 		if parsed.check {
-			return runtime.preparePublicInspectionOutcome(parsed, public.outcome), nil
+			return runtime.preparePublicInspectionOutcome(parsed, public.outcome, public.cause), nil
 		}
 		return Prepared{}, public.publicError()
 	}
@@ -1051,7 +1051,7 @@ func (runtime *Runtime) prepareTransition(
 	var public publicReleaseInspectionError
 	if errors.As(err, &public) {
 		if parsed.check {
-			return runtime.preparePublicInspectionOutcome(parsed, public.outcome), nil
+			return runtime.preparePublicInspectionOutcome(parsed, public.outcome, public.cause), nil
 		}
 		return Prepared{}, verifiedPreparationError{
 			cause: public.publicError(), prepared: verifiedPreparation,
@@ -1349,7 +1349,7 @@ func (runtime *Runtime) prepareRetainedTransition(
 	}
 	refused := func(err error, outcome releasetransition.Outcome) (Prepared, error) {
 		if parsed.check {
-			return runtime.preparePublicInspectionOutcome(parsed, outcome), nil
+			return runtime.preparePublicInspectionOutcome(parsed, outcome, err), nil
 		}
 		return Prepared{}, verifiedPreparation(err)
 	}
@@ -1837,10 +1837,14 @@ func (runtime *Runtime) configurationState() []config.ConfigurationState {
 	return runtime.config.ConfigurationState()
 }
 
-func (runtime *Runtime) preparePublicInspectionOutcome(parsed options, outcome releasetransition.Outcome) Prepared {
+func (runtime *Runtime) preparePublicInspectionOutcome(parsed options, outcome releasetransition.Outcome, causes ...error) Prepared {
 	return Prepared{
 		Action: "update.check",
 		run: func(context.Context) error {
+			var detail rollbackConfigDetails
+			if runtime.config.Stderr != nil && errors.As(domain.CollectRefusals(causes...), &detail) {
+				fmt.Fprintln(runtime.config.Stderr, detail)
+			}
 			return runtime.writeInspection(parsed, struct {
 				Outcome       releasetransition.Outcome   `json:"outcome"`
 				Configuration []config.ConfigurationState `json:"configuration,omitempty"`

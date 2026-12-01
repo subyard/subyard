@@ -874,13 +874,19 @@ func TestRollbackPreparationReadsTargetSettingsFirst(t *testing.T) {
 		}
 		testkit.WriteFile(t, filepath.Join(directory, "integration.json"), []byte(`{"schema_version":1,"legacy_metadata":true}`), 0o600)
 	}})
-	fixture.formats["named"] = 2
+	declareRollbackPrepYard(t, fixture.home, "alpha")
+	fixture.formats["alpha"], fixture.formats["named"] = 2, 2
 	_, err := fixture.prepare(t)
 	outcome := outcomeOf(t, err)
-	for _, yard := range []string{"default", "named"} {
+	for _, yard := range []string{"default", "alpha", "named"} {
 		if !strings.Contains(outcome.Message, "yard "+yard+": release "+fixture.targetID+" cannot read the yard settings") {
 			t.Fatalf("refusal = %#v", outcome)
 		}
+	}
+	defaultCause := strings.Index(err.Error(), "yard default: release "+fixture.targetID+" cannot read the yard settings: integration declaration")
+	alphaCause := strings.Index(err.Error(), "yard alpha: release "+fixture.targetID+" cannot read the yard settings: integration declaration")
+	if defaultCause < 0 || alphaCause <= defaultCause {
+		t.Fatalf("profile format causes are not ordered default-first: %v", err)
 	}
 	if outcome.Retry != keepActiveRetry || !strings.Contains(err.Error(), "legacy_metadata") || len(fixture.applies) != 0 {
 		t.Fatalf("refusal = %#v, %v, applies %v", outcome, err, fixture.applies)
@@ -993,7 +999,7 @@ func TestExplicitVersionRefusesAnotherRuntimeFormat(t *testing.T) {
 }
 
 // A forward update ignores runtime formats: from the active 0.31.0 release,
-// 0.32.0 is admitted with another declared format, and with no formats but a
+// 0.33.0 is admitted with another declared format, and with no formats but a
 // profile field only it can read, whether staged fresh or already retained.
 func TestForwardUpdateIgnoresRuntimeFormats(t *testing.T) {
 	for _, staged := range []string{"fresh", "retained"} {
@@ -1002,7 +1008,7 @@ func TestForwardUpdateIgnoresRuntimeFormats(t *testing.T) {
 			"no formats, new field": {extra: `{"schema_version":1,"legacy_field":true}`},
 		} {
 			t.Run(staged+" "+name, func(t *testing.T) {
-				const version = "0.32.0"
+				const version = "0.33.0"
 				fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{target: test.target})
 				if err := os.Remove(filepath.Join(fixture.home, "release-transition/v2/journal.json")); err != nil {
 					t.Fatal(err)

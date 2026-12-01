@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/config"
@@ -92,7 +93,22 @@ func (runtime *Runtime) rollbackCompatibility(ctx context.Context, target *verif
 	layout, layoutErr := runtime.inspectConfigLayoutRollback(ctx, target, request)
 	messages, vmErr := runtime.inspectVMQEMURollback(ctx, target, request)
 	vmRefused := len(messages) != 0
+	// Protected journal reinspection is also the mutation gate. Its remedies
+	// must be usable without authorizing another yard command.
+	fresh := preparing || selection != nil
+	version, versionErr := candidateVersion(target)
+	command := rollbackInspectionCommand(request.Direction, version.String(), fresh && versionErr == nil)
+	var configMessages []string
+	var configDetails []error
+	if versionErr != nil {
+		configMessages = []string{"cannot determine the target version for rollback configuration inspection"}
+	} else {
+		configMessages, configDetails = runtime.inspectConfigRollback(target, request, version, command, fresh)
+	}
 	format, err := runtime.inspectProfileFormatRollback(ctx, target, request, selection)
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -109,17 +125,22 @@ func (runtime *Runtime) rollbackCompatibility(ctx context.Context, target *verif
 		messages = append([]string{layout.Message}, messages...)
 	}
 	messages = append(append(migrationMessages, messages...), format.messages...)
+	otherCount := len(messages)
+	for _, message := range configMessages {
+		if !slices.Contains(messages, message) {
+			messages = append(messages, message)
+		}
+	}
 	formatErr := domain.CollectOrderedRefusals(format.causes...)
 	if len(messages) == 0 {
 		return pending, domain.CollectRefusals(migrationErr, layoutErr, vmErr, formatErr)
 	}
+	configRefused := len(messages) > otherCount
 	formatOnly := len(messages) == len(format.messages)
-	var outcome releasetransition.Outcome
+	outcome := publicReleaseOutcome(observed, request.Target, nil, releasetransition.CodeRollbackIncompatible,
+		"", "retain a release supporting headless VMs with free page reporting, then run yard update --rollback")
 	if layout != nil {
 		outcome = *layout
-	} else {
-		outcome = publicReleaseOutcome(observed, request.Target, nil, releasetransition.CodeRollbackIncompatible,
-			"", "retain a release supporting headless VMs with free page reporting, then run yard update --rollback")
 	}
 	if len(migrationMessages) != 0 {
 		outcome.Retry = retainedRegistryRetry(selection)
@@ -127,8 +148,14 @@ func (runtime *Runtime) rollbackCompatibility(ctx context.Context, target *verif
 	if layout != nil && vmRefused && len(migrationMessages) == 0 {
 		outcome.Retry = "retain a release supporting the installed configuration and reporting VM values, then run yard update --rollback"
 	}
-	if formatOnly {
-		outcome.Retry = format.retry
+	if versionErr != nil {
+		outcome.Retry = "retain a release with a valid version"
+	} else if layout == nil && !vmRefused && len(migrationMessages) == 0 {
+		if format.retry != "" {
+			outcome.Retry = format.retry
+		} else if configRefused {
+			outcome.Retry = "correct the reported configuration sources"
+		}
 	}
 	outcome.Message = strings.Join(messages, "; ")
 	complete := outcome.Message
@@ -143,18 +170,25 @@ func (runtime *Runtime) rollbackCompatibility(ctx context.Context, target *verif
 		if formatOnly {
 			reason = "rollback requires prepared profile runtimes in every local yard"
 		}
+		if configRefused {
+			reason = "rollback requires compatible yard settings and installed state"
+		}
 		if selection != nil && selection.rollbackBoundary {
 			reason = "rollback is blocked by a declared release boundary requiring manual recovery"
 		}
-		command := "yard update --version " + target.version
-		if request.Direction == releasetransition.DirectionActivatePrevious {
-			command = "yard update --rollback"
+		if versionErr != nil {
+			reason = "rollback requires a retained release with a valid version"
 		}
 		outcome.Message = fmt.Sprintf("%s; %d findings omitted; full details: stderr of %s", reason, len(messages), command)
 	}
 	cause := transitionOutcomeError(outcome)
-	if complete != outcome.Message {
+	if !configRefused && complete != outcome.Message {
 		cause = fmt.Errorf("%w; %s", cause, complete)
+	} else if complete != outcome.Message {
+		configDetails = append(configDetails, errors.New(complete))
+	}
+	if detail := domain.CollectRefusals(configDetails...); detail != nil {
+		cause = domain.CollectRefusals(cause, rollbackConfigDetails(detail.Error()))
 	}
 	return nil, publicReleaseInspectionError{cause: domain.CollectRefusals(cause, migrationErr, layoutErr, vmErr, formatErr), outcome: outcome}
 }

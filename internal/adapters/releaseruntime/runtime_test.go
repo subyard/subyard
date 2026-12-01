@@ -2279,14 +2279,19 @@ type protectedRuntimeTransitionFixture struct {
 func newProtectedRuntimeTransitionFixture(
 	t *testing.T,
 	checkpoint releasetransition.JournalCheckpoint,
+	versions ...string,
 ) protectedRuntimeTransitionFixture {
 	t.Helper()
 	root := testkit.TempDir(t)
+	version := "1.2.3"
+	if len(versions) != 0 {
+		version = versions[0]
+	}
 	fixture := protectedRuntimeTransitionFixture{
 		runtimeRoot: filepath.Join(root, "runtime"), configHome: filepath.Join(root, "config"),
 		cache: filepath.Join(root, "cache"), installer: filepath.Join(root, "installer"),
 		publicationCapture: filepath.Join(root, "publication-called"),
-		target:             "1.2.3-aaaaaaaaaaaa", transaction: "tx-0123456789abcdef",
+		target:             version + "-aaaaaaaaaaaa", transaction: "tx-0123456789abcdef",
 		resumePlan: "resume-v1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
 	}
 	for _, directory := range []string{
@@ -2316,11 +2321,11 @@ func newProtectedRuntimeTransitionFixture(
 	}
 	engine := fmt.Sprintf(`#!/bin/sh
 case "${1:-}" in
-  --version) printf 'yard-engine 1.2.3\n' ;;
+  --version) printf 'yard-engine %s\n' ;;
   _release-transition) cat >/dev/null; printf '%%s\n' %q ;;
   *) exit 64 ;;
 esac
-`, response)
+`, version, response)
 	testkit.WriteFile(t, fixture.engine, []byte(engine), 0o700)
 	registry := []byte("{}\n")
 	registryPath := filepath.Join(

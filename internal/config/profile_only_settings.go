@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -76,6 +77,26 @@ func (assignment IgnoredAssignment) Repair() string {
 	default:
 		return fmt.Sprintf("remove line %d from %s", assignment.Line, assignment.Path)
 	}
+}
+
+// Removal renders a rollback remedy against the current authoring catalog.
+// Selection items need an item edit rather than unsetting the entire list.
+func (assignment IgnoredAssignment) Removal(current Catalog, commands bool) string {
+	definition, err := current.ValidateSettingName(SettingScope(assignment.Scope), assignment.Name, assignment.Git)
+	if commands && assignment.Item == "" && assignment.authored && !current.RetiredSetting(assignment.Name) &&
+		err == nil && definition.Kind == SettingScalar && !definition.Sensitive {
+		assignment.Unknown = ""
+		return assignment.Repair()
+	}
+	action := "remove the assignment"
+	if assignment.Item != "" {
+		action = "remove the unsupported selection"
+	}
+	source := strconv.QuoteToASCII(assignment.Path)
+	if assignment.Git {
+		source = "the Git source for cached " + source
+	}
+	return fmt.Sprintf("%s from %s at line %d", action, source, assignment.Line)
 }
 
 func (assignment IgnoredAssignment) String() string {
@@ -199,14 +220,15 @@ func (tracker *settingTracker) ignoredAssignments(yard, configHome string) []Ign
 	for index := range ignored {
 		assignment := &ignored[index]
 		assignment.Yard = yard
-		authored := authoredSettingsPath(configHome, yard, assignment.Scope, assignment.Git)
-		assignment.authored = configHome != "" && assignment.Path == authored
-		if !assignment.Git && assignment.Scope == "yard" {
-			assignment.authored = assignment.authored || assignment.Path == filepath.Join(configHome, "yards", yard+".env")
-		}
+		assignment.authored = isAuthoredSettingsPath(configHome, yard, assignment.Scope, assignment.Git, assignment.Path)
 	}
 	slices.SortStableFunc(ignored, func(left, right IgnoredAssignment) int { return strings.Compare(left.String(), right.String()) })
 	return slices.CompactFunc(ignored, func(left, right IgnoredAssignment) bool { return left.String() == right.String() })
+}
+
+func isAuthoredSettingsPath(home, yard, scope string, git bool, path string) bool {
+	return home != "" && (path == authoredSettingsPath(home, yard, scope, git) ||
+		(!git && scope == "yard" && path == filepath.Join(home, "yards", yard+".env")))
 }
 
 // authoredSettingsPath is the scalar settings file that config set and unset

@@ -193,6 +193,7 @@ func (runtime *Runtime) inspectProfileFormatRollback(ctx context.Context, target
 func (runtime *Runtime) rollbackYardLoader(configHome string) func(root, name string) (config.Loaded, error) {
 	environment := runtime.config.Inputs.environment(runtime.config.Context)
 	environment["SUBYARD_CONFIG_HOME"] = configHome
+	delete(environment, "SUBYARD_CONFIG_DIR")
 	operator := first(environment["SUBYARD_OPERATOR_HOME"], environment["HOME"])
 	return func(root, name string) (config.Loaded, error) {
 		return config.Load(config.LoadOptions{RepositoryRoot: root, OperatorHome: operator, YardName: name, Environment: environment})

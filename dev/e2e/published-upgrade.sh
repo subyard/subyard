@@ -501,7 +501,7 @@ verify_symlinked_instruction_file() { # <rollback command...>
       || die 'init refused the symlinked instruction file without its path and step'
   else
     for want in 'the retained release cannot provide a safe rollback plan' 'Paths: /etc/claude-code/CLAUDE.md, ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md' \
-      'profile disable user-dotfiles (runs uninstall.sh, keeps the clone), move leftovers at these paths away'; do
+      'profile disable user-dotfiles (runs uninstall.sh, keeps the clone) and move leftovers at these paths away'; do
       grep -Fq -- "$want" <<<"$output" || die "the rollback refusal does not name: $want"
     done
   fi
@@ -621,6 +621,21 @@ operator_env cmp -s "$runtime/$OLD_RELEASE_TARGET/config/release-transition.json
 [ "$registry_relation" -le 1 ] || die 'cannot compare the published and candidate registries'
 [ -z "$ROLLBACK_SCENARIO" ] || [ "$registry_relation" = 0 ] || die 'the rollback scenario needs a rollback target'
 if [ "$registry_relation" = 0 ]; then
+  # Disabling user-dotfiles saves the rest of the selection explicitly.
+  # These targets predate user-skills and cannot read that selection.
+  case "$OLD_VERSION" in
+    0.30.*|0.31.*)
+      configuration_refusal="$STATE_ROOT/rollback-configuration-refusal.log"
+      if operator_yard update --rollback --yes >"$configuration_refusal" 2>&1 ||
+        ! grep -Fq 'yard -Y default profile disable user-skills' "$configuration_refusal" ||
+        [ "$(operator_env readlink "$runtime/current")" != "$CANDIDATE_RELEASE_TARGET" ]; then
+        cat "$configuration_refusal" >&2
+        die 'rollback preflight did not refuse the unsupported user-skills selection'
+      fi
+      operator_yard -Y default profile disable user-skills --yes ||
+        die 'profile disable user-skills failed'
+      ;;
+  esac
   if [ -n "$ROLLBACK_SCENARIO" ]; then
     info "running rollback scenario $ROLLBACK_SCENARIO"
     # shellcheck disable=SC1090
