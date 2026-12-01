@@ -679,9 +679,9 @@ Private observer registration intents have a
 separate 128-file/1 MiB bound and a 100 ms admission-lock deadline; observer
 configurations are capped at 32 transports and 128 correlations per transport.
 Capacity failures produce content-free diagnostics and remain nonfatal to
-agent commands and broker operations. Producers retain a small content-free overflow
-marker outside that quota. The collector consumes it even if the producer never
-writes again. A filesystem that rejects even the marker cannot guarantee a durable loss count; producer
+agent commands and broker operations. Producers reserve small content-free loss
+ledgers outside that quota. The collector consumes them even if the producer never
+writes again. A filesystem that rejects even the markers cannot guarantee a durable loss count; producer
 failure remains nonfatal to the native workload. Inspect `serve --help` and the owning producer constants before
 changing bounds. Export data before pruning it when a longer history is required.
 
@@ -690,9 +690,13 @@ is retryable and never acknowledges an unsaved request. Admission is atomic per
 request; there is no misleading partial-success count. Only a raw OTLP refusal
 for the partition reserve keeps the request's other records, such as
 usage and bindings. Collector failure does not
-make agent commands or broker lifecycle operations wait indefinitely. If the
-bounded local spool fills, collection records a capacity gap where the reserved
-marker can be written. Native bytes the receiver never saw cannot be recovered
+make agent commands or broker lifecycle operations wait indefinitely. When a producer
+can save a reserved marker, the collector reports `producer_spool_capacity` for
+exhausted spool space, `producer_spool_lock_contention` for an exhausted lock wait
+or spool retry budget, and `producer_spool_unavailable` for other producer failures.
+Legacy markers and losses that fall back to the legacy ledger retain the capacity
+label. Counts in the new ledgers while an older collector runs become visible on
+the next upgrade. Native bytes the receiver never saw cannot be recovered
 by the spool, and receiver downtime is not recorded as a gap.
 
 ## Export and replay

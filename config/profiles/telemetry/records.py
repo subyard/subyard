@@ -38,6 +38,19 @@ SEGMENT_BYTES = 256*1024
 MARKER_SLOT = 4096
 SPOOL_VERSION = b'subyard-spool/1'
 LOCK_WAIT = 0.05
+LOSS_LEDGERS = {
+    'producer_spool_capacity': 'spool-loss',
+    'producer_spool_lock_contention': 'spool-loss-lock-contention',
+    'producer_spool_unavailable': 'spool-loss-unavailable',
+}
+
+
+class LockBusy(BlockingIOError):
+    pass
+
+
+class SpoolCapacity(OSError):
+    pass
 
 
 def timestamp(value):
@@ -185,7 +198,7 @@ def lock_until(fd, mode, deadline):
         except BlockingIOError:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise
+                raise LockBusy(errno.EWOULDBLOCK, 'telemetry lock wait exhausted') from None
             time.sleep(min(0.005, remaining))
 
 sync_directory = safefs.sync_dir
@@ -204,8 +217,7 @@ def directory_lock(path, mode, deadline=None):
         os.close(fd)
 
 
-def load_producer_state(directory, binary=None):
-    """Read and validate the same state used by emit, readiness and repair."""
+def read_producer_state(directory):
     directory = Path(directory)
     for path in (directory, directory/'spool'):
         repair_private(path)
@@ -215,13 +227,21 @@ def load_producer_state(directory, binary=None):
     with open_private(directory/'spool-loss') as slot:
         if os.fstat(slot.fileno()).st_size != 2*MARKER_SLOT:
             raise ValueError('invalid telemetry loss slot')
-    producer = read_private(directory/'producer.json')
-    policy = read_private(directory/'spool-policy.json')
-    state = {'producer': producer, 'policy': policy}
+    return {'producer': read_private(directory/'producer.json'),
+            'policy': read_private(directory/'spool-policy.json')}
+
+
+def validate_producer_state(state, binary=None):
+    producer, policy = state['producer'], state['policy']
     if (sanitize_state('producer_state', state, binary) != state
             or producer['origin_id'] != policy['origin_id']):
         raise ValueError('invalid telemetry producer state')
     return {**producer, **policy}
+
+
+def load_producer_state(directory, binary=None):
+    """Read and validate the same state used by emit, readiness and repair."""
+    return validate_producer_state(read_producer_state(directory), binary)
 
 
 class LocalConnection(http.client.HTTPConnection):
@@ -248,7 +268,7 @@ def append_frame(spool, stream, frame, deadline=None, *, run=None):
     for attempt in itertools.count():
         # Always try the uncontended path once. Bound waits and retries.
         if attempt and time.monotonic() >= deadline:
-            return False
+            raise LockBusy(errno.EWOULDBLOCK, 'telemetry spool retry budget exhausted')
         try:
             fd = os.open(target, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
@@ -259,7 +279,7 @@ def append_frame(spool, stream, frame, deadline=None, *, run=None):
                 with os.scandir(directory) as entries:
                     names = [entry.name for entry in itertools.islice(entries, limit)]
                 if len(names) >= limit:
-                    return False
+                    raise SpoolCapacity('telemetry spool segment quota exhausted')
                 sealed = max((name for name in names if re.fullmatch(
                     re.escape(stream)+r'\.[0-9a-f]{32}\.[0-9]{16}\.sealed', name)), default='')
                 generation, number = (sealed.split('.')[1:3] if sealed else (uuid.uuid4().hex, '0'))
@@ -316,58 +336,103 @@ def write_frame(fd, data):
     os.fsync(fd)
 
 
-def note_loss(directory, run):
-    path = directory/'spool-loss'
-    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+def loss_marker(fd, run):
+    slots = []
+    corrupt = False
+    for offset in (0, MARKER_SLOT):
+        raw = os.pread(fd, MARKER_SLOT, offset).rstrip(b'\0')
+        if not raw:
+            continue
+        corrupt = True
+        digest, _, data = raw.partition(b' ')
+        if digest == hashlib.sha256(data).hexdigest().encode():
+            slots.append(json.loads(data))
+    if corrupt and not slots:
+        raise ValueError('invalid telemetry loss checksum')
+    previous = max(slots, key=lambda item: item['revision'], default={'revision': 0, 'count': 0})
+    now_at = timestamp(now())
+    count, revision = previous.get('count', 0), previous['revision']
+    if any(type(n) is not int or not 0 <= n < 2**63-1 for n in (revision, count)):
+        raise ValueError('invalid telemetry loss counters')
+    first = previous['first'] if count else now_at
+    if count and (not re.fullmatch(r'[0-9a-f]{32}', previous['id']) or not first or timestamp(first) != first):
+        raise ValueError('invalid telemetry loss marker')
+    value = dict(revision=revision+1, count=count+1, last=now_at, first=first,
+                 id=previous['id'] if count else uuid.uuid4().hex)
+    if run and (not count or previous.get('run') == run):
+        value['run'] = run
+    return value
+
+
+def write_loss_marker(path, run, *, fallback=False):
+    fd = None
     try:
-        checked_file(fd, 2*MARKER_SLOT)
-        lock_until(fd, fcntl.LOCK_EX, time.monotonic()+LOCK_WAIT)
-        slots = []
-        for offset in (0, MARKER_SLOT):
-            digest, _, data = os.pread(fd, MARKER_SLOT, offset).partition(b' ')
-            data = data.rstrip(b'\0')
-            if digest == hashlib.sha256(data).hexdigest().encode():
-                slots.append(json.loads(data))
-        previous = max(slots, key=lambda item: item['revision'], default={'revision': 0, 'count': 0})
-        now_at = timestamp(now())
-        count = previous.get('count', 0)
-        value = dict(revision=previous['revision']+1, count=count+1, last=now_at,
-                     first=previous.get('first', now_at) if count else now_at,
-                     id=previous.get('id') if count else uuid.uuid4().hex)
-        if run and (not count or previous.get('run') == run):
-            value['run'] = run
-        data = compact_json(sanitize_state('loss_slot', value))
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+            info = checked_file(fd, 2*MARKER_SLOT)
+            if fallback and info.st_size != 2*MARKER_SLOT:
+                raise ValueError('invalid telemetry loss slot size')
+            lock_until(fd, fcntl.LOCK_EX, time.monotonic()+LOCK_WAIT)
+            value = loss_marker(fd, run)
+        except (OSError, ValueError, KeyError, TypeError):
+            if fallback:
+                return False
+            raise
+        # A failed write or sync can leave a readable count in this ledger.
+        data = compact_json(value)
         slot = (hashlib.sha256(data).hexdigest().encode()+b' '+data).ljust(MARKER_SLOT, b'\0')
         if os.pwrite(fd, slot, (value['revision']%2)*MARKER_SLOT) != MARKER_SLOT:
             raise OSError('short loss marker write')
         os.fsync(fd)
+        return True
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
+
+
+def note_loss(directory, run, reason):
+    if run:
+        try:
+            run = sanitize_state('loss_slot', {'revision': 0, 'run': run}).get('run')
+        except ValueError:
+            run = None
+    name = LOSS_LEDGERS[reason]
+    if name != 'spool-loss' and write_loss_marker(directory/name, run, fallback=True):
+        return
+    write_loss_marker(directory/'spool-loss', run)
 
 
 def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, *, broker=False):
     directory = Path(data_dir)
     run = None
     try:
+        state = read_producer_state(directory)
+        settings = validate_producer_state(state)
+        record = dict(schema=SCHEMA, origin_id=settings['origin_id'], source_id=source_id or settings['source_id'],
+                      event_id=event_id or str(uuid.uuid4()), source_version='1', source_time=source_time or now(),
+                      kind=kind, body=body)
+        policy = {field: settings[field] for field in ('attributes', 'span_names', 'event_names')}
+        policy['schema'] = settings['policy_version']
+        record = sanitize_state('record', {'record': record, 'policy': policy})
+        frame = compact_json(record)+b'\n'
         with directory_lock(directory, fcntl.LOCK_SH, time.monotonic()+LOCK_WAIT):
-            settings = load_producer_state(directory)
-            source_time = source_time or now()
-            record = dict(schema=SCHEMA, origin_id=settings['origin_id'], source_id=source_id or settings['source_id'],
-                          event_id=event_id or str(uuid.uuid4()), source_version='1', source_time=source_time,
-                          kind=kind, body=body)
-            policy = {field: settings[field] for field in ('attributes', 'span_names', 'event_names')}
-            policy['schema'] = settings['policy_version']
-            record = sanitize_state('record', {'record': record, 'policy': policy})
+            if read_producer_state(directory) != state:
+                raise ValueError('telemetry producer state changed')
             if not broker:
                 run = record['body'].get('agent_run_id')
             stream = hashlib.sha256(run.encode()).hexdigest()[:32] if run else 'broker'
-            frame = compact_json(record)+b'\n'
-            if len(frame) <= FRAME_BYTES and append_frame(directory/'spool', stream, frame, run=run):
-                return True
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+            if len(frame) > FRAME_BYTES:
+                raise ValueError('telemetry frame too large')
+            return append_frame(directory/'spool', stream, frame, run=run)
+    except LockBusy:
+        reason = 'producer_spool_lock_contention'
+    except OSError as error:
+        reason = ('producer_spool_capacity' if isinstance(error, SpoolCapacity) or error.errno in (errno.ENOSPC, errno.EDQUOT)
+                  else 'producer_spool_unavailable')
+    except (ValueError, KeyError, TypeError):
+        reason = 'producer_spool_unavailable'
     try:
-        note_loss(directory, run)
+        note_loss(directory, run, reason)
     except (OSError, ValueError, KeyError, TypeError):
         print('Telemetry coverage gap could not be saved', file=sys.stderr, flush=True)
     return False

@@ -34,6 +34,12 @@ var (
 	segmentID = regexp.MustCompile(`^(broker|[0-9a-f]{32})\.[0-9a-f]{32}\.[0-9]{16}$`)
 )
 
+var lossLedgers = [...]struct{ name, reason string }{
+	{"spool-loss", "producer_spool_capacity"},
+	{"spool-loss-lock-contention", "producer_spool_lock_contention"},
+	{"spool-loss-unavailable", "producer_spool_unavailable"},
+}
+
 type spoolAdvance struct {
 	id        string
 	old, next int64
@@ -104,19 +110,21 @@ func (s *Store) publishCapturePolicy(ctx context.Context, policy Policy) error {
 	if err = publishState(s.dir, "producer.json", "producer", producer); err != nil {
 		return err
 	}
-	f, err := openSpoolFile(filepath.Join(s.dir, "spool-loss"), os.O_RDWR|os.O_CREATE, 2*markerSlot)
-	if err != nil {
-		return err
-	}
-	info, err := f.Stat()
-	if err == nil && info.Size() != 2*markerSlot {
-		err = unix.Fallocate(int(f.Fd()), 0, 0, 2*markerSlot)
-		if err == nil {
-			err = f.Sync()
+	for _, ledger := range lossLedgers {
+		f, err := openSpoolFile(filepath.Join(s.dir, ledger.name), os.O_RDWR|os.O_CREATE, 2*markerSlot)
+		if err != nil {
+			return err
 		}
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
+		info, err := f.Stat()
+		if err == nil && info.Size() != 2*markerSlot {
+			err = unix.Fallocate(int(f.Fd()), 0, 0, 2*markerSlot)
+			if err == nil {
+				err = f.Sync()
+			}
+		}
+		if err = errors.Join(err, f.Close()); err != nil {
+			return err
+		}
 	}
 	settings := map[string]any{
 		"origin_id": s.origin, "policy_version": PolicyVersion,
@@ -288,9 +296,19 @@ func sealSegment(spool, name string) error {
 
 func (s *Store) drainSpool(ctx context.Context, policy Policy) error {
 	spool := filepath.Join(s.dir, "spool")
-	failed := s.drainLoss(ctx, policy)
-	if errors.Is(failed, unix.EWOULDBLOCK) {
-		failed = nil
+	var failed error
+	allEmpty := true
+	for _, ledger := range lossLedgers {
+		empty, err := s.drainLoss(ctx, policy, ledger.name, ledger.reason)
+		allEmpty = allEmpty && empty
+		if err != nil && !errors.Is(err, unix.EWOULDBLOCK) {
+			failed = errors.Join(failed, err)
+		}
+	}
+	if allEmpty {
+		// Reclaim offsets left by an interruption after clearing a marker.
+		_, failed = s.db.Exec(`DELETE FROM spool_offsets WHERE id LIKE 'loss:%'
+			OR id LIKE 'spool-loss-lock-contention:%' OR id LIKE 'spool-loss-unavailable:%'`)
 	}
 	entries, err := os.ReadDir(spool)
 	if err != nil {
@@ -551,60 +569,67 @@ func readLoss(f *os.File) (lossMarker, error) {
 	return marker, nil
 }
 
-func (s *Store) drainLoss(ctx context.Context, policy Policy) error {
-	f, err := openSpoolFile(filepath.Join(s.dir, "spool-loss"), os.O_RDWR, 2*markerSlot)
+func (s *Store) drainLoss(ctx context.Context, policy Policy, name, reason string) (bool, error) {
+	f, err := openSpoolFile(filepath.Join(s.dir, name), os.O_RDWR, 2*markerSlot)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer f.Close()
 	fd := int(f.Fd())
 	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return err
+		return false, err
 	}
 	marker, err := readLoss(f)
 	if err = errors.Join(err, unix.Flock(fd, unix.LOCK_UN)); err != nil {
-		return err
+		return false, err
 	}
-	id := "loss:" + marker.ID
+	// Older collectors only reclaim loss:% or terminal checkpoints.
+	legacy := name == "spool-loss"
+	prefix := name
+	if legacy {
+		prefix = "loss"
+	}
+	id := prefix + ":" + marker.ID
 	if marker.Count < 0 || (marker.Count > 0 && (!hex32.MatchString(marker.ID) ||
 		(marker.Run != "" && !(valueFilter{}).id(marker.Run)) || canonicalTimestamp(marker.First) == "" || canonicalTimestamp(marker.Last) == "")) {
-		return errInvalidRecord
+		return false, errInvalidRecord
 	}
 	if marker.Count > 0 {
 		old, _, err := s.offset(id)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if marker.Count > old {
-			gap := s.spoolGap(id, marker.Count, marker.Run, "producer_spool_capacity", marker.Count-old, marker.First, marker.Last)
-			if err = s.captureAt(ctx, []Envelope{gap}, policy, &spoolAdvance{id: id, old: old, next: marker.Count, terminal: true}); err != nil {
-				return err
+			gap := s.spoolGap(id, marker.Count, marker.Run, reason, marker.Count-old, marker.First, marker.Last)
+			if err = s.captureAt(ctx, []Envelope{gap}, policy, &spoolAdvance{id: id, old: old, next: marker.Count, terminal: legacy}); err != nil {
+				return false, err
 			}
 		}
 		if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-			return err
+			return false, err
 		}
 		current, err := readLoss(f)
 		if err != nil || current != marker {
-			return err // A new count remains available for the next drain.
+			return false, err // A new count remains available for the next drain.
 		}
 		clean, err := sanitizeState("loss_slot", map[string]any{"revision": marker.Revision + 1})
 		if err != nil {
-			return err
+			return false, err
 		}
 		value, _ := json.Marshal(clean)
 		data := make([]byte, markerSlot)
-		prefix := fmt.Sprintf("%x ", sha256.Sum256(value))
-		copy(data[copy(data, prefix):], value)
+		digest := fmt.Sprintf("%x ", sha256.Sum256(value))
+		copy(data[copy(data, digest):], value)
 		if _, err = f.WriteAt(data, ((marker.Revision+1)%2)*markerSlot); err != nil {
-			return err
+			return false, err
 		}
 		if err = errors.Join(f.Sync(), unix.Flock(fd, unix.LOCK_UN)); err != nil {
-			return err
+			return false, err
 		}
+		_, err = s.db.Exec("DELETE FROM spool_offsets WHERE id=?", id)
+		return false, err
 	}
-	_, err = s.db.Exec("DELETE FROM spool_offsets WHERE id LIKE 'loss:%'")
-	return err
+	return true, nil
 }
 
 func spoolTime() string { return time.Now().UTC().Format(timestampLayout) }

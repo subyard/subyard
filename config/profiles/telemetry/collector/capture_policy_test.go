@@ -1,14 +1,17 @@
 package collector
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/testkit"
 	"go.opentelemetry.io/collector/pdata/plog/plogotlp"
@@ -33,6 +36,111 @@ for row in json.load(sys.stdin):
 	cmd.Stdin = bytes.NewReader(raw)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("producer: %v\n%s", err, output)
+	}
+}
+
+func TestServePublishesWhileProducerSanitizes(t *testing.T) {
+	const producer = `
+import select, sys
+from unittest.mock import patch
+sys.path.insert(0, '..')
+import records
+original = records.sanitize_state
+def pause(family, value, binary=None):
+    if family == sys.argv[2]:
+        print('sanitizing', flush=True)
+        assert select.select([sys.stdin], [], [], 5)[0] and sys.stdin.readline() == 'continue\n'
+    return original(family, value, binary)
+with patch.object(records, 'sanitize_state', pause):
+    admitted = records.emit(sys.argv[1], 'run', {'agent_run_id': 'race-run', 'state': 'starting'})
+assert admitted == (sys.argv[2] == 'producer_state')
+`
+	for _, family := range []string{"producer_state", "record"} {
+		t.Run(family, func(t *testing.T) {
+			s := fixtureStore(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			policy := DefaultPolicy()
+			if err := s.publishCapturePolicy(ctx, policy); err != nil {
+				t.Fatal(err)
+			}
+			cmd := pythonCollectorCommand(t, producer, s.dir, family)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			input, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			output, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				input.Close()
+				if cmd.ProcessState == nil {
+					cmd.Process.Kill()
+					cmd.Wait()
+				}
+			}()
+			if line, err := bufio.NewReader(output).ReadString('\n'); err != nil || line != "sanitizing\n" {
+				t.Fatalf("waiting for sanitizer: %q, %v", line, err)
+			}
+
+			changed := family == "record"
+			if changed {
+				policy.Attributes = []string{"session.id"}
+			}
+			authFile := filepath.Join(testkit.TempDir(t), "auth.token")
+			testkit.WriteFile(t, authFile, []byte(strings.Repeat("a", 32)), 0600)
+			ready, done := make(chan struct{}), make(chan struct{})
+			serveCtx, stop := context.WithCancel(ctx)
+			var serveErr error
+			go func() {
+				defer close(done)
+				serveErr = Serve(serveCtx, s, Options{AuthFile: authFile, Policy: policy, Receiver: func(ctx context.Context, _ *Store, _ Options, _ *localAuth) error {
+					close(ready)
+					<-ctx.Done()
+					return nil
+				}})
+			}()
+			defer func() { stop(); <-done }()
+			select {
+			case <-ready:
+			case <-done:
+				t.Fatalf("first collector start failed while sanitizer was paused: %v", serveErr)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			stop()
+			<-done
+			if serveErr != nil {
+				t.Fatal(serveErr)
+			}
+			if _, err = fmt.Fprintln(input, "continue"); err != nil {
+				t.Fatal(err)
+			}
+			if err = cmd.Wait(); err != nil {
+				t.Fatalf("producer: %v\n%s", err, stderr.String())
+			}
+			if err = s.drainSpool(ctx, policy); err != nil {
+				t.Fatal(err)
+			}
+			var runs, gaps int
+			var reason, run string
+			if err = s.db.QueryRow("SELECT count(*) FROM records WHERE kind='run'").Scan(&runs); err != nil {
+				t.Fatal(err)
+			}
+			if err = s.db.QueryRow(`SELECT count(*), coalesce(max(json_extract(body,'$.reason')),''), coalesce(max(agent_run_id),'') FROM gaps`).Scan(&gaps, &reason, &run); err != nil {
+				t.Fatal(err)
+			}
+			if changed && (runs != 0 || gaps != 1 || reason != "producer_spool_unavailable" || run != "") ||
+				!changed && (runs != 1 || gaps != 0) {
+				t.Fatalf("runs=%d gaps=%d reason=%q binding=%q", runs, gaps, reason, run)
+			}
+		})
 	}
 }
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import concurrent.futures
+import errno
 import fcntl
 import json
 import os
@@ -7,12 +8,20 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import records
 from spool_fixture import prepare, spooled
+
+
+def loss_count(path):
+    marker = path.read_bytes()
+    slots = [json.loads(slot.split(b' ', 1)[1].rstrip(b'\0')) for slot in
+             (marker[:records.MARKER_SLOT], marker[records.MARKER_SLOT:]) if slot.strip(b'\0')]
+    return max(slots, key=lambda slot: slot['revision'])['count']
 
 
 class RecordsTest(unittest.TestCase):
@@ -104,10 +113,8 @@ for index in range(6):
             with records.directory_lock(root/'spool', fcntl.LOCK_EX):
                 self.assertFalse(records.emit(root, 'gap', {}, broker=True))
             self.assertEqual(list((root/'spool').iterdir()), [])
-            marker = (root/'spool-loss').read_bytes()
-            slots = [json.loads(slot.split(b' ', 1)[1].rstrip(b'\0')) for slot in
-                     (marker[:records.MARKER_SLOT], marker[records.MARKER_SLOT:]) if slot.strip(b'\0')]
-            self.assertEqual(max(slots, key=lambda slot: slot['revision'])['count'], 1)
+            self.assertEqual(loss_count(root/'spool-loss-lock-contention'), 1)
+            self.assertEqual((root/'spool-loss').read_bytes(), bytes(2*records.MARKER_SLOT))
             # A longer bounded wait succeeds once the holder releases the lock.
             script = """
 import sys, time
@@ -135,6 +142,78 @@ sys.exit(0 if records.emit(sys.argv[2], 'gap', {}, broker=True) else 1)
             self.assertEqual(child.wait(timeout=30), 0)
             child.stdout.close()
             self.assertEqual(len(list(spooled(root))), 1)
+
+    def test_loss_falls_back_when_reason_ledger_is_unavailable(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root = prepare(Path(directory))
+            ledger = root/'spool-loss-lock-contention'
+            ledger.write_bytes(b'')
+            with records.directory_lock(root, fcntl.LOCK_EX), patch.object(records, 'LOCK_WAIT', 0):
+                self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'wrong-size'}))
+                ledger.unlink()
+                self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'missing'}))
+                target = root/'spool-loss-unavailable'
+                ledger.symlink_to(target)
+                self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'symlink'}))
+                self.assertEqual(target.read_bytes(), bytes(2*records.MARKER_SLOT))
+                ledger.unlink()
+                ledger.write_bytes(b'bad checksum'.ljust(2*records.MARKER_SLOT, b'\0'))
+                ledger.chmod(0o600)
+                self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'corrupt'}))
+                ledger.write_bytes(bytes(2*records.MARKER_SLOT))
+                ledger.chmod(0o400)
+                self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'bad-mode'}))
+                original_open = os.open
+
+                def deny_ledger(path, *args, **kwargs):
+                    if path == ledger:
+                        raise PermissionError(errno.EACCES, 'fixture denies ledger')
+                    return original_open(path, *args, **kwargs)
+
+                with patch.object(os, 'open', deny_ledger):
+                    self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'access-denied'}))
+            self.assertEqual(loss_count(root/'spool-loss'), 6)
+            self.assertTrue(records.emit(root, 'run', {'agent_run_id': 'still-admitted'}))
+
+    def test_loss_run_sanitizer_failure_still_records_gap(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root = prepare(Path(directory))
+            original = records.sanitize_state
+
+            def sanitize(family, value, binary=None):
+                if family == 'loss_slot':
+                    raise ValueError('fixture sanitizer failure')
+                return original(family, value, binary)
+
+            with patch.object(records, 'sanitize_state', sanitize), patch.object(records, 'MAX_RECORDS', 0):
+                self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'must-not-bind', 'state': 'starting'}))
+            marker = (root/'spool-loss').read_bytes()[records.MARKER_SLOT:]
+            value = json.loads(marker.split(b' ', 1)[1].rstrip(b'\0'))
+            self.assertEqual(value['count'], 1)
+            self.assertNotIn('run', value)
+
+    def test_loss_run_sanitization_does_not_hold_ledger_lock(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root = prepare(Path(directory))
+            entered, resume = threading.Event(), threading.Event()
+            original = records.sanitize_state
+            reason = 'producer_spool_unavailable'
+
+            def sanitize(family, value):
+                if family == 'loss_slot' and value.get('run') == 'paused-run':
+                    entered.set()
+                    self.assertTrue(resume.wait(5))
+                return original(family, value)
+
+            with concurrent.futures.ThreadPoolExecutor(1) as pool, patch.object(records, 'sanitize_state', sanitize):
+                paused = pool.submit(records.note_loss, root, 'paused-run', reason)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    records.note_loss(root, 'other-run', reason)
+                finally:
+                    resume.set()
+                paused.result(timeout=5)
+            self.assertEqual(loss_count(root/'spool-loss-unavailable'), 2)
 
     def test_policy_and_path_validation_fail_closed(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:
