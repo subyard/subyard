@@ -103,6 +103,47 @@ func TestRPCStdioSessionRecordsAFailedRequest(t *testing.T) {
 	}
 }
 
+func TestRPCSessionRecordsOversizedResult(t *testing.T) {
+	home := newFixture(t).Root
+	log := audit.RPCErrorLog{Home: home}
+	recorder, closeRecorder := startRPCErrorRecorder(rpc.HandlerFunc(
+		func(ctx context.Context, _ rpc.Call, _ rpc.Emit) (any, error) {
+			noteRPCYard(ctx, domain.Context{YardName: "target"})
+			return strings.Repeat("x", rpc.MaxFrameSize), nil
+		}), log, domain.Context{YardName: "session"}, func(context.Context, domain.Context) {})
+	var input, output bytes.Buffer
+	requests := rpc.NewCodec(nil, &input)
+	for _, request := range []rpc.Request{
+		{Version: rpc.ProtocolVersion, Type: "request", ID: "n", Method: rpc.MethodRpcNegotiate},
+		{Version: rpc.ProtocolVersion, Type: "request", ID: "large", OperationID: "op-large", Method: rpc.MethodSystemPing},
+	} {
+		if err := requests.Write(request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session := rpc.Session{Handler: recorder, Capabilities: rpc.CapabilitiesForSession("workspace"), DrainOnEOF: true}
+	serveErr := session.Serve(context.Background(), &input, &output)
+	closeRecorder()
+	if serveErr != nil {
+		t.Fatal(serveErr)
+	}
+	responses := rpc.NewCodec(&output, nil)
+	if _, err := responses.ReadResponse(); err != nil {
+		t.Fatal(err)
+	}
+	response, err := responses.ReadResponse()
+	if err != nil || response.Error == nil || response.Error.Code != rpc.CodeQueryTooLarge {
+		t.Fatalf("response = %+v err=%v", response, err)
+	}
+	records, err := log.Read(5)
+	if err != nil || len(records) != 1 || records[0].Yard != "target" ||
+		records[0].Request != "large" || records[0].Operation != "op-large" ||
+		records[0].Method != rpc.MethodSystemPing || records[0].Code != string(response.Error.Code) ||
+		records[0].Error != response.Error.Error() || records[0].At.IsZero() {
+		t.Fatalf("records = %+v err=%v", records, err)
+	}
+}
+
 // failingRecorder records through the session admission of a fixture CLI, so
 // its writes wait for the owner barrier like a real session's.
 func failingRecorder(t *testing.T, failure error) (*CLI, string, rpcErrorRecorder, func()) {

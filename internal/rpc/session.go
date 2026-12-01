@@ -36,10 +36,22 @@ type Call struct {
 	OperationID string
 	Method      string
 	Params      json.RawMessage
+
+	onResponseRefusal *func(*Error)
+}
+
+// OnResponseRefusal registers a callback for a result refused at the write
+// boundary. Call it before returning from Handle. The callback runs on the
+// session writer and must not block.
+func (call Call) OnResponseRefusal(report func(*Error)) {
+	if call.onResponseRefusal != nil {
+		*call.onResponseRefusal = report
+	}
 }
 
 // Emit publishes one event on the session-wide ordered stream and returns its
-// monotonic revision. Adapter-local revisions remain in typed event data.
+// monotonic revision. An event over the frame limit returns query_too_large.
+// Adapter-local revisions remain in typed event data.
 type Emit func(event string, data any) (uint64, error)
 
 type orderedEventSequencer struct {
@@ -52,10 +64,14 @@ func (sequencer *orderedEventSequencer) publish(
 ) (uint64, error) {
 	sequencer.mu.Lock()
 	defer sequencer.mu.Unlock()
+	// Reserve the sequence even when an oversized event is refused, so clients can detect the loss.
 	sequencer.next++
 	response.Sequence = sequencer.next
 	response.Revision = sequencer.next
-	return sequencer.next, enqueue(response)
+	if err := enqueue(response); err != nil {
+		return 0, err
+	}
+	return sequencer.next, nil
 }
 
 type Handler interface {
@@ -155,13 +171,21 @@ func (session Session) Serve(ctx context.Context, input io.Reader, output io.Wri
 				// shared handler error or emit a code outside our vocabulary.
 				response.Error = &Error{Code: CodeInternal, Message: response.Error.Message, Data: response.Error.Data}
 			}
-			err := codec.Write(response)
+			var err error
+			if response.eventPayload != nil {
+				err = codec.writePayload(response.eventPayload)
+			} else {
+				err = codec.Write(response)
+			}
 			// Only the codec's pre-write size refusal is safe to replace on this stream.
 			if _, tooLarge := err.(frameSizeError); tooLarge && response.Type == "response" {
 				response.Result = nil
 				response.Error = &Error{
 					Code:    CodeQueryTooLarge,
 					Message: "RPC response exceeds the protocol frame limit",
+				}
+				if response.onResponseRefusal != nil {
+					response.onResponseRefusal(response.Error)
 				}
 				err = codec.Write(response)
 			}
@@ -190,6 +214,15 @@ func (session Session) Serve(ctx context.Context, input io.Reader, output io.Wri
 		return nil
 	}
 	enqueueEvent := func(response Response) error {
+		payload, err := json.Marshal(response)
+		if err != nil {
+			return fmt.Errorf("encode RPC event frame: %w", err)
+		}
+		if len(payload) > MaxFrameSize {
+			return &Error{Code: CodeQueryTooLarge, Message: "RPC event exceeds the protocol frame limit"}
+		}
+		response.eventPayload = payload
+		response.Data = nil
 		if !outgoing.pushEvent(response) {
 			return context.Cause(ctx)
 		}
@@ -315,11 +348,13 @@ func (session Session) Serve(ctx context.Context, input io.Reader, output io.Wri
 					OperationID: operationID,
 					Event:       event, Data: encoded}, enqueueEvent)
 			}
+			var onResponseRefusal func(*Error)
 			result, err := session.Handler.Handle(operationContext, Call{
 				ID: request.ID, OperationID: operationID, Method: request.Method, Params: request.Params,
+				onResponseRefusal: &onResponseRefusal,
 			}, emit)
 			response := Response{Version: ProtocolVersion, Type: "response", ID: request.ID,
-				OperationID: operationID, Result: result}
+				OperationID: operationID, Result: result, onResponseRefusal: onResponseRefusal}
 			if err != nil {
 				response.Result = nil
 				response.Error = FaultOf(operationContext, err)

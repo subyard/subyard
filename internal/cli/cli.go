@@ -4022,7 +4022,7 @@ func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) i
 	}
 	recorder, closeRecorder := startRPCErrorRecorder(handler,
 		audit.RPCErrorLog{Home: home, BeforeWrite: cli.sessionLogAdmission(home)}, session, cli.hostErrorsPublisher())
-	// Runs after Serve has returned, so no handler sends a record any more.
+	// Runs after Serve has joined the handlers and session writer.
 	defer closeRecorder()
 	served := rpc.Session{Handler: recorder,
 		EngineVersion: Version, Capabilities: rpc.CapabilitiesForSession("workspace"), DrainOnEOF: true}
@@ -4147,12 +4147,25 @@ func (recorder rpcErrorRecorder) Handle(ctx context.Context, call rpc.Call, emit
 	target := &rpcRecordTarget{yard: recorder.session}
 	result, err := recorder.handler.Handle(context.WithValue(ctx, rpcRecordTargetKey{}, target), call, emit)
 	yard := target.get()
-	var record *audit.RPCError
+	if err == nil {
+		call.OnResponseRefusal(func(fault *rpc.Error) {
+			recorder.recordOutcome(call, yard, fault.Code, fault.Error())
+		})
+	}
+	var code rpc.ErrorCode
+	var message string
 	if err != nil {
-		if fault := rpc.FaultOf(ctx, err); fault.Code != rpc.CodeCancelled {
-			record = &audit.RPCError{At: time.Now(), Yard: yard.YardName, Request: call.ID, Operation: call.OperationID,
-				Method: call.Method, Code: string(fault.Code), Error: err.Error()}
-		}
+		code, message = rpc.FaultOf(ctx, err).Code, err.Error()
+	}
+	recorder.recordOutcome(call, yard, code, message)
+	return result, err
+}
+
+func (recorder rpcErrorRecorder) recordOutcome(call rpc.Call, yard domain.Context, code rpc.ErrorCode, message string) {
+	var record *audit.RPCError
+	if code != "" && code != rpc.CodeCancelled {
+		record = &audit.RPCError{At: time.Now(), Yard: yard.YardName, Request: call.ID, Operation: call.OperationID,
+			Method: call.Method, Code: string(code), Error: message}
 	}
 	// An executed operation may have changed the setup or update history.
 	if record != nil || call.Method == rpc.MethodOperationExecute {
@@ -4161,7 +4174,6 @@ func (recorder rpcErrorRecorder) Handle(ctx context.Context, call rpc.Call, emit
 		default:
 		}
 	}
-	return result, err
 }
 
 type rpcHandler struct {

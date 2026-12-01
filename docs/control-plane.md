@@ -303,6 +303,10 @@ events carry protocol version, request/operation ID and typed errors. A `cancel`
 active operation ID. The bounded writer queue never drops responses; events that outrun the
 client are coalesced into an observable sequence gap, and a client that reads nothing for the
 write stall timeout has its operations cancelled.
+An oversized response becomes `query_too_large` and the session stays open, with the RPC error
+log recording the refusal for an oversized result or retaining the original handler error.
+The `emit` function refuses an oversized event with `query_too_large`, and the skipped sequence
+number signals the loss to the client.
 Negotiation also returns the engine build version, supported protocol range and capabilities so a
 rolling controller/owner-host mismatch is explicit. Calls may carry an RFC 3339 deadline; expiry and
 explicit cancellation produce different typed errors.
