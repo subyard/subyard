@@ -67,11 +67,14 @@ def configs(data_dir, kind):
     return selected
 
 
-def wait_for_records(data, identities, timeout=15):
+def wait_for_records(data, identities, timeout=15, *, process=None):
     deadline = time.monotonic()+timeout
     with contextlib.closing(sqlite3.connect((data/'telemetry.sqlite').as_uri()+'?mode=ro', uri=True, timeout=2)) as db:
         db.execute('PRAGMA query_only=ON')
         while identities:
+            if process is not None:
+                exit_code = process.poll()
+                require(exit_code is None, f'collector exited before committing spooled evidence (exit code {exit_code})')
             identities = {(origin, event) for origin, event in identities if not db.execute(
                 "SELECT 1 FROM records WHERE origin_id=? AND event_id=? AND encoding='json'",
                 (origin, event)).fetchone()}
