@@ -476,6 +476,14 @@ class Resources(unittest.TestCase):
                 time.sleep(0.02)
             self.assertIsNone(process.poll())
             self.assertTrue((data / 'control.sock').exists())
+
+            def wait_for_spool():
+                # A previous emit may still be open while the collector seals it.
+                deadline = time.monotonic() + 10
+                while any((data/'spool').glob('*.open')):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.05)
+
             config = dict(self.config, owner_id='a' * 64)
             config['associations'] = {'broker-run': dict(agent_run_id='agent-run', start_time='2026-10-24T00:00:05Z',
                                       slot_id='slot-001', resource_generation=2, lease_epoch=3)}
@@ -549,6 +557,7 @@ class Resources(unittest.TestCase):
             source_root = records.private_directory(data/'sources')
             source_path = self.seed_reader(data, request['transport'], owner_id='a'*64, source_id='late-source', cursor=EVENT)
             late_run = '01234567-0123-4123-8123-0123456789ab'
+            wait_for_spool()
             self.assertTrue(records.emit(data,'run',dict(agent_run_id=late_run,state='starting')))
             late = dict(slot_id='slot-002',resource_generation=4,lease_epoch=5,state='draining',acquired_at=NOW,
                 context=dict(run='late-correlation'),environment=dict(vm_count=1,cpu_per_vm=2,memory_per_vm='1GiB'))
@@ -586,6 +595,7 @@ class Resources(unittest.TestCase):
             # declared grant generation disagrees with the real native event.
             wrong_request = self.held('wrong-correlation',6)
             wrong_request.update(slot_id='slot-003',lease_epoch='7')
+            wait_for_spool()
             self.assertTrue(records.emit(data,'run',dict(agent_run_id='wrong-generation',state='starting')))
             self.assertTrue(correlation.register(data,'wrong-generation',wrong_request))
             wrong_allocation = dict(late,slot_id='slot-003',resource_generation=5,lease_epoch=7,

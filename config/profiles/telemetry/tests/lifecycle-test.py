@@ -568,9 +568,18 @@ assert launcher.launch(args) == 0
                 (producer, 'invalid', {**original_producer, 'origin_id': '1'*32}, None),
                 (producer, 'invalid', {}, 0o600),
             )
+
+            def wait_for_collector():
+                # Restarting is asynchronous; let policy publication and sealing finish.
+                deadline = time.monotonic()+10
+                while not (data/'control.sock').exists() or any((data/'spool').glob('*.open')):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.05)
+
             with patch.object(guest, 'systemctl', side_effect=systemctl), patch.object(guest.native, 'reconcile', return_value=True), \
                  patch.dict(os.environ, SUBYARD_TELEMETRY_COLLECTOR=str(runtime.library/'subyard-telemetry')):
                 self.assertEqual(runtime.observe()['state'], 'current')
+                wait_for_collector()
                 runtime.as_developer(lambda: self.assertTrue(records.emit(data, 'gap', {}, event_id='ready-before-repair')))
                 for snapshot, status, value, mode in cases:
                     with self.subTest(file=snapshot.name, value=value, mode=mode):
@@ -587,6 +596,7 @@ assert launcher.launch(args) == 0
                         runtime.as_developer(lambda: self.assertFalse(records.emit(data, 'gap', {})))
                         runtime.apply()
                         self.assertEqual(runtime.observe()['state'], 'current')
+                        wait_for_collector()
                         runtime.as_developer(lambda: self.assertTrue(records.emit(data, 'gap', {})))
                         self.assertEqual(json.loads(producer.read_bytes()), original_producer)
             self.assertEqual(database.stat().st_ino, active_inode)
