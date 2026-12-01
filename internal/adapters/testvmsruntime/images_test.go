@@ -57,6 +57,60 @@ func TestBuilderProjectOwnershipCannotBeAdopted(t *testing.T) {
 	}
 }
 
+func TestBuilderGuestLogRetryStops(t *testing.T) {
+	for _, mode := range []string{"budget-exhausted", "budget-already-expired", "cancelled", "stopped"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := fixtureConfig(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			now := time.Now()
+			failure := &readinessFailure{VM: cfg.vm(1), Budget: 30 * time.Second, StartedAt: now.Add(-29 * time.Second)}
+			if mode == "budget-already-expired" {
+				failure.StartedAt = now.Add(-31 * time.Second)
+			}
+			probes, sleeps := 0, 0
+			runner := &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
+				switch args[0] {
+				case "exec":
+					probes++
+					return nil, nil, &CommandError{Name: "incus", ExitCode: 1, Message: "VM agent isn't currently running"}
+				case "list":
+					state := "RUNNING"
+					if mode == "stopped" {
+						state = "STOPPED"
+					}
+					return []byte(failure.VM + "," + state), nil, nil
+				default:
+					t.Fatalf("unexpected probe: %v", args)
+					return nil, nil, nil
+				}
+			}}
+			rt := &Runtime{Config: cfg, Runner: runner, Now: func() time.Time { return now },
+				Sleep: func(retryCtx context.Context, _ time.Duration) error {
+					sleeps++
+					deadline, ok := retryCtx.Deadline()
+					if !ok || time.Until(deadline) > time.Second {
+						t.Fatalf("retry exceeds remaining boot budget: %v", deadline)
+					}
+					if mode == "cancelled" {
+						cancel()
+					}
+					<-retryCtx.Done()
+					return retryCtx.Err()
+				}}
+			diagnostics := map[string]string{}
+			rt.captureBuilderGuestLogs(ctx, failure, false, diagnostics)
+			wantSleeps := 1
+			if mode == "stopped" || mode == "budget-already-expired" {
+				wantSleeps = 0
+			}
+			if probes != 1 || sleeps != wantSleeps || !strings.Contains(diagnostics["builder_guest_log_status"], "exit_code=1") {
+				t.Fatalf("guest log probes=%d sleeps=%d, diagnostics=%v", probes, sleeps, diagnostics)
+			}
+		})
+	}
+}
+
 func TestBuilderCleanupRequiresPhysicalProofAndRecoversUncommittedImages(t *testing.T) {
 	for _, failure := range []string{"", "other_task", "finished_publish", "marker", "publish", "operations", "stop", "delete", "reference", "evidence", "evidence_write", "evidence_foreign", "evidence_receipt"} {
 		t.Run(failure, func(t *testing.T) {

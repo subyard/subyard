@@ -436,9 +436,7 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 			buildErr = errors.Join(buildErr, fmt.Errorf("persist pending builder evidence: %w", err))
 			return
 		}
-		captureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		if err := rt.captureBuilderFailure(captureCtx, registry, buildErr); err != nil {
+		if err := rt.captureBuilderFailure(ctx, registry, buildErr); err != nil {
 			buildErr = errors.Join(buildErr, err)
 		}
 	}()
@@ -452,6 +450,13 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 		return result, errors.New("builder instance exists without current staging verification")
 	}
 	const cloud = `#cloud-config
+bootcmd:
+  - |
+    set -eu
+    systemctl mask --now apt-daily.timer apt-daily-upgrade.timer
+    if [ "$(systemctl show -p LoadState --value unattended-upgrades.service)" != not-found ]; then
+      systemctl mask --now unattended-upgrades.service
+    fi
 users:
   - name: dev
     groups: [sudo]
@@ -765,7 +770,7 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 			if len(names) != 1 {
 				return errors.New("failed builder evidence target ambiguous")
 			}
-			if err := rt.saveBuilderIncident(ctx, builder, registry, false, nil); err != nil {
+			if err := rt.saveBuilderIncident(ctx, ctx, builder, registry, false, nil); err != nil {
 				return err
 			}
 		}
@@ -795,7 +800,7 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		if !instanceAbsent {
 			return errors.New("failed builder evidence unavailable before cleanup")
 		}
-		if err := rt.saveBuilderIncident(ctx, builder, registry, true, nil); err != nil {
+		if err := rt.saveBuilderIncident(ctx, ctx, builder, registry, true, nil); err != nil {
 			return err
 		}
 	}
@@ -1084,31 +1089,33 @@ func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageReg
 	if err != nil {
 		return err
 	}
-	if err := builder.requireProjectMarker(ctx); err != nil {
+	captureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := builder.requireProjectMarker(captureCtx); err != nil {
 		return err
 	}
-	owner, err := builder.incus(ctx, "project", "get", build.Project, "user.subyard.base_owner")
+	owner, err := builder.incus(captureCtx, "project", "get", build.Project, "user.subyard.base_owner")
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(owner) != registry.Owner {
 		return errors.New("foreign builder project")
 	}
-	names, err := builder.projectInstances(ctx)
+	names, err := builder.projectInstances(captureCtx)
 	if err != nil {
 		return err
 	}
 	if len(names) != 1 {
 		return errors.New("failed builder evidence target missing")
 	}
-	if err := verifyBuilderInstances(ctx, builder, registry, names); err != nil {
+	if err := verifyBuilderInstances(captureCtx, builder, registry, names); err != nil {
 		return err
 	}
-	return rt.saveBuilderIncident(ctx, builder, registry, false, buildErr)
+	return rt.saveBuilderIncident(ctx, captureCtx, builder, registry, false, buildErr)
 }
 
 // A manual refresh has no slot incident to carry live build evidence.
-func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, registry *ImageRegistry, instanceAbsent bool, buildErr error) error {
+func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *Runtime, registry *ImageRegistry, instanceAbsent bool, buildErr error) error {
 	build := registry.Build
 	if build.Failure.Project != build.Project || build.Failure.VM != builder.Config.vm(1) || !brokerSlotID.MatchString(build.IncidentSlot.SlotID) {
 		return errors.New("invalid failed builder evidence identity")
@@ -1123,9 +1130,10 @@ func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, re
 	errors.As(buildErr, &events)
 	diagnostics := map[string]string{"builder_inventory": "verified_absent"}
 	if !instanceAbsent {
-		diagnostics = builder.recoveryDiagnostics(ctx, build.Failure.VM)
-		guestReset := events != nil && strings.Contains(events.records, "Instance stopped reason=guest-reset target=reboot")
-		diagnostics["builder_guest_logs"] = builder.builderGuestLogs(ctx, build.Failure.VM, guestReset)
+		diagnostics = builder.recoveryDiagnostics(nativeCtx, build.Failure.VM)
+		retry := (events != nil && strings.Contains(events.records, "Instance stopped reason=guest-reset target=reboot")) ||
+			builderGuestExecLost(buildErr)
+		builder.captureBuilderGuestLogs(ctx, build.Failure, retry, diagnostics)
 	}
 	var install *guestToolchainError
 	if errors.As(buildErr, &install) {
@@ -1156,39 +1164,74 @@ func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, re
 	return nil
 }
 
-func (rt *Runtime) builderGuestLogs(ctx context.Context, vm string, guestReset bool) string {
-	// Incus can still be restarting the VM when a guest reset ends the failing exec.
-	// Native evidence is already collected. Allow the usual boot budget for guest logs.
-	if guestReset {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), rt.Config.BootTimeout)
-		defer cancel()
-	}
-	const script = `section() {
-  printf '\n--- %s ---\n' "$*"
-  { timeout -k 0.2 1 "$@" || printf '\n[exit %s]\n' "$?"; } 2>&1 | tail -c 8192
+func builderGuestExecLost(err error) bool {
+	var native *CommandError
+	return errors.As(err, &native) && (native.ExitCode == 255 ||
+		strings.Contains(native.Message, "VM agent isn't currently running"))
 }
-section journalctl -b -1 -n 100 --no-pager
-section journalctl -b 0 -n 100 --no-pager
-section tail -n 80 /var/log/apt/term.log
-section tail -n 40 /var/log/apt/history.log
-section cloud-init status --long
-section tail -n 80 /var/log/cloud-init.log
-section last -x -n 30`
+
+func (rt *Runtime) captureBuilderGuestLogs(ctx context.Context, failure *readinessFailure, retry bool, diagnostics map[string]string) {
+	// Each NUL-delimited section fits the hosted incident exporter's field cap.
+	const script = `section() {
+  printf '\000'
+  "$@" 2>&1 | tail -c 3072
+}
+probe() {
+  timeout -k 0.2 3 "$@" || printf '\n[exit %s]\n' "$?"
+}
+section probe journalctl -b -1 -n 100 --no-pager
+section probe journalctl -b 0 -n 100 --no-pager
+section probe tail -n 80 /var/log/apt/term.log
+section probe tail -n 40 /var/log/apt/history.log
+cloud() {
+  probe tail -n 80 /var/log/cloud-init.log
+  probe cloud-init status --long
+}
+section cloud
+section probe last -x -n 30`
+	fields := [...]string{"builder_previous_boot_journal", "builder_current_boot_journal", "builder_apt_term",
+		"builder_apt_history", "builder_cloud_init", "builder_last"}
+	now := time.Now
+	if rt.Now != nil {
+		now = rt.Now
+	}
+	remaining := failure.StartedAt.Add(failure.Budget).Sub(now())
+	retryCtx, cancelRetry := context.WithTimeout(ctx, remaining)
+	defer cancelRetry()
+	probeParent := ctx
+	// An expired validation can still get one best-effort snapshot. Polling is
+	// restricted to the remaining validation budget and the caller's lifetime.
+	if remaining > 0 {
+		probeParent = retryCtx
+	}
 	sleep := rt.Sleep
 	if sleep == nil {
 		sleep = sleepContext
 	}
-	for {
-		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		logs, err := rt.guest(probeCtx, vm, nil, "sh", "-c", script)
+	diagnostics["builder_guest_log_status"] = "unavailable: " + readinessProbeMetadata(ctx.Err())
+	for probeParent.Err() == nil {
+		probeCtx, cancel := context.WithTimeout(probeParent, 25*time.Second)
+		logs, err := rt.guest(probeCtx, failure.VM, nil, "sh", "-c", script)
 		cancel()
-		if err == nil {
-			return logs
+		sections := strings.SplitN(logs, "\x00", len(fields)+2)
+		for i, value := range sections[1:min(len(sections), len(fields)+1)] {
+			diagnostics[fields[i]] = value
 		}
-		if !guestReset || sleep(ctx, 2*time.Second) != nil {
-			return "unavailable: " + readinessProbeMetadata(err) + "\n" + logs
+		if err == nil && len(sections) == len(fields)+1 {
+			delete(diagnostics, "builder_guest_log_status")
+			return
 		}
+		diagnostics["builder_guest_log_status"] = "unavailable: " + readinessProbeMetadata(err)
+		if err == nil || retryCtx.Err() != nil || (!retry && !builderGuestExecLost(err)) {
+			break
+		}
+		stateCtx, cancelState := context.WithTimeout(retryCtx, time.Second)
+		state, stateErr := instanceColumn(stateCtx, rt.incus, rt.Config.Project, failure.VM, "s")
+		cancelState()
+		if stateErr != nil || strings.TrimSpace(state) != "RUNNING" || sleep(retryCtx, 2*time.Second) != nil {
+			break
+		}
+		probeParent = retryCtx
 	}
 }
 

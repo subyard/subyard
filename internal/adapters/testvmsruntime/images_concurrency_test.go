@@ -196,7 +196,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				if validationFault == "toolchain-reset" && guestLogAttempts == 1 {
 					return nil, nil, errors.New("agent reconnecting")
 				}
-				return []byte("previous boot journal"), nil, nil
+				return []byte("\x00previous boot journal\x00current journal\x00apt term\x00apt history\x00cloud-init\x00last"), nil, nil
 			}
 			if validationFault == "toolchain-reset" {
 				switch {
@@ -278,9 +278,6 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	var runtimes []eventRuntime
 	newRuntime := func() *Runtime {
 		runner := &streamingRunner{fakeRunner: &fakeRunner{contextHandler: handler}, output: builderStopEvents}
-		if validationFault == "toolchain-reset" {
-			runner.output = builderLogRecord("16:00:12.75", "Instance stopped", `,"reason":"guest-reset","target":"reboot"`)
-		}
 		stdout := &strings.Builder{}
 		runtimesMu.Lock()
 		runtimes = append(runtimes, eventRuntime{runner, stdout})
@@ -431,11 +428,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				}
 			}
 			var events *vmEventsError
-			wantEvents := builderStopRecords
-			if phase == "toolchain-reset" {
-				wantEvents = "16:00:12.750 debug Instance stopped reason=guest-reset target=reboot"
-			}
-			if !errors.As(refreshErr, &events) || events.records != wantEvents {
+			if !errors.As(refreshErr, &events) || events.records != builderStopRecords {
 				t.Fatalf("failed build lost its event records: %v", refreshErr)
 			}
 			if phase != "registry-write" {
@@ -452,7 +445,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 					t.Fatalf("builder incident absent from export: %v", err)
 				}
 				diagnostics := captured.Incidents[index].Diagnostics
-				if diagnostics[builderEventsSection] != wantEvents || diagnostics["builder_guest_logs"] != "previous boot journal" {
+				if diagnostics[builderEventsSection] != builderStopRecords ||
+					diagnostics["builder_previous_boot_journal"] != "previous boot journal" || diagnostics["builder_apt_term"] != "apt term" {
 					t.Fatal("builder incident lost the event records or guest logs")
 				}
 				if phase == "toolchain-reset" {
@@ -465,8 +459,15 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			if phase == "registry-write" && !errors.Is(refreshErr, syscall.ENOTDIR) {
 				t.Fatalf("actual registry write failure missing: %v", refreshErr)
 			}
-			if phase != "toolchain-reset" {
-				<-building
+			select {
+			case <-building:
+				if phase == "toolchain-reset" {
+					t.Fatal("builder ran the recipe after the toolchain failed")
+				}
+			default:
+				if phase != "toolchain-reset" {
+					t.Fatal("builder did not reach recipe execution")
+				}
 			}
 			if phase == "registry-write" {
 				archived, err := os.ReadFile(filepath.Join(cfg.StateDir+".saved", "images.json"))
