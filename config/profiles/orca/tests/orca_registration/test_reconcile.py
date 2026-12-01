@@ -43,6 +43,18 @@ class ReconcileTests(unittest.TestCase):
     def sidecar(self):
         return json.loads((self.state / "subyard-registration.json").read_text())
 
+    def test_approved_registration_survives_unrelated_group_rename(self):
+        self.assertTrue(self.run_sync()["ready"])
+        unrelated = {"id": "unrelated", "name": "Personal"}
+        self.rpc.groups.append(unrelated)
+        self.host_name = "renamed-host"
+        approved = self.run_sync(apply=False)
+        unrelated["name"] = "Personal projects"
+        with mock.patch.dict(os.environ, {"SUBYARD_ORCA_REGISTRATION_SCOPE": approved["catalogDigest"]}):
+            applied = self.run_sync()
+        self.assertTrue(applied["ready"], applied["errors"])
+        self.assertEqual(applied["scopeDigest"], approved["scopeDigest"])
+
     def test_exact_scope_rejects_new_root_before_registration_writes(self):
         approved = self.run_sync(apply=False)["catalogDigest"]
         init_git(self.root / "new-root")
@@ -232,6 +244,32 @@ class ReconcileTests(unittest.TestCase):
         self.assertIn(new_record, self.rpc.repos)
         self.assertFalse(any(method == "repo.rm" and params["repo"] == "id:newly-appeared"
                              for method, params in self.rpc.calls))
+
+    def test_exact_scope_does_not_prune_checkout_lost_after_first_write(self):
+        for drift in ("retargeted record", "directory removed"):
+            with self.subTest(drift=drift):
+                self.setUp()
+                self.assertTrue(self.run_sync()["ready"])
+                self.host_name = "renamed-host"
+                existing = self.root / "existing"
+                existing.mkdir()
+                record = {"id": "not-approved", "path": str(existing), "kind": "git",
+                          "projectGroupId": self.rpc.groups[0]["id"]}
+                self.rpc.repos.append(record)
+                approved = self.run_sync(apply=False)["catalogDigest"]
+
+                def lose_checkout(method, _):
+                    if method == "projectGroup.update":
+                        if drift == "retargeted record":
+                            record["path"] = str(self.root / "missing-new")
+                        else:
+                            existing.rmdir()
+
+                self.rpc.after = lose_checkout
+                with mock.patch.dict(os.environ, {"SUBYARD_ORCA_REGISTRATION_SCOPE": approved}):
+                    applied = self.run_sync()
+                self.assertIn("plan_stale: unapproved Orca cleanup repository", applied["errors"])
+                self.assertIn(record, self.rpc.repos)
 
     def test_known_root_disappearing_during_binding_observation_fails_before_writes(self):
         scan = self.discover(self.workspaces, recursive=False)

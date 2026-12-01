@@ -20,9 +20,10 @@ def read_only_commands(package, *, project="subyard", instance="yard", user="dev
     assert removed[:13] == ['exec', instance, '--project', project, '--env',
                             'DEV_USER='+user, '--env', 'GITHUB_GIT_MODE=off', '--', 'bash', '-euo', 'pipefail', '-c']
     assert removed[14:] == ['subyard', '--check-removed']
+    probe_args = [user, 'off'] if 'runuser' in probe else [user]
     return [(prefix + ['getent', 'passwd', user], f'{user}:x:1000:1000::/home/{user}:/bin/bash\n'),
             (removed, ''),
-            (prefix + ['sh', '-c', probe, 'subyard', user], ''),
+            (prefix + ['sh', '-c', probe, 'subyard', *probe_args], ''),
             (prefix + ['timeout', '--kill-after=1', '2', 'runuser', '-u', user, '--',
                        '/usr/local/bin/subyard-github', 'status', '--runtime'], '', 127)]
 

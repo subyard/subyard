@@ -926,7 +926,11 @@ def _cleanup_records(scan, state, groups, repos):
     return records
 
 
-def _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_ids=None):
+def _cleanup_target(repo):
+    return repo["id"], repo["path"], repo.get("projectGroupId") or ""
+
+
+def _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_targets=None):
     # Missing project roots may be temporarily unmounted. A known checkout
     # losing Git metadata is retained without blocking independent missing paths.
     if report["errors"]:
@@ -987,7 +991,7 @@ def _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_id
     for project_id, entry, repo, reason in candidates:
         if reason or project_id in rootless or not verify_missing(scan, repo["path"]):
             continue
-        if approved_ids is not None and repo["id"] not in approved_ids[0]:
+        if approved_targets is not None and _cleanup_target(repo) not in approved_targets[0]:
             raise RpcError("plan_stale: unapproved Orca cleanup repository")
         if time.monotonic() >= state.deadline:
             raise RpcError("Orca registration time budget exhausted")
@@ -1110,7 +1114,7 @@ def _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_id
         if group is not None and not _local(group):
             continue
         if group is not None:
-            if approved_ids is not None and group_id not in approved_ids[1]:
+            if approved_targets is not None and group_id not in approved_targets[1]:
                 raise RpcError("plan_stale: unapproved Orca cleanup group")
             proof_runtime = rpc.runtime_id
 
@@ -1179,11 +1183,44 @@ def reconcile(scan, rpc, state_dir, apply=True, deadline=None, host_name="", kno
                     "externalWorktreeVisibility")
             repos = _records(rpc, "repo.list", "repos")
             groups = _records(rpc, "projectGroup.list", "groups")
+            entries = state.data["projects"]
+            active = {project.project_id for project in scan.projects}
+            project_roots = {project.root for project in scan.projects} | {entry["root"] for entry in entries.values()}
+            group_ids, cleanup_groups = set(), set()
+            for project_id, entry in entries.items():
+                mapped = {entry.get("group_id")} - {None}
+                if entry.get("pending_group"):
+                    mapped.update(group["id"] for group in
+                                  _pending_groups(groups, entry["pending_group"], entry["root"]))
+                group_ids.update(mapped)
+                if project_id not in active and verify_missing(scan, entry["root"]):
+                    cleanup_groups.update(mapped)
+            repo_ids = {repo_id for entry in entries.values() for repo_id in entry.get("confirmed_repos", {}).values()}
+            desired_paths = {root.path for project in scan.projects for root in project.roots}
+            paths = desired_paths | {path for entry in entries.values() for path in entry.get("pending_repos", {})}
+            scoped_repos = [repo for repo in repos
+                            if repo["id"] in repo_ids or repo["path"] in paths
+                            or any(repo["path"] == root or repo["path"].startswith(root + "/")
+                                   for root in project_roots)]
+            scoped_groups = [group for group in groups if group["id"] in group_ids]
+            # Outside records can block retirement of a managed group. Bind
+            # their attachment without pulling in unrelated editable fields.
+            attachments = sorted((kind, record["id"], record[key])
+                                 for kind, records, key in (("repo", repos, "projectGroupId"),
+                                                            ("group", groups, "parentGroupId"))
+                                 for record in records if record.get(key) in cleanup_groups)
+            # A catalog identity alone cannot approve cleanup of a checkout
+            # that goes missing while registration is in progress.
+            cleanup_repos = {_cleanup_target(repo) for repo in scoped_repos
+                             if _local(repo) and repo["path"] not in desired_paths and verify_missing(scan, repo["path"])}
+            cleanup_groups.intersection_update(group["id"] for group in scoped_groups if _local(group))
             safe_records = lambda records: sorted(
                 [{key: record[key] for key in keys if key in record} for record in records],
                 key=lambda record: record["id"])
-            catalog = {"scope": scope, "repos": safe_records(repos),
-                       "groups": safe_records(groups), "registration": state.data,
+            catalog = {"scope": scope, "repos": safe_records(scoped_repos),
+                       "groups": safe_records(scoped_groups), "attachments": attachments, "registration": state.data,
+                       "admissionFull": _admission_full(state, rpc, repos),
+                       "cleanup": [sorted(cleanup_repos), sorted(cleanup_groups)],
                        "rootMetadata": [{"path": root.path, "metadata": _root_metadata(root, deadline)}
                                         for project in sorted(scan.projects, key=lambda project: project.project_id)
                                         for root in sorted(project.roots, key=lambda root: root.path)]}
@@ -1191,12 +1228,11 @@ def reconcile(scan, rpc, state_dir, apply=True, deadline=None, host_name="", kno
                                              separators=(",", ":")).encode()).hexdigest()
             report["catalogDigest"] = catalog_digest
             expected_scope = os.environ.get("SUBYARD_ORCA_REGISTRATION_SCOPE", "")
-            approved_ids = None
+            approved_targets = None
             if expected_scope:
                 if expected_scope != "conditional" and expected_scope != catalog_digest:
                     raise RpcError("plan_stale: Orca verified project-root scope changed")
-                approved_ids = ({record["id"] for record in repos},
-                                {record["id"] for record in groups})
+                approved_targets = (cleanup_repos, cleanup_groups)
             if apply:
                 for project in scan.projects:
                     if not project.roots:
@@ -1243,7 +1279,7 @@ def reconcile(scan, rpc, state_dir, apply=True, deadline=None, host_name="", kno
                         except RpcError as error:
                             report["errors"].append(root.path + ": " + str(error))
                 try:
-                    _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_ids)
+                    _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_targets)
                 except RpcError as error:
                     report["errors"].append(str(error))
             rpc.refresh()

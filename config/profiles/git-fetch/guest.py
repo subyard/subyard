@@ -359,16 +359,18 @@ class Runtime:
             try:
                 info = path.lstat()
                 facts[str(path)] = [info.st_dev, info.st_ino, info.st_uid, info.st_gid,
-                                    info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+                                    info.st_mode]
                 if path != self.state:
-                    facts[str(path)].append(hashlib.sha256(path.read_bytes()).hexdigest())
+                    facts[str(path)].extend([info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+                                             hashlib.sha256(path.read_bytes()).hexdigest()])
             except FileNotFoundError:
                 facts[str(path)] = None
-        # check() validates the effective security envelope. Only public manager
-        # readiness enters the CAS; never export or hash arbitrary environment.
+        # check() validates the effective security envelope. The oneshot
+        # can run between observations; apply quiesces it before publication.
         facts['manager'] = {unit: {key: fields.get(key, '') for key in
-                            ('ActiveState', 'UnitFileState', 'LoadState', 'NeedDaemonReload')}
+                            ('UnitFileState', 'LoadState', 'NeedDaemonReload')}
                             for unit, fields in details.items()}
+        facts['manager'][TIMER]['ActiveState'] = details[TIMER].get('ActiveState', '')
         result = {'state': 'current' if ready else 'stale',
                   'actual': desired if ready else digest(facts), 'desired': desired}
         if not ready:

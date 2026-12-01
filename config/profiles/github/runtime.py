@@ -137,6 +137,7 @@ def observe():
     boot_link = unit.parent/'default.target.wants'/unit.name
     paths = [state, state/f'{yard}.json', state/f'{yard}-engine', unit.parent, unit, boot_link]
     facts = {'selected': selected}
+    reason = None
     environment = dict(os.environ, SUBYARD_PROFILE_SELECTED='1' if selected else '0')
     try:
         result = subprocess.run([str(SOURCE/'owner.sh'), '--check'], env=environment,
@@ -144,9 +145,11 @@ def observe():
         ready = result.returncode == 0
         facts['check_status'] = result.returncode
         if not ready:
-            for reason in CHECK_REASONS:
-                if result.stderr == f'subyard-profile-readiness-v1 {reason}\n'.encode():
-                    facts['check_reason'] = reason
+            for candidate in CHECK_REASONS:
+                if result.stderr == f'subyard-profile-readiness-v1 {candidate}\n'.encode():
+                    reason = candidate
+                    if reason not in ('unit-inactive', 'transport-unavailable'):
+                        facts['check_reason'] = reason
                     break
     except subprocess.TimeoutExpired:
         facts['check_timeout'] = True
@@ -159,24 +162,36 @@ def observe():
     facts['paths'] = {str(path): metadata(path) for path in paths}
     facts['ready'] = ready
     guest = ['incus', 'exec', os.environ['YARD_INSTANCE_NAME'], '--project', os.environ['INCUS_PROJECT'], '--']
-    probe = "getent passwd \"$1\" >/dev/null || exit 2; for path in /usr/local/libexec/subyard/github-client /usr/local/bin/subyard-github /usr/local/bin/git-remote-subyard-github; do if [ -e \"$path\" ] || [ -L \"$path\" ]; then stat -c '%F|%a|%u|%g|%i|%s|%Y|%Z' \"$path\" 2>/dev/null && sha256sum \"$path\" 2>/dev/null || exit 2; fi; done; home=$(getent passwd \"$1\" | cut -d: -f6); if [ ! -L \"$home/.config/subyard/github-git.conf\" ] && [ \"$(head -n 1 \"$home/.config/subyard/github-git.conf\" 2>/dev/null)\" = '# subyard-managed-github-git-v1' ]; then for path in \"$home/.config/git/config\" \"$home/.config/subyard/github-git.conf\"; do if [ -e \"$path\" ] || [ -L \"$path\" ]; then stat -c '%F|%a|%u|%g|%i|%s|%Y|%Z' \"$path\" 2>/dev/null || exit 2; fi; done; fi"
-    installed = run_probe(guest + ['sh', '-c', probe, 'subyard', os.environ.get('DEV_USER', 'dev')], timeout=3)
-    ready = ready and installed.returncode == 0
-    facts['ready'] = ready
-    facts['guest_available'] = installed.returncode == 0
+    probe = r'''home="$(getent passwd "$1" | cut -d: -f6)"
+[ -n "$home" ] || exit 2
+for path in /usr/local/libexec/subyard/github-client /usr/local/bin/subyard-github /usr/local/bin/git-remote-subyard-github; do
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        stat -c '%F|%a|%u|%g|%i|%s|%Y|%Z' "$path" && sha256sum "$path" || exit 2
+    fi
+done
+runuser -u "$1" -- /usr/bin/python3 -I -B - "$home" "$2" observe || printf '%s\n' git-wiring-unavailable
+'''
+    git_mode = (environment.get('GITHUB_GIT_MODE') or 'off') if selected else 'off'
+    installed = run_probe(guest + ['sh', '-c', probe, 'subyard', os.environ.get('DEV_USER', 'dev'), git_mode],
+                          input=(SOURCE/'git_wiring.py').read_bytes(), timeout=3)
     if installed.returncode == 0 and len(installed.stdout) < 4096:
         facts['guest'] = installed.stdout.decode().splitlines()
+    facts['guest_available'] = 'guest' in facts and 'git-wiring-unavailable' not in facts['guest']
+    ready = ready and facts['guest_available']
+    facts['ready'] = ready
     manager_environment = dict(environment, XDG_RUNTIME_DIR=f'/run/user/{os.getuid()}',
                                DBUS_SESSION_BUS_ADDRESS=f'unix:path=/run/user/{os.getuid()}/bus')
     manager = run_probe(['systemctl', '--user', 'show', unit.name,
                          '--property=ActiveState,UnitFileState,MainPID,LoadState'],
                         env=manager_environment, timeout=3)
     if manager.returncode in (0, 4) and len(manager.stdout) < 4096:
-        facts['manager'] = manager.stdout.decode().splitlines()
+        manager_fields = dict(line.split('=', 1) for line in manager.stdout.decode().splitlines() if '=' in line)
+        facts['manager'] = {key: manager_fields[key] for key in ('UnitFileState', 'LoadState') if key in manager_fields}
+    else:
+        manager_fields = {}
     # The ordinary disabled check proves owned skills, links and socket absent.
     # Also require both copied executables and every host path to be absent, and
     # no loaded service. Probe failure or a remaining guest client is not absence.
-    manager_fields = dict(line.split('=', 1) for line in facts.get('manager', []) if '=' in line)
     if (not selected and ready and all(metadata(path) is None for path in paths[1:3]+[unit])
             and installed.returncode == 0 and installed.stdout == b''
             and manager_fields.get('LoadState') == 'not-found'
@@ -193,13 +208,26 @@ def observe():
             identity = json.loads(loaded.stdout)
             if identity.get('protocol') == 1 and all(re.fullmatch('[a-f0-9]{64}', identity.get(key, ''))
                                                     for key in ('broker_sha256', 'client_sha256')):
-                facts['loaded'] = {key: identity[key] for key in ('protocol', 'broker_sha256', 'client_sha256')}
+                # A fleeting handshake with the installed payloads does not
+                # change repair authority. A loaded predecessor still does.
+                host_engine = paths[2]
+                broker = None
+                try:
+                    if host_engine.is_file() and not host_engine.is_symlink():
+                        broker = hashlib.sha256(host_engine.read_bytes()).hexdigest()
+                except OSError:
+                    ready = facts['ready'] = False
+                client = next((line[:64] for line in facts.get('guest', [])
+                               if re.fullmatch(r'[a-f0-9]{64}  /usr/local/libexec/subyard/github-client', line)), None)
+                mismatches = {key: identity[key] for key, installed_hash in
+                              (('broker_sha256', broker), ('client_sha256', client)) if identity[key] != installed_hash}
+                if mismatches:
+                    facts['loaded'] = mismatches
         except (ValueError, TypeError, AttributeError):
             pass
     observation = {'state': 'current' if ready else 'stale',
                    'actual': desired if ready else digest(facts), 'desired': desired}
     if not ready and os.environ.get('SUBYARD_PROFILE_DIAGNOSTICS') == '1':
-        reason = facts.get('check_reason')
         diagnostics = [{'parameter': 'github.' + (reason if reason in CHECK_REASONS else 'readiness'),
                         'installed': 'not-ready' if reason in CHECK_REASONS else 'unknown', 'desired': 'ready'}]
         if not facts.get('guest_available', False):

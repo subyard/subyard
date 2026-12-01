@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Own one XDG include and fragment; never replace the user's Git config."""
+import hashlib
+import json
 import os
 import pwd
 from pathlib import Path
@@ -29,7 +31,7 @@ def safe(path, home):
 
 
 def reconcile(home, mode, action):
-    if mode not in ('off', 'broker-first', 'broker-last') or action not in ('apply', 'check', 'remove'):
+    if mode not in ('off', 'broker-first', 'broker-last') or action not in ('apply', 'check', 'remove', 'observe'):
         raise ValueError('invalid Git wiring action or mode')
     config = home/'.config/git/config'
     owned = home/'.config/subyard/github-git.conf'
@@ -38,9 +40,9 @@ def reconcile(home, mode, action):
         # Only a regular marked fragment establishes ownership to clean up.
         if owned.is_symlink() or not owned.exists() or not owned.is_file() or not owned.read_text().startswith(MARKER):
             if config.is_symlink() or any(parent.is_symlink() for parent in config.parents if parent != home and home in parent.parents):
-                return True
+                return None if action == 'observe' else True
             if owned.exists() or owned.is_symlink():
-                return True
+                return None if action == 'observe' else True
     for path in (config, owned):
         safe(path, home)
     enabled = mode != 'off' and action != 'remove'
@@ -52,6 +54,7 @@ def reconcile(home, mode, action):
     exists = owned.exists()
     if exists and not owned.read_text().startswith(MARKER):
         raise ValueError('unmanaged Git fragment exists')
+    conflict = False
     if enabled:
         environment = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home/'.config'))
         effective = subprocess.run(['git', 'config', '--global', '--includes', '--get-regexp', r'^url\..*\.insteadof$'], env=environment, capture_output=True, text=True, check=False)
@@ -61,7 +64,16 @@ def reconcile(home, mode, action):
             key, value = line.split(None, 1)
             if any(prefix.startswith(value) or value.startswith(prefix) for prefix in PREFIXES):
                 if (key, value) not in {(f'url.subyard-github::{prefix}.insteadof', prefix) for prefix in PREFIXES}:
-                    raise ValueError('conflicting GitHub rewrite')
+                    conflict = True
+    if action == 'observe':
+        if not enabled and not exists and count == 0:
+            return None
+        info = owned.lstat() if exists else None
+        fragment_fact = ([info.st_dev, info.st_ino, info.st_uid, info.st_gid, info.st_mode, info.st_nlink,
+                          hashlib.sha256(owned.read_bytes()).hexdigest()] if info else None)
+        return {'includes': count, 'fragment': fragment_fact, 'conflict': conflict}
+    if conflict:
+        raise ValueError('conflicting GitHub rewrite')
     current = (count == 1 and exists and owned.read_text() == fragment(mode) and
                owned.stat().st_mode & 0o777 == 0o644 and owned.stat().st_uid == os.geteuid() and owned.stat().st_nlink == 1) if enabled else (count == 0 and not exists)
     if action == 'check':
@@ -96,7 +108,12 @@ if __name__ == '__main__':
             os.setgid(user.pw_gid)
             os.setuid(user.pw_uid)
             os.chdir(user.pw_dir)
-        sys.exit(0 if reconcile(Path(sys.argv[1]), sys.argv[2], sys.argv[3]) else 10)
+        result = reconcile(Path(sys.argv[1]), sys.argv[2], sys.argv[3])
+        if sys.argv[3] == 'observe':
+            if result is not None:
+                print(json.dumps(result, sort_keys=True))
+        else:
+            sys.exit(0 if result else 10)
     except (ValueError, OSError, subprocess.SubprocessError):
         print('github provision: Git wiring is unsafe or could not converge', file=sys.stderr)
         sys.exit(1)
