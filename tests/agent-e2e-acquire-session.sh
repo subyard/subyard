@@ -34,7 +34,7 @@ for scenario in ready disconnect; do
       if [ "$scenario" = disconnect ]; then return 23; fi
       # Early credentials must be available in the parent before ready arrives.
       while [ ! -e "$LOCAL_TEMP/parent-has-grant" ]; do
-        [ -d "$LOCAL_TEMP" ] && kill -0 "$PPID" 2>/dev/null || return 1
+        [ -d "$LOCAL_TEMP" ] || return 1
         sleep 0.1
       done
       printf '%s\n' "$ready"
@@ -44,7 +44,7 @@ for scenario in ready disconnect; do
     # The real session function runs in this shell so its credentials survive.
     if [ "$scenario" = ready ]; then
       (while [ ! -s "$LOCAL_TEMP/acquire-replies" ]; do
-        [ -d "$LOCAL_TEMP" ] && kill -0 "$$" 2>/dev/null || exit 1
+        [ -d "$LOCAL_TEMP" ] || exit 1
         sleep 0.1
       done; touch "$LOCAL_TEMP/parent-has-grant") &
       lease_acquire_stream 'acquire-v4 fixture' || exit 24
@@ -118,7 +118,7 @@ late_frame_case() {
     fi
     if [ "$fixture_mode" = drained ]; then
       while [ ! -e "$LOCAL_TEMP/parent-saw-eof" ]; do
-        [ -d "$LOCAL_TEMP" ] && kill -0 "$PPID" 2>/dev/null || return 1
+        [ -d "$LOCAL_TEMP" ] || return 1
         sleep 0.05
       done
     fi

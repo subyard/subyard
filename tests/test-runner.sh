@@ -278,8 +278,8 @@ def interrupted_case(name, sig, expected_status):
         rows = list(csv.DictReader(summary_file, delimiter='\t'))
     checks = [row for row in rows if row['kind'] == 'check']
     runs = [row for row in rows if row['kind'] == 'run']
-    if status != expected_status:
-        raise AssertionError(f'{name}: native status {status}, expected {expected_status}')
+    if status != -sig:
+        raise AssertionError(f'{name}: native status {status}, expected signal {-sig}')
     summary_code = str(expected_status)
     if not checks or (checks[-1]['suite'], checks[-1]['check'], checks[-1]['status'], checks[-1]['exit_code']) != (
             'go', 'go-race', 'failed', summary_code):

@@ -611,7 +611,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     # real interval. Once the middle sample is taken, advance only when the pipe closes.
     wrapper = wrapper.replace("from select import select", dedent("""\
         from select import select as wait_for_stop
-        from time import monotonic, sleep
+        from time import sleep
 
         def select(readers, writers, errors, interval):
             if Path("first-sampled").exists():
@@ -619,16 +619,15 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
                 interval = None
             else:
                 Path("first-sampled").touch()
-                deadline = monotonic() + 5
                 while not Path("middle-ready").exists():
-                    assert Path.cwd().is_dir() and monotonic() < deadline, "sampler fixture owner lost"
+                    assert Path.cwd().is_dir(), "sampler fixture directory lost"
                     sleep(0.01)
             return wait_for_stop(readers, writers, errors, interval)
         """))
     controller = """
 import json, os, sys
 from pathlib import Path
-from time import monotonic, sleep
+from time import sleep
 
 assert not any(int(fd) > 2 and os.path.exists(f"/proc/self/fd/{fd}") for fd in os.listdir("/proc/self/fd"))
 assert os.environ["SUBYARD_E2E_ROUTE_REGISTRY"].endswith("/.subyard/e2e/routes")
@@ -636,9 +635,8 @@ print(os.environ["SUBYARD_E2E_LEASE_IMAGE"])
 Path("next-proc").symlink_to("middle", target_is_directory=True)
 Path("next-proc").replace("proc")
 Path("middle-ready").touch()
-deadline = monotonic() + 5
 while not Path("middle-sampled").exists():
-    assert Path.cwd().is_dir() and monotonic() < deadline, "controller fixture owner lost"
+    assert Path.cwd().is_dir(), "controller fixture directory lost"
     sleep(0.01)
 Path("next-proc").symlink_to("end", target_is_directory=True)
 Path("next-proc").replace("proc")

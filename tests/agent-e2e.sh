@@ -6410,7 +6410,7 @@ if sys.argv[3]=='unrelated-rename':
  q=p.with_name('unrelated.tmp'); q.write_text('other'); os.replace(q,q.with_suffix('.published'))
 # Publish only once the observer is ready to wait. Nothing changes on the old ancestor.
 while not gate.exists():
- assert gate.parent.is_dir() and os.getppid()!=1, 'publisher fixture owner lost'
+ assert gate.parent.is_dir(), 'publisher fixture directory lost'
  time.sleep(.001)
 q=p.with_suffix('.tmp'); q.write_text(json.dumps({'transaction':'tx-owned','checkpoint':'reconciling'}))
 os.replace(q,p)

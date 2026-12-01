@@ -18,7 +18,25 @@ def send(pid, signum, group=False):
         pass
 
 
+def finish(code):
+    if code < 0:
+        if -code != signal.SIGKILL:
+            signal.signal(-code, signal.SIG_DFL)
+        os.kill(os.getpid(), -code)
+    sys.exit(code)
+
+
+def command_line(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as stream:
+            return stream.read(512).replace(b"\0", b" ").decode(errors="replace").strip()
+    except OSError:
+        return "<unavailable>"
+
+
 def main(owner):
+    children = Path(f"/proc/self/task/{os.getpid()}/children")
+    children.read_text()  # Refuse before launching anything if descendant tracking is unavailable.
     # Linux subreapers adopt double-forked and setsid children when their owner exits.
     if libc.prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
         raise OSError(ctypes.get_errno(), "could not own test descendants")
@@ -32,7 +50,6 @@ def main(owner):
         signal.signal(signum, stop)
     process = subprocess.Popen(sys.argv[1:], start_new_session=True, close_fds=False,
                                env={**os.environ, "SUBYARD_TEST_PROCESS_OWNER": str(os.getpid())})
-    children = Path(f"/proc/self/task/{os.getpid()}/children")
     deadline = None
     sent = set()
     leaked = False
@@ -58,18 +75,23 @@ def main(owner):
                     leaked = True
                 for pid in live:
                     if pid not in sent:
-                        send(pid, stopped[0] if stopped else signal.SIGTERM, pid == process.pid)
+                        if leaked:
+                            print(f"  PID {pid}: {command_line(pid)!r}", file=sys.stderr)
+                        signum = stopped[0] if stopped and pid == process.pid else signal.SIGTERM
+                        send(pid, signum, pid == process.pid)
                         sent.add(pid)
                     if time.monotonic() >= deadline + 5:
                         send(pid, signal.SIGKILL)
         time.sleep(.02)
     code = process.wait()
-    return 128 + stopped[0] if stopped else (128 - code if code < 0 else code or int(leaked))
+    return -stopped[0] if stopped else code or int(leaked)
 
 
 if __name__ == "__main__":
     caller = os.getppid()
-    if libc.prctl(1, signal.SIGTERM, 0, 0, 0):  # PR_SET_PDEATHSIG
+    # nohup deliberately keeps the run alive after its launching shell exits.
+    watch_caller = signal.getsignal(signal.SIGHUP) != signal.SIG_IGN
+    if watch_caller and libc.prctl(1, signal.SIGTERM, 0, 0, 0):  # PR_SET_PDEATHSIG
         raise OSError(ctypes.get_errno(), "could not watch test caller")
     # Keep the watchdog outside the visible runner's group so SIGKILL of that
     # runner (or its whole group) cannot remove the only cleanup owner.
@@ -78,9 +100,9 @@ if __name__ == "__main__":
     if watchdog:
         for signum in (signal.SIGINT, signal.SIGTERM):
             signal.signal(signum, lambda number, _frame: send(watchdog, number))
-        if os.getppid() != caller:
+        if watch_caller and os.getppid() != caller:
             send(watchdog, signal.SIGTERM)
         _, status = os.waitpid(watchdog, 0)
-        sys.exit(os.waitstatus_to_exitcode(status))
+        finish(os.waitstatus_to_exitcode(status))
     os.setsid()
-    sys.exit(main(owner))
+    finish(main(owner))

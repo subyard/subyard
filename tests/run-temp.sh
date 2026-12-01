@@ -7,20 +7,52 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python3 -B - "$ROOT/dev/test-processes.py" <<'PY'
 import os
 from pathlib import Path
+import runpy
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 helper = sys.argv[1]
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+module = runpy.run_path(helper)
+with patch.object(Path, 'read_text', side_effect=PermissionError('fixture unreadable proc')), \
+        patch.object(module['subprocess'], 'Popen') as launch:
+    try:
+        module['main'](os.getppid())
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError('unreadable descendant tracking was accepted')
+    launch.assert_not_called()
+
 with tempfile.TemporaryDirectory() as temporary:
     root = Path(temporary)
     worker = root / 'worker.py'
     worker.write_text('''import os, signal, subprocess, sys, time
 from pathlib import Path
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'], start_new_session=True)
+if sys.argv[2] == 'escalation': signal.signal(signal.SIGTERM, signal.SIG_IGN)
+child_code = """import signal, subprocess, sys, time
+from pathlib import Path
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+def stop(*_):
+    Path(sys.argv[2]).touch()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, stop)
+grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']) if sys.argv[3] == 'leak' else None
+ready = Path(sys.argv[1])
+ready.with_suffix('.tmp').write_text(str(grandchild.pid if grandchild else 0))
+ready.with_suffix('.tmp').replace(ready)
+time.sleep(600)
+"""
+ready = Path(sys.argv[1] + '.child-ready')
+child = subprocess.Popen([sys.executable, '-c', child_code, str(ready), sys.argv[1] + '.child-term', sys.argv[2]], start_new_session=True)
+deadline = time.monotonic() + 10
+while not ready.exists():
+    assert child.poll() is None and time.monotonic() < deadline
+    time.sleep(.01)
 Path(sys.argv[1]).write_text(f'{os.getpid()} {child.pid}')
 if sys.argv[2] == 'leak': sys.exit(0)
 while True: time.sleep(1)
@@ -31,7 +63,9 @@ while True: time.sleep(1)
         except FileNotFoundError:
             return False
 
-    for mode, sig, expected in (('term', signal.SIGTERM, 143), ('int', signal.SIGINT, 130),
+    for mode, sig, expected in (('term', signal.SIGTERM, -signal.SIGTERM), ('int', signal.SIGINT, -signal.SIGINT),
+                                ('escalation', signal.SIGTERM, -signal.SIGTERM),
+                                ('killed-test', signal.SIGKILL, -signal.SIGKILL),
                                 ('killed-runner', signal.SIGKILL, -signal.SIGKILL),
                                 ('killed-runner-group', signal.SIGKILL, -signal.SIGKILL), ('leak', None, 1),
                                 ('killed-caller', signal.SIGKILL, -signal.SIGKILL)):
@@ -48,13 +82,22 @@ while True: time.sleep(1)
                     assert process.poll() is None and time.monotonic() < deadline, mode
                     time.sleep(.02)
                 pids = list(map(int, marker.read_text().split()))
+                if mode == 'leak':
+                    pids.append(int(Path(str(marker) + '.child-ready').read_text()))
                 if sig:
-                    (os.killpg if mode == 'killed-runner-group' else os.kill)(process.pid, sig)
+                    target = pids[0] if mode == 'killed-test' else process.pid
+                    (os.killpg if mode == 'killed-runner-group' else os.kill)(target, sig)
                 assert process.wait(timeout=15) == expected, mode
                 deadline = time.monotonic() + 15
                 while any(map(alive, pids)):
                     assert time.monotonic() < deadline, (mode, pids)
                     time.sleep(.02)
+                if mode == 'int':
+                    assert Path(str(marker) + '.child-term').exists(), 'adopted child missed TERM on Ctrl-C'
+                if mode == 'leak':
+                    diagnostic = (root / (mode + '.log')).read_text()
+                    assert all(f'PID {pid}:' in diagnostic for pid in pids[1:]), diagnostic
+                    assert sys.executable in diagnostic, diagnostic
             finally:
                 for pid in [process.pid, *pids]:
                     try:
@@ -62,7 +105,34 @@ while True: time.sleep(1)
                     except ProcessLookupError:
                         pass
                 process.wait(timeout=5)
-print('ok: interrupted checks, killed callers and detached child leaks drain')
+
+    # nohup deliberately detaches the run from the lifetime of its launching shell.
+    script = root / 'long.sh'
+    script.write_text('printf "%s" "$$" > "$1"\nwhile [ ! -e "$2" ]; do sleep .02; done\ntouch "$3"\n')
+    marker, release, finished = (root / name for name in ('nohup-ready', 'nohup-release', 'nohup-finished'))
+    launcher_pid = root / 'nohup-pid'
+    result = subprocess.run(['bash', '-c',
+                             'log=$1; pidfile=$2; shift 2; nohup "$@" > "$log" 2>&1 & '
+                             'printf "%s" "$!" > "$pidfile"; sleep 0.3; exit 0', '_',
+                             str(root / 'nohup.log'), str(launcher_pid), sys.executable, helper,
+                             'bash', str(script), str(marker), str(release), str(finished)], timeout=10)
+    assert result.returncode == 0
+    pid = int(launcher_pid.read_text())
+    try:
+        deadline = time.monotonic() + 10
+        while not marker.exists():
+            assert alive(pid) and time.monotonic() < deadline, 'nohup run died with its launching shell'
+            time.sleep(.02)
+        assert alive(pid) and not finished.exists(), 'nohup run did not survive its launching shell'
+        release.touch()
+        while not finished.exists() or alive(pid):
+            assert time.monotonic() < deadline, 'nohup run did not finish'
+            time.sleep(.02)
+    finally:
+        release.touch()
+        if alive(pid):
+            os.kill(pid, signal.SIGTERM)
+print('ok: descendant tracking, signals, detached leaks and nohup ownership')
 PY
 python3 -B - "$ROOT" <<'PY'
 import fcntl
