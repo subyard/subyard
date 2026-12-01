@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -13,9 +14,6 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any
-
-import websocket
-
 
 MAX_PROTECTED_FILE_BYTES = 1024 * 1024
 DEVTOOLS_PATTERN = re.compile(r"DevTools listening on ws://127\.0\.0\.1:(\d+)/")
@@ -28,16 +26,29 @@ class StageFailure(Exception):
         self.summary = summary
 
 
+def describe_error(error: Exception, secrets: tuple[str, ...] = ()) -> str:
+    # websocket-client appends HTTP headers and bodies after this delimiter.
+    # Neither those nor renderer/CDP payloads belong in public diagnostics.
+    message = str(error).split(" -+-+- ", 1)[0]
+    for secret in secrets:
+        if secret:
+            message = message.replace(secret, "<redacted>")
+    return f"exception={type(error).__name__} message={json.dumps(message[:500])}"
+
+
 class CDP:
     def __init__(self, url: str, deadline: float) -> None:
+        import websocket
+
         self.deadline = deadline
         self.next_id = 1
+        self.context = f"endpoint={url} awaited=WebSocket-handshake"
         self.socket = websocket.create_connection(url, timeout=self._remaining(), suppress_origin=True)
 
     def _remaining(self) -> float:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
-            raise StageFailure("deadline")
+            raise TimeoutError("DevTools deadline expired")
         return remaining
 
     def call(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -46,18 +57,25 @@ class CDP:
         payload: dict[str, Any] = {"id": request_id, "method": method}
         if params is not None:
             payload["params"] = params
+        self.context = f"awaited={method}-response"
         self.socket.settimeout(self._remaining())
         self.socket.send(json.dumps(payload, separators=(",", ":")))
         while True:
             self.socket.settimeout(self._remaining())
-            response = json.loads(self.socket.recv())
+            frame = self.socket.recv()
+            if not frame:
+                raise ConnectionError("DevTools WebSocket closed before command response")
+            response = json.loads(frame)
             if response.get("id") != request_id:
                 continue
             if "error" in response:
-                raise StageFailure("devtools-command")
+                # Error messages can contain evaluated values; keep only the code.
+                code = response["error"].get("code")
+                code = code if isinstance(code, int) else "invalid"
+                raise StageFailure("devtools-command", f"method={method} code={code}")
             result = response.get("result")
             if not isinstance(result, dict):
-                raise StageFailure("devtools-response")
+                raise StageFailure("devtools-response", f"method={method} expected=result-object")
             return result
 
     def close(self) -> None:
@@ -87,37 +105,45 @@ def read_protected(path: Path, limit: int) -> str:
 
 def discover_page(log_path: Path, deadline: float) -> str:
     port: int | None = None
+    state = "awaited=DevTools-listening-announcement"
     while time.monotonic() < deadline:
         try:
             text = read_protected(log_path, MAX_PROTECTED_FILE_BYTES)
-        except (FileNotFoundError, StageFailure):
+        except (FileNotFoundError, StageFailure) as error:
+            state = f"awaited=protected-desktop-log {describe_error(error)}"
             time.sleep(0.1)
             continue
         match = DEVTOOLS_PATTERN.search(text)
         if match:
             port = int(match.group(1))
             break
+        state = "awaited=DevTools-listening-announcement"
         time.sleep(0.1)
     if port is None:
-        raise StageFailure("devtools-discovery")
+        raise StageFailure("devtools-discovery", state)
 
     endpoint = f"http://127.0.0.1:{port}/json/list"
+    state = "awaited=page-target-with-loopback-WebSocket"
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(endpoint, timeout=2) as response:
+            with urllib.request.urlopen(endpoint, timeout=min(2, deadline - time.monotonic())) as response:
                 targets = json.load(response)
+            if not isinstance(targets, list) or not all(isinstance(target, dict) for target in targets):
+                raise ValueError("DevTools target list must be an array of objects")
+            state = "awaited=page-target-with-loopback-WebSocket"
             for target in targets:
                 url = target.get("webSocketDebuggerUrl")
                 if target.get("type") == "page" and isinstance(url, str):
-                    if url.startswith(f"ws://127.0.0.1:{port}/devtools/page/"):
+                    if re.fullmatch(rf"ws://127\.0\.0\.1:{port}/devtools/page/[A-Za-z0-9-]+", url):
                         return url
-        except (OSError, ValueError, TypeError):
-            pass
+        except (OSError, ValueError, TypeError, http.client.HTTPException) as error:
+            state = f"awaited=target-list-response {describe_error(error)}"
         time.sleep(0.1)
-    raise StageFailure("page-discovery")
+    raise StageFailure("page-discovery", f"endpoint={endpoint} {state}")
 
 
 def wait_for_api(cdp: CDP, deadline: float, require_reloaded: bool = False) -> str:
+    state = "awaited=globalThis.api-object"
     while time.monotonic() < deadline:
         try:
             result = cdp.call(
@@ -130,6 +156,7 @@ def wait_for_api(cdp: CDP, deadline: float, require_reloaded: bool = False) -> s
             remote = result.get("result", {})
             object_id = remote.get("objectId")
             if not isinstance(object_id, str):
+                state = "awaited=globalThis-objectId"
                 time.sleep(0.1)
                 continue
             ready = cdp.call(
@@ -147,10 +174,13 @@ def wait_for_api(cdp: CDP, deadline: float, require_reloaded: bool = False) -> s
             )
             if ready.get("result", {}).get("value") is True:
                 return object_id
-        except StageFailure:
-            pass
+            state = "awaited=globalThis.api-object"
+            if require_reloaded:
+                state += "-in-new-renderer"
+        except StageFailure as error:
+            state = f"awaited=globalThis.api-object last={error.stage} {error.summary}"
         time.sleep(0.1)
-    raise StageFailure("renderer-ready")
+    raise StageFailure("renderer-ready", state)
 
 
 def call_function(
@@ -285,13 +315,18 @@ def main() -> int:
     args = parse_args()
     deadline = time.monotonic() + args.timeout
     stage = "startup"
+    endpoint = ""
+    pairing_code = ""
     cdp: CDP | None = None
     try:
         pairing_code = read_protected(args.pairing_file, 16 * 1024).strip()
         if not pairing_code.startswith("orca://pair?code="):
             raise StageFailure("protected-input")
-        stage = "devtools"
-        cdp = CDP(discover_page(args.log, deadline), deadline)
+        stage = "devtools-discovery"
+        endpoint = discover_page(args.log, deadline)
+        stage = "devtools-websocket"
+        cdp = CDP(endpoint, deadline)
+        stage = "renderer-ready"
         object_id = wait_for_api(cdp, deadline)
         stage = "pairing"
         pair_and_verify(
@@ -300,7 +335,6 @@ def main() -> int:
             pairing_code,
             args.expected_repo_path,
         )
-        pairing_code = ""
         stage = "sidebar"
         object_id = reload_and_verify_sidebar(
             cdp,
@@ -312,11 +346,18 @@ def main() -> int:
         request_close(cdp, object_id)
         return 0
     except StageFailure as error:
+        context = f" endpoint={endpoint}" if endpoint else ""
         summary = f" {error.summary}" if error.summary else ""
-        print(f"orca-desktop: {error.stage} failed{summary}", file=sys.stderr)
+        print(f"orca-desktop: {error.stage} failed{context}{summary}", file=sys.stderr)
         return 1
-    except Exception:
-        print(f"orca-desktop: {stage} failed", file=sys.stderr)
+    except Exception as error:
+        context = f"endpoint={endpoint}" if endpoint else ""
+        if cdp is not None:
+            context += f" {cdp.context}"
+        elif stage == "devtools-websocket":
+            context += " awaited=WebSocket-handshake"
+        secrets = (pairing_code, pairing_code.removeprefix("orca://pair?code="))
+        print(f"orca-desktop: {stage} failed {context} {describe_error(error, secrets)}", file=sys.stderr)
         return 1
     finally:
         if cdp is not None:

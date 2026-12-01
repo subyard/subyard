@@ -6,6 +6,7 @@ export TMPDIR="${SUBYARD_RUN_TEMP:-/tmp}"
 # The host-free checks never read the caller's stdin.
 exec </dev/null
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+python3 -B "$ROOT/config/profiles/orca/tests/desktop-test.py"
 python3 -B "$ROOT/config/profiles/orca/tests/e2e/orca-daemon-lifetime.py" self-test
 shellcheck -s bash -S warning "$ROOT/config/profiles/orca/resources/orca/registration-observer.bash"
 bash "$ROOT/tests/helpers/profile-go.sh" orca
