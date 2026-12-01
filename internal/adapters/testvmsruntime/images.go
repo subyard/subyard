@@ -1177,28 +1177,35 @@ func (rt *Runtime) builderAPTNetworkEvidence(ctx context.Context, vm string) str
 	// Cloud-init provides Python before the toolchain adds curl. Probe each
 	// APT origin once and let the guest choose the address family.
 	const script = `import concurrent.futures
-import http.client
-import socket
 import subprocess
+import sys
 from urllib.parse import urlsplit
 
-def read_command(*command):
+def emit(line):
+    sys.stdout.write(line + "\n")
+
+def read_command(*command, deadline=2):
     try:
-        return subprocess.check_output(command, timeout=2, text=True, errors="replace")
+        return subprocess.check_output(command, timeout=deadline, text=True, errors="replace")
     except (OSError, subprocess.SubprocessError) as error:
-        print(f"{command[0]}: {type(error).__name__}")
+        emit(f"{command[0]}: {type(error).__name__}")
         return ""
 
 for family in ("-4", "-6"):
-    routes = read_command("ip", family, "route", "show", "default")
-    print(f"Default routes (IPv{family[1:]}): {routes.strip()[:420] or '(none reported)'}")
-print("DNS resolver (/etc/resolv.conf):")
-try:
-    with open("/etc/resolv.conf", errors="replace") as resolver:
-        print("\n".join(line for line in resolver.read(520).splitlines()
-                        if line.startswith(("nameserver ", "options "))))
-except OSError as error:
-    print(type(error).__name__)
+    routes = read_command("ip", family, "route", "show", "default", deadline=0.5)
+    emit(f"Default routes (IPv{family[1:]}): {routes.strip()[:420] or '(none reported)'}")
+for path in ("/etc/resolv.conf", "/run/systemd/resolve/resolv.conf"):
+    try:
+        with open(path, "rb") as resolver:
+            lines = resolver.read(8192).decode(errors="replace").splitlines()
+        settings = "\n".join(line for line in lines if line.startswith(("nameserver ", "options ")))
+    except FileNotFoundError:
+        if path != "/etc/resolv.conf":
+            continue
+        settings = "FileNotFoundError"
+    except OSError as error:
+        settings = type(error).__name__
+    emit(f"DNS resolver ({path}):\n{settings[:256] or '(none reported)'}")
 
 mirrors = {}
 for line in read_command("apt-get", "--print-uris", "update").splitlines():
@@ -1210,33 +1217,54 @@ for line in read_command("apt-get", "--print-uris", "update").splitlines():
                 mirrors.setdefault((uri.scheme, uri.hostname, port), uri.path or "/")
         except ValueError:
             continue
-print(f"Configured APT mirrors: {len(mirrors)}")
+emit(f"Configured APT mirrors: {len(mirrors)}")
 
-def probe(origin, path):
-    scheme, host, port = origin
+# A subprocess deadline covers DNS, all candidate connections, and the HTTP
+# response. Flush the addresses before the request so they survive a timeout.
+probe_script = """
+import contextlib
+import http.client
+import socket
+import sys
+
+scheme, host, port, path = sys.argv[1:]
+try:
     try:
         peers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         addresses = ", ".join(sorted({peer[4][0] for peer in peers}))
     except OSError as error:
         addresses = type(error).__name__
-    print(f"{host} resolved: {addresses[:240]}")
+    sys.stdout.write(f"{host} resolved: {addresses[:240]}\\n")
     connect = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
-    peer = connect(host, port, timeout=2)
-    try:
+    with contextlib.closing(connect(host, int(port), timeout=2)) as peer:
         peer.request("HEAD", path)
-        print(f"{host} HTTP probe: {peer.getresponse().status}")
-    except (OSError, ValueError, http.client.HTTPException) as error:
-        print(f"{host} HTTP probe: {type(error).__name__}")
-    finally:
-        peer.close()
+        result = peer.getresponse().status
+except Exception as error:
+    result = type(error).__name__
+sys.stdout.write(f"{host} HTTP probe: {result}\\n")
+"""
 
 with concurrent.futures.ThreadPoolExecutor() as workers:
-    for origin, path in mirrors.items():
-        workers.submit(probe, origin, path)`
+    probes = {workers.submit(subprocess.check_output,
+                            [sys.executable, "-u", "-c", probe_script, scheme, host, str(port), path],
+                            timeout=2): host for (scheme, host, port), path in mirrors.items()}
+    for future in concurrent.futures.as_completed(probes):
+        host = probes[future]
+        try:
+            sys.stdout.write(future.result().decode(errors="replace"))
+        except subprocess.TimeoutExpired as error:
+            sys.stdout.write((error.output or b"").decode(errors="replace"))
+            emit(f"{host} HTTP probe: TimeoutError")
+        except Exception as error:
+            emit(f"{host} HTTP probe: {type(error).__name__}")`
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 9*time.Second)
 	defer cancel()
 	output, err := rt.guest(probeCtx, vm, nil, "timeout", "--kill-after=1", "7", "python3", "-u", "-c", script)
 	if err != nil {
+		var native *CommandError
+		if errors.As(err, &native) && native.Message != strings.TrimSpace(output) {
+			output = redactBrokerText(output, 2300) + "\n" + native.Message
+		}
 		output = "APT network snapshot incomplete: " + readinessProbeMetadata(err) + "\n" + output
 	}
 	return redactBrokerText(output, 3072)

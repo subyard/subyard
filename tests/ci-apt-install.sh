@@ -6,10 +6,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python3 -B - "$ROOT" <<'PY'
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Event, Thread
 
 root = Path(sys.argv[1])
 helper = root / "dev/ci/apt-install.sh"
@@ -136,4 +138,71 @@ fi
         assert retry_conf.read_text() == 'Acquire::Retries "5";\n'
         assert retry_conf.stat().st_mode & 0o777 == 0o644, oct(retry_conf.stat().st_mode)
 print("ok: runner, yard and base-image apt policy enables bounded retries before package operations")
+
+# Run the exact guest probe with systemd-resolved-style fixtures and loopback mirrors.
+source = (root / "internal/adapters/testvmsruntime/images.go").read_text()
+probe = source.split("func (rt *Runtime) builderAPTNetworkEvidence", 1)[1]
+probe = probe.split("const script = `", 1)[1].split("`", 1)[0]
+requests = []
+release = Event()
+
+
+class Mirror(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        requests.append(self.path)
+        if self.path == "/slow":
+            release.wait(5)
+        else:
+            self.send_response(503)
+            self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
+with tempfile.TemporaryDirectory(prefix="subyard-apt-probe-") as directory, \
+        ThreadingHTTPServer(("127.0.0.1", 0), Mirror) as mirror, \
+        ThreadingHTTPServer(("127.0.0.1", 0), Mirror) as stalled:
+    fixture = Path(directory)
+    stub = fixture / "stub-resolv.conf"
+    stub.write_text("# Managed by systemd-resolved for local clients.\n" * 22 +
+                    "nameserver 127.0.0.53\noptions edns0 trust-ad\n")
+    upstream = fixture / "upstream-resolv.conf"
+    upstream.write_text("# Upstream DNS servers.\nnameserver 192.0.2.53\nnameserver 2001:db8::53\n")
+    probe = probe.replace('"/etc/resolv.conf"', repr(str(stub)))
+    probe = probe.replace('"/run/systemd/resolve/resolv.conf"', repr(str(upstream)))
+    (fixture / "ip").write_text('#!/bin/sh\nprintf "default %s fixture route\\n" "$1"\n')
+    (fixture / "apt-get").write_text(
+        '#!/bin/sh\n[ "$*" = "--print-uris update" ] || exit 99\nprintf "%s\\n" "$APT_MIRRORS"\n')
+    for tool in ("ip", "apt-get"):
+        (fixture / tool).chmod(0o700)
+    invalid = "x" * 64 + ".example"
+    urls = (f"http://127.0.0.1:{mirror.server_port}/InRelease",
+            f"http://127.0.0.1:{mirror.server_port}/Packages",
+            f"http://127.0.0.1:{stalled.server_port}/slow",
+            f"http://{invalid}/index")
+    peers = [Thread(target=server.serve_forever) for server in (mirror, stalled)]
+    for peer in peers:
+        peer.start()
+    try:
+        result = subprocess.run(
+            ["timeout", "--kill-after=1", "7", sys.executable, "-u", "-c", probe],
+            env=dict(os.environ, PATH=f"{fixture}:{os.environ['PATH']}",
+                     APT_MIRRORS="\n".join(f"'{url}' index 0" for url in urls)),
+            capture_output=True, text=True, timeout=9, check=True)
+    finally:
+        release.set()
+        for server in (mirror, stalled):
+            server.shutdown()
+        for peer in peers:
+            peer.join()
+    assert sorted(requests) == ["/InRelease", "/slow"], requests
+    expected = ("Default routes (IPv4): default -4 fixture route",
+                "Default routes (IPv6): default -6 fixture route", "nameserver 127.0.0.53",
+                "nameserver 192.0.2.53", "nameserver 2001:db8::53", "Configured APT mirrors: 3",
+                "127.0.0.1 resolved: 127.0.0.1", "127.0.0.1 HTTP probe: 503",
+                "127.0.0.1 HTTP probe: TimeoutError", f"{invalid} HTTP probe: UnicodeEncodeError")
+    for detail in expected:
+        assert detail in result.stdout.splitlines(), (detail, result.stdout)
+print("ok: builder network probe reads late stub and upstream resolvers and bounds a stalled mirror")
 PY

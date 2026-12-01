@@ -59,6 +59,20 @@ func TestBuilderProjectOwnershipCannotBeAdopted(t *testing.T) {
 
 const builderGuestLogFixture = "\x00reboot journal\x00previous boot journal\x00current journal\x00apt term\x00apt history\x00cloud-init"
 
+func TestBuilderAPTNetworkEvidenceRetainsProbeFailure(t *testing.T) {
+	runner := &fakeRunner{handler: func(_ string, _, _ []string, _ io.Reader) ([]byte, []byte, error) {
+		return []byte("partial routes\n" + strings.Repeat("x", 4096)), nil,
+			&CommandError{Name: "incus", ExitCode: 1, Message: "probe stderr: RuntimeError"}
+	}}
+	rt := &Runtime{Config: fixtureConfig(t), Runner: runner}
+	output := rt.builderAPTNetworkEvidence(context.Background(), "e2e-base-1")
+	if !strings.HasPrefix(output, "APT network snapshot incomplete: ") ||
+		!strings.Contains(output, "exit_code=1") || !strings.Contains(output, "partial routes") ||
+		!strings.HasSuffix(output, "\nprobe stderr: RuntimeError") || len(output) > 3072 {
+		t.Fatalf("missing bounded failure evidence: %q", output)
+	}
+}
+
 func TestCaptureBuilderGuestLogs(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

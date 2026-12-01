@@ -16,6 +16,11 @@
   explicit profile or integration selections the target cannot read. A refusal lists the
   affected inputs and how to remove them. The target release still inspects the rollback plan.
 
+### Test VMs
+
+- Rebuilt bases drop the APT IPv4 override and use the guest's default route. Toolchain failures
+  record bounded route, DNS, and mirror diagnostics before the builder is removed.
+
 ### Herdr
 
 - Herdr writes `~/.config/herdr-grouped-spaces/groups.json` in the yard, one group per registered
