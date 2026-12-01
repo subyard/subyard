@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 // Exercise the same executable recursion as the installed credential helper.
@@ -23,7 +25,7 @@ func TestMain(m *testing.M) {
 
 func brokerServer(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "github.sock")
+	socket := filepath.Join(testkit.SocketDir(t), "github.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)

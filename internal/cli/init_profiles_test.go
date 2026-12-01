@@ -396,3 +396,30 @@ func TestInitProfileSetupRejectsDeclarationDrift(t *testing.T) {
 		t.Fatal("settings written after declaration changed")
 	}
 }
+
+func TestInitProfileFactKeepsSettingLabelsWhenValuesAreLong(t *testing.T) {
+	setup := &initProfileSetup{
+		definition: profile.Definition{Name: "fixture", Setup: &profile.Setup{Fields: []profile.Field{
+			{Name: "first", Label: "First path"}, {Name: "second", Label: "Second path"}, {Name: "absent", Label: "Unused path"},
+		}}},
+		path:   "/fixture/settings.json",
+		values: map[string]any{"first": strings.Repeat("x", 300), "second": strings.Repeat("y", 300)},
+	}
+	execution := initExecution{hostID: "owner", profileSetup: &initProfileSet{items: []*initProfileSetup{setup}}}
+	steps := execution.operationSteps()
+	if err := domain.ValidateOperationSteps(steps); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range steps {
+		if step.ID != "init.profile.fixture" {
+			continue
+		}
+		if !strings.Contains(step.Consequence, "First path, Second path") ||
+			!strings.Contains(step.Consequence, "fingerprint:") ||
+			strings.Contains(step.Consequence, "Unused path") || strings.Contains(step.Consequence, strings.Repeat("x", 300)) {
+			t.Fatalf("profile consequence = %q", step.Consequence)
+		}
+		return
+	}
+	t.Fatal("profile step is missing")
+}

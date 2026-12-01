@@ -17,7 +17,7 @@ import (
 )
 
 func TestMinimalCollectorCommitsOfficialOTLP(t *testing.T) {
-	dir := testkit.TempDir(t)
+	dir := testkit.SocketDir(t)
 	s, err := collector.Open(dir, collector.DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
@@ -33,14 +33,17 @@ func TestMinimalCollectorCommitsOfficialOTLP(t *testing.T) {
 	address := listener.Addr().String()
 	listener.Close()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
+	done := make(chan struct{})
+	var serveErr error
 	go func() {
-		done <- collector.Serve(ctx, s, collector.Options{Listen: address, AuthFile: auth, Receiver: Serve})
+		defer close(done)
+		serveErr = collector.Serve(ctx, s, collector.Options{Listen: address, AuthFile: auth, Receiver: Serve})
 	}()
 	defer func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
+		<-done
+		if serveErr != nil && !t.Failed() {
+			t.Error(serveErr)
 		}
 	}()
 	r := plogotlp.NewExportRequest()
@@ -60,8 +63,8 @@ func TestMinimalCollectorCommitsOfficialOTLP(t *testing.T) {
 			break
 		}
 		select {
-		case err := <-done:
-			t.Fatal("Collector startup failed", err)
+		case <-done:
+			t.Fatal("Collector startup failed", serveErr)
 		default:
 		}
 		time.Sleep(10 * time.Millisecond)

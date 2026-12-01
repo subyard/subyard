@@ -369,6 +369,9 @@ class Leases(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='android-pool-test-')
         self.root = Path(self.temp.name)
+        sockets = tempfile.TemporaryDirectory(prefix='android-sockets-', dir='/tmp')
+        self.addCleanup(sockets.cleanup)
+        self.socket_root = Path(sockets.name)
         self.now = 1000
         self.runtime, self.images = Runtime(), Images()
         self.config = dict(state_root=str(self.root / 'state'), sdk_root='/unused', size=2,
@@ -1475,7 +1478,7 @@ os.write(1, result.stdout)
         self.assertEqual(probe(pid='202'), (None, False))
 
     def test_viewer_relay_selects_scrcpy_forward_and_fences_clients(self):
-        endpoint = str(self.root / 'viewer-adb.sock')
+        endpoint = str(self.socket_root / 'viewer-adb.sock')
         records, lock = [], threading.Lock()
         mapping = {'rows': [], 'media': 0, 'transport': [], 'target': []}
 
@@ -1821,7 +1824,7 @@ os.write(1, result.stdout)
         self.assertFalse(self.pool.connections.get(allocation['slot_id']))
 
     def test_real_socket_client_payload_exit_and_revoked_stream(self):
-        address = str(self.root / 'control.sock')
+        address = str(self.socket_root / 'control.sock')
         server = poolmod.Server(address, poolmod.Handler)
         server.pool = self.pool
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -1855,13 +1858,66 @@ os.write(1, result.stdout)
             server.server_close()
 
     def serve_control(self):
-        address = str(self.root / 'control.sock')
+        address = str(self.socket_root / 'control.sock')
         server = poolmod.Server(address, poolmod.Handler)
         server.pool = self.pool
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         return address
+
+    def test_run_adb_relay_with_long_tmpdir(self):
+        long_tmp = self.root / ('x' * 200)
+        long_tmp.mkdir()
+        record = self.root / 'adb-endpoint'
+        address = self.serve_control()
+        payload = ('import os,socket,stat; from pathlib import Path; '
+                   'endpoint = Path(os.environ["ADB_SERVER_SOCKET"].split(":",1)[1]); '
+                   f'Path({str(record)!r}).write_text(str(endpoint)); '
+                   'assert len(os.fsencode(endpoint)) < 108; '
+                   'assert stat.S_IMODE(endpoint.parent.stat().st_mode) == 0o700; '
+                   'assert stat.S_IMODE(endpoint.stat().st_mode) == 0o600; '
+                   's=socket.socket(socket.AF_UNIX); s.connect(str(endpoint)); '
+                   's.sendall(b"hello"); assert s.recv(5) == b"hello"')
+        with patch.object(client, 'CONTROL', address), patch.dict(os.environ, {'TMPDIR': str(long_tmp)}), \
+                patch.object(tempfile, 'tempdir', None):
+            self.assertEqual(client.main(['run', '--', sys.executable, '-c', payload]), 0)
+        endpoint = Path(record.read_text())
+        self.assertFalse(endpoint.exists())
+        self.assertFalse(endpoint.parent.exists())
+        self.assertEqual(list(long_tmp.iterdir()), [])
+        self.assertFalse(self.runtime.running)
+
+    def test_relay_directory_prefers_a_short_temp_directory(self):
+        for variable in ('TMPDIR', 'TEMP', 'TMP'):
+            with self.subTest(variable=variable), patch.dict(os.environ, {variable: str(self.socket_root)}, clear=True), \
+                    patch.object(tempfile, 'tempdir', None):
+                directory = client.relay_directory()
+            self.assertEqual(directory.parent, self.socket_root)
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+            directory.rmdir()
+
+    def test_relay_directory_refuses_when_neither_candidate_fits(self):
+        base = self.root / ('x' * 200)
+        base.mkdir()
+        rejected = [base / 'first', base / 'second']
+        for directory in rejected:
+            directory.mkdir()
+        with patch.object(tempfile, 'gettempdir', return_value=str(base)), \
+                patch.object(tempfile, 'mkdtemp', side_effect=list(map(str, rejected))) as create:
+            with self.assertRaises(client.Error) as failure:
+                client.relay_directory()
+            self.assertEqual(failure.exception.code, 'transport')
+            self.assertEqual([call.kwargs['dir'] for call in create.call_args_list], [str(base), '/tmp'])
+        self.assertEqual(list(base.iterdir()), [])
+
+    def test_relay_directory_reports_cleanup_failure_as_transport(self):
+        with patch.object(tempfile, 'gettempdir', return_value=str(self.root)), \
+                patch.object(tempfile, 'mkdtemp', return_value=str(self.root / ('x' * 200))), \
+                patch.object(Path, 'rmdir', side_effect=PermissionError):
+            with self.assertRaises(client.Error) as failure:
+                client.relay_directory()
+        self.assertEqual(failure.exception.code, 'transport')
 
     @staticmethod
     def refused(port):
@@ -2087,7 +2143,7 @@ print('exiting', flush=True)
     def test_acquire_retains_tcp_relay_until_release(self):
         self.serve_control()
         lease = self.root / 'tcp-lease.json'
-        environment = dict(os.environ, ANDROID_PUBLIC_ROOT=str(self.root))
+        environment = dict(os.environ, ANDROID_PUBLIC_ROOT=str(self.socket_root))
         result = subprocess.run([sys.executable, '-B', str(ROOT / 'config/profiles/android/client.py'), 'acquire',
                                  '--lease-file', str(lease)], env=environment, capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
@@ -2110,7 +2166,7 @@ print('exiting', flush=True)
         self.assertFalse(endpoint.exists())
 
     def test_viewer_reports_signed_child_status_and_releases_its_lease(self):
-        address = str(self.root / 'control.sock')
+        address = str(self.socket_root / 'control.sock')
         server = poolmod.Server(address, poolmod.Handler)
         server.pool = self.pool
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -2139,12 +2195,12 @@ print('exiting', flush=True)
             server.server_close()
 
     def test_remote_viewer_uses_private_wire_and_keeps_attached_lease(self):
-        address = str(self.root / 'control.sock')
+        address = str(self.socket_root / 'control.sock')
         server = poolmod.Server(address, poolmod.Handler)
         server.pool = self.pool
         threading.Thread(target=server.serve_forever, daemon=True).start()
         original_spawn = subprocess.Popen
-        config = json.dumps(dict(public_root=str(self.root), state_root=str(self.root)))
+        config = json.dumps(dict(public_root=str(self.socket_root), state_root=str(self.socket_root)))
         wire_command = ('import importlib.util; from unittest.mock import patch; '
                         f'spec=importlib.util.spec_from_file_location("wire_client", {str(ROOT / "config/profiles/android/client.py")!r}); '
                         'module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module); '
@@ -2195,8 +2251,8 @@ print('exiting', flush=True)
             self.assertEqual(error.exception.code, 2)
 
     def test_authorized_revoke_fences_tunnel_and_retries_quarantine(self):
-        public = str(self.root / 'control.sock')
-        admin = str(self.root / 'admin.sock')
+        public = str(self.socket_root / 'control.sock')
+        admin = str(self.socket_root / 'admin.sock')
         server = poolmod.Server(public, poolmod.Handler)
         server.pool = self.pool
         admin_server = poolmod.Server(admin, poolmod.Handler)
@@ -2260,7 +2316,7 @@ print('exiting', flush=True)
             admin_server.server_close()
 
     def test_signal_releases_owned_lease_and_stops_viewer_command_group(self):
-        address = str(self.root / 'control.sock')
+        address = str(self.socket_root / 'control.sock')
         server = poolmod.Server(address, poolmod.Handler)
         server.pool = self.pool
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -2273,7 +2329,7 @@ print('exiting', flush=True)
         (tools / 'scrcpy').write_text('#!' + sys.executable + '\n' + payload + '\n')
         for tool in tools.iterdir():
             tool.chmod(0o700)
-        environment = dict(os.environ, ANDROID_PUBLIC_ROOT=str(self.root),
+        environment = dict(os.environ, ANDROID_PUBLIC_ROOT=str(self.socket_root),
                            PATH=str(tools) + ':' + os.environ['PATH'])
         try:
             for mode in ('run', 'standalone-view', 'attached-view'):
@@ -2322,7 +2378,7 @@ print('exiting', flush=True)
             server.server_close()
 
     def test_run_stops_before_renew_when_requester_identity_changes(self):
-        address = str(self.root / 'control.sock')
+        address = str(self.socket_root / 'control.sock')
         server = poolmod.Server(address, poolmod.Handler)
         server.pool = self.pool
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -2357,7 +2413,7 @@ print('exiting', flush=True)
             server.server_close()
 
     def test_standalone_viewer_renews_but_attached_viewer_does_not(self):
-        address = str(self.root / 'control.sock')
+        address = str(self.socket_root / 'control.sock')
         server = poolmod.Server(address, poolmod.Handler)
         server.pool = self.pool
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -2413,7 +2469,7 @@ print('exiting', flush=True)
     def test_busy_wait_timeout_and_command_not_started(self):
         self.acquire()
         self.acquire()
-        address = str(self.root / 'control.sock')
+        address = str(self.socket_root / 'control.sock')
         server = poolmod.Server(address, poolmod.Handler)
         server.pool = self.pool
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -2681,7 +2737,7 @@ image.mkdir(parents=True)
         self.assertEqual((sdk / 'downloads').read_text(), '1')
         self.assertFalse(self.runtime.running)
         self.assertEqual([slot['generation'] for slot in self.pool.slots], initial)
-        address = str(self.root / 'prepare.sock')
+        address = str(self.socket_root / 'prepare.sock')
         server = poolmod.Server(address, poolmod.Handler)
         server.pool = self.pool
         threading.Thread(target=server.serve_forever, daemon=True).start()

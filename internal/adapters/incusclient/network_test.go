@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/lxc/incus/v7/shared/api"
 )
@@ -547,7 +548,7 @@ type networkIncusServer struct {
 
 func newNetworkIncusServer(t *testing.T) *networkIncusServer {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "incus.socket")
+	socket := filepath.Join(testkit.SocketDir(t), "incus.socket")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)

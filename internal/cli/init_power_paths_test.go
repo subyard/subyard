@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -204,6 +205,59 @@ func TestInitCommandPowerPathsRefuseConcurrentEdit(t *testing.T) {
 			}
 			if !bytes.Equal(mustReadConfigFixture(t, path), concurrent) {
 				t.Fatal("concurrent edit overwritten")
+			}
+		})
+	}
+}
+
+func TestInitPathFactsKeepShortTextAndBindLongPaths(t *testing.T) {
+	longRoot := testkit.TempDir(t)
+	if len(longRoot) < 200 {
+		longRoot = filepath.Join(longRoot, strings.Repeat("x", 200-len(longRoot)))
+		if err := os.Mkdir(longRoot, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, scenario := range []struct {
+		name, root string
+		long       bool
+	}{{"short", "/fixture", false}, {"long", longRoot, true}} {
+		t.Run(scenario.name, func(t *testing.T) {
+			yard := domain.Context{IncusProject: "subyard", YardInstanceName: "yard", Paths: domain.RuntimePaths{
+				DataHome: filepath.Join(scenario.root, "data"), ConfigHome: filepath.Join(scenario.root, "config"),
+			}}
+			grant := domain.LegacyContinuation{Context: yard, HostID: "owner", OperatorUID: 1000, InstanceUUID: "native-id",
+				RuntimeRoot: filepath.Join(scenario.root, "runtime")}
+			write := &config.PowerPathsWrite{Path: filepath.Join(yard.Paths.ConfigHome, "config.env"), Assignments: []string{
+				"SUBYARD_POWER_RECONCILER_PATH=" + filepath.Join(scenario.root, "power"),
+				"SUBYARD_POWER_UNIT_PATH=" + filepath.Join(scenario.root, "power.service"),
+			}}
+			execution := initExecution{loaded: config.Loaded{Context: yard}, hostID: grant.HostID, powerPaths: write,
+				legacyContinuation: &initLegacyContinuation{grant: grant}}
+			steps := execution.operationSteps()
+			if err := domain.ValidateOperationSteps(steps); err != nil {
+				t.Fatal(err)
+			}
+			const legacyPrefix = "normal reconciliation only; owner owner UID 1000; "
+			const legacySuffix = "; retain workloads and unproven destructive ownership"
+			const powerPrefix = "persist effective command power paths as desired host settings: "
+			const powerSuffix = "; retain them if later initialization fails"
+			legacy := legacyPrefix + "data " + yard.Paths.DataHome + "; config " + yard.Paths.ConfigHome + "; runtime " + grant.RuntimeRoot + legacySuffix
+			power := powerPrefix + strings.Join(write.Assignments, "; ") + powerSuffix
+			if scenario.long {
+				legacy = legacyPrefix + "data, config and runtime paths" + legacySuffix + "; fingerprint:" + operationStateDigest(grant)
+				power = powerPrefix + "SUBYARD_POWER_RECONCILER_PATH; SUBYARD_POWER_UNIT_PATH" + powerSuffix + "; fingerprint:" + operationStateDigest(write.Assignments)
+			}
+			if step := steps[0]; step.ID != "init.legacy-continuation" || step.Desired != legacy {
+				t.Fatalf("legacy step = %#v", step)
+			}
+			if step := steps[1]; step.ID != "init.power-paths" || step.Target != write.Path || step.Desired != power ||
+				step.Consequence != "persist effective command power paths; retain them if later initialization fails" {
+				t.Fatalf("power step = %#v", step)
+			}
+			write.Assignments[0] += ".different"
+			if err := domain.CheckOperationSteps(steps, execution.operationSteps()); !errors.Is(err, domain.ErrPlanStale) {
+				t.Fatalf("changed power path did not invalidate the step: %v", err)
 			}
 		})
 	}

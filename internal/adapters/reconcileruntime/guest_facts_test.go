@@ -53,7 +53,7 @@ func TestGuestFactsReadinessDistinguishesSnapshotDriftAndExecutionFailure(t *tes
 	runtime := Runtime{RepositoryRoot: "../../..", Yard: domain.Context{IncusProject: "own-project", YardInstanceName: "own-yard"}}
 	for _, exit := range []int{0, 1, 10, 11, 2, 127} {
 		t.Run(fmt.Sprint(exit), func(t *testing.T) {
-			server, err := testkit.NewIncusServer(testkit.TempDir(t))
+			server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 			if err != nil {
 				t.Fatal(err)
 			}

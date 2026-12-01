@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -114,5 +115,15 @@ func TestOperationPlanClonePreservesWireAndOwnsNestedValues(t *testing.T) {
 		if !bytes.Equal(original, copy) {
 			t.Fatal("clone changed empty wire bytes")
 		}
+	}
+}
+
+func TestOperationStepFactDiagnosticIdentifiesFieldWithoutContent(t *testing.T) {
+	step := OperationStep{ID: "init.power-paths", Target: "config.env", Observed: "pending", Decision: StepApply,
+		Desired: strings.Repeat("x", MaxOperationStepTextBytes+1), Verify: "read config.env"}
+	err := ValidateOperationSteps([]OperationStep{step})
+	if !errors.Is(err, ErrActionPolicyInvalid) || !strings.Contains(err.Error(), `"init.power-paths": desired (513 bytes)`) ||
+		strings.Contains(err.Error(), step.Desired) {
+		t.Fatalf("step diagnostic = %v", err)
 	}
 }

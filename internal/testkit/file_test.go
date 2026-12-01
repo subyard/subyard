@@ -36,8 +36,17 @@ func TestTempDirIsPrivate(t *testing.T) {
 }
 
 func TestUseHostTempDirPreservesRunRootAndRefusesWorkspacePlacement(t *testing.T) {
-	UseHostTempDir(t)
-	scope := TempDir(t)
+
+	scope, err := os.MkdirTemp("/tmp", "sy-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(scope) })
+	workspace := filepath.Join(scope, "workspaces")
+	if err := os.Mkdir(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", workspace)
 	for _, scenario := range []struct {
 		name, scope, expected string
 	}{
@@ -47,8 +56,11 @@ func TestUseHostTempDirPreservesRunRootAndRefusesWorkspacePlacement(t *testing.T
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Setenv("SUBYARD_RUN_TEMP", scenario.scope)
-			t.Setenv("TMPDIR", filepath.Join(scope, "checkout"))
-			t.Setenv("GOTMPDIR", filepath.Join(scope, "checkout"))
+			t.Setenv("TMPDIR", workspace)
+			t.Setenv("GOTMPDIR", workspace)
+			if socket := SocketDir(t); filepath.Dir(socket) != scenario.expected {
+				t.Fatalf("socket fixture %q escaped its expected base %q", socket, scenario.expected)
+			}
 			UseHostTempDir(t)
 			for _, name := range []string{"TMPDIR", "GOTMPDIR"} {
 				if actual := os.Getenv(name); actual != scenario.expected {

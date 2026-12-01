@@ -397,6 +397,11 @@ operation is not a general transaction. Existing recovery covers only approved p
 durable release/config authorization survives outer plan expiry/disconnect. Protected credential
 payload/passphrase never enters RPC.
 
+A v1 operation step fact has a 512-byte limit. Init keeps readable paths when they fit and
+uses a bounded description with a fingerprint for longer path lists. The authorization still
+binds the exact inputs. The Android ADB relay has a private socket directory whose path fits
+the Unix address limit, with a fallback under `/tmp` when `TMPDIR` is too long.
+
 <a id="release-transition-and-integrity"></a>
 
 ## Release transition and integrity

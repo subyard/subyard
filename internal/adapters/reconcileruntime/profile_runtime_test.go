@@ -32,14 +32,15 @@ func TestObserveProfileRuntimeBatchBoundsOrdersAndDrainsNativeProcesses(t *testi
 	for _, scenario := range []string{"ready", "pinned", "ordered errors", "cancel"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := testkit.TempDir(t)
-			listener, err := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: filepath.Join(root, "c")})
+			socket := filepath.Join(testkit.SocketDir(t), "batch.sock")
+			listener, err := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: socket})
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer listener.Close()
 			eventsPath := filepath.Join(root, "events")
 			testkit.WriteFile(t, eventsPath, nil, 0o600)
-			runtime := Runtime{RepositoryRoot: root, Environment: []string{"BATCH_ROOT=" + root},
+			runtime := Runtime{RepositoryRoot: root, Environment: []string{"BATCH_ROOT=" + root, "BATCH_SOCKET=" + socket},
 				Incus: &testkit.Incus{Instances: map[string]ports.InstanceInfo{"subyard/yard": {Status: "Running"}}},
 				Yard:  domain.Context{IncusProject: "subyard", YardInstanceName: "yard"}}
 			for _, name := range []string{"a", "b", "c", "d"} {
@@ -59,7 +60,7 @@ connection.connect(sys.argv[1])
 connection.sendall(sys.argv[2].encode()+b'\n')
 print('ready',flush=True)
 connection.recv(1)
-''',str(root/'c'),name],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+''',os.environ['BATCH_SOCKET'],name],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
 if child.stdout.readline()!=b'ready\n': raise SystemExit('child handshake failed')
 child.stdout.close()
 def emit(event):
@@ -835,7 +836,7 @@ func TestProfileRuntimeObservationFailuresHaveSafePublicDiagnostics(t *testing.T
 			runtime.Environment = append(runtime.Environment, "ENVIRONMENT_PROFILES=synthetic")
 			handler := filepath.Join(runtime.RepositoryRoot, "config/profiles/synthetic/runtime.sh")
 			if test.name == "permission" {
-				interpreter := filepath.Join(runtime.RepositoryRoot, "private-interpreter")
+				interpreter := filepath.Join(testkit.SocketDir(t), "private-interpreter")
 				testkit.WriteFile(t, interpreter, []byte("#!/bin/sh\n"), 0600)
 				testkit.WriteFile(t, handler, []byte("#!"+interpreter+"\n"), 0700)
 			}

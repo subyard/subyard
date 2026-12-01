@@ -47,7 +47,7 @@ func TestHistoryReadinessContract(t *testing.T) {
 	value := historyControl{guestContract: guestContract{Skills: expected}, Source: filepath.Join(root, "source"), Guest: filepath.Join(root, "guest"), Destination: "/home/dev/.subyard-fixture/config.txt"}
 	testkit.WriteFile(t, value.Source, []byte("desired\n"), 0o600)
 	testkit.WriteFile(t, value.Guest, []byte("prior\n"), 0o600)
-	server, err := testkit.NewIncusServer(root)
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestHistoryDiskTmpCompletionAndPolicyCheckContract(t *testing.T) {
 	if err := json.Unmarshal(declaration, &control); err != nil {
 		t.Fatal(err)
 	}
-	server, err := testkit.NewIncusServer(root)
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

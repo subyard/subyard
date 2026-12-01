@@ -39,7 +39,7 @@ func TestPendingRollbackReinspectionReadsReportingVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeVMRollbackSettings(t, fixture.configHome, "default", "1")
-	server, err := testkit.NewIncusServer(testkit.TempDir(t))
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

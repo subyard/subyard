@@ -379,7 +379,7 @@ func TestFilteredMarkersFollowPrune(t *testing.T) {
 // the store when the collector is stopped.
 func TestPruneCommand(t *testing.T) {
 	ctx := context.Background()
-	s := fixtureStore(t)
+	s := fixtureStoreAt(t, testkit.SocketDir(t))
 	captureNativeFixtures(t, s)
 	if _, err := s.db.Exec("UPDATE records SET received_time='2000-01-01T00:00:00.000000000Z'"); err != nil {
 		t.Fatal(err)

@@ -15,7 +15,7 @@ import (
 )
 
 func TestIncusOperationExactResourceAndFinalReadback(t *testing.T) {
-	fake, err := NewIncusServer(TempDir(t))
+	fake, err := NewIncusServer(SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestIncusInstanceInventoryRespectsProjectScope(t *testing.T) {
 }
 
 func TestIncusExecResponderDefersOnlyQueuedCallsToSteps(t *testing.T) {
-	fake, err := NewIncusServer(TempDir(t))
+	fake, err := NewIncusServer(SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

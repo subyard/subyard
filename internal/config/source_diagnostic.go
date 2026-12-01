@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"unicode"
+	"unicode/utf8"
 )
 
 // SourceError retains config provenance without rendering input values or the
@@ -146,10 +147,24 @@ func QuoteMetadataPath(path string) string {
 	if strings.Contains(path, "://") {
 		return "unavailable (URL-shaped metadata)"
 	}
-	if len(path) > 256 {
-		path = path[:256] + "..."
+	return strconv.QuoteToASCII(boundMetadataPath(path))
+}
+
+// Keep both the source root and the filename when shortening long paths.
+func boundMetadataPath(path string) string {
+	const limit, gap = 256, "..."
+	if len(path) > limit {
+		first := (limit - len(gap)) / 2
+		last := len(path) - (limit - len(gap) - first)
+		for first > 0 && !utf8.RuneStart(path[first]) {
+			first--
+		}
+		for last < len(path) && !utf8.RuneStart(path[last]) {
+			last++
+		}
+		return path[:first] + gap + path[last:]
 	}
-	return strconv.QuoteToASCII(path)
+	return path
 }
 
 // MetadataAccessReason classifies an access failure without rendering a path,
@@ -209,9 +224,7 @@ func (err *SourceError) diagnostic(configHome string) string {
 		path = "configuration"
 	}
 	// Bound and quote paths because filenames may contain terminal controls.
-	if len(path) > 256 {
-		path = path[:256] + "..."
-	}
+	path = boundMetadataPath(path)
 	if strings.ContainsFunc(path, unicode.IsControl) {
 		path = strconv.QuoteToASCII(path)
 	}

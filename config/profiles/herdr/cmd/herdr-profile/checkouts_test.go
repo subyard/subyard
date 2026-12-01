@@ -157,7 +157,7 @@ type fakeHerdr struct {
 
 func (herdr *fakeHerdr) serve(t *testing.T) string {
 	t.Helper()
-	path := filepath.Join(testkit.TempDir(t), "core.sock")
+	path := filepath.Join(testkit.SocketDir(t), "core.sock")
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
