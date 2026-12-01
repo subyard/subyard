@@ -26,7 +26,7 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -52,6 +52,14 @@ def probe_timeout(_signum, _frame):
     raise TimeoutError
 
 
+class FetchTerminated(Exception):
+    pass
+
+
+def fetch_terminated(_signum, _frame):
+    raise FetchTerminated
+
+
 def probe(scheme, host, port, path, lines):
     resolved.clear()
     connect = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
@@ -75,9 +83,9 @@ def probe(scheme, host, port, path, lines):
         lines.append(f"{scheme}://{host}:{port} {response} (IPv4 {address})")
 
 
-def mirror_status(mirrors):
+def mirror_status(mirrors, budget=8):
     # Bound DNS, connect and HTTP together, even if a resolver or peer stalls.
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + budget
     reachable, lines = True, []
     for (scheme, host, port), path in mirrors.items():
         remaining = deadline - time.monotonic()
@@ -107,7 +115,7 @@ def mirror_status(mirrors):
     return reachable, "\n".join(lines)
 
 
-def diagnostics(mirrors, report):
+def diagnostics(mirrors, report="", budget=8):
     print("[apt fetch diagnostics]\nIPv4 routes:", flush=True)
     try:
         routes = subprocess.run(["ip", "-4", "route"], stdout=subprocess.PIPE,
@@ -124,7 +132,7 @@ def diagnostics(mirrors, report):
     except OSError as error:
         print(type(error).__name__)
     print("Configured apt mirrors (IPv4 HTTP HEAD):")
-    print((report or mirror_status(mirrors)[1] or "no HTTP(S) fetch URIs")[:1536])
+    print((report or mirror_status(mirrors, budget)[1] or "no HTTP(S) fetch URIs")[:1536])
     print("[end apt fetch diagnostics]", flush=True)
 
 
@@ -139,14 +147,20 @@ def progress():
     return files
 
 
-def report_fetch(output):
-    output.seek(0)
-    failed = False
-    for raw in output:
-        line = raw.decode(errors="replace")
-        failed |= line.startswith(("Err:", "W: Failed to fetch ", "E: Failed to fetch "))
-        print(line, end="")
-    return failed
+def forward_fetch(output, failed):
+    for line in output:
+        if line.startswith(("Err:", "W: Failed to fetch ", "E: Failed to fetch ")):
+            failed.set()
+        print(line, end="", flush=True)
+
+
+def stop_apt(apt):
+    apt.terminate()
+    try:
+        apt.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        apt.kill()
+        apt.wait()
 
 
 def fetch(command):
@@ -163,44 +177,50 @@ def fetch(command):
                 port = uri.port or (443 if uri.scheme == "https" else 80)
                 mirrors.setdefault((uri.scheme, uri.hostname, port), uri.path or "/")
     if plan.returncode:
-        diagnostics(mirrors, "")
+        diagnostics(mirrors)
         return plan.returncode
 
     previous, dead = progress(), False
-    with tempfile.TemporaryFile() as output, subprocess.Popen(
-            command, stdout=output, stderr=subprocess.STDOUT) as apt:
-        while True:
-            try:
-                status = apt.wait(timeout=10)
-                if report_fetch(output) or status:
-                    diagnostics(mirrors, "")
-                return status
-            except subprocess.TimeoutExpired:
-                pass
-            current = progress()
-            if current != previous or not mirrors:
-                previous, dead = current, False
-                continue
-            reachable, report = mirror_status(mirrors)
-            current = progress()
-            # Require two failed observations with no intervening fetch progress.
-            if dead and not reachable and current == previous and apt.poll() is None:
-                apt.terminate()
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace") as apt:
+        failed = threading.Event()
+        reader = threading.Thread(target=forward_fetch, args=(apt.stdout, failed), daemon=True)
+        try:
+            reader.start()
+            while True:
                 try:
-                    apt.wait(timeout=2)
+                    status = apt.wait(timeout=10)
                 except subprocess.TimeoutExpired:
-                    apt.kill()
-                    apt.wait()
-                report_fetch(output)
-                print("apt fetch stopped after stalled downloads and failed mirror probes")
-                diagnostics(mirrors, report)
-                return 100
-            dead, previous = not reachable and current == previous, current
+                    current = progress()
+                    if current != previous or not mirrors:
+                        previous, dead = current, False
+                        continue
+                    reachable, report = mirror_status(mirrors)
+                    current = progress()
+                    # Check again after probing in case the fetch made progress.
+                    if dead and not reachable and current == previous and apt.poll() is None:
+                        stop_apt(apt)
+                        reader.join(timeout=1)
+                        print("apt fetch stopped after stalled downloads and failed mirror probes")
+                        diagnostics(mirrors, report)
+                        return 100
+                    dead, previous = not reachable and current == previous, current
+                    continue
+                reader.join()
+                if failed.is_set() or status:
+                    diagnostics(mirrors)
+                return status
+        except FetchTerminated:
+            # GNU timeout gives the process group ten seconds before KILL.
+            diagnostics(mirrors, budget=4)
+            stop_apt(apt)
+            return 143
 
 
 if __name__ == "__main__":
     socket.getaddrinfo = ipv4
     signal.signal(signal.SIGALRM, probe_timeout)
+    signal.signal(signal.SIGTERM, fetch_terminated)
     sys.exit(fetch(["apt-get", *sys.argv[1:]]))
 PY
   if [ "$operation" = install ]; then

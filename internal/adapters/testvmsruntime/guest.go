@@ -282,10 +282,14 @@ trap - EXIT`
 				}
 				failedOutput = redactBrokerLogTail(output)
 			} else if builder {
-				_, evidence, found := strings.Cut(output, "[apt fetch diagnostics]\n")
-				evidence, _, complete := strings.Cut(evidence, "[end apt fetch diagnostics]\n")
-				if found && complete {
+				for {
+					_, block, found := strings.Cut(output, "[apt fetch diagnostics]\n")
+					evidence, rest, complete := strings.Cut(block, "[end apt fetch diagnostics]\n")
+					if !found || !complete {
+						break
+					}
 					fmt.Fprintf(runtime.Stdout, "  [ .. ] %s apt fetch reported warnings\n%s", vm, redactBrokerLogTail(evidence))
+					output = rest
 				}
 			}
 			return err

@@ -7,11 +7,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python3 -B - "$ROOT" <<'PY'
 import os
 from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 from unittest.mock import MagicMock, Mock, mock_open, patch
 
 root = Path(sys.argv[1])
@@ -218,9 +220,14 @@ with tempfile.TemporaryDirectory(prefix="subyard-builder-apt-") as directory:
     apt_get.write_text("""#!/bin/bash
 printf '%s\n' "$*" >> "$TRACE"
 case " $* " in
-  *' --print-uris '*) exit 0 ;;
+  *' --print-uris '*)
+    if [ -n "${MIRROR:-}" ]; then printf "'%s/index' index 0\n" "$MIRROR"; fi
+    exit 0 ;;
   *' --download-only '*) exit "$FETCH_EXIT" ;;
-  *' update '*) printf 'W: Failed to fetch an optional index\n' >&2 ;;
+  *' update '*)
+    if [ -n "${MIRROR:-}" ]; then printf 'Err: failed index\n'; fi
+    printf 'W: Failed to fetch an optional index\n' >&2
+    if [ -n "${MIRROR:-}" ]; then exec sleep 60; fi ;;
 esac
 """)
     apt_get.chmod(0o700)
@@ -245,5 +252,32 @@ esac
     assert result.returncode == 0, result
     assert "W: Failed to fetch an optional index" in result.stdout, result
     assert "[apt fetch diagnostics]" in result.stdout, result
+
+    class Mirror(BaseHTTPRequestHandler):
+        def do_HEAD(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Mirror) as server:
+        serving = Thread(target=server.serve_forever)
+        serving.start()
+        try:
+            mirror = f"http://127.0.0.1:{server.server_port}"
+            result = subprocess.run(
+                ["timeout", "--signal=TERM", "--kill-after=10", "3", "bash", "-euc",
+                 '. "$1"; base_fetch_apt update -qq', "bash", str(root / "scripts/e2e-lab/base.sh")],
+                env=dict(env, MIRROR=mirror), capture_output=True, text=True, timeout=16)
+        finally:
+            server.shutdown()
+            serving.join()
+    assert result.returncode == 124, result
+    for detail in ("Err: failed index", "W: Failed to fetch an optional index",
+                   "IPv4 routes:", "DNS resolver", f"{mirror} HTTP 200 (IPv4 127.0.0.1)",
+                   "[end apt fetch diagnostics]"):
+        assert detail in result.stdout, (detail, result)
 print("ok: builder probes one redirect and completes the install only after a successful download")
+print("ok: builder preserves live apt errors and bounded diagnostics when the fetch times out")
 PY
