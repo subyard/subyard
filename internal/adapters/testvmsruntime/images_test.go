@@ -57,7 +57,7 @@ func TestBuilderProjectOwnershipCannotBeAdopted(t *testing.T) {
 	}
 }
 
-const builderGuestLogFixture = "\x00reboot journal\x00previous boot journal\x00current journal\x00apt term\x00apt history\x00cloud-init\x00last"
+const builderGuestLogFixture = "\x00reboot journal\x00previous boot journal\x00current journal\x00apt term\x00apt history\x00cloud-init"
 
 func TestCaptureBuilderGuestLogs(t *testing.T) {
 	for _, tc := range []struct {
@@ -67,6 +67,8 @@ func TestCaptureBuilderGuestLogs(t *testing.T) {
 		stopped   bool
 		late      bool
 		cancel    bool
+		badFrame  bool
+		reread    bool
 		wantExecs int
 		wantWait  time.Duration
 		wantError string
@@ -80,6 +82,8 @@ func TestCaptureBuilderGuestLogs(t *testing.T) {
 		{name: "cancel during sleep", wait: true, readyAt: -1, cancel: true, wantExecs: 1,
 			wantWait: 2 * time.Second, wantError: "context_canceled"},
 		{name: "cleanup does not wait", readyAt: -1, wantExecs: 1, wantError: "exit_code=255"},
+		{name: "discard misframed complete response", badFrame: true, wantExecs: 1, wantError: "probe_error"},
+		{name: "agent reachable, read 2 fails", wait: true, reread: true, wantExecs: 2, wantError: "exit_code=1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := fixtureConfig(t)
@@ -103,6 +107,15 @@ func TestCaptureBuilderGuestLogs(t *testing.T) {
 					}
 				case args[0] == "exec":
 					execs++
+					if tc.reread {
+						if execs == 1 {
+							return []byte(builderGuestLogFixture), nil, &CommandError{Name: "incus", ExitCode: 255, Message: "reset"}
+						}
+						return []byte("\x00truncated"), nil, &CommandError{Name: "incus", ExitCode: 1, Message: "read failed"}
+					}
+					if tc.badFrame {
+						return []byte(builderGuestLogFixture + "\x00unexpected"), nil, nil
+					}
 					if tc.late && execs == 1 {
 						now = now.Add(10 * time.Minute)
 						waitStart = now
@@ -115,7 +128,8 @@ func TestCaptureBuilderGuestLogs(t *testing.T) {
 				}
 				return nil, nil, &CommandError{Name: "incus", ExitCode: 255, Message: "agent unavailable"}
 			}}
-			rt := &Runtime{Config: cfg, Runner: runner, Stdout: io.Discard, Now: func() time.Time { return now },
+			var progress strings.Builder
+			rt := &Runtime{Config: cfg, Runner: runner, Stdout: &progress, Now: func() time.Time { return now },
 				Sleep: func(retryCtx context.Context, duration time.Duration) error {
 					sleeps++
 					now = now.Add(duration)
@@ -137,6 +151,11 @@ func TestCaptureBuilderGuestLogs(t *testing.T) {
 				}
 			} else if !strings.Contains(status, tc.wantError) {
 				t.Fatalf("capture status = %q, want %q", status, tc.wantError)
+			} else if len(diagnostics) != 1 {
+				t.Fatalf("failed capture left guest log values: %v", diagnostics)
+			}
+			if tc.reread && !strings.Contains(progress.String(), "collecting builder failure logs: waiting for") {
+				t.Fatalf("diagnostic recovery progress missing: %q", progress.String())
 			}
 		})
 	}

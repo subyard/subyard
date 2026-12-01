@@ -452,10 +452,14 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 	const cloud = `#cloud-config
 bootcmd:
   - |
-    set -eu
-    systemctl mask --now apt-daily.timer apt-daily-upgrade.timer
-    if [ "$(systemctl show -p LoadState --value unattended-upgrades.service)" != not-found ]; then
-      systemctl mask --now unattended-upgrades.service
+    systemctl mask --now apt-daily.timer apt-daily-upgrade.timer || echo "Could not mask builder apt timers" >&2
+    if [ "$(systemctl show -p LoadState --value unattended-upgrades.service)" = loaded ]; then
+      systemctl mask --now unattended-upgrades.service || echo "Could not mask builder unattended-upgrades service" >&2
+    fi
+    if [ ! -d /var/log/journal ]; then
+      (mkdir -p /var/log/journal &&
+       systemd-tmpfiles --create --prefix /var/log/journal &&
+       timeout 5 journalctl --flush) || echo "Could not enable persistent builder journal" >&2
     fi
 users:
   - name: dev
@@ -1176,7 +1180,7 @@ func (rt *Runtime) captureBuilderGuestLogs(ctx context.Context, vm string, wait 
 	// while the agent is coming back. Start a bounded wait at this point.
 	probe := *rt
 	probe.Config.BootTimeout = min(probe.Config.BootTimeout, 2*time.Minute)
-	if err := probe.waitAgentReachable(ctx, vm); err != nil {
+	if err := probe.waitAgentReachable(ctx, vm, "collecting builder failure logs: waiting for "+vm+" Incus agent"); err != nil {
 		var failure *readinessFailure
 		if errors.As(err, &failure) {
 			diagnostics[status] = "unavailable: " + failure.Error()
@@ -1210,10 +1214,12 @@ cloud() {
   probe tail -n 80 /var/log/cloud-init.log
   probe cloud-init status --long
 }
-section cloud
-section probe last -x -n 30`
+section cloud`
 	fields := [...]string{"builder_previous_boot_reboot_journal", "builder_previous_boot_journal", "builder_current_boot_journal", "builder_apt_term",
-		"builder_apt_history", "builder_cloud_init", "builder_last"}
+		"builder_apt_history", "builder_cloud_init"}
+	for _, field := range fields {
+		delete(diagnostics, field)
+	}
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
@@ -1221,11 +1227,11 @@ section probe last -x -n 30`
 	defer cancel()
 	logs, err := rt.guest(probeCtx, vm, nil, "sh", "-c", script)
 	sections := strings.SplitN(logs, "\x00", len(fields)+2)
-	for i, value := range sections[1:min(len(sections), len(fields)+1)] {
-		diagnostics[fields[i]] = value
+	if len(sections) != len(fields)+1 || sections[0] != "" {
+		return errors.Join(err, errors.New("incomplete builder guest log response"))
 	}
-	if err == nil && len(sections) != len(fields)+1 {
-		return errors.New("incomplete builder guest log response")
+	for i, value := range sections[1:] {
+		diagnostics[fields[i]] = value
 	}
 	return err
 }

@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
     # A cold builder can fill the native fields and every guest log. Its previous
     # boot journal and apt terminal output must both reach the hosted artifact.
     builder_logs = ("previous_boot_reboot_journal", "previous_boot_journal", "current_boot_journal",
-                    "apt_term", "apt_history", "cloud_init", "last")
+                    "apt_term", "apt_history", "cloud_init")
     diagnostics = {f"builder_{name}": "x" * 3000 + f"\n{name}-tail" for name in builder_logs}
     diagnostics.update({f"vm_1_{name}": "y" * 12000 for name in ("info_log", "console_log", "qmp_log", "instance")})
     diagnostics.update(builder_incus_events="z" * 12000, builder_toolchain_output="w" * 12000,

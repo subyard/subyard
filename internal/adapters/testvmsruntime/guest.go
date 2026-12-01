@@ -60,9 +60,9 @@ func (err *vmStoppedError) Error() string {
 	return fmt.Sprintf("error_kind=vm_stopped status=STOPPED held=%s", err.held)
 }
 
-func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm string) error {
+func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string) error {
 	var stoppedSince time.Time
-	if err := runtime.waitFor(ctx, "waiting for "+vm+" Incus agent", func(ctx context.Context) error {
+	if err := runtime.waitFor(ctx, label, func(ctx context.Context) error {
 		_, err := runtime.guest(ctx, vm, nil, "true")
 		if err == nil {
 			return nil
@@ -88,7 +88,7 @@ func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm string) error
 }
 
 func (runtime *Runtime) waitAgent(ctx context.Context, vm string) error {
-	if err := runtime.waitAgentReachable(ctx, vm); err != nil {
+	if err := runtime.waitAgentReachable(ctx, vm, "waiting for "+vm+" Incus agent"); err != nil {
 		return err
 	}
 	fmt.Fprintf(runtime.Stdout, "  [ ok ] %s Incus agent is ready\n", vm)

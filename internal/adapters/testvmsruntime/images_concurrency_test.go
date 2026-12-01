@@ -464,6 +464,14 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 					t.Fatal("builder incident lost the event records or guest logs")
 				}
 				if phase == "toolchain-reset" {
+					var readiness struct {
+						Phase     string `json:"phase"`
+						LastProbe string `json:"last_probe"`
+					}
+					if err := json.Unmarshal([]byte(diagnostics["readiness"]), &readiness); err != nil ||
+						readiness.Phase != "guest-toolchain" || !strings.Contains(readiness.LastProbe, "exit_code=255") {
+						t.Fatalf("original toolchain failure missing from readiness: %+v, %v", readiness, err)
+					}
 					output := diagnostics["builder_toolchain_output"]
 					if guestLogAttempts != 2 || rebootPolls != 3 || len(output) > 64<<10 || !strings.HasSuffix(output, "apt unpacking package\n\nvsock reset") {
 						t.Fatalf("missing bounded install evidence after %d log attempts and %d agent probes (%d output bytes)", guestLogAttempts, rebootPolls, len(output))
