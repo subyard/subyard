@@ -230,8 +230,8 @@ func TestBaseRecipeSteersAptToIPv4BeforeUpdate(t *testing.T) {
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Each apt call records whether the IPv4 setting already exists.
-	stub := "#!/bin/bash\nif [ -f '" + filepath.Join(conf, "99force-ipv4") + "' ]; then s=ipv4; else s=missing; fi\n" +
+	// Each apt call records whether both network settings already exist.
+	stub := "#!/bin/bash\nif [ -f '" + filepath.Join(conf, "99force-ipv4") + "' ] && [ -f '" + filepath.Join(conf, "99subyard-retries") + "' ]; then s=ipv4-retries; else s=missing; fi\n" +
 		"printf '%s %s\\n' \"$s\" \"$*\" >> \"$HOME/effects\"\n"
 	testkit.WriteFile(t, filepath.Join(bin, "apt-get"), []byte(stub), 0o700)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -246,6 +246,10 @@ func TestBaseRecipeSteersAptToIPv4BeforeUpdate(t *testing.T) {
 	if err != nil || string(setting) != "Acquire::ForceIPv4 \"true\";\n" {
 		t.Fatalf("apt IPv4 setting=%q err=%v", setting, err)
 	}
+	setting, err = os.ReadFile(filepath.Join(conf, "99subyard-retries"))
+	if err != nil || string(setting) != "Acquire::Retries \"5\";\n" {
+		t.Fatalf("apt retry setting=%q err=%v", setting, err)
+	}
 	effects, err := os.ReadFile(filepath.Join(root, "effects"))
 	if err != nil {
 		t.Fatal(err)
@@ -255,8 +259,8 @@ func TestBaseRecipeSteersAptToIPv4BeforeUpdate(t *testing.T) {
 		t.Fatalf("apt calls=%q", lines)
 	}
 	for _, line := range lines {
-		if !strings.HasPrefix(line, "ipv4 ") {
-			t.Fatalf("apt ran before the IPv4 setting: %q", lines)
+		if !strings.HasPrefix(line, "ipv4-retries ") {
+			t.Fatalf("apt ran before the network settings: %q", lines)
 		}
 	}
 }

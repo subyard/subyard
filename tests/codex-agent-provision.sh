@@ -134,14 +134,19 @@ case "$url" in
       [ -z "${CODEX_TEST_METADATA_ONCE_DIR:-}" ] || printf '%s\n' "$((failures + 1))" > "$CODEX_TEST_METADATA_ONCE_DIR/${url##*/}"
       status="${CODEX_TEST_METADATA_STATUS:-503}"
       printf 'HTTP/2 302\r\nLocation: https://github.com/fixture\r\n\r\n' > "$headers"
-      if [ "$status" = redirect-reset ]; then
-        printf '302\n%s' "$url"
-        exit 56
-      fi
+      case "$status" in
+        redirect-reset|curl-16|curl-35)
+          printf '302\n%s' "$url"
+          [ "$status" != redirect-reset ] || exit 56
+          exit "${status#curl-}" ;;
+      esac
       case "$status" in secondary|plain-403) status=403 ;; esac
       printf 'HTTP/2 %s\r\n' "$status" >> "$headers"
       if [ "${CODEX_TEST_METADATA_STATUS:-}" = secondary ]; then
         printf 'Retry-After: 60\r\n' >> "$headers"
+      fi
+      if [ -n "${CODEX_TEST_RETRY_AFTER:-}" ]; then
+        printf 'Retry-After: %s\r\n' "$CODEX_TEST_RETRY_AFTER" >> "$headers"
       fi
       if [ "${CODEX_TEST_METADATA_STATUS:-}" = 403 ]; then
         printf 'X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1800000000\r\n' >> "$headers"
@@ -206,6 +211,9 @@ set_latest() { # <version> <amd64-sha> <arm64-sha>
 
 export CODING_TOOL_GIT_APPROVAL=prompt
 cat > "$tmp/clock.sh" <<'CLOCK'
+# Unsetting SECONDS removes Bash's automatic wall-clock updates.
+unset SECONDS
+SECONDS=0
 sleep() {
   printf '%s\n' "$1" >> "$CODEX_TEST_SLEEP_LOG"
   SECONDS=$((SECONDS + ${CODEX_TEST_SLEEP_ELAPSED:-$1}))
@@ -475,8 +483,8 @@ for manifest in '' "$zeros  other.tar.gz" "invalid  $artifact" "sha256:$valid_su
   [ "$(fetch_count)" -eq "$((count + 2))" ] || fail "invalid checksums fetched an artifact"
 done
 
-# Fresh installs recover from one transient failure at each metadata endpoint.
-for status in 500 503 429 redirect-reset; do
+# Fresh installs recover from transient failures at each metadata endpoint.
+for status in 500 503 429 redirect-reset curl-16 curl-35; do
   once="$tmp/transient-$status"
   mkdir -p "$once"
   count="$(fetch_count)"
@@ -488,6 +496,24 @@ for status in 500 503 429 redirect-reset; do
   [ "$(fetch_count)" -eq "$((count + 3 + failures * 2))" ] || fail "transient metadata failures did not recover at each endpoint"
   [ "$("$tmp/transient-install-$status/usr/local/bin/codex" --version)" = 'codex-cli 0.149.0' ] \
     || fail "transient metadata failure prevented a fresh install"
+done
+
+# Retry-After seconds override a shorter backoff without consuming a futile pause.
+once="$tmp/retry-after-once"
+mkdir -p "$once"
+: > "$CODEX_TEST_SLEEP_LOG"
+run_hook amd64 "$tmp/retry-after-install" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS=429 \
+  CODEX_TEST_METADATA_ONCE_DIR="$once" CODEX_TEST_RETRY_AFTER=00010 >/dev/null
+[ "$(cat "$CODEX_TEST_SLEEP_LOG")" = $'10\n10' ] || fail 'metadata ignored Retry-After seconds'
+for retry_after in 120 999999999999999999999999; do
+  count="$(fetch_count)"
+  : > "$CODEX_TEST_SLEEP_LOG"
+  if run_hook amd64 "$tmp/retry-after-unavailable" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS=429 \
+    CODEX_TEST_RETRY_AFTER="$retry_after" >/dev/null 2>"$tmp/retry-after.err"; then
+    fail 'fresh install accepted metadata past Retry-After budget'
+  fi
+  [ "$(fetch_count)" -eq "$((count + 1))" ] || fail 'metadata exceeded Retry-After budget'
+  [ ! -s "$CODEX_TEST_SLEEP_LOG" ] || fail 'metadata slept when Retry-After left no time for another attempt'
 done
 
 # Unavailable discovery retains only a working managed runtime and still repairs policy.
@@ -530,11 +556,20 @@ for failure in all codex-package_SHA256SUMS; do
 done
 # A request cannot start after the total budget, even with retry attempts left.
 count="$(fetch_count)"
+: > "$CODEX_TEST_SLEEP_LOG"
 if run_hook amd64 "$tmp/deadline-fresh" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS=503 \
   CODEX_TEST_SLEEP_ELAPSED=120 >/dev/null 2>"$tmp/deadline.err"; then
   fail 'fresh install accepted metadata after its deadline'
 fi
 [ "$(fetch_count)" -eq "$((count + 1))" ] || fail 'metadata request started after the total deadline'
+count="$(fetch_count)"
+: > "$CODEX_TEST_SLEEP_LOG"
+if run_hook amd64 "$tmp/deadline-fresh" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS=503 \
+  CODEX_TEST_SLEEP_ELAPSED=116 >/dev/null 2>"$tmp/deadline.err"; then
+  fail 'fresh install accepted metadata without time for another attempt'
+fi
+[ "$(fetch_count)" -eq "$((count + 2))" ] || fail 'metadata request started without time after backoff'
+[ "$(cat "$CODEX_TEST_SLEEP_LOG")" = 2 ] || fail 'metadata slept when no attempt could follow'
 # A present but unhealthy/writable runtime cannot qualify for the availability fallback.
 for broken in permissions readiness; do
   cp "$runtime" "$tmp/saved-runtime"

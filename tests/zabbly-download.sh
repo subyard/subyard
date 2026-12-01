@@ -29,8 +29,12 @@ count=0
 count=$((count + 1))
 printf '%s\n' "$count" > "$ZABBLY_TEST_COUNT"
 case "$ZABBLY_TEST_SCENARIO" in
-  transient)
-    if [ "$count" -lt 3 ]; then printf '000'; exit 7; fi
+  transient|curl-16|curl-35)
+    if [ "$count" -lt 3 ]; then
+      printf '000'
+      [ "$ZABBLY_TEST_SCENARIO" != transient ] || exit 7
+      exit "${ZABBLY_TEST_SCENARIO#curl-}"
+    fi
     printf 'new-key\n' > "$output"
     printf '200'
     ;;
@@ -82,9 +86,11 @@ run_scenario() {
 }
 
 key="$TMP/keyrings/zabbly.asc"
-run_scenario transient "$key"
-[ "$(cat "$key")" = new-key ] || fail "transient success did not publish the payload"
-[ "$(cat "$ZABBLY_TEST_COUNT")" -eq 3 ] || fail "transient failure did not retry to success"
+for scenario in transient curl-16 curl-35; do
+  run_scenario "$scenario" "$key"
+  [ "$(cat "$key")" = new-key ] || fail "$scenario success did not publish the payload"
+  [ "$(cat "$ZABBLY_TEST_COUNT")" -eq 3 ] || fail "$scenario failure did not retry to success"
+done
 [ "$(stat -c '%a' "$key")" = 640 ] || fail "published key has the wrong mode"
 [ "$(stat -c '%u:%g' "$key")" = "$(id -u):$(id -g)" ] \
   || fail "published key has the wrong owner"

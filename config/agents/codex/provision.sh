@@ -779,7 +779,7 @@ artifact="codex-package-${TARGET}.tar.gz"
 # budget local: provision hooks are delivered on stdin, without repo helpers.
 download_metadata() {
   local attempt result response status reset retry_after reason
-  local started=$SECONDS remaining request_timeout delay=2
+  local started=$SECONDS remaining request_timeout delay=2 pause retry_after_seconds
   # Mirror the shared download helper's deadline and doubling backoff. Six attempts
   # survive a short outage; all transfers and pauses share a two-minute budget.
   for attempt in 1 2 3 4 5 6; do
@@ -795,6 +795,7 @@ download_metadata() {
       return 0
     else result=$?; fi
     status=''
+    retry_after_seconds=0
     # Only curl's HTTP refusal exit identifies a failing HTTP response. A transport
     # failure can leave http_code pointing to a successful redirect or partial 200.
     [ "$result" != 22 ] || status="${response%%$'\n'*}"
@@ -803,20 +804,24 @@ download_metadata() {
       grep -Eiq $'^x-ratelimit-remaining: *0\r?$|^retry-after:' "$tmp/headers"; }; then
       reset="$(awk 'tolower($1) == "x-ratelimit-reset:" {gsub(/\r/, "", $2); print $2}' "$tmp/headers")"
       retry_after="$(awk 'tolower($1) == "retry-after:" {sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); print}' "$tmp/headers")"
-      if [[ "$retry_after" =~ ^[0-9]+$ ]]; then retry_after="$retry_after seconds"; fi
+      if [[ "$retry_after" =~ ^[0-9]+$ ]]; then
+        retry_after_seconds="$(awk -v seconds="$retry_after" 'BEGIN { print (seconds + 0 < 120 ? seconds + 0 : 120) }')"
+        retry_after="$retry_after seconds"
+      fi
       reason="GitHub rate limit refused release metadata${reset:+ (reset at Unix time $reset)}${retry_after:+ (retry after $retry_after)}"
       [ "$status" = 429 ] || break
     fi
     case "$result:$status" in
-      22:429|22:5??|5:|6:|7:|18:|28:|52:|55:|56:|92:) ;;
+      22:429|22:5??|5:|6:|7:|16:|18:|28:|35:|52:|55:|56:|92:) ;;
       *) break ;;
     esac
     [ "$attempt" != 6 ] || break
     remaining=$((120 - SECONDS + started))
-    [ "$remaining" -gt 0 ] || break
-    [ "$delay" -le "$remaining" ] || delay=$remaining
-    printf 'Codex: %s (attempt %s/6); retrying in %ss\n' "$reason" "$attempt" "$delay" >&2
-    sleep "$delay"
+    pause=$delay
+    [ "$retry_after_seconds" -le "$pause" ] || pause=$retry_after_seconds
+    [ "$pause" -lt "$remaining" ] || break
+    printf 'Codex: %s (attempt %s/6); retrying in %ss\n' "$reason" "$attempt" "$pause" >&2
+    sleep "$pause"
     delay=$((delay * 2))
   done
   if is_release_target "$current_target" && is_working_binary "$INSTALL_ROOT/$current_target"; then

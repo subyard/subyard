@@ -39,9 +39,10 @@
 - Codex release metadata and GitHub reads while waiting for release workflows retry transient
   network errors, HTTP 429 and 5xx with growing backoff, at most six attempts within two minutes.
   Other HTTP 4xx responses stop immediately. Workflow writes keep their existing behavior.
+  Numeric `Retry-After` values on 429 override shorter backoff when another attempt fits.
 - Yard provisioning and disposable base images enable apt's own five download retries, as
-  hosted CI runners already do. The setting in `/etc/apt/apt.conf.d/99force-ipv4` remains until
-  the older release next provisions the yard; no package installation or test is rerun.
+  hosted CI runners already do. The setting in `/etc/apt/apt.conf.d/99subyard-retries` remains
+  after rollback; remove that file to disable retries. No package installation or test is rerun.
 
 ## 0.33.0
 

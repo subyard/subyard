@@ -13,9 +13,9 @@ _subyard_download_retryable() {
     esac
   fi
   case "$curl_status" in
-    # Proxy/host lookup, connection, partial transfer, timeout, empty reply,
+    # Proxy/host lookup, connection/TLS handshake, partial transfer, timeout, empty reply,
     # send/receive and HTTP/2 stream failures are safe to retry.
-    5 | 6 | 7 | 18 | 28 | 52 | 55 | 56 | 92 | 124) return 0 ;;
+    5 | 6 | 7 | 16 | 18 | 28 | 35 | 52 | 55 | 56 | 92 | 124) return 0 ;;
     *) return 1 ;;
   esac
 }

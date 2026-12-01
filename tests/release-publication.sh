@@ -314,6 +314,45 @@ class FakeGitHub:
 
 
 class ReadRetries(unittest.TestCase):
+    def test_deadlines_preserve_discovery_and_rerun_outcome_messages(self):
+        for rerun in (False, True):
+            now, timeouts = 0, []
+            run = {"id": 123, "run_attempt": 1, "status": "completed", "conclusion": "failure",
+                   "display_title": "Subyard fixture-request"}
+            def clock():
+                return now
+            def sleep(seconds):
+                nonlocal now
+                now += seconds
+            def request(command, **kwargs):
+                nonlocal now
+                if command[command.index("--method") + 1] == "POST":
+                    return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+                timeout = kwargs["timeout"]
+                now += min(timeout, 0.7)
+                if timeout < 0.7:
+                    timeouts.append(timeout)
+                    raise subprocess.TimeoutExpired(command, timeout)
+                value = {"workflow_runs": [run] if rerun else []} if "workflows/" in command[2] else run
+                return subprocess.CompletedProcess(command, 0, stdout=json.dumps(value), stderr="")
+            with self.subTest(rerun=rerun), tempfile.TemporaryDirectory() as raw, \
+                 patch.object(m.time, "monotonic", side_effect=clock), \
+                 patch.object(m.time, "sleep", side_effect=sleep), \
+                 patch.object(m.subprocess, "run", side_effect=request):
+                state = {"request": "fixture-request", "workflow_ref": "master", "dispatch_started": True}
+                with self.assertRaisesRegex(ValueError, "^rerun outcome unknown" if rerun else "^dispatch outcome unknown"):
+                    m.dispatch(m.GitHub(), "release.yml", {}, state, Path(raw) / "request.json")
+                self.assertEqual(len(timeouts), 1)
+                self.assertTrue(state["dispatch_started"])
+                if rerun:
+                    self.assertEqual(state["rerun_attempt"], 2)
+
+    def test_expired_deadline_does_not_start_a_request(self):
+        with patch.object(m.time, "monotonic", return_value=120), patch.object(m.subprocess, "run") as run:
+            with self.assertRaisesRegex(m.GitHubReadDeadline, "deadline"):
+                m.GitHub().api("actions/runs/123", retry_until=120)
+            run.assert_not_called()
+
     def test_dispatch_retries_discovery_and_wait_reads_without_repeating_dispatch(self):
         run = {"id": 123, "run_attempt": 1, "status": "completed", "conclusion": "success",
                "html_url": "https://fixture/run", "display_title": "Subyard fixture-request"}
@@ -340,6 +379,7 @@ class ReadRetries(unittest.TestCase):
         for error, method, retry, expected in (
             ("HTTP 500", "GET", True, 2), ("HTTP 503", "GET", True, 2),
             ("HTTP 429", "GET", True, 2), ("dial tcp: connection reset by peer", "GET", True, 2),
+            ("error connecting to api.github.com", "GET", True, 2),
             ("HTTP 408", "GET", True, 1), ("HTTP 403", "GET", True, 1),
             ("HTTP 404", "GET", True, 1), ("HTTP 503", "POST", True, 1),
             ("HTTP 503", "GET", False, 1), ("unknown flag: --fixture", "GET", True, 1)):
@@ -360,7 +400,7 @@ class ReadRetries(unittest.TestCase):
     def test_read_retry_attempts_and_wall_time_are_bounded(self):
         for duration, budget, calls, delays in ((0, 120, 6, [2, 4, 8, 16, 32]),
                                                 (20, 120, 5, [2, 4, 8, 16]),
-                                                (0, 3, 2, [2, 1])):
+                                                (0, 3, 2, [2]), (0, 6, 2, [2])):
             now = 0
             def clock():
                 return now
@@ -377,7 +417,8 @@ class ReadRetries(unittest.TestCase):
                  patch.object(m.time, "monotonic", side_effect=clock), \
                  patch.object(m.time, "sleep", side_effect=sleep) as sleeping, \
                  patch.object(m.subprocess, "run", side_effect=request) as run:
-                with self.assertRaisesRegex(ValueError, "GitHub API failed"):
+                expected_error = "GitHub API failed" if calls == 6 else "GitHub read retry deadline"
+                with self.assertRaisesRegex(ValueError, expected_error):
                     m.GitHub().api("actions/runs/123", retry_until=budget)
                 self.assertEqual(run.call_count, calls)
                 self.assertEqual([call.args[0] for call in sleeping.call_args_list], delays)

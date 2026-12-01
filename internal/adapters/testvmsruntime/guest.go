@@ -229,7 +229,7 @@ func (runtime *Runtime) ensureGuestTools(ctx context.Context, vm string) error {
 	if err := runtime.checkGuestTools(ctx, vm); err != nil {
 		if err := runtime.progress(ctx, "installing test toolchain in "+vm, func() error {
 			const install = `export DEBIAN_FRONTEND=noninteractive
-apt_options='Acquire::Retries=3'
+apt_options='Acquire::Retries=5'
 group_tools=''
 if ! command -v sg >/dev/null 2>&1; then group_tools=util-linux-extra; fi
 apt-get -o "$apt_options" -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq
