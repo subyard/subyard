@@ -35,7 +35,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	project := cfg.Project + "-builder"
 	upstream, fingerprint := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	var mu sync.Mutex
-	var projectExists, vmExists, builderRunning bool
+	var projectExists, vmExists, builderRunning, recipeVerified bool
 	var recipeCompleted, stoppedAfterRecipe, restartedAfterRecipe, agentAfterRestart, cloudAfterRestart, toolsAfterRestart, sanitized bool
 	var validationFault string
 	var guestLogAttempts int
@@ -195,6 +195,9 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			deletedImages = append(deletedImages, args[2])
 			delete(images, args[2])
 		case strings.HasPrefix(command, "exec e2e-base-1 "):
+			if strings.Contains(command, "sha256sum -c manifest.sha256") {
+				recipeVerified = true
+			}
 			if strings.Contains(command, "journalctl -b -1") {
 				guestLogAttempts++
 				if validationFault == "toolchain-reset" && guestLogAttempts == 1 {
@@ -211,7 +214,13 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 					}
 				case strings.Contains(command, "command -v git"):
 					return nil, nil, errors.New("toolchain missing")
-				case strings.Contains(command, "apt-get"):
+				case strings.Contains(command, "build-essential"):
+					policy := strings.Index(command, "base_configure_apt")
+					firstFetch := strings.Index(command, "apt_fetch update -qq")
+					if !recipeVerified || !strings.Contains(command, ". /opt/subyard-base-recipe/scripts/e2e-lab/base.sh") ||
+						policy < 0 || firstFetch <= policy {
+						t.Error("builder must verify the recipe and install its apt policy before the first fetch")
+					}
 					return []byte(strings.Repeat("x", 70<<10) + "\napt unpacking package\n"), nil,
 						&CommandError{Name: "incus", ExitCode: 255, Message: "vsock reset"}
 				}
@@ -270,8 +279,9 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				stoppedAfterRecipe = true
 			}
 		case strings.HasPrefix(command, "project set "+project+" "),
-			strings.HasPrefix(command, "profile device set default root "),
-			strings.HasPrefix(command, "file push "):
+			strings.HasPrefix(command, "profile device set default root "):
+		case strings.HasPrefix(command, "file push "):
+			recipeVerified = false
 		default:
 			return nil, nil, fmt.Errorf("unexpected command %s", command)
 		}

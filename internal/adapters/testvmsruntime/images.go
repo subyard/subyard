@@ -499,9 +499,6 @@ ssh_pwauth: false
 	if err := builder.waitAgent(ctx, vm); err != nil {
 		return result, err
 	}
-	if err := builder.ensureGuestTools(ctx, vm); err != nil {
-		return result, err
-	}
 	archive := filepath.Join(rt.Config.RecipeRoot, "recipe.tar.gz")
 	if _, err := builder.incus(ctx, "file", "push", archive, vm+"/tmp/subyard-base-recipe.tar.gz", "--project", cfg.Project); err != nil {
 		return result, err
@@ -511,6 +508,9 @@ tar -xzf /tmp/subyard-base-recipe.tar.gz -C /opt/subyard-base-recipe
 rm -f /tmp/subyard-base-recipe.tar.gz
 cd /opt/subyard-base-recipe
 sha256sum -c manifest.sha256 >/dev/null`); err != nil {
+		return result, err
+	}
+	if err := builder.ensureGuestTools(ctx, vm, true); err != nil {
 		return result, err
 	}
 	if _, err := builder.guest(ctx, vm, []string{"SUBYARD_BASE_ENVIRONMENT=" + spec.Name},

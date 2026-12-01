@@ -781,6 +781,11 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 					return body, nil, err
 				case "start e2e-base-1 --project " + project:
 					return nil, nil, nil
+				case "file push recipe.tar.gz e2e-base-1/tmp/subyard-base-recipe.tar.gz --project " + project:
+					if phase != "ssh-policy" {
+						t.Fatalf("recipe upload after %s failure", phase)
+					}
+					return nil, nil, nil
 				case "operation list --project " + project + " --format json":
 					if phase == "init-active" {
 						return []byte(`[{"class":"task","description":"Creating instance","status_code":103}]`), nil, nil
