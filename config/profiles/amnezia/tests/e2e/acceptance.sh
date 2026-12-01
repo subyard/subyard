@@ -38,6 +38,9 @@ LEASE_PURPOSE=amnezia-acceptance
 install -d -m 0700 "$ROOT/.build/test-runs"
 OUTPUT="$(mktemp -d "$ROOT/.build/test-runs/amnezia.XXXXXX")"
 chmod 0700 "$OUTPUT"
+exec {output_lock}<"$OUTPUT"
+flock -x "$output_lock"
+python3 "$ROOT/dev/test-run-temp.py" retain "$ROOT/.build/test-runs" amnezia.
 diagnose_failure() {
   local original="$1" command rc=0 started=$SECONDS
   local -a codes

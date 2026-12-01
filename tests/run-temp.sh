@@ -432,8 +432,8 @@ sys.exit(23)
         else:
             print('SKIP: bwrap namespace descendant (bwrap unavailable)')
 
-        logs = fixture / 'logs'
-        logs.mkdir()
+        logs = fixture / '.build/test-runs'
+        logs.mkdir(parents=True)
         for index in range(12):
             path = logs / f'run.{index:02}'
             path.mkdir()
@@ -472,6 +472,64 @@ sys.exit(23)
         with patch.object(module.os, 'stat', side_effect=vanished):
             module.retain(logs)
         subprocess.run(['python3', str(helper), 'retain', str(logs)], check=True)
+
+        # Exercise the direct engine-release exit trap with a tiny fixture in place of its build.
+        (fixture / 'tests').mkdir()
+        (fixture / 'dev').mkdir()
+        shutil.copyfile(helper, fixture / 'dev/test-run-temp.py')
+        engine_release = fixture / 'tests/engine-release.sh'
+        engine_source = (source.parent / 'tests/engine-release.sh').read_text()
+        engine_release.write_text(engine_source.split("# Copy today's public inputs")[0]
+                                  + 'touch "$TMP/fixture.log"\nexit "$1"\n')
+        active = os.open(logs / 'run.02', os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(active, fcntl.LOCK_EX)
+            for code, count in ((0, 10), (23, 11)):
+                run('env', '-u', 'SUBYARD_TEST_LOG_DIR', 'SUBYARD_KEEP_FAILED=0',
+                    'bash', str(engine_release), str(code), code=code)
+                assert (logs / 'run.02').exists()
+                assert len(list(logs.glob('run.*'))) == count
+            assert len(list(logs.glob('run.*/fixture.log'))) == 1
+        finally:
+            os.close(active)
+        run('env', '-u', 'SUBYARD_TEST_LOG_DIR', 'SUBYARD_KEEP_FAILED=0', 'bash', str(engine_release), '0')
+        assert not (logs / 'run.02').exists()
+        assert len(list(logs.glob('run.*'))) == 10
+
+        # Exercise the real test runner prologue with a controllable workload.
+        agent_test = fixture / 'tests/agent-e2e.sh'
+        agent_source = (source.parent / 'tests/agent-e2e.sh').read_text()
+        agent_test.write_text(agent_source.split('# A caller\'s prepared candidate')[0] + '''
+printf '%s %s\n' "$$" "$TMP" > "$ROOT/agent-ready.tmp"
+mv "$ROOT/agent-ready.tmp" "$ROOT/agent-ready"
+if [ "$1" = wait ]; then read -r _ < "$ROOT/agent-fifo"; fi
+exit "$1"
+''')
+        (fixture / 'dev/agent-e2e.sh').write_text(
+            f'. "{source / "agent-e2e.sh"}"\nREPO_ROOT="$ROOT"\n')
+        shutil.copyfile(source / 'test-processes.py', fixture / 'dev/test-processes.py')
+        agent = ['bash', str(agent_test)]
+        ready = fixture / 'agent-ready'
+        env = dict(environment, SUBYARD_TEST_PROCESS_OWNER='')
+        for code in (0, 23):
+            completed = subprocess.run(agent + [str(code)], env=env, timeout=10)
+            assert completed.returncode == code
+            scratch = Path(ready.read_text().split()[1])
+            assert scratch.parent.name.startswith(prefix) and not scratch.parent.exists()
+        run('bash', '-c', 'bash "$1" 0; read -r _ scratch < "$2"; '
+            'test "${scratch%/*}" = "$TMPDIR"; test ! -e "$scratch"; test -d "$TMPDIR"',
+            '_', str(agent_test), str(ready))
+        ready.unlink()
+        os.mkfifo(fixture / 'agent-fifo')
+        process = subprocess.Popen(agent + ['wait'], env=env, start_new_session=True)
+        processes.append(process)
+        wait_for(ready)
+        pid, path = ready.read_text().split()
+        os.kill(int(pid), signal.SIGKILL)
+        assert process.wait(timeout=10) == -signal.SIGKILL
+        assert Path(path).exists(), path
+        assert subprocess.run(agent + ['0'], env=env, timeout=10).returncode == 0
+        assert not Path(path).parent.exists(), path
         assert roots() == set(protected), roots()
     finally:
         (fixture / 'release').touch()

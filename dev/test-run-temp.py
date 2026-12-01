@@ -122,7 +122,7 @@ def inherited():
     return fd, path
 
 
-def retain(path):
+def retain(path, prefix="run."):
     try:
         parent = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
@@ -130,7 +130,7 @@ def retain(path):
     try:
         runs = []
         for name in os.listdir(parent):
-            if not name.startswith("run."):
+            if not name.startswith(prefix):
                 continue
             try:
                 info = os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -180,7 +180,7 @@ def main():
             os.close(parent)
         return
     if sys.argv[1] == "retain":
-        retain(sys.argv[2])
+        retain(*sys.argv[2:])
         return
     if sys.argv[1] == "clean":
         if os.environ.get("SUBYARD_RUN_TEMP_OWNER") == str(os.getppid()):

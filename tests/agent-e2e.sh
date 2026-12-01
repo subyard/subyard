@@ -5,8 +5,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 [ "${SUBYARD_TEST_PROCESS_OWNER:-}" = "$PPID" ] \
   || exec python3 "$ROOT/dev/test-processes.py" bash "$0" "$@"
+# shellcheck source=dev/agent-e2e.sh
+. "$ROOT/dev/agent-e2e.sh"
+enter_lane_run_temp "$@"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT
+trap 'rc=$?; find "$TMP" -depth -delete || { [ "$rc" -ne 0 ] || rc=1; }; release_run_temp || { [ "$rc" -ne 0 ] || rc=1; }; exit "$rc"' EXIT
 # A caller's prepared candidate would replace the worktree bundle under test.
 unset SUBYARD_E2E_CANDIDATE_BUNDLE SUBYARD_E2E_CANDIDATE_SHA256
 # Capacity fixtures must fail fast unless they explicitly request a wait.
@@ -20,15 +23,16 @@ fixture_functions() { # source file, then function names
 bash "$ROOT/tests/helpers/vm-page-reporting.sh"
 bash "$ROOT/tests/helpers/runner-lease.sh"
 export SUBYARD_E2E_STATE_DIR="$TMP/client"
+# The client is already sourced for run-root setup.
+STATE_BASE="$SUBYARD_E2E_STATE_DIR"
+HANDLE_BASE="$STATE_BASE/handles"
+configure_yard_scope
 
 grep -Fq 'SUBYARD_E2E_ROUTE_REGISTRY:-/var/lib/subyard/e2e-routes' \
   "$ROOT/config/profiles/test-vms-client/skills/subyard-test-vms/client.sh" \
   || fail 'shared client does not use the boot-stable product route registry'
 grep -Fq 'target=/var/lib/subyard/e2e-routes' "$ROOT/scripts/03-create-subyard.sh" \
   || fail 'yard route mount and runner registry path diverged'
-
-# shellcheck source=dev/agent-e2e.sh
-. "$ROOT/dev/agent-e2e.sh"
 
 # Workload, signal and timeout outcomes survive an independently failing cleanup.
 for original in 0 23 124 130 143; do
@@ -371,6 +375,7 @@ keeper_failure_output="$(timeout 5 bash -c '
   || fail "default generated client state is not yard-scoped"
 [ "$IDENTITY" = "$TMP/client/id_ed25519" ] \
   || fail "controller identity is not shared outside yard-scoped state"
+[ "$HANDLE_BASE" = "$TMP/client/handles" ] || fail "client handles escaped fixture state"
 
 candidate_bundle="$TMP/candidate.tar.gz"
 candidate_copy="$TMP/candidate-copy.tar.gz"

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise actual Hermes capture and cleanup with disposable transport."""
+import fcntl
 import json
 import shlex
 import os
@@ -204,6 +205,7 @@ def check(original=23, cleanup=0, fault=''):
         for name in ('acceptance.sh', 'failure-capture.sh'):
             shutil.copyfile(SOURCE / name, target / name)
         (root / 'dev').mkdir()
+        shutil.copyfile(SOURCE.parents[4] / 'dev/test-run-temp.py', root / 'dev/test-run-temp.py')
         (root / 'bin').mkdir()
         for name in ('systemctl', 'journalctl', 'incus'):
             command = root / 'bin' / name
@@ -286,15 +288,33 @@ release_lease() { touch "$FIXTURE_ROOT/released"; return "$FIXTURE_CLEANUP"; }
         command = ['bash', str(target / 'acceptance.sh')]
         missing = subprocess.run(command, env=environment, capture_output=True, timeout=10)
         assert missing.returncode == 2 and not (root / 'released').exists()
-        started = time.monotonic()
-        result = subprocess.run(command + ['--slot', '7'], env=environment, capture_output=True, timeout=27)
+        logs = root / '.build/test-runs'
+        active = logs / 'hermes.active'
+        active.mkdir(parents=True)
+        os.utime(active, (0, 0))
+        for name in ('run.x', 'amnezia.x'):
+            (logs / name).mkdir()
+            os.utime(logs / name, (0, 0))
+        for index in range(10):
+            older = logs / f'hermes.old-{index}'
+            older.mkdir()
+            os.utime(older, (index + 1, index + 1))
+        fd = os.open(active, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            started = time.monotonic()
+            result = subprocess.run(command + ['--slot', '7'], env=environment, capture_output=True, timeout=27)
+            assert active.is_dir() and len(list(logs.glob('hermes.*'))) == 11
+            assert (logs / 'run.x').is_dir() and (logs / 'amnezia.x').is_dir()
+        finally:
+            os.close(fd)
         if fault == 'stalled-transport':
             assert 19 <= time.monotonic() - started < 25, 'local capture deadline was not enforced'
             assert (root / 'transport-stopped').exists(), 'stalled transport was not terminated'
         assert result.returncode == (original or (3 if cleanup else 0)), 'original failure was lost'
         assert DIAGNOSTIC.strip() not in result.stdout + result.stderr, 'private bytes reached terminal'
         assert (root / 'released').exists() and not (root / 'worktree').exists(), 'cleanup did not run'
-        output, = (root / '.build/test-runs').iterdir()
+        output, = (path.parent for path in logs.glob('hermes.*/result'))
         assert output.stat().st_mode & 0o777 == 0o700
         assert all(path.stat().st_mode & 0o777 == 0o600 for path in output.iterdir())
         receipt = (output / 'result').read_text()
