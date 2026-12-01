@@ -42,6 +42,13 @@ if [ "$codex_export" = 1 ]; then
   [ "$remote_only:$tailnet:$canonical" = 0:0:0 ] || die '--codex-export cannot be combined with preview-only flags'
 fi
 enter_lane_run_temp "${LANE_ARGS[@]}"
+# Keep evidence outside the temporary directories removed by the exit trap.
+install -d -m 0700 "$ROOT/.build/test-runs"
+CLEANUP_LOG_DIR="$(mktemp -d "$ROOT/.build/test-runs/preview.XXXXXX")"
+chmod 0700 "$CLEANUP_LOG_DIR"
+exec {output_lock}<"$CLEANUP_LOG_DIR"
+flock -x "$output_lock"
+python3 "$ROOT/dev/test-run-temp.py" retain "$ROOT/.build/test-runs" preview.
 LOCAL_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"
 # Used by the sourced lease helpers.
 # shellcheck disable=SC2034
@@ -61,31 +68,56 @@ payload() {
     bash -c 'cd "$1"; shift; exec bash "$@"' subyard \
     "${GUEST_DIRS[$vm]}/src" "${GUEST_DIRS[$vm]}/src/dev/e2e/preview-lifecycle.sh" "$phase"
 }
+cleanup_step() {
+  local step="$1" log="$CLEANUP_LOG_DIR/$1.log" rc=0 log_fd
+  shift
+  if { exec {log_fd}>"$log"; }; then
+    "$@" >&"$log_fd" 2>&1 || rc=$?
+    exec {log_fd}>&-
+  else
+    # A log write failure must not prevent the cleanup command from running.
+    printf 'preview-acceptance: cannot log %s to %s\n' "$step" "$log" >&2
+    "$@" || rc=$?
+    [ "$rc" -ne 0 ] || return 1
+  fi
+  if [ "$rc" -ne 0 ]; then
+    printf 'preview-acceptance: %s failed (exit %s), log %s\n' "$step" "$rc" "$log" >&2
+    [ ! -f "$log" ] || tail -n 15 -- "$log" >&2
+  fi
+  return "$rc"
+}
+stop_lease_keeper() {
+  kill "$LEASE_KEEPER_PID" || true
+  wait "$LEASE_KEEPER_PID" || true
+}
 cleanup_acceptance() {
   local rc=$? cleanup_failed=0 vm
   trap - EXIT INT TERM
   set +e
   if [ -n "${GUEST_DIRS[2]:-}" ]; then
-    payload 2 owner-cleanup >/dev/null 2>&1 || cleanup_failed=1
+    cleanup_step owner-cleanup payload 2 owner-cleanup || cleanup_failed=1
   fi
   for vm in "${!GUEST_DIRS[@]}"; do
-    cleanup_guest "$vm" >/dev/null 2>&1 || cleanup_failed=1
+    cleanup_step "cleanup-guest-$vm" cleanup_guest "$vm" || cleanup_failed=1
   done
   if [ -n "${LEASE_KEEPER_PID:-}" ]; then
-    kill "$LEASE_KEEPER_PID" >/dev/null 2>&1 || true
-    wait "$LEASE_KEEPER_PID" >/dev/null 2>&1 || true
+    cleanup_step lease-keeper stop_lease_keeper || cleanup_failed=1
   fi
-  release_lease >/dev/null 2>&1 || cleanup_failed=1
+  cleanup_step release-lease release_lease || cleanup_failed=1
   case "$LOCAL_TEMP" in /tmp/subyard-agent-e2e.*|"${TMPDIR:-/tmp}"/subyard-agent-e2e.*)
-    find "$LOCAL_TEMP" -depth -delete >/dev/null 2>&1 || cleanup_failed=1 ;;
+    cleanup_step local-cleanup find "$LOCAL_TEMP" -depth -delete || cleanup_failed=1 ;;
   esac
-  release_run_temp || cleanup_failed=1
-  [ "$cleanup_failed" = 0 ] || rc=3
+  cleanup_step release-run-temp release_run_temp || cleanup_failed=1
+  if [ "$cleanup_failed" != 0 ]; then
+    printf 'preview-acceptance: cleanup failed (workload exit %s)\n' "$rc" >&2
+    rc=3
+  fi
   exit "$rc"
 }
 trap cleanup_acceptance EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+printf 'preview-acceptance: cleanup logs in %s\n' "$CLEANUP_LOG_DIR"
 
 acquire_lease
 start_lease_keeper

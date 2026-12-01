@@ -27,6 +27,7 @@ MARKER="subyard-preview-acceptance-v1:$RUN_ID:$VM"
 NAME="pv-$RUN_ID"
 YARD_BIN="$STATE/bin/yard"
 NORMAL_PID='' HELPER_PID='' BUSY_PID=''
+PREVIEW_SSH_ALIAS=''
 trap 'printf "preview-lifecycle: failed phase=%s line=%s exit=%s\n" "$PHASE" "$LINENO" "$?" >&2' ERR
 fail() {
   printf 'preview-lifecycle: %s\n' "$*" >&2
@@ -120,7 +121,7 @@ print_fixture_logs() {
     printf 'preview-lifecycle: %s\n' "${log##*/}" >&2
     tail -n 30 "$log" >&2
   done < <(find "$STATE" -maxdepth 1 -type f -name '*.log' -printf '%T@\t%p\n' \
-    | sort -nr | sed -n '1,3p' || true)
+    | sort -nr | sed -n '1,3p' | tac || true)
 }
 yard() {
   if ! id -nG | tr ' ' '\n' | grep -Fx >/dev/null incus-admin \
@@ -140,6 +141,17 @@ peer() {
   done
   ssh -F "${SUBYARD_PREVIEW_PEER_CONFIG:?}" peer-admin -- "$command"
 }
+stop_ssh_master() {
+  local alias="$1" output
+  # ControlPersist can expire between checking for the master and closing it.
+  ssh -O check "$alias" >/dev/null 2>&1 || return 0
+  if output="$(ssh -O exit "$alias" 2>&1)"; then
+    printf 'preview-lifecycle: closed SSH control master for %s\n' "$alias"
+  elif ssh -O check "$alias" >/dev/null 2>&1; then
+    printf 'preview-lifecycle: SSH control master still active for %s: %s\n' "$alias" "$output" >&2
+    return 1
+  fi
+}
 stop_sessions() {
   local pid
   if [ -f "$STATE/code.pid" ]; then
@@ -152,6 +164,11 @@ stop_sessions() {
     [ -z "$pid" ] || wait "$pid" 2>/dev/null || true
   done
   NORMAL_PID='' HELPER_PID='' BUSY_PID=''
+  # The generated remote alias keeps its master alive after the last SSH child.
+  if [ -n "$PREVIEW_SSH_ALIAS" ]; then
+    stop_ssh_master "$PREVIEW_SSH_ALIAS" || return
+  fi
+  PREVIEW_SSH_ALIAS=''
 }
 cleanup_canonical_preset() {
   python3 - "$STATE" "$MARKER" <<'PRESET_CLEANUP'
@@ -218,9 +235,9 @@ cleanup_state() {
       failed=1
     fi
   fi
-  stop_sessions
-  if [ -f "$STATE/isolation-enabled" ]; then
-    yard network isolation off --yes > "$STATE/isolation-cleanup.log" 2>&1 || failed=1
+  stop_sessions || failed=1
+  if [ -f "$SUBYARD_CONFIG_HOME/yards/preview-remote/config.env" ]; then
+    stop_ssh_master yard-preview-remote || failed=1
   fi
   if [ -f "$STATE/sshd.pid" ]; then
     sudo -n python3 - "$STATE" <<'PY' || failed=1
@@ -254,6 +271,9 @@ PY
       failed=1
     fi
   done
+  if [ -f "$STATE/isolation-enabled" ]; then
+    yard network isolation off --yes > "$STATE/isolation-cleanup.log" 2>&1 || failed=1
+  fi
   if [ -f "$SUBYARD_CONFIG_HOME/yards/preview-remote/config.env" ]; then
     yard remote remove preview-remote --yes > "$STATE/cleanup-remote.log" 2>&1 || failed=1
   fi
@@ -290,7 +310,11 @@ PY
   fi
   return "$failed"
 }
-if [ "$PHASE" = owner-cleanup ]; then cleanup_state; exit; fi
+if [ "$PHASE" = owner-cleanup ]; then
+  trap 'rc=$?; if [ "$rc" -ne 0 ]; then print_fixture_logs; fi' EXIT
+  cleanup_state
+  exit
+fi
 [ ! -e "$STATE" ] && [ ! -L "$STATE" ] || fail 'fixture state already exists'
 sudo -n true || fail 'disposable VM requires passwordless sudo'
 if [ "$KIND" = vm ] && ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
@@ -616,6 +640,7 @@ assert_no_listener() {
 }
 check_preview() {
   local name="$1" alias="$2" selector="${3:-$1}" command path preview_url code_pid bind_host
+  PREVIEW_SSH_ALIAS="$alias"
   export PREVIEW_EXPECTED_ALIAS="$alias"
   yard -Y "$selector" sync "$STATE/PreviewFixture" --yes > "$STATE/sync-$name.log" 2>&1 || {
     tail -n 80 "$STATE/sync-$name.log" >&2
