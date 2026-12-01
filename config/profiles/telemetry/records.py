@@ -338,17 +338,13 @@ def write_frame(fd, data):
 
 def loss_marker(fd, run):
     slots = []
-    corrupt = False
     for offset in (0, MARKER_SLOT):
         raw = os.pread(fd, MARKER_SLOT, offset).rstrip(b'\0')
         if not raw:
             continue
-        corrupt = True
         digest, _, data = raw.partition(b' ')
         if digest == hashlib.sha256(data).hexdigest().encode():
             slots.append(json.loads(data))
-    if corrupt and not slots:
-        raise ValueError('invalid telemetry loss checksum')
     previous = max(slots, key=lambda item: item['revision'], default={'revision': 0, 'count': 0})
     now_at = timestamp(now())
     count, revision = previous.get('count', 0), previous['revision']

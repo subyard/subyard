@@ -157,9 +157,10 @@ sys.exit(0 if records.emit(sys.argv[2], 'gap', {}, broker=True) else 1)
                 self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'symlink'}))
                 self.assertEqual(target.read_bytes(), bytes(2*records.MARKER_SLOT))
                 ledger.unlink()
-                ledger.write_bytes(b'bad checksum'.ljust(2*records.MARKER_SLOT, b'\0'))
+                ledger.write_bytes(bytes(records.MARKER_SLOT) + b'torn first write'.ljust(records.MARKER_SLOT, b'\0'))
                 ledger.chmod(0o600)
                 self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'corrupt'}))
+                self.assertEqual(loss_count(ledger), 1)
                 ledger.write_bytes(bytes(2*records.MARKER_SLOT))
                 ledger.chmod(0o400)
                 self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'bad-mode'}))
@@ -172,8 +173,17 @@ sys.exit(0 if records.emit(sys.argv[2], 'gap', {}, broker=True) else 1)
 
                 with patch.object(os, 'open', deny_ledger):
                     self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'access-denied'}))
-            self.assertEqual(loss_count(root/'spool-loss'), 6)
+            self.assertEqual(loss_count(root/'spool-loss'), 5)
             self.assertTrue(records.emit(root, 'run', {'agent_run_id': 'still-admitted'}))
+
+    def test_loss_recovers_after_torn_first_legacy_marker(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root = prepare(Path(directory))
+            ledger = root/'spool-loss'
+            ledger.write_bytes(bytes(records.MARKER_SLOT) + b'torn first write'.ljust(records.MARKER_SLOT, b'\0'))
+            with patch.object(records, 'MAX_RECORDS', 0):
+                self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'after-tear', 'state': 'starting'}))
+            self.assertEqual(loss_count(ledger), 1)
 
     def test_loss_run_sanitizer_failure_still_records_gap(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:
