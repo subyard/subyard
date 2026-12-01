@@ -499,6 +499,9 @@ ssh_pwauth: false
 	if err := builder.waitAgent(ctx, vm); err != nil {
 		return result, err
 	}
+	if err := builder.ensureGuestTools(ctx, vm); err != nil {
+		return result, err
+	}
 	archive := filepath.Join(rt.Config.RecipeRoot, "recipe.tar.gz")
 	if _, err := builder.incus(ctx, "file", "push", archive, vm+"/tmp/subyard-base-recipe.tar.gz", "--project", cfg.Project); err != nil {
 		return result, err
@@ -508,9 +511,6 @@ tar -xzf /tmp/subyard-base-recipe.tar.gz -C /opt/subyard-base-recipe
 rm -f /tmp/subyard-base-recipe.tar.gz
 cd /opt/subyard-base-recipe
 sha256sum -c manifest.sha256 >/dev/null`); err != nil {
-		return result, err
-	}
-	if err := builder.ensureGuestTools(ctx, vm, true); err != nil {
 		return result, err
 	}
 	if _, err := builder.guest(ctx, vm, []string{"SUBYARD_BASE_ENVIRONMENT=" + spec.Name},
@@ -1146,6 +1146,10 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 		if install.output == "" {
 			diagnostics["builder_toolchain_output"] = "no output received before install failed"
 		}
+		if !instanceAbsent {
+			evidence := builder.builderAPTNetworkEvidence(ctx, build.Failure.VM)
+			diagnostics["builder_toolchain_output"] = redactBrokerLogTail(diagnostics["builder_toolchain_output"] + "\n\n" + evidence)
+		}
 	}
 	diagnostics["readiness"] = readinessEvidence(build.Failure)
 	diagnostics["resource"] = incidentJSON(map[string]string{
@@ -1167,6 +1171,75 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 		return fmt.Errorf("persist builder incident receipt: %w", err)
 	}
 	return nil
+}
+
+func (rt *Runtime) builderAPTNetworkEvidence(ctx context.Context, vm string) string {
+	// Cloud-init provides Python before the toolchain adds curl. Probe each
+	// APT origin once and let the guest choose the address family.
+	const script = `import concurrent.futures
+import http.client
+import socket
+import subprocess
+from urllib.parse import urlsplit
+
+def read_command(*command):
+    try:
+        return subprocess.check_output(command, timeout=2, text=True, errors="replace")
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"{command[0]}: {type(error).__name__}")
+        return ""
+
+for family in ("-4", "-6"):
+    routes = read_command("ip", family, "route", "show", "default")
+    print(f"Default routes (IPv{family[1:]}): {routes.strip()[:420] or '(none reported)'}")
+print("DNS resolver (/etc/resolv.conf):")
+try:
+    with open("/etc/resolv.conf", errors="replace") as resolver:
+        print("\n".join(line for line in resolver.read(520).splitlines()
+                        if line.startswith(("nameserver ", "options "))))
+except OSError as error:
+    print(type(error).__name__)
+
+mirrors = {}
+for line in read_command("apt-get", "--print-uris", "update").splitlines():
+    if line.startswith("'"):
+        try:
+            uri = urlsplit(line.split("'", 2)[1])
+            if uri.scheme in ("http", "https") and uri.hostname:
+                port = uri.port or (443 if uri.scheme == "https" else 80)
+                mirrors.setdefault((uri.scheme, uri.hostname, port), uri.path or "/")
+        except ValueError:
+            continue
+print(f"Configured APT mirrors: {len(mirrors)}")
+
+def probe(origin, path):
+    scheme, host, port = origin
+    try:
+        peers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addresses = ", ".join(sorted({peer[4][0] for peer in peers}))
+    except OSError as error:
+        addresses = type(error).__name__
+    print(f"{host} resolved: {addresses[:240]}")
+    connect = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+    peer = connect(host, port, timeout=2)
+    try:
+        peer.request("HEAD", path)
+        print(f"{host} HTTP probe: {peer.getresponse().status}")
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        print(f"{host} HTTP probe: {type(error).__name__}")
+    finally:
+        peer.close()
+
+with concurrent.futures.ThreadPoolExecutor() as workers:
+    for origin, path in mirrors.items():
+        workers.submit(probe, origin, path)`
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 9*time.Second)
+	defer cancel()
+	output, err := rt.guest(probeCtx, vm, nil, "timeout", "--kill-after=1", "7", "python3", "-u", "-c", script)
+	if err != nil {
+		output = "APT network snapshot incomplete: " + readinessProbeMetadata(err) + "\n" + output
+	}
+	return redactBrokerText(output, 3072)
 }
 
 func (rt *Runtime) captureBuilderGuestLogs(ctx context.Context, vm string, wait bool, diagnostics map[string]string) {

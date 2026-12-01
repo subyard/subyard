@@ -16,12 +16,12 @@ const (
 	guestToolchainKillAfter = 10 * time.Second
 )
 
-func guestToolchainCommand(shell, script string, deadline, killAfter time.Duration) []string {
+func guestToolchainCommand(script string, deadline, killAfter time.Duration) []string {
 	return []string{
 		"timeout", "--signal=TERM",
 		fmt.Sprintf("--kill-after=%.0f", killAfter.Seconds()),
 		fmt.Sprintf("%.0f", deadline.Seconds()),
-		shell, "-eu", "-c", script,
+		"sh", "-eu", "-c", script,
 	}
 }
 
@@ -239,30 +239,17 @@ type guestToolchainError struct {
 func (err *guestToolchainError) Error() string { return err.cause.Error() }
 func (err *guestToolchainError) Unwrap() error { return err.cause }
 
-func (runtime *Runtime) ensureGuestTools(ctx context.Context, vm string, builder bool) error {
+func (runtime *Runtime) ensureGuestTools(ctx context.Context, vm string) error {
 	dependencyEnvironment := []string{"DEPENDENCY_REVISION=" + guestDependencyRevision}
 	if err := runtime.checkGuestTools(ctx, vm); err != nil {
 		var failedOutput string
 		if err := runtime.progress(ctx, "installing test toolchain in "+vm, func() error {
-			shell := "sh"
-			fetch := `apt_fetch() {
-  apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 "$@"
-}
-`
-			if builder {
-				shell = "bash"
-				fetch = `. /opt/subyard-base-recipe/scripts/e2e-lab/base.sh
-base_configure_apt
-apt_fetch() { base_fetch_apt "$@"; }
-# Include APT and probe diagnostics in the existing toolchain output stream.
-exec 2>&1
-`
-			}
 			const install = `export DEBIAN_FRONTEND=noninteractive
+apt_options='Acquire::Retries=5'
 group_tools=''
 if ! command -v sg >/dev/null 2>&1; then group_tools=util-linux-extra; fi
-apt_fetch update -qq
-apt_fetch install -y -qq --no-install-recommends \
+apt-get -o "$apt_options" -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq
+apt-get -o "$apt_options" -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y -qq --no-install-recommends \
   build-essential ca-certificates curl expect git golang-go jq make openssh-client openssh-server ripgrep shellcheck sudo tar xz-utils zsh $group_tools
 install -d -m 0755 /var/lib/subyard
 temp="$(mktemp /var/lib/subyard/.e2e-dependencies.XXXXXX)"
@@ -272,7 +259,7 @@ chmod 0644 "$temp"
 mv -f "$temp" /var/lib/subyard/e2e-dependencies.revision
 trap - EXIT`
 			command := guestToolchainCommand(
-				shell, fetch+install, guestToolchainTimeout, guestToolchainKillAfter,
+				install, guestToolchainTimeout, guestToolchainKillAfter,
 			)
 			output, err := runtime.guest(ctx, vm, dependencyEnvironment, command...)
 			if err != nil {
@@ -281,16 +268,6 @@ trap - EXIT`
 					output += "\n" + native.Message
 				}
 				failedOutput = redactBrokerLogTail(output)
-			} else if builder {
-				for {
-					_, block, found := strings.Cut(output, "[apt fetch diagnostics]\n")
-					evidence, rest, complete := strings.Cut(block, "[end apt fetch diagnostics]\n")
-					if !found || !complete {
-						break
-					}
-					fmt.Fprintf(runtime.Stdout, "  [ .. ] %s apt fetch reported warnings\n%s", vm, redactBrokerLogTail(evidence))
-					output = rest
-				}
 			}
 			return err
 		}); err != nil {

@@ -211,7 +211,7 @@ base_finalize_image
 	}
 }
 
-func TestBaseRecipeSteersAptToIPv4BeforeUpdate(t *testing.T) {
+func TestBaseRecipeUsesAptRetriesAndGuestAddressSelection(t *testing.T) {
 	source, err := os.ReadFile("../../../scripts/e2e-lab/base.sh")
 	if err != nil {
 		t.Fatal(err)
@@ -230,9 +230,10 @@ func TestBaseRecipeSteersAptToIPv4BeforeUpdate(t *testing.T) {
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Each apt call records whether both network settings already exist.
-	stub := "#!/bin/bash\nif [ -f '" + filepath.Join(conf, "99force-ipv4") + "' ] && [ -f '" + filepath.Join(conf, "99subyard-retries") + "' ]; then s=ipv4-retries; else s=missing; fi\n" +
-		"printf '%s %s\\n' \"$s\" \"$*\" >> \"$HOME/effects\"\n"
+	stub := "#!/bin/bash\nset -eu\n" +
+		"test ! -e '" + filepath.Join(conf, "99force-ipv4") + "'\n" +
+		"grep -Fxq 'Acquire::Retries \"5\";' '" + filepath.Join(conf, "99subyard-retries") + "'\n" +
+		"printf '%s\\n' \"$*\" >> \"$HOME/effects\"\n"
 	testkit.WriteFile(t, filepath.Join(bin, "apt-get"), []byte(stub), 0o700)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -242,11 +243,7 @@ func TestBaseRecipeSteersAptToIPv4BeforeUpdate(t *testing.T) {
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("base distro update failed: %v\n%s", err, output)
 	}
-	setting, err := os.ReadFile(filepath.Join(conf, "99force-ipv4"))
-	if err != nil || string(setting) != "Acquire::ForceIPv4 \"true\";\n" {
-		t.Fatalf("apt IPv4 setting=%q err=%v", setting, err)
-	}
-	setting, err = os.ReadFile(filepath.Join(conf, "99subyard-retries"))
+	setting, err := os.ReadFile(filepath.Join(conf, "99subyard-retries"))
 	if err != nil || string(setting) != "Acquire::Retries \"5\";\n" {
 		t.Fatalf("apt retry setting=%q err=%v", setting, err)
 	}
@@ -255,12 +252,8 @@ func TestBaseRecipeSteersAptToIPv4BeforeUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(effects)), "\n")
-	if len(lines) != 2 {
+	if len(lines) != 2 || !strings.HasSuffix(lines[0], " update -qq") ||
+		!strings.HasSuffix(lines[1], " upgrade") {
 		t.Fatalf("apt calls=%q", lines)
-	}
-	for _, line := range lines {
-		if !strings.HasPrefix(line, "ipv4-retries ") {
-			t.Fatalf("apt ran before the network settings: %q", lines)
-		}
 	}
 }

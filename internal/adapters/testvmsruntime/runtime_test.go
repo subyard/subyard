@@ -371,7 +371,7 @@ func TestEnsureGuestToolsReconcilesShellToolsOnRetainedVM(t *testing.T) {
 	runtime := &Runtime{
 		Config: cfg, Runner: runner, Stdout: io.Discard, Now: time.Now,
 	}
-	if err := runtime.ensureGuestTools(context.Background(), "e2e-vm-2", false); err != nil {
+	if err := runtime.ensureGuestTools(context.Background(), "e2e-vm-2"); err != nil {
 		t.Fatal(err)
 	}
 	if !checkedZsh || !installedZsh || !usedCurrentRevision {
@@ -392,8 +392,8 @@ func TestEnsureGuestToolsReconcilesShellToolsOnRetainedVM(t *testing.T) {
 		t.Fatalf("toolchain command has no hard 1800-second wrapper: %q", installArguments)
 	}
 	script := installArguments[len(installArguments)-1]
-	if strings.Count(script, "apt-get") != 1 ||
-		!strings.Contains(script, "-o Acquire::Retries=5") ||
+	if strings.Count(script, "apt-get") != 2 ||
+		!strings.Contains(script, "apt_options='Acquire::Retries=5'") ||
 		!strings.Contains(script, " update -qq") ||
 		!strings.Contains(script, " install -y -qq") ||
 		strings.Contains(script, "\ntimeout ") {
@@ -458,7 +458,7 @@ func TestEnsureGuestToolsRepairsHostKeysBeforeSSHReadiness(t *testing.T) {
 				return nil, nil, nil
 			}}
 			runtime := &Runtime{Config: fixtureConfig(t), Runner: runner, Stdout: io.Discard, Now: time.Now}
-			err := runtime.ensureGuestTools(context.Background(), "e2e-vm-1", false)
+			err := runtime.ensureGuestTools(context.Background(), "e2e-vm-1")
 			if fixture.repairFails {
 				if !errors.Is(err, repairError) || readiness {
 					t.Fatalf("failed host-key repair reached readiness: err=%v readiness=%t", err, readiness)
@@ -477,7 +477,7 @@ sleep 30 &
 child=$!
 printf '%s\n' "$child" > "$PID_FILE"
 wait "$child"`
-	command := guestToolchainCommand("sh", script, time.Second, time.Second)
+	command := guestToolchainCommand(script, time.Second, time.Second)
 	started := time.Now()
 	_, _, err := (ProcessRunner{}).Run(
 		context.Background(), command[0], command[1:], []string{"PID_FILE=" + pidFile}, nil,

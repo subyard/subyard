@@ -35,11 +35,16 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	project := cfg.Project + "-builder"
 	upstream, fingerprint := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	var mu sync.Mutex
-	var projectExists, vmExists, builderRunning, recipeVerified bool
+	var projectExists, vmExists, builderRunning bool
 	var recipeCompleted, stoppedAfterRecipe, restartedAfterRecipe, agentAfterRestart, cloudAfterRestart, toolsAfterRestart, sanitized bool
 	var validationFault string
 	var guestLogAttempts int
 	var rebootPolls int
+	const aptNetworkFixture = "Default routes (IPv4): default via 192.0.2.1\n" +
+		"Default routes (IPv6): (none reported)\nDNS resolver (/etc/resolv.conf):\n" +
+		"nameserver 192.0.2.53\nConfigured APT mirrors: 1\n" +
+		"mirror.example resolved: 192.0.2.10\nmirror.example HTTP probe: 503\n"
+	var aptNetworkProbes int
 	var metadataAttached bool
 	var builderMetadata string
 	var owner, buildKey string
@@ -195,8 +200,12 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			deletedImages = append(deletedImages, args[2])
 			delete(images, args[2])
 		case strings.HasPrefix(command, "exec e2e-base-1 "):
-			if strings.Contains(command, "sha256sum -c manifest.sha256") {
-				recipeVerified = true
+			if strings.Contains(command, "Configured APT mirrors:") {
+				aptNetworkProbes++
+				if validationFault != "toolchain-reset" {
+					t.Error("APT network diagnostics ran without a toolchain failure")
+				}
+				return []byte(aptNetworkFixture + strings.Repeat("x", 4096) + "beyond-limit"), nil, nil
 			}
 			if strings.Contains(command, "journalctl -b -1") {
 				guestLogAttempts++
@@ -214,13 +223,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 					}
 				case strings.Contains(command, "command -v git"):
 					return nil, nil, errors.New("toolchain missing")
-				case strings.Contains(command, "build-essential"):
-					policy := strings.Index(command, "base_configure_apt")
-					firstFetch := strings.Index(command, "apt_fetch update -qq")
-					if !recipeVerified || !strings.Contains(command, ". /opt/subyard-base-recipe/scripts/e2e-lab/base.sh") ||
-						policy < 0 || firstFetch <= policy {
-						t.Error("builder must verify the recipe and install its apt policy before the first fetch")
-					}
+				case strings.Contains(command, "apt-get"):
 					return []byte(strings.Repeat("x", 70<<10) + "\napt unpacking package\n"), nil,
 						&CommandError{Name: "incus", ExitCode: 255, Message: "vsock reset"}
 				}
@@ -279,9 +282,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				stoppedAfterRecipe = true
 			}
 		case strings.HasPrefix(command, "project set "+project+" "),
-			strings.HasPrefix(command, "profile device set default root "):
-		case strings.HasPrefix(command, "file push "):
-			recipeVerified = false
+			strings.HasPrefix(command, "profile device set default root "),
+			strings.HasPrefix(command, "file push "):
 		default:
 			return nil, nil, fmt.Errorf("unexpected command %s", command)
 		}
@@ -483,8 +485,14 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 						t.Fatalf("original toolchain failure missing from readiness: %+v, %v", readiness, err)
 					}
 					output := diagnostics["builder_toolchain_output"]
-					if guestLogAttempts != 2 || rebootPolls != 3 || len(output) > 64<<10 || !strings.HasSuffix(output, "apt unpacking package\n\nvsock reset") {
+					if guestLogAttempts != 2 || rebootPolls != 3 || len(output) > 64<<10 ||
+						!strings.Contains(output, "apt unpacking package\n\nvsock reset\n\n"+aptNetworkFixture) {
 						t.Fatalf("missing bounded install evidence after %d log attempts and %d agent probes (%d output bytes)", guestLogAttempts, rebootPolls, len(output))
+					}
+					_, network, _ := strings.Cut(output, aptNetworkFixture)
+					if aptNetworkProbes != 1 || len(aptNetworkFixture)+len(network) != 3072 ||
+						strings.Contains(network, "beyond-limit") {
+						t.Fatalf("APT network evidence was not captured once and bounded (%d probes, %d bytes)", aptNetworkProbes, len(aptNetworkFixture)+len(network))
 					}
 				}
 			}

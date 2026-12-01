@@ -6,15 +6,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python3 -B - "$ROOT" <<'PY'
 import os
-from contextlib import redirect_stdout
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from io import StringIO
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from threading import Thread
-from unittest.mock import MagicMock, Mock, mock_open, patch
 
 root = Path(sys.argv[1])
 helper = root / "dev/ci/apt-install.sh"
@@ -103,12 +98,15 @@ exit 98
 
     result, calls, _, _ = run(args=())
     assert result.returncode == 2 and "usage:" in result.stderr and calls == [], result
-    # Execute the real guest bootstrap prefixes with only /etc relocated. All later
-    # package operations (including profile installs) inherit the same apt policy.
+    # Execute the real guest bootstrap prefixes with only /etc relocated.
     (tools / "apt-get").write_text("""#!/bin/bash
 printf '%s\\n' "$*" >> "$TRACE"
 grep -Fxq 'Acquire::Retries "5";' "$RETRY_CONF" || exit 96
-grep -Fxq 'Acquire::ForceIPv4 "true";' "$CONF" || exit 97
+if [ "$KIND" = yard ]; then
+    grep -Fxq 'Acquire::ForceIPv4 "true";' "$CONF" || exit 97
+else
+    test ! -e "$CONF" || exit 97
+fi
 """)
     (tools / "apt-get").chmod(0o700)
     for kind in ("yard", "base"):
@@ -127,157 +125,15 @@ grep -Fxq 'Acquire::ForceIPv4 "true";' "$CONF" || exit 97
         script = script.replace("/etc/apt/apt.conf.d", str(fixture / "apt.conf.d"))
         result = subprocess.run(["bash", "-euc", script], capture_output=True, text=True,
                                 env=dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
-                                         CONF=str(conf), RETRY_CONF=str(retry_conf), TRACE=str(trace)))
+                                         KIND=kind, CONF=str(conf), RETRY_CONF=str(retry_conf), TRACE=str(trace)))
         assert result.returncode == 0, (kind, result.stderr)
         assert len(trace.read_text().splitlines()) == (3 if kind == "yard" else 2)
-        assert conf.stat().st_mode & 0o777 == 0o644, oct(conf.stat().st_mode)
-        assert conf.read_text() == 'Acquire::ForceIPv4 "true";\n'
+        if kind == "yard":
+            assert conf.stat().st_mode & 0o777 == 0o644, oct(conf.stat().st_mode)
+            assert conf.read_text() == 'Acquire::ForceIPv4 "true";\n'
+        else:
+            assert not conf.exists(), conf
         assert retry_conf.read_text() == 'Acquire::Retries "5";\n'
         assert retry_conf.stat().st_mode & 0o777 == 0o644, oct(retry_conf.stat().st_mode)
 print("ok: runner, yard and base-image apt policy enables bounded retries before package operations")
-
-# Load the same fetch guard the builder calls. Drive its observation intervals
-# with a fake apt process and exercise the real HTTP probe against fake peers.
-program = subprocess.check_output(
-    ["bash", "-euc", '. "$1"; python3() { cat; }; base_fetch_apt update -qq',
-     "bash", str(root / "scripts/e2e-lab/base.sh")], text=True)
-guard = {}
-exec(compile(program, "base_fetch_apt", "exec"), guard)
-command = ["apt-get", "update", "-qq"]
-plan = "'http://configured.example/ubuntu/dists/noble/InRelease' index 0\n"
-tick = subprocess.TimeoutExpired(command, 10)
-
-for scenario in ("dead", "recovered", "progress"):
-    apt = MagicMock()
-    apt.__enter__.return_value = apt
-    apt.wait.side_effect = [tick, tick, 0] if scenario != "progress" else [tick, tick, tick, 0]
-    apt.poll.return_value = None
-    initial = {}
-    grown = {"index.partial": 128}
-    samples = [initial] * 5 if scenario != "progress" else [
-        initial, initial, initial, grown, grown, grown,
-    ]
-    peer = Mock()
-    peer.request.side_effect = [
-        OSError("no route to host"),
-        None if scenario == "recovered" else OSError("no route to host"),
-    ]
-    peer.getresponse.return_value.status = 200
-    output = StringIO()
-    with patch.object(subprocess, "Popen", return_value=apt) as launch, \
-            patch.object(subprocess, "run", side_effect=[
-                subprocess.CompletedProcess(command, 0, stdout=plan),
-                subprocess.CompletedProcess(["ip"], 0, stdout=b"default via 192.0.2.1\n"),
-            ]) as run, \
-            patch.dict(guard, progress=Mock(side_effect=samples),
-                       open=mock_open(read_data=b"nameserver 192.0.2.53\n")), \
-            patch("http.client.HTTPConnection", return_value=peer) as connection, \
-            patch("time.monotonic", return_value=0), patch("signal.setitimer"), redirect_stdout(output):
-        status = guard["fetch"](command)
-    launch.assert_called_once()
-    assert launch.call_args.args == (command,)
-    assert run.call_args_list[0].args[0] == ["apt-get", "update", "--print-uris"]
-    assert connection.call_count == 2, scenario
-    connection.assert_called_with("configured.example", 80, timeout=3)
-    peer.request.assert_called_with("HEAD", "/ubuntu/dists/noble/InRelease")
-    if scenario == "dead":
-        assert status == 100, status
-        apt.terminate.assert_called_once_with()
-        evidence = output.getvalue()
-        assert "default via 192.0.2.1" in evidence, evidence
-        assert "nameserver 192.0.2.53" in evidence, evidence
-        assert "http://configured.example:80 OSError" in evidence, evidence
-    else:
-        assert status == 0, status
-        apt.terminate.assert_not_called()
-print("ok: builder apt stops on an unreachable mirror and preserves a recovering or progressing fetch")
-
-origin, target = Mock(), Mock()
-origin.getresponse.return_value.status = 302
-origin.getresponse.return_value.getheader.return_value = "//cdn.example/mirror/index"
-def unreachable_target(*_):
-    guard["ipv4"]("cdn.example", 80)
-    raise TimeoutError
-
-
-target.request.side_effect = unreachable_target
-with patch("http.client.HTTPConnection", side_effect=[origin, target]) as connect, \
-        patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
-            ["getent"], 0, stdout="192.0.2.10 STREAM cdn.example\n")), \
-        patch("time.monotonic", return_value=0), patch("signal.setitimer") as timer:
-    reachable, evidence = guard["mirror_status"](
-        {("http", "configured.example", 80): "/redirect"})
-assert not reachable and connect.call_count == 2, evidence
-assert "http://configured.example:80 HTTP 302" in evidence, evidence
-assert "http://cdn.example:80 TimeoutError (IPv4 192.0.2.10)" in evidence, evidence
-target.request.assert_called_once_with("HEAD", "/mirror/index")
-assert [item.args[1] for item in timer.call_args_list] == [3, 0]
-
-with tempfile.TemporaryDirectory(prefix="subyard-builder-apt-") as directory:
-    root_path = Path(directory)
-    apt_get = root_path / "apt-get"
-    trace = root_path / "trace"
-    apt_get.write_text("""#!/bin/bash
-printf '%s\n' "$*" >> "$TRACE"
-case " $* " in
-  *' --print-uris '*)
-    if [ -n "${MIRROR:-}" ]; then printf "'%s/index' index 0\n" "$MIRROR"; fi
-    exit 0 ;;
-  *' --download-only '*) exit "$FETCH_EXIT" ;;
-  *' update '*)
-    if [ -n "${MIRROR:-}" ]; then printf 'Err: failed index\n'; fi
-    printf 'W: Failed to fetch an optional index\n' >&2
-    if [ -n "${MIRROR:-}" ]; then exec sleep 60; fi ;;
-esac
-""")
-    apt_get.chmod(0o700)
-    for status in (0, 100):
-        trace.write_text("")
-        env = dict(os.environ, PATH=f"{root_path}:{os.environ['PATH']}",
-                   TRACE=str(trace), FETCH_EXIT=str(status))
-        result = subprocess.run(
-            ["bash", "-euc", '. "$1"; shift; base_fetch_apt "$@"', "bash",
-             str(root / "scripts/e2e-lab/base.sh"), "install", "-y", "-qq", "example"],
-            env=env, capture_output=True, text=True)
-        assert result.returncode == status, result
-        prefix = "-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
-        expected = [f"{prefix} --download-only install -y example --print-uris",
-                    f"{prefix} --download-only install -y -qq example"]
-        if status == 0:
-            expected.append("--no-download install -y -qq example")
-        assert trace.read_text().splitlines() == expected, trace.read_text()
-    result = subprocess.run(
-        ["bash", "-euc", '. "$1"; base_fetch_apt update -qq', "bash",
-         str(root / "scripts/e2e-lab/base.sh")], env=env, capture_output=True, text=True)
-    assert result.returncode == 0, result
-    assert "W: Failed to fetch an optional index" in result.stdout, result
-    assert "[apt fetch diagnostics]" in result.stdout, result
-
-    class Mirror(BaseHTTPRequestHandler):
-        def do_HEAD(self):
-            self.send_response(200)
-            self.end_headers()
-
-        def log_message(self, *_):
-            pass
-
-    with HTTPServer(("127.0.0.1", 0), Mirror) as server:
-        serving = Thread(target=server.serve_forever)
-        serving.start()
-        try:
-            mirror = f"http://127.0.0.1:{server.server_port}"
-            result = subprocess.run(
-                ["timeout", "--signal=TERM", "--kill-after=10", "3", "bash", "-euc",
-                 '. "$1"; base_fetch_apt update -qq', "bash", str(root / "scripts/e2e-lab/base.sh")],
-                env=dict(env, MIRROR=mirror), capture_output=True, text=True, timeout=16)
-        finally:
-            server.shutdown()
-            serving.join()
-    assert result.returncode == 124, result
-    for detail in ("Err: failed index", "W: Failed to fetch an optional index",
-                   "IPv4 routes:", "DNS resolver", f"{mirror} HTTP 200 (IPv4 127.0.0.1)",
-                   "[end apt fetch diagnostics]"):
-        assert detail in result.stdout, (detail, result)
-print("ok: builder probes one redirect and completes the install only after a successful download")
-print("ok: builder preserves live apt errors and bounded diagnostics when the fetch times out")
 PY
