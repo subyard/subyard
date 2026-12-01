@@ -223,6 +223,11 @@ func fixtureYards(h *memoryHost) []Yard {
 
 func TestApplyStopsDetachesVerifiesAndRestarts(t *testing.T) {
 	h := newMemoryHost()
+	// This host has no guest-agent access. A VM restart must not prevent
+	// either container from resuming or leave host policy pending.
+	h.snapshot.Yards[0].InstanceInfo.Type = domain.YardVM
+	h.snapshot.Yards[1].InstanceInfo.Type = domain.YardContainer
+	h.snapshot.Yards[2].InstanceInfo.Type = domain.YardContainer
 	s := memoryService(h)
 	on := true
 	plan, err := s.Prepare(context.Background(), fixtureYards(h), Change{Isolation: &on, Link: &Link{A: "a", B: "b"}})

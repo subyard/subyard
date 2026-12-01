@@ -221,6 +221,63 @@ func TestNetworkPolicyStageMapsDriftAndUsesResolvedYard(t *testing.T) {
 	}
 }
 
+func TestNetworkPolicyApplyWaitsForRunningTargetVMOnly(t *testing.T) {
+	ensureErr := errors.New("network policy apply failed")
+	for _, scenario := range []struct {
+		name, status        string
+		kind                domain.YardKind
+		instanceErr, ensure error
+		probes              int
+	}{
+		{name: "running VM", kind: domain.YardVM, status: "Running", probes: 1},
+		{name: "container", kind: domain.YardContainer, status: "Running"},
+		{name: "stopped VM", kind: domain.YardVM, status: "Stopped"},
+		{name: "absent VM", kind: domain.YardVM, instanceErr: ports.ErrInstanceNotFound},
+		{name: "failed ensure", kind: domain.YardVM, status: "Running", ensure: ensureErr},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			previewLoopbackFixture(t)
+			policy := &networkPolicyFixture{ensureErr: scenario.ensure}
+			fixture := &vmAgentFixture{
+				probe: func(context.Context, int) error {
+					if len(policy.ensured) != 1 || policy.ensureErr != nil {
+						t.Fatalf("agent probed before successful network apply: %+v", policy)
+					}
+					return nil
+				},
+				state: func(int) (string, error) { return scenario.status, scenario.instanceErr },
+			}
+			runtime := vmAgentFixtureRuntime(fixture)
+			runtime.Yard.YardKind = scenario.kind
+			runtime.NetworkPolicy = policy
+			err := runtime.ApplyStage(context.Background(), ports.ReconcileStageNetworkPolicy)
+			if err != scenario.ensure || fixture.probes != scenario.probes || len(policy.ensured) != 1 {
+				t.Fatalf("network apply: error=%v probes=%d ensured=%v", err, fixture.probes, policy.ensured)
+			}
+		})
+	}
+}
+
+func TestProvisionCheckReturnsAgentErrorWithoutWaiting(t *testing.T) {
+	runtime, incus, _ := provisionDiagnosticFixture(t)
+	runtime.Yard.YardKind = domain.YardVM
+	incus.Reconcile.Instance.Type = domain.YardVM
+	agentErr := errors.New("VM agent isn't currently running")
+	incus.ExecSteps = []testkit.IncusExecStep{{Err: agentErr}}
+	fixture := &vmAgentFixture{
+		Incus: incus,
+		probe: func(context.Context, int) error {
+			t.Fatal("read-only provision check waited for the agent")
+			return nil
+		},
+	}
+	runtime.Executor = fixture
+	ready, err := runtime.CheckStage(context.Background(), ports.ReconcileStageProvision)
+	if ready || err != agentErr || len(incus.ExecCalls) != 1 || fixture.probes != 0 {
+		t.Fatalf("provision check: ready=%v error=%v commands=%d probes=%d", ready, err, len(incus.ExecCalls), fixture.probes)
+	}
+}
+
 func TestNetworkStartWrapperChecksPolicyBeforeCallback(t *testing.T) {
 	policy := &networkPolicyFixture{}
 	runtime := Runtime{

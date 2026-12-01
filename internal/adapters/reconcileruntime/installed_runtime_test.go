@@ -14,6 +14,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/previewroute"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -70,6 +71,61 @@ func TestInstalledGuestMarkerWithMissingHelperIsStaleAndRejectsChangedAssessment
 	}
 	if !strings.Contains(incus.ExecCalls[0].Request.Command[3], "stat") {
 		t.Fatal("actual identity did not inspect installed artifacts")
+	}
+}
+
+func TestInstalledGuestRefreshWaitsForAgentAfterPreviewNetworkApply(t *testing.T) {
+	previewLoopbackFixture(t)
+	root := testkit.TempDir(t)
+	routePrepared, agentReady := filepath.Join(root, "route-prepared"), filepath.Join(root, "agent-ready")
+	for name, payload := range map[string]string{
+		"config/preview/subyard-preview":             "preview",
+		"config/agents/ccusage/provision.sh":         "usage",
+		"scripts/prepare-preview-route.sh":           "#!/bin/sh\nset -eu\n[ \"$1\" = 127.0.0.1 ]\n: > \"$ROUTE_PREPARED\"\n",
+		"scripts/refresh-installed-guest-runtime.sh": "#!/bin/sh\nset -eu\n[ -f \"$AGENT_READY\" ]\n",
+	} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, path, []byte(payload), 0o755)
+	}
+	local := map[string]string{previewroute.Key: "obsolete"}
+	incus := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"p/i": {
+		Type: domain.YardVM, Status: "Running", LocalConfig: local,
+		Config: map[string]string{"user.subyard.preview_sha256": "owned"},
+	}}}
+	policy := &networkPolicyFixture{}
+	executor := &vmAgentFixture{Incus: incus, probe: func(_ context.Context, call int) error {
+		if len(policy.ensured) != 1 {
+			t.Fatalf("guest agent probed before network policy apply: %+v", policy.ensured)
+		}
+		if _, err := os.Stat(routePrepared); err != nil {
+			t.Fatalf("guest agent probed before preview route preparation: %v", err)
+		}
+		if call == 1 {
+			delete(local, previewroute.Key) // The host-side route removal has converged.
+			return errors.New("VM agent isn't currently running")
+		}
+		testkit.WriteFile(t, agentReady, nil, 0o600)
+		return nil
+	}}
+	runtime := Runtime{RepositoryRoot: root, Incus: incus, Executor: executor, NetworkPolicy: policy,
+		Environment: []string{"ALLOWS_CODING_TOOLS=false", "ROUTE_PREPARED=" + routePrepared, "AGENT_READY=" + agentReady},
+		Yard:        domain.Context{YardKind: domain.YardVM, IncusProject: "p", YardInstanceName: "i"},
+	}
+	ctx := context.Background()
+	incus.ExecSteps = make([]testkit.IncusExecStep, 2)
+	before, err := runtime.ObserveInstalledRuntime(ctx, "core-guest-runtime")
+	if err != nil || before.State != ports.RuntimeStateStale {
+		t.Fatalf("preview drift: observation=%+v error=%v", before, err)
+	}
+	incus.ExecSteps = make([]testkit.IncusExecStep, 4)
+	if err := runtime.ApplyInstalledRuntime(ctx, "core-guest-runtime", "test", before.Actual, before.Desired); err != nil {
+		t.Fatal(err)
+	}
+	if executor.probes != 2 {
+		t.Fatalf("refresh used %d agent probes, want offline then ready", executor.probes)
 	}
 }
 

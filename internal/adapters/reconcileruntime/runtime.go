@@ -287,7 +287,7 @@ func (runtime Runtime) ApplyStage(ctx context.Context, stage ports.ReconcileStag
 		if err := runtime.preparePreviewRoute(ctx, runtime.previewHost(ctx)); err != nil {
 			return err
 		}
-		return runtime.NetworkPolicy.Ensure(ctx, runtime.networkPolicyYard())
+		return runtime.ensureNetworkPolicy(ctx)
 	case ports.ReconcileStagePower:
 		return runtime.ApplyHostPowerRuntime(ctx)
 	case ports.ReconcileStageNetworkGuard:
