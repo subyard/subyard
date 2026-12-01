@@ -38,6 +38,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	var projectExists, vmExists, builderRunning bool
 	var recipeCompleted, stoppedAfterRecipe, restartedAfterRecipe, agentAfterRestart, cloudAfterRestart, toolsAfterRestart, sanitized bool
 	var validationFault string
+	var guestLogAttempts int
 	var metadataAttached bool
 	var builderMetadata string
 	var owner, buildKey string
@@ -190,6 +191,22 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			deletedImages = append(deletedImages, args[2])
 			delete(images, args[2])
 		case strings.HasPrefix(command, "exec e2e-base-1 "):
+			if strings.Contains(command, "journalctl -b -1") {
+				guestLogAttempts++
+				if validationFault == "toolchain-reset" && guestLogAttempts == 1 {
+					return nil, nil, errors.New("agent reconnecting")
+				}
+				return []byte("previous boot journal"), nil, nil
+			}
+			if validationFault == "toolchain-reset" {
+				switch {
+				case strings.Contains(command, "command -v git"):
+					return nil, nil, errors.New("toolchain missing")
+				case strings.Contains(command, "apt-get"):
+					return []byte(strings.Repeat("x", 70<<10) + "\napt unpacking package\n"), nil,
+						&CommandError{Name: "incus", ExitCode: 255, Message: "vsock reset"}
+				}
+			}
 			if restartedAfterRecipe && strings.HasSuffix(command, "-- true") {
 				agentAfterRestart = true
 			}
@@ -261,6 +278,9 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	var runtimes []eventRuntime
 	newRuntime := func() *Runtime {
 		runner := &streamingRunner{fakeRunner: &fakeRunner{contextHandler: handler}, output: builderStopEvents}
+		if validationFault == "toolchain-reset" {
+			runner.output = builderLogRecord("16:00:12.75", "Instance stopped", `,"reason":"guest-reset","target":"reboot"`)
+		}
 		stdout := &strings.Builder{}
 		runtimesMu.Lock()
 		runtimes = append(runtimes, eventRuntime{runner, stdout})
@@ -387,10 +407,14 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, phase := range []string{"cloud-init", "tools", "tools-timeout", "registry-write"} {
-		t.Run("failed post-upgrade "+phase+" preserves current image and held pins", func(t *testing.T) {
+	for _, phase := range []string{"toolchain-reset", "cloud-init", "tools", "tools-timeout", "registry-write"} {
+		t.Run("failed builder "+phase+" preserves current image and held pins", func(t *testing.T) {
 			validationFault = phase
 			refresh := newRuntime()
+			guestLogAttempts = 0
+			if phase == "toolchain-reset" {
+				refresh.Sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+			}
 			if phase == "tools-timeout" {
 				// The same budget also covers the in-memory agent and cloud-init
 				// waits before validation, so it stays far above a scheduling stall.
@@ -407,21 +431,43 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				}
 			}
 			var events *vmEventsError
-			if !errors.As(refreshErr, &events) || events.records != builderStopRecords {
+			wantEvents := builderStopRecords
+			if phase == "toolchain-reset" {
+				wantEvents = "16:00:12.750 debug Instance stopped reason=guest-reset target=reboot"
+			}
+			if !errors.As(refreshErr, &events) || events.records != wantEvents {
 				t.Fatalf("failed build lost its event records: %v", refreshErr)
 			}
 			if phase != "registry-write" {
 				// A manual refresh has no slot incident: the builder incident keeps the records.
+				registry, err := refresh.imageRegistry()
+				if err != nil || registry.Build == nil || registry.Build.IncidentID == "" {
+					t.Fatalf("missing builder incident receipt: %v", err)
+				}
 				captured, err := refresh.eventRecorder().Export()
-				if err != nil || len(captured.Incidents) == 0 ||
-					captured.Incidents[len(captured.Incidents)-1].Diagnostics[builderEventsSection] != builderStopRecords {
-					t.Fatalf("builder incident lost the event records: %+v %v", captured.Incidents, err)
+				index := slices.IndexFunc(captured.Incidents, func(incident IncidentArtifact) bool {
+					return incident.IncidentID == registry.Build.IncidentID
+				})
+				if err != nil || index < 0 {
+					t.Fatalf("builder incident absent from export: %v", err)
+				}
+				diagnostics := captured.Incidents[index].Diagnostics
+				if diagnostics[builderEventsSection] != wantEvents || diagnostics["builder_guest_logs"] != "previous boot journal" {
+					t.Fatal("builder incident lost the event records or guest logs")
+				}
+				if phase == "toolchain-reset" {
+					output := diagnostics["builder_toolchain_output"]
+					if guestLogAttempts != 2 || len(output) > 64<<10 || !strings.HasSuffix(output, "apt unpacking package\n\nvsock reset") {
+						t.Fatalf("missing bounded install evidence after %d log attempts (%d output bytes)", guestLogAttempts, len(output))
+					}
 				}
 			}
 			if phase == "registry-write" && !errors.Is(refreshErr, syscall.ENOTDIR) {
 				t.Fatalf("actual registry write failure missing: %v", refreshErr)
 			}
-			<-building
+			if phase != "toolchain-reset" {
+				<-building
+			}
 			if phase == "registry-write" {
 				archived, err := os.ReadFile(filepath.Join(cfg.StateDir+".saved", "images.json"))
 				if err := os.Remove(cfg.StateDir); err != nil {
@@ -547,8 +593,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 		mu.Lock()
 		gotBuilds, gotPublications, gotDeletions = builds, publications, deletions
 		mu.Unlock()
-		if gotBuilds != 6 || gotPublications != 2 || gotDeletions != 6 {
-			t.Fatalf("refresh totals: builds=%d publications=%d staging deletions=%d; want six builds/deletions and two publications", gotBuilds, gotPublications, gotDeletions)
+		if gotBuilds != 7 || gotPublications != 2 || gotDeletions != 7 {
+			t.Fatalf("refresh totals: builds=%d publications=%d staging deletions=%d; want seven builds/deletions and two publications", gotBuilds, gotPublications, gotDeletions)
 		}
 	})
 }

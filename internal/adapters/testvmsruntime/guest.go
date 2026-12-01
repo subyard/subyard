@@ -224,9 +224,18 @@ command -v zsh >/dev/null`
 	return err
 }
 
+type guestToolchainError struct {
+	cause  error
+	output string
+}
+
+func (err *guestToolchainError) Error() string { return err.cause.Error() }
+func (err *guestToolchainError) Unwrap() error { return err.cause }
+
 func (runtime *Runtime) ensureGuestTools(ctx context.Context, vm string) error {
 	dependencyEnvironment := []string{"DEPENDENCY_REVISION=" + guestDependencyRevision}
 	if err := runtime.checkGuestTools(ctx, vm); err != nil {
+		var failedOutput string
 		if err := runtime.progress(ctx, "installing test toolchain in "+vm, func() error {
 			const install = `export DEBIAN_FRONTEND=noninteractive
 apt_options='Acquire::Retries=3'
@@ -245,10 +254,17 @@ trap - EXIT`
 			command := guestToolchainCommand(
 				install, guestToolchainTimeout, guestToolchainKillAfter,
 			)
-			_, err := runtime.guest(ctx, vm, dependencyEnvironment, command...)
+			output, err := runtime.guest(ctx, vm, dependencyEnvironment, command...)
+			if err != nil {
+				var native *CommandError
+				if errors.As(err, &native) && native.Message != strings.TrimSpace(output) {
+					output += "\n" + native.Message
+				}
+				failedOutput = redactBrokerLogTail(output)
+			}
 			return err
 		}); err != nil {
-			return err
+			return &guestToolchainError{cause: err, output: failedOutput}
 		}
 		fmt.Fprintf(runtime.Stdout, "  [ ok ] %s test toolchain is ready\n", vm)
 	}

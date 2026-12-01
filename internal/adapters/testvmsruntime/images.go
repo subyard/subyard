@@ -423,6 +423,10 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 			failure = registry.Build.Failure
 			failure.ObservedAt = rt.Now()
 			failure.LastProbe = readinessProbeMetadata(buildErr)
+			var install *guestToolchainError
+			if errors.As(buildErr, &install) {
+				failure.Phase = "guest-toolchain"
+			}
 			// Quarantine must link the private builder's durable incident too.
 			buildErr = errors.Join(buildErr, failure)
 		}
@@ -434,9 +438,7 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 		}
 		captureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		var events *vmEventsError
-		errors.As(buildErr, &events)
-		if err := rt.captureBuilderFailure(captureCtx, registry, events); err != nil {
+		if err := rt.captureBuilderFailure(captureCtx, registry, buildErr); err != nil {
 			buildErr = errors.Join(buildErr, err)
 		}
 	}()
@@ -1073,7 +1075,7 @@ func verifyBuilderInstances(ctx context.Context, builder *Runtime, registry *Ima
 	return nil
 }
 
-func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageRegistry, events *vmEventsError) error {
+func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageRegistry, buildErr error) error {
 	build := registry.Build
 	if build == nil || build.Failure == nil || build.IncidentID != "" {
 		return nil
@@ -1102,12 +1104,11 @@ func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageReg
 	if err := verifyBuilderInstances(ctx, builder, registry, names); err != nil {
 		return err
 	}
-	return rt.saveBuilderIncident(ctx, builder, registry, false, events)
+	return rt.saveBuilderIncident(ctx, builder, registry, false, buildErr)
 }
 
-// events, when the failing build recorded them, keep the builder's Incus records in its own
-// incident: a manual refresh has no slot incident to carry them.
-func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, registry *ImageRegistry, instanceAbsent bool, events *vmEventsError) error {
+// A manual refresh has no slot incident to carry live build evidence.
+func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, registry *ImageRegistry, instanceAbsent bool, buildErr error) error {
 	build := registry.Build
 	if build.Failure.Project != build.Project || build.Failure.VM != builder.Config.vm(1) || !brokerSlotID.MatchString(build.IncidentSlot.SlotID) {
 		return errors.New("invalid failed builder evidence identity")
@@ -1118,9 +1119,20 @@ func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, re
 			build.Failure.ObservedAt = rt.Now()
 		}
 	}
+	var events *vmEventsError
+	errors.As(buildErr, &events)
 	diagnostics := map[string]string{"builder_inventory": "verified_absent"}
 	if !instanceAbsent {
 		diagnostics = builder.recoveryDiagnostics(ctx, build.Failure.VM)
+		guestReset := events != nil && strings.Contains(events.records, "Instance stopped reason=guest-reset target=reboot")
+		diagnostics["builder_guest_logs"] = builder.builderGuestLogs(ctx, build.Failure.VM, guestReset)
+	}
+	var install *guestToolchainError
+	if errors.As(buildErr, &install) {
+		diagnostics["builder_toolchain_output"] = install.output
+		if install.output == "" {
+			diagnostics["builder_toolchain_output"] = "no output received before install failed"
+		}
 	}
 	diagnostics["readiness"] = readinessEvidence(build.Failure)
 	diagnostics["resource"] = incidentJSON(map[string]string{
@@ -1142,6 +1154,42 @@ func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, re
 		return fmt.Errorf("persist builder incident receipt: %w", err)
 	}
 	return nil
+}
+
+func (rt *Runtime) builderGuestLogs(ctx context.Context, vm string, guestReset bool) string {
+	// Incus can still be restarting the VM when a guest reset ends the failing exec.
+	// Native evidence is already collected. Allow the usual boot budget for guest logs.
+	if guestReset {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), rt.Config.BootTimeout)
+		defer cancel()
+	}
+	const script = `section() {
+  printf '\n--- %s ---\n' "$*"
+  { timeout -k 0.2 1 "$@" || printf '\n[exit %s]\n' "$?"; } 2>&1 | tail -c 8192
+}
+section journalctl -b -1 -n 100 --no-pager
+section journalctl -b 0 -n 100 --no-pager
+section tail -n 80 /var/log/apt/term.log
+section tail -n 40 /var/log/apt/history.log
+section cloud-init status --long
+section tail -n 80 /var/log/cloud-init.log
+section last -x -n 30`
+	sleep := rt.Sleep
+	if sleep == nil {
+		sleep = sleepContext
+	}
+	for {
+		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		logs, err := rt.guest(probeCtx, vm, nil, "sh", "-c", script)
+		cancel()
+		if err == nil {
+			return logs
+		}
+		if !guestReset || sleep(ctx, 2*time.Second) != nil {
+			return "unavailable: " + readinessProbeMetadata(err) + "\n" + logs
+		}
+	}
 }
 
 // Missing image metadata belongs to the original Debian base namespace.
