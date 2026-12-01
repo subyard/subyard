@@ -17,7 +17,7 @@ func TestSocketPermissionIsTypedAccessDenial(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses socket permissions")
 	}
-	socket := filepath.Join(testkit.TempDir(t), "unix.socket")
+	socket := filepath.Join(testkit.SocketDir(t), "unix.socket")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func TestSocketPermissionIsTypedAccessDenial(t *testing.T) {
 }
 
 func TestAbsentClientNeverDials(t *testing.T) {
-	t.Setenv("INCUS_SOCKET", filepath.Join(testkit.TempDir(t), "missing.socket"))
+	t.Setenv("INCUS_SOCKET", filepath.Join(testkit.SocketDir(t), "missing.socket"))
 	client := NewAbsent()
 	if !client.LocalInstallationAbsent() || !ports.LocalInstallationAbsent(client) {
 		t.Fatal("an absent client proves an absent local installation")

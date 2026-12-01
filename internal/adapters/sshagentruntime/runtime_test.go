@@ -22,7 +22,7 @@ import (
 )
 
 func TestManagerRejectsUnsafeDirectoryAndInvalidTTL(t *testing.T) {
-	root := testkit.TempDir(t)
+	root := testkit.SocketDir(t)
 	dir := filepath.Join(root, "grant")
 	if err := os.Mkdir(dir, 0755); err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestManagerRejectsUnsafeDirectoryAndInvalidTTL(t *testing.T) {
 func TestStopAcceptsControlDisconnect(t *testing.T) {
 	for name, response := range map[string]string{"empty": "", "partial": "{"} {
 		t.Run(name, func(t *testing.T) {
-			dir := testkit.TempDir(t)
+			dir := testkit.SocketDir(t)
 			lock, err := acquireLock(context.Background(), filepath.Join(dir, "worker.lock"))
 			if err != nil {
 				t.Fatal(err)
@@ -98,7 +98,7 @@ func TestStopAcceptsControlDisconnect(t *testing.T) {
 }
 
 func TestDaemonPendingGrantCanBeLockedAndCannotRestartGrant(t *testing.T) {
-	root := testkit.TempDir(t)
+	root := testkit.SocketDir(t)
 	os.Chmod(root, 0700)
 	dir := filepath.Join(root, "run")
 	os.Mkdir(dir, 0700)
@@ -320,21 +320,8 @@ func TestValidateKeyRejectsUnencryptedOrPublicFiles(t *testing.T) {
 	}
 }
 
-func shortRuntimeRoot(t *testing.T) string {
-	t.Helper()
-	root, err := os.MkdirTemp("", "sya-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(root) })
-	if err := os.Chmod(root, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return root
-}
-
 func TestWorkerConfigKeepsControlFileChecksBeforeReplacement(t *testing.T) {
-	dir := shortRuntimeRoot(t)
+	dir := testkit.SocketDir(t)
 	path := filepath.Join(dir, "worker.json")
 	assertPreserved := func(name string) {
 		t.Helper()
@@ -412,7 +399,7 @@ func TestWorkerConfigKeepsControlFileChecksBeforeReplacement(t *testing.T) {
 }
 
 func TestValidateDirectoryFinishesNarrowAndRefusesBroadDirectory(t *testing.T) {
-	dir := filepath.Join(shortRuntimeRoot(t), "run")
+	dir := filepath.Join(testkit.SocketDir(t), "run")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

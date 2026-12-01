@@ -13,7 +13,7 @@ import (
 func TestVMCPUMetadataIsLocalOwnedAndTyped(t *testing.T) {
 	for _, scenario := range []string{"unset", "stopped", "malformed", "out of range", "inherited", "foreign", "container"} {
 		t.Run(scenario, func(t *testing.T) {
-			server, err := testkit.NewIncusServer(testkit.TempDir(t))
+			server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -54,7 +54,7 @@ func TestVMCPUMetadataIsLocalOwnedAndTyped(t *testing.T) {
 func TestNativeStartStopsVMWhenPersistedSchedulingIsInvalid(t *testing.T) {
 	for _, path := range []string{"boot", "network"} {
 		t.Run(path, func(t *testing.T) {
-			server, err := testkit.NewIncusServer(testkit.TempDir(t))
+			server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 			if err != nil {
 				t.Fatal(err)
 			}

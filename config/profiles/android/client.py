@@ -532,6 +532,30 @@ def acquire(args, token, requester_alive=lambda: True):
         time.sleep(0.5)
 
 
+def relay_directory():
+    error = Error('transport', 'could not create a private directory with a short ADB socket path')
+    try:
+        bases = dict.fromkeys((tempfile.gettempdir(), '/tmp'))
+    except OSError:
+        bases = ('/tmp',)
+    for base in bases:
+        try:
+            directory = Path(tempfile.mkdtemp(prefix='subyard-emu-', dir=base))
+        except OSError:
+            continue
+        if len(os.fsencode(directory / 'adb.sock')) < 108:
+            try:
+                directory.chmod(0o700)
+                return directory
+            except OSError:
+                pass
+        try:
+            directory.rmdir()
+        except OSError:
+            raise error from None
+    raise error
+
+
 def start_relay(token, path):
     server = Relay(str(path), RelayHandler)
     server.token = token
@@ -804,7 +828,7 @@ def main(argv=None):
         allocation = rpc('allocation', token=token) if attached else acquire(args, token, requester_alive)
         if allocation['state'] != 'held':
             raise Error('unavailable', 'lease is not ready for a viewer')
-        temporary = Path(tempfile.mkdtemp(prefix='subyard-emu-'))
+        temporary = relay_directory()
         endpoint = temporary / 'adb.sock'
         port = None
         if args.verb in ('run', 'acquire'):

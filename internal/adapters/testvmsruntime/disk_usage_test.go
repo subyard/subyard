@@ -105,11 +105,7 @@ func TestMeasureDirVMUsageRejectsUnsafeRoots(t *testing.T) {
 }
 
 func TestMeasureDirVMUsageCountsVMMetadataWithoutFollowingLinks(t *testing.T) {
-	root, err := os.MkdirTemp("", "vm-") // Unix socket paths have a small length limit.
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := testkit.SocketDir(t)
 	if err := os.MkdirAll(filepath.Join(root, "storage-pools", "default"), 0700); err != nil {
 		t.Fatal(err)
 	}

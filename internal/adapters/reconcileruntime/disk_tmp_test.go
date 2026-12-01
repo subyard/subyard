@@ -1,6 +1,7 @@
 package reconcileruntime
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -373,7 +374,7 @@ func TestDiskTmpPolicyRollsBackToPublishedRelease(t *testing.T) {
 }
 
 func TestDiskTmpCheckReportsEveryIndependentFinding(t *testing.T) {
-	_, _, run := diskTmpFixture(t)
+	root, _, run := diskTmpFixture(t)
 	if output, err := run("apply"); err != nil {
 		t.Fatalf("apply: %v: %s", err, output)
 	}
@@ -382,7 +383,8 @@ func TestDiskTmpCheckReportsEveryIndependentFinding(t *testing.T) {
 	if !errors.As(err, &failure) || failure.ExitCode() != 1 {
 		t.Fatalf("check: %v %s", err, output)
 	}
-	findings := GuestDiskTmpFindings(output)
+	// Restore the guest paths before applying the production diagnostic bound.
+	findings := GuestDiskTmpFindings(bytes.ReplaceAll(output, []byte(root), nil))
 	for _, want := range []string{
 		"foreign guest temporary policy unit override: subyard-tmp-age.timer",
 		"guest temporary policy unit setting differs: subyard-tmp-age.service TimeoutStartUSec",

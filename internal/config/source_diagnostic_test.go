@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -434,5 +435,14 @@ func TestEnvironmentProfileResolutionReportsEveryBrokenPackage(t *testing.T) {
 	_, err := resolveEnvironmentProfiles(root, "named", environment{"ENVIRONMENT_PROFILES": "one two"}, Catalog{})
 	if got := strings.Join(Diagnose("", err).Refusals, "; "); got != `profile "one" has an unsupported PROVISION_SCOPE; profile "two" has an unsupported PROVISION_SCOPE` {
 		t.Fatalf("profile resolution refusals = %q", got)
+	}
+}
+
+func TestLongMetadataPathKeepsBothEndsAndValidUTF8(t *testing.T) {
+	path := "/owner/" + strings.Repeat("界", 100) + "/yards/default/config.env"
+	display := boundMetadataPath(path)
+	if len(display) > 256 || !utf8.ValidString(display) || !strings.HasPrefix(display, "/owner/") ||
+		!strings.Contains(display, "...") || !strings.HasSuffix(display, "/yards/default/config.env") {
+		t.Fatalf("bounded path = %q", display)
 	}
 }

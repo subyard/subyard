@@ -36,7 +36,7 @@ func ownedVMProjectConfig(changes map[string]string) map[string]string {
 
 func startPolicyServer(t *testing.T, kind, status string, project, local, expanded map[string]string) (*testkit.IncusServer, *Client) {
 	t.Helper()
-	server, err := testkit.NewIncusServer(testkit.TempDir(t))
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

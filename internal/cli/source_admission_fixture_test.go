@@ -330,7 +330,7 @@ func completedRuntimeSourceAuthoringFixture(t *testing.T, migrateSSH bool, extra
 		writeProfileTestFile(t, filepath.Join(home, config.GitSettingsRelativePath, "config.env"), []byte("SSH_PORT=2240\n"), 0600)
 		writeProfileTestFile(t, filepath.Join(home, config.GitSettingsRelativePath, "yards/named/config.env"), []byte("SSH_PORT=2241\n"), 0600)
 	}
-	server, err := testkit.NewIncusServer(testkit.TempDir(t))
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

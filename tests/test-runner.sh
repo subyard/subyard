@@ -21,13 +21,18 @@ cp "$ROOT/tests/run.sh" "$fixture/tests/run.sh"
 cp "$ROOT/dev/test-run-temp.py" "$ROOT/dev/test-processes.py" "$ROOT/dev/with-test-temp.sh" "$fixture/dev/"
 cp "$ROOT/tests/helpers/go-permission-umasks.sh" "$fixture/tests/helpers/go-permission-umasks.sh"
 cp "$ROOT/tests/helpers/permission-umasks.sh" "$fixture/tests/helpers/permission-umasks.sh"
+cp "$ROOT/tests/helpers/long-tmpdir.sh" "$fixture/tests/helpers/long-tmpdir.sh"
 printf '#!/usr/bin/env bash\n' > "$fixture/bin/yard"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$tmp/tools/go"
 cp "$tmp/tools/go" "$tmp/tools/gofmt"
 cat > "$tmp/tools/go" <<'SH'
 #!/usr/bin/env bash
 set -eu
-[ "${TMPDIR:-}" = "${SUBYARD_RUN_TEMP:-/tmp}" ] || exit 25
+run_temp="${SUBYARD_RUN_TEMP:-/tmp}"
+if [[ " $* " == *' test -v '* || "${TMPDIR:-}" != "$run_temp" ]]; then
+  [[ " $* " == *' test -list '* || " $* " == *' test -v '* ]] || exit 25
+  [[ "${TMPDIR:-}" == "$run_temp"/long-* && ${#TMPDIR} -ge 249 && "${GOTMPDIR:-}" == "$TMPDIR" ]] || exit 25
+fi
 [ -z "${RUNNER_BASIC_GO_LOG:-}" ] || printf '%s\n' "$*" >> "$RUNNER_BASIC_GO_LOG"
 case " $* " in
   *' test -list '*)
@@ -124,10 +129,11 @@ awk -F '\t' '
   $4 != "passed" || $5 != 0 || $6 !~ /^[0-9]+$/ { exit 1 }
   $1 == "check" && $3 == "tests/preflight.sh" { preflight=NR }
   $1 == "check" && $3 == "build" { if (!preflight || preflight >= NR) exit 1; native=NR }
-  $1 == "check" && $3 == "go-race" { if (!native || native >= NR) exit 1; race++ }
+  $1 == "check" && $3 == "go-race" { if (!native || native >= NR || race) exit 1; race=NR }
+  $1 == "check" && $3 == "go-long-tmpdir" { if (!race || race >= NR) exit 1; long_tmp++ }
   $1 == "check" && $3 ~ /^tests\// { suites[$2]++ }
   $1 == "run" { completed++ }
-  END { if (!native || race != 1 || suites["unit"] != 1 || suites["contract"] != 2 || suites["integration"] != 1 || completed != 1) exit 1 }
+  END { if (!native || !race || long_tmp != 1 || suites["unit"] != 1 || suites["contract"] != 2 || suites["integration"] != 1 || completed != 1) exit 1 }
 ' "$summary" || fail 'successful result is incomplete or malformed'
 ! grep -q 'hidden successful output' "$tmp/success.out" || fail 'successful output leaked to console'
 while IFS=$'\t' read -r kind _ _ _ _ _ log; do

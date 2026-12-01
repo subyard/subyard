@@ -13,7 +13,7 @@ import (
 
 func operatorSocketFixture(t *testing.T) (string, string) {
 	t.Helper()
-	root := testkit.TempDir(t)
+	root := testkit.SocketDir(t)
 	path := filepath.Join(root, "unix.socket")
 	listener, err := net.Listen("unix", path)
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"golang.org/x/sys/unix"
 )
 
 func runGuard(t *testing.T, arguments ...string) (string, int) {
@@ -342,8 +343,11 @@ func TestGuardAllReportsLocalAndIndependentBindingRefusals(t *testing.T) {
 
 func TestProducerArtifactEnvelopeFitsGuardTransport(t *testing.T) {
 	directory := testkit.TempDir(t)
-	for range 18 {
-		directory = filepath.Join(directory, strings.Repeat("&", 210))
+	component := strings.Repeat("&", 210)
+	// Reserve the longest artifact name and the terminating NUL.
+	depth := min(18, (unix.PathMax-1-len(directory)-len("/second"))/(len(component)+1))
+	for range depth {
+		directory = filepath.Join(directory, component)
 	}
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		t.Fatal(err)

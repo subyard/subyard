@@ -69,7 +69,7 @@ func TestNormalizeErrorClassifiesTemporaryIncusFailure(t *testing.T) {
 }
 
 func TestOfficialClientMapsServerAndInstance(t *testing.T) {
-	server, err := testkit.NewIncusServer(t.TempDir())
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestOfficialClientMapsServerAndInstance(t *testing.T) {
 }
 
 func TestOfficialClientListsAndChangesInstancePower(t *testing.T) {
-	server, err := testkit.NewIncusServer(t.TempDir())
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestOfficialClientClassifiesAsyncPowerErrors(t *testing.T) {
 		{`Storage pool "" unavailable on this server`, false},
 	} {
 		t.Run(scenario.message, func(t *testing.T) {
-			server, err := testkit.NewIncusServer(t.TempDir())
+			server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -153,7 +153,7 @@ func TestOfficialClientClassifiesAsyncPowerErrors(t *testing.T) {
 }
 
 func TestRequiredExtensionFailsClosed(t *testing.T) {
-	server, err := testkit.NewIncusServer(t.TempDir())
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestRequiredExtensionFailsClosed(t *testing.T) {
 }
 
 func TestOfficialClientMapsEventsAndDisconnect(t *testing.T) {
-	server, err := testkit.NewIncusServer(t.TempDir())
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestOfficialClientMapsEventsAndDisconnect(t *testing.T) {
 }
 
 func TestOfficialClientExecUsesAsyncWebsocketsAndFlushesOutput(t *testing.T) {
-	server, err := testkit.NewIncusServer(t.TempDir())
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestOfficialClientExecUsesAsyncWebsocketsAndFlushesOutput(t *testing.T) {
 }
 
 func TestOfficialClientExecMapsStartOperationExitAndCancellation(t *testing.T) {
-	server, err := testkit.NewIncusServer(t.TempDir())
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

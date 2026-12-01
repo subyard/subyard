@@ -323,9 +323,14 @@ func TestPublishGroupsLeavesFilesItCannotMerge(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "socket":
+				home = testkit.SocketDir(t)
+				path = groupsPath(home)
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
 				listener, err := net.Listen("unix", path)
 				if err != nil {
-					t.Skipf("no socket at %s: %v", path, err)
+					t.Fatal(err)
 				}
 				defer listener.Close()
 			default:

@@ -49,7 +49,12 @@ func pythonCollectorCommand(t *testing.T, code string, args ...string) *exec.Cmd
 
 func fixtureStore(t *testing.T) *Store {
 	t.Helper()
-	s, err := Open(testkit.TempDir(t), DefaultLimits())
+	return fixtureStoreAt(t, testkit.TempDir(t))
+}
+
+func fixtureStoreAt(t *testing.T, path string) *Store {
+	t.Helper()
+	s, err := Open(path, DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
 	}

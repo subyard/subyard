@@ -128,25 +128,6 @@ type configSSHEvent struct {
 	kind, host, detail string
 }
 
-// configSSHTempDir shares the receipt-owned test run's temporary parent.
-func configSSHTempDir(t *testing.T) string {
-	t.Helper()
-	// Keep SSH Unix socket paths short, even for long test names.
-	directory, err := os.MkdirTemp("", "ssh-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(directory); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := os.Chmod(directory, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return directory
-}
-
 // configSSHMasters returns the live fake masters started since the fixture began.
 func configSSHMasters(t *testing.T, log string) []int {
 	t.Helper()
@@ -174,7 +155,7 @@ func configSSHMasters(t *testing.T, log string) []int {
 
 func writeConfigFakeSSH(t *testing.T) (bin, ssh, log string) {
 	t.Helper()
-	tools := configSSHTempDir(t)
+	tools := testkit.SocketDir(t)
 	bin = filepath.Join(tools, "bin")
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
@@ -648,7 +629,7 @@ func TestConfigGitSSHUsesEffectiveRemoteURL(t *testing.T) {
 		t.Fatalf("rewritten upstream: %#v", events)
 	}
 
-	checkout := filepath.Join(configSSHTempDir(t), "checkout")
+	checkout := filepath.Join(testkit.SocketDir(t), "checkout")
 	runConfigSyncGit(t, filepath.Dir(checkout), "init", "-q", "-b", "main", checkout)
 	runConfigSyncGit(t, checkout, "remote", "add", "origin", "https://alias.invalid/config.git")
 	runConfigSyncGit(t, checkout, "config", "branch.main.remote", "origin")
@@ -804,7 +785,7 @@ func runConfigGitSSHWatchdogVerb(t *testing.T, directory string, stdin *os.File)
 func TestConfigGitSSHWatchdogRefusesForeignInputs(t *testing.T) {
 	newDirectory := func(t *testing.T, mode os.FileMode) string {
 		t.Helper()
-		directory := filepath.Join(configSSHTempDir(t), configGitSSHPrefix+"fixture")
+		directory := filepath.Join(testkit.SocketDir(t), configGitSSHPrefix+"fixture")
 		if err := os.Mkdir(directory, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -848,7 +829,7 @@ func TestConfigGitSSHWatchdogRefusesForeignInputs(t *testing.T) {
 	}
 	assertKept(t, widened)
 
-	link := filepath.Join(configSSHTempDir(t), configGitSSHPrefix+"link")
+	link := filepath.Join(testkit.SocketDir(t), configGitSSHPrefix+"link")
 	if err := os.Symlink(directory, link); err != nil {
 		t.Fatal(err)
 	}

@@ -34,6 +34,9 @@ type OperationStep struct {
 // MaxOperationSteps is the most steps one operation plan may show.
 const MaxOperationSteps = 256
 
+// MaxOperationStepTextBytes bounds each public fact in the v1 step schema.
+const MaxOperationStepTextBytes = 512
+
 func ValidateOperationSteps(steps []OperationStep) error {
 	if len(steps) > MaxOperationSteps {
 		return fmt.Errorf("%w: too many operation steps", ErrActionPolicyInvalid)
@@ -46,20 +49,22 @@ func ValidateOperationSteps(steps []OperationStep) error {
 		if step.Decision != StepApply && step.Decision != StepSkip && step.Decision != StepConditional {
 			return fmt.Errorf("%w: invalid operation step decision", ErrActionPolicyInvalid)
 		}
-		for _, value := range []string{step.Target, step.Observed, step.Desired, step.Verify} {
-			if !operationStepText(value) {
-				return fmt.Errorf("%w: invalid operation step fact", ErrActionPolicyInvalid)
+		for _, fact := range []struct{ field, value string }{
+			{"target", step.Target}, {"observed", step.Observed}, {"desired", step.Desired}, {"verify", step.Verify},
+		} {
+			if !operationStepText(fact.value) {
+				return fmt.Errorf("%w: invalid operation step fact for %q: %s (%d bytes)", ErrActionPolicyInvalid, step.ID, fact.field, len(fact.value))
 			}
 		}
 		if step.Consequence != "" && !operationStepText(step.Consequence) {
-			return fmt.Errorf("%w: invalid operation step consequence", ErrActionPolicyInvalid)
+			return fmt.Errorf("%w: invalid operation step consequence for %q (%d bytes)", ErrActionPolicyInvalid, step.ID, len(step.Consequence))
 		}
 		if len(step.Preconditions) > 64 || len(step.DependsOn) > 64 {
 			return fmt.Errorf("%w: too many operation step guards", ErrActionPolicyInvalid)
 		}
 		for _, guard := range step.Preconditions {
 			if !operationStepText(guard) {
-				return fmt.Errorf("%w: invalid operation step precondition", ErrActionPolicyInvalid)
+				return fmt.Errorf("%w: invalid operation step precondition for %q (%d bytes)", ErrActionPolicyInvalid, step.ID, len(guard))
 			}
 		}
 		dependencies := make(map[string]bool, len(step.DependsOn))
@@ -75,7 +80,7 @@ func ValidateOperationSteps(steps []OperationStep) error {
 }
 
 func operationStepText(value string) bool {
-	return value != "" && len(value) <= 512 && utf8.ValidString(value) &&
+	return value != "" && len(value) <= MaxOperationStepTextBytes && utf8.ValidString(value) &&
 		strings.TrimSpace(value) == value && !strings.ContainsFunc(value, unicode.IsControl)
 }
 

@@ -14,7 +14,7 @@ import (
 
 func fakeCore(t *testing.T, replies ...string) string {
 	t.Helper()
-	path := filepath.Join(testkit.TempDir(t), "core.sock")
+	path := filepath.Join(testkit.SocketDir(t), "core.sock")
 	listener, err := net.Listen("unix", path)
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestCoreObservation(t *testing.T) {
 }
 
 func TestCoreAbsentOrUnsupported(t *testing.T) {
-	if core, err := readCore(filepath.Join(testkit.TempDir(t), "absent.sock")); core != nil || err != nil {
+	if core, err := readCore(filepath.Join(testkit.SocketDir(t), "absent.sock")); core != nil || err != nil {
 		t.Fatalf("absent: %+v, %v", core, err)
 	}
 	if _, err := readCore(fakeCore(t, `"result":{"generation":7}`)); err == nil || !strings.Contains(err.Error(), "generation 7") {

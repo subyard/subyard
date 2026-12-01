@@ -61,7 +61,8 @@ func (owner *deadSettingsActivation) observe(files *config.ProspectiveFiles) (re
 	}
 	observation := releasetransition.V2ActivationObservation{Actual: releasetransition.Fingerprint(fmt.Sprintf("%x", actual)), Desired: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)), Binding: binding, Converged: len(plan.Removed) == 0}
 	for _, assignment := range plan.Removed {
-		observation.Consequences = append(observation.Consequences, assignment.String())
+		summary := fmt.Sprintf("%s:%d: %s is dead (private overlay path is missing); update will remove this line; file-settings source takes precedence", filepath.Base(plan.Path), assignment.Line, assignment.Name)
+		observation.Consequences = append(observation.Consequences, boundedStepFact(assignment.String(), summary, assignment))
 	}
 	return observation, nil
 }

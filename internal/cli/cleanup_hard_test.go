@@ -21,7 +21,7 @@ import (
 func TestHardCleanupRuntimePreservesReportingPolicy(t *testing.T) {
 	fixture := newFixture(t, withWorkingDir(""))
 	environment := fixture.Environment
-	server, err := testkit.NewIncusServer(testkit.TempDir(t))
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -46,11 +46,7 @@ func syntheticYard(t *testing.T) (Config, <-chan *ssh.ServerConn) {
 
 func syntheticYardWithHostKeys(t *testing.T, additionalKeys ...ssh.Signer) (Config, <-chan *ssh.ServerConn) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "sya-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
+	dir := testkit.SocketDir(t)
 	_, host, _ := ed25519.GenerateKey(rand.Reader)
 	hostSigner, _ := ssh.NewSignerFromKey(host)
 	_, identity, _ := ed25519.GenerateKey(rand.Reader)

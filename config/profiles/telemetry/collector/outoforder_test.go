@@ -271,7 +271,7 @@ for _ in range(2):
 }
 
 func TestServeDrainsSealedSpoolAndStopsWithDirectoryLocked(t *testing.T) {
-	s := fixtureStore(t)
+	s := fixtureStoreAt(t, testkit.SocketDir(t))
 	p := DefaultPolicy()
 	if err := s.publishCapturePolicy(context.Background(), p); err != nil {
 		t.Fatal(err)

@@ -191,7 +191,7 @@ func TestSyncReportsIndependentRefusals(t *testing.T) {
 	t.Setenv("HOME", testkit.TempDir(t))
 	root := projectFixture(t)
 	testkit.WriteFile(t, filepath.Join(root, "example", ".subyard-meta.json"), []byte(`invalid`), 0o600)
-	err := syncProjects(filepath.Join(root, "absent.sock"), root, false, false)
+	err := syncProjects(filepath.Join(testkit.SocketDir(t), "absent.sock"), root, false, false)
 	if err == nil || err.Error() != "Core is stopped. Run yard herdr up first.; checkout discovery: Invalid project metadata: example" {
 		t.Fatalf("independent refusals: %v", err)
 	}

@@ -43,7 +43,10 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 	}
 	if execution.legacyContinuation != nil && !execution.adopting() && !execution.legacyContinuation.before.Exists {
 		grant := execution.legacyContinuation.grant
-		appendStep("init.legacy-continuation", target+" UUID "+grant.InstanceUUID, fmt.Sprintf("normal reconciliation only; owner %s UID %d; data %s; config %s; runtime %s; retain workloads and unproven destructive ownership", grant.HostID, grant.OperatorUID, grant.Context.Paths.DataHome, grant.Context.Paths.ConfigHome, grant.RuntimeRoot), "protected CAS grant matches assessed owner and native identity", "grant limited legacy continuation; no reset or full uninstall authority", false, false)
+		owner := fmt.Sprintf("normal reconciliation only; owner %s UID %d", grant.HostID, grant.OperatorUID)
+		desired := fmt.Sprintf("%s; data %s; config %s; runtime %s; retain workloads and unproven destructive ownership", owner, grant.Context.Paths.DataHome, grant.Context.Paths.ConfigHome, grant.RuntimeRoot)
+		desired = boundedStepFact(desired, owner+"; data, config and runtime paths; retain workloads and unproven destructive ownership", grant)
+		appendStep("init.legacy-continuation", target+" UUID "+grant.InstanceUUID, desired, "protected CAS grant matches assessed owner and native identity", "grant limited legacy continuation; no reset or full uninstall authority", false, false)
 		steps[len(steps)-1].Observed = "existing resources [" + strings.Join(grant.Resources, ", ") + "]; canonical restricted policy and profile already converged"
 	}
 	if execution.mode == initReconcile {
@@ -78,7 +81,19 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 			"read exact canonical integration settings", "record the selected yard's requested integration set", false, false)
 	}
 	if execution.powerPaths != nil {
-		appendStep("init.power-paths", execution.powerPaths.Path, fmt.Sprintf("persist effective command power paths as desired host settings: %s; retain them if later initialization fails", strings.Join(execution.powerPaths.Assignments, "; ")), "protected compare-and-swap preserves unrelated assignments", "persist effective command power paths; retain them if later initialization fails", false, false)
+		write := execution.powerPaths
+		const prefix = "persist effective command power paths as desired host settings: "
+		const suffix = "; retain them if later initialization fails"
+		desired := prefix + strings.Join(write.Assignments, "; ") + suffix
+		if len(desired) > operationStepTextLimit {
+			names := make([]string, 0, len(write.Assignments))
+			for _, assignment := range write.Assignments {
+				name, _, _ := strings.Cut(assignment, "=")
+				names = append(names, name)
+			}
+			desired = boundedStepFact(desired, prefix+strings.Join(names, "; ")+suffix, write.Assignments)
+		}
+		appendStep("init.power-paths", write.Path, desired, "protected compare-and-swap preserves unrelated assignments", "persist effective command power paths; retain them if later initialization fails", false, false)
 	}
 	if execution.bootstrap != nil {
 		appendStep("init.registration", execution.bootstrap.targetPath, execution.bootstrap.description()+fmt.Sprintf("; owner-local SSH port %d", yard.SSHPort),
@@ -100,8 +115,21 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 				}
 			}
 			consequences := (&initProfileSet{items: []*initProfileSetup{setup}}).consequences()
+			consequence := strings.Join(consequences, "; ")
+			if len(consequence) > operationStepTextLimit {
+				var labels []string
+				for _, field := range setup.definition.Setup.Fields {
+					if _, exists := setup.values[field.Name]; exists {
+						labels = append(labels, field.Label)
+					}
+				}
+				consequence = consequences[0] + "; fingerprint:" + operationStateDigest(consequences)
+				if len(labels) != 0 {
+					consequence = boundedStepList(consequence+"; settings: ", labels, ", ", "settings")
+				}
+			}
 			appendStep("init.profile."+setup.definition.Name, setup.path, "protected profile settings and native consumer credential for "+setup.definition.Name,
-				"read protected profile settings and validate native consumer mapping", strings.Join(consequences, "; "), false, false)
+				"read protected profile settings and validate native consumer mapping", consequence, false, false)
 		}
 	}
 	if execution.mode == initReset {
@@ -352,7 +380,14 @@ func (execution *initExecution) assessExtrasDetach(ctx context.Context, runtime 
 }
 
 // operationStepTextLimit is the byte bound of one operation step text.
-const operationStepTextLimit = 512
+const operationStepTextLimit = domain.MaxOperationStepTextBytes
+
+func boundedStepFact(text, summary string, binding any) string {
+	if len(text) <= operationStepTextLimit {
+		return text
+	}
+	return summary + "; fingerprint:" + operationStateDigest(binding)
+}
 
 // boundedStepList appends items joined by separator to prefix within the step
 // text bound, ending with "and N more" when they do not all fit, or naming
