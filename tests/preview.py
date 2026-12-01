@@ -40,7 +40,7 @@ LAUNCH = (
 class PreviewControllerCleanupTest(unittest.TestCase):
     def test_stops_preview_alias_control_master(self):
         source = (HELPER.parents[2] / "dev/e2e/preview-lifecycle.sh").read_text()
-        stop_sessions = source[source.index("stop_sessions() {"):source.index("cleanup_canonical_preset() {")]
+        stop_sessions = source[source.index("stop_ssh_master() {"):source.index("cleanup_canonical_preset() {")]
         with tempfile.TemporaryDirectory(prefix="subyard-preview-sessions-", dir="/tmp") as state:
             program = r'''
 set -euo pipefail
@@ -171,16 +171,29 @@ class PreviewPresetCleanupTest(unittest.TestCase):
         self.neighbor.chmod(0o644)
         source = (HELPER.parents[2] / "dev/e2e/preview-lifecycle.sh").read_text()
         fixture_logs = source[source.index("print_fixture_logs() {"):source.index("\nyard() {")]
-        self.cleanup = fixture_logs + "\n" + source[source.index("cleanup_canonical_preset() {"):source.index('\n[ ! -e "$STATE" ]')]
+        stop_ssh_master = source[source.index("stop_ssh_master() {"):source.index("stop_sessions() {")]
+        self.cleanup = fixture_logs + "\n" + stop_ssh_master + source[source.index("cleanup_canonical_preset() {"):source.index('\n[ ! -e "$STATE" ]')]
         create = source.split("<<'PRESET_RECEIPT'\n", 1)[1].split("\nPRESET_RECEIPT", 1)[0]
         subprocess.run([sys.executable, "-c", create, str(self.state), str(self.runtime), str(self.preset)], check=True)
 
     def cleanup_fixture(self):
         assignments = {"STATE": self.state, "MARKER": self.marker, "NAME": "named", "RUN_ID": "1234abcd", "VM": "2", "KIND": "container", "HOME": self.state, "SUBYARD_CONFIG_HOME": self.state / "config"}
-        program = "set -euo pipefail\nPHASE=owner-cleanup\n"
+        program = "set -euo pipefail\nPHASE=owner-cleanup\nPREVIEW_SSH_ALIAS=''\n"
         program += "\n".join(key + "=" + shlex.quote(str(value)) for key, value in assignments.items()) + "\n"
         program += '''stop_sessions() { :; }
 incus() { printf true; }
+ssh() {
+  [ "$1:$3" = "-O:yard-preview-remote" ] || return 8
+  case "$2" in
+    check) [ -e "$STATE/master-active" ] && [ ! -e "$STATE/master-expired" ] ;;
+    exit)
+      touch "$STATE/master-exit-called"
+      if [ -e "$STATE/expire-on-exit" ]; then touch "$STATE/master-expired"; fi
+      printf 'fixture exit request refused\\n' >&2
+      return 7 ;;
+    *) return 8 ;;
+  esac
+}
 yard() {
   # Model only the owning admission prerequisite, not the core inventory parser.
   [ ! -e "$STATE/runtime/releases/fixture/config/yards/profiles/canonical-no-projects.env" ] || return 1
@@ -215,6 +228,26 @@ sudo() { [ "$1:$2" = -n:find ]; }
         result = self.cleanup_fixture()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.state / "isolation-cleanup.log").read_text(), "isolation disabled after teardown\n")
+
+    def test_remote_cleanup_checks_master_without_preview_session(self):
+        remote = self.config.parent.parent / "preview-remote" / "config.env"
+        remote.parent.mkdir()
+        remote.touch()
+        result = self.cleanup_fixture()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.state / "master-exit-called").exists())
+
+        (self.state / "master-active").touch()
+        result = self.cleanup_fixture()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.state / "master-exit-called").exists())
+        self.assertIn(b"SSH control master still active for yard-preview-remote", result.stderr)
+        self.assertIn(b"fixture exit request refused", result.stderr)
+
+        (self.state / "expire-on-exit").touch()
+        result = self.cleanup_fixture()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.state / "master-expired").exists())
 
     def test_owner_cleanup_failure_keeps_newest_fixture_log_in_tail(self):
         (self.state / "fail-teardown").touch()
