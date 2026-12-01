@@ -457,9 +457,12 @@ bootcmd:
       systemctl mask --now unattended-upgrades.service || echo "Could not mask builder unattended-upgrades service" >&2
     fi
     if [ ! -d /var/log/journal ]; then
-      (mkdir -p /var/log/journal &&
-       systemd-tmpfiles --create --prefix /var/log/journal &&
-       timeout 5 journalctl --flush) || echo "Could not enable persistent builder journal" >&2
+      if mkdir -p /var/log/journal; then
+        systemd-tmpfiles --create --prefix /var/log/journal || echo "Could not set builder journal permissions" >&2
+        timeout 5 journalctl --flush || echo "Could not flush builder journal" >&2
+      else
+        echo "Could not create persistent builder journal directory" >&2
+      fi
     fi
 users:
   - name: dev
