@@ -158,10 +158,12 @@ and serialize publication with setup, updates, and full uninstall.
 compatibility manifest and provenance. It also writes the
 [Yard RPC contract](../api/yard-rpc/v1/README.md) as `subyard-<version>-yard-rpc-v1.tar.gz` with a
 detached SHA-256. Runtime releases use the
-[prepare → accept → publish flow](reference/release-publication.md): CI builds exact assets,
-acceptance defaults to host-free/local checks, and publication verifies the immutable release.
-Long core/profile VM checks run only on explicit request (`accept --with-vms` or a collector
-`--only` selection). Unrequested checks stay `not-run`. Local VM checks use slots 1–4 by default.
+[prepare → accept → publish flow](reference/release-publication.md). CI builds the exact assets
+and publication verifies the immutable release. With a schema version 2 catalog, each release lane
+runs at its [declared placement tier](reference/release-publication.md#release-levels) or stronger,
+and a full release uses VMs for every physical check. Release smoke runs on three VM images, and
+eligible VM checks run through Release VM checks on GitHub-hosted runners.
+Local VM checks use slots 1–4 by default.
 Use `--slots slot-2,slot-4` for an exact set or `--slot-count 2` for the first two slots.
 [Live external checks](reference/release-publication.md#external-checks) are optional. `yard update`
 verifies all release inputs, applies the candidate's migration registry, publishes an immutable
@@ -307,8 +309,9 @@ container/VM and two-owner-host acceptance run separately. The commands are
 `dev/e2e/p0-acceptance.sh --slot N` for release smoke and `--lane full` for the full matrix;
 their selection criteria live in the skill.
 
-Live platform and release acceptance runs only on operator-allocated E2E VMs; see
-[`real-host-acceptance.md`](real-host-acceptance.md).
+Live platform and release acceptance run in disposable E2E environments, including VMs. The
+Release VM checks workflow runs eligible release checks on GitHub-hosted runners. See
+[real-host acceptance](real-host-acceptance.md).
 
 On a trusted KVM-capable host, the two-instance portion can run in an opt-in container yard through
 [`yard test-vms`](test-vms.md). Its lifecycle, lease fencing and heartbeat expiry are covered host-free by
