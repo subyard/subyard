@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-free desktop readiness and safe diagnostics; no Electron or websocket dependency."""
+"""Host-free desktop readiness and safe diagnostics; no Electron needed."""
 
 from contextlib import contextmanager, redirect_stderr
 import importlib.util
@@ -12,6 +12,8 @@ from threading import Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+
+from websocket import WebSocketTimeoutException
 
 
 spec = importlib.util.spec_from_file_location('orca_desktop', Path(__file__).parent / 'e2e/orca-desktop.py')
@@ -47,6 +49,8 @@ class Socket:
         result = next(self.results)
         if result == 'closed':
             return ''
+        if isinstance(result, Exception):
+            raise result
         if 'method' in result or 'id' in result:
             return json.dumps(result)
         return json.dumps(dict(id=self.calls[-1]['id'], **result))
@@ -129,7 +133,8 @@ class Desktop(unittest.TestCase):
 
         output = io.StringIO()
         with patch.object(desktop, 'parse_args', return_value=args), \
-                patch.dict('sys.modules', websocket=SimpleNamespace(create_connection=connect)), \
+                patch.dict('sys.modules', websocket=SimpleNamespace(create_connection=connect,
+                            WebSocketTimeoutException=WebSocketTimeoutException)), \
                 redirect_stderr(output):
             status = desktop.main()
         return status, output.getvalue()
@@ -189,6 +194,16 @@ class Desktop(unittest.TestCase):
             self.assertIn(f'endpoint={page} awaited=WebSocket-handshake', output)
             self.assertIn('exception=TimeoutError message="timed out"', output)
 
+    def test_discovery_reads_remaining_once_before_request(self):
+        with endpoint(['page']) as (args, _, _), \
+                patch.object(self.clock, 'monotonic', side_effect=[0, 0.04, 0.06, 0.07]), \
+                patch.object(desktop.urllib.request, 'urlopen', side_effect=TimeoutError('timed out')) as request:
+            with self.assertRaises(desktop.StageFailure) as caught:
+                desktop.discover_page(args.log, 0.05)
+            self.assertEqual(caught.exception.stage, 'page-discovery')
+            self.assertAlmostEqual(request.call_args.kwargs['timeout'], 0.01)
+            self.assertEqual(request.call_count, 1)
+
     def test_dropped_websocket_reports_pending_command_and_closes(self):
         socket = Socket([dict(result={}), 'closed'])
         with endpoint(['page']) as (args, page, _):
@@ -210,7 +225,8 @@ class Desktop(unittest.TestCase):
             dict(result=dict(result=dict(objectId='global'))),
             dict(result=dict(result=dict(value=True))),
         ])
-        with patch.dict('sys.modules', websocket=SimpleNamespace(create_connection=lambda *a, **k: socket)):
+        with patch.dict('sys.modules', websocket=SimpleNamespace(create_connection=lambda *a, **k: socket,
+                        WebSocketTimeoutException=WebSocketTimeoutException)):
             cdp = desktop.CDP('ws://127.0.0.1:123/devtools/page/ABC', 60)
             self.assertEqual(desktop.wait_for_api(cdp, 60), 'global')
         self.assertAlmostEqual(self.clock.now, 0.3)
@@ -244,6 +260,22 @@ class Desktop(unittest.TestCase):
             self.assertEqual(status, 1)
             self.assertIn('renderer-ready failed', output)
             self.assertIn('awaited=globalThis-objectId exception=TimeoutError message="DevTools deadline expired"', output)
+            self.assertTrue(socket.closed)
+
+    def test_websocket_timeout_preserves_last_renderer_error(self):
+        self.assertFalse(issubclass(WebSocketTimeoutException, TimeoutError))
+        socket = Socket([
+            dict(result={}),
+            dict(error=dict(code=-32000, message='PRIVATE-CDP-ERROR')),
+            WebSocketTimeoutException('receive timed out'),
+        ])
+        with endpoint(['page']) as (args, _, _):
+            status, output = self.run_driver(args, socket)
+            self.assertEqual(status, 1)
+            self.assertIn('renderer-ready failed', output)
+            self.assertIn('last=devtools-command method=Runtime.evaluate code=-32000', output)
+            self.assertIn('exception=TimeoutError message="WebSocketTimeoutException: receive timed out"', output)
+            self.assertNotIn('PRIVATE-', output)
             self.assertTrue(socket.closed)
 
     def test_discarded_event_names_and_renderer_failure_survive_without_payloads(self):

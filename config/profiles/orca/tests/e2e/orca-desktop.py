@@ -45,6 +45,7 @@ class CDP:
         self.awaited = "WebSocket-handshake"
         self.last_discarded = ""
         self.inspector_event = ""
+        self.timeout_exception = websocket.WebSocketTimeoutException
         self.socket = websocket.create_connection(url, timeout=self._remaining(), suppress_origin=True)
 
     @property
@@ -73,7 +74,10 @@ class CDP:
         self.socket.send(json.dumps(payload, separators=(",", ":")))
         while True:
             self.socket.settimeout(self._remaining())
-            frame = self.socket.recv()
+            try:
+                frame = self.socket.recv()
+            except self.timeout_exception as error:
+                raise TimeoutError(f"{type(error).__name__}: {error}") from error
             if not frame:
                 raise ConnectionError("DevTools WebSocket closed before command response")
             response = json.loads(frame)
@@ -143,9 +147,12 @@ def discover_page(log_path: Path, deadline: float) -> str:
 
     endpoint = f"http://127.0.0.1:{port}/json/list"
     state = "awaited=page-target-with-loopback-WebSocket"
-    while time.monotonic() < deadline:
+    while True:
+        remaining = max(0.0, deadline - time.monotonic())
+        if remaining == 0:
+            break
         try:
-            with urllib.request.urlopen(endpoint, timeout=min(2, deadline - time.monotonic())) as response:
+            with urllib.request.urlopen(endpoint, timeout=min(2, remaining)) as response:
                 targets = json.load(response)
             if not isinstance(targets, list) or not all(isinstance(target, dict) for target in targets):
                 raise ValueError("DevTools target list must be an array of objects")

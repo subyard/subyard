@@ -33,7 +33,7 @@ On Debian, install the normal build prerequisites with:
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y golang-go gcc make shellcheck jq ripgrep binutils curl ca-certificates systemd
+sudo apt-get install -y golang-go gcc make shellcheck jq ripgrep binutils curl ca-certificates systemd python3-websocket
 ```
 
 Inside a yard dedicated to Subyard development, enable the `subyard-dev` profile and run `yard
