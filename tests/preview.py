@@ -392,6 +392,32 @@ class PreviewTest(unittest.TestCase):
         self.assertEqual(restarted.wait(timeout=5), 0)
         self.assertEqual(restarted.stderr.read(), b"")
 
+    def test_stalled_download_allows_another_request_and_shutdown(self):
+        size = 64 * 1024 * 1024
+        large_file = self.site / "large.bin"
+        with large_file.open("wb") as target:
+            target.truncate(size)
+        large_file.chmod(0o600)
+        process = self.start()
+
+        with socket.socket() as slow_reader:
+            # Limit the advertised receive window before connecting, then
+            # leave the response body unread so the server cannot send it all.
+            slow_reader.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            slow_reader.settimeout(3)
+            slow_reader.connect(ADDRESS)
+            slow_reader.sendall(b"GET /large.bin HTTP/1.0\r\n\r\n")
+            with http.client.HTTPResponse(slow_reader) as response:
+                response.begin()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Content-Length"), str(size))
+                status, _, body = self.request()
+                self.assertEqual((status, body), (200, b"first preview"))
+
+                process.send_signal(signal.SIGINT)
+                self.assertEqual(process.wait(timeout=5), 0)
+                self.assertEqual(process.stderr.read(), b"")
+
     def test_requests_cannot_escape_or_list(self):
         outside = self.base / "outside.html"
         self.write(outside, b"outside secret")

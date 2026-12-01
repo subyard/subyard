@@ -12,7 +12,7 @@ import stat
 import subprocess
 import sys
 from contextlib import ExitStack
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
 
 
@@ -167,7 +167,7 @@ class PreviewHandler(BaseHTTPRequestHandler):
                 shutil.copyfileobj(source, self.wfile)
 
 
-class PreviewServer(HTTPServer):
+class PreviewServer(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         print("subyard-preview: request failed", file=sys.stderr)
 
