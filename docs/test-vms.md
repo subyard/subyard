@@ -624,10 +624,11 @@ SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
   dev/e2e/nm-admin-uplink.sh --slot "$slot" --lane upgrade
 ```
 
-`dev/e2e/p0-acceptance.sh --slot N` runs the release smoke; `--lane full` runs the exhaustive
-compatibility and recovery matrix. Release collection requests these long VM runs explicitly;
-its default performs host-free/local checks without allocating. The skill defines when each applies. GitHub workflows do not
-receive pool access or run these checks automatically. `--list-lanes` does not acquire and needs no slot.
+`dev/e2e/p0-acceptance.sh --slot N` runs smoke on one image, and `--lane full` runs the full P0
+matrix. `--list-lanes` lists the lanes without a slot. Release acceptance runs each lane at its
+declared tier or stronger and uses VMs for every physical check in a full release. It runs smoke
+on Debian 13, Ubuntu 24.04 and Ubuntu 26.04, and runs eligible VM checks through Release VM checks
+on GitHub-hosted runners.
 
 During the full owner compatibility chain, before current `yard init`, VM1 seeds the legacy
 convergence fixture with:

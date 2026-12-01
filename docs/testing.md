@@ -808,14 +808,12 @@ failure. Core tests exercise generic APIs with synthetic fixtures; profile tests
 and runtime through those APIs. Profile test directories are excluded from runtime release bundles.
 For profile-owned live checks, use `bash dev/test-profiles.sh --e2e --slot N` or a profile's
 `tests/e2e/acceptance.sh` directly, following the VM allocation guide below. The shared runner
-forwards arguments; each profile owns its fixtures, assertions and lease cleanup. These profile
-results supply physical evidence alongside core release smoke when explicitly requested. The
-default release runs the host-free checks and compatibility matrix without allocating VMs.
+forwards arguments. Each profile owns its fixtures, assertions and lease cleanup.
 
-Moving checks into profiles changes ownership: release acceptance inventories core and all shipped
-profiles against the same candidate. Host-free checks remain required regardless of runtime profile
-selection. Unrequested VM checks remain `not-run`; requested incomplete or failed checks block
-acceptance. A passing default release does not claim full physical acceptance.
+Release acceptance inventories core and all shipped profiles against the same candidate, including
+host-free checks and the compatibility matrix. Each release lane runs at its declared tier or
+stronger. A full release uses VMs for every physical check. Release smoke runs on three VM images,
+and eligible VM checks run through Release VM checks on GitHub-hosted runners.
 
 #### Periodic E2E on hosted runners
 
