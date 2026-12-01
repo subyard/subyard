@@ -275,6 +275,64 @@ func TestSessionRefusesOversizedResponsesAndDeliversFrameAtLimit(t *testing.T) {
 	}
 }
 
+func TestSessionRefusesOversizedEventAndDeliversFrameAtLimit(t *testing.T) {
+	request := Request{Version: ProtocolVersion, Type: "request", ID: "events", Method: MethodIncusEvents}
+	envelope, err := json.Marshal(Response{
+		Version: ProtocolVersion, Type: "event", ID: request.ID, OperationID: request.ID,
+		Sequence: 1, Revision: 1, Event: EventIncusLifecycle, Data: json.RawMessage(`""`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	atLimit := strings.Repeat("x", MaxFrameSize-len(envelope))
+	handler := HandlerFunc(func(_ context.Context, call Call, emit Emit) (any, error) {
+		if call.Method == MethodIncusEvents {
+			if _, err := emit(EventIncusLifecycle, atLimit); err != nil {
+				return nil, err
+			}
+			_, err := emit(EventIncusLifecycle, atLimit+"x")
+			return nil, err
+		}
+		_, err := emit(EventOperationStarted, map[string]any{"method": call.Method})
+		return "ok", err
+	})
+	client, server := net.Pipe()
+	defer client.Close()
+	if err := client.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- (Session{Capabilities: CapabilitiesForSession("workspace"), Handler: handler}).Serve(
+			context.Background(), server, server)
+	}()
+	codec := NewCodec(client, client)
+	writeRequest(t, codec, Request{Version: ProtocolVersion, Type: "request", ID: "n", Method: MethodRpcNegotiate})
+	_ = readResponse(t, codec)
+	writeRequest(t, codec, request)
+	event := readResponse(t, codec)
+	if event.Type != "event" || event.Sequence != 1 || string(event.Data) != `"`+atLimit+`"` {
+		t.Fatalf("unexpected event: type=%q sequence=%d data length=%d", event.Type, event.Sequence, len(event.Data))
+	}
+	refusal := readResponse(t, codec)
+	if refusal.Type != "response" || refusal.ID != request.ID || refusal.OperationID != request.ID ||
+		refusal.Error == nil || refusal.Error.Code != CodeQueryTooLarge || refusal.Result != nil {
+		t.Fatalf("unexpected event refusal: %#v", refusal)
+	}
+	writeRequest(t, codec, Request{Version: ProtocolVersion, Type: "request", ID: "ping", Method: MethodSystemPing})
+	nextEvent := readResponse(t, codec)
+	if nextEvent.Type != "event" || nextEvent.ID != "ping" || nextEvent.Sequence != 3 || nextEvent.Revision != 3 {
+		t.Fatalf("next event did not show the sequence gap: %#v", nextEvent)
+	}
+	if response := readResponse(t, codec); response.ID != "ping" || response.Error != nil || response.Result != "ok" {
+		t.Fatalf("session did not deliver the next reply: %#v", response)
+	}
+	_ = client.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDisconnectCancelsOperation(t *testing.T) {
 	cancelled := make(chan struct{})
 	handler := HandlerFunc(func(ctx context.Context, _ Call, _ Emit) (any, error) {

@@ -38,6 +38,9 @@ type Response struct {
 	Result      any             `json:"result,omitempty"`
 	Error       *Error          `json:"error,omitempty"`
 	Data        json.RawMessage `json:"data,omitempty"`
+
+	eventPayload      []byte
+	onResponseRefusal func(*Error)
 }
 
 type Error struct {
@@ -98,6 +101,10 @@ func (codec *Codec) Write(value any) error {
 	if err != nil {
 		return fmt.Errorf("encode RPC frame: %w", err)
 	}
+	return codec.writePayload(payload)
+}
+
+func (codec *Codec) writePayload(payload []byte) error {
 	if len(payload) == 0 || len(payload) > MaxFrameSize {
 		return frameSizeError(len(payload))
 	}
