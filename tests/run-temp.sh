@@ -17,6 +17,10 @@ from unittest.mock import patch
 
 helper = sys.argv[1]
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
+ignore_chld = 'import os,signal,sys; signal.signal(signal.SIGCHLD,signal.SIG_IGN); os.execvp(sys.argv[1],sys.argv[1:])'
+result = subprocess.run([sys.executable, '-c', ignore_chld, sys.executable, helper, 'bash', '-c', 'exit 23'],
+                        capture_output=True, text=True, timeout=10)
+assert result.returncode == 23, (result.returncode, result.stderr)
 module = runpy.run_path(helper)
 with patch.object(Path, 'read_text', side_effect=PermissionError('fixture unreadable proc')), \
         patch.object(module['subprocess'], 'Popen') as launch:
@@ -41,7 +45,7 @@ def stop(*_):
     Path(sys.argv[2]).touch()
     sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
-grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']) if sys.argv[3] == 'leak' else None
+grandchild = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']) if sys.argv[3] in ('leak', 'ignored-chld') else None
 ready = Path(sys.argv[1])
 ready.with_suffix('.tmp').write_text(str(grandchild.pid if grandchild else 0))
 ready.with_suffix('.tmp').replace(ready)
@@ -54,23 +58,30 @@ while not ready.exists():
     assert child.poll() is None and time.monotonic() < deadline
     time.sleep(.01)
 Path(sys.argv[1]).write_text(f'{os.getpid()} {child.pid}')
-if sys.argv[2] == 'leak': sys.exit(0)
+if sys.argv[2] in ('leak', 'ignored-chld'): sys.exit(0)
 while True: time.sleep(1)
 ''')
     def alive(pid):
         try:
             return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] not in ('Z', 'X')
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
             return False
+
+    for error in (FileNotFoundError, ProcessLookupError):
+        with patch.object(Path, 'read_text', side_effect=error('process vanished')):
+            assert not alive(123), f'{error.__name__}: vanished process is alive'
 
     for mode, sig, expected in (('term', signal.SIGTERM, -signal.SIGTERM), ('int', signal.SIGINT, -signal.SIGINT),
                                 ('escalation', signal.SIGTERM, -signal.SIGTERM),
                                 ('killed-test', signal.SIGKILL, -signal.SIGKILL),
                                 ('killed-runner', signal.SIGKILL, -signal.SIGKILL),
                                 ('killed-runner-group', signal.SIGKILL, -signal.SIGKILL), ('leak', None, 1),
+                                ('ignored-chld', None, 1),
                                 ('killed-caller', signal.SIGKILL, -signal.SIGKILL)):
         marker = root / mode
         command = [sys.executable, helper, sys.executable, str(worker), str(marker), mode]
+        if mode == 'ignored-chld':
+            command = [sys.executable, '-c', ignore_chld, *command]
         if mode == 'killed-caller':
             command = [sys.executable, '-c', 'import subprocess,sys,time; subprocess.Popen(sys.argv[1:]); time.sleep(600)', *command]
         with (root / (mode + '.log')).open('w') as log:
@@ -82,7 +93,7 @@ while True: time.sleep(1)
                     assert process.poll() is None and time.monotonic() < deadline, mode
                     time.sleep(.02)
                 pids = list(map(int, marker.read_text().split()))
-                if mode == 'leak':
+                if mode in ('leak', 'ignored-chld'):
                     pids.append(int(Path(str(marker) + '.child-ready').read_text()))
                 if sig:
                     target = pids[0] if mode == 'killed-test' else process.pid
@@ -94,8 +105,9 @@ while True: time.sleep(1)
                     time.sleep(.02)
                 if mode == 'int':
                     assert Path(str(marker) + '.child-term').exists(), 'adopted child missed TERM on Ctrl-C'
-                if mode == 'leak':
+                if mode in ('leak', 'ignored-chld'):
                     diagnostic = (root / (mode + '.log')).read_text()
+                    assert 'ChildProcessError' not in diagnostic, diagnostic
                     assert all(f'PID {pid}:' in diagnostic for pid in pids[1:]), diagnostic
                     assert sys.executable in diagnostic, diagnostic
             finally:

@@ -541,6 +541,7 @@ for index in range(5):
 environment = {key: value for key, value in os.environ.items()
                if not key.startswith('SUBYARD_RUN_TEMP')}
 signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
 
 
 def state(pid):

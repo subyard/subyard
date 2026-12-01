@@ -88,6 +88,7 @@ def main(owner):
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     caller = os.getppid()
     # nohup deliberately keeps the run alive after its launching shell exits.
     watch_caller = signal.getsignal(signal.SIGHUP) != signal.SIG_IGN

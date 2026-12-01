@@ -703,6 +703,13 @@ earlier run is otherwise part of the starting state. A run that fails earlier st
 changes. Outside a Git work-tree root the check is skipped.
 The runner also sets `PYTHONDONTWRITEBYTECODE=1`.
 
+Keep the launching shell alive for ordinary host-free runs. Bare `&` is not a supported
+way to detach: the process supervisor identifies its caller when Python starts, so a
+shell that exits during startup can either precede or trigger caller-death cancellation.
+To let a run outlive that shell, use `nohup` with redirected output, optionally prefixed
+with `setsid`. Ignoring SIGHUP through `nohup` opts out of caller-death cancellation;
+`setsid` alone changes the session but does not opt out.
+
 `make test`, `./tests/run.sh`, the host-free profile runners and `dev/process-coverage.sh`
 point `TMPDIR` into `/tmp`, independently of a workspace-local `TMPDIR`, so
 Orca cannot discover their fixtures in the working project. Tests create disposable Git
