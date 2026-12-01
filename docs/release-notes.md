@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Telemetry
+
+- Producers sanitize records before taking the data-directory lock, so the
+  collector can publish its capture policy while sanitization runs. Producer gaps distinguish
+  `producer_spool_lock_contention`, `producer_spool_unavailable`, and
+  `producer_spool_capacity`. Legacy markers keep the capacity label. Counts in the
+  new ledgers while an older collector runs become visible on the next upgrade.
+
 ### Herdr
 
 - Herdr writes `~/.config/herdr-grouped-spaces/groups.json` in the yard, one group per registered

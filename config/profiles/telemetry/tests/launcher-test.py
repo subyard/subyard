@@ -224,13 +224,19 @@ class LauncherTest(unittest.TestCase):
     def test_spool_lock_contention_is_bounded(self):
         producer = '''
 import sys
+from contextlib import nullcontext
+import fcntl
 sys.path.insert(0, sys.argv[1])
 import records
 if sys.argv[3] == 'spool-loss':
     records.MAX_RECORDS = 0
-assert not records.emit(sys.argv[2], 'gap', {})
+elif sys.argv[3] == 'spool-loss-unavailable':
+    records.FRAME_BYTES = 16
+lock = records.directory_lock(sys.argv[2], fcntl.LOCK_EX) if sys.argv[3] == 'spool-loss-lock-contention' else nullcontext()
+with lock:
+    assert not records.emit(sys.argv[2], 'gap', {})
 '''
-        for name in ('.', 'spool', 'spool/broker.open', 'spool-loss'):
+        for name in ('.', 'spool', 'spool/broker.open', 'spool-loss', 'spool-loss-lock-contention', 'spool-loss-unavailable'):
             with self.subTest(lock=name), tempfile.TemporaryDirectory(dir='/tmp') as directory:
                 root = prepare(Path(directory)/'data')
                 records.private_directory(root/'spool')

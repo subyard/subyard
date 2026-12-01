@@ -270,6 +270,157 @@ for _ in range(2):
 	}
 }
 
+func TestProducerLossLedgers(t *testing.T) {
+	ctx := context.Background()
+	policy := DefaultPolicy()
+	s := fixtureStore(t)
+	if err := s.publishCapturePolicy(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	const producer = `
+import fcntl, sys
+from pathlib import Path
+sys.path.insert(0, '..')
+import records
+root = Path(sys.argv[1])
+records.LOCK_WAIT = 0
+with records.directory_lock(root, fcntl.LOCK_EX):
+    assert not records.emit(root, 'run', {'agent_run_id': 'must-not-bind'})
+    (root/'spool-loss-lock-contention').rename(root/'temporarily-removed')
+    assert not records.emit(root, 'run', {'agent_run_id': 'legacy-fallback'})
+    (root/'temporarily-removed').rename(root/'spool-loss-lock-contention')
+`
+	if out, err := pythonCollectorCommand(t, producer, s.dir).CombinedOutput(); err != nil {
+		t.Fatalf("producer: %v\n%s", err, out)
+	}
+	if err := s.drainSpool(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	assertGap := func(reason string, want int) {
+		t.Helper()
+		var count, missing int
+		var run string
+		err := s.db.QueryRow(`SELECT count(*), coalesce(sum(json_extract(body,'$.missing')),0), coalesce(max(agent_run_id),'')
+			FROM gaps WHERE json_extract(body,'$.reason')=?`, reason).Scan(&count, &missing, &run)
+		if err != nil || count != 1 || missing != want || run != "" {
+			t.Fatalf("%s: rows=%d missing=%d run=%q err=%v", reason, count, missing, run, err)
+		}
+	}
+	assertGap("producer_spool_lock_contention", 1)
+	assertGap("producer_spool_capacity", 1)
+
+	const unavailable = `
+import sys
+from pathlib import Path
+sys.path.insert(0, '..')
+import records
+for _ in range(int(sys.argv[2])):
+    records.note_loss(Path(sys.argv[1]), None, 'producer_spool_unavailable')
+`
+	if out, err := pythonCollectorCommand(t, unavailable, s.dir, "2").CombinedOutput(); err != nil {
+		t.Fatalf("producer: %v\n%s", err, out)
+	}
+	f, err := os.Open(filepath.Join(s.dir, "spool-loss-unavailable"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marker, err := readLoss(f)
+	f.Close()
+	if err != nil || marker.Count != 2 {
+		t.Fatalf("marker: %+v, %v", marker, err)
+	}
+	if _, err := s.db.Exec("INSERT INTO spool_offsets VALUES(?,2,0)", "spool-loss-unavailable:"+marker.ID); err != nil {
+		t.Fatal(err)
+	}
+	// An older collector can clean its own loss offsets and retired segments.
+	if _, err := s.db.Exec("DELETE FROM spool_offsets WHERE id LIKE 'loss:%'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reclaimOffsets(filepath.Join(s.dir, "spool")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := pythonCollectorCommand(t, unavailable, s.dir, "1").CombinedOutput(); err != nil {
+		t.Fatalf("grow marker: %v\n%s", err, out)
+	}
+	if err := s.drainSpool(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	assertGap("producer_spool_unavailable", 1)
+}
+
+func TestLossCheckpointReclaimRequiresEmptyLedgers(t *testing.T) {
+	ctx := context.Background()
+	policy := DefaultPolicy()
+	s := fixtureStore(t)
+	if err := s.publishCapturePolicy(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("INSERT INTO spool_offsets VALUES('loss:stale',1,1)"); err != nil {
+		t.Fatal(err)
+	}
+	assertOffsets := func(want int) {
+		t.Helper()
+		var count int
+		if err := s.db.QueryRow("SELECT count(*) FROM spool_offsets").Scan(&count); err != nil || count != want {
+			t.Fatalf("checkpoint rows=%d, want %d: %v", count, want, err)
+		}
+	}
+	name := filepath.Join(s.dir, "spool-loss-unavailable")
+	ledger, err := os.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+	if err = unix.Flock(int(ledger.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.drainSpool(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	assertOffsets(1)
+	if err = unix.Flock(int(ledger.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+
+	const producer = `
+import sys
+from pathlib import Path
+sys.path.insert(0, '..')
+import records
+records.note_loss(Path(sys.argv[1]), None, 'producer_spool_unavailable')
+`
+	if out, err := pythonCollectorCommand(t, producer, s.dir).CombinedOutput(); err != nil {
+		t.Fatalf("producer: %v\n%s", err, out)
+	}
+	if _, err = s.db.Exec(`CREATE TRIGGER interrupt_loss_delete BEFORE DELETE ON spool_offsets
+		WHEN OLD.id LIKE 'spool-loss-unavailable:%' BEGIN SELECT RAISE(FAIL,'interrupted checkpoint deletion'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.drainSpool(ctx, policy); err == nil || !strings.Contains(err.Error(), "interrupted checkpoint deletion") {
+		t.Fatalf("expected interruption after clearing the marker: %v", err)
+	}
+	assertOffsets(2)
+	marker, err := readLoss(ledger)
+	if err != nil || marker.Count != 0 || marker.Revision != 2 {
+		t.Fatalf("marker was not durably cleared: %+v, %v", marker, err)
+	}
+	var terminal bool
+	if err = s.db.QueryRow("SELECT terminal FROM spool_offsets WHERE id LIKE 'spool-loss-unavailable:%'").Scan(&terminal); err != nil || terminal {
+		t.Fatalf("new-ledger checkpoint terminal=%t: %v", terminal, err)
+	}
+	if _, err = s.db.Exec("DROP TRIGGER interrupt_loss_delete"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.drainSpool(ctx, policy); err != nil {
+		t.Fatal(err)
+	}
+	assertOffsets(0)
+	var gaps int
+	if err = s.db.QueryRow("SELECT count(*) FROM gaps").Scan(&gaps); err != nil || gaps != 1 {
+		t.Fatalf("gap rows=%d: %v", gaps, err)
+	}
+}
+
 func TestServeDrainsSealedSpoolAndStopsWithDirectoryLocked(t *testing.T) {
 	s := fixtureStoreAt(t, testkit.SocketDir(t))
 	p := DefaultPolicy()
