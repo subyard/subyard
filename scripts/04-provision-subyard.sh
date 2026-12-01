@@ -75,10 +75,12 @@ info "provisioning inside $YARD_INSTANCE_NAME (packages, Docker, user, /srv, ser
   declare -f _subyard_download_retryable subyard_download_https_atomic
   cat <<'EOS'
 export DEBIAN_FRONTEND=noninteractive
-# The yard bridge is IPv4-only (ipv6.address=none), so steer apt to IPv4 — mirrors that
-# resolve to AAAA records would otherwise be tried over an unreachable IPv6 path first.
-printf '%s\n' 'Acquire::ForceIPv4 "true";' \
-  | install -m 0644 /dev/stdin /etc/apt/apt.conf.d/99force-ipv4
+# Retire the exact legacy Subyard setting. On IPv4-only networks, APT failure
+# output may lead with IPv6 "Network is unreachable" before the IPv4 error.
+if [ ! -L /etc/apt/apt.conf.d/99force-ipv4 ] && [ -f /etc/apt/apt.conf.d/99force-ipv4 ] &&
+    printf "Acquire::ForceIPv4 \"true\";\n" | cmp -s - /etc/apt/apt.conf.d/99force-ipv4; then
+  rm -- /etc/apt/apt.conf.d/99force-ipv4
+fi
 # Apt retries individual downloads, never package installation or profile hooks.
 printf '%s\n' 'Acquire::Retries "5";' \
   | install -m 0644 /dev/stdin /etc/apt/apt.conf.d/99subyard-retries

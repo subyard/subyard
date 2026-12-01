@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Host-free contract for the CI apt helper: the runner image's packages.microsoft.com source is
-# disabled and apt is set to IPv4 with retries before apt runs, and every apt failure stops the
+# disabled and libapt retries are configured before apt runs, and every apt failure stops the
 # helper with apt's own status.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -79,7 +79,7 @@ exit 98
     assert left == ["notes.txt", "ubuntu.sources"], left
     assert moved == ["microsoft-edge.sources", "microsoft-prod.list"], moved
     # Apt calls see the network settings: the fake sudo refuses apt without the file.
-    assert conf.read_text() == 'Acquire::ForceIPv4 "true";\nAcquire::Retries "5";\n', conf.read_text()
+    assert conf.read_text() == 'Acquire::Retries "5";\n', conf.read_text()
     assert conf.stat().st_mode & 0o777 == 0o644, oct(conf.stat().st_mode)
 
     # A failed update stops before install with apt's status; the third-party source is already off.
@@ -104,39 +104,51 @@ exit 98
     (tools / "apt-get").write_text("""#!/bin/bash
 printf '%s\\n' "$*" >> "$TRACE"
 grep -Fxq 'Acquire::Retries "5";' "$RETRY_CONF" || exit 96
-if [ "$KIND" = yard ]; then
-    grep -Fxq 'Acquire::ForceIPv4 "true";' "$CONF" || exit 97
-else
-    test ! -e "$CONF" || exit 97
-fi
+test ! -e "$CONF" && test ! -L "$CONF" || exit 97
 """)
     (tools / "apt-get").chmod(0o700)
-    for kind in ("yard", "base"):
-        conf = fixture / "apt.conf.d/99force-ipv4"
-        retry_conf = fixture / "apt.conf.d/99subyard-retries"
-        conf.unlink(missing_ok=True)
-        retry_conf.unlink(missing_ok=True)
-        trace = fixture / "guest-trace"
-        trace.unlink(missing_ok=True)
-        if kind == "yard":
-            script = (root / "scripts/04-provision-subyard.sh").read_text()
-            script = script.split("cat <<'EOS'\n", 1)[1].split("\ngit lfs install", 1)[0]
-        else:
-            script = (root / "scripts/e2e-lab/base.sh").read_text()
-            script = script.split("# The runtime executes this file", 1)[0] + "\nbase_update_distro\n"
-        script = script.replace("/etc/apt/apt.conf.d", str(fixture / "apt.conf.d"))
-        result = subprocess.run(["bash", "-euc", script], capture_output=True, text=True,
-                                env=dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
-                                         KIND=kind, CONF=str(conf), RETRY_CONF=str(retry_conf), TRACE=str(trace)))
-        assert result.returncode == 0, (kind, result.stderr)
-        assert len(trace.read_text().splitlines()) == (3 if kind == "yard" else 2)
-        if kind == "yard":
-            assert conf.stat().st_mode & 0o777 == 0o644, oct(conf.stat().st_mode)
-            assert conf.read_text() == 'Acquire::ForceIPv4 "true";\n'
-        else:
-            assert not conf.exists(), conf
+    conf = fixture / "apt.conf.d/99force-ipv4"
+    retry_conf = fixture / "apt.conf.d/99subyard-retries"
+    trace = fixture / "guest-trace"
+    legacy = b'Acquire::ForceIPv4 "true";\n'
+    yard = (root / "scripts/04-provision-subyard.sh").read_text()
+    yard = yard.split("cat <<'EOS'\n", 1)[1].split("\ngit lfs install", 1)[0]
+    base = (root / "scripts/e2e-lab/base.sh").read_text()
+    base = base.split("# The runtime executes this file", 1)[0] + "\nbase_update_distro\n"
+
+    def run_guest(script, shell="bash"):
+        script = script.replace("/etc/apt/apt.conf.d", str(conf.parent))
+        return subprocess.run([shell, "-euc", script], check=True, capture_output=True, text=True,
+                              env=dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
+                                       CONF=str(conf), RETRY_CONF=str(retry_conf), TRACE=str(trace)))
+
+    conf.write_bytes(legacy)
+    for script, count in ((yard, 3), (yard, 3), (base, 2)):
+        trace.write_text("")
+        run_guest(script)
+        assert len(trace.read_text().splitlines()) == count
+        assert not conf.exists() and not conf.is_symlink(), conf
         assert retry_conf.read_text() == 'Acquire::Retries "5";\n'
         assert retry_conf.stat().st_mode & 0o777 == 0o644, oct(retry_conf.stat().st_mode)
+
+    refresh = (root / "scripts/refresh-installed-guest-runtime.sh").read_text()
+    refresh = refresh.split("refresh_facts begin\n", 1)[1].split("-- sh -eu -c '\n", 1)[1].split("\n'\n", 1)[0]
+    for snippet, shell in ((yard.split("# Apt retries", 1)[0], "bash"), (refresh, "sh")):
+        conf.write_bytes(legacy)
+        run_guest(snippet, shell)
+        run_guest(snippet, shell)
+        assert not conf.exists()
+        for foreign in (b'Acquire::ForceIPv4 "false";\n', legacy + b"\n", legacy.rstrip(b"\n")):
+            conf.write_bytes(foreign)
+            run_guest(snippet, shell)
+            assert conf.read_bytes() == foreign
+        conf.unlink()
+        target = fixture / "operator-apt.conf"
+        target.write_bytes(legacy)
+        conf.symlink_to(target)
+        run_guest(snippet, shell)
+        assert conf.is_symlink() and conf.readlink() == target and target.read_bytes() == legacy
+        conf.unlink()
 print("ok: runner, yard and base-image apt policy enables bounded retries before package operations")
 
 # Run the exact guest probe with systemd-resolved-style fixtures and loopback mirrors.

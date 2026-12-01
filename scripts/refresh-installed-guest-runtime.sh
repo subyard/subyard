@@ -21,6 +21,13 @@ incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" -- sh -eu -c '
   install -d -m 0755 -o root -g root /etc/subyard
 '
 refresh_facts begin
+# Retire the legacy Subyard APT setting after marking the refresh incomplete.
+incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" -- sh -eu -c '
+  if [ ! -L /etc/apt/apt.conf.d/99force-ipv4 ] && [ -f /etc/apt/apt.conf.d/99force-ipv4 ] &&
+      printf "Acquire::ForceIPv4 \"true\";\n" | cmp -s - /etc/apt/apt.conf.d/99force-ipv4; then
+    rm -- /etc/apt/apt.conf.d/99force-ipv4
+  fi
+'
 bash "$SCRIPT_DIR/refresh-agent-skills.sh" apply
 PREVIEW_SOURCE="$SCRIPT_DIR/../config/preview/subyard-preview"
 PREVIEW_ENDPOINT="${SUBYARD_PREVIEW_ENDPOINT:?prepared preview endpoint required}"

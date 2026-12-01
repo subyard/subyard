@@ -962,8 +962,6 @@ GOSTAGINGOWNER
     done
     id dev >/dev/null 2>&1 || useradd --uid 1001 --create-home --shell /bin/bash dev
     export DEBIAN_FRONTEND=noninteractive
-    # The yard bridge is IPv4-only, as in product provisioning.
-    printf "Acquire::ForceIPv4 \"true\";\n" > /etc/apt/apt.conf.d/99force-ipv4
     apt-get -o Acquire::Retries=5 update -qq
     apt-get -o Acquire::Retries=5 install -y -qq openssh-server git python3
   '
