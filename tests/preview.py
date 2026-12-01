@@ -38,6 +38,31 @@ LAUNCH = (
 
 
 class PreviewControllerCleanupTest(unittest.TestCase):
+    def test_stops_preview_alias_control_master(self):
+        source = (HELPER.parents[2] / "dev/e2e/preview-lifecycle.sh").read_text()
+        stop_sessions = source[source.index("stop_sessions() {"):source.index("cleanup_canonical_preset() {")]
+        with tempfile.TemporaryDirectory(prefix="subyard-preview-sessions-", dir="/tmp") as state:
+            program = r'''
+set -euo pipefail
+STATE=$1
+HELPER_PID='' NORMAL_PID='' BUSY_PID=''
+PREVIEW_SSH_ALIAS=yard-preview-remote
+ssh() {
+  [ "$1:$3" = "-O:yard-preview-remote" ] || return 8
+  case "$2" in
+    check) [ ! -e "$STATE/master-closed" ] ;;
+    exit) touch "$STATE/master-closed" ;;
+    *) return 8 ;;
+  esac
+}
+'''
+            result = subprocess.run(
+                ["bash", "-c", program + stop_sessions + "\nstop_sessions\n", "bash", state],
+                capture_output=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((Path(state) / "master-closed").exists())
+
     def test_controller_bounds_log_retention_and_preserves_active_runs(self):
         repository = HELPER.parents[2]
         with tempfile.TemporaryDirectory(prefix="subyard-preview-retain-", dir="/tmp") as temporary:

@@ -27,6 +27,7 @@ MARKER="subyard-preview-acceptance-v1:$RUN_ID:$VM"
 NAME="pv-$RUN_ID"
 YARD_BIN="$STATE/bin/yard"
 NORMAL_PID='' HELPER_PID='' BUSY_PID=''
+PREVIEW_SSH_ALIAS=''
 trap 'printf "preview-lifecycle: failed phase=%s line=%s exit=%s\n" "$PHASE" "$LINENO" "$?" >&2' ERR
 fail() {
   printf 'preview-lifecycle: %s\n' "$*" >&2
@@ -152,6 +153,12 @@ stop_sessions() {
     [ -z "$pid" ] || wait "$pid" 2>/dev/null || true
   done
   NORMAL_PID='' HELPER_PID='' BUSY_PID=''
+  # The generated remote alias keeps its master alive after the last SSH child.
+  if [ -n "$PREVIEW_SSH_ALIAS" ] && ssh -O check "$PREVIEW_SSH_ALIAS" >/dev/null 2>&1; then
+    ssh -O exit "$PREVIEW_SSH_ALIAS" || return
+    printf 'preview-lifecycle: closed SSH control master for %s\n' "$PREVIEW_SSH_ALIAS"
+  fi
+  PREVIEW_SSH_ALIAS=''
 }
 cleanup_canonical_preset() {
   python3 - "$STATE" "$MARKER" <<'PRESET_CLEANUP'
@@ -218,7 +225,7 @@ cleanup_state() {
       failed=1
     fi
   fi
-  stop_sessions
+  stop_sessions || failed=1
   if [ -f "$STATE/sshd.pid" ]; then
     sudo -n python3 - "$STATE" <<'PY' || failed=1
 import os, pathlib, signal, sys
@@ -620,6 +627,7 @@ assert_no_listener() {
 }
 check_preview() {
   local name="$1" alias="$2" selector="${3:-$1}" command path preview_url code_pid bind_host
+  PREVIEW_SSH_ALIAS="$alias"
   export PREVIEW_EXPECTED_ALIAS="$alias"
   yard -Y "$selector" sync "$STATE/PreviewFixture" --yes > "$STATE/sync-$name.log" 2>&1 || {
     tail -n 80 "$STATE/sync-$name.log" >&2
