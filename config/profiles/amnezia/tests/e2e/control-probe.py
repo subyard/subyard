@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Owned peer reachability and host routing, outside the private VPN client."""
 from contextlib import closing
+import hashlib
 import http.client
 import http.server
 import ipaddress
 import json
 import os
+import re
+import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -15,6 +19,8 @@ BODY = b'subyard-amnezia-host-control-v1\n'
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    timeout = 10
+
     def do_GET(self):
         if self.path != '/host-control':
             self.send_error(404)
@@ -28,6 +34,91 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def nft_output_rules(records):
+    chains = [item['chain'] for item in records if 'chain' in item]
+    rules = [item['rule'] for item in records if 'rule' in item]
+    selected = []
+    def references(value, key):
+        if isinstance(value, dict):
+            for name, child in value.items():
+                if name in ('jump', 'goto') and isinstance(child, dict):
+                    pending.add((*key[:2], child['target']))
+                references(child, key)
+        elif isinstance(value, list):
+            for child in value:
+                references(child, key)
+        elif isinstance(value, str) and value.startswith('@'):
+            objects.add((*key[:2], value[1:]))
+    def clean(value):
+        if isinstance(value, dict):
+            return {k: (sorted((clean(x) for x in v), key=lambda x: json.dumps(x, sort_keys=True))
+                        if k == 'elem' and isinstance(v, list) else clean(v))
+                    for k, v in value.items() if k not in ('counter', 'handle', 'index', 'expires')}
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        return value
+    pending = {(c['family'], c['table'], c['name']) for c in chains
+               if c.get('hook') == 'output' and c.get('type') == 'filter'}
+    visited, objects, visited_objects = set(), set(), set()
+    while pending or objects - visited_objects:
+        if not pending:
+            key = min(objects - visited_objects)
+            visited_objects.add(key)
+            for item in records:
+                for kind in ('set', 'map', 'element'):
+                    obj = item.get(kind)
+                    if obj and (obj['family'], obj['table'], obj['name']) == key:
+                        selected.append(item)
+                        references(obj, key)
+            continue
+        key = min(pending)
+        pending.remove(key)
+        if key in visited:
+            continue
+        visited.add(key)
+        selected.extend({'chain': c} for c in chains if (c['family'], c['table'], c['name']) == key)
+        for rule in rules:
+            if (rule['family'], rule['table'], rule['chain']) == key:
+                selected.append({'rule': rule})
+                references(rule, key)
+    return clean(selected)
+
+
+def iptables_output_rules(text):
+    lines = text.splitlines()
+    chains = {line.split()[0][1:] for line in lines if line.startswith(':')}
+    pending, visited, selected = {'OUTPUT'}, set(), []
+    while pending:
+        chain = min(pending)
+        pending.remove(chain)
+        if chain in visited:
+            continue
+        visited.add(chain)
+        for line in lines:
+            words = shlex.split(line)
+            if line.startswith(':' + chain + ' '):
+                selected.append(re.sub(r'\[\d+:\d+\]', '[0:0]', line))
+            elif words[:2] == ['-A', chain]:
+                selected.append(line)
+                for flag in ('-j', '-g', '--jump', '--goto'):
+                    if flag in words and words[words.index(flag) + 1] in chains:
+                        pending.add(words[words.index(flag) + 1])
+    return selected
+
+
+def output_filter_digest():
+    policies = {}
+    if shutil.which('nft'):
+        data = json.loads(subprocess.check_output(['nft', '-j', 'list', 'ruleset'], timeout=5))
+        policies['nft'] = nft_output_rules(data['nftables'])
+    for tool in ('iptables-save', 'ip6tables-save'):
+        if shutil.which(tool):
+            data = subprocess.check_output([tool, '-t', 'filter'], text=True, timeout=5)
+            policies[tool] = iptables_output_rules(data)
+    assert policies, 'no host OUTPUT filter observer available'
+    return hashlib.sha256(json.dumps(policies, sort_keys=True).encode()).hexdigest()
+
+
 def route_state():
     def query(*args):
         return json.loads(subprocess.check_output(['ip', '-j', '-4', *args], timeout=5))
@@ -35,7 +126,7 @@ def route_state():
     assert route.get('dev') and route['dev'] != 'awg0', 'VM2 host public route entered the VPN'
     # Ignore counters/cache flags; retain the actual public route and policy rules.
     return {'route': {key: route.get(key) for key in ('dev', 'gateway', 'prefsrc', 'table')},
-            'rules': query('rule', 'show')}
+            'rules': query('rule', 'show'), 'output_filter_sha256': output_filter_digest()}
 
 
 def probe(address, port=PORT):

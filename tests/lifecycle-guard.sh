@@ -60,6 +60,10 @@ case "${1:-}" in
           *) exit 93 ;;
         esac
         printf 'ssh-diagnostics\n' >> "$MOCK_INCUS_LOG"
+        if [ "${MOCK_LARGE_DIAGNOSTICS:-0}" = 1 ]; then
+          for ((i=0;i<5000;i++)); do printf 'guest connection evidence\n'; done
+          exit 0
+        fi
         [ "${MOCK_DIAGNOSTICS_HANG:-0}" = 0 ] || exec tail -f /dev/null
         printf 'peer=192.0.2.45:54321 pid=123 command=sshd\n'
         exit "${MOCK_DIAGNOSTICS_RC:-0}"
@@ -137,6 +141,10 @@ SH
 cat > "$TMP/bin/ss" <<'SH'
 #!/bin/sh
 printf 'host-ss %s\n' "$*" >> "$MOCK_INCUS_LOG"
+if [ "${MOCK_LARGE_DIAGNOSTICS:-0}" = 1 ]; then
+  for i in $(seq 1 5000); do printf 'host connection evidence\n'; done
+  exit 0
+fi
 printf '0 0 127.0.0.1:45678 127.0.0.1:33222 users:(("ssh",pid=456,fd=3))\n'
 SH
 chmod +x "$TMP/bin/ss"
@@ -225,6 +233,18 @@ grep -Fq 'An SSH connection is still active' "$TMP/out" || fail 'hanging diagnos
 grep -Fxq ssh-restore "$MOCK_INCUS_LOG" || fail 'hanging diagnostic prevented listener restoration'
 if grep -Fxq stop "$MOCK_INCUS_LOG"; then fail 'hanging diagnostic permitted shutdown'; fi
 unset MOCK_DIAGNOSTICS_HANG
+reset_case
+MOCK_VSCODE_STATE=active
+export MOCK_LARGE_DIAGNOSTICS=1
+if "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1; then
+  fail 'large diagnostics bypassed the stop refusal'
+fi
+unset MOCK_LARGE_DIAGNOSTICS
+if grep -Fq 'diagnostics unavailable or incomplete' "$TMP/out"; then
+  fail 'bounded diagnostics closed the producer early under pipefail'
+fi
+[ "$(grep -c '^host connection evidence' "$TMP/out")" = 20 ] || fail 'host diagnostics exceeded the line cap'
+[ "$(wc -c < "$TMP/out")" -lt 15000 ] || fail 'guest diagnostics exceeded the byte cap'
 reset_case
 MOCK_VSCODE_STATE=active
 "$ROOT/scripts/lifecycle-guard.sh" stop --force > "$TMP/out" 2>&1

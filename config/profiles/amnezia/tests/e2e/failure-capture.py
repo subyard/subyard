@@ -42,7 +42,7 @@ PROBES = {
     'owner-memory': ['free', '-b'],
     # Keep the existing five-second probe budget while retaining contention failures.
     'owner-power': ['bash', '-o', 'pipefail', '-c',
-                    'systemctl show subyard-power-reconcile.service '
+                    'systemctl show subyard-power-reconcile.service subyard-amnezia-control.service '
                     'subyard-amnezia-priority-{100,1000}.service '
                     '-p Id -p LoadState -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts; '
                     'sudo -n journalctl --no-pager -o cat -n 60 '

@@ -52,9 +52,9 @@ ssh_diagnostics() {
   printf 'guest connections (proxy peers): local peer process\n'
   if command -v ss >/dev/null 2>&1; then
     ss -Htnp state established '( sport = :22 )' 2>/dev/null \
-      | head -n 20 | cut -c 1-400
+      | { head -n 20 && cat >/dev/null; } | cut -c 1-400
     printf 'guest listening sockets: local process\n'
-    ss -Hltnp '( sport = :22 )' 2>/dev/null | head -n 20 | cut -c 1-400
+    ss -Hltnp '( sport = :22 )' 2>/dev/null | { head -n 20 && cat >/dev/null; } | cut -c 1-400
   else
     printf 'ss unavailable\n'
   fi

@@ -134,7 +134,7 @@ if [ -n "$private_ip" ]; then
   ping -n -c 1 -W 2 "$private_ip" >/dev/null 2>&1 \
     || die 'VM2 cannot reach the private probe before connecting the VPN'
 fi
-# Host namespace isolation: a real peer request plus unchanged public IPv4 routing.
+# Host isolation: a real peer request plus unchanged IPv4 routing and OUTPUT filtering.
 # Internet download, DNS, MTU and IPv6 policy are checked separately inside the tunnel.
 control_probe="$ROOT/config/profiles/amnezia/tests/e2e/control-probe.py"
 host_route_before="$(python3 "$control_probe" route)"
@@ -259,7 +259,7 @@ printf 'ok: handshake_age_s=%s tunnel_rx_bytes=%s tunnel_tx_bytes=%s ping_avg_ms
 CLIENT
 
 [ "$(python3 "$control_probe" route)" = "$host_route_before" ] \
-  || die 'VM2 host public IPv4 routing changed while the private client tunnel was active'
+  || die 'VM2 host IPv4 routing or OUTPUT filtering changed while the private client tunnel was active'
 python3 "$control_probe" probe "$owner_ip" \
   || die 'VM2 owned control peer failed while the private client tunnel was active'
-printf 'ok: VM2 owned control peer and public IPv4 routing preserved; client container retained\n'
+printf 'ok: VM2 owned control peer, IPv4 routing and OUTPUT filtering preserved; client container retained\n'

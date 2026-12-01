@@ -59,6 +59,10 @@ class AcceptanceDiagnosticsTest(unittest.TestCase):
                     worker.start()
                     try:
                         self.assertEqual(receiver.recv(32), b'READY=1')
+                        self.assertEqual(control.Handler.timeout, 10)
+                        with mock.patch.object(control.Handler, 'timeout', 0.05), \
+                                socket.create_connection(('127.0.0.1', server.server_port), timeout=3) as idle:
+                            self.assertEqual(idle.recv(1), b'')
                         control.probe('127.0.0.1', server.server_port)
                         connection = mock.MagicMock()
                         response = connection.getresponse.return_value
@@ -77,16 +81,81 @@ class AcceptanceDiagnosticsTest(unittest.TestCase):
         control = load_module('amnezia_control_route_test', PROFILE / 'tests/e2e/control-probe.py')
         route = {'dev': 'eth0', 'gateway': '192.0.2.1', 'prefsrc': '192.0.2.2', 'cache': []}
         rules = [{'priority': 32766, 'table': 'main'}]
-        def state(value, policy=rules):
-            with mock.patch.object(control.subprocess, 'check_output', side_effect=[
+        def state(value, policy=rules, firewall='filter-before'):
+            with mock.patch.object(control, 'output_filter_digest', return_value=firewall), \
+                    mock.patch.object(control.subprocess, 'check_output', side_effect=[
                     json.dumps([value]).encode(), json.dumps(policy).encode()]):
                 return control.route_state()
         original = state(route)
         self.assertEqual(state(dict(route, cache=['ignored'])), original)
         self.assertNotEqual(state(dict(route, gateway='192.0.2.3')), original)
+        self.assertNotEqual(state(route, firewall='kill-switch-after'), original)
         self.assertNotEqual(state(route, rules + [{'priority': 1, 'table': 1234}]), original)
         with self.assertRaises(AssertionError):
             state(dict(route, dev='awg0'))
+
+    def test_output_filter_digest_tracks_reachable_rules_and_ignores_forwarding_counters(self):
+        control = load_module('amnezia_control_filter_test', PROFILE / 'tests/e2e/control-probe.py')
+        def chain(name, **extra):
+            return {'chain': dict(family='ip', table='filter', name=name, **extra)}
+        def rule(name, expr):
+            return {'rule': dict(family='ip', table='filter', chain=name, expr=expr)}
+        records = [chain('OUTPUT', hook='output', type='filter', policy='accept'), chain('guard'),
+                   chain('FORWARD', hook='forward', type='filter', policy='accept'),
+                   rule('OUTPUT', [{'counter': {'packets': 9, 'bytes': 99}}, {'vmap': {'data': '@verdicts'}}]),
+                   {'map': dict(family='ip', table='filter', name='verdicts',
+                                elem=[{'val': {'jump': {'target': 'guard'}}}])},
+                   rule('guard', [{'match': {'right': '@allowed'}}, {'accept': None}]),
+                   {'set': dict(family='ip', table='filter', name='allowed', elem=['192.0.2.2', '192.0.2.1'])},
+                   rule('FORWARD', [{'drop': None}])]
+        legacy = '*filter\n:OUTPUT ACCEPT [12:34]\n:guard - [0:0]\n:FORWARD ACCEPT [0:0]\n-A OUTPUT -j guard\n-A guard -j ACCEPT\n-A FORWARD -j DROP\nCOMMIT\n'
+        def digest(nft_records=records, iptables=legacy):
+            with mock.patch.object(control.shutil, 'which', side_effect=lambda name: name), \
+                    mock.patch.object(control.subprocess, 'check_output', side_effect=[
+                        json.dumps({'nftables': nft_records}).encode(), iptables, iptables]):
+                return control.output_filter_digest()
+        original = digest()
+        unchanged = copy.deepcopy(records)
+        unchanged[3]['rule']['expr'][0]['counter']['packets'] = 9999
+        unchanged[6]['set']['elem'].reverse()
+        unchanged[-1]['rule']['expr'] = [{'accept': None}]
+        self.assertEqual(digest(unchanged, legacy.replace('[12:34]', '[99:999]').replace('-A FORWARD -j DROP', '-A FORWARD -j ACCEPT')), original)
+        for index, key, value in ((0, 'chain', {'policy': 'drop'}),
+                                  (5, 'rule', {'expr': [{'drop': None}]}),
+                                  (6, 'set', {'elem': ['192.0.2.3']})):
+            changed = copy.deepcopy(records)
+            changed[index][key].update(value)
+            self.assertNotEqual(digest(changed), original)
+        self.assertNotEqual(digest(iptables=legacy.replace('-A guard -j ACCEPT', '-A guard -j DROP')), original)
+        with mock.patch.object(control.shutil, 'which', return_value=None), self.assertRaises(AssertionError):
+            control.output_filter_digest()
+
+    def test_control_listener_failed_start_is_owned_and_foreign_units_are_preserved(self):
+        source = (PROFILE / 'tests/e2e/acceptance.sh').read_text()
+        function = re.search(r'^prepare_control_listener\(\) \{\n.*?^\}', source, re.M | re.S)[0]
+        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+            root = Path(temporary)
+            unit = root / 'control.service'
+            tool = root / 'systemctl'
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n[ "$1" != enable ] || exit 17\n')
+            tool.chmod(0o700)
+            script = ('set -eu\nCONTROL_SERVER_CREATED=0\n'
+                      'GUEST_DIRS=([1]=/var/tmp/subyard-worktree.fixture)\nVM_IP=([1]=192.0.2.1)\n'
+                      'guest() { shift; shift 2; "$@"; }\n' +
+                      function.replace('/etc/systemd/system/subyard-amnezia-control.service', str(unit)) +
+                      '\nrc=0; prepare_control_listener || rc=$?\nprintf "%s %s\\n" "$rc" "$CONTROL_SERVER_CREATED"\n')
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", CALLS=str(root / 'calls'))
+            observed = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env=env)
+            self.assertEqual((observed.returncode, observed.stdout.strip()), (0, '17 1'), observed.stderr)
+            self.assertIn('Restart=on-failure\nRestartSec=1\n', unit.read_text())
+            self.assertEqual(stat.S_IMODE(unit.stat().st_mode), 0o644)
+            calls = (root / 'calls').read_text()
+            self.assertEqual(calls.splitlines(), ['daemon-reload', 'enable --now subyard-amnezia-control.service'])
+            unit.write_text('foreign unit')
+            observed = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env=env)
+            self.assertEqual(observed.stdout.strip(), '1 0')
+            self.assertEqual(unit.read_text(), 'foreign unit')
+            self.assertEqual((root / 'calls').read_text(), calls)
 
     def test_https_probe_retries_with_timings_and_peer_deltas_but_requires_full_download(self):
         source = (PROFILE/'tests/e2e/client.sh').read_text()
@@ -603,6 +672,7 @@ capture_native_failure
             observed = subprocess.run(capture.PROBES['owner-power'], capture_output=True, text=True,
                                       env=dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"))
             self.assertEqual(observed.returncode, 0, observed.stderr)
+            self.assertIn('subyard-amnezia-control.service', observed.stdout)
             self.assertIn('subyard-amnezia-priority-100.service', observed.stdout)
             self.assertIn('subyard-amnezia-priority-1000.service', observed.stdout)
             self.assertIn('ExecMainStatus', observed.stdout)
