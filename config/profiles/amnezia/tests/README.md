@@ -31,6 +31,9 @@ evidence, so `capture_exit_code` is nonzero only when the archive was lost or in
 lane log carries `capture-result`, the capture transport errors and a public summary: probe
 exit codes, kernel fault lines of the owner and of the VPN VM console, and the VPN VM's boot
 ID and boot list, addresses masked.
+CPU readiness exec failures retain the last 4 KiB of stderr in the private journal.
+The public summary identifies the instance, marker and exit code and includes only
+allowlisted native error phrases; unknown stderr remains private.
 The `setup` diagnostic stops after the stock app installs its native server, before
 sharing clients. It keeps the ordinary 360-second installation completion gate;
 failures retain whether the stock app showed an error, its numeric code when the
@@ -70,3 +73,13 @@ generic VM capability. See [Amnezia acceptance coverage](../../../../docs/amnezi
 `bash dev/test-profiles.sh` discovers profile host-free runners for CI. Files under
 profile `tests/` directories are never included in runtime release bundles.
 `bash dev/test-profiles.sh --e2e --slot N` discovers profile live entrypoints instead.
+
+The VM2 host control uses a fixture-owned HTTP listener on leased VM1 and compares
+VM2's public IPv4 route, policy rules and host OUTPUT filter digest before/after
+each client proof. The digest includes reachable OUTPUT chains and referenced
+nftables sets/maps, using available nftables and IPv4/IPv6 iptables observers;
+packet counters, lazy empty accepting OUTPUT chains and unrelated forwarding rules
+are excluded. Mismatches log route/rule snapshots and a bounded OUTPUT diff. It checks
+host network isolation without depending on a public control website or DNS.
+Systemd notification gates listener readiness, and fixture cleanup stops it.
+Tunneled HTTPS, DNS, 1200-byte MTU payload and IPv6 denial checks remain separate.

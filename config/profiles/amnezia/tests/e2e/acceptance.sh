@@ -91,6 +91,24 @@ capture_native_failure() {
   printf 'native_failure_transport_exit_code=%s\nnative_failure_archive_bytes=%s\n' \
     "${codes[0]}" "$(stat -c %s "$OUTPUT/native-failure.tar")" >>"$OUTPUT/capture-result"
 }
+CONTROL_SERVER_CREATED=0
+CONTROL_SERVER_CLEANUP='
+rc=0
+step() {
+  label=$1; shift
+  code=0
+  "$@" || code=$?
+  if [ "$code" -ne 0 ]; then
+    printf "amnezia_control_cleanup step=%s exit_code=%s\n" "$label" "$code" >&2
+    [ "$rc" -ne 0 ] || rc=$code
+  fi
+}
+step disable systemctl disable --now subyard-amnezia-control.service
+step unlink unlink /etc/systemd/system/subyard-amnezia-control.service
+step reload systemctl daemon-reload
+step guest-directory find "$1" -depth -delete
+exit "$rc"
+'
 cleanup_acceptance_resources() {
   local cleanup_rc=0 vm command rc
   if [ -n "$LEASE_KEEPER_PID" ]; then
@@ -101,6 +119,9 @@ cleanup_acceptance_resources() {
   for vm in "${!GUEST_DIRS[@]}"; do
     rc=0
     command="$(quote_ssh_command sudo -n find "${GUEST_DIRS[$vm]}" -depth -delete)"
+    if [ "$vm" = 1 ] && [ "$CONTROL_SERVER_CREATED" = 1 ]; then
+      command="$(quote_ssh_command sudo -n sh -ceu "$CONTROL_SERVER_CLEANUP" sh "${GUEST_DIRS[$vm]}")"
+    fi
     case "${GUEST_DIRS[$vm]}" in
       /var/tmp/subyard-worktree.*)
         timeout --foreground --signal=TERM --kill-after=2 8 ssh -F "$CLIENT_CONFIG" -T "e2e-vm-$vm" -- "$command" \
@@ -162,6 +183,22 @@ bundle_hash="$(sha256sum "$bundle" | awk '{print $1}')"
 printf 'amnezia_source_bundle_sha256=%s base_fingerprint=%s lane=%s\n' "$bundle_hash" "$BASE_FINGERPRINT" "$lane"
 prepare_guest 1 "$bundle" "$bundle_hash"
 prepare_guest 2 "$bundle" "$bundle_hash"
+
+prepare_control_listener() {
+  # The persistent unit returns after the owner-host reboots exercised by this lane.
+  guest 1 sudo -n bash -ceu '
+    unit=/etc/systemd/system/subyard-amnezia-control.service
+    if [ -e "$unit" ] || [ -L "$unit" ]; then
+      printf "amnezia-control: refusing an existing listener unit: %s\n" "$unit" >&2
+      exit 1
+    fi
+    printf "[Unit]\nStartLimitIntervalSec=0\nAfter=network-online.target\nWants=network-online.target\n[Service]\nType=notify\nRestart=on-failure\nRestartSec=1\nExecStart=/usr/bin/python3 %s serve %s\n[Install]\nWantedBy=multi-user.target\n" "$1" "$2" > "$unit"
+    chmod 0644 "$unit"
+  ' sh "${GUEST_DIRS[1]}/src/config/profiles/amnezia/tests/e2e/control-probe.py" "${VM_IP[1]}" </dev/null || return
+  CONTROL_SERVER_CREATED=1
+  guest 1 sudo -n sh -ceu 'systemctl daemon-reload; systemctl enable --now subyard-amnezia-control.service' </dev/null
+}
+prepare_control_listener
 
 owner_phase() {
   local phase="$1" directory="${GUEST_DIRS[1]}" command

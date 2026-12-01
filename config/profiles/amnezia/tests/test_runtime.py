@@ -43,6 +43,189 @@ def result(stdout=b'', code=0):
 
 
 class AcceptanceDiagnosticsTest(unittest.TestCase):
+    def test_owned_control_listener_notifies_readiness_and_rejects_foreign_responses(self):
+        import socket
+        import threading
+        control = load_module('amnezia_owned_control_test', PROFILE / 'tests/e2e/control-probe.py')
+        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+            notify = str(Path(temporary) / 'notify')
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+                receiver.bind(notify)
+                receiver.settimeout(3)
+                server = control.http.server.HTTPServer(('127.0.0.1', 0), control.Handler)
+                with mock.patch.object(control.http.server, 'HTTPServer', return_value=server), \
+                        mock.patch.dict(os.environ, NOTIFY_SOCKET=notify):
+                    worker = threading.Thread(target=control.serve, args=('127.0.0.1',))
+                    worker.start()
+                    try:
+                        self.assertEqual(receiver.recv(32), b'READY=1')
+                        self.assertEqual(control.Handler.timeout, 10)
+                        with mock.patch.object(control.Handler, 'timeout', 0.05), \
+                                socket.create_connection(('127.0.0.1', server.server_port), timeout=3) as idle:
+                            self.assertEqual(idle.recv(1), b'')
+                        control.probe('127.0.0.1', server.server_port)
+                        connection = mock.MagicMock()
+                        response = connection.getresponse.return_value
+                        response.status, response.read.return_value = 200, b'not the owned endpoint'
+                        with mock.patch.object(control.http.client, 'HTTPConnection', return_value=connection), \
+                                self.assertRaises(AssertionError):
+                            control.probe('127.0.0.1', server.server_port)
+                        with self.assertRaises(ValueError):
+                            control.probe('::1', server.server_port)
+                    finally:
+                        server.shutdown()
+                        worker.join(3)
+                    self.assertFalse(worker.is_alive())
+
+    def test_host_route_control_detects_policy_changes_and_tunnel_escape(self):
+        control = load_module('amnezia_control_route_test', PROFILE / 'tests/e2e/control-probe.py')
+        route = {'dev': 'eth0', 'gateway': '192.0.2.1', 'prefsrc': '192.0.2.2', 'cache': []}
+        rules = [{'priority': 32766, 'table': 'main'}]
+        def state(value, policy=rules, firewall='filter-before'):
+            with mock.patch.object(control, 'output_filter_rules', return_value=firewall), \
+                    mock.patch.object(control.subprocess, 'check_output', side_effect=[
+                    json.dumps([value]).encode(), json.dumps(policy).encode()]):
+                return control.route_state()
+        original = state(route)
+        self.assertEqual(state(dict(route, cache=['ignored'])), original)
+        self.assertNotEqual(state(dict(route, gateway='192.0.2.3')), original)
+        self.assertNotEqual(state(route, firewall='kill-switch-after'), original)
+        self.assertNotEqual(state(route, rules + [{'priority': 1, 'table': 1234}]), original)
+        with self.assertRaises(AssertionError):
+            state(dict(route, dev='awg0'))
+
+    def test_output_filter_digest_tracks_reachable_rules_and_ignores_forwarding_counters(self):
+        control = load_module('amnezia_control_filter_test', PROFILE / 'tests/e2e/control-probe.py')
+        def chain(name, **extra):
+            return {'chain': dict(family='ip', table='filter', name=name, **extra)}
+        def rule(name, expr):
+            return {'rule': dict(family='ip', table='filter', chain=name, expr=expr)}
+        records = [chain('OUTPUT', hook='output', type='filter', policy='accept'), chain('guard'),
+                   chain('FORWARD', hook='forward', type='filter', policy='accept'),
+                   rule('OUTPUT', [{'counter': {'packets': 9, 'bytes': 99}}, {'vmap': {'data': '@verdicts'}}]),
+                   {'map': dict(family='ip', table='filter', name='verdicts',
+                                elem=[{'val': {'jump': {'target': 'guard'}}}])},
+                   rule('guard', [{'match': {'right': '@allowed'}}, {'accept': None}]),
+                   {'set': dict(family='ip', table='filter', name='allowed', elem=['192.0.2.2', '192.0.2.1'])},
+                   rule('FORWARD', [{'drop': None}])]
+        legacy = '*filter\n:OUTPUT ACCEPT [12:34]\n:guard - [0:0]\n:FORWARD ACCEPT [0:0]\n-A OUTPUT -j guard\n-A guard -j ACCEPT\n-A FORWARD -j DROP\nCOMMIT\n'
+        def digest(nft_records=records, iptables=legacy):
+            with mock.patch.object(control.shutil, 'which', side_effect=lambda name: name), \
+                    mock.patch.object(control.subprocess, 'check_output', side_effect=[
+                        json.dumps({'nftables': nft_records}).encode(), iptables, iptables]):
+                return control.output_filter_digest()
+        original = digest()
+        empty = chain('OUTPUT', hook='output', type='filter', policy='accept')
+        self.assertEqual(digest([], ''), digest([empty], '*filter\n:OUTPUT ACCEPT [9:99]\nCOMMIT\n'))
+        self.assertNotEqual(digest([], ''), digest([chain('OUTPUT', hook='output', type='filter', policy='drop')], ''))
+        self.assertNotEqual(digest([], ''), digest([empty, rule('OUTPUT', [{'drop': None}])], ''))
+        unchanged = copy.deepcopy(records)
+        unchanged[3]['rule']['expr'][0]['counter']['packets'] = 9999
+        unchanged[6]['set']['elem'].reverse()
+        unchanged[-1]['rule']['expr'] = [{'accept': None}]
+        self.assertEqual(digest(unchanged, legacy.replace('[12:34]', '[99:999]').replace('-A FORWARD -j DROP', '-A FORWARD -j ACCEPT')), original)
+        for index, key, value in ((0, 'chain', {'policy': 'drop'}),
+                                  (5, 'rule', {'expr': [{'drop': None}]}),
+                                  (6, 'set', {'elem': ['192.0.2.3']})):
+            changed = copy.deepcopy(records)
+            changed[index][key].update(value)
+            self.assertNotEqual(digest(changed), original)
+        self.assertNotEqual(digest(iptables=legacy.replace('-A guard -j ACCEPT', '-A guard -j DROP')), original)
+        with mock.patch.object(control.shutil, 'which', return_value=None), self.assertRaises(AssertionError):
+            control.output_filter_digest()
+
+    def test_control_listener_failed_start_is_owned_and_foreign_units_are_preserved(self):
+        source = (PROFILE / 'tests/e2e/acceptance.sh').read_text()
+        function = re.search(r'^prepare_control_listener\(\) \{\n.*?^\}', source, re.M | re.S)[0]
+        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+            root = Path(temporary)
+            unit = root / 'control.service'
+            tool = root / 'systemctl'
+            tool.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n[ "$1" != enable ] || exit 17\n')
+            tool.chmod(0o700)
+            script = ('set -eu\nCONTROL_SERVER_CREATED=0\n'
+                      'GUEST_DIRS=([1]=/var/tmp/subyard-worktree.fixture)\nVM_IP=([1]=192.0.2.1)\n'
+                      'guest() { shift; shift 2; "$@"; }\n' +
+                      function.replace('/etc/systemd/system/subyard-amnezia-control.service', str(unit)) +
+                      '\nrc=0; prepare_control_listener || rc=$?\nprintf "%s %s\\n" "$rc" "$CONTROL_SERVER_CREATED"\n')
+            env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", CALLS=str(root / 'calls'))
+            observed = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env=env)
+            self.assertEqual((observed.returncode, observed.stdout.strip()), (0, '17 1'), observed.stderr)
+            self.assertIn('StartLimitIntervalSec=0\n', unit.read_text())
+            self.assertIn('Restart=on-failure\nRestartSec=1\n', unit.read_text())
+            self.assertEqual(stat.S_IMODE(unit.stat().st_mode), 0o644)
+            calls = (root / 'calls').read_text()
+            self.assertEqual(calls.splitlines(), ['daemon-reload', 'enable --now subyard-amnezia-control.service'])
+            unit.write_text('foreign unit')
+            observed = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env=env)
+            self.assertEqual(observed.stdout.strip(), '1 0')
+            self.assertIn('amnezia-control: refusing an existing listener unit:', observed.stderr)
+            self.assertEqual(unit.read_text(), 'foreign unit')
+            self.assertEqual((root / 'calls').read_text(), calls)
+
+    def test_host_control_mismatch_prints_states_and_bounded_selected_rule_diff(self):
+        control = load_module('amnezia_control_diff_test', PROFILE / 'tests/e2e/control-probe.py')
+        before = dict(route={'dev': 'eth0', 'gateway': '192.0.2.1'}, rules=[{'table': 'main'}],
+                      output_filter_sha256='before', output_filter_rules={'nft': [
+                          {'rule': {'comment': 'private-canary', 'expr': [{'accept': None}]}}]})
+        after = copy.deepcopy(before)
+        after['route']['gateway'] = '192.0.2.2'
+        after['rules'] = [{'table': 'kill-switch'}]
+        after['output_filter_sha256'] = 'after'
+        after['output_filter_rules']['nft'][0]['rule']['expr'] = [{'drop': None}]
+        def report():
+            output = io.StringIO()
+            control.report_mismatch(before, after, output)
+            return output.getvalue()
+        text = report()
+        self.assertIn('amnezia_host_control_before ', text)
+        self.assertIn('"gateway": "192.0.2.1"', text)
+        self.assertIn('"gateway": "192.0.2.2"', text)
+        self.assertIn('"table": "kill-switch"', text)
+        self.assertIn('amnezia_host_output_diff -nft ', text)
+        self.assertIn('amnezia_host_output_diff +nft ', text)
+        self.assertIn('"accept": null', text)
+        self.assertIn('"drop": null', text)
+        self.assertNotIn('private-canary', text)
+        after['output_filter_rules']['nft'] = [{'rule': {'expr': [{'drop': i}]}} for i in range(5000)]
+        text = report()
+        self.assertIn('amnezia_host_output_diff truncated=true', text)
+        self.assertLess(len(text), 30000)
+        self.assertLessEqual(sum(line.startswith('amnezia_host_output_diff ') for line in text.splitlines()), 61)
+        after['output_filter_rules']['nft'] = [{'set': {'elem': ['192.0.2.1'] * 5000}}]
+        self.assertIn('[line truncated]', report())
+
+    def test_control_cleanup_attempts_every_step_and_retains_first_failure(self):
+        source = (PROFILE / 'tests/e2e/acceptance.sh').read_text()
+        cleanup = re.search(r"^CONTROL_SERVER_CLEANUP='(.*?)'\n", source, re.M | re.S)[1]
+        for failure, expected in (('disable', 17), ('reload', 19), ('disable+reload', 17), ('unlink', 1), ('none', 0)):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+                root = Path(temporary)
+                unit = root / 'control.service'
+                directory = root / 'guest'
+                directory.mkdir()
+                (directory / 'file').write_text('fixture')
+                if failure != 'unlink':
+                    unit.write_text('fixture unit')
+                tool = root / 'systemctl'
+                tool.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n'
+                                'case "$FAILURE:$1" in disable*:disable) exit 17 ;; *reload:daemon-reload) exit 19 ;; esac\n')
+                tool.chmod(0o700)
+                script = cleanup.replace('/etc/systemd/system/subyard-amnezia-control.service', str(unit))
+                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}",
+                           CALLS=str(root / 'calls'), FAILURE=failure)
+                observed = subprocess.run(['sh', '-ceu', script, 'sh', str(directory)],
+                                          capture_output=True, text=True, env=env)
+                self.assertEqual(observed.returncode, expected, observed.stderr)
+                self.assertFalse(unit.exists())
+                self.assertFalse(directory.exists())
+                self.assertEqual((root / 'calls').read_text().splitlines(),
+                                 ['disable --now subyard-amnezia-control.service', 'daemon-reload'])
+                if expected:
+                    self.assertIn(f'step={failure.split("+")[0]} exit_code={expected}', observed.stderr)
+                    if failure == 'disable+reload':
+                        self.assertIn('step=reload exit_code=19', observed.stderr)
+
     def test_https_probe_retries_with_timings_and_peer_deltas_but_requires_full_download(self):
         source = (PROFILE/'tests/e2e/client.sh').read_text()
         acceptance = 'download_metrics='+source.split('download_metrics=', 1)[1].split('\nsh /tmp/subyard-amnezia-dns-probe.sh', 1)[0]
@@ -546,6 +729,115 @@ capture_native_failure
         source = (PROFILE / 'tests/e2e/acceptance.sh').read_text()
         self.assertLess(source.rindex('native_admin admin-check'), source.rindex('native_app discover'))
 
+    def test_capture_retains_failed_contention_unit_evidence(self):
+        capture = load_module('amnezia_capture_priority_test', PROFILE / 'tests/e2e/failure-capture.py')
+        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+            tools = Path(temporary)
+            (tools / 'systemctl').write_text('#!/bin/sh\nprintf "unit %s\\n" "$*"\nexit 1\n')
+            (tools / 'sudo').write_text('#!/bin/sh\nshift\nexec "$@"\n')
+            (tools / 'journalctl').write_text('#!/bin/sh\nprintf "journal %s\\n" "$*"\necho "AssertionError: ordinary yard workload did not start"\n')
+            for tool in tools.iterdir():
+                tool.chmod(0o700)
+            observed = subprocess.run(capture.PROBES['owner-power'], capture_output=True, text=True,
+                                      env=dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"))
+            self.assertEqual(observed.returncode, 0, observed.stderr)
+            self.assertIn('subyard-amnezia-control.service', observed.stdout)
+            self.assertIn('subyard-amnezia-priority-100.service', observed.stdout)
+            self.assertIn('subyard-amnezia-priority-1000.service', observed.stdout)
+            self.assertIn('ExecMainStatus', observed.stdout)
+            self.assertIn('AssertionError: ordinary yard workload did not start', observed.stdout)
+            self.assertTrue(capture.PRIORITY.search('ExecMainStatus=1'))
+            self.assertFalse(capture.PRIORITY.search('private-canary Id=secret'))
+            self.assertFalse(capture.PRIORITY.search('private-priority-canary'))
+
+    def test_readiness_exec_preserves_result_and_bounded_stderr_without_retry(self):
+        priority = load_module('amnezia_priority_exec_test', PROFILE / 'tests/e2e/cpu-priority.py')
+        capture = load_module('amnezia_priority_exec_capture_test', PROFILE / 'tests/e2e/failure-capture.py')
+        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+            root = Path(temporary)
+            tool = root / 'incus'
+            tool.write_text("#!" + sys.executable + "\n" + '''
+import os,sys
+from pathlib import Path
+root=Path(os.environ['FIXTURE'])
+with (root/'calls').open('a') as output: output.write('call\\n')
+assert sys.argv[1:6] == ['exec','yard-vpn-e2e','--project','subyard-vpn-e2e','--']
+sys.stderr.write('x'*20000+'\\nError: Failed connecting to agent: read vsock 192.0.2.1:8443: i/o timeout; token=private-canary\\n')
+sys.exit(int(os.environ['RESULT']))
+''')
+            tool.chmod(0o700)
+            for code in (0, 1, 124, 255):
+                journal = io.StringIO()
+                with self.subTest(code=code), mock.patch.dict(os.environ,
+                        PATH=f"{root}:{os.environ['PATH']}", FIXTURE=temporary, RESULT=str(code)), \
+                        contextlib.redirect_stderr(journal):
+                    if code:
+                        with self.assertRaises(subprocess.CalledProcessError) as failure:
+                            priority.wait_marker('subyard-vpn-e2e', 'yard-vpn-e2e',
+                                                 '/run/subyard-amnezia-priority-workload-100-0.pid')
+                        self.assertEqual(failure.exception.returncode, code)
+                        self.assertEqual(len(failure.exception.stderr), 4096)
+                    else:
+                        priority.wait_marker('subyard-vpn-e2e', 'yard-vpn-e2e',
+                                             '/run/subyard-amnezia-priority-workload-100-0.pid')
+                        self.assertEqual(journal.getvalue(), '')
+                    if code:
+                        record = json.loads(journal.getvalue().removeprefix('amnezia_priority_exec '))
+                        self.assertGreater(record['stderr_bytes'], 20000)
+                        self.assertTrue(record['stderr_truncated'])
+                        public = '\n'.join(capture.priority_lines(journal.getvalue()))
+                        self.assertIn(f'exit_code={code}', public)
+                        self.assertIn('marker=subyard-amnezia-priority-workload-100-0.pid', public)
+                        self.assertIn('Failed connecting to agent; read vsock; i/o timeout', public)
+                        self.assertNotIn('private-canary', public)
+                        self.assertNotIn('192.0.2.1', public)
+            self.assertEqual((root / 'calls').read_text().splitlines(), ['call'] * 4)
+
+    def test_readiness_exec_cancellation_stops_the_local_command(self):
+        priority = load_module('amnezia_priority_exec_cancel_test', PROFILE / 'tests/e2e/cpu-priority.py')
+        process = mock.MagicMock()
+        process.__enter__.return_value = process
+        process.stderr.read.side_effect = RuntimeError('CPU contention probe interrupted')
+        with mock.patch.object(priority.subprocess, 'Popen', return_value=process), self.assertRaises(RuntimeError):
+            priority.wait_marker('subyard-vpn-e2e', 'yard-vpn-e2e',
+                                 '/run/subyard-amnezia-priority-workload-100-0.pid')
+        process.kill.assert_called_once_with()
+
+    def test_priority_exec_public_summary_rejects_unknown_payloads_and_masks_stderr(self):
+        capture = load_module('amnezia_priority_exec_safe_test', PROFILE / 'tests/e2e/failure-capture.py')
+        record = dict(project='subyard-work-e2e', instance='yard-work-e2e',
+                      marker='subyard-amnezia-priority-workload-1000-1.pid', exit_code=255,
+                      stderr_bytes=30, stderr_truncated=False, stderr='private-key-canary')
+        def public(item):
+            return list(capture.priority_lines('amnezia_priority_exec ' + json.dumps(item)))
+        self.assertIn('[unrecognized or empty stderr redacted]', public(record)[1])
+        self.assertNotIn('private-key-canary', str(public(record)))
+        self.assertEqual(public(dict(record, project='private-canary', instance=None)), [])
+        self.assertEqual(public(dict(record, marker='/private-canary')), [])
+        self.assertEqual(list(capture.priority_lines('amnezia_priority_exec not-json')), [])
+
+    def test_priority_summary_keeps_traceback_frames_and_last_exception_without_secrets(self):
+        capture = load_module('amnezia_capture_traceback_test', PROFILE / 'tests/e2e/failure-capture.py')
+        for exception, expected in (
+                ("subprocess.CalledProcessError: Command '['secret-canary']' returned non-zero exit status 124.",
+                 'subprocess.CalledProcessError: returned non-zero exit status 124.'),
+                ('AssertionError', 'AssertionError'),
+                ('RuntimeError: CPU contention probe interrupted', 'RuntimeError: CPU contention probe interrupted'),
+                ('ValueError: secret-canary', 'ValueError'),
+                ('subprocess.TimeoutExpired: private command timed out', 'subprocess.TimeoutExpired')):
+            traceback = ('Id=subyard-amnezia-priority-100.service\n'
+                         'private-canary Id=secret\nTraceback (most recent call last):\n'
+                         '  File "/private-canary/cpu-priority.py", line 108, in main\n'
+                         '    subprocess.run(secret_canary, check=True)\n'
+                         '  File "/usr/lib/python3.13/subprocess.py", line 571, in run\n'
+                         '    raise CalledProcessError(retcode, process.args)\n' + exception)
+            with self.subTest(exception=exception):
+                self.assertEqual(list(capture.priority_lines(traceback)), [
+                    'Id=subyard-amnezia-priority-100.service',
+                    'File "cpu-priority.py", line 108, in main', expected])
+        self.assertEqual(list(capture.priority_lines('TypeError: private-canary\nValueError: secret-canary')),
+                         ['ValueError'])
+
     def test_capture_rejects_unsafe_archives_and_caps_native_output(self):
         capture = load_module('amnezia_capture_test', PROFILE / 'tests/e2e/failure-capture.py')
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
@@ -604,11 +896,12 @@ case "$*" in
   *) echo private-native-canary; exit {0 if ran else 255} ;;
 esac
 ''')
-                (tools / 'sudo').write_text(f"#!/bin/sh\nprintf '%s' '{kernel}'\n")
+                (tools / 'sudo').write_text(f"#!/bin/sh\ncase \"$*\" in *priority*) shift; exec \"$@\" ;; esac\nprintf '%s' '{kernel}'\n")
                 for name in ('free', 'systemctl', 'journalctl'):
                     (tools / name).write_text('#!/bin/sh\necho synthetic-native-state\n')
                 for tool in tools.iterdir():
                     tool.chmod(0o700)
+                (tools / 'journalctl').write_text('#!/bin/sh\necho "AssertionError: ordinary yard workload did not start"\necho private-priority-canary\n')
                 env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}")
                 if steps == 'foreign':
                     # A recovery file without the private mode is never read: its probe did not run.
@@ -650,6 +943,8 @@ esac
                                          capture_output=True, text=True, timeout=10)
                 self.assertEqual(summary.returncode, 0, summary.stderr)
                 lines = summary.stdout.splitlines()
+                self.assertIn('amnezia_capture_owner_priority AssertionError: ordinary yard workload did not start', lines)
+                self.assertNotIn('private-priority-canary', summary.stdout)
                 self.assertIn('amnezia_capture_probe name=steps exit_code=None timed_out=False absent=True truncated=False', lines)
                 self.assertIn('amnezia_capture_owner_kernel [ 20.000000] bash[4242]: segfault at 0 ip 00005f0a sp 00007ffd '
                               'error 4 in bash[5f0a,1000+e0000]', lines)

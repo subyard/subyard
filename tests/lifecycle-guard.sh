@@ -15,6 +15,18 @@ export MOCK_SYSTEMCTL_LOG="$TMP/systemctl.log"
 cat > "$TMP/bin/incus" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
+session_state() {
+  if [ -n "${MOCK_SESSION_STATE_FILE:-}" ]; then
+    value="$(cat "$MOCK_SESSION_STATE_FILE")"
+    printf '%s\n' "$value"
+    [ "$value" != active ] || printf 'check_active_reason=sshd\n' >&2
+    printf 'idle\n' > "$MOCK_SESSION_STATE_FILE"
+  else
+    printf '%s\n' "${MOCK_VSCODE_STATE:-idle}"
+    # Exercise either delivery order of Incus stdout/stderr streams.
+    [ "${MOCK_VSCODE_STATE:-idle}" != active ] || printf 'check_active_reason=sshd\n' >&2
+  fi
+}
 case "${1:-}" in
   info) exit 0 ;;
   list) [ "${*: -1}" != ns ] || printf '%s,' "$2"; cat "$MOCK_INCUS_STATE" ;;
@@ -42,15 +54,29 @@ case "${1:-}" in
       *'command -v python3'*)
         printf '%s\n' "${MOCK_PROVISIONED:-provisioned}"
         ;;
+      *'diagnose-ssh'*)
+        case "$*" in
+          *'--env VSCODE_USER=dev -- sh -s -- diagnose-ssh') ;;
+          *) exit 93 ;;
+        esac
+        printf 'ssh-diagnostics\n' >> "$MOCK_INCUS_LOG"
+        if [ "${MOCK_LARGE_DIAGNOSTICS:-0}" = 1 ]; then
+          for ((i=0;i<5000;i++)); do printf 'guest connection evidence\n'; done
+          exit 0
+        fi
+        [ "${MOCK_DIAGNOSTICS_HANG:-0}" = 0 ] || exec tail -f /dev/null
+        printf 'peer=192.0.2.45:54321 pid=123 command=sshd\n'
+        exit "${MOCK_DIAGNOSTICS_RC:-0}"
+        ;;
       *'check-ssh'*)
         printf 'all-user-ssh-probe\n' >> "$MOCK_INCUS_LOG"
         case "$*" in *VSCODE_USER*) exit 91 ;; esac
-        printf '%s\n' "${MOCK_VSCODE_STATE:-idle}"
+        session_state
         ;;
       *)
         printf 'vscode-probe\n' >> "$MOCK_INCUS_LOG"
         [ "${MOCK_VSCODE_RC:-0}" = 0 ] || exit "$MOCK_VSCODE_RC"
-        printf '%s\n' "${MOCK_VSCODE_STATE:-idle}"
+        session_state
         ;;
     esac
     ;;
@@ -112,12 +138,23 @@ case "$3" in
   *) exit 2 ;;
 esac
 SH
+cat > "$TMP/bin/ss" <<'SH'
+#!/bin/sh
+printf 'host-ss %s\n' "$*" >> "$MOCK_INCUS_LOG"
+if [ "${MOCK_LARGE_DIAGNOSTICS:-0}" = 1 ]; then
+  for i in $(seq 1 5000); do printf 'host connection evidence\n'; done
+  exit 0
+fi
+printf '0 0 127.0.0.1:45678 127.0.0.1:33222 users:(("ssh",pid=456,fd=3))\n'
+SH
+chmod +x "$TMP/bin/ss"
 chmod +x "$TMP/bin/fixture-owner" "$TMP/bin/engine"
 export SUBYARD_DISPATCHER_PATH="$TMP/bin/engine"
 export PATH="$TMP/bin:$PATH"
 # shellcheck source=tests/helpers/test-context.sh
 . "$ROOT/tests/helpers/test-context.sh"
 setup_test_context "$TMP" test-project test-yard
+export SSH_PORT=33222
 export SUBYARD_CONFIG_LOADED=1
 export SUBYARD_ENGINE_CONTEXT=1
 export SUBYARD_NO_AUDIT=1
@@ -153,6 +190,16 @@ grep -Fq "ssh-agent lock" "$TMP/out" \
   || fail "active-session failure does not name the SSH agent forwarder: $(tr '\n' ' ' < "$TMP/out")"
 if grep -Fxq stop "$MOCK_INCUS_LOG"; then fail "active-window guard reached incus stop"; fi
 grep -Fxq ssh-restore "$MOCK_INCUS_LOG" || fail "blocked stop did not restore the SSH listener"
+grep -Fq '127.0.0.1:45678 127.0.0.1:33222 users:(("ssh",pid=456,fd=3))' "$TMP/out" \
+  || fail 'host-side client identity missing'
+grep -Fxq 'host-ss -Htnp state established ( dst 127.0.0.1 and dport = :33222 )' "$MOCK_INCUS_LOG" \
+  || fail 'host diagnostics did not use the configured SSH destination port'
+[ "$(grep -cFx 'check_active_reason=sshd' "$TMP/out")" = 1 ] || fail 'stop did not report original reason once'
+grep -Fq 'peer=192.0.2.45:54321 pid=123 command=sshd' "$TMP/out" \
+  || fail 'active-session refusal omitted SSH diagnostics'
+diagnostic_line="$(grep -nFx ssh-diagnostics "$MOCK_INCUS_LOG" | cut -d: -f1)"
+listener_line="$(grep -nFx ssh-restore "$MOCK_INCUS_LOG" | cut -d: -f1)"
+[ "$diagnostic_line" -lt "$listener_line" ] || fail 'SSH diagnostics ran after listener restoration'
 grep -Fxq ssh-restore-order-ok "$MOCK_INCUS_LOG" \
   || fail "SSH socket was not restored before the service"
 grep -Fxq profile-stop "$MOCK_INCUS_LOG" || fail "active-window stop did not pause the profile"
@@ -163,16 +210,55 @@ restore_line="$(grep -nFx ssh-restore "$MOCK_INCUS_LOG" | cut -d: -f1)"
   || fail "active-window refusal resumed the profile before restoring SSH"
 reset_case
 MOCK_VSCODE_STATE=active
+export MOCK_DIAGNOSTICS_RC=1
+if "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1; then
+  fail 'failed SSH diagnostics bypassed the stop refusal'
+fi
+grep -Fq 'SSH guard diagnostics unavailable or incomplete' "$TMP/out" \
+  || fail 'failed SSH diagnostics were not identified'
+grep -Fq 'An SSH connection is still active' "$TMP/out" || fail 'diagnostics replaced the refusal'
+grep -Fxq ssh-restore "$MOCK_INCUS_LOG" || fail 'failed diagnostics prevented listener restoration'
+if grep -Fxq stop "$MOCK_INCUS_LOG"; then fail 'failed diagnostics reached incus stop'; fi
+unset MOCK_DIAGNOSTICS_RC
+reset_case
+MOCK_VSCODE_STATE=active
+export MOCK_DIAGNOSTICS_HANG=1
+started=$SECONDS
+rc=0
+timeout --kill-after=1s 10s "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1 || rc=$?
+[ "$rc" = 1 ] || fail "hanging diagnostic did not produce the stop refusal: $rc"
+[ "$((SECONDS - started))" -le 9 ] || fail 'hanging diagnostic exceeded its refusal bound'
+grep -Fq 'SSH guard diagnostics unavailable or incomplete' "$TMP/out" || fail 'diagnostic deadline missing'
+grep -Fq 'An SSH connection is still active' "$TMP/out" || fail 'hanging diagnostic replaced the refusal'
+grep -Fxq ssh-restore "$MOCK_INCUS_LOG" || fail 'hanging diagnostic prevented listener restoration'
+if grep -Fxq stop "$MOCK_INCUS_LOG"; then fail 'hanging diagnostic permitted shutdown'; fi
+unset MOCK_DIAGNOSTICS_HANG
+reset_case
+MOCK_VSCODE_STATE=active
+export MOCK_LARGE_DIAGNOSTICS=1
+if "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1; then
+  fail 'large diagnostics bypassed the stop refusal'
+fi
+unset MOCK_LARGE_DIAGNOSTICS
+if grep -Fq 'diagnostics unavailable or incomplete' "$TMP/out"; then
+  fail 'bounded diagnostics closed the producer early under pipefail'
+fi
+[ "$(grep -c '^host connection evidence' "$TMP/out")" = 20 ] || fail 'host diagnostics exceeded the line cap'
+[ "$(wc -c < "$TMP/out")" -lt 15000 ] || fail 'guest diagnostics exceeded the byte cap'
+reset_case
+MOCK_VSCODE_STATE=active
 "$ROOT/scripts/lifecycle-guard.sh" stop --force > "$TMP/out" 2>&1
 grep -Fq 'bypasses the active SSH connection guard' "$TMP/out" \
   || fail "forced active stop emitted no warning"
 grep -Fxq stop "$MOCK_INCUS_LOG" || fail "--force did not reach incus stop"
+if grep -Fxq ssh-diagnostics "$MOCK_INCUS_LOG"; then fail "forced stop collected refusal diagnostics"; fi
 reset_case
 "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1
 probe_line="$(grep -nFx vscode-probe "$MOCK_INCUS_LOG" | cut -d: -f1)"
 quiesce_line="$(grep -nFx ssh-quiesce "$MOCK_INCUS_LOG" | cut -d: -f1)"
 snapshot_line="$(grep -nFx ssh-snapshot "$MOCK_INCUS_LOG" | cut -d: -f1)"
 stop_line="$(grep -nFx stop "$MOCK_INCUS_LOG" | cut -d: -f1)"
+if grep -Fxq ssh-diagnostics "$MOCK_INCUS_LOG"; then fail "idle stop collected refusal diagnostics"; fi
 profile_stop_line="$(grep -nFx profile-stop "$MOCK_INCUS_LOG" | cut -d: -f1)"
 profile_start_line="$(grep -nFx profile-start "$MOCK_INCUS_LOG" | cut -d: -f1)"
 if [ "$snapshot_line" -ge "$quiesce_line" ] || [ "$quiesce_line" -ge "$profile_stop_line" ] \
@@ -204,7 +290,8 @@ for approved in active unknown idle; do
   grep -Fxq profile-stop "$MOCK_INCUS_LOG" || fail "approved stop did not pause the profile"
   if grep -Fxq ssh-restore "$MOCK_INCUS_LOG"; then fail "approved stop restored the SSH listener"; fi
   case "$approved" in
-    active) grep -Fq 'interrupting active SSH connections' "$TMP/out" \
+    active) [ "$(grep -cFx 'check_active_reason=sshd' "$TMP/out")" = 1 ] || fail 'approved interruption reason was repeated'
+      grep -Fq 'interrupting active SSH connections' "$TMP/out" \
       || fail "approved stop did not report interrupted sessions" ;;
     unknown) grep -Fq 'could not verify SSH connections' "$TMP/out" \
       || fail "approved stop did not report the unknown session state" ;;
@@ -268,6 +355,29 @@ printf 'inactive\n' > "$MOCK_PROFILE_STATE_FILE"
 if grep -Fxq profile-stop "$MOCK_INCUS_LOG" || grep -Fxq profile-start "$MOCK_INCUS_LOG"; then
   fail "inactive profile service was mutated"
 fi
+
+# Closing SSH children get the same grace when no owner service was paused.
+reset_case
+printf 'inactive\n' > "$MOCK_PROFILE_STATE_FILE"
+export MOCK_SESSION_STATE_FILE="$TMP/closing-session"
+printf 'active\n' > "$MOCK_SESSION_STATE_FILE"
+if ! "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1; then
+  fail 'closing SSH child was refused immediately when no profile was paused'
+fi
+unset MOCK_SESSION_STATE_FILE
+[ "$(grep -cFx vscode-probe "$MOCK_INCUS_LOG")" = 2 ] || fail 'stop did not observe SSH child exit'
+grep -Fxq stop "$MOCK_INCUS_LOG" || fail 'closed SSH child prevented stop'
+if grep -Fq check_active_reason= "$TMP/out"; then fail 'successful closing-session stop printed a reason'; fi
+if grep -Fxq profile-stop "$MOCK_INCUS_LOG" || grep -Fxq profile-start "$MOCK_INCUS_LOG"; then
+  fail 'closing-session wait mutated an inactive profile'
+fi
+reset_case
+printf 'inactive\n' > "$MOCK_PROFILE_STATE_FILE"
+MOCK_VSCODE_STATE=active
+if "$ROOT/scripts/lifecycle-guard.sh" stop > "$TMP/out" 2>&1; then
+  fail 'persistent SSH session without paused profiles bypassed refusal'
+fi
+if grep -Fxq stop "$MOCK_INCUS_LOG"; then fail 'persistent session reached shutdown'; fi
 
 printf 'STOPPED\n' > "$MOCK_INCUS_STATE"
 : > "$MOCK_INCUS_LOG"

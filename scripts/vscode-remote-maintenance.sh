@@ -23,7 +23,8 @@ root_active() { # <server-root>
     case "$cmd" in
       *"$root/"*)
         case "$cmd" in
-          *--type=extensionHost* | *command-shell*) return 0 ;;
+          *--type=extensionHost*) ROOT_ACTIVE_REASON=extensionHost; ROOT_ACTIVE_PID=${proc##*/}; return 0 ;;
+          *command-shell*) ROOT_ACTIVE_REASON=command-shell; ROOT_ACTIVE_PID=${proc##*/}; return 0 ;;
         esac
         ;;
     esac
@@ -44,10 +45,44 @@ ssh_session_active() {
   return 1
 }
 
+ssh_diagnostics() {
+  # Never publish cmdline or environment: they can contain credentials. ss reports
+  # kernel command names, PIDs and endpoints; /proc adds sshd without sockets.
+  printf 'SSH guard diagnostics (at most 20 connections and 20 processes):\n'
+  printf 'guest connections (proxy peers): local peer process\n'
+  if command -v ss >/dev/null 2>&1; then
+    ss -Htnp state established '( sport = :22 )' 2>/dev/null \
+      | { head -n 20 && cat >/dev/null; } | cut -c 1-400
+    printf 'guest listening sockets: local process\n'
+    ss -Hltnp '( sport = :22 )' 2>/dev/null | { head -n 20 && cat >/dev/null; } | cut -c 1-400
+  else
+    printf 'ss unavailable\n'
+  fi
+  printf 'processes: pid command ppid uid\n'
+  count=0
+  for proc in "$PROC_ROOT"/[0-9]*; do
+    comm="$(tr -d '\n' 2>/dev/null < "$proc/comm" || true)"
+    case "$comm" in
+      sshd | sshd-session)
+        # stat's fields after the closing comm parenthesis begin with state, PPID.
+        ppid="$(awk '{sub(/^.*\) /, ""); print $2}' "$proc/stat" 2>/dev/null || true)"
+        uid="$(awk '$1 == "Uid:" {print $2}' "$proc/status" 2>/dev/null || true)"
+        printf '%s %s ppid=%s uid=%s\n' "${proc##*/}" "$comm" "${ppid:-unavailable}" "${uid:-unavailable}"
+        count=$((count + 1))
+        [ "$count" -lt 20 ] || break
+        ;;
+    esac
+  done
+}
+
 check_active() {
   if ! target_identity; then
     printf 'unknown\n'
-  elif ssh_session_active || any_active; then
+  elif ssh_session_active; then
+    printf 'check_active_reason=sshd\n' >&2
+    printf 'active\n'
+  elif any_active; then
+    printf 'check_active_reason=%s pid=%s\n' "$ROOT_ACTIVE_REASON" "$ROOT_ACTIVE_PID" >&2
     printf 'active\n'
   else
     printf 'idle\n'
@@ -55,7 +90,15 @@ check_active() {
 }
 
 case "${1:-}" in
+  diagnose-ssh) ssh_diagnostics ;;
   check-active) check_active ;;
-  check-ssh) if ssh_session_active; then printf 'active\n'; else printf 'idle\n'; fi ;;
+  check-ssh)
+    if ssh_session_active; then
+      printf 'check_active_reason=sshd\n' >&2
+      printf 'active\n'
+    else
+      printf 'idle\n'
+    fi
+    ;;
   *) printf 'usage: check-active\n' >&2; exit 2 ;;
 esac

@@ -40,8 +40,13 @@ PROBES = {
     'boot': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c',
              'cat /proc/sys/kernel/random/boot_id /proc/uptime; journalctl --list-boots --no-pager | tail -n 5'],
     'owner-memory': ['free', '-b'],
-    'owner-power': ['systemctl', 'show', 'subyard-power-reconcile.service', '-p', 'LoadState',
-                    '-p', 'ActiveState', '-p', 'SubState', '-p', 'Result', '-p', 'ExecMainStatus', '-p', 'NRestarts'],
+    # Keep the existing five-second probe budget while retaining contention failures.
+    'owner-power': ['bash', '-o', 'pipefail', '-c',
+                    'systemctl show subyard-power-reconcile.service subyard-amnezia-control.service '
+                    'subyard-amnezia-priority-{100,1000}.service '
+                    '-p Id -p LoadState -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts; '
+                    'sudo -n journalctl --no-pager -o cat -n 60 '
+                    '-u subyard-amnezia-priority-100.service -u subyard-amnezia-priority-1000.service'],
     'owner-oom': ['bash', '-o', 'pipefail', '-c', 'journalctl -k -b --no-pager -n 200 | '
                   '{ grep -iE "out of memory|oom-kill|killed process" || test "$?" = 1; } | tail -n 30'],
     # Kernel faults of the owner itself, such as a segfault or a hypervisor stall.
@@ -56,6 +61,69 @@ OPTIONAL = {'steps', 'down'}
 # Only these lines leave the private archive, and only with addresses masked.
 KERNEL_FAULT = re.compile(r'segfault at|traps:|general protection|BUG:|Oops|panic|reboot:|soft lockup|hard LOCKUP|'
                           r'rcu_.*stall|blocked for more than|Out of memory|oom-kill|kvm|vsock|Call Trace', re.I)
+PRIORITY = re.compile(r'^(?:Id|LoadState|ActiveState|SubState|Result|ExecMainStatus|NRestarts)=')
+PRIORITY_FRAME = re.compile(r'^\s*File "(?:[^"\n]*/)?cpu-priority\.py", line ([0-9]+), in ([\w<>]+)$')
+PRIORITY_EXCEPTION = re.compile(r'^((?:[\w]+\.)*[A-Z]\w*)(?::.*)?$')
+PRIORITY_MESSAGES = {
+    'AssertionError: ordinary yard workload did not start',
+    'AssertionError: CPU workload ended before measurement',
+    'AssertionError: both yards must receive CPU time',
+    'AssertionError: VPN client probe did not finish under CPU contention',
+    'AssertionError: CPU contention ended before VPN probe',
+    'RuntimeError: CPU contention probe interrupted',
+}
+
+
+# Only native error phrases leave the private journal: no argv, credentials,
+# paths, addresses or arbitrary remote error payloads are published.
+EXEC_ERROR = re.compile(
+    r"VM agent (?:isn't|is not) (?:currently )?running|Instance is not running|Instance is frozen|"
+    r"Timed out waiting for websockets to connect|Failed connecting to agent|Failed to connect to the agent|"
+    r"context deadline exceeded|context canceled|i/o timeout|connection refused|connection reset by peer|"
+    r"resource temporarily unavailable|cannot allocate memory|too many open files|permission denied|"
+    r"no such file or directory|exec format error|unexpected EOF|\bEOF\b|bad handshake|broken pipe|"
+    r"use of closed network connection|(?:read|write|dial) vsock|signal: (?:killed|terminated)", re.I)
+
+
+def priority_exec_lines(line):
+    try:
+        item = json.loads(line.removeprefix('amnezia_priority_exec '))
+        targets = {'subyard-vpn-e2e': 'yard-vpn-e2e', 'subyard-work-e2e': 'yard-work-e2e'}
+        if (item['project'] not in targets or targets[item['project']] != item['instance'] or
+                not re.fullmatch(r'subyard-amnezia-priority-workload-(100|1000)-[01]\.pid', item['marker']) or
+                type(item['exit_code']) is not int or type(item['stderr_bytes']) is not int or
+                type(item['stderr_truncated']) is not bool or not isinstance(item['stderr'], str)):
+            return []
+        metadata = ('amnezia_priority_exec project={project} instance={instance} marker={marker} '
+                    'exit_code={exit_code} stderr_bytes={stderr_bytes} truncated={stderr_truncated}').format(**item)
+        phrases = list(dict.fromkeys(match[0] for match in EXEC_ERROR.finditer(item['stderr'][-4096:])))
+        error = '; '.join(phrases[-8:]) if phrases else '[unrecognized or empty stderr redacted]'
+        return [metadata, 'amnezia_priority_exec_stderr ' + error]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+def priority_lines(text):
+    exception = None
+    for line in text.splitlines():
+        if line.startswith('amnezia_priority_exec '):
+            yield from priority_exec_lines(line)
+        if PRIORITY.search(line):
+            yield line
+        frame = PRIORITY_FRAME.fullmatch(line)
+        if frame:
+            yield f'File "cpu-priority.py", line {frame[1]}, in {frame[2]}'
+        found = PRIORITY_EXCEPTION.fullmatch(line)
+        if found:
+            exception = line if line in PRIORITY_MESSAGES else found[1]
+            if found[1] in ('subprocess.CalledProcessError', 'CalledProcessError'):
+                status = re.search(r' returned non-zero exit status ([0-9]+)\.$', line)
+                if status:
+                    exception += f': returned non-zero exit status {status[1]}.'
+    if exception:
+        yield exception
+
+
 # The boot probe prints a boot ID, /proc/uptime and journalctl --list-boots rows; nothing else leaves.
 STAMP = r'[A-Z][a-z]{2} [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} [A-Z0-9+-]{1,6}'
 BOOT = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9]+\.[0-9]+ [0-9]+\.[0-9]+|'
@@ -149,12 +217,14 @@ def summary(path):
             print('amnezia_capture_probe name={} exit_code={} timed_out={} absent={} truncated={}'.format(
                 name, item.get('exit_code'), item.get('timed_out'), item.get('absent'), item.get('truncated')))
         # The VPN VM console is read through Incus even when its agent stalls.
-        for member, prefix, keep in (('owner-kernel.stdout', 'amnezia_capture_owner_kernel', KERNEL_FAULT),
+        for member, prefix, keep in (('owner-power.stdout', 'amnezia_capture_owner_priority', PRIORITY),
+                                     ('owner-kernel.stdout', 'amnezia_capture_owner_kernel', KERNEL_FAULT),
                                      ('console.stdout', 'amnezia_capture_vpn_console', KERNEL_FAULT),
                                      ('boot.stdout', 'amnezia_capture_vpn_boot', None)):
             text = archive.extractfile(member).read().decode('utf-8', 'replace')
-            lines = [line for line in text.splitlines()
-                     if (BOOT.fullmatch(line) if keep is None else keep.search(line))]
+            lines = (list(priority_lines(text)) if keep is PRIORITY else
+                     [line for line in text.splitlines()
+                      if (BOOT.fullmatch(line) if keep is None else keep.search(line))])
             for line in lines[-40:]:
                 print(prefix, ADDRESS.sub('[address]', line)[:400])
     return 0
