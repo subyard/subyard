@@ -108,8 +108,10 @@ the broker's low-level override, keep their emulated display and keep freed gues
 resident until the VM stops.
 
 Bases refresh on recipe changes, explicit request or after seven days. They take distro updates
-only then: leased guests have the apt-daily timers masked, so an unattended upgrade cannot change
-a guest during a lease or delay its release stop. Like the yard, bases send apt over IPv4,
+only then. The builder attempts to stop and mask both apt-daily timers and the
+unattended-upgrades service, when installed, before toolchain installation. Base validation
+requires the timers to remain masked, so timer-started updates cannot change a leased guest
+or delay its release stop. Like the yard, bases send apt over IPv4,
 since the bridge has no IPv6 route. Validation must pass before publication;
 active leases pin their bases and keep their disks through refresh.
 Legacy retained allocations need explicit safe retirement before reuse; releasing an active

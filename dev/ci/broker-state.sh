@@ -24,13 +24,18 @@ FIELD = 5 << 10
 INCIDENT_FILE = 2 << 20
 # Two VMs' four stop fields at FIELD each fit in one incident's budget.
 INCIDENT = 48 << 10
+BUILDER_INCIDENT = 64 << 10
 # Native readiness, then every VM's stop evidence, then the other VM fields, each failed VM first
-# (as the broker collects them), then the builder's Incus event records, then everything else in
+# (as the broker collects them), then builder evidence, then everything else in
 # name order.
 ORDER = ("readiness", "resource", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
 STOP = ("state", "info_log", "qmp_log", "console_log")
 VM = ("instance", "allocation_verified", "guest_jobs", "guest_journal")
-AFTER_VM = ("builder_incus_events",)
+BUILDER_GUEST = ("builder_previous_boot_reboot_journal", "builder_previous_boot_journal",
+                 "builder_apt_term", "builder_current_boot_journal",
+                 "builder_apt_history", "builder_cloud_init")
+AFTER_VM = BUILDER_GUEST[:3] + ("builder_incus_events", "builder_toolchain_output") + BUILDER_GUEST[3:] + (
+    "builder_guest_log_status",)
 
 
 def failed_vm(diagnostics):
@@ -87,7 +92,8 @@ for line in sys.stdin:
     header = json.dumps(record, sort_keys=True)
     print(header[:FIELD])
     if isinstance(diagnostics, dict):
-        remaining, omitted = INCIDENT - min(len(header), FIELD), []
+        budget = BUILDER_INCIDENT if any(name in diagnostics for name in BUILDER_GUEST) else INCIDENT
+        remaining, omitted = budget - min(len(header), FIELD), []
         failed = failed_vm(diagnostics)
         for name in sorted(diagnostics, key=lambda item: rank(item, failed)):
             value = diagnostics[name]

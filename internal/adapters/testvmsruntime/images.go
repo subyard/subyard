@@ -423,6 +423,10 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 			failure = registry.Build.Failure
 			failure.ObservedAt = rt.Now()
 			failure.LastProbe = readinessProbeMetadata(buildErr)
+			var install *guestToolchainError
+			if errors.As(buildErr, &install) {
+				failure.Phase = "guest-toolchain"
+			}
 			// Quarantine must link the private builder's durable incident too.
 			buildErr = errors.Join(buildErr, failure)
 		}
@@ -432,11 +436,7 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 			buildErr = errors.Join(buildErr, fmt.Errorf("persist pending builder evidence: %w", err))
 			return
 		}
-		captureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		var events *vmEventsError
-		errors.As(buildErr, &events)
-		if err := rt.captureBuilderFailure(captureCtx, registry, events); err != nil {
+		if err := rt.captureBuilderFailure(ctx, registry, buildErr); err != nil {
 			buildErr = errors.Join(buildErr, err)
 		}
 	}()
@@ -450,6 +450,20 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 		return result, errors.New("builder instance exists without current staging verification")
 	}
 	const cloud = `#cloud-config
+bootcmd:
+  - |
+    systemctl mask --now apt-daily.timer apt-daily-upgrade.timer || echo "Could not mask builder apt timers" >&2
+    if [ "$(systemctl show -p LoadState --value unattended-upgrades.service)" = loaded ]; then
+      systemctl mask --now unattended-upgrades.service || echo "Could not mask builder unattended-upgrades service" >&2
+    fi
+    if [ ! -d /var/log/journal ]; then
+      if mkdir -p /var/log/journal; then
+        systemd-tmpfiles --create --prefix /var/log/journal || echo "Could not set builder journal permissions" >&2
+        timeout 5 journalctl --flush || echo "Could not flush builder journal" >&2
+      else
+        echo "Could not create persistent builder journal directory" >&2
+      fi
+    fi
 users:
   - name: dev
     groups: [sudo]
@@ -763,7 +777,7 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 			if len(names) != 1 {
 				return errors.New("failed builder evidence target ambiguous")
 			}
-			if err := rt.saveBuilderIncident(ctx, builder, registry, false, nil); err != nil {
+			if err := rt.saveBuilderIncident(ctx, ctx, builder, registry, false, false, nil); err != nil {
 				return err
 			}
 		}
@@ -793,7 +807,7 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		if !instanceAbsent {
 			return errors.New("failed builder evidence unavailable before cleanup")
 		}
-		if err := rt.saveBuilderIncident(ctx, builder, registry, true, nil); err != nil {
+		if err := rt.saveBuilderIncident(ctx, ctx, builder, registry, true, false, nil); err != nil {
 			return err
 		}
 	}
@@ -1073,7 +1087,7 @@ func verifyBuilderInstances(ctx context.Context, builder *Runtime, registry *Ima
 	return nil
 }
 
-func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageRegistry, events *vmEventsError) error {
+func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageRegistry, buildErr error) error {
 	build := registry.Build
 	if build == nil || build.Failure == nil || build.IncidentID != "" {
 		return nil
@@ -1082,32 +1096,33 @@ func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageReg
 	if err != nil {
 		return err
 	}
-	if err := builder.requireProjectMarker(ctx); err != nil {
+	captureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := builder.requireProjectMarker(captureCtx); err != nil {
 		return err
 	}
-	owner, err := builder.incus(ctx, "project", "get", build.Project, "user.subyard.base_owner")
+	owner, err := builder.incus(captureCtx, "project", "get", build.Project, "user.subyard.base_owner")
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(owner) != registry.Owner {
 		return errors.New("foreign builder project")
 	}
-	names, err := builder.projectInstances(ctx)
+	names, err := builder.projectInstances(captureCtx)
 	if err != nil {
 		return err
 	}
 	if len(names) != 1 {
 		return errors.New("failed builder evidence target missing")
 	}
-	if err := verifyBuilderInstances(ctx, builder, registry, names); err != nil {
+	if err := verifyBuilderInstances(captureCtx, builder, registry, names); err != nil {
 		return err
 	}
-	return rt.saveBuilderIncident(ctx, builder, registry, false, events)
+	return rt.saveBuilderIncident(ctx, captureCtx, builder, registry, false, true, buildErr)
 }
 
-// events, when the failing build recorded them, keep the builder's Incus records in its own
-// incident: a manual refresh has no slot incident to carry them.
-func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, registry *ImageRegistry, instanceAbsent bool, events *vmEventsError) error {
+// A manual refresh has no slot incident to carry live build evidence.
+func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *Runtime, registry *ImageRegistry, instanceAbsent, waitForAgent bool, buildErr error) error {
 	build := registry.Build
 	if build.Failure.Project != build.Project || build.Failure.VM != builder.Config.vm(1) || !brokerSlotID.MatchString(build.IncidentSlot.SlotID) {
 		return errors.New("invalid failed builder evidence identity")
@@ -1118,9 +1133,19 @@ func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, re
 			build.Failure.ObservedAt = rt.Now()
 		}
 	}
+	var events *vmEventsError
+	errors.As(buildErr, &events)
 	diagnostics := map[string]string{"builder_inventory": "verified_absent"}
 	if !instanceAbsent {
-		diagnostics = builder.recoveryDiagnostics(ctx, build.Failure.VM)
+		diagnostics = builder.recoveryDiagnostics(nativeCtx, build.Failure.VM)
+		builder.captureBuilderGuestLogs(ctx, build.Failure.VM, waitForAgent, diagnostics)
+	}
+	var install *guestToolchainError
+	if errors.As(buildErr, &install) {
+		diagnostics["builder_toolchain_output"] = install.output
+		if install.output == "" {
+			diagnostics["builder_toolchain_output"] = "no output received before install failed"
+		}
 	}
 	diagnostics["readiness"] = readinessEvidence(build.Failure)
 	diagnostics["resource"] = incidentJSON(map[string]string{
@@ -1142,6 +1167,76 @@ func (rt *Runtime) saveBuilderIncident(ctx context.Context, builder *Runtime, re
 		return fmt.Errorf("persist builder incident receipt: %w", err)
 	}
 	return nil
+}
+
+func (rt *Runtime) captureBuilderGuestLogs(ctx context.Context, vm string, wait bool, diagnostics map[string]string) {
+	const status = "builder_guest_log_status"
+	err := rt.readBuilderGuestLogs(ctx, vm, diagnostics)
+	if err == nil {
+		return
+	}
+	diagnostics[status] = "unavailable: " + readinessProbeMetadata(err)
+	if !wait || ctx.Err() != nil {
+		return
+	}
+	// The build still holds imageBuildLock, so cleanup cannot delete the VM
+	// while the agent is coming back. Start a bounded wait at this point.
+	probe := *rt
+	probe.Config.BootTimeout = min(probe.Config.BootTimeout, 2*time.Minute)
+	if err := probe.waitAgentReachable(ctx, vm, "collecting builder failure logs: waiting for "+vm+" Incus agent"); err != nil {
+		var failure *readinessFailure
+		if errors.As(err, &failure) {
+			diagnostics[status] = "unavailable: " + failure.Error()
+		} else {
+			diagnostics[status] = "unavailable: " + readinessProbeMetadata(err)
+		}
+		return
+	}
+	if err := rt.readBuilderGuestLogs(ctx, vm, diagnostics); err != nil {
+		diagnostics[status] = "unavailable: " + readinessProbeMetadata(err)
+		return
+	}
+	delete(diagnostics, status)
+}
+
+func (rt *Runtime) readBuilderGuestLogs(ctx context.Context, vm string, diagnostics map[string]string) error {
+	// Each NUL-delimited section fits the hosted incident exporter's field cap.
+	const script = `section() {
+  printf '\000'
+  "$@" 2>&1 | tail -c 3072
+}
+probe() {
+  timeout -k 0.1 3 "$@" || printf '\n[partial] [exit %s]\n' "$?"
+}
+section probe journalctl -b -1 -g 'reboot|shutdown|power|kexec|panic|watchdog|unattended|needrestart|logind' -n 30 --no-pager
+section probe journalctl -b -1 -n 100 --no-pager
+section probe journalctl -b 0 -n 100 --no-pager
+section probe tail -n 80 /var/log/apt/term.log
+section probe tail -n 40 /var/log/apt/history.log
+cloud() {
+  probe tail -n 80 /var/log/cloud-init.log
+  probe cloud-init status --long
+}
+section cloud`
+	fields := [...]string{"builder_previous_boot_reboot_journal", "builder_previous_boot_journal", "builder_current_boot_journal", "builder_apt_term",
+		"builder_apt_history", "builder_cloud_init"}
+	for _, field := range fields {
+		delete(diagnostics, field)
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	logs, err := rt.guest(probeCtx, vm, nil, "sh", "-c", script)
+	sections := strings.SplitN(logs, "\x00", len(fields)+2)
+	if len(sections) != len(fields)+1 || sections[0] != "" {
+		return errors.Join(err, errors.New("incomplete builder guest log response"))
+	}
+	for i, value := range sections[1:] {
+		diagnostics[fields[i]] = value
+	}
+	return err
 }
 
 // Missing image metadata belongs to the original Debian base namespace.

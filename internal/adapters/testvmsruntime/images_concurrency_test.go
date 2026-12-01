@@ -38,6 +38,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	var projectExists, vmExists, builderRunning bool
 	var recipeCompleted, stoppedAfterRecipe, restartedAfterRecipe, agentAfterRestart, cloudAfterRestart, toolsAfterRestart, sanitized bool
 	var validationFault string
+	var guestLogAttempts int
+	var rebootPolls int
 	var metadataAttached bool
 	var builderMetadata string
 	var owner, buildKey string
@@ -111,6 +113,9 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 		case "profile device list default --project " + project:
 			return []byte("root\neth0"), nil, nil
 		case "list e2e-base-1 --project " + project + " -f csv -c ns":
+			if validationFault == "toolchain-reset" && guestLogAttempts == 1 && rebootPolls == 1 {
+				return []byte("e2e-base-1,STOPPED"), nil, nil
+			}
 			if builderRunning {
 				return []byte("e2e-base-1,RUNNING"), nil, nil
 			}
@@ -190,6 +195,27 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			deletedImages = append(deletedImages, args[2])
 			delete(images, args[2])
 		case strings.HasPrefix(command, "exec e2e-base-1 "):
+			if strings.Contains(command, "journalctl -b -1") {
+				guestLogAttempts++
+				if validationFault == "toolchain-reset" && guestLogAttempts == 1 {
+					return nil, nil, errors.New("agent reconnecting")
+				}
+				return []byte(builderGuestLogFixture), nil, nil
+			}
+			if validationFault == "toolchain-reset" {
+				switch {
+				case guestLogAttempts == 1 && strings.HasSuffix(command, "-- true"):
+					rebootPolls++
+					if rebootPolls < 3 {
+						return nil, nil, errors.New("agent reconnecting")
+					}
+				case strings.Contains(command, "command -v git"):
+					return nil, nil, errors.New("toolchain missing")
+				case strings.Contains(command, "apt-get"):
+					return []byte(strings.Repeat("x", 70<<10) + "\napt unpacking package\n"), nil,
+						&CommandError{Name: "incus", ExitCode: 255, Message: "vsock reset"}
+				}
+			}
 			if restartedAfterRecipe && strings.HasSuffix(command, "-- true") {
 				agentAfterRestart = true
 			}
@@ -387,10 +413,19 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, phase := range []string{"cloud-init", "tools", "tools-timeout", "registry-write"} {
-		t.Run("failed post-upgrade "+phase+" preserves current image and held pins", func(t *testing.T) {
+	for _, phase := range []string{"toolchain-reset", "cloud-init", "tools", "tools-timeout", "registry-write"} {
+		t.Run("failed builder "+phase+" preserves current image and held pins", func(t *testing.T) {
 			validationFault = phase
 			refresh := newRuntime()
+			guestLogAttempts = 0
+			if phase == "toolchain-reset" {
+				clock := now
+				refresh.Now = func() time.Time { return clock }
+				refresh.Sleep = func(ctx context.Context, delay time.Duration) error {
+					clock = clock.Add(delay)
+					return ctx.Err()
+				}
+			}
 			if phase == "tools-timeout" {
 				// The same budget also covers the in-memory agent and cloud-init
 				// waits before validation, so it stays far above a scheduling stall.
@@ -412,16 +447,50 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			}
 			if phase != "registry-write" {
 				// A manual refresh has no slot incident: the builder incident keeps the records.
+				registry, err := refresh.imageRegistry()
+				if err != nil || registry.Build == nil || registry.Build.IncidentID == "" {
+					t.Fatalf("missing builder incident receipt: %v", err)
+				}
 				captured, err := refresh.eventRecorder().Export()
-				if err != nil || len(captured.Incidents) == 0 ||
-					captured.Incidents[len(captured.Incidents)-1].Diagnostics[builderEventsSection] != builderStopRecords {
-					t.Fatalf("builder incident lost the event records: %+v %v", captured.Incidents, err)
+				index := slices.IndexFunc(captured.Incidents, func(incident IncidentArtifact) bool {
+					return incident.IncidentID == registry.Build.IncidentID
+				})
+				if err != nil || index < 0 {
+					t.Fatalf("builder incident absent from export: %v", err)
+				}
+				diagnostics := captured.Incidents[index].Diagnostics
+				if diagnostics[builderEventsSection] != builderStopRecords ||
+					diagnostics["builder_previous_boot_journal"] != "previous boot journal" || diagnostics["builder_apt_term"] != "apt term" {
+					t.Fatal("builder incident lost the event records or guest logs")
+				}
+				if phase == "toolchain-reset" {
+					var readiness struct {
+						Phase     string `json:"phase"`
+						LastProbe string `json:"last_probe"`
+					}
+					if err := json.Unmarshal([]byte(diagnostics["readiness"]), &readiness); err != nil ||
+						readiness.Phase != "guest-toolchain" || !strings.Contains(readiness.LastProbe, "exit_code=255") {
+						t.Fatalf("original toolchain failure missing from readiness: %+v, %v", readiness, err)
+					}
+					output := diagnostics["builder_toolchain_output"]
+					if guestLogAttempts != 2 || rebootPolls != 3 || len(output) > 64<<10 || !strings.HasSuffix(output, "apt unpacking package\n\nvsock reset") {
+						t.Fatalf("missing bounded install evidence after %d log attempts and %d agent probes (%d output bytes)", guestLogAttempts, rebootPolls, len(output))
+					}
 				}
 			}
 			if phase == "registry-write" && !errors.Is(refreshErr, syscall.ENOTDIR) {
 				t.Fatalf("actual registry write failure missing: %v", refreshErr)
 			}
-			<-building
+			select {
+			case <-building:
+				if phase == "toolchain-reset" {
+					t.Fatal("builder ran the recipe after the toolchain failed")
+				}
+			default:
+				if phase != "toolchain-reset" {
+					t.Fatal("builder did not reach recipe execution")
+				}
+			}
 			if phase == "registry-write" {
 				archived, err := os.ReadFile(filepath.Join(cfg.StateDir+".saved", "images.json"))
 				if err := os.Remove(cfg.StateDir); err != nil {
@@ -547,8 +616,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 		mu.Lock()
 		gotBuilds, gotPublications, gotDeletions = builds, publications, deletions
 		mu.Unlock()
-		if gotBuilds != 6 || gotPublications != 2 || gotDeletions != 6 {
-			t.Fatalf("refresh totals: builds=%d publications=%d staging deletions=%d; want six builds/deletions and two publications", gotBuilds, gotPublications, gotDeletions)
+		if gotBuilds != 7 || gotPublications != 2 || gotDeletions != 7 {
+			t.Fatalf("refresh totals: builds=%d publications=%d staging deletions=%d; want seven builds/deletions and two publications", gotBuilds, gotPublications, gotDeletions)
 		}
 	})
 }

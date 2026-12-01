@@ -60,9 +60,9 @@ func (err *vmStoppedError) Error() string {
 	return fmt.Sprintf("error_kind=vm_stopped status=STOPPED held=%s", err.held)
 }
 
-func (runtime *Runtime) waitAgent(ctx context.Context, vm string) error {
+func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string) error {
 	var stoppedSince time.Time
-	if err := runtime.waitFor(ctx, "waiting for "+vm+" Incus agent", func(ctx context.Context) error {
+	if err := runtime.waitFor(ctx, label, func(ctx context.Context) error {
 		_, err := runtime.guest(ctx, vm, nil, "true")
 		if err == nil {
 			return nil
@@ -83,6 +83,13 @@ func (runtime *Runtime) waitAgent(ctx context.Context, vm string) error {
 		return err
 	}); err != nil {
 		return guestReadinessFailure(err, vm, "incus-agent")
+	}
+	return nil
+}
+
+func (runtime *Runtime) waitAgent(ctx context.Context, vm string) error {
+	if err := runtime.waitAgentReachable(ctx, vm, "waiting for "+vm+" Incus agent"); err != nil {
+		return err
 	}
 	fmt.Fprintf(runtime.Stdout, "  [ ok ] %s Incus agent is ready\n", vm)
 	// Reap the native command before returning: diagnostics must not compete
@@ -224,9 +231,18 @@ command -v zsh >/dev/null`
 	return err
 }
 
+type guestToolchainError struct {
+	cause  error
+	output string
+}
+
+func (err *guestToolchainError) Error() string { return err.cause.Error() }
+func (err *guestToolchainError) Unwrap() error { return err.cause }
+
 func (runtime *Runtime) ensureGuestTools(ctx context.Context, vm string) error {
 	dependencyEnvironment := []string{"DEPENDENCY_REVISION=" + guestDependencyRevision}
 	if err := runtime.checkGuestTools(ctx, vm); err != nil {
+		var failedOutput string
 		if err := runtime.progress(ctx, "installing test toolchain in "+vm, func() error {
 			const install = `export DEBIAN_FRONTEND=noninteractive
 apt_options='Acquire::Retries=5'
@@ -245,10 +261,17 @@ trap - EXIT`
 			command := guestToolchainCommand(
 				install, guestToolchainTimeout, guestToolchainKillAfter,
 			)
-			_, err := runtime.guest(ctx, vm, dependencyEnvironment, command...)
+			output, err := runtime.guest(ctx, vm, dependencyEnvironment, command...)
+			if err != nil {
+				var native *CommandError
+				if errors.As(err, &native) && native.Message != strings.TrimSpace(output) {
+					output += "\n" + native.Message
+				}
+				failedOutput = redactBrokerLogTail(output)
+			}
 			return err
 		}); err != nil {
-			return err
+			return &guestToolchainError{cause: err, output: failedOutput}
 		}
 		fmt.Fprintf(runtime.Stdout, "  [ ok ] %s test toolchain is ready\n", vm)
 	}

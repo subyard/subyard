@@ -86,6 +86,23 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
     # Each field keeps its own newest bytes, so one large field cannot hide another.
     assert incident.count("bytes omitted]") == 2 and len(incident) < 20000, len(incident)
 
+    # A cold builder can fill the native fields and every guest log. Its previous
+    # boot journal and apt terminal output must both reach the hosted artifact.
+    builder_logs = ("previous_boot_reboot_journal", "previous_boot_journal", "current_boot_journal",
+                    "apt_term", "apt_history", "cloud_init")
+    diagnostics = {f"builder_{name}": "x" * 3000 + f"\n{name}-tail" for name in builder_logs}
+    diagnostics.update({f"vm_1_{name}": "y" * 12000 for name in ("info_log", "console_log", "qmp_log", "instance")})
+    diagnostics.update(builder_incus_events="z" * 12000, builder_toolchain_output="w" * 12000,
+                       service_journal="s" * 12000, vm_1_state="RUNNING")
+    (state / "spool/incidents/builder.json").write_text(json.dumps({"incident_id": "builder", "diagnostics": diagnostics}))
+    result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result
+    incident = result.stdout.split("-- builder.json", 1)[1].split("== Incus and broker journal", 1)[0]
+    for name in builder_logs:
+        assert f"builder_{name}:\n" + "x" * 3000 + f"\n{name}-tail" in incident, name
+    assert (incident.index("builder_previous_boot_reboot_journal:") <
+            incident.index("builder_previous_boot_journal:") < incident.index("builder_incus_events:"))
+
     # The broker writes incidents up to 2 MiB; a full spool of large ones keeps the leading sections.
     for index in range(12):
         large = {"incident_id": f"large-{index}", "diagnostics": {
