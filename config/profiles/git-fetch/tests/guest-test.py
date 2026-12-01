@@ -290,6 +290,25 @@ class GuestTests(unittest.TestCase):
         self.assertTrue(disabled.apply())
         self.assertTrue(enabled.apply())
 
+    def test_approved_refresh_survives_worker_start_and_directory_timestamp(self):
+        runtime = self.runtime()
+        runtime.apply()
+        worker = self.state/'fetch.py'
+        for activity in ('timer fired', 'directory timestamp'):
+            with self.subTest(activity=activity):
+                self.service[0] = 'inactive'
+                worker.write_bytes(b'owned older worker\n')
+                binding = 'a'*64
+                before = runtime.observe(binding)
+                self.assertEqual(before['state'], 'stale')
+                if activity == 'timer fired':
+                    self.service[0] = 'activating'
+                else:
+                    timestamp = self.state.stat().st_mtime_ns
+                    os.utime(self.state, ns=(timestamp, timestamp + 2_000_000_000))
+                current = runtime.refresh(binding, 'operation', before['actual'], before['desired'])
+                self.assertEqual(current['state'], 'current')
+
     def test_release_refresh_native_identity_cas_repeat_and_disabled_intent(self):
         runtime = self.runtime()
         binding = 'a'*64

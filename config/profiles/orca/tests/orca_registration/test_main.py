@@ -293,8 +293,13 @@ class MainTests(unittest.TestCase):
                            apply=False, host_name='owner-host')
         self.assertEqual(projected['scopeDigest'], actual['scopeDigest'])
         self.assertEqual(projected['catalogDigest'], actual['catalogDigest'])
-        # The projection must retain the actual native catalog as a guard.
-        self.rpc.repos.append({'id': 'foreign', 'path': '/elsewhere', 'kind': 'folder'})
+        # Only native catalog changes that affect the projected registration are bound.
+        record = {'id': 'foreign', 'path': '/elsewhere', 'kind': 'folder'}
+        self.rpc.repos.append(record)
+        unrelated = reconcile(discovery.discover(self.workspaces), self.rpc, self.state,
+                              apply=False, host_name='owner-host')
+        self.assertEqual(projected['catalogDigest'], unrelated['catalogDigest'])
+        record['path'] = str(self.root)
         drift = reconcile(discovery.discover(self.workspaces), self.rpc, self.state,
                           apply=False, host_name='owner-host')
         self.assertNotEqual(projected['catalogDigest'], drift['catalogDigest'])

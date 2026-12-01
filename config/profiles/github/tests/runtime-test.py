@@ -3,6 +3,7 @@
 import importlib.util
 import contextlib
 import ctypes
+from hashlib import sha256
 import io
 import json
 import os
@@ -253,6 +254,147 @@ class RuntimeTest(unittest.TestCase):
         with patch.object(sys, 'argv', arguments), contextlib.redirect_stdout(io.StringIO()):
             runtime.main()
         self.assertEqual(self.applies, 1)
+
+    def test_approved_repair_survives_broker_retry_and_unrelated_git_config_edit(self):
+        for activity in ('pid', 'active state', 'git config'):
+            with self.subTest(activity=activity):
+                self.manager = b'ActiveState=activating\nMainPID=22\nLoadState=loaded\n'
+                self.loaded = {}
+                config = self.root/'git-config'
+                config.write_text('[user]\n    name = Before\n')
+                approved_stat = config.stat().st_mtime_ns
+
+                with patch.object(subprocess, 'run', self.git_probe(config)):
+                    self.ready, self.applies = False, 0
+                    before, _ = runtime.observe()
+                    self.assertEqual(before['state'], 'stale')
+                    if activity == 'pid':
+                        self.manager = self.manager.replace(b'22', b'23')
+                    elif activity == 'active state':
+                        self.manager = self.manager.replace(b'activating', b'failed')
+                    else:
+                        config.write_text('[user]\n    name = Edited\n')
+                        os.utime(config, ns=(approved_stat, approved_stat + 2_000_000_000))
+                    args = ['runtime.py', 'apply', 'repair', before['actual'], before['desired']]
+                    with patch.object(sys, 'argv', args), contextlib.redirect_stdout(io.StringIO()):
+                        runtime.main()
+                    self.assertEqual(self.applies, 1)
+
+    def git_probe(self, config, payload=None):
+        wiring = Path(__file__).parents[1]/'git_wiring.py'
+        (self.source/'git_wiring.py').write_bytes(wiring.read_bytes())
+        home = self.root/'developer'
+        owned = home/'.config/subyard/github-git.conf'
+        checkout_config = home/'.config/git/config'
+        for path in (owned, checkout_config):
+            path.parent.mkdir(parents=True, exist_ok=True)
+        owned.write_text('# subyard-managed-github-git-v1\n')
+        os.environ['GITHUB_GIT_MODE'] = 'broker-first'
+
+        def native(argv, **kwargs):
+            if argv[0] == 'incus' and 'sh' in argv:
+                checkout_config.write_bytes(config.read_bytes())
+                shell = argv[argv.index('-c') + 1]
+                client = '/usr/local/libexec/subyard/github-client'
+                guest_paths = {client: payload or self.root/'missing-client',
+                               '/usr/local/bin/subyard-github': self.root/'missing-wrapper',
+                               '/usr/local/bin/git-remote-subyard-github': self.root/'missing-remote'}
+                for guest_path, local_path in guest_paths.items():
+                    shell = shell.replace(guest_path, shlex.quote(str(local_path)))
+                shim = '''
+getent() { printf 'dev:x:1000:1000::%s:/bin/sh\n' "$PROBE_HOME"; }
+runuser() { shift 3; "$@"; }
+'''
+                result = NATIVE_RUN(['sh', '-c', shim + shell, 'subyard', *argv[-2:]],
+                                    env=dict(os.environ, PROBE_HOME=str(home)), input=kwargs['input'],
+                                    capture_output=True, check=True)
+                if payload is not None:
+                    result.stdout = result.stdout.replace(os.fsencode(payload), client.encode())
+                return result
+            return self.fake_run(argv, **kwargs)
+
+        return native
+
+    def test_managed_git_wiring_drift_invalidates_approved_repair(self):
+        config = self.root/'git-config'
+        config.write_text('[user]\n    name = Before\n')
+        with patch.object(subprocess, 'run', self.git_probe(config)):
+            before, _ = runtime.observe()
+            for edit in ('[include]\n    path = '+str(self.root/'developer/.config/subyard/github-git.conf')+'\n',
+                         '[url "https://mirror.invalid/"]\n    insteadOf = https://github.com/\n'):
+                with self.subTest(edit=edit):
+                    config.write_text(edit)
+                    args = ['runtime.py', 'apply', 'repair', before['actual'], before['desired']]
+                    with patch.object(sys, 'argv', args), self.assertRaisesRegex(ValueError, 'assessment changed'):
+                        runtime.main()
+            config.write_text('[user]\n    name = Before\n')
+            (self.root/'developer/.config/subyard/github-git.conf').write_text('# subyard-managed-github-git-v1\n# changed\n')
+            with patch.object(sys, 'argv', args), self.assertRaisesRegex(ValueError, 'assessment changed'):
+                runtime.main()
+        self.assertEqual(self.applies, 0)
+
+    def test_matching_handshake_does_not_change_approved_repair(self):
+        state = self.root/'data/github-broker'
+        state.mkdir(parents=True)
+        engine = state/'test-engine'
+        engine.write_bytes(b'installed broker')
+        broker = sha256(engine.read_bytes()).hexdigest()
+        client = 'c'*64
+        self.guest = f'{client}  /usr/local/libexec/subyard/github-client\n'
+        self.loaded = {}
+        self.check_reason = 'unit-inactive'
+        approved, _ = runtime.observe()
+        self.check_reason = 'transport-unavailable'
+        self.loaded = {'protocol': 1, 'broker_sha256': broker, 'client_sha256': client}
+        self.assertEqual(runtime.observe()[0], approved)
+
+    def test_unreadable_wiring_keeps_payload_bound_across_broker_retry(self):
+        config = self.root/'git-config'
+        config.write_text('[broken\n')
+        guest_client = self.root/'installed-client'
+        guest_client.write_bytes(b'installed client')
+        state = self.root/'data/github-broker'
+        state.mkdir(parents=True)
+        host_engine = state/'test-engine'
+        host_engine.write_bytes(b'installed broker')
+        self.loaded = {}
+        self.check_reason = 'unit-inactive'
+        with patch.object(subprocess, 'run', self.git_probe(config, guest_client)):
+            approved, _ = runtime.observe()
+            self.assertEqual(approved['state'], 'stale')
+            self.check_reason = 'transport-unavailable'
+            self.loaded = {'protocol': 1, 'broker_sha256': sha256(host_engine.read_bytes()).hexdigest(),
+                           'client_sha256': sha256(guest_client.read_bytes()).hexdigest()}
+            self.assertEqual(runtime.observe()[0], approved)
+            args = ['runtime.py', 'apply', 'repair', approved['actual'], approved['desired']]
+            with patch.object(sys, 'argv', args):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    runtime.main()
+                self.assertEqual(self.applies, 1)
+                self.ready = False
+                self.loaded = {}
+                guest_client.write_bytes(b'replacement client')
+                with self.assertRaisesRegex(ValueError, 'assessment changed'):
+                    runtime.main()
+            self.assertEqual(self.applies, 1)
+
+    def test_unreadable_installed_broker_yields_stale_observation(self):
+        state = self.root/'data/github-broker'
+        state.mkdir(parents=True)
+        engine = state/'test-engine'
+        engine.write_bytes(b'installed broker')
+        self.ready = True
+        os.environ['SUBYARD_PROFILE_STOPPED'] = '1'
+        read_bytes = Path.read_bytes
+
+        def read(path):
+            if path == engine:
+                raise PermissionError('synthetic broker read refusal')
+            return read_bytes(path)
+
+        with patch.object(Path, 'read_bytes', read):
+            observed, _ = runtime.observe()
+        self.assertEqual(observed['state'], 'stale')
 
     def test_delivery_change_invalidates_stale_assessment_before_apply(self):
         old, _ = runtime.observe()
