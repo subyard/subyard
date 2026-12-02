@@ -28,14 +28,16 @@
 - After a verified update, Subyard retires unreferenced older releases under `runtime/releases`.
   It keeps the current and previous releases and any named by transition or recovery records.
   In steady state, this leaves the current, previous and up to two older releases.
+- The first update with retention also retires eligible releases installed before it.
+  An older release staged with `--publish-only` is retired if an update or migration converges
+  before the staged release is used.
 - Pending cleanup adds a readiness warning with its cause. The next `yard update` retries
   cleanup and finishes interrupted removals.
 
 ### Test VMs
 
 - The broker offers `system-container` leases for one or two unprivileged Incus containers
-  from a pinned base. Release fences access and removes the containers. Nested yard creation
-  inside an unprivileged host uses a regular file for the Docker AppArmor mask.
+  from a pinned base. Release fences access and removes the containers.
 - VM base rebuilds wait for the guest agent after a staging reboot. Failed builds capture
   guest logs and Incus events for operators, and successful builder stops report their duration.
 - Rebuilt bases drop the APT IPv4 override and use the guest's default route. Toolchain failures
@@ -64,15 +66,18 @@
   warning, and init completes. The dotfiles install does not run again after an update.
 - The `user-skills` profile links each skill source's `agents/*.md` into `~/.claude/agents`
   where the destination is free. Linking and cleanup skip harness directories reached through
-  a symlink.
+  a symlink. Links older releases created in those directories stay until removed by hand.
 
 ### Yard lifecycle and networking
 
 - Yard initialization and runtime refresh wait for the VM guest agent after a network-policy
   restart before running guest commands. Teardown keeps the yard's approved network binding
   reserved until it retires the binding, even after live ingress is gone.
-- Core operation plans and repairs for Git fetch, GitHub and Orca check the state each step
-  depends on, so unrelated changes are less likely to invalidate an approved plan.
+- Core operation plans for network binding, project hooks and init identity check the state
+  each step depends on, reducing invalidations from unrelated changes.
+- Repairs in the Git fetch, GitHub and Orca profiles check the state each step depends on.
+- Nested yard creation inside an unprivileged host uses a regular file for the Docker AppArmor
+  mask. Teardown that removes yard data deletes the managed mask file once no yard uses it.
 - `yard init` summarizes long paths and settings in operation plans so they fit the plan's text
   limits.
 - When an active SSH or VS Code session blocks a stop, the refusal includes connection and
