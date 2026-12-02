@@ -25,6 +25,11 @@
 
 ### Test VMs
 
+- The broker offers `system-container` leases for one or two unprivileged Incus containers
+  from a pinned base. Release fences access and removes the containers. Nested yard creation
+  inside an unprivileged host uses a regular file for the Docker AppArmor mask.
+- VM base rebuilds wait for the guest agent after a staging reboot. Failed builds capture
+  guest logs and Incus events for operators, and successful builder stops report their duration.
 - Rebuilt bases drop the APT IPv4 override and use the guest's default route. Toolchain failures
   record bounded route, DNS, and mirror diagnostics before the builder is removed.
 - Yard provisioning and updates remove the exact legacy Subyard setting at
@@ -49,6 +54,43 @@
   branch is fast-forwarded, and newly added skills are linked. A clone with local changes,
   another branch or diverged commits, or a source that cannot be reached, is left as is with a
   warning, and init completes. The dotfiles install does not run again after an update.
+- The `user-skills` profile links each skill source's `agents/*.md` into `~/.claude/agents`
+  where the destination is free. Linking and cleanup skip harness directories reached through
+  a symlink.
+
+### Yard lifecycle and networking
+
+- Yard initialization and runtime refresh wait for the VM guest agent after a network-policy
+  restart before running guest commands. Teardown keeps the yard's approved network binding
+  reserved until it retires the binding, even after live ingress is gone.
+- Core operation plans and repairs for Git fetch, GitHub and Orca check the state each step
+  depends on, so unrelated changes are less likely to invalidate an approved plan.
+- `yard init` summarizes long paths and settings in operation plans so they fit the plan's text
+  limits.
+- When an active SSH or VS Code session blocks a stop, the refusal includes connection and
+  process diagnostics.
+
+### Preview
+
+- The preview server handles requests concurrently, so a slow request can run while other
+  requests are served.
+
+### Android
+
+- Provisioning accepts Google Android SDK licenses offline. Toolchain errors name the failed
+  step, such as `install platform-tools` or `licenses`.
+- The ADB relay works with long `TMPDIR` paths.
+
+### Agent bridge
+
+- Bridge `start --compact-window TOKENS` sets the automatic compaction threshold for Claude Code
+  and Codex workers and keeps it when resuming the session.
+
+### Release security
+
+- Release assets carry GitHub [build provenance attestations](reference/release-publication.md#build-provenance).
+  The [security policy](../SECURITY.md) explains how to report vulnerabilities privately.
+- Yard provisioning verifies the checksum of the pinned `yq` download when it installs `yq`.
 
 ### Yard RPC
 
@@ -67,6 +109,8 @@
 - Capabilities in `vocabulary.json` always carry `deprecated`: `null` or the deprecating revision.
   It replaces the former optional `deprecated` object with a `since` member, which no capability
   used; vocabulary readers that parsed that object read the revision number instead.
+- Oversized responses return `query_too_large` and the session stays open. Oversized events
+  leave a sequence gap and the session stays open.
 
 ### Veranda
 
@@ -79,8 +123,12 @@
 - `~/.config/herdr-grouped-spaces/groups.json` stays valid but stops updating; delete it in the
   yard if you do not want stale groups.
 - `yard init` stops updating user skill and dotfiles clones; run `git pull` in them yourself.
-- Codex packages in `/opt/subyard/codex/releases` remain valid; no retry-specific cleanup is
-  needed. Run `yard init` after rollback to reconcile them. Preserve user authorization.
+- Existing Claude Code agent links in `~/.claude/agents` stay after rollback. Upgrading again
+  restores automatic cleanup of stale links.
+- The updated project hook dispatcher at `/usr/local/libexec/subyard/projects-changed` and
+  Codex packages in `/opt/subyard/codex/releases` stay after rollback. Restore the target release's
+  dispatcher and run `yard init` in each affected yard to reconcile hook wiring and retained
+  packages. Preserve user authorization and operator-owned content.
 
 ### External source reliability
 
