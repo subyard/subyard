@@ -5348,7 +5348,8 @@ smoke_rollback_fixture_contract() {
   (
     set -euo pipefail
     local scenario="$1" fixture="$TMP/smoke-rollback-$1"
-    for function_name in verify_smoke_state capture_smoke_release_state establish_smoke_ownership verify_predecessor_rollback_refusal history_verdict verify_retired_prefix_rollback finish_smoke; do
+    for function_name in verify_smoke_state capture_smoke_release_state establish_smoke_ownership verify_predecessor_rollback_refusal history_verdict verify_retired_prefix_rollback finish_smoke \
+      retention_checked assert_planted_release_retired verify_release_retention; do
       eval "$(sed -n "/^${function_name}() {/,/^}/p" "$ROOT/dev/e2e/p0-release-smoke.sh")"
     done
     for function_name in assert_registered_ownership establish_registered_ownership; do
@@ -5366,7 +5367,12 @@ smoke_rollback_fixture_contract() {
     V2_LEDGER="$V2_STATE_ROOT/ledger.json" V2_JOURNAL="$V2_STATE_ROOT/journal.json"
     PHASE_STATE="$STATE_ROOT/phase" BOOT_ID_STATE="$STATE_ROOT/boot-id"
     DEFAULT_ROUTE_STATE="$STATE_ROOT/default-route" SMOKE_PROJECT=ReleaseSmoke PROJECT=subyard INSTANCE=yard MARKER=smoke-fixture-marker
-    install -d -m 0700 "$STATE_ROOT" "$V2_STATE_ROOT" "$OPERATOR_HOME/.subyard/runtime"
+    MODE=finish RETENTION_UPDATES=0 PLANTED_RELEASE=0.0.1-000000000000
+    install -d -m 0700 "$STATE_ROOT" "$V2_STATE_ROOT" "$OPERATOR_HOME/.subyard/runtime/releases/${CANDIDATE_RELEASE_TARGET#releases/}"
+    case "$scenario" in
+      retention-kept) install -d -m 0700 "$OPERATOR_HOME/.subyard/runtime/releases/$PLANTED_RELEASE" ;;
+      retention-unfinished) install -d -m 0700 "$OPERATOR_HOME/.subyard/runtime/releases/.retired-0.0.2-222222222222" ;;
+    esac
     printf 'smoke-ready\n' > "$PHASE_STATE"
     printf 'before-reboot\n' > "$BOOT_ID_STATE"
     printf 'retained-route\n' > "$DEFAULT_ROUTE_STATE"
@@ -5416,7 +5422,7 @@ smoke_rollback_fixture_contract() {
         readlink) cat "$STATE_ROOT/current" ;;
         stat)
           if [ "$3" = '%a:%u' ]; then printf '%s:2000\n' "$(stat -c '%a' "$4")"; else "$@"; fi ;;
-        grep|jq|sha256sum|test) "$@" ;;
+        grep|jq|sha256sum|test|find) "$@" ;;
         "$OPERATOR_HOME/.subyard/runtime/current/bin/yard-engine")
           [ "$*" = "$1 _history-compatibility $OPERATOR_HOME/.subyard/runtime $OPERATOR_HOME/.config/subyard ${5}" ] \
             || die 'unexpected history verdict arguments'
@@ -5542,6 +5548,8 @@ smoke_rollback_fixture_contract() {
           if [ "$scenario" = rollforward-fail ] && [ "$(wc -l < "$STATE_ROOT/updates")" = 3 ]; then
             return 45
           fi
+          [ "$scenario" != retention-pending ] \
+            || printf '  Warning: release retention is pending: fixture; run yard update to retry\n'
           next="$CANDIDATE_RELEASE_TARGET"
           ;;
         "remove $SMOKE_PROJECT --yes") [ "$current" = "$CANDIDATE_RELEASE_TARGET" ] || die 'removed project before restoring candidate' ;;
@@ -5589,7 +5597,7 @@ for smoke_rollback_scenario in success \
   wrong-reason unexpected-accept links-change checkpoint-change ledger-change journal-change \
   rollback-fail rollforward-fail other-blocker epoch-blocker registry-blocker registry-binding registry-binding-owner registry-binding-core registry-binding-other registry-wrong-code \
   registry-combined registry-extra-line registry-journal-change registry-mode-change registry-evidence-change \
-  retired-refused retired-successor-refused; do
+  retired-refused retired-successor-refused retention-pending retention-kept retention-unfinished; do
   smoke_rollback_log="$TMP/smoke-rollback-$smoke_rollback_scenario.log"
   set +e
   smoke_rollback_fixture_contract "$smoke_rollback_scenario" > "$smoke_rollback_log" 2>&1
@@ -5630,6 +5638,15 @@ for smoke_rollback_scenario in success \
       registry-journal-change|registry-mode-change|registry-evidence-change)
         grep -Fxq 'refused predecessor rollback changed protected history or runtime links' "$smoke_rollback_log" \
           || fail "release smoke did not detect $smoke_rollback_scenario" ;;
+      retention-pending)
+        grep -Fq 'release smoke update left release retention pending' "$smoke_rollback_log" \
+          || fail 'release smoke concealed pending release retention' ;;
+      retention-kept)
+        grep -Fxq 'release smoke kept the unreferenced older release 0.0.1-000000000000' "$smoke_rollback_log" \
+          || fail 'release smoke concealed a kept older release' ;;
+      retention-unfinished)
+        grep -Fxq 'release smoke left an unfinished release retirement' "$smoke_rollback_log" \
+          || fail 'release smoke concealed an unfinished release retirement' ;;
     esac
     if [[ "$smoke_rollback_scenario" = enrollment-* ]]; then
       [ ! -e "$TMP/smoke-rollback-$smoke_rollback_scenario/state/plain-inits" ] \
@@ -5641,7 +5658,7 @@ for smoke_rollback_scenario in success \
           || fail 'release smoke enrolled without registered ownership' ;;
     esac
     case "$smoke_rollback_scenario" in
-      unexpected-grant|installation-change|rollback-fail|rollforward-fail|retired-refused|retired-successor-refused) ;;
+      unexpected-grant|installation-change|rollback-fail|rollforward-fail|retired-refused|retired-successor-refused|retention-*) ;;
       *) [ ! -e "$TMP/smoke-rollback-$smoke_rollback_scenario/state/updates" ] \
         || fail 'release smoke continued after invalid ownership, init, enrollment or predecessor refusal' ;;
     esac

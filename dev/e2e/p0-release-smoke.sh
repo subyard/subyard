@@ -151,7 +151,10 @@ retention_checked() {
   log="$STATE_ROOT/$MODE-update-$RETENTION_UPDATES.log"
   "$@" > "$log" 2>&1 || status=$?
   cat "$log"
-  [ "$status" = 0 ] || die "release smoke update failed; see $log"
+  if [ "$status" != 0 ]; then
+    printf 'release smoke update failed (exit %s); see %s\n' "$status" "$log" >&2
+    return "$status"
+  fi
   ! grep -qF 'release retention is pending' "$log" || die "release smoke update left release retention pending; see $log"
 }
 RETENTION_UPDATES=0
