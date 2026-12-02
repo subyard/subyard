@@ -591,6 +591,7 @@ operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSI
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
+guest test ! -e /etc/apt/apt.conf.d/99force-ipv4 || die 'candidate kept the legacy APT IPv4 override'
 migrate_retained_git_settings
 disable_user_dotfiles
 case " $PUBLISHED_AGENTS " in *" claude "*)

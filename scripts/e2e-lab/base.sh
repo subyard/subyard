@@ -6,10 +6,6 @@ base_update_distro() {
   # A refreshed immutable image must contain current distro/security updates,
   # including packages already present in an unchanged upstream fingerprint.
   export DEBIAN_FRONTEND=noninteractive
-  # Like the yard, the builder's bridge has no IPv6 route. Apt does not retry an unreachable
-  # IPv6 address, which also leaves a retryable IPv4 failure unretried, so steer apt to IPv4.
-  printf '%s\n' 'Acquire::ForceIPv4 "true";' \
-    | install -m 0644 /dev/stdin /etc/apt/apt.conf.d/99force-ipv4
   # Persist retries for upgrade, Incus installation and later guest package reads too.
   printf '%s\n' 'Acquire::Retries "5";' \
     | install -m 0644 /dev/stdin /etc/apt/apt.conf.d/99subyard-retries

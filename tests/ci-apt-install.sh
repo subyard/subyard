@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Host-free contract for the CI apt helper: the runner image's packages.microsoft.com source is
-# disabled and apt is set to IPv4 with retries before apt runs, and every apt failure stops the
+# disabled and libapt retries are configured before apt runs, and every apt failure stops the
 # helper with apt's own status.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python3 -B - "$ROOT" <<'PY'
 import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Event, Thread
 
 root = Path(sys.argv[1])
 helper = root / "dev/ci/apt-install.sh"
@@ -77,7 +79,7 @@ exit 98
     assert left == ["notes.txt", "ubuntu.sources"], left
     assert moved == ["microsoft-edge.sources", "microsoft-prod.list"], moved
     # Apt calls see the network settings: the fake sudo refuses apt without the file.
-    assert conf.read_text() == 'Acquire::ForceIPv4 "true";\nAcquire::Retries "5";\n', conf.read_text()
+    assert conf.read_text() == 'Acquire::Retries "5";\n', conf.read_text()
     assert conf.stat().st_mode & 0o777 == 0o644, oct(conf.stat().st_mode)
 
     # A failed update stops before install with apt's status; the third-party source is already off.
@@ -98,36 +100,124 @@ exit 98
 
     result, calls, _, _ = run(args=())
     assert result.returncode == 2 and "usage:" in result.stderr and calls == [], result
-    # Execute the real guest bootstrap prefixes with only /etc relocated. All later
-    # package operations (including profile installs) inherit the same apt policy.
+    # Execute the real guest bootstrap prefixes with only /etc relocated.
     (tools / "apt-get").write_text("""#!/bin/bash
 printf '%s\\n' "$*" >> "$TRACE"
 grep -Fxq 'Acquire::Retries "5";' "$RETRY_CONF" || exit 96
-grep -Fxq 'Acquire::ForceIPv4 "true";' "$CONF" || exit 97
+test ! -e "$CONF" && test ! -L "$CONF" || exit 97
 """)
     (tools / "apt-get").chmod(0o700)
-    for kind in ("yard", "base"):
-        conf = fixture / "apt.conf.d/99force-ipv4"
-        retry_conf = fixture / "apt.conf.d/99subyard-retries"
-        conf.unlink(missing_ok=True)
-        retry_conf.unlink(missing_ok=True)
-        trace = fixture / "guest-trace"
-        trace.unlink(missing_ok=True)
-        if kind == "yard":
-            script = (root / "scripts/04-provision-subyard.sh").read_text()
-            script = script.split("cat <<'EOS'\n", 1)[1].split("\ngit lfs install", 1)[0]
-        else:
-            script = (root / "scripts/e2e-lab/base.sh").read_text()
-            script = script.split("# The runtime executes this file", 1)[0] + "\nbase_update_distro\n"
-        script = script.replace("/etc/apt/apt.conf.d", str(fixture / "apt.conf.d"))
-        result = subprocess.run(["bash", "-euc", script], capture_output=True, text=True,
-                                env=dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
-                                         CONF=str(conf), RETRY_CONF=str(retry_conf), TRACE=str(trace)))
-        assert result.returncode == 0, (kind, result.stderr)
-        assert len(trace.read_text().splitlines()) == (3 if kind == "yard" else 2)
-        assert conf.stat().st_mode & 0o777 == 0o644, oct(conf.stat().st_mode)
-        assert conf.read_text() == 'Acquire::ForceIPv4 "true";\n'
+    conf = fixture / "apt.conf.d/99force-ipv4"
+    retry_conf = fixture / "apt.conf.d/99subyard-retries"
+    trace = fixture / "guest-trace"
+    legacy = b'Acquire::ForceIPv4 "true";\n'
+    yard = (root / "scripts/04-provision-subyard.sh").read_text()
+    yard = yard.split("cat <<'EOS'\n", 1)[1].split("\ngit lfs install", 1)[0]
+    base = (root / "scripts/e2e-lab/base.sh").read_text()
+    base = base.split("# The runtime executes this file", 1)[0] + "\nbase_update_distro\n"
+
+    def run_guest(script, shell="bash"):
+        script = script.replace("/etc/apt/apt.conf.d", str(conf.parent))
+        return subprocess.run([shell, "-euc", script], check=True, capture_output=True, text=True,
+                              env=dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}",
+                                       CONF=str(conf), RETRY_CONF=str(retry_conf), TRACE=str(trace)))
+
+    conf.write_bytes(legacy)
+    for script, count in ((yard, 3), (yard, 3), (base, 2)):
+        trace.write_text("")
+        run_guest(script)
+        assert len(trace.read_text().splitlines()) == count
+        assert not conf.exists() and not conf.is_symlink(), conf
         assert retry_conf.read_text() == 'Acquire::Retries "5";\n'
         assert retry_conf.stat().st_mode & 0o777 == 0o644, oct(retry_conf.stat().st_mode)
+
+    refresh = (root / "scripts/refresh-installed-guest-runtime.sh").read_text()
+    refresh = refresh.split("refresh_facts begin\n", 1)[1].split("-- sh -eu -c '\n", 1)[1].split("\n'\n", 1)[0]
+    for snippet, shell in ((yard.split("# Apt retries", 1)[0], "bash"), (refresh, "sh")):
+        conf.write_bytes(legacy)
+        run_guest(snippet, shell)
+        run_guest(snippet, shell)
+        assert not conf.exists()
+        for foreign in (b'Acquire::ForceIPv4 "false";\n', legacy + b"\n", legacy.rstrip(b"\n")):
+            conf.write_bytes(foreign)
+            run_guest(snippet, shell)
+            assert conf.read_bytes() == foreign
+        conf.unlink()
+        target = fixture / "operator-apt.conf"
+        target.write_bytes(legacy)
+        conf.symlink_to(target)
+        run_guest(snippet, shell)
+        assert conf.is_symlink() and conf.readlink() == target and target.read_bytes() == legacy
+        conf.unlink()
 print("ok: runner, yard and base-image apt policy enables bounded retries before package operations")
+
+# Run the exact guest probe with systemd-resolved-style fixtures and loopback mirrors.
+source = (root / "internal/adapters/testvmsruntime/images.go").read_text()
+probe = source.split("func (rt *Runtime) builderAPTNetworkEvidence", 1)[1]
+probe = probe.split("const script = `", 1)[1].split("`", 1)[0]
+requests = []
+release = Event()
+
+
+class Mirror(BaseHTTPRequestHandler):
+    def do_HEAD(self):
+        requests.append(self.path)
+        if self.path == "/slow":
+            release.wait(5)
+        else:
+            self.send_response(503)
+            self.end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
+with tempfile.TemporaryDirectory(prefix="subyard-apt-probe-") as directory, \
+        ThreadingHTTPServer(("127.0.0.1", 0), Mirror) as mirror, \
+        ThreadingHTTPServer(("127.0.0.1", 0), Mirror) as stalled:
+    fixture = Path(directory)
+    stub = fixture / "stub-resolv.conf"
+    stub.write_text("# Managed by systemd-resolved for local clients.\n" * 22 +
+                    "nameserver 127.0.0.53\noptions edns0 trust-ad\n")
+    upstream = fixture / "upstream-resolv.conf"
+    upstream.write_text("# Upstream DNS servers.\nnameserver 192.0.2.53\nnameserver 2001:db8::53\n")
+    probe = probe.replace('"/etc/resolv.conf"', repr(str(stub)))
+    probe = probe.replace('"/run/systemd/resolve/resolv.conf"', repr(str(upstream)))
+    (fixture / "ip").write_text('#!/bin/sh\nprintf "default %s fixture route\\n" "$1"\n')
+    (fixture / "apt-get").write_text(
+        '#!/bin/sh\n[ "$*" = "--print-uris update" ] || exit 99\nprintf "%s\\n" "$APT_MIRRORS"\n')
+    for tool in ("ip", "apt-get"):
+        (fixture / tool).chmod(0o700)
+    invalid = "x" * 64 + ".example"
+    urls = (f"http://127.0.0.1:{mirror.server_port}/InRelease",
+            f"http://127.0.0.1:{mirror.server_port}/Packages",
+            f"http://127.0.0.1:{stalled.server_port}/slow",
+            f"http://{invalid}/index")
+    peers = [Thread(target=server.serve_forever) for server in (mirror, stalled)]
+    for peer in peers:
+        peer.start()
+    try:
+        result = subprocess.run(
+            ["timeout", "--kill-after=1", "7", sys.executable, "-u", "-c", probe],
+            env=dict(os.environ, PATH=f"{fixture}:{os.environ['PATH']}",
+                     APT_MIRRORS="\n".join(f"'{url}' index 0" for url in urls)),
+            capture_output=True, text=True, timeout=9, check=True)
+    finally:
+        release.set()
+        for server in (mirror, stalled):
+            server.shutdown()
+        for peer in peers:
+            peer.join()
+    assert sorted(requests) == ["/InRelease", "/slow"], requests
+    expected = ("Default routes (IPv4): default -4 fixture route",
+                "Default routes (IPv6): default -6 fixture route", "nameserver 127.0.0.53",
+                "nameserver 192.0.2.53", "nameserver 2001:db8::53", "Configured APT mirrors: 3",
+                f"http://127.0.0.1:{mirror.server_port} resolved: 127.0.0.1",
+                f"http://127.0.0.1:{mirror.server_port} HTTP probe: 503",
+                f"http://127.0.0.1:{stalled.server_port} HTTP probe: TimeoutError")
+    for detail in expected:
+        assert detail in result.stdout.splitlines(), (detail, result.stdout)
+    assert any(line.startswith(f"http://{invalid}:80 HTTP probe: Unicode")
+               for line in result.stdout.splitlines()), result.stdout
+print("ok: builder network probe reads late stub and upstream resolvers and bounds a stalled mirror")
 PY

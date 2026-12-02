@@ -40,6 +40,11 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	var validationFault string
 	var guestLogAttempts int
 	var rebootPolls int
+	const aptNetworkFixture = "Default routes (IPv4): default via 192.0.2.1\n" +
+		"Default routes (IPv6): (none reported)\nDNS resolver (/etc/resolv.conf):\n" +
+		"nameserver 192.0.2.53\nConfigured APT mirrors: 1\n" +
+		"http://mirror.example:80 resolved: 192.0.2.10\nhttp://mirror.example:80 HTTP probe: 503\n"
+	var aptNetworkProbes int
 	var metadataAttached bool
 	var builderMetadata string
 	var owner, buildKey string
@@ -195,6 +200,13 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			deletedImages = append(deletedImages, args[2])
 			delete(images, args[2])
 		case strings.HasPrefix(command, "exec e2e-base-1 "):
+			if strings.Contains(command, "Configured APT mirrors:") {
+				aptNetworkProbes++
+				if validationFault != "toolchain-reset" {
+					t.Error("APT network diagnostics ran without a toolchain failure")
+				}
+				return []byte(aptNetworkFixture + strings.Repeat("x", 4096) + "beyond-limit"), nil, nil
+			}
 			if strings.Contains(command, "journalctl -b -1") {
 				guestLogAttempts++
 				if validationFault == "toolchain-reset" && guestLogAttempts == 1 {
@@ -473,8 +485,14 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 						t.Fatalf("original toolchain failure missing from readiness: %+v, %v", readiness, err)
 					}
 					output := diagnostics["builder_toolchain_output"]
-					if guestLogAttempts != 2 || rebootPolls != 3 || len(output) > 64<<10 || !strings.HasSuffix(output, "apt unpacking package\n\nvsock reset") {
+					if guestLogAttempts != 2 || rebootPolls != 3 || len(output) > 64<<10 ||
+						!strings.Contains(output, "apt unpacking package\n\nvsock reset\n\n"+aptNetworkFixture) {
 						t.Fatalf("missing bounded install evidence after %d log attempts and %d agent probes (%d output bytes)", guestLogAttempts, rebootPolls, len(output))
+					}
+					_, network, _ := strings.Cut(output, aptNetworkFixture)
+					if aptNetworkProbes != 1 || len(aptNetworkFixture)+len(network) != 3072 ||
+						strings.Contains(network, "beyond-limit") {
+						t.Fatalf("APT network evidence was not captured once and bounded (%d probes, %d bytes)", aptNetworkProbes, len(aptNetworkFixture)+len(network))
 					}
 				}
 			}
