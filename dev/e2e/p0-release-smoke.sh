@@ -19,6 +19,8 @@ RETIRED_REGISTRY="$STATE_ROOT/retired-release-transition.json"
 RETIRED_DECLARATION="$STATE_ROOT/retired-release-rollback.json"
 INSTALLER="$STATE_ROOT/subyard-install-baseline.sh"
 SMOKE_PROJECT=ReleaseSmoke
+# An older unreferenced publication with the installer's identity and shape.
+PLANTED_RELEASE=0.0.1-000000000000
 SMOKE_SOURCE="$OPERATOR_HOME/$SMOKE_PROJECT"
 
 verify_smoke_state() {
@@ -96,7 +98,7 @@ history_verdict() {
 # predecessor rolls back to it and forward again without rewriting history.
 verify_retired_prefix_rollback() {
   local retired_target verdict
-  operator_env env YARD_RELEASE_BASE_URL="file://$RETIRED_RELEASE_ROOT" \
+  retention_checked operator_env env YARD_RELEASE_BASE_URL="file://$RETIRED_RELEASE_ROOT" \
     "$OPERATOR_HOME/.local/bin/yard" update --version "$RETIRED_VERSION" --yes
   retired_target="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
   assert_runtime_links "$retired_target" "$CANDIDATE_RELEASE_TARGET"
@@ -104,17 +106,17 @@ verify_retired_prefix_rollback() {
   verdict="$(history_verdict "$CANDIDATE_RELEASE_TARGET")"
   jq -e '.admitted and .kind == "equivalent" and .registry == "differs" and .declaredPredecessor and (.successor | not)' \
     <<<"$verdict" >/dev/null || die "release smoke retired-prefix verdict is not a declared predecessor: $verdict"
-  operator_yard update --rollback --yes
+  retention_checked operator_yard update --rollback --yes
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$retired_target"
   verify_smoke_state "$CANDIDATE_VERSION"
   verdict="$(history_verdict "$retired_target")"
   jq -e '.admitted and .kind == "equivalent" and .successor and .declaredSuccessor' \
     <<<"$verdict" >/dev/null || die "release smoke candidate does not admit its retired successor: $verdict"
-  operator_env env YARD_RELEASE_BASE_URL="file://$RETIRED_RELEASE_ROOT" \
+  retention_checked operator_env env YARD_RELEASE_BASE_URL="file://$RETIRED_RELEASE_ROOT" \
     "$OPERATOR_HOME/.local/bin/yard" update --version "$RETIRED_VERSION" --yes
   assert_runtime_links "$retired_target" "$CANDIDATE_RELEASE_TARGET"
   verify_smoke_state "$RETIRED_VERSION"
-  operator_yard update --rollback --yes
+  retention_checked operator_yard update --rollback --yes
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$retired_target"
   verify_smoke_state "$CANDIDATE_VERSION"
   ok 'retired-prefix release rolled back to its declared predecessor and forward again'
@@ -140,6 +142,29 @@ verify_predecessor_rollback_refusal() {
     && cmp -s "$state.before.sha256" "$state.after.sha256" \
     || die 'refused predecessor rollback changed protected history or runtime links'
   ok 'incompatible published predecessor rollback refused without mutation'
+}
+
+# Run one candidate update or rollback whose ready outcome finished release retention.
+retention_checked() {
+  local log status=0
+  RETENTION_UPDATES=$((RETENTION_UPDATES + 1))
+  log="$STATE_ROOT/$MODE-update-$RETENTION_UPDATES.log"
+  "$@" > "$log" 2>&1 || status=$?
+  cat "$log"
+  [ "$status" = 0 ] || die "release smoke update failed; see $log"
+  ! grep -qF 'release retention is pending' "$log" || die "release smoke update left release retention pending; see $log"
+}
+RETENTION_UPDATES=0
+
+plant_older_release() {
+  local release="$OPERATOR_HOME/.subyard/runtime/releases/$PLANTED_RELEASE"
+  operator_env install -d -m 0700 "$release"
+  operator_env bash -c 'printf "%s\n" "$2" > "$1"' _ "$release/runtime-files.sha256" "$MARKER"
+}
+
+assert_planted_release_retired() {
+  ! operator_env test -e "$OPERATOR_HOME/.subyard/runtime/releases/$PLANTED_RELEASE" \
+    || die "release smoke kept the unreferenced older release $PLANTED_RELEASE"
 }
 
 prepare_smoke() {
@@ -196,11 +221,15 @@ prepare_smoke() {
   operator_yard shell "$SMOKE_PROJECT" --yes -- sh -c 'printf "guest-change\n" >> retained.txt'
   verify_smoke_state "$OLD_VERSION"
 
+  plant_older_release
+
   info 'upgrading through the published updater'
   # The anchor already owns a compact checkpoint. Its reader/projection is
   # preserved; publication-cut contracts remain in the host-free reader tests.
-  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
+  retention_checked operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
     "$OPERATOR_HOME/.local/bin/yard" update --version "$CANDIDATE_VERSION" --yes
+  assert_planted_release_retired
+  ok 'the first candidate update retired the unreferenced older release'
   CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
   write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
@@ -239,19 +268,19 @@ finish_smoke() {
   verify_predecessor_rollback_refusal
   # Establish current=A/previous=B using only verified public update operations.
   # This leaves the exact candidate active for its compatible rollback cycle.
-  operator_env env YARD_RELEASE_BASE_URL="file://$COMPATIBLE_RELEASE_ROOT" \
+  retention_checked operator_env env YARD_RELEASE_BASE_URL="file://$COMPATIBLE_RELEASE_ROOT" \
     "$OPERATOR_HOME/.local/bin/yard" update --version "$COMPATIBLE_VERSION" --yes
   compatible_target="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
   assert_runtime_links "$compatible_target" "$CANDIDATE_RELEASE_TARGET"
   verify_smoke_state "$COMPATIBLE_VERSION"
-  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
+  retention_checked operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
     "$OPERATOR_HOME/.local/bin/yard" update --version "$CANDIDATE_VERSION" --yes
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$compatible_target"
   verify_smoke_state "$CANDIDATE_VERSION"
-  operator_yard update --rollback --yes
+  retention_checked operator_yard update --rollback --yes
   assert_runtime_links "$compatible_target" "$CANDIDATE_RELEASE_TARGET"
   verify_smoke_state "$COMPATIBLE_VERSION"
-  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
+  retention_checked operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
     "$OPERATOR_HOME/.local/bin/yard" update --version "$CANDIDATE_VERSION" --yes
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$compatible_target"
   verify_smoke_state "$CANDIDATE_VERSION"
@@ -265,21 +294,14 @@ finish_smoke() {
   ok 'release smoke upgrade, reboot, data preservation, rollback refusal, compatible and retired-prefix rollback cycles and teardown passed'
 }
 
-# After the update and rollback cycles, no retirement is left unfinished and the
-# older published predecessor is retired unless a protected record names it.
+# After the update and rollback cycles, no retirement is left unfinished.
 verify_release_retention() {
-  local runtime="$OPERATOR_HOME/.subyard/runtime" config="$OPERATOR_HOME/.config/subyard"
-  local releases predecessor="${OLD_RELEASE_TARGET#releases/}"
-  releases="$(operator_env find "$runtime/releases" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)"
+  local releases
+  releases="$(operator_env find "$OPERATOR_HOME/.subyard/runtime/releases" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)"
   info "published releases: $(tr '\n' ' ' <<<"$releases")"
   ! grep -q '^\.retired-' <<<"$releases" || die 'release smoke left an unfinished release retirement'
-  if grep -Fxq -- "$predecessor" <<<"$releases"; then
-    operator_env grep -rqsF -- "$predecessor" "$config/release-transition" "$config/release-transition-replaced-journals" \
-      || die "release smoke kept the unreferenced predecessor release $predecessor"
-    ok 'the published predecessor release stays while protected records name it'
-  else
-    ok 'the unreferenced published predecessor release was retired'
-  fi
+  assert_planted_release_retired
+  ok 'release retention finished after every update and rollback'
 }
 
 for command in sudo systemctl timeout cmp curl go incus ip jq rg sha256sum; do
