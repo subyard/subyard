@@ -189,6 +189,37 @@ printf '%s\n' "$(printf '%s' openclaw-e2e-synthetic-denylist-token | sha256sum |
   > "$SUBYARD_CONFIG_HOME/overrides/host/prod-fingerprints"
 chmod 0600 "$SUBYARD_CONFIG_HOME/overrides/host/prod-fingerprints"
 
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  seed=local:subyard-e2e-debian-13-minimal-container
+  incus image info "$seed" --project default >/dev/null || die 'seeded image is unavailable'
+  # Skip the instance-type catalog download when restarting the leased daemon.
+  sudo -n install -d -m 0755 /etc/systemd/system/incus.service.d
+  printf '%s\n' '[Service]' 'Environment=INCUS_SKIP_INSTANCE_TYPES=true' |
+    sudo -n install -m 0644 /dev/stdin /etc/systemd/system/incus.service.d/openclaw-fixture.conf
+  sudo -n systemctl daemon-reload
+  sudo -n systemctl restart incus.service
+  if incus admin waitready --timeout 120; then
+    :
+  else
+    wait_status=$?
+    {
+      printf 'Incus readiness failed (exit %s) after the fixture restart\n' "$wait_status"
+      id -nG || true
+      stat -c '%n %F %a %U:%G' /var/lib/incus/unix.socket || true
+      if command -v getfacl >/dev/null 2>&1; then
+        getfacl -p /var/lib/incus/unix.socket || true
+      fi
+      systemctl show incus.service -p ActiveState -p SubState -p Result -p MainPID || true
+      sudo -n journalctl -u incus.service -n 40 --no-pager || true
+    } >&2
+    exit "$wait_status"
+  fi
+  incus_pid="$(systemctl show incus.service --property=MainPID --value)"
+  [[ "$incus_pid" =~ ^[1-9][0-9]*$ ]] \
+    && sudo -n cat "/proc/$incus_pid/environ" | tr '\0' '\n' | grep -Fx 'INCUS_SKIP_INSTANCE_TYPES=true' >/dev/null \
+    || die 'running Incus daemon has not disabled instance-type downloads'
+fi
+
 # shellcheck source=tests/helpers/release-candidate.sh
 . "$ROOT/tests/helpers/release-candidate.sh"
 if [ -e "$ROOT/.subyard-acceptance/candidate.json" ] || [ -L "$ROOT/.subyard-acceptance/candidate.json" ]; then
@@ -234,13 +265,30 @@ HOST_BASE=$STATE/host
 RESTRICTED_DISK_PATHS=$STATE/host
 FORWARD_SSH_AGENT=0
 EOF
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "$seed" "$seed" >>"$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
+fi
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
 
 printf 'openclaw_e2e_stage=init-first\n'
-yard init --yes
-printf 'openclaw_e2e_stage=init-repeat\n'
 instance="yard-$YARD_NAME"
 project="subyard-$YARD_NAME"
+init_rc=0
+yard init --yes || init_rc=$?
+if [ "$init_rc" != 0 ]; then
+  # Ordinary init owns the project. Expose the seed only to its empty image namespace.
+  [ "${SUBYARD_E2E_TYPE:-}" = system-container ] \
+    && [ "$(incus project get "$project" user.subyard.installation)" = 1 ] \
+    && [ "$(incus project get "$project" user.subyard.operator_uid)" = "$(id -u)" ] \
+    && [ "$(incus project get "$project" user.subyard.data_home)" = "$SUBYARD_HOME" ] \
+    && [ "$(incus project get "$project" user.subyard.config_home)" = "$SUBYARD_CONFIG_HOME" ] \
+    && [ "$(incus project get "$project" features.images)" = true ] \
+    && instances="$(incus list --project "$project" --format=csv -c n)" && [ -z "$instances" ] \
+    || exit "$init_rc"
+  incus project set "$project" features.images=false
+  yard init --yes
+fi
+printf 'openclaw_e2e_stage=init-repeat\n'
 # shellcheck source=dev/e2e/lib-repeat-init-signature.sh
 . "$ROOT/dev/e2e/lib-repeat-init-signature.sh"
 definition="$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
