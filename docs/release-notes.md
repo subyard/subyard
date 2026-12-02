@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Yard provisioning
+
+- New yards leave `yq` installation up to you. Existing yards keep their installed copy.
+
 ### Telemetry
 
 - Producers sanitize records before taking the data-directory lock, so the
