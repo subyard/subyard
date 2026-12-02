@@ -22,15 +22,29 @@ require_unclaimed_key_units() {
   done
 }
 initialize_yard() {
+  local init_rc=0 instances
   if [ "$initialized" = 0 ]; then
     [ "$(incus project get "$PROJECT" user.subyard.git-fetch-fixture)" = "$STATE" ] \
       || die 'UID probe project ownership changed'
-    # Retire the empty probe; ordinary init must create its own installation.
+    # Retire the empty probe so ordinary init creates its own installation.
     incus project delete "$PROJECT" || return "$?"
     claimed=0
   fi
   init_attempted=1
-  yard init --yes || return "$?"
+  yard init --yes || init_rc=$?
+  if [ "$init_rc" != 0 ]; then
+    # Retry with the shared seed only after init created its own empty project.
+    [ "$initialized" = 0 ] && [ "${SUBYARD_E2E_TYPE:-}" = system-container ] \
+      && [ "$(incus project get "$PROJECT" user.subyard.installation)" = 1 ] \
+      && [ "$(incus project get "$PROJECT" user.subyard.operator_uid)" = "$(id -u)" ] \
+      && [ "$(incus project get "$PROJECT" user.subyard.data_home)" = "$SUBYARD_HOME" ] \
+      && [ "$(incus project get "$PROJECT" user.subyard.config_home)" = "$SUBYARD_CONFIG_HOME" ] \
+      && [ "$(incus project get "$PROJECT" features.images)" = true ] \
+      && instances="$(incus list --project "$PROJECT" --format=csv -c n)" && [ -z "$instances" ] \
+      || return "$init_rc"
+    incus project set "$PROJECT" features.images=false || return "$?"
+    yard init --yes || return "$?"
+  fi
   initialized=1
   incus project set "$PROJECT" user.subyard.git-fetch-fixture "$STATE" || return "$?"
   claimed=1
@@ -126,9 +140,26 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
+image=images:debian/13/cloud
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  cloud_alias=subyard-e2e-debian-13-cloud-container
+  image=local:$cloud_alias
+  # The shared platform preparation also checks its image cache.
+  export P0_REAL_INCUS_CONTAINER_CACHE_ALIAS="$cloud_alias" P0_REAL_INCUS_CONTAINER_IMAGE="$image"
+  # Skip the daemon's instance-type catalog download from the image server.
+  sudo -n install -d -m 0755 /etc/systemd/system/incus.service.d
+  printf '%s\n' '[Service]' 'Environment=INCUS_SKIP_INSTANCE_TYPES=true' |
+    sudo -n install -m 0644 /dev/stdin /etc/systemd/system/incus.service.d/git-fetch-fixture.conf
+fi
 # Existing capacity and product platform preparation run before expensive init.
 bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight "$TOKEN"
 bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$TOKEN"
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  incus_pid="$(systemctl show incus.service --property=MainPID --value)"
+  [[ "$incus_pid" =~ ^[1-9][0-9]*$ ]] \
+    && sudo -n cat "/proc/$incus_pid/environ" | tr '\0' '\n' | grep -Fx 'INCUS_SKIP_INSTANCE_TYPES=true' >/dev/null \
+    || die 'running Incus daemon has not disabled instance-type downloads'
+fi
 # shellcheck source=tests/helpers/release-candidate.sh
 . "$ROOT/tests/helpers/release-candidate.sh"
 ENGINE="$(release_candidate_prepare "$ROOT")" || die 'verified transported candidate is required'
@@ -154,8 +185,8 @@ HOST_MOUNTS=
 HOST_LINKS=
 RESTRICTED_DISK_PATHS=$STATE/host
 FORWARD_SSH_AGENT=0
-BASE_IMAGE=images:debian/13/cloud
-BASE_IMAGE_FALLBACK=images:debian/13/cloud
+BASE_IMAGE=$image
+BASE_IMAGE_FALLBACK=$image
 EOF
 printf 'INCUS_PROJECT=%s\nYARD_INSTANCE_NAME=%s\nSSH_PORT=%s\n' "$PROJECT" "$INSTANCE" "$((35000 + $$ % 10000))" \
   > "$SUBYARD_CONFIG_HOME/yards/$NAME/config.env"
@@ -163,7 +194,7 @@ chmod 0600 "$SUBYARD_CONFIG_HOME/config.env" "$SUBYARD_CONFIG_HOME/yards/$NAME/c
 ! incus project show "$PROJECT" >/dev/null 2>&1 || die 'fixture project already exists'
 incus project create "$PROJECT" -c features.images=false -c "user.subyard.git-fetch-fixture=$STATE"
 claimed=1
-incus launch images:debian/13/cloud uid-probe --project "$PROJECT" --storage default \
+incus launch "$image" uid-probe --project "$PROJECT" --storage default \
   -c "user.subyard.git-fetch-fixture=$STATE" -c limits.memory=512MiB -c limits.cpu=1
 incus exec uid-probe --project "$PROJECT" -- sh -eu -c '
   command -v getent >/dev/null
