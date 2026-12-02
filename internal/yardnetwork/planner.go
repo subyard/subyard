@@ -314,14 +314,20 @@ func planBindings(p *Policy, s Snapshot) error {
 		reserved[b.Yard.Network][b.IPv4] = true
 	}
 	for _, y := range s.Yards {
-		if p.Isolation && !slices.Contains(p.Removing, y.Name) && y.ProjectConfig["features.networks"] == "true" {
+		removing := slices.Contains(p.Removing, y.Name)
+		if p.Isolation && !removing && y.ProjectConfig["features.networks"] == "true" {
 			return fmt.Errorf("yard %s must use the default project's managed bridge namespace", y.Name)
 		}
 		if b, ok := bindings[y.Name]; ok {
 			if b.Yard != y.Yard {
 				return fmt.Errorf("yard %s identity changed; reconcile its registration before changing isolation", y.Name)
 			}
-			if p.Isolation && !slices.Contains(p.Removing, y.Name) {
+			// Teardown retires the approved binding as a whole. Preserve it
+			// until removal completes, even after its live ingress is gone.
+			if removing {
+				continue
+			}
+			if p.Isolation {
 				prefix, err := bridgePrefix(s.Networks[y.Network])
 				if err != nil {
 					return fmt.Errorf("yard %s: %w", y.Name, err)

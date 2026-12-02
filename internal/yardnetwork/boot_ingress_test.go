@@ -4,12 +4,88 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/previewroute"
 	"github.com/Subyard/Subyard/internal/resource"
 )
+
+func TestRemovalRetiresDeletedVMIngressAndProtectsSurvivingIngress(t *testing.T) {
+	for _, scenario := range []string{"deleted VM", "surviving ingress changed"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			host := newMemoryHost()
+			service := memoryService(host)
+			target, survivor := &host.snapshot.Yards[0], &host.snapshot.Yards[1]
+			setPreview := func(yard *ObservedYard, port string) {
+				device := previewroute.Device("192.168.1.20", port, yard.IPv4)
+				yard.InstanceInfo.Type = domain.YardVM
+				yard.InstanceInfo.LocalDevices = map[string]map[string]string{previewroute.DeviceName: maps.Clone(device)}
+				yard.InstanceInfo.Devices = map[string]map[string]string{
+					previewroute.DeviceName: maps.Clone(device), "eth0": {"type": "nic", "ipv4.address": yard.IPv4},
+				}
+				yard.InstanceInfo.LocalConfig = map[string]string{previewroute.Key: "v2:192.168.1.20:" + port + ":" + yard.IPv4}
+			}
+			setPreview(target, "32222")
+			setPreview(survivor, "32223")
+			isolated := true
+			plan, err := service.Prepare(ctx, fixtureYards(host), Change{Isolation: &isolated})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := service.Apply(ctx, plan); err != nil {
+				t.Fatal(err)
+			}
+			approved := slices.Clone(host.stored.Policy.Bindings[1].ApprovedIngress)
+			if len(host.stored.Policy.Bindings[0].ApprovedIngress) != 1 || len(approved) != 1 {
+				t.Fatal("fixture did not apply both preview ingress approvals")
+			}
+			survivorRules := slices.Clone(survivor.ACL.Ingress)
+			removal, err := service.PrepareRemoval(ctx, target.Yard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = service.WithRemoval(ctx, removal, func() error {
+				target.InstanceFound, target.ProjectFound, target.ProfileFound = false, false, false
+				target.InstanceInfo.Status = "Stopped"
+				target.ProfileDevices = nil
+				if scenario == "surviving ingress changed" {
+					setPreview(survivor, "32224")
+				}
+				return nil
+			})
+			if target.InstanceFound {
+				t.Fatal("physical deletion was not reached")
+			}
+			bindings := host.stored.Policy.Bindings
+			if scenario == "surviving ingress changed" {
+				if !errors.Is(err, domain.ErrPlanStale) {
+					t.Fatalf("surviving ingress drift was accepted: %v", err)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("deleted VM ingress prevented cleanup: %v", err)
+				}
+				if len(bindings) != 2 || slices.ContainsFunc(bindings, func(binding Binding) bool {
+					return binding.Yard.Name == target.Name
+				}) || target.ACL.Exists || len(host.stored.Policy.Removing) != 0 {
+					t.Fatalf("deleted VM still has network policy: %+v", host.stored.Policy)
+				}
+			}
+			if survivor.InstanceInfo.Status != "Running" || !slices.Equal(survivor.ACL.Ingress, survivorRules) {
+				t.Fatal("teardown changed surviving yard power or ACL")
+			}
+			for _, binding := range bindings {
+				if binding.Yard == survivor.Yard && slices.Equal(binding.ApprovedIngress, approved) {
+					return
+				}
+			}
+			t.Fatal("teardown changed the surviving yard's approved ingress")
+		})
+	}
+}
 
 func TestBootUsesOnlyAppliedSelectedIngressApproval(t *testing.T) {
 	ctx := context.Background()
