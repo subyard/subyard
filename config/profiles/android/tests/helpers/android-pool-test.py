@@ -73,7 +73,8 @@ class ClientBridge(unittest.TestCase):
 
             def callback(command, **values):
                 callbacks.append(json.loads(values['input']))
-                self.assertEqual(values['timeout'], .5)
+                # Check the client budget, then let the real fixture helper finish.
+                self.assertEqual(values.pop('timeout'), .5)
                 return original_run([*command[:-1], str(ROOT / 'config/profiles/telemetry/broker-correlation.py')], **values)
 
             args = SimpleNamespace(device=None, api=36, variant=None, abi=None, wait=0)
@@ -86,7 +87,9 @@ class ClientBridge(unittest.TestCase):
                     patch.object(client.subprocess, 'run', side_effect=callback):
                 self.assertEqual(client.acquire(args, 'a' * 64), allocation)
                 self.assertEqual([body['phase'] for body in callbacks], ['request', 'held'])
-                intent = json.loads(next((data / 'sources/intents').glob('intent-*.json')).read_text())
+                intents = list((data / 'sources/intents').glob('intent-*.json'))
+                self.assertEqual(len(intents), 1, 'held registration must persist one intent')
+                intent = json.loads(intents[0].read_text())
                 self.assertEqual(intent['agent_run_id'], 'managed-native-run')
                 self.assertEqual(intent['request']['correlation_id'], owner['run'])
                 # The route lives in private operational storage outside the data directory.
@@ -2382,30 +2385,35 @@ print('exiting', flush=True)
         server = poolmod.Server(address, poolmod.Handler)
         server.pool = self.pool
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        marker = self.root / 'requester-ended'
-        payload = f'import pathlib,time; pathlib.Path({str(marker)!r}).touch(); time.sleep(30)'
+        # Wait for the heartbeat to terminate the child. The alarm only guards
+        # against a regression that fails to stop it.
+        command = [sys.executable, '-c', 'import signal; signal.alarm(30); signal.pause()']
+        identity = 'original'
+        child = None
         renewals = []
         original = self.pool.allocation
         original_spawn = subprocess.Popen
-        def delayed_spawn(*args, **kwargs):
-            # Initial provisioning may legitimately renew before the requester changes.
-            renewals.clear()
-            command = original_spawn(*args, **kwargs)
-            time.sleep(1.2)
-            return command
+        def spawn(argv, **kwargs):
+            nonlocal identity, child
+            process = original_spawn(argv, **kwargs)
+            if argv == command:
+                # Initial provisioning may legitimately renew before the requester changes.
+                renewals.clear()
+                identity = 'reused'
+                child = process
+            return process
         def allocation(token, renew=False):
             if renew:
                 renewals.append(token)
             return original(token, renew)
         try:
-            with patch.object(client, 'CONTROL', address), patch.object(client, 'HEARTBEAT', 0.01), \
-                 patch.object(client, 'requester_identity', side_effect=lambda pid: 'reused' if marker.exists() else 'original'), \
-                 patch.object(client.subprocess, 'Popen', side_effect=delayed_spawn), \
+            with patch.object(client, 'CONTROL', address), patch.object(client, 'HEARTBEAT', 0), \
+                 patch.object(client, 'requester_identity', side_effect=lambda pid: identity), \
+                 patch.object(client.subprocess, 'Popen', side_effect=spawn), \
                  patch.object(self.pool, 'allocation', side_effect=allocation):
-                started = time.monotonic()
                 with self.assertRaisesRegex(client.Error, 'renewal failed'):
-                    client.main(['run', '--', sys.executable, '-c', payload])
-                self.assertLess(time.monotonic() - started, 5)
+                    client.main(['run', '--', *command])
+            self.assertEqual(child.returncode, -signal.SIGTERM)
             self.assertEqual(renewals, [])
             self.assertFalse(self.runtime.running)
         finally:
