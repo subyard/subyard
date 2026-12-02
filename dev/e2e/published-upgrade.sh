@@ -501,6 +501,7 @@ verify_symlinked_instruction_file() { # <rollback command...>
       || die 'init refused the symlinked instruction file without its path and step'
   else
     { grep -Fq "$link is not a readable regular file" <<<"$output" && grep -Fq "$step" <<<"$output"; } \
+      || { grep -Fq "unowned selected artifact at \"$link\"" <<<"$output" && grep -Fq "$preserve" <<<"$output"; } \
       || grep -Fq 'the retained release cannot provide a safe rollback plan' <<<"$output" \
       || die 'rollback refused the symlink without a diagnosis'
     for want in 'Paths: /etc/claude-code/CLAUDE.md, ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md' \
