@@ -72,7 +72,7 @@ func (runtime Runtime) preparePreview(ctx context.Context) ([]byte, error) {
 	if err := runtime.preparePreviewRoute(ctx, host); err != nil {
 		return nil, err
 	}
-	if err := runtime.NetworkPolicy.Ensure(ctx, runtime.networkPolicyYard()); err != nil {
+	if err := runtime.ensureNetworkPolicy(ctx); err != nil {
 		return nil, fmt.Errorf("reconcile static preview network ingress: %w", err)
 	}
 	return endpoint, nil

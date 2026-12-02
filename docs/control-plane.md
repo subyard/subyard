@@ -1084,7 +1084,9 @@ Intentionally stopped yards retain their deferred policy marker and verify the a
 filesystem when running.
 Initial observation failures also retain these reasons; repairable drift stays a state.
 
-Starts wait for the guest agent, up to ten minutes for a VM. A guest reboot that Incus
+Starts wait for the guest agent, up to ten minutes for a VM. Initialization and
+installed guest runtime refresh also wait after a network-policy restart before
+running guest commands. A guest reboot that Incus
 serves with a new QEMU process passes through STOPPED for about two seconds; an instance
 that stays STOPPED for 30 seconds is not booting, so the wait ends at once with that
 cause. The first in-guest reboot of a new VM always needs such a restart (Incus marks
