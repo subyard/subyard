@@ -75,7 +75,8 @@ on the network or on new upstream commits. The profile declares `init_refresh`, 
   Apply restores a missing link when its source entry survives. It moves a stale link aside
   and checks it again before removing it; anything else found there is moved back, or kept beside the path with a
   warning when it cannot be moved back, such as when the path was re-created.
-- After rollback to a release without agent linking, existing agent links keep working, and the next upgrade restores cleanup of stale links.
+- After rollback to a release without agent linking, existing agent links keep working, and the
+  next upgrade restores cleanup of stale links.
 - Other concurrent edits by the same user during a run are not guarded.
 
 Out of scope:
