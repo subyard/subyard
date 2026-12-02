@@ -253,7 +253,7 @@ or durably publishes a new goal/plan/grant. Its ordered work includes:
 3. Durable activation intent and compare-and-swap of `previous/current` links.
 4. Stable-order activation reconciliation against the target release.
 5. Reobservation of ledger, links and resource generations before publishing `ready`.
-6. Separate bounded recovery cleanup.
+6. Separate bounded recovery cleanup and retirement of unreferenced runtime releases.
 
 The journal's phase/checkpoint optimizes resume; intent, evidence and observed facts determine
 correctness. Unknown adapter results require reobservation. A cleanup error after a verified fixed

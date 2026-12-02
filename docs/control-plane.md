@@ -1573,6 +1573,18 @@ leave evidence intact and add `recovery cleanup is pending` to the ready outcome
 capture retains live evidence and reports pending cleanup even when a completed journal is replaced.
 There is no age-based deletion or background cleanup daemon.
 
+The same cleanup retires runtime releases under `releases/`. It keeps `current`, `previous` and
+every release whose ID occurs in any protected record under `release-transition` or
+`release-transition-replaced-journals`, whatever the record's state. A completed forward journal
+still names the release its update replaced in `previous`, so that release stays until the next
+update. Candidates are only operator-owned `<version>-<12 hex>` directories with an installer
+manifest; staging entries, links and other names stay. Retirement renames a release to
+`releases/.retired-<id>` and then removes it; the next converged `yard update` or `yard migrate`
+finishes an interrupted removal. Changed links, an unexpected or unreadable protected entry, or
+exceeded bounds keep every release and add `release retention is pending` to the ready outcome.
+The first update to a release with retention also retires releases installed before it. A
+rollback target without retention ignores `.retired-` entries; a later update removes them.
+
 The release-transition journal is authoritative recovery state, not an operator transcript. A
 separate structured update history under `$SUBYARD_HOME/logs/updates` records each committed
 activation or rollback attempt, direct preparation failure, and declined confirmation with a unique

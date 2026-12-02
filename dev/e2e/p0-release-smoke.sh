@@ -256,12 +256,35 @@ finish_smoke() {
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$compatible_target"
   verify_smoke_state "$CANDIDATE_VERSION"
   verify_retired_prefix_rollback
+  verify_release_retention
   operator_yard remove "$SMOKE_PROJECT" --yes
   operator_yard teardown --yes
   ! incus project show "$PROJECT" >/dev/null 2>&1 || die 'release smoke teardown left its project'
   [ "$(operator_yard version)" = "yard $CANDIDATE_VERSION" ] \
     || die 'last-yard teardown removed the installed runtime'
   ok 'release smoke upgrade, reboot, data preservation, rollback refusal, compatible and retired-prefix rollback cycles and teardown passed'
+}
+
+# After the update and rollback cycles, every published release other than the
+# runtime links is still named by a protected release-transition record.
+verify_release_retention() {
+  local runtime="$OPERATOR_HOME/.subyard/runtime" config="$OPERATOR_HOME/.config/subyard"
+  local current previous release releases
+  current="$(operator_env readlink "$runtime/current")"
+  previous="$(operator_env readlink "$runtime/previous")"
+  releases="$(operator_env find "$runtime/releases" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)"
+  info "published releases: $(tr '\n' ' ' <<<"$releases")"
+  while IFS= read -r release; do
+    case "$release" in
+      .retired-*) die "release smoke left an unfinished release retirement: $release" ;;
+      [0-9]*) ;;
+      *) continue ;;
+    esac
+    if [ "releases/$release" = "$current" ] || [ "releases/$release" = "$previous" ]; then continue; fi
+    operator_env grep -rqsF -- "$release" "$config/release-transition" "$config/release-transition-replaced-journals" \
+      || die "release smoke kept unreferenced release $release"
+  done <<<"$releases"
+  ok 'runtime releases keep only the links and protected references'
 }
 
 for command in sudo systemctl timeout cmp curl go incus ip jq rg sha256sum; do
