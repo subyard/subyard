@@ -23,8 +23,23 @@
   shows its reason and next step. The refusal also includes any declared agent cleanup paths
   and recovery instructions.
 
+### Runtime release retention
+
+- After a verified update, Subyard retires unreferenced older releases under `runtime/releases`.
+  It keeps the current and previous releases and any named by transition or recovery records.
+  In steady state, this leaves the current, previous and up to two older releases.
+- The first update with retention also retires eligible releases installed before it.
+  An older release staged with `--publish-only` is retired if an update or migration converges
+  before the staged release is used.
+- Pending cleanup adds a readiness warning with its cause. The next `yard update` retries
+  cleanup and finishes interrupted removals.
+
 ### Test VMs
 
+- The broker offers `system-container` leases for one or two unprivileged Incus containers
+  from a pinned base. Release fences access and removes the containers.
+- VM base rebuilds wait for the guest agent after a staging reboot. Failed builds capture
+  guest logs and Incus events for operators, and successful builder stops report their duration.
 - Rebuilt bases drop the APT IPv4 override and use the guest's default route. Toolchain failures
   record bounded route, DNS, and mirror diagnostics before the builder is removed.
 - Yard provisioning and updates remove the exact legacy Subyard setting at
@@ -49,6 +64,45 @@
   branch is fast-forwarded, and newly added skills are linked. A clone with local changes,
   another branch or diverged commits, or a source that cannot be reached, is left as is with a
   warning, and init completes. The dotfiles install does not run again after an update.
+- The `user-skills` profile links each skill source's `agents/*.md` into `~/.claude/agents`
+  where the destination is free. Linking and cleanup skip harness directories reached through
+  a symlink. Links older releases created in those directories stay until removed by hand.
+
+### Yard lifecycle and networking
+
+- Yard initialization and runtime refresh wait for the VM guest agent after a network-policy
+  restart before running guest commands. Teardown keeps the yard's approved network binding
+  reserved until it retires the binding, even after live ingress is gone.
+- Core operation plans for network binding, project hooks and init identity check the state
+  each step depends on, reducing invalidations from unrelated changes.
+- Repairs in the Git fetch, GitHub and Orca profiles check the state each step depends on.
+- Nested yard creation inside an unprivileged host uses a regular file for the Docker AppArmor
+  mask. Teardown that removes yard data deletes the managed mask file once no yard uses it.
+- `yard init` summarizes long paths and settings in operation plans so they fit the plan's text
+  limits.
+- When an active SSH or VS Code session blocks a stop, the refusal includes connection and
+  process diagnostics.
+
+### Preview
+
+- The preview server handles requests concurrently, so a slow request can run while other
+  requests are served.
+
+### Android
+
+- Provisioning accepts Google Android SDK licenses offline. Toolchain errors name the failed
+  step, such as `install platform-tools` or `licenses`.
+- The ADB relay works with long `TMPDIR` paths.
+
+### Agent bridge
+
+- Bridge `start --compact-window TOKENS` sets the automatic compaction threshold for Claude Code
+  and Codex workers and keeps it when resuming the session.
+
+### Release security
+
+- Release assets carry GitHub [build provenance attestations](reference/release-publication.md#build-provenance).
+  The [security policy](../SECURITY.md) explains how to report vulnerabilities privately.
 
 ### Yard RPC
 
@@ -67,6 +121,8 @@
 - Capabilities in `vocabulary.json` always carry `deprecated`: `null` or the deprecating revision.
   It replaces the former optional `deprecated` object with a `since` member, which no capability
   used; vocabulary readers that parsed that object read the revision number instead.
+- Oversized responses return `query_too_large` and the session stays open. Oversized events
+  leave a sequence gap and the session stays open.
 
 ### Veranda
 
@@ -76,11 +132,17 @@
 
 ### Rollback to 0.33.0
 
+- A rollback to a release without retention leaves any `.retired-*` entries in
+  `runtime/releases` until the next update to a release with retention.
 - `~/.config/herdr-grouped-spaces/groups.json` stays valid but stops updating; delete it in the
   yard if you do not want stale groups.
 - `yard init` stops updating user skill and dotfiles clones; run `git pull` in them yourself.
-- Codex packages in `/opt/subyard/codex/releases` remain valid; no retry-specific cleanup is
-  needed. Run `yard init` after rollback to reconcile them. Preserve user authorization.
+- Existing Claude Code agent links in `~/.claude/agents` stay after rollback. Upgrading again
+  restores automatic cleanup of stale links.
+- The updated project hook dispatcher at `/usr/local/libexec/subyard/projects-changed` and
+  Codex packages in `/opt/subyard/codex/releases` stay after rollback. Restore the target release's
+  dispatcher and run `yard init` in each affected yard to reconcile hook wiring and retained
+  packages. Preserve user authorization and operator-owned content.
 
 ### External source reliability
 
