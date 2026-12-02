@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Image choice is bounded and preserves old requests when omitted.
 set -euo pipefail
+# Keep the release lane's guest identity probe out of this fake-broker test.
+unset SUBYARD_E2E_LANE
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 # shellcheck source=config/profiles/test-vms-client/skills/subyard-test-vms/client.sh
 . "$ROOT/config/profiles/test-vms-client/skills/subyard-test-vms/client.sh"
