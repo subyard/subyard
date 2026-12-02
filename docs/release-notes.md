@@ -23,6 +23,14 @@
   shows its reason and next step. The refusal also includes any declared agent cleanup paths
   and recovery instructions.
 
+### Runtime release retention
+
+- After a verified update, Subyard retires unreferenced older releases under `runtime/releases`.
+  It keeps the current and previous releases and any named by transition or recovery records.
+  In steady state, this leaves the current, previous and up to two older releases.
+- Pending cleanup adds a readiness warning with its cause. The next `yard update` retries
+  cleanup and finishes interrupted removals.
+
 ### Test VMs
 
 - The broker offers `system-container` leases for one or two unprivileged Incus containers
@@ -90,7 +98,6 @@
 
 - Release assets carry GitHub [build provenance attestations](reference/release-publication.md#build-provenance).
   The [security policy](../SECURITY.md) explains how to report vulnerabilities privately.
-- Yard provisioning verifies the checksum of the pinned `yq` download when it installs `yq`.
 
 ### Yard RPC
 
@@ -120,6 +127,8 @@
 
 ### Rollback to 0.33.0
 
+- A rollback to a release without retention leaves any `.retired-*` entries in
+  `runtime/releases` until the next update to a release with retention.
 - `~/.config/herdr-grouped-spaces/groups.json` stays valid but stops updating; delete it in the
   yard if you do not want stale groups.
 - `yard init` stops updating user skill and dotfiles clones; run `git pull` in them yourself.
