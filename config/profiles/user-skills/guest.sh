@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# As the yard developer: clone, update, link and unlink user skills. Rules: docs/user-skills.md.
+# As the yard developer: clone, update, link and unlink user skills and agents. Rules: docs/user-skills.md.
 # Usage: guest.sh check|verify|apply|refresh [URL...]; check and verify print "work" for drift.
 # Refresh updates existing clones, then links as apply does; it never clones.
 set -euo pipefail
@@ -7,7 +7,7 @@ mode="$1"
 shift
 cd "$HOME"
 store="$HOME/.local/share/subyard-user-skills"
-harnesses=(.agents/skills .claude/skills .config/opencode/skills .pi/agent/skills .hermes/skills)
+harnesses=(.agents/skills .claude/skills .config/opencode/skills .pi/agent/skills .hermes/skills .claude/agents)
 segment='[A-Za-z0-9][A-Za-z0-9._-]*'
 work=0
 seen=()
@@ -119,37 +119,50 @@ for url in "$@"; do
   fi
   names+=("$name")
 done
-# Pass 2, before linking so that a freed path can be relinked in the same run.
-# Ours: the link text is exactly $store/OWNER/REPO/skills/<link name>. Keep it only while its
-# source is configured, not skipped, and the skill folder still has SKILL.md.
+# Reconcile each harness: remove stale links before filling free paths.
+# Skip symlinked directories, including ancestors of the harness below HOME.
 for harness in "${harnesses[@]}"; do
-  for link in "$HOME/$harness"/*; do
+  directory="$HOME/$harness"
+  ancestor="$directory"
+  while [ "$ancestor" != "$HOME" ] && [ ! -L "$ancestor" ]; do
+    ancestor="${ancestor%/*}"
+  done
+  [ "$ancestor" = "$HOME" ] || continue
+
+  case "$harness" in
+    .claude/agents) kind=agents; pattern=.md; marker='' ;;
+    *) kind=skills; pattern=/SKILL.md; marker=/SKILL.md ;;
+  esac
+  for link in "$directory"/*; do
     [ -L "$link" ] || continue
-    # Keep the exact link text: command substitution would strip trailing newlines.
-    target="$(readlink -- "$link"; printf x)"
+    entry="${link##*/}"
+    if [ "$kind" = agents ] && [[ "$entry" != *.md ]]; then continue; fi
+    # Compare exact link text, including trailing newlines.
+    target="$(link_text "$link"; printf x)"
     target="${target%x}"
-    target="${target%$'\n'}"
     name="${target#"$store/"}"
-    name="${name%"/skills/${link##*/}"}"
-    [ "$target" = "$store/$name/skills/${link##*/}" ] && [[ "$name" =~ ^$segment/$segment$ ]] || continue
+    name="${name%"/$kind/$entry"}"
+    [ "$target" = "$store/$name/$kind/$entry" ] && [[ "$name" =~ ^$segment/$segment$ ]] || continue
     keep=0
     for other in "${names[@]}"; do [ "$other" != "$name" ] || keep=1; done
-    if [ "$keep" = 1 ] && [ -e "$target/SKILL.md" ]; then continue; fi
-    if [ "$writes" = 1 ]; then unlink_ours "$link" "$target" "$harness/${link##*/}"; else work=1; fi
+    if [ "$keep" = 1 ]; then
+      if [ "$kind" = skills ] && [ -e "$target$marker" ]; then continue; fi
+      if [ "$kind" = agents ] && [ -f "$target" ]; then continue; fi
+    fi
+    if [ "$writes" = 1 ]; then unlink_ours "$link" "$target" "$harness/$entry"; else work=1; fi
   done
-done
-# Pass 3: link each configured skill where the path is free.
-for name in "${names[@]}"; do
-  for manifest in "$store/$name"/skills/*/SKILL.md; do
-    [ -f "$manifest" ] || continue
-    skill="${manifest%/SKILL.md}"
-    case "${skill##*/}" in subyard-*) continue ;; esac # shipped skill names
-    for harness in "${harnesses[@]}"; do
-      link="$HOME/$harness/${skill##*/}"
+
+  for name in "${names[@]}"; do
+    for manifest in "$store/$name/$kind"/*"$pattern"; do
+      [ -f "$manifest" ] || continue
+      target="${manifest%"$marker"}"
+      entry="${target##*/}"
+      if [ "$kind" = skills ] && [[ "$entry" = subyard-* ]]; then continue; fi # shipped skill names
+      link="$directory/$entry"
       if [ -e "$link" ] || [ -L "$link" ]; then continue; fi # never replace an existing entry
       if [ "$writes" = 1 ]; then
-        mkdir -p "$HOME/$harness"
-        ln -sT -- "$skill" "$link"
+        mkdir -p "$directory"
+        ln -sT -- "$target" "$link"
       else
         work=1
       fi
