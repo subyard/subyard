@@ -64,7 +64,7 @@
       "throughVersion": "0.33.0",
       "reason": "The updated project hook dispatcher and Codex packages installed while retrying transient release metadata failures survive rollback.",
       "recovery": "After rollback, restore the target release's project dispatcher and run yard init in each affected yard to reconcile hook wiring and retained Codex packages. Preserve user authorization and operator-owned content.",
-      "sourceDigest": "b16bbcc5a14beb903a3fdb9ceac3246a2d5b3915aa9755c38c2735093f46a37d",
+      "sourceDigest": "461646c84ab0cd67bbbdd9e3f8e77b5cbb2acd2491ea8234700d925781101f27",
       "files": [
         "/opt/subyard/codex/releases",
         "/usr/local/libexec/subyard/projects-changed"

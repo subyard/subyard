@@ -458,6 +458,7 @@ func TestProjectHookObservationBoundsCapturedInputs(t *testing.T) {
 		limitError                   string
 	}{
 		{"large cache tree", 4097, 0, 1, false, ""},
+		{"unreadable project metadata", 0, 0, 1, false, ""},
 		{"metadata overflow", 0, 2047, 1, false, "project hook scope exceeds observation limit"},
 		{"hook overflow", 0, 0, 4097, false, "project hook scope exceeds observation limit"},
 		{"shared metadata and hook bound", 0, 2042, 8, false, "project hook scope exceeds observation limit"},
@@ -489,6 +490,12 @@ func TestProjectHookObservationBoundsCapturedInputs(t *testing.T) {
 					t.Fatal(err)
 				}
 				testkit.WriteFile(t, filepath.Join(project, ".subyard-meta.json"), nil, 0o600)
+			}
+			if scenario.name == "unreadable project metadata" {
+				if os.Geteuid() == 0 {
+					t.Skip("requires an unprivileged observer")
+				}
+				testkit.WriteFile(t, filepath.Join(workspace, ".subyard-meta.json"), nil, 0o000)
 			}
 			testkit.WriteFile(t, dispatcher, source, 0o700)
 			testkit.WriteFile(t, filepath.Join(root, "etc", "agent-project-hooks"), []byte("\n"), 0o600)

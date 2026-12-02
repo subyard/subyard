@@ -24,7 +24,14 @@ def digest(paths,read=False,stable=False):
   if stat.S_ISLNK(s.st_mode): h.update(os.readlink(p).encode())
   elif read and stat.S_ISREG(s.st_mode):
    if s.st_size>1048576: raise RuntimeError('project hook input exceeds observation limit')
-   with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as source:
+   try: fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+   except PermissionError:
+    if not stable: raise
+    # The registered project metadata validator reports access refusals together.
+    h.update(b'\0')
+    continue
+   if stable: h.update(b'\1')
+   with os.fdopen(fd,'rb') as source:
     opened=os.fstat(source.fileno())
     if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(s,opened):
      raise RuntimeError('project hook input changed during observation')
