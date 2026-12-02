@@ -18,11 +18,22 @@ repo owner/skills demo taken subyard-x
 repo owner/more extra
 repo owner/old same
 repo owner/new same
-mkdir -p "$work/home/.claude/skills" "$work/home/.config/opencode" "$work/outside" "$work/elsewhere"
-ln -s "$work/outside" "$work/home/.config/opencode/skills" # a symlinked harness is used as given
+mkdir -p "$work/owner/skills/agents"
+for agent in demo taken dangling gone; do
+  printf -- '---\nname: %s\n---\n' "$agent" >"$work/owner/skills/agents/$agent.md"
+done
+printf 'ignored\n' >"$work/owner/skills/agents/notes.txt"
+git -C "$work/owner/skills" add agents
+git -C "$work/owner/skills" -c user.name=t -c user.email=t@example.org commit -qm agents
+mkdir -p "$work/home/.claude/skills" "$work/home/.config" "$work/outside/skills" "$work/elsewhere" "$work/agent-outside"
+ln -s "$work/outside" "$work/home/.config/opencode"
+ln -s "$work/agent-outside" "$work/home/.claude/agents"
 printf 'mine\n' >"$work/home/.claude/skills/taken"
 good="file://$work/owner/skills/.git" more="file://$work/owner/more" bad="file://$work/missing/other.git"
 store="$work/home/.local/share/subyard-user-skills" clone="$work/home/.local/share/subyard-user-skills/owner/skills"
+agent_harness="$work/home/.claude/agents"
+ln -s "$clone/agents/stale.md" "$work/agent-outside/stale.md"
+ln -s "$clone/skills/stale" "$work/outside/skills/stale"
 links_are() { # <expected readlink of demo, empty for none>
   for harness in "${harnesses[@]}"; do
     [ "$(readlink "$work/home/$harness/demo" || :)" = "$1" ] || fail "$harness demo link is not '$1'"
@@ -32,8 +43,22 @@ links_are() { # <expected readlink of demo, empty for none>
 [ "$(run check "$good" "$bad")" = work ] || fail 'check missed missing clones'
 run apply "$good" "$bad" 2>"$work/stderr"
 grep -q 'warning: could not clone missing/other; .*retry yard profile enable user-skills or yard init' "$work/stderr" || fail 'missing warning'
+[ ! -L "$work/outside/skills/demo" ] && [ -L "$work/outside/skills/stale" ] || fail 'reconciled skills under a symlinked ancestor'
+[ ! -L "$work/agent-outside/demo.md" ] && [ -L "$work/agent-outside/stale.md" ] || fail 'reconciled agents under a symlinked harness'
+[ -z "$(run verify "$good" "$bad")" ] || fail 'verify reported drift inside a symlinked path'
+mv -T "$work/home/.config/opencode" "$work/opencode-link"
+mv -T "$agent_harness" "$work/agent-harness-link"
+mkdir -p "$agent_harness"
+printf 'mine\n' >"$agent_harness/taken.md"
+ln -s "$work/missing" "$agent_harness/dangling.md"
+[ "$(run check "$good")" = work ] || fail 'check missed free harnesses'
+run apply "$good"
 links_are "$clone/skills/demo"
-[ "$(readlink "$work/outside/demo")" = "$clone/skills/demo" ] || fail 'symlinked harness not followed'
+[ "$(readlink "$agent_harness/demo.md")" = "$clone/agents/demo.md" ] || fail 'agent not linked'
+[ "$(cat "$agent_harness/taken.md")" = mine ] || fail 'replaced an occupied agent file'
+[ "$(readlink "$agent_harness/dangling.md")" = "$work/missing" ] || fail 'replaced a dangling agent link'
+[ ! -L "$agent_harness/notes.txt" ] || fail 'linked a non-Markdown file'
+[ -z "$(run check "$good")" ] || fail 'agent links did not converge'
 for harness in "${harnesses[@]}"; do [ ! -e "$work/home/$harness/subyard-x" ] || fail 'linked a shipped name'; done
 [ "$(cat "$work/home/.claude/skills/taken")" = mine ] || fail 'replaced an existing entry'
 [ -z "$(run verify "$good" "$bad")" ] || fail 'verify rejected an unreachable source'
@@ -66,6 +91,10 @@ run apply "$good"
 # A deleted skill folder loses its links.
 mkdir -p "$clone/skills/gone" && printf 'gone\n' >"$clone/skills/gone/SKILL.md"
 run apply "$good"
+mv -T "$clone/agents/gone.md" "$work/gone.md"
+[ "$(run check "$good")" = work ] || fail 'check missed a deleted agent'
+run apply "$good"
+[ ! -L "$agent_harness/gone.md" ] || fail 'kept a deleted agent link'
 mv -T "$clone/skills/gone" "$work/gone"
 [ "$(run check "$good")" = work ] || fail 'check missed a dangling link'
 run apply "$good"
@@ -95,6 +124,8 @@ python3 -c 'import os, sys; os.symlink(sys.argv[1] + "\n", sys.argv[2])' "$clone
 run apply
 [ -z "$(run check)" ] || fail 'links remain after disable'
 links_are ''
+[ ! -L "$agent_harness/demo.md" ] && [ -f "$clone/agents/demo.md" ] || fail 'disable did not unlink the agent and preserve its source'
+[ "$(cat "$agent_harness/taken.md")" = mine ] && [ -L "$agent_harness/dangling.md" ] || fail 'disable removed an occupied agent'
 for kept in foreign foreign-dangling foreign-dotdot foreign-redirect mismatch onesegment relative newline; do
   [ -L "$skills/$kept" ] || fail "removed foreign link $kept"
 done

@@ -136,7 +136,8 @@ yard "$first" start --yes
 # shellcheck disable=SC2016
 as_dev "$first" sh -euc '
 work="$(mktemp -d)"
-mkdir -p "$work/skills/lane-skill"
+mkdir -p "$work/skills/lane-skill" "$work/agents"
+printf -- "---\nname: lane-agent\ndescription: Lane agent.\n---\n" > "$work/agents/lane-agent.md"
 printf -- "---\nname: lane-skill\ndescription: Lane skill.\n---\n" > "$work/skills/lane-skill/SKILL.md"
 git -C "$work" init -q -b main
 git -C "$work" add -A
@@ -176,6 +177,8 @@ for harness in .agents/skills .claude/skills .config/opencode/skills .pi/agent/s
   [ "$(as_dev "$first" readlink "/home/dev/$harness/lane-skill")" = "$clone/skills/lane-skill" ] \
     || die "link $harness is missing after retry"
 done
+[ "$(as_dev "$first" readlink /home/dev/.claude/agents/lane-agent.md)" = "$clone/agents/lane-agent.md" ] \
+  || die 'agent link is missing after retry'
 yard "$first" init --yes
 [ "$(ready "$first")" = true ] || die 'the profile is not ready after retry'
 
@@ -202,5 +205,7 @@ yard "$first" profile disable user-skills --yes
 for harness in .agents/skills .claude/skills .config/opencode/skills .pi/agent/skills .hermes/skills; do
   ! as_dev "$first" test -L "/home/dev/$harness/lane-skill" || die "disable kept link $harness"
 done
+! as_dev "$first" test -L /home/dev/.claude/agents/lane-agent.md || die 'disable kept the agent link'
+as_dev "$first" test -f "$clone/agents/lane-agent.md" || die 'disable removed the agent source'
 as_dev "$first" test -f "$clone/skills/lane-skill/SKILL.md" || die 'disable removed the clone'
 printf 'ok: user-skills selection, unavailable source warning, retry, links, update on repeat init and disable\n'

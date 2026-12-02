@@ -1,9 +1,10 @@
 # User skills from Git sources
 
 The `user-skills` profile clones skill repositories into the yard and links their skills for
-every coding agent. It is selected by default in the yard named `default`; select it in another
-yard with `yard -Y NAME config set ENVIRONMENT_PROFILES '... user-skills' --scope yard`, then
-`yard -Y NAME init`. The shipped source is the [dev-flow](https://github.com/Dmitry-Borodin/dev-flow) skill.
+every coding agent. It also links Claude Code agent definitions from the same sources.
+The profile is selected by default in the yard named `default`. Select it in another yard
+with `yard -Y NAME config set ENVIRONMENT_PROFILES '... user-skills' --scope yard`, then
+`yard -Y NAME init`. The shipped source is [dev-flow](https://github.com/Dmitry-Borodin/dev-flow).
 
 `USER_SKILL_SOURCES` is a space-separated list of Git URLs:
 
@@ -12,15 +13,13 @@ yard [-Y NAME] config set USER_SKILL_SOURCES 'https://github.com/OWNER/skills gi
 yard [-Y NAME] init
 ```
 
-Subyard provides the skills but does not own them. Every `yard init` updates each clone under
-`~/.local/share/subyard-user-skills/OWNER/REPO` to its source's default branch, as described under
-[Refresh](#rules). Skills are linked into the clone, so changed skill files, including scripts
-they run, take effect at once, and agents see new skills from their next session. A clone with
-local changes, another branch checked out or diverged commits, or a source that cannot be
-reached, is left as it is with a warning, and init completes; update such a clone yourself, for
-example with `git pull`. Subyard never deletes a clone; it clones a configured source only when its directory
-is missing or empty, so a deleted clone or store comes back on the next apply while that source
-is configured and reachable.
+Every `yard init` updates each clone under `~/.local/share/subyard-user-skills/OWNER/REPO`
+to its source's default branch, subject to the [refresh rules](#rules). Skills and agent
+definitions link directly to the clone. Changes to skill files, including scripts they run,
+take effect at once. New sessions discover new skills and agent definitions. Init completes
+with a warning if a clone needs a manual update or its source is unreachable. Subyard keeps
+clones and recreates a missing or empty clone on the next apply while its source is configured
+and reachable.
 
 ## Rules
 
@@ -57,20 +56,24 @@ on the network or on new upstream commits. The profile declares `init_refresh`, 
 - **Link.** Each `skills/<skill>/SKILL.md`, except `subyard-*` names, is linked as
   `<harness>/<skill>` → `<store>/<name>/skills/<skill>` in `~/.agents/skills`,
   `~/.claude/skills`, `~/.config/opencode/skills`, `~/.pi/agent/skills` and `~/.hermes/skills`,
-  only where that path is free. An existing entry is never replaced.
-- **Harness directories** are used as given: a symlinked harness directory is followed for
-  linking and cleanup. A harness directory that cannot be created fails apply.
+  only where that path is free. Each `agents/*.md` file is linked under `~/.claude/agents`
+  with its original filename and the same occupied-path rule. The dev-flow source supplies
+  `developer` and `reviewer` as user-level Claude Code agents.
+- **Harness directories.** Linking and cleanup skip any harness with a symlink at the
+  directory itself or at a parent below the user's home. A harness directory that cannot
+  be created fails apply.
 - **Ours.** A link is ours only when its text is exactly `<store>/<name>/skills/<link name>`
-  with a valid name. Paths are compared as strings and never resolved, so hand-made, relative or
-  differently spelled links are never touched.
+  for a skill or `<store>/<name>/agents/<link name>` for an agent Markdown file, with a valid
+  source name. Ownership uses the original link text, so relative or differently spelled
+  links are preserved.
 - **Order.** Apply first clones every source, then unlinks, then links, so one run converges
   when a freed link path is taken over by another source.
 - **Unlink.** Apply unlinks each of our links unless its name is a configured, non-skipped
-  source and its target still has `SKILL.md`. So `yard profile disable user-skills`,
-  deselecting the profile and running `yard init`, removing a source or deleting a skill folder
-  removes those links and keeps the clones. To disable one skill, delete its folder in the
-  clone; removing only its link gets it re-added. Apply moves a link aside and checks it again
-  before removing it; anything else found there is moved back, or kept beside the path with a
+  source whose target still has `SKILL.md` (skills) or is a Markdown file (agents).
+  Disabling the profile, deselecting it and running `yard init`, removing a source, deleting
+  a skill folder or deleting an agent file removes the corresponding links and keeps the clones.
+  Apply restores a missing link when its source entry survives. It moves a stale link aside
+  and checks it again before removing it; anything else found there is moved back, or kept beside the path with a
   warning when it cannot be moved back, such as when the path was re-created.
 - Other concurrent edits by the same user during a run are not guarded.
 
