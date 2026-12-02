@@ -154,6 +154,81 @@ func TestRollbackInspectionFailureNamesAgentBoundaryRecovery(t *testing.T) {
 	}
 }
 
+func TestRollbackInspectionReportsRetainedPublicRefusal(t *testing.T) {
+	const message = "unknown setting in local settings; invalid profile selection"
+	const next = "run yard config status"
+	const private = "synthetic-private-diagnostic"
+	for _, tc := range []struct {
+		name, message, retry, wantMessage, wantRetry string
+		code                                         releasetransition.OutcomeCode
+		blockedInspection                            bool
+	}{
+		{"public refusal", message, next, message, next, releasetransition.CodeDependencyUnavailable, true},
+		{"rollback incompatible", "unknown\u202e setting", "run\u2066 yard config status", "unknown  setting", "run  yard config status", releasetransition.CodeRollbackIncompatible, true},
+		{"oversized message", private + strings.Repeat("x", 512), next, "the retained release cannot provide a safe rollback plan", "restore the previous managed policy", releasetransition.CodeDependencyUnavailable, false},
+		{"unsafe retry", message, next + "\x1b" + private, "the retained release cannot provide a safe rollback plan", "restore the previous managed policy", releasetransition.CodeDependencyUnavailable, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := releasetransition.ReleaseID("previous-b")
+			outcome, err := json.Marshal(releasetransition.Outcome{
+				Status: releasetransition.StatusOperatorActionRequired, Active: "current-a",
+				Previous: &previous, Target: previous, Code: tc.code,
+				Message: tc.message, Retry: tc.retry,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := fmt.Sprintf(`{"schemaVersion":1,"outcome":%s}`, outcome)
+			if tc.blockedInspection {
+				payload = fmt.Sprintf(`{"schemaVersion":1,"inspection":{
+					"plan":"plan-v1-%s",
+					"assessment":{"action":"release.transition.v2","effect":"mutation","changed":false,"impacts":["local-metadata","persistent-data","yard-runtime"],"recovery":"reversible"},
+					"blockers":[
+						{"code":%q,"resource":"activation.config","message":%q,"retry":%q},
+						{"code":"precondition-blocked","resource":"activation.storage","message":"storage is unavailable","retry":"restore the storage device"},
+						{"code":"precondition-blocked","resource":"activation.network","message":"network is \u202eunavailable","retry":"restore the \u2066network device"},
+						{"code":"precondition-blocked","message":"another dependency is unavailable","retry":"restore the dependency"}
+					],
+					"outcome":%s
+				}}`,
+					strings.Repeat("a", 64), tc.code, tc.message, tc.retry, outcome)
+			}
+			fixture, root, environment, runtimeRoot := newRollbackBoundaryFixture(t, func(engine string) string {
+				return strings.Replace(engine, `if [ "${UPDATE_CANCEL_INSPECTION:-}" = 1 ]; then exec sleep 30; fi`,
+					"cat <<'OUTCOME'\n"+payload+"\nOUTCOME\nexit 0", 1)
+			})
+			var stdout, stderr bytes.Buffer
+			program := fixture.New(Options{RepositoryRoot: root, Program: "yard", Arguments: []string{"update", "--rollback", "--runtime-root", runtimeRoot, "--yes"},
+				Environment: environment, WorkingDir: root, Stdin: strings.NewReader(""), Stdout: &stdout, Stderr: &stderr})
+			if code := program.Run(context.Background()); code != 1 {
+				t.Fatalf("exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+			}
+			rendered := stdout.String() + stderr.String()
+			for _, want := range []string{"code=rollback-incompatible", tc.wantMessage, tc.wantRetry} {
+				if strings.Count(rendered, want) != 1 {
+					t.Errorf("expected %q exactly once: %s", want, rendered)
+				}
+			}
+			if strings.Contains(rendered, private) || strings.ContainsAny(rendered, "\u202e\u2066\x1b") {
+				t.Errorf("unsafe diagnostic reached the operator: %q", rendered)
+			}
+			if tc.blockedInspection {
+				cause := strings.Index(rendered, tc.wantMessage+"; next: "+tc.wantRetry)
+				boundary := strings.Index(rendered, "declared rollback limitations: policies changed or added survive Paths: /etc/sample/policy.json; next: follow the declared recovery, then retry yard update --rollback: restore the previous managed policy")
+				if cause < 0 || boundary <= cause {
+					t.Errorf("target cause and declared recovery missing or out of order: %s", rendered)
+				}
+				network := strings.Index(rendered, "network is  unavailable; next: restore the  network device")
+				storage := strings.Index(rendered, "storage is unavailable; next: restore the storage device")
+				dependency := strings.Index(rendered, "; precondition-blocked: another dependency is unavailable; next: restore the dependency")
+				if network < 0 || storage <= network || dependency <= storage {
+					t.Errorf("independent refusals missing or out of order: %s", rendered)
+				}
+			}
+		})
+	}
+}
+
 // Capture runtime state when notices are written, proving plan output precedes
 // the real command's activation rather than merely preceding the result heading.
 type cleanupOrderWriter struct {

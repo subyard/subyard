@@ -277,6 +277,43 @@ func TestRollbackStandaloneBlockedOutcomeStaysStructured(t *testing.T) {
 	}
 }
 
+func TestRetainedRollbackPlanStaleRefusal(t *testing.T) {
+	boundaries := []releasetransition.RollbackBoundary{{Reason: "agent policy survives", Recovery: "restore the policy"}}
+	originalCause := errors.New("private original cause")
+	for _, tc := range []struct {
+		name, message  string
+		code, wantCode releasetransition.OutcomeCode
+		stale          bool
+	}{
+		{"wire code", "state changed", releasetransition.CodePlanStale, releasetransition.CodePlanStale, false},
+		{"wrapped sentinel", "state\u202e changed", releasetransition.CodeRollbackIncompatible, releasetransition.CodeRollbackIncompatible, true},
+		{"empty after cleaning", "\u202e", releasetransition.CodePlanStale, releasetransition.CodeRollbackIncompatible, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			links := releasetransition.ReleaseLinks{Active: "release-a"}
+			var cause error = originalCause
+			if tc.stale {
+				cause = errors.Join(domain.ErrPlanStale, originalCause)
+			}
+			original := publicReleaseInspectionError{cause: cause, outcome: publicReleaseOutcome(
+				links, "release-b", nil, tc.code, tc.message, "run yard update --check",
+			)}
+			err := retainedInspectionRefusal(original, links, "release-b", boundaries)
+			outcome, ok := TransitionOutcome(err)
+			if !ok || outcome.Code != tc.wantCode || errors.Is(err, domain.ErrPlanStale) != tc.stale || !errors.Is(err, originalCause) {
+				t.Fatalf("refusal lost code or original causes: %v", err)
+			}
+			if strings.ContainsAny(err.Error(), "\u202e") || strings.Contains(err.Error(), originalCause.Error()) || strings.Contains(err.Error(), boundaries[0].Recovery) {
+				t.Fatalf("refusal exposed original text or gave competing recovery: %v", err)
+			}
+			if tc.message == "\u202e" && (outcome.Message != "the retained release cannot provide a safe rollback plan" ||
+				outcome.Retry != "restore a compatible retained release, then run yard update --rollback") {
+				t.Fatalf("empty public message did not use the fallback: %v", err)
+			}
+		})
+	}
+}
+
 func TestRollbackFailuresHaveStructuredPublicOutcomes(t *testing.T) {
 	for _, test := range []struct {
 		name             string

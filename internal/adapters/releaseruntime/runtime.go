@@ -26,6 +26,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
+	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/blang/semver/v4"
@@ -194,8 +195,9 @@ func allowsCompletedMetadataAdmission(protected *protectedTransitionInspection, 
 type redactedReleaseInspectionError struct{ cause error }
 
 type publicReleaseInspectionError struct {
-	cause   error
-	outcome releasetransition.Outcome
+	cause    error
+	outcome  releasetransition.Outcome
+	blockers []releasetransition.Blocker
 }
 
 func (err publicReleaseInspectionError) Error() string { return err.cause.Error() }
@@ -1402,22 +1404,93 @@ func (runtime *Runtime) prepareRetainedTransition(
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return Prepared{}, verifiedPreparation(err)
 		}
-		var refusal publicReleaseInspectionError
-		if errors.As(err, &refusal) && (refusal.outcome.Code == releasetransition.CodeRollbackIncompatible || refusal.outcome.Code == releasetransition.CodePlanStale) {
-			// These outcomes were validated at the process boundary or constructed
-			// by a caller-side guard. Preserve their specific safe next action.
-			return Prepared{}, verifiedPreparation(err)
-		}
-		message, next := "the retained release cannot provide a safe rollback plan",
-			"restore a compatible retained release, then run yard update --rollback"
+		var boundaries []releasetransition.RollbackBoundary
 		if parsed.selection != nil {
-			message, next = boundaryInspectionRefusal(message, next, parsed.selection.agentCleanup)
+			boundaries = parsed.selection.agentCleanup
 		}
-		return Prepared{}, verifiedPreparation(transitionOutcomeError(publicReleaseOutcome(
-			observed, release, nil, releasetransition.CodeRollbackIncompatible, message, next,
-		)))
+		return Prepared{}, verifiedPreparation(retainedInspectionRefusal(err, observed, release, boundaries))
 	}
 	return runtime.guardRetainedRuntimeInputs(prepared, runtimeBinding, activeRoot, candidate.root, configHome, targetOwners), nil
+}
+
+func retainedInspectionRefusal(err error, observed releasetransition.ReleaseLinks, target releasetransition.ReleaseID, boundaries []releasetransition.RollbackBoundary) error {
+	const fallback = "the retained release cannot provide a safe rollback plan"
+	const fallbackRetry = "restore a compatible retained release, then run yard update --rollback"
+	outcome := publicReleaseOutcome(observed, target, nil, releasetransition.CodeRollbackIncompatible, fallback, fallbackRetry)
+	var refusal publicReleaseInspectionError
+	var message, retry string
+	keepOutcome := false
+	hasPublicRefusal := errors.As(err, &refusal)
+	if hasPublicRefusal && refusal.outcome.Status == releasetransition.StatusOperatorActionRequired {
+		// The public fields have passed wire validation or come from a local guard.
+		message, retry = cleanRollbackDiagnostic(refusal.outcome.Message), cleanRollbackDiagnostic(refusal.outcome.Retry)
+		keepOutcome = message != "" && (refusal.outcome.Code == releasetransition.CodeRollbackIncompatible || refusal.outcome.Code == releasetransition.CodePlanStale)
+		if keepOutcome {
+			outcome = refusal.outcome
+		}
+	}
+	outcome.Message, outcome.Retry = fallback, fallbackRetry
+	var boundary error
+	if message != "" {
+		outcome.Message = message
+		if retry != "" {
+			outcome.Retry = retry
+		}
+	}
+	stale := errors.Is(err, domain.ErrPlanStale)
+	if len(boundaries) != 0 && !stale && refusal.outcome.Code != releasetransition.CodePlanStale {
+		limitations, recovery := boundaryInspectionRefusal(boundaries)
+		if message == "" {
+			outcome.Message += "; " + limitations
+			outcome.Retry = recovery
+		} else {
+			boundary = fmt.Errorf("%s; next: %s", limitations, recovery)
+		}
+	}
+	cause := transitionOutcomeError(outcome)
+	if outcome.Code == releasetransition.CodePlanStale && stale {
+		cause = fmt.Errorf("%w: %w", domain.ErrPlanStale, cause)
+	}
+	cause = domain.CollectOrderedRefusals(cause, boundary, retainedInspectionBlockers(refusal.blockers))
+	if hasPublicRefusal || stale {
+		cause = retainedInspectionCause{error: cause, original: err}
+	}
+	if keepOutcome {
+		return publicReleaseInspectionError{cause: cause, outcome: outcome}
+	}
+	return cause
+}
+
+// retainedInspectionCause keeps the original error chain behind the cleaned rendering.
+type retainedInspectionCause struct {
+	error
+	original error
+}
+
+func (failure retainedInspectionCause) Unwrap() []error {
+	return []error{failure.error, failure.original}
+}
+
+func cleanRollbackDiagnostic(text string) string {
+	return strings.TrimSpace(rpc.BoundText(text, rpc.MaxRefusalText))
+}
+
+func retainedInspectionBlockers(blockers []releasetransition.Blocker) error {
+	if len(blockers) <= 1 {
+		return nil
+	}
+	// The first blocker is already in the validated outcome. Keep that
+	// outcome first and report the remaining independent blockers.
+	var details []error
+	for _, blocker := range blockers[1:] {
+		message, retry := cleanRollbackDiagnostic(blocker.Message), cleanRollbackDiagnostic(blocker.Retry)
+		label := string(blocker.Code)
+		if blocker.Resource != "" {
+			label = fmt.Sprintf("%s (%s)", blocker.Resource, blocker.Code)
+		}
+		details = append(details, fmt.Errorf("%s: %s; next: %s", label, message, retry))
+	}
+	return domain.CollectRefusals(details...)
 }
 
 type candidateVerification struct {
@@ -1674,6 +1747,7 @@ func (runtime *Runtime) prepareInspectedCandidateTransitionWithRecovery(
 	if inspection.Outcome.Status == releasetransition.StatusOperatorActionRequired {
 		return Prepared{}, publicReleaseInspectionError{
 			cause: transitionOutcomeError(*inspection.Outcome), outcome: *inspection.Outcome,
+			blockers: inspection.Blockers,
 		}
 	}
 	consequences := slices.Clone(inspection.Assessment.Consequences)
