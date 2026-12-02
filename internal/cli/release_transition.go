@@ -1934,6 +1934,7 @@ func executeReleaseTransitionRequest(
 			return links.Activate(pair)
 		},
 		Reconcilers: reconcilers, OwnerRegistration: ownerRegistration, Ingress: ingress,
+		ReleaseRetention:       links,
 		RegistryPayload:        registry,
 		ArtifactDigest:         request.ArtifactDigest,
 		RollbackTarget:         rollbackTarget,
