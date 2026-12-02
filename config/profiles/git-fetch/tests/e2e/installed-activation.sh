@@ -25,9 +25,17 @@ initialize_yard() {
   if [ "$initialized" = 0 ]; then
     [ "$(incus project get "$PROJECT" user.subyard.git-fetch-fixture)" = "$STATE" ] \
       || die 'UID probe project ownership changed'
-    # Retire the empty probe; ordinary init must create its own installation.
-    incus project delete "$PROJECT" || return "$?"
-    claimed=0
+    if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+      # Keep the fixture's shared image namespace so ordinary init can see the
+      # broker seed. Bind the empty project to this installation before init.
+      incus project set "$PROJECT" user.subyard.installation=1 \
+        "user.subyard.operator_uid=$(id -u)" "user.subyard.data_home=$SUBYARD_HOME" \
+        "user.subyard.config_home=$SUBYARD_CONFIG_HOME" || return "$?"
+    else
+      # Retire the empty probe; ordinary init creates its own installation.
+      incus project delete "$PROJECT" || return "$?"
+      claimed=0
+    fi
   fi
   init_attempted=1
   yard init --yes || return "$?"
@@ -126,6 +134,17 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
+image=images:debian/13/cloud
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  cloud_alias=subyard-e2e-debian-13-cloud-container
+  image=local:$cloud_alias
+  # The shared platform preparation also checks its image cache.
+  export P0_REAL_INCUS_CONTAINER_CACHE_ALIAS="$cloud_alias" P0_REAL_INCUS_CONTAINER_IMAGE="$image"
+  # Platform preparation restarts Incus. This fixture uses explicit limits.
+  sudo -n install -d -m 0755 /etc/systemd/system/incus.service.d
+  printf '%s\n' '[Service]' 'Environment=INCUS_SKIP_INSTANCE_TYPES=true' |
+    sudo -n install -m 0644 /dev/stdin /etc/systemd/system/incus.service.d/git-fetch-fixture.conf
+fi
 # Existing capacity and product platform preparation run before expensive init.
 bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight "$TOKEN"
 bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$TOKEN"
@@ -154,8 +173,8 @@ HOST_MOUNTS=
 HOST_LINKS=
 RESTRICTED_DISK_PATHS=$STATE/host
 FORWARD_SSH_AGENT=0
-BASE_IMAGE=images:debian/13/cloud
-BASE_IMAGE_FALLBACK=images:debian/13/cloud
+BASE_IMAGE=$image
+BASE_IMAGE_FALLBACK=$image
 EOF
 printf 'INCUS_PROJECT=%s\nYARD_INSTANCE_NAME=%s\nSSH_PORT=%s\n' "$PROJECT" "$INSTANCE" "$((35000 + $$ % 10000))" \
   > "$SUBYARD_CONFIG_HOME/yards/$NAME/config.env"
@@ -163,7 +182,7 @@ chmod 0600 "$SUBYARD_CONFIG_HOME/config.env" "$SUBYARD_CONFIG_HOME/yards/$NAME/c
 ! incus project show "$PROJECT" >/dev/null 2>&1 || die 'fixture project already exists'
 incus project create "$PROJECT" -c features.images=false -c "user.subyard.git-fetch-fixture=$STATE"
 claimed=1
-incus launch images:debian/13/cloud uid-probe --project "$PROJECT" --storage default \
+incus launch "$image" uid-probe --project "$PROJECT" --storage default \
   -c "user.subyard.git-fetch-fixture=$STATE" -c limits.memory=512MiB -c limits.cpu=1
 incus exec uid-probe --project "$PROJECT" -- sh -eu -c '
   command -v getent >/dev/null
