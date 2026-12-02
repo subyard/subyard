@@ -1281,11 +1281,14 @@ func (transition *V2Transition) cleanupReady(
 	}
 	// Retention reads every remaining protected record, so pending recovery
 	// cleanup only keeps more releases.
-	if transition.options.ReleaseRetention != nil && transition.options.ReleaseRetention.RetireReleases(
-		ReleaseLinks{Active: outcome.Active, Previous: cloneReleaseID(outcome.Previous)},
-		transition.store.ReleaseReferences,
-	) != nil {
-		warnings = append(warnings, "release retention is pending")
+	if transition.options.ReleaseRetention != nil {
+		if err := transition.options.ReleaseRetention.RetireReleases(
+			ReleaseLinks{Active: outcome.Active, Previous: cloneReleaseID(outcome.Previous)},
+			transition.store.ReleaseReferences,
+		); err != nil {
+			warnings = append(warnings, "release retention is pending: "+
+				strings.Join(strings.Fields(err.Error()), " ")+"; run yard update to retry")
+		}
 	}
 	return withActivationWarnings(outcome, warnings), nil
 }

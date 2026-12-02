@@ -1576,13 +1576,18 @@ There is no age-based deletion or background cleanup daemon.
 The same cleanup retires runtime releases under `releases/`. It keeps `current`, `previous` and
 every release whose ID occurs in any protected record under `release-transition` or
 `release-transition-replaced-journals`, whatever the record's state. A completed forward journal
-still names the release its update replaced in `previous`, so that release stays until the next
-update. Candidates are only operator-owned `<version>-<12 hex>` directories with an installer
+still names the release its update replaced in `previous`, and the retained evidence of the
+transaction before it names one release older still. The steady state is therefore `current`,
+`previous` and up to two older releases: after updates A→B→C→D all four stay, and each further
+update retires one. Candidates are only operator-owned `<version>-<12 hex>` directories with an installer
 manifest and a version below the active release. Newer publications, which may be staged for a
-later update, staging entries, links and other names stay. Retirement renames a release to
+later update, staging entries, links and other names stay. An older release staged with
+`--publish-only` is retired by any converged update or migration that runs before it is used.
+Retirement renames a release to
 `releases/.retired-<id>` and then removes it; the next converged `yard update` or `yard migrate`
 finishes an interrupted removal. Changed links, an unexpected or unreadable protected entry, or
-exceeded bounds keep every release and add `release retention is pending` to the ready outcome.
+exceeded bounds keep every release and add a `release retention is pending` warning with the cause
+to the ready outcome; the next `yard update` retries.
 The first update to a release with retention also retires releases installed before it. A
 rollback target without retention ignores `.retired-` entries; a later update removes them.
 

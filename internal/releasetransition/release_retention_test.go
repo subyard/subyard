@@ -329,10 +329,10 @@ func TestV2TransitionKeepsReleasesUntilFailedUpdateIsReady(t *testing.T) {
 
 func TestV2TransitionReportsReleaseRetentionFailureAsReadyWarning(t *testing.T) {
 	transition, probe, root := releaseRetentionTransitionFixture(t, nil)
-	probe.err = errors.New("retention unavailable")
+	probe.err = errors.New("retention\nunavailable")
 	outcome := convergeReleaseRetentionTarget(t, transition)
 	if outcome.Status != StatusReady || !outcome.ReachedGoal ||
-		!slices.Equal(outcome.Warnings, []string{"release retention is pending"}) {
+		!slices.Equal(outcome.Warnings, []string{"release retention is pending: retention unavailable; run yard update to retry"}) {
 		t.Fatalf("outcome = %#v", outcome)
 	}
 	if got := releaseEntries(t, root); !slices.Contains(got, retentionStale) {
