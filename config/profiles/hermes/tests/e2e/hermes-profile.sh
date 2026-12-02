@@ -78,6 +78,23 @@ ensure_owner_incus() {
   printf '  [ ok ] leased VM owner Incus API is ready\n'
 }
 
+hermes_initial_init() {
+  local rc=0 project="subyard-$YARD" instances
+  yard "$YARD" init "$@" --yes || rc=$?
+  [ "$rc" != 0 ] || return 0
+  # Ordinary init owns the project. Expose the seed only to its empty image namespace.
+  [ "${SUBYARD_E2E_TYPE:-}" = system-container ] \
+    && [ "$(incus project get "$project" user.subyard.installation)" = 1 ] \
+    && [ "$(incus project get "$project" user.subyard.operator_uid)" = "$(id -u)" ] \
+    && [ "$(incus project get "$project" user.subyard.data_home)" = "$SUBYARD_HOME" ] \
+    && [ "$(incus project get "$project" user.subyard.config_home)" = "$SUBYARD_CONFIG_HOME" ] \
+    && [ "$(incus project get "$project" features.images)" = true ] \
+    && instances="$(incus list --project "$project" --format=csv -c n)" && [ -z "$instances" ] \
+    || return "$rc"
+  incus project set "$project" features.images=false || return "$?"
+  yard "$YARD" init "$@" --yes
+}
+
 next_port() {
   local candidate="$1"
   while ss -H -ltn "sport = :$candidate" 2>/dev/null | grep >/dev/null .; do
@@ -141,6 +158,21 @@ trap 'exit 143' TERM
 
 ensure_owner_incus
 recover_stale_fixture_pool
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  seed=local:subyard-e2e-debian-13-minimal-container
+  incus image info "$seed" --project default >/dev/null
+  # Skip the instance-type catalog download when restarting the leased daemon.
+  sudo -n install -d -m 0755 /etc/systemd/system/incus.service.d
+  printf '%s\n' '[Service]' 'Environment=INCUS_SKIP_INSTANCE_TYPES=true' |
+    sudo -n install -m 0644 /dev/stdin /etc/systemd/system/incus.service.d/hermes-fixture.conf
+  sudo -n systemctl daemon-reload
+  sudo -n systemctl restart incus.service
+  timeout --foreground 120 incus admin waitready
+  incus_pid="$(systemctl show incus.service --property=MainPID --value)"
+  [[ "$incus_pid" =~ ^[1-9][0-9]*$ ]] \
+    && sudo -n cat "/proc/$incus_pid/environ" | tr '\0' '\n' | grep -Fx 'INCUS_SKIP_INSTANCE_TYPES=true' >/dev/null \
+    || die 'running Incus daemon has not disabled instance-type downloads'
+fi
 STATE="$(mktemp -d /var/tmp/subyard-hermes-profile.XXXXXX)"
 printf '%s\n' subyard-hermes-profile-e2e-v3 >"$STATE/.marker"
 token="$(printf '%s' "${STATE##*.}" | tr '[:upper:]' '[:lower:]')"
@@ -170,6 +202,9 @@ printf 'hermes candidate release-preflight=PASS\n'
     'NESTED_E2E_VMS=1'
   printf 'HOST_MOUNTS=host-fixture:/mnt/host-fixture:ro:0755\n'
   printf 'HOST_LINKS=.claude/sessions:/mnt/host/agent-sessions/claude/sessions\n'
+  if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+    printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "$seed" "$seed"
+  fi
 } >"$SUBYARD_CONFIG_HOME/config.env"
 chmod 0600 "$SUBYARD_CONFIG_HOME/config.env"
 
@@ -202,9 +237,9 @@ if ss -Hln 'sport = :2224' 2>/dev/null | grep >/dev/null .; then
   install -d -m 0700 "$(dirname "$definition")"
   install -m 0600 "$ROOT/config/profiles/hermes/yard.env" "$definition"
   yard "$YARD" config set SSH_PORT "$ssh_port" --scope yard --yes
-  yard "$YARD" init --yes
+  hermes_initial_init
 else
-  yard "$YARD" init --profile hermes --yes
+  hermes_initial_init --profile hermes
   cmp "$ROOT/config/profiles/hermes/yard.env" "$definition" \
     || die "profile bootstrap did not persist the shipped preset"
 fi

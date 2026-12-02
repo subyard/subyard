@@ -24,13 +24,17 @@ fi
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/subyard-hermes-bootstrap.XXXXXX")"
 trap 'find "$fixture" -depth -delete' EXIT
 bootstrap="$(sed -n '/^# Keep the synthetic owner endpoint stable/,/^printf .*provisioning only/p' "$E2E")"
+initial_init="$(sed -n '/^hermes_initial_init() {$/,/^}$/p' "$E2E")"
 fault="$(sed -n '/^cat >.*faultbin\/timeout/,/^rm -f -- .*faultbin\/timeout/p' "$E2E")"
-[ -n "$bootstrap" ] && [ -n "$fault" ] || fail 'missing fixture setup or fault operation'
-for scenario in free busy occupied-address; do
+[ -n "$bootstrap" ] && [ -n "$initial_init" ] && [ -n "$fault" ] || fail 'missing fixture setup or fault operation'
+for scenario in free busy occupied-address container-seeded container-foreign container-populated; do
   (
     STATE="$fixture/$scenario"
     install -d -m 0700 "$STATE/config"
     SUBYARD_CONFIG_HOME="$STATE/config"
+    SUBYARD_HOME="$STATE/data"
+    SUBYARD_E2E_TYPE=vm
+    case "$scenario" in container-*) SUBYARD_E2E_TYPE=system-container ;; esac
     YARD=fixture
     # Consumed by the actual fixture sections evaluated below.
     # shellcheck disable=SC2034
@@ -51,7 +55,26 @@ for scenario in free busy occupied-address; do
     }
     sudo() { [ "$1" = -n ]; shift; "$@"; }
     ss() { if [ "$scenario" = busy ]; then printf 'LISTEN\n'; fi; }
-    incus() { :; }
+    incus() {
+      case "$*" in
+        'project show fixture'|'config show fixture --project fixture'|\
+        'list fixture --project fixture --format csv -c s'|'config device list fixture --project fixture'|\
+        'config get fixture user.subyard.resource.hermes-dashboard --project fixture') : ;;
+        'project get subyard-fixture user.subyard.installation')
+          [ "$scenario" != container-foreign ] && printf '1\n' ;;
+        'project get subyard-fixture user.subyard.operator_uid') id -u ;;
+        'project get subyard-fixture user.subyard.config_home') printf '%s\n' "$SUBYARD_CONFIG_HOME" ;;
+        'project get subyard-fixture user.subyard.data_home') printf '%s\n' "$SUBYARD_HOME" ;;
+        'project get subyard-fixture features.images') printf 'true\n' ;;
+        'list --project subyard-fixture --format=csv -c n')
+          if [ "$scenario" = container-populated ]; then printf 'existing\n'; fi ;;
+        'project set subyard-fixture features.images=false')
+          [ "$scenario" = container-seeded ] || fail 'sharing an ineligible project'
+          [ -e "$STATE/native-project" ] || fail 'image namespace changed before ordinary init'
+          : >"$STATE/shared-images" ;;
+        *) fail "unexpected Incus operation: $*" ;;
+      esac
+    }
     setting() { printf fixture; }
     yard() {
       shift
@@ -67,21 +90,34 @@ for scenario in free busy occupied-address; do
             install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/$YARD"
             install -m 0600 "$PROFILE/yard.env" "$SUBYARD_CONFIG_HOME/yards/$YARD/config.env"
           fi
+          if [ "$SUBYARD_E2E_TYPE" = system-container ] && [ ! -e "$STATE/shared-images" ]; then
+            : >"$STATE/native-project"
+            return 23
+          fi
           : >"$STATE/initialized" ;;
         start) [ -f "$STATE/initialized" ] ;;
         dashboard) timeout 1 true ;;
         *) fail 'unexpected fixture operation' ;;
       esac
     }
+    eval "$initial_init"
     if [ "$scenario" = occupied-address ]; then
       if (trap '[ -z "$TAILSCALE_IP" ] || touch "$STATE/foreign-address-owned"' EXIT
           eval "$bootstrap") >"$STATE/collision.log" 2>&1; then
         fail 'an existing address was claimed'
       fi
       [ ! -e "$STATE/address-added" ] && [ ! -e "$STATE/foreign-address-owned" ]
+    elif [ "$scenario" = container-foreign ] || [ "$scenario" = container-populated ]; then
+      set +e
+      (set -e; eval "$bootstrap") >"$STATE/refusal.log" 2>&1
+      rc=$?
+      set -e
+      [ "$rc" = 23 ] && [ ! -e "$STATE/shared-images" ] && [ ! -e "$STATE/initialized" ] \
+        || fail 'seed retry changed an ineligible project or lost the original init status'
     else
       eval "$bootstrap" >/dev/null
       [ "$scenario" != busy ] || [ -f "$STATE/port-selected" ]
+      [ "$scenario" != container-seeded ] || [ -f "$STATE/shared-images" ]
       eval "$fault"
       [ "$(command -v timeout)" = "$native_timeout" ] && [ "$(command -v sleep)" = "$native_sleep" ] \
         || fail 'fault tools leaked into capture or cleanup'
