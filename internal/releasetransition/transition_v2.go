@@ -107,7 +107,10 @@ type V2Options struct {
 	// CompletedMetadata observes supported predecessor metadata without historical
 	// operational resources. An empty result leaves ordinary compatibility intact.
 	CompletedMetadata func(context.Context) (Fingerprint, error)
-	fault             func(string) error
+	// ReleaseRetention retires unreferenced published releases after verified
+	// readiness. Nil keeps every published release.
+	ReleaseRetention V2ReleaseRetention
+	fault            func(string) error
 }
 
 type V2ActivationReconciler interface {
@@ -1272,23 +1275,39 @@ func (transition *V2Transition) cleanupReady(
 	if err != nil {
 		return Outcome{}, err
 	}
+	var warnings []string
+	if transition.cleanupRecoveryReady(ctx, transaction, outcome) != nil {
+		warnings = append(warnings, "recovery cleanup is pending")
+	}
+	// Retention reads every remaining protected record, so pending recovery
+	// cleanup only keeps more releases.
+	if transition.options.ReleaseRetention != nil && transition.options.ReleaseRetention.RetireReleases(
+		ReleaseLinks{Active: outcome.Active, Previous: cloneReleaseID(outcome.Previous)},
+		transition.store.ReleaseReferences,
+	) != nil {
+		warnings = append(warnings, "release retention is pending")
+	}
+	return withActivationWarnings(outcome, warnings), nil
+}
+
+func (transition *V2Transition) cleanupRecoveryReady(
+	ctx context.Context,
+	transaction TransactionID,
+	outcome Outcome,
+) error {
 	if err := transition.cleanupOwnerRegistration(ctx, transaction); err != nil {
-		return withActivationWarnings(outcome, []string{"recovery cleanup is pending"}), nil
+		return err
 	}
-	if err := transition.inject("before-recovery-gc"); err == nil {
-		err = transition.store.RetireReplacedTransactions(transaction, transition.registry)
-		if err != nil {
-			return withActivationWarnings(outcome, []string{"recovery cleanup is pending"}), nil
-		}
-		err = transition.store.cleanupClosedMigrationTransactions(transaction, transition.registry, transition.registryDigest, ReleaseLinks{Active: outcome.Active, Previous: outcome.Previous})
-		if err == nil {
-			err = transition.store.CleanupRecovery(transaction)
-		}
-		if err == nil {
-			return outcome, nil
-		}
+	if err := transition.inject("before-recovery-gc"); err != nil {
+		return err
 	}
-	return withActivationWarnings(outcome, []string{"recovery cleanup is pending"}), nil
+	if err := transition.store.RetireReplacedTransactions(transaction, transition.registry); err != nil {
+		return err
+	}
+	if err := transition.store.cleanupClosedMigrationTransactions(transaction, transition.registry, transition.registryDigest, ReleaseLinks{Active: outcome.Active, Previous: outcome.Previous}); err != nil {
+		return err
+	}
+	return transition.store.CleanupRecovery(transaction)
 }
 
 func (transition *V2Transition) cleanupOwnerRegistration(
