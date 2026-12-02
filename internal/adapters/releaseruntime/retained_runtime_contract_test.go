@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -183,7 +185,8 @@ func TestRetainedRuntimeBindingRejectsFalseCapabilitiesAndBindsReplacement(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(installed); err != nil {
+	// Keep the original inode allocated so the filesystem cannot reuse it.
+	if err := os.Rename(installed, installed+".old"); err != nil {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, installed, []byte("public owned service"), 0700)
@@ -307,5 +310,77 @@ func TestRetainedGuestOnlyLeftoversAndNativePresenceCAS(t *testing.T) {
 	}
 	if _, err := runtime.retainedRuntimeBinding(context.Background(), active, target, home, nil); err == nil || !named {
 		t.Fatalf("named deselected guest leftovers were ignored: %v", err)
+	}
+}
+
+func TestApprovedRollbackSurvivesManagedDirectoryActivity(t *testing.T) {
+	runtime, active, target, home, installed := retainedRuntimeFixture(t)
+	if err := os.Mkdir(installed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	older := time.Unix(1, 0)
+	if err := os.Chtimes(installed, older, older); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	approved, err := runtime.retainedRuntimeBinding(ctx, active, target, home, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	effects := 0
+	prepared := runtime.guardRetainedRuntimeInputs(Prepared{run: func(context.Context) error { effects++; return nil }}, approved, active, target, home, nil)
+	testkit.WriteFile(t, filepath.Join(installed, "worker-status"), []byte("cycle completed"), 0o600)
+	if err := prepared.Execute(ctx); err != nil || effects != 1 {
+		t.Fatalf("managed directory gained a runtime status file: effects=%d err=%v", effects, err)
+	}
+	if err := os.Chmod(installed, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Execute(ctx); !errors.Is(err, domain.ErrPlanStale) || effects != 1 {
+		t.Fatalf("changed managed directory mode admitted: effects=%d err=%v", effects, err)
+	}
+}
+
+func TestApprovedRollbackSurvivesCredentialIdentityTimestampChange(t *testing.T) {
+	runtime, active, target, home, _ := retainedRuntimeFixture(t)
+	for _, fixture := range []struct{ root, version string }{{active, "1.0.0"}, {target, "2.0.0"}} {
+		preview := filepath.Join(fixture.root, "config", "preview")
+		if err := os.Mkdir(preview, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(preview, "subyard-preview"), []byte("same"), 0o755)
+		testkit.WriteFile(t, filepath.Join(fixture.root, "config", "host.env"),
+			[]byte("SUBYARD_AGE_VERSION="+fixture.version+"\n"), 0o600)
+	}
+	keys := filepath.Join(home, "keys")
+	if err := os.Mkdir(keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	identity := filepath.Join(keys, "identity.json")
+	testkit.WriteFile(t, identity, []byte("{}\n"), 0o600)
+	runtime.config.InstalledRuntimePresence = func(ctx context.Context, _ string, loaded config.Loaded, owner string) (ports.RuntimePresence, error) {
+		return (reconcileruntime.Runtime{Yard: loaded.Context}).InstalledRuntimePresence(ctx, owner)
+	}
+	ctx := context.Background()
+	owners := map[string]bool{"key-tools-runtime": true}
+	approved, err := runtime.retainedRuntimeBinding(ctx, active, target, home, owners)
+	if err != nil {
+		t.Fatal(err)
+	}
+	effects := 0
+	prepared := runtime.guardRetainedRuntimeInputs(Prepared{run: func(context.Context) error { effects++; return nil }}, approved, active, target, home, owners)
+	older := time.Unix(1, 0)
+	if err := os.Chtimes(identity, older, older); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Execute(ctx); err != nil || effects != 1 {
+		t.Fatalf("identity timestamp changed without changing identity: effects=%d err=%v", effects, err)
+	}
+	if err := os.Rename(identity, identity+".old"); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, identity, []byte("{}\n"), 0o600)
+	if err := prepared.Execute(ctx); !errors.Is(err, domain.ErrPlanStale) || effects != 1 {
+		t.Fatalf("replacement identity file admitted: effects=%d err=%v", effects, err)
 	}
 }

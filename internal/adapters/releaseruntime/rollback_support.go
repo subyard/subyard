@@ -119,11 +119,10 @@ func CaptureRollbackSupport(ctx context.Context, configuration Config, sourceRoo
 					}
 					consumer.ManagedPathsPresent = true
 					facts[path] = struct {
-						Mode              os.FileMode
-						Device, Inode     uint64
-						UID, GID          uint32
-						Modified, Changed syscall.Timespec
-					}{info.Mode(), stat.Dev, stat.Ino, stat.Uid, stat.Gid, stat.Mtim, stat.Ctim}
+						Mode          os.FileMode
+						Device, Inode uint64
+						UID, GID      uint32
+					}{info.Mode(), stat.Dev, stat.Ino, stat.Uid, stat.Gid}
 				}
 				if (consumer.RetainedContract != "same" || !owners[consumer.Owner]) && !consumer.ManagedPathsPresent && !(consumer.ManagedPaths == 0 && consumer.Selected) {
 					if configuration.ProfileRuntimeObservation == nil {

@@ -249,16 +249,6 @@ func (s Service) PreviewResourceIngress(ctx context.Context, yards []Yard, targe
 		delete(instance.LocalConfig, contract.OwnershipKey())
 		delete(instance.Config, contract.OwnershipKey())
 	}
-	// Incus marks a running VM for a full reset on its next restart after any
-	// config/device update. Predict that exact side effect, including the first
-	// ingress change after boot, without ignoring unrelated snapshot drift.
-	switch strings.ToLower(instance.Status) {
-	case "running", "ready", "frozen":
-		if !maps.Equal(current, instance.LocalDevices[contract.Device]) || marker != instance.LocalConfig[contract.OwnershipKey()] {
-			instance.LocalConfig["volatile.vm.needs_reset"] = "true"
-			instance.Config["volatile.vm.needs_reset"] = "true"
-		}
-	}
 	after, err := buildPlan(stored, snapshot, Change{})
 	if err != nil {
 		return IngressPreview{}, err

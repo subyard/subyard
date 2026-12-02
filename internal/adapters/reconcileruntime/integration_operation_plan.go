@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"strconv"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 )
 
 func cloneIntegrationConfig(config map[string]string, devices []string, virtualMachine bool) map[string]string {
@@ -16,38 +16,8 @@ func cloneIntegrationConfig(config map[string]string, devices []string, virtualM
 	delete(copy, "user.subyard.ccusage_version")
 	// Apply publishes this proof after approval; it is never desired integration state.
 	maps.DeleteFunc(copy, func(key, _ string) bool { return strings.HasPrefix(key, retiredIntegrationMarkerPrefix) })
-	NormalizeInstanceLifecycleConfig(copy, devices, virtualMachine)
+	ports.NormalizeInstanceLifecycleConfig(copy, devices, virtualMachine)
 	return copy
-}
-
-// NormalizeInstanceLifecycleConfig normalizes configuration across an approved
-// stop or start: it removes Incus lifecycle outputs and rewrites an owner
-// raw.qemu.conf as its admitted-start value. Preserving starts may keep the
-// earlier owner value; both forms have the same binding. A foreign value stays bound.
-func NormalizeInstanceLifecycleConfig(values map[string]string, devices []string, virtualMachine bool) {
-	for _, key := range []string{"volatile.last_state.power", "volatile.last_state.ready"} {
-		delete(values, key)
-	}
-	for _, device := range devices {
-		prefix := "volatile." + device + "."
-		maps.DeleteFunc(values, func(key, _ string) bool {
-			return key == prefix+"host_name" || strings.HasPrefix(key, prefix+"last_state.")
-		})
-	}
-	if virtualMachine {
-		for _, key := range []string{"volatile.vm.rtc_adjustment", "volatile.vm.rtc_offset"} {
-			if parsed, err := strconv.ParseInt(values[key], 10, 64); err == nil && strconv.FormatInt(parsed, 10) == values[key] {
-				delete(values, key)
-			}
-		}
-		// Incus records a pending VM reset with exactly this value; any other value stays bound.
-		if values["volatile.vm.needs_reset"] == "true" {
-			delete(values, "volatile.vm.needs_reset")
-		}
-		if target, owner := domain.VMRawQEMUTarget(values["raw.qemu.conf"], false); owner {
-			values["raw.qemu.conf"] = target
-		}
-	}
 }
 
 func (plan IntegrationPlan) StateBinding() string {

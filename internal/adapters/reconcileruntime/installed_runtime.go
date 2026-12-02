@@ -220,12 +220,14 @@ func (runtime Runtime) InstalledRuntimePresence(ctx context.Context, id string) 
 		if !ok || info.Mode()&os.ModeSymlink != 0 {
 			return ports.RuntimePresence{}, errors.New("unsafe installed runtime presence")
 		}
-		facts[path] = []any{info.Mode(), stat.Dev, stat.Ino, stat.Uid, stat.Gid, stat.Mtim, stat.Ctim}
+		identity := []any{info.Mode(), stat.Dev, stat.Ino, stat.Uid, stat.Gid}
 		if path == filepath.Join(tools, "bin") || path == filepath.Join(keys, "identity.json") {
 			presence.KeyTools = true
 		} else {
 			presence.KeyTimer = true
+			identity = append(identity, stat.Mtim, stat.Ctim)
 		}
+		facts[path] = identity
 	}
 	if presence.KeyTimer {
 		owned, err := runtime.scriptConverged(ctx, "install-keys-auto-sync.sh", "--check-owned")
@@ -457,7 +459,10 @@ func installedRuntimeFile(path string) (any, error) {
 		UID, GID      uint32
 		Changed       syscall.Timespec
 		Hash          string
-	}{Mode: info.Mode(), Size: info.Size(), Modified: info.ModTime().UnixNano(), Device: stat.Dev, Inode: stat.Ino, UID: stat.Uid, GID: stat.Gid, Changed: stat.Ctim}
+	}{Mode: info.Mode(), Device: stat.Dev, Inode: stat.Ino, UID: stat.Uid, GID: stat.Gid}
+	if !info.IsDir() {
+		value.Size, value.Modified, value.Changed = info.Size(), info.ModTime().UnixNano(), stat.Ctim
+	}
 	if info.Mode().IsRegular() {
 		payload, err := (config.MaterializedAsset{Source: path}).ReadSource()
 		if err != nil {
@@ -482,14 +487,6 @@ func (runtime Runtime) observeInstalledKeyRuntime(ctx context.Context) (ports.Ru
 		return ports.RuntimeObservation{State: ports.RuntimeStateAbsent}, nil
 	}
 	facts["leaves"] = leaves
-	identity := filepath.Join(runtime.environmentDefault("SUBYARD_KEYS_ROOT", filepath.Join(runtime.Yard.Paths.ConfigHome, "keys")), "identity.json")
-	if info, err := os.Lstat(identity); err == nil {
-		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-			facts["identity_metadata"] = []any{info.Mode(), stat.Dev, stat.Ino, stat.Uid, stat.Gid, stat.Mtim, stat.Ctim}
-		}
-	} else if !os.IsNotExist(err) {
-		return ports.RuntimeObservation{}, err
-	}
 	for _, path := range []string{tools, filepath.Join(tools, "bin"), units} {
 		info, err := os.Lstat(path)
 		if os.IsNotExist(err) {

@@ -185,5 +185,6 @@ func (runtime Runtime) ProfileProvisionReady(ctx context.Context, name string) (
 			return false, state, nil
 		}
 	}
+	observation.State.Instance = state.Instance.LifecycleBinding()
 	return true, observation, nil
 }

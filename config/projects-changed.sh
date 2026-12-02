@@ -12,32 +12,57 @@ def observe_path(p):
  observed_paths.add(p)
  if len(observed_paths)>limit:
   raise RuntimeError('project hook scope exceeds observation limit')
-def digest(paths,read=False):
+def digest(paths,read=False,stable=False):
  h=hashlib.sha256()
  for p in sorted(set(paths),key=str):
   observe_path(p)
   s=p.lstat()
   h.update(str(p).encode()+b'\0')
-  h.update(str((s.st_mode,s.st_uid,s.st_gid,s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)).encode()+b'\0')
+  identity=(s.st_mode,s.st_uid,s.st_gid,s.st_dev,s.st_ino)
+  if not stable: identity+=(s.st_size,s.st_mtime_ns,s.st_ctime_ns)
+  h.update(str(identity).encode()+b'\0')
   if stat.S_ISLNK(s.st_mode): h.update(os.readlink(p).encode())
   elif read and stat.S_ISREG(s.st_mode):
    if s.st_size>1048576: raise RuntimeError('project hook input exceeds observation limit')
-   h.update(p.read_bytes())
+   try: fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+   except PermissionError:
+    if not stable: raise
+    # The registered project metadata validator reports access refusals together.
+    h.update(b'\0')
+    continue
+   if stable: h.update(b'\1')
+   with os.fdopen(fd,'rb') as source:
+    opened=os.fstat(source.fileno())
+    if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(s,opened):
+     raise RuntimeError('project hook input changed during observation')
+    payload=source.read(1048577)
+    if len(payload)>1048576: raise RuntimeError('project hook input exceeds observation limit')
+    h.update(payload)
  return h.hexdigest()
+def optional_stat(path):
+ try: return path.lstat()
+ except FileNotFoundError: return None
 root=Path('/srv/workspaces')
 projects=[]
+metadata=[]
 roots=[]
-# Native hooks bind their known nested roots; discovery belongs to the hook.
+# Bind canonical project inputs. Native hooks own nested checkout discovery.
 if root.exists():
+ projects.append(root)
  for workspace in root.iterdir():
   observe_path(workspace)
-  projects.append(workspace)
+  entry=optional_stat(workspace)
+  if entry is None or not stat.S_ISDIR(entry.st_mode): continue
+  source=workspace/'src'
+  meta=workspace/'.subyard-meta.json'
+  has_source=optional_stat(source) is not None
+  has_meta=optional_stat(meta) is not None
+  if not (has_source or has_meta): continue
   roots.append(str(workspace))
-  # Match the publisher: hash directory symlinks themselves without descending.
-  if stat.S_ISDIR(workspace.lstat().st_mode):
-   for p in workspace.iterdir():
-    observe_path(p)
-    projects.append(p)
+  projects.append(workspace)
+  if has_source: projects.append(source)
+  if has_meta: metadata.append(meta)
+project_digest=hashlib.sha256((digest(projects,stable=True)+digest(metadata,read=True,stable=True)).encode()).hexdigest()
 wiring=[]
 hookpaths=[]
 resolved={}
@@ -71,7 +96,7 @@ if listing.exists():
   resolved[line]=path
   if path: wiring.extend(hook_sources(path))
   hookpaths.append(line)
-print(json.dumps(dict(projects=digest(projects),wiring=digest(wiring,read=True),facts={hook:digest(hook_sources(path),read=True) for hook,path in sorted(resolved.items()) if path and (Path(path).exists() or Path(path).is_symlink())},resolved=resolved,hooks=sorted(set(hookpaths)),roots=sorted(roots)),separators=(',',':')))
+print(json.dumps(dict(projects=project_digest,wiring=digest(wiring,read=True),facts={hook:digest(hook_sources(path),read=True) for hook,path in sorted(resolved.items()) if path and (Path(path).exists() or Path(path).is_symlink())},resolved=resolved,hooks=sorted(set(hookpaths)),roots=sorted(roots)),separators=(',',':')))
 SUBYARD_HOOK_OBSERVATION
 }
 if [ "${1:-}" = --observe ]; then

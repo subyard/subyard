@@ -356,6 +356,35 @@ func TestProjectHookGuardRefusesRootReplacedAtDispatch(t *testing.T) {
 	}
 }
 
+func TestProjectHookGuardRefusesChangedProjectInputsAtDispatch(t *testing.T) {
+	for _, leaf := range []string{"src", ".subyard-meta.json"} {
+		t.Run(leaf, func(t *testing.T) {
+			fixture := newYardActivityFixture(t, yardActivityOptions{metadata: true, hook: true})
+			runtime := fixture.prepare()
+			fixture.beforeDispatch = func(attempt int) {
+				if attempt != 1 {
+					return
+				}
+				path := fixture.path("sample", leaf)
+				if leaf == "src" {
+					if err := os.Rename(path, path+".old"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(path, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					testkit.WriteFile(t, path, append(bytes.TrimSpace(fixture.payload), ' ', '\n'), 0o600)
+				}
+			}
+			err := runtime.RunProjectHooks(context.Background())
+			if !errors.Is(err, domain.ErrPlanStale) || fixture.dispatches != 1 || fixture.invocations() != 0 {
+				t.Fatalf("changed %s reached hooks: dispatches=%d invocations=%d err=%v", leaf, fixture.dispatches, fixture.invocations(), err)
+			}
+		})
+	}
+}
+
 // A continuation after an approved prerequisite binds the registered roots, not the
 // agent-writable workspace listing.
 func TestProjectHookContinuationBindsRegisteredRoots(t *testing.T) {
@@ -406,7 +435,7 @@ func TestProjectHookDispatchRetriesGuestScopeRace(t *testing.T) {
 			runtime := fixture.prepare()
 			fixture.beforeDispatch = func(attempt int) {
 				if scenario == "persistent churn" || scenario == "one race" && attempt == 1 {
-					if err := os.MkdirAll(fixture.path("sample", "wt-"+string(rune('a'+attempt))), 0o700); err != nil {
+					if err := os.MkdirAll(fixture.path("project-"+string(rune('a'+attempt)), "src"), 0o700); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -432,5 +461,46 @@ func TestProjectHookDispatchRetriesGuestScopeRace(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestApprovedProjectHooksSurviveWorktreeRemovalDuringDispatchObservation(t *testing.T) {
+	fixture := newYardActivityFixture(t, yardActivityOptions{metadata: true, hook: true})
+	installed := filepath.Join(fixture.root, "libexec", "projects-changed")
+	source, err := os.ReadFile(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The installed observer sees an entry returned by iterdir. Remove the
+	// worktree at that exact point, before the observer can lstat it.
+	injection := `
+import subprocess
+original_iterdir = Path.iterdir
+def synchronized_iterdir(directory):
+ for entry in original_iterdir(directory):
+  if entry.name == 'wt-transient':
+   subprocess.run(['git', '-C', str(directory/'sample'/'src'), 'worktree', 'remove', str(entry)], check=True)
+  yield entry
+Path.iterdir = synchronized_iterdir
+`
+	const anchor = "from pathlib import Path\n"
+	instrumented := strings.Replace(string(source), anchor, anchor+injection, 1)
+	if instrumented == string(source) {
+		t.Fatal("dispatcher observation seam missing")
+	}
+	testkit.WriteFile(t, installed, []byte(instrumented), 0o700)
+	runtime := fixture.prepare()
+	fixture.beforeDispatch = func(attempt int) {
+		if attempt == 1 {
+			fixture.git("worktree", "add", "-q", "-b", "transient", "../../wt-transient")
+		}
+	}
+	err = runtime.RunProjectHooks(context.Background())
+	if _, statErr := os.Lstat(fixture.path("wt-transient")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("worktree removal did not occur at iterdir: %v", statErr)
+	}
+	if err != nil || fixture.invocations() != 1 {
+		t.Fatalf("transient worktree blocked approved hooks: dispatches=%d invocations=%d stale=%t err=%v",
+			fixture.dispatches, fixture.invocations(), errors.Is(err, domain.ErrPlanStale), err)
 	}
 }
