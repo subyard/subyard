@@ -165,13 +165,17 @@ def function(name):
     start = source.index(name + '() {')
     return source[start:source.index('\n}\n', start) + 3]
 with tempfile.TemporaryDirectory(prefix='subyard-fetch-init-', dir='/tmp') as temporary:
-    for failure in (0, 23, -1):
-        calls = Path(temporary) / str(failure)
+    for tier, failure in (('vm', 0), ('vm', 23), ('vm', -1),
+                          ('system-container', 0), ('system-container', 23),
+                          ('system-container', 24)):
+        calls = Path(temporary) / f'{tier}-{failure}'
         calls.touch()
         script = function('initialize_yard') + function('cleanup') + r'''
 set -euo pipefail
 STATE=fixture PROJECT=project INSTANCE=yard NAME=named
+SUBYARD_HOME=fixture-data SUBYARD_CONFIG_HOME=fixture-config SUBYARD_E2E_TYPE=$3
 claimed=1 initialized=0 init_attempted=0 loss_unknown=0 project_state=probe
+images=true
 calls=$1 failure=$2
 [ "$failure" != -1 ] || project_state=foreign
 die() { printf '%s\n' "$*" >&2; exit 2; }
@@ -183,6 +187,16 @@ incus() {
     'project delete project')
       [ "$project_state" = probe ] || exit 99
       project_state=absent; printf 'delete-probe\n' >> "$calls" ;;
+    'project get project user.subyard.installation')
+      if [ "$project_state" = native ]; then printf '1\n'; fi ;;
+    'project get project user.subyard.operator_uid') id -u ;;
+    'project get project user.subyard.data_home') printf '%s\n' "$SUBYARD_HOME" ;;
+    'project get project user.subyard.config_home') printf '%s\n' "$SUBYARD_CONFIG_HOME" ;;
+    'project get project features.images') printf '%s\n' "$images" ;;
+    'list --project project --format=csv -c n') [ "$project_state" = native ] ;;
+    'project set project features.images=false')
+      [ "$project_state" = native ] || exit 99
+      images=false; printf 'share-images\n' >> "$calls" ;;
     'project set project user.subyard.git-fetch-fixture fixture')
       case "$project_state" in native|marked) ;; *) exit 99 ;; esac
       project_state=marked; printf 'claim\n' >> "$calls" ;;
@@ -195,7 +209,15 @@ incus() {
 yard() {
   [ "$*" = 'init --yes' ] || exit 99
   printf 'init %s\n' "$project_state" >> "$calls"
-  case "$project_state" in absent) project_state=native ;; marked) ;; *) return 41 ;; esac
+  case "$project_state" in
+    absent)
+      if [ "$failure" = 24 ]; then project_state=partial; return 24; fi
+      project_state=native
+      [ "$SUBYARD_E2E_TYPE" != system-container ] || return 1 ;;
+    native) [ "$images" = false ] || return 41 ;;
+    marked) ;;
+    *) return 41 ;;
+  esac
   return "$failure"
 }
 trap cleanup EXIT
@@ -203,16 +225,19 @@ initialize_yard
 initialize_yard
 trap - EXIT
 '''
-        result = subprocess.run(['bash', '-c', script, 'fixture', str(calls), str(failure)],
+        result = subprocess.run(['bash', '-c', script, 'fixture', str(calls), str(failure), tier],
                                 capture_output=True, text=True)
         log = calls.read_text().splitlines()
+        first_init = ['delete-probe', 'init absent']
+        if tier == 'system-container' and failure != 24:
+            first_init += ['share-images', 'init native']
         if failure == 0:
             assert result.returncode == 0, (result.returncode, result.stdout, result.stderr, log)
-            assert log == ['delete-probe', 'init absent', 'claim', 'instance-claim',
-                           'init marked', 'claim', 'instance-claim'], log
-        elif failure == 23:
-            assert result.returncode == 3 and 'original_exit=23 cleanup_exit=1' in result.stderr, (result.returncode, result.stderr)
-            assert log == ['delete-probe', 'init absent'], log
+            assert log == first_init + ['claim', 'instance-claim',
+                                        'init marked', 'claim', 'instance-claim'], log
+        elif failure > 0:
+            assert result.returncode == 3 and f'original_exit={failure} cleanup_exit=1' in result.stderr, (result.returncode, result.stderr)
+            assert log == first_init and 'preserving unclaimed partial init project' in result.stderr, (log, result.stderr)
         else:
             assert result.returncode == 3 and 'original_exit=2 cleanup_exit=1' in result.stderr, (result.returncode, result.stderr)
             assert 'UID probe project ownership changed' in result.stderr and log == [], (result.stderr, log)
