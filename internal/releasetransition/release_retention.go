@@ -33,9 +33,11 @@ type V2ReleaseRetention interface {
 	RetireReleases(links ReleaseLinks, referenced func([]ReleaseID) (map[ReleaseID]bool, error)) error
 }
 
-// RetireReleases removes the published releases other than the exact links
-// that referenced does not report. Only entries that look like installer
-// publications are candidates; staging and foreign entries stay untouched.
+// RetireReleases removes the published releases older than the active link,
+// other than the previous link, that referenced does not report. Only entries
+// that look like installer publications are candidates; staging, foreign
+// entries and newer publications, which may be staged for a later update,
+// stay untouched.
 // A retired release is first renamed out of the release namespace, so an
 // interrupted removal never leaves a partial tree under a release name. The
 // next call finishes such removals before it selects new candidates.
@@ -77,11 +79,12 @@ func (store *RuntimeLinkStore) RetireReleases(
 	if err != nil {
 		return err
 	}
+	active, activeErr := publishedReleaseVersion(string(links.Active))
 	var retired []string
 	var candidates []ReleaseID
 	for _, name := range names {
 		if release, ok := strings.CutPrefix(name, retiredReleasePrefix); ok {
-			if publishedReleaseName(release) && ownedReleaseDirectoryAt(releases, name, false) {
+			if _, err := publishedReleaseVersion(release); err == nil && ownedReleaseDirectoryAt(releases, name, false) {
 				retired = append(retired, name)
 			}
 			continue
@@ -90,7 +93,8 @@ func (store *RuntimeLinkStore) RetireReleases(
 		if release == links.Active || (links.Previous != nil && release == *links.Previous) {
 			continue
 		}
-		if publishedReleaseName(name) && ownedReleaseDirectoryAt(releases, name, true) {
+		if version, err := publishedReleaseVersion(name); activeErr == nil && err == nil && version.LT(active) &&
+			ownedReleaseDirectoryAt(releases, name, true) {
 			candidates = append(candidates, release)
 		}
 	}
@@ -157,19 +161,18 @@ func (store *RuntimeLinkStore) removeRetiredReleases(releases int, names []strin
 	return unix.Fsync(releases)
 }
 
-// publishedReleaseName matches the installer's "<version>-<12 hex>" identity.
-func publishedReleaseName(name string) bool {
+// publishedReleaseVersion parses the installer's "<version>-<12 hex>" identity.
+func publishedReleaseVersion(name string) (semver.Version, error) {
 	index := strings.LastIndex(name, "-")
 	if validateReleaseID(ReleaseID(name), "published release") != nil || index <= 0 || len(name)-index-1 != 12 {
-		return false
+		return semver.Version{}, errors.New("not a published release identity")
 	}
 	for _, char := range name[index+1:] {
 		if !(char >= '0' && char <= '9') && !(char >= 'a' && char <= 'f') {
-			return false
+			return semver.Version{}, errors.New("not a published release identity")
 		}
 	}
-	_, err := semver.Parse(name[:index])
-	return err == nil
+	return semver.Parse(name[:index])
 }
 
 // ownedReleaseDirectoryAt proves a real operator-owned directory. A published

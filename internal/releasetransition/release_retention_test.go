@@ -67,6 +67,8 @@ func TestRuntimeReleaseRetentionRetiresOnlyUnreferencedPublications(t *testing.T
 	if err := os.Symlink(retentionStale, filepath.Join(releases, "0.0.6-666666666666")); err != nil {
 		t.Fatal(err)
 	}
+	// A newer unlinked publication may be staged for a later update.
+	publishReleaseFixtures(t, root, "0.4.0-444444444444")
 	publishReleaseFixtures(t, root, "0.0.5-555555555555")
 	if err := os.Chmod(filepath.Join(releases, "0.0.5-555555555555"), 0o770); err != nil {
 		t.Fatal(err)
@@ -93,7 +95,7 @@ func TestRuntimeReleaseRetentionRetiresOnlyUnreferencedPublications(t *testing.T
 		t.Fatalf("offered candidates = %v, want %v", offered, want)
 	}
 	want := sortedReleaseNames(".candidate.Ab12Cd", "0.0.5-555555555555", "0.0.6-666666666666", "0.0.7-777777777777",
-		retentionStaleB, retentionNamedBy, retentionSource, retentionTarget, "release-a")
+		retentionStaleB, retentionNamedBy, retentionSource, retentionTarget, "0.4.0-444444444444", "release-a")
 	if got := releaseEntries(t, root); !slices.Equal(got, want) {
 		t.Fatalf("releases after retention = %v, want %v", got, want)
 	}

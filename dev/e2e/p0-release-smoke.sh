@@ -265,26 +265,21 @@ finish_smoke() {
   ok 'release smoke upgrade, reboot, data preservation, rollback refusal, compatible and retired-prefix rollback cycles and teardown passed'
 }
 
-# After the update and rollback cycles, every published release other than the
-# runtime links is still named by a protected release-transition record.
+# After the update and rollback cycles, no retirement is left unfinished and the
+# older published predecessor is retired unless a protected record names it.
 verify_release_retention() {
   local runtime="$OPERATOR_HOME/.subyard/runtime" config="$OPERATOR_HOME/.config/subyard"
-  local current previous release releases
-  current="$(operator_env readlink "$runtime/current")"
-  previous="$(operator_env readlink "$runtime/previous")"
+  local releases predecessor="${OLD_RELEASE_TARGET#releases/}"
   releases="$(operator_env find "$runtime/releases" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)"
   info "published releases: $(tr '\n' ' ' <<<"$releases")"
-  while IFS= read -r release; do
-    case "$release" in
-      .retired-*) die "release smoke left an unfinished release retirement: $release" ;;
-      [0-9]*) ;;
-      *) continue ;;
-    esac
-    if [ "releases/$release" = "$current" ] || [ "releases/$release" = "$previous" ]; then continue; fi
-    operator_env grep -rqsF -- "$release" "$config/release-transition" "$config/release-transition-replaced-journals" \
-      || die "release smoke kept unreferenced release $release"
-  done <<<"$releases"
-  ok 'runtime releases keep only the links and protected references'
+  ! grep -q '^\.retired-' <<<"$releases" || die 'release smoke left an unfinished release retirement'
+  if grep -Fxq -- "$predecessor" <<<"$releases"; then
+    operator_env grep -rqsF -- "$predecessor" "$config/release-transition" "$config/release-transition-replaced-journals" \
+      || die "release smoke kept the unreferenced predecessor release $predecessor"
+    ok 'the published predecessor release stays while protected records name it'
+  else
+    ok 'the unreferenced published predecessor release was retired'
+  fi
 }
 
 for command in sudo systemctl timeout cmp curl go incus ip jq rg sha256sum; do
