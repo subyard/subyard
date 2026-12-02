@@ -302,6 +302,10 @@ class PreviewTest(unittest.TestCase):
         self.site = self.checkout / "site"
         self.site.mkdir(mode=0o700)
         self.write(self.site / "index.html", b"first preview")
+        # Same command line shape as the installed helper: python3 <path>/subyard-preview.
+        self.launcher = self.base / "bin/subyard-preview"
+        self.launcher.parent.mkdir()
+        self.write(self.launcher, LAUNCH.encode())
         self.nested = self.checkout / "nested"
         self.nested.mkdir(mode=0o700)
 
@@ -311,7 +315,7 @@ class PreviewTest(unittest.TestCase):
 
     def launch(self, *args, cwd=None):
         process = subprocess.Popen(
-            [sys.executable, "-c", LAUNCH, str(HELPER), str(self.endpoint), str(ADDRESS[1]), *args],
+            [sys.executable, str(self.launcher), str(HELPER), str(self.endpoint), str(ADDRESS[1]), *args],
             cwd=cwd or self.nested,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
@@ -502,6 +506,64 @@ class PreviewTest(unittest.TestCase):
             self.assertIn(("%s:%d is already in use" % ADDRESS).encode(), self.reject("site"))
             self.write(self.endpoint, b'{"version":1,"host":"100.64.1.20","port":32222}', 0o644)
             self.assertIn(("%s:%d is already in use" % ADDRESS).encode(), self.reject("site"))
+
+    def test_new_run_replaces_previous_preview(self):
+        previous = self.start()
+        other = self.checkout / "other"
+        other.mkdir(mode=0o700)
+        self.write(other / "index.html", b"second preview")
+        self.reject("missing")
+        self.assertEqual(self.request()[2], b"first preview")
+        current = self.start("other")
+        self.assertEqual(previous.wait(timeout=5), -signal.SIGTERM)
+        self.assertEqual(self.request()[2], b"second preview")
+        current.send_signal(signal.SIGSTOP)
+        self.start()
+        self.assertEqual(current.wait(timeout=5), -signal.SIGTERM)
+
+    def test_unusable_bind_host_keeps_previous_preview(self):
+        self.start()
+        self.write(self.endpoint, json.dumps({"version": 1, "host": "192.168.1.2",
+                   "port": 32222, "bindHost": "10.255.255.254"}).encode(), 0o644)
+        self.reject("site")
+        self.assertEqual(self.request()[2], b"first preview")
+
+    def test_concurrent_starts_leave_one_preview(self):
+        processes = [self.launch("site") for _ in range(4)]
+        for process in processes:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                self.assertTrue(selector.select(timeout=10))
+            self.assertIn(process.stdout.readline(), (b"", ("Preview: " + URL + "\n").encode()))
+        self.assertEqual(self.request()[2], b"first preview")
+        alive = [process for process in processes if process.poll() is None]
+        self.assertEqual(len(alive), 1)
+        for process in processes:
+            if process not in alive:
+                self.assertEqual((process.returncode, process.stderr.read()), (-signal.SIGTERM, b""))
+
+    def test_starter_waits_for_another_takeover(self):
+        previous = self.start()
+        with HELPER.open() as lock, selectors.DefaultSelector() as selector:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            waiting = self.launch("site")
+            selector.register(waiting.stdout, selectors.EVENT_READ)
+            self.assertFalse(selector.select(timeout=1))
+            self.assertIsNone(previous.poll())
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            self.assertTrue(selector.select(timeout=5))
+        self.assertEqual(previous.wait(timeout=5), -signal.SIGTERM)
+
+    def test_unrelated_server_with_helper_name_is_not_stopped(self):
+        directory = self.base / "served/subyard-preview"
+        directory.mkdir(parents=True)
+        server = subprocess.Popen(
+            [sys.executable, "-u", "-m", "http.server", str(ADDRESS[1]), "--bind", ADDRESS[0],
+             "--directory", str(directory)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.stop, server)
+        server.stdout.readline()
+        self.assertIn(b"already in use", self.reject("site"))
+        self.assertIsNone(server.poll())
 
     def test_installed_endpoint_advertises_owner_but_serves_guest_loopback(self):
         endpoint = {"version": 1, "host": "100.64.1.20", "port": 32222}

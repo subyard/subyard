@@ -2120,7 +2120,8 @@ after instance creation and pinning, then reconcile ingress before provisioning 
 Exact ownership receipts and local device checks prevent replacing foreign or divergent routes.
 The network policy preserves the owned VM preview ingress when isolation is enabled.
 Repeat init after address or proxy changes. The helper validates the bounded endpoint file before
-listening and prints its URL only after all required listeners bind. A missing file retains the
+listening and prints its URL only after all required listeners bind. It first stops a same-user
+preview helper holding its listener and refuses when another process holds it. A missing file retains the
 source-checkout loopback URL. Direct access requires network reachability and, for Tailscale,
 Tailnet policy access. Private-network endpoints are visible to reachable devices on that network.
 

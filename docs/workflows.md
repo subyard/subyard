@@ -96,7 +96,8 @@ without one it uses the private IPv4 source address of the owner's default route
 addresses are never published automatically. Open or share the printed URL from a device that can
 reach that network; a Tailscale URL also requires Tailnet policy access. Agents can keep the
 foreground helper running through their usual background process mechanism. File edits appear on
-the next request. The helper must stay running for the URL to work.
+the next request. The helper must stay running for the URL to work. A yard has one preview: a new
+run stops the previous helper of the same user and serves its own directory at the same URL.
 
 The owner proxy uses only the selected address. Its default port is the yard's SSH host port plus
 30000, wrapping into `1024..65535` if needed: SSH port `2222` gives preview port `32222`.
