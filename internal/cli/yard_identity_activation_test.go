@@ -12,6 +12,35 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
+// identityUpdate activates the first release with yard identities over an
+// older one, whose yards the backfill identifies.
+var identityUpdate = releasetransition.ReleasePair{From: "0.34.0-older", Target: "0.35.0-identity"}
+
+// A release installed fresh has no yard that predates identities: a yard
+// defined by hand afterwards does not hold the release for a migration; init
+// gives it its ID.
+func TestYardIdentityActivationIgnoresYardsDefinedAfterAFreshInstall(t *testing.T) {
+	home := testkit.TempDir(t)
+	testkit.WriteFile(t, filepath.Join(home, "config.env"), []byte("STORAGE_PATH=/srv/pool\n"), 0o600)
+	if err := os.MkdirAll(filepath.Join(home, "yards", "hermes"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(home, "yards", "hermes", "config.env"), []byte("SSH_PORT=35001\n"), 0o600)
+	owner := &yardIdentityActivation{home: home, Cold: func() bool { return false }}
+	active := releasetransition.ReleasePair{From: "0.35.0-identity", Target: "0.35.0-identity"}
+	for _, releases := range []releasetransition.ReleasePair{{Target: "0.35.0-identity"}, active} {
+		observed, err := owner.Observe(context.Background(), releases, releasetransition.ReleaseLinks{Active: "0.35.0-identity"})
+		if err != nil || !observed.Converged || len(observed.Consequences) != 0 {
+			t.Fatalf("fresh install %+v observation = %+v, %v", releases, observed, err)
+		}
+	}
+	// After an update the release had a predecessor, whose yards it identifies.
+	previous := releasetransition.ReleaseID("0.34.0-older")
+	if observed, err := owner.Observe(context.Background(), releasetransition.ReleasePair{From: "0.35.0-identity", Previous: &previous, Target: "0.35.0-identity"}, releasetransition.ReleaseLinks{}); err != nil || observed.Converged {
+		t.Fatalf("updated observation = %+v, %v", observed, err)
+	}
+}
+
 func TestYardIdentityActivationMintsOnceAndSkipsRemoteAliases(t *testing.T) {
 	home := testkit.TempDir(t)
 	for name, content := range map[string]string{"vpn": "SSH_PORT=2224\n", "alias": "ACCESS_KIND=remote\nOWNER_ENDPOINT=dev@owner\n"} {
@@ -21,7 +50,7 @@ func TestYardIdentityActivationMintsOnceAndSkipsRemoteAliases(t *testing.T) {
 		testkit.WriteFile(t, filepath.Join(home, "yards", name, "config.env"), []byte(content), 0o600)
 	}
 	owner := &yardIdentityActivation{home: home}
-	first, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	first, err := owner.Observe(context.Background(), identityUpdate, releasetransition.ReleaseLinks{})
 	if err != nil || first.Converged || len(first.Consequences) != 1 {
 		t.Fatalf("first observation = %+v, %v; want vpn only", first, err)
 	}
@@ -35,7 +64,7 @@ func TestYardIdentityActivationMintsOnceAndSkipsRemoteAliases(t *testing.T) {
 	if alias, _, err := config.ReadYardIdentity(home, "alias"); err != nil || alias != nil {
 		t.Fatalf("remote alias identity = %v, %v", alias, err)
 	}
-	again, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	again, err := owner.Observe(context.Background(), identityUpdate, releasetransition.ReleaseLinks{})
 	if err != nil || !again.Converged || again.Binding != first.Binding {
 		t.Fatalf("second observation = %+v, %v", again, err)
 	}
@@ -50,7 +79,7 @@ func TestYardIdentityActivationMintsOnceAndSkipsRemoteAliases(t *testing.T) {
 func TestYardIdentityActivationLeavesColdInstallationUntouched(t *testing.T) {
 	home := testkit.TempDir(t)
 	owner := &yardIdentityActivation{home: home}
-	observed, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	observed, err := owner.Observe(context.Background(), identityUpdate, releasetransition.ReleaseLinks{})
 	if err != nil || !observed.Converged || len(observed.Consequences) != 0 {
 		t.Fatalf("cold observation = %+v, %v; want converged", observed, err)
 	}
@@ -69,11 +98,11 @@ func TestYardIdentityActivationIdentifiesHistoricalDefaultYard(t *testing.T) {
 	home := testkit.TempDir(t)
 	testkit.WriteFile(t, filepath.Join(home, "config.env"), []byte("SSH_PORT=2222\n"), 0o600)
 	cold := &yardIdentityActivation{home: home, Cold: func() bool { return true }}
-	if observed, err := cold.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || !observed.Converged {
+	if observed, err := cold.Observe(context.Background(), identityUpdate, releasetransition.ReleaseLinks{}); err != nil || !observed.Converged {
 		t.Fatalf("cold observation = %+v, %v", observed, err)
 	}
 	owner := &yardIdentityActivation{home: home, Cold: func() bool { return false }}
-	observed, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	observed, err := owner.Observe(context.Background(), identityUpdate, releasetransition.ReleaseLinks{})
 	if err != nil || observed.Converged || len(observed.Consequences) != 1 || !strings.Contains(observed.Consequences[0], "yard default") {
 		t.Fatalf("warm observation = %+v, %v", observed, err)
 	}
@@ -83,7 +112,7 @@ func TestYardIdentityActivationIdentifiesHistoricalDefaultYard(t *testing.T) {
 	if identity, _, err := config.ReadYardIdentity(home, "default"); err != nil || identity == nil {
 		t.Fatalf("default identity = %v, %v", identity, err)
 	}
-	if again, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || !again.Converged {
+	if again, err := owner.Observe(context.Background(), identityUpdate, releasetransition.ReleaseLinks{}); err != nil || !again.Converged {
 		t.Fatalf("second observation = %+v, %v", again, err)
 	}
 }

@@ -37,7 +37,7 @@ func (owner *yardIdentityActivation) cold() bool {
 
 func (owner *yardIdentityActivation) activationConfiguration() *CLI { return owner.cli }
 
-func (owner *yardIdentityActivation) Observe(context.Context, releasetransition.ReleasePair, releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
+func (owner *yardIdentityActivation) Observe(_ context.Context, releases releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
 	binding, err := activationStageFingerprint(struct{ Home string }{owner.home})
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, err
@@ -52,8 +52,11 @@ func (owner *yardIdentityActivation) Observe(context.Context, releasetransition.
 		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
 	}
 	// A finished backfill, or one with nothing to identify, is converged; a
-	// cold installation is never written.
-	if done || len(missing) == 0 {
+	// cold installation is never written. A release installed fresh, with no
+	// release before it, has no yard that predates identities: a yard defined
+	// since gets its ID at init, its first owner-local mutation.
+	fresh := releases.Previous == nil && (releases.From == "" || releases.From == releases.Target)
+	if done || len(missing) == 0 || fresh {
 		owner.missing = nil
 		return releasetransition.V2ActivationObservation{Actual: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)),
 			Desired: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)), Binding: binding, Converged: true}, nil
