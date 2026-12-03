@@ -3,8 +3,6 @@ package ownerinventory
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +13,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/safefs"
 )
@@ -28,13 +27,14 @@ type YardRename struct {
 	ID  string `json:"id"`
 }
 
-// AliasRewrite replaces one controller alias registration that addresses a
-// renamed owner yard. BeforeDigest binds the exact bytes the plan observed.
+// AliasRewrite moves one controller alias registration from a renamed owner
+// yard to its new name: only its OWNER_YARD_NAME assignment changes. Applying
+// it re-applies that one assignment, so any other edit of the file stays and
+// an alias already moved, removed or pointed elsewhere is done.
 type AliasRewrite struct {
-	Path         string `json:"path"`
-	BeforeDigest string `json:"beforeDigest"`
-	After        []byte `json:"after"`
-	Mode         uint32 `json:"mode"`
+	Path string `json:"path"`
+	Old  string `json:"old"`
+	New  string `json:"new"`
 }
 
 // AliasRegistrations are the controller alias registrations of owner yards.
@@ -53,15 +53,24 @@ type YardAdoptionPlan struct {
 }
 
 // PlanYardAdoption is pure. known are the controller yard names that carry
-// state for this owner (routes, routing directories and aliases). A rename is
-// adopted only when exactly one current yard proves continuity, by its stable
-// ID or, for a route without an ID, by a former name. Every ambiguity is a
-// conflict: no state moves and yard check reports it.
+// state for this owner (routes, routing directories and aliases). A route's
+// stored ID is a hint for finding a renamed yard, never a claim on a name: the
+// route follows the yard with that ID only when its name is gone or that yard
+// lists the name among its former names. A route without a usable ID follows
+// the one yard that lists its absent name as a former name. Otherwise the name
+// wins and the route re-learns the ID of the yard now under it; a yard served
+// without an ID changes nothing. The remaining conflicts are a former name
+// several yards claim and a target that already has controller state; they
+// move nothing and yard check reports them.
 func PlanYardAdoption(connection Connection, known []string, previous *domain.OwnerInventory, current domain.OwnerInventory) YardAdoptionPlan {
 	plan := YardAdoptionPlan{Learned: map[string]string{}}
 	byName := make(map[string]domain.OwnerYard, len(current.Yards))
+	byID := make(map[string]domain.OwnerYard, len(current.Yards))
 	for _, yard := range current.Yards {
 		byName[yard.Name] = yard
+		if yard.ID != "" {
+			byID[yard.ID] = yard
+		}
 	}
 	previousID := map[string]string{}
 	if previous != nil {
@@ -93,38 +102,28 @@ func PlanYardAdoption(connection Connection, known []string, previous *domain.Ow
 	}
 	targets := map[string][]string{}
 	for _, name := range names {
-		id := routeID(name)
-		if yard, present := byName[name]; present {
-			switch {
-			case id != "" && yard.ID != "" && yard.ID != id:
-				plan.Conflicts = append(plan.Conflicts, fmt.Errorf("OwnerHost %s yard name %q now belongs to another yard; controller state for yard ID %s stays under the old name", current.HostID, name, id))
-			case id == "" && yard.ID != "" && len(formerOwners(name)) != 0:
-				plan.Conflicts = append(plan.Conflicts, fmt.Errorf("OwnerHost %s yard name %q is both a current yard and a former name of another yard; controller state stays under %q", current.HostID, name, name))
-			case id == "" && yard.ID != "":
-				if _, routed := connection.Yards[name]; routed {
-					plan.Learned[name] = yard.ID
-				}
+		yard, present := byName[name]
+		var target *domain.OwnerYard
+		if hinted, found := byID[routeID(name)]; found && hinted.Name != name && (!present || slices.Contains(hinted.FormerNames, name)) {
+			target = &hinted
+		} else if !present {
+			switch candidates := formerOwners(name); len(candidates) {
+			case 0:
+				continue
+			case 1:
+				target = &candidates[0]
+			default:
+				plan.Conflicts = append(plan.Conflicts, fmt.Errorf("OwnerHost %s has several yards that claim former yard %q", current.HostID, name))
+				continue
+			}
+		}
+		if target == nil {
+			// The name wins: its route re-learns the ID of the yard under it.
+			if _, routed := connection.Yards[name]; routed && yard.ID != "" && connection.Yards[name].ID != yard.ID {
+				plan.Learned[name] = yard.ID
 			}
 			continue
 		}
-		var candidates []domain.OwnerYard
-		if id != "" {
-			for _, yard := range current.Yards {
-				if yard.ID == id {
-					candidates = append(candidates, yard)
-				}
-			}
-		} else {
-			candidates = formerOwners(name)
-		}
-		switch {
-		case len(candidates) == 0:
-			continue
-		case len(candidates) > 1:
-			plan.Conflicts = append(plan.Conflicts, fmt.Errorf("OwnerHost %s has several yards that claim former yard %q", current.HostID, name))
-			continue
-		}
-		target := candidates[0]
 		if state[target.Name] {
 			plan.Conflicts = append(plan.Conflicts, fmt.Errorf("OwnerHost %s yard %q was renamed to %q, which already has controller state", current.HostID, name, target.Name))
 			continue
@@ -308,8 +307,11 @@ func (store Connections) applyYardAdoptionLocked(journal yardAdoptionJournal) er
 			}
 		case errors.Is(oldErr, os.ErrNotExist):
 			// Either no routing state existed or a previous apply moved it.
+		case oldErr == nil && newErr == nil:
+			// State that appeared under the new name meanwhile wins; the old
+			// state stays, and the next refresh reports it as a conflict.
 		default:
-			return fmt.Errorf("yard %q routing state collided with %q during rename adoption", rename.Old, rename.New)
+			return errors.Join(oldErr, newErr)
 		}
 	}
 	for _, alias := range journal.Aliases {
@@ -331,26 +333,41 @@ func (store Connections) applyYardAdoptionLocked(journal yardAdoptionJournal) er
 }
 
 func (store Connections) applyAliasRewrite(alias AliasRewrite) error {
+	info, err := os.Lstat(alias.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil // Replaced by the operator: not the adoption's to edit.
+	}
 	current, err := os.ReadFile(alias.Path)
 	if err != nil {
 		return err
 	}
-	switch digestOwnerBytes(current) {
-	case digestOwnerBytes(alias.After):
+	assignments, err := config.ParsePersistentAssignments(alias.Path, current)
+	if err != nil {
+		return nil // An operator edit; config validation reports it.
+	}
+	value := "default"
+	for _, assignment := range assignments {
+		if assignment.Name == "OWNER_YARD_NAME" && assignment.Value != "" {
+			value = assignment.Value
+		}
+	}
+	if value != alias.Old {
 		return nil
-	case alias.BeforeDigest:
-	default:
-		return fmt.Errorf("alias registration %s changed during yard rename adoption; restore it and retry", alias.Path)
+	}
+	after, err := config.Catalog{}.EditPersistentAssignmentsContent(alias.Path, current, []config.PersistentAssignment{{Name: "OWNER_YARD_NAME", Value: alias.New}})
+	if err != nil {
+		return nil
 	}
 	if err := store.hitIO(ownerIOConnectionWrite); err != nil {
 		return err
 	}
-	return safefs.WriteFile(alias.Path, alias.After, safefs.Options{Mode: os.FileMode(alias.Mode), ExactMode: true, TempPattern: ".alias-*"})
-}
-
-func digestOwnerBytes(payload []byte) string {
-	sum := sha256.Sum256(payload)
-	return hex.EncodeToString(sum[:])
+	return safefs.WriteFile(alias.Path, after, safefs.Options{Mode: info.Mode().Perm(), ExactMode: true, TempPattern: ".alias-*"})
 }
 
 func validateYardAdoptionJournal(journal yardAdoptionJournal) error {
@@ -375,7 +392,7 @@ func validateYardAdoptionJournal(journal yardAdoptionJournal) error {
 		}
 	}
 	for _, alias := range journal.Aliases {
-		if !filepath.IsAbs(alias.Path) || len(alias.BeforeDigest) != 64 || alias.Mode&^0o777 != 0 || len(alias.After) == 0 {
+		if !filepath.IsAbs(alias.Path) || !domain.SafeName(alias.Old) || !domain.SafeName(alias.New) || alias.Old == alias.New {
 			return errors.New("yard rename adoption journal has an invalid alias rewrite")
 		}
 	}

@@ -2,9 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -83,18 +80,7 @@ func (aliases aliasRegistrations) Rewrites(destination string, renames []ownerin
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("alias registration %s is not a regular file", record.Path)
 		}
-		content, err := os.ReadFile(record.Path)
-		if err != nil {
-			return nil, err
-		}
-		after, err := aliases.cli.catalog.EditPersistentAssignmentsContent(record.Path, content, []config.PersistentAssignment{{Name: "OWNER_YARD_NAME", Value: renamed}})
-		if err != nil {
-			return nil, fmt.Errorf("rewrite alias %s: %w", record.Spec.LegacyAlias, err)
-		}
-		sum := sha256.Sum256(content)
-		result = append(result, ownerinventory.AliasRewrite{
-			Path: record.Path, BeforeDigest: hex.EncodeToString(sum[:]), After: after, Mode: uint32(info.Mode().Perm()),
-		})
+		result = append(result, ownerinventory.AliasRewrite{Path: record.Path, Old: firstNonempty(record.Spec.OwnerYardName, "default"), New: renamed})
 	}
 	return result, nil
 }
@@ -118,35 +104,17 @@ func (cli *CLI) refusePendingYardRenameAdoption(dataHome, handler string, readOn
 	return 0, false
 }
 
-// inspectYardAdoptionConflicts reports owner yard renames a controller cannot
-// follow automatically. Each conflict keeps controller state under the old
-// name until the operator resolves the ambiguity on the owner.
+// inspectYardAdoptionConflicts reports what the last refresh of each owner
+// decided it could not adopt: a problem or an ambiguity keeps controller
+// state under the old name until the next refresh resolves it.
 func inspectYardAdoptionConflicts(data string) []domain.Inspected {
 	store := ownerinventory.Connections{Root: filepath.Join(data, "owner-inventory")}
-	connections, err := store.ListReadOnly()
-	result := domain.InspectionRead("owners.yard-rename.read", "owner-inventory", err)
 	problems, err := store.YardAdoptionProblems()
-	result = append(result, domain.InspectionRead("owners.yard-rename.problems.read", "owner-inventory", err)...)
+	result := domain.InspectionRead("owners.yard-rename.problems.read", "owner-inventory", err)
 	for _, hostID := range slices.Sorted(maps.Keys(problems)) {
-		result = append(result, domain.Inspected{Key: "owners." + domain.InspectionName(hostID) + ".yard-rename.adoption", State: domain.InspectedBlocked, Resource: hostID,
-			Message: problems[hostID], Next: "fix the reported problem; the next yard host list retries the adoption"})
-	}
-	for _, connection := range connections {
-		snapshot, err := (ownerinventory.Cache{Root: store.Root}).Read(connection.HostID)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		routed, routedErr := store.RoutedYardNames(connection.HostID)
-		key := "owners." + domain.InspectionName(connection.HostID) + ".yard-rename"
-		result = append(result, domain.InspectionRead(key+".read", connection.HostID, errors.Join(err, routedErr))...)
-		if err != nil || routedErr != nil {
-			continue
-		}
-		known := append(slices.Collect(maps.Keys(connection.Yards)), routed...)
-		plan := ownerinventory.PlanYardAdoption(connection, known, nil, snapshot.Inventory)
-		for index, conflict := range plan.Conflicts {
-			result = append(result, domain.Inspected{Key: fmt.Sprintf("%s.%d", key, index+1), State: domain.InspectedBlocked, Resource: connection.HostID,
-				Message: conflict.Error(), Next: "give the renamed yard a name no other yard uses on the owner, then refresh with yard host list"})
+		for index, line := range strings.Split(problems[hostID], "\n") {
+			result = append(result, domain.Inspected{Key: fmt.Sprintf("owners.%s.yard-rename.%d", domain.InspectionName(hostID), index+1), State: domain.InspectedBlocked, Resource: hostID,
+				Message: line, Next: "resolve it on the owner or in the named controller state; the next yard host list retries the adoption"})
 		}
 	}
 	return result

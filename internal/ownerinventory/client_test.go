@@ -99,6 +99,9 @@ func TestRefreshConnectionAdoptsTrustedOwnerRename(t *testing.T) {
 	if err := store.Write(connection); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.RecordYardAdoptionProblem("owner-a", errors.New("stale adoption problem")); err != nil {
+		t.Fatal(err)
+	}
 	inventory := fixtureInventory("owner-b", time.Now())
 	transport := &responseTransport{payload: framedResponses(t, []string{Capability}, inventory)}
 	result, err := RefreshConnection(
@@ -112,6 +115,9 @@ func TestRefreshConnectionAdoptsTrustedOwnerRename(t *testing.T) {
 	records, err := store.List()
 	if err != nil || len(records) != 1 || records[0].HostID != "owner-b" {
 		t.Fatalf("refresh did not adopt rename: %#v err=%v", records, err)
+	}
+	if problems, err := store.YardAdoptionProblems(); err != nil || len(problems) != 0 {
+		t.Fatalf("adoption problem of the old HostID survived: %v, %v", problems, err)
 	}
 }
 

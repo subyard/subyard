@@ -2,8 +2,6 @@ package ownerinventory
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -57,6 +55,38 @@ func TestPlanYardAdoptionFollowsIDsAndUniqueFormerNames(t *testing.T) {
 	}
 }
 
+// The stored ID is a hint, never a claim on a name: every case resolves.
+func TestPlanYardAdoptionLetsTheNameWinUnlessTheIDProvesARename(t *testing.T) {
+	now := time.Now()
+	reused := renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork, FormerNames: []string{"vpn"}}, domain.OwnerYard{Name: "vpn", ID: yardIDOther})
+	route := func(id string) Connection {
+		return Connection{HostID: "owner-a", Yards: map[string]YardRoute{"vpn": {SSHHost: "yard-vpn", ID: id}}}
+	}
+	// The yard with the route's ID lists the name: the route follows it.
+	if plan := PlanYardAdoption(route(yardIDWork), []string{"vpn"}, nil, reused); len(plan.Conflicts) != 0 || len(plan.Renames) != 1 || plan.Renames[0].New != "work" {
+		t.Fatalf("renamed yard with a reused name: %+v", plan)
+	}
+	// A route without an ID keeps the name and learns the yard under it.
+	if plan := PlanYardAdoption(route(""), []string{"vpn"}, nil, reused); len(plan.Conflicts) != 0 || len(plan.Renames) != 0 || plan.Learned["vpn"] != yardIDOther {
+		t.Fatalf("route without an ID: %+v", plan)
+	}
+	// A yard recreated under the name with a new ID: the route re-learns it.
+	recreated := renamedInventory("owner-a", now, domain.OwnerYard{Name: "vpn", ID: yardIDOther})
+	if plan := PlanYardAdoption(route(yardIDWork), []string{"vpn"}, nil, recreated); len(plan.Conflicts) != 0 || len(plan.Renames) != 0 || plan.Learned["vpn"] != yardIDOther {
+		t.Fatalf("recreated yard: %+v", plan)
+	}
+	// The ID now belongs to an unrelated yard that never had the name.
+	moved := renamedInventory("owner-a", now, domain.OwnerYard{Name: "vpn", ID: yardIDOther}, domain.OwnerYard{Name: "work", ID: yardIDWork})
+	if plan := PlanYardAdoption(route(yardIDWork), []string{"vpn"}, nil, moved); len(plan.Conflicts) != 0 || len(plan.Renames) != 0 || plan.Learned["vpn"] != yardIDOther {
+		t.Fatalf("ID without the former name: %+v", plan)
+	}
+	// A yard served without an ID changes nothing.
+	unidentified := renamedInventory("owner-a", now, domain.OwnerYard{Name: "vpn"})
+	if plan := PlanYardAdoption(route(yardIDWork), []string{"vpn"}, nil, unidentified); len(plan.Conflicts) != 0 || len(plan.Renames) != 0 || len(plan.Learned) != 0 {
+		t.Fatalf("yard without an ID: %+v", plan)
+	}
+}
+
 func TestPlanYardAdoptionRefusesAmbiguity(t *testing.T) {
 	now := time.Now()
 	for name, test := range map[string]struct {
@@ -65,16 +95,6 @@ func TestPlanYardAdoptionRefusesAmbiguity(t *testing.T) {
 		current    domain.OwnerInventory
 		want       string
 	}{
-		"former name reused by another yard": {
-			Connection{HostID: "owner-a", Yards: map[string]YardRoute{"vpn": {SSHHost: "yard-vpn", ID: yardIDWork}}}, []string{"vpn"},
-			renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork, FormerNames: []string{"vpn"}}, domain.OwnerYard{Name: "vpn", ID: yardIDOther}),
-			"now belongs to another yard",
-		},
-		"former name reused without a learned ID": {
-			Connection{HostID: "owner-a"}, []string{"vpn"},
-			renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork, FormerNames: []string{"vpn"}}, domain.OwnerYard{Name: "vpn", ID: yardIDOther}),
-			"former name of another yard",
-		},
 		"several former owners": {
 			Connection{HostID: "owner-a"}, []string{"vpn"},
 			renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork, FormerNames: []string{"vpn"}}, domain.OwnerYard{Name: "play", ID: yardIDOther, FormerNames: []string{"vpn"}}),
@@ -100,9 +120,7 @@ type fakeAliases struct {
 
 func (aliases fakeAliases) Yards(string) ([]string, error) { return []string{"vpn"}, nil }
 func (aliases fakeAliases) Rewrites(_ string, renames []YardRename) ([]AliasRewrite, error) {
-	sum := sha256.Sum256(aliases.before)
-	return []AliasRewrite{{Path: aliases.path, BeforeDigest: hex.EncodeToString(sum[:]),
-		After: []byte(strings.ReplaceAll(string(aliases.before), "OWNER_YARD_NAME=vpn", "OWNER_YARD_NAME="+renames[0].New)), Mode: 0o600}}, nil
+	return []AliasRewrite{{Path: aliases.path, Old: "vpn", New: renames[0].New}}, nil
 }
 
 func yardAdoptionFixture(t *testing.T, trust SSHHostTrust, now time.Time) (Connections, fakeAliases) {
@@ -142,7 +160,7 @@ func assertYardAdopted(t *testing.T, store Connections, aliases fakeAliases) {
 		t.Fatalf("old routing survived: %v", err)
 	}
 	alias, err := os.ReadFile(aliases.path)
-	if err != nil || !strings.Contains(string(alias), "OWNER_YARD_NAME=work\n") {
+	if err != nil || !strings.Contains(string(alias), "OWNER_YARD_NAME='work'\n") || !strings.HasPrefix(string(alias), "ACCESS_KIND=remote\nOWNER_ENDPOINT=owner-alias\n") {
 		t.Fatalf("alias = %q, %v", alias, err)
 	}
 	cached, err := store.cache().Read("owner-a")
@@ -172,7 +190,11 @@ func TestYardRenameAdoptionKeepsStateOnConflict(t *testing.T) {
 	now, trust := time.Now(), testSSHHostTrust(t, "owner.example")
 	store, aliases := yardAdoptionFixture(t, trust, now)
 	connection, _ := store.ListReadOnly()
-	inventory := renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork, FormerNames: []string{"vpn"}}, domain.OwnerYard{Name: "vpn", ID: yardIDOther})
+	// The renamed yard's new name already has controller routing state.
+	if err := os.MkdirAll(filepath.Join(store.routingPath("owner-a"), "work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inventory := renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork, FormerNames: []string{"vpn"}})
 	plan, err := store.AdoptYardRenames(connection[0], Snapshot{FetchedAt: now, Inventory: inventory}, aliases)
 	if err != nil || len(plan.Conflicts) == 0 || len(plan.Renames) != 0 {
 		t.Fatalf("conflict plan = %+v, %v", plan, err)
@@ -219,4 +241,72 @@ func TestRefreshSucceedsWhenYardRenameAdoptionFails(t *testing.T) {
 	if problems, err := store.YardAdoptionProblems(); err != nil || len(problems) != 0 {
 		t.Fatalf("problem survived a successful adoption: %v, %v", problems, err)
 	}
+}
+
+// An adoption re-applies only the alias's OWNER_YARD_NAME: an edit made since
+// planning stays, and an alias removed or pointed elsewhere is done.
+func TestYardRenameAdoptionReappliesOnlyTheAliasAssignment(t *testing.T) {
+	now, trust := time.Now(), testSSHHostTrust(t, "owner.example")
+	for name, edit := range map[string]func(path string){
+		"edited": func(path string) {
+			testkit.WriteFile(t, path, []byte("# note\nACCESS_KIND=remote\nOWNER_ENDPOINT=owner-alias\nOWNER_YARD_NAME=vpn\n"), 0o600)
+		},
+		"removed": func(path string) { _ = os.Remove(path) },
+		"retargeted": func(path string) {
+			testkit.WriteFile(t, path, []byte("ACCESS_KIND=remote\nOWNER_ENDPOINT=owner-alias\nOWNER_YARD_NAME=play\n"), 0o600)
+		},
+	} {
+		store, aliases := yardAdoptionFixture(t, trust, now)
+		edit(aliases.path)
+		journal := yardAdoptionJournal{Aliases: []AliasRewrite{{Path: aliases.path, Old: "vpn", New: "work"}}}
+		if err := store.applyAliasRewrite(journal.Aliases[0]); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		content, err := os.ReadFile(aliases.path)
+		switch name {
+		case "edited":
+			if err != nil || !strings.HasPrefix(string(content), "# note\n") || !strings.Contains(string(content), "OWNER_YARD_NAME='work'") {
+				t.Fatalf("edited alias = %q, %v", content, err)
+			}
+		case "removed":
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("removed alias came back: %q", content)
+			}
+		case "retargeted":
+			if err != nil || !strings.Contains(string(content), "OWNER_YARD_NAME=play\n") {
+				t.Fatalf("retargeted alias = %q, %v", content, err)
+			}
+		}
+	}
+}
+
+// Refresh records the conflicts it decided; yard check reports exactly those,
+// and the next refresh that resolves them clears them.
+func TestRefreshRecordsItsAdoptionConflicts(t *testing.T) {
+	now, trust := time.Now(), testSSHHostTrust(t, "owner.example")
+	store, aliases := yardAdoptionFixture(t, trust, now)
+	if err := os.MkdirAll(filepath.Join(store.routingPath("owner-a"), "work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	connection, _ := store.ListReadOnly()
+	inventory := renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork, FormerNames: []string{"vpn"}})
+	refresh := func() {
+		t.Helper()
+		client := Client{Transport: &responseTransport{payload: framedResponses(t, []string{Capability}, inventory)}, verifiedFingerprint: trust.Fingerprint}
+		if _, err := RefreshConnectionWithAliases(context.Background(), client, store, connection[0], now, aliases); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh()
+	if problems, _ := store.YardAdoptionProblems(); !strings.Contains(problems["owner-a"], "already has controller state") {
+		t.Fatalf("problems = %v", problems)
+	}
+	if err := os.Remove(filepath.Join(store.routingPath("owner-a"), "work")); err != nil {
+		t.Fatal(err)
+	}
+	refresh()
+	if problems, _ := store.YardAdoptionProblems(); len(problems) != 0 {
+		t.Fatalf("resolved conflict survived: %v", problems)
+	}
+	assertYardAdopted(t, store, aliases)
 }

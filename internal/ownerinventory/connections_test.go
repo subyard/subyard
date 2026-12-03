@@ -180,6 +180,9 @@ func TestRemovalRejectsProjectReferencesAndDeletesControllerState(t *testing.T) 
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, filepath.Join(routing, ".lock"), nil, 0o600)
+	if err := store.RecordYardAdoptionProblem("owner-a", errors.New("stale adoption problem")); err != nil {
+		t.Fatal(err)
+	}
 	plan, err := store.PrepareRemoval(connection, Snapshot{FetchedAt: time.Now(), Inventory: empty})
 	if err != nil {
 		t.Fatal(err)
@@ -198,6 +201,9 @@ func TestRemovalRejectsProjectReferencesAndDeletesControllerState(t *testing.T) 
 	}
 	if _, err := os.Lstat(filepath.Join(root, "routing", "owner-a")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("routing state remains after removal: %v", err)
+	}
+	if problems, err := store.YardAdoptionProblems(); err != nil || len(problems) != 0 {
+		t.Fatalf("adoption problem outlived its owner: %v, %v", problems, err)
 	}
 }
 
