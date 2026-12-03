@@ -23,6 +23,17 @@ func (h *renameNetworkHost) ReadPolicy(context.Context) (yardnetwork.StoredPolic
 	return h.stored, nil
 }
 
+// InspectNetwork reports each yard with the isolation ACL its NIC references,
+// labeled with the name the yard had when the ACL was written.
+func (h *renameNetworkHost) InspectNetwork(_ context.Context, yards []yardnetwork.Yard) (yardnetwork.Snapshot, error) {
+	var snapshot yardnetwork.Snapshot
+	for _, yard := range yards {
+		snapshot.Yards = append(snapshot.Yards, yardnetwork.ObservedYard{Yard: yard, ACL: yardnetwork.ACL{Name: yardnetwork.ACLName(yard), Exists: true, ETag: "acl",
+			Config: map[string]string{"user.subyard.managed": "true", "user.subyard.yard": "vpn"}}})
+	}
+	return snapshot, nil
+}
+
 func (h *renameNetworkHost) WritePolicy(_ context.Context, observed yardnetwork.StoredPolicy, policy yardnetwork.Policy) (yardnetwork.StoredPolicy, error) {
 	if observed.ETag != h.stored.ETag {
 		return yardnetwork.StoredPolicy{}, context.Canceled
@@ -61,7 +72,8 @@ func TestYardRenameMovesTheYardInTheNetworkPolicy(t *testing.T) {
 	}
 	policy := host.stored.Policy
 	if host.writes != 1 || policy.Mentions("vpn") || len(policy.Links) != 1 || policy.Links[0] != (yardnetwork.Link{A: "peer", B: "work"}) ||
-		policy.Bindings[0].Yard != (yardnetwork.Yard{Name: "work", Project: "subyard-vpn", Instance: "yard-vpn", Network: "incusbr0"}) {
+		policy.Bindings[0].Yard != (yardnetwork.Yard{Name: "work", Project: "subyard-vpn", Instance: "yard-vpn", Network: "incusbr0"}) ||
+		policy.Bindings[0].ACLLabel != "vpn" {
 		t.Fatalf("policy after rename = %+v (writes %d)", policy, host.writes)
 	}
 }

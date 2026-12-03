@@ -974,10 +974,11 @@ if ! jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" --arg r "$renamed" '
   .isolation == true and .converged == true and
   (.links == [{"a":$a,"b":$r}]) and
   ([.bindings[].yard.name] | index($r) != null and index($b) == null) and
-  ([.bindings[] | select(.yard.name == $r) | .yard.instance] == ["yard-" + $b])
+  ([.bindings[] | select(.yard.name == $r) | .yard.instance] == ["yard-" + $b]) and
+  ([.bindings[] | select(.yard.name == $r) | .aclLabel] == [$b])
 ' <<<"$renamed_status" >/dev/null; then
   status_diagnostic "$renamed_status"
-  die 'the rename did not move the link and binding of B'
+  die 'the rename did not move the link and binding of B or record the label its attached ACL keeps'
 fi
 [ "$(instance_pid "${YARDS[1]}")" = "$b_pid" ] || die 'the rename restarted the linked yard'
 network reconcile --yes
@@ -991,7 +992,8 @@ can_connect "${YARDS[1]}" "$a_ip" || die 'the rename lost the reverse B-A link'
 assert_blocked "${YARDS[1]}" "$(address "${YARDS[2]}")"
 yard "$renamed" rename "${YARDS[1]}" --yes
 status_json | jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" '
-  .converged == true and (.links == [{"a":$a,"b":$b}]) and ([.bindings[].yard.name] | index($b) != null)
+  .converged == true and (.links == [{"a":$a,"b":$b}]) and ([.bindings[].yard.name] | index($b) != null) and
+  ([.bindings[] | select(.yard.name == $b) | .aclLabel // ""] == [""])
 ' >/dev/null || die 'renaming B back did not restore its link and binding'
 can_connect "${YARDS[0]}" "$b_ip" || die 'renaming B back lost the A-B link'
 ok 'a linked yard rename moves its link and binding without restarting it'

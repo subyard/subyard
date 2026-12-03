@@ -226,7 +226,7 @@ func (s Service) applyLocked(ctx context.Context, plan Plan) error {
 				if err = s.Host.NetworkPower(ctx, u.Yard.Yard, "stop"); err != nil {
 					return fmt.Errorf("stop %s before changing network policy: %w; %s", u.Yard.Name, err, s.stopRecovery(ctx, u.Yard.Yard))
 				}
-				observed, err := s.observe(ctx, u.Yard.Yard)
+				observed, err := s.observe(ctx, u.Yard.Yard, p)
 				if err != nil {
 					return err
 				}
@@ -236,7 +236,7 @@ func (s Service) applyLocked(ctx context.Context, plan Plan) error {
 			}
 		}
 		for _, u := range plan.Updates {
-			observed, err := s.observe(ctx, u.Yard.Yard)
+			observed, err := s.observe(ctx, u.Yard.Yard, p)
 			if err != nil {
 				return err
 			}
@@ -251,7 +251,7 @@ func (s Service) applyLocked(ctx context.Context, plan Plan) error {
 			}
 		}
 		for _, u := range plan.Updates {
-			observed, err := s.observe(ctx, u.Yard.Yard)
+			observed, err := s.observe(ctx, u.Yard.Yard, p)
 			if err != nil {
 				return err
 			}
@@ -318,7 +318,7 @@ func (s Service) applyLocked(ctx context.Context, plan Plan) error {
 		if err = s.Guard(ctx); err != nil {
 			return err
 		}
-		observed, observeErr := s.observe(ctx, target)
+		observed, observeErr := s.observe(ctx, target, p)
 		if observeErr != nil {
 			return observeErr
 		}
@@ -330,7 +330,7 @@ func (s Service) applyLocked(ctx context.Context, plan Plan) error {
 		if err != nil {
 			return fmt.Errorf("restart %s: %w; run yard network reconcile", name, err)
 		}
-		verified, verifyErr := s.observe(ctx, target)
+		verified, verifyErr := s.observe(ctx, target, p)
 		if verifyErr != nil {
 			return verifyErr
 		}
@@ -364,7 +364,7 @@ func (s Service) applyLocked(ctx context.Context, plan Plan) error {
 func (s Service) stopRecovery(ctx context.Context, y Yard) string {
 	observeContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	observed, err := s.observe(observeContext, y)
+	observed, err := s.observeRaw(observeContext, y)
 	if err != nil {
 		return fmt.Sprintf("could not read the power state of %s: %v; run yard network reconcile", y.Name, err)
 	}
@@ -378,16 +378,25 @@ func (s Service) stopRecovery(ctx context.Context, y Yard) string {
 		"then run yard network reconcile", y.Name, status, y.Instance, y.Project)
 }
 
-func (s Service) observe(ctx context.Context, y Yard) (ObservedYard, error) {
+// observe reads one yard and checks its ACL owner against the policy.
+func (s Service) observe(ctx context.Context, y Yard, policy Policy) (ObservedYard, error) {
+	observed, err := s.observeRaw(ctx, y)
+	if err != nil {
+		return ObservedYard{}, err
+	}
+	if err := validateACLOwner(observed, policy.aclLabel(y.Name)); err != nil {
+		return ObservedYard{}, err
+	}
+	return observed, nil
+}
+
+func (s Service) observeRaw(ctx context.Context, y Yard) (ObservedYard, error) {
 	snapshot, err := s.Host.InspectNetwork(ctx, []Yard{y})
 	if err != nil {
 		return ObservedYard{}, err
 	}
 	for _, observed := range snapshot.Yards {
 		if observed.Yard == y {
-			if err := validateACLOwner(observed); err != nil {
-				return ObservedYard{}, err
-			}
 			return observed, nil
 		}
 	}
@@ -566,7 +575,7 @@ func (s Service) WithRemovals(ctx context.Context, approved []RemovalPlan, remov
 		}
 		for _, observed := range snapshot.Yards {
 			if seen[observed.Name] || slices.ContainsFunc(before.Policy.Bindings, func(binding Binding) bool { return binding.Yard == observed.Yard }) {
-				if err = validateACLOwner(observed); err != nil {
+				if err = validateACLOwner(observed, before.Policy.aclLabel(observed.Name)); err != nil {
 					return err
 				}
 			}
@@ -596,7 +605,7 @@ func (s Service) WithRemovals(ctx context.Context, approved []RemovalPlan, remov
 			for _, observed := range snapshot.Yards {
 				if observed.Yard == target.Yard {
 					found = true
-					if err = validateACLOwner(observed); err != nil {
+					if err = validateACLOwner(observed, before.Policy.aclLabel(observed.Name)); err != nil {
 						return err
 					}
 					if observed.InstanceFound {

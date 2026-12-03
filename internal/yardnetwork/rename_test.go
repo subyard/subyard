@@ -3,7 +3,6 @@ package yardnetwork
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -62,80 +61,104 @@ func TestPolicyRenameRefusesAnOccupiedNameAndARemovedYard(t *testing.T) {
 	}
 }
 
-type renameACLHost struct {
-	*memoryHost
-	labels map[string]string
-	fail   bool
-}
-
-func (h *renameACLHost) InspectNetworkACLOwner(_ context.Context, name, old, renamed string) error {
-	if label, ok := h.labels[name]; ok && label != old && label != renamed {
-		return fmt.Errorf("network ACL %s belongs to yard %s", name, label)
-	}
-	return nil
-}
-
-func (h *renameACLHost) RelabelNetworkACLOwner(ctx context.Context, name, old, renamed string) error {
-	if h.fail {
-		h.fail = false
-		return fmt.Errorf("injected ACL failure")
-	}
-	if err := h.InspectNetworkACLOwner(ctx, name, old, renamed); err != nil {
-		return err
-	}
-	if _, ok := h.labels[name]; ok {
-		h.labels[name] = renamed
-	}
-	h.events = append(h.events, "acl:"+name)
-	return nil
-}
-
-func TestServiceRenameYardConvergesAcrossAnInterruptedACLRelabel(t *testing.T) {
-	memory := newMemoryHost()
-	memory.stored.Policy = renameFixturePolicy()
-	mid := ACLName(Yard{Name: "mid", Project: "subyard-mid", Instance: "yard-mid", Network: "incusbr0"})
-	host := &renameACLHost{memoryHost: memory, labels: map[string]string{mid: "mid"}, fail: true}
-	lock := &memoryLock{}
-	service := Service{Host: host, Lock: lock}
-
-	found, err := service.InspectRename(context.Background(), "mid", "renamed")
-	if err != nil || !found {
-		t.Fatalf("preflight: found=%v err=%v", found, err)
-	}
-	if err := service.RenameYard(context.Background(), "mid", "renamed"); err == nil {
-		t.Fatal("injected ACL failure was lost")
-	}
-	if lock.held {
-		t.Fatal("the host network lock was not released")
-	}
-	if !memory.stored.Policy.Mentions("renamed") || host.labels[mid] != "mid" {
-		t.Fatalf("policy write or ACL label in the wrong state: %+v %v", memory.stored.Policy, host.labels)
-	}
-	// A resumed rename finds the policy moved and relabels only the ACL.
-	if err := service.RenameYard(context.Background(), "mid", "renamed"); err != nil {
+// renameIsolated applies isolation with a link from a to b, as a running
+// host has it: every ACL is referenced by its yard's restricted-project NIC,
+// so the memory host refuses any ACL write while the yard runs.
+func renameIsolated(t *testing.T) (*memoryHost, Service) {
+	t.Helper()
+	h := newMemoryHost()
+	s := memoryService(h)
+	on := true
+	plan, err := s.Prepare(context.Background(), fixtureYards(h), Change{Isolation: &on, Link: &Link{A: "a", B: "b"}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if host.labels[mid] != "renamed" || countEvents(memory.events, "policy") != 1 {
-		t.Fatalf("resume did not converge with one policy write: %v %v", host.labels, memory.events)
+	if err := s.Apply(context.Background(), plan); err != nil {
+		t.Fatal(err)
 	}
-	if found, err := service.InspectRename(context.Background(), "mid", "renamed"); err != nil || found {
-		t.Fatalf("finished rename still names the old yard: %v %v", found, err)
+	if h.snapshot.Yards[1].ProfileDevices["eth0"]["security.acls"] != ACLName(h.snapshot.Yards[1].Yard) {
+		t.Fatalf("isolated NIC does not reference its ACL: %v", h.snapshot.Yards[1].ProfileDevices)
+	}
+	h.events = nil
+	return h, s
+}
+
+// renameRegistration renames the yard as its registration does at the commit
+// point, before the network step; its native project, instance and ACL stay.
+func renameRegistration(h *memoryHost, old, renamed string) {
+	for index := range h.snapshot.Yards {
+		if h.snapshot.Yards[index].Name == old {
+			h.snapshot.Yards[index].Name = renamed
+		}
+	}
+}
+
+func TestServiceRenameOfAnIsolatedYardLeavesItsAttachedACLAlone(t *testing.T) {
+	h, s := renameIsolated(t)
+	ctx := context.Background()
+	if found, err := s.InspectRename(ctx, "b", "r"); err != nil || !found {
+		t.Fatalf("preflight: found=%v err=%v", found, err)
+	}
+	renameRegistration(h, "b", "r")
+	if err := s.RenameYard(ctx, "b", "r"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(h.events, ",") != "policy" {
+		t.Fatalf("rename changed more than the policy: %v", h.events)
+	}
+	if binding, _ := h.stored.Policy.binding("r"); binding.ACLLabel != "b" || h.snapshot.Yards[1].ACL.Config["user.subyard.yard"] != "b" {
+		t.Fatalf("binding %+v, ACL %v", binding, h.snapshot.Yards[1].ACL.Config)
+	}
+	// A resumed rename converges without another write.
+	if err := s.RenameYard(ctx, "b", "r"); err != nil || len(h.events) != 1 {
+		t.Fatalf("resume = %v, events %v", err, h.events)
+	}
+	plan, err := s.Prepare(ctx, fixtureYards(h), Change{})
+	if err != nil || plan.Changed {
+		t.Fatalf("renamed isolated yard is not converged: changed=%v err=%v", plan.Changed, err)
+	}
+	if err := s.Check(ctx, h.snapshot.Yards[1].Yard); err != nil {
+		t.Fatalf("start check of the renamed yard = %v", err)
+	}
+	// The next rule change rewrites the ACL with the yard stopped and moves
+	// the label; a later rename records the label the ACL then carries.
+	plan, err = s.Prepare(ctx, fixtureYards(h), Change{Unlink: &Link{A: "a", B: "r"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Apply(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if label := h.snapshot.Yards[1].ACL.Config["user.subyard.yard"]; label != "r" {
+		t.Fatalf("rewritten ACL label = %q", label)
+	}
+	h.events = nil
+	renameRegistration(h, "r", "b")
+	if err := s.RenameYard(ctx, "r", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if binding, _ := h.stored.Policy.binding("b"); binding.ACLLabel != "r" {
+		t.Fatalf("rename back recorded %+v", binding)
+	}
+	if plan, err := s.Prepare(ctx, fixtureYards(h), Change{}); err != nil || plan.Changed {
+		t.Fatalf("renamed back yard is not converged: changed=%v err=%v", plan.Changed, err)
 	}
 }
 
 func TestServiceInspectRenameCollectsEveryRefusal(t *testing.T) {
-	memory := newMemoryHost()
-	memory.stored.Policy = renameFixturePolicy()
-	mid := ACLName(Yard{Name: "mid", Project: "subyard-mid", Instance: "yard-mid", Network: "incusbr0"})
-	host := &renameACLHost{memoryHost: memory, labels: map[string]string{mid: "other"}}
-	found, err := Service{Host: host, Lock: &memoryLock{}}.InspectRename(context.Background(), "mid", "alpha")
-	if !found || err == nil || !strings.Contains(err.Error(), "already names yard alpha") || !strings.Contains(err.Error(), "belongs to yard other") {
+	h, s := renameIsolated(t)
+	h.snapshot.Yards[1].ACL.Config["user.subyard.yard"] = "other"
+	found, err := s.InspectRename(context.Background(), "b", "a")
+	if !found || err == nil || !strings.Contains(err.Error(), "already names yard a") || !strings.Contains(err.Error(), "ACL name is owned by another policy") {
 		t.Fatalf("refusals: found=%v err=%v", found, err)
 	}
-	if len(memory.events) != 0 {
-		t.Fatalf("preflight wrote: %v", memory.events)
+	if len(h.events) != 0 {
+		t.Fatalf("preflight wrote: %v", h.events)
 	}
-	if found, err := (Service{Host: host}).InspectRename(context.Background(), "unlinked", "fresh"); found || err != nil {
+	if found, err := s.InspectRename(context.Background(), "c", "fresh"); !found || err != nil {
+		t.Fatalf("bound yard c: found=%v err=%v", found, err)
+	}
+	if found, err := s.InspectRename(context.Background(), "unlinked", "fresh"); found || err != nil {
 		t.Fatalf("an unlinked yard needs the network step: %v %v", found, err)
 	}
 }

@@ -9,19 +9,18 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-// ACLRelabeler moves the owner label of a yard's network ACL. The ACL name
-// derives from the yard's native project and instance, which a rename keeps.
-type ACLRelabeler interface {
-	InspectNetworkACLOwner(ctx context.Context, name, old, renamed string) error
-	RelabelNetworkACLOwner(ctx context.Context, name, old, renamed string) error
-}
-
 // Mentions reports whether the policy names the yard in a link, a binding or
 // a pending start or removal.
 func (policy Policy) Mentions(name string) bool {
 	return slices.ContainsFunc(policy.Links, func(link Link) bool { return link.A == name || link.B == name }) ||
 		slices.ContainsFunc(policy.Bindings, func(binding Binding) bool { return binding.Yard.Name == name }) ||
 		slices.Contains(policy.PendingStart, name) || slices.Contains(policy.Removing, name)
+}
+
+// aclLabel is the former name a yard's network ACL may still carry.
+func (policy Policy) aclLabel(name string) string {
+	binding, _ := policy.binding(name)
+	return binding.ACLLabel
 }
 
 // binding returns the saved binding of a yard.
@@ -81,7 +80,11 @@ func (policy *Policy) RenameYard(old, renamed string) (bool, error) {
 	next.Bindings = slices.Clone(policy.Bindings)
 	for index := range next.Bindings {
 		if next.Bindings[index].Yard.Name == old {
-			next.Bindings[index].Yard.Name = renamed
+			// The ACL keeps the label it was written with until its next
+			// rewrite; a rename back to that name needs none.
+			binding := &next.Bindings[index]
+			binding.Yard.Name = renamed
+			binding.ACLLabel = old
 		}
 	}
 	rename := func(names []string) []string {
@@ -114,16 +117,21 @@ func (s Service) InspectRename(ctx context.Context, old, renamed string) (bool, 
 	}
 	refusals := []error{stored.Policy.RenameRefusal(old, renamed)}
 	if binding, found := stored.Policy.binding(old); found {
-		if relabeler, ok := s.Host.(ACLRelabeler); ok {
-			refusals = append(refusals, relabeler.InspectNetworkACLOwner(ctx, ACLName(binding.Yard), old, renamed))
+		observed, err := s.observeRaw(ctx, binding.Yard)
+		if err != nil {
+			err = fmt.Errorf("inspect the network of yard %s: %w", old, err)
+		} else {
+			err = validateACLOwner(observed, binding.ACLLabel)
 		}
+		refusals = append(refusals, err)
 	}
 	return true, domain.CollectRefusals(refusals...)
 }
 
-// RenameYard moves the policy references and the ACL owner label of a
-// renamed yard under the host network lock. Each write is guarded by its
-// observation, and a rerun after an interruption converges.
+// RenameYard moves the policy references of a renamed yard under the host
+// network lock, with a write guarded by the policy ETag; a rerun after an
+// interruption converges. It changes nothing in Incus: the ACL keeps its
+// name and rules, and the binding records the label it still carries.
 func (s Service) RenameYard(ctx context.Context, old, renamed string) error {
 	if s.Lock == nil {
 		return errors.New("host network policy lock is required")
@@ -138,22 +146,36 @@ func (s Service) RenameYard(ctx context.Context, old, renamed string) error {
 		return fmt.Errorf("read the network policy: %w", err)
 	}
 	policy := stored.Policy
+	former := policy.aclLabel(old)
 	changed, err := policy.RenameYard(old, renamed)
 	if err != nil {
 		return err
 	}
-	if changed {
-		if _, err := s.Host.WritePolicy(ctx, stored, policy); err != nil {
-			return err
+	// The binding records the label the ACL actually carries, which an ACL
+	// rewrite since an earlier rename may have moved.
+	if index := slices.IndexFunc(policy.Bindings, func(binding Binding) bool { return binding.Yard.Name == renamed }); index >= 0 {
+		binding := &policy.Bindings[index]
+		observed, err := s.observeRaw(ctx, binding.Yard)
+		if err != nil {
+			return fmt.Errorf("inspect the network of yard %s: %w", renamed, err)
+		}
+		// A label edited out of band to another name stays the old name's,
+		// so the network planner reports the foreign ACL.
+		label := binding.ACLLabel
+		switch current := observed.ACL.Config["user.subyard.yard"]; {
+		case !observed.ACL.Exists || current == renamed:
+			label = ""
+		case current == old || current != "" && current == former:
+			label = current
+		}
+		if label != binding.ACLLabel {
+			binding.ACLLabel = label
+			changed = true
 		}
 	}
-	binding, found := policy.binding(renamed)
-	if !found {
+	if !changed {
 		return nil
 	}
-	relabeler, ok := s.Host.(ACLRelabeler)
-	if !ok {
-		return nil
-	}
-	return relabeler.RelabelNetworkACLOwner(ctx, ACLName(binding.Yard), old, renamed)
+	_, err = s.Host.WritePolicy(ctx, stored, policy)
+	return err
 }

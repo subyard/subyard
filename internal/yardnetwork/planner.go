@@ -138,7 +138,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 				continue
 			}
 			removing := slices.Contains(p.Removing, y.Name)
-			if err = validateACLOwner(y); err != nil {
+			if err = validateACLOwner(y, b.ACLLabel); err != nil {
 				return Plan{}, err
 			}
 			if removing && y.InstanceFound {
@@ -177,7 +177,14 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 				u.ACL.Ingress = append(u.ACL.Ingress, Rule{Action: "allow", State: "enabled", Source: prefix.Addr().String() + "/32", Protocol: "tcp", DestinationPort: "22"})
 			}
 			nicChange := y.ProfileFound && !maps.Equal(y.ProfileDevices["eth0"], u.NIC)
-			if nicChange || (y.ProjectFound && y.ProjectConfig["restricted.networks.access"] != u.Access) || (!u.RemoveACL && !sameACL(y.ACL, u.ACL)) || (u.RemoveACL && y.ACL.Exists) {
+			// An ACL that still carries the yard's former name is current; the
+			// next rewrite of its rules moves the label.
+			compared := u.ACL
+			if b.ACLLabel != "" && y.ACL.Config["user.subyard.yard"] == b.ACLLabel && compared.Config["user.subyard.yard"] == y.Name {
+				compared.Config = maps.Clone(compared.Config)
+				compared.Config["user.subyard.yard"] = b.ACLLabel
+			}
+			if nicChange || (y.ProjectFound && y.ProjectConfig["restricted.networks.access"] != u.Access) || (!u.RemoveACL && !sameACL(y.ACL, compared)) || (u.RemoveACL && y.ACL.Exists) {
 				plan.Physical = true
 				plan.Updates = append(plan.Updates, u)
 			}
@@ -433,7 +440,7 @@ func validateYard(y ObservedYard, b Binding) error {
 			return fmt.Errorf("yard %s has an extra expanded NIC", y.Name)
 		}
 	}
-	if err := validateACLOwner(y); err != nil {
+	if err := validateACLOwner(y, b.ACLLabel); err != nil {
 		return err
 	}
 	if acl := nic["security.acls"]; acl != "" && acl != ACLName(y.Yard) {
@@ -467,8 +474,11 @@ func bridgePrefix(n Network) (netip.Prefix, error) {
 	return prefix, nil
 }
 
-func validateACLOwner(y ObservedYard) error {
-	if y.ACL.Exists && (y.ACL.Config["user.subyard.managed"] != "true" || y.ACL.Config["user.subyard.yard"] != y.Name) {
+// validateACLOwner accepts a yard's managed ACL labeled with its name or with
+// the former name its binding records after a rename.
+func validateACLOwner(y ObservedYard, former string) error {
+	label := y.ACL.Config["user.subyard.yard"]
+	if y.ACL.Exists && (y.ACL.Config["user.subyard.managed"] != "true" || label != y.Name && (former == "" || label != former)) {
 		return fmt.Errorf("yard %s ACL name is owned by another policy", y.Name)
 	}
 	return nil

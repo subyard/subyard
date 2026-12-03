@@ -20,10 +20,7 @@ import (
 
 const defaultProject = "default"
 
-var (
-	_ yardnetwork.Host         = (*Client)(nil)
-	_ yardnetwork.ACLRelabeler = (*Client)(nil)
-)
+var _ yardnetwork.Host = (*Client)(nil)
 
 func (client *Client) ReadPolicy(ctx context.Context) (yardnetwork.StoredPolicy, error) {
 	server, err := client.networkServer(ctx)
