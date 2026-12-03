@@ -325,6 +325,8 @@ class ReadRetries(unittest.TestCase):
         with patch.object(github, "pages", side_effect=lambda path, key: listings[path]):
             self.assertEqual(m.discover(github, "release.yml", request), match)
             self.assertIsNone(m.discover(github, "release.yml", "fixture"))
+            listings[workflow_runs].append(match.copy())
+            self.assertEqual(m.discover(github, "release.yml", request), match)
             listings[workflow_runs].append({**match, "id": 789})
             with self.assertRaisesRegex(ValueError, "ambiguous dispatch identity"):
                 m.discover(github, "release.yml", request)
@@ -3400,6 +3402,13 @@ class HostedChecks(unittest.TestCase):
                     # The first pass excludes hosted checks; a fallback pass runs only what no hosted job owns.
                     self.assertEqual([call.args[2] for call in run.call_args_list], [[]] + ([["profile:sample"]] if expected == 0 else []))
                     self.assertEqual("CI-HOSTED pending: profile:sample" in printed.getvalue(), expected == 1)
+
+    def test_retry_hosted_refuses_run_with_wrong_event(self):
+        self.run.update(event="push", conclusion="failure")
+        self.job.update(conclusion="failure")
+        self.assertEqual(m.retry_hosted(self.github, self.directory, self.identity),
+                         (False, "refused: hosted run was not triggered by workflow_dispatch"))
+        self.assertEqual(self.reruns, [])
 
     def test_retry_hosted_reruns_failed_jobs_once_and_refuses_without_work(self):
         retry = lambda: m.retry_hosted(self.github, self.directory, self.identity)
