@@ -235,7 +235,14 @@ assignment epoch, and peers follow on their next sync. The plan you confirm is b
 state it shows: if the yard changes before the rename starts, it stops and asks you to review
 the new plan.
 
-The rename refuses the `default` yard, remote aliases, flat or Git-managed registrations, service
+A yard with settings in the registered Git configuration source moves there too: the rename
+writes one separate local commit that moves `hosts/<HostID>/yards/OLD` to
+`hosts/<HostID>/yards/NEW` without changing any setting, moves the managed settings cache and
+records the new commit, so the next `yard config sync` has nothing to apply. It never pushes;
+push the commit like any other source change. The source must be clean and at the commit this
+owner last applied, and its managed cache must match it; otherwise run `yard config sync` first.
+
+The rename refuses the `default` yard, remote aliases, flat registrations, service
 yards, credentials another host governs, profile state without an owner service, pending
 developer-identity, activation or reset work, a pending release transition, configuration sync,
 HostID rename, hard cleanup or owner-inventory journal, and any existing trace of the new name.

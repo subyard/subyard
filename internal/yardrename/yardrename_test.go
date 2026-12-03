@@ -177,7 +177,7 @@ func TestRenameRefusesEveryIndependentProblemInStableOrder(t *testing.T) {
 	}
 }
 
-func TestRenameRefusesRemoteFlatAndSourceManagedYards(t *testing.T) {
+func TestRenameRefusesRemoteFlatAndUnpreparedSourceYards(t *testing.T) {
 	f := newFixture(t)
 	if err := os.MkdirAll(filepath.Join(f.home, "yards", "alias"), 0o700); err != nil {
 		t.Fatal(err)
@@ -188,12 +188,17 @@ func TestRenameRefusesRemoteFlatAndSourceManagedYards(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "synced", "config.env"), []byte("SSH_PORT=2225\n"), 0o600)
-	for old, want := range map[string]string{"alias": "remote alias", "flat": "flat registration", "synced": "Git configuration source"} {
+	for old, want := range map[string]string{"alias": "remote alias", "flat": "flat registration", "synced": "source rename was not prepared"} {
 		facts := f.facts("work")
 		facts.Old = old
 		if _, err := Prepare(facts); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: error = %v, want %q", old, err, want)
 		}
+	}
+	facts := f.facts("work")
+	facts.Old, facts.SourceRefusal = "synced", errors.New("configuration source must be clean before a yard rename")
+	if _, err := Prepare(facts); err == nil || !strings.Contains(err.Error(), "must be clean") {
+		t.Errorf("source refusal = %v", err)
 	}
 }
 

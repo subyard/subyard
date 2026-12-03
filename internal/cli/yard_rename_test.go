@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -197,5 +198,64 @@ func TestYardRenameRefusesStateThatChangedAfterConfirmation(t *testing.T) {
 	}
 	if _, pending, _ := yardrename.Pending(fixture.ConfigHome); pending {
 		t.Fatal("stale rename left a journal")
+	}
+}
+
+func TestYardRenameCommitsSourceManagedSettingsLocally(t *testing.T) {
+	testkit.UseHostTempDir(t)
+	fixture, incus, _ := yardRenameFixture(t)
+	origin, source := configBareSourceRepository(t, "owner-a", "YARD_IMAGE=images:debian/13\n")
+	writeConfigCommandFile(t, filepath.Join(source, "hosts", "owner-a", "yards", "vpn", "config.env"), "SSH_PORT=2224\n")
+	writeConfigCommandFile(t, filepath.Join(source, "hosts", "owner-a", "yards", "vpn", "overrides", "agents", "codex", "rules", "repo.rules"), "allow\n")
+	commitConfigSource(t, source, "vpn rules")
+	runConfigSyncGit(t, source, "config", "user.name", "Subyard Test")
+	runConfigSyncGit(t, source, "config", "user.email", "test@invalid")
+	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "owner-a\n")
+	syncOptions := func() configsync.Options {
+		loaded := loadConfigCommandContext(t, fixture.Root, fixture.Environment, "default")
+		return configsync.Options{SourceRoot: source, ConfigHome: fixture.ConfigHome, RepositoryRoot: fixture.Root, OperatorHome: fixture.Home,
+			Environment: environmentMap(fixture.Environment), FileSettings: config.SyncableFileMappings(loaded)}
+	}
+	plan, err := configsync.BuildPlan(syncOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configsync.Apply(plan); err != nil {
+		t.Fatal(err)
+	}
+	if err := configsync.RegisterSourceOrigin(fixture.ConfigHome, source, origin); err != nil {
+		t.Fatal(err)
+	}
+	before := strings.TrimSpace(configSourceGitOutput(t, source, "rev-parse", "HEAD"))
+	published := strings.TrimSpace(configSourceGitOutput(t, origin, "rev-parse", "HEAD"))
+	subtree := strings.TrimSpace(configSourceGitOutput(t, source, "rev-parse", "HEAD:hosts/owner-a/yards/vpn"))
+	check := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--check")
+	if check.Code != 0 || !strings.Contains(check.Stdout, "separate local Git commit") || !strings.Contains(check.Stdout, "managed settings cache") {
+		t.Fatalf("check = %+v", check)
+	}
+	if configSourceGitOutput(t, source, "rev-parse", "HEAD") != before+"\n" {
+		t.Fatal("check changed the source")
+	}
+	run := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes")
+	if run.Code != 0 {
+		t.Fatalf("rename = %+v", run)
+	}
+	if strings.TrimSpace(configSourceGitOutput(t, source, "rev-parse", "HEAD:hosts/owner-a/yards/work")) != subtree ||
+		strings.TrimSpace(configSourceGitOutput(t, source, "rev-parse", "HEAD^")) != before ||
+		strings.TrimSpace(configSourceGitOutput(t, origin, "rev-parse", "HEAD")) != published {
+		t.Fatal("rename changed content, produced extra commits or pushed")
+	}
+	if status := configSourceGitOutput(t, source, "status", "--porcelain"); status != "" {
+		t.Fatalf("source is not clean: %s", status)
+	}
+	if _, err := os.Stat(filepath.Join(fixture.ConfigHome, config.GitSettingsRelativePath, "yards", "work", "overrides", "agents", "codex", "rules", "repo.rules")); err != nil {
+		t.Fatalf("managed cache did not move: %v", err)
+	}
+	next, err := configsync.BuildPlan(syncOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.NeedsApply() {
+		t.Fatalf("config sync after the rename is not converged: %+v", next)
 	}
 }

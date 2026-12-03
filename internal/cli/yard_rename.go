@@ -166,6 +166,9 @@ func (cli *CLI) yardRenameFacts(ctx context.Context, home, data, operatorHome, y
 	facts := yardrename.Facts{ConfigHome: home, DataHome: data, Old: yard, New: target, MintID: mintID,
 		Environment: loaded.Environment, Project: loaded.Context.IncusProject, Instance: loaded.Context.YardInstanceName}
 	cli.observeYardRenameOwners(ctx, loaded, home, data, target, &facts)
+	// Git-managed settings move with a separate local source commit; planning
+	// writes nothing to the source.
+	facts.Source, facts.SourceRefusal = configsync.PrepareYardSourceRename(configsync.Options{ConfigHome: home}, yard, target)
 	if loaded.Context.AccessKind == domain.AccessLocal && yard != "default" {
 		incusPort, _ := cli.statusPorts()
 		instance, err := incusPort.Instance(ctx, facts.Project, facts.Instance)
@@ -279,7 +282,19 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 		cli.errorf("rename: %v", err)
 		return 1
 	}
+	if plan.Source != nil {
+		// The source rename commit is written only after confirmation; it
+		// stays unreachable until the yard rename commits.
+		if err := plan.Source.Finalize(); err != nil {
+			cli.errorf("rename: prepare the source rename commit: %v", err)
+			return 1
+		}
+	}
 	if err := cli.yardRenameEngine(data, operatorHome, plan.Old).Apply(ctx, plan); err != nil {
+		if errors.Is(err, domain.ErrPlanStale) {
+			cli.errorf("rename: %v; the yard was not renamed, review the new plan", err)
+			return 1
+		}
 		cli.errorf("rename: %v; run yard -Y %s rename %s again to finish or roll back", err, plan.Old, plan.New)
 		return 1
 	}
