@@ -1150,6 +1150,11 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 	if hostID != execution.hostID {
 		return fmt.Errorf("%w: owner HostID changed during initialization", domain.ErrPlanStale)
 	}
+	if execution.loaded.Context.AccessKind != domain.AccessRemote {
+		if _, _, err := config.EnsureYardIdentity(execution.loaded.Context.Paths.ConfigHome, firstNonempty(execution.loaded.Context.YardName, "default")); err != nil {
+			return fmt.Errorf("initialize yard identity: %w", err)
+		}
+	}
 	if err := execution.profileSetup.apply(ctx, execution, output); err != nil {
 		return err
 	}

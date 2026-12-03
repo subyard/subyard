@@ -485,6 +485,18 @@ func (cli *CLI) Run(ctx context.Context) int {
 		cli.errorf("%v", err)
 		return 2
 	}
+	if config.LooksLikeYardID(yard) {
+		// A yard ID selects the yard that currently carries it, across renames.
+		values := cli.configSourceEnvironment()
+		home, err := config.ResolveConfigHome(values["SUBYARD_OPERATOR_HOME"], values)
+		if err == nil {
+			yard, err = config.ResolveYardSelector(home, yard)
+		}
+		if err != nil {
+			cli.errorf("%v", err)
+			return 2
+		}
+	}
 	if len(remaining) == 0 {
 		cli.usage()
 		return 0
