@@ -141,19 +141,6 @@ func EnsureYardIdentity(configHome, name string) (YardIdentity, bool, error) {
 	return identity, true, nil
 }
 
-// RemoveYardIdentity ends the identity of a torn-down yard, so a yard later
-// created under the name is a new yard with a fresh ID and no former names.
-func RemoveYardIdentity(configHome, name string) error {
-	if _, err := os.Lstat(YardIdentityPath(configHome, name)); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	current, snapshot, err := ReadYardIdentity(configHome, name)
-	if err != nil || current == nil {
-		return err
-	}
-	return RemovePersistentFileSnapshot(configHome, YardIdentityPath(configHome, name), snapshot)
-}
-
 // YardIdentities reads the identity of every configured yard. A yard without a
 // record is absent from the result; unreadable records are collected refusals.
 func YardIdentities(configHome string) (map[string]YardIdentity, error) {

@@ -217,9 +217,13 @@ Every yard has a stable ID in `yards/<name>/identity.json`, together with the na
 before. `init` creates it. When this release first activates, it gives every registered local
 yard its ID once, including a default yard that still reads the host-wide `config.env`. A yard
 that configuration sync adds later gets its ID with its first mutating command on this owner.
-`-Y` accepts the ID in place of the name, and yard names may not look like an ID. Teardown
-that removes a yard's data also ends its identity, so a yard created later under the name gets a
-new ID; `--keep-data` keeps it. A copied yard directory shares the original's ID: `yard check`
+`-Y` accepts the ID in place of the name, and yard names may not look like an ID. The ID lives
+with the yard's registration: `teardown` keeps the yard definition, including its ID, so a yard
+recreated from it is the same yard. `teardown --reset-config`, `teardown --full` or deleting
+`yards/<name>` ends it, and a yard created later under the name is a replacement with a new ID.
+Controllers keep their state under the name and learn the new ID on their next refresh: a
+stored ID only helps find a renamed yard, and the name wins unless the yard with that ID lists
+the name among its former names. A copied yard directory shares the original's ID: `yard check`
 names both yards, `init` of either refuses and the owner inventory lists them without an ID
 until you remove `identity.json` from the copy.
 
@@ -230,8 +234,10 @@ name at yard scope. It moves `yards/OLD` to `yards/NEW`, relabels the Incus owne
 moves saved resource endpoints and locks the yard's SSH-agent grant. Running project
 environments keep the old `SUBYARD_YARD_NAME` until they restart. Controllers follow the rename
 on their next inventory refresh; when the old name is ambiguous, or a controller alias cannot
-follow it, they keep the old routes, the refresh still succeeds and `yard check` names the
-problem.
+follow it, they keep the old routes, the refresh still succeeds and `yard check` names what
+that refresh decided. The SSH client config gets the `Include` of the new snippet before the
+yard moves; afterwards the snippet moves and the old `Include` goes. A symlinked
+`~/.ssh/config` is read through its link and replaced by a regular file, as `init` does.
 
 Profiles whose owner services keep per-yard state, such as the GitHub broker, are removed under
 the old name and applied again under the new one; their services are unavailable for a few
@@ -248,6 +254,9 @@ writes one separate local commit that moves `hosts/<HostID>/yards/OLD` to
 records the new commit, so the next `yard config sync` has nothing to apply. It never pushes;
 push the commit like any other source change. The source must be clean and at the commit this
 owner last applied, and its managed cache must match it; otherwise run `yard config sync` first.
+If the source changes while an interrupted rename is pending (a new commit, a branch switch or
+an edit), the rename still finishes but leaves the source alone, and `yard check` asks you to
+move the subtree there yourself.
 
 The rename refuses the `default` yard, remote aliases, flat registrations, service
 yards, credentials another host governs, per-yard profile state without an owner service (such
@@ -256,9 +265,10 @@ developer-identity, activation or reset work, a pending release transition, conf
 HostID rename, hard cleanup or owner-inventory journal, a persist transfer of a running yard
 that `init` has not finished, Incus ownership markers of another yard, and any existing trace of
 the new name.
-It reports every refusal it finds. The journal `.sync/yard-rename.json` blocks other mutating
+It reports every refusal it finds; after these checks pass, a rename that has moved `yards/OLD`
+always finishes. The journal `.sync/yard-rename.json` blocks other mutating
 commands until the same rename command runs again: before `yards/OLD` moved it rolls back and
-retries, afterwards it finishes the rename.
+retries, afterwards it finishes the rename. Edits made in the meantime are kept.
 
 When every release gate blocker is a native-target collision or foreign marker, local
 `config set` and `config unset` of `INCUS_PROJECT`, `YARD_INSTANCE_NAME` and `SRV_VOLUME`

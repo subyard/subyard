@@ -696,7 +696,7 @@ func (cli *CLI) applyTeardownYard(
 	var result domain.AdapterResult
 	var stderr string
 	if !execution.physicalChanged {
-		return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID, Status: "ok"}, errors.Join(cli.retireTornDownActivationPending(loaded), retireTornDownYardIdentity(loaded, execution))
+		return domain.AdapterResult{Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID, Status: "ok"}, cli.retireTornDownActivationPending(loaded)
 	}
 	result, stderr, err = orchestrator.RunAdapter(ctx, plan, request, nil)
 	if err == nil && result.Status != "ok" {
@@ -708,7 +708,7 @@ func (cli *CLI) applyTeardownYard(
 		err = fmt.Errorf("%w: teardown artifact changed before deletion", domain.ErrPlanStale)
 	}
 	if err == nil {
-		err = errors.Join(cli.retireTornDownActivationPending(loaded), retireTornDownYardIdentity(loaded, execution))
+		err = cli.retireTornDownActivationPending(loaded)
 	}
 	return result, err
 }
@@ -720,18 +720,6 @@ func (cli *CLI) retireTornDownActivationPending(loaded config.Loaded) error {
 	}
 	if err := removeYardActivationPendingRecords(loaded.Context.Paths.ConfigHome, loaded.Context.YardName, cli.yardScopedRuntimeIDs()); err != nil {
 		return fmt.Errorf("retire pending activation records of the removed yard: %w", err)
-	}
-	return nil
-}
-
-// retireTornDownYardIdentity ends the identity of a yard whose data teardown
-// removed; a yard kept with --keep-data keeps its identity for recreation.
-func retireTornDownYardIdentity(loaded config.Loaded, execution *teardownExecution) error {
-	if loaded.Context.AccessKind != domain.AccessLocal || execution.keepData {
-		return nil
-	}
-	if err := config.RemoveYardIdentity(loaded.Context.Paths.ConfigHome, firstNonempty(loaded.Context.YardName, "default")); err != nil {
-		return fmt.Errorf("retire the identity of the removed yard: %w", err)
 	}
 	return nil
 }

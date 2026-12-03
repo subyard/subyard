@@ -310,3 +310,33 @@ func TestRefreshRecordsItsAdoptionConflicts(t *testing.T) {
 	}
 	assertYardAdopted(t, store, aliases)
 }
+
+// After a configuration reset and init the owner serves the yard under its
+// known name with a new ID: the controller keeps its state under the name and
+// re-learns the ID, with no conflict.
+func TestRefreshRelearnsTheIDOfAYardRecreatedUnderItsName(t *testing.T) {
+	now, trust := time.Now(), testSSHHostTrust(t, "owner.example")
+	store, aliases := yardAdoptionFixture(t, trust, now)
+	connection, _ := store.ListReadOnly()
+	route := connection[0].Yards["vpn"]
+	route.ID = yardIDWork
+	connection[0].Yards["vpn"] = route
+	if err := store.Write(connection[0]); err != nil {
+		t.Fatal(err)
+	}
+	inventory := renamedInventory("owner-a", now, domain.OwnerYard{Name: "vpn", ID: yardIDOther})
+	client := Client{Transport: &responseTransport{payload: framedResponses(t, []string{Capability}, inventory)}, verifiedFingerprint: trust.Fingerprint}
+	if _, err := RefreshConnectionWithAliases(context.Background(), client, store, connection[0], now, aliases); err != nil {
+		t.Fatal(err)
+	}
+	records, err := store.List()
+	if err != nil || len(records) != 1 || records[0].Yards["vpn"].ID != yardIDOther {
+		t.Fatalf("route did not re-learn the ID: %#v, %v", records, err)
+	}
+	if problems, err := store.YardAdoptionProblems(); err != nil || len(problems) != 0 {
+		t.Fatalf("recreated yard reported a conflict: %v, %v", problems, err)
+	}
+	if _, err := os.Stat(filepath.Join(store.routingPath("owner-a"), "vpn", "projects", "state")); err != nil {
+		t.Fatalf("controller state moved: %v", err)
+	}
+}

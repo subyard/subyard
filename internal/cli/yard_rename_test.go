@@ -19,6 +19,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardrename"
 )
 
@@ -440,25 +441,13 @@ func TestYardCheckNamesYardsThatShareAnID(t *testing.T) {
 	}
 }
 
-// The identity of a yard ends at teardown: a yard later created under the name
-// gets a fresh ID and no former names. Kept data keeps the identity.
-func TestTeardownRetiresTheYardIdentity(t *testing.T) {
-	fixture, _, id := yardRenameFixture(t)
-	loaded := config.Loaded{Context: domain.Context{YardName: "vpn", AccessKind: domain.AccessLocal, Paths: domain.RuntimePaths{ConfigHome: fixture.ConfigHome}}}
-	if err := retireTornDownYardIdentity(loaded, &teardownExecution{keepData: true}); err != nil {
-		t.Fatal(err)
-	}
-	if identity, _, err := config.ReadYardIdentity(fixture.ConfigHome, "vpn"); err != nil || identity == nil || identity.ID != id {
-		t.Fatalf("keep-data teardown changed the identity: %+v, %v", identity, err)
-	}
-	for range 2 {
-		if err := retireTornDownYardIdentity(loaded, &teardownExecution{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	fresh, minted, err := config.EnsureYardIdentity(fixture.ConfigHome, "vpn")
-	if err != nil || !minted || fresh.ID == id || len(fresh.FormerNames) != 0 {
-		t.Fatalf("recreated yard identity = %+v minted=%v, %v", fresh, minted, err)
+// The yard ID lives with its registration: ordinary teardown keeps it, and
+// only a configuration reset (or --full, or deleting yards/NAME) ends it.
+func TestOnlyAConfigurationResetEndsTheYardIdentity(t *testing.T) {
+	fixture, _, _ := yardRenameFixture(t)
+	paths, err := config.YardResetPaths(fixture.ConfigHome, "vpn")
+	if err != nil || !slices.Contains(paths, config.YardIdentityPath(fixture.ConfigHome, "vpn")) {
+		t.Fatalf("reset paths %v do not end the identity: %v", paths, err)
 	}
 }
 
@@ -472,5 +461,35 @@ func TestYardRenameWaitsForAPendingPersistTransfer(t *testing.T) {
 	incus.persistPending = false
 	if check := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--check"); check.Code != 0 {
 		t.Fatalf("check without a pending transfer = %+v", check)
+	}
+}
+
+func TestOrdinaryTeardownKeepsTheYardIdentity(t *testing.T) {
+	fixture := newFixture(t)
+	if err := os.MkdirAll(fixture.ConfigHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	identity, _, err := config.EnsureYardIdentity(fixture.ConfigHome, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	incus := lifecycleIncus()
+	incus.Reconcile.InstanceFound = true
+	runner := &testkit.ScriptedAdapter{Steps: []testkit.AdapterStep{{Result: domain.AdapterResult{Schema: 1, OperationID: "teardown-identity-test", Status: "ok"}}}}
+	runner.Steps[0].Apply = func(domain.AdapterRequest) {
+		incus.Reconcile.InstanceFound = false
+		incus.Instances = map[string]ports.InstanceInfo{}
+	}
+	program := fixture.New(Options{Arguments: []string{"teardown", "--yes"}, Environment: append(fixture.Environment, "SUBYARD_OPERATION_ID=teardown-identity-test"), AdapterRunner: runner, Prompt: &testkit.Prompt{}, Incus: incus, Clock: testkit.NewManualClock(time.Unix(100, 0)), NetworkPolicy: allowTestNetworkPolicy()})
+	program.releaseTransitionChild = true
+	program.options.ObserveCoreProducers = func(config.Loaded, uninstall.RecoveryPlan, []string, int) ([]uninstall.RecoveryService, error) {
+		return nil, nil
+	}
+	if code := program.Run(context.Background()); code != 0 || len(runner.Requests) != 1 {
+		t.Fatalf("teardown = %d, requests %d", code, len(runner.Requests))
+	}
+	kept, _, err := config.ReadYardIdentity(fixture.ConfigHome, "default")
+	if err != nil || kept == nil || kept.ID != identity.ID {
+		t.Fatalf("teardown changed the identity: %+v, %v", kept, err)
 	}
 }
