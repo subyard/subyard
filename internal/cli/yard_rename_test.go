@@ -411,3 +411,25 @@ func TestYardCheckNamesYardsThatShareAnID(t *testing.T) {
 		t.Fatalf("findings = %+v", findings)
 	}
 }
+
+// The identity of a yard ends at teardown: a yard later created under the name
+// gets a fresh ID and no former names. Kept data keeps the identity.
+func TestTeardownRetiresTheYardIdentity(t *testing.T) {
+	fixture, _, id := yardRenameFixture(t)
+	loaded := config.Loaded{Context: domain.Context{YardName: "vpn", AccessKind: domain.AccessLocal, Paths: domain.RuntimePaths{ConfigHome: fixture.ConfigHome}}}
+	if err := retireTornDownYardIdentity(loaded, &teardownExecution{keepData: true}); err != nil {
+		t.Fatal(err)
+	}
+	if identity, _, err := config.ReadYardIdentity(fixture.ConfigHome, "vpn"); err != nil || identity == nil || identity.ID != id {
+		t.Fatalf("keep-data teardown changed the identity: %+v, %v", identity, err)
+	}
+	for range 2 {
+		if err := retireTornDownYardIdentity(loaded, &teardownExecution{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh, minted, err := config.EnsureYardIdentity(fixture.ConfigHome, "vpn")
+	if err != nil || !minted || fresh.ID == id || len(fresh.FormerNames) != 0 {
+		t.Fatalf("recreated yard identity = %+v minted=%v, %v", fresh, minted, err)
+	}
+}
