@@ -245,6 +245,8 @@ STATE=''
 MARKER=''
 ESTABLISHED_PID=''
 YARDS=()
+# The new name of linked B while the rename scenario holds it; cleanup renames it back.
+RENAMED_B=''
 MODE="${1:-}"
 PRESERVE_SUCCESS=0
 WORK_COMPLETE=0
@@ -413,6 +415,11 @@ cleanup() {
   fi
   if [ -f "$STATE/.armed" ] && [ "$(<"$STATE/.armed")" = "$MARKER" ]; then
     mutation_armed=1
+  fi
+  if [ "$mutation_armed" = 1 ] && [ -n "$RENAMED_B" ] && [ -d "$STATE/config/yards/$RENAMED_B" ] \
+    && [ ! -e "$STATE/config/yards/${YARDS[1]}" ]; then
+    # A failure while B is renamed leaves its registration under the new name.
+    yard "$RENAMED_B" rename "${YARDS[1]}" --yes >/dev/null 2>&1 || cleanup_failed=1
   fi
   if ! validate_fixture_state; then
     printf 'yard-network-policy-e2e: refusing invalid persistent fixture state\n' >&2
@@ -968,6 +975,7 @@ instance_pid() {
 }
 renamed="net-r-$token"
 b_pid="$(instance_pid "${YARDS[1]}")"
+RENAMED_B="$renamed"
 yard "${YARDS[1]}" rename "$renamed" --yes
 renamed_status="$(status_json)"
 if ! jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" --arg r "$renamed" '
@@ -1001,6 +1009,7 @@ start_tcp_server "${YARDS[1]}"
 can_connect "${YARDS[0]}" "$b_ip" || die 'the rewritten ACL lost the A-B link'
 assert_blocked "${YARDS[1]}" "$(address "${YARDS[2]}")"
 yard "$renamed" rename "${YARDS[1]}" --yes
+RENAMED_B=''
 status_json | jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" '
   .converged == true and (.links == [{"a":$a,"b":$b}]) and ([.bindings[].yard.name] | index($b) != null)
 ' >/dev/null || die 'renaming B back did not restore its link and binding'
