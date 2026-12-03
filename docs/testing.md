@@ -816,7 +816,9 @@ Release acceptance inventories core and all shipped profiles against the same ca
 host-free checks and the compatibility matrix. With a schema version 2 catalog, each release lane
 runs at its [declared placement tier](reference/release-publication.md#release-levels) or stronger,
 and a full release uses VMs for every physical check. Release smoke runs on three VM images, and
-eligible VM checks run through Release VM checks on GitHub-hosted runners.
+eligible VM checks run through Release VM checks on GitHub-hosted runners. Its nested-VM checks
+run on Intel runners only, in copies with retry runs like the Periodic nested job below; see
+[hosted release checks](reference/release-publication.md#exact-candidate-hosted-release-checks).
 
 #### Periodic E2E on hosted runners
 
