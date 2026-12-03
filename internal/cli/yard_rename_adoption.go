@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -69,6 +70,11 @@ func (aliases aliasRegistrations) Rewrites(destination string, renames []ownerin
 		renamed, ok := target[firstNonempty(record.Spec.OwnerYardName, "default")]
 		if !ok {
 			continue
+		}
+		// Alias settings are local-only; a registration below the Git cache would
+		// be restored by the next config sync, so it is never rewritten there.
+		if strings.HasPrefix(record.Path, filepath.Join(aliases.loaded.Context.Paths.ConfigHome, config.GitSettingsRelativePath)+string(filepath.Separator)) {
+			return nil, fmt.Errorf("alias %s is registered in the Git configuration cache; register it locally", record.Spec.LegacyAlias)
 		}
 		info, err := os.Lstat(record.Path)
 		if err != nil {
