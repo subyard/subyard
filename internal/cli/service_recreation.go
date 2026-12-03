@@ -187,14 +187,12 @@ type serviceRecreation struct {
 	consent   liveWorkConsent
 	// liveWork reads the runtime's live work; nil uses the profile handler.
 	liveWork func(context.Context, *serviceSelection) []audit.ServiceLiveWork
-	// decision is this process's answer to the live work question.
-	decision *liveWorkDecision
+	// kept is set once this process declined to interrupt live work.
+	kept bool
 }
 
-type liveWorkDecision struct {
-	interrupt bool
-	items     []audit.ServiceLiveWork
-}
+// errLiveWorkKept ends a recreation the operator declined before any effect.
+var errLiveWorkKept = errors.New("the operator kept its live work")
 
 // serviceRecreationPlan is empty for an unregistered runtime. A refusal keeps
 // the runtime and its previous engine.
@@ -254,11 +252,6 @@ func (reconciler *activationStageReconciler) PreflightActivation(ctx context.Con
 	}
 	plan, err := reconciler.recreation.assess(ctx, applicability.target)
 	if err != nil || plan.selection == nil || plan.refusal != nil {
-		return err
-	}
-	// The separate live work question precedes every effect; a no keeps the
-	// runtime and lets the rest of the update continue.
-	if interrupt, err := reconciler.recreation.admitLiveWork(ctx, plan); err != nil || !interrupt {
 		return err
 	}
 	preflight, ok := platform.(serviceRecreationPreflight)
@@ -371,45 +364,33 @@ func (recreation *serviceRecreation) liveWorkItems(ctx context.Context, plan ser
 	return recreation.cli.observeServiceLiveWork(ctx, plan.selection)
 }
 
-// liveWorkConsequence names the live work a plan's recreation would end.
-func (recreation *serviceRecreation) liveWorkConsequence(plan serviceRecreationPlan, items []audit.ServiceLiveWork) string {
+// liveWorkConsequence tells a plan that live work found at the stop is asked
+// about. The work itself is read only then, so it never makes a plan stale.
+func (recreation *serviceRecreation) liveWorkConsequence(plan serviceRecreationPlan) string {
+	if recreation.liveWork == nil && plan.selection.definition.InfrastructureService.LiveWorkHandler == "" {
+		return ""
+	}
 	record := plan.selection.record
-	return describeLiveWork(record.Service, record.Yard, items) + "; a separate question, default no, decides whether to interrupt it"
+	return fmt.Sprintf("if service %s in yard %s has live work when it is stopped, a separate question, default no, decides whether to interrupt it", record.Service, record.Yard)
 }
 
-// admitLiveWork decides once per process whether the recreation may end the
-// runtime's live work. Idle work needs no question. A no is recorded so this
-// update's later checks keep the runtime with its warning.
-func (recreation *serviceRecreation) admitLiveWork(ctx context.Context, plan serviceRecreationPlan) (bool, error) {
-	if recreation.decision != nil {
-		return recreation.decision.interrupt, nil
-	}
+// admitLiveWork reads the live work immediately before the stop and asks
+// about it. Idle work needs no question. It returns the items it read.
+func (recreation *serviceRecreation) admitLiveWork(ctx context.Context, plan serviceRecreationPlan) ([]audit.ServiceLiveWork, bool, error) {
 	items := recreation.liveWorkItems(ctx, plan)
 	if len(items) == 0 {
-		recreation.decision = &liveWorkDecision{interrupt: true}
-		return true, nil
+		return items, true, nil
 	}
 	record := plan.selection.record
 	interrupt, err := recreation.consent.interrupt(ctx, describeLiveWork(record.Service, record.Yard, items))
-	if err != nil {
-		return false, err
-	}
-	recreation.decision = &liveWorkDecision{interrupt: interrupt, items: items}
-	if !interrupt {
-		stderr := recreation.cli.options.Stderr
-		if err := recreation.record(record, "declined", ""); err != nil {
-			fmt.Fprintf(stderr, "service history: %v\n", err)
-		}
-		fmt.Fprintln(stderr, recreation.warning(record.Yard, errors.New("the operator kept its live work")))
-	}
-	return interrupt, nil
+	return items, interrupt, err
 }
 
 // declined reports whether this update already kept the registration's
 // runtime for its live work, in this process or an earlier one.
 func (recreation *serviceRecreation) declined(home string, record ownerservice.Registration) bool {
-	if recreation.decision != nil {
-		return !recreation.decision.interrupt
+	if recreation.kept {
+		return true
 	}
 	if recreation.operation == "" {
 		return false
@@ -428,7 +409,7 @@ func (recreation *serviceRecreation) declined(home string, record ownerservice.R
 
 // record appends the recreation's outcome and the live work it ended or kept
 // to the owner's service history.
-func (recreation *serviceRecreation) record(record ownerservice.Registration, status, code string) error {
+func (recreation *serviceRecreation) record(record ownerservice.Registration, status, code string, items []audit.ServiceLiveWork) error {
 	home, _, _, err := recreation.cli.servicePaths()
 	if err != nil {
 		return err
@@ -440,10 +421,7 @@ func (recreation *serviceRecreation) record(record ownerservice.Registration, st
 	event := audit.ServiceEvent{
 		OperationID: operation, Service: record.Service, Yard: record.Yard,
 		Action: "recreate", Reason: "release-update", Status: status, ErrorCode: code,
-		TargetRelease: string(recreation.target),
-	}
-	if recreation.decision != nil {
-		event.LiveWork = recreation.decision.items
+		TargetRelease: string(recreation.target), LiveWork: items,
 	}
 	history := audit.ServiceHistory{Home: home}
 	if clock := recreation.cli.options.Clock; clock != nil {
@@ -463,20 +441,34 @@ func (recreation *serviceRecreation) warning(yard string, refusal error) string 
 
 // run rechecks the exact owner, stops the runtime with its disclosed session
 // loss, then removes and reinstalls it through the ordinary commands.
+// A declined question returns errLiveWorkKept after recording it, so this
+// update's later checks keep the runtime with its warning.
 func (recreation *serviceRecreation) run(ctx context.Context, plan serviceRecreationPlan, platform ports.ReconcileStageRunner) error {
-	code, err := recreation.recreate(ctx, plan, platform)
+	var items []audit.ServiceLiveWork
+	code, err := recreation.recreate(ctx, plan, platform, &items)
 	status := "success"
-	if err != nil {
+	switch {
+	case errors.Is(err, errLiveWorkKept):
+		status = "declined"
+		recreation.kept = true
+	case err != nil:
 		status = "failure"
 	}
-	if historyErr := recreation.record(plan.selection.record, status, code); historyErr != nil {
+	if code == "" && status == "failure" {
+		// A failed question changed nothing; the stage fails for a retry.
+		return err
+	}
+	if historyErr := recreation.record(plan.selection.record, status, code, items); historyErr != nil {
 		fmt.Fprintf(recreation.cli.options.Stderr, "service history: %v\n", historyErr)
+	}
+	if status == "declined" {
+		fmt.Fprintln(recreation.cli.options.Stderr, recreation.warning(plan.selection.record.Yard, errLiveWorkKept))
 	}
 	return err
 }
 
 // recreate returns the failed step's history code with its error.
-func (recreation *serviceRecreation) recreate(ctx context.Context, plan serviceRecreationPlan, platform ports.ReconcileStageRunner) (string, error) {
+func (recreation *serviceRecreation) recreate(ctx context.Context, plan serviceRecreationPlan, platform ports.ReconcileStageRunner, items *[]audit.ServiceLiveWork) (string, error) {
 	cli, record := recreation.cli, plan.selection.record
 	if err := cli.checkServiceSelection(ctx, plan.loaded, plan.selection); err != nil {
 		return "owner_changed", err
@@ -492,6 +484,15 @@ func (recreation *serviceRecreation) recreate(ctx context.Context, plan serviceR
 	stopper, ok := platform.(serviceRuntimeStopper)
 	if !ok {
 		return "stop_failed", errors.New("the approved service runtime stop is unavailable")
+	}
+	// The live work question reads the work immediately before the stop.
+	live, interrupt, err := recreation.admitLiveWork(ctx, plan)
+	*items = live
+	if err != nil {
+		return "", err
+	}
+	if !interrupt {
+		return "", errLiveWorkKept
 	}
 	// Teardown refuses live SSH sessions; the approved plan already ends them.
 	if err := stopper.RunApprovedMigrationStop(ctx); err != nil {
