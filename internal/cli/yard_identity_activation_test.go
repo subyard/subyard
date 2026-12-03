@@ -34,10 +34,33 @@ func TestYardIdentityActivationIgnoresYardsDefinedAfterAFreshInstall(t *testing.
 			t.Fatalf("fresh install %+v observation = %+v, %v", releases, observed, err)
 		}
 	}
-	// After an update the release had a predecessor, whose yards it identifies.
-	previous := releasetransition.ReleaseID("0.34.0-older")
-	if observed, err := owner.Observe(context.Background(), releasetransition.ReleasePair{From: "0.35.0-identity", Previous: &previous, Target: "0.35.0-identity"}, releasetransition.ReleaseLinks{}); err != nil || observed.Converged {
-		t.Fatalf("updated observation = %+v, %v", observed, err)
+	// The update over an older release identifies the yards it finds.
+	if observed, err := owner.Observe(context.Background(), identityUpdate, releasetransition.ReleaseLinks{}); err != nil || observed.Converged {
+		t.Fatalf("update observation = %+v, %v", observed, err)
+	}
+}
+
+// A cold install updated while still cold writes no backfill marker; a yard
+// defined by hand afterwards does not hold the updated release either.
+func TestYardIdentityActivationIgnoresYardsDefinedAfterAColdUpdate(t *testing.T) {
+	home := testkit.TempDir(t)
+	cold := &yardIdentityActivation{home: home, Cold: func() bool { return true }}
+	update := releasetransition.ReleasePair{From: "0.35.0-identity", Target: "0.36.0-identity"}
+	if observed, err := cold.Observe(context.Background(), update, releasetransition.ReleaseLinks{}); err != nil || !observed.Converged {
+		t.Fatalf("cold update observation = %+v, %v", observed, err)
+	}
+	if backfilled, err := config.YardIdentityBackfilled(home); err != nil || backfilled {
+		t.Fatalf("cold update wrote the backfill marker: %v, %v", backfilled, err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "yards", "hermes"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(home, "yards", "hermes", "config.env"), []byte("SSH_PORT=35001\n"), 0o600)
+	owner := &yardIdentityActivation{home: home, Cold: func() bool { return false }}
+	previous := releasetransition.ReleaseID("0.35.0-identity")
+	updated := releasetransition.ReleasePair{From: "0.36.0-identity", Previous: &previous, Target: "0.36.0-identity"}
+	if observed, err := owner.Observe(context.Background(), updated, releasetransition.ReleaseLinks{Active: "0.36.0-identity", Previous: &previous}); err != nil || !observed.Converged {
+		t.Fatalf("hand-defined yard after a cold update = %+v, %v", observed, err)
 	}
 }
 

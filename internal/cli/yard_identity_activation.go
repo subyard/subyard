@@ -52,11 +52,13 @@ func (owner *yardIdentityActivation) Observe(_ context.Context, releases release
 		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
 	}
 	// A finished backfill, or one with nothing to identify, is converged; a
-	// cold installation is never written. A release installed fresh, with no
-	// release before it, has no yard that predates identities: a yard defined
-	// since gets its ID at init, its first owner-local mutation.
-	fresh := releases.Previous == nil && (releases.From == "" || releases.From == releases.Target)
-	if done || len(missing) == 0 || fresh {
+	// cold installation is never written. The backfill belongs to an update
+	// that activates this release over an earlier one. A fresh install has no
+	// yard that predates identities, and outside an activation a yard without
+	// an ID was defined since, even after an update of a still cold
+	// installation: it gets its ID at init, its first owner-local mutation.
+	updating := releases.From != "" && releases.From != releases.Target
+	if done || len(missing) == 0 || !updating {
 		owner.missing = nil
 		return releasetransition.V2ActivationObservation{Actual: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)),
 			Desired: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)), Binding: binding, Converged: true}, nil
