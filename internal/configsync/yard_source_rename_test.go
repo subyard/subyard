@@ -309,6 +309,38 @@ func TestConfigSyncRefusesWhileADeferredYardSourceMoveIsOpen(t *testing.T) {
 	}
 }
 
+// Once the operator commits the move, the finding is resolved for good: a
+// later new yard that reuses the old name is not the renamed one.
+func TestResolvedYardSourceFindingIgnoresALaterYardWithTheOldName(t *testing.T) {
+	fixture := renameSourceFixture(t)
+	rename := preparedYardSourceRename(t, fixture)
+	commitYardDirectory(t, fixture, "demo", "work")
+	fixture.writeSource("shared/config.env", "YARD_IMAGE=images:debian/12\n")
+	fixture.commit("concurrent")
+	var deferred *SourceDeferred
+	if err := rename.Publish(fixture.configHome, nil); !errors.As(err, &deferred) {
+		t.Fatalf("publish = %v", err)
+	}
+	if err := RecordYardRenameSourceFinding(fixture.configHome, "demo", "work", deferred); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, fixture.source, "mv", "hosts/owner-a/yards/demo", "hosts/owner-a/yards/work")
+	fixture.commit("move the renamed yard")
+	if output, err := exec.Command("cp", "-a", filepath.Join(fixture.source, "hosts/owner-a/yards/work"),
+		filepath.Join(fixture.source, "hosts/owner-a/yards/demo")).CombinedOutput(); err != nil {
+		t.Fatalf("copy yard: %v %s", err, output)
+	}
+	mustGit(t, fixture.source, "add", "-A")
+	fixture.commit("add a new yard named demo")
+	findings, err := YardRenameSourceFindings(fixture.configHome)
+	if err != nil || len(findings) != 0 {
+		t.Fatalf("findings after a later yard demo = %+v, %v", findings, err)
+	}
+	if _, err := BuildPlan(fixture.options(false)); err != nil && strings.Contains(err.Error(), "still has hosts/owner-a/yards/demo") {
+		t.Fatalf("a later yard demo revived the finding: %v", err)
+	}
+}
+
 // With the managed cache under both names, the new name's copy wins, so the
 // old name does not stay registered through the cache.
 func TestDeferredYardSourceRenameKeepsOnlyTheNewCache(t *testing.T) {

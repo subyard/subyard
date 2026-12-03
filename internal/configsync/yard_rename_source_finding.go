@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -25,6 +26,10 @@ type SourceFinding struct {
 	// DiscardedCache: the old name's cached settings were dropped for the
 	// new name's copy; the source still has them.
 	DiscardedCache bool `json:"discardedCache,omitempty"`
+	// RecordedCommit is the source HEAD when the rename deferred its move.
+	// A later commit that deletes the old subtree resolves the finding for
+	// good, so a new yard that reuses the old name is not mistaken for it.
+	RecordedCommit string `json:"recordedCommit,omitempty"`
 }
 
 func sourceFindingDirectory(configHome string) string {
@@ -34,11 +39,18 @@ func sourceFindingDirectory(configHome string) string {
 // RecordYardRenameSourceFinding keeps a deferred source move of a renamed yard.
 func RecordYardRenameSourceFinding(configHome, old, renamed string, deferred *SourceDeferred) error {
 	finding := SourceFinding{Old: old, New: renamed, Root: deferred.Root, OldPath: deferred.OldPath, NewPath: deferred.NewPath, Reason: deferred.Reason.Error(), DiscardedCache: deferred.DiscardedCache}
+	if head, err := gitOutput(deferred.Root, "rev-parse", "--verify", "-q", "HEAD"); err == nil && validGitOID(strings.TrimSpace(head)) {
+		finding.RecordedCommit = strings.TrimSpace(head)
+	}
 	path := filepath.Join(sourceFindingDirectory(configHome), renamed+".json")
 	var previous SourceFinding
 	if payload, err := os.ReadFile(path); err == nil && json.Unmarshal(payload, &previous) == nil {
-		// A resumed rename keeps what an earlier run discarded.
+		// A resumed rename keeps what an earlier run discarded and the
+		// commit the move was first deferred at.
 		finding.DiscardedCache = finding.DiscardedCache || previous.DiscardedCache
+		if previous.RecordedCommit != "" {
+			finding.RecordedCommit = previous.RecordedCommit
+		}
 	}
 	payload, err := json.Marshal(finding)
 	if err != nil {
@@ -94,11 +106,33 @@ func YardRenameSourceFindings(configHome string) ([]SourceFinding, error) {
 // its working tree or in the HEAD commit a config sync applies, so an
 // uncommitted move does not resolve the finding.
 func oldSubtreePresent(finding SourceFinding) bool {
+	if movedSinceRecorded(finding) {
+		return false
+	}
 	if _, err := os.Lstat(filepath.Join(finding.Root, filepath.FromSlash(finding.OldPath))); err == nil {
 		return true
 	}
 	_, err := gitOutput(finding.Root, "cat-file", "-e", "HEAD:"+finding.OldPath)
 	return err == nil
+}
+
+// movedSinceRecorded reports a source commit after the recorded one that
+// has no old subtree: the operator moved it, and whatever has the old path
+// since is a new yard.
+func movedSinceRecorded(finding SourceFinding) bool {
+	if !validGitOID(finding.RecordedCommit) {
+		return false
+	}
+	touched, err := gitOutput(finding.Root, "rev-list", finding.RecordedCommit+"..HEAD", "--", finding.OldPath)
+	if err != nil {
+		return false
+	}
+	for _, commit := range strings.Fields(touched) {
+		if _, err := gitOutput(finding.Root, "cat-file", "-e", commit+":"+finding.OldPath); err != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // yardRenameSourceRefusals refuse a config sync while a renamed yard's
