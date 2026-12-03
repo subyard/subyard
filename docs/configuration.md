@@ -228,12 +228,20 @@ environments keep the old `SUBYARD_YARD_NAME` until they restart. Controllers fo
 on their next inventory refresh; when the old name is ambiguous they keep the old routes and
 `yard check` names the conflict.
 
+Profiles whose owner services keep per-yard state, such as the GitHub broker, are removed under
+the old name and applied again under the new one; their services are unavailable for a few
+seconds. Exclusive credentials assigned to the yard move to the new name with their next
+assignment epoch, and peers follow on their next sync. The plan you confirm is bound to the
+state it shows: if the yard changes before the rename starts, it stops and asks you to review
+the new plan.
+
 The rename refuses the `default` yard, remote aliases, flat or Git-managed registrations, service
-yards, yards with exclusive credentials, profiles with per-yard state, a pending release
-transition, configuration sync, HostID rename, hard cleanup or owner-inventory journal, and
-any existing trace of the new name. It reports every refusal it finds. The journal
-`.sync/yard-rename.json` blocks other mutating commands until the same rename command runs
-again: before `yards/OLD` moved it rolls back and retries, afterwards it finishes the rename.
+yards, credentials another host governs, profile state without an owner service, pending
+developer-identity, activation or reset work, a pending release transition, configuration sync,
+HostID rename, hard cleanup or owner-inventory journal, and any existing trace of the new name.
+It reports every refusal it finds. The journal `.sync/yard-rename.json` blocks other mutating
+commands until the same rename command runs again: before `yards/OLD` moved it rolls back and
+retries, afterwards it finishes the rename.
 
 When every release gate blocker is a native-target collision or foreign marker, local
 `config set` and `config unset` of `INCUS_PROJECT`, `YARD_INSTANCE_NAME` and `SRV_VOLUME`
