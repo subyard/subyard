@@ -39,9 +39,12 @@ A crashed run reports `failed`. If scope cleanup cannot be verified, `stop` and
 `resume` fail with a cleanup diagnostic. If `resume` times out waiting for a
 lock, run `stop` to recover the scope before retrying.
 
-`start --role developer|reviewer|observer` supplies model/effort defaults: developer
-and reviewer use Codex `gpt-6.1-sol` or Claude `opus`, high effort; observer uses
-`gpt-6-luna` or `haiku`, medium effort. Explicit `--model`/`--effort` override them.
+`start --role developer|reviewer|observer` supplies model and effort defaults.
+Codex selects the newest available Sol for developer, Astra for reviewer, and
+Luna for observer. If discovery fails, times out, or finds no match, Codex uses
+its configured default model. Claude uses `opus` for developer and reviewer
+and `haiku` for observer. Effort defaults to high for developer and reviewer
+and medium for observer. Explicit `--model` and `--effort` override these defaults.
 Developer and observer inherit native permissions; observer receives a no-source-edit
 instruction. Reviewer uses a native Codex read-only profile with writable `/tmp`
 and `$TMPDIR`, or Claude's required Bash sandbox plus an Edit deny rule covering
