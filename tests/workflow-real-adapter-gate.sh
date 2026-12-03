@@ -816,7 +816,7 @@ entries = {entry["id"]: entry["command"][2:] for group in default_plan.values() 
 plan = {kind: {"include": [entry | {"command": entries[entry["id"]]} for entry in group["include"]]}
         for kind, group in default_plan.items()}
 commands = a.commands(root, "0.0.0", a.profile_inventory(root))
-config_sync = {"id": "periodic:config-sync", "tier": "vm",
+config_sync = {"id": "periodic:config-sync", "tier": "system-container",
                "command": ["timeout", "--signal=TERM", "--kill-after=600s", "45m",
                            "bash", "dev/e2e/config-sync-acceptance.sh", "--slot", "1"]}
 assert plan["checks"]["include"].count(config_sync) == 1
@@ -954,7 +954,8 @@ for name, entry in declared.items():
         assert a.resolve_tier(entry, "full") == "vm"
 assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
     name for name, entry in declared.items() if name in actual_tiers and a.resolve_tier(entry) != "vm"
-} | {container_pool["id"], incus_group["id"], "periodic:zabbly-download-smoke", "p0:dependencies"}
+} | {container_pool["id"], incus_group["id"], config_sync["id"],
+     "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
     name for name in p.NESTED if actual_tiers[name] == "vm"}
 declared["vm:p0-legacy-continuation"] = {"tier": "runner", "needs": ["kvm"]}

@@ -512,23 +512,21 @@ tests check that exact-slot operations leave unselected slots and their allocati
 
 ### Test lanes and gates
 
-The focused configuration check uses one fresh pair and a synthetic private SSH Git remote.
+The focused configuration check uses a fresh pair of system containers and a synthetic private SSH Git remote.
 It installs the same runtime artifact built from the current worktree on both hosts, verifies two-way
 configuration convergence, and rejects dirty, diverged and conflicted checkouts without changing
 live settings or remote refs:
 
 ```sh
-bash dev/e2e/config-sync-acceptance.sh --slot "$slot"
+SUBYARD_E2E_TIER=system-container bash dev/e2e/config-sync-acceptance.sh --slot "$slot"
 ```
 
 [Periodic E2E](testing.md#periodic-e2e-on-hosted-runners) runs this check by default as
 `periodic:config-sync`; a manual dispatch can select it with `checks=periodic:config-sync`.
 It is not part of release acceptance. The [coverage ownership map](testing.md#coverage-ownership)
 requires it for configuration-sync and configuration-source SSH/Git transport changes.
-The hosted controller has a provisional 90-minute timeout plus 10-minute TERM cleanup grace,
-pending measurement. It uses the standard pair: 9 GiB including VM overhead, with a 2 GiB hosted
-memory reserve. The hosted wrapper uses 12 GiB VM disks when free space is below 65 GiB;
-normal broker memory and disk admission still apply.
+The hosted controller has a 45-minute timeout plus 10-minute TERM cleanup grace.
+Normal broker memory and disk admission applies.
 
 The boot check uses one standard VM. It packages the current worktree and installs it through the
 supported installer, reboots the VM, observes the installed power service waiting for a missing
@@ -814,7 +812,7 @@ retain host-free contracts.
 | `dev/process-coverage.sh` | Go toolchain; selected host-free process contracts | `.build/coverage` and test-owned temporary roots | optional coverage diagnostic |
 | `smoke` (default) | both allocated VMs; capacity/dependency preflight and one reboot | marked Incus, release and peer fixtures described below | publication smoke; see skill policy |
 | `boundary` | one broker lease; SSH connect deadlines | read-only facade, routes and negative probes | required in smoke and full |
-| `transport` | both allocated VMs; bounded SSH disconnect probe | one marker-owned remote stdin reader that must end on disconnect, and a temporary controller log | required in smoke and full |
+| `transport` | one system-container lease for the targeted lane and a bounded SSH disconnect probe | one marker-owned remote stdin reader that must end on disconnect, and a temporary controller log | also required in VM smoke and full |
 | `nested-teardown` | frozen current candidate, VM2, KVM and nested Incus; bounded install, boot and cleanup waits | marker-owned outer VM and nested yard, each bootstrapped through the public installer; data-boundary fixtures | targeted diagnostic; required in full |
 | `full-uninstall` | one allocated VM and installed current candidate; bounded phase/reboot deadlines and a sink delay longer than 60 seconds | marker-owned yards, producers, credentials and installation roots; preserve foreign resources and selected-yard neighbors | singleton held-lease uninstall, interruption/retry and reboot acceptance |
 | `dependencies` | system-container lease with immutable image baseline and a 20-minute cold Go download deadline | marker-owned cold caches only | manual Periodic check `p0:dependencies` |
@@ -828,7 +826,7 @@ retain host-free contracts.
 | `yard-maintenance` | VM1, frozen candidate and pinned published 0.28.0 → 0.28.1 hop; one container and two bounded VMs, one weighted | Explicit synthetic pending-marker/foreign-policy drift after the supported hop on anchor-created VM yards, upfront restart disclosure and decline of the candidate's current-release retry, approved interruption of a live SSH session, isolated guest preflight refusal, ready warnings, marker-only selective retry and CPU scheduling | targeted migration acceptance; no host reboot |
 | `init-settings` | VM1, frozen candidate; one container yard | `config set` to plain `init` without `migrate`, config apply/status and a configured guest file hash, ordinary commands before it, failed-hook retry and same-UID/GID `DEV_USER` rename with a native cut, stopped-yard recovery and a second rename | targeted; run for init-owned settings, release readiness or developer identity changes |
 | `release-smoke` | VM1, shared published anchor, candidate package and one reboot | marked yard/project plus retained operator and guest data | singleton retained-data/reboot evidence; also required in smoke and full |
-| `peer` | both VMs and synthetic keys | marked cross-owner RPC, project and credential fixtures | smoke and full both cover fresh init/projects/RPC, offline projects and credentials |
+| `peer` | pair of system containers for the targeted lane and synthetic keys | marked cross-owner RPC, project and credential fixtures | VM smoke and full also cover fresh init, cross-owner projects and RPC, offline projects, and credentials |
 | `peer-cleanup`, `cleanup` | current disposable allocation | exact marked fixtures and run worktrees | standalone idempotent cleanup/verifier |
 | `--lane full` | all prerequisites above | union of the marked scopes | periodic manual and risk-selected exhaustive matrix; includes release smoke |
 
