@@ -204,6 +204,16 @@ func TestRenameRecordsADeferredSourceMove(t *testing.T) {
 	if _, committed, err := f.engine().Recover(context.Background(), f.home); err != nil || !committed {
 		t.Fatalf("Recover = %v, committed %v", err, committed)
 	}
+	// The local side is whole: the old name is not registered through the
+	// managed cache, and the renamed yard keeps its Git-managed layer.
+	if _, err := config.FindYardRegistrationFile(f.home, "vpn"); !errors.Is(err, config.ErrUnknownYard) {
+		t.Fatalf("old name still registered: %v", err)
+	}
+	for relative, content := range sourceSettings {
+		if got, err := os.ReadFile(filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "work", relative)); err != nil || string(got) != content {
+			t.Fatalf("managed setting %s = %q, %v", relative, got, err)
+		}
+	}
 	findings, err := SourceFindings(f.home)
 	if err != nil || len(findings) != 1 || findings[0].OldPath != "hosts/owner-a/yards/vpn" || findings[0].New != "work" {
 		t.Fatalf("findings = %+v, %v", findings, err)

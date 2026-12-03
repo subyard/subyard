@@ -32,9 +32,10 @@ import (
 // then manifest. Each step accepts its before or after state; a manifest that
 // already records the new commit is done. A source that moved on in any other
 // way after the commit point (a later commit, branch switch, edit or
-// re-registration) is not the yard rename's to change: Publish then changes
-// nothing and returns SourceDeferred, which the rename records as a yard
-// check finding instead of holding its journal.
+// re-registration) is not the yard rename's to change: Publish then moves
+// only the local managed cache and the manifest paths and returns
+// SourceDeferred, which the rename records as a yard check finding instead
+// of holding its journal.
 // Prepare refuses a dirty, ignored-file or locked source, a source whose HEAD
 // differs from the applied commit (sync first), a managed cache that differs
 // from the manifest, an unregistered source and an occupied destination.
@@ -350,6 +351,54 @@ func (rename *YardSourceRename) defer_(reason error) error {
 	return &SourceDeferred{Root: rename.Root, OldPath: rename.sourceRel(rename.Old), NewPath: rename.sourceRel(rename.New), Reason: reason}
 }
 
+// deferLocal finishes the local side of a rename whose source publication is
+// deferred: the managed cache and the manifest paths are local state the
+// rename owns, so the old name never stays registered through the cache.
+// The manifest keeps the commit actually applied; only its paths follow.
+func (rename *YardSourceRename) deferLocal(configHome string, checkpoint func(string) error, reason error) error {
+	oldCache, newCache := yardCacheDirectory(configHome, rename.Old), yardCacheDirectory(configHome, rename.New)
+	if err := moveRenamedDirectory(oldCache, newCache, nil, "", "", func() error { return reachCheckpoint(checkpoint, "source-cache") }); err != nil &&
+		!errors.Is(err, errMoveBothAbsent) && !errors.Is(err, errMoveConflict) {
+		return err
+	}
+	payload, err := os.ReadFile(ManifestPath(configHome))
+	if err != nil {
+		return err
+	}
+	var manifest Manifest
+	if err := json.Unmarshal(payload, &manifest); err != nil {
+		return rename.defer_(errors.Join(reason, fmt.Errorf("configuration sync manifest is unreadable: %w", err)))
+	}
+	oldPrefix, newPrefix := gitSettingsPath("yards/"+rename.Old)+"/", gitSettingsPath("yards/"+rename.New)+"/"
+	changed := false
+	for index, file := range manifest.Files {
+		if strings.HasPrefix(file.Path, oldPrefix) {
+			manifest.Files[index].Path = newPrefix + strings.TrimPrefix(file.Path, oldPrefix)
+			changed = true
+		}
+	}
+	if changed {
+		manifest.Generation++
+		for index, file := range manifest.Files {
+			if strings.HasPrefix(file.Path, newPrefix) {
+				manifest.Files[index].Generation = manifest.Generation
+			}
+		}
+		slices.SortFunc(manifest.Files, func(a, b ManagedFile) int { return strings.Compare(a.Path, b.Path) })
+		encoded, err := json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := reachCheckpoint(checkpoint, "source-manifest"); err != nil {
+			return err
+		}
+		if err := writeFileDurable(configHome, ManifestPath(configHome), append(encoded, '\n'), 0o600); err != nil {
+			return err
+		}
+	}
+	return rename.defer_(reason)
+}
+
 // Publish moves the source step forward after the commit point. Every step
 // accepts its before or after state, so an interrupted publication reruns;
 // checkpoint is the test-only interruption hook before each durable effect.
@@ -363,13 +412,13 @@ func (rename *YardSourceRename) Publish(configHome string, checkpoint func(strin
 		return cleanupRenameIndex(rename.indexTransaction())
 	}
 	if !bytes.Equal(manifest, rename.ManifestBefore) {
-		return rename.defer_(errors.New("configuration sync manifest changed"))
+		return rename.deferLocal(configHome, checkpoint, errors.New("configuration sync manifest changed"))
 	}
 	if err := rename.Validate(configHome); err != nil {
-		return rename.defer_(err)
+		return rename.deferLocal(configHome, checkpoint, err)
 	}
 	if err := rename.inspectGitMetadata(); err != nil {
-		return rename.defer_(err)
+		return rename.deferLocal(configHome, checkpoint, err)
 	}
 	head, err := gitOutput(rename.Root, "rev-parse", "HEAD")
 	if err != nil {
@@ -377,7 +426,7 @@ func (rename *YardSourceRename) Publish(configHome string, checkpoint func(strin
 	}
 	head = strings.TrimSpace(head)
 	if head != rename.BeforeCommit && head != rename.AfterCommit {
-		return rename.defer_(errors.New("source HEAD moved"))
+		return rename.deferLocal(configHome, checkpoint, errors.New("source HEAD moved"))
 	}
 	if err := reachCheckpoint(checkpoint, "source-index-lock"); err != nil {
 		return err
@@ -397,7 +446,7 @@ func (rename *YardSourceRename) Publish(configHome string, checkpoint func(strin
 		return err
 	}
 	if index != rename.BeforeTree && index != rename.AfterTree {
-		return rename.defer_(errors.New("source index changed"))
+		return rename.deferLocal(configHome, checkpoint, errors.New("source index changed"))
 	}
 	oldRel, newRel := rename.sourceRel(rename.Old), rename.sourceRel(rename.New)
 	if err := moveRenamedDirectory(filepath.Join(rename.Root, filepath.FromSlash(oldRel)), filepath.Join(rename.Root, filepath.FromSlash(newRel)),
@@ -410,7 +459,7 @@ func (rename *YardSourceRename) Publish(configHome string, checkpoint func(strin
 		func() error { return reachCheckpoint(checkpoint, "source-tree") }); err != nil {
 		var changed subtreeChanged
 		if errors.As(err, &changed) || errors.Is(err, errMoveConflict) || errors.Is(err, errMoveBothAbsent) {
-			return rename.defer_(fmt.Errorf("source subtree: %w", err))
+			return rename.deferLocal(configHome, checkpoint, fmt.Errorf("source subtree: %w", err))
 		}
 		return fmt.Errorf("source subtree: %w", err)
 	}

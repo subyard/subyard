@@ -250,8 +250,16 @@ func TestYardSourceRenamePublicationDefersWhenHeadMoved(t *testing.T) {
 			t.Fatalf("publish = %v", err)
 		}
 	}
-	if _, err := os.Lstat(filepath.Join(fixture.configHome, config.GitSettingsRelativePath, "yards/demo")); err != nil {
-		t.Fatal("deferred publication moved the cache")
+	// The managed cache and manifest paths are local and follow the rename.
+	if _, err := os.Lstat(filepath.Join(fixture.configHome, config.GitSettingsRelativePath, "yards/demo")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deferred publication left the old cache: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(fixture.configHome, config.GitSettingsRelativePath, "yards/work")); err != nil {
+		t.Fatalf("deferred publication did not move the cache: %v", err)
+	}
+	manifest, err := os.ReadFile(ManifestPath(fixture.configHome))
+	if err != nil || strings.Contains(string(manifest), "yards/demo/") || !strings.Contains(string(manifest), "yards/work/") || !strings.Contains(string(manifest), rename.BeforeCommit) {
+		t.Fatalf("deferred manifest = %s, %v", manifest, err)
 	}
 	if mustGit(t, fixture.source, "rev-parse", "HEAD") != head {
 		t.Fatal("deferred publication moved the source HEAD")
