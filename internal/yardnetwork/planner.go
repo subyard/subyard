@@ -30,6 +30,9 @@ type Change struct {
 	Link      *Link
 	Unlink    *Link
 	Isolation *bool
+	// RewriteFormerACLLabels rewrites every isolation ACL that still carries
+	// a renamed yard's former name, stopping and restarting that yard.
+	RewriteFormerACLLabels bool
 }
 
 type Update struct {
@@ -180,7 +183,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 			// An ACL that still carries the yard's former name is current; the
 			// next rewrite of its rules moves the label.
 			compared := u.ACL
-			if b.ACLLabel != "" && y.ACL.Config["user.subyard.yard"] == b.ACLLabel && compared.Config["user.subyard.yard"] == y.Name {
+			if !change.RewriteFormerACLLabels && b.ACLLabel != "" && y.ACL.Config["user.subyard.yard"] == b.ACLLabel && compared.Config["user.subyard.yard"] == y.Name {
 				compared.Config = maps.Clone(compared.Config)
 				compared.Config["user.subyard.yard"] = b.ACLLabel
 			}

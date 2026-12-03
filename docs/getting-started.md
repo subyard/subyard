@@ -91,6 +91,9 @@ Subyard retains the previous verified runtime. Swap back to it with:
 yard update --rollback
 ```
 
+After renaming an isolated yard, run `yard network reconcile` before a rollback; the rollback
+names each renamed yard whose network ACL still carries its former name.
+
 Switching releases requires matching migration registries and readable active migration history.
 If the selected release or active history changes during the operation, retry from a fresh inspection.
 

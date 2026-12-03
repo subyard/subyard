@@ -280,6 +280,11 @@ retries, afterwards it finishes the rename. Edits made in the meantime are kept.
 If the network policy names both yards by then, the rename leaves it alone and `yard check`
 reports it until a `yard network` command sees a policy without the old yard.
 
+A running isolated yard keeps its network ACL through the rename: Incus cannot change an ACL that
+an instance's NIC uses, so the policy records the former name the ACL still carries.
+`yard network reconcile` rewrites the ACL under the new name and briefly restarts that yard.
+`yard update --rollback` refuses until it has, because older releases cannot read the recorded name.
+
 When every release gate blocker is a native-target collision or foreign marker, local
 `config set` and `config unset` of `INCUS_PROJECT`, `YARD_INSTANCE_NAME` and `SRV_VOLUME`
 remain available at yard or host scope. Other blockers and Git/shared-scope writes retain

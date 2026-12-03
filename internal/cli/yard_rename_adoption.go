@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -87,21 +88,50 @@ func (aliases aliasRegistrations) Rewrites(destination string, renames []ownerin
 
 // refusePendingYardRenameAdoption keeps an update or rollback from activating
 // a release while a controller yard rename adoption is unfinished: an older
-// release would not recognize the journal.
-func (cli *CLI) refusePendingYardRenameAdoption(dataHome, handler string, readOnly bool) (int, bool) {
+// release would not recognize the journal. A rollback also waits until every
+// renamed yard's isolation ACL carries its current name. The current engine
+// collects both before any release takes over.
+func (cli *CLI) refusePendingYardRenameAdoption(ctx context.Context, dataHome, handler string, arguments []string, readOnly bool) (int, bool) {
 	if readOnly || dataHome == "" || !slices.Contains([]string{"@update", "@current-migration"}, handler) {
 		return 0, false
 	}
+	var refusals []error
 	pending, err := (ownerinventory.Connections{Root: filepath.Join(dataHome, "owner-inventory")}).InspectPendingRecovery()
 	if err != nil {
-		cli.errorf("inspect owner inventory journals: %v", err)
-		return 1, true
+		refusals = append(refusals, fmt.Errorf("inspect owner inventory journals: %w", err))
+	} else if slices.Contains(pending, ownerinventory.YardAdoptionJournalName) {
+		refusals = append(refusals, errors.New("a yard rename adoption is pending; finish it with yard host list before update, migration or rollback"))
 	}
-	if slices.Contains(pending, ownerinventory.YardAdoptionJournalName) {
-		cli.errorf("a yard rename adoption is pending; finish it with yard host list before update, migration or rollback")
+	if handler == "@update" && slices.Contains(arguments, "--rollback") {
+		refusals = append(refusals, cli.formerACLLabelRefusals(ctx))
+	}
+	if err := domain.CollectRefusals(refusals...); err != nil {
+		cli.errorf("%v", err)
 		return 1, true
 	}
 	return 0, false
+}
+
+// formerACLLabelRefusals names each renamed yard whose isolation ACL still
+// carries its former name: an older release reads neither the recorded label
+// nor a policy that holds one.
+func (cli *CLI) formerACLLabelRefusals(ctx context.Context) error {
+	service := cli.yardRenameNetwork()
+	if service == nil {
+		return nil
+	}
+	stored, err := service.Host.ReadPolicy(ctx)
+	if err != nil {
+		return fmt.Errorf("read the network policy before a rollback: %w", err)
+	}
+	var refusals []error
+	for _, binding := range stored.Policy.Bindings {
+		if binding.ACLLabel != "" {
+			refusals = append(refusals, fmt.Errorf("yard %s: its isolation network ACL still carries its former name %s, which an older release cannot read; run yard network reconcile, which briefly restarts yard %s and rewrites the ACL, then retry the rollback",
+				binding.Yard.Name, binding.ACLLabel, binding.Yard.Name))
+		}
+	}
+	return domain.CollectRefusals(refusals...)
 }
 
 // inspectYardAdoptionConflicts reports what the last refresh of each owner

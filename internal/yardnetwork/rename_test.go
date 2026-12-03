@@ -120,18 +120,27 @@ func TestServiceRenameOfAnIsolatedYardLeavesItsAttachedACLAlone(t *testing.T) {
 	if err := s.Check(ctx, h.snapshot.Yards[1].Yard); err != nil {
 		t.Fatalf("start check of the renamed yard = %v", err)
 	}
-	// The next rule change rewrites the ACL with the yard stopped and moves
-	// the label; a later rename records the label the ACL then carries.
-	plan, err = s.Prepare(ctx, fixtureYards(h), Change{Unlink: &Link{A: "a", B: "r"}})
-	if err != nil {
-		t.Fatal(err)
+	// Reconcile rewrites the ACL with the yard stopped and detached, moves the
+	// label and forgets the former one; a later rename records the label the
+	// ACL then carries.
+	reconcile := func(name string) {
+		t.Helper()
+		plan, err := s.Prepare(ctx, fixtureYards(h), Change{RewriteFormerACLLabels: true})
+		if err != nil || !plan.Physical || len(plan.Updates) != 1 || plan.Updates[0].Yard.Name != name {
+			t.Fatalf("reconcile plan = %+v, %v", plan.Updates, err)
+		}
+		if err := s.Apply(ctx, plan); err != nil {
+			t.Fatal(err)
+		}
+		binding, _ := h.stored.Policy.binding(name)
+		if label := h.snapshot.Yards[1].ACL.Config["user.subyard.yard"]; label != name || binding.ACLLabel != "" {
+			t.Fatalf("rewritten ACL label = %q, binding %+v", label, binding)
+		}
+		if plan, err := s.Prepare(ctx, fixtureYards(h), Change{RewriteFormerACLLabels: true}); err != nil || plan.Changed {
+			t.Fatalf("second reconcile changed = %v, %v", plan.Changed, err)
+		}
 	}
-	if err := s.Apply(ctx, plan); err != nil {
-		t.Fatal(err)
-	}
-	if label := h.snapshot.Yards[1].ACL.Config["user.subyard.yard"]; label != "r" {
-		t.Fatalf("rewritten ACL label = %q", label)
-	}
+	reconcile("r")
 	h.events = nil
 	renameRegistration(h, "r", "b")
 	if err := s.RenameYard(ctx, "r", "b"); err != nil {
@@ -143,6 +152,7 @@ func TestServiceRenameOfAnIsolatedYardLeavesItsAttachedACLAlone(t *testing.T) {
 	if plan, err := s.Prepare(ctx, fixtureYards(h), Change{}); err != nil || plan.Changed {
 		t.Fatalf("renamed back yard is not converged: changed=%v err=%v", plan.Changed, err)
 	}
+	reconcile("b")
 }
 
 func TestServiceInspectRenameCollectsEveryRefusal(t *testing.T) {

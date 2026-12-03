@@ -19,6 +19,8 @@
   local yards their ID.
 - `yard -Y OLD rename NEW` renames an owner-local yard and keeps its projects, running instance and
   native addresses. Controllers follow the new name on their next inventory refresh.
+- An isolated yard keeps its network ACL through a rename until `yard network reconcile` rewrites
+  it under the new name; `yard update --rollback` waits for that.
 
 ## 0.34.0
 

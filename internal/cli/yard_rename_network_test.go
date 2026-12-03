@@ -106,3 +106,36 @@ func TestYardCheckReportsARenameNetworkFinding(t *testing.T) {
 		t.Fatalf("check items = %+v", inspectYardRename(home))
 	}
 }
+
+// A rollback refuses on the current engine while a renamed yard's ACL keeps
+// its former name, collected with a pending adoption, naming each yard.
+func TestRollbackRefusesWhileARenamedYardsACLKeepsItsFormerName(t *testing.T) {
+	fixture := newFixture(t, withCheckoutConfig())
+	fixture.Write(filepath.Join(fixture.DataHome, "owner-inventory", "yard-rename-adoption.json"), "{}\n")
+	stored := linkedRenamePolicy(t, yardnetwork.Link{A: "peer", B: "vpn"})
+	stored.Policy.Bindings[0].Yard.Name = "work"
+	stored.Policy.Bindings[0].ACLLabel = "vpn"
+	stored.Policy.Links = []yardnetwork.Link{{A: "peer", B: "work"}}
+	host := &renameNetworkHost{stored: stored}
+	options := Options{Incus: lifecycleIncus(), NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}}}
+	run := fixture.Run(options, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
+	if run.Code == 0 || !strings.Contains(run.Stderr, "yard rename adoption is pending") ||
+		!strings.Contains(run.Stderr, "yard work: its isolation network ACL still carries its former name vpn") ||
+		!strings.Contains(run.Stderr, "run yard network reconcile") {
+		t.Fatalf("rollback = %+v", run)
+	}
+	// A forward update is not held by the label.
+	if err := os.Remove(filepath.Join(fixture.DataHome, "owner-inventory", "yard-rename-adoption.json")); err != nil {
+		t.Fatal(err)
+	}
+	forward := fixture.Run(options, "update", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
+	if strings.Contains(forward.Stderr, "former name vpn") {
+		t.Fatalf("forward update = %+v", forward)
+	}
+	stored.Policy.Bindings[0].ACLLabel = ""
+	host.stored = stored
+	cleared := fixture.Run(options, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
+	if strings.Contains(cleared.Stderr, "former name") {
+		t.Fatalf("rollback after reconcile = %+v", cleared)
+	}
+}

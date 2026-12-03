@@ -289,6 +289,13 @@ func (s Service) applyLocked(ctx context.Context, plan Plan) error {
 	}
 	p.AppliedRevision = p.Revision
 	p.AppliedIsolation = p.Isolation
+	// Each applied update wrote or removed its yard's ACL under the yard's
+	// current name.
+	for _, u := range plan.Updates {
+		if index := slices.IndexFunc(p.Bindings, func(binding Binding) bool { return binding.Yard.Name == u.Yard.Name }); index >= 0 {
+			p.Bindings[index].ACLLabel = ""
+		}
+	}
 	for _, name := range p.Removing {
 		p.Forget(name)
 	}

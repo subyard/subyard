@@ -981,22 +981,35 @@ if ! jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" --arg r "$renamed" '
   die 'the rename did not move the link and binding of B or record the label its attached ACL keeps'
 fi
 [ "$(instance_pid "${YARDS[1]}")" = "$b_pid" ] || die 'the rename restarted the linked yard'
-network reconcile --yes
-[ "$(instance_pid "${YARDS[1]}")" = "$b_pid" ] || die 'reconcile after the rename restarted the linked yard'
-status_json | jq -e '.converged == true and ((.diagnostic // "") == "")' >/dev/null \
-  || { status_diagnostic "$(status_json)"; die 'the renamed yard left the network policy unconverged'; }
 start_tcp_server "${YARDS[0]}"
 start_tcp_server "${YARDS[1]}"
 can_connect "${YARDS[0]}" "$b_ip" || die 'the rename lost the isolated A-B link'
 can_connect "${YARDS[1]}" "$a_ip" || die 'the rename lost the reverse B-A link'
 assert_blocked "${YARDS[1]}" "$(address "${YARDS[2]}")"
+# Reconcile rewrites the attached ACL under the new name, restarting only B.
+acl_label() {
+  status_json | jq -r --arg y "$1" '[.bindings[] | select(.yard.name == $y) | .aclLabel // ""] | if length == 1 then .[0] else error("binding") end'
+}
+network reconcile --yes
+[ "$(acl_label "$renamed")" = '' ] || die 'reconcile left the former ACL label of the renamed yard'
+status_json | jq -e '.converged == true and ((.diagnostic // "") == "")' >/dev/null \
+  || { status_diagnostic "$(status_json)"; die 'the renamed yard left the network policy unconverged'; }
+[ "$(incus network acl list --project default -f json | jq -r --arg y "$renamed" '[.[] | select(.config["user.subyard.yard"] == $y)] | length')" = 1 ] \
+  || die 'reconcile did not label the ACL with the new yard name'
+start_tcp_server "${YARDS[0]}"
+start_tcp_server "${YARDS[1]}"
+can_connect "${YARDS[0]}" "$b_ip" || die 'the rewritten ACL lost the A-B link'
+assert_blocked "${YARDS[1]}" "$(address "${YARDS[2]}")"
 yard "$renamed" rename "${YARDS[1]}" --yes
 status_json | jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" '
-  .converged == true and (.links == [{"a":$a,"b":$b}]) and ([.bindings[].yard.name] | index($b) != null) and
-  ([.bindings[] | select(.yard.name == $b) | .aclLabel // ""] == [""])
+  .converged == true and (.links == [{"a":$a,"b":$b}]) and ([.bindings[].yard.name] | index($b) != null)
 ' >/dev/null || die 'renaming B back did not restore its link and binding'
+[ "$(acl_label "${YARDS[1]}")" = "$renamed" ] || die 'renaming B back did not record the label its rewritten ACL keeps'
+network reconcile --yes
+[ "$(acl_label "${YARDS[1]}")" = '' ] || die 'reconcile left the former ACL label after renaming B back'
+start_tcp_server "${YARDS[1]}"
 can_connect "${YARDS[0]}" "$b_ip" || die 'renaming B back lost the A-B link'
-ok 'a linked yard rename moves its link and binding without restarting it'
+ok 'a linked yard rename moves its link and binding without restarting it; reconcile relabels its ACL'
 
 WORK_COMPLETE=1
 printf 'ok: explicit links, opt-in isolation, late yard creation, and reset are ready for reboot\n'

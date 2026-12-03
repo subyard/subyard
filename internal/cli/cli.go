@@ -578,7 +578,7 @@ func (cli *CLI) run(ctx context.Context) int {
 		}
 	}
 	// Migration dispatches early, before owner inventory recovery runs.
-	if code, refused := cli.refusePendingYardRenameAdoption(firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard")), definition.Handler, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
+	if code, refused := cli.refusePendingYardRenameAdoption(ctx, firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard")), definition.Handler, commandArguments, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
 		return code
 	}
 	if code, refused := cli.refusePendingYardRename(definition.Handler, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
