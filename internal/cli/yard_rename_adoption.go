@@ -121,6 +121,10 @@ func (cli *CLI) formerACLLabelRefusals(ctx context.Context) error {
 		return nil
 	}
 	stored, err := service.Host.ReadPolicy(ctx)
+	if errors.Is(err, os.ErrNotExist) {
+		// Without an Incus socket the host holds no network policy.
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("read the network policy before a rollback: %w", err)
 	}
