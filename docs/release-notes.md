@@ -15,8 +15,8 @@
 
 ### Yards
 
-- Every yard has a stable ID; `-Y` accepts it in place of the name. Release activation adds the ID
-  to existing yards.
+- Every yard has a stable ID; `-Y` accepts it in place of the name. Existing yards get it on their
+  next `yard -Y NAME init` or rename.
 - `yard -Y OLD rename NEW` renames an owner-local yard and keeps its projects, running instance and
   native addresses. Controllers follow the new name on their next inventory refresh.
 

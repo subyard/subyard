@@ -158,6 +158,7 @@ var goldenCommands = map[string]goldenCommand{
 	"stop":        {prepared: true, verbs: map[string]string{"": "stop"}, options: flags("--force")},
 	"cleanup":     {prepared: true, verbs: map[string]string{"": "write"}, options: flags("--soft", "--hard")},
 	"keys":        {prepared: true, verbs: map[string]string{"trust": "write", "untrust": "write", "add": "write", "import": "write", "list": "write", "status": "write", "history": "write", "sync": "write", "auto-sync": "write", "materialize": "write", "rotate": "write", "rollback": "write", "revoke": "write", "delete": "write", "resolve": "write", "move": "write"}, options: flags("value:--kind", "value:--zone", "value:--consumer", "value:--file", "--local-only", "--exclusive", "--dry-run", "--manual-only", "--all", "--now")},
+	"rename":      {prepared: false, verbs: map[string]string{"": "early"}, options: flags("read:--check")},
 	"ssh-agent":   {prepared: false, verbs: map[string]string{"unlock": "write", "status": "read", "lock": "read"}, options: flags("value:--key", "value:--ttl", "--json")},
 	"shell":       {prepared: false, verbs: map[string]string{"": "shell"}, options: flags("--root")},
 	"provision":   {prepared: true, verbs: map[string]string{"": "write"}, options: flags("-l", "--list")},
