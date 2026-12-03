@@ -90,7 +90,7 @@ case "$*" in
   *) exit 94 ;;
 esac
 RUSTUP
-for tool in jq rg readelf; do
+for tool in jq rg readelf pipx; do
   printf '#!/bin/sh\nexit 0\n' > "$tmp/fake-bin/$tool"
 done
 cat > "$tmp/fake-bin/curl" <<'CURL'
@@ -181,7 +181,7 @@ env -i PATH="$PATH" XDG_CONFIG_HOME="$tmp/agent-config" bash --noprofile --norc 
   || fail "fresh isolated agent shell did not inherit absolute cache paths"
 
 grep -Fxq 'update -qq' "$SUBYARD_DEV_APT_LOG" || fail "apt metadata was not refreshed"
-grep -Fxq 'install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates' "$SUBYARD_DEV_APT_LOG" \
+grep -Fxq 'install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates pipx' "$SUBYARD_DEV_APT_LOG" \
   || fail "bootstrap dependencies were not installed"
 grep -Fxq "GOCACHE=$test_cache GOMODCACHE=$test_mod_cache GOTOOLCHAIN=auto" \
   "$SUBYARD_DEV_GO_LOG" || fail "persistent Go environment was not configured"

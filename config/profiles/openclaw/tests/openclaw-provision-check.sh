@@ -81,6 +81,40 @@ for extraction in first repeat; do
 done
 printf 'ok: Node extraction preserves existing prefix metadata and contents (first/repeat; root ownership requires VM)\n'
 
+# Exercise the venv bootstrap with a fresh prefix and a fake apt transaction.
+venv_bootstrap="$(awk '/^# 3\. Python dev venv/ { copy=1 } /^# 4\./ { exit } copy { print }' "$HOOK")"
+(
+  apt-get() { printf 'apt %s\n' "$*"; }
+  python3() {
+    printf 'python %s\n' "$*"
+    mkdir -p "$3/bin"
+    printf '#!/bin/sh\nprintf "venv %%s\\n" "$*"\n' > "$3/bin/python"
+    chmod 0755 "$3/bin/python"
+  }
+  venv_prefix='"$test_root"/opt/venv'
+  eval "${venv_bootstrap//\/opt\/venv/$venv_prefix}"
+) > "$tmp/venv-bootstrap"
+cat <<EOF | cmp - "$tmp/venv-bootstrap"
+apt update -qq
+apt install -y -qq --no-remove python3-venv
+python -m venv $test_root/opt/venv
+venv -m pip --no-cache-dir install -q --upgrade pip setuptools wheel
+EOF
+
+optional_packages="$(awk '/^# 5\. OPTIONAL_FEATURES/ { copy=1 } /^# 6\./ { exit } copy { print }' "$HOOK")"
+(
+  apt-get() { printf '%s\n' "$*"; }
+  loginctl() { :; }
+  runuser() { :; }
+  export DEV_USER
+  DEV_USER="$(id -un)"
+  export OPTIONAL_FEATURES=
+  [ -z "$(eval "$optional_packages")" ]
+  export OPTIONAL_FEATURES=sandbox_tests
+  expected='install -y -qq --no-remove docker-ce-rootless-extras fuse-overlayfs slirp4netns bubblewrap dbus-user-session uidmap'
+  [ "$(eval "$optional_packages")" = "$expected" ]
+)
+
 mkdir -p "$test_root/usr/local/bin" "$test_root/opt/venv/bin" \
   "$test_root/srv/cache/pnpm" "$test_root/srv/cache/pip" "$test_root/srv/cache/npm" "$test_root/srv/cache/playwright" \
   "$test_root/etc/profile.d" "$test_root/etc/subyard" "$dev_home/.config/pip"

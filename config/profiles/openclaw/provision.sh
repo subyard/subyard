@@ -271,7 +271,7 @@ if [ "$check_only" -eq 1 ]; then
   esac
   case " ${OPTIONAL_FEATURES:-} " in
     *" sandbox_tests "*)
-      for tool in dockerd-rootless-setuptool.sh fuse-overlayfs slirp4netns bwrap; do
+      for tool in dockerd-rootless-setuptool.sh fuse-overlayfs slirp4netns bwrap newuidmap newgidmap; do
         command -v "$tool" >/dev/null 2>&1 || changed=1
       done
       ;;
@@ -320,6 +320,8 @@ chmod 0755 "$pnpm_wrapper"
 mv -Tf "$pnpm_wrapper" /usr/local/bin/pnpm
 
 # 3. Python dev venv.
+apt-get update -qq
+apt-get install -y -qq --no-remove python3-venv
 [ -x /opt/venv/bin/python ] || python3 -m venv /opt/venv
 /opt/venv/bin/python -m pip --no-cache-dir install -q --upgrade pip setuptools wheel
 
@@ -398,7 +400,6 @@ sed -i '/^# >>> subyard-openclaw >>>$/,/^# <<< subyard-openclaw <<<$/d' /etc/env
 for feat in $OPTIONAL_FEATURES; do
   case "$feat" in
     browser_tests)
-      apt-get update -qq
       apt-get install -y -qq chromium fonts-liberation fonts-noto-color-emoji \
         libnss3 libgbm1 libxss1 libasound2t64 2>/dev/null \
         || apt-get install -y -qq chromium fonts-liberation libnss3 libgbm1
@@ -406,8 +407,7 @@ for feat in $OPTIONAL_FEATURES; do
       ;;
     sandbox_tests)
       # rootless docker — --force needed (rootful coexists); overlayfs is the native storage driver.
-      apt-get update -qq
-      apt-get install -y -qq docker-ce-rootless-extras fuse-overlayfs slirp4netns \
+      apt-get install -y -qq --no-remove docker-ce-rootless-extras fuse-overlayfs slirp4netns \
         bubblewrap dbus-user-session uidmap
       loginctl enable-linger "$DEV_USER" >/dev/null 2>&1 || true
       uid="$(id -u "$DEV_USER")"

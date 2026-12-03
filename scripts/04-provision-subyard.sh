@@ -34,7 +34,7 @@ PREVIEW_ENDPOINT="${SUBYARD_PREVIEW_ENDPOINT:-}"
 
 announce_confirm "Subyard Phase 3 — provision the yard ($YARD_INSTANCE_NAME)" \
   "Inside the yard: apt-get install core packages (ssh, git, build tools, python…; Node is per-profile)." \
-  "Inside the yard: install Docker Engine + Compose via the get.docker.com script (downloads & runs it)." \
+  "Inside the yard: configure the Docker apt repository via get.docker.com, then install Engine, CLI, containerd, Compose and Buildx." \
   "Inside the yard: create user '$DEV_USER' + groups (yard/kvm/docker), lay out /srv, enable ssh & docker." \
   "Inside the yard: install the pinned native ccusage reporter." \
   "Inside the yard: bootstrap enabled agent CLIs when missing." \
@@ -94,8 +94,7 @@ apt-get update -qq
 # Core packages; project toolchains come from profiles.
 apt-get install -y -qq \
   ca-certificates curl gnupg lsb-release sudo \
-  openssh-server git git-lfs jq ripgrep rsync make build-essential zip unzip uidmap \
-  python3 python3-venv pipx
+  openssh-server git git-lfs jq ripgrep rsync make build-essential zip unzip python3
 git lfs install --system >/dev/null 2>&1 || true
 
 # A yard may itself host a nested Incus bridge. Keep Docker from changing the yard's global
@@ -131,13 +130,15 @@ else
   docker_config_changed=1
 fi
 
-# Docker Engine + Compose plugin (official convenience script; Debian/Ubuntu aware).
+# Use Docker's installer for distro-aware repository setup and select packages explicitly.
 docker_install() (
   installer="$(mktemp /tmp/subyard-docker-install.XXXXXX)"
   trap 'rm -f -- "$installer"' EXIT
   chmod 0600 "$installer"
   subyard_download_https_atomic https://get.docker.com "$installer" 0600 root root
-  timeout --signal=TERM --kill-after=5 600 sh "$installer"
+  timeout --signal=TERM --kill-after=5 600 sh "$installer" --setup-repo
+  timeout --signal=TERM --kill-after=5 600 apt-get install -y -qq --no-remove --no-install-recommends \
+    docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-buildx-plugin
 )
 if ! command -v docker >/dev/null 2>&1; then
   docker_install

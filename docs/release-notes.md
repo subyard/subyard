@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Yard provisioning
+
+- Core no longer installs the Docker Model plugin. The `subyard-dev` profile installs `pipx`, and the OpenClaw profile installs `python3-venv`. OpenClaw also installs `uidmap` and Docker rootless extras with `sandbox_tests`. Existing yards retain their installed packages.
+
 ### Profile services
 
 - When a release update recreates a profile service runtime that has live work at that moment,
