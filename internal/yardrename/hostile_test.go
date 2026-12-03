@@ -11,6 +11,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 // hostileEdits change what a rename observed, as an operator or another tool
@@ -275,5 +276,56 @@ func TestRenameRecordsProfileServicesItCouldNotApply(t *testing.T) {
 	assertNoJournal(t, &sourceFixture{fixture: g})
 	if findings, err := ProfileFindings(g.home); err != nil || len(findings) != 1 || findings[0].Yard != "vpn" {
 		t.Fatalf("rollback findings = %+v, %v", findings, err)
+	}
+}
+
+// A network policy edited after the commit point to name both yards is a
+// finding: the rename finishes and leaves the policy alone.
+func TestRenameRecordsANetworkPolicyThatNamesBothYards(t *testing.T) {
+	f := newFixture(t)
+	plan, err := Prepare(f.facts("work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := f.engine()
+	engine.Network = func(_ context.Context, old, renamed string) error {
+		return fmt.Errorf("move: %w", &yardnetwork.RenameConflict{Old: old, Renamed: renamed})
+	}
+	if err := engine.Apply(context.Background(), plan); err != nil {
+		t.Fatalf("apply = %v", err)
+	}
+	assertNoJournal(t, &sourceFixture{fixture: f})
+	if f.services["github"] != "work" {
+		t.Fatalf("later steps did not run: %v", f.services)
+	}
+	findings, err := NetworkFindings(f.home)
+	if err != nil || len(findings) != 1 || findings[0].Old != "vpn" || findings[0].New != "work" ||
+		findings[0].Reason != "the network policy names both yard vpn and yard work" {
+		t.Fatalf("findings = %+v, %v", findings, err)
+	}
+	if err := ResolveNetworkFindings(f.home, func(name string) bool { return name == "vpn" }); err != nil {
+		t.Fatal(err)
+	}
+	if findings, err := NetworkFindings(f.home); err != nil || len(findings) != 1 {
+		t.Fatalf("finding resolved while the policy still names vpn: %+v, %v", findings, err)
+	}
+	if err := ResolveNetworkFindings(f.home, func(name string) bool { return name == "work" }); err != nil {
+		t.Fatal(err)
+	}
+	if findings, err := NetworkFindings(f.home); err != nil || len(findings) != 0 {
+		t.Fatalf("resolved findings = %+v, %v", findings, err)
+	}
+	// Any other network failure still holds the journal for a retry.
+	g := newFixture(t)
+	if plan, err = Prepare(g.facts("work")); err != nil {
+		t.Fatal(err)
+	}
+	engine = g.engine()
+	engine.Network = func(context.Context, string, string) error { return errors.New("policy write conflict") }
+	if err := engine.Apply(context.Background(), plan); err == nil {
+		t.Fatal("a transient network failure finished the rename")
+	}
+	if _, pending, err := Pending(g.home); err != nil || !pending {
+		t.Fatalf("journal pending = %v, %v", pending, err)
 	}
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resourceendpoint"
 	"github.com/Subyard/Subyard/internal/safefs"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"golang.org/x/sys/unix"
 )
 
@@ -575,7 +576,13 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 		if err := engine.hit("network"); err != nil {
 			return err
 		}
-		if err := engine.Network(ctx, plan.Old, plan.New); err != nil {
+		// A policy edited out of band to name both yards is a yard check
+		// finding; the rename finishes.
+		err := engine.Network(ctx, plan.Old, plan.New)
+		if conflict := (*yardnetwork.RenameConflict)(nil); errors.As(err, &conflict) {
+			err = recordNetworkFinding(plan.ConfigHome, plan.Old, plan.New, conflict)
+		}
+		if err != nil {
 			return fmt.Errorf("move the yard in the network policy: %w", err)
 		}
 	}

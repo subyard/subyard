@@ -525,6 +525,13 @@ func inspectYardRename(home string) []domain.Inspected {
 				Next:    fmt.Sprintf("fix the reported problem, then yard -Y %s profile enable %s", finding.Yard, name)})
 		}
 	}
+	networks, err := yardrename.NetworkFindings(home)
+	result = append(result, domain.InspectionRead("journals.yard-rename.network.read", "config", err)...)
+	for _, finding := range networks {
+		result = append(result, domain.Inspected{Key: "yards." + domain.InspectionName(finding.New) + ".rename-network", State: domain.InspectedBlocked, Resource: finding.New,
+			Message: fmt.Sprintf("the rename of yard %s to %s left the network policy unchanged: %s", finding.Old, finding.New, finding.Reason),
+			Next:    fmt.Sprintf("run yard network status, remove the links of yard %s with yard network unlink, then yard network reconcile", finding.Old)})
+	}
 	findings, err := configsync.YardRenameSourceFindings(home)
 	result = append(result, domain.InspectionRead("journals.yard-rename.source.read", "config", err)...)
 	for _, finding := range findings {

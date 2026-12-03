@@ -2,9 +2,13 @@ package cli
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
@@ -69,5 +73,24 @@ func TestYardRenameRefusesANameTheNetworkPolicyAlreadyLinks(t *testing.T) {
 	refused := fixture.Run(options, "-Y", "vpn", "rename", "work", "--yes")
 	if refused.Code == 0 || !strings.Contains(refused.Stderr, "the network policy already names yard work") || host.writes != 0 || len(incus.relabeled) != 0 {
 		t.Fatalf("refused = %+v, writes %d, relabeled %v", refused, host.writes, incus.relabeled)
+	}
+}
+
+func TestYardCheckReportsARenameNetworkFinding(t *testing.T) {
+	home := testkit.TempDir(t)
+	if err := os.MkdirAll(filepath.Join(home, ".sync", "yard-rename-network"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(home, ".sync", "yard-rename-network", "work.json"),
+		[]byte(`{"old":"vpn","new":"work","reason":"the network policy names both yard vpn and yard work"}`+"\n"), 0o600)
+	var found bool
+	for _, item := range inspectYardRename(home) {
+		if item.Key == "yards.work.rename-network" && item.State == domain.InspectedBlocked &&
+			strings.Contains(item.Message, "names both yard vpn and yard work") && strings.Contains(item.Next, "links of yard vpn") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("check items = %+v", inspectYardRename(home))
 	}
 }

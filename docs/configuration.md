@@ -277,6 +277,8 @@ It reports every refusal it finds; after these checks pass, a rename that has mo
 always finishes. The journal `.sync/yard-rename.json` blocks other mutating
 commands until the same rename command runs again: before `yards/OLD` moved it rolls back and
 retries, afterwards it finishes the rename. Edits made in the meantime are kept.
+If the network policy names both yards by then, the rename leaves it alone and `yard check`
+reports it until a `yard network` command sees a policy without the old yard.
 
 When every release gate blocker is a native-target collision or foreign marker, local
 `config set` and `config unset` of `INCUS_PROJECT`, `YARD_INSTANCE_NAME` and `SRV_VOLUME`

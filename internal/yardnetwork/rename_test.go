@@ -2,6 +2,7 @@ package yardnetwork
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -55,8 +56,9 @@ func TestPolicyRenameRefusesAnOccupiedNameAndARemovedYard(t *testing.T) {
 	if err := policy.RenameRefusal("mid", "fresh"); err != nil {
 		t.Fatalf("free name refused: %v", err)
 	}
-	if _, err := policy.RenameYard("mid", "zulu"); err == nil {
-		t.Fatal("rename onto a linked name was accepted")
+	var conflict *RenameConflict
+	if changed, err := policy.RenameYard("mid", "zulu"); changed || !errors.As(err, &conflict) || conflict.Old != "mid" || conflict.Renamed != "zulu" {
+		t.Fatalf("rename onto a linked name = %v, %v", changed, err)
 	}
 }
 

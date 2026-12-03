@@ -46,6 +46,15 @@ func (policy Policy) RenameRefusal(old, renamed string) error {
 	return domain.CollectRefusals(refusals...)
 }
 
+// RenameConflict is a policy that names both the old and the new name of a
+// renamed yard. Prepare refuses it; after the commit point only an
+// out-of-band policy edit leads here, and the rename records it as a finding.
+type RenameConflict struct{ Old, Renamed string }
+
+func (conflict *RenameConflict) Error() string {
+	return fmt.Sprintf("the network policy names both yard %s and yard %s", conflict.Old, conflict.Renamed)
+}
+
 // RenameYard moves every policy reference of old to renamed. Links stay
 // canonical, and the enforced revision is unchanged: the native project,
 // instance, address and ACL a binding enforces keep their identity. A policy
@@ -55,7 +64,7 @@ func (policy *Policy) RenameYard(old, renamed string) (bool, error) {
 		return false, nil
 	}
 	if policy.Mentions(renamed) {
-		return false, fmt.Errorf("the network policy names both yard %s and yard %s", old, renamed)
+		return false, &RenameConflict{Old: old, Renamed: renamed}
 	}
 	next := *policy
 	next.Links = make([]Link, 0, len(policy.Links))
