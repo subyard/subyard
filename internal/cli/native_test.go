@@ -2877,6 +2877,7 @@ func installUnfinishedV2MutationGateFixture(
 	if err := os.MkdirAll(configHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	writeYardIdentityBackfill(t, configHome)
 	capture := filepath.Join(root, "v2-candidate-inspections")
 	engine := filepath.Join(runtimeRoot, "releases", target, "bin", "yard-engine")
 	enginePayload := `#!/bin/sh
