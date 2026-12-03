@@ -319,6 +319,10 @@ def resolve_tier(entry, level="ordinary"):
     tier, needs = entry.get("tier", "vm"), entry.get("needs", [])
     if tier not in TIERS:
         raise ValueError(f"unknown acceptance tier {tier!r}")
+    if "tier_reason" in entry and (not isinstance(entry["tier_reason"], str)
+            or not entry["tier_reason"].strip() or len(entry["tier_reason"]) > 256
+            or any(ord(char) < 32 or ord(char) == 127 for char in entry["tier_reason"])):
+        raise ValueError("tier_reason must be one nonempty line of at most 256 characters")
     if (not isinstance(needs, list) or any(not isinstance(n, str) or n not in VM_NEEDS | RUNNER_NEEDS for n in needs)
             or len(needs) != len(set(needs))):
         raise ValueError(f"invalid acceptance needs {needs!r}")
@@ -379,7 +383,7 @@ def profile_inventory(root):
             ids = set()
             for lane in lanes:
                 # An optional "periodic_only": true lane runs in Periodic E2E and never gates a release.
-                if (not isinstance(lane, dict) or set(lane) - {"periodic_only", "tier", "needs"} != {"id", "arguments"}
+                if (not isinstance(lane, dict) or set(lane) - {"periodic_only", "tier", "needs", "tier_reason"} != {"id", "arguments"}
                     or lane.get("periodic_only", True) is not True
                     or not isinstance(lane["id"], str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", lane["id"])
                     or lane["id"] in ids or not isinstance(lane["arguments"], list)
@@ -705,7 +709,7 @@ def core_vm_catalog(root):
     for index, entry in enumerate(entries):
         label = entry.get("id") if isinstance(entry, dict) and isinstance(entry.get("id"), str) else f"entry {index}"
         lease = entry.get("lease", {}) if isinstance(entry, dict) else None
-        if (not isinstance(entry, dict) or set(entry) - {"id", "lease", "timeout_seconds", "command", "requires", "tier", "needs"}
+        if (not isinstance(entry, dict) or set(entry) - {"id", "lease", "timeout_seconds", "command", "requires", "tier", "needs", "tier_reason"}
                 or not isinstance(entry.get("id"), str) or not CORE_VM_ID.fullmatch(entry["id"])):
             refusals.append(f"{label}: invalid identity or fields")
             continue

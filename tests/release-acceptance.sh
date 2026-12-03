@@ -2040,7 +2040,8 @@ printf 'packaged candidate\\n' > "$2/subyard-$4-linux-ARCH.tar.gz"
             self.assertEqual(m.resolve_tier({"tier": tier}), tier)
             self.assertEqual(m.resolve_tier({"tier": tier}, "full"), "vm")
         for entry in ({"tier": "system-container", "lease": {"type": "android-test"}}, {"tier": "lxc"}, {"needs": "kvm"}, {"needs": ["unknown"]},
-                      {"tier": "runner", "needs": ["reboot"]}, {"tier": "system-container", "needs": ["kvm"]}):
+                      {"tier": "runner", "needs": ["reboot"]}, {"tier": "system-container", "needs": ["kvm"]},
+                      {"tier_reason": ""}, {"tier_reason": "two\nlines"}, {"tier_reason": True}):
             with self.assertRaises(ValueError):
                 m.resolve_tier(entry)
         with tempfile.TemporaryDirectory() as temporary:
@@ -2049,9 +2050,11 @@ printf 'packaged candidate\\n' > "$2/subyard-$4-linux-ARCH.tar.gz"
             manifest = json.loads(p.read_text())
             manifest["tier"] = "system-container"
             manifest["lanes"][0]["tier"] = "runner"
+            manifest["lanes"][0]["tier_reason"] = "needs a runner capability"
             p.write_text(json.dumps(manifest))
             declarations = m.check_declarations(checkout, m.profile_inventory(checkout))
             self.assertEqual(m.resolve_tier(declarations["profile:sample/one"]), "runner")
+            self.assertEqual(declarations["profile:sample/one"]["tier_reason"], "needs a runner capability")
             self.assertEqual(m.resolve_tier(declarations["profile:sample/two"]), "system-container")
             manifest["lanes"][1]["needs"] = ["bogus"]
             p.write_text(json.dumps(manifest))
