@@ -3880,12 +3880,14 @@ class HostedInventory(unittest.TestCase):
     def test_hosted_inventory_uses_exact_commands_reviewed_for_controller_and_candidate(self):
         added = {
             "vm:integration-selection/default", "profile:user-dotfiles", "profile:user-skills",
-            "vm:published-upgrade/0.34.0",
+            "vm:published-upgrade/0.34.0", "profile:android/full", "profile:herdr/lifecycle",
+            "profile:test-vms-client", *m.CI_HOSTED_NESTED,
         }
         inventory = m.profile_inventory(root)
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
-        self.assertEqual(len(current), 29)
+        self.assertEqual(len(current), 42)
+        self.assertEqual(len(m.CI_HOSTED_NESTED), 10)
         self.assertTrue(added <= current)
 
         # The same controller can prepare or resume a frozen 25-job candidate.

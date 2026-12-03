@@ -1422,6 +1422,25 @@ def dispatch(github, workflow, inputs, state, path, asynchronous=False):
     raise ValueError("dispatch outcome unknown; repeat command to discover retained request, do not duplicate dispatch")
 
 
+# release-vm.yml runs each nested check in copies named "CHECK #COPY"; a copy on an unsupported
+# runner CPU skips its check step and succeeds without evidence.
+HOSTED_NESTED_COPIES = 3
+HOSTED_RUN_STEP = "Run exact collector selection through the shared pool setup"
+HOSTED_DISPATCH_STEP = "Dispatch nested checks again on new runners"
+HOSTED_COPY_JOB = re.compile(r"(.+) #([0-9]+)")
+
+
+def hosted_job_check(job):
+    """A Release VM job's check and its copy number, or None for an ordinary check job."""
+    match = HOSTED_COPY_JOB.fullmatch(job.get("name") or "")
+    return (match[1], int(match[2])) if match else (job.get("name"), None)
+
+
+def hosted_copy_ran(job):
+    return any(step.get("name") == HOSTED_RUN_STEP and step.get("conclusion") not in (None, "skipped")
+               for step in job.get("steps") or ())
+
+
 def hosted_run_job(github, identity, name, metadata):
     """Recheck GitHub-owned execution facts, independently of artifact claims."""
     run_id, attempt = metadata["run_id"], metadata["run_attempt"]
@@ -1436,20 +1455,27 @@ def hosted_run_job(github, identity, name, metadata):
         raise ValueError("unknown hosted workflow policy")
     jobs = github.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
     matches = [job for job in jobs if job.get("id") == metadata["job_id"]]
-    if (len(matches) != 1 or matches[0].get("name") != name or matches[0].get("status") != "completed"
+    if (len(matches) != 1 or hosted_job_check(matches[0])[0] != name or matches[0].get("status") != "completed"
         or matches[0].get("conclusion") != "success" or matches[0].get("head_sha") != identity["commit"]):
         raise ValueError("hosted check job has not passed on the candidate SHA")
+    if hosted_job_check(matches[0])[1] is not None:
+        # A copy counts only when it ran the check, and no copy that ran it in the same attempt failed.
+        if name not in a.CI_HOSTED_NESTED or not hosted_copy_ran(matches[0]):
+            raise ValueError("hosted check copy did not run the check")
+        if any(hosted_job_check(job)[0] == name and hosted_job_check(job)[1] is not None and hosted_copy_ran(job)
+               and job.get("conclusion") != "success" for job in jobs):
+            raise ValueError("another copy of the hosted check failed in the same attempt")
     return run
 
 
-def start_ci_hosted(github, directory, identity):
+def start_ci_hosted(github, directory, identity, workflow_ref=None):
     output = directory / "acceptance"
     root, receipt = a.load_bound(output)
     names = a.hosted_checks(root, identity["version"], receipt["profiles"])
     path = directory / "ci-hosted.json"
     if path.exists():
         state = json.loads(path.read_text())
-        if state.get("identity_sha256") != identity_hash(identity) or state.get("checks") != names:
+        if state.get("identity_sha256") != identity_hash(identity) or state.get("inventory", state.get("checks")) != names:
             raise ValueError("retained hosted request candidate or check inventory changed")
     else:
         if not names:
@@ -1459,20 +1485,38 @@ def start_ci_hosted(github, directory, identity):
             for name in names:
                 print(f"CI-HOSTED-SKIP {name}: unknown hosted workflow policy", flush=True)
             return
+        dispatched = names
+        if policy not in a.CI_HOSTED_NESTED_POLICIES:
+            # Without the Intel gate a nested check cannot finish on hosted runners: it runs locally.
+            dispatched = [name for name in names if name not in a.CI_HOSTED_NESTED]
+            for name in sorted(set(names) - set(dispatched)):
+                print(f"CI-HOSTED-SKIP {name}: hosted workflow policy runs no nested VM checks", flush=True)
+            if not dispatched:
+                return
         heads = github.api("commits/" + identity["commit"] + "/branches-where-head")
-        refs = sorted(item["name"] for item in heads if item.get("commit", {}).get("sha") == identity["commit"])
+        # Nested retries run on this ref and stop once it moves: prefer the preparation's release branch.
+        refs = sorted((item["name"] for item in heads if item.get("commit", {}).get("sha") == identity["commit"]),
+                      key=lambda ref: (ref != workflow_ref, not ref.startswith("release/"), ref))
         if not refs:
             for name in names:
                 print(f"CI-HOSTED-SKIP {name}: no branch at candidate commit", flush=True)
             return
-        state = {"request": str(uuid.uuid4()), "workflow_ref": refs[0], "checks": names,
+        state = {"request": str(uuid.uuid4()), "workflow_ref": refs[0], "checks": dispatched,
                  "identity_sha256": identity_hash(identity)}
+        if dispatched != names:
+            state["inventory"] = names
+        if policy in a.CI_HOSTED_NESTED_POLICIES:
+            state["nested"] = [name for name in names if name in a.CI_HOSTED_NESTED]
         write_json(path, state)
     run_id, attempt = candidate_parts(identity["candidate_id"])
+    nested = state.get("nested")
+    inputs = {"candidate_run": str(run_id), "candidate_attempt": str(attempt), "commit": identity["commit"],
+              "version": identity["version"], "checks": canonical([name for name in state["checks"] if name not in (nested or ())])}
+    if nested is not None:
+        # Only a reviewed workflow blob that declares the input receives it; older ones refuse unknown inputs.
+        inputs["nested"] = canonical(nested)
     # Shared durable intent/discovery, without waiting for jobs or automatically rerunning failures.
-    run = dispatch(github, "release-vm.yml", {"candidate_run": str(run_id), "candidate_attempt": str(attempt),
-                   "commit": identity["commit"], "version": identity["version"], "checks": canonical(names)},
-                   state, path, asynchronous=True)
+    run = dispatch(github, "release-vm.yml", inputs, state, path, asynchronous=True)
     if run:
         print(f"CI-HOSTED run={run['id']} candidate={identity['candidate_id']}", flush=True)
 
@@ -1588,8 +1632,48 @@ def accept_checks(github, directory, identity, slots, only, with_vms, previous, 
 DISCOVERY_SECONDS = 600
 
 
+def discover_chain(github, request):
+    """The hosted run of a request, then the nested retries its reschedule jobs dispatched, in
+    attempt order. The flag is true when duplicate runs claim the next attempt: that attempt and
+    later ones are refused and the chain ends."""
+    titles = {}
+    for run in github.pages("actions/workflows/release-vm.yml/runs", "workflow_runs"):
+        titles.setdefault(run["display_title"], {})[run["id"]] = run
+    main = titles.get("Subyard " + request, {})
+    if len(main) > 1:
+        raise ValueError("ambiguous dispatch identity")
+    chain = list(main.values())
+    while chain:
+        found = titles.get(f"Subyard {request} nested attempt {len(chain)}", {})
+        if len(found) > 1:
+            print(f"CI-HOSTED-SKIP nested: {len(found)} hosted runs claim nested attempt {len(chain)}", flush=True)
+            return chain, True
+        if not found:
+            break
+        chain.append(next(iter(found.values())))
+    return chain, False
+
+
+def chain_alive(github, chain, broken):
+    """Whether the hosted chain may still produce results: its latest run is incomplete, or that
+    run's reschedule job dispatched the next attempt less than DISCOVERY_SECONDS ago."""
+    latest = chain[-1]
+    if broken:
+        return False
+    if latest.get("status") != "completed":
+        return True
+    jobs = github.pages(f"actions/runs/{latest['id']}/attempts/{latest['run_attempt']}/jobs", "jobs")
+    for job in (job for job in jobs if job.get("name") == "reschedule"):
+        for step in job.get("steps") or ():
+            if step.get("name") == HOSTED_DISPATCH_STEP and step.get("conclusion") == "success":
+                finished = datetime.fromisoformat(step.get("completed_at") or job["completed_at"])
+                return (datetime.now(timezone.utc) - finished).total_seconds() < DISCOVERY_SECONDS
+    return False
+
+
 def wait_ci_hosted(github, directory, identity, seconds):
-    """Wait for the hosted run; True when the request was given up and hosted checks fall back locally."""
+    """Wait for the hosted run and its nested retries; True when the request was given up and
+    hosted checks fall back locally."""
     path = directory / "ci-hosted.json"
     if not path.exists() or seconds == 0:
         return
@@ -1600,63 +1684,89 @@ def wait_ci_hosted(github, directory, identity, seconds):
     deadline, last_report = started + seconds, 0
     while not a.STOP.is_set():
         try:
-            run = discover(github, "release-vm.yml", state["request"])
-        except (ValueError, OSError) as error:
+            chain, broken = discover_chain(github, state["request"])
+            if chain and (chain[0].get("head_sha") != identity["commit"] or not chain_alive(github, chain, broken)):
+                return
+        except (ValueError, OSError, KeyError, TypeError) as error:
             print(f"CI-HOSTED-SKIP all: {error}", flush=True)
             return True
-        if run and (run.get("status") == "completed" or run.get("head_sha") != identity["commit"]):
-            return
         # A lost or refused dispatch never produces a run; do not hold acceptance for the whole wait.
-        if not run and time.monotonic() - started >= DISCOVERY_SECONDS:
+        if not chain and time.monotonic() - started >= DISCOVERY_SECONDS:
             print(f"CI-HOSTED-SKIP all: request {state['request']} has no hosted run after {DISCOVERY_SECONDS}s", flush=True)
             return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
         if time.monotonic() - last_report >= 60:
-            print(f"WAIT CI-HOSTED request={state['request']} status={run.get('status') if run else 'not-discovered'} remaining={int(remaining)}s", flush=True)
+            status = f"{chain[-1].get('status')} nested_attempt={len(chain) - 1}" if chain else "not-discovered"
+            print(f"WAIT CI-HOSTED request={state['request']} status={status} remaining={int(remaining)}s", flush=True)
             last_report = time.monotonic()
         a.STOP.wait(min(20, remaining))
 
 
-HOSTED_ARTIFACT = re.compile(r"ci-hosted-[0-9]+(?:-([0-9]+))?")
+# Groups: nested copy, then the run attempt of names that carry it.
+HOSTED_ARTIFACT = re.compile(r"ci-hosted-(?:copy([0-9]+)-)?[0-9]+(?:-([0-9]+))?")
 
 
 def collect_ci(github, directory, identity):
-    """Bounded read of finished successful jobs of every attempt; every refusal leaves local work open.
-    Returns the checks whose hosted jobs are still running or not yet discovered."""
+    """Bounded read of finished successful jobs of every attempt of the hosted run and its nested
+    retries; every refusal leaves local work open. Returns the checks whose hosted jobs are still
+    running or not yet discovered, and the nested checks a live retry chain still owns."""
     output, state_path = directory / "acceptance", directory / "ci-hosted.json"
     if not state_path.exists():
         return set()
     state = json.loads(state_path.read_text())
     if state.get("identity_sha256") != identity_hash(identity):
         raise ValueError("retained hosted request candidate changed")
-    owned, succeeded = set(), {}
+    nested = set(state.get("nested", ()))
+    # Results are keyed by (position in the chain, run attempt), newest last.
+    owned, succeeded, failed, unfinished, decided = set(), {}, set(), set(), set()
+    limit = len(a.CI_HOSTED_CHECKS) + (HOSTED_NESTED_COPIES - 1) * len(a.CI_HOSTED_NESTED) + 1
+    chain = []
     try:
-        run = discover(github, "release-vm.yml", state["request"])
+        chain, broken = discover_chain(github, state["request"])
         artifacts = []
-        if run:
+        for index, run in enumerate(chain):
             run_id, latest = run["id"], run["run_attempt"]
             # A rerun lists every job again; a job carried over from an earlier attempt keeps that
             # attempt's artifact, so walk attempts newest first and bind each artifact to its own attempt.
             for attempt in range(latest, 0, -1):
                 jobs = github.pages(f"actions/runs/{run_id}/attempts/{attempt}/jobs", "jobs")
-                if len(jobs) > len(a.CI_HOSTED_CHECKS):
+                if len(jobs) > limit:
                     raise ValueError("hosted job or artifact inventory exceeds reviewed matrix limit")
-                if attempt == latest and run.get("status") != "completed":
-                    owned = set(state["checks"]) - {job.get("name") for job in jobs if job.get("status") == "completed"}
+                if index == 0 and attempt == latest and run.get("status") != "completed":
+                    owned = set(state["checks"]) - nested - {job.get("name") for job in jobs if job.get("status") == "completed"}
                 for job in jobs:
+                    name, copy_number = hosted_job_check(job)
+                    if (copy_number is None) == (name in nested):
+                        continue
+                    if copy_number is not None:
+                        # A copy decides its attempt only once every copy there finished; one that
+                        # ran on Intel and failed fails the attempt.
+                        if job.get("status") != "completed":
+                            unfinished.add((name, index, attempt))
+                            continue
+                        if not hosted_copy_ran(job):
+                            continue
+                        decided.add((name, index, attempt))
+                        if job.get("conclusion") != "success":
+                            failed.add((name, index, attempt))
                     if job.get("status") == "completed" and job.get("conclusion") == "success":
-                        succeeded.setdefault(job.get("name"), {}).setdefault(attempt, []).append(job)
-            artifacts = [item for item in github.pages(f"actions/runs/{run_id}/artifacts", "artifacts")
-                         if HOSTED_ARTIFACT.fullmatch(item["name"]) and not item.get("expired")]
-            if len(artifacts) > latest * len(a.CI_HOSTED_CHECKS):
+                        succeeded.setdefault(name, {}).setdefault((index, attempt), []).append(job)
+            found = [{**item, "run": run_id, "index": index, "latest": latest}
+                     for item in github.pages(f"actions/runs/{run_id}/artifacts", "artifacts")
+                     if HOSTED_ARTIFACT.fullmatch(item["name"]) and not item.get("expired")]
+            if len(found) > latest * limit:
                 raise ValueError("hosted job or artifact inventory exceeds reviewed matrix limit")
-    except (ValueError, OSError) as error:
+            artifacts += found
+        if chain and nested and chain_alive(github, chain, broken):
+            finished = {item[0] for item in decided - unfinished}
+            owned |= nested - finished
+    except (ValueError, OSError, KeyError, TypeError) as error:
         for name in state["checks"]:
             print(f"CI-HOSTED-SKIP {name}: {error}", flush=True)
         return set()
-    if not run:
+    if not chain:
         for name in state["checks"]:
             print(f"CI-HOSTED-SKIP {name}: dispatch not discovered", flush=True)
         return set(state["checks"])
@@ -1682,7 +1792,7 @@ def collect_ci(github, directory, identity):
             for artifact in artifacts:
                 if artifact["id"] in unavailable_artifacts:
                     continue
-                cached = directory / "ci-hosted-downloads" / f"{run_id}-{latest}-{artifact['id']}"
+                cached = directory / "ci-hosted-downloads" / f"{artifact['run']}-{artifact['latest']}-{artifact['id']}"
                 try:
                     if not cached.exists():
                         cached.parent.mkdir(mode=0o700, exist_ok=True)
@@ -1702,22 +1812,34 @@ def collect_ci(github, directory, identity):
                 # artifact before reading any check evidence; matching evidence still fails closed.
                 if execution["check"] != name:
                     continue
-                attempt, suffix = execution.get("run_attempt"), HOSTED_ARTIFACT.fullmatch(artifact["name"])[1]
-                if type(attempt) is not int or attempt not in candidates or suffix not in (None, str(attempt)):
+                copy_number, suffix = HOSTED_ARTIFACT.fullmatch(artifact["name"]).groups()
+                attempt, key = execution.get("run_attempt"), None
+                if type(attempt) is int:
+                    key = (artifact["index"], attempt)
+                if (key not in candidates or suffix not in (None, str(attempt))
+                    or (copy_number is None) == (name in nested)):
                     continue
-                if execution != {"run_id": run_id, "run_attempt": attempt, "head_sha": identity["commit"], "check": name}:
+                if execution != {"run_id": artifact["run"], "run_attempt": attempt, "head_sha": identity["commit"], "check": name}:
                     raise ValueError("hosted artifact belongs to another run or attempt")
                 incoming = json.loads((cached / "receipt.json").read_text())
                 selected = [json.loads(path.read_text()) for path in cached.glob("runs/*.json")]
                 if (not isinstance(incoming, dict) or len(selected) != 1
                     or not isinstance(selected[0], dict) or selected[0].get("selected") != [name]):
                     raise ValueError("matching hosted artifact selection is incomplete")
-                found.append((attempt, cached, incoming, selected[0]))
+                found.append((key, copy_number and int(copy_number), artifact["run"], cached, incoming, selected[0]))
             newest = [item for item in found if item[0] == max(entry[0] for entry in found)]
-            if len(newest) != 1 or len(candidates[newest[0][0]]) != 1:
+            if newest and (name, *newest[0][0]) in failed:
+                raise ValueError("a copy of the nested check failed on a supported runner in the same attempt")
+            if newest and newest[0][1] is not None:
+                # Nested copies: the lowest passing copy counts; another passing copy only repeats it.
+                newest = [item for item in newest if item[1] == min(entry[1] for entry in newest)]
+                jobs = [job for job in candidates[newest[0][0]] if hosted_job_check(job)[1] == newest[0][1]]
+            else:
+                jobs = candidates[newest[0][0]] if newest else []
+            if len(newest) != 1 or len(jobs) != 1:
                 raise ValueError("exact hosted selection artifact unavailable or ambiguous")
-            attempt, cached, incoming, selected = newest[0]
-            job = candidates[attempt][0]
+            (_, attempt), _, run_id, cached, incoming, selected = newest[0]
+            job = jobs[0]
             policy = workflow_file_blob(github, ".github/workflows/release-vm.yml", identity["commit"])
             metadata = {"run_id": run_id, "run_attempt": attempt, "job_id": job["id"], "policy": policy,
                         "head_sha": identity["commit"], "candidate_sha256": identity_hash(identity)}
@@ -2016,7 +2138,7 @@ def main():
             write_json(directory / "identity.json", identity)
             with a.acceptance_lock(directory):
                 ensure_acceptance(directory, identity, prepared)
-                start_ci_hosted(github, directory, identity)
+                start_ci_hosted(github, directory, identity, state["workflow_ref"])
             print("CANDIDATE " + candidate + " " + str(directory))
             return 0
     candidate_parts(args.candidate)

@@ -1,5 +1,5 @@
 name: Release VM checks
-run-name: Subyard ${{ inputs.request }}
+run-name: Subyard ${{ inputs.request }}${{ inputs.attempt > 0 && format(' nested attempt {0}', inputs.attempt) || '' }}
 on:
   workflow_dispatch:
     inputs:
@@ -27,12 +27,29 @@ on:
         description: Durable dispatch request ID
         type: string
         required: true
+      # Checks that boot a VM inside the leased VM run only on Intel runners, in copies, like the
+      # Periodic E2E nested job. The reschedule job sets attempt for the runs it dispatches.
+      nested:
+        description: JSON array of exact collector check IDs that need an Intel runner
+        type: string
+        default: '[]'
+      attempt:
+        description: Set by the reschedule job; leave 0. Retry attempt of the nested checks
+        type: number
+        default: 0
 permissions:
   contents: read
   actions: read
+env:
+  # Intel's share of hosted runners varies from about one in four to one in twenty. With three
+  # copies a check misses Intel in one run with probability (19/20)^3 = 0.86 at worst, so 45 runs
+  # leave it unrun with probability 0.86^45 < 0.1%. A run whose copies all land on AMD ends within
+  # minutes, so the chain stays inside the six-hour acceptance wait. Unrun checks fall back to local runs.
+  NESTED_ATTEMPTS: 45
 jobs:
   check:
     name: ${{ matrix.check }}
+    if: ${{ inputs.checks != '[]' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
@@ -104,3 +121,174 @@ jobs:
           path: ${{ runner.temp }}/ci-hosted/
           if-no-files-found: error
           retention-days: 90
+
+  # Hosted runners are Azure Hyper-V VMs on Intel or AMD CPUs, and the label cannot choose one. On
+  # AMD, and on the Intel Xeon Platinum 8573C, a VM inside the leased VM cannot run these checks;
+  # see the nested job in periodic-e2e.yml. Each check runs in three copies; a copy on such a CPU
+  # skips the check and the reschedule job runs it again on new runners until one is Intel.
+  nested:
+    name: "${{ matrix.check }} #${{ matrix.copy }}"
+    if: ${{ inputs.nested != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      # With the check job's 12, leaves room in the account-wide 20-job pool for ordinary CI.
+      max-parallel: 4
+      matrix:
+        check: ${{ fromJSON(inputs.nested) }}
+        copy: [1, 2, 3]
+    steps:
+      - name: Require a runner CPU on which nested VMs work for these checks
+        id: cpu
+        env:
+          CHECK_ID: ${{ matrix.check }}
+        run: |
+          vendor="$(awk -F': *' '/^vendor_id/ {print $2; exit}' /proc/cpuinfo)"
+          model="$(awk -F': *' '/^model name/ {print $2; exit}' /proc/cpuinfo)"
+          printf 'cpu: %s (%s)\n' "$model" "$vendor"
+          case "$vendor:$model" in
+            GenuineIntel:*8573[Cc]*)
+              title='Rescheduled%2C nested VMs corrupt memory on the Xeon Platinum 8573C'
+              reason="Not run on this $model runner: nested VMs intermittently corrupt memory on this CPU model. The check is rescheduled on another runner." ;;
+            GenuineIntel:*)
+              printf 'run=true\n' >> "$GITHUB_OUTPUT"
+              exit 0 ;;
+            *)
+              title='Rescheduled%2C nested VMs are too slow on AMD'
+              reason="Not run on this $model runner: a VM inside the leased VM boots far too slowly on AMD hosted runners. The check is rescheduled on another runner." ;;
+          esac
+          printf 'run=false\n' >> "$GITHUB_OUTPUT"
+          printf '::warning title=%s::%s\n' "$title" "$reason"
+          printf '### %s\n%s\n' "$CHECK_ID" "$reason" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.cpu.outputs.run == 'true'
+        with:
+          persist-credentials: false
+      - name: Require exact workflow and candidate commit
+        if: steps.cpu.outputs.run == 'true'
+        env:
+          COMMIT: ${{ inputs.commit }}
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: test "$WORKFLOW_SHA" = "$COMMIT" && test "$(git rev-parse HEAD)" = "$COMMIT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.cpu.outputs.run == 'true'
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.cpu.outputs.run == 'true'
+        with:
+          name: release-candidate-${{ inputs.candidate_attempt }}
+          run-id: ${{ inputs.candidate_run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/prepared
+      - name: Run exact collector selection through the shared pool setup
+        if: steps.cpu.outputs.run == 'true'
+        timeout-minutes: 340
+        env:
+          CHECK: ${{ matrix.check }}
+          VERSION: ${{ inputs.version }}
+          SUBYARD_CI_VM_TIER: "1"
+        run: |
+          bash dev/ci/periodic-e2e.sh acceptance "$CHECK" "$RUNNER_TEMP/prepared" "$RUNNER_TEMP/acceptance" "$VERSION"
+      - name: Preserve native evidence and verify terminal selection
+        id: evidence
+        if: always() && steps.cpu.outputs.run == 'true'
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          python3 -B dev/ci/release-vm.py --output "$RUNNER_TEMP/acceptance" \
+            --destination "$RUNNER_TEMP/ci-hosted" --check "$CHECK"
+      - name: Snapshot hosted check diagnostics
+        continue-on-error: true
+        if: always() && steps.cpu.outputs.run == 'true'
+        timeout-minutes: 2
+        env:
+          CHECK: ${{ matrix.check }}
+          STATUS: ${{ job.status }}
+        run: |
+          bash dev/ci/periodic-e2e.sh diagnostics
+          python3 -B dev/ci/release-vm.py --diagnostics --status "$STATUS" \
+            --output "$RUNNER_TEMP/acceptance" --logs "$RUNNER_TEMP/hosted-logs" \
+            --evidence "$HOME/.subyard/e2e" \
+            --destination "$RUNNER_TEMP/hosted-diagnostics" --check "$CHECK"
+      - name: Upload hosted check diagnostics
+        continue-on-error: true
+        if: always() && steps.cpu.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: hosted-diagnostics-copy${{ matrix.copy }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hosted-diagnostics/
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && steps.cpu.outputs.run == 'true' && steps.evidence.outcome == 'success'
+        with:
+          name: ci-hosted-copy${{ matrix.copy }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-hosted/
+          if-no-files-found: error
+          retention-days: 90
+
+  # The only job allowed to start runs. It checks out nothing and runs no repository code. A
+  # rerun attempt never reschedules: only the first attempt of a run continues the chain.
+  reschedule:
+    needs: nested
+    if: ${{ !cancelled() && needs.nested.result != 'skipped' && github.run_attempt == 1 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Find nested checks that ran on no supported Intel runner
+        id: missed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          # A copy whose check step was skipped ran on AMD or an excluded Intel model. A check is
+          # retried only when every copy of it did.
+          checks="$(gh api --paginate --slurp "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100" \
+            | jq -c '[.[].jobs[] | select(any(.steps[]; .name == "Require a runner CPU on which nested VMs work for these checks" and .conclusion == "success"))
+              | {id: (.name | sub(" #[0-9]+$"; "")),
+                 ran: any(.steps[]; .name == "Run exact collector selection through the shared pool setup" and .conclusion != "skipped")}]
+              | group_by(.id) | map(select(all(.[]; .ran | not)) | .[0].id) | sort')"
+          if [ "$checks" = '[]' ]; then
+            printf 'Every nested check ran on a supported Intel runner.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          printf 'checks=%s\n' "$checks" >> "$GITHUB_OUTPUT"
+      # Release acceptance treats this step's success as the promise of the next run.
+      - name: Dispatch nested checks again on new runners
+        if: steps.missed.outputs.checks != '[]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+          CHECKS: ${{ steps.missed.outputs.checks }}
+          CANDIDATE_RUN: ${{ inputs.candidate_run }}
+          CANDIDATE_ATTEMPT: ${{ inputs.candidate_attempt }}
+          COMMIT: ${{ inputs.commit }}
+          VERSION: ${{ inputs.version }}
+          REQUEST: ${{ inputs.request }}
+          ATTEMPT: ${{ inputs.attempt }}
+        run: |
+          attempt=$((ATTEMPT + 1))
+          if [ "$attempt" -gt "$NESTED_ATTEMPTS" ]; then
+            printf '::error title=Nested checks did not run::No supported Intel runner in %s attempts; not run: %s\n' \
+              "$NESTED_ATTEMPTS" "$CHECKS"
+            exit 1
+          fi
+          # A retry must test the same commit: the workflow runs at the head of its ref.
+          head="$(gh api "repos/$GH_REPO/git/ref/heads/$REF" --jq .object.sha)"
+          if [ "$head" != "$COMMIT" ]; then
+            printf '::error title=Nested checks not rescheduled::branch moved: %s is at %s, not the candidate %s\n' \
+              "$REF" "$head" "$COMMIT"
+            exit 1
+          fi
+          gh workflow run release-vm.yml --ref "$REF" -f candidate_run="$CANDIDATE_RUN" \
+            -f candidate_attempt="$CANDIDATE_ATTEMPT" -f commit="$COMMIT" -f version="$VERSION" \
+            -f checks='[]' -f nested="$CHECKS" -f request="$REQUEST" -f attempt="$attempt"
+          printf 'Rescheduled on new runners, attempt %s of %s: %s\n\nLook for "Subyard %s nested attempt %s" in the run title.\n' \
+            "$attempt" "$NESTED_ATTEMPTS" "$CHECKS" "$REQUEST" "$attempt" >> "$GITHUB_STEP_SUMMARY"
