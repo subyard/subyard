@@ -7,6 +7,11 @@ HOOK="$ROOT/config/agents/codex/provision.sh"
 # The Git-mode cases run without sudo prompts; the default prompt mode is checked below.
 export DEV_SUDO=yes
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+fail_with_hook_output() {
+  printf 'Codex hook exited with status %s\n' "$1" >&2
+  cat -- "$2" >&2
+  fail "$3"
+}
 need() { command -v "$1" >/dev/null 2>&1 || fail "missing test dependency: $1"; }
 for command in cc jq sha256sum tar; do need "$command"; done
 [ -x "$HOOK" ] || fail "Codex provision hook is not executable"
@@ -407,10 +412,11 @@ fi
 touch "$CODEX_TEST_BWRAP_READY"
 zeros="$(printf '0%.0s' {1..64})"
 set_latest 0.149.0 "$zeros" "$sha_148_arm64"
-if run_hook amd64 "$root" >/dev/null 2>"$tmp/checksum.err"; then
-  fail "checksum mismatch unexpectedly succeeded"
-fi
-[ "$(sha256sum "$runtime" | cut -d' ' -f1)" = "$before" ] || fail "checksum failure replaced the runtime"
+hook_status=0
+run_hook amd64 "$root" >/dev/null 2>"$tmp/checksum.err" || hook_status=$?
+[ "$hook_status" -ne 0 ] || fail_with_hook_output "$hook_status" "$tmp/checksum.err" "checksum mismatch unexpectedly succeeded"
+[ "$(sha256sum "$runtime" | cut -d' ' -f1)" = "$before" ] \
+  || fail_with_hook_output "$hook_status" "$tmp/checksum.err" "checksum failure replaced the runtime"
 set_latest 9.9.9 "$sha_bad_version" "$sha_147_arm64"
 if run_hook amd64 "$root" >/dev/null 2>"$tmp/version.err"; then
   fail "staged version mismatch unexpectedly succeeded"
@@ -428,34 +434,39 @@ GREP
 chmod +x "$tmp/failing-grep/grep"
 set_latest 0.149.0 "$sha_149_amd64" "$sha_147_arm64"
 for scan in members names; do
-  if run_hook amd64 "$root" PATH="$tmp/failing-grep:$fake_bin:$original_path" \
+  hook_status=0
+  run_hook amd64 "$root" PATH="$tmp/failing-grep:$fake_bin:$original_path" \
     CODEX_TEST_REAL_GREP="$(command -v grep)" CODEX_TEST_FAILED_SCAN="$scan" \
-    >/dev/null 2>"$tmp/archive.err"; then
-    fail "accepted an archive after the $scan scan failed"
-  fi
+    >/dev/null 2>"$tmp/archive.err" || hook_status=$?
+  [ "$hook_status" -ne 0 ] \
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "accepted an archive after the $scan scan failed"
   grep -Fq 'Codex archive listing could not be scanned' "$tmp/archive.err" \
-    || fail "missing diagnostic for failed $scan scan"
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "missing diagnostic for failed $scan scan"
 done
 
 set_latest 8.8.8 "$sha_bad_archive" "$sha_147_arm64"
-if run_hook amd64 "$root" >/dev/null 2>"$tmp/archive.err"; then
-  fail "corrupt archive unexpectedly succeeded"
-fi
-[ "$(sha256sum "$runtime" | cut -d' ' -f1)" = "$before" ] || fail "archive failure replaced the runtime"
+hook_status=0
+run_hook amd64 "$root" >/dev/null 2>"$tmp/archive.err" || hook_status=$?
+[ "$hook_status" -ne 0 ] || fail_with_hook_output "$hook_status" "$tmp/archive.err" "corrupt archive unexpectedly succeeded"
+[ "$(sha256sum "$runtime" | cut -d' ' -f1)" = "$before" ] \
+  || fail_with_hook_output "$hook_status" "$tmp/archive.err" "archive failure replaced the runtime"
 for bad in "8.8.7 $sha_traversal" "8.8.6 $sha_symlink" "8.8.5 $sha_no_binary"; do
   set_latest "${bad% *}" "${bad#* }" "$sha_147_arm64"
-  if run_hook amd64 "$root" >/dev/null 2>"$tmp/archive.err"; then
-    fail "unsafe archive unexpectedly succeeded: ${bad% *}"
-  fi
+  hook_status=0
+  run_hook amd64 "$root" >/dev/null 2>"$tmp/archive.err" || hook_status=$?
+  [ "$hook_status" -ne 0 ] \
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "unsafe archive unexpectedly succeeded: ${bad% *}"
   if [ "${bad% *}" = 8.8.6 ]; then
     grep -Fq 'Codex archive has a member that is not a contained file or directory' "$tmp/archive.err" \
-      || fail "long archive was not rejected by the member check"
+      || fail_with_hook_output "$hook_status" "$tmp/archive.err" "long archive was not rejected by the member check"
   fi
-  [ "$(realpath "$link")" = "$runtime" ] || fail "unsafe archive moved the command: ${bad% *}"
-  [ ! -e "$release_root/${bad% *}" ] || fail "unsafe archive was published: ${bad% *}"
+  [ "$(realpath "$link")" = "$runtime" ] \
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "unsafe archive moved the command: ${bad% *}"
+  [ ! -e "$release_root/${bad% *}" ] \
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "unsafe archive was published: ${bad% *}"
+  [ ! -e "$root/opt/subyard/codex/outside" ] && [ ! -e "$release_root/outside" ] \
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "an archive member escaped its stage"
 done
-[ ! -e "$root/opt/subyard/codex/outside" ] && [ ! -e "$release_root/outside" ] \
-  || fail "an archive member escaped its stage"
 set_latest 9.9.7 "$sha_bad_readiness" "$sha_147_arm64"
 if run_hook amd64 "$root" >/dev/null 2>"$tmp/readiness.err"; then
   fail "staged app-server failure unexpectedly succeeded"
@@ -928,15 +939,24 @@ transport_link="$transport_root/usr/local/bin/codex"
 set_latest 0.148.0 "$sha_148_amd64" "$sha_148_arm64"
 for scenario in corrupt ignore-range range-refused exhausted resume; do
   : > "$SUBYARD_TEST_TRANSFER_LOG"
-  if SUBYARD_TEST_TRANSFER_SCENARIO="$scenario" run_hook amd64 "$transport_root" >"$tmp/transfer.out" 2>"$tmp/transfer.err"; then
-    [ "$scenario" = resume ] || fail "unsafe transfer accepted: $scenario"
+  hook_status=0
+  SUBYARD_TEST_TRANSFER_SCENARIO="$scenario" run_hook amd64 "$transport_root" >"$tmp/transfer.out" 2>"$tmp/transfer.err" || hook_status=$?
+  if [ "$hook_status" -eq 0 ]; then
+    [ "$scenario" = resume ] \
+      || fail_with_hook_output "$hook_status" "$tmp/transfer.err" "unsafe transfer accepted: $scenario"
     [ "$("$transport_link" --version)" = 'codex-cli 0.148.0' ] || fail 'resumed upgrade failed'
   else
-    [ "$scenario" != resume ] || fail 'stalled download did not resume'
-    [ "$("$transport_link" --version)" = 'codex-cli 0.147.0' ] || fail "failed transfer replaced runtime: $scenario"
+    [ "$scenario" != resume ] \
+      || fail_with_hook_output "$hook_status" "$tmp/transfer.err" "stalled download did not resume"
+    [ "$("$transport_link" --version)" = 'codex-cli 0.147.0' ] \
+      || fail_with_hook_output "$hook_status" "$tmp/transfer.err" "failed transfer replaced runtime: $scenario"
     case "$scenario" in
-      corrupt|ignore-range) grep -Fq 'checksum mismatch' "$tmp/transfer.err" || fail 'missing checksum diagnostic' ;;
-      *) grep -Fq 'release artifact download failed' "$tmp/transfer.err" || fail 'missing download diagnostic' ;;
+      corrupt|ignore-range)
+        grep -Fq 'checksum mismatch' "$tmp/transfer.err" \
+          || fail_with_hook_output "$hook_status" "$tmp/transfer.err" "missing checksum diagnostic" ;;
+      *)
+        grep -Fq 'release artifact download failed' "$tmp/transfer.err" \
+          || fail_with_hook_output "$hook_status" "$tmp/transfer.err" "missing download diagnostic" ;;
     esac
   fi
   expected=$'0\n64'
