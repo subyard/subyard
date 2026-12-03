@@ -3,6 +3,7 @@ package incusclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -74,6 +75,19 @@ func TestNetworkPolicyRejectsMalformedStoredJSON(t *testing.T) {
 	}
 	if _, err := New(fake.socket, "projects").ReadPolicy(context.Background()); err == nil {
 		t.Fatal("malformed stored policy was accepted")
+	}
+}
+
+// An Incus without the default project has no policy store; other failures stay unreadable.
+func TestNetworkPolicyNamesAnAbsentPolicyStore(t *testing.T) {
+	fake := newNetworkIncusServer(t)
+	_, err := New(fake.socket, "projects").ReadPolicy(context.Background())
+	if !errors.Is(err, yardnetwork.ErrPolicyStoreAbsent) || !strings.Contains(err.Error(), "get default project network policy") {
+		t.Fatalf("read without a default project: %v", err)
+	}
+	fake.projects["default"] = fakeProject{ETag: "project-v1", Config: map[string]string{yardnetwork.PolicyKey: `{"schema":1,"foreign":true}`}}
+	if _, err := New(fake.socket, "projects").ReadPolicy(context.Background()); err == nil || errors.Is(err, yardnetwork.ErrPolicyStoreAbsent) {
+		t.Fatalf("malformed policy: %v", err)
 	}
 }
 

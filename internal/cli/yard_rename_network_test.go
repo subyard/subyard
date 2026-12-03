@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,6 +172,11 @@ func TestRollbackRefusesWhileARenamedYardsACLKeepsItsFormerName(t *testing.T) {
 	if strings.Contains(skipped.Stderr, "network policy") || skipped.Stderr != releaseOnly.Stderr {
 		t.Fatalf("rollback without Incus = %+v", skipped)
 	}
+	// Nor does an Incus without the default project that stores it.
+	storeless := Options{Incus: lifecycleIncus(), NetworkPolicy: &yardnetwork.Service{Host: storelessRenamePolicy{}, Lock: testNetworkPolicyLock{}}}
+	if run := fixture.Run(storeless, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime")); run.Stderr != releaseOnly.Stderr {
+		t.Fatalf("rollback without a policy store = %+v", run)
+	}
 }
 
 type unreadableRenamePolicy struct{ yardnetwork.Host }
@@ -183,6 +189,13 @@ func (unreadableRenamePolicy) ReadPolicy(context.Context) (yardnetwork.StoredPol
 type absentRenamePolicy struct{ unreadableRenamePolicy }
 
 func (absentRenamePolicy) LocalInstallationAbsent() bool { return true }
+
+// storelessRenamePolicy is an Incus without its default project.
+type storelessRenamePolicy struct{ yardnetwork.Host }
+
+func (storelessRenamePolicy) ReadPolicy(context.Context) (yardnetwork.StoredPolicy, error) {
+	return yardnetwork.StoredPolicy{}, fmt.Errorf("get default project network policy: %w", yardnetwork.ErrPolicyStoreAbsent)
+}
 
 func TestOlderVersionSelectedNamesOnlyDowngrades(t *testing.T) {
 	for _, test := range []struct {

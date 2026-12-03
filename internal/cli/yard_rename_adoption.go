@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"maps"
 	"os"
 	"path/filepath"
@@ -156,6 +157,9 @@ func (cli *CLI) formerACLLabelRefusals(ctx context.Context) error {
 		return nil
 	}
 	stored, err := service.Host.ReadPolicy(ctx)
+	if errors.Is(err, yardnetwork.ErrPolicyStoreAbsent) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("network policy could not be read (%v); retry when Incus is available", err)
 	}
