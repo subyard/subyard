@@ -338,6 +338,9 @@ func (rename *YardSourceRename) Verify(configHome string) error {
 type SourceDeferred struct {
 	Root, OldPath, NewPath string
 	Reason                 error
+	// DiscardedCache reports that the old name's managed cache copy was
+	// dropped because the new name already had one.
+	DiscardedCache bool
 }
 
 func (deferred *SourceDeferred) Error() string {
@@ -358,7 +361,8 @@ func (rename *YardSourceRename) defer_(reason error) error {
 func (rename *YardSourceRename) deferLocal(configHome string, checkpoint func(string) error, reason error) error {
 	oldCache, newCache := yardCacheDirectory(configHome, rename.Old), yardCacheDirectory(configHome, rename.New)
 	err := moveRenamedDirectory(oldCache, newCache, nil, "", "", func() error { return reachCheckpoint(checkpoint, "source-cache") })
-	if errors.Is(err, errMoveConflict) {
+	discarded := errors.Is(err, errMoveConflict)
+	if discarded {
 		// The new name's cache wins; the old copy would keep the old name
 		// registered through the cache.
 		if err = reachCheckpoint(checkpoint, "source-cache"); err == nil {
@@ -405,7 +409,9 @@ func (rename *YardSourceRename) deferLocal(configHome string, checkpoint func(st
 			return err
 		}
 	}
-	return rename.defer_(reason)
+	deferred := rename.defer_(reason).(*SourceDeferred)
+	deferred.DiscardedCache = discarded
+	return deferred
 }
 
 // Publish moves the source step forward after the commit point. Every step

@@ -299,6 +299,10 @@ func TestConfigSyncRefusesWhileADeferredYardSourceMoveIsOpen(t *testing.T) {
 		t.Fatalf("refused sync brought the old yard back: %v", err)
 	}
 	mustGit(t, fixture.source, "mv", "hosts/owner-a/yards/demo", "hosts/owner-a/yards/work")
+	// An uncommitted move is not what config sync applies.
+	if _, err := BuildPlan(fixture.options(false)); err == nil || !strings.Contains(err.Error(), "still has hosts/owner-a/yards/demo") {
+		t.Fatalf("config sync after an uncommitted move = %v", err)
+	}
 	fixture.commit("move the renamed yard")
 	if _, err := BuildPlan(fixture.options(false)); err != nil && strings.Contains(err.Error(), "still has hosts/owner-a/yards/demo") {
 		t.Fatalf("sync still refused after the source move: %v", err)
@@ -324,6 +328,13 @@ func TestDeferredYardSourceRenameKeepsOnlyTheNewCache(t *testing.T) {
 	}
 	if _, err := os.Lstat(oldCache); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("old cache survived: %v", err)
+	}
+	if err := RecordYardRenameSourceFinding(fixture.configHome, "demo", "work", deferred); err != nil {
+		t.Fatal(err)
+	}
+	findings, err := YardRenameSourceFindings(fixture.configHome)
+	if err != nil || len(findings) != 1 || !strings.Contains(findings[0].Message(), "cached settings of yard demo were discarded") {
+		t.Fatalf("findings = %+v, %v", findings, err)
 	}
 	if _, err := config.FindYardRegistrationFile(fixture.configHome, "demo"); !errors.Is(err, config.ErrUnknownYard) {
 		t.Fatalf("old name still registered: %v", err)

@@ -22,6 +22,9 @@ type SourceFinding struct {
 	OldPath string `json:"oldPath"`
 	NewPath string `json:"newPath"`
 	Reason  string `json:"reason"`
+	// DiscardedCache: the old name's cached settings were dropped for the
+	// new name's copy; the source still has them.
+	DiscardedCache bool `json:"discardedCache,omitempty"`
 }
 
 func sourceFindingDirectory(configHome string) string {
@@ -30,7 +33,13 @@ func sourceFindingDirectory(configHome string) string {
 
 // RecordYardRenameSourceFinding keeps a deferred source move of a renamed yard.
 func RecordYardRenameSourceFinding(configHome, old, renamed string, deferred *SourceDeferred) error {
-	finding := SourceFinding{Old: old, New: renamed, Root: deferred.Root, OldPath: deferred.OldPath, NewPath: deferred.NewPath, Reason: deferred.Reason.Error()}
+	finding := SourceFinding{Old: old, New: renamed, Root: deferred.Root, OldPath: deferred.OldPath, NewPath: deferred.NewPath, Reason: deferred.Reason.Error(), DiscardedCache: deferred.DiscardedCache}
+	path := filepath.Join(sourceFindingDirectory(configHome), renamed+".json")
+	var previous SourceFinding
+	if payload, err := os.ReadFile(path); err == nil && json.Unmarshal(payload, &previous) == nil {
+		// A resumed rename keeps what an earlier run discarded.
+		finding.DiscardedCache = finding.DiscardedCache || previous.DiscardedCache
+	}
 	payload, err := json.Marshal(finding)
 	if err != nil {
 		return err
@@ -39,7 +48,7 @@ func RecordYardRenameSourceFinding(configHome, old, renamed string, deferred *So
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return err
 	}
-	return safefs.WriteFile(filepath.Join(directory, renamed+".json"), append(payload, '\n'), safefs.Options{Mode: 0o600, ExactMode: true})
+	return safefs.WriteFile(path, append(payload, '\n'), safefs.Options{Mode: 0o600, ExactMode: true})
 }
 
 // YardRenameSourceFindings lists the recorded source moves the source still lacks: a
@@ -65,7 +74,7 @@ func YardRenameSourceFindings(configHome string) ([]SourceFinding, error) {
 			problems = append(problems, errors.New("invalid yard rename source record "+entry.Name()))
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(finding.Root, filepath.FromSlash(finding.OldPath))); err == nil {
+		if oldSubtreePresent(finding) {
 			findings = append(findings, finding)
 		}
 	}
@@ -81,6 +90,17 @@ func YardRenameSourceFindings(configHome string) ([]SourceFinding, error) {
 	return findings, errors.Join(problems...)
 }
 
+// oldSubtreePresent reports whether the source still has the old subtree in
+// its working tree or in the HEAD commit a config sync applies, so an
+// uncommitted move does not resolve the finding.
+func oldSubtreePresent(finding SourceFinding) bool {
+	if _, err := os.Lstat(filepath.Join(finding.Root, filepath.FromSlash(finding.OldPath))); err == nil {
+		return true
+	}
+	_, err := gitOutput(finding.Root, "cat-file", "-e", "HEAD:"+finding.OldPath)
+	return err == nil
+}
+
 // yardRenameSourceRefusals refuse a config sync while a renamed yard's
 // source still has its old subtree: applying it would register the old
 // yard again and drop the renamed yard's managed settings.
@@ -88,8 +108,20 @@ func yardRenameSourceRefusals(configHome string) error {
 	findings, err := YardRenameSourceFindings(configHome)
 	refusals := []error{err}
 	for _, finding := range findings {
-		refusals = append(refusals, fmt.Errorf("yard %s was renamed to %s, but configuration source %s still has %s; move it to %s there and commit it before yard config sync",
-			finding.Old, finding.New, finding.Root, finding.OldPath, finding.NewPath))
+		refusals = append(refusals, fmt.Errorf("yard %s was renamed to %s, but configuration source %s still has %s; move it to %s there and commit it before yard config sync%s",
+			finding.Old, finding.New, finding.Root, finding.OldPath, finding.NewPath, finding.discardedNote()))
 	}
 	return domain.CollectRefusals(refusals...)
+}
+
+func (finding SourceFinding) discardedNote() string {
+	if !finding.DiscardedCache {
+		return ""
+	}
+	return fmt.Sprintf("; the cached settings of yard %s were discarded for those of %s and are still in the source at %s", finding.Old, finding.New, finding.OldPath)
+}
+
+// Message describes the finding for yard check.
+func (finding SourceFinding) Message() string {
+	return fmt.Sprintf("yard %s was renamed to %s, but its configuration source changed meanwhile (%s) and still has %s%s", finding.Old, finding.New, finding.Reason, finding.OldPath, finding.discardedNote())
 }
