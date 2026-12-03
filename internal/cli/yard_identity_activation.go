@@ -35,6 +35,16 @@ func (owner *yardIdentityActivation) cold() bool {
 	return owner.cli == nil || owner.cli.coldInstallation()
 }
 
+// includeDefault reports whether the backfill identifies the implicit default
+// yard: only on an installation that is not cold, and only when that yard has
+// local settings. A host that only defined named yards keeps no default yard.
+func (owner *yardIdentityActivation) includeDefault() (bool, error) {
+	if owner.cold() {
+		return false, nil
+	}
+	return config.DefaultYardDefined(owner.home)
+}
+
 func (owner *yardIdentityActivation) activationConfiguration() *CLI { return owner.cli }
 
 func (owner *yardIdentityActivation) Observe(_ context.Context, releases releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
@@ -47,7 +57,11 @@ func (owner *yardIdentityActivation) Observe(_ context.Context, releases release
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
 	}
-	missing, err := config.YardIdentityBackfill(owner.home, !owner.cold())
+	includeDefault, err := owner.includeDefault()
+	if err != nil {
+		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
+	}
+	missing, err := config.YardIdentityBackfill(owner.home, includeDefault)
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
 	}
@@ -77,7 +91,11 @@ func (owner *yardIdentityActivation) Observe(_ context.Context, releases release
 
 func (owner *yardIdentityActivation) Reconcile(context.Context, releasetransition.ReleaseLinks) error {
 	owner.missing = nil
-	return config.BackfillYardIdentities(owner.home, !owner.cold())
+	includeDefault, err := owner.includeDefault()
+	if err != nil {
+		return err
+	}
+	return config.BackfillYardIdentities(owner.home, includeDefault)
 }
 
 func (owner *yardIdentityActivation) PrepareActivationRecovery(ctx context.Context, releases releasetransition.ReleasePair, links releasetransition.ReleaseLinks) (releasetransition.Fingerprint, error) {

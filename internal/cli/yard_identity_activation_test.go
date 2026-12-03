@@ -139,3 +139,27 @@ func TestYardIdentityActivationIdentifiesHistoricalDefaultYard(t *testing.T) {
 		t.Fatalf("second observation = %+v, %v", again, err)
 	}
 }
+
+// A host that only defined named yards has no default yard: the backfill
+// identifies the named yards and writes no yards/default.
+func TestYardIdentityActivationLeavesAnUndefinedDefaultYardUnwritten(t *testing.T) {
+	home := testkit.TempDir(t)
+	if err := os.MkdirAll(filepath.Join(home, "yards", "hermes"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(home, "yards", "hermes", "config.env"), []byte("SSH_PORT=35001\n"), 0o600)
+	owner := &yardIdentityActivation{home: home, Cold: func() bool { return false }}
+	observed, err := owner.Observe(context.Background(), identityUpdate, releasetransition.ReleaseLinks{})
+	if err != nil || observed.Converged || strings.Join(observed.Consequences, ";") != "assign a stable yard ID to yard hermes" {
+		t.Fatalf("observation = %+v, %v", observed, err)
+	}
+	if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "yards", "default")); !os.IsNotExist(err) {
+		t.Fatalf("the backfill wrote an undefined default yard: %v", err)
+	}
+	if identity, _, err := config.ReadYardIdentity(home, "hermes"); err != nil || identity == nil {
+		t.Fatalf("hermes identity = %v, %v", identity, err)
+	}
+}

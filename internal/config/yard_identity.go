@@ -318,6 +318,25 @@ func YardIdentityBackfill(configHome string, includeDefault bool) ([]string, err
 	return missing, nil
 }
 
+// DefaultYardDefined reports whether the implicit default yard has local
+// settings: yards/default, yards/default.env, or the host-wide layer that
+// historical default yards read. A host that only ever defined named yards
+// has none, and a backfill leaves its default yard unwritten.
+func DefaultYardDefined(configHome string) (bool, error) {
+	for _, path := range []string{
+		filepath.Join(configHome, "yards", "default"),
+		filepath.Join(configHome, "yards", "default.env"),
+		filepath.Join(configHome, "config.env"),
+	} {
+		if _, err := os.Lstat(path); err == nil {
+			return true, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 // BackfillYardIdentities mints every identity of the backfill, then records
 // it. Both steps are idempotent, so an interrupted backfill reruns.
 func BackfillYardIdentities(configHome string, includeDefault bool) error {

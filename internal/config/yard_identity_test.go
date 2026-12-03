@@ -112,3 +112,28 @@ func TestMissingYardIdentitiesSkipsRemoteAliasesAndMintedYards(t *testing.T) {
 		t.Fatalf("missing = %v, want default and work", missing)
 	}
 }
+
+// The default yard is defined by its own settings or the host-wide layer that
+// historical default yards read; named yards alone do not define it.
+func TestDefaultYardDefinedNeedsItsOwnSettings(t *testing.T) {
+	home := identityFixture(t, map[string]string{"hermes": "SSH_PORT=35001\n"})
+	if defined, err := DefaultYardDefined(home); err != nil || defined {
+		t.Fatalf("named yards only: %v, %v", defined, err)
+	}
+	if err := BackfillYardIdentities(home, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "yards", "default")); !os.IsNotExist(err) {
+		t.Fatalf("backfill wrote an undefined default yard: %v", err)
+	}
+	for _, path := range []string{"config.env", "yards/default.env", "yards/default/config.env"} {
+		home := identityFixture(t, nil)
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, path)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(home, path), []byte("SSH_PORT=2222\n"), 0o600)
+		if defined, err := DefaultYardDefined(home); err != nil || !defined {
+			t.Fatalf("%s: %v, %v", path, defined, err)
+		}
+	}
+}
