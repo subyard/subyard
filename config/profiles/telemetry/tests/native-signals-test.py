@@ -644,6 +644,47 @@ if (resolve_bastion_route) >/dev/null 2>&1; then exit 1; else [ "$?" = 2 ]; fi
                                 self.assertNotIn('allocation_started', context)
                         self.assertNotIn('PRIVATE_CONTENT', str(error.exception))
 
+    def test_failed_vm_acquire_receipt_keeps_only_safe_refusal_details(self):
+        private = '/srv/private/slot-01 identity=SECRET_SHORT token=SECRET_TOKEN'
+        cases = (
+            (False, 'lease acquire failed (quarantined: slot provisioning failed: '+private+')',
+             'lease acquire failed (quarantined: slot provisioning failed)'),
+            (False, 'lease acquire failed (unavailable: '+private+')',
+             'lease acquire failed (unavailable: details omitted)'),
+            (False, 'retryable capacity refusal for slot-001: resource=memory; '+private,
+             'lease capacity refused (resource=memory)'),
+            (False, 'timed out waiting for slot-001: state=held reason='+private,
+             'lease slot unavailable (state=held)'),
+            (True, 'lease acquire failed (quarantined: slot provisioning failed)', None),
+        )
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            for index, (granted, message, wanted) in enumerate(cases):
+                with self.subTest(message=message, granted=granted):
+                    receipt = Path(directory)/f'acquire-{index}.json'
+                    output = 'E2E_PHASE phase=allocation state=start duration_seconds=0 exit_code=0\n'
+                    if granted:
+                        output += 'E2E lease: yard=fixture\n'
+                    output += 'agent-e2e: '+message
+                    command = fixture.command_with_receipt(
+                        [sys.executable, '-c', 'import sys; print(sys.argv[1]); sys.exit(2)', output], receipt)
+                    result = subprocess.run(shlex.split(command), capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout+result.stderr, b'')
+                    raw = receipt.read_text()
+                    self.assertEqual(json.loads(raw).get('allocation_refusal'), wanted)
+                    self.assertNotIn('/srv/private', raw)
+                    self.assertNotIn('SECRET_', raw)
+                    with self.assertRaises(AssertionError) as error:
+                        fixture.require_command_success(receipt, 'codex')
+                    self.assertEqual(json.loads(str(error.exception)).get('allocation_refusal'), wanted)
+                    self.assertNotIn('SECRET_', str(error.exception))
+                    tampered = json.loads(raw)
+                    tampered['allocation_refusal'] = 'lease acquire failed (quarantined: '+private+')'
+                    receipt.write_text(json.dumps(tampered))
+                    with self.assertRaises(AssertionError) as error:
+                        fixture.require_command_success(receipt, 'codex')
+                    self.assertNotIn('allocation_refusal', json.loads(str(error.exception)))
+
     def test_resource_command_requires_actual_success(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:
             for status in (0, 7):
