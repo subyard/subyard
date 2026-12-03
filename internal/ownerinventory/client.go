@@ -82,16 +82,27 @@ func (client Client) FetchForConnection(ctx context.Context, connection Connecti
 func RefreshConnection(
 	ctx context.Context, client Client, store Connections, connection Connection, fetchedAt time.Time,
 ) (domain.OwnerInventory, error) {
+	return RefreshConnectionWithAliases(ctx, client, store, connection, fetchedAt, nil)
+}
+
+// RefreshConnectionWithAliases also follows owner-side yard renames, including
+// the controller alias registrations that address a renamed yard.
+func RefreshConnectionWithAliases(
+	ctx context.Context, client Client, store Connections, connection Connection, fetchedAt time.Time, aliases AliasRegistrations,
+) (domain.OwnerInventory, error) {
 	fetched, err := client.FetchForConnection(ctx, connection)
 	if err != nil {
 		return domain.OwnerInventory{}, err
 	}
+	snapshot := Snapshot{FetchedAt: fetchedAt.UTC(), Inventory: fetched.Inventory}
 	if fetched.Rename != nil {
-		if err := store.AdoptHostID(*fetched.Rename, Snapshot{
-			FetchedAt: fetchedAt.UTC(), Inventory: fetched.Inventory,
-		}); err != nil {
+		if err := store.AdoptHostID(*fetched.Rename, snapshot); err != nil {
 			return domain.OwnerInventory{}, fmt.Errorf("adopt owner HostID rename: %w", err)
 		}
+		connection.HostID = fetched.Inventory.HostID
+	}
+	if _, err := store.AdoptYardRenames(connection, snapshot, aliases); err != nil {
+		return domain.OwnerInventory{}, fmt.Errorf("adopt owner yard rename: %w", err)
 	}
 	return fetched.Inventory, nil
 }

@@ -340,6 +340,7 @@ func inspectLocalState(ctx context.Context, home, data string, names []string, l
 	for _, name := range journals {
 		pending("journals.owner-inventory."+domain.InspectionName(name), filepath.Join(data, "owner-inventory", name), "owner inventory recovery is pending", "retry the interrupted owner operation")
 	}
+	result = append(result, inspectYardAdoptionConflicts(data)...)
 	journals, err = inspectHardCleanupJournals(data)
 	result = append(result, domain.InspectionRead("journals.cleanup.read", "cleanup", err)...)
 	for _, name := range journals {

@@ -78,3 +78,27 @@ func TestOwnerInventoryValidationRejectsInvalidAddressWait(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnerInventoryValidationChecksOptionalYardIdentity(t *testing.T) {
+	yard := func(name, id string, former ...string) OwnerYard {
+		return OwnerYard{Name: name, ID: id, FormerNames: former, Kind: "container", Instance: "yard-" + name, State: "RUNNING", SSHPort: 2222, DevUser: "dev"}
+	}
+	const id = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+	for name, test := range map[string]struct {
+		yards []OwnerYard
+		want  string
+	}{
+		"identity":           {[]OwnerYard{yard("work", id, "vpn")}, ""},
+		"no identity":        {[]OwnerYard{yard("work", "")}, ""},
+		"former without ID":  {[]OwnerYard{yard("work", "", "vpn")}, "former names without an ID"},
+		"malformed ID":       {[]OwnerYard{yard("work", "WORK")}, "invalid ID"},
+		"duplicate ID":       {[]OwnerYard{yard("work", id), yard("play", id)}, "duplicate owner yard ID"},
+		"own name as former": {[]OwnerYard{yard("work", id, "work")}, "invalid former name"},
+		"duplicate former":   {[]OwnerYard{yard("work", id, "vpn", "vpn")}, "invalid former name"},
+	} {
+		err := OwnerInventory{Schema: OwnerInventorySchema, HostID: "owner-a", ObservedAt: time.Now(), Yards: test.yards}.Validate()
+		if test.want == "" && err != nil || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
+			t.Errorf("%s: error = %v, want %q", name, err, test.want)
+		}
+	}
+}

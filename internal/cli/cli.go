@@ -698,6 +698,9 @@ func (cli *CLI) Run(ctx context.Context) int {
 			}
 		}
 	}
+	if code, refused := cli.refusePendingYardRenameAdoption(ownerDataHome, definition.Handler, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
+		return code
+	}
 	configSyncHome := ""
 	trust := cli.sshTrust(ownerDataHome, yes || cli.env["ASSUME_YES"] == "1" || commandAssumeYes(commandArguments))
 	trust.ReadOnly = core && definition.Handler == "@client-projects"

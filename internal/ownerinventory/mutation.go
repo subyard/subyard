@@ -236,7 +236,7 @@ func (store Connections) InspectPendingRecovery() ([]string, error) {
 	var pending []string
 	var failures []error
 	for _, path := range []string{
-		store.registrationPath(), store.connectionRepairPath(), store.hostIDAdoptionPath(), store.removalPath(),
+		store.registrationPath(), store.connectionRepairPath(), store.hostIDAdoptionPath(), store.yardAdoptionPath(), store.removalPath(),
 	} {
 		if _, err := os.Lstat(path); err == nil {
 			pending = append(pending, filepath.Base(path))

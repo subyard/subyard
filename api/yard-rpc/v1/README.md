@@ -158,6 +158,12 @@ summary. The full warnings remain in
 fields for older Go clients, which ignore unknown members and omit the new details.
 Clients validating an older closed schema need the updated contract.
 
+With capability `yard-identity-v1`, each `owner.inventory` yard may carry its
+stable `id` (a lowercase UUID) and `formerNames`. The ID survives `yard rename`;
+key a yard by `(hostId, id)` and read its current `name` from the inventory.
+Owners and yards without an identity record omit both members; older clients
+ignore them.
+
 `profile.list` includes unselected profiles. Its `eligibility` reason can be
 `allowed`, `dedicated-role-required`, `exclusive-role`, `lifecycle-only` or
 `policy-disabled`; clients retain the owner's `eligible` decision and reason.

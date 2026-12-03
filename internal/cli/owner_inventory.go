@@ -125,6 +125,18 @@ func (source cliOwnerSource) Projects(ctx context.Context, yard domain.Context) 
 func (source cliOwnerSource) Runtime(
 	ctx context.Context, yard domain.Context,
 ) (application.OwnerYardRuntime, error) {
+	runtime, err := source.runtime(ctx, yard)
+	// An unreadable or absent identity record leaves the optional members out;
+	// controllers then keep addressing the yard by name.
+	if identity, _, identityErr := config.ReadYardIdentity(yard.Paths.ConfigHome, firstNonempty(yard.YardName, "default")); identityErr == nil && identity != nil {
+		runtime.ID, runtime.FormerNames = identity.ID, identity.FormerNames
+	}
+	return runtime, err
+}
+
+func (source cliOwnerSource) runtime(
+	ctx context.Context, yard domain.Context,
+) (application.OwnerYardRuntime, error) {
 	incusPort, _ := source.cli.statusPorts()
 	instance, err := incusPort.Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 	if errors.Is(err, ports.ErrInstanceNotFound) {
@@ -398,8 +410,8 @@ func (cli *CLI) allOwnerInventories(
 					if cli.options.Clock != nil {
 						fetchedAt = cli.options.Clock.Now().UTC()
 					}
-					return ownerinventory.RefreshConnection(
-						fetchCtx, client, connectionStore, request.connection, fetchedAt,
+					return ownerinventory.RefreshConnectionWithAliases(
+						fetchCtx, client, connectionStore, request.connection, fetchedAt, cli.aliasRegistrations(fetchCtx, loaded),
 					)
 				},
 			}
@@ -536,7 +548,7 @@ func (cli *CLI) observeOwnerInventories(
 						if err != nil {
 							return domain.OwnerInventory{}, err
 						}
-						return ownerinventory.RefreshConnection(fetchCtx, client, connectionStore, connection, nowUTC(cli))
+						return ownerinventory.RefreshConnectionWithAliases(fetchCtx, client, connectionStore, connection, nowUTC(cli), cli.aliasRegistrations(fetchCtx, loaded))
 					},
 				}).Read(common, connection.HostID, force)
 				remote[index] = ownerInventoryResult{
@@ -616,7 +628,7 @@ func mergeLegacyRoutes(
 			return false, errors.New("invalid registered remote data-plane SSH target")
 		}
 		route := ownerinventory.YardRoute{SSHHost: sshHost}
-		if existing, exists := connection.Yards[yard]; exists && existing != route {
+		if existing, exists := connection.Yards[yard]; exists && existing.SSHHost != route.SSHHost {
 			return false, fmt.Errorf(
 				"OwnerHost %q has conflicting transport routes for yard %q",
 				connection.HostID, yard,

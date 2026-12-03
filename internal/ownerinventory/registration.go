@@ -320,6 +320,9 @@ func (store Connections) recoverPendingLocked(heldHostIDs ...string) error {
 	if err := store.recoverHostIDAdoptionLocked(heldHostIDs...); err != nil {
 		return err
 	}
+	if err := store.recoverYardAdoptionLocked(heldHostIDs...); err != nil {
+		return err
+	}
 	return store.recoverRemovalLocked(heldHostIDs...)
 }
 

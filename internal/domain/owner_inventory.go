@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -20,6 +21,10 @@ type OwnerProject struct {
 }
 
 type OwnerYard struct {
+	// ID and FormerNames are the optional stable yard identity: a controller keys
+	// its routes by ID and follows a rename through the former names.
+	ID                   string            `json:"id,omitempty"`
+	FormerNames          []string          `json:"formerNames,omitempty"`
 	Role                 string            `json:"role,omitempty"`
 	Service              string            `json:"service,omitempty"`
 	Pool                 string            `json:"pool,omitempty"`
@@ -58,6 +63,7 @@ func (inventory OwnerInventory) Validate() error {
 		return errors.New("owner inventory has too many yards")
 	}
 	yards := make(map[string]struct{}, len(inventory.Yards))
+	ids := make(map[string]struct{}, len(inventory.Yards))
 	projects := make(map[string]struct{})
 	for _, yard := range inventory.Yards {
 		if yard.Role != "" && yard.Role != "infrastructure-service" || (yard.Role == "infrastructure-service") != (yard.Service != "" && yard.Pool != "") || yard.Service != "" && !SafeName(yard.Service) || yard.Pool != "" && !SafeName(yard.Pool) {
@@ -81,6 +87,9 @@ func (inventory OwnerInventory) Validate() error {
 			return fmt.Errorf("duplicate owner yard %q", yard.Name)
 		}
 		yards[yard.Name] = struct{}{}
+		if err := validateOwnerYardIdentity(yard, ids); err != nil {
+			return err
+		}
 		if yard.Kind != string(YardContainer) && yard.Kind != string(YardVM) {
 			return fmt.Errorf("invalid kind for owner yard %q", yard.Name)
 		}
@@ -139,6 +148,38 @@ func (inventory OwnerInventory) Validate() error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+var ownerYardIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// OwnerYardIDShape reports whether a value has the stable yard ID form.
+func OwnerYardIDShape(value string) bool { return ownerYardIDPattern.MatchString(value) }
+
+func validateOwnerYardIdentity(yard OwnerYard, ids map[string]struct{}) error {
+	if yard.ID == "" {
+		if len(yard.FormerNames) != 0 {
+			return fmt.Errorf("owner yard %q has former names without an ID", yard.Name)
+		}
+		return nil
+	}
+	if !OwnerYardIDShape(yard.ID) {
+		return fmt.Errorf("invalid ID for owner yard %q", yard.Name)
+	}
+	if _, duplicate := ids[yard.ID]; duplicate {
+		return fmt.Errorf("duplicate owner yard ID %q", yard.ID)
+	}
+	ids[yard.ID] = struct{}{}
+	if len(yard.FormerNames) > 64 {
+		return fmt.Errorf("owner yard %q has too many former names", yard.Name)
+	}
+	seen := make(map[string]struct{}, len(yard.FormerNames))
+	for _, former := range yard.FormerNames {
+		if _, duplicate := seen[former]; duplicate || !SafeName(former) || former == yard.Name {
+			return fmt.Errorf("invalid former name for owner yard %q", yard.Name)
+		}
+		seen[former] = struct{}{}
 	}
 	return nil
 }
