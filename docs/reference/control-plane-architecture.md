@@ -95,6 +95,8 @@ OwnerHost (L0)
   default; Enter accepts it. After setup, this is a stored identity, not a live reference to the OS
   hostname. A later HostID rename is a separate confirmed migration of controller references, not a
   rename of yards.
+- A yard has a stable owner-local ID (UUID) and its former names. A yard rename is an owner-local
+  operation that keeps the ID and native addresses; controllers follow it by ID.
 - `local|remote` and SSH/stdio describe controller-side connection/access, not yard type or identity.
 - `YardRuntime`, `YardKind (container|vm)`, `YardInstance` and `YardImage` describe yard runtime but
   do not replace the yard itself.

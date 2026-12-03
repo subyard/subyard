@@ -13,6 +13,13 @@
   in `facts.py host-errors` (`services`). The snapshot schema is now 2; older guest helpers
   report it as unknown until the guest helper refresh.
 
+### Yards
+
+- Every yard has a stable ID; `-Y` accepts it in place of the name. Release activation adds the ID
+  to existing yards.
+- `yard -Y OLD rename NEW` renames an owner-local yard and keeps its projects, running instance and
+  native addresses. Controllers follow the new name on their next inventory refresh.
+
 ## 0.34.0
 
 ### Yard provisioning

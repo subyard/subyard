@@ -211,6 +211,28 @@ shared `/srv` volume, separate its data before changing the volume address. A fo
 inspection and power metadata writes. No live yard or data is renamed, moved, deleted or
 relabeled automatically.
 
+### Yard identity and rename
+
+Every yard has a stable ID in `yards/<name>/identity.json`, created by `init` and by release
+activation for existing yards, together with the names it had before. `-Y` accepts the ID in
+place of the name, and yard names may not look like an ID.
+
+`yard -Y OLD rename NEW` renames an owner-local yard; `--check` shows the plan without changing
+anything. The yard keeps its ID, projects, running instance and its native Incus project,
+instance, `/srv` volume, host base and SSH host: the rename pins the values derived from the old
+name at yard scope. It moves `yards/OLD` to `yards/NEW`, relabels the Incus ownership markers,
+moves saved resource endpoints and locks the yard's SSH-agent grant. Running project
+environments keep the old `SUBYARD_YARD_NAME` until they restart. Controllers follow the rename
+on their next inventory refresh; when the old name is ambiguous they keep the old routes and
+`yard check` names the conflict.
+
+The rename refuses the `default` yard, remote aliases, flat or Git-managed registrations, service
+yards, yards with exclusive credentials, profiles with per-yard state, a pending release
+transition, configuration sync, HostID rename, hard cleanup or owner-inventory journal, and
+any existing trace of the new name. It reports every refusal it finds. The journal
+`.sync/yard-rename.json` blocks other mutating commands until the same rename command runs
+again: before `yards/OLD` moved it rolls back and retries, afterwards it finishes the rename.
+
 When every release gate blocker is a native-target collision or foreign marker, local
 `config set` and `config unset` of `INCUS_PROJECT`, `YARD_INSTANCE_NAME` and `SRV_VOLUME`
 remain available at yard or host scope. Other blockers and Git/shared-scope writes retain
