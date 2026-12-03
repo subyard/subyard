@@ -138,7 +138,8 @@ for contract in '  workflow_dispatch:' '  actions: read' '    runs-on: ubuntu-24
   grep -Fq "$contract" "$HOSTED_WORKFLOW" || fail "hosted workflow lacks exact-candidate contract: $contract"
 done
 # Only the reschedule job, which checks out nothing, may start the next nested retry run.
-! grep -v -Fx '      actions: write' "$HOSTED_WORKFLOW" | grep -Eq 'self-hosted|pull_request|secrets[.[]|:[[:space:]]*write' \
+hosted_without_reschedule_write="$(grep -v -Fx '      actions: write' "$HOSTED_WORKFLOW")"
+! grep -Eq 'self-hosted|pull_request|secrets[.[]|:[[:space:]]*write' <<<"$hosted_without_reschedule_write" \
   && [ "$(grep -c -Fx '      actions: write' "$HOSTED_WORKFLOW")" = 1 ] \
   || fail 'hosted VM producer must be manual and read-only'
 grep -Fq 'bash dev/ci/periodic-e2e.sh acceptance' "$HOSTED_WORKFLOW" \
