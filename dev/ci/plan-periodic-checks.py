@@ -10,10 +10,13 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SLOT = ["--slot", "1"]
 IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
+AGENT_SESSION_STORE = "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"
+LEGACY_UPLINK = "the published baseline's route guard rejects the veth uplink of a system-container lease"
 
 
-def optional_vm(name, duration, *guest_env):
-    return {"id": "periodic:" + name, "optional": True,
+def leased_guest(name, duration, *guest_env, **placement):
+    return {"id": "periodic:" + name,
+            **placement,
             "command": ["timeout", "--signal=TERM", "--kill-after=600s", duration,
                         "dev/agent-e2e.sh", *SLOT, "--vm-count", "1", "--vm", "1",
                         "--purpose", name, "--", *guest_env, "bash", f"dev/e2e/{name}.sh"]}
@@ -30,24 +33,37 @@ NESTED = {"p0-release-smoke", "p0:release", "p0:nested-teardown", "profile:amnez
           "vm:p0-yard-maintenance"}
 # The release catalog runs the full P0 matrix as one check; here its lanes run on separate runners.
 SPLIT = {"vm:p0-full"}
+P0_PLACEMENT = {
+    "nested-teardown": {"tier": "vm", "needs": ["kvm"]},
+    "release": {"tier": "vm", "needs": ["kvm"]},
+    "newer-release": {"tier": "vm", "tier_reason": LEGACY_UPLINK},
+    "release-smoke": {"tier": "vm", "needs": ["reboot"]},
+    "init-settings": {"tier": "vm", "tier_reason": AGENT_SESSION_STORE},
+    "dependencies": {"tier": "system-container"},
+}
 # A hosted run took 17 minutes; 45m leaves room for slower runners. The 10m TERM grace covers
 # two 120s guest cleanups and the 180s lease release.
 PERIODIC_ONLY = [{"id": "periodic:config-sync",
                   "command": ["timeout", "--signal=TERM", "--kill-after=600s", "45m",
                               "bash", "dev/e2e/config-sync-acceptance.sh", *SLOT]},
                  # Physical regression outside the release acceptance catalog; uses the normal candidate bundle.
-                 {"id": "vm:incus-apparmor-probe",
+                 {"id": "vm:incus-apparmor-probe", "needs": ["apparmor", "idmap-shift"],
+                  "tier_reason": "the live AppArmor confinement probe requires shifted Incus mounts",
                   "command": ["dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
                               "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"]},
-                 optional_vm("cleanup-acceptance", "60m", "env",
-                             "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh"),
-                 optional_vm("sudo-terminal-ownership", "45m"),
-                 optional_vm("zabbly-download-smoke", "15m"),
+                 leased_guest("cleanup-acceptance", "60m", "env",
+                              "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh",
+                              optional=True, needs=["idmap-shift"],
+                              tier_reason="yard bind needs idmapped shift=true devices unavailable in system-container leases"),
+                 leased_guest("sudo-terminal-ownership", "45m", optional=True, needs=["idmap-shift"],
+                              tier_reason="the real init fixture uses an idmapped writable host mount"),
+                 leased_guest("zabbly-download-smoke", "15m", optional=True, tier="system-container"),
+                 leased_guest("incus-group-reexec", "30m", manual=True, tier="system-container"),
                  # A system-container lease on the candidate pool: acquire, guest SSH, release, empty project.
                  {"id": "periodic:container-pool", "tier": "system-container",
                   "command": ["bash", "dev/ci/container-pool.sh", *SLOT]}]
 # Both NM guard lanes keep their ordinary candidate bundle and own their lease/reboots.
-PERIODIC_ONLY += [{"id": f"periodic:nm-guard/{lane}", "optional": True,
+PERIODIC_ONLY += [{"id": f"periodic:nm-guard/{lane}", "optional": True, "needs": ["host-network", "reboot"],
                    "command": ["timeout", "--signal=TERM", "--kill-after=600s", "90m",
                                "bash", "dev/e2e/nm-admin-uplink.sh", *SLOT,
                                "--lane", lane]}
@@ -101,7 +117,9 @@ def plan(root=ROOT, image=IMAGES[0]):
     include = [check for check in include if [check["id"]] not in split_checks.values()]
     # The workflow's pool gate already runs boundary. The cleanup lane verifies a previous
     # lane's leftovers, and a fresh runner has none.
-    include += [{"id": "p0:" + lane, "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
+    include += [{"id": "p0:" + lane,
+                 **P0_PLACEMENT.get(lane, {}),
+                 "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
                 for lane in full[0] if lane not in ("boundary", "cleanup")]
     # The release catalog upgrades a few baselines with agents; the rest keep an agent-free run here.
     baselines = (root / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines()
@@ -114,9 +132,12 @@ def plan(root=ROOT, image=IMAGES[0]):
         catalog_version = expectation if expectation in ("anchor", "hop") else version
         if "vm:published-upgrade/" + catalog_version not in declared:
             include.append({"id": "published:" + version,
+                            **({"tier": "vm", "tier_reason": LEGACY_UPLINK}
+                               if tuple(map(int, version.split("."))) < (0, 34, 0) else {}),
                             "command": published_upgrade(version, "none" if expectation in ("direct", "anchor", "hop") else "refusal")})
-    include += [{"id": "p0:init-settings", "manual": True,
-                 "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "init-settings", *SLOT]}]
+    include += [{"id": "p0:" + lane, "manual": True, **P0_PLACEMENT[lane],
+                 "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
+                for lane in ("init-settings", "dependencies")]
     include.extend(check.copy() for check in PERIODIC_ONLY)
     missing = sorted(SPLIT - set(declared))
     if missing:

@@ -828,12 +828,17 @@ assert not any(entry["id"].split(":")[-1] == "config-sync" or
                for entry in release_entries), "config sync leaked into release acceptance"
 apparmor_id = "vm:incus-apparmor-probe"
 apparmor = [entry for group in plan.values() for entry in group["include"] if entry["id"] == apparmor_id]
-assert apparmor == [{"id": apparmor_id, "tier": "vm", "command": [
+assert apparmor == [{"id": apparmor_id, "tier": "vm", "needs": ["apparmor", "idmap-shift"],
+    "tier_reason": "the live AppArmor confinement probe requires shifted Incus mounts", "command": [
     "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
     "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"]}]
 assert apparmor[0] in plan["checks"]["include"]  # Containers need no Intel-only nested VM job.
 assert apparmor_id not in commands  # Periodic-only; no new release acceptance gate.
-optional_vm = {}
+optional_leases = {}
+vm_reasons = {
+    "cleanup-acceptance": "yard bind needs idmapped shift=true devices unavailable in system-container leases",
+    "sudo-terminal-ownership": "the real init fixture uses an idmapped writable host mount",
+}
 for name, duration, guest_env in (
     ("cleanup-acceptance", "60m", ["env",
         "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh"]),
@@ -841,16 +846,20 @@ for name, duration, guest_env in (
     ("zabbly-download-smoke", "15m", []),
 ):
     check_id = "periodic:" + name
-    optional_vm[check_id] = {"id": check_id, "tier": "vm", "optional": True, "command": [
+    expected_tier = "system-container" if name == "zabbly-download-smoke" else "vm"
+    optional_leases[check_id] = {"id": check_id, "tier": expected_tier, "optional": True, "command": [
         "timeout", "--signal=TERM", "--kill-after=600s", duration,
         "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
         "--purpose", name, "--", *guest_env, "bash", f"dev/e2e/{name}.sh",
     ]}
+    if name in vm_reasons:
+        optional_leases[check_id].update(needs=["idmap-shift"], tier_reason=vm_reasons[name])
     assert [entry for group in plan.values() for entry in group["include"]
-            if entry["id"] == check_id] == [optional_vm[check_id]]
-    assert optional_vm[check_id] in plan["checks"]["include"]
+            if entry["id"] == check_id] == [optional_leases[check_id]]
+    assert optional_leases[check_id] in plan["checks"]["include"]
 nm_checks = [entry for entry in plan["checks"]["include"] if entry["id"].startswith("periodic:nm-guard/")]
 assert nm_checks == [{"id": f"periodic:nm-guard/{lane}", "tier": "vm", "optional": True,
+                      "needs": ["host-network", "reboot"],
                       "command": ["timeout", "--signal=TERM", "--kill-after=600s", "90m",
                                   "bash", "dev/e2e/nm-admin-uplink.sh", "--slot", "1",
                                   "--lane", lane]}
@@ -858,12 +867,19 @@ assert nm_checks == [{"id": f"periodic:nm-guard/{lane}", "tier": "vm", "optional
 assert not {entry["id"] for entry in nm_checks} & set(commands)
 container_pool = {"id": "periodic:container-pool", "tier": "system-container",
                   "command": ["bash", "dev/ci/container-pool.sh", "--slot", "1"]}
+incus_group = {"id": "periodic:incus-group-reexec", "tier": "system-container", "manual": True,
+               "command": ["timeout", "--signal=TERM", "--kill-after=600s", "30m",
+                           "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
+                           "--purpose", "incus-group-reexec", "--", "bash", "dev/e2e/incus-group-reexec.sh"]}
 # The container proof is its own matrix job: a container defect cannot skip VM checks.
 assert plan["checks"]["include"].count(container_pool) == 1
 assert container_pool["id"] not in commands
+assert plan["checks"]["include"].count(incus_group) == 1
+assert incus_group["id"] not in commands
 # Adding periodic-only checks must preserve every existing matrix entry.
 p.PERIODIC_ONLY = []
-added_ids = {config_sync["id"], apparmor_id, container_pool["id"], *optional_vm, *(entry["id"] for entry in nm_checks)}
+added_ids = {config_sync["id"], apparmor_id, container_pool["id"], incus_group["id"], *optional_leases,
+             *(entry["id"] for entry in nm_checks)}
 assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in added_ids]}
         for kind, group in default_plan.items()} == p.plan(root)
 # Execute the workflow's actual default/dispatch filtering, without running any VM commands.
@@ -871,8 +887,12 @@ plan = default_plan
 selection = workflow.split('          plan="$(python3 -B dev/ci/plan-periodic-checks.py --image "$LEASE_IMAGE")"\n', 1)[1]
 selection = selection.split('          if [ -n "$RETRY" ]; then', 1)[0]
 assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:init-settings")["manual"]
-for only in ("", "p0:init-settings", config_sync["id"], container_pool["id"],
-             *optional_vm, *(entry["id"] for entry in nm_checks)):
+assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:dependencies") == {
+    "id": "p0:dependencies", "manual": True, "tier": "system-container",
+    "command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "dependencies", "--slot", "1"],
+}
+for only in ("", "p0:init-settings", "p0:dependencies", config_sync["id"], container_pool["id"], incus_group["id"],
+             *optional_leases, *(entry["id"] for entry in nm_checks)):
     selected = json.loads(subprocess.check_output(
         ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
         env=dict(os.environ, ONLY=only, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null", plan=json.dumps(plan))))
@@ -903,7 +923,7 @@ assert {name for name in entries if name.startswith("published:")} == {
     if "vm:published-upgrade/" + (role if role in ("anchor", "hop") else version) not in commands}
 # Only the explicitly optional physical diagnostics remain nonblocking.
 optional = {entry["id"] for group in plan.values() for entry in group["include"] if entry.get("optional")}
-assert optional == {*optional_vm, *(entry["id"] for entry in nm_checks)}
+assert optional == {*optional_leases, *(entry["id"] for entry in nm_checks)}
 assert not {"vm:p0-source-upgrade", *("vm:published-upgrade/" + v for v in ("0.11.0", "0.17.3", "0.27.0"))} & set(commands)
 assert "p0:source-upgrade" not in entries
 assert all(tuple(map(int, version.split("."))) >= (0, 28, 0) for version, _ in baselines)
@@ -916,6 +936,16 @@ import subprocess
 from unittest.mock import patch
 declared = a.check_declarations(root, a.profile_inventory(root))
 actual_tiers = {item["id"]: item["tier"] for matrix in default_plan.values() for item in matrix["include"]}
+session_store_reason = "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"
+for check_id, declaration in declared.items():
+    agent_upgrade = check_id.startswith("vm:published-upgrade/") and declaration["command"][-1] not in ("none", "refusal")
+    if agent_upgrade or check_id in {
+        "vm:integration-selection/container", "vm:integration-selection/default",
+    }:
+        assert actual_tiers[check_id] == declaration["tier"] == "vm"
+        assert declaration["tier_reason"] == session_store_reason
+init_settings = next(item for item in default_plan["checks"]["include"] if item["id"] == "p0:init-settings")
+assert init_settings["tier"] == "vm" and init_settings["tier_reason"] == session_store_reason
 # Placement comes only from the catalogs: each declared check keeps its declared tier, and
 # split P0 lanes take their owning catalog check's declaration.
 for name, entry in declared.items():
@@ -923,7 +953,8 @@ for name, entry in declared.items():
         assert actual_tiers[name] == a.resolve_tier(entry)
         assert a.resolve_tier(entry, "full") == "vm"
 assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
-    name for name, entry in declared.items() if name in actual_tiers and a.resolve_tier(entry) != "vm"} | {container_pool["id"]}
+    name for name, entry in declared.items() if name in actual_tiers and a.resolve_tier(entry) != "vm"
+} | {container_pool["id"], incus_group["id"], "periodic:zabbly-download-smoke", "p0:dependencies"}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
     name for name in p.NESTED if actual_tiers[name] == "vm"}
 declared["vm:p0-legacy-continuation"] = {"tier": "runner", "needs": ["kvm"]}

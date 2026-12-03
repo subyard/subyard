@@ -77,6 +77,7 @@ type incusImage struct {
 }
 
 type incusOperation struct {
+	ID          string `json:"id"`
 	Class       string `json:"class"`
 	Description string `json:"description"`
 	StatusCode  int    `json:"status_code"`
