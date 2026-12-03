@@ -572,8 +572,11 @@ verify_yard_identity_and_rename() {
 verify_renamed_yard_on() { # <label>
   operator_yard yards >"$STATE_ROOT/yards-renamed.log" 2>&1 \
     || { cat "$STATE_ROOT/yards-renamed.log" >&2; die "$1: yards failed with the renamed yard"; }
-  grep -Fwq pu-new "$STATE_ROOT/yards-renamed.log" && ! grep -Fwq pu-old "$STATE_ROOT/yards-renamed.log" \
-    || die "$1: the renamed yard is not listed under its new name"
+  # Only the NAME column counts: the pinned instance keeps yard-pu-old.
+  local names
+  names="$(awk 'NR > 1 {sub(/^.*\//, "", $1); print $1}' "$STATE_ROOT/yards-renamed.log")"
+  grep -Fxq pu-new <<<"$names" || die "$1: the renamed yard is not listed under its new name"
+  if grep -Fxq pu-old <<<"$names"; then die "$1: the old yard name is still listed"; fi
   operator_yard -Y pu-new config show INCUS_PROJECT >"$STATE_ROOT/renamed-config.log" 2>&1 \
     && grep -Fq subyard-pu-old "$STATE_ROOT/renamed-config.log" \
     || die "$1: the renamed yard does not resolve its pinned native project"
