@@ -179,6 +179,11 @@ HOST_RULES_DIGEST=''
 # lack its symlink refusal.
 LOCAL_CONFIG_CHECKS=0
 if [ "$OLD_VERSION" = 0.31.0 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then LOCAL_CONFIG_CHECKS=1; fi
+# 0.34.0 is the last release without yard IDs and rename: its yards get IDs on update, the
+# candidate renames one, and the rollback target reads the renamed registration.
+RENAME_CHECKS=0
+if [ "$OLD_VERSION" = 0.34.0 ]; then RENAME_CHECKS=1; fi
+SETTINGS="$OPERATOR_HOME/.config/subyard"
 CACHED_IMAGE="${P0_REAL_INCUS_CONTAINER_CACHE_ALIAS:-subyard-e2e-debian-13-container}"
 
 die() {
@@ -525,6 +530,57 @@ verify_symlinked_instruction_file() { # <rollback command...>
   ok "symlinked instruction file refused and kept (rollback exit $rc), then copied again after its removal"
 }
 
+# A registered yard without an instance, created by the published release.
+seed_historical_named_yard() {
+  operator_env bash -c 'install -d -m 0700 "$1/yards/pu-old" &&
+    printf "SSH_PORT=%s\nCODING_TOOL_INTEGRATIONS=\n" "$2" > "$1/yards/pu-old/config.env" &&
+    chmod 0600 "$1/yards/pu-old/config.env"' _ "$SETTINGS" "$((24000 + TOKEN % 1000))"
+  operator_yard yards >"$STATE_ROOT/yards-published.log" 2>&1 && grep -Fwq pu-old "$STATE_ROOT/yards-published.log" \
+    || die 'the published release does not list its named yard'
+}
+
+yard_id() { operator_env jq -er '.id | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$SETTINGS/yards/$1/identity.json"; }
+
+# The update identifies every historical yard, including the implicit default yard; the
+# candidate then renames one and keeps its ID, registration values and native addresses.
+verify_yard_identity_and_rename() {
+  local default_id renamed_id
+  default_id="$(yard_id default)" || die 'the update did not give the historical default yard an ID'
+  RENAMED_YARD_ID="$(yard_id pu-old)" || die 'the update did not give the historical named yard an ID'
+  [ "$default_id" != "$RENAMED_YARD_ID" ] || die 'two historical yards share one ID'
+  operator_env test -f "$SETTINGS/.sync/yard-identity-v1" || die 'the identity backfill was not recorded'
+  operator_yard -Y pu-old rename pu-new --check >"$STATE_ROOT/rename-check.log" 2>&1 \
+    || { cat "$STATE_ROOT/rename-check.log" >&2; die 'rename --check of the historical yard failed'; }
+  operator_yard -Y pu-old rename pu-new --yes >"$STATE_ROOT/rename.log" 2>&1 \
+    || { cat "$STATE_ROOT/rename.log" >&2; die 'rename of the historical yard failed'; }
+  renamed_id="$(yard_id pu-new)" || die 'the renamed yard lost its identity'
+  [ "$renamed_id" = "$RENAMED_YARD_ID" ] || die 'the rename changed the yard ID'
+  operator_env jq -e '.formerNames == ["pu-old"]' "$SETTINGS/yards/pu-new/identity.json" >/dev/null \
+    || die 'the renamed yard does not record its former name'
+  operator_env test ! -e "$SETTINGS/yards/pu-old" || die 'the old yard directory survived the rename'
+  operator_env grep -Fxq "INCUS_PROJECT='subyard-pu-old'" "$SETTINGS/yards/pu-new/config.env" \
+    || die 'the rename did not pin the native project'
+  operator_yard -Y "$RENAMED_YARD_ID" rename pu-new --check >/dev/null 2>&1 \
+    && die 'a rename onto the same name was accepted'
+  [ "$(yard_id default)" = "$default_id" ] || die 'the rename changed the default yard ID'
+  assert_ready
+  ok 'the update identified the historical yards and the candidate renamed one'
+}
+
+# The rollback target reads the renamed registration with its pinned native addresses, and
+# the update after it keeps the yard ID.
+verify_renamed_yard_on() { # <label>
+  operator_yard yards >"$STATE_ROOT/yards-renamed.log" 2>&1 \
+    || { cat "$STATE_ROOT/yards-renamed.log" >&2; die "$1: yards failed with the renamed yard"; }
+  grep -Fwq pu-new "$STATE_ROOT/yards-renamed.log" && ! grep -Fwq pu-old "$STATE_ROOT/yards-renamed.log" \
+    || die "$1: the renamed yard is not listed under its new name"
+  operator_yard -Y pu-new config show INCUS_PROJECT >"$STATE_ROOT/renamed-config.log" 2>&1 \
+    && grep -Fq subyard-pu-old "$STATE_ROOT/renamed-config.log" \
+    || die "$1: the renamed yard does not resolve its pinned native project"
+  [ "$(yard_id pu-new)" = "$RENAMED_YARD_ID" ] || die "$1: the yard ID changed"
+  ok "$1: the renamed yard keeps its name, native addresses and ID"
+}
+
 # Cleanup removes the journal, so a failed update reports its stopping point first.
 report_failed_transition() {
   operator_env jq -c '{checkpoint, goal, steps: [.steps[] | {id, checkpoint}]}' "$V2_JOURNAL" >&2 || true
@@ -577,6 +633,7 @@ if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
   verify_config_workflow 'published release'
 fi
 prepare_retained_git_settings
+[ "$RENAME_CHECKS" = 0 ] || seed_historical_named_yard
 
 if [ "$PUBLISHED_MODE" != direct ]; then
   assert_source_refusal
@@ -616,6 +673,7 @@ if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
   verify_offline_activation_repair
 fi
 ok 'update reached Ready with the same instance and guest data'
+[ "$RENAME_CHECKS" = 0 ] || verify_yard_identity_and_rename
 
 # A published release that ships the candidate's exact registry stays its rollback target.
 runtime="$OPERATOR_HOME/.subyard/runtime"
@@ -664,6 +722,7 @@ if [ "$registry_relation" = 0 ]; then
     && jq -e '(.outcome // .inspection.outcome).status == "ready"' "$STATE_ROOT/rollback-migrate-check.log" >/dev/null \
     || die 'published release does not report Ready after rollback'
   ok 'rollback to the published release kept migration history'
+  [ "$RENAME_CHECKS" = 0 ] || verify_renamed_yard_on 'rollback'
   [ "$LOCAL_CONFIG_CHECKS" = 0 ] || verify_config_workflow 'rollback'
   operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
     "$OPERATOR_HOME/.local/bin/yard" update --yes \
@@ -675,5 +734,6 @@ if [ "$registry_relation" = 0 ]; then
     guest_dev test ! -e "$INSTRUCTION_COPY" || die 'the update after rollback kept the unchanged instruction copy'
     verify_config_workflow 'update after rollback'
   fi
+  [ "$RENAME_CHECKS" = 0 ] || verify_renamed_yard_on 'update after rollback'
   ok 'update after rollback reached Ready again'
 fi
