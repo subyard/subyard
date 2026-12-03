@@ -405,7 +405,9 @@ hosted = dict(workflow_jobs((root / ".github/workflows/release-vm.yml").read_tex
 assert "    if: ${{ inputs.checks != '[]' }}\n" in hosted["check"]
 assert "    if: ${{ inputs.nested != '[]' }}\n" in hosted["nested"]
 assert '    name: "${{ matrix.check }} #${{ matrix.copy }}"\n' in hosted["nested"]
-assert "        copy: [" + ", ".join(map(str, range(1, publication.HOSTED_NESTED_COPIES + 1))) + "]\n" in hosted["nested"]
+# Like Periodic E2E: one copy in the first run, HOSTED_NESTED_COPIES in each retry.
+assert ("        copy: ${{ fromJSON(inputs.attempt > 0 && '[" + ", ".join(map(str, range(1, publication.HOSTED_NESTED_COPIES + 1)))
+        + "]' || '[1]') }}\n") in hosted["nested"]
 # Every nested step after the CPU gate runs only on a supported CPU.
 nested_steps = re.split(r"(?m)^      - ", hosted["nested"])[1:]
 assert nested_steps[0].startswith("name: Require a runner CPU on which nested VMs work for these checks\n")

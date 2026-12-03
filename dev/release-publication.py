@@ -1459,11 +1459,14 @@ def hosted_run_job(github, identity, name, metadata):
         or matches[0].get("conclusion") != "success" or matches[0].get("head_sha") != identity["commit"]):
         raise ValueError("hosted check job has not passed on the candidate SHA")
     if hosted_job_check(matches[0])[1] is not None:
-        # A copy counts only when it ran the check, and no copy that ran it in the same attempt failed.
+        # A copy counts only when it ran the check, every copy of the attempt finished and none
+        # that ran it failed.
+        copies = [job for job in jobs if hosted_job_check(job)[0] == name and hosted_job_check(job)[1] is not None]
         if name not in a.CI_HOSTED_NESTED or not hosted_copy_ran(matches[0]):
             raise ValueError("hosted check copy did not run the check")
-        if any(hosted_job_check(job)[0] == name and hosted_job_check(job)[1] is not None and hosted_copy_ran(job)
-               and job.get("conclusion") != "success" for job in jobs):
+        if any(job.get("status") != "completed" for job in copies):
+            raise ValueError("another copy of the hosted check has not finished in the same attempt")
+        if any(hosted_copy_ran(job) and job.get("conclusion") != "success" for job in copies):
             raise ValueError("another copy of the hosted check failed in the same attempt")
     return run
 
@@ -1655,13 +1658,14 @@ def discover_chain(github, request):
 
 
 def chain_alive(github, chain, broken):
-    """Whether the hosted chain may still produce results: its latest run is incomplete, or that
-    run's reschedule job dispatched the next attempt less than DISCOVERY_SECONDS ago."""
+    """Whether the hosted chain may still produce results: one of its runs is incomplete (a retry
+    can finish before the main run's ordinary checks), or the latest run's reschedule job
+    dispatched the next attempt less than DISCOVERY_SECONDS ago."""
     latest = chain[-1]
+    if any(run.get("status") != "completed" for run in chain):
+        return True
     if broken:
         return False
-    if latest.get("status") != "completed":
-        return True
     jobs = github.pages(f"actions/runs/{latest['id']}/attempts/{latest['run_attempt']}/jobs", "jobs")
     for job in (job for job in jobs if job.get("name") == "reschedule"):
         for step in job.get("steps") or ():
@@ -1720,7 +1724,7 @@ def collect_ci(github, directory, identity):
         raise ValueError("retained hosted request candidate changed")
     nested = set(state.get("nested", ()))
     # Results are keyed by (position in the chain, run attempt), newest last.
-    owned, succeeded, failed, unfinished, decided = set(), {}, set(), set(), set()
+    owned, succeeded, failed, decided = set(), {}, set(), set()
     limit = len(a.CI_HOSTED_CHECKS) + (HOSTED_NESTED_COPIES - 1) * len(a.CI_HOSTED_NESTED) + 1
     chain = []
     try:
@@ -1736,17 +1740,15 @@ def collect_ci(github, directory, identity):
                     raise ValueError("hosted job or artifact inventory exceeds reviewed matrix limit")
                 if index == 0 and attempt == latest and run.get("status") != "completed":
                     owned = set(state["checks"]) - nested - {job.get("name") for job in jobs if job.get("status") == "completed"}
+                # Nested copies of a run attempt count only once the whole attempt completed.
+                finished = attempt < latest or run.get("status") == "completed"
                 for job in jobs:
                     name, copy_number = hosted_job_check(job)
                     if (copy_number is None) == (name in nested):
                         continue
                     if copy_number is not None:
-                        # A copy decides its attempt only once every copy there finished; one that
-                        # ran on Intel and failed fails the attempt.
-                        if job.get("status") != "completed":
-                            unfinished.add((name, index, attempt))
-                            continue
-                        if not hosted_copy_ran(job):
+                        # A copy that ran on Intel and failed fails its attempt.
+                        if not finished or not hosted_copy_ran(job):
                             continue
                         decided.add((name, index, attempt))
                         if job.get("conclusion") != "success":
@@ -1760,8 +1762,7 @@ def collect_ci(github, directory, identity):
                 raise ValueError("hosted job or artifact inventory exceeds reviewed matrix limit")
             artifacts += found
         if chain and nested and chain_alive(github, chain, broken):
-            finished = {item[0] for item in decided - unfinished}
-            owned |= nested - finished
+            owned |= nested - {item[0] for item in decided}
     except (ValueError, OSError, KeyError, TypeError) as error:
         for name in state["checks"]:
             print(f"CI-HOSTED-SKIP {name}: {error}", flush=True)
@@ -1899,8 +1900,15 @@ def retry_hosted(github, directory, identity):
     if run["conclusion"] == "success":
         return False, "refused: hosted run passed; nothing to retry"
     checks = json.loads((directory / "acceptance/receipt.json").read_text())["checks"]
-    failed = sorted(job["name"] for job in github.pages(f"actions/runs/{run['id']}/attempts/{attempt}/jobs", "jobs")
-                    if job.get("conclusion") in ("failure", "cancelled", "timed_out") and job.get("name") in state["checks"]
+    jobs = [job for job in github.pages(f"actions/runs/{run['id']}/attempts/{attempt}/jobs", "jobs")
+            if job.get("conclusion") in ("failure", "cancelled", "timed_out")]
+    # GitHub would rerun a failed nested copy on any runner CPU, and a rerun attempt never
+    # reschedules: such checks fall back to local runs instead.
+    copies = sorted({hosted_job_check(job)[0] for job in jobs if hosted_job_check(job)[1] is not None})
+    if copies:
+        return False, ("refused: nested check copies failed (" + ",".join(copies) + "); they fall back to "
+                       "local runs, use retry CHECK")
+    failed = sorted(job["name"] for job in jobs if job.get("name") in state["checks"]
                     and job["name"] in checks and a.transfer_target_open(job["name"], checks[job["name"]]))
     if not failed:
         return False, "refused: no failed hosted job of a check still open here; use retry CHECK"

@@ -3900,6 +3900,9 @@ class HostedInventory(unittest.TestCase):
             previous = current - added
             source.write_text(f"CI_HOSTED_CHECKS = frozenset({previous!r})\nraise AssertionError('candidate executed')\n")
             self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(previous))
+            # An older candidate's pinned list never sends checks it lacks, nested or not.
+            self.assertFalse({"profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client",
+                              *m.CI_HOSTED_NESTED} & set(m.hosted_checks(frozen, "0.0.0", inventory)))
             # A runnable command outside the controller's reviewed set stays local.
             with patch.object(m, "CI_HOSTED_CHECKS", current - {"profile:github"}):
                 self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(previous - {"profile:github"}))

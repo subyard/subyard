@@ -538,11 +538,11 @@ CI_HOSTED_POLICIES = frozenset({
     # Hosted VM jobs explicitly select the VM tier.
     "db009feebe6cca65e065ad05f8c1f7a7deeeca56",
     # Nested checks run in Intel-only copies; the reschedule job dispatches the next run.
-    "5328a9894a43b868514fbfd972aeb9af992bb23f",
+    "f7f01b7da3478cabd211ea7459ae206d609267b2",
 })
 # release-vm.yml blobs that accept the nested and attempt inputs.
 CI_HOSTED_NESTED_POLICIES = frozenset({
-    "5328a9894a43b868514fbfd972aeb9af992bb23f",
+    "f7f01b7da3478cabd211ea7459ae206d609267b2",
 })
 
 

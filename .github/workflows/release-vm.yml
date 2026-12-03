@@ -41,10 +41,12 @@ permissions:
   contents: read
   actions: read
 env:
-  # Intel's share of hosted runners varies from about one in four to one in twenty. With three
-  # copies a check misses Intel in one run with probability (19/20)^3 = 0.86 at worst, so 45 runs
-  # leave it unrun with probability 0.86^45 < 0.1%. A run whose copies all land on AMD ends within
-  # minutes, so the chain stays inside the six-hour acceptance wait. Unrun checks fall back to local runs.
+  # Intel's share of hosted runners varies from about one in four to one in twenty. The first run
+  # has one copy per check and each retry three, so at one in twenty a check misses Intel in the
+  # first run with probability 0.95 and in a retry with (19/20)^3 = 0.86, leaving it unrun after 45
+  # runs with probability about 0.1%. A retry whose copies all land on AMD ends within minutes, but
+  # a retry also waits for the copies that did reach Intel, so a chain can outlast the six-hour
+  # acceptance wait; acceptance then keeps its checks pending. Unrun checks fall back to local runs.
   NESTED_ATTEMPTS: 45
 jobs:
   check:
@@ -124,8 +126,9 @@ jobs:
 
   # Hosted runners are Azure Hyper-V VMs on Intel or AMD CPUs, and the label cannot choose one. On
   # AMD, and on the Intel Xeon Platinum 8573C, a VM inside the leased VM cannot run these checks;
-  # see the nested job in periodic-e2e.yml. Each check runs in three copies; a copy on such a CPU
-  # skips the check and the reschedule job runs it again on new runners until one is Intel.
+  # see the nested job in periodic-e2e.yml. Like Periodic E2E, the first run has one copy of each
+  # check and each retry three; a copy on such a CPU skips the check and the reschedule job runs
+  # it again on new runners until one is Intel.
   nested:
     name: "${{ matrix.check }} #${{ matrix.copy }}"
     if: ${{ inputs.nested != '[]' }}
@@ -133,11 +136,12 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      # With the check job's 12, leaves room in the account-wide 20-job pool for ordinary CI.
+      # The chain runs one retry at a time, at most beside the main run's check jobs (also during a
+      # retry-hosted attempt): 12 + 4 jobs leave room in the account-wide 20-job pool for ordinary CI.
       max-parallel: 4
       matrix:
         check: ${{ fromJSON(inputs.nested) }}
-        copy: [1, 2, 3]
+        copy: ${{ fromJSON(inputs.attempt > 0 && '[1, 2, 3]' || '[1]') }}
     steps:
       - name: Require a runner CPU on which nested VMs work for these checks
         id: cpu

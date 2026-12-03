@@ -3646,6 +3646,41 @@ class HostedChecks(unittest.TestCase):
                 self.assertEqual(dispatch.call_args.args[2], inputs)
                 (self.directory / "ci-hosted.json").unlink()
 
+    def test_nested_copy_counts_only_after_its_run_attempt_completed(self):
+        retries = self.nested_chain(1)
+        # Copy 1 passed on Intel while copy 2 still runs there and may yet fail.
+        self.land_on_intel(retries[0], {1: "success"})
+        retries[0].update(status="in_progress", conclusion=None)
+        self.chain_jobs[(501, 1)][1] = self.copy_job(5012, 2, conclusion=None, status="in_progress")
+        with redirect_stdout(io.StringIO()) as report:
+            self.assertEqual(m.collect_ci(self.github, self.directory, self.identity), {"profile:sample"})
+        self.assertIn("CI-HOSTED-SKIP profile:sample: job missing", report.getvalue())
+        self.assertEqual(m.a.load_bound(self.output)[1]["checks"]["profile:sample"], {"status": "pending"})
+        metadata = {"run_id": 501, "run_attempt": 1, "job_id": 5011, "policy": self.policy,
+                    "head_sha": self.identity["commit"], "candidate_sha256": m.identity_hash(self.identity)}
+        with self.assertRaisesRegex(ValueError, "has not finished"):
+            m.hosted_run_job(self.github, self.identity, "profile:sample", metadata)
+        # Once the attempt completed with both copies passing, the first copy counts.
+        retries[0].update(status="completed", conclusion="success")
+        self.chain_jobs[(501, 1)][1] = self.copy_job(5012, 2)
+        result, _ = self.collect()
+        self.assertEqual(result["ci_hosted"]["job_id"], 5011)
+
+    def test_main_run_with_running_checks_keeps_a_finished_chain_alive(self):
+        # The retry finished without dispatching another, while ordinary checks of the main run still run.
+        self.nested_chain(1, dispatched=False)
+        self.run.update(status="in_progress", conclusion=None)
+        self.assertTrue(m.chain_alive(self.github, *m.discover_chain(self.github, "hosted-request")))
+        self.run.update(status="completed", conclusion="success")
+        self.assertFalse(m.chain_alive(self.github, *m.discover_chain(self.github, "hosted-request")))
+
+    def test_retry_hosted_leaves_failed_nested_copies_to_the_local_fallback(self):
+        self.nested_chain(0)
+        self.run.update(conclusion="failure")
+        self.attempt_jobs[1][0] = self.copy_job(4561, 1, conclusion="failure")
+        self.assertEqual(m.retry_hosted(self.github, self.directory, self.identity),
+                         (False, "refused: nested check copies failed (profile:sample); they fall back to local runs, use retry CHECK"))
+        self.assertEqual(self.reruns, [])
 
 unittest.main()
 PY
