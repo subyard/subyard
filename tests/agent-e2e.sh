@@ -5671,7 +5671,7 @@ for smoke_rollback_scenario in success \
   fi
 done
 
-# Switching fixture operators must isolate identity and the private working directory.
+# Switching fixture operators must isolate identity, config and the working directory.
 (
   . "$ROOT/dev/e2e/lib-power-upgrade-contracts.sh"
   OPERATOR='fixture-operator'
@@ -5682,15 +5682,17 @@ done
     [ "$1" = -n ] && [ "$2" = /usr/sbin/runuser ] \
       && [ "$3" = -u ] && [ "$4" = "$OPERATOR" ] && [ "$5" = -- ] || return 1
     shift 5
-    SUDO_USER=caller SUDO_UID=1000 SUDO_GID=1000 SUDO_COMMAND=runuser "$@"
+    SUDO_USER=caller SUDO_UID=1000 SUDO_GID=1000 SUDO_COMMAND=runuser \
+      XDG_CONFIG_HOME=/caller/config SUBYARD_CONFIG_HOME=/caller/custom-config "$@"
   }
   operator_env bash -eu -c '
     [ "$USER" = fixture-operator ] && [ "$LOGNAME" = "$USER" ]
     [ -z "${SUDO_USER+x}${SUDO_UID+x}${SUDO_GID+x}${SUDO_COMMAND+x}" ]
     [ "$XDG_RUNTIME_DIR" = /run/user/2000 ]
+    [ "$SUBYARD_CONFIG_HOME" = "$HOME/.config/subyard" ]
     [ "$PWD" = "$HOME" ]
   '
-) || fail 'fixture operator inherited the caller sudo identity or working directory'
+) || fail 'fixture operator inherited the caller identity, config or working directory'
 
 upgrade_dispatcher="$(awk '
   /^case "\$MODE" in$/ { block = ""; capture = 1 }
