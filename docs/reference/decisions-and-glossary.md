@@ -370,8 +370,10 @@ process and connection loss, `/tmp` reset and persistent-data retention. `--yes`
 same list and answers the one prompt; stopped yards are not booted by update. That consent is
 the operator's decision to interrupt connected sessions: the stop guard still fences and reports
 them but does not refuse. The one exception is a profile service recreation whose runtime has live
-work: the plan lists it, and the engine asks a separate question with default no; `--yes` answers
-it yes, while no, EOF or a non-terminal keep that runtime and let the rest of the update continue.
+work when it is stopped: the stage asks a separate question with default no; `--yes` answers it yes,
+while no, EOF or a non-terminal keep that runtime and let the rest of the update continue. Under a
+0.34.0 controller, which sends no `--yes` signal, the engine asks on a terminal and otherwise answers
+yes, since that controller needs `--yes` for a non-interactive update.
 The update prompt keeps the action's default,
 because a superseded controller validates a release plan's recovery class against its own registry.
 A profile runtime's stated restart consequence follows the same rule. For a stopped pending yard, run

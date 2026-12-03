@@ -4,10 +4,11 @@
 
 ### Profile services
 
-- A release update that recreates a profile service runtime with live work, such as test-VM
-  leases or SSH connections, lists that work in the plan and asks a separate question with
+- When a release update recreates a profile service runtime that has live work at that moment,
+  such as test-VM leases or SSH connections, it lists the work and asks a separate question with
   default no. `--yes` answers it yes. A no keeps the previous runtime with its warning and the
-  rest of the update continues.
+  rest of the update continues. The update from 0.34.0 asks on a terminal even with `--yes`, and
+  without a terminal it proceeds, as that release's `--yes` already agreed.
 - Yards see service recreations, their reason, result and their own interrupted or kept leases
   in `facts.py host-errors` (`services`). The snapshot schema is now 2; older guest helpers
   report it as unknown until the guest helper refresh.
