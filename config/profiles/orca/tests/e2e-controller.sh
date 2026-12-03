@@ -119,6 +119,7 @@ python3 -B - "$ROOT/config/profiles/orca/tests/e2e/codex-permissions.py" <<'PYTE
 import http.server
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import threading
@@ -127,6 +128,31 @@ import urllib.request
 spec = importlib.util.spec_from_file_location('provider_fixture', sys.argv[1])
 helper = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helper)
+app = helper.App.__new__(helper.App)
+child = """
+import os
+import sys
+sys.stdin.readline()
+os.close(1)
+sys.stderr.write('discarded-prefix' + 'x' * 1800 + 'child diagnostic\\n')
+sys.exit(23)
+"""
+try:
+    app.__init__([sys.executable, '-c', child], os.environ, '/tmp')
+except RuntimeError as error:
+    message = str(error)
+    assert 'exit status 23' in message, message
+    assert message.endswith('child diagnostic\n'), message
+    assert 'discarded-prefix' not in message, message
+else:
+    raise AssertionError('Codex unexpectedly answered initialize')
+finally:
+    app.process.wait(timeout=5)
+    app.process.stdin.close()
+    app.process.stdout.close()
+    app.stderr.close()
+print('ok: Codex EOF reports the exit status and stderr tail')
+
 provider = http.server.ThreadingHTTPServer(('127.0.0.1', 0), helper.Provider)
 provider.workspace, provider.failure = Path('/tmp'), None
 thread = threading.Thread(target=provider.serve_forever, daemon=True)

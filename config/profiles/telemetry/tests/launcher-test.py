@@ -2,6 +2,7 @@
 import concurrent.futures
 import contextlib
 import fcntl
+import io
 import json
 import os
 import sqlite3
@@ -635,6 +636,19 @@ raise SystemExit(23)
         self.assertEqual(env['OTEL_RESOURCE_ATTRIBUTES'], 'team=local,subyard.agent_run.id=run')
         self.assertEqual(env['OTEL_EXPORTER_OTLP_HEADERS'], 'x-subyard-agent-run-id=run')
         self.assertEqual(env['OTEL_EXPORTER_OTLP_LOGS_HEADERS'], 'Authorization=Bearer private-fixture,x-subyard-agent-run-id=run')
+
+    def test_required_run_refusal_reports_registration_failure(self):
+        with tempfile.TemporaryDirectory() as name:
+            data_dir = Path(name)/'private-fixture-path'
+            args = types.SimpleNamespace(command=['private-fixture-command'], data_dir=str(data_dir),
+                agent='other', agent_version='fixture', scope_mode='require',
+                task_id=None, project_id=None, worktree_id=None, yard_id=None, host_id=None)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), patch.object(launcher, 'gated_child') as child:
+                self.assertEqual(launcher.launch(args), 2)
+            child.assert_not_called()
+            self.assertIn('reason=run_registration', stderr.getvalue())
+            self.assertNotIn('private-fixture', stderr.getvalue())
 
     def test_unregistered_run_exports_without_run_context(self):
         # The receiver answers 503 to exports naming an unregistered run.

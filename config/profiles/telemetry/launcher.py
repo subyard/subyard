@@ -522,6 +522,7 @@ def launch(args):
         'environment': {name: value for name, value in os.environ.items() if len(value) <= 4096},
         'command_line': command})
     if not registered and args.scope_mode == 'require':
+        print('Managed telemetry registration failed; native command was not started; reason=run_registration', file=sys.stderr)
         return 2
     tracked = registered and admit_manifest(data_dir, run, reserve=True)
     if not tracked:
