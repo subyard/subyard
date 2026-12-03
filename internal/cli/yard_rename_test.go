@@ -282,3 +282,22 @@ func TestYardRenameKeepsTestVMClientYardsRenamable(t *testing.T) {
 		t.Fatalf("backend yard rename = %+v", refused)
 	}
 }
+
+func TestYardRenameMovesTheSSHClientSnippet(t *testing.T) {
+	fixture, incus, _ := yardRenameFixture(t)
+	fixture.Write(filepath.Join(fixture.Home, ".ssh", "subyard-vpn.config"), "Host yard-vpn\n    Port 2224\n")
+	fixture.Write(filepath.Join(fixture.Home, ".ssh", "config"), "Include subyard-vpn.config\nHost other\n")
+	check := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--check")
+	if check.Code != 0 || !strings.Contains(check.Stdout, "move the SSH client snippet ~/.ssh/subyard-vpn.config") {
+		t.Fatalf("check = %+v", check)
+	}
+	if run := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes"); run.Code != 0 {
+		t.Fatalf("rename = %+v", run)
+	}
+	if content, err := os.ReadFile(filepath.Join(fixture.Home, ".ssh", "config")); err != nil || string(content) != "Include subyard-work.config\nHost other\n" {
+		t.Fatalf("SSH config = %q, %v", content, err)
+	}
+	if content, err := os.ReadFile(filepath.Join(fixture.Home, ".ssh", "subyard-work.config")); err != nil || !strings.Contains(string(content), "Host yard-vpn\n") {
+		t.Fatalf("snippet = %q, %v", content, err)
+	}
+}

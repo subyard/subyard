@@ -163,7 +163,7 @@ func (cli *CLI) yardRenameFacts(ctx context.Context, home, data, operatorHome, y
 	if err != nil {
 		return yardrename.Facts{}, loaded, err
 	}
-	facts := yardrename.Facts{ConfigHome: home, DataHome: data, Old: yard, New: target, MintID: mintID,
+	facts := yardrename.Facts{ConfigHome: home, DataHome: data, OperatorHome: operatorHome, Old: yard, New: target, MintID: mintID,
 		Environment: loaded.Environment, Project: loaded.Context.IncusProject, Instance: loaded.Context.YardInstanceName}
 	cli.observeYardRenameOwners(ctx, loaded, home, data, target, &facts)
 	// Git-managed settings move with a separate local source commit; planning

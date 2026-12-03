@@ -57,11 +57,13 @@ func JournalPath(configHome string) string {
 // holds the independent refusals it determined itself, in stable order.
 type Facts struct {
 	ConfigHome, DataHome string
-	Old, New             string
-	Environment          map[string]string
-	Project, Instance    string
-	InstanceFound        bool
-	InstanceMarker       string
+	// OperatorHome holds the yard's SSH client snippet and its Include.
+	OperatorHome      string
+	Old, New          string
+	Environment       map[string]string
+	Project, Instance string
+	InstanceFound     bool
+	InstanceMarker    string
 	// Profiles have owner services with per-yard state under the old name.
 	Profiles []string
 	// Credentials are exclusive credentials assigned to the old yard.
@@ -78,9 +80,13 @@ type Facts struct {
 
 // Plan is the exact rename and, once applied, its journal.
 type Plan struct {
-	SchemaVersion      int      `json:"schemaVersion"`
-	ConfigHome         string   `json:"configHome"`
-	DataHome           string   `json:"dataHome"`
+	SchemaVersion int    `json:"schemaVersion"`
+	ConfigHome    string `json:"configHome"`
+	DataHome      string `json:"dataHome"`
+	OperatorHome  string `json:"operatorHome,omitempty"`
+	// SSHSnippet moves ~/.ssh/subyard-OLD.config and its Include to the new
+	// name; the Host block keeps its pinned alias.
+	SSHSnippet         bool     `json:"sshSnippet,omitempty"`
 	Old                string   `json:"old"`
 	New                string   `json:"new"`
 	ID                 string   `json:"id"`
@@ -123,6 +129,10 @@ func (plan Plan) Consequences() []string {
 	if plan.Markers {
 		result = append(result, fmt.Sprintf("relabel the Incus ownership markers of %s/%s", plan.Project, plan.Instance))
 	}
+	if plan.SSHSnippet {
+		result = append(result, fmt.Sprintf("move the SSH client snippet ~/.ssh/%s and its Include to ~/.ssh/%s; the SSH host alias stays",
+			domain.YardSSHSnippetName(plan.Old), domain.YardSSHSnippetName(plan.New)))
+	}
 	result = append(result,
 		"lock the SSH-agent grant of the yard; unlock it again under the new name",
 		"keep the running yard, its projects and running project environments; they keep the old SUBYARD_YARD_NAME until they restart",
@@ -150,8 +160,8 @@ func Prepare(facts Facts) (Plan, error) {
 		}
 		return err == nil
 	}
-	if !filepath.IsAbs(home) || !filepath.IsAbs(facts.DataHome) {
-		return Plan{}, errors.New("yard rename requires absolute configuration and data roots")
+	if !filepath.IsAbs(home) || !filepath.IsAbs(facts.DataHome) || !filepath.IsAbs(facts.OperatorHome) {
+		return Plan{}, errors.New("yard rename requires absolute configuration, data and operator roots")
 	}
 	// New name.
 	if err := config.ValidateNewYardName(facts.New); err != nil {
@@ -231,6 +241,7 @@ func Prepare(facts Facts) (Plan, error) {
 			filepath.Join(home, "activation-pending", "v1", facts.New),
 			filepath.Join(home, "ownership", "legacy-continuations", facts.New+".json"),
 			config.AppliedIdentityHintPath(home, facts.New),
+			domain.NameArtifacts(facts.OperatorHome, facts.DataHome, facts.New).SSHSnippet,
 		} {
 			if exists(path) {
 				refuse("yard name %s is already used by %s", facts.New, path)
@@ -246,7 +257,7 @@ func Prepare(facts Facts) (Plan, error) {
 	if err := domain.CollectRefusals(refusals...); err != nil {
 		return Plan{}, err
 	}
-	plan := Plan{SchemaVersion: journalSchema, ConfigHome: home, DataHome: facts.DataHome, Old: facts.Old, New: facts.New,
+	plan := Plan{SchemaVersion: journalSchema, ConfigHome: home, DataHome: facts.DataHome, OperatorHome: facts.OperatorHome, Old: facts.Old, New: facts.New,
 		Project: facts.Project, Instance: facts.Instance, Markers: facts.InstanceFound}
 	before, err := readOptional(registration)
 	if err != nil {
@@ -304,7 +315,10 @@ func Prepare(facts Facts) (Plan, error) {
 	if plan.IdentityAfter, err = next.Encode(); err != nil {
 		return Plan{}, err
 	}
-	for _, path := range []string{config.AppliedIdentityHintPath(home, facts.Old), filepath.Join(facts.DataHome, "space-"+facts.Old+".cache")} {
+	artifacts := domain.NameArtifacts(facts.OperatorHome, facts.DataHome, facts.Old)
+	plan.SSHSnippet = exists(artifacts.SSHSnippet)
+	// The space cache is derived and rebuilt under the new name.
+	for _, path := range append([]string{config.AppliedIdentityHintPath(home, facts.Old)}, artifacts.SpaceCache...) {
 		if exists(path) {
 			plan.Removals = append(plan.Removals, path)
 		}
@@ -505,6 +519,11 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 			return fmt.Errorf("relabel Incus markers: %w", err)
 		}
 	}
+	if plan.SSHSnippet {
+		if err := engine.moveSSHSnippet(plan); err != nil {
+			return fmt.Errorf("move the SSH client snippet: %w", err)
+		}
+	}
 	if err := engine.hit("endpoints"); err != nil {
 		return err
 	}
@@ -534,6 +553,70 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 		}
 	}
 	return locked(plan.ConfigHome, func() error { return engine.finish(plan) })
+}
+
+// moveSSHSnippet renames the yard's snippet file and rewrites its Include
+// line in place; each step accepts its before or after state.
+func (engine Engine) moveSSHSnippet(plan Plan) error {
+	oldPath := domain.NameArtifacts(plan.OperatorHome, plan.DataHome, plan.Old).SSHSnippet
+	newPath := domain.NameArtifacts(plan.OperatorHome, plan.DataHome, plan.New).SSHSnippet
+	_, oldErr := os.Lstat(oldPath)
+	_, newErr := os.Lstat(newPath)
+	switch {
+	case oldErr == nil && errors.Is(newErr, os.ErrNotExist):
+		if err := engine.hit("ssh-snippet"); err != nil {
+			return err
+		}
+		if err := unix.Renameat2(unix.AT_FDCWD, oldPath, unix.AT_FDCWD, newPath, unix.RENAME_NOREPLACE); err != nil {
+			return err
+		}
+		if err := syncDirectory(filepath.Dir(newPath)); err != nil {
+			return err
+		}
+	case errors.Is(oldErr, os.ErrNotExist) && newErr == nil:
+	default:
+		return fmt.Errorf("%s and %s are both present or both absent; keep the journal and restore one of them", oldPath, newPath)
+	}
+	configPath := filepath.Join(plan.OperatorHome, ".ssh", "config")
+	info, err := os.Lstat(configPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", configPath)
+	}
+	content, err := os.ReadFile(configPath)
+	if err != nil {
+		return err
+	}
+	oldLine, newLine := "Include "+domain.YardSSHSnippetName(plan.Old), "Include "+domain.YardSSHSnippetName(plan.New)
+	lines := strings.SplitAfter(string(content), "\n")
+	changed, present := false, false
+	for _, line := range lines {
+		present = present || strings.TrimRight(line, "\n") == newLine
+	}
+	var rewritten []string
+	for _, line := range lines {
+		if strings.TrimRight(line, "\n") != oldLine {
+			rewritten = append(rewritten, line)
+			continue
+		}
+		changed = true
+		if !present {
+			rewritten = append(rewritten, strings.Replace(line, oldLine, newLine, 1))
+			present = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if err := engine.hit("ssh-include"); err != nil {
+		return err
+	}
+	return safefs.WriteFile(configPath, []byte(strings.Join(rewritten, "")), safefs.Options{Mode: info.Mode().Perm(), ExactMode: true})
 }
 
 func (engine Engine) finish(plan Plan) error {
@@ -674,6 +757,9 @@ func validatePlan(plan Plan) error {
 		!domain.SafeName(plan.Old) || !domain.SafeName(plan.New) || plan.Old == plan.New || plan.Old == "default" || plan.New == "default" ||
 		!config.LooksLikeYardID(plan.ID) || len(plan.RegistrationAfter) == 0 && len(plan.RegistrationBefore) != 0 || len(plan.IdentityAfter) == 0 {
 		return errors.New("invalid yard rename plan")
+	}
+	if plan.SSHSnippet && !filepath.IsAbs(plan.OperatorHome) {
+		return errors.New("invalid yard rename operator root")
 	}
 	if plan.Markers && (!domain.SafeName(plan.Project) && plan.Project != "default" || plan.Instance == "") {
 		return errors.New("invalid yard rename native target")

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
@@ -23,11 +24,7 @@ func Classify(operatorHome, dataHome, yardName string) string {
 	if !ok {
 		return Drift
 	}
-	suffix := ""
-	if yardName != "" && yardName != "default" {
-		suffix = "-" + yardName
-	}
-	snippet := filepath.Join(operatorHome, ".ssh", "subyard"+suffix+".config")
+	snippet := domain.NameArtifacts(operatorHome, dataHome, yardName).SSHSnippet
 	configured, ok := snippetIdentity(snippet)
 	if !ok {
 		return Drift

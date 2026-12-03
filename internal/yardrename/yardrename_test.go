@@ -15,9 +15,9 @@ import (
 )
 
 type fixture struct {
-	home, data string
-	markers    map[string]string
-	locked     bool
+	home, data, operator string
+	markers              map[string]string
+	locked               bool
 	// services names the yard each profile service runs under; "" is removed.
 	services    map[string]string
 	credentials map[string]string
@@ -26,7 +26,7 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	root := testkit.TempDir(t)
-	f := &fixture{home: filepath.Join(root, "config"), data: filepath.Join(root, "data"), markers: map[string]string{"subyard-vpn/yard-vpn": "vpn"},
+	f := &fixture{home: filepath.Join(root, "config"), data: filepath.Join(root, "data"), operator: filepath.Join(root, "operator"), markers: map[string]string{"subyard-vpn/yard-vpn": "vpn"},
 		services: map[string]string{"github": "vpn"}, credentials: map[string]string{"cred-1": "vpn"}}
 	for _, directory := range []string{filepath.Join(f.home, "yards", "vpn", "projects"), f.data} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
@@ -36,6 +36,13 @@ func newFixture(t *testing.T) *fixture {
 	testkit.WriteFile(t, filepath.Join(f.home, "yards", "vpn", "config.env"), []byte("SSH_PORT=2223\nHOST_BASE=/srv/custom\n"), 0o600)
 	testkit.WriteFile(t, filepath.Join(f.home, "yards", "vpn", "projects", "state"), []byte("kept\n"), 0o600)
 	testkit.WriteFile(t, filepath.Join(f.data, "space-vpn.cache"), []byte("1\n"), 0o600)
+	testkit.WriteFile(t, filepath.Join(f.data, "space-vpn.cache.lock"), nil, 0o600)
+	// The operator's SSH client includes the yard snippet among its own lines.
+	if err := os.MkdirAll(filepath.Join(f.operator, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(f.operator, ".ssh", "subyard-vpn.config"), []byte("Host yard-vpn\n    Port 2223\n"), 0o600)
+	testkit.WriteFile(t, filepath.Join(f.operator, ".ssh", "config"), []byte("Include subyard.config\nInclude subyard-vpn.config\nHost other\n"), 0o600)
 	// A fixed identity keeps every sweep run comparable; .sync is the owner's
 	// existing configuration metadata directory.
 	testkit.WriteFile(t, config.YardIdentityPath(f.home, "vpn"), []byte(`{"schema":1,"id":"0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"}`+"\n"), 0o600)
@@ -46,7 +53,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func (f *fixture) facts(renamed string) Facts {
-	return Facts{ConfigHome: f.home, DataHome: f.data, Old: "vpn", New: renamed,
+	return Facts{ConfigHome: f.home, DataHome: f.data, OperatorHome: f.operator, Old: "vpn", New: renamed,
 		Environment: map[string]string{
 			"INCUS_PROJECT": "subyard-vpn", "YARD_INSTANCE_NAME": "yard-vpn", "SRV_VOLUME": "yard-srv-vpn",
 			"HOST_BASE": "/srv/custom", "RESTRICTED_DISK_PATHS": "/srv/subyard-vpn", "SSH_HOST": "yard-vpn",
@@ -126,7 +133,14 @@ func assertRenamed(t *testing.T, f *fixture, id string) {
 	if _, err := os.Stat(filepath.Join(f.home, "yards", "work", "projects", "state")); err != nil {
 		t.Fatalf("project state did not move: %v", err)
 	}
-	for _, path := range []string{filepath.Join(f.home, "yards", "vpn"), filepath.Join(f.data, "space-vpn.cache"), JournalPath(f.home)} {
+	if snippet, err := os.ReadFile(filepath.Join(f.operator, ".ssh", "subyard-work.config")); err != nil || string(snippet) != "Host yard-vpn\n    Port 2223\n" {
+		t.Fatalf("SSH snippet = %q, %v", snippet, err)
+	}
+	if include, err := os.ReadFile(filepath.Join(f.operator, ".ssh", "config")); err != nil || string(include) != "Include subyard.config\nInclude subyard-work.config\nHost other\n" {
+		t.Fatalf("SSH config = %q, %v", include, err)
+	}
+	for _, path := range []string{filepath.Join(f.home, "yards", "vpn"), filepath.Join(f.data, "space-vpn.cache"), filepath.Join(f.data, "space-vpn.cache.lock"),
+		filepath.Join(f.operator, ".ssh", "subyard-vpn.config"), JournalPath(f.home)} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s survived: %v", path, err)
 		}
@@ -166,10 +180,10 @@ func TestRenameRefusesEveryIndependentProblemInStableOrder(t *testing.T) {
 		last = index
 	}
 	for name, facts := range map[string]Facts{
-		"default":   {ConfigHome: f.home, DataHome: f.data, Old: "default", New: "work"},
-		"unknown":   {ConfigHome: f.home, DataHome: f.data, Old: "nope", New: "work"},
-		"id name":   {ConfigHome: f.home, DataHome: f.data, Old: "vpn", New: "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"},
-		"same name": {ConfigHome: f.home, DataHome: f.data, Old: "vpn", New: "vpn"},
+		"default":   {ConfigHome: f.home, DataHome: f.data, OperatorHome: f.operator, Old: "default", New: "work"},
+		"unknown":   {ConfigHome: f.home, DataHome: f.data, OperatorHome: f.operator, Old: "nope", New: "work"},
+		"id name":   {ConfigHome: f.home, DataHome: f.data, OperatorHome: f.operator, Old: "vpn", New: "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"},
+		"same name": {ConfigHome: f.home, DataHome: f.data, OperatorHome: f.operator, Old: "vpn", New: "vpn"},
 	} {
 		if _, err := Prepare(facts); err == nil {
 			t.Errorf("%s: rename was admitted", name)
@@ -282,8 +296,8 @@ func TestRenameRecoversFromEveryInterruption(t *testing.T) {
 		},
 		// Moving yards/OLD to yards/NEW is the commit point.
 		Committed: func(p interrupt.Point) bool { return p.Ordinal > 6 },
-		MinPoints: 12,
+		MinPoints: 14,
 		Require: []string{"journal-write", "registration-write", "identity-write", "agent-lock", "profiles-remove", "commit",
-			"markers", "endpoints", "credentials", "profiles-apply", "removal", "journal-cleanup"},
+			"markers", "ssh-snippet", "ssh-include", "endpoints", "credentials", "profiles-apply", "removal", "journal-cleanup"},
 	})
 }
