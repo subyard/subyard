@@ -389,4 +389,28 @@ for scenario in state-read active export status unreachable; do
   printf 'orca-resource: %s\n' "$expected" | diff -u - "$resource_work/output"
 done
 printf 'ok: Orca verifies the runtime stopped before recovery and preserves private child output\n'
+
+# The catalog drop-in must work when install cannot reopen piped /dev/stdin.
+(
+  # shellcheck source=config/profiles/orca/tests/e2e/seeded-image.bash
+  . "$ROOT/config/profiles/orca/tests/e2e/seeded-image.bash"
+  dropin_path=/etc/systemd/system/incus.service.d/orca-fixture.conf
+  die() { printf '%s\n' "$*" >&2; exit 1; }
+  incus() { :; }
+  systemctl() { printf '42\n'; }
+  sudo() {
+    case "$*" in
+      "-n install -d -m 0755 ${dropin_path%/*}"|"-n systemctl daemon-reload") ;;
+      "-n install -m 0644 /dev/null $dropin_path") install -m 0644 /dev/null "$tmp/catalog.conf" ;;
+      "-n tee $dropin_path") tee "$tmp/catalog.conf" ;;
+      "-n systemctl restart incus.service")
+        printf '%s\n' '[Service]' 'Environment=INCUS_SKIP_INSTANCE_TYPES=true' | diff -u - "$tmp/catalog.conf"
+        [ "$(stat -c %a "$tmp/catalog.conf")" = 644 ] ;;
+      "-n cat /proc/42/environ") printf 'INCUS_SKIP_INSTANCE_TYPES=true\0' ;;
+      *) die "unexpected privileged fixture command: $*" ;;
+    esac
+  }
+  orca_disable_incus_catalog
+)
+printf 'ok: Orca writes the Incus catalog drop-in without reopening stdin\n'
 printf 'ok: complete and independent lane dispatch, argument rejection and failure propagation\n'

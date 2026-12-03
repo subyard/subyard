@@ -3,11 +3,13 @@
 orca_seeded_image=local:subyard-e2e-debian-13-minimal-container
 
 orca_disable_incus_catalog() {
-  local pid
+  local pid dropin=/etc/systemd/system/incus.service.d/orca-fixture.conf
   incus image info "$orca_seeded_image" --project default >/dev/null || die 'seeded image is unavailable'
-  sudo -n install -d -m 0755 /etc/systemd/system/incus.service.d
+  sudo -n install -d -m 0755 "${dropin%/*}"
+  # Read the pipe directly. install must be able to reopen its source path.
+  sudo -n install -m 0644 /dev/null "$dropin" || die 'cannot create the Incus catalog drop-in'
   printf '%s\n' '[Service]' 'Environment=INCUS_SKIP_INSTANCE_TYPES=true' |
-    sudo -n install -m 0644 /dev/stdin /etc/systemd/system/incus.service.d/orca-fixture.conf
+    sudo -n tee "$dropin" >/dev/null || die 'cannot write the Incus catalog drop-in'
   sudo -n systemctl daemon-reload
   sudo -n systemctl restart incus.service
   if ! incus admin waitready --timeout 120; then
