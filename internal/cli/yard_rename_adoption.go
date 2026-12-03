@@ -13,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
+	"github.com/blang/semver/v4"
 )
 
 // aliasRegistrations exposes controller alias registrations to owner yard
@@ -102,7 +103,7 @@ func (cli *CLI) refusePendingYardRenameAdoption(ctx context.Context, dataHome, h
 	} else if slices.Contains(pending, ownerinventory.YardAdoptionJournalName) {
 		refusals = append(refusals, errors.New("a yard rename adoption is pending; finish it with yard host list before update, migration or rollback"))
 	}
-	if handler == "@update" && slices.Contains(arguments, "--rollback") {
+	if handler == "@update" && (slices.Contains(arguments, "--rollback") || olderVersionSelected(arguments, Version)) {
 		refusals = append(refusals, cli.formerACLLabelRefusals(ctx))
 	}
 	if err := domain.CollectRefusals(refusals...); err != nil {
@@ -110,6 +111,23 @@ func (cli *CLI) refusePendingYardRenameAdoption(ctx context.Context, dataHome, h
 		return 1, true
 	}
 	return 0, false
+}
+
+// olderVersionSelected reports an update --version that selects a release
+// older than the running one: a downgrade like a rollback. An unparsable
+// version is not a downgrade this check can name.
+func olderVersionSelected(arguments []string, current string) bool {
+	selected := ""
+	for index, argument := range arguments {
+		if value, ok := strings.CutPrefix(argument, "--version="); ok {
+			selected = value
+		} else if argument == "--version" && index+1 < len(arguments) {
+			selected = arguments[index+1]
+		}
+	}
+	target, targetErr := semver.Parse(strings.TrimPrefix(selected, "v"))
+	running, runningErr := semver.Parse(strings.TrimPrefix(current, "v"))
+	return selected != "" && targetErr == nil && runningErr == nil && target.LT(running)
 }
 
 // formerACLLabelRefusals names each renamed yard whose isolation ACL still
@@ -130,7 +148,7 @@ func (cli *CLI) formerACLLabelRefusals(ctx context.Context) error {
 	var refusals []error
 	for _, binding := range stored.Policy.Bindings {
 		if binding.ACLLabel != "" {
-			refusals = append(refusals, fmt.Errorf("yard %s: its isolation network ACL still carries its former name %s, which an older release cannot read; run yard network reconcile, which briefly restarts yard %s and rewrites the ACL, then retry the rollback",
+			refusals = append(refusals, fmt.Errorf("yard %s: its isolation network ACL still carries its former name %s, which an older release cannot read; run yard network reconcile, which briefly restarts yard %s and rewrites the ACL, then retry the move to the older release",
 				binding.Yard.Name, binding.ACLLabel, binding.Yard.Name))
 		}
 	}

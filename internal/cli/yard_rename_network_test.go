@@ -124,6 +124,14 @@ func TestRollbackRefusesWhileARenamedYardsACLKeepsItsFormerName(t *testing.T) {
 		!strings.Contains(run.Stderr, "run yard network reconcile") {
 		t.Fatalf("rollback = %+v", run)
 	}
+	// Selecting an older release is a downgrade like a rollback.
+	previous := Version
+	Version = "0.35.0"
+	downgrade := fixture.Run(options, "update", "--version", "0.34.0", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
+	Version = previous
+	if downgrade.Code == 0 || !strings.Contains(downgrade.Stderr, "former name vpn") {
+		t.Fatalf("update --version 0.34.0 = %+v", downgrade)
+	}
 	// A forward update is not held by the label.
 	if err := os.Remove(filepath.Join(fixture.DataHome, "owner-inventory", "yard-rename-adoption.json")); err != nil {
 		t.Fatal(err)
@@ -151,4 +159,24 @@ type unreadableRenamePolicy struct{ yardnetwork.Host }
 
 func (unreadableRenamePolicy) ReadPolicy(context.Context) (yardnetwork.StoredPolicy, error) {
 	return yardnetwork.StoredPolicy{}, context.DeadlineExceeded
+}
+
+func TestOlderVersionSelectedNamesOnlyDowngrades(t *testing.T) {
+	for _, test := range []struct {
+		arguments []string
+		current   string
+		want      bool
+	}{
+		{[]string{"update", "--version", "0.34.0"}, "0.35.0", true},
+		{[]string{"update", "--version=v0.34.0", "--yes"}, "0.35.0-ci.1", true},
+		{[]string{"update", "--offline", "--version", "0.35.0"}, "0.35.0", false},
+		{[]string{"update", "--version", "0.36.0"}, "0.35.0", false},
+		{[]string{"update"}, "0.35.0", false},
+		{[]string{"update", "--version", "0.34.0"}, "0.1.0-dev", false},
+		{[]string{"update", "--version", "latest"}, "0.35.0", false},
+	} {
+		if got := olderVersionSelected(test.arguments, test.current); got != test.want {
+			t.Errorf("olderVersionSelected(%v, %s) = %v, want %v", test.arguments, test.current, got, test.want)
+		}
+	}
 }
