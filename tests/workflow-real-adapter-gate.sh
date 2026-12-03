@@ -145,6 +145,23 @@ hosted_without_reschedule_write="$(grep -v -Fx '      actions: write' "$HOSTED_W
 grep -Fq 'bash dev/ci/periodic-e2e.sh acceptance' "$HOSTED_WORKFLOW" \
   && grep -Fq 'python3 -B dev/ci/release-vm.py' "$HOSTED_WORKFLOW" \
   || fail 'hosted VM workflow must reuse pool setup and verify terminal collector selection'
+# A hosted job certifies exactly one selection: vm:p0-full leaves its catalog-required split
+# checks, which have their own hosted jobs, out of its collector invocation.
+selection_tmp="$(mktemp -d "${TMPDIR:-/tmp}/subyard-hosted-selection.XXXXXX")"
+eval "$(sed -n '/^run_collector_selection() {/,/^}$/p' "$ROOT/dev/ci/periodic-e2e.sh")"
+install -d -m 0700 "$selection_tmp/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$ARGS_SEEN"\n' > "$selection_tmp/bin/python3"
+chmod 0700 "$selection_tmp/bin/python3"
+for selection in vm:p0-full profile:github; do
+  # shellcheck disable=SC2034 # read by the evaluated run_collector_selection
+  WORKSPACE="$ROOT" DOCKER_MIRROR=m PATH="$selection_tmp/bin:$PATH" ARGS_SEEN="$selection_tmp/$selection" \
+    run_collector_selection "$selection_tmp/out" "$selection" >/dev/null 2>&1 || true
+done
+[ "$(awk 'previous == "--exclude" { print } { previous = $0 }' "$selection_tmp/vm:p0-full" | sort | xargs)" \
+  = 'vm:p0-legacy-continuation vm:p0-power-systemd' ] \
+  && ! grep -q -x -- --exclude "$selection_tmp/profile:github" \
+  || fail 'hosted vm:p0-full must exclude exactly its required split checks'
+rm -rf -- "$selection_tmp"
 # A rerun attempt of an older run is not stale: age counts from the latest attempt's start.
 STALE_WORKFLOW="$ROOT/.github/workflows/stale-runs.yml"
 grep -Fq "select(now - (.startedAt // .createdAt | fromdateiso8601) > 24 * 3600)" "$STALE_WORKFLOW" \

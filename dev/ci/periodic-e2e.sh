@@ -335,11 +335,20 @@ keep_diagnostics() {
 }
 
 run_collector_selection() {
-  local output="$1" check_id="$2" native_status=0
+  local output="$1" check_id="$2" native_status=0 required excluded=()
+  local catalog="$WORKSPACE/dev/e2e/release-vm-checks.json"
+  # A selection also runs the catalog checks it requires, such as vm:p0-full its split checks.
+  # Those have their own hosted jobs, and this job certifies exactly one selected check.
+  if [ -f "$catalog" ]; then
+    while IFS= read -r required; do
+      excluded+=(--exclude "$required")
+    done < <(jq -r --arg check "$check_id" '.checks[] | select("vm:" + .id == $check) | .requires[]? | "vm:" + .' "$catalog")
+  fi
   # Hosted jobs have their own time limits; keep the capacity bound well inside them.
   # Release acceptance on hosted runners shares their Docker Hub egress, like Periodic lanes.
   SUBYARD_E2E_CAPACITY_WAIT="${SUBYARD_E2E_CAPACITY_WAIT:-30m}" SUBYARD_E2E_DOCKER_MIRROR="$DOCKER_MIRROR" SUBYARD_E2E_CPU_FACTS=1 \
-    python3 -B "$WORKSPACE/dev/release-acceptance.py" run --output "$output" --only "$check_id" --slots slot-1 || native_status=$?
+    python3 -B "$WORKSPACE/dev/release-acceptance.py" run --output "$output" --only "$check_id" --slots slot-1 \
+    "${excluded[@]}" || native_status=$?
   printf 'Native collector aggregate exit: %s\n' "$native_status"
   # Full receipt remains incomplete; only one requested terminal selection defines this job.
   jq -es --arg check "$check_id" 'length == 1 and .[0].state == "finished"
