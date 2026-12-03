@@ -1329,12 +1329,13 @@ def verify_release_assets(github, release_id, expected):
 
 
 def discover(github, workflow, request, retry_until=None):
-    matches = [run for run in github.pages(f"actions/workflows/{workflow}/runs?event=workflow_dispatch", "workflow_runs",
-                                          **({"retry_until": retry_until} if retry_until is not None else {}))
-               if run["display_title"] == "Subyard " + request]
+    # GitHub can index new runs in the event-filtered listing much later.
+    runs = github.pages(f"actions/workflows/{workflow}/runs", "workflow_runs",
+                        **({"retry_until": retry_until} if retry_until is not None else {}))
+    matches = {run["id"]: run for run in runs if run["display_title"] == "Subyard " + request}
     if len(matches) > 1:
         raise ValueError("ambiguous dispatch identity")
-    return matches[0] if matches else None
+    return next(iter(matches.values()), None)
 
 
 def dispatch(github, workflow, inputs, state, path, asynchronous=False):
@@ -1768,6 +1769,8 @@ def retry_hosted(github, directory, identity):
     run = discover(github, "release-vm.yml", state["request"])
     if not run:
         return False, "refused: hosted run not discovered"
+    if run.get("event") != "workflow_dispatch":
+        return False, "refused: hosted run was not triggered by workflow_dispatch"
     attempt = run["run_attempt"]
     if run["status"] != "completed":
         return True, f"CI-HOSTED attempt={attempt} running"
