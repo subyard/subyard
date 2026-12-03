@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"reflect"
 	"strings"
 	"syscall"
@@ -93,6 +94,60 @@ func (f configInventoryFixture) write(payload []byte, mode os.FileMode) {
 	testkit.WriteFile(f.t, f.home+"/settings", payload, mode)
 	if err := os.Chown(f.home+"/settings", -1, os.Getuid()); err != nil {
 		f.t.Fatal(err)
+	}
+}
+
+func TestInventoryReportsIndependentUnavailableSessionTargets(t *testing.T) {
+	fixture := newConfigInventoryFixture(t)
+	account, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := fixture.home + "/blocked"
+	entries := []integrationArtifact{
+		{ID: "codex", Kind: "link", Path: fixture.home + "/codex-sessions", Target: blocked + "/codex/sessions"},
+		{ID: "opencode", Kind: "link", Path: fixture.home + "/opencode-db", Target: blocked + "/opencode/opencode.db", FileTarget: true},
+	}
+	for i := range entries {
+		entries[i].Digest = fmt.Sprintf("%x", sha256.Sum256([]byte(entries[i].Target)))
+	}
+	payload, err := json.Marshal(map[string]any{"home": fixture.home, "uid": os.Getuid(), "developer": account.Username, "entries": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An unmapped 0700 mount can be stat'ed, but lookup under it returns EACCES.
+	program := fmt.Sprintf(`
+import errno, os
+original_stat = os.stat
+def stat_session_path(path, *args, **kwargs):
+    if isinstance(path, str) and path.startswith(%q + '/'):
+        raise PermissionError(errno.EACCES, %q, path)
+    return original_stat(path, *args, **kwargs)
+os.stat = stat_session_path
+`, blocked, guestCanary) + fixture.program
+	command := exec.Command("python3", "-B", "-c", program, "apply")
+	command.Stdin = strings.NewReader(string(payload))
+	output, err := command.CombinedOutput()
+	if err == nil {
+		t.Fatal("inventory applied despite the unavailable targets")
+	}
+	if _, err := os.Stat(fixture.state); !os.IsNotExist(err) {
+		t.Fatalf("inventory mutated before returning refusals: %v", err)
+	}
+	runtime, _, _ := applyDiagnosticFixture(t, "")
+	runtime.Executor = &testkit.Incus{ExecSteps: []testkit.IncusExecStep{{
+		Result: ports.InstanceExecResult{ExitCode: 1, Stderr: output}, Err: &ports.GuestExitError{Code: 1},
+	}}}
+	_, err = runtime.integrationInventory(context.Background(), "apply", entries, "")
+	if err == nil {
+		t.Fatal("inventory did not return the guest refusals")
+	}
+	message := err.Error()
+	assertNoCanary(t, "inventory refusal", renderedErrors(err)...)
+	first := strings.Index(message, fmt.Sprintf(`at %q: permission denied traversing session target %q`, entries[0].Path, entries[0].Target))
+	second := strings.Index(message, fmt.Sprintf(`at %q: permission denied traversing session target %q`, entries[1].Path, entries[1].Target))
+	if first < 0 || second <= first {
+		t.Fatalf("expected both artifact refusals in declaration order: %s", message)
 	}
 }
 

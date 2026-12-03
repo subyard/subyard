@@ -899,9 +899,26 @@ func (runtime Runtime) integrationInventory(ctx context.Context, mode string, en
 				switch reason {
 				case "artifact evidence unavailable":
 					if knownPath {
+						message := fmt.Sprintf("integration ownership evidence in yard %s is unavailable at %q", runtime.Yard.YardName, path)
+						probePath := path
+						if detail, known := matchDeclared(conflict.Detail,
+							"session mount is not a directory", "session mount is missing",
+							"session target ancestor is not a directory", "session target parent is not writable and searchable",
+							"permission denied traversing session target", "cannot inspect session target",
+							"permission denied creating session target",
+						); known {
+							message += ": " + detail
+							for _, entry := range entries {
+								if entry.Kind == "link" && entry.Path == path && entry.Target != "" {
+									probePath = entry.Target
+									message += fmt.Sprintf(" %q", entry.Target)
+									break
+								}
+							}
+						}
 						return integrationOwnershipError{
-							message: fmt.Sprintf("integration ownership evidence in yard %s is unavailable at %q; managed artifacts were preserved", runtime.Yard.YardName, path),
-							retry:   shellquote.Command([]string{"incus", "exec", runtime.Yard.YardInstanceName, "--project", runtime.Yard.IncusProject, "--", "namei", "-l", "--", path}),
+							message: message + "; managed artifacts were preserved",
+							retry:   shellquote.Command([]string{"incus", "exec", runtime.Yard.YardInstanceName, "--project", runtime.Yard.IncusProject, "--", "namei", "-l", "--", probePath}),
 						}
 					}
 				case "owned artifact drift", "unowned selected artifact", "legacy integration artifact has no ownership evidence":
