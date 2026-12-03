@@ -38,7 +38,7 @@ sudo apt-get install -y golang-go gcc make shellcheck jq ripgrep binutils curl c
 
 Inside a yard dedicated to Subyard development, enable the `subyard-dev` profile and run `yard
 provision subyard-dev` from the owner host. The profile installs the Debian Go bootstrap,
-ShellCheck and Go build prerequisites in L1. The direct provision hook's `--rust` option
+ShellCheck, Go build prerequisites and `pipx` in L1. The direct provision hook's `--rust` option
 (and `--check --rust`) explicitly adds experimental Rust tooling. Existing distro Rust is preserved. When Rustup is
 missing, its official installer is downloaded and SHA-256 verified, then run as the developer.
 Rustup uses Cargo and Rustup

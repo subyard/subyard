@@ -188,7 +188,7 @@ if [ "$check_only" -eq 1 ]; then
   changed=0
   command -v go >/dev/null 2>&1 || changed=1
   command -v shellcheck >/dev/null 2>&1 || changed=1
-  for tool in jq rg readelf; do
+  for tool in jq rg readelf pipx; do
     command -v "$tool" >/dev/null 2>&1 || changed=1
   done
   if [ "$with_rust" = 1 ]; then
@@ -234,7 +234,7 @@ fi
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates
+apt-get install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates pipx
 
 install -d -o "$DEV_USER" -g "$DEV_GROUP" "$GOCACHE" "$GOMODCACHE" "$DEV_HOME/.config/go"
 install -d -o "$DEV_USER" -g "$DEV_GROUP" "$SUBYARD_CARGO_BUILD_ROOT" "$SUBYARD_NPM_PUBLIC_CACHE"

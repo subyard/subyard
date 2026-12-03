@@ -90,7 +90,7 @@ case "$*" in
   *) exit 94 ;;
 esac
 RUSTUP
-for tool in jq rg readelf; do
+for tool in jq rg readelf pipx; do
   printf '#!/bin/sh\nexit 0\n' > "$tmp/fake-bin/$tool"
 done
 cat > "$tmp/fake-bin/curl" <<'CURL'
@@ -181,7 +181,7 @@ env -i PATH="$PATH" XDG_CONFIG_HOME="$tmp/agent-config" bash --noprofile --norc 
   || fail "fresh isolated agent shell did not inherit absolute cache paths"
 
 grep -Fxq 'update -qq' "$SUBYARD_DEV_APT_LOG" || fail "apt metadata was not refreshed"
-grep -Fxq 'install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates' "$SUBYARD_DEV_APT_LOG" \
+grep -Fxq 'install --no-remove -y -qq golang-go shellcheck jq ripgrep binutils curl ca-certificates pipx' "$SUBYARD_DEV_APT_LOG" \
   || fail "bootstrap dependencies were not installed"
 grep -Fxq "GOCACHE=$test_cache GOMODCACHE=$test_mod_cache GOTOOLCHAIN=auto" \
   "$SUBYARD_DEV_GO_LOG" || fail "persistent Go environment was not configured"
@@ -231,6 +231,18 @@ rust_before="$(wc -l < "$SUBYARD_DEV_RUSTUP_LOG")"
 env "${common_env[@]}" SUBYARD_DEV_TEST_MISSING_TARGET=1 bash "$HOOK" >/dev/null
 env "${common_env[@]}" SUBYARD_DEV_TEST_MISSING_TARGET=1 bash "$HOOK" --check >/dev/null \
   || fail "ordinary Go readiness unexpectedly required Rust"
+# Use a closed PATH so a host copy of pipx cannot mask the missing fixture executable.
+mkdir "$tmp/check-bin"
+for tool in bash cat cmp cut dirname env getent grep id mktemp python3 rm stat; do
+  ln -s "$(command -v "$tool")" "$tmp/check-bin/$tool"
+done
+check_path="$tmp/fake-bin:$tmp/check-bin"
+env "${common_env[@]}" PATH="$check_path" bash "$HOOK" --check >/dev/null
+mv "$tmp/fake-bin/pipx" "$tmp/saved-pipx"
+status=0
+env "${common_env[@]}" PATH="$check_path" bash "$HOOK" --check >/dev/null || status=$?
+[ "$status" -eq 10 ] || fail "missing pipx returned $status, want 10"
+mv "$tmp/saved-pipx" "$tmp/fake-bin/pipx"
 [ "$(wc -l < "$SUBYARD_DEV_RUSTUP_LOG")" -eq "$rust_before" ] || fail "ordinary Go provision installed Rust"
 [ ! -e "$tmp/home/.cargo" ] && [ ! -e "$tmp/home/.rustup" ] || fail "ordinary Go provision created Rust homes"
 mv "$tmp/saved-cargo" "$tmp/home/.cargo"

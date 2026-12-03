@@ -775,6 +775,14 @@ cleanup() {
 trap cleanup EXIT
 
 artifact="codex-package-${TARGET}.tar.gz"
+# The release download can return nonstandard server errors such as 618.
+release_http_retryable() {
+  case "$1" in
+    429|[5-9][0-9][0-9]) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # Public release URLs avoid GitHub's shared anonymous REST quota. Keep the retry
 # budget local: provision hooks are delivered on stdin, without repo helpers.
 download_metadata() {
@@ -812,7 +820,8 @@ download_metadata() {
       [ "$status" = 429 ] || break
     fi
     case "$result:$status" in
-      22:429|22:5??|5:|6:|7:|16:|18:|28:|35:|52:|55:|56:|92:) ;;
+      22:*) release_http_retryable "$status" || break ;;
+      5:|6:|7:|16:|18:|28:|35:|52:|55:|56:|92:) ;;
       *) break ;;
     esac
     [ "$attempt" != 6 ] || break
@@ -864,12 +873,17 @@ EXPECTED_SHA256="$(jq -Rers --arg artifact "$artifact" '
 
 # Keep this function local: provision hooks are delivered on stdin, without repo helpers.
 download_artifact() {
-  local attempt
+  local attempt status result
   for attempt in 1 2 3 4; do
     # Allow slow links indefinitely; below 1 KiB/s for two minutes indicates a stall.
-    if curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    if status="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --connect-timeout 20 --speed-limit 1024 --speed-time 120 --continue-at - \
-      --output "$2" "$1"; then return 0; fi
+      --write-out '%{http_code}' --output "$2" "$1")"; then
+      return 0
+    else result=$?; fi
+    if [ "$result" = 22 ]; then
+      release_http_retryable "$status" || return 1
+    fi
     [ "$attempt" = 4 ] || sleep 2
   done
   return 1

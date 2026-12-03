@@ -7,6 +7,11 @@ HOOK="$ROOT/config/agents/codex/provision.sh"
 # The Git-mode cases run without sudo prompts; the default prompt mode is checked below.
 export DEV_SUDO=yes
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+fail_with_hook_output() {
+  printf 'Codex hook exited with status %s\n' "$1" >&2
+  cat -- "$2" >&2
+  fail "$3"
+}
 need() { command -v "$1" >/dev/null 2>&1 || fail "missing test dependency: $1"; }
 for command in cc jq sha256sum tar; do need "$command"; done
 [ -x "$HOOK" ] || fail "Codex provision hook is not executable"
@@ -164,6 +169,13 @@ case "$url" in
     cp -- "$CODEX_TEST_RELEASES/${url#https://github.com/openai/codex/releases/download/}" "$out"
     printf '200\n%s' "$url" ;;
   https://github.com/openai/codex/releases/download/*)
+    if [ -n "${CODEX_TEST_ASSET_STATUS:-}" ]; then
+      if [ -z "${CODEX_TEST_ASSET_ONCE:-}" ] || [ ! -e "$CODEX_TEST_ASSET_ONCE" ]; then
+        [ -z "${CODEX_TEST_ASSET_ONCE:-}" ] || : > "$CODEX_TEST_ASSET_ONCE"
+        [ -z "$write_out" ] || printf '%s' "$CODEX_TEST_ASSET_STATUS"
+        exit 22
+      fi
+    fi
     bash "$SUBYARD_TEST_ARTIFACT_CURL" \
       "$CODEX_TEST_RELEASES/${url#https://github.com/openai/codex/releases/download/}" "${args[@]}" ;;
   *) exit 90 ;;
@@ -400,10 +412,11 @@ fi
 touch "$CODEX_TEST_BWRAP_READY"
 zeros="$(printf '0%.0s' {1..64})"
 set_latest 0.149.0 "$zeros" "$sha_148_arm64"
-if run_hook amd64 "$root" >/dev/null 2>"$tmp/checksum.err"; then
-  fail "checksum mismatch unexpectedly succeeded"
-fi
-[ "$(sha256sum "$runtime" | cut -d' ' -f1)" = "$before" ] || fail "checksum failure replaced the runtime"
+hook_status=0
+run_hook amd64 "$root" >/dev/null 2>"$tmp/checksum.err" || hook_status=$?
+[ "$hook_status" -ne 0 ] || fail_with_hook_output "$hook_status" "$tmp/checksum.err" "checksum mismatch unexpectedly succeeded"
+[ "$(sha256sum "$runtime" | cut -d' ' -f1)" = "$before" ] \
+  || fail_with_hook_output "$hook_status" "$tmp/checksum.err" "checksum failure replaced the runtime"
 set_latest 9.9.9 "$sha_bad_version" "$sha_147_arm64"
 if run_hook amd64 "$root" >/dev/null 2>"$tmp/version.err"; then
   fail "staged version mismatch unexpectedly succeeded"
@@ -421,34 +434,39 @@ GREP
 chmod +x "$tmp/failing-grep/grep"
 set_latest 0.149.0 "$sha_149_amd64" "$sha_147_arm64"
 for scan in members names; do
-  if run_hook amd64 "$root" PATH="$tmp/failing-grep:$fake_bin:$original_path" \
+  hook_status=0
+  run_hook amd64 "$root" PATH="$tmp/failing-grep:$fake_bin:$original_path" \
     CODEX_TEST_REAL_GREP="$(command -v grep)" CODEX_TEST_FAILED_SCAN="$scan" \
-    >/dev/null 2>"$tmp/archive.err"; then
-    fail "accepted an archive after the $scan scan failed"
-  fi
+    >/dev/null 2>"$tmp/archive.err" || hook_status=$?
+  [ "$hook_status" -ne 0 ] \
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "accepted an archive after the $scan scan failed"
   grep -Fq 'Codex archive listing could not be scanned' "$tmp/archive.err" \
-    || fail "missing diagnostic for failed $scan scan"
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "missing diagnostic for failed $scan scan"
 done
 
 set_latest 8.8.8 "$sha_bad_archive" "$sha_147_arm64"
-if run_hook amd64 "$root" >/dev/null 2>"$tmp/archive.err"; then
-  fail "corrupt archive unexpectedly succeeded"
-fi
-[ "$(sha256sum "$runtime" | cut -d' ' -f1)" = "$before" ] || fail "archive failure replaced the runtime"
+hook_status=0
+run_hook amd64 "$root" >/dev/null 2>"$tmp/archive.err" || hook_status=$?
+[ "$hook_status" -ne 0 ] || fail_with_hook_output "$hook_status" "$tmp/archive.err" "corrupt archive unexpectedly succeeded"
+[ "$(sha256sum "$runtime" | cut -d' ' -f1)" = "$before" ] \
+  || fail_with_hook_output "$hook_status" "$tmp/archive.err" "archive failure replaced the runtime"
 for bad in "8.8.7 $sha_traversal" "8.8.6 $sha_symlink" "8.8.5 $sha_no_binary"; do
   set_latest "${bad% *}" "${bad#* }" "$sha_147_arm64"
-  if run_hook amd64 "$root" >/dev/null 2>"$tmp/archive.err"; then
-    fail "unsafe archive unexpectedly succeeded: ${bad% *}"
-  fi
+  hook_status=0
+  run_hook amd64 "$root" >/dev/null 2>"$tmp/archive.err" || hook_status=$?
+  [ "$hook_status" -ne 0 ] \
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "unsafe archive unexpectedly succeeded: ${bad% *}"
   if [ "${bad% *}" = 8.8.6 ]; then
     grep -Fq 'Codex archive has a member that is not a contained file or directory' "$tmp/archive.err" \
-      || fail "long archive was not rejected by the member check"
+      || fail_with_hook_output "$hook_status" "$tmp/archive.err" "long archive was not rejected by the member check"
   fi
-  [ "$(realpath "$link")" = "$runtime" ] || fail "unsafe archive moved the command: ${bad% *}"
-  [ ! -e "$release_root/${bad% *}" ] || fail "unsafe archive was published: ${bad% *}"
+  [ "$(realpath "$link")" = "$runtime" ] \
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "unsafe archive moved the command: ${bad% *}"
+  [ ! -e "$release_root/${bad% *}" ] \
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "unsafe archive was published: ${bad% *}"
+  [ ! -e "$root/opt/subyard/codex/outside" ] && [ ! -e "$release_root/outside" ] \
+    || fail_with_hook_output "$hook_status" "$tmp/archive.err" "an archive member escaped its stage"
 done
-[ ! -e "$root/opt/subyard/codex/outside" ] && [ ! -e "$release_root/outside" ] \
-  || fail "an archive member escaped its stage"
 set_latest 9.9.7 "$sha_bad_readiness" "$sha_147_arm64"
 if run_hook amd64 "$root" >/dev/null 2>"$tmp/readiness.err"; then
   fail "staged app-server failure unexpectedly succeeded"
@@ -484,7 +502,7 @@ for manifest in '' "$zeros  other.tar.gz" "invalid  $artifact" "sha256:$valid_su
 done
 
 # Fresh installs recover from transient failures at each metadata endpoint.
-for status in 500 503 429 redirect-reset curl-16 curl-35; do
+for status in 500 503 618 429 redirect-reset curl-16 curl-35; do
   once="$tmp/transient-$status"
   mkdir -p "$once"
   count="$(fetch_count)"
@@ -496,6 +514,31 @@ for status in 500 503 429 redirect-reset curl-16 curl-35; do
   [ "$(fetch_count)" -eq "$((count + 3 + failures * 2))" ] || fail "transient metadata failures did not recover at each endpoint"
   [ "$("$tmp/transient-install-$status/usr/local/bin/codex" --version)" = 'codex-cli 0.149.0' ] \
     || fail "transient metadata failure prevented a fresh install"
+done
+
+# Archive downloads retry transient HTTP responses and keep the existing attempt limit.
+for status in 500 618; do
+  count="$(fetch_count)"
+  : > "$CODEX_TEST_SLEEP_LOG"
+  run_hook amd64 "$tmp/asset-recovered-$status" CODEX_TEST_ASSET_STATUS="$status" \
+    CODEX_TEST_ASSET_ONCE="$tmp/asset-once-$status" >/dev/null
+  [ "$(fetch_count)" -eq "$((count + 4))" ] || fail "asset HTTP $status did not retry once"
+  [ "$(cat "$CODEX_TEST_SLEEP_LOG")" = 2 ] || fail "asset HTTP $status did not use the bounded pause"
+  [ "$("$tmp/asset-recovered-$status/usr/local/bin/codex" --version)" = 'codex-cli 0.149.0' ] \
+    || fail "asset HTTP $status prevented a fresh install"
+done
+for status in 403 404 500 618; do
+  count="$(fetch_count)"
+  : > "$CODEX_TEST_SLEEP_LOG"
+  if run_hook amd64 "$tmp/asset-unavailable-$status" CODEX_TEST_ASSET_STATUS="$status" \
+    >/dev/null 2>"$tmp/asset.err"; then fail "unavailable asset HTTP $status was accepted"; fi
+  case "$status" in
+    500|618) requests=6; pauses=$'2\n2\n2' ;;
+    *) requests=3; pauses= ;;
+  esac
+  [ "$(fetch_count)" -eq "$((count + requests))" ] || fail "wrong asset retry count for HTTP $status"
+  [ "$(cat "$CODEX_TEST_SLEEP_LOG")" = "$pauses" ] || fail "wrong asset backoff for HTTP $status"
+  grep -Fq 'release artifact download failed' "$tmp/asset.err" || fail "missing asset failure diagnostic"
 done
 
 # Retry-After seconds override a shorter backoff without consuming a futile pause.
@@ -520,10 +563,10 @@ done
 # Permanent refusals stop immediately; transient failures exhaust the bounded retry budget.
 set_latest 0.149.0 "$sha_149_amd64" "$sha_148_arm64"
 for failure in all codex-package_SHA256SUMS; do
-  for status in 403 secondary 429 plain-403 404 503 redirect-reset; do
+  for status in 403 secondary 429 plain-403 404 503 618 redirect-reset; do
     count="$(fetch_count)"
     requests=1
-    case "$status" in 429|503|redirect-reset) requests=6 ;; esac
+    case "$status" in 429|503|618|redirect-reset) requests=6 ;; esac
     [ "$failure" = all ] || requests=$((requests + 1))
     rm "$requirements"
     run_hook amd64 "$root" CODEX_TEST_METADATA_FAILURE="$failure" CODEX_TEST_METADATA_STATUS="$status" \
@@ -538,7 +581,7 @@ for failure in all codex-package_SHA256SUMS; do
       >/dev/null 2>"$tmp/unavailable.err"; then fail "fresh install accepted unavailable metadata"; fi
     [ "$(fetch_count)" -eq "$((count + requests))" ] || fail "wrong fresh metadata retry count: $failure $status"
     case "$status" in
-      429|503|redirect-reset)
+      429|503|618|redirect-reset)
         [ "$(cat "$CODEX_TEST_SLEEP_LOG")" = $'2\n4\n8\n16\n32' ] || fail 'metadata backoff did not grow within its attempt bound' ;;
       *) [ ! -s "$CODEX_TEST_SLEEP_LOG" ] || fail 'permanent metadata refusal slept before failing' ;;
     esac
@@ -548,7 +591,7 @@ for failure in all codex-package_SHA256SUMS; do
       429) grep -Fq 'GitHub rate limit' "$tmp/unavailable.err" || fail "missing rate-limit diagnostic" ;;
       plain-403|404) grep -Fq "HTTP ${status#plain-}" "$tmp/unavailable.err" || fail "missing HTTP refusal diagnostic"
         if grep -Fq 'rate limit' "$tmp/unavailable.err"; then fail "ordinary HTTP refusal labelled a rate limit"; fi ;;
-      503) grep -Fq 'HTTP 503' "$tmp/unavailable.err" || fail "missing metadata failure diagnostic" ;;
+      503|618) grep -Fq "HTTP $status" "$tmp/unavailable.err" || fail "missing metadata failure diagnostic" ;;
       redirect-reset) grep -Fq 'release metadata download failed' "$tmp/unavailable.err" || fail "missing transport failure diagnostic"
         if grep -Fq 'HTTP 302' "$tmp/unavailable.err"; then fail "transport failure reported a successful redirect status"; fi ;;
     esac
@@ -896,15 +939,24 @@ transport_link="$transport_root/usr/local/bin/codex"
 set_latest 0.148.0 "$sha_148_amd64" "$sha_148_arm64"
 for scenario in corrupt ignore-range range-refused exhausted resume; do
   : > "$SUBYARD_TEST_TRANSFER_LOG"
-  if SUBYARD_TEST_TRANSFER_SCENARIO="$scenario" run_hook amd64 "$transport_root" >"$tmp/transfer.out" 2>"$tmp/transfer.err"; then
-    [ "$scenario" = resume ] || fail "unsafe transfer accepted: $scenario"
+  hook_status=0
+  SUBYARD_TEST_TRANSFER_SCENARIO="$scenario" run_hook amd64 "$transport_root" >"$tmp/transfer.out" 2>"$tmp/transfer.err" || hook_status=$?
+  if [ "$hook_status" -eq 0 ]; then
+    [ "$scenario" = resume ] \
+      || fail_with_hook_output "$hook_status" "$tmp/transfer.err" "unsafe transfer accepted: $scenario"
     [ "$("$transport_link" --version)" = 'codex-cli 0.148.0' ] || fail 'resumed upgrade failed'
   else
-    [ "$scenario" != resume ] || fail 'stalled download did not resume'
-    [ "$("$transport_link" --version)" = 'codex-cli 0.147.0' ] || fail "failed transfer replaced runtime: $scenario"
+    [ "$scenario" != resume ] \
+      || fail_with_hook_output "$hook_status" "$tmp/transfer.err" "stalled download did not resume"
+    [ "$("$transport_link" --version)" = 'codex-cli 0.147.0' ] \
+      || fail_with_hook_output "$hook_status" "$tmp/transfer.err" "failed transfer replaced runtime: $scenario"
     case "$scenario" in
-      corrupt|ignore-range) grep -Fq 'checksum mismatch' "$tmp/transfer.err" || fail 'missing checksum diagnostic' ;;
-      *) grep -Fq 'release artifact download failed' "$tmp/transfer.err" || fail 'missing download diagnostic' ;;
+      corrupt|ignore-range)
+        grep -Fq 'checksum mismatch' "$tmp/transfer.err" \
+          || fail_with_hook_output "$hook_status" "$tmp/transfer.err" "missing checksum diagnostic" ;;
+      *)
+        grep -Fq 'release artifact download failed' "$tmp/transfer.err" \
+          || fail_with_hook_output "$hook_status" "$tmp/transfer.err" "missing download diagnostic" ;;
     esac
   fi
   expected=$'0\n64'

@@ -204,6 +204,9 @@ repair_cache_lock() {
 if [ "$check_only" -eq 1 ]; then
   root_prefix="${OPENCLAW_TEST_ROOT:-}"
   rooted() { printf '%s%s' "$root_prefix" "$1"; }
+  package_installed() {
+    [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]
+  }
   changed=0
   node="$(rooted /usr/local/bin/node)"
   corepack="$(rooted /usr/local/bin/corepack)"
@@ -222,6 +225,8 @@ if [ "$check_only" -eq 1 ]; then
     [ -x "$wrapper" ] && [ ! -L "$wrapper" ] \
       && cmp -s <(render_npm_wrapper "/usr/local/lib/node_modules/npm/bin/$entry-cli.js") "$wrapper" || changed=1
   done
+  package_installed python3-venv || changed=1
+  python3 -m ensurepip --version >/dev/null 2>&1 || changed=1
   [ -x "$python" ] && [ -x "$pip" ] || changed=1
   site_dir="$("$python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))' 2>/dev/null)" || { site_dir=; changed=1; }
   [ -f "$site_dir/subyard_cache.py" ] && [ ! -L "$site_dir/subyard_cache.py" ] \
@@ -271,7 +276,8 @@ if [ "$check_only" -eq 1 ]; then
   esac
   case " ${OPTIONAL_FEATURES:-} " in
     *" sandbox_tests "*)
-      for tool in dockerd-rootless-setuptool.sh fuse-overlayfs slirp4netns bwrap; do
+      package_installed docker-ce-rootless-extras || changed=1
+      for tool in dockerd-rootless-setuptool.sh fuse-overlayfs slirp4netns bwrap newuidmap newgidmap; do
         command -v "$tool" >/dev/null 2>&1 || changed=1
       done
       ;;
@@ -320,6 +326,8 @@ chmod 0755 "$pnpm_wrapper"
 mv -Tf "$pnpm_wrapper" /usr/local/bin/pnpm
 
 # 3. Python dev venv.
+apt-get update -qq
+apt-get install -y -qq --no-remove python3-venv
 [ -x /opt/venv/bin/python ] || python3 -m venv /opt/venv
 /opt/venv/bin/python -m pip --no-cache-dir install -q --upgrade pip setuptools wheel
 
@@ -398,7 +406,6 @@ sed -i '/^# >>> subyard-openclaw >>>$/,/^# <<< subyard-openclaw <<<$/d' /etc/env
 for feat in $OPTIONAL_FEATURES; do
   case "$feat" in
     browser_tests)
-      apt-get update -qq
       apt-get install -y -qq chromium fonts-liberation fonts-noto-color-emoji \
         libnss3 libgbm1 libxss1 libasound2t64 2>/dev/null \
         || apt-get install -y -qq chromium fonts-liberation libnss3 libgbm1
@@ -406,8 +413,7 @@ for feat in $OPTIONAL_FEATURES; do
       ;;
     sandbox_tests)
       # rootless docker — --force needed (rootful coexists); overlayfs is the native storage driver.
-      apt-get update -qq
-      apt-get install -y -qq docker-ce-rootless-extras fuse-overlayfs slirp4netns \
+      apt-get install -y -qq --no-remove docker-ce-rootless-extras fuse-overlayfs slirp4netns \
         bubblewrap dbus-user-session uidmap
       loginctl enable-linger "$DEV_USER" >/dev/null 2>&1 || true
       uid="$(id -u "$DEV_USER")"

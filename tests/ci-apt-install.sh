@@ -111,8 +111,8 @@ test ! -e "$CONF" && test ! -L "$CONF" || exit 97
     retry_conf = fixture / "apt.conf.d/99subyard-retries"
     trace = fixture / "guest-trace"
     legacy = b'Acquire::ForceIPv4 "true";\n'
-    yard = (root / "scripts/04-provision-subyard.sh").read_text()
-    yard = yard.split("cat <<'EOS'\n", 1)[1].split("\ngit lfs install", 1)[0]
+    provision = (root / "scripts/04-provision-subyard.sh").read_text()
+    yard = provision.split("cat <<'EOS'\n", 1)[1].split("\ngit lfs install", 1)[0]
     base = (root / "scripts/e2e-lab/base.sh").read_text()
     base = base.split("# The runtime executes this file", 1)[0] + "\nbase_update_distro\n"
 
@@ -130,6 +130,55 @@ test ! -e "$CONF" && test ! -L "$CONF" || exit 97
         assert not conf.exists() and not conf.is_symlink(), conf
         assert retry_conf.read_text() == 'Acquire::Retries "5";\n'
         assert retry_conf.stat().st_mode & 0o777 == 0o644, oct(retry_conf.stat().st_mode)
+        if script == yard:
+            assert trace.read_text().splitlines() == [
+                "clean", "update -qq",
+                "install -y -qq ca-certificates curl gnupg lsb-release sudo openssh-server git "
+                "git-lfs jq ripgrep rsync make build-essential zip unzip python3",
+            ]
+
+    docker = provision.split("\ndocker_install() (", 1)[1].split("\n# Groups", 1)[0]
+    docker = "docker_install() (" + docker.replace("/tmp/subyard-docker-install", str(fixture / "docker-install"))
+    stubs = r"""
+subyard_download_https_atomic() {
+    [ "$1" = https://get.docker.com ]
+    printf '%s\n' 'printf "repo %s\n" "$*" >> "$TRACE"' > "$2"
+}
+command() {
+    if [ "$*" = "-v docker" ]; then
+        declare -F docker >/dev/null
+    else
+        builtin command "$@"
+    fi
+}
+docker_config_changed=0
+docker_forwarding_converge() { printf 'existing %s\n' "$1" >> "$TRACE"; }
+dpkg-query() {
+    test "$#" -eq 3 && test "$1" = -W && test "$2" = '-f=${db:Status-Status}' || return 99
+    case "$3" in
+        docker-ce-rootless-extras) test -n "$rootless_status" && printf '%s' "$rootless_status" ;;
+        docker-model-plugin) test -n "$model_status" && printf '%s' "$model_status" ;;
+        *) return 99 ;;
+    esac
+}
+"""
+    # Keep normal recommendations (including apparmor and pigz). Exclude only absent
+    # optional packages so repairing Docker preserves previously installed packages.
+    cases = (
+        ("", "", " docker-ce-rootless-extras- docker-model-plugin-"),
+        ("config-files", "installed", " docker-ce-rootless-extras-"),
+        ("unpacked", "not-installed", " docker-model-plugin-"),
+        ("installed", "installed", ""),
+    )
+    for rootless, model, exclusions in cases:
+        trace.write_text("")
+        run_guest(stubs + f"rootless_status={rootless}\nmodel_status={model}\n" + docker)
+        expected = ("install -y -qq --no-remove docker-ce docker-ce-cli "
+                    "containerd.io docker-compose-plugin docker-buildx-plugin" + exclusions)
+        assert trace.read_text().splitlines() == ["repo --setup-repo", expected], trace.read_text()
+    trace.write_text("")
+    run_guest(stubs + "docker() { :; }\n" + docker)
+    assert trace.read_text().splitlines() == ["existing 0"]
 
     refresh = (root / "scripts/refresh-installed-guest-runtime.sh").read_text()
     refresh = refresh.split("refresh_facts begin\n", 1)[1].split("-- sh -eu -c '\n", 1)[1].split("\n'\n", 1)[0]

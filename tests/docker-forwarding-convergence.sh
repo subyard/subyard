@@ -223,8 +223,9 @@ PY
 
 # Execute the real installer branch with the shared atomic download policy.
 installer="$TMP/docker-installer.sh"
-sed -n '/^# Docker Engine /,/^# Groups /{ /^# Groups /d; p; }' \
+sed -n '/^docker_install() (/,/^fi$/p' \
   "$ROOT/scripts/04-provision-subyard.sh" > "$installer"
+[ -s "$installer" ] || { printf 'FAIL: could not extract Docker installer branch\n' >&2; exit 1; }
 cat > "$TMP/bin/curl" <<'PY'
 #!/usr/bin/python3
 import os,pathlib,stat,sys
@@ -248,11 +249,18 @@ sys.exit(code)
 PY
 cat > "$TMP/bin/sh" <<'SH'
 #!/bin/sh
-if [ "$#" -gt 0 ]; then
-  [ "$(stat -c %a "$1")" = 600 ] || exit 99
-  printf '%s\n' "$1" >> "$TEST_LOG.installer-paths"
-fi
+[ "$#" = 2 ] && [ "$2" = --setup-repo ] && [ "$(stat -c %a "$1")" = 600 ] || exit 99
+printf '%s\n' "$1" >> "$TEST_LOG.installer-paths"
 exec /bin/sh "$@"
+SH
+cat > "$TMP/bin/apt-get" <<'SH'
+#!/bin/sh
+[ "$1" = install ] && [ "$(cat "$TEST_INSTALLED")" = complete ] || exit 99
+printf '%s\n' "$*" >> "$TEST_LOG.apt"
+SH
+cat > "$TMP/bin/dpkg-query" <<'SH'
+#!/bin/sh
+exit 1
 SH
 cat > "$TMP/bin/chown" <<'SH'
 #!/bin/sh
@@ -264,13 +272,14 @@ exit 0
 SH
 cat > "$TMP/bin/timeout" <<'SH'
 #!/bin/sh
-if [ "$1" = --signal=TERM ] && [ "$2" = --kill-after=5 ] && [ "$3" = 600 ]; then
+if [ "$TEST_DOWNLOAD" = stalled ] && [ "$1" = --signal=TERM ] \
+  && [ "$2" = --kill-after=5 ] && [ "$3" = 600 ] && [ "$4" = sh ]; then
   shift 3
   exec /usr/bin/timeout --signal=TERM --kill-after=1 0.2 "$@"
 fi
 exec /usr/bin/timeout "$@"
 SH
-chmod 0755 "$TMP/bin/curl" "$TMP/bin/sh" "$TMP/bin/chown" "$TMP/bin/sleep" "$TMP/bin/timeout"
+chmod 0755 "$TMP/bin/"{curl,sh,apt-get,dpkg-query,chown,sleep,timeout}
 command() {
   if [ "$#" = 2 ] && [ "$1" = -v ] && [ "$2" = docker ]; then
     [ "$TEST_DOWNLOAD" = installed ]; return
@@ -282,7 +291,7 @@ export TEST_INSTALLED="$TMP/installer-executed" TEST_INSTALLER_CHILD="$TMP/insta
 for TEST_DOWNLOAD in dns-recovery partial-recovery dns partial installer-failure stalled installed; do
   export TEST_DOWNLOAD TEST_INSTALL_EXIT=0
   [ "$TEST_DOWNLOAD" != installer-failure ] || export TEST_INSTALL_EXIT=42
-  rm -f "$TMP/fetch-count" "$TMP/fetch-paths" "$TEST_INSTALLED" "$TEST_LOG.installer-paths"
+  rm -f "$TMP/fetch-count" "$TMP/fetch-paths" "$TEST_INSTALLED" "$TEST_LOG.installer-paths" "$TEST_LOG.apt"
   status=0
   bash -euo pipefail -c '. "$1"; docker_config_changed=0; . "$2"' \
     subyard "$ROOT/scripts/lib/download.sh" "$installer" > "$TMP/stdout" 2> "$TMP/stderr" || status=$?
@@ -292,7 +301,15 @@ for TEST_DOWNLOAD in dns-recovery partial-recovery dns partial installer-failure
     installer-failure) [ "$status" = 42 ] && [ "$(cat "$TMP/fetch-count")" = 1 ] ;;
     stalled) [ "$status" = 124 ] && [ "$(cat "$TMP/fetch-count")" = 1 ] ;;
     installed) [ "$status" = 0 ] && [ ! -e "$TMP/fetch-count" ] ;;
-  esac || { printf 'FAIL: Docker installer download outcome %s exit=%s\n' "$TEST_DOWNLOAD" "$status" >&2; exit 1; }
+  esac || {
+    printf 'FAIL: Docker installer download outcome %s exit=%s\n' "$TEST_DOWNLOAD" "$status" >&2
+    cat "$TMP/stderr" >&2
+    exit 1
+  }
+  case "$TEST_DOWNLOAD" in
+    dns-recovery|partial-recovery) [ "$(wc -l < "$TEST_LOG.apt")" = 1 ] ;;
+    *) [ ! -e "$TEST_LOG.apt" ] ;;
+  esac || { printf 'FAIL: unexpected Docker package install in %s\n' "$TEST_DOWNLOAD" >&2; exit 1; }
   case "$TEST_DOWNLOAD" in
     dns-recovery|partial-recovery|installer-failure|stalled)
       [ "$(cat "$TEST_INSTALLED")" = complete ]
