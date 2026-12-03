@@ -14,7 +14,6 @@ import selectors
 import shlex
 import shutil
 import signal
-import socket
 import stat
 import subprocess
 import sys
@@ -282,8 +281,9 @@ def publish_result(root, state, model, tokens=None, duration=None, answers=()):
               'model': model, 'duration_seconds': duration, 'tokens': tokens}
     if state.get('error'):
         result['error'] = state['error']
-    if state.get('model_fallback'):
-        result['model_fallback'] = state['model_fallback']
+    for key in ('model_fallback', 'model_discovery_cleanup'):
+        if key in state:
+            result[key] = state[key]
     write(turn / 'result.json', json.dumps(result) + '\n')
     if state['status'] == 'done':
         write(turn / 'final.md', '\n\n'.join(answers) + '\n')
@@ -294,7 +294,7 @@ def publish_result(root, state, model, tokens=None, duration=None, answers=()):
     save_state(root, state)
 
 
-def discover_codex_model(argv, cwd, env, family):
+def discover_codex_model(argv, cwd, env, family, scope):
     deadline = time.monotonic() + MODEL_LIST_TIMEOUT
     pattern = re.compile(rf'gpt-([0-9]+(?:\.[0-9]+)*)-{family}')
     buffer = bytearray()
@@ -305,18 +305,29 @@ def discover_codex_model(argv, cwd, env, family):
             raise TimeoutError
         return seconds
 
+    def ready(stream, events):
+        selector.register(stream, events)
+        try:
+            if not selector.select(remaining()):
+                raise TimeoutError
+            remaining()
+        finally:
+            selector.unregister(stream)
+
     def send(message):
-        frame = (json.dumps(message) + '\n').encode()
-        connection.settimeout(remaining())
-        connection.sendall(frame)
+        frame = memoryview((json.dumps(message) + '\n').encode())
+        while frame:
+            ready(child.stdin, selectors.EVENT_WRITE)
+            frame = frame[os.write(child.stdin.fileno(), frame):]
 
     def request(request_id, method, params):
         send({'id': request_id, 'method': method, 'params': params})
         while True:
-            connection.settimeout(remaining())
+            remaining()
             end = buffer.find(b'\n')
             if end < 0:
-                chunk = connection.recv(65536)
+                ready(child.stdout, selectors.EVENT_READ)
+                chunk = os.read(child.stdout.fileno(), 65536)
                 remaining()
                 if not chunk or len(buffer) + len(chunk) > MAX_FRAME_SIZE:
                     raise ValueError('incomplete or oversized Codex discovery response')
@@ -333,13 +344,12 @@ def discover_codex_model(argv, cwd, env, family):
             raise ValueError('invalid Codex discovery response')
 
     try:
-        # A socket pair exposes the app-server stdio stream with bounded reads and writes.
-        connection, server = socket.socketpair()
-        with connection, server:
-            child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=server, stdout=server,
-                                     start_new_session=True)
-            server.close()
-            try:
+        child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 bufsize=0, start_new_session=True)
+        try:
+            with child.stdin, child.stdout, selectors.DefaultSelector() as selector:
+                os.set_blocking(child.stdin.fileno(), False)
+                os.set_blocking(child.stdout.fileno(), False)
                 request(1, 'initialize', CODEX_CLIENT)
                 send({'method': 'initialized'})
                 request_id, params = 2, {}
@@ -363,16 +373,34 @@ def discover_codex_model(argv, cwd, env, family):
                         raise ValueError('invalid Codex discovery cursor')
                     request_id += 1
                     params = {'cursor': cursor}
-            finally:
-                # The session leader may already have exited while helpers still run.
-                with suppress(ProcessLookupError):
-                    os.killpg(child.pid, signal.SIGKILL)
-                with suppress(subprocess.TimeoutExpired):
+        finally:
+            if scope:
+                cleanup_deadline = time.monotonic() + 2
+                stopped = scope_inactive(scope, terminate=True, deadline=cleanup_deadline)
+                try:
                     child.wait(timeout=0.25)
+                except subprocess.TimeoutExpired:
+                    # Fence a launcher that had not registered its scope when stop ran.
+                    kill_discovery_group(child)
+                    stopped = scope_inactive(scope, terminate=True, deadline=cleanup_deadline)
+                if not stopped:
+                    raise BridgeError('Codex model discovery scope cleanup could not be verified.')
+            else:
+                kill_discovery_group(child)
     except TimeoutError:
         return None, 'timeout'
+    except BridgeError:
+        raise
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return None, 'error'
+
+
+def kill_discovery_group(child):
+    # The leader may already have exited while helpers still run.
+    with suppress(ProcessLookupError):
+        os.killpg(child.pid, signal.SIGKILL)
+    with suppress(subprocess.TimeoutExpired):
+        child.wait(timeout=0.25)
 
 
 class Codex:
@@ -710,8 +738,12 @@ class Worker:
         signal.signal(signal.SIGINT, lambda *_: setattr(self, 'interrupted', True))
         if (isinstance(self.adapter, Codex) and self.config.get('role') and not self.model
                 and not self.state.get('session_id')):
+            scope, discovery_argv = discovery_command(self.state['scope'], argv)
+            if scope is None:
+                self.state['model_discovery_cleanup'] = 'process_group'
+                self.save()
             self.model, fallback = discover_codex_model(
-                argv, self.config['cwd'], env, CODEX_FAMILIES[self.config['role']])
+                discovery_argv, self.config['cwd'], env, CODEX_FAMILIES[self.config['role']], scope)
             if fallback:
                 self.state['model_fallback'] = fallback
                 self.save()
@@ -822,10 +854,35 @@ def scope_stopped(root, state, *, terminate=False, deadline=None):
     scope = state.get('scope')
     if not scope or scope != 'subyard-bridge-' + turn_dir(root, state).name + '.scope':
         return False
+    return scope_inactive(scope, terminate=terminate, deadline=deadline)
+
+
+def discovery_command(worker_scope, argv):
+    runner = shutil.which('systemd-run')
+    if runner:
+        try:
+            probe = scope_command('show', '--property=ActiveState', worker_scope, timeout=0.5)
+            if probe.returncode == 0 and 'ActiveState=active' in probe.stdout.splitlines():
+                scope = worker_scope.removesuffix('.scope') + '-discovery.scope'
+                return scope, [runner, '--user', '--scope', '--quiet', '--expand-environment=no',
+                               '--unit=' + scope, '--property=BindsTo=' + worker_scope,
+                               '--property=After=' + worker_scope, '--property=TimeoutStopSec=1s', '--', *argv]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return None, argv
+
+
+def scope_inactive(scope, *, terminate=False, deadline=None):
+    def remaining_time():
+        return 10 if deadline is None else min(10, deadline - time.monotonic())
+
     try:
         if terminate:
-            scope_command('stop', scope)
-        remaining = 10 if deadline is None else min(10, deadline - time.monotonic())
+            remaining = remaining_time()
+            if remaining <= 0:
+                return False
+            scope_command('stop', scope, timeout=remaining)
+        remaining = remaining_time()
         if remaining <= 0:
             return False
         result = scope_command('show', '--property=LoadState,ActiveState,ControlGroup', scope, timeout=remaining)

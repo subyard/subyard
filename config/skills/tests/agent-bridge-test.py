@@ -83,6 +83,8 @@ try:
 except FileNotFoundError:
     pid = None
 if 'show' in args:
+    if '--property=ActiveState' in args and (scopes / 'discovery-offline').exists():
+        sys.exit(1)
     slow_probe = scopes / 'slow-probe'
     if slow_probe.exists():
         with slow_probe.open('a') as log:
@@ -117,7 +119,7 @@ import json
 import os
 from pathlib import Path
 import select
-import socket
+import signal
 import stat
 import subprocess
 import sys
@@ -128,6 +130,10 @@ session = 'fixture-session'
 resumed = any(arg == '--resume=' + session for arg in sys.argv)
 scenario = ''
 model_list_mode = os.environ.get('BRIDGE_TEST_MODEL_LIST')
+if model_list_mode == 'descendant':
+    pid_file = Path(os.environ['BRIDGE_TEST_MODEL_LIST_PID'])
+    if pid_file.exists():
+        assert not (Path('/proc') / pid_file.read_text()).exists(), 'discovery helper survived worker startup'
 if marker := os.environ.get('BRIDGE_TEST_NOT_READING'):
     assert select.select([sys.stdin], [], [], 5)[0], 'assignment never reached stdin'
     Path(marker).write_text(str(os.getpid()))
@@ -262,13 +268,24 @@ for line in sys.stdin:
         if method == 'initialize':
             emit({'id': message['id'], 'result': {}})
         elif method == 'model/list':
+            assert stat.S_ISFIFO(os.fstat(0).st_mode) and stat.S_ISFIFO(os.fstat(1).st_mode)
             assert model_list_mode != 'forbidden', 'explicit model must skip discovery'
             if model_list_mode == 'error':
                 emit({'id': message['id'], 'error': {'code': -32601, 'message': 'Method not found'}})
             elif model_list_mode in ('block', 'descendant'):
                 pid = os.getpid()
                 if model_list_mode == 'descendant':
-                    pid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']).pid
+                    helper = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                                              start_new_session=True)
+                    pid = helper.pid
+                    assert os.getsid(pid) == pid
+                    assert '-discovery.scope' in (Path('/proc') / str(pid) / 'cgroup').read_text()
+
+                    def reap_helper(*_):
+                        helper.wait(timeout=0.5)
+                        sys.exit(0)
+
+                    signal.signal(signal.SIGTERM, reap_helper)
                 Path(os.environ['BRIDGE_TEST_MODEL_LIST_PID']).write_text(str(pid))
                 time.sleep(60)
             elif model_list_mode == 'malformed':
@@ -283,11 +300,7 @@ for line in sys.stdin:
                     first_page = time.monotonic()
                     cursor = 'next'
                     if model_list_mode == 'disconnect':
-                        if stat.S_ISSOCK(os.fstat(0).st_mode):
-                            with socket.socket(fileno=os.dup(0)) as connection:
-                                connection.shutdown(socket.SHUT_RD)
-                        else:
-                            os.close(0)
+                        os.close(0)
                 if model_list_mode == 'empty':
                     models, cursor = [], None
                 emit({'id': message['id'], 'result': {
@@ -295,18 +308,6 @@ for line in sys.stdin:
                 if model_list_mode == 'disconnect':
                     time.sleep(60)
         elif method in ('thread/start', 'thread/resume'):
-            if model_list_mode == 'descendant':
-                pid = Path(os.environ['BRIDGE_TEST_MODEL_LIST_PID']).read_text()
-                proc_stat = Path('/proc') / pid / 'stat'
-                deadline = time.monotonic() + 0.5
-                while True:
-                    try:
-                        if proc_stat.read_text().rsplit(') ', 1)[1].split()[0] == 'Z':
-                            break
-                    except FileNotFoundError:
-                        break
-                    assert time.monotonic() < deadline, 'discovery helper survived until thread startup'
-                    time.sleep(0.01)
             resumed = method == 'thread/resume'
             if resumed:
                 assert message['params']['threadId'] == session
@@ -994,7 +995,16 @@ runpy.run_path(bridge, run_name='__main__')
         self.assert_codex_discovery_fallback('disconnect', 'error')
 
     def test_codex_discovery_terminates_the_blocked_servers_helper(self):
+        self.use_real_manager()
         self.assert_codex_discovery_fallback('descendant', 'timeout')
+
+    def test_codex_discovery_records_process_group_cleanup_without_a_scope(self):
+        (self.scopes / 'discovery-offline').touch()
+        root = self.start('codex', 'complete', '--role', 'developer', preset=True)
+        self.done(root)
+        self.assertEqual(self.result(root)['model'], 'gpt-6.10-sol')
+        self.assertEqual(self.state(root)['model_discovery_cleanup'], 'process_group')
+        self.assertEqual(self.result(root)['model_discovery_cleanup'], 'process_group')
 
     def test_explicit_codex_model_skips_discovery(self):
         root = self.start('codex', 'complete', '--role', 'observer', '--model', 'override',
