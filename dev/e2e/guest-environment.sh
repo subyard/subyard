@@ -85,7 +85,7 @@ read_facts >/dev/null
 read_host_errors() {
   guest runuser -u dev -- env -i HOME=/home/dev PATH=/usr/bin:/bin sh -c 'cd "$1"; python3 "$2" host-errors' _ "$app" "$reader"
 }
-read_host_errors | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["schema"] == 1 and v["yard"] == sys.argv[1]' "$name"
+read_host_errors | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["schema"] == 2 and v["yard"] == sys.argv[1]' "$name"
 config="$SUBYARD_CONFIG_HOME/yards/$name/config.env"
 cp "$config" "$state/config.env"
 sed -i 's/^SSH_PORT=.*/SSH_PORT=host-errors-sentinel/' "$config"

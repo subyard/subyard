@@ -12,7 +12,7 @@ import tempfile
 ROOT = Path('/')
 TRUSTED_OWNER = (0, 0)
 FACTS = ROOT / 'etc/subyard/guest-runtime.json'
-# The owner's value-free failure snapshot for this yard (host-errors).
+# The owner's value-free snapshot of failures and service actions for this yard (host-errors).
 HOST_ERRORS = ROOT / 'etc/subyard/host-errors.json'
 MACHINE = ROOT / 'etc/machine-id'
 # check-only result: the saved helper refresh is valid, but selection awaits init.
@@ -163,7 +163,7 @@ TOKEN = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}')
 TIME = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z')
 GENERATED = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{9}Z')
 HOST_ERRORS_LIMIT = 32768 + 128
-SECTIONS = ('rpc', 'updates', 'setup')
+SECTIONS = ('rpc', 'updates', 'setup', 'services')
 
 
 def entries(value, fields, limit):
@@ -188,6 +188,8 @@ def entries(value, fields, limit):
                 raise ValueError('invalid host errors')
             if kind == 'refusals':
                 entries(item, {'source': 'token', 'code': 'token', 'names': 'names'}, 8)
+            if kind == 'live':
+                entries(item, {'kind': 'token', 'id': 'token', 'state': 'token'}, 64)
             if kind == 'names' and (not isinstance(item, list) or len(item) > 16 or
                                     any(not isinstance(x, str) or not TOKEN.fullmatch(x) for x in item)):
                 raise ValueError('invalid host errors')
@@ -197,7 +199,7 @@ def host_errors(value, stored=True, machine=MACHINE):
     keys = {'schema', 'yard', 'generated_at', 'omitted', 'unavailable', *SECTIONS}
     if not isinstance(value, dict) or set(value) != (keys | {'machine_id'} if stored else keys):
         raise ValueError('unsupported host errors schema')
-    if type(value['schema']) is not int or value['schema'] != 1:
+    if type(value['schema']) is not int or value['schema'] != 2:
         raise ValueError('unsupported host errors schema')
     if stored and value['machine_id'] != identity(machine):
         raise ValueError('host errors belong to another guest')
@@ -209,6 +211,9 @@ def host_errors(value, stored=True, machine=MACHINE):
                                'status': 'token', 'code': 'optional', 'source': 'optional', 'target': 'optional'}, 10)
     entries(value['setup'], {'attempt': 'token', 'at': 'time', 'phase': 'token', 'status': 'token', 'code': 'optional',
                              'refusals': 'refusals', 'omitted_refusals': 'number', 'incomplete': 'flag'}, 10)
+    entries(value['services'], {'at': 'time', 'service': 'token', 'service_yard': 'token', 'action': 'token',
+                                'reason': 'token', 'status': 'token', 'code': 'optional', 'target': 'optional',
+                                'live_work': 'live', 'other_live_work': 'number'}, 10)
     entries([value['omitted']], {name: 'number' for name in SECTIONS}, 1)
     unavailable = value['unavailable']
     if (not isinstance(unavailable, list) or any(x not in SECTIONS for x in unavailable) or

@@ -139,3 +139,41 @@ func TestSnapshotFitDropsOldestEntries(t *testing.T) {
 		t.Fatalf("payload=%d omitted=%d", len(payload), snapshot.Omitted.Setup)
 	}
 }
+
+// A service event shows this yard's live work items and counts the others,
+// so one yard never sees another yard's leases.
+func TestSnapshotShowsServiceEventsWithOnlyThisYardsLiveWork(t *testing.T) {
+	home := testkit.TempDir(t)
+	at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	history := audit.ServiceHistory{Home: home, Now: func() time.Time { return at }}
+	if err := history.Record(audit.ServiceEvent{
+		OperationID: "op-" + secret, Service: "test-vms", Yard: "broker", Action: "recreate", Reason: "release-update",
+		Status: "success", TargetRelease: "0.35.0",
+		LiveWork: []audit.ServiceLiveWork{
+			{Kind: "lease", ID: "slot-001", State: "held", Yard: "work"},
+			{Kind: "lease", ID: "slot-002", State: "provisioning", Yard: "neighbour"},
+			{Kind: "ssh-connections", ID: "2", State: "established"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := Build(home, "work", at.Add(time.Minute))
+	payload, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leaked := range []string{secret, "neighbour", "slot-002", "event-"} {
+		if strings.Contains(string(payload), leaked) {
+			t.Fatalf("snapshot leaks %q: %s", leaked, payload)
+		}
+	}
+	want := ServiceEntry{At: "2026-12-03T10:00:00Z", Service: "test-vms", ServiceYard: "broker", Action: "recreate",
+		Reason: "release-update", Status: "success", Target: "0.35.0", OtherLiveWork: 2,
+		LiveWork: []LiveEntry{{Kind: "lease", ID: "slot-001", State: "held"}}}
+	if len(snapshot.Services) != 1 || fmt.Sprint(snapshot.Services[0]) != fmt.Sprint(want) || snapshot.Schema != 2 {
+		t.Fatalf("services=%#v", snapshot.Services)
+	}
+	if other := Build(home, "neighbour", at); len(other.Services[0].LiveWork) != 1 || other.Services[0].LiveWork[0].ID != "slot-002" {
+		t.Fatalf("neighbour services=%#v", other.Services)
+	}
+}

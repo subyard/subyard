@@ -8,6 +8,9 @@
   leases or SSH connections, lists that work in the plan and asks a separate question with
   default no. `--yes` answers it yes. A no keeps the previous runtime with its warning and the
   rest of the update continues.
+- Yards see service recreations, their reason, result and their own interrupted or kept leases
+  in `facts.py host-errors` (`services`). The snapshot schema is now 2; older guest helpers
+  report it as unknown until the guest helper refresh.
 
 ## 0.34.0
 

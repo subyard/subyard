@@ -1617,8 +1617,9 @@ The owner publishes a value-free snapshot of these histories into each running y
 after `init`, `start`, `update` and `migrate` (update and migrate refresh every local yard)
 and from an RPC session after failures and executed operations, at most once a minute and
 once at the session's end. A yard's snapshot holds its own RPC and setup records, RPC records
-without a yard (owner-services sessions, and records logged before yards were recorded) and every
-update attempt: method and error code from the RPC vocabulary
+without a yard (owner-services sessions, and records logged before yards were recorded), every
+update attempt and every service history event, whose live work shows only this yard's items and
+counts the others: method and error code from the RPC vocabulary
 (otherwise `unknown`), phases, statuses, codes, release versions, refusal codes and names,
 with consecutive identical RPC failures collapsed into a count. It never holds error text,
 request or operation IDs, values or paths. Each section keeps the newest 10 entries and

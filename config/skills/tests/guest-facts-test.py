@@ -165,7 +165,7 @@ class Facts(unittest.TestCase):
         with self.assertRaises(ValueError): self.check(pending)
 
     def host_snapshot(self, generated='2026-11-28T10:00:00.000000000Z', **changes):
-        value = dict(schema=1, yard='default', generated_at=generated,
+        value = dict(schema=2, yard='default', generated_at=generated,
                      rpc=[dict(at='2026-11-28T09:00:00Z', last='2026-11-28T09:00:05Z', count=2,
                                method='operation.plan', code='plan_failed')],
                      updates=[dict(attempt='attempt-0011223344556677', at='2026-11-28T08:00:00Z', direction='activate',
@@ -174,7 +174,11 @@ class Facts(unittest.TestCase):
                                  status='failure', code='preparation_failed', omitted_refusals=0, incomplete=True,
                                  refusals=[dict(source='config', code='profile-requires-host-access',
                                                 names=['ALLOWS_HOST_ACCESS'])])],
-                     omitted=dict(rpc=0, updates=0, setup=0), unavailable=[])
+                     services=[dict(at='2026-11-28T06:00:00Z', service='test-vms', service_yard='test-yard',
+                                    action='recreate', reason='release-update', status='success', code='',
+                                    target='0.35.0', other_live_work=1,
+                                    live_work=[dict(kind='lease', id='slot-001', state='held')])],
+                     omitted=dict(rpc=0, updates=0, setup=0, services=0), unavailable=[])
         value.update(changes)
         return value
 
@@ -189,6 +193,7 @@ class Facts(unittest.TestCase):
         stored = self.read_host()
         self.assertEqual(stored['machine_id'], 'a'*32)
         self.assertEqual(stored['setup'][0]['refusals'][0]['names'], ['ALLOWS_HOST_ACCESS'])
+        self.assertEqual(stored['services'][0]['live_work'], [dict(kind='lease', id='slot-001', state='held')])
         self.assertEqual((self.root/'host-errors.json').stat().st_mode & 0o777, 0o644)
         # A whole snapshot replaces the previous one, even after an owner clock step back.
         self.put(self.host_snapshot('2026-11-28T09:59:59.000000000Z', rpc=[]))
@@ -202,6 +207,8 @@ class Facts(unittest.TestCase):
         rpc = self.host_snapshot()['rpc'][0]
         setup = self.host_snapshot()['setup'][0]
         refusal = setup['refusals'][0]
+        service = self.host_snapshot()['services'][0]
+        live = service['live_work'][0]
         for value in (
                 self.host_snapshot(rpc=[dict(rpc, code='plan failed: token=x')]),
                 self.host_snapshot(rpc=[dict(rpc, method='/home/owner')]),
@@ -213,6 +220,13 @@ class Facts(unittest.TestCase):
                 self.host_snapshot(setup=[dict(setup, refusals=[dict(refusal, names=['A=1'])])]),
                 self.host_snapshot(setup=[dict(setup, refusals=[refusal]*9)]),
                 self.host_snapshot(setup=[dict(setup, incomplete='yes')]),
+                self.host_snapshot(schema=1),
+                self.host_snapshot(services=[dict(service, live_work=[dict(live, yard='other')])]),
+                self.host_snapshot(services=[dict(service, live_work=[dict(live, id='slot 1 by client')])]),
+                self.host_snapshot(services=[dict(service, live_work=[live]*65)]),
+                self.host_snapshot(services=[dict(service, other_live_work=-1)]),
+                self.host_snapshot(services=[dict(service, status='/srv/path')]),
+                self.host_snapshot(services=[service]*11),
                 self.host_snapshot(generated_at='2026-11-28T10:00:00Z'),
                 self.host_snapshot(yard='Other Yard'),
                 self.host_snapshot(unavailable=['rpc', 'rpc']),
