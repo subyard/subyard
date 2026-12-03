@@ -75,15 +75,16 @@ The 10 checks in `CI_HOSTED_NESTED` boot a VM inside the leased VM, so they need
 the hosted Periodic E2E `NESTED` and `SPLIT` checks, `vm:p0-full` included. They go in the `nested`
 input, which `prepare` sends only when the candidate's `release-vm.yml` blob is in
 `CI_HOSTED_NESTED_POLICIES`; with an older blob they stay local. Like the
-[Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each runs as three jobs
-`CHECK #1` to `CHECK #3`; a copy on AMD or on the Xeon Platinum 8573C skips the check and leaves no
+[Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each runs as job `CHECK #1` in
+the first run and as `CHECK #1` to `CHECK #3` in each retry; a copy on AMD or on the Xeon Platinum 8573C skips the check and leaves no
 evidence. The `reschedule` job of a run's first attempt dispatches the checks whose copies all
 skipped as `Subyard REQUEST nested attempt N` on the same ref, up to 45 runs, after it verified that
 the ref's head is still the candidate commit. A rerun attempt (`retry-hosted` or Re-run) never
 reschedules. `accept` finds that chain by run title and waits until it is finished: no run is
-incomplete and no dispatch of the last run is younger than ten minutes without its run. A check counts the
-lowest passing copy of the newest attempt that ran it on Intel, once; a copy that ran there and
-failed fails that attempt, and publication refuses a copy whose sibling failed so. A nested check of a
+incomplete and no dispatch of the last run is younger than ten minutes without its run. Copies count only once
+their whole run attempt completed: a check counts the lowest passing copy of the newest attempt
+that ran it on Intel, once; a copy that ran there and failed fails that attempt, and publication
+refuses a copy whose sibling failed so or has not finished. A nested check of a
 live chain stays pending, also past the wait. An exhausted, cancelled or branch-moved chain, a lost
 dispatch, two runs claiming one attempt (that attempt is refused) or an Intel failure leave the check
 to the local fallback. Rerunning `accept` after an interruption rediscovers the chain from GitHub.
@@ -100,7 +101,9 @@ is still open locally, and prints
 GitHub keeps the only state: while the run is in progress the command prints `CI-HOSTED attempt=N running`,
 so repeating it after a lost response is safe. When the outcome of its rerun request stays unknown inside a
 running `accept`, that `accept` keeps open hosted checks pending; repeat `retry-hosted` after it exits. It refuses when the run passed, when no failed job's check
-is still open (use `retry CHECK`), and once a running `accept` has started its local fallback. Evidence
+is still open (use `retry CHECK`), when a nested check copy failed (GitHub would rerun it on any CPU
+and a rerun never reschedules, so such checks fall back to local runs), and once a running `accept`
+has started its local fallback. Evidence
 artifacts are named `ci-hosted-JOB_INDEX-ATTEMPT`, and `ci-hosted-copyCOPY-JOB_INDEX-ATTEMPT` for nested
 copies (older `ci-hosted-JOB_INDEX` names still count); a job GitHub carries into a rerun keeps the evidence
 of the attempt that ran it. A later attempt's PASS does not count for a check already run locally.
