@@ -85,3 +85,33 @@ func TestInspectYardMarkersCollectsEveryRefusalAndRenameToleratesAbsence(t *test
 		t.Fatalf("invalid context preflight = %v", err)
 	}
 }
+
+func TestRelabelNetworkACLOwnerMovesOnlyTheRenamedYardsLabel(t *testing.T) {
+	fake := newNetworkIncusServer(t)
+	rules := []map[string]any{{"action": "allow", "state": "enabled"}}
+	fake.acls["subyard-yard-vpn"] = fakeACL{ETag: "acl-v1", Config: map[string]string{"user.subyard.managed": "true", "user.subyard.yard": "vpn"}, Egress: rules}
+	fake.acls["subyard-yard-lab"] = fakeACL{ETag: "acl-v1", Config: map[string]string{"user.subyard.managed": "true", "user.subyard.yard": "other"}}
+	client := New(fake.socket, "projects")
+	ctx := context.Background()
+	if err := client.InspectNetworkACLOwner(ctx, "subyard-yard-vpn", "vpn", "work"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := client.RelabelNetworkACLOwner(ctx, "subyard-yard-vpn", "vpn", "work"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acl := fake.acls["subyard-yard-vpn"]
+	if acl.Config["user.subyard.yard"] != "work" || acl.Config["user.subyard.managed"] != "true" || len(acl.Egress) != 1 || acl.ETag != "acl-v2" || fake.aclIfMatch != "acl-v1" {
+		t.Fatalf("relabeled ACL = %+v (If-Match %q)", acl, fake.aclIfMatch)
+	}
+	if err := client.InspectNetworkACLOwner(ctx, "subyard-yard-lab", "lab", "work"); err == nil || !strings.Contains(err.Error(), "user.subyard.yard") {
+		t.Fatalf("foreign ACL preflight = %v", err)
+	}
+	if err := client.RelabelNetworkACLOwner(ctx, "subyard-yard-lab", "lab", "work"); err == nil || fake.acls["subyard-yard-lab"].Config["user.subyard.yard"] != "other" {
+		t.Fatalf("foreign ACL relabel = %v", err)
+	}
+	if err := client.RelabelNetworkACLOwner(ctx, "subyard-yard-gone", "gone", "work"); err != nil {
+		t.Fatalf("absent ACL = %v", err)
+	}
+}

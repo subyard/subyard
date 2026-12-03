@@ -21,13 +21,15 @@ type fixture struct {
 	// services names the yard each profile service runs under; "" is removed.
 	services    map[string]string
 	credentials map[string]string
+	// network names the yard the host network policy links.
+	network string
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	root := testkit.TempDir(t)
 	f := &fixture{home: filepath.Join(root, "config"), data: filepath.Join(root, "data"), operator: filepath.Join(root, "operator"), markers: map[string]string{"subyard-vpn/yard-vpn": "vpn"},
-		services: map[string]string{"github": "vpn"}, credentials: map[string]string{"cred-1": "vpn"}}
+		services: map[string]string{"github": "vpn"}, credentials: map[string]string{"cred-1": "vpn"}, network: "vpn"}
 	for _, directory := range []string{filepath.Join(f.home, "yards", "vpn", "projects"), f.data} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			t.Fatal(err)
@@ -59,7 +61,7 @@ func (f *fixture) facts(renamed string) Facts {
 			"HOST_BASE": "/srv/custom", "RESTRICTED_DISK_PATHS": "/srv/subyard-vpn", "SSH_HOST": "yard-vpn",
 		},
 		Project: "subyard-vpn", Instance: "yard-vpn", InstanceFound: true, InstanceMarker: f.markers["subyard-vpn/yard-vpn"],
-		Profiles: []string{"github"}, Credentials: []string{"cred-1"}}
+		Profiles: []string{"github"}, Credentials: []string{"cred-1"}, Network: true}
 }
 
 func (f *fixture) engine() Engine {
@@ -72,6 +74,16 @@ func (f *fixture) engine() Engine {
 				f.markers[key] = renamed
 			default:
 				return errors.New("foreign marker")
+			}
+			return nil
+		},
+		Network: func(_ context.Context, old, renamed string) error {
+			switch f.network {
+			case renamed:
+			case old:
+				f.network = renamed
+			default:
+				return errors.New("foreign network policy entry")
 			}
 			return nil
 		},
@@ -129,6 +141,9 @@ func assertRenamed(t *testing.T, f *fixture, id string) {
 	identity, _, err := config.ReadYardIdentity(f.home, "work")
 	if err != nil || identity == nil || identity.ID != id || strings.Join(identity.FormerNames, ",") != "vpn" {
 		t.Fatalf("identity = %+v, %v", identity, err)
+	}
+	if f.network != "work" {
+		t.Fatalf("network policy names %q", f.network)
 	}
 	if _, err := os.Stat(filepath.Join(f.home, "yards", "work", "projects", "state")); err != nil {
 		t.Fatalf("project state did not move: %v", err)
@@ -280,6 +295,7 @@ func TestRenameRecoversFromEveryInterruption(t *testing.T) {
 			tree["marker"] = s.f.markers["subyard-vpn/yard-vpn"]
 			tree["service"] = s.f.services["github"]
 			tree["credential"] = s.f.credentials["cred-1"]
+			tree["network"] = s.f.network
 			return tree
 		},
 		Completed: func(t *testing.T, s state, o interrupt.Outcome) {
@@ -302,6 +318,23 @@ func TestRenameRecoversFromEveryInterruption(t *testing.T) {
 		Committed: func(p interrupt.Point) bool { return p.Ordinal > 7 },
 		MinPoints: 15,
 		Require: []string{"journal-write", "registration-write", "identity-write", "ssh-include-add", "agent-lock", "profiles-remove", "commit",
-			"markers", "ssh-snippet", "ssh-include", "endpoints", "credentials", "profiles-apply", "removal", "journal-cleanup"},
+			"markers", "network", "ssh-snippet", "ssh-include", "endpoints", "credentials", "profiles-apply", "removal", "journal-cleanup"},
 	})
+}
+
+func TestRenameRequiresEveryHookBeforeTheJournal(t *testing.T) {
+	f := newFixture(t)
+	plan, err := Prepare(f.facts("work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Engine{LockAgent: func(context.Context) error { return nil }}.Apply(context.Background(), plan)
+	for _, want := range []string{"Incus marker writer", "network policy runtime", "profile service runtime", "credential runtime"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing hooks error %v does not name %q", err, want)
+		}
+	}
+	if _, pending, err := Pending(f.home); err != nil || pending {
+		t.Fatalf("a refused apply published the journal: %v %v", pending, err)
+	}
 }

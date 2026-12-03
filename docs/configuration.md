@@ -234,7 +234,8 @@ until you remove `identity.json` from the copy.
 anything. The yard keeps its ID, projects, running instance and its native Incus project,
 instance, `/srv` volume, host base and SSH host: the rename pins the values derived from the old
 name at yard scope. It moves `yards/OLD` to `yards/NEW`, relabels the Incus ownership markers,
-moves saved resource endpoints and locks the yard's SSH-agent grant. Running project
+moves the yard's network links and isolation binding to the new name (the enforced rules and
+open connections stay), moves saved resource endpoints and locks the yard's SSH-agent grant. Running project
 environments keep the old `SUBYARD_YARD_NAME` until they restart. Controllers follow the rename
 on their next inventory refresh; when the old name is ambiguous, or a controller alias cannot
 follow it, they keep the old routes, the refresh still succeeds and `yard check` names what
@@ -269,8 +270,9 @@ yards, credentials another host governs, per-yard profile state without an owner
 as the test-VM route a yard that runs the test-VM backend publishes under its name), pending
 developer-identity, activation or reset work, a pending release transition, configuration sync,
 HostID rename, hard cleanup or owner-inventory journal, a persist transfer of a running yard
-that `init` has not finished, Incus ownership markers of another yard, and any existing trace of
-the new name.
+that `init` has not finished, Incus ownership markers or a network ACL of another yard, a yard
+whose teardown is removing it from the network policy, and any existing trace of the new name,
+including a network link.
 It reports every refusal it finds; after these checks pass, a rename that has moved `yards/OLD`
 always finishes. The journal `.sync/yard-rename.json` blocks other mutating
 commands until the same rename command runs again: before `yards/OLD` moved it rolls back and

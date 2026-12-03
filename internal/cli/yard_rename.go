@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/adapters/networkruntime"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
@@ -19,6 +20,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/releasetransition"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/Subyard/Subyard/internal/yardrename"
 )
 
@@ -139,7 +141,25 @@ func (cli *CLI) yardRenameEngine(data, operatorHome, old string) yardrename.Engi
 	if renamer, ok := incusPort.(yardMarkerRenamer); ok {
 		engine.Markers = renamer.RenameYardMarkers
 	}
+	if service := cli.yardRenameNetwork(); service != nil {
+		engine.Network = service.RenameYard
+	}
 	return engine
+}
+
+// yardRenameNetwork is the host network policy a rename reads and moves; it
+// holds the host network lock only for its write.
+func (cli *CLI) yardRenameNetwork() *yardnetwork.Service {
+	if cli.options.NetworkPolicy != nil {
+		service := *cli.options.NetworkPolicy
+		return &service
+	}
+	incusPort, _ := cli.statusPorts()
+	host, ok := incusPort.(yardnetwork.Host)
+	if !ok {
+		return nil
+	}
+	return &yardnetwork.Service{Host: host, Lock: networkruntime.HostLock{}}
 }
 
 func (cli *CLI) loadRenamedYard(operatorHome, yard string) (config.Loaded, error) {
@@ -186,6 +206,12 @@ func (cli *CLI) yardRenameFacts(ctx context.Context, home, data, operatorHome, y
 				facts.Refusals = append(facts.Refusals, err)
 			}
 			facts.Refusals = append(facts.Refusals, cli.yardRenamePersistRefusals(ctx, loaded, incusPort)...)
+			if service := cli.yardRenameNetwork(); service != nil {
+				facts.Network, err = service.InspectRename(ctx, yard, target)
+				if err != nil {
+					facts.Refusals = append(facts.Refusals, err)
+				}
+			}
 			return facts, loaded, nil
 		}
 		instance, err := incusPort.Instance(ctx, facts.Project, facts.Instance)

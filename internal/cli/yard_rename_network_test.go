@@ -1,0 +1,73 @@
+package cli
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/Subyard/Subyard/internal/yardnetwork"
+)
+
+// renameNetworkHost stores one network policy for a yard rename.
+type renameNetworkHost struct {
+	yardnetwork.Host
+	stored yardnetwork.StoredPolicy
+	writes int
+}
+
+func (h *renameNetworkHost) ReadPolicy(context.Context) (yardnetwork.StoredPolicy, error) {
+	return h.stored, nil
+}
+
+func (h *renameNetworkHost) WritePolicy(_ context.Context, observed yardnetwork.StoredPolicy, policy yardnetwork.Policy) (yardnetwork.StoredPolicy, error) {
+	if observed.ETag != h.stored.ETag {
+		return yardnetwork.StoredPolicy{}, context.Canceled
+	}
+	h.writes++
+	h.stored = yardnetwork.StoredPolicy{Policy: policy, ETag: h.stored.ETag + "+"}
+	return h.stored, nil
+}
+
+func linkedRenamePolicy(t *testing.T, links ...yardnetwork.Link) yardnetwork.StoredPolicy {
+	t.Helper()
+	policy, err := yardnetwork.Decode(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, link := range links {
+		if err := policy.Link(link.A, link.B); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policy.Bindings = []yardnetwork.Binding{{Yard: yardnetwork.Yard{Name: "vpn", Project: "subyard-vpn", Instance: "yard-vpn", Network: "incusbr0"},
+		IPv4: "10.80.0.10", MAC: "00:16:3e:00:00:10", OriginalNIC: map[string]string{"type": "nic", "network": "incusbr0"}}}
+	return yardnetwork.StoredPolicy{Policy: policy, ETag: "one"}
+}
+
+func TestYardRenameMovesTheYardInTheNetworkPolicy(t *testing.T) {
+	fixture, incus, _ := yardRenameFixture(t)
+	host := &renameNetworkHost{stored: linkedRenamePolicy(t, yardnetwork.Link{A: "peer", B: "vpn"})}
+	options := Options{Incus: incus, Executor: incus, NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}}}
+	check := fixture.Run(options, "-Y", "vpn", "rename", "work", "--check")
+	if check.Code != 0 || !strings.Contains(check.Stdout, "move the network links and isolation binding of vpn to work") || host.writes != 0 {
+		t.Fatalf("check = %+v, writes %d", check, host.writes)
+	}
+	if run := fixture.Run(options, "-Y", "vpn", "rename", "work", "--yes"); run.Code != 0 {
+		t.Fatalf("rename = %+v", run)
+	}
+	policy := host.stored.Policy
+	if host.writes != 1 || policy.Mentions("vpn") || len(policy.Links) != 1 || policy.Links[0] != (yardnetwork.Link{A: "peer", B: "work"}) ||
+		policy.Bindings[0].Yard != (yardnetwork.Yard{Name: "work", Project: "subyard-vpn", Instance: "yard-vpn", Network: "incusbr0"}) {
+		t.Fatalf("policy after rename = %+v (writes %d)", policy, host.writes)
+	}
+}
+
+func TestYardRenameRefusesANameTheNetworkPolicyAlreadyLinks(t *testing.T) {
+	fixture, incus, _ := yardRenameFixture(t)
+	host := &renameNetworkHost{stored: linkedRenamePolicy(t, yardnetwork.Link{A: "peer", B: "vpn"}, yardnetwork.Link{A: "peer", B: "work"})}
+	options := Options{Incus: incus, Executor: incus, NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}}}
+	refused := fixture.Run(options, "-Y", "vpn", "rename", "work", "--yes")
+	if refused.Code == 0 || !strings.Contains(refused.Stderr, "the network policy already names yard work") || host.writes != 0 || len(incus.relabeled) != 0 {
+		t.Fatalf("refused = %+v, writes %d, relabeled %v", refused, host.writes, incus.relabeled)
+	}
+}

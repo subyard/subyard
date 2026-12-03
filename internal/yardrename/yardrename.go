@@ -68,6 +68,8 @@ type Facts struct {
 	Profiles []string
 	// Credentials are exclusive credentials assigned to the old yard.
 	Credentials []string
+	// Network reports that the host network policy names the old yard.
+	Network bool
 	// MintID names the ID to mint when the yard has none yet, so a plan
 	// prepared again after confirmation binds the same state.
 	MintID string
@@ -104,6 +106,9 @@ type Plan struct {
 	Removals           []string `json:"removals,omitempty"`
 	Profiles           []string `json:"profiles,omitempty"`
 	Credentials        []string `json:"credentials,omitempty"`
+	// Network moves the yard's links and binding in the host network policy
+	// and the owner label of its network ACL.
+	Network bool `json:"network,omitempty"`
 	// CreatedDirectory marks a yard registered only by the Git source: the
 	// rename creates its local yards/OLD directory before the commit point.
 	CreatedDirectory bool                         `json:"createdDirectory,omitempty"`
@@ -131,6 +136,9 @@ func (plan Plan) Consequences() []string {
 	}
 	if plan.Markers {
 		result = append(result, fmt.Sprintf("relabel the Incus ownership markers of %s/%s", plan.Project, plan.Instance))
+	}
+	if plan.Network {
+		result = append(result, fmt.Sprintf("move the network links and isolation binding of %s to %s; the enforced rules stay", plan.Old, plan.New))
 	}
 	if plan.SSHSnippet {
 		result = append(result, fmt.Sprintf("move the SSH client snippet ~/.ssh/%s and its Include to ~/.ssh/%s; the SSH host alias stays",
@@ -337,6 +345,7 @@ func Prepare(facts Facts) (Plan, error) {
 		}
 	}
 	plan.Profiles, plan.Credentials, plan.Source = slices.Clone(facts.Profiles), slices.Clone(facts.Credentials), facts.Source
+	plan.Network = facts.Network
 	slices.Sort(plan.Profiles)
 	slices.Sort(plan.Credentials)
 	return plan, nil
@@ -346,9 +355,11 @@ func Prepare(facts Facts) (Plan, error) {
 // markers; LockAgent revokes the yard's SSH-agent grant before the commit.
 // RemoveProfiles and ApplyProfiles run the profiles' owner service contract
 // (--remove, --yes) for one yard name; MoveCredentials reassigns exclusive
-// credentials. Each is idempotent, so recovery can repeat it.
+// credentials; Network moves the yard in the host network policy. Each is
+// idempotent, so recovery can repeat it.
 type Engine struct {
 	Markers         func(ctx context.Context, project, instance, old, renamed string) error
+	Network         func(ctx context.Context, old, renamed string) error
 	LockAgent       func(ctx context.Context) error
 	RemoveProfiles  func(ctx context.Context, yard string, profiles []string) error
 	ApplyProfiles   func(ctx context.Context, yard string, profiles []string) error
@@ -406,6 +417,9 @@ func (engine Engine) requires(plan Plan) error {
 	}
 	if len(plan.Profiles) != 0 && (engine.RemoveProfiles == nil || engine.ApplyProfiles == nil) {
 		missing = append(missing, errors.New("yard rename requires the profile service runtime"))
+	}
+	if plan.Network && engine.Network == nil {
+		missing = append(missing, errors.New("yard rename requires the network policy runtime"))
 	}
 	if len(plan.Credentials) != 0 && engine.MoveCredentials == nil {
 		missing = append(missing, errors.New("yard rename requires the credential runtime"))
@@ -555,6 +569,14 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 		}
 		if err := engine.Markers(ctx, plan.Project, plan.Instance, plan.Old, plan.New); err != nil {
 			return fmt.Errorf("relabel Incus markers: %w", err)
+		}
+	}
+	if plan.Network {
+		if err := engine.hit("network"); err != nil {
+			return err
+		}
+		if err := engine.Network(ctx, plan.Old, plan.New); err != nil {
+			return fmt.Errorf("move the yard in the network policy: %w", err)
 		}
 	}
 	if plan.SSHSnippet {
