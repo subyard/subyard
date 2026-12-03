@@ -369,7 +369,12 @@ An update lists each pending disk-/tmp restart before this confirmation, includi
 process and connection loss, `/tmp` reset and persistent-data retention. `--yes` prints the
 same list and answers the one prompt; stopped yards are not booted by update. That consent is
 the operator's decision to interrupt connected sessions: the stop guard still fences and reports
-them but does not refuse, and migration does not ask again. The prompt keeps the action's default,
+them but does not refuse. The one exception is a profile service recreation whose runtime has live
+work when it is stopped: the stage asks a separate question with default no; `--yes` answers it yes,
+while no, EOF or a non-terminal keep that runtime and let the rest of the update continue. Under a
+0.34.0 controller, which sends no `--yes` signal, the engine asks on a terminal and otherwise answers
+yes, since that controller needs `--yes` for a non-interactive update.
+The update prompt keeps the action's default,
 because a superseded controller validates a release plan's recovery class against its own registry.
 A profile runtime's stated restart consequence follows the same rule. For a stopped pending yard, run
 `yard -Y NAME start`, then `yard migrate` to repair deferred runtimes.
@@ -588,7 +593,11 @@ reported as zero/measured limits. Ordinary smoke requests one standard VM; pair 
 both-guest checks. See [Test VMs](../test-vms.md).
 
 Release updates recreate a registered test-VM broker whose engine changed, after proving its exact
-registration; its leases, VMs and open sessions end, as the operator consented to by updating.
+registration; its leases, VMs and open sessions end. An idle broker is recreated under the update's
+consent. Provisioning, held or draining leases and established SSH connections are live work, as
+is an unreadable list: the operator answers a separate default-no question, and a no keeps the
+previous broker for that update.
+Base images are not preserved across the recreation: they live in the deleted nested Incus project.
 Settings and other drift with an unchanged engine are repaired in place.
 Refused, unproven or failed reads never tear anything down. The pre-v0.11 test yard name
 `e2e-yard` is reserved: release activation matches it by name, skips it and warns with its

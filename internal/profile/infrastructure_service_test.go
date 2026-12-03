@@ -32,6 +32,7 @@ func TestInfrastructureServiceMetadata(t *testing.T) {
 		`{"schema_version":1,"infrastructure_service":{"id":"fixture","default_yard":"service","required_settings":{"ENABLE":"1"},"route_root":"../escape"}}`,
 		`{"schema_version":1,"infrastructure_service":{"id":"fixture","default_yard":"service","required_settings":{},"route_root":"routes"}}`,
 		`{"schema_version":1,"infrastructure_service":{"id":"fixture","default_yard":"service","required_settings":{"ENABLE":"1"},"route_root":"routes","registration_activation":"../owner"}}`,
+		`{"schema_version":1,"infrastructure_service":{"id":"fixture","default_yard":"service","required_settings":{"ENABLE":"1"},"route_root":"routes","live_work_handler":"../live-work.py"}}`,
 	} {
 		if _, err := Decode("fixture", []byte(invalid)); err == nil {
 			t.Fatalf("unsafe metadata accepted: %s", invalid)

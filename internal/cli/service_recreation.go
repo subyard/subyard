@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerservice"
@@ -180,7 +181,18 @@ type serviceRecreation struct {
 	configHome string
 	definition profile.Definition
 	runYard    func(context.Context, string, io.Writer, ...string) error
+	// target and operation scope a declined recreation to this update.
+	target    releasetransition.ReleaseID
+	operation string
+	consent   liveWorkConsent
+	// liveWork reads the runtime's live work; nil uses the profile handler.
+	liveWork func(context.Context, *serviceSelection) []audit.ServiceLiveWork
+	// kept is set once this process declined to interrupt live work.
+	kept bool
 }
+
+// errLiveWorkKept ends a recreation the operator declined before any effect.
+var errLiveWorkKept = errors.New("the operator kept its live work")
 
 // serviceRecreationPlan is empty for an unregistered runtime. A refusal keeps
 // the runtime and its previous engine.
@@ -319,6 +331,9 @@ func (recreation *serviceRecreation) assess(ctx context.Context, yard string) (s
 	if record.Owner != owner {
 		findings = append(findings, fmt.Errorf("its registration belongs to installation %s", record.Owner))
 	}
+	if recreation.declined(home, record) {
+		findings = append(findings, errors.New("the operator kept its live work during this update; yard update recreates it once that work has ended"))
+	}
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		findings = append(findings, errors.New("its yard is not a local runtime"))
 	} else {
@@ -341,6 +356,80 @@ func (recreation *serviceRecreation) consequence(plan serviceRecreationPlan) str
 	return fmt.Sprintf("recreate service %s in yard %s for the new release: its open SSH sessions are interrupted; teardown deletes its instance, Incus project and /srv volume with their VMs, leases and base images; the shared bridge, storage pool, guard binding, power reconciler and yard settings are kept and the runtime gets a new UUID", record.Service, record.Yard)
 }
 
+// liveWorkItems reads the selected runtime's live work.
+func (recreation *serviceRecreation) liveWorkItems(ctx context.Context, plan serviceRecreationPlan) []audit.ServiceLiveWork {
+	if recreation.liveWork != nil {
+		return recreation.liveWork(ctx, plan.selection)
+	}
+	return recreation.cli.observeServiceLiveWork(ctx, plan.selection)
+}
+
+// liveWorkConsequence tells a plan that live work found at the stop is asked
+// about. The work itself is read only then, so it never makes a plan stale.
+func (recreation *serviceRecreation) liveWorkConsequence(plan serviceRecreationPlan) string {
+	if recreation.liveWork == nil && plan.selection.definition.InfrastructureService.LiveWorkHandler == "" {
+		return ""
+	}
+	record := plan.selection.record
+	return fmt.Sprintf("if service %s in yard %s has live work when it is stopped, a separate question, default no, decides whether to interrupt it", record.Service, record.Yard)
+}
+
+// admitLiveWork reads the live work immediately before the stop and asks
+// about it. Idle work needs no question. It returns the items it read.
+func (recreation *serviceRecreation) admitLiveWork(ctx context.Context, plan serviceRecreationPlan) ([]audit.ServiceLiveWork, bool, error) {
+	items := recreation.liveWorkItems(ctx, plan)
+	if len(items) == 0 {
+		return items, true, nil
+	}
+	record := plan.selection.record
+	interrupt, err := recreation.consent.interrupt(ctx, describeLiveWork(record.Service, record.Yard, items))
+	return items, interrupt, err
+}
+
+// declined reports whether this update already kept the registration's
+// runtime for its live work, in this process or an earlier one.
+func (recreation *serviceRecreation) declined(home string, record ownerservice.Registration) bool {
+	if recreation.kept {
+		return true
+	}
+	if recreation.operation == "" {
+		return false
+	}
+	events, err := (audit.ServiceHistory{Home: home}).Read(audit.ServiceHistoryRetention)
+	if err != nil {
+		return false
+	}
+	for _, event := range events {
+		if event.Service == record.Service && event.Yard == record.Yard {
+			return event.Status == "declined" && event.OperationID == recreation.operation && event.TargetRelease == string(recreation.target)
+		}
+	}
+	return false
+}
+
+// record appends the recreation's outcome and the live work it ended or kept
+// to the owner's service history.
+func (recreation *serviceRecreation) record(record ownerservice.Registration, status, code string, items []audit.ServiceLiveWork) error {
+	home, _, _, err := recreation.cli.servicePaths()
+	if err != nil {
+		return err
+	}
+	operation := recreation.operation
+	if operation == "" {
+		operation = recreation.cli.ensureOperationID()
+	}
+	event := audit.ServiceEvent{
+		OperationID: operation, Service: record.Service, Yard: record.Yard,
+		Action: "recreate", Reason: "release-update", Status: status, ErrorCode: code,
+		TargetRelease: string(recreation.target), LiveWork: items,
+	}
+	history := audit.ServiceHistory{Home: home}
+	if clock := recreation.cli.options.Clock; clock != nil {
+		history.Now = clock.Now
+	}
+	return history.Record(event)
+}
+
 func (recreation *serviceRecreation) warning(yard string, refusal error) string {
 	id := recreation.definition.InfrastructureService.ID
 	pool, err := recreation.cli.serviceYardPool(id, yard)
@@ -352,26 +441,62 @@ func (recreation *serviceRecreation) warning(yard string, refusal error) string 
 
 // run rechecks the exact owner, stops the runtime with its disclosed session
 // loss, then removes and reinstalls it through the ordinary commands.
+// A declined question returns errLiveWorkKept after recording it, so this
+// update's later checks keep the runtime with its warning.
 func (recreation *serviceRecreation) run(ctx context.Context, plan serviceRecreationPlan, platform ports.ReconcileStageRunner) error {
+	var items []audit.ServiceLiveWork
+	code, err := recreation.recreate(ctx, plan, platform, &items)
+	status := "success"
+	switch {
+	case errors.Is(err, errLiveWorkKept):
+		status = "declined"
+		recreation.kept = true
+	case err != nil:
+		status = "failure"
+	}
+	if code == "" && status == "failure" {
+		// A failed question changed nothing; the stage fails for a retry.
+		return err
+	}
+	if historyErr := recreation.record(plan.selection.record, status, code, items); historyErr != nil {
+		fmt.Fprintf(recreation.cli.options.Stderr, "service history: %v\n", historyErr)
+	}
+	if status == "declined" {
+		fmt.Fprintln(recreation.cli.options.Stderr, recreation.warning(plan.selection.record.Yard, errLiveWorkKept))
+	}
+	return err
+}
+
+// recreate returns the failed step's history code with its error.
+func (recreation *serviceRecreation) recreate(ctx context.Context, plan serviceRecreationPlan, platform ports.ReconcileStageRunner, items *[]audit.ServiceLiveWork) (string, error) {
 	cli, record := recreation.cli, plan.selection.record
 	if err := cli.checkServiceSelection(ctx, plan.loaded, plan.selection); err != nil {
-		return err
+		return "owner_changed", err
 	}
 	preflight, ok := platform.(serviceRecreationPreflight)
 	if !ok {
-		return errors.New("service recreation start preflight is unavailable")
+		return "preflight_failed", errors.New("service recreation start preflight is unavailable")
 	}
 	if err := preflight.CheckServiceRecreation(ctx); err != nil {
 		fmt.Fprintf(cli.options.Stderr, "service recreation preflight: %v\n", err)
-		return serviceRecreationPrerequisiteError{yard: record.Yard, err: err}
+		return "preflight_failed", serviceRecreationPrerequisiteError{yard: record.Yard, err: err}
 	}
 	stopper, ok := platform.(serviceRuntimeStopper)
 	if !ok {
-		return errors.New("the approved service runtime stop is unavailable")
+		return "stop_failed", errors.New("the approved service runtime stop is unavailable")
+	}
+	// The live work question reads the work immediately before the stop.
+	live, interrupt, err := recreation.admitLiveWork(ctx, plan)
+	*items = live
+	if err != nil {
+		return "", err
+	}
+	if !interrupt {
+		return "", errLiveWorkKept
 	}
 	// Teardown refuses live SSH sessions; the approved plan already ends them.
 	if err := stopper.RunApprovedMigrationStop(ctx); err != nil {
-		return fmt.Errorf("stop service %s runtime in yard %s: %w", record.Service, record.Yard, err)
+		return "stop_failed", fmt.Errorf("stop service %s runtime in yard %s: %w", record.Service, record.Yard, err)
 	}
 	run := recreation.runYard
 	if run == nil {
@@ -379,7 +504,7 @@ func (recreation *serviceRecreation) run(ctx context.Context, plan serviceRecrea
 	}
 	// Ordinary teardown rechecks the captured registration and retires it.
 	if err := run(ctx, record.Yard, cli.options.Stderr, "teardown", "--yes"); err != nil {
-		return fmt.Errorf("remove service %s runtime in yard %s: %w", record.Service, record.Yard, err)
+		return "teardown_failed", fmt.Errorf("remove service %s runtime in yard %s: %w", record.Service, record.Yard, err)
 	}
 	// A same-release repair caches the removed guest's installed view; the
 	// install must read the desired settings it applies.
@@ -388,9 +513,9 @@ func (recreation *serviceRecreation) run(ctx context.Context, plan serviceRecrea
 	}
 	install := serviceInstallArguments(record.Service, record.Yard, record.Pool)
 	if err := run(ctx, record.Yard, cli.options.Stderr, append(install, "--yes")...); err != nil {
-		return serviceReinstallError{command: "yard " + strings.Join(install, " "), yard: record.Yard, err: err}
+		return "install_failed", serviceReinstallError{command: "yard " + strings.Join(install, " "), yard: record.Yard, err: err}
 	}
-	return nil
+	return "", nil
 }
 
 type serviceReinstallError struct {
@@ -421,7 +546,10 @@ func (cli *CLI) bindServiceRecreation(request releasetransition.ProcessRequest, 
 			continue
 		}
 		if definition, declared := cli.activationService(stage.ID()); declared {
-			stage.recreation = &serviceRecreation{cli: cli, configHome: request.ConfigHome, definition: definition}
+			stage.recreation = &serviceRecreation{
+				cli: cli, configHome: request.ConfigHome, definition: definition,
+				target: request.Target, operation: cli.ensureOperationID(), consent: cli.migrationLiveWorkConsent(),
+			}
 		}
 	}
 	return reconcilers

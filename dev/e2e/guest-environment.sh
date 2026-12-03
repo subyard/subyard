@@ -85,7 +85,7 @@ read_facts >/dev/null
 read_host_errors() {
   guest runuser -u dev -- env -i HOME=/home/dev PATH=/usr/bin:/bin sh -c 'cd "$1"; python3 "$2" host-errors' _ "$app" "$reader"
 }
-read_host_errors | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["schema"] == 1 and v["yard"] == sys.argv[1]' "$name"
+read_host_errors | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v["schema"] == 2 and v["yard"] == sys.argv[1]' "$name"
 config="$SUBYARD_CONFIG_HOME/yards/$name/config.env"
 cp "$config" "$state/config.env"
 sed -i 's/^SSH_PORT=.*/SSH_PORT=host-errors-sentinel/' "$config"
@@ -106,6 +106,8 @@ assert refused and refused[0]['phase'] == 'prepare' and refused[0]['status'] == 
 assert any(refusal['names'] == ['SSH_PORT'] for refusal in refused[0]['refusals']), refused[0]
 assert any(entry['status'] == 'success' for entry in value['setup']), value['setup']
 assert value['unavailable'] == [], value['unavailable']
+# No service is recreated here; the broker lanes fill this section.
+assert value['services'] == [] and value['omitted']['services'] == 0, value['services']
 PYERRORS
 guest stat -c '%a %u %g' /etc/subyard/host-errors.json | grep -Fx '644 0 0' >/dev/null
 printf 'guest environment host_errors=PASS setup_refusal=codes_and_names\n'

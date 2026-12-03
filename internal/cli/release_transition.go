@@ -33,10 +33,12 @@ import (
 const releaseTransitionRequestLimit = 1 << 20
 
 func (cli *CLI) runReleaseTransition(ctx context.Context, arguments []string) int {
-	// Released callers can still supply their old operator descriptor. Ignore
-	// its contents and prevent native child helpers from inheriting it.
+	// The controller passes its operator input with a grant; only the separate
+	// live work question of a service recreation reads it. Native child
+	// helpers never inherit it.
 	if fd, err := strconv.Atoi(os.Getenv("SUBYARD_MIGRATION_OPERATOR_INPUT_FD")); err == nil && fd >= 3 && fd <= 64 {
 		syscall.CloseOnExec(fd)
+		cli.migrationOperatorInput = fd
 	}
 	if len(arguments) != 0 {
 		cli.errorf("internal: _release-transition accepts a JSON request on stdin")
@@ -373,6 +375,9 @@ func (reconciler *activationStageReconciler) Observe(
 		if recreation.selection != nil {
 			recreate = true
 			consequences = []string{reconciler.recreation.consequence(recreation)}
+			if line := reconciler.recreation.liveWorkConsequence(recreation); line != "" {
+				consequences = append(consequences, line)
+			}
 		}
 	}
 	actual := desired
@@ -440,7 +445,10 @@ func (reconciler *activationStageReconciler) Reconcile(
 			}
 		}
 		if recreation.selection != nil {
-			if err := reconciler.recreation.run(ctx, recreation, platform); err != nil {
+			if err := reconciler.recreation.run(ctx, recreation, platform); errors.Is(err, errLiveWorkKept) {
+				// A no keeps the runtime; the rest of the update continues.
+				return nil
+			} else if err != nil {
 				return reconciler.failure("recreation", err)
 			}
 			if platform, err = reconciler.platform(ctx, applicability); err != nil {

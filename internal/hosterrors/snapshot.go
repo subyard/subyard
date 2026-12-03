@@ -1,7 +1,9 @@
-// Package hosterrors builds the value-free snapshot of owner-side failures
-// that the owner publishes into a yard for its agents: failed RPC requests,
-// release updates and setup attempts. It carries no error text, request or
-// operation IDs, values or paths, and never another yard's records.
+// Package hosterrors builds the value-free snapshot of owner-side failures and
+// owner actions that the owner publishes into a yard for its agents: failed
+// RPC requests, release updates, setup attempts and what release updates did
+// to profile services. It carries no error text, request or operation IDs,
+// values or paths, and never another yard's records: a service event shows
+// only this yard's live work items and counts the others.
 package hosterrors
 
 import (
@@ -14,7 +16,7 @@ import (
 )
 
 const (
-	Schema = 1
+	Schema = 2
 	// MaxBytes bounds the encoded snapshot; the guest reader enforces it too.
 	MaxBytes = 32 << 10
 	// SectionEntries bounds each section; omitted counts the older entries.
@@ -33,13 +35,14 @@ const (
 // Snapshot is the published document. Every key is always present, newest
 // entries first; the guest adds its machine ID when it stores the snapshot.
 type Snapshot struct {
-	Schema      int           `json:"schema"`
-	Yard        string        `json:"yard"`
-	GeneratedAt string        `json:"generated_at"`
-	RPC         []RPCEntry    `json:"rpc"`
-	Updates     []UpdateEntry `json:"updates"`
-	Setup       []SetupEntry  `json:"setup"`
-	Omitted     Omitted       `json:"omitted"`
+	Schema      int            `json:"schema"`
+	Yard        string         `json:"yard"`
+	GeneratedAt string         `json:"generated_at"`
+	RPC         []RPCEntry     `json:"rpc"`
+	Updates     []UpdateEntry  `json:"updates"`
+	Setup       []SetupEntry   `json:"setup"`
+	Services    []ServiceEntry `json:"services"`
+	Omitted     Omitted        `json:"omitted"`
 	// Unavailable names the sections whose host source could not be read.
 	Unavailable []string `json:"unavailable"`
 }
@@ -75,6 +78,30 @@ type SetupEntry struct {
 	Incomplete      bool      `json:"incomplete"`
 }
 
+// ServiceEntry is one owner action on a profile service runtime: a release
+// recreation that succeeded, failed at Code, or was declined for live work.
+type ServiceEntry struct {
+	At          string      `json:"at"`
+	Service     string      `json:"service"`
+	ServiceYard string      `json:"service_yard"`
+	Action      string      `json:"action"`
+	Reason      string      `json:"reason"`
+	Status      string      `json:"status"`
+	Code        string      `json:"code"`
+	Target      string      `json:"target"`
+	LiveWork    []LiveEntry `json:"live_work"`
+	// OtherLiveWork counts the items of other yards or of no yard.
+	OtherLiveWork int `json:"other_live_work"`
+}
+
+// LiveEntry is one of this yard's live work items that the action interrupted
+// or kept.
+type LiveEntry struct {
+	Kind  string `json:"kind"`
+	ID    string `json:"id"`
+	State string `json:"state"`
+}
+
 type Refusal struct {
 	Source string   `json:"source"`
 	Code   string   `json:"code"`
@@ -82,9 +109,10 @@ type Refusal struct {
 }
 
 type Omitted struct {
-	RPC     int `json:"rpc"`
-	Updates int `json:"updates"`
-	Setup   int `json:"setup"`
+	RPC      int `json:"rpc"`
+	Updates  int `json:"updates"`
+	Setup    int `json:"setup"`
+	Services int `json:"services"`
 }
 
 // token is the shared value rule of the guest reader; anything else becomes
@@ -114,7 +142,7 @@ func stamp(at time.Time) string { return at.UTC().Format(timeLayout) }
 func Build(home, yard string, now time.Time) Snapshot {
 	snapshot := Snapshot{
 		Schema: Schema, Yard: yard, GeneratedAt: now.UTC().Format(GeneratedLayout),
-		RPC: []RPCEntry{}, Updates: []UpdateEntry{}, Setup: []SetupEntry{}, Unavailable: []string{},
+		RPC: []RPCEntry{}, Updates: []UpdateEntry{}, Setup: []SetupEntry{}, Services: []ServiceEntry{}, Unavailable: []string{},
 	}
 	if records, err := (audit.RPCErrorLog{Home: home}).Read(rpcRecordLimit); err != nil {
 		snapshot.Unavailable = append(snapshot.Unavailable, "rpc")
@@ -139,6 +167,14 @@ func Build(home, yard string, now time.Time) Snapshot {
 			}
 		}
 		snapshot.Setup, snapshot.Omitted.Setup = newest(snapshot.Setup)
+	}
+	if events, err := (audit.ServiceHistory{Home: home}).Read(audit.ServiceHistoryRetention); err != nil {
+		snapshot.Unavailable = append(snapshot.Unavailable, "services")
+	} else {
+		for _, event := range events {
+			snapshot.Services = append(snapshot.Services, serviceEntry(event, yard))
+		}
+		snapshot.Services, snapshot.Omitted.Services = newest(snapshot.Services)
 	}
 	snapshot.fit()
 	return snapshot
@@ -213,6 +249,23 @@ func setupEntry(record audit.SetupRecord) SetupEntry {
 	return entry
 }
 
+func serviceEntry(event audit.ServiceEvent, yard string) ServiceEntry {
+	entry := ServiceEntry{
+		At: stamp(event.At), Service: safeToken(event.Service), ServiceYard: safeToken(event.Yard),
+		Action: safeToken(event.Action), Reason: safeToken(event.Reason), Status: safeToken(event.Status),
+		Code: optionalToken(event.ErrorCode), Target: optionalToken(event.TargetRelease),
+		LiveWork: []LiveEntry{}, OtherLiveWork: event.OmittedLiveWork,
+	}
+	for _, item := range event.LiveWork {
+		if item.Yard != yard {
+			entry.OtherLiveWork++
+			continue
+		}
+		entry.LiveWork = append(entry.LiveWork, LiveEntry{Kind: safeToken(item.Kind), ID: safeToken(item.ID), State: safeToken(item.State)})
+	}
+	return entry
+}
+
 func newest[T any](entries []T) ([]T, int) {
 	if len(entries) <= SectionEntries {
 		return entries, 0
@@ -220,7 +273,7 @@ func newest[T any](entries []T) ([]T, int) {
 	return entries[:SectionEntries], len(entries) - SectionEntries
 }
 
-// fit drops the oldest entries, setup first, until the encoding is in bounds.
+// fit drops the oldest entries, services first, until the encoding is in bounds.
 func (snapshot *Snapshot) fit() {
 	for {
 		payload, err := json.Marshal(snapshot)
@@ -228,6 +281,9 @@ func (snapshot *Snapshot) fit() {
 			return
 		}
 		switch {
+		case len(snapshot.Services) > 0:
+			snapshot.Services = snapshot.Services[:len(snapshot.Services)-1]
+			snapshot.Omitted.Services++
 		case len(snapshot.Setup) > 0:
 			snapshot.Setup = snapshot.Setup[:len(snapshot.Setup)-1]
 			snapshot.Omitted.Setup++

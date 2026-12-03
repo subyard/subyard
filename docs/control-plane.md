@@ -1617,8 +1617,9 @@ The owner publishes a value-free snapshot of these histories into each running y
 after `init`, `start`, `update` and `migrate` (update and migrate refresh every local yard)
 and from an RPC session after failures and executed operations, at most once a minute and
 once at the session's end. A yard's snapshot holds its own RPC and setup records, RPC records
-without a yard (owner-services sessions, and records logged before yards were recorded) and every
-update attempt: method and error code from the RPC vocabulary
+without a yard (owner-services sessions, and records logged before yards were recorded), every
+update attempt and every service history event, whose live work shows only this yard's items and
+counts the others: method and error code from the RPC vocabulary
 (otherwise `unknown`), phases, statuses, codes, release versions, refusal codes and names,
 with consecutive identical RPC failures collapsed into a count. It never holds error text,
 request or operation IDs, values or paths. Each section keeps the newest 10 entries and
@@ -3197,7 +3198,8 @@ owned descendants. Explicit owner namespaces preserve unrecorded content in cust
 ### Owner infrastructure services
 
 A shipped profile can declare `infrastructure_service` with a unique `id`, `default_yard`,
-`required_settings`, relative `route_root` and optional executable `binding_handler`. This is a runtime
+`required_settings`, relative `route_root`, optional executable `binding_handler` and optional
+executable `live_work_handler`. This is a runtime
 role; ordinary prepared init, power and teardown remain its lifecycle owners. Core never identifies
 services from a container or profile name. The test-vms profile owns its broker and allocation semantics.
 
@@ -3222,6 +3224,27 @@ adds `yard service remove ID [--pool POOL]` first. An unfinished init warns the 
 runtime keeps its declared state in the plan, so a retried update resumes an interrupted
 transition and finishes with that warning. Rollback to an older release
 updates the runtime in place through that release's own activation.
+
+A recreation reads the runtime's live work through the optional `live_work_handler`, run as
+`--project NAME --instance NAME` with a 10-second bound. It emits bounded JSON
+`{schema_version:1,items:[{kind,id,state,yard?}]}` with at most 64 token items; `yard` attributes an
+item to a yard. A stopped runtime has none. A failed run or invalid output counts as one unreadable
+item, never as idle. The plan states that live work found at the stop is asked about; the work
+itself is read only then and never enters the plan, so it cannot make the plan stale. Immediately
+before the approved stop the stage reads the live work and, when there is any, asks a separate
+question with default no; `--yes` answers it yes. The controller passes its `--yes` and its operator
+terminal to the engine with the grant. No, EOF or a non-terminal keep the runtime with the refusal
+warning and its commands; the rest of the update continues, and later checks of the same update
+operation keep that refusal. The next update asks again. An update driven by a 0.34.0 controller sends no `--yes` signal: the engine asks when the
+operator input is a terminal, even after `--yes`, and otherwise answers yes, because that
+controller confirms a non-interactive update only with `--yes`. The test-vms
+handler reports provisioning, held and draining leases with their yard and the count of established
+SSH connections to the guest.
+
+Each recreation appends an event to the private `$SUBYARD_HOME/logs/services` history (newest 30):
+service, yard, reason `release-update`, target release, status `success`, `failure` with the failed
+step's code, or `declined`, and the live work read at the stop that it interrupted or kept.
+
 Without a registration the native owner updates the runtime in place, and registration attaches
 metadata after that owner reconciles. Its conditional plan line names the service
 and default pool; successful registration reports the exact runtime. Exactly one proven owned

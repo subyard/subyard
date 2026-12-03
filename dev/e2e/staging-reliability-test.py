@@ -1446,3 +1446,50 @@ for fault in ['', 'missing', 'generation', 'pin', 'mode', 'link', 'hardlink']:
 print('post-release boundary proof binds persistent owner/pool/generation pins and refuses missing, changed, unsafe or linked receipts without reading client identity')
 # The actual shared driver must wait for a complete, exact disclosure on a real
 # controlling terminal. No staged stdin or inherited product FD grants consent.
+
+# The live work driver answers each prompt after it appears: yes, except the
+# release update's live work question, which it declines or forbids.
+fake_update = r'''
+import sys
+def ask(summary):
+    sys.stdout.write('\n' + summary + '\nThis will:\n  - x\n\nProceed? [y/N] '); sys.stdout.flush()
+    return sys.stdin.readline().strip()
+answers = [ask('Update Subyard?')]
+if sys.argv[1] == 'live':
+    answers.append(ask('Interrupt live work for the release update?'))
+print('answers=' + ','.join(answers))
+'''
+driver = REPO/'dev/e2e/pty-answer.py'
+for live, mode, code, questions in [('live', 'no', 0, 1), ('idle', 'forbid', 0, 0), ('live', 'forbid', 3, 1)]:
+    with tempfile.TemporaryDirectory(prefix='subyard-pty-answer-', dir='/tmp') as directory:
+        transcript = pathlib.Path(directory)/'transcript.log'
+        result = subprocess.run([sys.executable, str(driver), '--transcript', str(transcript), '--live-work', mode, '--',
+                                 sys.executable, '-c', fake_update, live], capture_output=True, text=True, timeout=10)
+        summary = json.loads(result.stdout.splitlines()[-1])
+        assert result.returncode == code and summary['live_work_questions'] == questions and summary['exit_code'] == 0, result
+        expected = 'answers=y,n' if live == 'live' else 'answers=y'
+        assert expected in transcript.read_text(), transcript.read_text()
+print('live work driver answers the update yes and declines or forbids only the live work question')
+
+# The broker's service history check takes the newest test-vms event only.
+service_event = re.search(r'^service_event\(\) \{\n.*?^\}', fixture, re.MULTILINE | re.DOTALL)[0]
+def history_event(status, at, live):
+    return dict(schema='yard.service-history.v1', eventId='event-'+at, operationId='op', service='test-vms', yard='test-yard',
+                action='recreate', reason='release-update', status=status, targetRelease='target', at=at, liveWork=live)
+ssh = [dict(kind='ssh-connections', id='1', state='established')]
+for events, arguments, accepted in [
+        ([history_event('declined', '2026-01-01T00:00:01Z', ssh)], ['declined'], True),
+        ([history_event('declined', '2026-01-01T00:00:01Z', ssh), history_event('success', '2026-01-01T00:00:02Z', ssh)], ['declined'], False),
+        ([history_event('success', '2026-01-01T00:00:02Z', ssh)], ['success', 'idle'], False),
+        ([history_event('success', '2026-01-01T00:00:02Z', [])], ['success', 'idle'], True),
+        ([history_event('success', '2026-01-01T00:00:02Z', [dict(ssh[0], yard='test-yard')])], ['success'], False),
+        ([history_event('success', '2026-01-01T00:00:02Z', ssh + ssh)], ['success'], False),
+        ([], ['success'], False)]:
+    with tempfile.TemporaryDirectory(prefix='subyard-service-event-', dir='/tmp') as directory:
+        services = pathlib.Path(directory)/'logs/services'; services.mkdir(parents=True)
+        for event in events:
+            (services/(event['eventId']+'.json')).write_text(json.dumps(event)+'\n')
+        result = subprocess.run(['bash', '-c', 'set -euo pipefail\n' + service_event + '\nservice_event "$@"', 'service-event', *arguments],
+                                env=dict(os.environ, SUBYARD_HOME=directory), capture_output=True, text=True, timeout=10)
+        assert (result.returncode == 0) == accepted, (events, arguments, result)
+print('broker service history check requires the newest event with its status and the session or no live work')

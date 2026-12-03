@@ -101,3 +101,65 @@ func TestServiceProfileAndNativePoolBindingAgree(t *testing.T) {
 		t.Fatal("profile/native binding encoding differs")
 	}
 }
+
+// The live work handler lists provisioning, held and draining leases with
+// their yard and counts established SSH connections; any failure is reported
+// by its exit status, which core treats as live work.
+func TestServiceLiveWorkHandlerListsLeasesAndSSHConnections(t *testing.T) {
+	store := testvmsruntime.LeaseStore{Path: filepath.Join(testkit.TempDir(t), "leases.json"), SlotCount: 4}
+	held, err := store.AcquireSlot("held", "SHA256:key", "", "live-work", "slot-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.MarkHeld(held); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AcquireSlot("provisioning", "SHA256:key", "", "live-work", "slot-002"); err != nil {
+		t.Fatal(err)
+	}
+	draining, err := store.AcquireSlot("draining", "SHA256:key", "", "live-work", "slot-003")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.BeginDrain(draining); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := store.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Slots[0].Yard = "client-a"
+	status, err := json.Marshal(map[string]any{"status": "ok", "pool": pool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := "  sl  local_address rem_address   st tx_queue rx_queue\n" +
+		"   0: 00000000:0016 00000000:0000 0A 00000000:00000000\n" +
+		"   1: 0A00000A:0016 0A000001:C350 01 00000000:00000000\n" +
+		"   2: 0A00000A:9C40 0A000001:0016 01 00000000:00000000\n" +
+		"   0: 00000000000000000000000000000000:0016 00000000000000000000000001000000:D431 01 00000000:00000000\n"
+	bin := testkit.TempDir(t)
+	data := testkit.TempDir(t)
+	testkit.WriteFile(t, filepath.Join(data, "status.json"), status, 0o644)
+	testkit.WriteFile(t, filepath.Join(data, "tcp"), []byte(tables), 0o644)
+	fake := "#!/bin/sh\n[ \"$1 $2 $3 $4 $5\" = 'exec yard-test --project subyard-test --' ] || exit 9\nshift 5\n" +
+		"case \"$1\" in /usr/local/libexec/subyard/test-vms-inner) cat '" + filepath.Join(data, "status.json") + "' ;; sh) cat '" + filepath.Join(data, "tcp") + "' ;; *) exit 8 ;; esac\n"
+	testkit.WriteFile(t, filepath.Join(bin, "incus"), []byte(fake), 0o755)
+	run := func() ([]byte, error) {
+		command := exec.Command("python3", "-B", "service-live-work.py", "--project", "subyard-test", "--instance", "yard-test")
+		command.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+		return command.Output()
+	}
+	output, err := run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"schema_version": 1, "items": [{"kind": "lease", "id": "slot-001", "state": "held", "yard": "client-a"}, {"kind": "lease", "id": "slot-002", "state": "provisioning"}, {"kind": "lease", "id": "slot-003", "state": "draining"}, {"kind": "ssh-connections", "id": "2", "state": "established"}]}`
+	if strings.TrimSpace(string(output)) != want {
+		t.Fatalf("live work: %s", output)
+	}
+	testkit.WriteFile(t, filepath.Join(data, "status.json"), []byte(`{"status":"error"}`), 0o644)
+	if output, err := run(); err == nil || len(output) != 0 {
+		t.Fatalf("unreadable broker status reported idle: %s %v", output, err)
+	}
+}

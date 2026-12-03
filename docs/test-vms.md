@@ -1038,7 +1038,12 @@ missing, skipped or failed required cases before allocation. A validated collect
 PASS is reusable under the existing binding rules. It selects one Android disposable stage for
 the owner, cold builder and singleton, with native memory and backing-storage preflight before
 acquire. Its authentic TSV-pinned 0.28.0 owner upgrades through its supported updater to the
-frozen candidate and retains broker state. No refresh warms the candidate base: the first acquire
+frozen candidate and retains broker state. With an SSH session open through the broker, that
+update runs on a terminal: the candidate asks the live work question, the lane answers no and
+proves the kept broker, the open session and the `declined` service event. A same-release
+`--yes` update then recreates the broker, ends the session and records `success` with that
+session; the broker yard's host-errors snapshot shows both. The forward update after the published
+rollback recreates the idle broker without the question. No refresh warms the candidate base: the first acquire
 runs the real recipe, validates a new base, boots a singleton, checks SSH and a second boot, then
 releases and proves available without pending work. Candidate engine/recipe, base fingerprint and
 native terminal/cleanup evidence are printed by the shared staging fixture. This changes only the
