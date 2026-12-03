@@ -991,6 +991,20 @@ GOSTAGINGOWNER
   find "$bootstrap" -depth -delete
 }
 
+# service_event STATUS [idle] prints the newest test-vms broker recreation in
+# the owner service history when it has that status. Its live work is the
+# open SSH session alone, or none when idle.
+service_event() {
+  local status="$1" idle="${2:-}"
+  find "$SUBYARD_HOME/logs/services" -maxdepth 1 -type f -name '*.json' -exec cat {} + 2>/dev/null \
+    | jq -se --arg status "$status" --arg idle "$idle" '
+      [.[] | select(.schema=="yard.service-history.v1" and .service=="test-vms" and .yard=="test-yard")]
+      | sort_by(.at) | last | select(. != null and .action=="recreate" and .reason=="release-update" and
+        .status==$status and (.targetRelease|length)>0 and
+        if $idle=="idle" then .liveWork==[] else (.liveWork|length)==1 and
+          (.liveWork[0] | .kind=="ssh-connections" and .state=="established" and (.id|test("^[1-9][0-9]*$")) and has("yard")==false) end)'
+}
+
 # This history uses authentic release bytes and the predecessor's own updater.
 # The normal staging fixture retains its independent synthetic owner history.
 prepare_supported_upgrade_owner() {
@@ -1126,8 +1140,8 @@ PYBASELINE
   fi
   cmp -s "$SUBYARD_HOME/runtime/current/config/release-transition.json" \
     "$ROOT/.subyard-acceptance/runtime/config/release-transition.json" && rollback_compatible=1
-  # An agent shell through the broker must not block recreation: the update
-  # interrupts it with the operator's consent to the update.
+  # An agent shell through the broker is live work: the update asks a separate
+  # question before it ends it. A no keeps the broker and the session.
   session_config="$HOME/.ssh/subyard-test-yard.config"
   session_host="$(awk '$1 == "Host" { print $2; exit }' "$session_config")"
   [ -n "$session_host" ] || die 'predecessor broker has no SSH client config'
@@ -1141,16 +1155,38 @@ PYBASELINE
   done
   [ "$(outer_exec sh -s -- check-ssh < "$ROOT/scripts/vscode-remote-maintenance.sh")" = active ] \
     || die 'predecessor broker does not report the open SSH session'
-  env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
-    "$baseline_owner" update --version "$P0_OWNER_VERSION" --offline --yes
+  # The published controller sends no --yes signal; on a terminal the
+  # candidate engine asks the live work question itself.
+  summary="$(env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
+    python3 "$ROOT/dev/e2e/pty-answer.py" --transcript "$STATE_PARENT/live-work-declined.log" --live-work no -- \
+    "$baseline_owner" update --version "$P0_OWNER_VERSION" --offline | tail -n 1)" \
+    || die 'update that kept the live broker failed'
+  jq -e '.live_work_questions==1 and .exit_code==0' <<<"$summary" >/dev/null \
+    || die "update did not ask once about the broker's live work: $summary"
   [ "$(runtime_yard version)" = "yard $P0_OWNER_VERSION" ] || die 'candidate runtime was not activated'
+  [ "$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")" = "$before_owner" ] \
+    || die 'declined live work question recreated the broker'
+  kill -0 "$session_pid" 2>/dev/null || die 'declined live work question ended the open SSH session'
+  service_event declined >/dev/null || die 'declined recreation is not in the service history'
+  printf 'STAGING_LIVE_WORK_DECLINED={"asked":true,"broker_kept":true,"session_open":true}\n'
+  # The next update recreates it; --yes answers the question.
+  env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
+    "$SUBYARD_HOME/runtime/current/bin/yard" update --version "$P0_OWNER_VERSION" --offline --yes
+  service_event success >/dev/null || die 'recreation with --yes is not in the service history'
+  # Candidate commands publish service events into each local yard.
+  outer_exec cat /etc/subyard/host-errors.json | jq -e '
+    .schema==2 and .yard=="test-yard" and (.unavailable|index("services")|not) and
+    ([.services[] | select(.service=="test-vms" and .service_yard=="test-yard" and .action=="recreate" and
+      .reason=="release-update" and (.target|length)>0 and .live_work==[] and .other_live_work==1) | .status]
+      | index("declined") and index("success"))' >/dev/null \
+    || die "broker yard host-errors snapshot lacks the declined and interrupted recreations"
   for _ in $(seq 1 30); do
     kill -0 "$session_pid" 2>/dev/null || break
     sleep 1
   done
   ! kill -0 "$session_pid" 2>/dev/null || { kill "$session_pid" 2>/dev/null || true; die 'broker recreation left the open SSH session running'; }
   wait "$session_pid" 2>/dev/null || true
-  printf 'STAGING_RECREATION_SESSION={"open_before_update":true,"interrupted":true}\n'
+  printf 'STAGING_RECREATION_SESSION={"open_before_update":true,"declined_kept":true,"interrupted":true,"history_snapshot":true}\n'
   [ -f "$SUBYARD_HOME/services/test-vms/default.json" ] || die 'upgrade did not register the broker'
   timeout --signal=TERM --kill-after=10 30 env -u SUBYARD_E2E_ROLLOUT_YARD \
     SUBYARD_E2E_STATE_DIR="$STATE_PARENT/registration-probe" SUBYARD_E2E_ROUTE_REGISTRY="$SUBYARD_HOME/e2e/routes" "$RUNNER" --status --json \
@@ -1197,10 +1233,15 @@ PYBASELINE
     runtime_yard -Y test-yard test-vms status --json | jq -e '.status=="ok"' >/dev/null \
       || die 'rolled-back broker status failed'
     printf 'STAGING_PUBLISHED_ROLLBACK={"release":"%s","broker_owner":"%s","in_place":true}\n' "$rollback_release" "$after_owner"
-    # The next forward update recreates it again for the candidate.
+    # The next forward update recreates the idle broker again for the
+    # candidate without a live work question.
     rolled_owner="$after_owner"
-    env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
-      "$SUBYARD_HOME/runtime/current/bin/yard" update --version "$P0_OWNER_VERSION" --offline --yes
+    summary="$(env YARD_RELEASE_BASE_URL="file://$ROOT/.subyard-acceptance/release" \
+      python3 "$ROOT/dev/e2e/pty-answer.py" --transcript "$STATE_PARENT/live-work-idle.log" --live-work forbid -- \
+      "$SUBYARD_HOME/runtime/current/bin/yard" update --version "$P0_OWNER_VERSION" --offline | tail -n 1)" \
+      || die "forward update of the idle broker failed or asked about live work: $summary"
+    jq -e '.answered>=1 and .live_work_questions==0' <<<"$summary" >/dev/null || die "idle forward update: $summary"
+    service_event success idle >/dev/null || die 'idle recreation is not in the service history'
     [ "$(runtime_yard version)" = "yard $P0_OWNER_VERSION" ] || die 'candidate runtime was not reactivated'
     name="$(incus project get "$PROJECT" user.subyard-e2e.image-cache)"
     [ -z "$name" ] || [ "$name" = "$MARKER" ] || die 'recreated project has a foreign fixture marker'
