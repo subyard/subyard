@@ -162,13 +162,3 @@ func TestServiceInspectRenameCollectsEveryRefusal(t *testing.T) {
 		t.Fatalf("an unlinked yard needs the network step: %v %v", found, err)
 	}
 }
-
-func countEvents(events []string, event string) int {
-	count := 0
-	for _, candidate := range events {
-		if candidate == event {
-			count++
-		}
-	}
-	return count
-}
