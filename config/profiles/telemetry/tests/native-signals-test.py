@@ -685,6 +685,34 @@ if (resolve_bastion_route) >/dev/null 2>&1; then exit 1; else [ "$?" = 2 ]; fi
                         fixture.require_command_success(receipt, 'codex')
                     self.assertNotIn('allocation_refusal', json.loads(str(error.exception)))
 
+    def test_run_registration_refusal_reaches_probe_and_command_receipt(self):
+        private = '/srv/private token=SECRET_TOKEN'
+        output = ('Managed telemetry registration failed; native command was not started; '
+                  'reason=run_registration category=producer_spool_lock_contention\n'+private)
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            receipt = Path(directory)/'registration.json'
+            command = fixture.command_with_receipt(
+                [sys.executable, '-c', 'import sys; sys.stderr.write(sys.argv[1]); sys.exit(2)', output], receipt)
+            self.assertEqual(subprocess.run(shlex.split(command), timeout=10).returncode, 2)
+            raw = receipt.read_text()
+            wanted = 'producer_spool_lock_contention'
+            self.assertEqual(json.loads(raw)['run_registration_refusal'], wanted)
+            self.assertNotIn(private, raw)
+            with self.assertRaises(AssertionError) as error:
+                fixture.require_command_success(receipt, 'codex')
+            self.assertEqual(json.loads(str(error.exception))['run_registration_refusal'], wanted)
+            tampered = json.loads(raw) | {'run_registration_refusal': private}
+            receipt.write_text(json.dumps(tampered))
+            with self.assertRaises(AssertionError) as error:
+                fixture.require_command_success(receipt, 'codex')
+            self.assertNotIn('run_registration_refusal', json.loads(str(error.exception)))
+        failed = subprocess.CalledProcessError(2, ['fixture'], stderr=output)
+        with patch.object(fixture.subprocess, 'run', side_effect=failed), patch.object(fixture.failure_evidence, 'emit') as emit:
+            with self.assertRaises(subprocess.CalledProcessError):
+                fixture.assert_short_run_traces(Path('/fixture'), 'http://localhost', {})
+            emit.assert_called_once_with('short-run-traces', {}, return_code=2, run_registration_refusal=wanted)
+        self.assertIsNone(fixture.run_registration_refusal(output.replace(wanted, private).encode()))
+
     def test_resource_command_requires_actual_success(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:
             for status in (0, 7):

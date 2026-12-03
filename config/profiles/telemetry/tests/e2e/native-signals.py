@@ -46,6 +46,14 @@ RESOURCE_EXERCISE_TIMEOUT = RESOURCE_CODEX_TIMEOUT + RESOURCE_CLAUDE_TIMEOUT + 2
 ANDROID_RESOURCE_ERRORS = {'boot_timeout': 'android_boot_timeout', 'capacity': 'android_capacity_refusal',
                            'busy': 'android_pool_busy', 'timeout': 'android_pool_wait_timeout',
                            'stale': 'android_lease_stale'}
+RUN_REGISTRATION_REFUSALS = ('producer_spool_lock_contention', 'producer_spool_capacity', 'producer_spool_unavailable')
+
+
+def run_registration_refusal(output):
+    prefix = b'Managed telemetry registration failed; native command was not started; reason=run_registration category='
+    for line in (output or b'').splitlines():
+        if line.startswith(prefix):
+            return next((reason for reason in RUN_REGISTRATION_REFUSALS if line[len(prefix):] == reason.encode()), None)
 
 
 def claude_failure(phase, result, token):
@@ -528,7 +536,9 @@ def allocation_refusal(output):
 def command_with_receipt(command, receipt, expected=None):
     code = (run_probe_code() + f'ANDROID_RESOURCE_ERRORS={ANDROID_RESOURCE_ERRORS!r}\n'
             + f'BROKER_REFUSAL_REASONS={BROKER_REFUSAL_REASONS!r}\n'
-            + inspect.getsource(allocation_refusal) + '\n') + '''import hashlib,json,os,pathlib,re,signal,subprocess,sys
+            + f'RUN_REGISTRATION_REFUSALS={RUN_REGISTRATION_REFUSALS!r}\n'
+            + inspect.getsource(allocation_refusal) + '\n'
+            + inspect.getsource(run_registration_refusal) + '\n') + '''import hashlib,json,os,pathlib,re,signal,subprocess,sys
 expected=json.loads(sys.argv[2])
 context={}
 for name,value in expected.get('environment',{}).items():
@@ -600,6 +610,9 @@ def finish(status):
         context['lease_granted']=False
         if android_error=='boot_timeout': context['allocation_started']=True
     diagnostic={}
+    if status != 0:
+        registration=run_registration_refusal(raw)
+        if registration: diagnostic['run_registration_refusal']=registration
     if status != 0 and kind=='vm' and context['allocation_started'] and not context['lease_granted']:
         refusal=allocation_refusal(raw.decode('utf-8','replace'))
         if refusal: diagnostic['allocation_refusal']=refusal
@@ -654,6 +667,9 @@ def require_command_success(receipt, agent):
             or reason in ANDROID_RESOURCE_ERRORS.values() else 'unclassified'
         facts['runner_error_callsites'] = [line for line in result.get('runner_error_callsites', [])
                                            if type(line) is int and 1 <= line <= 10000][:8]
+        registration = result.get('run_registration_refusal')
+        if status != 0 and registration in RUN_REGISTRATION_REFUSALS:
+            facts['run_registration_refusal'] = registration
         refusal = result.get('allocation_refusal')
         # Revalidate receipts before rendering them to the operator.
         if isinstance(refusal, str) and len(refusal) <= 128 and facts.get('resource_kind') == 'vm' and \
@@ -1123,10 +1139,15 @@ for batch in sys.stdin.buffer:
 print(run)
 """
     started = time.monotonic()
-    completed = subprocess.run(['subyard-telemetry-run', '--agent', 'other', '--agent-version', 'fixture',
-                                '--scope-mode', 'require', '--', sys.executable, '-c', code, endpoint],
-                               env=env, input=''.join(json.dumps(batch)+'\n' for batch in batches),
-                               text=True, stdout=subprocess.PIPE, check=True, timeout=10)
+    try:
+        completed = subprocess.run(['subyard-telemetry-run', '--agent', 'other', '--agent-version', 'fixture',
+                                    '--scope-mode', 'require', '--', sys.executable, '-c', code, endpoint],
+                                   env=env, input=''.join(json.dumps(batch)+'\n' for batch in batches),
+                                   text=True, capture_output=True, check=True, timeout=10)
+    except subprocess.CalledProcessError as error:
+        refusal = run_registration_refusal((error.stderr or '').encode())
+        failure_evidence.emit('short-run-traces', {}, return_code=error.returncode, run_registration_refusal=refusal)
+        raise
     elapsed = time.monotonic()-started
     run = completed.stdout.strip()
     found = []
