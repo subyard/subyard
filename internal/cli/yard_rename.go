@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -456,6 +457,18 @@ func inspectYardRename(home string) []domain.Inspected {
 	if pending {
 		result = append(result, domain.Inspected{Key: "journals.yard-rename", State: domain.InspectedBlocked, Resource: yardrename.JournalPath(home),
 			Message: fmt.Sprintf("yard rename %s -> %s is pending", plan.Old, plan.New), Next: fmt.Sprintf("yard -Y %s rename %s", plan.Old, plan.New)})
+	}
+	return result
+}
+
+// inspectDuplicateYardIDs reports yards that share an ID, as after copying a
+// yard directory; the owner inventory serves them without an ID meanwhile.
+func inspectDuplicateYardIDs(home string) []domain.Inspected {
+	duplicates, err := config.DuplicateYardIDs(home)
+	result := domain.InspectionRead("yards.identity.read", home, err)
+	for _, id := range slices.Sorted(maps.Keys(duplicates)) {
+		result = append(result, domain.Inspected{Key: "yards.identity." + domain.InspectionName(id), State: domain.InspectedBlocked, Resource: strings.Join(duplicates[id], ","),
+			Message: config.DuplicateYardIDError(id, duplicates[id]).Error(), Next: "remove identity.json from the copied yard, then run yard -Y NAME init for it"})
 	}
 	return result
 }

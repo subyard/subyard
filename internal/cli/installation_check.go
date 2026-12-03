@@ -334,6 +334,7 @@ func inspectLocalState(ctx context.Context, home, data string, names []string, l
 	}
 	if home != "" {
 		result = append(result, inspectYardRename(home)...)
+		result = append(result, inspectDuplicateYardIDs(home)...)
 	}
 	if !filepath.IsAbs(data) {
 		return append(result, domain.Inspected{Key: "data.read", State: domain.InspectedUnknown, Resource: data, Message: "the data root is not an absolute path"})

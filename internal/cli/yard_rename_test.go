@@ -395,3 +395,19 @@ func TestYardRenameRecoveryWaitsForTheReleaseLock(t *testing.T) {
 		t.Fatalf("recovery = %+v", recovered)
 	}
 }
+
+func TestYardCheckNamesYardsThatShareAnID(t *testing.T) {
+	fixture, _, id := yardRenameFixture(t)
+	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "copy", "config.env"), "SSH_PORT=2225\n")
+	identity, err := os.ReadFile(config.YardIdentityPath(fixture.ConfigHome, "vpn"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.Write(config.YardIdentityPath(fixture.ConfigHome, "copy"), string(identity))
+	findings := inspectDuplicateYardIDs(fixture.ConfigHome)
+	if !slices.ContainsFunc(findings, func(finding domain.Inspected) bool {
+		return finding.State == domain.InspectedBlocked && strings.Contains(finding.Message, "yards copy, vpn share yard ID "+id)
+	}) {
+		t.Fatalf("findings = %+v", findings)
+	}
+}

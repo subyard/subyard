@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -190,6 +191,32 @@ func ResolveYardSelector(configHome, selector string) (string, error) {
 		slices.Sort(matches)
 		return "", fmt.Errorf("yards %v share ID %s; restore a unique identity.json for each", matches, selector)
 	}
+}
+
+// DuplicateYardIDs maps every yard ID that more than one yard records, as
+// after copying a yard directory, to the sorted names that share it.
+func DuplicateYardIDs(configHome string) (map[string][]string, error) {
+	identities, err := YardIdentities(configHome)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string][]string{}
+	for name, identity := range identities {
+		byID[identity.ID] = append(byID[identity.ID], name)
+	}
+	for id, names := range byID {
+		if len(names) < 2 {
+			delete(byID, id)
+			continue
+		}
+		slices.Sort(names)
+	}
+	return byID, nil
+}
+
+// DuplicateYardIDError names the yards that share an ID and the repair.
+func DuplicateYardIDError(id string, names []string) error {
+	return fmt.Errorf("yards %s share yard ID %s; remove identity.json from the copied yard so it gets its own ID", strings.Join(names, ", "), id)
 }
 
 // RegisteredRemoteAlias reports whether a yard registration is a controller

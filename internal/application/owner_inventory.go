@@ -90,6 +90,19 @@ func (builder OwnerInventoryBuilder) Read(ctx context.Context) (domain.OwnerInve
 		result.Yards = append(result.Yards, entry)
 	}
 	sort.Slice(result.Yards, func(i, j int) bool { return result.Yards[i].Name < result.Yards[j].Name })
+	// A yard ID shared by copied yards proves no continuity: those yards are
+	// served without an ID, the others keep theirs, and yard check reports it.
+	shared := map[string]int{}
+	for _, yard := range result.Yards {
+		if yard.ID != "" {
+			shared[yard.ID]++
+		}
+	}
+	for index, yard := range result.Yards {
+		if shared[yard.ID] > 1 {
+			result.Yards[index].ID, result.Yards[index].FormerNames = "", nil
+		}
+	}
 	if err := result.Validate(); err != nil {
 		return domain.OwnerInventory{}, err
 	}
