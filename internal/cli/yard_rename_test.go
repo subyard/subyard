@@ -259,3 +259,26 @@ func TestYardRenameCommitsSourceManagedSettingsLocally(t *testing.T) {
 		t.Fatalf("config sync after the rename is not converged: %+v", next)
 	}
 }
+
+// A yard that only uses test VMs has no host state under its name: its
+// client state lives in the guest, keyed by the service yard, and a held
+// lease is bound to its credentials. Only a yard that runs the test-VM
+// backend publishes e2e/routes/<yard>.
+func TestYardRenameKeepsTestVMClientYardsRenamable(t *testing.T) {
+	fixture, incus, _ := yardRenameFixture(t)
+	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "vpn", "config.env"), "SSH_PORT=2224\nENVIRONMENT_PROFILES=test-vms-client\nALLOW_HOST_ACCESS=1\n")
+	fixture.Write(filepath.Join(fixture.DataHome, "e2e", "routes", "test-yard", "current", "route.tsv"), "subyard-e2e-route-v1\n")
+	run := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes")
+	if run.Code != 0 {
+		t.Fatalf("client yard rename = %+v", run)
+	}
+	backend := fixture.Run(Options{Incus: incus}, "-Y", "work", "rename", "lab", "--check")
+	if backend.Code != 0 {
+		t.Fatalf("client yard check = %+v", backend)
+	}
+	fixture.Write(filepath.Join(fixture.DataHome, "e2e", "routes", "work", "current", "route.tsv"), "subyard-e2e-route-v1\n")
+	refused := fixture.Run(Options{Incus: incus}, "-Y", "work", "rename", "lab", "--check")
+	if refused.Code == 0 || !strings.Contains(refused.Stderr, "e2e/routes/work") {
+		t.Fatalf("backend yard rename = %+v", refused)
+	}
+}
