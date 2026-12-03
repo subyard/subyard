@@ -79,7 +79,7 @@ func TestYardRenameCheckRenameAndSelectByID(t *testing.T) {
 
 func TestYardRenamePendingJournalGatesAndRecovers(t *testing.T) {
 	fixture, incus, _ := yardRenameFixture(t)
-	plan, err := yardrename.Prepare(yardrename.Facts{ConfigHome: fixture.ConfigHome, DataHome: fixture.DataHome, Old: "vpn", New: "work",
+	plan, err := yardrename.Prepare(yardrename.Facts{ConfigHome: fixture.ConfigHome, DataHome: fixture.DataHome, OperatorHome: fixture.Home, Old: "vpn", New: "work",
 		Environment: map[string]string{}, Project: "subyard-vpn", Instance: "yard-vpn"})
 	if err != nil {
 		t.Fatal(err)
