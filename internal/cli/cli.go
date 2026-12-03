@@ -565,6 +565,13 @@ func (cli *CLI) Run(ctx context.Context) int {
 			return 1
 		}
 	}
+	// Migration dispatches early, before owner inventory recovery runs.
+	if code, refused := cli.refusePendingYardRenameAdoption(firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard")), definition.Handler, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
+		return code
+	}
+	if code, refused := cli.refusePendingYardRename(definition.Handler, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
+		return code
+	}
 	if admission.early != earlyNone {
 		// Early dispatch owns its release admission.
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
@@ -599,6 +606,8 @@ func (cli *CLI) Run(ctx context.Context) int {
 		if code, handled := cli.runRegisteredHostRename(ctx, yard, commandArguments, yes); handled {
 			return code
 		}
+	case earlyYardRename:
+		return cli.runYardRename(ctx, yard, commandArguments, yes)
 	case earlyConfigRepairAlias:
 		return cli.runConfigAliasRepair(ctx, yard, admission.earlyArguments, yes)
 	case earlyConfigReduceSelection:
@@ -697,9 +706,6 @@ func (cli *CLI) Run(ctx context.Context) int {
 				return 1
 			}
 		}
-	}
-	if code, refused := cli.refusePendingYardRenameAdoption(ownerDataHome, definition.Handler, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
-		return code
 	}
 	configSyncHome := ""
 	trust := cli.sshTrust(ownerDataHome, yes || cli.env["ASSUME_YES"] == "1" || commandAssumeYes(commandArguments))

@@ -1,0 +1,251 @@
+package yardrename
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/testkit/interrupt"
+)
+
+type fixture struct {
+	home, data string
+	markers    map[string]string
+	locked     bool
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	root := testkit.TempDir(t)
+	f := &fixture{home: filepath.Join(root, "config"), data: filepath.Join(root, "data"), markers: map[string]string{"subyard-vpn/yard-vpn": "vpn"}}
+	for _, directory := range []string{filepath.Join(f.home, "yards", "vpn", "projects"), f.data} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testkit.WriteFile(t, filepath.Join(f.home, "yards", "vpn", "config.env"), []byte("SSH_PORT=2223\nHOST_BASE=/srv/custom\n"), 0o600)
+	testkit.WriteFile(t, filepath.Join(f.home, "yards", "vpn", "projects", "state"), []byte("kept\n"), 0o600)
+	testkit.WriteFile(t, filepath.Join(f.data, "space-vpn.cache"), []byte("1\n"), 0o600)
+	// A fixed identity keeps every sweep run comparable; .sync is the owner's
+	// existing configuration metadata directory.
+	testkit.WriteFile(t, config.YardIdentityPath(f.home, "vpn"), []byte(`{"schema":1,"id":"0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"}`+"\n"), 0o600)
+	if err := os.MkdirAll(filepath.Join(f.home, ".sync"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f *fixture) facts(renamed string) Facts {
+	return Facts{ConfigHome: f.home, DataHome: f.data, Old: "vpn", New: renamed,
+		Environment: map[string]string{
+			"INCUS_PROJECT": "subyard-vpn", "YARD_INSTANCE_NAME": "yard-vpn", "SRV_VOLUME": "yard-srv-vpn",
+			"HOST_BASE": "/srv/custom", "RESTRICTED_DISK_PATHS": "/srv/subyard-vpn", "SSH_HOST": "yard-vpn",
+		},
+		Project: "subyard-vpn", Instance: "yard-vpn", InstanceFound: true, InstanceMarker: f.markers["subyard-vpn/yard-vpn"]}
+}
+
+func (f *fixture) engine() Engine {
+	return Engine{
+		Markers: func(_ context.Context, project, instance, old, renamed string) error {
+			key := project + "/" + instance
+			switch f.markers[key] {
+			case renamed:
+			case old:
+				f.markers[key] = renamed
+			default:
+				return errors.New("foreign marker")
+			}
+			return nil
+		},
+		LockAgent: func(context.Context) error { f.locked = true; return nil },
+	}
+}
+
+func TestRenamePinsNativeAddressesAndMovesTheYard(t *testing.T) {
+	f := newFixture(t)
+	before, _, _ := config.ReadYardIdentity(f.home, "vpn")
+	plan, err := Prepare(f.facts("work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(plan.Pins, ",") != "INCUS_PROJECT,YARD_INSTANCE_NAME,SRV_VOLUME,RESTRICTED_DISK_PATHS,SSH_HOST" {
+		t.Fatalf("pins = %v; HOST_BASE is already explicit", plan.Pins)
+	}
+	if err := f.engine().Apply(context.Background(), plan); err != nil {
+		t.Fatal(err)
+	}
+	assertRenamed(t, f, before.ID)
+	if !f.locked {
+		t.Fatal("SSH-agent grant was not locked")
+	}
+}
+
+func assertRenamed(t *testing.T, f *fixture, id string) {
+	t.Helper()
+	registration, err := os.ReadFile(filepath.Join(f.home, "yards", "work", "config.env"))
+	if err != nil || !strings.Contains(string(registration), "INCUS_PROJECT='subyard-vpn'\n") || !strings.Contains(string(registration), "SSH_HOST='yard-vpn'\n") || strings.Contains(string(registration), "HOST_BASE=/srv/subyard") {
+		t.Fatalf("registration = %q, %v", registration, err)
+	}
+	identity, _, err := config.ReadYardIdentity(f.home, "work")
+	if err != nil || identity == nil || identity.ID != id || strings.Join(identity.FormerNames, ",") != "vpn" {
+		t.Fatalf("identity = %+v, %v", identity, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.home, "yards", "work", "projects", "state")); err != nil {
+		t.Fatalf("project state did not move: %v", err)
+	}
+	for _, path := range []string{filepath.Join(f.home, "yards", "vpn"), filepath.Join(f.data, "space-vpn.cache"), JournalPath(f.home)} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s survived: %v", path, err)
+		}
+	}
+	if f.markers["subyard-vpn/yard-vpn"] != "work" {
+		t.Fatalf("instance marker = %q", f.markers["subyard-vpn/yard-vpn"])
+	}
+}
+
+func TestRenameRefusesEveryIndependentProblemInStableOrder(t *testing.T) {
+	f := newFixture(t)
+	for _, path := range []string{filepath.Join(f.home, "yards", "taken"), filepath.Join(f.home, "activation-pending", "v1", "vpn")} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testkit.WriteFile(t, filepath.Join(f.home, "activation-pending", "v1", "vpn", "owner.json"), []byte("{}"), 0o600)
+	testkit.WriteFile(t, config.DeveloperIdentityMarkerPath(f.home, "vpn"), []byte("{}"), 0o600)
+	facts := f.facts("taken")
+	facts.InstanceMarker = "other"
+	facts.Refusals = []error{errors.New("caller refusal")}
+	_, err := Prepare(facts)
+	// domain.CollectRefusals orders refusals by their text.
+	want := []string{"caller refusal", "belongs to yard other", "already used by", "pending developer identity", "pending activation work"}
+	if err == nil {
+		t.Fatal("rename was admitted")
+	}
+	message, last := err.Error(), -1
+	for _, part := range want {
+		index := strings.Index(message, part)
+		if index < 0 || index < last {
+			t.Fatalf("refusals %q: want %q in order %v", message, part, want)
+		}
+		last = index
+	}
+	for name, facts := range map[string]Facts{
+		"default":   {ConfigHome: f.home, DataHome: f.data, Old: "default", New: "work"},
+		"unknown":   {ConfigHome: f.home, DataHome: f.data, Old: "nope", New: "work"},
+		"id name":   {ConfigHome: f.home, DataHome: f.data, Old: "vpn", New: "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"},
+		"same name": {ConfigHome: f.home, DataHome: f.data, Old: "vpn", New: "vpn"},
+	} {
+		if _, err := Prepare(facts); err == nil {
+			t.Errorf("%s: rename was admitted", name)
+		}
+	}
+}
+
+func TestRenameRefusesRemoteFlatAndSourceManagedYards(t *testing.T) {
+	f := newFixture(t)
+	if err := os.MkdirAll(filepath.Join(f.home, "yards", "alias"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(f.home, "yards", "alias", "config.env"), []byte("ACCESS_KIND=remote\nOWNER_ENDPOINT=dev@owner\n"), 0o600)
+	testkit.WriteFile(t, filepath.Join(f.home, "yards", "flat.env"), []byte("SSH_PORT=2224\n"), 0o600)
+	if err := os.MkdirAll(filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "synced"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "synced", "config.env"), []byte("SSH_PORT=2225\n"), 0o600)
+	for old, want := range map[string]string{"alias": "remote alias", "flat": "flat registration", "synced": "Git configuration source"} {
+		facts := f.facts("work")
+		facts.Old = old
+		if _, err := Prepare(facts); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error = %v, want %q", old, err, want)
+		}
+	}
+}
+
+func TestRenameRefusesAStalePlan(t *testing.T) {
+	f := newFixture(t)
+	plan, err := Prepare(f.facts("work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(f.home, "yards", "vpn", "config.env"), []byte("SSH_PORT=2299\n"), 0o600)
+	if err := f.engine().Apply(context.Background(), plan); !errors.Is(err, domain.ErrPlanStale) {
+		t.Fatalf("stale apply error = %v", err)
+	}
+	if _, pending, _ := Pending(f.home); pending {
+		t.Fatal("stale apply left a journal")
+	}
+}
+
+func TestRenameJournalCodecIsStrict(t *testing.T) {
+	f := newFixture(t)
+	if err := os.MkdirAll(filepath.Dir(JournalPath(f.home)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, payload := range map[string]string{
+		"unknown field": `{"schemaVersion":1,"extra":1}`,
+		"invalid plan":  `{"schemaVersion":1,"configHome":"` + f.home + `"}`,
+		"trailing":      `{} {}`,
+	} {
+		testkit.WriteFile(t, JournalPath(f.home), []byte(payload), 0o600)
+		if _, _, err := Pending(f.home); err == nil {
+			t.Errorf("%s: journal accepted", name)
+		}
+	}
+}
+
+func TestRenameRecoversFromEveryInterruption(t *testing.T) {
+	type state struct{ f *fixture }
+	var id string
+	interrupt.Sweep(t, interrupt.Case[state]{
+		Setup: func(t *testing.T) state {
+			f := newFixture(t)
+			identity, _, _ := config.ReadYardIdentity(f.home, "vpn")
+			id = identity.ID
+			return state{f}
+		},
+		Run: func(t *testing.T, s state, in *interrupt.Injector) interrupt.Outcome {
+			plan, err := Prepare(s.f.facts("work"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := s.f.engine()
+			engine.failIO = in.Hook("rename")
+			return interrupt.Outcome{Err: engine.Apply(context.Background(), plan)}
+		},
+		Resume: func(t *testing.T, s state) interrupt.Outcome {
+			_, _, err := s.f.engine().Recover(context.Background(), s.f.home)
+			return interrupt.Outcome{Err: err}
+		},
+		Signature: func(t *testing.T, s state) any {
+			tree := interrupt.Tree(t, filepath.Dir(s.f.home))
+			tree["marker"] = s.f.markers["subyard-vpn/yard-vpn"]
+			return tree
+		},
+		Completed: func(t *testing.T, s state, o interrupt.Outcome) {
+			if o.Err != nil {
+				t.Fatal(o.Err)
+			}
+			assertRenamed(t, s.f, id)
+		},
+		Interrupted: func(t *testing.T, _ state, p interrupt.Point, o interrupt.Outcome) {
+			if !errors.Is(o.Err, interrupt.ErrInjected) {
+				t.Fatalf("error = %v, want the injected failure at %s", o.Err, p)
+			}
+		},
+		Resumed: func(t *testing.T, _ state, p interrupt.Point, o interrupt.Outcome) {
+			if o.Err != nil {
+				t.Fatalf("Recover after %s: %v", p, o.Err)
+			}
+		},
+		// Moving yards/OLD to yards/NEW is the commit point.
+		Committed: func(p interrupt.Point) bool { return p.Ordinal > 5 },
+		MinPoints: 9,
+		Require:   []string{"journal-write", "registration-write", "identity-write", "agent-lock", "commit", "markers", "endpoints", "removal", "journal-cleanup"},
+	})
+}
