@@ -132,10 +132,23 @@ func TestRollbackRefusesWhileARenamedYardsACLKeepsItsFormerName(t *testing.T) {
 	if strings.Contains(forward.Stderr, "former name vpn") {
 		t.Fatalf("forward update = %+v", forward)
 	}
+	// A policy that cannot be read skips the label check; the release
+	// preflight still runs and reports its own refusals.
+	unreadable := Options{Incus: lifecycleIncus(), NetworkPolicy: &yardnetwork.Service{Host: unreadableRenamePolicy{}, Lock: testNetworkPolicyLock{}}}
+	skipped := fixture.Run(unreadable, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
+	if strings.Contains(skipped.Stderr, "network policy") || strings.Contains(skipped.Stderr, "former name") {
+		t.Fatalf("rollback with an unreadable policy = %+v", skipped)
+	}
 	stored.Policy.Bindings[0].ACLLabel = ""
 	host.stored = stored
 	cleared := fixture.Run(options, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
 	if strings.Contains(cleared.Stderr, "former name") {
 		t.Fatalf("rollback after reconcile = %+v", cleared)
 	}
+}
+
+type unreadableRenamePolicy struct{ yardnetwork.Host }
+
+func (unreadableRenamePolicy) ReadPolicy(context.Context) (yardnetwork.StoredPolicy, error) {
+	return yardnetwork.StoredPolicy{}, context.DeadlineExceeded
 }
