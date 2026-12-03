@@ -509,6 +509,21 @@ CI_HOSTED_CHECKS = frozenset({
     "vm:p0-power-systemd", "vm:p0-legacy-continuation",
     "profile:subyard-dev", "profile:openclaw", "profile:git-fetch", "profile:hermes",
     "profile:telemetry/published-rollback", "profile:user-dotfiles", "profile:user-skills",
+    "profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client",
+    # Nested-VM checks: release-vm.yml runs them only on Intel runners, see CI_HOSTED_NESTED.
+    "profile:amnezia", "profile:android/gradle", "profile:android/memory-lease",
+    "profile:telemetry/local", "profile:telemetry/resources",
+    "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
+    "vm:staging-reliability", "vm:p0-yard-maintenance",
+    "vm:p0-full",
+})
+# Hosted checks that boot a VM inside the leased VM: the Periodic E2E NESTED and SPLIT checks.
+# release-vm.yml runs them in copies on Intel runners only and reschedules those that found none.
+CI_HOSTED_NESTED = CI_HOSTED_CHECKS & frozenset({
+    "profile:amnezia", "profile:android/gradle", "profile:android/memory-lease",
+    "profile:telemetry/local", "profile:telemetry/resources",
+    "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
+    "vm:staging-reliability", "vm:p0-yard-maintenance", "vm:p0-full",
 })
 # release-vm.yml Git blobs reviewed to execute one exact collector selection per job.
 CI_HOSTED_POLICIES = frozenset({
@@ -522,6 +537,12 @@ CI_HOSTED_POLICIES = frozenset({
     "dcccabd1926c795ef9749c89e770a89875eeaf50",
     # Hosted VM jobs explicitly select the VM tier.
     "db009feebe6cca65e065ad05f8c1f7a7deeeca56",
+    # Nested checks run in Intel-only copies; the reschedule job dispatches the next run.
+    "f7f01b7da3478cabd211ea7459ae206d609267b2",
+})
+# release-vm.yml blobs that accept the nested and attempt inputs.
+CI_HOSTED_NESTED_POLICIES = frozenset({
+    "f7f01b7da3478cabd211ea7459ae206d609267b2",
 })
 
 

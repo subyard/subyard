@@ -12,6 +12,7 @@ import io
 import itertools
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -2835,10 +2836,15 @@ class HostedChecks(unittest.TestCase):
         owner = self
         self.attempt_jobs, self.reruns = {}, []
         self.artifacts = [{"id": 99, "name": "ci-hosted-0", "expired": False, "size_in_bytes": 10000}]
+        # Nested retry runs: run dicts, their jobs by (run, attempt) and their artifacts by run.
+        self.chain, self.chain_jobs, self.chain_artifacts = [], {}, {}
         class HostedGitHub(FakeGitHub):
             def api(self, path, method="GET", payload=None, missing=False):
                 if path == "actions/workflows/release-vm.yml":
                     return {"id": 88}
+                for run in owner.chain:
+                    if path.startswith(f"actions/runs/{run['id']}/attempts/"):
+                        return {**copy.deepcopy(run), "run_attempt": int(path.rsplit("/", 1)[1])}
                 if path.startswith("actions/runs/456/attempts/"):
                     return {**copy.deepcopy(owner.run), "run_attempt": int(path.rsplit("/", 1)[1])}
                 if path == "actions/runs/456":
@@ -2852,7 +2858,11 @@ class HostedChecks(unittest.TestCase):
                 return super().api(path, method, payload, missing)
             def pages(self, path, key=None):
                 if path == "actions/workflows/release-vm.yml/runs":
-                    return [copy.deepcopy(owner.run)]
+                    return copy.deepcopy([owner.run, *owner.chain])
+                if (match := re.fullmatch(r"actions/runs/([0-9]+)/attempts/([0-9]+)/jobs", path)) and int(match[1]) in {run["id"] for run in owner.chain}:
+                    return copy.deepcopy(owner.chain_jobs.get((int(match[1]), int(match[2])), []))
+                if (match := re.fullmatch(r"actions/runs/([0-9]+)/artifacts", path)) and int(match[1]) in {run["id"] for run in owner.chain}:
+                    return copy.deepcopy(owner.chain_artifacts.get(int(match[1]), []))
                 if path.startswith("actions/runs/456/attempts/") and path.endswith("/jobs"):
                     attempt = int(path.split("/")[4])
                     return copy.deepcopy(owner.attempt_jobs.get(attempt, [owner.job] if attempt == 1 else []))
@@ -2860,9 +2870,10 @@ class HostedChecks(unittest.TestCase):
                     return copy.deepcopy(owner.artifacts)
                 return super().pages(path, key)
             def download(self, path, destination):
-                artifact = next((item for item in owner.artifacts if path == f"actions/artifacts/{item['id']}/zip"), None)
+                artifacts = [*owner.artifacts, *itertools.chain.from_iterable(owner.chain_artifacts.values())]
+                artifact = next((item for item in artifacts if path == f"actions/artifacts/{item['id']}/zip"), None)
                 if artifact:
-                    destination.write_bytes(owner.archive(artifact.get("attempt")))
+                    destination.write_bytes(owner.archive(artifact.get("attempt"), artifact.get("run", 456)))
                     return
                 return super().download(path, destination)
         self.github = HostedGitHub(self.identity)
@@ -2871,7 +2882,7 @@ class HostedChecks(unittest.TestCase):
         self.receipt_mutation = lambda value: None
         self.execution_attempt = 1
 
-    def archive(self, attempt=None):
+    def archive(self, attempt=None, run_id=456):
         receipt = json.loads((self.remote / "receipt.json").read_text())
         self.receipt_mutation(receipt)
         selected = {"selected": ["profile:sample"], "state": "finished", "capture_status": "recorded", "selected_status": "passed"}
@@ -2881,7 +2892,7 @@ class HostedChecks(unittest.TestCase):
         with zipfile.ZipFile(stream, "w") as archive:
             archive.writestr("receipt.json", raw)
             archive.writestr("runs/" + "d" * 32 + ".json", json.dumps(selected))
-            archive.writestr("ci-execution.json", json.dumps({"run_id": 456, "run_attempt": attempt or self.execution_attempt,
+            archive.writestr("ci-execution.json", json.dumps({"run_id": run_id, "run_attempt": attempt or self.execution_attempt,
                 "head_sha": self.identity["commit"], "check": "profile:sample"}))
             for pattern in ("*.log", "attempts/*.json", "manifests/*.json"):
                 for path in self.remote.glob(pattern):
@@ -3121,6 +3132,15 @@ class HostedChecks(unittest.TestCase):
             second = json.loads((self.directory / "ci-hosted.json").read_text())
             self.assertEqual(first["request"], second["request"])
             self.assertEqual(first["workflow_ref"], "release-branch")
+            # A candidate-headed release branch wins over the default branch, the preparation's ref over both.
+            (self.directory / "ci-hosted.json").unlink()
+            self.github.heads = ["master", "release/1.2.3-b", "release/1.2.3-c"]
+            m.start_ci_hosted(self.github, self.directory, self.identity)
+            self.assertEqual(json.loads((self.directory / "ci-hosted.json").read_text())["workflow_ref"], "release/1.2.3-b")
+            (self.directory / "ci-hosted.json").unlink()
+            m.start_ci_hosted(self.github, self.directory, self.identity, "release/1.2.3-c")
+            self.assertEqual(json.loads((self.directory / "ci-hosted.json").read_text())["workflow_ref"], "release/1.2.3-c")
+            first = json.loads((self.directory / "ci-hosted.json").read_text())
             self.assertTrue(dispatch.call_args.kwargs["asynchronous"])
             self.assertEqual(json.loads(dispatch.call_args.args[2]["checks"]), first["checks"])
             m.write_json(self.directory / "ci-hosted.json", {**first, "checks": []})
@@ -3389,7 +3409,7 @@ class HostedChecks(unittest.TestCase):
             self.assertEqual(m.collect_ci(self.github, self.directory, self.identity), {"profile:sample"})
             self.job.update(status="completed", conclusion="failure")
             self.assertEqual(m.collect_ci(self.github, self.directory, self.identity), set())
-            with patch.object(m, "discover", return_value=None):
+            with patch.object(m, "discover_chain", return_value=([], False)):
                 self.assertEqual(m.collect_ci(self.github, self.directory, self.identity), {"profile:sample"})
         for wait in (60, 0):
             for owned, lost, expected in (({"profile:sample"}, None, 1), ({"profile:sample"}, True, 0), (set(), None, 0)):
@@ -3483,19 +3503,198 @@ class HostedChecks(unittest.TestCase):
                 self.assertIn("CI-HOSTED pending: profile:sample", printed.getvalue())
 
     def test_wait_is_bounded_and_zero_override_collects_without_wait(self):
-        with patch.object(m, "discover") as discover:
+        with patch.object(m, "discover_chain") as discover:
             m.wait_ci_hosted(self.github, self.directory, self.identity, 0)
             discover.assert_not_called()
-        with patch.object(m, "discover", return_value={**self.run, "status": "in_progress"}), \
+        with patch.object(m, "discover_chain", return_value=([{**self.run, "status": "in_progress"}], False)), \
              patch.object(m.time, "monotonic", side_effect=itertools.count(0, 11).__next__):
             m.wait_ci_hosted(self.github, self.directory, self.identity, 10)
         # A request that never produced a run stops waiting after discovery time, not the whole budget.
-        with patch.object(m, "discover", return_value=None), patch.object(m.a.STOP, "wait"), \
+        with patch.object(m, "discover_chain", return_value=([], False)), patch.object(m.a.STOP, "wait"), \
              patch.object(m.time, "monotonic", side_effect=itertools.count(0, m.DISCOVERY_SECONDS).__next__), \
              redirect_stdout(io.StringIO()) as printed:
             m.wait_ci_hosted(self.github, self.directory, self.identity, 21600)
         self.assertIn("has no hosted run", printed.getvalue())
 
+    def nested_chain(self, retries, dispatched=True, dispatched_at=None):
+        """The main run and `retries` nested retry runs, every copy on AMD, each run but the last
+        with a successful reschedule dispatch. Returns the retry runs, oldest first."""
+        patch.object(m.a, "CI_HOSTED_NESTED", frozenset({"profile:sample"})).start()
+        self.state["nested"] = ["profile:sample"]
+        m.write_json(self.directory / "ci-hosted.json", self.state)
+        self.artifacts = []
+        when = dispatched_at or m.utc_now()
+        def jobs(run_id, last):
+            copies = [self.copy_job(run_id * 10 + copy, copy, ran=False) for copy in (1, 2, 3)]
+            step = {"name": m.HOSTED_DISPATCH_STEP, "conclusion": "success" if not last or dispatched else "skipped",
+                    "completed_at": when}
+            return copies + [{"id": run_id * 10 + 9, "name": "reschedule", "status": "completed", "conclusion": "success",
+                              "completed_at": when, "steps": [step]}]
+        self.attempt_jobs = {1: jobs(456, retries == 0)}
+        self.chain = [{**self.run, "id": 500 + attempt, "display_title": f"Subyard hosted-request nested attempt {attempt}"}
+                      for attempt in range(1, retries + 1)]
+        self.chain_jobs = {(run["id"], 1): jobs(run["id"], index == retries - 1) for index, run in enumerate(self.chain)}
+        return self.chain
+
+    def copy_job(self, job_id, copy_number, ran=True, conclusion="success", status="completed"):
+        return {"id": job_id, "name": f"profile:sample #{copy_number}", "status": status, "conclusion": conclusion,
+                "head_sha": self.identity["commit"],
+                "steps": [{"name": "Require a runner CPU on which nested VMs work for these checks", "conclusion": "success"},
+                          {"name": m.HOSTED_RUN_STEP, "conclusion": conclusion if ran else "skipped"}]}
+
+    def land_on_intel(self, run, outcomes):
+        """Copies of the check ran on Intel in `run` with these conclusions by copy number."""
+        jobs = self.chain_jobs[(run["id"], 1)]
+        for copy_number, conclusion in outcomes.items():
+            jobs[copy_number - 1] = self.copy_job(run["id"] * 10 + copy_number, copy_number, conclusion=conclusion)
+        self.chain_artifacts[run["id"]] = [
+            {"id": run["id"] * 100 + copy_number, "name": f"ci-hosted-copy{copy_number}-{copy_number - 1}-1", "expired": False,
+             "size_in_bytes": 10000, "attempt": 1, "run": run["id"]}
+            for copy_number, conclusion in outcomes.items() if conclusion == "success"]
+
+    def test_nested_chain_counts_the_first_intel_copy_of_attempt_3_once(self):
+        retries = self.nested_chain(3)
+        # Copies 2 and 3 both ran on Intel; AMD copies elsewhere left no evidence.
+        self.land_on_intel(retries[2], {2: "success", 3: "success"})
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(m.collect_ci(self.github, self.directory, self.identity), set())
+        result = m.a.load_bound(self.output)[1]["checks"]["profile:sample"]
+        self.assertEqual(result["execution"], "ci-hosted")
+        self.assertEqual((result["ci_hosted"]["run_id"], result["ci_hosted"]["run_attempt"], result["ci_hosted"]["job_id"]),
+                         (503, 1, 5032))
+        events = [json.loads(line) for line in (self.output / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(len([event for event in events if event.get("event") == "ci-hosted-counted"]), 1)
+        document = m.attestation(self.output, self.identity)
+        m.validate_attestation(document, self.identity, self.root)
+        self.assertTrue(m.publish_remote(self.github, self.prepared, document, self.root)["immutable"])
+
+    def test_nested_intel_failure_fails_the_attempt_and_publication_refuses_its_sibling(self):
+        retries = self.nested_chain(1)
+        self.land_on_intel(retries[0], {1: "success", 2: "failure"})
+        result, report = self.collect()
+        self.assertEqual(result, {"status": "pending"})
+        self.assertIn("failed on a supported runner in the same attempt", report)
+        # A finished chain owns nothing: the check falls back to a local run.
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(m.collect_ci(self.github, self.directory, self.identity), set())
+        metadata = {"run_id": 501, "run_attempt": 1, "job_id": 5011, "policy": self.policy,
+                    "head_sha": self.identity["commit"], "candidate_sha256": m.identity_hash(self.identity)}
+        with self.assertRaisesRegex(ValueError, "another copy of the hosted check failed"):
+            m.hosted_run_job(self.github, self.identity, "profile:sample", metadata)
+        # A copy that skipped the check on AMD is never the counted job.
+        with self.assertRaisesRegex(ValueError, "did not run the check"):
+            m.hosted_run_job(self.github, self.identity, "profile:sample", {**metadata, "job_id": 5013})
+
+    def test_live_nested_chain_owns_its_checks_and_a_dead_one_falls_back(self):
+        old = "2026-01-01T00:00:00Z"
+        cases = {"running": (2, True, None, {"profile:sample"}), "dispatched": (2, True, None, {"profile:sample"}),
+                 "lost-dispatch": (2, True, old, set()), "exhausted-or-branch-moved": (2, False, None, set()),
+                 "duplicate": (2, True, None, set()), "intel-running": (2, True, None, {"profile:sample"})}
+        for case, (retries, dispatched, when, owned) in cases.items():
+            with self.subTest(case=case):
+                chain = self.nested_chain(retries, dispatched, when)
+                if case == "running":
+                    chain[-1].update(status="in_progress", conclusion=None)
+                if case == "duplicate":
+                    self.chain.append({**chain[-1], "id": 599})
+                if case == "intel-running":
+                    # One copy still runs on Intel in a finished-looking listing: undecided, still owned.
+                    chain[-1].update(status="in_progress", conclusion=None)
+                    self.chain_jobs[(chain[-1]["id"], 1)][0] = self.copy_job(5021, 1, conclusion=None, status="in_progress")
+                with redirect_stdout(io.StringIO()) as report:
+                    self.assertEqual(m.collect_ci(self.github, self.directory, self.identity), owned)
+                    alive = m.chain_alive(self.github, *m.discover_chain(self.github, "hosted-request"))
+                self.assertEqual(alive, bool(owned))
+                self.assertEqual("claim nested attempt 2" in report.getvalue(), case == "duplicate")
+                with patch.object(m.a.STOP, "wait"), patch.object(m.time, "monotonic", side_effect=itertools.count(0, 11).__next__), \
+                     redirect_stdout(io.StringIO()):
+                    # A dead chain ends the wait at once; a live one holds it until the deadline.
+                    self.assertIsNone(m.wait_ci_hosted(self.github, self.directory, self.identity, 30))
+                self.assertEqual(m.hosted_open(self.directory, self.output), ["profile:sample"])
+
+    def test_nested_check_that_finished_before_the_chain_ended_is_no_longer_owned(self):
+        retries = self.nested_chain(2)
+        retries[-1].update(status="in_progress", conclusion=None)
+        self.land_on_intel(retries[0], {3: "failure"})
+        with redirect_stdout(io.StringIO()) as report:
+            self.assertEqual(m.collect_ci(self.github, self.directory, self.identity), set())
+        self.assertIn("CI-HOSTED-SKIP profile:sample: job missing", report.getvalue())
+
+    def test_start_sends_nested_only_to_a_workflow_blob_that_declares_it(self):
+        (self.directory / "ci-hosted.json").unlink()
+        self.github.heads = ["release/1.2.3-abc"]
+        names = ["profile:nested", "profile:sample"]
+        for nested_policy in (True, False):
+            with self.subTest(nested_policy=nested_policy), \
+                 patch.object(m.a, "hosted_checks", return_value=names), \
+                 patch.object(m.a, "CI_HOSTED_NESTED", frozenset({"profile:nested"})), \
+                 patch.object(m.a, "CI_HOSTED_NESTED_POLICIES", frozenset({self.policy} if nested_policy else ())), \
+                 patch.object(m, "dispatch", return_value=self.run) as dispatch, redirect_stdout(io.StringIO()) as report:
+                m.start_ci_hosted(self.github, self.directory, self.identity)
+                inputs = dispatch.call_args.args[2]
+                state = json.loads((self.directory / "ci-hosted.json").read_text())
+                if nested_policy:
+                    self.assertEqual((inputs["checks"], inputs["nested"]), ('["profile:sample"]', '["profile:nested"]'))
+                    self.assertEqual((state["checks"], state["nested"]), (names, ["profile:nested"]))
+                else:
+                    self.assertNotIn("nested", inputs)
+                    self.assertEqual(inputs["checks"], '["profile:sample"]')
+                    self.assertEqual((state["checks"], state["inventory"]), (["profile:sample"], names))
+                    self.assertIn("CI-HOSTED-SKIP profile:nested: hosted workflow policy runs no nested VM checks", report.getvalue())
+                # Resuming the retained request keeps its inputs.
+                m.start_ci_hosted(self.github, self.directory, self.identity)
+                self.assertEqual(dispatch.call_args.args[2], inputs)
+                (self.directory / "ci-hosted.json").unlink()
+
+    def test_nested_copy_counts_only_after_its_run_attempt_completed(self):
+        retries = self.nested_chain(1)
+        # Copy 1 passed on Intel while copy 2 still runs there and may yet fail.
+        self.land_on_intel(retries[0], {1: "success"})
+        retries[0].update(status="in_progress", conclusion=None)
+        self.chain_jobs[(501, 1)][1] = self.copy_job(5012, 2, conclusion=None, status="in_progress")
+        with redirect_stdout(io.StringIO()) as report:
+            self.assertEqual(m.collect_ci(self.github, self.directory, self.identity), {"profile:sample"})
+        self.assertIn("CI-HOSTED-SKIP profile:sample: job missing", report.getvalue())
+        self.assertEqual(m.a.load_bound(self.output)[1]["checks"]["profile:sample"], {"status": "pending"})
+        metadata = {"run_id": 501, "run_attempt": 1, "job_id": 5011, "policy": self.policy,
+                    "head_sha": self.identity["commit"], "candidate_sha256": m.identity_hash(self.identity)}
+        with self.assertRaisesRegex(ValueError, "has not finished"):
+            m.hosted_run_job(self.github, self.identity, "profile:sample", metadata)
+        # Once the attempt completed with both copies passing, the first copy counts.
+        retries[0].update(status="completed", conclusion="success")
+        self.chain_jobs[(501, 1)][1] = self.copy_job(5012, 2)
+        result, _ = self.collect()
+        self.assertEqual(result["ci_hosted"]["job_id"], 5011)
+
+    def test_main_run_with_running_checks_keeps_a_finished_chain_alive(self):
+        # The retry finished without dispatching another, while ordinary checks of the main run still run.
+        self.nested_chain(1, dispatched=False)
+        self.run.update(status="in_progress", conclusion=None)
+        self.assertTrue(m.chain_alive(self.github, *m.discover_chain(self.github, "hosted-request")))
+        self.run.update(status="completed", conclusion="success")
+        self.assertFalse(m.chain_alive(self.github, *m.discover_chain(self.github, "hosted-request")))
+
+    def test_retry_hosted_reruns_failed_nested_copies_with_ordinary_jobs(self):
+        self.nested_chain(0)
+        self.state["checks"] = ["profile:other", "profile:sample"]
+        m.write_json(self.directory / "ci-hosted.json", self.state)
+        _, receipt = m.a.load_bound(self.output)
+        receipt["checks"]["profile:other"] = {"status": "pending"}
+        m.a.save(self.output, receipt)
+        self.run.update(conclusion="failure")
+        self.attempt_jobs[1][0] = self.copy_job(4561, 1, conclusion="failure")
+        self.attempt_jobs[1].append({**self.job, "id": 4570, "name": "profile:other", "conclusion": "failure"})
+        self.assertEqual(m.retry_hosted(self.github, self.directory, self.identity),
+                         (True, "CI-HOSTED-RETRY run=456 attempt=2 checks=profile:other,profile:sample; nested copies "
+                          "profile:sample rerun on any CPU, a result counts only from Intel, otherwise they fall back to local runs"))
+        self.assertEqual(self.reruns, [1])
+        # Only a failed nested copy still reruns, with the same note.
+        receipt["checks"]["profile:other"] = {"status": "failed"}
+        m.a.save(self.output, receipt)
+        self.run.update(status="completed", conclusion="failure")
+        self.attempt_jobs[2] = copy.deepcopy(self.attempt_jobs[1])
+        self.assertTrue(m.retry_hosted(self.github, self.directory, self.identity)[1].startswith(
+            "CI-HOSTED-RETRY run=456 attempt=3 checks=profile:sample; nested copies profile:sample"))
 
 unittest.main()
 PY

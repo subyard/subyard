@@ -137,11 +137,31 @@ for contract in '  workflow_dispatch:' '  actions: read' '    runs-on: ubuntu-24
   '      fail-fast: false' '        if: always()'; do
   grep -Fq "$contract" "$HOSTED_WORKFLOW" || fail "hosted workflow lacks exact-candidate contract: $contract"
 done
-! grep -Eq 'self-hosted|pull_request|secrets[.[]|:[[:space:]]*write' "$HOSTED_WORKFLOW" \
+# Only the reschedule job, which checks out nothing, may start the next nested retry run.
+hosted_without_reschedule_write="$(grep -v -Fx '      actions: write' "$HOSTED_WORKFLOW")"
+! grep -Eq 'self-hosted|pull_request|secrets[.[]|:[[:space:]]*write' <<<"$hosted_without_reschedule_write" \
+  && [ "$(grep -c -Fx '      actions: write' "$HOSTED_WORKFLOW")" = 1 ] \
   || fail 'hosted VM producer must be manual and read-only'
 grep -Fq 'bash dev/ci/periodic-e2e.sh acceptance' "$HOSTED_WORKFLOW" \
   && grep -Fq 'python3 -B dev/ci/release-vm.py' "$HOSTED_WORKFLOW" \
   || fail 'hosted VM workflow must reuse pool setup and verify terminal collector selection'
+# A hosted job certifies exactly one selection: vm:p0-full leaves its catalog-required split
+# checks, which have their own hosted jobs, out of its collector invocation.
+selection_tmp="$(mktemp -d "${TMPDIR:-/tmp}/subyard-hosted-selection.XXXXXX")"
+eval "$(sed -n '/^run_collector_selection() {/,/^}$/p' "$ROOT/dev/ci/periodic-e2e.sh")"
+install -d -m 0700 "$selection_tmp/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$ARGS_SEEN"\n' > "$selection_tmp/bin/python3"
+chmod 0700 "$selection_tmp/bin/python3"
+for selection in vm:p0-full profile:github; do
+  # shellcheck disable=SC2034 # read by the evaluated run_collector_selection
+  WORKSPACE="$ROOT" DOCKER_MIRROR=m PATH="$selection_tmp/bin:$PATH" ARGS_SEEN="$selection_tmp/$selection" \
+    run_collector_selection "$selection_tmp/out" "$selection" >/dev/null 2>&1 || true
+done
+[ "$(awk 'previous == "--exclude" { print } { previous = $0 }' "$selection_tmp/vm:p0-full" | sort | xargs)" \
+  = 'vm:p0-legacy-continuation vm:p0-power-systemd' ] \
+  && ! grep -q -x -- --exclude "$selection_tmp/profile:github" \
+  || fail 'hosted vm:p0-full must exclude exactly its required split checks'
+rm -rf -- "$selection_tmp"
 # A rerun attempt of an older run is not stale: age counts from the latest attempt's start.
 STALE_WORKFLOW="$ROOT/.github/workflows/stale-runs.yml"
 grep -Fq "select(now - (.startedAt // .createdAt | fromdateiso8601) > 24 * 3600)" "$STALE_WORKFLOW" \
@@ -237,7 +257,13 @@ def dispatch_contract(name, text):
                     )), context + " requires the verified preparation commit output"
                 if name in ("release.yml", "release-vm.yml"):
                     guard = steps[index + 1][2] if index + 1 < len(steps) else ""
-                    assert blocking(body, 4) and blocking(guard, 8), context + " requires an unconditional blocking job and guard"
+                    # A Release VM job may skip as a whole, and a nested copy skips checkout and
+                    # guard together on an unsupported CPU; neither ever runs without the other.
+                    condition = lambda block: re.findall(r"(?m)^        if:.*$", block)
+                    gated = name == "release-vm.yml" and condition(step) == condition(guard) and blocking(
+                        re.sub(r"(?m)^        if:.*\n", "", guard), 8)
+                    assert (blocking(body, 4) or name == "release-vm.yml") and (blocking(guard, 8) or gated), (
+                        context + " requires an unconditional blocking job and guard")
                     assert all(line in guard for line in (
                         '          COMMIT: ${{ inputs.commit }}\n',
                         '          WORKFLOW_SHA: ${{ github.sha }}\n', EXACT_GUARD)), context + " must immediately require exact workflow and candidate commit"
@@ -277,6 +303,19 @@ for unsafe in (
         pass
     else:
         raise AssertionError("dispatch contract accepted an unsafe release checkout")
+# A nested copy's guard must share its checkout's condition and block.
+hosted_vm = (root / ".github/workflows/release-vm.yml").read_text()
+nested_guard = ("      - name: Require exact workflow and candidate commit\n"
+                "        if: steps.cpu.outputs.run == 'true'\n")
+assert hosted_vm.count(nested_guard) == 1
+for unsafe in (hosted_vm.replace(nested_guard, nested_guard.replace("'true'", "'false'")),
+               hosted_vm.replace(nested_guard, nested_guard + "        continue-on-error: true\n")):
+    try:
+        dispatch_contract("release-vm.yml", unsafe)
+    except AssertionError:
+        pass
+    else:
+        raise AssertionError("dispatch contract accepted an unguarded nested checkout")
 dispatch_contract("release.yml", release.replace('          persist-credentials: false\n',
                   '          ref: ${{ github.sha }}\n          persist-credentials: false\n'))
 dispatch_contract("release.yml", release.replace(EXACT_GUARD, '        continue-on-error: false\n' + EXACT_GUARD))
@@ -301,7 +340,12 @@ def module(name, path):
 # Token access is limited to these step-scoped transport/control uses. VM and
 # diagnostic steps must never receive repository secrets or github.token.
 token_sites = {
-    "release-vm.yml": {("check", "actions/download-artifact", "github-token: ${{ github.token }}")},
+    "release-vm.yml": {
+        ("check", "actions/download-artifact", "github-token: ${{ github.token }}"),
+        ("nested", "actions/download-artifact", "github-token: ${{ github.token }}"),
+        ("reschedule", "Find nested checks that ran on no supported Intel runner", "GH_TOKEN: ${{ github.token }}"),
+        ("reschedule", "Dispatch nested checks again on new runners", "GH_TOKEN: ${{ github.token }}"),
+    },
     "periodic-e2e.yml": {
         ("changes", "Compare with the last finished run", "GH_TOKEN: ${{ github.token }}"),
         ("supersede", "Replace earlier runs on this branch", "GH_TOKEN: ${{ github.token }}"),
@@ -327,7 +371,7 @@ for filename, allowed in token_sites.items():
     assert sites == allowed, filename
 # Explicit workflow source contract: diagnostics run/upload independently of PASS,
 # and timeout reserves leave room for the always() steps before the job limit.
-for filename, count in (("release-vm.yml", 1), ("periodic-e2e.yml", 3)):
+for filename, count in (("release-vm.yml", 2), ("periodic-e2e.yml", 3)):
     workflow = (root / ".github/workflows" / filename).read_text()
     steps = re.split(r"(?m)^      - ", workflow)
     snapshots = [step for step in steps if step.startswith("name: Snapshot hosted check diagnostics\n")]
@@ -359,18 +403,43 @@ for filename, count in (("release-vm.yml", 1), ("periodic-e2e.yml", 3)):
         exporter = next(step for step in steps if step.startswith("name: Preserve native evidence"))
         assert "continue-on-error" not in exporter
 a = module("acceptance", "dev/release-acceptance.py")
+hosted_blob = a.git_blob_sha((root / ".github/workflows/release-vm.yml").read_bytes())
 assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
                                 "836bbd8229d65149c75731a2f9ea46f2aa45e241",
                                 "14d5180368026f77db2f4890ec5b3d0fd9706a24",
                                 "bf7eea8d8a2ddc4073a7fe7d4be8a6ce6475a13e",
                                 "dcccabd1926c795ef9749c89e770a89875eeaf50",
-                                a.git_blob_sha((root / ".github/workflows/release-vm.yml").read_bytes())}
+                                "db009feebe6cca65e065ad05f8c1f7a7deeeca56",
+                                hosted_blob}
+assert a.CI_HOSTED_NESTED_POLICIES == {hosted_blob}
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
-# release-vm.yml runs hosted checks on any runner CPU; only the Periodic nested job skips AMD and
-# excluded Intel models. A check that boots a VM inside the leased VM must stay off that list.
-assert not a.CI_HOSTED_CHECKS & p.NESTED, (
-    "nested VM checks in CI_HOSTED_CHECKS would run on hosted release runners without CPU gating: "
-    + ", ".join(sorted(a.CI_HOSTED_CHECKS & p.NESTED)))
+# The release check job runs on any runner CPU; checks that boot a VM inside the leased VM run in
+# the Intel-gated nested job instead, so exactly the hosted Periodic NESTED and SPLIT checks go there.
+assert a.CI_HOSTED_NESTED == (p.NESTED | p.SPLIT) & a.CI_HOSTED_CHECKS, (
+    "nested VM checks must be hosted only through the Intel-gated nested job: "
+    + ", ".join(sorted(((p.NESTED | p.SPLIT) & a.CI_HOSTED_CHECKS) ^ a.CI_HOSTED_NESTED)))
+publication = module("publication", "dev/release-publication.py")
+hosted = dict(workflow_jobs((root / ".github/workflows/release-vm.yml").read_text()))
+assert "    if: ${{ inputs.checks != '[]' }}\n" in hosted["check"]
+assert "    if: ${{ inputs.nested != '[]' }}\n" in hosted["nested"]
+assert '    name: "${{ matrix.check }} #${{ matrix.copy }}"\n' in hosted["nested"]
+# Like Periodic E2E: one copy in the first run, HOSTED_NESTED_COPIES in each retry.
+assert ("        copy: ${{ fromJSON(inputs.attempt > 0 && '[" + ", ".join(map(str, range(1, publication.HOSTED_NESTED_COPIES + 1)))
+        + "]' || '[1]') }}\n") in hosted["nested"]
+# Every nested step after the CPU gate runs only on a supported CPU.
+nested_steps = re.split(r"(?m)^      - ", hosted["nested"])[1:]
+assert nested_steps[0].startswith("name: Require a runner CPU on which nested VMs work for these checks\n")
+assert all("steps.cpu.outputs.run == 'true'" in step for step in nested_steps[1:])
+assert sum(step.startswith("name: " + publication.HOSTED_RUN_STEP + "\n") for step in nested_steps) == 1
+assert "name: ci-hosted-copy${{ matrix.copy }}-${{ strategy.job-index }}-${{ github.run_attempt }}" in hosted["nested"]
+assert publication.HOSTED_ARTIFACT.fullmatch("ci-hosted-copy2-7-1").groups() == ("2", "1")
+# Only a first attempt continues the chain, from a job that checks out and runs no repository code.
+reschedule = hosted["reschedule"]
+assert "    needs: nested\n" in reschedule and reschedule.splitlines()[1].endswith(" && github.run_attempt == 1 }}")
+assert "actions/checkout" not in reschedule and "uses:" not in reschedule and "bash dev/" not in reschedule
+assert "      - name: " + publication.HOSTED_DISPATCH_STEP + "\n" in reschedule
+assert 'if [ "$head" != "$COMMIT" ]; then' in reschedule and "branch moved" in reschedule
+assert re.search(r"(?m)^  NESTED_ATTEMPTS: [0-9]+$", (root / ".github/workflows/release-vm.yml").read_text())
 workflow = (root / ".github/workflows/periodic-e2e.yml").read_text()
 planner = ["python3", "-B", "dev/ci/plan-periodic-checks.py"]
 default_plan = json.loads(subprocess.check_output(planner, cwd=root, text=True))
@@ -567,6 +636,59 @@ assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -
 code, dispatched, summary = exercise_reschedule([nested_job("p0:release #1", True)])
 assert (code, dispatched) == (0, []) and summary == "Every nested VM check ran on a supported Intel runner.\n"
 print("ok: nested VM checks skip AMD and the Xeon Platinum 8573C and reschedule on other runners")
+
+# Release VM: the same CPU gate, and a reschedule that keeps the request, commit and candidate inputs,
+# refuses a moved branch and stops after NESTED_ATTEMPTS.
+assert cpu_name in hosted["nested"]
+assert dedent(re.split(r"(?m)^      - ", hosted["nested"])[1].split("        run: |\n", 1)[1]).count("/proc/cpuinfo") == 2
+find_script, dispatch_script = (dedent(step.split("        run: |\n", 1)[1])
+                                for step in re.split(r"(?m)^      - ", reschedule)[1:])
+release_actions = r"""
+gh() {
+  case "$*" in
+    "api --paginate --slurp repos/owner/repo/actions/runs/10/attempts/1/jobs?per_page=100") printf '%s\n' "$JOBS" ;;
+    "api repos/owner/repo/git/ref/heads/release/1.2.3-abc --jq .object.sha") printf '%s\n' "$HEAD" ;;
+    "workflow run "*) printf '%s\n' "$*" >> "$TRACE" ;;
+    *) return 92 ;;
+  esac
+}
+"""
+
+def release_reschedule(jobs, head="c" * 40, attempt="0"):
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        trace, summary, output = (Path(directory) / name for name in ("trace", "summary", "output"))
+        for path in (trace, summary, output):
+            path.touch()
+        env = dict(os.environ, JOBS=json.dumps([{"jobs": jobs}]), TRACE=str(trace), HEAD=head, GH_REPO="owner/repo",
+                   RUN_ID="10", REF="release/1.2.3-abc", CANDIDATE_RUN="7", CANDIDATE_ATTEMPT="2", COMMIT="c" * 40,
+                   VERSION="1.2.3", REQUEST="req", ATTEMPT=attempt, NESTED_ATTEMPTS="45",
+                   GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output))
+        found = subprocess.run(["bash", "-euo", "pipefail", "-c", release_actions + find_script], cwd=root, env=env,
+                               capture_output=True, text=True)
+        assert found.returncode == 0, found.stderr
+        checks = output.read_text().removeprefix("checks=").strip()
+        if checks == "[]":
+            return checks, None, [], summary.read_text()
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", release_actions + dispatch_script], cwd=root,
+                                env=dict(env, CHECKS=checks), capture_output=True, text=True)
+        return checks, result.returncode, trace.read_text().splitlines(), result.stdout
+
+def release_copy(name, ran):
+    return {"name": name, "steps": [{"name": cpu_name, "conclusion": "success"},
+                                     {"name": publication.HOSTED_RUN_STEP, "conclusion": "success" if ran else "skipped"}]}
+
+missed = [release_copy("vm:p0-full #1", False), release_copy("vm:p0-full #2", False),
+          release_copy("profile:amnezia #1", False), release_copy("profile:amnezia #2", True),
+          {"name": "profile:github", "steps": [{"name": "Run exact collector selection", "conclusion": "success"}]}]
+checks, code, dispatched, _ = release_reschedule(missed)
+assert (checks, code) == ('["vm:p0-full"]', 0), (checks, code)
+assert dispatched == ["workflow run release-vm.yml --ref release/1.2.3-abc -f candidate_run=7 -f candidate_attempt=2 "
+                      f"-f commit={'c' * 40} -f version=1.2.3 -f checks=[] -f nested=[\"vm:p0-full\"] -f request=req -f attempt=1"]
+assert release_reschedule(missed, head="d" * 40)[1:3] == (1, [])
+_, code, dispatched, stdout = release_reschedule(missed, attempt="45")
+assert (code, dispatched) == (1, []) and "No supported Intel runner in 45 attempts" in stdout
+assert release_reschedule([release_copy("vm:p0-full #3", True)])[0] == "[]"
+print("ok: release nested checks run on Intel copies and reschedule only at the candidate commit")
 
 for image in images:
     selected = json.loads(subprocess.check_output(planner + ["--image", image], cwd=root, text=True))

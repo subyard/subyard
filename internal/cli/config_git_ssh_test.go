@@ -104,7 +104,14 @@ else
 		python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$control"
 		printf '%s\n' "$alive" >"$log.alive"
 		bash -c 'exec -a "$0" sleep 3600' "ssh: $control [mux]" </dev/null >/dev/null 2>&1 &
-		printf '%s %s\n' "$!" "$control" >>"$log.masters"
+		pid=$! tries=0
+		# OpenSSH answers a check from a master that already has its title: on a loaded
+		# runner the background shell can take longer than the client's title wait to exec.
+		until [ "$(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | sed -n 1p)" = "ssh: $control [mux]" ] || [ "$tries" -ge 1000 ]; do
+			sleep 0.01
+			tries=$((tries + 1))
+		done
+		printf '%s %s\n' "$pid" "$control" >>"$log.masters"
 	fi
 fi
 if [ -n "$SUBYARD_TEST_SSH_HOLD_STDERR" ]; then

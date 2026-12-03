@@ -52,7 +52,7 @@ are counted from the successful preparation jobs and not repeated; `release-acce
 `--only NAME --rerun` replaces a counted result with a local run. A locally prepared candidate runs them.
 
 After downloading the preparation artifact, `prepare` also dispatches `release-vm.yml` asynchronously
-for the 29 exact IDs in `CI_HOSTED_CHECKS`. When this controller prepares an older candidate, its request
+for the 42 exact IDs in `CI_HOSTED_CHECKS`. When this controller prepares an older candidate, its request
 holds only the IDs that both its pinned source and this controller list. Repeating preparation recomputes
 that set and refuses a retained request whose IDs differ. The workflow needs a branch whose head is the candidate
 commit and a reviewed workflow blob in `CI_HOSTED_POLICIES`; otherwise it reports the refusal and
@@ -71,6 +71,24 @@ exceeds the reviewed limit, every requested hosted check falls back to a local r
 rest pending for a later `accept`. Collection prints `CI-HOSTED CHECK run=RUN job=JOB` or
 `CI-HOSTED-SKIP CHECK: REASON`.
 
+The 10 checks in `CI_HOSTED_NESTED` boot a VM inside the leased VM, so they need an Intel runner:
+the hosted Periodic E2E `NESTED` and `SPLIT` checks, `vm:p0-full` included. They go in the `nested`
+input, which `prepare` sends only when the candidate's `release-vm.yml` blob is in
+`CI_HOSTED_NESTED_POLICIES`; with an older blob they stay local. Like the
+[Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each runs as job `CHECK #1` in
+the first run and as `CHECK #1` to `CHECK #3` in each retry; a copy on AMD or on the Xeon Platinum 8573C skips the check and leaves no
+evidence. The `reschedule` job of a run's first attempt dispatches the checks whose copies all
+skipped as `Subyard REQUEST nested attempt N` on the same ref, up to 45 runs, after it verified that
+the ref's head is still the candidate commit. A rerun attempt (`retry-hosted` or Re-run) never
+reschedules. `accept` finds that chain by run title and waits until it is finished: no run is
+incomplete and no dispatch of the last run is younger than ten minutes without its run. Copies count only once
+their whole run attempt completed: a check counts the lowest passing copy of the newest attempt
+that ran it on Intel, once; a copy that ran there and failed fails that attempt, and publication
+refuses a copy whose sibling failed so or has not finished. A nested check of a
+live chain stays pending, also past the wait. An exhausted, cancelled or branch-moved chain, a lost
+dispatch, two runs claiming one attempt (that attempt is refused) or an Intel failure leave the check
+to the local fallback. Rerunning `accept` after an interruption rediscovers the chain from GitHub.
+
 Do not cancel the hosted run when one job fails. Once it finishes, rerun its failed jobs with one command:
 
 ```sh
@@ -83,8 +101,12 @@ is still open locally, and prints
 GitHub keeps the only state: while the run is in progress the command prints `CI-HOSTED attempt=N running`,
 so repeating it after a lost response is safe. When the outcome of its rerun request stays unknown inside a
 running `accept`, that `accept` keeps open hosted checks pending; repeat `retry-hosted` after it exits. It refuses when the run passed, when no failed job's check
-is still open (use `retry CHECK`), and once a running `accept` has started its local fallback. Evidence
-artifacts are named `ci-hosted-JOB_INDEX-ATTEMPT`; a job GitHub carries into a rerun keeps the evidence
+is still open (use `retry CHECK`), and once a running `accept` has started its local fallback. A failed
+nested check copy reruns with the rest on any runner CPU and the message says so: a rerun never
+reschedules, so its result counts only from Intel once the new attempt completed, and otherwise the
+check falls back to a local run. Evidence
+artifacts are named `ci-hosted-JOB_INDEX-ATTEMPT`, and `ci-hosted-copyCOPY-JOB_INDEX-ATTEMPT` for nested
+copies (older `ci-hosted-JOB_INDEX` names still count); a job GitHub carries into a rerun keeps the evidence
 of the attempt that ran it. A later attempt's PASS does not count for a check already run locally.
 
 Hosted evidence is `execution: ci-hosted`, with the original runner environment, manifest, complete
@@ -501,16 +523,18 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   checks that can use the local build. After CI, compare binaries and consumed runtime inputs/modes,
   then transfer equivalent complete original PASS evidence through the reviewed workflow.
   Rerun only affected or missing gates.
-- A release at the default branch head needs no extra branch. Every non-head candidate, including a
-  hotfix whose workflow files still match the default branch, needs a candidate-headed branch pushed
-  before preparation. A hotfix gets a release branch that the agent creates and pushes from
-  the hotfix base; release-task PRs target it. At the candidate commit the agent creates and
-  pushes the branch named by the refusal (`git branch release/X.Y.Z-SHORT12 FULL_SHA`, then
-  `git push origin release/X.Y.Z-SHORT12`), then repeats `prepare` without `--workflow-ref`. Only
-  the default branch and `release/**` branches whose head is the candidate are selected
-  automatically, as described in [workflow ref selection](#workflow-ref-selection). As soon as the release branch has the fixes,
+- Every release is prepared from a release branch at the candidate, also at the default branch
+  head: the hosted nested retries run on the dispatch ref and stop once it moves. The agent creates
+  and pushes it (`git branch release/X.Y.Z-SHORT12 FULL_SHA`, then
+  `git push origin release/X.Y.Z-SHORT12`; the tool never does) and runs
+  `prepare --workflow-ref release/X.Y.Z-SHORT12`; `accept` and `retry-hosted` keep that ref. A hotfix
+  gets a release branch that the agent creates and pushes from the hotfix base; release-task PRs
+  target it, and the candidate branch is pushed at its final commit. Only the default branch and
+  `release/**` branches whose head is the candidate are allowed, as described in
+  [workflow ref selection](#workflow-ref-selection). As soon as the release branch has the fixes,
   the agent opens a PR returning them to the default branch and asks for the operator's OK once
-  its CI checks pass; the release is complete only after it merges.
+  its CI checks pass; the release is complete only after it merges. The agent deletes the
+  candidate's release branch after the post-release pin PR below merges.
 
 - After publication, open a PR to the default branch pinning the new release's verified installer
   and archive SHA-256 values as a `direct` row in
@@ -920,9 +944,11 @@ receipt stays incomplete while other checks are unrequested. `accept` waits up t
 with `--ci-wait-seconds`, including `0`), counts verified successful jobs of every attempt as `ci-hosted`,
 and runs only the remaining requested checks whose hosted jobs no longer run. Wrong SHA, failed jobs, unknown workflow policies, foreign candidates,
 stale attempts and missing cleanup refuse import. Publication rechecks GitHub execution facts.
-Nested-VM stages keep `vm:p0-full` local; its non-nested power-systemd and
-legacy-continuation lanes are the hosted `vm:p0-power-systemd` and
-`vm:p0-legacy-continuation` checks, which its `--split-covered` matrix does not repeat.
+Nested-VM checks, `vm:p0-full --split-covered` included, run in the Intel-gated `nested` job and its
+retry chain described in [operator commands](#operator-commands-and-retained-state); the non-nested
+power-systemd and legacy-continuation lanes of `vm:p0-full` are the hosted `vm:p0-power-systemd` and
+`vm:p0-legacy-continuation` checks, which its `--split-covered` matrix does not repeat. Should
+`vm:p0-full` exceed the 350-minute job limit, removing it from `CI_HOSTED_CHECKS` runs it locally again.
 See [release publication](release-publication.md) for identity and policy rules. The local
 contracts are `tests/release-acceptance.sh`, `tests/release-publication.sh` and
 `tests/workflow-real-adapter-gate.sh`; they do not establish native hosted VM acceptance.
@@ -935,13 +961,14 @@ workflow run page. Contents differ by workflow:
 | --- | --- |
 | Release VM `hosted-diagnostics-JOB_INDEX-ATTEMPT` | Sanitized `acceptance/<check>-*.log`, other collector logs, `acceptance/receipt.json`, `acceptance/events.jsonl`, `acceptance/attempts/*.json` and `acceptance/runs/*.json`; `runner/` probe logs/results, broker events and `broker-state.log`; `p0/` failure snapshots; `cleanup.log` and `summary.json` |
 | Periodic `pool-diagnostics-ATTEMPT`, `diagnostics-JOB_INDEX-ATTEMPT`, `nested-diagnostics-JOB_INDEX-ATTEMPT` | Sanitized `runner/check.log`, probe logs, `runner/results.tsv`, service/yard broker events and `runner/broker-state.log`; available `p0/` failure snapshots; `cleanup.log` and `summary.json`. These jobs have no collector output under `$RUNNER_TEMP/acceptance`, so no `acceptance/`, receipt, original attempt or invocation records |
-| Release VM `ci-hosted-JOB_INDEX` | Strict validated native PASS evidence: `ci-execution.json`, receipt, events, logs, original attempts/manifests and invocation records. This is separate from diagnostic snapshots |
+| Release VM `ci-hosted-JOB_INDEX`, `ci-hosted-copyCOPY-JOB_INDEX-ATTEMPT` | Strict validated native PASS evidence: `ci-execution.json`, receipt, events, logs, original attempts/manifests and invocation records. This is separate from diagnostic snapshots |
 
 `p0/` preserves the route-relative paths of `p0-*.failure.log` (keeper, redacted broker status,
 capacity, reachability and OOM snapshots). `cleanup.log` contains captured cleanup/release lines;
 absent cleanup stays unconfirmed. `summary.json` records execution IDs, check/job outcome,
 environment facts, truncation and omitted-file counts. Early setup failure can leave only a subset
-of files. Intel-skipped nested jobs do not upload a snapshot.
+of files. Intel-skipped nested jobs do not upload a snapshot; Release VM nested copies that ran
+upload `hosted-diagnostics-copyCOPY-JOB_INDEX-ATTEMPT`.
 
 Diagnostic redaction is a convenience for disposable test values, not a security boundary.
 The workflows refuse repository `secrets` references and restrict `github.token` to the artifact
