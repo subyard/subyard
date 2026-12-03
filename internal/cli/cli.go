@@ -128,6 +128,12 @@ type CLI struct {
 	retainedAdapterCompatibility bool
 	updateProgress               io.Writer
 	releaseTransitionChild       bool
+	// migrationOperatorInput is the descriptor of the operator terminal a
+	// release engine receives with its grant, for the live work question only.
+	migrationOperatorInput int
+	// operationAssumeYes is the confirmed command's --yes, which a release
+	// controller passes on to its engine.
+	operationAssumeYes bool
 	// configConsent is the consent an in-process init --configs child of a
 	// confirmed config apply writes with.
 	configConsent *ports.ConfigConsent
@@ -2762,6 +2768,7 @@ func (cli *CLI) freshMigrationEnvironment(
 		switch name {
 		case "E2E_VM_TTL_MINUTES",
 			"SUBYARD_CONFIG_DIR",
+			serviceLiveWorkAssumeYes,
 			"SUBYARD_CONFIG_LOADED",
 			"SUBYARD_DISPATCH_ARG0",
 			"SUBYARD_DISPATCH_COMMAND",

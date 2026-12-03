@@ -133,6 +133,11 @@ func (definition *Definition) validatePackage() error {
 			return fmt.Errorf("infrastructure service binding handler: %w", err)
 		}
 	}
+	if service := definition.InfrastructureService; service != nil && service.LiveWorkHandler != "" {
+		if err := definition.validateExecutable(service.LiveWorkHandler); err != nil {
+			return fmt.Errorf("infrastructure service live work handler: %w", err)
+		}
+	}
 	if definition.StartupReadiness != "" {
 		if err := definition.validateExecutable(definition.StartupReadiness); err != nil {
 			return fmt.Errorf("startup readiness: %w", err)
