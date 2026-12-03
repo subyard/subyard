@@ -18,12 +18,16 @@ type fixture struct {
 	home, data string
 	markers    map[string]string
 	locked     bool
+	// services names the yard each profile service runs under; "" is removed.
+	services    map[string]string
+	credentials map[string]string
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	root := testkit.TempDir(t)
-	f := &fixture{home: filepath.Join(root, "config"), data: filepath.Join(root, "data"), markers: map[string]string{"subyard-vpn/yard-vpn": "vpn"}}
+	f := &fixture{home: filepath.Join(root, "config"), data: filepath.Join(root, "data"), markers: map[string]string{"subyard-vpn/yard-vpn": "vpn"},
+		services: map[string]string{"github": "vpn"}, credentials: map[string]string{"cred-1": "vpn"}}
 	for _, directory := range []string{filepath.Join(f.home, "yards", "vpn", "projects"), f.data} {
 		if err := os.MkdirAll(directory, 0o700); err != nil {
 			t.Fatal(err)
@@ -47,7 +51,8 @@ func (f *fixture) facts(renamed string) Facts {
 			"INCUS_PROJECT": "subyard-vpn", "YARD_INSTANCE_NAME": "yard-vpn", "SRV_VOLUME": "yard-srv-vpn",
 			"HOST_BASE": "/srv/custom", "RESTRICTED_DISK_PATHS": "/srv/subyard-vpn", "SSH_HOST": "yard-vpn",
 		},
-		Project: "subyard-vpn", Instance: "yard-vpn", InstanceFound: true, InstanceMarker: f.markers["subyard-vpn/yard-vpn"]}
+		Project: "subyard-vpn", Instance: "yard-vpn", InstanceFound: true, InstanceMarker: f.markers["subyard-vpn/yard-vpn"],
+		Profiles: []string{"github"}, Credentials: []string{"cred-1"}}
 }
 
 func (f *fixture) engine() Engine {
@@ -64,6 +69,28 @@ func (f *fixture) engine() Engine {
 			return nil
 		},
 		LockAgent: func(context.Context) error { f.locked = true; return nil },
+		RemoveProfiles: func(_ context.Context, yard string, profiles []string) error {
+			for _, name := range profiles {
+				if f.services[name] == yard {
+					f.services[name] = ""
+				}
+			}
+			return nil
+		},
+		ApplyProfiles: func(_ context.Context, yard string, profiles []string) error {
+			for _, name := range profiles {
+				f.services[name] = yard
+			}
+			return nil
+		},
+		MoveCredentials: func(_ context.Context, old, renamed string) error {
+			for id, yard := range f.credentials {
+				if yard == old {
+					f.credentials[id] = renamed
+				}
+			}
+			return nil
+		},
 	}
 }
 
@@ -106,6 +133,9 @@ func assertRenamed(t *testing.T, f *fixture, id string) {
 	}
 	if f.markers["subyard-vpn/yard-vpn"] != "work" {
 		t.Fatalf("instance marker = %q", f.markers["subyard-vpn/yard-vpn"])
+	}
+	if f.services["github"] != "work" || f.credentials["cred-1"] != "work" {
+		t.Fatalf("profile service under %q, credential assigned to %q", f.services["github"], f.credentials["cred-1"])
 	}
 }
 
@@ -225,6 +255,8 @@ func TestRenameRecoversFromEveryInterruption(t *testing.T) {
 		Signature: func(t *testing.T, s state) any {
 			tree := interrupt.Tree(t, filepath.Dir(s.f.home))
 			tree["marker"] = s.f.markers["subyard-vpn/yard-vpn"]
+			tree["service"] = s.f.services["github"]
+			tree["credential"] = s.f.credentials["cred-1"]
 			return tree
 		},
 		Completed: func(t *testing.T, s state, o interrupt.Outcome) {
@@ -244,8 +276,9 @@ func TestRenameRecoversFromEveryInterruption(t *testing.T) {
 			}
 		},
 		// Moving yards/OLD to yards/NEW is the commit point.
-		Committed: func(p interrupt.Point) bool { return p.Ordinal > 5 },
-		MinPoints: 9,
-		Require:   []string{"journal-write", "registration-write", "identity-write", "agent-lock", "commit", "markers", "endpoints", "removal", "journal-cleanup"},
+		Committed: func(p interrupt.Point) bool { return p.Ordinal > 6 },
+		MinPoints: 12,
+		Require: []string{"journal-write", "registration-write", "identity-write", "agent-lock", "profiles-remove", "commit",
+			"markers", "endpoints", "credentials", "profiles-apply", "removal", "journal-cleanup"},
 	})
 }

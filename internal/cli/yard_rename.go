@@ -69,15 +69,115 @@ func (cli *CLI) yardRenameRoots() (string, string, string, error) {
 
 // yardRenameEngine wires the native effects. The SSH-agent grant is the old
 // name's: a later unlock creates the grant of the new name.
-func (cli *CLI) yardRenameEngine(data, old string) yardrename.Engine {
+func (cli *CLI) yardRenameEngine(data, operatorHome, old string) yardrename.Engine {
 	incusPort, _ := cli.statusPorts()
-	engine := yardrename.Engine{LockAgent: func(ctx context.Context) error {
-		return sshagentruntime.Manager{Config: sshagentruntime.Config{Directory: sshagentruntime.Directory(data, old)}}.Lock(ctx)
-	}}
+	engine := yardrename.Engine{
+		LockAgent: func(ctx context.Context) error {
+			return sshagentruntime.Manager{Config: sshagentruntime.Config{Directory: sshagentruntime.Directory(data, old)}}.Lock(ctx)
+		},
+		RemoveProfiles: func(ctx context.Context, yard string, names []string) error {
+			loaded, err := cli.loadRenamedYard(operatorHome, yard)
+			if err != nil {
+				return err
+			}
+			definitions, err := profile.Load(cli.options.RepositoryRoot)
+			if err != nil {
+				return err
+			}
+			runtime := cli.profileRuntime(loaded)
+			for _, definition := range definitions {
+				if !slices.Contains(names, definition.Name) {
+					continue
+				}
+				artifacts := []ports.TeardownArtifact{}
+				for _, path := range yardManagedPaths(loaded, definition) {
+					binding, err := teardownArtifactBinding(path)
+					if err != nil {
+						return err
+					}
+					artifacts = append(artifacts, ports.TeardownArtifact{Path: path, Binding: binding})
+				}
+				if err := runtime.ApplyProfileService(ctx, definition.Name, artifacts); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		ApplyProfiles: func(ctx context.Context, yard string, names []string) error {
+			loaded, err := cli.loadRenamedYard(operatorHome, yard)
+			if err != nil {
+				return err
+			}
+			runtime := cli.profileRuntime(loaded)
+			for _, name := range names {
+				if err := runtime.ApplyProfileService(ctx, name, nil); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		MoveCredentials: func(ctx context.Context, old, renamed string) error {
+			loaded, err := cli.loadRenamedYard(operatorHome, renamed)
+			if err != nil {
+				return err
+			}
+			runtime, err := cli.credentialRuntime(loaded)
+			if err != nil {
+				return err
+			}
+			_, err = runtime.RenameYardAssignments(ctx, old, renamed)
+			return err
+		},
+	}
 	if renamer, ok := incusPort.(yardMarkerRenamer); ok {
 		engine.Markers = renamer.RenameYardMarkers
 	}
 	return engine
+}
+
+func (cli *CLI) loadRenamedYard(operatorHome, yard string) (config.Loaded, error) {
+	return config.Load(config.LoadOptions{Catalog: &cli.catalog, Resources: cli.operationResourceRegistry,
+		RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: operatorHome, YardName: yard, Environment: cli.env})
+}
+
+// yardManagedPaths are a profile's per-yard state paths of the loaded yard.
+func yardManagedPaths(loaded config.Loaded, definition profile.Definition) []string {
+	var paths []string
+	for _, managed := range definition.ManagedPaths {
+		if !strings.Contains(managed.Path, "{yard}") {
+			continue
+		}
+		root := loaded.Context.Paths.DataHome
+		if managed.Root == "operator" {
+			root = loaded.Context.Paths.OperatorHome
+		}
+		paths = append(paths, filepath.Join(root, strings.ReplaceAll(managed.Path, "{yard}", loaded.Context.YardName)))
+	}
+	return paths
+}
+
+// yardRenameFacts observes everything a rename plan binds. A plan prepared
+// again from fresh facts after confirmation must have the same state digest.
+func (cli *CLI) yardRenameFacts(ctx context.Context, home, data, operatorHome, yard, target, mintID string) (yardrename.Facts, config.Loaded, error) {
+	loaded, err := cli.loadRenamedYard(operatorHome, yard)
+	if err != nil {
+		return yardrename.Facts{}, loaded, err
+	}
+	facts := yardrename.Facts{ConfigHome: home, DataHome: data, Old: yard, New: target, MintID: mintID,
+		Environment: loaded.Environment, Project: loaded.Context.IncusProject, Instance: loaded.Context.YardInstanceName}
+	cli.observeYardRenameOwners(ctx, loaded, home, data, target, &facts)
+	if loaded.Context.AccessKind == domain.AccessLocal && yard != "default" {
+		incusPort, _ := cli.statusPorts()
+		instance, err := incusPort.Instance(ctx, facts.Project, facts.Instance)
+		switch {
+		case errors.Is(err, ports.ErrInstanceNotFound):
+		case err != nil:
+			facts.Refusals = append(facts.Refusals, fmt.Errorf("read instance %s/%s: %w", facts.Project, facts.Instance, err))
+		default:
+			facts.InstanceFound, facts.InstanceMarker = true, instance.Config["user.subyard.name"]
+		}
+	}
+	return facts, loaded, nil
 }
 
 // runYardRename runs before the selected yard's configuration is loaded: an
@@ -113,7 +213,7 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 			fmt.Fprintf(cli.options.Stdout, "Yard rename %s -> %s is pending; run the command without --check to finish it.\n", pending.Old, pending.New)
 			return 1
 		}
-		_, committed, err := cli.yardRenameEngine(data, pending.Old).Recover(ctx, home)
+		_, committed, err := cli.yardRenameEngine(data, operatorHome, pending.Old).Recover(ctx, home)
 		if err != nil {
 			cli.errorf("rename recovery: %v", err)
 			return 1
@@ -125,25 +225,10 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 		fmt.Fprintf(cli.options.Stdout, "Interrupted yard rename %s -> %s rolled back; renaming again.\n", pending.Old, pending.New)
 		yard = pending.Old
 	}
-	loaded, err := config.Load(config.LoadOptions{Catalog: &cli.catalog, Resources: cli.operationResourceRegistry,
-		RepositoryRoot: cli.options.RepositoryRoot, OperatorHome: operatorHome, YardName: yard, Environment: cli.env})
+	facts, loaded, err := cli.yardRenameFacts(ctx, home, data, operatorHome, yard, invocation.target, "")
 	if err != nil {
 		cli.errorf("rename: %v", err)
 		return 1
-	}
-	facts := yardrename.Facts{ConfigHome: home, DataHome: data, Old: yard, New: invocation.target,
-		Environment: loaded.Environment, Project: loaded.Context.IncusProject, Instance: loaded.Context.YardInstanceName,
-		Refusals: cli.yardRenameRefusals(ctx, loaded, home, data, invocation.target)}
-	if loaded.Context.AccessKind == domain.AccessLocal && yard != "default" {
-		incusPort, _ := cli.statusPorts()
-		instance, err := incusPort.Instance(ctx, facts.Project, facts.Instance)
-		switch {
-		case errors.Is(err, ports.ErrInstanceNotFound):
-		case err != nil:
-			facts.Refusals = append(facts.Refusals, fmt.Errorf("read instance %s/%s: %w", facts.Project, facts.Instance, err))
-		default:
-			facts.InstanceFound, facts.InstanceMarker = true, instance.Config["user.subyard.name"]
-		}
 	}
 	plan, err := yardrename.Prepare(facts)
 	if err != nil {
@@ -158,6 +243,7 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 		fmt.Fprintf(cli.options.Stdout, "Yard %s can be renamed to %s.\n", plan.Old, plan.New)
 		return 0
 	}
+	confirmed := plan.StateDigest()
 	cli.ensureOperationID()
 	if _, err := cli.operationOrchestrator(cli.env["SUBYARD_OPERATION_ID"], loaded, nil, nil).PlanAction(ctx, loaded.Context, "yard rename", domain.RemoteOnController, "yard.rename", domain.ActionDelta{Changed: true, Consequences: consequences}, invocation.yes); err != nil {
 		cli.errorf("rename: %v", err)
@@ -180,7 +266,20 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 		return 1
 	}
 	defer unlock()
-	if err := cli.yardRenameEngine(data, plan.Old).Apply(ctx, plan); err != nil {
+	// The consent covers exactly the observed state: observe again under the
+	// owner and release locks and refuse a plan whose state digest changed.
+	fresh, _, err := cli.yardRenameFacts(ctx, home, data, operatorHome, yard, invocation.target, plan.ID)
+	if err == nil {
+		var again yardrename.Plan
+		if again, err = yardrename.Prepare(fresh); err == nil && again.StateDigest() != confirmed {
+			err = fmt.Errorf("%w: yard %s changed after confirmation; review the new plan", domain.ErrPlanStale, yard)
+		}
+	}
+	if err != nil {
+		cli.errorf("rename: %v", err)
+		return 1
+	}
+	if err := cli.yardRenameEngine(data, operatorHome, plan.Old).Apply(ctx, plan); err != nil {
 		cli.errorf("rename: %v; run yard -Y %s rename %s again to finish or roll back", err, plan.Old, plan.New)
 		return 1
 	}
@@ -188,10 +287,12 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 	return 0
 }
 
-// yardRenameRefusals are the facts only the command can observe. Each check is
-// independent; a failed read is its own refusal.
-func (cli *CLI) yardRenameRefusals(ctx context.Context, loaded config.Loaded, home, data, target string) []error {
+// observeYardRenameOwners records the facts only the command can observe:
+// profile services and credentials that follow the rename, and refusals. Each
+// check is independent; a failed read is its own refusal.
+func (cli *CLI) observeYardRenameOwners(ctx context.Context, loaded config.Loaded, home, data, target string, facts *yardrename.Facts) {
 	var refusals []error
+	defer func() { facts.Refusals = append(facts.Refusals, refusals...) }()
 	yard := loaded.Context.YardName
 	if _, core := cli.manifest.Lookup(target); core {
 		refusals = append(refusals, fmt.Errorf("yard name %s is a yard command name", target))
@@ -214,19 +315,19 @@ func (cli *CLI) yardRenameRefusals(ctx context.Context, loaded config.Loaded, ho
 				}
 			}
 		}
-		for _, managed := range definition.ManagedPaths {
-			if !strings.Contains(managed.Path, "{yard}") {
+		for _, path := range yardManagedPaths(loaded, definition) {
+			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				refusals = append(refusals, err)
 				continue
 			}
-			root := data
-			if managed.Root == "operator" {
-				root = loaded.Context.Paths.OperatorHome
-			}
-			path := filepath.Join(root, strings.ReplaceAll(managed.Path, "{yard}", yard))
-			if _, err := os.Lstat(path); err == nil {
-				refusals = append(refusals, fmt.Errorf("profile %s keeps yard state at %s; disable the profile for yard %s before renaming and enable it again afterwards", definition.Name, path, yard))
-			} else if !errors.Is(err, os.ErrNotExist) {
-				refusals = append(refusals, err)
+			if definition.OwnerService == "" {
+				// Per-yard state without an owner service has no contract that
+				// recreates it under the new name.
+				refusals = append(refusals, fmt.Errorf("profile %s keeps yard state at %s without an owner service; renaming it is not supported", definition.Name, path))
+			} else if !slices.Contains(facts.Profiles, definition.Name) {
+				facts.Profiles = append(facts.Profiles, definition.Name)
 			}
 		}
 	}
@@ -234,8 +335,14 @@ func (cli *CLI) yardRenameRefusals(ctx context.Context, loaded config.Loaded, ho
 		refusals = append(refusals, err)
 	} else if assigned, err := runtime.AssignedToYard(ctx, yard); err != nil {
 		refusals = append(refusals, err)
-	} else if len(assigned) != 0 {
-		refusals = append(refusals, fmt.Errorf("exclusive credentials %s are assigned to yard %s; move them with yard keys move before renaming", strings.Join(assigned, ", "), yard))
+	} else {
+		for _, assignment := range assigned {
+			if assignment.Refusal != "" {
+				refusals = append(refusals, fmt.Errorf("exclusive credential %s %s", assignment.CredentialID, assignment.Refusal))
+			} else {
+				facts.Credentials = append(facts.Credentials, assignment.CredentialID)
+			}
+		}
 	}
 	store, err := releasetransition.NewPOSIXV2Store(home)
 	if err == nil {
@@ -272,7 +379,6 @@ func (cli *CLI) yardRenameRefusals(ctx context.Context, loaded config.Loaded, ho
 	} else if len(journals) != 0 {
 		refusals = append(refusals, fmt.Errorf("finish the pending owner inventory operation first (%s)", strings.Join(journals, ", ")))
 	}
-	return refusals
 }
 
 // refusePendingYardRename gates every other mutating command while a rename

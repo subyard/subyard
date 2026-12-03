@@ -61,7 +61,14 @@ type Facts struct {
 	Project, Instance    string
 	InstanceFound        bool
 	InstanceMarker       string
-	Refusals             []error
+	// Profiles have owner services with per-yard state under the old name.
+	Profiles []string
+	// Credentials are exclusive credentials assigned to the old yard.
+	Credentials []string
+	// MintID names the ID to mint when the yard has none yet, so a plan
+	// prepared again after confirmation binds the same state.
+	MintID   string
+	Refusals []error
 }
 
 // Plan is the exact rename and, once applied, its journal.
@@ -81,6 +88,8 @@ type Plan struct {
 	IdentityBefore     []byte   `json:"identityBefore,omitempty"`
 	IdentityAfter      []byte   `json:"identityAfter"`
 	Removals           []string `json:"removals,omitempty"`
+	Profiles           []string `json:"profiles,omitempty"`
+	Credentials        []string `json:"credentials,omitempty"`
 }
 
 func (plan Plan) yardDir(name string) string { return filepath.Join(plan.ConfigHome, "yards", name) }
@@ -109,6 +118,14 @@ func (plan Plan) Consequences() []string {
 		"lock the SSH-agent grant of the yard; unlock it again under the new name",
 		"keep the running yard, its projects and running project environments; they keep the old SUBYARD_YARD_NAME until they restart",
 		"controllers follow the new name on their next inventory refresh")
+	if len(plan.Profiles) != 0 {
+		result = append(result, fmt.Sprintf("stop and remove the owner services of profiles %s under %s and apply them again under %s; they are unavailable for a few seconds",
+			strings.Join(plan.Profiles, ", "), plan.Old, plan.New))
+	}
+	if len(plan.Credentials) != 0 {
+		result = append(result, fmt.Sprintf("assign exclusive credentials %s to yard %s with their next assignment epoch; peers follow on their next sync",
+			strings.Join(plan.Credentials, ", "), plan.New))
+	}
 	return result
 }
 
@@ -249,6 +266,8 @@ func Prepare(facts Facts) (Plan, error) {
 	if identity != nil {
 		plan.IdentityBefore = snapshot.Content
 		next = *identity
+	} else if facts.MintID != "" {
+		next.ID = facts.MintID
 	} else if next.ID, err = config.NewYardID(); err != nil {
 		return Plan{}, err
 	}
@@ -269,15 +288,24 @@ func Prepare(facts Facts) (Plan, error) {
 			plan.Removals = append(plan.Removals, path)
 		}
 	}
+	plan.Profiles, plan.Credentials = slices.Clone(facts.Profiles), slices.Clone(facts.Credentials)
+	slices.Sort(plan.Profiles)
+	slices.Sort(plan.Credentials)
 	return plan, nil
 }
 
 // Engine applies and recovers renames. Markers relabels the Incus ownership
 // markers; LockAgent revokes the yard's SSH-agent grant before the commit.
+// RemoveProfiles and ApplyProfiles run the profiles' owner service contract
+// (--remove, --yes) for one yard name; MoveCredentials reassigns exclusive
+// credentials. Each is idempotent, so recovery can repeat it.
 type Engine struct {
-	Markers   func(ctx context.Context, project, instance, old, renamed string) error
-	LockAgent func(ctx context.Context) error
-	failIO    func(string) error
+	Markers         func(ctx context.Context, project, instance, old, renamed string) error
+	LockAgent       func(ctx context.Context) error
+	RemoveProfiles  func(ctx context.Context, yard string, profiles []string) error
+	ApplyProfiles   func(ctx context.Context, yard string, profiles []string) error
+	MoveCredentials func(ctx context.Context, old, renamed string) error
+	failIO          func(string) error
 }
 
 func (engine Engine) hit(point string) error {
@@ -296,11 +324,31 @@ func (engine Engine) Apply(ctx context.Context, plan Plan) error {
 	if err := validatePlan(plan); err != nil {
 		return err
 	}
-	unlock, err := config.LockRoot(plan.ConfigHome, true)
+	// The configuration root lock covers each file step. Profile, credential
+	// and Incus steps load configuration themselves and run between them; the
+	// owner mutation barrier and the journal keep other writers out.
+	if err := locked(plan.ConfigHome, func() error { return engine.publishJournal(plan) }); err != nil {
+		return err
+	}
+	if err := engine.prepareCommit(ctx, plan); err != nil {
+		return err
+	}
+	if err := locked(plan.ConfigHome, func() error { return engine.commit(plan) }); err != nil {
+		return err
+	}
+	return engine.forward(ctx, plan)
+}
+
+func locked(configHome string, run func() error) error {
+	unlock, err := config.LockRoot(configHome, true)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	return run()
+}
+
+func (engine Engine) publishJournal(plan Plan) error {
 	if _, err := os.Lstat(JournalPath(plan.ConfigHome)); err == nil {
 		return ErrPending
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -330,34 +378,40 @@ func (engine Engine) Apply(ctx context.Context, plan Plan) error {
 	if err := safefs.WriteFile(JournalPath(plan.ConfigHome), append(payload, '\n'), safefs.Options{Mode: 0o600, ExactMode: true}); err != nil {
 		return err
 	}
-	if err := engine.prepareCommit(ctx, plan); err != nil {
+	if err := engine.writeExpected(filepath.Join(plan.yardDir(plan.Old), "config.env"), plan.RegistrationBefore, plan.RegistrationAfter, "registration-write"); err != nil {
 		return err
 	}
+	return engine.writeExpected(filepath.Join(plan.yardDir(plan.Old), "identity.json"), plan.IdentityBefore, plan.IdentityAfter, "identity-write")
+}
+
+func (engine Engine) commit(plan Plan) error {
 	if err := engine.hit("commit"); err != nil {
 		return err
 	}
 	if err := unix.Renameat2(unix.AT_FDCWD, plan.yardDir(plan.Old), unix.AT_FDCWD, plan.yardDir(plan.New), unix.RENAME_NOREPLACE); err != nil {
 		return fmt.Errorf("commit yard rename: %w", err)
 	}
-	if err := syncDirectory(filepath.Join(plan.ConfigHome, "yards")); err != nil {
-		return err
-	}
-	return engine.forward(ctx, plan)
+	return syncDirectory(filepath.Join(plan.ConfigHome, "yards"))
 }
 
 func (engine Engine) prepareCommit(ctx context.Context, plan Plan) error {
-	if err := engine.writeExpected(filepath.Join(plan.yardDir(plan.Old), "config.env"), plan.RegistrationBefore, plan.RegistrationAfter, "registration-write"); err != nil {
-		return err
-	}
-	if err := engine.writeExpected(filepath.Join(plan.yardDir(plan.Old), "identity.json"), plan.IdentityBefore, plan.IdentityAfter, "identity-write"); err != nil {
-		return err
-	}
 	if err := engine.hit("agent-lock"); err != nil {
 		return err
 	}
 	if engine.LockAgent != nil {
 		if err := engine.LockAgent(ctx); err != nil {
 			return fmt.Errorf("lock the yard SSH-agent grant: %w", err)
+		}
+	}
+	if len(plan.Profiles) != 0 {
+		if err := engine.hit("profiles-remove"); err != nil {
+			return err
+		}
+		if engine.RemoveProfiles == nil {
+			return errors.New("yard rename requires the profile service runtime")
+		}
+		if err := engine.RemoveProfiles(ctx, plan.Old, plan.Profiles); err != nil {
+			return fmt.Errorf("remove profile services of yard %s: %w", plan.Old, err)
 		}
 	}
 	return nil
@@ -399,6 +453,32 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 	if err := resourceendpoint.RenameYard(ctx, filepath.Join(plan.DataHome, "resource-endpoints"), plan.Old, plan.New); err != nil {
 		return fmt.Errorf("rename saved resource endpoints: %w", err)
 	}
+	if len(plan.Credentials) != 0 {
+		if err := engine.hit("credentials"); err != nil {
+			return err
+		}
+		if engine.MoveCredentials == nil {
+			return errors.New("yard rename requires the credential runtime")
+		}
+		if err := engine.MoveCredentials(ctx, plan.Old, plan.New); err != nil {
+			return fmt.Errorf("assign exclusive credentials to yard %s: %w", plan.New, err)
+		}
+	}
+	if len(plan.Profiles) != 0 {
+		if err := engine.hit("profiles-apply"); err != nil {
+			return err
+		}
+		if engine.ApplyProfiles == nil {
+			return errors.New("yard rename requires the profile service runtime")
+		}
+		if err := engine.ApplyProfiles(ctx, plan.New, plan.Profiles); err != nil {
+			return fmt.Errorf("apply profile services of yard %s: %w", plan.New, err)
+		}
+	}
+	return locked(plan.ConfigHome, func() error { return engine.finish(plan) })
+}
+
+func (engine Engine) finish(plan Plan) error {
 	for _, path := range plan.Removals {
 		if err := engine.hit("removal"); err != nil {
 			return err
@@ -458,16 +538,17 @@ func (engine Engine) Recover(ctx context.Context, configHome string) (Plan, bool
 	if err != nil || !pending {
 		return plan, false, err
 	}
-	unlock, err := config.LockRoot(configHome, true)
-	if err != nil {
+	var oldErr, newErr error
+	if err := locked(configHome, func() error {
+		_, oldErr = os.Lstat(plan.yardDir(plan.Old))
+		_, newErr = os.Lstat(plan.yardDir(plan.New))
+		return nil
+	}); err != nil {
 		return plan, false, err
 	}
-	defer unlock()
-	_, oldErr := os.Lstat(plan.yardDir(plan.Old))
-	_, newErr := os.Lstat(plan.yardDir(plan.New))
 	switch {
 	case oldErr == nil && errors.Is(newErr, os.ErrNotExist):
-		return plan, false, engine.rollback(plan)
+		return plan, false, engine.rollback(ctx, plan)
 	case errors.Is(oldErr, os.ErrNotExist) && newErr == nil:
 		return plan, true, engine.forward(ctx, plan)
 	default:
@@ -475,7 +556,28 @@ func (engine Engine) Recover(ctx context.Context, configHome string) (Plan, bool
 	}
 }
 
-func (engine Engine) rollback(plan Plan) error {
+func (engine Engine) rollback(ctx context.Context, plan Plan) error {
+	if err := locked(plan.ConfigHome, func() error { return restoreFiles(plan) }); err != nil {
+		return err
+	}
+	// Profile services removed under the old name before the commit come back.
+	if len(plan.Profiles) != 0 {
+		if engine.ApplyProfiles == nil {
+			return errors.New("yard rename rollback requires the profile service runtime")
+		}
+		if err := engine.ApplyProfiles(ctx, plan.Old, plan.Profiles); err != nil {
+			return fmt.Errorf("restore profile services of yard %s: %w", plan.Old, err)
+		}
+	}
+	return locked(plan.ConfigHome, func() error {
+		if err := os.Remove(JournalPath(plan.ConfigHome)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return syncDirectory(filepath.Dir(JournalPath(plan.ConfigHome)))
+	})
+}
+
+func restoreFiles(plan Plan) error {
 	for _, file := range []struct {
 		name          string
 		before, after []byte
@@ -499,10 +601,7 @@ func (engine Engine) rollback(plan Plan) error {
 			return fmt.Errorf("%s changed during yard rename rollback", path)
 		}
 	}
-	if err := os.Remove(JournalPath(plan.ConfigHome)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return syncDirectory(filepath.Dir(JournalPath(plan.ConfigHome)))
+	return nil
 }
 
 func validatePlan(plan Plan) error {
@@ -513,6 +612,16 @@ func validatePlan(plan Plan) error {
 	}
 	if plan.Markers && (!domain.SafeName(plan.Project) && plan.Project != "default" || plan.Instance == "") {
 		return errors.New("invalid yard rename native target")
+	}
+	for _, name := range plan.Profiles {
+		if !domain.SafeName(name) {
+			return errors.New("invalid yard rename profile")
+		}
+	}
+	for _, id := range plan.Credentials {
+		if id == "" || strings.ContainsAny(id, "/\x00") {
+			return errors.New("invalid yard rename credential")
+		}
 	}
 	for _, path := range plan.Removals {
 		if !filepath.IsAbs(path) || !(strings.HasPrefix(path, plan.ConfigHome+"/") || strings.HasPrefix(path, plan.DataHome+"/")) {

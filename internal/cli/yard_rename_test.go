@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardrename"
@@ -128,5 +130,63 @@ func TestSyncedYardGetsItsIDAtItsFirstOwnerLocalMutation(t *testing.T) {
 	fixture.Run(Options{Incus: lifecycleIncus()}, "-Y", "synced", "stop", "--yes")
 	if identity, _, err := config.ReadYardIdentity(fixture.ConfigHome, "synced"); err != nil || identity == nil {
 		t.Fatalf("mutation did not mint the identity: %v, %v", identity, err)
+	}
+}
+
+type renameProfileRuntime struct{ calls *[]string }
+
+func (runtime renameProfileRuntime) ProfileServiceConverged(context.Context, string) (bool, error) {
+	return true, nil
+}
+
+func (runtime renameProfileRuntime) ApplyProfileService(_ context.Context, name string, artifacts []ports.TeardownArtifact) error {
+	action := "apply"
+	if artifacts != nil {
+		action = "remove"
+	}
+	*runtime.calls = append(*runtime.calls, action+" "+name)
+	return nil
+}
+
+func TestYardRenameMovesProfileOwnerServices(t *testing.T) {
+	fixture, incus, _ := yardRenameFixture(t)
+	fixture.Write(filepath.Join(fixture.DataHome, "github-broker", "vpn.json"), "{}\n")
+	var calls, yards []string
+	options := Options{Incus: incus, ProfileRuntime: func(loaded config.Loaded) ProfileServiceRuntime {
+		yards = append(yards, loaded.Context.YardName)
+		return renameProfileRuntime{calls: &calls}
+	}}
+	check := fixture.Run(options, "-Y", "vpn", "rename", "work", "--check")
+	if check.Code != 0 || !strings.Contains(check.Stdout, "owner services of profiles github") || len(calls) != 0 {
+		t.Fatalf("check = %+v, calls %v", check, calls)
+	}
+	run := fixture.Run(options, "-Y", "vpn", "rename", "work", "--yes")
+	if run.Code != 0 || strings.Join(calls, ",") != "remove github,apply github" || strings.Join(yards, ",") != "vpn,work" {
+		t.Fatalf("rename = %+v, calls %v under %v", run, calls, yards)
+	}
+}
+
+// changingPrompt changes the yard while the operator reads the plan.
+type changingPrompt struct{ change func() }
+
+func (prompt changingPrompt) Confirm(context.Context, domain.ConfirmationRequest) (bool, error) {
+	prompt.change()
+	return true, nil
+}
+
+func TestYardRenameRefusesStateThatChangedAfterConfirmation(t *testing.T) {
+	fixture, incus, _ := yardRenameFixture(t)
+	registration := filepath.Join(fixture.ConfigHome, "yards", "vpn", "config.env")
+	run := fixture.Run(Options{Incus: incus, Prompt: changingPrompt{change: func() {
+		testkit.WriteFile(t, registration, []byte("SSH_PORT=2299\n"), 0o600)
+	}}, Environment: append(slices.Clone(fixture.Environment), "SUBYARD_ASSUME_TTY=1")}, "-Y", "vpn", "rename", "work")
+	if run.Code == 0 || !strings.Contains(run.Stderr, "changed after confirmation") {
+		t.Fatalf("rename over changed state = %+v", run)
+	}
+	if _, err := os.Lstat(filepath.Join(fixture.ConfigHome, "yards", "vpn")); err != nil || len(incus.relabeled) != 0 {
+		t.Fatalf("stale rename changed the yard: %v, relabeled %v", err, incus.relabeled)
+	}
+	if _, pending, _ := yardrename.Pending(fixture.ConfigHome); pending {
+		t.Fatal("stale rename left a journal")
 	}
 }
