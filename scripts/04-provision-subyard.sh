@@ -137,8 +137,16 @@ docker_install() (
   chmod 0600 "$installer"
   subyard_download_https_atomic https://get.docker.com "$installer" 0600 root root
   timeout --signal=TERM --kill-after=5 600 sh "$installer" --setup-repo
-  timeout --signal=TERM --kill-after=5 600 apt-get install -y -qq --no-remove --no-install-recommends \
-    docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-buildx-plugin
+  # Keep Docker CE's other recommendations, including AppArmor and pigz.
+  # Exclude absent extras and the CLI's suggested Model plugin for this transaction.
+  packages=(docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-buildx-plugin)
+  for package in docker-ce-rootless-extras docker-model-plugin; do
+    package_status="$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)"
+    case "$package_status" in
+      ''|not-installed|config-files) packages+=("${package}-") ;;
+    esac
+  done
+  timeout --signal=TERM --kill-after=5 600 apt-get install -y -qq --no-remove "${packages[@]}"
 )
 if ! command -v docker >/dev/null 2>&1; then
   docker_install

@@ -153,14 +153,29 @@ command() {
 }
 docker_config_changed=0
 docker_forwarding_converge() { printf 'existing %s\n' "$1" >> "$TRACE"; }
+dpkg-query() {
+    test "$#" -eq 3 && test "$1" = -W && test "$2" = '-f=${db:Status-Status}' || return 99
+    case "$3" in
+        docker-ce-rootless-extras) test -n "$rootless_status" && printf '%s' "$rootless_status" ;;
+        docker-model-plugin) test -n "$model_status" && printf '%s' "$model_status" ;;
+        *) return 99 ;;
+    esac
+}
 """
-    trace.write_text("")
-    run_guest(stubs + docker)
-    assert trace.read_text().splitlines() == [
-        "repo --setup-repo",
-        "install -y -qq --no-remove --no-install-recommends docker-ce docker-ce-cli "
-        "containerd.io docker-compose-plugin docker-buildx-plugin",
-    ]
+    # Keep normal recommendations (including apparmor and pigz). Exclude only absent
+    # optional packages so repairing Docker preserves previously installed packages.
+    cases = (
+        ("", "", " docker-ce-rootless-extras- docker-model-plugin-"),
+        ("config-files", "installed", " docker-ce-rootless-extras-"),
+        ("unpacked", "not-installed", " docker-model-plugin-"),
+        ("installed", "installed", ""),
+    )
+    for rootless, model, exclusions in cases:
+        trace.write_text("")
+        run_guest(stubs + f"rootless_status={rootless}\nmodel_status={model}\n" + docker)
+        expected = ("install -y -qq --no-remove docker-ce docker-ce-cli "
+                    "containerd.io docker-compose-plugin docker-buildx-plugin" + exclusions)
+        assert trace.read_text().splitlines() == ["repo --setup-repo", expected], trace.read_text()
     trace.write_text("")
     run_guest(stubs + "docker() { :; }\n" + docker)
     assert trace.read_text().splitlines() == ["existing 0"]
