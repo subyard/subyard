@@ -185,6 +185,7 @@ func (cli *CLI) yardRenameFacts(ctx context.Context, home, data, operatorHome, y
 			if err != nil {
 				facts.Refusals = append(facts.Refusals, err)
 			}
+			facts.Refusals = append(facts.Refusals, cli.yardRenamePersistRefusals(ctx, loaded, incusPort)...)
 			return facts, loaded, nil
 		}
 		instance, err := incusPort.Instance(ctx, facts.Project, facts.Instance)
@@ -197,6 +198,37 @@ func (cli *CLI) yardRenameFacts(ctx context.Context, home, data, operatorHome, y
 		}
 	}
 	return facts, loaded, nil
+}
+
+// pendingPersistReader lists the persist transfers whose guest descriptor
+// names the yard; the rename waits until init finishes them.
+type pendingPersistReader interface {
+	PendingPersistTransfers(context.Context) ([]string, error)
+}
+
+// yardRenamePersistRefusals refuses a rename of a running yard while a persist
+// transfer recorded under its current name is pending in the guest.
+func (cli *CLI) yardRenamePersistRefusals(ctx context.Context, loaded config.Loaded, incusPort ports.Incus) []error {
+	instance, err := incusPort.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
+	if errors.Is(err, ports.ErrInstanceNotFound) || err == nil && !strings.EqualFold(instance.Status, "running") {
+		return nil
+	}
+	if err != nil {
+		return []error{fmt.Errorf("read instance %s/%s: %w", loaded.Context.IncusProject, loaded.Context.YardInstanceName, err)}
+	}
+	reader, ok := cli.initPlatform(loaded, nil).(pendingPersistReader)
+	if !ok {
+		return nil
+	}
+	pending, err := reader.PendingPersistTransfers(ctx)
+	if err != nil {
+		return []error{fmt.Errorf("read persist transfers: %w", err)}
+	}
+	var refusals []error
+	for _, transfer := range pending {
+		refusals = append(refusals, fmt.Errorf("persist transfer %s is pending under the current yard name; run yard -Y %s init to finish it first", transfer, loaded.Context.YardName))
+	}
+	return refusals
 }
 
 // runYardRename runs before the selected yard's configuration is loaded: an

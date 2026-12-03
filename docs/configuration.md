@@ -217,7 +217,11 @@ Every yard has a stable ID in `yards/<name>/identity.json`, together with the na
 before. `init` creates it. When this release first activates, it gives every registered local
 yard its ID once, including a default yard that still reads the host-wide `config.env`. A yard
 that configuration sync adds later gets its ID with its first mutating command on this owner.
-`-Y` accepts the ID in place of the name, and yard names may not look like an ID.
+`-Y` accepts the ID in place of the name, and yard names may not look like an ID. Teardown
+that removes a yard's data also ends its identity, so a yard created later under the name gets a
+new ID; `--keep-data` keeps it. A copied yard directory shares the original's ID: `yard check`
+names both yards, `init` of either refuses and the owner inventory lists them without an ID
+until you remove `identity.json` from the copy.
 
 `yard -Y OLD rename NEW` renames an owner-local yard; `--check` shows the plan without changing
 anything. The yard keeps its ID, projects, running instance and its native Incus project,
@@ -225,8 +229,9 @@ instance, `/srv` volume, host base and SSH host: the rename pins the values deri
 name at yard scope. It moves `yards/OLD` to `yards/NEW`, relabels the Incus ownership markers,
 moves saved resource endpoints and locks the yard's SSH-agent grant. Running project
 environments keep the old `SUBYARD_YARD_NAME` until they restart. Controllers follow the rename
-on their next inventory refresh; when the old name is ambiguous they keep the old routes and
-`yard check` names the conflict.
+on their next inventory refresh; when the old name is ambiguous, or a controller alias cannot
+follow it, they keep the old routes, the refresh still succeeds and `yard check` names the
+problem.
 
 Profiles whose owner services keep per-yard state, such as the GitHub broker, are removed under
 the old name and applied again under the new one; their services are unavailable for a few
@@ -248,7 +253,9 @@ The rename refuses the `default` yard, remote aliases, flat registrations, servi
 yards, credentials another host governs, per-yard profile state without an owner service (such
 as the test-VM route a yard that runs the test-VM backend publishes under its name), pending
 developer-identity, activation or reset work, a pending release transition, configuration sync,
-HostID rename, hard cleanup or owner-inventory journal, and any existing trace of the new name.
+HostID rename, hard cleanup or owner-inventory journal, a persist transfer of a running yard
+that `init` has not finished, Incus ownership markers of another yard, and any existing trace of
+the new name.
 It reports every refusal it finds. The journal `.sync/yard-rename.json` blocks other mutating
 commands until the same rename command runs again: before `yards/OLD` moved it rolls back and
 retries, afterwards it finishes the rename.

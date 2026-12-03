@@ -28,6 +28,32 @@ type renameIncus struct {
 	relabeled []string
 	// projects names the yard each project's markers belong to.
 	projects map[string]string
+	// persistPending marks every persist mapping as an interrupted transfer.
+	persistPending bool
+}
+
+// Exec answers the persist program's read-only observation in the guest.
+func (incus *renameIncus) Exec(ctx context.Context, project, name string, request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
+	if len(request.Command) != 5 || request.Command[0] != "python3" || request.Command[4] != "observe" {
+		return incus.Incus.Exec(ctx, project, name, request)
+	}
+	var observed struct {
+		Mappings []map[string]any `json:"mappings"`
+	}
+	if err := json.Unmarshal(request.Stdin, &observed); err != nil {
+		return ports.InstanceExecResult{}, err
+	}
+	entries := []map[string]any{}
+	for _, mapping := range observed.Mappings {
+		state := "none"
+		if incus.persistPending {
+			state = "exchanged"
+		}
+		entries = append(entries, map[string]any{"integration": mapping["integration"], "source": mapping["source"], "target": mapping["target"],
+			"selected": mapping["selected"], "ops": []string{}, "id": "", "state": state, "persist": "", "existing": []string{}})
+	}
+	payload, err := json.Marshal(map[string]any{"fingerprint": strings.Repeat("a", 64), "entries": entries})
+	return ports.InstanceExecResult{Stdout: payload}, err
 }
 
 func (incus *renameIncus) RenameYardMarkers(_ context.Context, project, instance, old, renamed string) error {
@@ -71,14 +97,14 @@ func yardRenameFixture(t *testing.T) (*cliFixture, *renameIncus, string) {
 
 func TestYardRenameCheckRenameAndSelectByID(t *testing.T) {
 	fixture, incus, id := yardRenameFixture(t)
-	check := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--check")
+	check := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--check")
 	if check.Code != 0 || !strings.Contains(check.Stdout, "can be renamed to work") || len(incus.relabeled) != 0 {
 		t.Fatalf("check = %+v, relabeled %v", check, incus.relabeled)
 	}
 	if _, err := os.Lstat(filepath.Join(fixture.ConfigHome, "yards", "vpn", "config.env")); err != nil {
 		t.Fatalf("--check changed the yard: %v", err)
 	}
-	run := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes")
+	run := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes")
 	if run.Code != 0 || !strings.Contains(run.Stdout, "Yard renamed: vpn -> work") {
 		t.Fatalf("rename = %+v", run)
 	}
@@ -92,10 +118,10 @@ func TestYardRenameCheckRenameAndSelectByID(t *testing.T) {
 		}
 	}
 	// The stable ID now selects the renamed yard; a profile command name stays refused.
-	if refused := fixture.Run(Options{Incus: incus}, "-Y", id, "rename", "vpn", "--check"); refused.Code == 0 || !strings.Contains(refused.Stderr, "profile command name") {
+	if refused := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", id, "rename", "vpn", "--check"); refused.Code == 0 || !strings.Contains(refused.Stderr, "profile command name") {
 		t.Fatalf("rename to a command name = %+v", refused)
 	}
-	byID := fixture.Run(Options{Incus: incus}, "-Y", id, "rename", "play", "--check")
+	byID := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", id, "rename", "play", "--check")
 	if byID.Code != 0 || !strings.Contains(byID.Stdout, "Yard work can be renamed to play") {
 		t.Fatalf("-Y by ID = %+v", byID)
 	}
@@ -116,15 +142,15 @@ func TestYardRenamePendingJournalGatesAndRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, yardrename.JournalPath(fixture.ConfigHome), payload, 0o600)
-	gated := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "start", "--yes")
+	gated := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "start", "--yes")
 	if gated.Code == 0 || !strings.Contains(gated.Stderr, "yard rename vpn -> work is pending") {
 		t.Fatalf("start with a pending rename = %+v", gated)
 	}
-	other := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "play", "--yes")
+	other := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "play", "--yes")
 	if other.Code == 0 || !strings.Contains(other.Stderr, "run yard -Y vpn rename work to finish it first") {
 		t.Fatalf("other rename with a pending rename = %+v", other)
 	}
-	resumed := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes")
+	resumed := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes")
 	if resumed.Code != 0 || !strings.Contains(resumed.Stdout, "rolled back") || !strings.Contains(resumed.Stdout, "Yard renamed: vpn -> work") {
 		t.Fatalf("resumed rename = %+v", resumed)
 	}
@@ -186,7 +212,7 @@ func TestYardRenameMovesProfileOwnerServices(t *testing.T) {
 	fixture, incus, _ := yardRenameFixture(t)
 	fixture.Write(filepath.Join(fixture.DataHome, "github-broker", "vpn.json"), "{}\n")
 	var calls, yards []string
-	options := Options{Incus: incus, ProfileRuntime: func(loaded config.Loaded) ProfileServiceRuntime {
+	options := Options{Incus: incus, Executor: incus, ProfileRuntime: func(loaded config.Loaded) ProfileServiceRuntime {
 		yards = append(yards, loaded.Context.YardName)
 		return renameProfileRuntime{calls: &calls}
 	}}
@@ -211,7 +237,7 @@ func (prompt changingPrompt) Confirm(context.Context, domain.ConfirmationRequest
 func TestYardRenameRefusesStateThatChangedAfterConfirmation(t *testing.T) {
 	fixture, incus, _ := yardRenameFixture(t)
 	registration := filepath.Join(fixture.ConfigHome, "yards", "vpn", "config.env")
-	run := fixture.Run(Options{Incus: incus, Prompt: changingPrompt{change: func() {
+	run := fixture.Run(Options{Incus: incus, Executor: incus, Prompt: changingPrompt{change: func() {
 		testkit.WriteFile(t, registration, []byte("SSH_PORT=2299\n"), 0o600)
 	}}, Environment: append(slices.Clone(fixture.Environment), "SUBYARD_ASSUME_TTY=1")}, "-Y", "vpn", "rename", "work")
 	if run.Code == 0 || !strings.Contains(run.Stderr, "changed after confirmation") {
@@ -253,14 +279,14 @@ func TestYardRenameCommitsSourceManagedSettingsLocally(t *testing.T) {
 	before := strings.TrimSpace(configSourceGitOutput(t, source, "rev-parse", "HEAD"))
 	published := strings.TrimSpace(configSourceGitOutput(t, origin, "rev-parse", "HEAD"))
 	subtree := strings.TrimSpace(configSourceGitOutput(t, source, "rev-parse", "HEAD:hosts/owner-a/yards/vpn"))
-	check := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--check")
+	check := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--check")
 	if check.Code != 0 || !strings.Contains(check.Stdout, "separate local Git commit") || !strings.Contains(check.Stdout, "managed settings cache") {
 		t.Fatalf("check = %+v", check)
 	}
 	if configSourceGitOutput(t, source, "rev-parse", "HEAD") != before+"\n" {
 		t.Fatal("check changed the source")
 	}
-	run := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes")
+	run := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes")
 	if run.Code != 0 {
 		t.Fatalf("rename = %+v", run)
 	}
@@ -292,16 +318,16 @@ func TestYardRenameKeepsTestVMClientYardsRenamable(t *testing.T) {
 	fixture, incus, _ := yardRenameFixture(t)
 	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "vpn", "config.env"), "SSH_PORT=2224\nENVIRONMENT_PROFILES=test-vms-client\nALLOW_HOST_ACCESS=1\n")
 	fixture.Write(filepath.Join(fixture.DataHome, "e2e", "routes", "test-yard", "current", "route.tsv"), "subyard-e2e-route-v1\n")
-	run := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes")
+	run := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes")
 	if run.Code != 0 {
 		t.Fatalf("client yard rename = %+v", run)
 	}
-	backend := fixture.Run(Options{Incus: incus}, "-Y", "work", "rename", "lab", "--check")
+	backend := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "work", "rename", "lab", "--check")
 	if backend.Code != 0 {
 		t.Fatalf("client yard check = %+v", backend)
 	}
 	fixture.Write(filepath.Join(fixture.DataHome, "e2e", "routes", "work", "current", "route.tsv"), "subyard-e2e-route-v1\n")
-	refused := fixture.Run(Options{Incus: incus}, "-Y", "work", "rename", "lab", "--check")
+	refused := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "work", "rename", "lab", "--check")
 	if refused.Code == 0 || !strings.Contains(refused.Stderr, "e2e/routes/work") {
 		t.Fatalf("backend yard rename = %+v", refused)
 	}
@@ -311,11 +337,11 @@ func TestYardRenameMovesTheSSHClientSnippet(t *testing.T) {
 	fixture, incus, _ := yardRenameFixture(t)
 	fixture.Write(filepath.Join(fixture.Home, ".ssh", "subyard-vpn.config"), "Host yard-vpn\n    Port 2224\n")
 	fixture.Write(filepath.Join(fixture.Home, ".ssh", "config"), "Include subyard-vpn.config\nHost other\n")
-	check := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--check")
+	check := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--check")
 	if check.Code != 0 || !strings.Contains(check.Stdout, "move the SSH client snippet ~/.ssh/subyard-vpn.config") {
 		t.Fatalf("check = %+v", check)
 	}
-	if run := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes"); run.Code != 0 {
+	if run := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes"); run.Code != 0 {
 		t.Fatalf("rename = %+v", run)
 	}
 	if content, err := os.ReadFile(filepath.Join(fixture.Home, ".ssh", "config")); err != nil || string(content) != "Include subyard-work.config\nHost other\n" {
@@ -343,7 +369,7 @@ func TestYardCheckReportsAYardRenameAdoptionProblem(t *testing.T) {
 func TestYardRenamePreflightRefusesForeignProjectMarkersAndKeepsProjectOnlyYards(t *testing.T) {
 	fixture, incus, _ := yardRenameFixture(t)
 	incus.projects = map[string]string{"subyard-vpn": "other"}
-	refused := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes")
+	refused := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes")
 	if refused.Code == 0 || !strings.Contains(refused.Stderr, "user.subyard.yard_name") {
 		t.Fatalf("foreign project markers = %+v", refused)
 	}
@@ -353,11 +379,11 @@ func TestYardRenamePreflightRefusesForeignProjectMarkersAndKeepsProjectOnlyYards
 	// Without its instance the yard's project still carries markers to move.
 	incus.projects = map[string]string{"subyard-vpn": "vpn"}
 	delete(incus.Instances, "subyard-vpn/yard-vpn")
-	check := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--check")
+	check := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--check")
 	if check.Code != 0 || !strings.Contains(check.Stdout, "relabel the Incus ownership markers") {
 		t.Fatalf("project-only check = %+v", check)
 	}
-	if run := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes"); run.Code != 0 || len(incus.relabeled) != 1 {
+	if run := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes"); run.Code != 0 || len(incus.relabeled) != 1 {
 		t.Fatalf("project-only rename = %+v, relabeled %v", run, incus.relabeled)
 	}
 }
@@ -385,7 +411,7 @@ func TestYardRenameRecoveryWaitsForTheReleaseLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan fixtureRun, 1)
-	go func() { done <- fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes") }()
+	go func() { done <- fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes") }()
 	time.Sleep(300 * time.Millisecond)
 	if _, pending, _ := yardrename.Pending(fixture.ConfigHome); !pending {
 		t.Error("recovery ran while the release lock was held")
@@ -431,5 +457,18 @@ func TestTeardownRetiresTheYardIdentity(t *testing.T) {
 	fresh, minted, err := config.EnsureYardIdentity(fixture.ConfigHome, "vpn")
 	if err != nil || !minted || fresh.ID == id || len(fresh.FormerNames) != 0 {
 		t.Fatalf("recreated yard identity = %+v minted=%v, %v", fresh, minted, err)
+	}
+}
+
+func TestYardRenameWaitsForAPendingPersistTransfer(t *testing.T) {
+	fixture, incus, _ := yardRenameFixture(t)
+	incus.persistPending = true
+	refused := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--check")
+	if refused.Code == 0 || !strings.Contains(refused.Stderr, "is pending under the current yard name; run yard -Y vpn init") {
+		t.Fatalf("pending persist transfer = %+v", refused)
+	}
+	incus.persistPending = false
+	if check := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--check"); check.Code != 0 {
+		t.Fatalf("check without a pending transfer = %+v", check)
 	}
 }

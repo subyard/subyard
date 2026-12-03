@@ -457,6 +457,27 @@ func (runtime Runtime) ReadPersistRetained(ctx context.Context) ([]PersistRetain
 	return runtime.resolvePersistRetainedListing(output, mappings)
 }
 
+// PendingPersistTransfers lists, read-only, the persist mappings whose
+// transfer has a published descriptor. A descriptor names the yard, so a
+// yard rename must wait until init finishes or cancels these transfers.
+func (runtime Runtime) PendingPersistTransfers(ctx context.Context) ([]string, error) {
+	observation, err := runtime.observePersist(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return pendingPersistSources(observation), nil
+}
+
+func pendingPersistSources(observation persistObservation) []string {
+	var pending []string
+	for _, entry := range observation.Entries {
+		if entry.State != "none" {
+			pending = append(pending, entry.Integration+" "+entry.Source)
+		}
+	}
+	return pending
+}
+
 // resolvePersistRetainedListing keeps the listed backups and stages that lie
 // under a declared mapping's names, with host values only.
 func (runtime Runtime) resolvePersistRetainedListing(output []byte, mappings []PersistMapping) ([]PersistRetained, error) {
