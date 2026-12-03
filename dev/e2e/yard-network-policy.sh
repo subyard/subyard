@@ -961,5 +961,40 @@ if ! jq -e --argjson baseline "$baseline_bindings" '
   die 'reset/recreate left the network policy unconverged'
 fi
 
+info 'renaming linked B while isolation is enabled, then renaming it back'
+# The native project and instance keep B's original name, so guest() still reaches it.
+instance_pid() {
+  incus query "/1.0/instances/$(instance "$1")/state?project=$(project "$1")" | jq -er '.pid'
+}
+renamed="net-r-$token"
+b_pid="$(instance_pid "${YARDS[1]}")"
+yard "${YARDS[1]}" rename "$renamed" --yes
+renamed_status="$(status_json)"
+if ! jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" --arg r "$renamed" '
+  .isolation == true and .converged == true and
+  (.links == [{"a":$a,"b":$r}]) and
+  ([.bindings[].yard.name] | index($r) != null and index($b) == null) and
+  ([.bindings[] | select(.yard.name == $r) | .yard.instance] == ["yard-" + $b])
+' <<<"$renamed_status" >/dev/null; then
+  status_diagnostic "$renamed_status"
+  die 'the rename did not move the link and binding of B'
+fi
+[ "$(instance_pid "${YARDS[1]}")" = "$b_pid" ] || die 'the rename restarted the linked yard'
+network reconcile --yes
+[ "$(instance_pid "${YARDS[1]}")" = "$b_pid" ] || die 'reconcile after the rename restarted the linked yard'
+status_json | jq -e '.converged == true and ((.diagnostic // "") == "")' >/dev/null \
+  || { status_diagnostic "$(status_json)"; die 'the renamed yard left the network policy unconverged'; }
+start_tcp_server "${YARDS[0]}"
+start_tcp_server "${YARDS[1]}"
+can_connect "${YARDS[0]}" "$b_ip" || die 'the rename lost the isolated A-B link'
+can_connect "${YARDS[1]}" "$a_ip" || die 'the rename lost the reverse B-A link'
+assert_blocked "${YARDS[1]}" "$(address "${YARDS[2]}")"
+yard "$renamed" rename "${YARDS[1]}" --yes
+status_json | jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" '
+  .converged == true and (.links == [{"a":$a,"b":$b}]) and ([.bindings[].yard.name] | index($b) != null)
+' >/dev/null || die 'renaming B back did not restore its link and binding'
+can_connect "${YARDS[0]}" "$b_ip" || die 'renaming B back lost the A-B link'
+ok 'a linked yard rename moves its link and binding without restarting it'
+
 WORK_COMPLETE=1
 printf 'ok: explicit links, opt-in isolation, late yard creation, and reset are ready for reboot\n'
