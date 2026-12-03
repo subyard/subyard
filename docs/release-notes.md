@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Profile services
+
+- A release update that recreates a profile service runtime with live work, such as test-VM
+  leases or SSH connections, lists that work in the plan and asks a separate question with
+  default no. `--yes` answers it yes. A no keeps the previous runtime with its warning and the
+  rest of the update continues.
+
 ## 0.34.0
 
 ### Yard provisioning

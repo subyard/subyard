@@ -3197,7 +3197,8 @@ owned descendants. Explicit owner namespaces preserve unrecorded content in cust
 ### Owner infrastructure services
 
 A shipped profile can declare `infrastructure_service` with a unique `id`, `default_yard`,
-`required_settings`, relative `route_root` and optional executable `binding_handler`. This is a runtime
+`required_settings`, relative `route_root`, optional executable `binding_handler` and optional
+executable `live_work_handler`. This is a runtime
 role; ordinary prepared init, power and teardown remain its lifecycle owners. Core never identifies
 services from a container or profile name. The test-vms profile owns its broker and allocation semantics.
 
@@ -3222,6 +3223,24 @@ adds `yard service remove ID [--pool POOL]` first. An unfinished init warns the 
 runtime keeps its declared state in the plan, so a retried update resumes an interrupted
 transition and finishes with that warning. Rollback to an older release
 updates the runtime in place through that release's own activation.
+
+A recreation reads the runtime's live work through the optional `live_work_handler`, run as
+`--project NAME --instance NAME` with a 10-second bound. It emits bounded JSON
+`{schema_version:1,items:[{kind,id,state,yard?}]}` with at most 64 token items; `yard` attributes an
+item to a yard. A stopped runtime has none. A failed run or invalid output counts as one unreadable
+item, never as idle. The plan lists the items and binds them into the stage fingerprint, so a change
+makes the plan stale. Before any effect, after the update's consent, the engine asks a separate
+question with default no when there is live work; `--yes` answers it yes. The controller passes its
+`--yes` and its operator terminal to the engine with the grant. No, EOF or a non-terminal keep the
+runtime with the refusal warning and its commands; the rest of the update continues, and later
+checks of the same update operation keep that refusal. The next update asks again. The test-vms
+handler reports provisioning, held and draining leases with their yard and the count of established
+SSH connections to the guest.
+
+Each recreation appends an event to the private `$SUBYARD_HOME/logs/services` history (newest 30):
+service, yard, reason `release-update`, target release, status `success`, `failure` with the failed
+step's code, or `declined`, and the live work it interrupted or kept.
+
 Without a registration the native owner updates the runtime in place, and registration attaches
 metadata after that owner reconciles. Its conditional plan line names the service
 and default pool; successful registration reports the exact runtime. Exactly one proven owned

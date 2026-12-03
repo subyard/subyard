@@ -596,10 +596,18 @@ func (runtime *Runtime) runVerifiedCandidateRequest(
 		command.Env = append(command.Env, fmt.Sprintf("SUBYARD_OWNER_LOCK_FD=%d", 3+len(command.ExtraFiles)))
 		command.ExtraFiles = append(command.ExtraFiles, owner)
 	}
-	// Operator input is distinct from the JSON protocol and never grants assent.
+	// Operator input is distinct from the JSON protocol and never grants assent;
+	// it and --yes answer only the separate live work question.
 	if grant != "" && runtime.config.OperatorInput != nil {
 		command.Env = append(command.Env, fmt.Sprintf("SUBYARD_MIGRATION_OPERATOR_INPUT_FD=%d", 3+len(command.ExtraFiles)))
 		command.ExtraFiles = append(command.ExtraFiles, runtime.config.OperatorInput)
+	}
+	if grant != "" && runtime.config.AssumeYes != nil {
+		assumeYes := "0"
+		if runtime.config.AssumeYes() {
+			assumeYes = "1"
+		}
+		command.Env = append(command.Env, "SUBYARD_MIGRATION_ASSUME_YES="+assumeYes)
 	}
 	command.Stdin, command.Stdout, command.Stderr = stdin, stdout, runtime.config.Stderr
 	if transition {

@@ -39,7 +39,7 @@ func TestServiceContextRereadsShippedPresetAndPreservesCustomPort(t *testing.T) 
 		write(target, string(body), mode)
 	}
 	copyPublic("../../commands.registry", "config/commands.registry", 0o644)
-	for _, name := range []string{"profile.json", "yard.env", "full-cleanup.py", "service-binding.py"} {
+	for _, name := range []string{"profile.json", "yard.env", "full-cleanup.py", "service-binding.py", "service-live-work.py"} {
 		mode := os.FileMode(0o644)
 		if strings.HasSuffix(name, ".py") {
 			mode = 0o755

@@ -22,6 +22,7 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
+	"github.com/Subyard/Subyard/internal/audit"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
@@ -33,10 +34,12 @@ import (
 const releaseTransitionRequestLimit = 1 << 20
 
 func (cli *CLI) runReleaseTransition(ctx context.Context, arguments []string) int {
-	// Released callers can still supply their old operator descriptor. Ignore
-	// its contents and prevent native child helpers from inheriting it.
+	// The controller passes its operator input with a grant; only the separate
+	// live work question of a service recreation reads it. Native child
+	// helpers never inherit it.
 	if fd, err := strconv.Atoi(os.Getenv("SUBYARD_MIGRATION_OPERATOR_INPUT_FD")); err == nil && fd >= 3 && fd <= 64 {
 		syscall.CloseOnExec(fd)
+		cli.migrationOperatorInput = fd
 	}
 	if len(arguments) != 0 {
 		cli.errorf("internal: _release-transition accepts a JSON request on stdin")
@@ -354,6 +357,7 @@ func (reconciler *activationStageReconciler) Observe(
 	// that appears or disappears before convergence makes the plan stale.
 	recreate := false
 	engineChanged := false
+	var live []audit.ServiceLiveWork
 	if !converged && reconciler.recreation != nil {
 		if engineChanged, err = stageEngineChanged(ctx, platform, reconciler.stage); err != nil {
 			return releasetransition.V2ActivationObservation{}, err
@@ -373,6 +377,10 @@ func (reconciler *activationStageReconciler) Observe(
 		if recreation.selection != nil {
 			recreate = true
 			consequences = []string{reconciler.recreation.consequence(recreation)}
+			// The plan names the live work and binds it: a change is a stale plan.
+			if live = reconciler.recreation.liveWorkItems(ctx, recreation); len(live) != 0 {
+				consequences = append(consequences, reconciler.recreation.liveWorkConsequence(recreation, live))
+			}
 		}
 	}
 	actual := desired
@@ -384,7 +392,8 @@ func (reconciler *activationStageReconciler) Observe(
 			Active   releasetransition.ReleaseID `json:"active"`
 			Drift    bool                        `json:"drift"`
 			Recreate bool                        `json:"recreate,omitempty"`
-		}{reconciler.id, reconciler.stage, applicability.state, links.Active, true, recreate})
+			Live     []audit.ServiceLiveWork     `json:"live,omitempty"`
+		}{reconciler.id, reconciler.stage, applicability.state, links.Active, true, recreate, live})
 		if err != nil {
 			return releasetransition.V2ActivationObservation{}, err
 		}
@@ -428,6 +437,15 @@ func (reconciler *activationStageReconciler) Reconcile(
 			}
 			if recreation.refusal != nil {
 				return nil
+			}
+			if recreation.selection != nil {
+				interrupt, err := reconciler.recreation.admitLiveWork(ctx, recreation)
+				if err != nil {
+					return reconciler.failure("recreation", err)
+				}
+				if !interrupt {
+					return nil
+				}
 			}
 		}
 		if reconciler.authorize != nil {

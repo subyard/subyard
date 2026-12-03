@@ -332,7 +332,7 @@ func newConfigApplyRepairFixture(t *testing.T, named bool) configApplyRepairFixt
 	cliFixture := newFixture(t)
 	root, environment := cliFixture.Root, cliFixture.Environment
 	writeRuntimeProfileFixture(t, root)
-	for _, name := range []string{"config/profiles/test-vms/profile.json", "config/profiles/test-vms/service-binding.py", "config/profiles/test-vms/full-cleanup.py"} {
+	for _, name := range []string{"config/profiles/test-vms/profile.json", "config/profiles/test-vms/service-binding.py", "config/profiles/test-vms/service-live-work.py", "config/profiles/test-vms/full-cleanup.py"} {
 		path := filepath.Join(root, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
