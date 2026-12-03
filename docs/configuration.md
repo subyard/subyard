@@ -284,7 +284,8 @@ A running isolated yard keeps its network ACL through the rename: Incus cannot c
 an instance's NIC uses, so the policy records the former name the ACL still carries.
 `yard network reconcile` rewrites the ACL under the new name and briefly restarts that yard.
 `yard update --rollback` and `yard update --version` with an older release refuse until it has, because older
-releases cannot read the recorded name.
+releases cannot read the recorded name. They also refuse while Incus is installed but its network
+policy cannot be read, and report this with the release's own refusals; retry when Incus is available.
 
 When every release gate blocker is a native-target collision or foreign marker, local
 `config set` and `config unset` of `INCUS_PROJECT`, `YARD_INSTANCE_NAME` and `SRV_VOLUME`

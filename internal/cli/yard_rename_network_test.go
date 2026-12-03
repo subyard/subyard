@@ -132,26 +132,44 @@ func TestRollbackRefusesWhileARenamedYardsACLKeepsItsFormerName(t *testing.T) {
 	if downgrade.Code == 0 || !strings.Contains(downgrade.Stderr, "former name vpn") {
 		t.Fatalf("update --version 0.34.0 = %+v", downgrade)
 	}
-	// A forward update is not held by the label.
 	if err := os.Remove(filepath.Join(fixture.DataHome, "owner-inventory", "yard-rename-adoption.json")); err != nil {
 		t.Fatal(err)
 	}
+	// Without a pending adoption the label joins the release's own refusals.
+	labeled := fixture.Run(options, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
+	stored.Policy.Bindings[0].ACLLabel = ""
+	host.stored = stored
+	releaseOnly := fixture.Run(options, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
+	if releaseOnly.Code == 0 || strings.Contains(releaseOnly.Stderr, "former name") || releaseOnly.Stderr == "" {
+		t.Fatalf("rollback after reconcile = %+v", releaseOnly)
+	}
+	releaseRefusal := strings.TrimPrefix(strings.TrimSpace(releaseOnly.Stderr), "yard: update: ")
+	if !strings.Contains(releaseRefusal, "rollback-incompatible") {
+		t.Fatalf("release refusal = %q", releaseRefusal)
+	}
+	if labeled.Code == 0 || !strings.Contains(labeled.Stderr, "former name vpn") || !strings.Contains(labeled.Stderr, releaseRefusal) {
+		t.Fatalf("labeled rollback = %+v; the release alone refuses with %q", labeled, releaseOnly.Stderr)
+	}
+	// A forward update is not held by the label.
+	stored.Policy.Bindings[0].ACLLabel = "vpn"
+	host.stored = stored
 	forward := fixture.Run(options, "update", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
 	if strings.Contains(forward.Stderr, "former name vpn") {
 		t.Fatalf("forward update = %+v", forward)
 	}
-	// A policy that cannot be read skips the label check; the release
-	// preflight still runs and reports its own refusals.
+	// A policy that cannot be read refuses with its cause, collected with the
+	// release preparation's own refusals.
 	unreadable := Options{Incus: lifecycleIncus(), NetworkPolicy: &yardnetwork.Service{Host: unreadableRenamePolicy{}, Lock: testNetworkPolicyLock{}}}
-	skipped := fixture.Run(unreadable, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
-	if strings.Contains(skipped.Stderr, "network policy") || strings.Contains(skipped.Stderr, "former name") {
-		t.Fatalf("rollback with an unreadable policy = %+v", skipped)
+	refused := fixture.Run(unreadable, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
+	if refused.Code == 0 || !strings.Contains(refused.Stderr, "network policy could not be read (context deadline exceeded); retry when Incus is available") ||
+		!strings.Contains(refused.Stderr, releaseRefusal) {
+		t.Fatalf("rollback with an unreadable policy = %+v; the release alone refuses with %q", refused, releaseOnly.Stderr)
 	}
-	stored.Policy.Bindings[0].ACLLabel = ""
-	host.stored = stored
-	cleared := fixture.Run(options, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
-	if strings.Contains(cleared.Stderr, "former name") {
-		t.Fatalf("rollback after reconcile = %+v", cleared)
+	// A host without an Incus installation holds no policy to read.
+	absent := Options{Incus: lifecycleIncus(), NetworkPolicy: &yardnetwork.Service{Host: absentRenamePolicy{}, Lock: testNetworkPolicyLock{}}}
+	skipped := fixture.Run(absent, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
+	if strings.Contains(skipped.Stderr, "network policy") || skipped.Stderr != releaseOnly.Stderr {
+		t.Fatalf("rollback without Incus = %+v", skipped)
 	}
 }
 
@@ -160,6 +178,11 @@ type unreadableRenamePolicy struct{ yardnetwork.Host }
 func (unreadableRenamePolicy) ReadPolicy(context.Context) (yardnetwork.StoredPolicy, error) {
 	return yardnetwork.StoredPolicy{}, context.DeadlineExceeded
 }
+
+// absentRenamePolicy is a host without an Incus installation.
+type absentRenamePolicy struct{ unreadableRenamePolicy }
+
+func (absentRenamePolicy) LocalInstallationAbsent() bool { return true }
 
 func TestOlderVersionSelectedNamesOnlyDowngrades(t *testing.T) {
 	for _, test := range []struct {

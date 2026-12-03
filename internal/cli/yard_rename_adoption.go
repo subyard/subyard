@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Subyard/Subyard/internal/ports"
 	"maps"
 	"os"
 	"path/filepath"
@@ -89,28 +90,39 @@ func (aliases aliasRegistrations) Rewrites(destination string, renames []ownerin
 
 // refusePendingYardRenameAdoption keeps an update or rollback from activating
 // a release while a controller yard rename adoption is unfinished: an older
-// release would not recognize the journal. A rollback also waits until every
-// renamed yard's isolation ACL carries its current name. The current engine
-// collects both before any release takes over.
+// release would not recognize the journal. The current engine refuses before
+// any release takes over, with a downgrade's network refusals; without this
+// refusal those join the release preparation's own.
 func (cli *CLI) refusePendingYardRenameAdoption(ctx context.Context, dataHome, handler string, arguments []string, readOnly bool) (int, bool) {
 	if readOnly || dataHome == "" || !slices.Contains([]string{"@update", "@current-migration"}, handler) {
 		return 0, false
 	}
-	var refusals []error
+	var refusal error
 	pending, err := (ownerinventory.Connections{Root: filepath.Join(dataHome, "owner-inventory")}).InspectPendingRecovery()
 	if err != nil {
-		refusals = append(refusals, fmt.Errorf("inspect owner inventory journals: %w", err))
+		refusal = fmt.Errorf("inspect owner inventory journals: %w", err)
 	} else if slices.Contains(pending, ownerinventory.YardAdoptionJournalName) {
-		refusals = append(refusals, errors.New("a yard rename adoption is pending; finish it with yard host list before update, migration or rollback"))
+		refusal = errors.New("a yard rename adoption is pending; finish it with yard host list before update, migration or rollback")
 	}
-	if handler == "@update" && (slices.Contains(arguments, "--rollback") || olderVersionSelected(arguments, Version)) {
-		refusals = append(refusals, cli.formerACLLabelRefusals(ctx))
+	if refusal == nil {
+		return 0, false
 	}
-	if err := domain.CollectRefusals(refusals...); err != nil {
-		cli.errorf("%v", err)
-		return 1, true
+	var network error
+	if handler == "@update" {
+		network = cli.downgradeNetworkRefusals(ctx, arguments)
 	}
-	return 0, false
+	cli.errorf("%v", domain.CollectRefusals(refusal, network))
+	return 1, true
+}
+
+// downgradeNetworkRefusals holds a rollback or an older --version until every
+// renamed yard's isolation ACL carries its current name. The release
+// preparation collects them with its own refusals.
+func (cli *CLI) downgradeNetworkRefusals(ctx context.Context, arguments []string) error {
+	if !slices.Contains(arguments, "--rollback") && !olderVersionSelected(arguments, Version) {
+		return nil
+	}
+	return cli.formerACLLabelRefusals(ctx)
 }
 
 // olderVersionSelected reports an update --version that selects a release
@@ -138,12 +150,14 @@ func (cli *CLI) formerACLLabelRefusals(ctx context.Context) error {
 	if service == nil {
 		return nil
 	}
-	// The label check needs the policy; a host whose policy cannot be read
-	// (no Incus socket, Incus down) skips it rather than holding the rollback,
-	// which other refusals and the target release still inspect.
+	// A host without an Incus installation holds no network policy. One whose
+	// policy cannot be read might hold a label an older release cannot read.
+	if ports.LocalInstallationAbsent(service.Host) {
+		return nil
+	}
 	stored, err := service.Host.ReadPolicy(ctx)
 	if err != nil {
-		return nil
+		return fmt.Errorf("network policy could not be read (%v); retry when Incus is available", err)
 	}
 	var refusals []error
 	for _, binding := range stored.Policy.Bindings {
