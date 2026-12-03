@@ -572,6 +572,9 @@ func (cli *CLI) Run(ctx context.Context) int {
 	if code, refused := cli.refusePendingYardRename(definition.Handler, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
 		return code
 	}
+	if !readOnlyInvocation && !commandHelpRequested(commandArguments) {
+		cli.mintSelectedYardIdentity(yard, definition.Handler)
+	}
 	if admission.early != earlyNone {
 		// Early dispatch owns its release admission.
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}

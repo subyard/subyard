@@ -1154,6 +1154,10 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 		if _, _, err := config.EnsureYardIdentity(execution.loaded.Context.Paths.ConfigHome, firstNonempty(execution.loaded.Context.YardName, "default")); err != nil {
 			return fmt.Errorf("initialize yard identity: %w", err)
 		}
+		// A fresh installation has every yard it knows identified now.
+		if err := config.BackfillYardIdentities(execution.loaded.Context.Paths.ConfigHome); err != nil {
+			return fmt.Errorf("initialize yard identities: %w", err)
+		}
 	}
 	if err := execution.profileSetup.apply(ctx, execution, output); err != nil {
 		return err

@@ -1,0 +1,69 @@
+package cli
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"strings"
+
+	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/releasetransition"
+)
+
+// yardIdentityActivation backfills the stable ID of every owner-local yard
+// once, when the first release with yard identities activates. It is an
+// idempotent activation owner like deadSettingsActivation: identity files are
+// inert for older releases, so it needs no rollback boundary. After the
+// backfill marker exists it is converged for good; a yard registered later
+// without an ID is expected state, minted at its first owner-local mutation.
+type yardIdentityActivation struct {
+	cli     *CLI
+	home    string
+	missing []string
+}
+
+func (*yardIdentityActivation) ID() string { return "yard-identity" }
+
+func (owner *yardIdentityActivation) activationConfiguration() *CLI { return owner.cli }
+
+func (owner *yardIdentityActivation) Observe(context.Context, releasetransition.ReleasePair, releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
+	binding, err := activationStageFingerprint(struct{ Home string }{owner.home})
+	if err != nil {
+		return releasetransition.V2ActivationObservation{}, err
+	}
+	desired := sha256.Sum256([]byte("yard-identity-v1"))
+	done, err := config.YardIdentityBackfilled(owner.home)
+	if err != nil {
+		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
+	}
+	if done {
+		owner.missing = nil
+		return releasetransition.V2ActivationObservation{Actual: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)),
+			Desired: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)), Binding: binding, Converged: true}, nil
+	}
+	missing, err := config.MissingYardIdentities(owner.home)
+	if err != nil {
+		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
+	}
+	owner.missing = missing
+	actual := sha256.Sum256([]byte("pending\x00" + strings.Join(missing, "\x00")))
+	observation := releasetransition.V2ActivationObservation{
+		Actual: releasetransition.Fingerprint(fmt.Sprintf("%x", actual)), Desired: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)),
+		Binding: binding,
+	}
+	for _, name := range missing {
+		observation.Consequences = append(observation.Consequences, "assign a stable yard ID to yard "+name)
+	}
+	return observation, nil
+}
+
+func (owner *yardIdentityActivation) Reconcile(context.Context, releasetransition.ReleaseLinks) error {
+	owner.missing = nil
+	return config.BackfillYardIdentities(owner.home)
+}
+
+func (owner *yardIdentityActivation) PrepareActivationRecovery(ctx context.Context, releases releasetransition.ReleasePair, links releasetransition.ReleaseLinks) (releasetransition.Fingerprint, error) {
+	observation, err := owner.Observe(ctx, releases, links)
+	return observation.Binding, err
+}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -251,4 +252,47 @@ func MissingYardIdentities(configHome string) ([]string, error) {
 		missing = append(missing, name)
 	}
 	return missing, domain.CollectRefusals(refusals...)
+}
+
+// YardIdentityBackfillPath marks that every yard registered when this release
+// first activated has its identity. Yards registered later, such as ones a
+// configuration sync brings, get theirs at their first owner-local mutation.
+func YardIdentityBackfillPath(configHome string) string {
+	return filepath.Join(configHome, ".sync", "yard-identity-v1")
+}
+
+// YardIdentityBackfilled reports whether the one-time backfill finished.
+func YardIdentityBackfilled(configHome string) (bool, error) {
+	_, err := os.Lstat(YardIdentityBackfillPath(configHome))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// BackfillYardIdentities mints every missing identity, then records the
+// backfill. Both steps are idempotent, so an interrupted backfill reruns.
+func BackfillYardIdentities(configHome string) error {
+	missing, err := MissingYardIdentities(configHome)
+	if err != nil {
+		return err
+	}
+	for _, name := range missing {
+		if _, _, err := EnsureYardIdentity(configHome, name); err != nil {
+			return fmt.Errorf("assign yard %s identity: %w", name, err)
+		}
+	}
+	if done, err := YardIdentityBackfilled(configHome); err != nil || done {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(YardIdentityBackfillPath(configHome)), 0o700); err != nil {
+		return err
+	}
+	if err := CreatePersistentFile(configHome, YardIdentityBackfillPath(configHome), []byte("1\n")); err != nil {
+		if done, readErr := YardIdentityBackfilled(configHome); readErr == nil && done {
+			return nil
+		}
+		return err
+	}
+	return nil
 }

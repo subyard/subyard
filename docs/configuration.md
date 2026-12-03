@@ -214,7 +214,9 @@ relabeled automatically.
 ### Yard identity and rename
 
 Every yard has a stable ID in `yards/<name>/identity.json`, together with the names it had
-before. `init` creates it; a yard from an earlier release gets it on its next `init` or rename. `-Y` accepts the ID in
+before. `init` creates it. When this release first activates, it gives every registered local
+yard its ID once. A yard that configuration sync adds later gets its ID with its first
+mutating command on this owner. `-Y` accepts the ID in
 place of the name, and yard names may not look like an ID.
 
 `yard -Y OLD rename NEW` renames an owner-local yard; `--check` shows the plan without changing

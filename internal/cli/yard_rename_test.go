@@ -114,3 +114,19 @@ func TestPendingYardRenameAdoptionRefusesMigration(t *testing.T) {
 		t.Fatalf("migrate with a pending adoption = %+v", run)
 	}
 }
+
+func TestSyncedYardGetsItsIDAtItsFirstOwnerLocalMutation(t *testing.T) {
+	fixture := newFixture(t, withCheckoutConfig(), withYards("synced"))
+	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "synced", "config.env"), "SSH_PORT=2225\n")
+	// Read-only commands and refusals leave the absent identity alone.
+	if run := fixture.Run(Options{Incus: lifecycleIncus()}, "-Y", "synced", "status"); strings.Contains(run.Stderr, "identity") {
+		t.Fatalf("status reported the absent identity: %+v", run)
+	}
+	if identity, _, err := config.ReadYardIdentity(fixture.ConfigHome, "synced"); err != nil || identity != nil {
+		t.Fatalf("read-only command minted %v, %v", identity, err)
+	}
+	fixture.Run(Options{Incus: lifecycleIncus()}, "-Y", "synced", "stop", "--yes")
+	if identity, _, err := config.ReadYardIdentity(fixture.ConfigHome, "synced"); err != nil || identity == nil {
+		t.Fatalf("mutation did not mint the identity: %v, %v", identity, err)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
@@ -192,6 +193,11 @@ func newFixture(t *testing.T, options ...fixtureOption) *cliFixture {
 	fixture.Environment = slices.Clip(fixture.Environment)
 	fixture.Home, fixture.ConfigHome, fixture.DataHome = fixture.Env("HOME"), fixture.Env("SUBYARD_CONFIG_HOME"), fixture.Env("SUBYARD_HOME")
 	t.Cleanup(func() { testkit.AssertNoSharedOwnerLock(t, fixture.DataHome) })
+	// The fixture installation already finished the one-time yard identity backfill.
+	if err := os.MkdirAll(filepath.Dir(config.YardIdentityBackfillPath(fixture.ConfigHome)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, config.YardIdentityBackfillPath(fixture.ConfigHome), []byte("1\n"), 0o600)
 	for _, home := range []string{fixture.Home, fixture.ConfigHome, fixture.DataHome} {
 		if !filepath.IsAbs(home) || !slices.ContainsFunc(fixture.owned, func(owned string) bool { return below(owned, home) }) {
 			t.Fatalf("fixture home %q is not below the fixture's directories", home)
