@@ -339,20 +339,24 @@ ensure_incus_platform() {
   fi
 }
 
+# Each check is A && B || reject; reject always returns.
+# shellcheck disable=SC2015
 validate_fixture_state() {
-  local name config_path config_dir entry expected=0
+  local name config_path config_dir entry expected=0 key value
+  # Each rejection names its check, so a refused resume or cleanup is diagnosable.
+  reject() { printf 'yard-network-policy-e2e: fixture state check failed: %s\n' "$1" >&2; return 1; }
   [ -d "$STATE" ] && [ ! -L "$STATE" ] \
     && [ "$(stat -c '%u:%a' "$STATE")" = "$(id -u):700" ] \
-    || return 1
+    || { reject "state directory $STATE"; return 1; }
   [ -f "$STATE/.marker" ] && [ ! -L "$STATE/.marker" ] \
     && [ "$(stat -c '%u:%a' "$STATE/.marker")" = "$(id -u):600" ] \
     && [ "$(<"$STATE/.marker")" = "$MARKER" ] \
-    || return 1
+    || { reject 'marker file'; return 1; }
   [ ! -e "$STATE/.armed" ] \
     || { [ -f "$STATE/.armed" ] && [ ! -L "$STATE/.armed" ] \
       && [ "$(stat -c '%u:%a' "$STATE/.armed")" = "$(id -u):600" ] \
       && [ "$(<"$STATE/.armed")" = "$MARKER" ]; } \
-    || return 1
+    || { reject 'armed file'; return 1; }
   [ ! -e "$STATE/bindings.json" ] \
     || { [ -f "$STATE/bindings.json" ] && [ ! -L "$STATE/bindings.json" ] \
       && [ "$(stat -c '%u:%a' "$STATE/bindings.json")" = "$(id -u):600" ] \
@@ -361,17 +365,17 @@ validate_fixture_state() {
         all(.[]; type == "string" and test("^[a-z0-9][a-z0-9_-]*$")) and
         . == (sort | unique)
       ' "$STATE/bindings.json" >/dev/null; } \
-    || return 1
+    || { reject 'bindings.json'; return 1; }
   [ ! -e "$STATE/config/yards" ] \
     || { [ -d "$STATE/config/yards" ] && [ ! -L "$STATE/config/yards" ]; } \
-    || return 1
+    || { reject 'yards directory'; return 1; }
   if [ -d "$STATE/config/yards" ]; then
     while IFS= read -r entry; do
       expected=0
       for name in "${YARDS[@]}"; do
         [ "$entry" = "$name" ] && expected=1
       done
-      [ "$expected" = 1 ] || return 1
+      [ "$expected" = 1 ] || { reject "unexpected yard registration $entry"; return 1; }
     done < <(find "$STATE/config/yards" -mindepth 1 -maxdepth 1 -printf '%f\n')
   fi
   for name in "${YARDS[@]}"; do
@@ -380,13 +384,22 @@ validate_fixture_state() {
     [ ! -e "$config_path" ] && continue
     [ -d "$config_dir" ] && [ ! -L "$config_dir" ] \
       && [ "$(stat -c '%u:%a' "$config_dir")" = "$(id -u):700" ] \
-      || return 1
+      || { reject "registration directory of $name"; return 1; }
     [ -f "$config_path" ] && [ ! -L "$config_path" ] \
       && [ "$(stat -c '%u:%a' "$config_path")" = "$(id -u):600" ] \
       && grep -Fqx "# $MARKER" "$config_path" \
-      && ! grep -Eq '^(YARD_NAME|INCUS_PROJECT|YARD_INSTANCE_NAME|INCUS_BRIDGE)=' \
-        "$config_path" \
-      || return 1
+      || { reject "config.env of $name"; return 1; }
+    ! grep -Eq '^(YARD_NAME|INCUS_BRIDGE)=' "$config_path" \
+      || { reject "config.env of $name sets YARD_NAME or INCUS_BRIDGE"; return 1; }
+    # A rename pins the native names it keeps; they must stay this yard's own.
+    while IFS='=' read -r key value; do
+      value="${value#\'}"
+      value="${value%\'}"
+      case "$key" in
+        INCUS_PROJECT) [ "$value" = "$(project "$name")" ] ;;
+        YARD_INSTANCE_NAME) [ "$value" = "$(instance "$name")" ] ;;
+      esac || { reject "config.env of $name pins $key=$value"; return 1; }
+    done < <(grep -E '^(INCUS_PROJECT|YARD_INSTANCE_NAME)=' "$config_path")
   done
 }
 
