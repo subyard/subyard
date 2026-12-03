@@ -1329,7 +1329,8 @@ def verify_release_assets(github, release_id, expected):
 
 
 def discover(github, workflow, request, retry_until=None):
-    matches = [run for run in github.pages(f"actions/workflows/{workflow}/runs?event=workflow_dispatch", "workflow_runs",
+    # GitHub can index new runs in the event-filtered listing much later.
+    matches = [run for run in github.pages(f"actions/workflows/{workflow}/runs", "workflow_runs",
                                           **({"retry_until": retry_until} if retry_until is not None else {}))
                if run["display_title"] == "Subyard " + request]
     if len(matches) > 1:
