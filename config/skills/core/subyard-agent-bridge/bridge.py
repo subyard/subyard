@@ -279,6 +279,8 @@ def publish_result(root, state, model, tokens=None, duration=None, answers=()):
               'model': model, 'duration_seconds': duration, 'tokens': tokens}
     if state.get('error'):
         result['error'] = state['error']
+    if state.get('model_fallback'):
+        result['model_fallback'] = state['model_fallback']
     write(turn / 'result.json', json.dumps(result) + '\n')
     if state['status'] == 'done':
         write(turn / 'final.md', '\n\n'.join(answers) + '\n')
@@ -314,16 +316,16 @@ class Codex:
 
     def initialized(self, result):
         self.w.send({'method': 'initialized'})
-        if not self.w.state.get('session_id') and not self.w.model and self.w.config.get('role'):
+        if (not self.w.state.get('session_id') and not self.w.model and self.w.config.get('role')
+                and not self.w.state.get('model_fallback')):
             self.model_list_deadline = time.monotonic() + MODEL_LIST_TIMEOUT
             self.request('model/list', {}, self.model_list)
         else:
             self.open_thread(self.w.model)
 
     def model_list(self, result):
-        if self.model_list_deadline is None:
-            return  # A reply arrived after the fallback already opened the thread.
         if not isinstance(result, dict) or not isinstance(result.get('data'), list):
+            self.w.record_model_fallback('error')
             self.open_thread()
             return
         family = CODEX_FAMILIES[self.w.config['role']]
@@ -340,8 +342,11 @@ class Codex:
         cursor = result.get('nextCursor')
         if isinstance(cursor, str) and cursor:
             self.request('model/list', {'cursor': cursor}, self.model_list)
+        elif self.model_candidates:
+            self.open_thread(max(self.model_candidates)[1])
         else:
-            self.open_thread(max(self.model_candidates, default=((), None))[1])
+            self.w.record_model_fallback('no_match')
+            self.open_thread()
 
     def open_thread(self, model=None):
         self.model_list_deadline = None
@@ -383,8 +388,6 @@ class Codex:
         self.w.save()
 
     def steer(self):
-        if self.model_list_deadline is not None and time.monotonic() >= self.model_list_deadline:
-            self.open_thread()
         if not self.w.state.get('turn_id'):
             return
         for path in sorted((self.w.root / 'inbox').glob('*.md')):
@@ -561,6 +564,10 @@ class Worker:
         self.state['pending_approvals'] = sorted(self.pending)
         save_state(self.root, self.state)
 
+    def record_model_fallback(self, reason):
+        self.state['model_fallback'] = reason
+        self.save()
+
     def record(self, kind, **fields):
         fields = {key: self.redact(value) if isinstance(value, str) else value for key, value in fields.items()}
         record_event(self.root, kind, **fields)
@@ -661,14 +668,25 @@ class Worker:
                 argv.append('--resume=' + self.state['session_id'])
         signal.signal(signal.SIGTERM, lambda *_: setattr(self, 'interrupted', True))
         signal.signal(signal.SIGINT, lambda *_: setattr(self, 'interrupted', True))
+        self.save()
+        if fallback := self.run_child(argv):
+            # A stalled discovery can block all requests on this connection.
+            self.record_model_fallback(fallback)
+            self.child.kill()
+            with suppress(subprocess.TimeoutExpired):
+                self.child.wait(timeout=0.25)
+            self.outgoing.clear()
+            self.adapter = Codex(self)
+            self.run_child(argv)
+
+    def run_child(self, argv):
         self.child = subprocess.Popen(argv, cwd=self.config['cwd'], stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE, env=env, bufsize=0)
+                                      stdout=subprocess.PIPE, env=self.env, bufsize=0)
         self.selector = selectors.DefaultSelector()
         os.set_blocking(self.child.stdin.fileno(), False)
         self.selector.register(self.child.stdout, selectors.EVENT_READ)
         buffer = b''
         try:
-            self.save()
             self.adapter.start()
             while not self.outcome:
                 self.controls()
@@ -680,6 +698,9 @@ class Worker:
                             self.flush()
                     self.outcome = 'interrupted'
                     break
+                discovery = self.adapter.model_list_deadline if isinstance(self.adapter, Codex) else None
+                if discovery is not None and time.monotonic() >= discovery:
+                    return 'timeout'
                 for key, events in self.selector.select(0.1):
                     if self.outcome:
                         break
@@ -688,6 +709,8 @@ class Worker:
                         continue
                     chunk = os.read(key.fileobj.fileno(), 65536)
                     if not chunk:
+                        if isinstance(self.adapter, Codex) and self.adapter.model_list_deadline is not None:
+                            return 'error'
                         raise BridgeError('worker stream closed before completion')
                     buffer += chunk
                     while b'\n' in buffer and not self.outcome:

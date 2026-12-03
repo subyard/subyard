@@ -73,6 +73,8 @@ gone, or `unverified` otherwise. `events.jsonl` contains messages, tool summarie
 approval IDs and terminal outcomes. Terminal state
 publishes `result_file`, the path to the run's
 `result.json` with state, exit code, session ID, model, duration and token usage.
+If Codex falls back to its default model, state and results include a
+`model_fallback` reason of `timeout`, `no_match`, or `error`.
 Claude token usage sums top-level integer counters across all results in the run.
 Immediately after a crash, `status` and `wait` can report `failed` before recovery
 publishes `result_file`.
