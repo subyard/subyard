@@ -26,7 +26,7 @@ const (
 	vmEventStderrBytes   = 1 << 10
 )
 
-// vmEventsError carries a failed builder's newest event records into its incidents.
+// vmEventsError carries a failed VM's newest event records into its incidents.
 // Its text is only a pointer: broker event errors and quarantine reasons are cut short.
 type vmEventsError struct {
 	vm, records string

@@ -87,19 +87,29 @@ func (runtime *Runtime) handleQuarantineLocked(
 	for name, value := range snapshot {
 		diagnostics[name] = value
 	}
+	var builderEvidenceErr error
 	if readiness != nil {
 		diagnostics["readiness"] = readinessEvidence(readiness)
 		if readiness.Project != "" && readiness.Project != child.Config.Project {
 			registry, err := runtime.imageRegistry()
 			if err != nil || registry.Build == nil || registry.Build.Project != readiness.Project || registry.Build.IncidentID == "" {
-				return errors.New("failed builder incident unavailable before slot recovery")
+				builderEvidenceErr = errors.New("failed builder incident unavailable before slot recovery")
+				if len(readiness.bootDiagnostics) == 0 {
+					return builderEvidenceErr
+				}
+				diagnostics["builder_incident"] = "unavailable"
+			} else {
+				diagnostics["builder_incident"] = registry.Build.IncidentID
 			}
-			diagnostics["builder_incident"] = registry.Build.IncidentID
 		}
 	}
 	artifact, err := runtime.eventRecorder().SaveIncident(slot, cause, diagnostics)
 	if err != nil {
 		return fmt.Errorf("persist emergency incident before recovery: %w", err)
+	}
+	if builderEvidenceErr != nil {
+		// Export the live evidence without issuing a slot recovery receipt.
+		return builderEvidenceErr
 	}
 	event, err := runtime.eventRecorder().Record(BrokerEvent{
 		Kind:               "slot.quarantined",
@@ -582,6 +592,43 @@ func (runtime *Runtime) guestSnapshot(ctx context.Context, firstVM string) map[s
 		}
 	}
 	return snapshot
+}
+
+// Read native logs as soon as the stop is confirmed, before fencing or builder cleanup.
+func (runtime *Runtime) stoppedVMLogs(ctx context.Context, vm, lastConsole string) map[string]string {
+	cfg := runtime.Config
+	qemuPath := "/1.0/instances/" + url.PathEscape(vm) + "/logs/qemu.log?project=" + url.QueryEscape(cfg.Project)
+	diagnostics := make(map[string]string, 2)
+	for _, probe := range []struct {
+		section string
+		args    []string
+	}{
+		{"boot_console_log", []string{"console", vm, "--show-log", "--project", cfg.Project}},
+		{"boot_qemu_log", []string{"query", qemuPath}},
+	} {
+		value, err := runtime.readBootLog(context.WithoutCancel(ctx), probe.args...)
+		switch {
+		case probe.section == "boot_console_log" && lastConsole != "" && (err != nil || value == ""):
+			diagnostics[probe.section] = lastConsole
+		case err != nil:
+			diagnostics[probe.section] = "unavailable: " + readinessProbeMetadata(err)
+		case value == "":
+			diagnostics[probe.section] = "empty native response (no measurement)"
+		default:
+			diagnostics[probe.section] = value
+		}
+	}
+	return diagnostics
+}
+
+func (runtime *Runtime) readBootLog(ctx context.Context, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	value, err := runtime.incus(ctx, args...)
+	if err != nil || strings.TrimSpace(value) == "" {
+		return "", err
+	}
+	return redactBrokerLogTail(value), nil
 }
 
 func (runtime *Runtime) recoveryDiagnostics(ctx context.Context, firstVM string) map[string]string {

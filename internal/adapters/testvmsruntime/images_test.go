@@ -115,6 +115,8 @@ func TestCaptureBuilderGuestLogs(t *testing.T) {
 						return []byte(vm + ",STOPPED"), nil, nil
 					}
 					return []byte(vm + ",RUNNING"), nil, nil
+				case args[0] == "console" || args[0] == "query":
+					return nil, nil, nil
 				case args[0] == "exec" && args[len(args)-1] == "true":
 					if tc.readyAt >= 0 && now.Sub(waitStart) >= tc.readyAt {
 						return nil, nil, nil

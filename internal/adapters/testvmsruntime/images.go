@@ -1139,7 +1139,7 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 	diagnostics := map[string]string{"builder_inventory": "verified_absent"}
 	if !instanceAbsent {
 		diagnostics = builder.recoveryDiagnostics(nativeCtx, build.Failure.VM)
-		builder.captureBuilderGuestLogs(ctx, build.Failure.VM, waitForAgent, diagnostics)
+		builder.captureBuilderGuestLogs(ctx, build.Failure.VM, waitForAgent && !build.Failure.stoppedDuringBoot(), diagnostics)
 	}
 	var install *guestToolchainError
 	if errors.As(buildErr, &install) {

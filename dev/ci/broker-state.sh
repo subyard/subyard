@@ -25,10 +25,10 @@ INCIDENT_FILE = 2 << 20
 # Two VMs' four stop fields at FIELD each fit in one incident's budget.
 INCIDENT = 48 << 10
 BUILDER_INCIDENT = 64 << 10
-# Native readiness, then every VM's stop evidence, then the other VM fields, each failed VM first
-# (as the broker collects them), then builder evidence, then everything else in
-# name order.
+# Native readiness and live boot failure evidence come first, followed by every VM's
+# stop evidence (failed VM first), other VM fields, then the remaining builder evidence.
 ORDER = ("readiness", "resource", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
+BOOT = ("boot_console_log", "boot_qemu_log", "builder_incus_events")
 STOP = ("state", "info_log", "qmp_log", "console_log")
 VM = ("instance", "allocation_verified", "guest_jobs", "guest_journal")
 BUILDER_GUEST = ("builder_previous_boot_reboot_journal", "builder_previous_boot_journal",
@@ -52,9 +52,11 @@ def failed_vm(diagnostics):
     return None
 
 
-def rank(name, failed):
+def rank(name, failed, boot_capture):
     if name in ORDER:
         return (0, ORDER.index(name), 0, 0, name)
+    if boot_capture and name in BOOT:
+        return (0, len(ORDER) + BOOT.index(name), 0, 0, name)
     match = re.fullmatch(r"vm_([0-9]+)_(.+)", name)
     if match and match[2] in STOP + VM:
         selector = int(match[1])
@@ -95,7 +97,8 @@ for line in sys.stdin:
         budget = BUILDER_INCIDENT if any(name in diagnostics for name in BUILDER_GUEST) else INCIDENT
         remaining, omitted = budget - min(len(header), FIELD), []
         failed = failed_vm(diagnostics)
-        for name in sorted(diagnostics, key=lambda item: rank(item, failed)):
+        boot_capture = any(section in diagnostics for section in BOOT[:2])
+        for name in sorted(diagnostics, key=lambda item: rank(item, failed, boot_capture)):
             value = diagnostics[name]
             text = "%s:\n%s" % (name, tail(value if isinstance(value, str) else json.dumps(value)))
             size = len(text.encode("utf-8", "surrogateescape")) + 1

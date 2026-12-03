@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 // A VM that stays STOPPED ends the agent wait at once with that cause; a reboot's brief
@@ -15,11 +17,18 @@ func TestWaitAgentStopsOnHeldStoppedState(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// states maps each probe tick to the Incus status column, or "" for a failed read.
-		states  func(tick int) string
-		ready   bool
-		stopped bool
+		states       func(tick int) string
+		ready        bool
+		stopped      bool
+		losesConsole bool
 	}{
 		{name: "stopped during boot", states: func(int) string { return "STOPPED" }, stopped: true},
+		{name: "stop discards console ring", stopped: true, losesConsole: true, states: func(tick int) string {
+			if tick == 0 {
+				return "RUNNING"
+			}
+			return "STOPPED"
+		}},
 		{name: "reboot passes through stopped", ready: true, states: func(tick int) string {
 			if tick < 3 {
 				return "STOPPED"
@@ -42,6 +51,13 @@ func TestWaitAgentStopsOnHeldStoppedState(t *testing.T) {
 			runner := &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
 				command := strings.Join(args, " ")
 				switch {
+				case strings.HasPrefix(command, "console e2e-vm-1 --show-log "):
+					if tc.losesConsole && tc.states(tick) == "STOPPED" {
+						return nil, nil, errors.New("console ring discarded")
+					}
+					return []byte(strings.Repeat("x", 70<<10) + "\nconsole tail token=console-secret\n"), nil, nil
+				case strings.Contains(command, "/logs/qemu.log?project="):
+					return []byte("QEMU exit private_key=qemu-secret\n"), nil, nil
 				case strings.Contains(command, "cloud-init status"):
 					return []byte(`{"status":"done"}`), nil, nil
 				case strings.HasPrefix(command, "exec e2e-vm-1"):
@@ -90,6 +106,16 @@ func TestWaitAgentStopsOnHeldStoppedState(t *testing.T) {
 				}
 				if failureOutcome(err) != "error" {
 					t.Fatalf("stopped VM outcome = %s", failureOutcome(err))
+				}
+				recorder := EventRecorder{StateDir: testkit.TempDir(t)}
+				incident, saveErr := recorder.SaveIncident(LeaseSlot{SlotID: "slot-001"}, err, nil)
+				if saveErr != nil {
+					t.Fatal(saveErr)
+				}
+				console, qemu := incident.Diagnostics["boot_console_log"], incident.Diagnostics["boot_qemu_log"]
+				if len(console) > 64<<10 || !strings.Contains(console, "console tail token=[redacted]") ||
+					!strings.Contains(qemu, "QEMU exit private_key=[redacted]") {
+					t.Fatalf("missing bounded, sanitized startup logs: console bytes=%d; QEMU=%q", len(console), qemu)
 				}
 				return
 			}

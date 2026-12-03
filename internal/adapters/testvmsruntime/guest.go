@@ -62,6 +62,8 @@ func (err *vmStoppedError) Error() string {
 
 func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string) error {
 	var stoppedSince time.Time
+	var lastConsole string
+	isVM := !runtime.Config.systemContainer()
 	if err := runtime.waitFor(ctx, label, func(ctx context.Context) error {
 		_, err := runtime.guest(ctx, vm, nil, "true")
 		if err == nil {
@@ -70,6 +72,12 @@ func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string
 		// An unreadable state is not evidence of a stop; keep waiting on the agent.
 		state, stateErr := instanceColumn(ctx, runtime.incus, runtime.Config.Project, vm, "s")
 		if stateErr != nil || strings.TrimSpace(state) != "STOPPED" {
+			// Incus can discard a VM's console ring when QEMU exits.
+			if isVM && stateErr == nil && strings.TrimSpace(state) == "RUNNING" {
+				if value, err := runtime.readBootLog(ctx, "console", vm, "--show-log", "--project", runtime.Config.Project); err == nil && value != "" {
+					lastConsole = value
+				}
+			}
 			stoppedSince = time.Time{}
 			return err
 		}
@@ -82,6 +90,10 @@ func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string
 		}
 		return err
 	}); err != nil {
+		var failure *readinessFailure
+		if isVM && errors.As(err, &failure) && failure.stoppedDuringBoot() {
+			failure.bootDiagnostics = runtime.stoppedVMLogs(ctx, vm, lastConsole)
+		}
 		return guestReadinessFailure(err, vm, "incus-agent")
 	}
 	return nil

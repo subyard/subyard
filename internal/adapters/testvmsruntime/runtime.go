@@ -398,6 +398,20 @@ func (runtime *Runtime) provisionPair(ctx context.Context) (err error) {
 	if err = runtime.tightenProject(ctx); err != nil {
 		return err
 	}
+	if !cfg.systemContainer() {
+		for index := 1; index <= cfg.guestCount(); index++ {
+			vm := cfg.vm(index)
+			events := runtime.watchVMEvents(ctx, vm)
+			defer func() {
+				var failure *readinessFailure
+				if errors.As(err, &failure) && failure.stoppedDuringBoot() && failure.VM == vm {
+					err = events.attach(err)
+				} else {
+					events.attach(nil)
+				}
+			}()
+		}
+	}
 	for index := 1; index <= cfg.guestCount(); index++ {
 		if err = runtime.startVM(ctx, cfg.vm(index)); err != nil {
 			return err
@@ -1124,8 +1138,8 @@ func readinessProbeMetadata(err error) string {
 	}
 }
 
-// Readiness failures retain only classified probe metadata, never argv or output.
-// VM and phase are assigned by the owning guest operation before crossing recovery.
+// The readiness record keeps classified probe metadata. Boot logs are carried
+// in memory to incident capture and stay out of readiness records and error text.
 type readinessFailure struct {
 	Label      string
 	Project    string
@@ -1136,14 +1150,19 @@ type readinessFailure struct {
 	ObservedAt time.Time
 	LastProbe  string
 	// Expired says the readiness budget ran out.
-	Expired bool
+	Expired         bool
+	bootDiagnostics map[string]string
+}
+
+func (failure *readinessFailure) stoppedDuringBoot() bool {
+	return strings.HasPrefix(failure.LastProbe, "error_kind=vm_stopped ")
 }
 
 func (failure *readinessFailure) Error() string {
 	if failure.LastProbe == "error_kind=not_observed" {
 		return failure.Label + "; readiness outcome unavailable"
 	}
-	if strings.HasPrefix(failure.LastProbe, "error_kind=vm_stopped ") {
+	if failure.stoppedDuringBoot() {
 		return fmt.Sprintf("%s: VM stopped during boot; last readiness probe: %s", failure.Label, failure.LastProbe)
 	}
 	return fmt.Sprintf("%s did not become ready within %s; last readiness probe: %s",
