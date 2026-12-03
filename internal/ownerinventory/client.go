@@ -101,8 +101,14 @@ func RefreshConnectionWithAliases(
 		}
 		connection.HostID = fetched.Inventory.HostID
 	}
+	// An adoption problem adopts nothing and is reported by yard check; the
+	// refresh and its snapshot still succeed, and the next refresh retries.
 	if _, err := store.AdoptYardRenames(connection, snapshot, aliases); err != nil {
-		return domain.OwnerInventory{}, fmt.Errorf("adopt owner yard rename: %w", err)
+		if recordErr := store.RecordYardAdoptionProblem(connection.HostID, fmt.Errorf("adopt owner yard rename: %w", err)); recordErr != nil {
+			return domain.OwnerInventory{}, errors.Join(err, recordErr)
+		}
+	} else if err := store.ClearYardAdoptionProblem(connection.HostID); err != nil {
+		return domain.OwnerInventory{}, err
 	}
 	return fetched.Inventory, nil
 }

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardrename"
@@ -299,5 +301,19 @@ func TestYardRenameMovesTheSSHClientSnippet(t *testing.T) {
 	}
 	if content, err := os.ReadFile(filepath.Join(fixture.Home, ".ssh", "subyard-work.config")); err != nil || !strings.Contains(string(content), "Host yard-vpn\n") {
 		t.Fatalf("snippet = %q, %v", content, err)
+	}
+}
+
+func TestYardCheckReportsAYardRenameAdoptionProblem(t *testing.T) {
+	data := testkit.TempDir(t)
+	store := ownerinventory.Connections{Root: filepath.Join(data, "owner-inventory")}
+	if err := store.RecordYardAdoptionProblem("owner-a", errors.New("alias work is registered in the Git configuration cache; register it locally")); err != nil {
+		t.Fatal(err)
+	}
+	findings := inspectYardAdoptionConflicts(data)
+	if !slices.ContainsFunc(findings, func(finding domain.Inspected) bool {
+		return finding.State == domain.InspectedBlocked && finding.Resource == "owner-a" && strings.Contains(finding.Message, "register it locally")
+	}) {
+		t.Fatalf("findings = %+v", findings)
 	}
 }

@@ -125,6 +125,12 @@ func inspectYardAdoptionConflicts(data string) []domain.Inspected {
 	store := ownerinventory.Connections{Root: filepath.Join(data, "owner-inventory")}
 	connections, err := store.ListReadOnly()
 	result := domain.InspectionRead("owners.yard-rename.read", "owner-inventory", err)
+	problems, err := store.YardAdoptionProblems()
+	result = append(result, domain.InspectionRead("owners.yard-rename.problems.read", "owner-inventory", err)...)
+	for _, hostID := range slices.Sorted(maps.Keys(problems)) {
+		result = append(result, domain.Inspected{Key: "owners." + domain.InspectionName(hostID) + ".yard-rename.adoption", State: domain.InspectedBlocked, Resource: hostID,
+			Message: problems[hostID], Next: "fix the reported problem; the next yard host list retries the adoption"})
+	}
 	for _, connection := range connections {
 		snapshot, err := (ownerinventory.Cache{Root: store.Root}).Read(connection.HostID)
 		if errors.Is(err, os.ErrNotExist) {

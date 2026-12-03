@@ -1,6 +1,7 @@
 package ownerinventory
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -181,5 +182,41 @@ func TestYardRenameAdoptionKeepsStateOnConflict(t *testing.T) {
 	}
 	if pending, _ := store.InspectPendingRecovery(); len(pending) != 0 {
 		t.Fatalf("conflict left journals %v", pending)
+	}
+}
+
+type brokenAliases struct{ err error }
+
+func (aliases brokenAliases) Yards(string) ([]string, error) { return nil, aliases.err }
+func (aliases brokenAliases) Rewrites(string, []YardRename) ([]AliasRewrite, error) {
+	return nil, aliases.err
+}
+
+// An adoption problem adopts nothing, yet the refresh still returns the
+// inventory; the problem is recorded for yard check until an adoption works.
+func TestRefreshSucceedsWhenYardRenameAdoptionFails(t *testing.T) {
+	now, trust := time.Now(), testSSHHostTrust(t, "owner.example")
+	store, aliases := yardAdoptionFixture(t, trust, now)
+	connection, _ := store.ListReadOnly()
+	inventory := renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork, FormerNames: []string{"vpn"}})
+	client := Client{Transport: &responseTransport{payload: framedResponses(t, []string{Capability}, inventory)}, verifiedFingerprint: trust.Fingerprint}
+	fetched, err := RefreshConnectionWithAliases(context.Background(), client, store, connection[0], now, brokenAliases{errors.New("alias registration unreadable")})
+	if err != nil || fetched.HostID != "owner-a" {
+		t.Fatalf("refresh = %+v, %v", fetched, err)
+	}
+	problems, err := store.YardAdoptionProblems()
+	if err != nil || !strings.Contains(problems["owner-a"], "alias registration unreadable") {
+		t.Fatalf("problems = %v, %v", problems, err)
+	}
+	if _, err := os.Stat(filepath.Join(store.routingPath("owner-a"), "vpn", "projects", "state")); err != nil {
+		t.Fatalf("failed adoption moved routing state: %v", err)
+	}
+	client.Transport = &responseTransport{payload: framedResponses(t, []string{Capability}, inventory)}
+	if _, err := RefreshConnectionWithAliases(context.Background(), client, store, connection[0], now, aliases); err != nil {
+		t.Fatal(err)
+	}
+	assertYardAdopted(t, store, aliases)
+	if problems, err := store.YardAdoptionProblems(); err != nil || len(problems) != 0 {
+		t.Fatalf("problem survived a successful adoption: %v, %v", problems, err)
 	}
 }

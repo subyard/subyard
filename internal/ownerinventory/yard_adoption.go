@@ -404,3 +404,57 @@ func (store Connections) readYardAdoptionJournal() (yardAdoptionJournal, bool, e
 	}
 	return journal, true, validateYardAdoptionJournal(journal)
 }
+
+// YardAdoptionProblemsName holds, per owner, why the last refresh could not
+// adopt its yard renames. A refresh still succeeds and stores its snapshot;
+// yard check reports the problem, and the next successful adoption clears it.
+const YardAdoptionProblemsName = "yard-rename-adoption-problems"
+
+func (store Connections) yardAdoptionProblemPath(hostID string) string {
+	return filepath.Join(store.Root, YardAdoptionProblemsName, hostID)
+}
+
+// RecordYardAdoptionProblem keeps the refusal of one owner's adoption.
+func (store Connections) RecordYardAdoptionProblem(hostID string, problem error) error {
+	if !domain.SafeName(hostID) {
+		return errors.New("invalid owner HostID")
+	}
+	if err := os.MkdirAll(filepath.Join(store.Root, YardAdoptionProblemsName), 0o700); err != nil {
+		return err
+	}
+	return safefs.WriteFile(store.yardAdoptionProblemPath(hostID), []byte(problem.Error()+"\n"), safefs.Options{Mode: 0o600, ExactMode: true})
+}
+
+// ClearYardAdoptionProblem forgets a problem after a successful adoption.
+func (store Connections) ClearYardAdoptionProblem(hostID string) error {
+	if !domain.SafeName(hostID) {
+		return nil
+	}
+	if err := os.Remove(store.yardAdoptionProblemPath(hostID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// YardAdoptionProblems lists the recorded problems by owner HostID.
+func (store Connections) YardAdoptionProblems() (map[string]string, error) {
+	entries, err := os.ReadDir(filepath.Join(store.Root, YardAdoptionProblemsName))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	problems := map[string]string{}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !domain.SafeName(entry.Name()) {
+			continue
+		}
+		content, err := os.ReadFile(filepath.Join(store.Root, YardAdoptionProblemsName, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		problems[entry.Name()] = string(bytes.TrimSpace(content))
+	}
+	return problems, nil
+}
