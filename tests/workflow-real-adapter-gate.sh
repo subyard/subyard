@@ -958,17 +958,23 @@ assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
      "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
     name for name in p.NESTED if actual_tiers[name] == "vm"}
+runner_checks = {
+    "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
+    "profile:android/full", "profile:android/memory-lease", "vm:p0-yard-maintenance",
+}
+assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks
+assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
+           for item in default_plan["checks"]["include"] if item["id"] in runner_checks)
 declared["vm:p0-legacy-continuation"] = {"tier": "runner", "needs": ["kvm"]}
-declared["vm:staging-reliability"] = declared["vm:staging-reliability"] | {"tier": "vm"}
-declared["vm:p0-yard-maintenance"] = {"tier": "runner", "needs": ["kvm"]}
+declared["vm:p0-yard-maintenance"] = declared["vm:p0-yard-maintenance"] | {"tier": "vm"}
 with patch.object(p, "collector", return_value=a), patch.object(a, "check_declarations", return_value=declared):
     moved = p.plan(root)
     tiers = {item["id"]: item["tier"] for matrix in moved.values() for item in matrix["include"]}
-    assert tiers["p0:legacy-continuation"] == tiers["vm:p0-yard-maintenance"] == "runner"
-    # A nested check on the runner tier is no longer nested and is not retried on Intel.
+    assert tiers["p0:legacy-continuation"] == "runner" and tiers["vm:p0-yard-maintenance"] == "vm"
+    # A check restored to the VM tier also resumes its Intel scheduling.
     nested = {item["id"] for item in moved["nested"]["include"]}
-    assert "vm:p0-yard-maintenance" not in nested and "vm:staging-reliability" in nested
-    runner = [item for item in moved["checks"]["include"] if item["id"] == "vm:p0-yard-maintenance"]
+    assert {"vm:p0-yard-maintenance", "vm:staging-reliability"} <= nested
+    runner = [item for item in moved["checks"]["include"] if item["id"] == "p0:legacy-continuation"]
     assert runner[0]["command"][:2] == ["--image", "ubuntu-24.04"]
 lanes_command = ["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"]
 listing = subprocess.check_output(lanes_command, cwd=root, text=True)
