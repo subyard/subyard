@@ -434,7 +434,8 @@ type yardIdentityMint struct{ yard, handler string }
 // mintSelectedYardIdentity gives a registered owner-local yard without an ID
 // (one a configuration sync brought after the release backfill) its ID after
 // its first owner-local mutation succeeds; a declined command changes nothing.
-// Like the backfill, it never creates the implicit default yard's state.
+// Like the backfill, it identifies the implicit default yard only on an
+// installation that is not cold.
 // Absence is expected state: a failure here refuses nothing and the next
 // mutation tries again.
 func (cli *CLI) mintSelectedYardIdentity(yard, handler string) {
@@ -445,7 +446,7 @@ func (cli *CLI) mintSelectedYardIdentity(yard, handler string) {
 	if err != nil || !filepath.IsAbs(home) {
 		return
 	}
-	missing, err := config.YardIdentityBackfill(home)
+	missing, err := config.YardIdentityBackfill(home, !cli.coldInstallation())
 	if err != nil || !slices.Contains(missing, firstNonempty(yard, "default")) {
 		return
 	}

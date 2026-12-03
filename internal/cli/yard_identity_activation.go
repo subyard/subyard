@@ -21,9 +21,19 @@ type yardIdentityActivation struct {
 	cli     *CLI
 	home    string
 	missing []string
+	Cold    func() bool
 }
 
 func (*yardIdentityActivation) ID() string { return "yard-identity" }
+
+// cold reports a cold installation, which owns no yard, so not even the
+// implicit default yard is identified. Cold overrides the decision in tests.
+func (owner *yardIdentityActivation) cold() bool {
+	if owner.Cold != nil {
+		return owner.Cold()
+	}
+	return owner.cli == nil || owner.cli.coldInstallation()
+}
 
 func (owner *yardIdentityActivation) activationConfiguration() *CLI { return owner.cli }
 
@@ -37,7 +47,7 @@ func (owner *yardIdentityActivation) Observe(context.Context, releasetransition.
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
 	}
-	missing, err := config.YardIdentityBackfill(owner.home)
+	missing, err := config.YardIdentityBackfill(owner.home, !owner.cold())
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
 	}
@@ -62,7 +72,7 @@ func (owner *yardIdentityActivation) Observe(context.Context, releasetransition.
 
 func (owner *yardIdentityActivation) Reconcile(context.Context, releasetransition.ReleaseLinks) error {
 	owner.missing = nil
-	return config.BackfillYardIdentities(owner.home)
+	return config.BackfillYardIdentities(owner.home, !owner.cold())
 }
 
 func (owner *yardIdentityActivation) PrepareActivationRecovery(ctx context.Context, releases releasetransition.ReleasePair, links releasetransition.ReleaseLinks) (releasetransition.Fingerprint, error) {

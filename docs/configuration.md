@@ -215,9 +215,9 @@ relabeled automatically.
 
 Every yard has a stable ID in `yards/<name>/identity.json`, together with the names it had
 before. `init` creates it. When this release first activates, it gives every registered local
-yard its ID once. A yard that configuration sync adds later gets its ID with its first
-mutating command on this owner. `-Y` accepts the ID in
-place of the name, and yard names may not look like an ID.
+yard its ID once, including a default yard that still reads the host-wide `config.env`. A yard
+that configuration sync adds later gets its ID with its first mutating command on this owner.
+`-Y` accepts the ID in place of the name, and yard names may not look like an ID.
 
 `yard -Y OLD rename NEW` renames an owner-local yard; `--check` shows the plan without changing
 anything. The yard keeps its ID, projects, running instance and its native Incus project,
@@ -230,8 +230,10 @@ on their next inventory refresh; when the old name is ambiguous they keep the ol
 
 Profiles whose owner services keep per-yard state, such as the GitHub broker, are removed under
 the old name and applied again under the new one; their services are unavailable for a few
-seconds. Exclusive credentials assigned to the yard move to the new name with their next
-assignment epoch, and peers follow on their next sync. The plan you confirm is bound to the
+seconds. A yard that only uses test VMs keeps its client state inside the guest, and a lease it
+holds stays valid: the lease is bound to its credentials, and its yard name is a label recorded
+when the lease was granted. Exclusive credentials assigned to the yard move to the new name
+with their next assignment epoch, and peers follow on their next sync. The plan you confirm is bound to the
 state it shows: if the yard changes before the rename starts, it stops and asks you to review
 the new plan.
 
@@ -243,7 +245,8 @@ push the commit like any other source change. The source must be clean and at th
 owner last applied, and its managed cache must match it; otherwise run `yard config sync` first.
 
 The rename refuses the `default` yard, remote aliases, flat registrations, service
-yards, credentials another host governs, profile state without an owner service, pending
+yards, credentials another host governs, per-yard profile state without an owner service (such
+as the test-VM route a yard that runs the test-VM backend publishes under its name), pending
 developer-identity, activation or reset work, a pending release transition, configuration sync,
 HostID rename, hard cleanup or owner-inventory journal, and any existing trace of the new name.
 It reports every refusal it finds. The journal `.sync/yard-rename.json` blocks other mutating

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
@@ -59,5 +60,30 @@ func TestYardIdentityActivationLeavesColdInstallationUntouched(t *testing.T) {
 	entries, err := os.ReadDir(home)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("cold installation was written: %v, %v", entries, err)
+	}
+}
+
+// A default yard from before yards/default existed reads the host-wide layer;
+// on an installation that is not cold it gets its ID like every other yard.
+func TestYardIdentityActivationIdentifiesHistoricalDefaultYard(t *testing.T) {
+	home := testkit.TempDir(t)
+	testkit.WriteFile(t, filepath.Join(home, "config.env"), []byte("SSH_PORT=2222\n"), 0o600)
+	cold := &yardIdentityActivation{home: home, Cold: func() bool { return true }}
+	if observed, err := cold.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || !observed.Converged {
+		t.Fatalf("cold observation = %+v, %v", observed, err)
+	}
+	owner := &yardIdentityActivation{home: home, Cold: func() bool { return false }}
+	observed, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	if err != nil || observed.Converged || len(observed.Consequences) != 1 || !strings.Contains(observed.Consequences[0], "yard default") {
+		t.Fatalf("warm observation = %+v, %v", observed, err)
+	}
+	if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
+		t.Fatal(err)
+	}
+	if identity, _, err := config.ReadYardIdentity(home, "default"); err != nil || identity == nil {
+		t.Fatalf("default identity = %v, %v", identity, err)
+	}
+	if again, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || !again.Converged {
+		t.Fatalf("second observation = %+v, %v", again, err)
 	}
 }
