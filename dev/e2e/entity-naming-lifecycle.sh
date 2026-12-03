@@ -763,7 +763,7 @@ remote_dev bash -s -- "$REMOTE" <<'EOS'
 set -Eeuo pipefail
 root="$1"
 nohup ssh -F "$root/home/.ssh/subyard-live-a.config" -o BatchMode=yes -o ControlMaster=no -o ControlPath=none \
-  yard-live-a 'echo session-ready; exec sleep 1800' >"$root/live-session.out" 2>&1 </dev/null &
+  yard-live-a 'echo session-ready; exec sleep 1807' >"$root/live-session.out" 2>&1 </dev/null &
 printf '%s\n' "$!" > "$root/live-session.pid"
 for _ in $(seq 1 60); do grep -Fxq session-ready "$root/live-session.out" && exit 0; sleep 0.5; done
 cat "$root/live-session.out" >&2; exit 1
@@ -791,6 +791,21 @@ assigned="$(find "$root/config-home" "$data" -path "*/records/$credential/*.json
 grep -Fxq "$actor/live-b" <<<"$assigned"
 kill "$(cat "$root/live-session.pid")"
 EOS
+# Without a terminal the guest command outlives the killed client and keeps
+# its sshd session; end it there and wait until the teardown guard sees none.
+live_ssh_diagnostics() {
+  remote_dev incus exec yard-live-a --project subyard-live-a -- sh -s -- diagnose-ssh \
+    < "$ROOT/scripts/vscode-remote-maintenance.sh" >&2 || true
+}
+remote_dev incus exec yard-live-a --project subyard-live-a -- pkill -x -f 'sleep 1807' || true
+live_ssh_state=active
+for _ in $(seq 1 60); do
+  live_ssh_state="$(remote_dev incus exec yard-live-a --project subyard-live-a -- sh -s -- check-ssh \
+    < "$ROOT/scripts/vscode-remote-maintenance.sh" 2>/dev/null)" || live_ssh_state=unavailable
+  [ "$live_ssh_state" = active ] || break
+  sleep 0.5
+done
+[ "$live_ssh_state" = idle ] || { live_ssh_diagnostics; fail "the live SSH session did not end (state $live_ssh_state)"; }
 owner_yard -Y live-b status >/dev/null || fail 'the renamed live yard has no status'
 if owner_yard -Y live-a status >/dev/null 2>&1; then fail 'the old live yard name still resolves'; fi
 printf 'evidence: live yard renamed with an open SSH session; instance, ID, SSH alias and credential followed\n'
@@ -844,7 +859,7 @@ expire_owner_inventory "$LEGACY/data/owner-inventory/owners/$HOST_ID.json" "$HOS
 legacy_yard yards >"$LOCAL/legacy-rolled-back.out" 2>&1 \
   || { cat "$LOCAL/legacy-rolled-back.out" >&2; fail '0.34.0 did not read the adopted controller state'; }
 grep -Fq "$HOST_ID/live-b" "$LOCAL/legacy-rolled-back.out" || fail '0.34.0 does not route the renamed yard'
-owner_yard -Y live-b teardown --yes >/dev/null || fail 'renamed live yard teardown failed'
+owner_yard -Y live-b teardown --yes >/dev/null || { live_ssh_diagnostics; fail 'renamed live yard teardown failed'; }
 printf 'evidence: 0.34.0 controller kept state; updated controller adopted it; rollback waited for the adoption\n'
 
 printf 'ok: real OpenSSH direct, alias, proxy, full HostID lifecycle and yard rename verified\n'
