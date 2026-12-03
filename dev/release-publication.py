@@ -2034,7 +2034,7 @@ def main():
     prepare = sub.add_parser("prepare", help="dispatch all preparation gates on a pinned commit; create no stable tag")
     prepare.add_argument("--version", required=True)
     prepare.add_argument("--commit", required=True)
-    prepare.add_argument("--workflow-ref", help="dispatch branch at the candidate commit; default: prefer the default branch")
+    prepare.add_argument("--workflow-ref", help="dispatch branch at the candidate commit: the release/X.Y.Z-SHORT12 branch, on which hosted nested retries run; without it the default branch is tried first")
     retry = sub.add_parser("retry", help="rerun one failed check; a running accept queues it beside its other lanes")
     retry.add_argument("--candidate", required=True)
     a.add_slot_arguments(retry)
@@ -2055,7 +2055,7 @@ def main():
                                  help="release level; default: the recorded level, else ordinary; full runs every VM check")
             command.add_argument("--level-reason", help="public one-line reason recorded with the release level")
         else:
-            command.add_argument("--workflow-ref", help="dispatch branch at the candidate commit; default: prefer the default branch")
+            command.add_argument("--workflow-ref", help="dispatch branch at the candidate commit: the release/X.Y.Z-SHORT12 branch it was prepared from; without it the default branch is tried first")
             command.add_argument("--operator-acceptance", type=Path, action="append", default=[],
                                  help="explicit exact-candidate profile failure declaration; repeat for each authorized check")
             command.add_argument("--defer-profile", action="append", default=[], metavar="CHECK",
