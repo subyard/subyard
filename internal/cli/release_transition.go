@@ -868,6 +868,10 @@ func (err materializedConfigActivationError) ActivationDiagnostic() (string, str
 	var read installedReadError
 	if errors.As(err.cause, &read) {
 		message += " (read=" + read.read + ")"
+		var reason interface{ ActivationReadReason() string }
+		if errors.As(err.cause, &reason) {
+			message += ": " + reason.ActivationReadReason()
+		}
 	}
 	return message, retry
 }

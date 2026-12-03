@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -31,11 +32,14 @@ func (runtime Runtime) appliedGuestIdentity(ctx context.Context) (map[string]str
 	if result.ExitCode == 10 && (err == nil || !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)) {
 		return nil, nil
 	}
+	if failure := guestFactsReadFailure(result, err); failure != nil {
+		return nil, failure
+	}
 	if err != nil {
 		return nil, err
 	}
 	if result.ExitCode != 0 {
-		return nil, errors.New("applied developer identity observation failed")
+		return nil, &GuestFactsReadError{Reason: fmt.Sprintf("the applied developer identity observation exited %d", result.ExitCode)}
 	}
 	var identity map[string]string
 	if len(result.Stdout) > 1024 || json.Unmarshal(result.Stdout, &identity) != nil || len(identity) != 2 {
@@ -61,8 +65,8 @@ value = read()
 expected = snapshot(json.load(sys.stdin))
 # The identity comes from the core receipt and passwd, so an unfinished refresh
 # after a successful one on this machine and yard still names the applied user.
-if value['last_success'] is None or value['last_success']['yard'] != expected['yard']:
-    raise ValueError('developer identity requires successful guest facts for this yard')
+if value['last_success'] is None or not same_yard(value['last_success']['yard'], expected['yard']):
+    sys.exit(20)
 if not core.exists() and not core.is_symlink():
     sys.exit(10)
 safe(core)
@@ -101,20 +105,24 @@ func (runtime Runtime) AppliedEnvironmentProfiles(ctx context.Context) ([]string
 	if result.ExitCode == 10 && (err == nil || !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)) {
 		return nil, false, nil
 	}
+	if failure := guestFactsReadFailure(result, err); failure != nil {
+		return nil, false, failure
+	}
 	if err != nil {
 		return nil, false, err
 	}
 	if result.ExitCode != 0 {
-		return nil, false, errors.New("applied profile selection observation failed")
+		return nil, false, &GuestFactsReadError{Reason: fmt.Sprintf("the applied profile selection observation exited %d", result.ExitCode)}
 	}
+	invalid := &GuestFactsReadError{Reason: "the guest reported an invalid applied profile selection"}
 	var selected []string
 	if len(result.Stdout) > 16384 || json.Unmarshal(result.Stdout, &selected) != nil || selected == nil {
-		return nil, false, errors.New("invalid applied profile selection")
+		return nil, false, invalid
 	}
 	seen := map[string]bool{}
 	for _, name := range selected {
 		if !domain.SafeName(name) || seen[name] {
-			return nil, false, errors.New("invalid applied profile selection")
+			return nil, false, invalid
 		}
 		seen[name] = true
 	}
@@ -127,12 +135,35 @@ if not FACTS.exists() and not FACTS.is_symlink():
 value = read()
 expected = snapshot(json.load(sys.stdin))
 applied = value['last_success']
-if applied is None or applied['yard'] != expected['yard']:
-    raise ValueError('profile selection requires successful guest facts for this yard')
+if applied is None or not same_yard(applied['yard'], expected['yard']):
+    sys.exit(20)
 if value['status'] != 'current' and sorted(value['target']['selected_profiles']) != sorted(applied['selected_profiles']):
-    raise ValueError('profile selection change is unfinished')
+    sys.exit(21)
 print(json.dumps(applied['selected_profiles']))
 `
+
+// GuestFactsReadError names why the guest facts cannot answer a read, in
+// fixed text: no guest output crosses into the diagnostic.
+type GuestFactsReadError struct{ Reason string }
+
+func (err *GuestFactsReadError) Error() string { return err.Reason }
+
+// ActivationReadReason is the fixed cause a release gate shows.
+func (err *GuestFactsReadError) ActivationReadReason() string { return err.Reason }
+
+// guestFactsReadFailure maps the projections' reserved exits to their cause.
+func guestFactsReadFailure(result ports.InstanceExecResult, err error) error {
+	if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return nil
+	}
+	switch result.ExitCode {
+	case 20:
+		return &GuestFactsReadError{Reason: "the guest facts hold no successful refresh of this yard's instance; run yard init"}
+	case 21:
+		return &GuestFactsReadError{Reason: "the guest facts hold an unfinished profile selection change; run yard init"}
+	}
+	return nil
+}
 
 // ErrGuestFactsUnfinished reports guest facts left incomplete by an interrupted
 // refresh; only a full refresh by init or release activation completes them.
@@ -189,14 +220,15 @@ if not FACTS.exists() and not FACTS.is_symlink():
 request = json.load(sys.stdin)
 value = read()
 applied = value['last_success']
-if value['target']['yard'] != request['yard']:
+if not same_yard(value['target']['yard'], request['yard']):
     sys.exit(10)
 name = request['profile']
 def record(base):
     profiles = [item for item in base['selected_profiles'] if item != name]
     if request['selected']:
         profiles = list(base['selected_profiles']) if name in base['selected_profiles'] else profiles + [name]
-    return dict(base, selected_profiles=profiles)
+    # A renamed yard keeps its instance; the record carries its current name.
+    return dict(base, selected_profiles=profiles, yard=request['yard'])
 if value['status'] != 'current':
     # Keep the change in the unfinished target, so the selection reader refuses
     # a stale successful selection instead of reporting it as applied.
