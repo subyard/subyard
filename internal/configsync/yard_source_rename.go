@@ -357,8 +357,17 @@ func (rename *YardSourceRename) defer_(reason error) error {
 // The manifest keeps the commit actually applied; only its paths follow.
 func (rename *YardSourceRename) deferLocal(configHome string, checkpoint func(string) error, reason error) error {
 	oldCache, newCache := yardCacheDirectory(configHome, rename.Old), yardCacheDirectory(configHome, rename.New)
-	if err := moveRenamedDirectory(oldCache, newCache, nil, "", "", func() error { return reachCheckpoint(checkpoint, "source-cache") }); err != nil &&
-		!errors.Is(err, errMoveBothAbsent) && !errors.Is(err, errMoveConflict) {
+	err := moveRenamedDirectory(oldCache, newCache, nil, "", "", func() error { return reachCheckpoint(checkpoint, "source-cache") })
+	if errors.Is(err, errMoveConflict) {
+		// The new name's cache wins; the old copy would keep the old name
+		// registered through the cache.
+		if err = reachCheckpoint(checkpoint, "source-cache"); err == nil {
+			if err = os.RemoveAll(oldCache); err == nil {
+				err = syncDirectory(filepath.Dir(oldCache))
+			}
+		}
+	}
+	if err != nil && !errors.Is(err, errMoveBothAbsent) {
 		return err
 	}
 	payload, err := os.ReadFile(ManifestPath(configHome))

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -301,5 +302,30 @@ func TestConfigSyncRefusesWhileADeferredYardSourceMoveIsOpen(t *testing.T) {
 	fixture.commit("move the renamed yard")
 	if _, err := BuildPlan(fixture.options(false)); err != nil && strings.Contains(err.Error(), "still has hosts/owner-a/yards/demo") {
 		t.Fatalf("sync still refused after the source move: %v", err)
+	}
+}
+
+// With the managed cache under both names, the new name's copy wins, so the
+// old name does not stay registered through the cache.
+func TestDeferredYardSourceRenameKeepsOnlyTheNewCache(t *testing.T) {
+	fixture := renameSourceFixture(t)
+	rename := preparedYardSourceRename(t, fixture)
+	commitYardDirectory(t, fixture, "demo", "work")
+	oldCache := filepath.Join(fixture.configHome, config.GitSettingsRelativePath, "yards/demo")
+	newCache := filepath.Join(fixture.configHome, config.GitSettingsRelativePath, "yards/work")
+	if output, err := exec.Command("cp", "-a", oldCache, newCache).CombinedOutput(); err != nil {
+		t.Fatalf("copy cache: %v %s", err, output)
+	}
+	fixture.writeSource("shared/config.env", "YARD_IMAGE=images:debian/12\n")
+	fixture.commit("concurrent")
+	var deferred *SourceDeferred
+	if err := rename.Publish(fixture.configHome, nil); !errors.As(err, &deferred) {
+		t.Fatalf("publish = %v", err)
+	}
+	if _, err := os.Lstat(oldCache); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old cache survived: %v", err)
+	}
+	if _, err := config.FindYardRegistrationFile(fixture.configHome, "demo"); !errors.Is(err, config.ErrUnknownYard) {
+		t.Fatalf("old name still registered: %v", err)
 	}
 }
