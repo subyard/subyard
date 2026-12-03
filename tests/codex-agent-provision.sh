@@ -164,6 +164,13 @@ case "$url" in
     cp -- "$CODEX_TEST_RELEASES/${url#https://github.com/openai/codex/releases/download/}" "$out"
     printf '200\n%s' "$url" ;;
   https://github.com/openai/codex/releases/download/*)
+    if [ -n "${CODEX_TEST_ASSET_STATUS:-}" ]; then
+      if [ -z "${CODEX_TEST_ASSET_ONCE:-}" ] || [ ! -e "$CODEX_TEST_ASSET_ONCE" ]; then
+        [ -z "${CODEX_TEST_ASSET_ONCE:-}" ] || : > "$CODEX_TEST_ASSET_ONCE"
+        [ -z "$write_out" ] || printf '%s' "$CODEX_TEST_ASSET_STATUS"
+        exit 22
+      fi
+    fi
     bash "$SUBYARD_TEST_ARTIFACT_CURL" \
       "$CODEX_TEST_RELEASES/${url#https://github.com/openai/codex/releases/download/}" "${args[@]}" ;;
   *) exit 90 ;;
@@ -484,7 +491,7 @@ for manifest in '' "$zeros  other.tar.gz" "invalid  $artifact" "sha256:$valid_su
 done
 
 # Fresh installs recover from transient failures at each metadata endpoint.
-for status in 500 503 429 redirect-reset curl-16 curl-35; do
+for status in 500 503 618 429 redirect-reset curl-16 curl-35; do
   once="$tmp/transient-$status"
   mkdir -p "$once"
   count="$(fetch_count)"
@@ -496,6 +503,31 @@ for status in 500 503 429 redirect-reset curl-16 curl-35; do
   [ "$(fetch_count)" -eq "$((count + 3 + failures * 2))" ] || fail "transient metadata failures did not recover at each endpoint"
   [ "$("$tmp/transient-install-$status/usr/local/bin/codex" --version)" = 'codex-cli 0.149.0' ] \
     || fail "transient metadata failure prevented a fresh install"
+done
+
+# Archive downloads retry transient HTTP responses and keep the existing attempt limit.
+for status in 500 618; do
+  count="$(fetch_count)"
+  : > "$CODEX_TEST_SLEEP_LOG"
+  run_hook amd64 "$tmp/asset-recovered-$status" CODEX_TEST_ASSET_STATUS="$status" \
+    CODEX_TEST_ASSET_ONCE="$tmp/asset-once-$status" >/dev/null
+  [ "$(fetch_count)" -eq "$((count + 4))" ] || fail "asset HTTP $status did not retry once"
+  [ "$(cat "$CODEX_TEST_SLEEP_LOG")" = 2 ] || fail "asset HTTP $status did not use the bounded pause"
+  [ "$("$tmp/asset-recovered-$status/usr/local/bin/codex" --version)" = 'codex-cli 0.149.0' ] \
+    || fail "asset HTTP $status prevented a fresh install"
+done
+for status in 403 404 500 618; do
+  count="$(fetch_count)"
+  : > "$CODEX_TEST_SLEEP_LOG"
+  if run_hook amd64 "$tmp/asset-unavailable-$status" CODEX_TEST_ASSET_STATUS="$status" \
+    >/dev/null 2>"$tmp/asset.err"; then fail "unavailable asset HTTP $status was accepted"; fi
+  case "$status" in
+    500|618) requests=6; pauses=$'2\n2\n2' ;;
+    *) requests=3; pauses= ;;
+  esac
+  [ "$(fetch_count)" -eq "$((count + requests))" ] || fail "wrong asset retry count for HTTP $status"
+  [ "$(cat "$CODEX_TEST_SLEEP_LOG")" = "$pauses" ] || fail "wrong asset backoff for HTTP $status"
+  grep -Fq 'release artifact download failed' "$tmp/asset.err" || fail "missing asset failure diagnostic"
 done
 
 # Retry-After seconds override a shorter backoff without consuming a futile pause.
@@ -520,10 +552,10 @@ done
 # Permanent refusals stop immediately; transient failures exhaust the bounded retry budget.
 set_latest 0.149.0 "$sha_149_amd64" "$sha_148_arm64"
 for failure in all codex-package_SHA256SUMS; do
-  for status in 403 secondary 429 plain-403 404 503 redirect-reset; do
+  for status in 403 secondary 429 plain-403 404 503 618 redirect-reset; do
     count="$(fetch_count)"
     requests=1
-    case "$status" in 429|503|redirect-reset) requests=6 ;; esac
+    case "$status" in 429|503|618|redirect-reset) requests=6 ;; esac
     [ "$failure" = all ] || requests=$((requests + 1))
     rm "$requirements"
     run_hook amd64 "$root" CODEX_TEST_METADATA_FAILURE="$failure" CODEX_TEST_METADATA_STATUS="$status" \
@@ -538,7 +570,7 @@ for failure in all codex-package_SHA256SUMS; do
       >/dev/null 2>"$tmp/unavailable.err"; then fail "fresh install accepted unavailable metadata"; fi
     [ "$(fetch_count)" -eq "$((count + requests))" ] || fail "wrong fresh metadata retry count: $failure $status"
     case "$status" in
-      429|503|redirect-reset)
+      429|503|618|redirect-reset)
         [ "$(cat "$CODEX_TEST_SLEEP_LOG")" = $'2\n4\n8\n16\n32' ] || fail 'metadata backoff did not grow within its attempt bound' ;;
       *) [ ! -s "$CODEX_TEST_SLEEP_LOG" ] || fail 'permanent metadata refusal slept before failing' ;;
     esac
@@ -548,7 +580,7 @@ for failure in all codex-package_SHA256SUMS; do
       429) grep -Fq 'GitHub rate limit' "$tmp/unavailable.err" || fail "missing rate-limit diagnostic" ;;
       plain-403|404) grep -Fq "HTTP ${status#plain-}" "$tmp/unavailable.err" || fail "missing HTTP refusal diagnostic"
         if grep -Fq 'rate limit' "$tmp/unavailable.err"; then fail "ordinary HTTP refusal labelled a rate limit"; fi ;;
-      503) grep -Fq 'HTTP 503' "$tmp/unavailable.err" || fail "missing metadata failure diagnostic" ;;
+      503|618) grep -Fq "HTTP $status" "$tmp/unavailable.err" || fail "missing metadata failure diagnostic" ;;
       redirect-reset) grep -Fq 'release metadata download failed' "$tmp/unavailable.err" || fail "missing transport failure diagnostic"
         if grep -Fq 'HTTP 302' "$tmp/unavailable.err"; then fail "transport failure reported a successful redirect status"; fi ;;
     esac
