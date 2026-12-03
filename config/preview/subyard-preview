@@ -2,15 +2,20 @@
 """Serve an explicitly selected static directory from the current Git checkout."""
 
 import errno
+import fcntl
 import ipaddress
 import json
 import mimetypes
 import os
 import shutil
 import selectors
+import signal
+import socket
 import stat
+import struct
 import subprocess
 import sys
+import time
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlsplit
@@ -177,6 +182,77 @@ class PreviewServer(ThreadingHTTPServer):
         return request, address
 
 
+def listening_inode(address):
+    with open("/proc/net/tcp") as table:
+        for row in table.readlines()[1:]:
+            fields = row.split()
+            host, port = fields[1].split(":")
+            local = socket.inet_ntoa(struct.pack("=I", int(host, 16))), int(port, 16)
+            if fields[3] == "0A" and local == address:
+                return fields[9]
+    return None
+
+
+def holds_socket(pid, inode):
+    directory = "/proc/%d/fd" % pid
+    for name in os.listdir(directory):
+        try:
+            if os.readlink(os.path.join(directory, name)) == "socket:[%s]" % inode:
+                return True
+        except FileNotFoundError:
+            pass
+    return False
+
+
+def stop_previous(address):
+    """Stop the preview helper listening on address; False when something else owns it.
+
+    True also covers an owner that cannot be identified, such as an exiting one."""
+    inode = listening_inode(address)
+    if inode is None:
+        return True
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit() or int(entry) == os.getpid():
+            continue
+        try:
+            # The pidfd is opened before the checks, so a reused PID is never signalled.
+            pidfd = os.pidfd_open(int(entry))
+        except OSError:
+            continue
+        try:
+            if not holds_socket(int(entry), inode):
+                continue
+            with open("/proc/%s/cmdline" % entry, "rb") as source:
+                arguments = source.read().split(b"\0")
+            if arguments == [b""]:
+                continue  # Exiting.
+            # Only the installed form: python3 <path>/subyard-preview <dir>.
+            if (not os.path.basename(arguments[0]).startswith(b"python") or
+                    os.path.basename(arguments[1]) != b"subyard-preview"):
+                return False
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+            signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+            with selectors.DefaultSelector() as selector:
+                selector.register(pidfd, selectors.EVENT_READ)
+                return bool(selector.select(timeout=3))
+        except (OSError, IndexError):
+            continue
+        finally:
+            os.close(pidfd)
+    return True
+
+
+def listen(address):
+    for attempt in range(20):
+        try:
+            return PreviewServer(address, PreviewHandler)
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE or attempt == 19 or not stop_previous(address):
+                raise
+            # Immediate first retry; later ones wait for an exiting owner.
+            time.sleep(0.05 if attempt else 0)
+
+
 def fail(message):
     print("subyard-preview: " + message, file=sys.stderr)
     return 1
@@ -187,6 +263,7 @@ def main():
         print("Usage: subyard-preview <relative-dir>")
         print("Serve a static directory relative to the current Git checkout root.")
         print("Keep this process running and share its printed URL.")
+        print("A new run stops the same user's previous preview with SIGTERM.")
         print("For a loopback endpoint, request a tunnel on the operator's machine:")
         print("  ssh -S none -N -L 127.0.0.1:<local-port>:127.0.0.1:8765 <yard-alias>")
         print("Choose a free local port and open http://127.0.0.1:<local-port>/.")
@@ -225,19 +302,23 @@ def main():
             selector = stack.enter_context(selectors.DefaultSelector())
             addresses = [ADDRESS]
             if bind_host:
-                addresses.append((bind_host, ADDRESS[1]))
-            for address in addresses:
-                try:
-                    server = stack.enter_context(PreviewServer(address, PreviewHandler))
-                except OSError as error:
-                    listener = "%s:%d" % address
-                    if error.errno == errno.EADDRINUSE:
-                        return fail(listener + " is already in use")
-                    return fail("cannot listen on " + listener)
-                server.root_fd = root_fd
-                server.timeout = 0
-                selector.register(server, selectors.EVENT_READ)
+                # First, so an unusable guest address leaves the running preview alone.
+                addresses.insert(0, (bind_host, ADDRESS[1]))
             try:
+                # Concurrent starts take over one at a time.
+                with open(__file__) as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    for address in addresses:
+                        try:
+                            server = stack.enter_context(listen(address))
+                        except OSError as error:
+                            listener = "%s:%d" % address
+                            if error.errno == errno.EADDRINUSE:
+                                return fail(listener + " is already in use")
+                            return fail("cannot listen on " + listener)
+                        server.root_fd = root_fd
+                        server.timeout = 0
+                        selector.register(server, selectors.EVENT_READ)
                 print("Preview: " + url, flush=True)
                 while True:
                     for key, _ in selector.select():
