@@ -223,3 +223,55 @@ func TestRenameRecordsADeferredSourceMove(t *testing.T) {
 		t.Fatalf("resolved finding = %+v, %v", findings, err)
 	}
 }
+
+// A profile service that cannot be applied under a name, after the commit
+// point or in rollback, is a finding; the journal still finishes.
+func TestRenameRecordsProfileServicesItCouldNotApply(t *testing.T) {
+	broken := func(f *fixture) Engine {
+		engine := f.engine()
+		engine.ApplyProfiles = func(context.Context, string, []string) error { return errors.New("port 8080 is taken") }
+		return engine
+	}
+	f := newFixture(t)
+	plan, err := Prepare(f.facts("work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := broken(f).Apply(context.Background(), plan); err != nil {
+		t.Fatalf("apply = %v", err)
+	}
+	assertNoJournal(t, &sourceFixture{fixture: f})
+	findings, err := ProfileFindings(f.home)
+	if err != nil || len(findings) != 1 || findings[0].Yard != "work" || findings[0].Profiles[0] != "github" {
+		t.Fatalf("findings = %+v, %v", findings, err)
+	}
+	if err := ResolveProfileFinding(f.home, "work", "github"); err != nil {
+		t.Fatal(err)
+	}
+	if findings, err := ProfileFindings(f.home); err != nil || len(findings) != 0 {
+		t.Fatalf("resolved findings = %+v, %v", findings, err)
+	}
+	// Rollback re-applies under the old name.
+	g := newFixture(t)
+	plan, err = Prepare(g.facts("work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := g.engine()
+	engine.failIO = func(point string) error {
+		if point == "commit" {
+			return errors.New("interrupted")
+		}
+		return nil
+	}
+	if err := engine.Apply(context.Background(), plan); err == nil {
+		t.Fatal("the interruption did not stop the rename")
+	}
+	if _, committed, err := broken(g).Recover(context.Background(), g.home); err != nil || committed {
+		t.Fatalf("Recover = %v, committed %v", err, committed)
+	}
+	assertNoJournal(t, &sourceFixture{fixture: g})
+	if findings, err := ProfileFindings(g.home); err != nil || len(findings) != 1 || findings[0].Yard != "vpn" {
+		t.Fatalf("rollback findings = %+v, %v", findings, err)
+	}
+}

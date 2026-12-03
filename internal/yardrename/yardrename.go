@@ -585,7 +585,8 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 		if err := engine.hit("profiles-apply"); err != nil {
 			return err
 		}
-		if err := engine.ApplyProfiles(ctx, plan.New, plan.Profiles); err != nil {
+		// A failed apply is a yard check finding; the rename finishes.
+		if err := engine.applyProfilesOrRecord(ctx, plan.ConfigHome, plan.New, plan.Profiles); err != nil {
 			return fmt.Errorf("apply profile services of yard %s: %w", plan.New, err)
 		}
 	}
@@ -678,7 +679,7 @@ func (engine Engine) rollback(ctx context.Context, plan Plan) error {
 	}
 	// Profile services removed under the old name before the commit come back.
 	if len(plan.Profiles) != 0 {
-		if err := engine.ApplyProfiles(ctx, plan.Old, plan.Profiles); err != nil {
+		if err := engine.applyProfilesOrRecord(ctx, plan.ConfigHome, plan.Old, plan.Profiles); err != nil {
 			return fmt.Errorf("restore profile services of yard %s: %w", plan.Old, err)
 		}
 	}

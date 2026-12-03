@@ -241,7 +241,9 @@ yard moves; afterwards the snippet moves and the old `Include` goes. A symlinked
 
 Profiles whose owner services keep per-yard state, such as the GitHub broker, are removed under
 the old name and applied again under the new one; their services are unavailable for a few
-seconds. A yard that only uses test VMs keeps its client state inside the guest, and a lease it
+seconds. If a service cannot be applied under the new name (or, when an interrupted rename rolls
+back, under the old one), the rename still finishes and `yard check` asks you to fix the problem
+and run `yard -Y NAME profile enable PROFILE`. A yard that only uses test VMs keeps its client state inside the guest, and a lease it
 holds stays valid: the lease is bound to its credentials, and its yard name is a label recorded
 when the lease was granted. Exclusive credentials assigned to the yard move to the new name
 with their next assignment epoch, and peers follow on their next sync. The plan you confirm is bound to the

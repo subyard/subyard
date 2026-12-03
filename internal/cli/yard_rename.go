@@ -490,6 +490,15 @@ func inspectYardRename(home string) []domain.Inspected {
 		result = append(result, domain.Inspected{Key: "journals.yard-rename", State: domain.InspectedBlocked, Resource: yardrename.JournalPath(home),
 			Message: fmt.Sprintf("yard rename %s -> %s is pending", plan.Old, plan.New), Next: fmt.Sprintf("yard -Y %s rename %s", plan.Old, plan.New)})
 	}
+	profiles, err := yardrename.ProfileFindings(home)
+	result = append(result, domain.InspectionRead("journals.yard-rename.profiles.read", "config", err)...)
+	for _, finding := range profiles {
+		for _, name := range finding.Profiles {
+			result = append(result, domain.Inspected{Key: "yards." + domain.InspectionName(finding.Yard) + ".rename-profile." + domain.InspectionName(name), State: domain.InspectedBlocked, Resource: finding.Yard,
+				Message: fmt.Sprintf("profile %s service was not applied under yard %s after its rename: %s", name, finding.Yard, finding.Reason),
+				Next:    fmt.Sprintf("fix the reported problem, then yard -Y %s profile enable %s", finding.Yard, name)})
+		}
+	}
 	findings, err := yardrename.SourceFindings(home)
 	result = append(result, domain.InspectionRead("journals.yard-rename.source.read", "config", err)...)
 	for _, finding := range findings {
