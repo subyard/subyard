@@ -101,6 +101,9 @@ type Options struct {
 }
 
 type CLI struct {
+	// identityAfterSuccess names a selected yard without an ID that gets one
+	// once this mutating command succeeds.
+	identityAfterSuccess *yardIdentityMint
 	// A direct update follow-up may repair only this already active release.
 	releaseRepairTarget  releasetransition.ReleaseID
 	serviceExpectedOwner string
@@ -473,6 +476,15 @@ func New(options Options) (*CLI, error) {
 }
 
 func (cli *CLI) Run(ctx context.Context) int {
+	cli.identityAfterSuccess = nil
+	code := cli.run(ctx)
+	if mint := cli.identityAfterSuccess; mint != nil && code == 0 {
+		cli.mintSelectedYardIdentity(mint.yard, mint.handler)
+	}
+	return code
+}
+
+func (cli *CLI) run(ctx context.Context) int {
 	cli.localMetadataDiagnostics = !cli.releaseTransitionChild
 	cli.configResources, cli.configResourcesRoot = nil, ""
 	// No admission until a path decides one: each path before the release
@@ -573,7 +585,7 @@ func (cli *CLI) Run(ctx context.Context) int {
 		return code
 	}
 	if !readOnlyInvocation && !commandHelpRequested(commandArguments) {
-		cli.mintSelectedYardIdentity(yard, definition.Handler)
+		cli.identityAfterSuccess = &yardIdentityMint{yard: yard, handler: definition.Handler}
 	}
 	if admission.early != earlyNone {
 		// Early dispatch owns its release admission.

@@ -323,7 +323,7 @@ func TestAdmissionIsReadOnlyByTheGate(t *testing.T) {
 		"gateRecord":   {"yard_gate_verdict.go:gateAdmission", "yard_gate_verdict.go:gateSkipped", "cli.go:Handle"},
 		"gateDeclared": {"yard_gate_verdict.go:setGateSubject", "yard_gate_verdict.go:gateSubject"},
 		"gatePlanned":  {"yard_gate_verdict.go:bindGate", "cli.go:Handle"},
-		"gateAdmitted": {"admission.go:admitReleaseGate", "admission.go:admitTeardownGate", "admission.go:admitTeardownInvocation", "admission.go:admitRPCOperation", "cli.go:Run", "cli.go:Handle", "cli.go:runReleaseTransitionYardCommandIO", "registered_yard_migration.go:finishRegisteredInitMigrations", "yard_gate_verdict.go:gateAdmission", "yard_scoped_gate.go:guardEffects", "resource_commands.go:runResourceCommand"},
+		"gateAdmitted": {"admission.go:admitReleaseGate", "admission.go:admitTeardownGate", "admission.go:admitTeardownInvocation", "admission.go:admitRPCOperation", "cli.go:run", "cli.go:Handle", "cli.go:runReleaseTransitionYardCommandIO", "registered_yard_migration.go:finishRegisteredInitMigrations", "yard_gate_verdict.go:gateAdmission", "yard_scoped_gate.go:guardEffects", "resource_commands.go:runResourceCommand"},
 	}
 	files, err := filepath.Glob(filepath.Join(repositoryRoot(t), "internal/cli/*.go"))
 	if err != nil {

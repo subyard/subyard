@@ -127,7 +127,16 @@ func TestSyncedYardGetsItsIDAtItsFirstOwnerLocalMutation(t *testing.T) {
 	if identity, _, err := config.ReadYardIdentity(fixture.ConfigHome, "synced"); err != nil || identity != nil {
 		t.Fatalf("read-only command minted %v, %v", identity, err)
 	}
-	fixture.Run(Options{Incus: lifecycleIncus()}, "-Y", "synced", "stop", "--yes")
+	// A refused or failed mutation leaves it alone too.
+	if run := fixture.Run(Options{Incus: lifecycleIncus()}, "-Y", "synced", "stop", "--yes"); run.Code == 0 {
+		t.Fatalf("stop of an absent instance succeeded: %+v", run)
+	}
+	if identity, _, err := config.ReadYardIdentity(fixture.ConfigHome, "synced"); err != nil || identity != nil {
+		t.Fatalf("failed mutation minted %v, %v", identity, err)
+	}
+	if run := fixture.Run(Options{Incus: lifecycleIncus()}, "-Y", "synced", "config", "set", "SSH_PORT", "2226", "--scope", "yard", "--local", "--yes"); run.Code != 0 {
+		t.Fatalf("config set = %+v", run)
+	}
 	if identity, _, err := config.ReadYardIdentity(fixture.ConfigHome, "synced"); err != nil || identity == nil {
 		t.Fatalf("mutation did not mint the identity: %v, %v", identity, err)
 	}

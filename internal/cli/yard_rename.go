@@ -414,10 +414,14 @@ func inspectYardRename(home string) []domain.Inspected {
 	return result
 }
 
+type yardIdentityMint struct{ yard, handler string }
+
 // mintSelectedYardIdentity gives a registered owner-local yard without an ID
-// (one a configuration sync brought after the release backfill) its ID at its
-// first owner-local mutation. Absence is expected state: a failure here
-// refuses nothing and the next mutation tries again.
+// (one a configuration sync brought after the release backfill) its ID after
+// its first owner-local mutation succeeds; a declined command changes nothing.
+// Like the backfill, it never creates the implicit default yard's state.
+// Absence is expected state: a failure here refuses nothing and the next
+// mutation tries again.
 func (cli *CLI) mintSelectedYardIdentity(yard, handler string) {
 	if slices.Contains([]string{"@teardown", "@yard-rename", "@release-transition", "@current-migration", "@update", "@help", "@init"}, handler) {
 		return
@@ -426,7 +430,7 @@ func (cli *CLI) mintSelectedYardIdentity(yard, handler string) {
 	if err != nil || !filepath.IsAbs(home) {
 		return
 	}
-	missing, err := config.MissingYardIdentities(home)
+	missing, err := config.YardIdentityBackfill(home)
 	if err != nil || !slices.Contains(missing, firstNonempty(yard, "default")) {
 		return
 	}

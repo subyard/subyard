@@ -270,10 +270,28 @@ func YardIdentityBackfilled(configHome string) (bool, error) {
 	return err == nil, err
 }
 
-// BackfillYardIdentities mints every missing identity, then records the
-// backfill. Both steps are idempotent, so an interrupted backfill reruns.
-func BackfillYardIdentities(configHome string) error {
+// YardIdentityBackfill lists the yards the one-time backfill identifies:
+// registered local yards without an ID. The implicit default yard counts only
+// once it has owner state, so a cold installation stays untouched.
+func YardIdentityBackfill(configHome string) ([]string, error) {
 	missing, err := MissingYardIdentities(configHome)
+	if err != nil {
+		return nil, err
+	}
+	if slices.Contains(missing, "default") {
+		if _, err := os.Lstat(filepath.Join(configHome, "yards", "default")); errors.Is(err, os.ErrNotExist) {
+			missing = slices.DeleteFunc(missing, func(name string) bool { return name == "default" })
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	return missing, nil
+}
+
+// BackfillYardIdentities mints every identity of the backfill, then records
+// it. Both steps are idempotent, so an interrupted backfill reruns.
+func BackfillYardIdentities(configHome string) error {
+	missing, err := YardIdentityBackfill(configHome)
 	if err != nil {
 		return err
 	}
@@ -283,6 +301,13 @@ func BackfillYardIdentities(configHome string) error {
 		}
 	}
 	if done, err := YardIdentityBackfilled(configHome); err != nil || done {
+		return err
+	}
+	// A cold installation has no yard to identify and stays unwritten; its
+	// first yard is identified when it is created.
+	if _, err := os.Lstat(filepath.Join(configHome, "yards")); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(YardIdentityBackfillPath(configHome)), 0o700); err != nil {

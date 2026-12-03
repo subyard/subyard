@@ -37,14 +37,16 @@ func (owner *yardIdentityActivation) Observe(context.Context, releasetransition.
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
 	}
-	if done {
+	missing, err := config.YardIdentityBackfill(owner.home)
+	if err != nil {
+		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
+	}
+	// A finished backfill, or one with nothing to identify, is converged; a
+	// cold installation is never written.
+	if done || len(missing) == 0 {
 		owner.missing = nil
 		return releasetransition.V2ActivationObservation{Actual: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)),
 			Desired: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)), Binding: binding, Converged: true}, nil
-	}
-	missing, err := config.MissingYardIdentities(owner.home)
-	if err != nil {
-		return releasetransition.V2ActivationObservation{}, domain.CollectRefusals(err)
 	}
 	owner.missing = missing
 	actual := sha256.Sum256([]byte("pending\x00" + strings.Join(missing, "\x00")))

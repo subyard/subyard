@@ -21,8 +21,8 @@ func TestYardIdentityActivationMintsOnceAndSkipsRemoteAliases(t *testing.T) {
 	}
 	owner := &yardIdentityActivation{home: home}
 	first, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
-	if err != nil || first.Converged || len(first.Consequences) != 2 {
-		t.Fatalf("first observation = %+v, %v; want default and vpn", first, err)
+	if err != nil || first.Converged || len(first.Consequences) != 1 {
+		t.Fatalf("first observation = %+v, %v; want vpn only", first, err)
 	}
 	if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
 		t.Fatal(err)
@@ -43,5 +43,21 @@ func TestYardIdentityActivationMintsOnceAndSkipsRemoteAliases(t *testing.T) {
 	}
 	if kept, _, _ := config.ReadYardIdentity(home, "vpn"); kept == nil || kept.ID != minted.ID {
 		t.Fatalf("identity changed: %v -> %v", minted, kept)
+	}
+}
+
+func TestYardIdentityActivationLeavesColdInstallationUntouched(t *testing.T) {
+	home := testkit.TempDir(t)
+	owner := &yardIdentityActivation{home: home}
+	observed, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	if err != nil || !observed.Converged || len(observed.Consequences) != 0 {
+		t.Fatalf("cold observation = %+v, %v; want converged", observed, err)
+	}
+	if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("cold installation was written: %v, %v", entries, err)
 	}
 }
