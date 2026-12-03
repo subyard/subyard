@@ -25,6 +25,12 @@ type yardMarkerRenamer interface {
 	RenameYardMarkers(ctx context.Context, project, instance, old, renamed string) error
 }
 
+// yardMarkerInspector checks, before the commit point, every condition the
+// marker relabel enforces after it, so a committed rename converges.
+type yardMarkerInspector interface {
+	InspectYardMarkers(ctx context.Context, project, instance, old, renamed string) (bool, error)
+}
+
 type yardRenameInvocation struct {
 	target string
 	check  bool
@@ -171,6 +177,15 @@ func (cli *CLI) yardRenameFacts(ctx context.Context, home, data, operatorHome, y
 	facts.Source, facts.SourceRefusal = configsync.PrepareYardSourceRename(configsync.Options{ConfigHome: home}, yard, target)
 	if loaded.Context.AccessKind == domain.AccessLocal && yard != "default" {
 		incusPort, _ := cli.statusPorts()
+		if inspector, ok := incusPort.(yardMarkerInspector); ok {
+			// The project markers move even when the instance is absent.
+			found, err := inspector.InspectYardMarkers(ctx, facts.Project, facts.Instance, yard, target)
+			facts.InstanceFound = found
+			if err != nil {
+				facts.Refusals = append(facts.Refusals, err)
+			}
+			return facts, loaded, nil
+		}
 		instance, err := incusPort.Instance(ctx, facts.Project, facts.Instance)
 		switch {
 		case errors.Is(err, ports.ErrInstanceNotFound):

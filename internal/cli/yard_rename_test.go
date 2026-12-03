@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,6 +24,8 @@ import (
 type renameIncus struct {
 	*testkit.Incus
 	relabeled []string
+	// projects names the yard each project's markers belong to.
+	projects map[string]string
 }
 
 func (incus *renameIncus) RenameYardMarkers(_ context.Context, project, instance, old, renamed string) error {
@@ -31,6 +34,23 @@ func (incus *renameIncus) RenameYardMarkers(_ context.Context, project, instance
 		info.Config["user.subyard.name"] = renamed
 	}
 	return nil
+}
+
+// InspectYardMarkers mirrors the adapter preflight over the fake instances
+// and project markers.
+func (incus *renameIncus) InspectYardMarkers(_ context.Context, project, instance, old, renamed string) (bool, error) {
+	var refusals []error
+	_, projectFound := incus.projects[project]
+	if owner := incus.projects[project]; owner != "" && owner != old && owner != renamed {
+		refusals = append(refusals, fmt.Errorf("project %s belongs to yard %s (user.subyard.yard_name)", project, owner))
+	}
+	info, found := incus.Instances[project+"/"+instance]
+	if found {
+		if owner := info.Config["user.subyard.name"]; owner != old && owner != renamed {
+			refusals = append(refusals, fmt.Errorf("instance %s/%s belongs to yard %s (user.subyard.name)", project, instance, owner))
+		}
+	}
+	return found || projectFound, domain.CollectRefusals(refusals...)
 }
 
 func yardRenameFixture(t *testing.T) (*cliFixture, *renameIncus, string) {
@@ -315,5 +335,27 @@ func TestYardCheckReportsAYardRenameAdoptionProblem(t *testing.T) {
 		return finding.State == domain.InspectedBlocked && finding.Resource == "owner-a" && strings.Contains(finding.Message, "register it locally")
 	}) {
 		t.Fatalf("findings = %+v", findings)
+	}
+}
+
+func TestYardRenamePreflightRefusesForeignProjectMarkersAndKeepsProjectOnlyYards(t *testing.T) {
+	fixture, incus, _ := yardRenameFixture(t)
+	incus.projects = map[string]string{"subyard-vpn": "other"}
+	refused := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes")
+	if refused.Code == 0 || !strings.Contains(refused.Stderr, "user.subyard.yard_name") {
+		t.Fatalf("foreign project markers = %+v", refused)
+	}
+	if _, err := os.Lstat(filepath.Join(fixture.ConfigHome, "yards", "vpn")); err != nil || len(incus.relabeled) != 0 {
+		t.Fatalf("refused rename changed the yard: %v, %v", err, incus.relabeled)
+	}
+	// Without its instance the yard's project still carries markers to move.
+	incus.projects = map[string]string{"subyard-vpn": "vpn"}
+	delete(incus.Instances, "subyard-vpn/yard-vpn")
+	check := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--check")
+	if check.Code != 0 || !strings.Contains(check.Stdout, "relabel the Incus ownership markers") {
+		t.Fatalf("project-only check = %+v", check)
+	}
+	if run := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes"); run.Code != 0 || len(incus.relabeled) != 1 {
+		t.Fatalf("project-only rename = %+v, relabeled %v", run, incus.relabeled)
 	}
 }

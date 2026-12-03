@@ -43,3 +43,45 @@ func TestRenameYardMarkersRelabelsOnceAndRefusesForeignOwners(t *testing.T) {
 		t.Fatal("a foreign marker was relabeled")
 	}
 }
+
+func TestInspectYardMarkersCollectsEveryRefusalAndRenameToleratesAbsence(t *testing.T) {
+	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	client := New(server.SocketPath, "projects")
+	// A project whose instance is gone still has markers to relabel.
+	server.SetProject("subyard-vpn", map[string]any{"name": "subyard-vpn", "config": map[string]string{"user.subyard.yard_name": "vpn"}})
+	found, err := client.InspectYardMarkers(context.Background(), "subyard-vpn", "yard-vpn", "vpn", "work")
+	if err != nil || !found {
+		t.Fatalf("project without instance = %v, %v", found, err)
+	}
+	if err := client.RenameYardMarkers(context.Background(), "subyard-vpn", "yard-vpn", "vpn", "work"); err != nil {
+		t.Fatal(err)
+	}
+	if updates := server.ProjectUpdates(); len(updates) != 1 || updates[0].Config["user.subyard.yard_name"] != "work" {
+		t.Fatalf("project updates = %+v", updates)
+	}
+	if found, err := client.InspectYardMarkers(context.Background(), "subyard-gone", "yard-gone", "gone", "next"); err != nil || found {
+		t.Fatalf("absent yard = %v, %v", found, err)
+	}
+	if err := client.RenameYardMarkers(context.Background(), "subyard-gone", "yard-gone", "gone", "next"); err != nil {
+		t.Fatalf("relabel of a vanished yard = %v", err)
+	}
+	server.SetProject("subyard-lab", map[string]any{"name": "subyard-lab", "config": map[string]string{
+		"user.subyard.yard_name": "other", "user.subyard.context": "{not json",
+	}})
+	server.SetInstance("subyard-lab", "yard-lab", map[string]any{
+		"name": "yard-lab", "project": "subyard-lab", "type": "container", "status": "Running",
+		"config": map[string]string{"user.subyard.name": "third"}, "expanded_config": map[string]string{"user.subyard.name": "third"},
+	})
+	_, err = client.InspectYardMarkers(context.Background(), "subyard-lab", "yard-lab", "lab", "work")
+	if err == nil || !strings.Contains(err.Error(), "user.subyard.yard_name") || !strings.Contains(err.Error(), "invalid installation context") || !strings.Contains(err.Error(), "user.subyard.name") {
+		t.Fatalf("preflight = %v, want the project, context and instance refusals", err)
+	}
+	server.SetProject("subyard-ctx", map[string]any{"name": "subyard-ctx", "config": map[string]string{"user.subyard.context": "{not json"}})
+	if _, err := client.InspectYardMarkers(context.Background(), "subyard-ctx", "yard-ctx", "ctx", "work"); err == nil || !strings.Contains(err.Error(), "invalid installation context") {
+		t.Fatalf("invalid context preflight = %v", err)
+	}
+}
