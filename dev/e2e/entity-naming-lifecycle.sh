@@ -787,7 +787,8 @@ grep -Fxq 'Include subyard-live-b.config' "$root/home/.ssh/config"
 if grep -Fq 'subyard-live-a.config' "$root/home/.ssh/config"; then exit 1; fi
 [ "$(ssh -F "$root/home/.ssh/subyard-live-b.config" -o BatchMode=yes -o ControlMaster=no -o ControlPath=none yard-live-a echo renamed)" = renamed ]
 actor="$(jq -er .actorId "$root/config-home/keys/identity.json")"
-find "$root/config-home" "$data" -path "*/records/$credential/*.json" -exec jq -r .assignedYard {} + | grep -Fxq "$actor/live-b"
+assigned="$(find "$root/config-home" "$data" -path "*/records/$credential/*.json" -exec jq -r .assignedYard {} +)"
+grep -Fxq "$actor/live-b" <<<"$assigned"
 kill "$(cat "$root/live-session.pid")"
 EOS
 owner_yard -Y live-b status >/dev/null || fail 'the renamed live yard has no status'
