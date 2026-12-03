@@ -260,7 +260,8 @@ push the commit like any other source change. The source must be clean and at th
 owner last applied, and its managed cache must match it; otherwise run `yard config sync` first.
 If the source changes while an interrupted rename is pending (a new commit, a branch switch or
 an edit), the rename still finishes but leaves the source alone, and `yard check` asks you to
-move the subtree there yourself.
+move the subtree there yourself. Until you do, `yard config sync` refuses, because applying the
+old subtree would register the old yard again.
 
 The rename refuses the `default` yard, remote aliases, flat registrations, service
 yards, credentials another host governs, per-yard profile state without an owner service (such

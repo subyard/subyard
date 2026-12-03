@@ -499,7 +499,7 @@ func inspectYardRename(home string) []domain.Inspected {
 				Next:    fmt.Sprintf("fix the reported problem, then yard -Y %s profile enable %s", finding.Yard, name)})
 		}
 	}
-	findings, err := yardrename.SourceFindings(home)
+	findings, err := configsync.YardRenameSourceFindings(home)
 	result = append(result, domain.InspectionRead("journals.yard-rename.source.read", "config", err)...)
 	for _, finding := range findings {
 		result = append(result, domain.Inspected{Key: "yards." + domain.InspectionName(finding.New) + ".rename-source", State: domain.InspectedBlocked, Resource: finding.Root,

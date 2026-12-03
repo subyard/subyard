@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
@@ -214,12 +215,12 @@ func TestRenameRecordsADeferredSourceMove(t *testing.T) {
 			t.Fatalf("managed setting %s = %q, %v", relative, got, err)
 		}
 	}
-	findings, err := SourceFindings(f.home)
+	findings, err := configsync.YardRenameSourceFindings(f.home)
 	if err != nil || len(findings) != 1 || findings[0].OldPath != "hosts/owner-a/yards/vpn" || findings[0].New != "work" {
 		t.Fatalf("findings = %+v, %v", findings, err)
 	}
 	git(t, f.source, "mv", "hosts/owner-a/yards/vpn", "hosts/owner-a/yards/work")
-	if findings, err := SourceFindings(f.home); err != nil || len(findings) != 0 {
+	if findings, err := configsync.YardRenameSourceFindings(f.home); err != nil || len(findings) != 0 {
 		t.Fatalf("resolved finding = %+v, %v", findings, err)
 	}
 }

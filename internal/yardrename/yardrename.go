@@ -543,7 +543,7 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 		})
 		var deferred *configsync.SourceDeferred
 		if errors.As(err, &deferred) {
-			err = recordSourceFinding(plan, deferred)
+			err = configsync.RecordYardRenameSourceFinding(plan.ConfigHome, plan.Old, plan.New, deferred)
 		}
 		if err != nil {
 			return fmt.Errorf("publish the source rename: %w", err)

@@ -1,13 +1,14 @@
-package yardrename
+package configsync
 
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 
-	"github.com/Subyard/Subyard/internal/configsync"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
@@ -27,22 +28,23 @@ func sourceFindingDirectory(configHome string) string {
 	return filepath.Join(configHome, ".sync", "yard-rename-source")
 }
 
-func recordSourceFinding(plan Plan, deferred *configsync.SourceDeferred) error {
-	finding := SourceFinding{Old: plan.Old, New: plan.New, Root: deferred.Root, OldPath: deferred.OldPath, NewPath: deferred.NewPath, Reason: deferred.Reason.Error()}
+// RecordYardRenameSourceFinding keeps a deferred source move of a renamed yard.
+func RecordYardRenameSourceFinding(configHome, old, renamed string, deferred *SourceDeferred) error {
+	finding := SourceFinding{Old: old, New: renamed, Root: deferred.Root, OldPath: deferred.OldPath, NewPath: deferred.NewPath, Reason: deferred.Reason.Error()}
 	payload, err := json.Marshal(finding)
 	if err != nil {
 		return err
 	}
-	directory := sourceFindingDirectory(plan.ConfigHome)
+	directory := sourceFindingDirectory(configHome)
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return err
 	}
-	return safefs.WriteFile(filepath.Join(directory, plan.New+".json"), append(payload, '\n'), safefs.Options{Mode: 0o600, ExactMode: true})
+	return safefs.WriteFile(filepath.Join(directory, renamed+".json"), append(payload, '\n'), safefs.Options{Mode: 0o600, ExactMode: true})
 }
 
-// SourceFindings lists the recorded source moves the source still lacks: a
+// YardRenameSourceFindings lists the recorded source moves the source still lacks: a
 // record whose old subtree is gone from the source is resolved.
-func SourceFindings(configHome string) ([]SourceFinding, error) {
+func YardRenameSourceFindings(configHome string) ([]SourceFinding, error) {
 	entries, err := os.ReadDir(sourceFindingDirectory(configHome))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -77,4 +79,17 @@ func SourceFindings(configHome string) ([]SourceFinding, error) {
 		return 0
 	})
 	return findings, errors.Join(problems...)
+}
+
+// yardRenameSourceRefusals refuse a config sync while a renamed yard's
+// source still has its old subtree: applying it would register the old
+// yard again and drop the renamed yard's managed settings.
+func yardRenameSourceRefusals(configHome string) error {
+	findings, err := YardRenameSourceFindings(configHome)
+	refusals := []error{err}
+	for _, finding := range findings {
+		refusals = append(refusals, fmt.Errorf("yard %s was renamed to %s, but configuration source %s still has %s; move it to %s there and commit it before yard config sync",
+			finding.Old, finding.New, finding.Root, finding.OldPath, finding.NewPath))
+	}
+	return domain.CollectRefusals(refusals...)
 }

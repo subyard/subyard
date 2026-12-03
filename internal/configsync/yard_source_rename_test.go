@@ -274,3 +274,32 @@ func mustGit(t *testing.T, directory string, arguments ...string) string {
 	}
 	return output
 }
+
+// While a renamed yard's source still has the old subtree, config sync
+// refuses instead of registering the old yard again.
+func TestConfigSyncRefusesWhileADeferredYardSourceMoveIsOpen(t *testing.T) {
+	fixture := renameSourceFixture(t)
+	rename := preparedYardSourceRename(t, fixture)
+	commitYardDirectory(t, fixture, "demo", "work")
+	fixture.writeSource("shared/config.env", "YARD_IMAGE=images:debian/12\n")
+	fixture.commit("concurrent")
+	var deferred *SourceDeferred
+	if err := rename.Publish(fixture.configHome, nil); !errors.As(err, &deferred) {
+		t.Fatalf("publish = %v", err)
+	}
+	if err := RecordYardRenameSourceFinding(fixture.configHome, "demo", "work", deferred); err != nil {
+		t.Fatal(err)
+	}
+	_, err := BuildPlan(fixture.options(false))
+	if err == nil || !strings.Contains(err.Error(), "still has hosts/owner-a/yards/demo; move it to hosts/owner-a/yards/work") {
+		t.Fatalf("config sync with an open source move = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(fixture.configHome, config.GitSettingsRelativePath, "yards/demo")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused sync brought the old yard back: %v", err)
+	}
+	mustGit(t, fixture.source, "mv", "hosts/owner-a/yards/demo", "hosts/owner-a/yards/work")
+	fixture.commit("move the renamed yard")
+	if _, err := BuildPlan(fixture.options(false)); err != nil && strings.Contains(err.Error(), "still has hosts/owner-a/yards/demo") {
+		t.Fatalf("sync still refused after the source move: %v", err)
+	}
+}
