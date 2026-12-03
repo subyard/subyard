@@ -220,6 +220,7 @@ func TestRenameRecordsADeferredSourceMove(t *testing.T) {
 		t.Fatalf("findings = %+v, %v", findings, err)
 	}
 	git(t, f.source, "mv", "hosts/owner-a/yards/vpn", "hosts/owner-a/yards/work")
+	git(t, f.source, "commit", "-q", "-m", "move the renamed yard")
 	if findings, err := configsync.YardRenameSourceFindings(f.home); err != nil || len(findings) != 0 {
 		t.Fatalf("resolved finding = %+v, %v", findings, err)
 	}
