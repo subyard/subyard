@@ -41,8 +41,9 @@ lock, run `stop` to recover the scope before retrying.
 
 `start --role developer|reviewer|observer` supplies model and effort defaults.
 Codex selects the newest available Sol for developer, Astra for reviewer, and
-Luna for observer. If discovery fails, times out, or finds no match, Codex uses
-its configured default model. Claude uses `opus` for developer and reviewer
+Luna for observer. Discovery runs in a separate app-server process before the
+worker starts. If discovery fails, times out, or finds no match, Codex uses its
+configured default model. Claude uses `opus` for developer and reviewer
 and `haiku` for observer. Effort defaults to high for developer and reviewer
 and medium for observer. Explicit `--model` and `--effort` override these defaults.
 Developer and observer inherit native permissions; observer receives a no-source-edit

@@ -117,6 +117,8 @@ import json
 import os
 from pathlib import Path
 import select
+import socket
+import stat
 import subprocess
 import sys
 import time
@@ -263,22 +265,48 @@ for line in sys.stdin:
             assert model_list_mode != 'forbidden', 'explicit model must skip discovery'
             if model_list_mode == 'error':
                 emit({'id': message['id'], 'error': {'code': -32601, 'message': 'Method not found'}})
-            elif model_list_mode == 'disconnect':
-                sys.exit(0)
-            elif model_list_mode == 'block':
-                Path(os.environ['BRIDGE_TEST_MODEL_LIST_PID']).write_text(str(os.getpid()))
+            elif model_list_mode in ('block', 'descendant'):
+                pid = os.getpid()
+                if model_list_mode == 'descendant':
+                    pid = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']).pid
+                Path(os.environ['BRIDGE_TEST_MODEL_LIST_PID']).write_text(str(pid))
                 time.sleep(60)
+            elif model_list_mode == 'malformed':
+                print('not JSON', flush=True)
             else:
                 models = ['gpt-6.2-sol', 'gpt-6.10-sol', 'gpt-6.1-astra', 'gpt-6.2-luna']
                 if message['params'].get('cursor') == 'next':
+                    if model_list_mode == 'late':
+                        time.sleep(max(0, first_page + 3.03 - time.monotonic()))
                     models, cursor = ['gpt-6.2-astra', 'gpt-6.9-sol', 'gpt-6.10-luna'], None
                 else:
+                    first_page = time.monotonic()
                     cursor = 'next'
+                    if model_list_mode == 'disconnect':
+                        if stat.S_ISSOCK(os.fstat(0).st_mode):
+                            with socket.socket(fileno=os.dup(0)) as connection:
+                                connection.shutdown(socket.SHUT_RD)
+                        else:
+                            os.close(0)
                 if model_list_mode == 'empty':
                     models, cursor = [], None
                 emit({'id': message['id'], 'result': {
                     'data': [{'model': model} for model in models], 'nextCursor': cursor}})
+                if model_list_mode == 'disconnect':
+                    time.sleep(60)
         elif method in ('thread/start', 'thread/resume'):
+            if model_list_mode == 'descendant':
+                pid = Path(os.environ['BRIDGE_TEST_MODEL_LIST_PID']).read_text()
+                proc_stat = Path('/proc') / pid / 'stat'
+                deadline = time.monotonic() + 0.5
+                while True:
+                    try:
+                        if proc_stat.read_text().rsplit(') ', 1)[1].split()[0] == 'Z':
+                            break
+                    except FileNotFoundError:
+                        break
+                    assert time.monotonic() < deadline, 'discovery helper survived until thread startup'
+                    time.sleep(0.01)
             resumed = method == 'thread/resume'
             if resumed:
                 assert message['params']['threadId'] == session
@@ -935,7 +963,7 @@ runpy.run_path(bridge, run_name='__main__')
                 self.assertEqual(self.result(root)['model'], expected)
 
     def test_codex_falls_back_to_native_default_when_discovery_is_unavailable(self):
-        for mode, reason in (('error', 'error'), ('disconnect', 'error'), ('empty', 'no_match')):
+        for mode, reason in (('error', 'error'), ('malformed', 'error'), ('empty', 'no_match')):
             with self.subTest(mode=mode):
                 root = self.start('codex', 'complete', '--role', 'developer',
                                   '--env', f'BRIDGE_TEST_MODEL_LIST={mode}', preset=True)
@@ -944,16 +972,29 @@ runpy.run_path(bridge, run_name='__main__')
                 self.assertEqual(self.state(root)['model_fallback'], reason)
                 self.assertEqual(self.result(root)['model_fallback'], reason)
 
-    def test_codex_recovers_from_a_server_blocked_in_model_discovery(self):
+    def assert_codex_discovery_fallback(self, mode, reason):
         pid_file = self.root / 'model-list.pid'
         root = self.start('codex', 'complete', '--role', 'developer',
-                          '--env', 'BRIDGE_TEST_MODEL_LIST=block',
+                          '--env', f'BRIDGE_TEST_MODEL_LIST={mode}',
                           '--env', f'BRIDGE_TEST_MODEL_LIST_PID={pid_file}', preset=True)
         self.assertEqual(self.done(root), 'started:complete')
-        self.assertFalse(process_alive(int(pid_file.read_text())))
         self.assertEqual(self.result(root)['model'], 'fixture-codex-default')
-        self.assertEqual(self.state(root)['model_fallback'], 'timeout')
-        self.assertEqual(self.result(root)['model_fallback'], 'timeout')
+        self.assertEqual(self.state(root)['model_fallback'], reason)
+        self.assertEqual(self.result(root)['model_fallback'], reason)
+        if mode in ('block', 'descendant'):
+            self.until(lambda: not process_alive(int(pid_file.read_text())))
+
+    def test_codex_recovers_from_a_server_blocked_in_model_discovery(self):
+        self.assert_codex_discovery_fallback('block', 'timeout')
+
+    def test_codex_discovery_rejects_a_final_page_after_the_deadline(self):
+        self.assert_codex_discovery_fallback('late', 'timeout')
+
+    def test_codex_recovers_from_a_disconnect_between_model_pages(self):
+        self.assert_codex_discovery_fallback('disconnect', 'error')
+
+    def test_codex_discovery_terminates_the_blocked_servers_helper(self):
+        self.assert_codex_discovery_fallback('descendant', 'timeout')
 
     def test_explicit_codex_model_skips_discovery(self):
         root = self.start('codex', 'complete', '--role', 'observer', '--model', 'override',

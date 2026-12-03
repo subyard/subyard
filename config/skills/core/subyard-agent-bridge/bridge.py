@@ -14,6 +14,7 @@ import selectors
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -34,6 +35,8 @@ CODEX_SANDBOXES = {'read-only': 'readOnly', 'workspace-write': 'workspaceWrite',
 CODEX_FAMILIES = {'developer': 'sol', 'reviewer': 'astra', 'observer': 'luna'}
 CLAUDE_MODELS = {'developer': 'opus', 'reviewer': 'opus', 'observer': 'haiku'}
 MODEL_LIST_TIMEOUT = 3
+CODEX_CLIENT = {'clientInfo': {'name': 'subyard-agent-bridge', 'version': '1'}}
+MAX_FRAME_SIZE = 16 * 1024 * 1024
 SECRET_NAME = r'token|secret|password|passwd|passphrase|credentials?|cookie|api[_-]?key|private[_-]?key|access[_-]?key|signing[_-]?key'
 SECRET_ENV = re.compile(rf'(?:^|_)(?:{SECRET_NAME})(?:_|$)', re.IGNORECASE)
 SECRET_HEADER = re.compile(r'(?i)(\b(?:(?:proxy-)?authorization[ \t]*[:=]|(?:set-)?cookie[ \t]*:))[^\r\n]*')
@@ -291,6 +294,87 @@ def publish_result(root, state, model, tokens=None, duration=None, answers=()):
     save_state(root, state)
 
 
+def discover_codex_model(argv, cwd, env, family):
+    deadline = time.monotonic() + MODEL_LIST_TIMEOUT
+    pattern = re.compile(rf'gpt-([0-9]+(?:\.[0-9]+)*)-{family}')
+    buffer = bytearray()
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError
+        return seconds
+
+    def send(message):
+        frame = (json.dumps(message) + '\n').encode()
+        connection.settimeout(remaining())
+        connection.sendall(frame)
+
+    def request(request_id, method, params):
+        send({'id': request_id, 'method': method, 'params': params})
+        while True:
+            connection.settimeout(remaining())
+            end = buffer.find(b'\n')
+            if end < 0:
+                chunk = connection.recv(65536)
+                remaining()
+                if not chunk or len(buffer) + len(chunk) > MAX_FRAME_SIZE:
+                    raise ValueError('incomplete or oversized Codex discovery response')
+                buffer.extend(chunk)
+                continue
+            reply = json.loads(buffer[:end])
+            del buffer[:end + 1]
+            remaining()
+            if isinstance(reply, dict):
+                if reply.get('id') == request_id and 'error' not in reply and isinstance(reply.get('result'), dict):
+                    return reply['result']
+                if 'id' not in reply and isinstance(reply.get('method'), str):
+                    continue
+            raise ValueError('invalid Codex discovery response')
+
+    try:
+        # A socket pair exposes the app-server stdio stream with bounded reads and writes.
+        connection, server = socket.socketpair()
+        with connection, server:
+            child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=server, stdout=server,
+                                     start_new_session=True)
+            server.close()
+            try:
+                request(1, 'initialize', CODEX_CLIENT)
+                send({'method': 'initialized'})
+                request_id, params = 2, {}
+                candidates = []
+                while True:
+                    page = request(request_id, 'model/list', params)
+                    entries = page.get('data')
+                    if not isinstance(entries, list):
+                        raise ValueError('invalid Codex discovery page')
+                    for entry in entries:
+                        model = entry['model']
+                        match = pattern.fullmatch(model)
+                        if match and not entry.get('hidden'):
+                            candidates.append((tuple(map(int, match[1].split('.'))), model))
+                    cursor = page.get('nextCursor')
+                    if cursor is None:
+                        model = max(candidates)[1] if candidates else None
+                        remaining()
+                        return (model, None) if model else (None, 'no_match')
+                    if not isinstance(cursor, str) or not cursor:
+                        raise ValueError('invalid Codex discovery cursor')
+                    request_id += 1
+                    params = {'cursor': cursor}
+            finally:
+                # The session leader may already have exited while helpers still run.
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                with suppress(subprocess.TimeoutExpired):
+                    child.wait(timeout=0.25)
+    except TimeoutError:
+        return None, 'timeout'
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return None, 'error'
+
+
 class Codex:
     def __init__(self, worker):
         self.w = worker
@@ -299,8 +383,6 @@ class Codex:
         self.counter = 0
         self.sent = set()
         self.turn_error = None
-        self.model_list_deadline = None
-        self.model_candidates = []
         self.arguments, self.sandbox = codex_arguments(worker.config.get('vendor_args', []))
         # Pin the complete reviewer profile after native overrides.
         self.arguments.extend(role_arguments(worker.config, worker.env))
@@ -311,48 +393,13 @@ class Codex:
         self.w.send({'id': self.counter, 'method': method, 'params': params})
 
     def start(self):
-        self.request('initialize', {'clientInfo': {'name': 'subyard-agent-bridge', 'version': '1'}},
-                     self.initialized)
+        self.request('initialize', CODEX_CLIENT, self.initialized)
 
     def initialized(self, result):
         self.w.send({'method': 'initialized'})
-        if (not self.w.state.get('session_id') and not self.w.model and self.w.config.get('role')
-                and not self.w.state.get('model_fallback')):
-            self.model_list_deadline = time.monotonic() + MODEL_LIST_TIMEOUT
-            self.request('model/list', {}, self.model_list)
-        else:
-            self.open_thread(self.w.model)
-
-    def model_list(self, result):
-        if not isinstance(result, dict) or not isinstance(result.get('data'), list):
-            self.w.record_model_fallback('error')
-            self.open_thread()
-            return
-        family = CODEX_FAMILIES[self.w.config['role']]
-        for entry in result['data']:
-            model = entry.get('model') if isinstance(entry, dict) else None
-            if isinstance(model, str) and not entry.get('hidden'):
-                match = re.fullmatch(rf'gpt-([0-9]+(?:\.[0-9]+)*)-{family}', model)
-                if match:
-                    try:
-                        version = tuple(map(int, match[1].split('.')))
-                    except ValueError:
-                        continue
-                    self.model_candidates.append((version, model))
-        cursor = result.get('nextCursor')
-        if isinstance(cursor, str) and cursor:
-            self.request('model/list', {'cursor': cursor}, self.model_list)
-        elif self.model_candidates:
-            self.open_thread(max(self.model_candidates)[1])
-        else:
-            self.w.record_model_fallback('no_match')
-            self.open_thread()
-
-    def open_thread(self, model=None):
-        self.model_list_deadline = None
         params = {'cwd': self.w.config['cwd']}
-        if model:
-            params['model'] = model
+        if self.w.model:
+            params['model'] = self.w.model
         method = 'thread/start'
         if self.w.state.get('session_id'):
             method = 'thread/resume'
@@ -417,9 +464,6 @@ class Codex:
         method = event.get('method')
         if method is None and 'id' in event:
             request, callback = self.requests.pop(event['id'])
-            if request == 'model/list':
-                callback(event.get('result'))
-                return
             if 'error' in event:
                 if request == 'turn/steer':
                     # The inbox file has not been acknowledged. Deliver it on the next turn.
@@ -564,10 +608,6 @@ class Worker:
         self.state['pending_approvals'] = sorted(self.pending)
         save_state(self.root, self.state)
 
-    def record_model_fallback(self, reason):
-        self.state['model_fallback'] = reason
-        self.save()
-
     def record(self, kind, **fields):
         fields = {key: self.redact(value) if isinstance(value, str) else value for key, value in fields.items()}
         record_event(self.root, kind, **fields)
@@ -668,25 +708,24 @@ class Worker:
                 argv.append('--resume=' + self.state['session_id'])
         signal.signal(signal.SIGTERM, lambda *_: setattr(self, 'interrupted', True))
         signal.signal(signal.SIGINT, lambda *_: setattr(self, 'interrupted', True))
-        self.save()
-        if fallback := self.run_child(argv):
-            # A stalled discovery can block all requests on this connection.
-            self.record_model_fallback(fallback)
-            self.child.kill()
-            with suppress(subprocess.TimeoutExpired):
-                self.child.wait(timeout=0.25)
-            self.outgoing.clear()
-            self.adapter = Codex(self)
-            self.run_child(argv)
-
-    def run_child(self, argv):
+        if (isinstance(self.adapter, Codex) and self.config.get('role') and not self.model
+                and not self.state.get('session_id')):
+            self.model, fallback = discover_codex_model(
+                argv, self.config['cwd'], env, CODEX_FAMILIES[self.config['role']])
+            if fallback:
+                self.state['model_fallback'] = fallback
+                self.save()
+        if self.interrupted or (self.turn / 'interrupt').exists():
+            self.outcome = 'interrupted'
+            return
         self.child = subprocess.Popen(argv, cwd=self.config['cwd'], stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE, env=self.env, bufsize=0)
+                                      stdout=subprocess.PIPE, env=env, bufsize=0)
         self.selector = selectors.DefaultSelector()
         os.set_blocking(self.child.stdin.fileno(), False)
         self.selector.register(self.child.stdout, selectors.EVENT_READ)
         buffer = b''
         try:
+            self.save()
             self.adapter.start()
             while not self.outcome:
                 self.controls()
@@ -698,9 +737,6 @@ class Worker:
                             self.flush()
                     self.outcome = 'interrupted'
                     break
-                discovery = self.adapter.model_list_deadline if isinstance(self.adapter, Codex) else None
-                if discovery is not None and time.monotonic() >= discovery:
-                    return 'timeout'
                 for key, events in self.selector.select(0.1):
                     if self.outcome:
                         break
@@ -709,16 +745,14 @@ class Worker:
                         continue
                     chunk = os.read(key.fileobj.fileno(), 65536)
                     if not chunk:
-                        if isinstance(self.adapter, Codex) and self.adapter.model_list_deadline is not None:
-                            return 'error'
                         raise BridgeError('worker stream closed before completion')
                     buffer += chunk
                     while b'\n' in buffer and not self.outcome:
                         frame, buffer = buffer.split(b'\n', 1)
-                        if len(frame) > 16 * 1024 * 1024:
+                        if len(frame) > MAX_FRAME_SIZE:
                             raise BridgeError('worker frame too large')
                         self.adapter.event(json.loads(frame))
-                    if len(buffer) > 16 * 1024 * 1024:
+                    if len(buffer) > MAX_FRAME_SIZE:
                         raise BridgeError('worker frame too large')
                 if self.outcome == 'done':
                     if self.pending:
