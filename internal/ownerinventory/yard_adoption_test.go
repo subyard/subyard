@@ -340,3 +340,49 @@ func TestRefreshRelearnsTheIDOfAYardRecreatedUnderItsName(t *testing.T) {
 		t.Fatalf("controller state moved: %v", err)
 	}
 }
+
+// The owner reset yard work and then renamed vpn onto that name: the route
+// work re-learns vpn's ID, so the state kept under vpn is obsolete and is
+// merged away instead of staying a conflict forever.
+func TestRefreshMergesStateOfAYardRenamedOntoAResetName(t *testing.T) {
+	now, trust := time.Now(), testSSHHostTrust(t, "owner.example")
+	store, aliases := yardAdoptionFixture(t, trust, now)
+	connection, _ := store.ListReadOnly()
+	connection[0].Yards["vpn"] = YardRoute{SSHHost: "yard-vpn", ID: yardIDWork}
+	connection[0].Yards["work"] = YardRoute{SSHHost: "yard-work", ID: yardIDOther}
+	if err := store.Write(connection[0]); err != nil {
+		t.Fatal(err)
+	}
+	workState := filepath.Join(store.routingPath("owner-a"), "work", "projects")
+	if err := os.MkdirAll(workState, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(workState, "state"), []byte("work\n"), 0o600)
+	inventory := renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork, FormerNames: []string{"vpn"}})
+	for range 2 {
+		connection, _ = store.ListReadOnly()
+		client := Client{Transport: &responseTransport{payload: framedResponses(t, []string{Capability}, inventory)}, verifiedFingerprint: trust.Fingerprint}
+		if _, err := RefreshConnectionWithAliases(context.Background(), client, store, connection[0], now, aliases); err != nil {
+			t.Fatal(err)
+		}
+		if problems, err := store.YardAdoptionProblems(); err != nil || len(problems) != 0 {
+			t.Fatalf("merge left a conflict: %v, %v", problems, err)
+		}
+	}
+	records, err := store.List()
+	if err != nil || len(records) != 1 || records[0].Yards["work"].ID != yardIDWork || records[0].Yards["work"].SSHHost != "yard-work" {
+		t.Fatalf("routes = %#v, %v", records, err)
+	}
+	if _, stale := records[0].Yards["vpn"]; stale {
+		t.Fatal("obsolete route survived")
+	}
+	if _, err := os.Lstat(filepath.Join(store.routingPath("owner-a"), "vpn")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("obsolete routing state survived: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(workState, "state")); err != nil || string(got) != "work\n" {
+		t.Fatalf("state under the new name = %q, %v", got, err)
+	}
+	if alias, err := os.ReadFile(aliases.path); err != nil || !strings.Contains(string(alias), "OWNER_YARD_NAME='work'") {
+		t.Fatalf("alias = %q, %v", alias, err)
+	}
+}
