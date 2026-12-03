@@ -798,10 +798,22 @@ live_ssh_diagnostics() {
     < "$ROOT/scripts/vscode-remote-maintenance.sh" >&2 || true
 }
 remote_dev incus exec yard-live-a --project subyard-live-a -- pkill -x -f 'sleep 1807' || true
+# The teardown guard fences the listener before its check-ssh probe, so that
+# probe counts the listening sshd too; this wait counts only session processes:
+# sshd-session, or an sshd forked by the listener.
 live_ssh_state=active
 for _ in $(seq 1 60); do
-  live_ssh_state="$(remote_dev incus exec yard-live-a --project subyard-live-a -- sh -s -- check-ssh \
-    < "$ROOT/scripts/vscode-remote-maintenance.sh" 2>/dev/null)" || live_ssh_state=unavailable
+  # shellcheck disable=SC2016 # The guest shell expands the probe.
+  live_ssh_state="$(remote_dev incus exec yard-live-a --project subyard-live-a -- sh -c '
+    for proc in /proc/[0-9]*; do
+      comm="$(cat "$proc/comm" 2>/dev/null)" || continue
+      ppid="$(awk "{sub(/^.*\\) /, \"\"); print \$2}" "$proc/stat" 2>/dev/null)" || continue
+      case "$comm" in
+        sshd-session) echo active; exit ;;
+        sshd) [ "$ppid" = 1 ] || { echo active; exit; } ;;
+      esac
+    done
+    echo idle' 2>/dev/null)" || live_ssh_state=unavailable
   [ "$live_ssh_state" = active ] || break
   sleep 0.5
 done
