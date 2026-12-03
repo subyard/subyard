@@ -18,10 +18,12 @@ import (
 // backfill marker exists it is converged for good; a yard registered later
 // without an ID is expected state, minted at its first owner-local mutation.
 type yardIdentityActivation struct {
-	cli     *CLI
-	home    string
-	missing []string
-	Cold    func() bool
+	cli  *CLI
+	home string
+	// operatorHome holds the default yard's SSH snippet.
+	operatorHome string
+	missing      []string
+	Cold         func() bool
 }
 
 func (*yardIdentityActivation) ID() string { return "yard-identity" }
@@ -36,13 +38,13 @@ func (owner *yardIdentityActivation) cold() bool {
 }
 
 // includeDefault reports whether the backfill identifies the implicit default
-// yard: only on an installation that is not cold, and only when that yard has
-// local settings. A host that only defined named yards keeps no default yard.
+// yard: only on an installation that is not cold, and only when that yard
+// exists. A host that only defined named yards keeps no default yard.
 func (owner *yardIdentityActivation) includeDefault() (bool, error) {
 	if owner.cold() {
 		return false, nil
 	}
-	return config.DefaultYardDefined(owner.home)
+	return config.DefaultYardDefined(owner.home, owner.operatorHome)
 }
 
 func (owner *yardIdentityActivation) activationConfiguration() *CLI { return owner.cli }

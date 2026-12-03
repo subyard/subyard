@@ -318,16 +318,20 @@ func YardIdentityBackfill(configHome string, includeDefault bool) ([]string, err
 	return missing, nil
 }
 
-// DefaultYardDefined reports whether the implicit default yard has local
-// settings: yards/default, yards/default.env, or the host-wide layer that
-// historical default yards read. A host that only ever defined named yards
-// has none, and a backfill leaves its default yard unwritten.
-func DefaultYardDefined(configHome string) (bool, error) {
-	for _, path := range []string{
+// DefaultYardDefined reports whether the implicit default yard exists:
+// yards/default or yards/default.env, or the operator SSH snippet its init
+// writes, which historical default yards without a yards/default directory
+// left. Host-wide settings alone do not define it: host-scope configuration
+// writes them on a host that only defines named yards.
+func DefaultYardDefined(configHome, operatorHome string) (bool, error) {
+	paths := []string{
 		filepath.Join(configHome, "yards", "default"),
 		filepath.Join(configHome, "yards", "default.env"),
-		filepath.Join(configHome, "config.env"),
-	} {
+	}
+	if operatorHome != "" {
+		paths = append(paths, domain.NameArtifacts(operatorHome, "", "default").SSHSnippet)
+	}
+	for _, path := range paths {
 		if _, err := os.Lstat(path); err == nil {
 			return true, nil
 		} else if !errors.Is(err, os.ErrNotExist) {

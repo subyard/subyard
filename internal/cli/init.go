@@ -1164,8 +1164,8 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 			}
 		}
 		// A fresh installation has every yard it knows identified now; the
-		// implicit default yard only when it has local settings.
-		includeDefault, err := config.DefaultYardDefined(execution.loaded.Context.Paths.ConfigHome)
+		// implicit default yard only when it exists.
+		includeDefault, err := config.DefaultYardDefined(execution.loaded.Context.Paths.ConfigHome, execution.loaded.Context.Paths.OperatorHome)
 		if err != nil {
 			return fmt.Errorf("read the default yard settings: %w", err)
 		}

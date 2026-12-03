@@ -118,13 +118,23 @@ func TestYardIdentityActivationLeavesColdInstallationUntouched(t *testing.T) {
 // A default yard from before yards/default existed reads the host-wide layer;
 // on an installation that is not cold it gets its ID like every other yard.
 func TestYardIdentityActivationIdentifiesHistoricalDefaultYard(t *testing.T) {
-	home := testkit.TempDir(t)
+	home, operator := testkit.TempDir(t), testkit.TempDir(t)
+	// A historical default yard has no yards/default; its init left the
+	// operator SSH snippet. Host-wide settings alone do not define it.
 	testkit.WriteFile(t, filepath.Join(home, "config.env"), []byte("SSH_PORT=2222\n"), 0o600)
-	cold := &yardIdentityActivation{home: home, Cold: func() bool { return true }}
+	settingsOnly := &yardIdentityActivation{home: home, Cold: func() bool { return false }}
+	if observed, err := settingsOnly.Observe(context.Background(), identityUpdate, releasetransition.ReleaseLinks{}); err != nil || !observed.Converged {
+		t.Fatalf("host-wide settings only = %+v, %v", observed, err)
+	}
+	if err := os.MkdirAll(filepath.Join(operator, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(operator, ".ssh", "subyard.config"), []byte("Host yard\n"), 0o600)
+	cold := &yardIdentityActivation{home: home, operatorHome: operator, Cold: func() bool { return true }}
 	if observed, err := cold.Observe(context.Background(), identityUpdate, releasetransition.ReleaseLinks{}); err != nil || !observed.Converged {
 		t.Fatalf("cold observation = %+v, %v", observed, err)
 	}
-	owner := &yardIdentityActivation{home: home, Cold: func() bool { return false }}
+	owner := &yardIdentityActivation{home: home, operatorHome: operator, Cold: func() bool { return false }}
 	observed, err := owner.Observe(context.Background(), identityUpdate, releasetransition.ReleaseLinks{})
 	if err != nil || observed.Converged || len(observed.Consequences) != 1 || !strings.Contains(observed.Consequences[0], "yard default") {
 		t.Fatalf("warm observation = %+v, %v", observed, err)

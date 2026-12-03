@@ -215,7 +215,9 @@ relabeled automatically.
 
 Every yard has a stable ID in `yards/<name>/identity.json`, together with the names it had
 before. `init` creates it. When this release first activates, it gives every registered local
-yard its ID once, including a default yard that still reads the host-wide `config.env`. A yard
+yard its ID once, including a default yard that still reads the host-wide `config.env`, which
+`init` of that yard marks with its `~/.ssh/subyard.config`; host-wide settings alone, on a host with
+only named yards, do not create a default yard. A yard
 that configuration sync adds later gets its ID with its first mutating command on this owner.
 `-Y` accepts the ID in place of the name, and yard names may not look like an ID. The ID lives
 with the yard's registration: `teardown` keeps the yard definition, including its ID, so a yard
