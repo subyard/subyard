@@ -341,9 +341,9 @@ func TestRefreshRelearnsTheIDOfAYardRecreatedUnderItsName(t *testing.T) {
 	}
 }
 
-// The owner reset yard work and then renamed vpn onto that name: the route
-// work re-learns vpn's ID, so the state kept under vpn is obsolete and is
-// merged away instead of staying a conflict forever.
+// The owner reset yard work and then renamed vpn onto that name: the state
+// under work belonged to the reset yard, so vpn's live state replaces it
+// instead of staying a conflict forever.
 func TestRefreshMergesStateOfAYardRenamedOntoAResetName(t *testing.T) {
 	now, trust := time.Now(), testSSHHostTrust(t, "owner.example")
 	store, aliases := yardAdoptionFixture(t, trust, now)
@@ -370,19 +370,51 @@ func TestRefreshMergesStateOfAYardRenamedOntoAResetName(t *testing.T) {
 		}
 	}
 	records, err := store.List()
-	if err != nil || len(records) != 1 || records[0].Yards["work"].ID != yardIDWork || records[0].Yards["work"].SSHHost != "yard-work" {
+	if err != nil || len(records) != 1 || records[0].Yards["work"].ID != yardIDWork || records[0].Yards["work"].SSHHost != "yard-vpn" {
 		t.Fatalf("routes = %#v, %v", records, err)
 	}
 	if _, stale := records[0].Yards["vpn"]; stale {
 		t.Fatal("obsolete route survived")
 	}
 	if _, err := os.Lstat(filepath.Join(store.routingPath("owner-a"), "vpn")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("obsolete routing state survived: %v", err)
+		t.Fatalf("routing state stayed under the old name: %v", err)
 	}
-	if got, err := os.ReadFile(filepath.Join(workState, "state")); err != nil || string(got) != "work\n" {
+	// The live yard's state (fixture "kept") replaced the reset yard's.
+	if got, err := os.ReadFile(filepath.Join(workState, "state")); err != nil || string(got) != "kept\n" {
 		t.Fatalf("state under the new name = %q, %v", got, err)
 	}
 	if alias, err := os.ReadFile(aliases.path); err != nil || !strings.Contains(string(alias), "OWNER_YARD_NAME='work'") {
 		t.Fatalf("alias = %q, %v", alias, err)
 	}
+}
+
+func TestYardRenameMergeRecoversFromEveryDurableIOBoundary(t *testing.T) {
+	now, trust := time.Now(), testSSHHostTrust(t, "owner.example")
+	ownerSweep(t, 6, []string{"owner-a"}, func(t *testing.T) (Connections, func(Connections) error) {
+		store, aliases := yardAdoptionFixture(t, trust, now)
+		connection, _ := store.ListReadOnly()
+		connection[0].Yards["vpn"] = YardRoute{SSHHost: "yard-vpn", ID: yardIDWork}
+		connection[0].Yards["work"] = YardRoute{SSHHost: "yard-work", ID: yardIDWork}
+		if err := store.Write(connection[0]); err != nil {
+			t.Fatal(err)
+		}
+		reset := filepath.Join(store.routingPath("owner-a"), "work", "projects")
+		if err := os.MkdirAll(reset, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(reset, "state"), []byte("reset\n"), 0o600)
+		snapshot := Snapshot{FetchedAt: now.Add(time.Minute), Inventory: renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork, FormerNames: []string{"vpn"}})}
+		connection, _ = store.ListReadOnly()
+		return store, func(store Connections) error {
+			_, err := store.AdoptYardRenames(connection[0], snapshot, aliases)
+			return err
+		}
+	}, func(t *testing.T, store Connections) {
+		if got, err := os.ReadFile(filepath.Join(store.routingPath("owner-a"), "work", "projects", "state")); err != nil || string(got) != "kept\n" {
+			t.Fatalf("merged state = %q, %v", got, err)
+		}
+		if _, err := os.Lstat(filepath.Join(store.routingPath("owner-a"), "vpn")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("old routing survived: %v", err)
+		}
+	}, ownerIOJournalWrite, ownerIOConnectionWrite, ownerIORoutingRename, ownerIOCacheWrite, ownerIODirectorySync, ownerIOJournalCleanup)
 }

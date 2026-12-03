@@ -224,8 +224,8 @@ recreated from it is the same yard. `teardown --reset-config`, `teardown --full`
 Controllers keep their state under the name and learn the new ID on their next refresh: a
 stored ID only helps find a renamed yard, and the name wins unless the yard with that ID lists
 the name among its former names. If a yard is renamed onto a name that was reset earlier, the
-controller keeps the state it has under that name and drops the state it kept under the old
-name. A copied yard directory shares the original's ID: `yard check`
+controller replaces the state it kept for the reset yard under that name with the renamed
+yard's state. A copied yard directory shares the original's ID: `yard check`
 names both yards, `init` of either refuses and the owner inventory lists them without an ID
 until you remove `identity.json` from the copy.
 

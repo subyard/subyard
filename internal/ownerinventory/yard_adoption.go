@@ -25,8 +25,8 @@ type YardRename struct {
 	Old string `json:"old"`
 	New string `json:"new"`
 	ID  string `json:"id"`
-	// Merge drops the old name's controller state: the new name's route
-	// already follows this yard ID, so that state is obsolete.
+	// Merge replaces the new name's controller state, which belonged to the
+	// yard reset under that name, with this yard's state.
 	Merge bool `json:"merge,omitempty"`
 }
 
@@ -64,8 +64,8 @@ type YardAdoptionPlan struct {
 // wins and the route re-learns the ID of the yard now under it; a yard served
 // without an ID changes nothing. When the target name already has controller
 // state whose route follows the same ID (the owner reset that name and then
-// renamed this yard onto it), the old name's state is obsolete and is merged
-// away. The remaining conflicts are a former name several yards claim and a
+// renamed this yard onto it), the target's state belonged to the reset yard:
+// this yard's state replaces it. The remaining conflicts are a former name several yards claim and a
 // target whose state belongs to another yard; they move nothing and yard
 // check reports them.
 func PlanYardAdoption(connection Connection, known []string, previous *domain.OwnerInventory, current domain.OwnerInventory) YardAdoptionPlan {
@@ -278,9 +278,6 @@ func (store Connections) AdoptYardRenames(connection Connection, snapshot Snapsh
 			continue
 		}
 		delete(updated.Yards, rename.Old)
-		if rename.Merge {
-			continue // The new name's route already follows this yard.
-		}
 		route.ID = rename.ID
 		updated.Yards[rename.New] = route
 	}
@@ -346,10 +343,15 @@ func (store Connections) applyYardAdoptionLocked(journal yardAdoptionJournal) er
 		case errors.Is(oldErr, os.ErrNotExist):
 			// Either no routing state existed or a previous apply moved it.
 		case oldErr == nil && newErr == nil && rename.Merge:
+			// The reset yard's state goes first; a rerun then moves this
+			// yard's state like any other rename.
 			if err := store.hitIO(ownerIORoutingRename); err != nil {
 				return err
 			}
-			if err := os.RemoveAll(oldPath); err != nil {
+			if err := os.RemoveAll(newPath); err != nil {
+				return err
+			}
+			if err := os.Rename(oldPath, newPath); err != nil {
 				return err
 			}
 			if err := store.syncDirectory(hostRouting); err != nil {
