@@ -118,7 +118,22 @@ type fakeAliases struct {
 	before []byte
 }
 
-func (aliases fakeAliases) Yards(string) ([]string, error) { return []string{"vpn"}, nil }
+// Yards reads the alias file, so a rewritten alias names its new yard.
+func (aliases fakeAliases) Yards(string) ([]string, error) {
+	content, err := os.ReadFile(aliases.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(content), "\n") {
+		if value, ok := strings.CutPrefix(line, "OWNER_YARD_NAME="); ok {
+			return []string{strings.Trim(value, "'")}, nil
+		}
+	}
+	return nil, nil
+}
 func (aliases fakeAliases) Rewrites(_ string, renames []YardRename) ([]AliasRewrite, error) {
 	return []AliasRewrite{{Path: aliases.path, Old: "vpn", New: renames[0].New}}, nil
 }
@@ -394,7 +409,7 @@ func TestYardRenameMergeRecoversFromEveryDurableIOBoundary(t *testing.T) {
 		store, aliases := yardAdoptionFixture(t, trust, now)
 		connection, _ := store.ListReadOnly()
 		connection[0].Yards["vpn"] = YardRoute{SSHHost: "yard-vpn", ID: yardIDWork}
-		connection[0].Yards["work"] = YardRoute{SSHHost: "yard-work", ID: yardIDWork}
+		connection[0].Yards["work"] = YardRoute{SSHHost: "yard-work", ID: yardIDOther}
 		if err := store.Write(connection[0]); err != nil {
 			t.Fatal(err)
 		}
@@ -417,4 +432,20 @@ func TestYardRenameMergeRecoversFromEveryDurableIOBoundary(t *testing.T) {
 			t.Fatalf("old routing survived: %v", err)
 		}
 	}, ownerIOJournalWrite, ownerIOConnectionWrite, ownerIORoutingRename, ownerIOCacheWrite, ownerIODirectorySync, ownerIOJournalCleanup)
+}
+
+// A route that learned the yard's ID in an earlier refresh may hold newer
+// state than the old name's: the merge refuses rather than replace it.
+func TestYardRenameMergeNeedsTheIDLearnedInTheSameRefresh(t *testing.T) {
+	now := time.Now()
+	inventory := renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork, FormerNames: []string{"vpn"}})
+	route := func(workID string) Connection {
+		return Connection{HostID: "owner-a", Yards: map[string]YardRoute{"vpn": {SSHHost: "yard-vpn", ID: yardIDWork}, "work": {SSHHost: "yard-work", ID: workID}}}
+	}
+	if plan := PlanYardAdoption(route(yardIDOther), []string{"vpn", "work"}, nil, inventory); len(plan.Renames) != 1 || !plan.Renames[0].Merge || len(plan.Conflicts) != 0 {
+		t.Fatalf("same-refresh learning: %+v", plan)
+	}
+	if plan := PlanYardAdoption(route(yardIDWork), []string{"vpn", "work"}, nil, inventory); len(plan.Renames) != 0 || len(plan.Conflicts) != 1 {
+		t.Fatalf("earlier learning: %+v", plan)
+	}
 }

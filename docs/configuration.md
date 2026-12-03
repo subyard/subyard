@@ -225,7 +225,8 @@ Controllers keep their state under the name and learn the new ID on their next r
 stored ID only helps find a renamed yard, and the name wins unless the yard with that ID lists
 the name among its former names. If a yard is renamed onto a name that was reset earlier, the
 controller replaces the state it kept for the reset yard under that name with the renamed
-yard's state. A copied yard directory shares the original's ID: `yard check`
+yard's state, provided the refresh that sees the rename is also the first to see the new ID
+under that name; otherwise `yard check` reports the conflict. A copied yard directory shares the original's ID: `yard check`
 names both yards, `init` of either refuses and the owner inventory lists them without an ID
 until you remove `identity.json` from the copy.
 
@@ -260,7 +261,7 @@ push the commit like any other source change. The source must be clean and at th
 owner last applied, and its managed cache must match it; otherwise run `yard config sync` first.
 If the source changes while an interrupted rename is pending (a new commit, a branch switch or
 an edit), the rename still finishes but leaves the source alone, and `yard check` asks you to
-move the subtree there yourself. Until you do, `yard config sync` refuses, because applying the
+move the subtree there yourself. Until you commit that move, `yard config sync` refuses, because applying the
 old subtree would register the old yard again.
 
 The rename refuses the `default` yard, remote aliases, flat registrations, service

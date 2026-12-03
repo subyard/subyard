@@ -64,8 +64,9 @@ type YardAdoptionPlan struct {
 // wins and the route re-learns the ID of the yard now under it; a yard served
 // without an ID changes nothing. When the target name already has controller
 // state whose route follows the same ID (the owner reset that name and then
-// renamed this yard onto it), the target's state belonged to the reset yard:
-// this yard's state replaces it. The remaining conflicts are a former name several yards claim and a
+// renamed this yard onto it) and that route learns this yard's ID in the same
+// refresh, the target's state belonged to the reset yard: this yard's state
+// replaces it. The remaining conflicts are a former name several yards claim and a
 // target whose state belongs to another yard; they move nothing and yard
 // check reports them.
 func PlanYardAdoption(connection Connection, known []string, previous *domain.OwnerInventory, current domain.OwnerInventory) YardAdoptionPlan {
@@ -141,21 +142,20 @@ func PlanYardAdoption(connection Connection, known []string, previous *domain.Ow
 	for _, move := range moves {
 		moving[move.name] = true
 	}
-	// The ID a route that stays under its name holds after this plan.
-	stayingID := func(name string) string {
+	// The ID a route that stays under its name learns in this refresh. Only
+	// state kept for the yard that held the name before (the reset one) is
+	// replaced; state the route kept after it learned this ID is newer.
+	learnedNow := func(name string) string {
 		if moving[name] {
 			return ""
 		}
-		if id, learned := plan.Learned[name]; learned {
-			return id
-		}
-		return connection.Yards[name].ID
+		return plan.Learned[name]
 	}
 	for _, move := range moves {
 		name, target := move.name, move.target
 		merge := false
 		if state[target.Name] {
-			if target.ID == "" || stayingID(target.Name) != target.ID {
+			if target.ID == "" || learnedNow(target.Name) != target.ID {
 				plan.Conflicts = append(plan.Conflicts, fmt.Errorf("OwnerHost %s yard %q was renamed to %q, which already has controller state", current.HostID, name, target.Name))
 				continue
 			}
