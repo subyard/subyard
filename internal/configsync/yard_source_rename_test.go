@@ -235,17 +235,26 @@ func TestYardSourceRenameVerifyRefusesSourceChangedAfterPlanning(t *testing.T) {
 	}
 }
 
-func TestYardSourceRenamePublicationKeepsJournalWhenHeadMoved(t *testing.T) {
+// A source that moved on after the commit point is not the rename's to
+// change: Publish changes nothing and defers it to a yard check finding.
+func TestYardSourceRenamePublicationDefersWhenHeadMoved(t *testing.T) {
 	fixture := renameSourceFixture(t)
 	rename := preparedYardSourceRename(t, fixture)
 	commitYardDirectory(t, fixture, "demo", "work")
 	fixture.writeSource("shared/config.env", "YARD_IMAGE=images:debian/12\n")
 	fixture.commit("concurrent")
-	if err := rename.Publish(fixture.configHome, nil); err == nil || !strings.Contains(err.Error(), "HEAD changed during yard rename") {
-		t.Fatalf("publish = %v", err)
+	head := mustGit(t, fixture.source, "rev-parse", "HEAD")
+	var deferred *SourceDeferred
+	for range 2 {
+		if err := rename.Publish(fixture.configHome, nil); !errors.As(err, &deferred) || deferred.OldPath != "hosts/owner-a/yards/demo" {
+			t.Fatalf("publish = %v", err)
+		}
 	}
 	if _, err := os.Lstat(filepath.Join(fixture.configHome, config.GitSettingsRelativePath, "yards/demo")); err != nil {
-		t.Fatal("refused publication moved the cache")
+		t.Fatal("deferred publication moved the cache")
+	}
+	if mustGit(t, fixture.source, "rev-parse", "HEAD") != head {
+		t.Fatal("deferred publication moved the source HEAD")
 	}
 }
 

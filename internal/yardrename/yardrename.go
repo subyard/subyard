@@ -86,7 +86,10 @@ type Plan struct {
 	OperatorHome  string `json:"operatorHome,omitempty"`
 	// SSHSnippet moves ~/.ssh/subyard-OLD.config and its Include to the new
 	// name; the Host block keeps its pinned alias.
-	SSHSnippet         bool     `json:"sshSnippet,omitempty"`
+	SSHSnippet bool `json:"sshSnippet,omitempty"`
+	// SSHInclude moves the config's Include of the snippet: the new line is
+	// prepended before the commit point and the old one removed after it.
+	SSHInclude         bool     `json:"sshInclude,omitempty"`
 	Old                string   `json:"old"`
 	New                string   `json:"new"`
 	ID                 string   `json:"id"`
@@ -231,6 +234,7 @@ func Prepare(facts Facts) (Plan, error) {
 		}
 	}
 	// Traces of the new name.
+	sshInclude := false
 	if domain.SafeName(facts.New) && facts.New != facts.Old {
 		for _, path := range []string{
 			filepath.Join(home, "yards", facts.New),
@@ -247,6 +251,11 @@ func Prepare(facts Facts) (Plan, error) {
 				refuse("yard name %s is already used by %s", facts.New, path)
 			}
 		}
+		if include, problems := inspectSSHConfig(facts.OperatorHome, facts.Old, facts.New); len(problems) != 0 {
+			refusals = append(refusals, problems...)
+		} else {
+			sshInclude = include
+		}
 		if resources, err := resourceendpoint.YardAllocations(filepath.Join(facts.DataHome, "resource-endpoints"), facts.New); err != nil {
 			refusals = append(refusals, err)
 		} else if len(resources) != 0 {
@@ -258,7 +267,7 @@ func Prepare(facts Facts) (Plan, error) {
 		return Plan{}, err
 	}
 	plan := Plan{SchemaVersion: journalSchema, ConfigHome: home, DataHome: facts.DataHome, OperatorHome: facts.OperatorHome, Old: facts.Old, New: facts.New,
-		Project: facts.Project, Instance: facts.Instance, Markers: facts.InstanceFound}
+		Project: facts.Project, Instance: facts.Instance, Markers: facts.InstanceFound, SSHInclude: sshInclude}
 	before, err := readOptional(registration)
 	if err != nil {
 		return Plan{}, err
@@ -317,8 +326,12 @@ func Prepare(facts Facts) (Plan, error) {
 	}
 	artifacts := domain.NameArtifacts(facts.OperatorHome, facts.DataHome, facts.Old)
 	plan.SSHSnippet = exists(artifacts.SSHSnippet)
-	// The space cache is derived and rebuilt under the new name.
+	// The space cache is derived and rebuilt under the new name; its lock
+	// file stays, since a concurrent holder may still have it open.
 	for _, path := range append([]string{config.AppliedIdentityHintPath(home, facts.Old)}, artifacts.SpaceCache...) {
+		if strings.HasSuffix(path, ".lock") {
+			continue
+		}
 		if exists(path) {
 			plan.Removals = append(plan.Removals, path)
 		}
@@ -359,6 +372,9 @@ func (engine Engine) Apply(ctx context.Context, plan Plan) error {
 	if err := validatePlan(plan); err != nil {
 		return err
 	}
+	if err := engine.requires(plan); err != nil {
+		return err
+	}
 	// The configuration root lock covers each file step. Profile, credential
 	// and Incus steps load configuration themselves and run between them; the
 	// owner mutation barrier and the journal keep other writers out.
@@ -379,6 +395,22 @@ func (engine Engine) Apply(ctx context.Context, plan Plan) error {
 		return err
 	}
 	return engine.forward(ctx, plan)
+}
+
+// requires checks, before any step, that the engine has every hook the plan
+// runs, so no step after the commit point refuses for a missing one.
+func (engine Engine) requires(plan Plan) error {
+	var missing []error
+	if plan.Markers && engine.Markers == nil {
+		missing = append(missing, errors.New("yard rename requires an Incus marker writer"))
+	}
+	if len(plan.Profiles) != 0 && (engine.RemoveProfiles == nil || engine.ApplyProfiles == nil) {
+		missing = append(missing, errors.New("yard rename requires the profile service runtime"))
+	}
+	if len(plan.Credentials) != 0 && engine.MoveCredentials == nil {
+		missing = append(missing, errors.New("yard rename requires the credential runtime"))
+	}
+	return domain.CollectRefusals(missing...)
 }
 
 func locked(configHome string, run func() error) error {
@@ -434,7 +466,13 @@ func (engine Engine) publishJournal(plan Plan) error {
 	if err := engine.writeExpected(filepath.Join(plan.yardDir(plan.Old), "config.env"), plan.RegistrationBefore, plan.RegistrationAfter, "registration-write"); err != nil {
 		return err
 	}
-	return engine.writeExpected(filepath.Join(plan.yardDir(plan.Old), "identity.json"), plan.IdentityBefore, plan.IdentityAfter, "identity-write")
+	if err := engine.writeExpected(filepath.Join(plan.yardDir(plan.Old), "identity.json"), plan.IdentityBefore, plan.IdentityAfter, "identity-write"); err != nil {
+		return err
+	}
+	if plan.SSHInclude {
+		return engine.addSSHInclude(plan)
+	}
+	return nil
 }
 
 func (engine Engine) commit(plan Plan) error {
@@ -467,9 +505,6 @@ func (engine Engine) prepareCommit(ctx context.Context, plan Plan) error {
 		if err := engine.hit("profiles-remove"); err != nil {
 			return err
 		}
-		if engine.RemoveProfiles == nil {
-			return errors.New("yard rename requires the profile service runtime")
-		}
 		if err := engine.RemoveProfiles(ctx, plan.Old, plan.Profiles); err != nil {
 			return fmt.Errorf("remove profile services of yard %s: %w", plan.Old, err)
 		}
@@ -500,20 +535,23 @@ func (engine Engine) writeExpected(path string, before, after []byte, point stri
 
 func (engine Engine) forward(ctx context.Context, plan Plan) error {
 	// The yard's settings follow its directory first, so every later step
-	// loads the renamed yard with its Git-managed layer.
+	// loads the renamed yard with its Git-managed layer. A source that moved
+	// on since cannot take the commit; that is a yard check finding.
 	if plan.Source != nil {
-		if err := locked(plan.ConfigHome, func() error {
+		err := locked(plan.ConfigHome, func() error {
 			return plan.Source.Publish(plan.ConfigHome, engine.failIO)
-		}); err != nil {
+		})
+		var deferred *configsync.SourceDeferred
+		if errors.As(err, &deferred) {
+			err = recordSourceFinding(plan, deferred)
+		}
+		if err != nil {
 			return fmt.Errorf("publish the source rename: %w", err)
 		}
 	}
 	if plan.Markers {
 		if err := engine.hit("markers"); err != nil {
 			return err
-		}
-		if engine.Markers == nil {
-			return errors.New("yard rename requires an Incus marker writer")
 		}
 		if err := engine.Markers(ctx, plan.Project, plan.Instance, plan.Old, plan.New); err != nil {
 			return fmt.Errorf("relabel Incus markers: %w", err)
@@ -522,6 +560,11 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 	if plan.SSHSnippet {
 		if err := engine.moveSSHSnippet(plan); err != nil {
 			return fmt.Errorf("move the SSH client snippet: %w", err)
+		}
+	}
+	if plan.SSHInclude {
+		if err := engine.removeSSHInclude(plan.OperatorHome, plan.Old, "ssh-include"); err != nil {
+			return fmt.Errorf("remove the old SSH Include: %w", err)
 		}
 	}
 	if err := engine.hit("endpoints"); err != nil {
@@ -534,9 +577,6 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 		if err := engine.hit("credentials"); err != nil {
 			return err
 		}
-		if engine.MoveCredentials == nil {
-			return errors.New("yard rename requires the credential runtime")
-		}
 		if err := engine.MoveCredentials(ctx, plan.Old, plan.New); err != nil {
 			return fmt.Errorf("assign exclusive credentials to yard %s: %w", plan.New, err)
 		}
@@ -545,78 +585,11 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 		if err := engine.hit("profiles-apply"); err != nil {
 			return err
 		}
-		if engine.ApplyProfiles == nil {
-			return errors.New("yard rename requires the profile service runtime")
-		}
 		if err := engine.ApplyProfiles(ctx, plan.New, plan.Profiles); err != nil {
 			return fmt.Errorf("apply profile services of yard %s: %w", plan.New, err)
 		}
 	}
 	return locked(plan.ConfigHome, func() error { return engine.finish(plan) })
-}
-
-// moveSSHSnippet renames the yard's snippet file and rewrites its Include
-// line in place; each step accepts its before or after state.
-func (engine Engine) moveSSHSnippet(plan Plan) error {
-	oldPath := domain.NameArtifacts(plan.OperatorHome, plan.DataHome, plan.Old).SSHSnippet
-	newPath := domain.NameArtifacts(plan.OperatorHome, plan.DataHome, plan.New).SSHSnippet
-	_, oldErr := os.Lstat(oldPath)
-	_, newErr := os.Lstat(newPath)
-	switch {
-	case oldErr == nil && errors.Is(newErr, os.ErrNotExist):
-		if err := engine.hit("ssh-snippet"); err != nil {
-			return err
-		}
-		if err := unix.Renameat2(unix.AT_FDCWD, oldPath, unix.AT_FDCWD, newPath, unix.RENAME_NOREPLACE); err != nil {
-			return err
-		}
-		if err := syncDirectory(filepath.Dir(newPath)); err != nil {
-			return err
-		}
-	case errors.Is(oldErr, os.ErrNotExist) && newErr == nil:
-	default:
-		return fmt.Errorf("%s and %s are both present or both absent; keep the journal and restore one of them", oldPath, newPath)
-	}
-	configPath := filepath.Join(plan.OperatorHome, ".ssh", "config")
-	info, err := os.Lstat(configPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("%s is not a regular file", configPath)
-	}
-	content, err := os.ReadFile(configPath)
-	if err != nil {
-		return err
-	}
-	oldLine, newLine := "Include "+domain.YardSSHSnippetName(plan.Old), "Include "+domain.YardSSHSnippetName(plan.New)
-	lines := strings.SplitAfter(string(content), "\n")
-	changed, present := false, false
-	for _, line := range lines {
-		present = present || strings.TrimRight(line, "\n") == newLine
-	}
-	var rewritten []string
-	for _, line := range lines {
-		if strings.TrimRight(line, "\n") != oldLine {
-			rewritten = append(rewritten, line)
-			continue
-		}
-		changed = true
-		if !present {
-			rewritten = append(rewritten, strings.Replace(line, oldLine, newLine, 1))
-			present = true
-		}
-	}
-	if !changed {
-		return nil
-	}
-	if err := engine.hit("ssh-include"); err != nil {
-		return err
-	}
-	return safefs.WriteFile(configPath, []byte(strings.Join(rewritten, "")), safefs.Options{Mode: info.Mode().Perm(), ExactMode: true})
 }
 
 func (engine Engine) finish(plan Plan) error {
@@ -627,14 +600,6 @@ func (engine Engine) finish(plan Plan) error {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-	}
-	registration, err := readOptional(filepath.Join(plan.yardDir(plan.New), "config.env"))
-	if err != nil || !bytes.Equal(registration, plan.RegistrationAfter) || (registration == nil) != (plan.RegistrationAfter == nil) {
-		return fmt.Errorf("yard %s registration verification failed", plan.New)
-	}
-	identity, _, err := config.ReadYardIdentity(plan.ConfigHome, plan.New)
-	if err != nil || identity == nil || identity.ID != plan.ID {
-		return fmt.Errorf("yard %s identity verification failed: %v", plan.New, err)
 	}
 	if err := engine.hit("journal-cleanup"); err != nil {
 		return err
@@ -679,6 +644,9 @@ func (engine Engine) Recover(ctx context.Context, configHome string) (Plan, bool
 	if err != nil || !pending {
 		return plan, false, err
 	}
+	if err := engine.requires(plan); err != nil {
+		return plan, false, err
+	}
 	var oldErr, newErr error
 	if err := locked(configHome, func() error {
 		_, oldErr = os.Lstat(plan.yardDir(plan.Old))
@@ -703,11 +671,13 @@ func (engine Engine) rollback(ctx context.Context, plan Plan) error {
 	if err := locked(plan.ConfigHome, func() error { return restoreFiles(plan) }); err != nil {
 		return err
 	}
+	if plan.SSHInclude {
+		if err := engine.removeSSHInclude(plan.OperatorHome, plan.New, "ssh-include-rollback"); err != nil {
+			return fmt.Errorf("remove the new SSH Include: %w", err)
+		}
+	}
 	// Profile services removed under the old name before the commit come back.
 	if len(plan.Profiles) != 0 {
-		if engine.ApplyProfiles == nil {
-			return errors.New("yard rename rollback requires the profile service runtime")
-		}
 		if err := engine.ApplyProfiles(ctx, plan.Old, plan.Profiles); err != nil {
 			return fmt.Errorf("restore profile services of yard %s: %w", plan.Old, err)
 		}
@@ -730,9 +700,10 @@ func restoreFiles(plan Plan) error {
 		if err != nil {
 			return err
 		}
+		// A file that is neither state was edited since; the edit stays.
 		switch {
 		case bytes.Equal(current, file.before) && (current != nil) == (file.before != nil):
-		case bytes.Equal(current, file.after):
+		case bytes.Equal(current, file.after) && (current != nil) == (file.after != nil):
 			if file.before == nil {
 				if err := os.Remove(path); err != nil {
 					return err
@@ -740,12 +711,11 @@ func restoreFiles(plan Plan) error {
 			} else if err := safefs.WriteFile(path, file.before, safefs.Options{Mode: 0o600, ExactMode: true}); err != nil {
 				return err
 			}
-		default:
-			return fmt.Errorf("%s changed during yard rename rollback", path)
 		}
 	}
 	if plan.CreatedDirectory {
-		if err := os.Remove(plan.yardDir(plan.Old)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		// A directory holding an edit made since keeps it.
+		if err := os.Remove(plan.yardDir(plan.Old)); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ENOTEMPTY) {
 			return fmt.Errorf("remove the created yards/%s: %w", plan.Old, err)
 		}
 	}
@@ -758,7 +728,7 @@ func validatePlan(plan Plan) error {
 		!config.LooksLikeYardID(plan.ID) || len(plan.RegistrationAfter) == 0 && len(plan.RegistrationBefore) != 0 || len(plan.IdentityAfter) == 0 {
 		return errors.New("invalid yard rename plan")
 	}
-	if plan.SSHSnippet && !filepath.IsAbs(plan.OperatorHome) {
+	if (plan.SSHSnippet || plan.SSHInclude) && !filepath.IsAbs(plan.OperatorHome) {
 		return errors.New("invalid yard rename operator root")
 	}
 	if plan.Markers && (!domain.SafeName(plan.Project) && plan.Project != "default" || plan.Instance == "") {

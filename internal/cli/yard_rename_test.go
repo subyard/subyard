@@ -411,7 +411,9 @@ func TestYardRenameRecoveryWaitsForTheReleaseLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan fixtureRun, 1)
-	go func() { done <- fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes") }()
+	go func() {
+		done <- fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes")
+	}()
 	time.Sleep(300 * time.Millisecond)
 	if _, pending, _ := yardrename.Pending(fixture.ConfigHome); !pending {
 		t.Error("recovery ran while the release lock was held")

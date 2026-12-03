@@ -52,6 +52,10 @@ func (runtime *Runtime) AssignedToYard(ctx context.Context, yard string) ([]Yard
 				entry.Refusal = "has conflicting revisions; resolve them with yard keys first"
 			case heads[0].AuthorityHost != identity.ActorID:
 				entry.Refusal = "is governed by another authority host; move it there first"
+			default:
+				// The rename publishes the next revision after its commit
+				// point; everything that could refuse it is checked now.
+				entry.Refusal = runtime.moveRefusal(ctx, scope, heads[0], identity.ActorID)
 			}
 			assigned = append(assigned, entry)
 		}
@@ -130,4 +134,24 @@ func (runtime *Runtime) RenameYardAssignments(ctx context.Context, old, renamed 
 	})
 	slices.Sort(moved)
 	return moved, err
+}
+
+// moveRefusal is why the assignment revision of a yard rename could not be
+// published from head, or empty when it can.
+func (runtime *Runtime) moveRefusal(ctx context.Context, scope ledgerScope, head domain.CredentialMetadata, actor string) string {
+	if _, err := credential.MoveAssignment(head, actor, actor+"/"+"renamed", head.AssignmentEpoch); err != nil {
+		return "cannot take a new assignment: " + err.Error()
+	}
+	if _, _, err := runtime.consumerPath(head.Consumer, head.Zone); err != nil {
+		return "has an unusable consumer: " + err.Error()
+	}
+	payload, err := runtime.decrypt(ctx, scope, head)
+	if err != nil {
+		return "payload cannot be decrypted on this host"
+	}
+	defer clear(payload)
+	if err := runtime.validateConsumerPayload(head.Consumer, payload); err != nil {
+		return "payload is not valid for its consumer: " + err.Error()
+	}
+	return ""
 }

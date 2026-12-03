@@ -200,11 +200,11 @@ func TestSourceManagedRenameRecoversFromEveryInterruption(t *testing.T) {
 	for _, local := range []bool{true, false} {
 		// The commit point is the yards/OLD rename; a source-only yard first
 		// creates its local directory.
-		commit := 6
-		require := []string{"journal-write", "registration-write", "identity-write", "agent-lock", "profiles-remove", "commit",
+		commit := 7
+		require := []string{"journal-write", "registration-write", "identity-write", "ssh-include-add", "agent-lock", "profiles-remove", "commit",
 			"source-index-lock", "source-tree", "source-head", "source-index", "source-cache", "source-manifest", "markers", "journal-cleanup"}
 		if !local {
-			commit = 7
+			commit = 8
 			require = append(require, "directory-create")
 		}
 		t.Run(map[bool]string{true: "local registration", false: "source registration"}[local], func(t *testing.T) {
@@ -220,7 +220,7 @@ func TestSourceManagedRenameRecoversFromEveryInterruption(t *testing.T) {
 				},
 				Signature: func(t *testing.T, s state) any {
 					// The source registration records the per-run checkout path.
-					tree := interrupt.Tree(t, filepath.Dir(s.f.home), "config/.sync/source.json")
+					tree := interrupt.Tree(t, filepath.Dir(s.f.home), "config/.sync/source.json", "operator/.ssh/.subyard-config.lock")
 					for path, entry := range interrupt.Tree(t, s.f.source, ".git") {
 						tree["source/"+path] = entry
 					}

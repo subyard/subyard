@@ -136,14 +136,18 @@ func assertRenamed(t *testing.T, f *fixture, id string) {
 	if snippet, err := os.ReadFile(filepath.Join(f.operator, ".ssh", "subyard-work.config")); err != nil || string(snippet) != "Host yard-vpn\n    Port 2223\n" {
 		t.Fatalf("SSH snippet = %q, %v", snippet, err)
 	}
-	if include, err := os.ReadFile(filepath.Join(f.operator, ".ssh", "config")); err != nil || string(include) != "Include subyard.config\nInclude subyard-work.config\nHost other\n" {
+	if include, err := os.ReadFile(filepath.Join(f.operator, ".ssh", "config")); err != nil || string(include) != "Include subyard-work.config\nInclude subyard.config\nHost other\n" {
 		t.Fatalf("SSH config = %q, %v", include, err)
 	}
-	for _, path := range []string{filepath.Join(f.home, "yards", "vpn"), filepath.Join(f.data, "space-vpn.cache"), filepath.Join(f.data, "space-vpn.cache.lock"),
+	for _, path := range []string{filepath.Join(f.home, "yards", "vpn"), filepath.Join(f.data, "space-vpn.cache"),
 		filepath.Join(f.operator, ".ssh", "subyard-vpn.config"), JournalPath(f.home)} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("%s survived: %v", path, err)
 		}
+	}
+	// A cache lock may be held open by a concurrent reader, so it stays.
+	if _, err := os.Lstat(filepath.Join(f.data, "space-vpn.cache.lock")); err != nil {
+		t.Fatalf("cache lock removed: %v", err)
 	}
 	if f.markers["subyard-vpn/yard-vpn"] != "work" {
 		t.Fatalf("instance marker = %q", f.markers["subyard-vpn/yard-vpn"])
@@ -272,7 +276,7 @@ func TestRenameRecoversFromEveryInterruption(t *testing.T) {
 			return interrupt.Outcome{Err: err}
 		},
 		Signature: func(t *testing.T, s state) any {
-			tree := interrupt.Tree(t, filepath.Dir(s.f.home))
+			tree := interrupt.Tree(t, filepath.Dir(s.f.home), "operator/.ssh/.subyard-config.lock")
 			tree["marker"] = s.f.markers["subyard-vpn/yard-vpn"]
 			tree["service"] = s.f.services["github"]
 			tree["credential"] = s.f.credentials["cred-1"]
@@ -295,9 +299,9 @@ func TestRenameRecoversFromEveryInterruption(t *testing.T) {
 			}
 		},
 		// Moving yards/OLD to yards/NEW is the commit point.
-		Committed: func(p interrupt.Point) bool { return p.Ordinal > 6 },
-		MinPoints: 14,
-		Require: []string{"journal-write", "registration-write", "identity-write", "agent-lock", "profiles-remove", "commit",
+		Committed: func(p interrupt.Point) bool { return p.Ordinal > 7 },
+		MinPoints: 15,
+		Require: []string{"journal-write", "registration-write", "identity-write", "ssh-include-add", "agent-lock", "profiles-remove", "commit",
 			"markers", "ssh-snippet", "ssh-include", "endpoints", "credentials", "profiles-apply", "removal", "journal-cleanup"},
 	})
 }

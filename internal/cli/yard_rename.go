@@ -490,6 +490,13 @@ func inspectYardRename(home string) []domain.Inspected {
 		result = append(result, domain.Inspected{Key: "journals.yard-rename", State: domain.InspectedBlocked, Resource: yardrename.JournalPath(home),
 			Message: fmt.Sprintf("yard rename %s -> %s is pending", plan.Old, plan.New), Next: fmt.Sprintf("yard -Y %s rename %s", plan.Old, plan.New)})
 	}
+	findings, err := yardrename.SourceFindings(home)
+	result = append(result, domain.InspectionRead("journals.yard-rename.source.read", "config", err)...)
+	for _, finding := range findings {
+		result = append(result, domain.Inspected{Key: "yards." + domain.InspectionName(finding.New) + ".rename-source", State: domain.InspectedBlocked, Resource: finding.Root,
+			Message: fmt.Sprintf("yard %s was renamed to %s, but its configuration source changed meanwhile (%s) and still has %s", finding.Old, finding.New, finding.Reason, finding.OldPath),
+			Next:    fmt.Sprintf("move %s to %s in %s, commit it and run yard config sync", finding.OldPath, finding.NewPath, finding.Root)})
+	}
 	return result
 }
 

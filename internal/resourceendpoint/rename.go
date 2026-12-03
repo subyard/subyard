@@ -3,7 +3,6 @@ package resourceendpoint
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -45,24 +44,29 @@ func RenameYard(ctx context.Context, directory, old, renamed string) error {
 	if err != nil {
 		return err
 	}
-	changed := false
-	for index := range current.Allocations {
-		switch current.Allocations[index].Yard {
-		case old:
-			current.Allocations[index].Yard = renamed
-			changed = true
+	// An endpoint the renamed yard already saved for a resource wins over the
+	// old name's, so the rename always converges.
+	taken := map[string]bool{}
+	for _, saved := range current.Allocations {
+		if saved.Yard == renamed {
+			taken[saved.Resource] = true
 		}
+	}
+	changed := false
+	kept := current.Allocations[:0]
+	for _, saved := range current.Allocations {
+		if saved.Yard == old {
+			changed = true
+			if taken[saved.Resource] {
+				continue
+			}
+			saved.Yard = renamed
+		}
+		kept = append(kept, saved)
 	}
 	if !changed {
 		return nil
 	}
-	seen := map[string]bool{}
-	for _, saved := range current.Allocations {
-		key := saved.Yard + "\x00" + saved.Resource
-		if seen[key] {
-			return fmt.Errorf("yard %s already has an endpoint for %s", renamed, saved.Resource)
-		}
-		seen[key] = true
-	}
+	current.Allocations = kept
 	return writeState(directory, current)
 }

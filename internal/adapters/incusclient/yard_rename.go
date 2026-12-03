@@ -58,13 +58,20 @@ func (client *Client) readYardMarkers(ctx context.Context, project, instance str
 func (objects yardMarkerObjects) refusals(instance, old, renamed string) error {
 	var refusals []error
 	if objects.project != nil {
-		if _, err := renameProjectMarkers(maps.Clone(objects.project.Config), old, renamed); err != nil {
+		changed, err := renameProjectMarkers(maps.Clone(objects.project.Config), old, renamed)
+		if err != nil {
 			refusals = append(refusals, fmt.Errorf("project %s: %w", objects.projectName, err))
+		} else if changed && objects.projectETag == "" {
+			refusals = append(refusals, fmt.Errorf("project %s has no ETag; its markers cannot be updated safely", objects.projectName))
 		}
 	}
 	if objects.instance != nil {
 		switch name := objects.instance.Config["user.subyard.name"]; name {
-		case old, renamed:
+		case renamed:
+		case old:
+			if objects.instanceETag == "" {
+				refusals = append(refusals, fmt.Errorf("instance %s/%s has no ETag; its marker cannot be updated safely", objects.projectName, instance))
+			}
 		default:
 			refusals = append(refusals, fmt.Errorf("instance %s/%s belongs to yard %s (user.subyard.name)", objects.projectName, instance, domain.MigrationDiagnosticValue(name)))
 		}

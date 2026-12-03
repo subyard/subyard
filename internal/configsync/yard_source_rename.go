@@ -29,8 +29,12 @@ import (
 // journal. After the commit point Publish moves forward idempotently: worktree
 // subtree, HEAD (compare-and-swap from the planned commit), the operator's index
 // (only from the two known trees, under an owned index.lock), cache directory,
-// then manifest. Each step accepts only its before or after state; anything
-// else keeps the journal and names the conflict, as host rename recovery does.
+// then manifest. Each step accepts its before or after state; a manifest that
+// already records the new commit is done. A source that moved on in any other
+// way after the commit point (a later commit, branch switch, edit or
+// re-registration) is not the yard rename's to change: Publish then changes
+// nothing and returns SourceDeferred, which the rename records as a yard
+// check finding instead of holding its journal.
 // Prepare refuses a dirty, ignored-file or locked source, a source whose HEAD
 // differs from the applied commit (sync first), a managed cache that differs
 // from the manifest, an unregistered source and an occupied destination.
@@ -328,15 +332,44 @@ func (rename *YardSourceRename) Verify(configHome string) error {
 	return nil
 }
 
+// SourceDeferred reports a source that moved on after the commit point; the
+// source still names the old yard until the operator moves its subtree.
+type SourceDeferred struct {
+	Root, OldPath, NewPath string
+	Reason                 error
+}
+
+func (deferred *SourceDeferred) Error() string {
+	return fmt.Sprintf("configuration source %s changed during the yard rename (%v); move %s to %s there and run yard config sync",
+		deferred.Root, deferred.Reason, deferred.OldPath, deferred.NewPath)
+}
+
+func (deferred *SourceDeferred) Unwrap() error { return deferred.Reason }
+
+func (rename *YardSourceRename) defer_(reason error) error {
+	return &SourceDeferred{Root: rename.Root, OldPath: rename.sourceRel(rename.Old), NewPath: rename.sourceRel(rename.New), Reason: reason}
+}
+
 // Publish moves the source step forward after the commit point. Every step
 // accepts its before or after state, so an interrupted publication reruns;
 // checkpoint is the test-only interruption hook before each durable effect.
 func (rename *YardSourceRename) Publish(configHome string, checkpoint func(string) error) error {
-	if err := rename.Validate(configHome); err != nil {
+	manifest, err := os.ReadFile(ManifestPath(configHome))
+	if err != nil {
 		return err
 	}
+	if bytes.Equal(manifest, rename.ManifestAfter) {
+		// The manifest is the last effect; only an owned index lock may remain.
+		return cleanupRenameIndex(rename.indexTransaction())
+	}
+	if !bytes.Equal(manifest, rename.ManifestBefore) {
+		return rename.defer_(errors.New("configuration sync manifest changed"))
+	}
+	if err := rename.Validate(configHome); err != nil {
+		return rename.defer_(err)
+	}
 	if err := rename.inspectGitMetadata(); err != nil {
-		return err
+		return rename.defer_(err)
 	}
 	head, err := gitOutput(rename.Root, "rev-parse", "HEAD")
 	if err != nil {
@@ -344,14 +377,7 @@ func (rename *YardSourceRename) Publish(configHome string, checkpoint func(strin
 	}
 	head = strings.TrimSpace(head)
 	if head != rename.BeforeCommit && head != rename.AfterCommit {
-		return errors.New("configuration source HEAD changed during yard rename; keep the journal, restore the source HEAD and retry")
-	}
-	manifest, err := os.ReadFile(ManifestPath(configHome))
-	if err != nil {
-		return err
-	}
-	if !bytes.Equal(manifest, rename.ManifestBefore) && !bytes.Equal(manifest, rename.ManifestAfter) {
-		return errors.New("configuration sync manifest changed during yard rename; keep the journal and retry")
+		return rename.defer_(errors.New("source HEAD moved"))
 	}
 	if err := reachCheckpoint(checkpoint, "source-index-lock"); err != nil {
 		return err
@@ -371,14 +397,21 @@ func (rename *YardSourceRename) Publish(configHome string, checkpoint func(strin
 		return err
 	}
 	if index != rename.BeforeTree && index != rename.AfterTree {
-		return errors.New("configuration source index changed during yard rename; keep the journal and retry")
+		return rename.defer_(errors.New("source index changed"))
 	}
 	oldRel, newRel := rename.sourceRel(rename.Old), rename.sourceRel(rename.New)
 	if err := moveRenamedDirectory(filepath.Join(rename.Root, filepath.FromSlash(oldRel)), filepath.Join(rename.Root, filepath.FromSlash(newRel)),
 		func(currentRel string) error {
-			return verifySourceSubtree(rename.Root, rename.BeforeCommit, oldRel, currentRel)
+			if err := verifySourceSubtree(rename.Root, rename.BeforeCommit, oldRel, currentRel); err != nil {
+				return subtreeChanged{err}
+			}
+			return nil
 		}, oldRel, newRel,
 		func() error { return reachCheckpoint(checkpoint, "source-tree") }); err != nil {
+		var changed subtreeChanged
+		if errors.As(err, &changed) || errors.Is(err, errMoveConflict) || errors.Is(err, errMoveBothAbsent) {
+			return rename.defer_(fmt.Errorf("source subtree: %w", err))
+		}
 		return fmt.Errorf("source subtree: %w", err)
 	}
 	if head == rename.BeforeCommit {
@@ -398,7 +431,7 @@ func (rename *YardSourceRename) Publish(configHome string, checkpoint func(strin
 		}
 	}
 	oldCache, newCache := yardCacheDirectory(configHome, rename.Old), yardCacheDirectory(configHome, rename.New)
-	if err := moveRenamedDirectory(oldCache, newCache, nil, "", "", func() error { return reachCheckpoint(checkpoint, "source-cache") }); err != nil {
+	if err := moveRenamedDirectory(oldCache, newCache, nil, "", "", func() error { return reachCheckpoint(checkpoint, "source-cache") }); err != nil && !errors.Is(err, errMoveBothAbsent) {
 		return fmt.Errorf("managed settings cache: %w", err)
 	}
 	if !bytes.Equal(manifest, rename.ManifestAfter) {
@@ -424,6 +457,14 @@ func (rename *YardSourceRename) inspectGitMetadata() error {
 	}
 	return nil
 }
+
+var (
+	errMoveConflict   = errors.New("both the old and the new directory are present")
+	errMoveBothAbsent = errors.New("both the old and the new directory are absent")
+)
+
+// subtreeChanged marks a source subtree that differs from the planned one.
+type subtreeChanged struct{ error }
 
 // moveRenamedDirectory moves old to renamed once: only old present is moved,
 // only renamed present is done, anything else is a conflict.
@@ -452,7 +493,11 @@ func moveRenamedDirectory(old, renamed string, verify func(string) error, oldRel
 			return verify(newRel)
 		}
 		return nil
+	case oldErr == nil && newErr == nil:
+		return fmt.Errorf("%s and %s: %w", old, renamed, errMoveConflict)
+	case errors.Is(oldErr, os.ErrNotExist) && errors.Is(newErr, os.ErrNotExist):
+		return fmt.Errorf("%s and %s: %w", old, renamed, errMoveBothAbsent)
 	default:
-		return fmt.Errorf("%s and %s are both present or both absent; keep the journal and restore one of them", old, renamed)
+		return errors.Join(oldErr, newErr)
 	}
 }
