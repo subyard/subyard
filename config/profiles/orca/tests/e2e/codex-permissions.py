@@ -102,8 +102,15 @@ class App:
         except queue.Empty:
             raise RuntimeError('Codex response timed out') from None
         if frame.get('closed'):
-            self.stderr.seek(0)
-            raise RuntimeError('Codex closed: ' + self.stderr.read()[-1800:])
+            # Stdout can close before the process exits or finishes writing stderr.
+            try:
+                status = 'exit status ' + str(self.process.wait(timeout=5))
+            except subprocess.TimeoutExpired:
+                status = 'child still running'
+            fd = self.stderr.fileno()
+            size = os.fstat(fd).st_size
+            tail = os.pread(fd, 1800, max(0, size - 1800)).decode(errors='replace')
+            raise RuntimeError(f'Codex closed ({status}), stderr tail: {tail or "<empty>"}')
         return frame
 
     def request(self, method, params, reject=False):
