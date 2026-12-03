@@ -231,7 +231,14 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 			fmt.Fprintf(cli.options.Stdout, "Yard rename %s -> %s is pending; run the command without --check to finish it.\n", pending.Old, pending.New)
 			return 1
 		}
+		// Recovery takes the same owner mutation and release locks as Apply.
+		unlock, err := cli.lockYardRename(ctx, config.Loaded{Context: domain.Context{Paths: domain.RuntimePaths{ConfigHome: home, DataHome: data}}})
+		if err != nil {
+			cli.errorf("rename recovery: %v", err)
+			return 1
+		}
 		_, committed, err := cli.yardRenameEngine(data, operatorHome, pending.Old).Recover(ctx, home)
+		unlock()
 		if err != nil {
 			cli.errorf("rename recovery: %v", err)
 			return 1
@@ -267,18 +274,7 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 		cli.errorf("rename: %v", err)
 		return 1
 	}
-	release, err := cli.admitOwnerWrite(ctx, loaded)
-	if err != nil {
-		cli.errorf("rename: %v", err)
-		return 1
-	}
-	defer release()
-	store, err := releasetransition.NewPOSIXV2Store(home)
-	if err != nil {
-		cli.errorf("rename: %v", err)
-		return 1
-	}
-	unlock, err := store.Lock()
+	unlock, err := cli.lockYardRename(ctx, loaded)
 	if err != nil {
 		cli.errorf("rename: %v", err)
 		return 1
@@ -315,6 +311,26 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 	}
 	fmt.Fprintf(cli.options.Stdout, "Yard renamed: %s -> %s (yard ID %s)\n", plan.Old, plan.New, plan.ID)
 	return 0
+}
+
+// lockYardRename takes the owner mutation barrier and the release
+// transition store lock that every rename apply and recovery holds.
+func (cli *CLI) lockYardRename(ctx context.Context, loaded config.Loaded) (func(), error) {
+	release, err := cli.admitOwnerWrite(ctx, loaded)
+	if err != nil {
+		return nil, err
+	}
+	store, err := releasetransition.NewPOSIXV2Store(loaded.Context.Paths.ConfigHome)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	unlock, err := store.Lock()
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return func() { unlock(); release() }, nil
 }
 
 // observeYardRenameOwners records the facts only the command can observe:

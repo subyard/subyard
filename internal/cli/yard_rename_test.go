@@ -10,12 +10,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardrename"
 )
@@ -357,5 +359,39 @@ func TestYardRenamePreflightRefusesForeignProjectMarkersAndKeepsProjectOnlyYards
 	}
 	if run := fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes"); run.Code != 0 || len(incus.relabeled) != 1 {
 		t.Fatalf("project-only rename = %+v, relabeled %v", run, incus.relabeled)
+	}
+}
+
+// Recovery holds the release transition lock like an apply does, so it never
+// runs beside a release transition.
+func TestYardRenameRecoveryWaitsForTheReleaseLock(t *testing.T) {
+	fixture, incus, _ := yardRenameFixture(t)
+	plan, err := yardrename.Prepare(yardrename.Facts{ConfigHome: fixture.ConfigHome, DataHome: fixture.DataHome, OperatorHome: fixture.Home, Old: "vpn", New: "work",
+		Environment: map[string]string{}, Project: "subyard-vpn", Instance: "yard-vpn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, yardrename.JournalPath(fixture.ConfigHome), payload, 0o600)
+	store, err := releasetransition.NewPOSIXV2Store(fixture.ConfigHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := store.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan fixtureRun, 1)
+	go func() { done <- fixture.Run(Options{Incus: incus}, "-Y", "vpn", "rename", "work", "--yes") }()
+	time.Sleep(300 * time.Millisecond)
+	if _, pending, _ := yardrename.Pending(fixture.ConfigHome); !pending {
+		t.Error("recovery ran while the release lock was held")
+	}
+	unlock()
+	if recovered := <-done; recovered.Code != 0 || !strings.Contains(recovered.Stdout, "Yard renamed: vpn -> work") {
+		t.Fatalf("recovery = %+v", recovered)
 	}
 }
