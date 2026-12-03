@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-keys-sync",
+  "operationId": "operation-keys-sync",
+  "method": "operation.plan",
+  "params": {
+    "command": "keys",
+    "arguments": [
+      "sync",
+      "--all",
+      "--now"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

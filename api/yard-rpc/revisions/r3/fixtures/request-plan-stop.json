@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-stop",
+  "operationId": "operation-stop",
+  "method": "operation.plan",
+  "params": {
+    "command": "stop",
+    "arguments": [],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

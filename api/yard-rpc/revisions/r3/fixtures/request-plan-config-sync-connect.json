@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-config-sync-connect",
+  "operationId": "operation-config-sync-connect",
+  "method": "operation.plan",
+  "params": {
+    "command": "config",
+    "arguments": [
+      "sync",
+      "connect",
+      "https://example.invalid/settings.git"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

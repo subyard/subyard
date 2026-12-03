@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "operation-execute",
+  "operationId": "selection-1",
+  "result": {
+    "plan": {
+      "operationId": "selection-1",
+      "command": "config",
+      "effect": "mutate",
+      "confirmation": "prompt-default-yes",
+      "target": "local-owner",
+      "steps": [
+        {
+          "id": "config.write",
+          "target": "default/ENVIRONMENT_PROFILES",
+          "observed": "sample",
+          "desired": "sample resource-only",
+          "decision": "apply",
+          "preconditions": [
+            "selection still matches reviewed value"
+          ],
+          "verify": "owner configuration equals desired value",
+          "consequence": "save yard profile selection"
+        }
+      ],
+      "confirmed": true,
+      "createdAt": "2026-01-01T00:00:00Z"
+    },
+    "result": {
+      "schema": 1,
+      "operationId": "selection-1",
+      "status": "ok"
+    }
+  }
+}

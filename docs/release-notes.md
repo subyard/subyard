@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.34.0
+
 ### Yard provisioning
 
 - New yards leave `yq` installation up to you. Existing yards keep their installed copy.

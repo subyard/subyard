@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-provision",
+  "operationId": "operation-provision",
+  "method": "operation.plan",
+  "params": {
+    "command": "provision",
+    "arguments": [
+      "sample"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

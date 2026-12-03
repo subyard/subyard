@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-start",
+  "operationId": "operation-start",
+  "method": "operation.plan",
+  "params": {
+    "command": "start",
+    "arguments": [],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

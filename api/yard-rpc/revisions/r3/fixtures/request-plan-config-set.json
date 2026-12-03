@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "type": "request",
+  "id": "plan-config-set",
+  "operationId": "operation-config-set",
+  "method": "operation.plan",
+  "params": {
+    "command": "config",
+    "arguments": [
+      "set",
+      "ENVIRONMENT_PROFILES",
+      "sample resource-only",
+      "--scope",
+      "yard",
+      "--local"
+    ],
+    "exact": true,
+    "stepSchema": 1
+  }
+}

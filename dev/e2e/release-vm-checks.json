@@ -22,6 +22,8 @@
      "command": ["bash", "dev/e2e/published-upgrade.sh", "0.32.0", "all"]},
     {"id": "published-upgrade/0.33.0", "tier": "vm", "needs": [], "lease": {}, "timeout_seconds": 3600,
      "command": ["bash", "dev/e2e/published-upgrade.sh", "0.33.0", "all"]},
+    {"id": "published-upgrade/0.34.0", "tier": "vm", "needs": [], "lease": {}, "timeout_seconds": 3600,
+     "command": ["bash", "dev/e2e/published-upgrade.sh", "0.34.0", "all"]},
     {"id": "integration-selection/container", "tier": "vm", "needs": [], "lease": {}, "timeout_seconds": 3000,
      "command": ["bash", "dev/e2e/integration-selection.sh", "container"]},
     {"id": "integration-selection/default", "tier": "vm", "needs": [], "lease": {}, "timeout_seconds": 1200,
