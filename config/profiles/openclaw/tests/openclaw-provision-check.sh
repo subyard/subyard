@@ -182,8 +182,30 @@ SUBYARD_OPENCLAW_DOCS=/etc/subyard/openclaw-l1.md
 ENVIRONMENT
 cp "$ROOT/config/profiles/openclaw/openclaw-l1.md" "$test_root/etc/subyard/openclaw-l1.md"
 
+# Isolate readiness from tools and packages on the host running the test.
+mkdir "$tmp/check-bin"
+for tool in bash cat cmp cut dirname getent grep id stat; do
+  ln -s "$(command -v "$tool")" "$tmp/check-bin/$tool"
+done
+cat > "$tmp/check-bin/dpkg-query" <<'DPKG'
+#!/bin/bash
+[ "$#" -eq 3 ] && [ "$1" = -W ] && [ "$2" = '-f=${db:Status-Status}' ] || exit 99
+case "$3" in
+  python3-venv|docker-ce-rootless-extras) ;;
+  *) exit 99 ;;
+esac
+[ "$3" != "${MISSING_OPENCLAW_PACKAGE:-}" ] || exit 1
+printf installed
+DPKG
+cat > "$tmp/check-bin/python3" <<'PYTHON'
+#!/bin/bash
+[ "$*" = '-m ensurepip --version' ] || exit 99
+[ "${MISSING_OPENCLAW_ENSUREPIP:-0}" = 0 ]
+PYTHON
+chmod 0755 "$tmp/check-bin/"{dpkg-query,python3}
+
 common_env=(
-  PATH="$test_root/usr/local/bin:$PATH"
+  PATH="$test_root/usr/local/bin:$tmp/check-bin"
   OPENCLAW_TEST_ROOT="$test_root"
   OPENCLAW_DEV_HOME="$dev_home"
   OPENCLAW_TEST_ALLOW_NON_ROOT=1
@@ -191,12 +213,39 @@ common_env=(
   PIP_CACHE_DIR=/srv/cache/pip
   npm_config_cache=/srv/cache/npm
   npm_config_store_dir=/srv/cache/pnpm
+  OPTIONAL_FEATURES=
 )
 
 before="$(find "$tmp" -type f -exec sha256sum {} + | sort | sha256sum)"
 env "${common_env[@]}" bash "$HOOK" --check >/dev/null
 after="$(find "$tmp" -type f -exec sha256sum {} + | sort | sha256sum)"
 [ "$before" = "$after" ] || { printf 'FAIL: OpenClaw check mutated state\n' >&2; exit 1; }
+
+expect_dependency_drift() {
+  local status=0
+  env "${common_env[@]}" "$@" bash "$HOOK" --check >/dev/null || status=$?
+  [ "$status" -eq 10 ] || { printf 'FAIL: %s readiness status=%s, want 10\n' "$*" "$status" >&2; exit 1; }
+}
+
+# Keep /opt/venv intact so these checks isolate the ability to build another venv.
+expect_dependency_drift MISSING_OPENCLAW_PACKAGE=python3-venv
+expect_dependency_drift MISSING_OPENCLAW_ENSUREPIP=1
+
+sandbox_tools=(dockerd-rootless-setuptool.sh fuse-overlayfs slirp4netns bwrap newuidmap newgidmap)
+expect_dependency_drift OPTIONAL_FEATURES=sandbox_tests
+for tool in "${sandbox_tools[@]}"; do
+  printf '#!/bin/sh\nexit 0\n' > "$tmp/check-bin/$tool"
+  chmod 0755 "$tmp/check-bin/$tool"
+done
+env "${common_env[@]}" OPTIONAL_FEATURES=sandbox_tests bash "$HOOK" --check >/dev/null
+env "${common_env[@]}" MISSING_OPENCLAW_PACKAGE=docker-ce-rootless-extras bash "$HOOK" --check >/dev/null
+expect_dependency_drift OPTIONAL_FEATURES=sandbox_tests MISSING_OPENCLAW_PACKAGE=docker-ce-rootless-extras
+for tool in "${sandbox_tools[@]}"; do
+  mv "$tmp/check-bin/$tool" "$tmp/saved-tool"
+  env "${common_env[@]}" bash "$HOOK" --check >/dev/null
+  expect_dependency_drift OPTIONAL_FEATURES=sandbox_tests "MISSING_SANDBOX_TOOL=$tool"
+  mv "$tmp/saved-tool" "$tmp/check-bin/$tool"
+done
 
 # Captured non-default roots must converge with both the hook default and pip.conf.
 custom_pip="$tmp/custom pip cache"

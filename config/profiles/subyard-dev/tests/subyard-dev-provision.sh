@@ -231,6 +231,18 @@ rust_before="$(wc -l < "$SUBYARD_DEV_RUSTUP_LOG")"
 env "${common_env[@]}" SUBYARD_DEV_TEST_MISSING_TARGET=1 bash "$HOOK" >/dev/null
 env "${common_env[@]}" SUBYARD_DEV_TEST_MISSING_TARGET=1 bash "$HOOK" --check >/dev/null \
   || fail "ordinary Go readiness unexpectedly required Rust"
+# Use a closed PATH so a host copy of pipx cannot mask the missing fixture executable.
+mkdir "$tmp/check-bin"
+for tool in bash cat cmp cut dirname env getent grep id mktemp python3 rm stat; do
+  ln -s "$(command -v "$tool")" "$tmp/check-bin/$tool"
+done
+check_path="$tmp/fake-bin:$tmp/check-bin"
+env "${common_env[@]}" PATH="$check_path" bash "$HOOK" --check >/dev/null
+mv "$tmp/fake-bin/pipx" "$tmp/saved-pipx"
+status=0
+env "${common_env[@]}" PATH="$check_path" bash "$HOOK" --check >/dev/null || status=$?
+[ "$status" -eq 10 ] || fail "missing pipx returned $status, want 10"
+mv "$tmp/saved-pipx" "$tmp/fake-bin/pipx"
 [ "$(wc -l < "$SUBYARD_DEV_RUSTUP_LOG")" -eq "$rust_before" ] || fail "ordinary Go provision installed Rust"
 [ ! -e "$tmp/home/.cargo" ] && [ ! -e "$tmp/home/.rustup" ] || fail "ordinary Go provision created Rust homes"
 mv "$tmp/saved-cargo" "$tmp/home/.cargo"

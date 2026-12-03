@@ -204,6 +204,9 @@ repair_cache_lock() {
 if [ "$check_only" -eq 1 ]; then
   root_prefix="${OPENCLAW_TEST_ROOT:-}"
   rooted() { printf '%s%s' "$root_prefix" "$1"; }
+  package_installed() {
+    [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]
+  }
   changed=0
   node="$(rooted /usr/local/bin/node)"
   corepack="$(rooted /usr/local/bin/corepack)"
@@ -222,6 +225,8 @@ if [ "$check_only" -eq 1 ]; then
     [ -x "$wrapper" ] && [ ! -L "$wrapper" ] \
       && cmp -s <(render_npm_wrapper "/usr/local/lib/node_modules/npm/bin/$entry-cli.js") "$wrapper" || changed=1
   done
+  package_installed python3-venv || changed=1
+  python3 -m ensurepip --version >/dev/null 2>&1 || changed=1
   [ -x "$python" ] && [ -x "$pip" ] || changed=1
   site_dir="$("$python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))' 2>/dev/null)" || { site_dir=; changed=1; }
   [ -f "$site_dir/subyard_cache.py" ] && [ ! -L "$site_dir/subyard_cache.py" ] \
@@ -271,6 +276,7 @@ if [ "$check_only" -eq 1 ]; then
   esac
   case " ${OPTIONAL_FEATURES:-} " in
     *" sandbox_tests "*)
+      package_installed docker-ce-rootless-extras || changed=1
       for tool in dockerd-rootless-setuptool.sh fuse-overlayfs slirp4netns bwrap newuidmap newgidmap; do
         command -v "$tool" >/dev/null 2>&1 || changed=1
       done
