@@ -1,6 +1,6 @@
 {
-  "agentSourcesDigest": "7ac3f41f97f8be1a8222f7676d957c38419621ceb7a0a8989a19919783b4b52f",
-  "bundleSHA256": "0b9e8801d6cda3b08b548b51b2f837074fb35ee0813ad6f2997d665fedaa63a6",
+  "agentSourcesDigest": "461646c84ab0cd67bbbdd9e3f8e77b5cbb2acd2491ea8234700d925781101f27",
+  "bundleSHA256": "0e1889456b8ca3770ed8c8980715495722dd15497e1f6c89b7c61faf693205b1",
   "predecessorRegistryDigest": "aa4007773efe0e9862479442a5cb2eb4f6f528f86b9047502167d03568f1768b",
   "profiles": {
     "git-fetch-runtime": {
@@ -37,5 +37,5 @@
   "registryFeatures": [
     "retired-prefix-dependencies"
   ],
-  "version": "0.33.0"
+  "version": "0.34.0"
 }

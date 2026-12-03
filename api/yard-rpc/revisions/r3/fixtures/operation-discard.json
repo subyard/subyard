@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "type": "response",
+  "id": "operation-discard",
+  "operationId": "selection-2",
+  "result": {
+    "operationId": "selection-2",
+    "discarded": true
+  }
+}

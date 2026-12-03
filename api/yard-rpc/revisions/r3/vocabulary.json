@@ -1,0 +1,566 @@
+{
+  "revision": 3,
+  "rpcVersion": 1,
+  "capabilities": {
+    "snapshot": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "ordered-events": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "cancellation": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    },
+    "deadlines": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    },
+    "commands": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "context": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "projects": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "yard-status": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "yard-status-profile-dashboards-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "credential-metadata": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "credential-status": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "operation-plan": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    },
+    "operation-execute": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    },
+    "resync": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "owner-inventory-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "release-readiness-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "profile-list-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "settings-list-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "host-sync-status-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "session-prepare-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "yard-bootstrap-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "credential-prepare-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace"
+      ],
+      "deprecated": null
+    },
+    "operation-exact-plan-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    },
+    "operation-steps-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    },
+    "owner-services-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    },
+    "rpc-v1": {
+      "since": 3,
+      "stability": "stable",
+      "sessions": [
+        "workspace",
+        "owner-services"
+      ],
+      "deprecated": null
+    }
+  },
+  "methods": {
+    "rpc.negotiate": {
+      "capability": "rpc-v1"
+    },
+    "command.list": {
+      "capability": "commands"
+    },
+    "context.get": {
+      "capability": "context"
+    },
+    "operation.route": {
+      "capability": "commands"
+    },
+    "operation.plan": {
+      "capability": "operation-plan"
+    },
+    "operation.execute": {
+      "capability": "operation-execute"
+    },
+    "operation.discard": {
+      "capability": "operation-plan"
+    },
+    "project.copy.finalize": {
+      "capability": "projects"
+    },
+    "project.copy.abort": {
+      "capability": "projects"
+    },
+    "keys.prepare": {
+      "capability": "credential-prepare-v1"
+    },
+    "integration.status": {
+      "capability": "context"
+    },
+    "project.list": {
+      "capability": "projects"
+    },
+    "owner.inventory": {
+      "capability": "owner-inventory-v1"
+    },
+    "release.readiness": {
+      "capability": "release-readiness-v1"
+    },
+    "yard.status": {
+      "capability": "yard-status"
+    },
+    "yard.status.profile-dashboards": {
+      "capability": "yard-status-profile-dashboards-v1"
+    },
+    "credential.list": {
+      "capability": "credential-metadata"
+    },
+    "credential.status": {
+      "capability": "credential-status"
+    },
+    "incus.events": {
+      "capability": "ordered-events"
+    },
+    "system.snapshot": {
+      "capability": "snapshot"
+    },
+    "system.resync": {
+      "capability": "resync"
+    },
+    "system.ping": {
+      "capability": "ordered-events"
+    },
+    "profile.list": {
+      "capability": "profile-list-v1"
+    },
+    "settings.list": {
+      "capability": "settings-list-v1"
+    },
+    "host.sync.status": {
+      "capability": "host-sync-status-v1"
+    },
+    "session.prepare": {
+      "capability": "session-prepare-v1"
+    }
+  },
+  "errorCodes": {
+    "action_policy_invalid": {
+      "since": 3
+    },
+    "activation-ambiguous": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "adapter_failed": {
+      "since": 3
+    },
+    "cancelled": {
+      "since": 3
+    },
+    "capability_missing": {
+      "since": 3
+    },
+    "cleanup_recovery_failed": {
+      "since": 3
+    },
+    "command_not_found": {
+      "since": 3
+    },
+    "command_not_mutating": {
+      "since": 3
+    },
+    "confirmation-required": {
+      "since": 3,
+      "group": "release-gate",
+      "ident": "ConfirmationRequiredGate"
+    },
+    "confirmation_failed": {
+      "since": 3
+    },
+    "confirmation_required": {
+      "since": 3
+    },
+    "deadline_exceeded": {
+      "since": 3
+    },
+    "dependency-unavailable": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "duplicate_operation": {
+      "since": 3
+    },
+    "duplicate_plan": {
+      "since": 3
+    },
+    "exact_plan_required": {
+      "since": 3
+    },
+    "host_sync_status_failed": {
+      "since": 3,
+      "group": "owner-query"
+    },
+    "identity_recovery_failed": {
+      "since": 3
+    },
+    "incompatible_version": {
+      "since": 3
+    },
+    "incus_disconnected": {
+      "since": 3
+    },
+    "interactive_or_payload_command": {
+      "since": 3
+    },
+    "internal": {
+      "since": 3
+    },
+    "invalid_params": {
+      "since": 3,
+      "group": "owner-query"
+    },
+    "invalid_request": {
+      "since": 3
+    },
+    "journal-invalid": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "method_not_found": {
+      "since": 3
+    },
+    "migration-stale": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "mutation_gate_failed": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "negotiation_required": {
+      "since": 3
+    },
+    "operation-declined": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "operation_capacity": {
+      "since": 3
+    },
+    "operation_failed": {
+      "since": 3
+    },
+    "operation_not_found": {
+      "since": 3
+    },
+    "operation_steps_unsupported": {
+      "since": 3
+    },
+    "owner_configuration_invalid": {
+      "since": 3
+    },
+    "owner_context_changed": {
+      "since": 3
+    },
+    "owner_inventory_failed": {
+      "since": 3
+    },
+    "plan-stale": {
+      "since": 3,
+      "group": "release-gate",
+      "ident": "PlanStaleGate"
+    },
+    "plan_binding_invalid": {
+      "since": 3
+    },
+    "plan_cleanup_failed": {
+      "since": 3
+    },
+    "plan_failed": {
+      "since": 3
+    },
+    "plan_not_found": {
+      "since": 3
+    },
+    "plan_stale": {
+      "since": 3
+    },
+    "precondition-blocked": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "profile_catalog_invalid": {
+      "since": 3,
+      "group": "owner-query"
+    },
+    "project_copy_failed": {
+      "since": 3
+    },
+    "query_too_large": {
+      "since": 3
+    },
+    "recovery-ambiguous": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "recovery-pending": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "registry-invalid": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "remote_owner_required": {
+      "since": 3
+    },
+    "resource-conflict": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "rollback-expired": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "rollback-incompatible": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "route_denied": {
+      "since": 3
+    },
+    "secret_forbidden": {
+      "since": 3
+    },
+    "session_host_key_unavailable": {
+      "since": 3,
+      "group": "owner-query"
+    },
+    "session_project_forbidden": {
+      "since": 3,
+      "group": "owner-query"
+    },
+    "session_project_unavailable": {
+      "since": 3,
+      "group": "owner-query"
+    },
+    "session_ssh_unavailable": {
+      "since": 3,
+      "group": "owner-query"
+    },
+    "session_tool_unavailable": {
+      "since": 3,
+      "group": "owner-query"
+    },
+    "session_yard_unavailable": {
+      "since": 3,
+      "group": "owner-query"
+    },
+    "state_commit_failed": {
+      "since": 3
+    },
+    "too_many_plans": {
+      "since": 3
+    },
+    "transition-required": {
+      "since": 3,
+      "group": "release-gate",
+      "ident": "TransitionRequiredGate"
+    },
+    "transition_required": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "unsupported-epoch": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "unsupported-kind": {
+      "since": 3,
+      "group": "release-gate"
+    },
+    "verification-failed": {
+      "since": 3,
+      "group": "release-gate"
+    }
+  },
+  "events": {
+    "snapshot.ready": {
+      "since": 3
+    },
+    "operation.started": {
+      "since": 3
+    },
+    "operation.finished": {
+      "since": 3
+    },
+    "incus.lifecycle": {
+      "since": 3
+    },
+    "incus.operation": {
+      "since": 3
+    },
+    "incus.logging": {
+      "since": 3
+    },
+    "incus.network-acl": {
+      "since": 3
+    }
+  }
+}

@@ -458,7 +458,7 @@ verify_offline_activation_repair() {
 # longer copies them and removes the unchanged copy it inherits.
 INSTRUCTION_COPY=/home/dev/.codex/AGENTS.md
 # After update the default yard selects the default-selected user-dotfiles profile: an update
-# from 0.32.0 or older adds it, and a 0.33.0 baseline already selects it. Its shipped install.sh
+# from 0.32.0 or older adds it, and baselines from 0.33.0 onward already select it. Its install.sh
 # links the instruction paths that the instruction-copy checks and every rollback to 0.32.0 and
 # older refuse, so the lane disables the profile as the rollback recovery says; its uninstall.sh
 # removes the links. No instruction path is left behind.
