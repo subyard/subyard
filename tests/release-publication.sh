@@ -3674,13 +3674,27 @@ class HostedChecks(unittest.TestCase):
         self.run.update(status="completed", conclusion="success")
         self.assertFalse(m.chain_alive(self.github, *m.discover_chain(self.github, "hosted-request")))
 
-    def test_retry_hosted_leaves_failed_nested_copies_to_the_local_fallback(self):
+    def test_retry_hosted_reruns_failed_nested_copies_with_ordinary_jobs(self):
         self.nested_chain(0)
+        self.state["checks"] = ["profile:other", "profile:sample"]
+        m.write_json(self.directory / "ci-hosted.json", self.state)
+        _, receipt = m.a.load_bound(self.output)
+        receipt["checks"]["profile:other"] = {"status": "pending"}
+        m.a.save(self.output, receipt)
         self.run.update(conclusion="failure")
         self.attempt_jobs[1][0] = self.copy_job(4561, 1, conclusion="failure")
+        self.attempt_jobs[1].append({**self.job, "id": 4570, "name": "profile:other", "conclusion": "failure"})
         self.assertEqual(m.retry_hosted(self.github, self.directory, self.identity),
-                         (False, "refused: nested check copies failed (profile:sample); they fall back to local runs, use retry CHECK"))
-        self.assertEqual(self.reruns, [])
+                         (True, "CI-HOSTED-RETRY run=456 attempt=2 checks=profile:other,profile:sample; nested copies "
+                          "profile:sample rerun on any CPU, a result counts only from Intel, otherwise they fall back to local runs"))
+        self.assertEqual(self.reruns, [1])
+        # Only a failed nested copy still reruns, with the same note.
+        receipt["checks"]["profile:other"] = {"status": "failed"}
+        m.a.save(self.output, receipt)
+        self.run.update(status="completed", conclusion="failure")
+        self.attempt_jobs[2] = copy.deepcopy(self.attempt_jobs[1])
+        self.assertTrue(m.retry_hosted(self.github, self.directory, self.identity)[1].startswith(
+            "CI-HOSTED-RETRY run=456 attempt=3 checks=profile:sample; nested copies profile:sample"))
 
 unittest.main()
 PY

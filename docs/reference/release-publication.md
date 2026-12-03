@@ -101,9 +101,10 @@ is still open locally, and prints
 GitHub keeps the only state: while the run is in progress the command prints `CI-HOSTED attempt=N running`,
 so repeating it after a lost response is safe. When the outcome of its rerun request stays unknown inside a
 running `accept`, that `accept` keeps open hosted checks pending; repeat `retry-hosted` after it exits. It refuses when the run passed, when no failed job's check
-is still open (use `retry CHECK`), when a nested check copy failed (GitHub would rerun it on any CPU
-and a rerun never reschedules, so such checks fall back to local runs), and once a running `accept`
-has started its local fallback. Evidence
+is still open (use `retry CHECK`), and once a running `accept` has started its local fallback. A failed
+nested check copy reruns with the rest on any runner CPU and the message says so: a rerun never
+reschedules, so its result counts only from Intel once the new attempt completed, and otherwise the
+check falls back to a local run. Evidence
 artifacts are named `ci-hosted-JOB_INDEX-ATTEMPT`, and `ci-hosted-copyCOPY-JOB_INDEX-ATTEMPT` for nested
 copies (older `ci-hosted-JOB_INDEX` names still count); a job GitHub carries into a rerun keeps the evidence
 of the attempt that ran it. A later attempt's PASS does not count for a check already run locally.

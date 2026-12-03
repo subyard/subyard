@@ -1902,21 +1902,22 @@ def retry_hosted(github, directory, identity):
     checks = json.loads((directory / "acceptance/receipt.json").read_text())["checks"]
     jobs = [job for job in github.pages(f"actions/runs/{run['id']}/attempts/{attempt}/jobs", "jobs")
             if job.get("conclusion") in ("failure", "cancelled", "timed_out")]
-    # GitHub would rerun a failed nested copy on any runner CPU, and a rerun attempt never
-    # reschedules: such checks fall back to local runs instead.
-    copies = sorted({hosted_job_check(job)[0] for job in jobs if hosted_job_check(job)[1] is not None})
-    if copies:
-        return False, ("refused: nested check copies failed (" + ",".join(copies) + "); they fall back to "
-                       "local runs, use retry CHECK")
+    # GitHub reruns a failed nested copy on any runner CPU and a rerun attempt never reschedules:
+    # its result counts only from Intel once the new attempt completed, otherwise it falls back locally.
+    copies = sorted({name for name, copy_number in map(hosted_job_check, jobs) if copy_number is not None
+                     and name in state.get("nested", ()) and name in checks and a.transfer_target_open(name, checks[name])})
     failed = sorted(job["name"] for job in jobs if job.get("name") in state["checks"]
                     and job["name"] in checks and a.transfer_target_open(job["name"], checks[job["name"]]))
+    note = ("; nested copies " + ",".join(copies) + " rerun on any CPU, a result counts only from Intel, "
+            "otherwise they fall back to local runs") if copies else ""
+    failed = sorted([*failed, *copies])
     if not failed:
         return False, "refused: no failed hosted job of a check still open here; use retry CHECK"
     github.api(f"actions/runs/{run['id']}/rerun-failed-jobs", "POST")
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if github.api(f"actions/runs/{run['id']}")["run_attempt"] > attempt:
-            return True, f"CI-HOSTED-RETRY run={run['id']} attempt={attempt + 1} checks={','.join(failed)}"
+            return True, f"CI-HOSTED-RETRY run={run['id']} attempt={attempt + 1} checks={','.join(failed)}{note}"
         time.sleep(2)
     raise ValueError("rerun outcome unknown; repeat retry-hosted to discover the new attempt")
 
