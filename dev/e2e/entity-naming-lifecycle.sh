@@ -818,12 +818,25 @@ grep -Fq 'a yard rename adoption is pending' "$LOCAL/legacy-rollback-refused.out
 chmod 0700 "$LEGACY/config/yards/la"
 legacy_yard host list >"$LOCAL/legacy-host-list.out" 2>&1 \
   || { cat "$LOCAL/legacy-host-list.out" >&2; fail 'host list did not finish the pending adoption'; }
+# Keep what the adoption left in the lane log before any check or cleanup.
+{
+  printf 'evidence: adopted alias config.env:\n'
+  sed 's/^/  /' "$LEGACY/config/yards/la/config.env" || true
+  printf 'evidence: controller routing after the adoption:\n'
+  (cd "$LEGACY/data/owner-inventory/routing/$HOST_ID" && find . -mindepth 1 -maxdepth 3 | LC_ALL=C sort | sed 's/^/  /') || true
+} >&2
 [ ! -e "$LEGACY/data/owner-inventory/yard-rename-adoption.json" ] \
-  && [ "$(cat "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-b/projects/rename-routed")" = routed ] \
-  && [ ! -e "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-a" ] \
-  && grep -Fxq 'OWNER_YARD_NAME=live-b' "$LEGACY/config/yards/la/config.env" \
-  && grep -Fxq 'SSH_HOST=legacy-live' "$LEGACY/config/yards/la/config.env" \
-  || fail 'the updated controller did not adopt the routed project and alias'
+  || fail 'the finished adoption left its journal'
+[ "$(cat "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-b/projects/rename-routed" 2>/dev/null)" = routed ] \
+  || fail 'the adoption did not move the routed project to live-b'
+[ ! -e "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-a" ] \
+  || fail 'the adoption left routing state under live-a'
+# The adoption rewrites only OWNER_YARD_NAME, through the persistent
+# assignment editor, which quotes the value; untouched lines stay as written.
+grep -Fxq "OWNER_YARD_NAME='live-b'" "$LEGACY/config/yards/la/config.env" \
+  || fail 'the adoption did not point the alias at live-b'
+grep -Fxq 'SSH_HOST=legacy-live' "$LEGACY/config/yards/la/config.env" \
+  || fail 'the adoption changed another alias setting'
 legacy_yard update --rollback --yes >"$LOCAL/legacy-rollback.out" 2>&1 \
   || { tail -n 60 "$LOCAL/legacy-rollback.out" >&2; fail 'rollback to 0.34.0 failed after the adoption finished'; }
 [ "$(legacy_yard version)" = "yard $legacy_version" ] || fail 'rollback did not activate 0.34.0'
