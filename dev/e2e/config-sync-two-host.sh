@@ -318,12 +318,17 @@ acceptance_fail_closed() {
   acceptance_status images:debian/13
 }
 
+# The yard's Git-managed DEV_UID and its host-local SSH port follow every rename.
 rename_effective_port() { # yard
+  "$yard" -Y "$1" config show DEV_UID >"$root/rename-show.out" 2>&1 \
+    && grep -Fq 'effective: 2234' "$root/rename-show.out" \
+    || { cat "$root/rename-show.out" >&2; fail "yard $1 lost its source-managed settings"; }
   "$yard" -Y "$1" config show SSH_PORT >"$root/rename-show.out" 2>&1 \
-    && grep -Fq 'effective: 3330' "$root/rename-show.out" || fail "yard $1 lost its source-managed settings"
+    && grep -Fq 'effective: 3330' "$root/rename-show.out" \
+    || { cat "$root/rename-show.out" >&2; fail "yard $1 lost its host-local SSH port"; }
 }
 
-# A yard registered only by this host's Git subtree is renamed with one source commit; a
+# A yard with Git-managed settings in this host's subtree is renamed with one source commit; a
 # rename whose source moves on after its commit point leaves the source alone, and config sync
 # refuses until the operator commits the subtree move.
 acceptance_rename() {
@@ -332,8 +337,13 @@ acceptance_rename() {
   . "$ROOT/dev/e2e/lib-yard-rename.sh"
   yard_rename_cut_shim "$cut"
   install -d -m 0700 "$subtree/cs-old"
-  printf 'SSH_PORT=3330\n' >"$subtree/cs-old/config.env"
+  printf 'DEV_UID=2234\n' >"$subtree/cs-old/config.env"
   chmod 0600 "$subtree/cs-old/config.env"
+  # SSH_PORT is host-local: config sync strips it from Git settings, so the
+  # yard's registration on this host owns its port beside the default yard's.
+  install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/cs-old"
+  printf 'SSH_PORT=3330\n' >"$SUBYARD_CONFIG_HOME/yards/cs-old/config.env"
+  chmod 0600 "$SUBYARD_CONFIG_HOME/yards/cs-old/config.env"
   git -C "$checkout" add "hosts/$name/yards/cs-old"
   git -C "$checkout" commit -q -m 'Add a source-managed yard'
   "$yard" config sync push --apply --yes >/dev/null
