@@ -172,3 +172,33 @@ func TestServiceInspectRenameCollectsEveryRefusal(t *testing.T) {
 		t.Fatalf("an unlinked yard needs the network step: %v %v", found, err)
 	}
 }
+
+// An apply that rewrote the ACL under the new name but stopped before its
+// policy write leaves a resolved label: starts stay converged, and reconcile
+// forgets it with a policy write alone.
+func TestReconcileForgetsAFormerACLLabelTheACLNoLongerCarries(t *testing.T) {
+	h, s := renameIsolated(t)
+	ctx := context.Background()
+	renameRegistration(h, "b", "r")
+	if err := s.RenameYard(ctx, "b", "r"); err != nil {
+		t.Fatal(err)
+	}
+	h.snapshot.Yards[1].ACL.Config["user.subyard.yard"] = "r"
+	if plan, err := s.Prepare(ctx, fixtureYards(h), Change{}); err != nil || plan.Changed {
+		t.Fatalf("start check with a resolved label: changed=%v err=%v", plan.Changed, err)
+	}
+	plan, err := s.Prepare(ctx, fixtureYards(h), Change{RewriteFormerACLLabels: true})
+	if err != nil || !plan.Changed || plan.Physical {
+		t.Fatalf("reconcile plan: changed=%v physical=%v err=%v", plan.Changed, plan.Physical, err)
+	}
+	h.events = nil
+	if err := s.Apply(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if binding, _ := h.stored.Policy.binding("r"); binding.ACLLabel != "" || strings.Contains(strings.Join(h.events, ","), "stop") {
+		t.Fatalf("binding %+v, events %v", binding, h.events)
+	}
+	if plan, err := s.Prepare(ctx, fixtureYards(h), Change{RewriteFormerACLLabels: true}); err != nil || plan.Changed {
+		t.Fatalf("second reconcile changed=%v err=%v", plan.Changed, err)
+	}
+}

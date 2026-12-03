@@ -65,6 +65,9 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	if err != nil {
 		return Plan{}, err
 	}
+	// resolved names the bindings whose recorded former ACL label the ACL no
+	// longer carries, as after an apply stopped before its policy write.
+	var resolved []string
 	var captured Snapshot
 	capturedBytes, err := json.Marshal(snapshot)
 	if err != nil {
@@ -141,6 +144,9 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 				continue
 			}
 			removing := slices.Contains(p.Removing, y.Name)
+			if b.ACLLabel != "" && (!y.ACL.Exists || y.ACL.Config["user.subyard.yard"] == y.Name) {
+				resolved = append(resolved, y.Name)
+			}
 			if err = validateACLOwner(y, b.ACLLabel); err != nil {
 				return Plan{}, err
 			}
@@ -199,6 +205,17 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 		return Plan{}, err
 	}
 	plan.Changed = plan.Physical || string(content) != string(encoded) || p.AppliedRevision != p.Revision || p.AppliedIsolation != p.Isolation || len(p.PendingStart) > 0 || len(p.Removing) > 0
+	// A resolved former label is forgotten by the next policy write, and
+	// reconcile writes the policy for it alone; nothing else depends on it.
+	if len(resolved) != 0 && (plan.Changed || change.RewriteFormerACLLabels) {
+		plan.Policy.Bindings = slices.Clone(plan.Policy.Bindings)
+		for index := range plan.Policy.Bindings {
+			if slices.Contains(resolved, plan.Policy.Bindings[index].Yard.Name) {
+				plan.Policy.Bindings[index].ACLLabel = ""
+			}
+		}
+		plan.Changed = true
+	}
 	if plan.Changed {
 		plan.Policy.Revision++
 		if plan.Policy.Revision == 0 {
