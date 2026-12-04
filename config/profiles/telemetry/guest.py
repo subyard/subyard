@@ -502,11 +502,12 @@ class Runtime:
         """Whether an active unit's main process runs, or is being started, unprivileged.
 
         systemctl start returns once a simple unit forked, before systemd's executor
-        applied User= and exec'd setpriv, and before setpriv set no_new_privs. A main
-        process still in that start path of the unit loaded exactly as ours gets the
-        developer account and no_new_privs from those loaded properties before its
-        target runs. Any other process, including one that predates the loaded
-        definition, is judged by the kernel.
+        applied User= (and no_new_privs with NoNewPrivileges=yes) and exec'd setpriv;
+        under the LXC NoNewPrivileges=no drop-in, setpriv itself sets no_new_privs just
+        before its exec. A main process still in that start path of the unit loaded
+        exactly as ours gets the developer account and no_new_privs from those loaded
+        properties before its target runs. Any other process, including one that
+        predates the loaded definition, is judged by the kernel.
         """
         if self.running_no_new_privs(fields):
             return True
@@ -517,6 +518,8 @@ class Runtime:
             executable = os.readlink(f'/proc/{int(fields.get("MainPID", "0"))}/exe')
         except (OSError, ValueError):
             return False
+        # An upgraded systemd leaves its running executable unlinked until re-exec.
+        executable = executable.removesuffix(' (deleted)')
         return Path(executable).name in STARTING_EXECUTABLES or executable == starts[unit].split()[0]
 
     def unit_states(self, rollback=False):

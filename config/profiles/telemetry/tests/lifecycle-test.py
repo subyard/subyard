@@ -1736,7 +1736,8 @@ print('\\n'.join(key+'='+value for key,value in fields.items()))
         fields = dict(ActiveState='active', MainPID=str(os.getpid()), NeedDaemonReload='no')
         check = lambda: guest.Runtime.unprivileged(runtime, guest.MANAGER, fields)
         self.assertFalse(check(), 'an exec\'d process is judged by the kernel')
-        for executable in ('/usr/lib/systemd/systemd-executor', '/usr/lib/systemd/systemd', '/usr/bin/setpriv'):
+        for executable in ('/usr/lib/systemd/systemd-executor', '/usr/lib/systemd/systemd-executor (deleted)',
+                           '/usr/lib/systemd/systemd (deleted)', '/usr/bin/setpriv'):
             with self.subTest(executable=executable), patch.object(guest.os, 'readlink', return_value=executable):
                 self.assertTrue(check())
                 runtime.loaded = False

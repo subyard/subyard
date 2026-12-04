@@ -50,13 +50,23 @@ teardown_session_guard() {
 }
 
 # Removes every profile owner service. A removed owner has nothing to resume, so
-# when this or a later teardown step fails, only paused owners still installed resume.
+# each one leaves the resume list as soon as its removal is reported: when this or
+# a later teardown step fails or is interrupted, only paused owners still installed resume.
 teardown_remove_profiles() {
-  local removed rc=0 name remaining=""
-  removed="$("$SCRIPT_DIR/profile-services.sh" --remove)" || rc=$?
+  local line rc=1
+  while IFS= read -r line; do
+    case "$line" in
+      --exit=*) rc="${line#--exit=}" ;;
+      *) teardown_forget_profile "$line" ;;
+    esac
+  done < <(status=0; "$SCRIPT_DIR/profile-services.sh" --remove || status=$?; printf -- '--exit=%s\n' "$status")
+  return "$rc"
+}
+
+teardown_forget_profile() {
+  local name remaining=""
   for name in ${TEARDOWN_SESSION_PROFILES:-}; do
-    grep -Fxq -- "$name" <<<"$removed" || remaining="${remaining:+$remaining }$name"
+    [ "$name" = "$1" ] || remaining="${remaining:+$remaining }$name"
   done
   TEARDOWN_SESSION_PROFILES="$remaining"
-  return "$rc"
 }
