@@ -10,6 +10,13 @@
   `/opt/subyard/codex/releases` stay after rollback to 0.34.0. Run `yard init` in each affected
   yard to reconcile retained packages before restarting Codex sessions.
 
+### Yard identity
+
+- Each local yard gets a stable ID in `yards/<name>/identity.json`, and its instance and owned
+  project get the `user.subyard.yard_id` marker. `yard update` adds them to existing yards. `yard init`
+  and `yard remote add` refuse new yard names in the form of a UUID. The previous release ignores
+  the record and the marker after a rollback.
+
 ### Profile services
 
 - When a release update recreates a profile service runtime that has live work at that moment,

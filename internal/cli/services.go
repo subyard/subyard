@@ -461,8 +461,8 @@ func (cli *CLI) serviceRuntime(ctx context.Context, loaded config.Loaded, defini
 	if err != nil {
 		return "", "", err
 	}
-	project := state.ProjectConfig
-	if !state.ProjectFound || !state.InstanceFound || project["user.subyard.installation"] != "1" && project["user.subyard.installation"] != domain.AdoptedInstallation || project["user.subyard.operator_uid"] != strconv.Itoa(os.Getuid()) || project["user.subyard.data_home"] != loaded.Context.Paths.DataHome || project["user.subyard.config_home"] != loaded.Context.Paths.ConfigHome || project["user.subyard.yard_name"] != loaded.Context.YardName || project["user.subyard.instance_name"] != loaded.Context.YardInstanceName || state.Instance.Config["user.subyard.managed"] != "true" || state.Instance.Config["user.subyard.name"] != loaded.Context.YardName {
+	project, id := state.ProjectConfig, localYardID(loaded.Context)
+	if !state.ProjectFound || !state.InstanceFound || project["user.subyard.installation"] != "1" && project["user.subyard.installation"] != domain.AdoptedInstallation || project["user.subyard.operator_uid"] != strconv.Itoa(os.Getuid()) || project["user.subyard.data_home"] != loaded.Context.Paths.DataHome || project["user.subyard.config_home"] != loaded.Context.Paths.ConfigHome || !domain.YardMarkerOwned(project, "user.subyard.yard_name", loaded.Context.YardName, id) || project["user.subyard.instance_name"] != loaded.Context.YardInstanceName || state.Instance.Config["user.subyard.managed"] != "true" || !domain.YardMarkerOwned(state.Instance.Config, "user.subyard.name", loaded.Context.YardName, id) {
 		return "", "", serviceRuntimeUnproven("service runtime ownership is unproven")
 	}
 	uuid := state.Instance.Config["volatile.uuid"]

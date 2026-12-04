@@ -72,6 +72,11 @@ func (runtime Runtime) InspectYardAdoption(ctx context.Context) (ports.Reconcile
 		metadata[adoptedContextKey] = before[adoptedContextKey]
 	}
 	for key, value := range before {
+		if key == domain.YardIDKey && domain.YardIDShape(value) {
+			// The additive stable yard ID marker is no ownership claim.
+			delete(state.ProjectConfig, key)
+			continue
+		}
 		if strings.HasPrefix(key, "user.subyard.") {
 			if !stamped || value != metadata[key] {
 				refusals = append(refusals, runtime.adoptionRefusal("yard adoption refuses partial, foreign or conflicting project ownership"))

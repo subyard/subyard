@@ -61,6 +61,7 @@ func (cli *CLI) credentialRuntimeWithStreams(
 		ToolsDirectory:    loaded.Environment["SUBYARD_KEYS_TOOLS_DIR"],
 		HostBase:          loaded.Context.Paths.HostBase,
 		Context:           loaded.Context.YardName,
+		ContextID:         localYardID(loaded.Context),
 		Dispatcher:        cli.options.DispatcherPath,
 		Environment:       environmentList(cli.env, loaded.Environment),
 		TargetEnvironment: environmentList(cli.baseEnv, nil),

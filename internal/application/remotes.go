@@ -42,6 +42,9 @@ func (service RemoteService) Prepare(ctx context.Context, arguments []string) (p
 		return prepared, err
 	}
 	if action == domain.RemoteAdd {
+		if !exists && domain.YardIDShape(spec.LegacyAlias) {
+			return prepared, errors.New("a new yard name cannot have the form of a stable yard ID (a UUID); choose another name")
+		}
 		if exists {
 			if !record.Remote {
 				return prepared, fmt.Errorf("%q is a LOCAL yard — remote add cannot replace it", spec.LegacyAlias)

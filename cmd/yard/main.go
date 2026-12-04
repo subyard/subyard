@@ -390,7 +390,9 @@ func main() {
 			}
 		}
 
-		bootPolicy := &yardnetwork.Service{Host: client, Lock: networkruntime.HostLock{},
+		// The boot host reads a policy keyed by yard ID through the instance markers.
+		bootHost := yardnetwork.IDKeyedHost{Host: client, IDs: yardnetwork.InstanceYardIDs(ctx, client)}
+		bootPolicy := &yardnetwork.Service{Host: bootHost, Lock: networkruntime.HostLock{},
 			UseApprovedIngress: true, ClearStaleUDP: (hostruntime.ConntrackCleaner{}).Clear}
 		os.Exit(cli.RunBootPower(ctx, os.Args[2:], os.Stdout, os.Stderr,
 			application.BootPowerReconciler{

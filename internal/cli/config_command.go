@@ -1415,7 +1415,7 @@ func (cli *CLI) assessConfigTarget(
 		return configTargetAssessment{}, domain.CollectRefusals(prepareErr, err)
 	}
 	nativeOwner = info.Config["user.subyard.name"]
-	if err := domain.NativeTargetOwnership(target.Loaded.Context, info.Config); err != nil {
+	if err := domain.NativeYardTargetOwnership(target.Loaded.Context, localYardID(target.Loaded.Context), info.Config); err != nil {
 		return configTargetAssessment{NativeOwner: nativeOwner}, domain.CollectRefusals(prepareErr, err)
 	}
 	// Release work leaves a yard whose last init did not finish to that init,

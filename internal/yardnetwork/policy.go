@@ -183,7 +183,7 @@ func (policy Policy) Peers(name string) []string {
 }
 
 func (policy *Policy) normalize() error {
-	if policy.Schema != SchemaVersion {
+	if policy.Schema != SchemaVersion && policy.Schema != SchemaIDKeyed {
 		return fmt.Errorf("unsupported network policy schema %d", policy.Schema)
 	}
 	if policy.AppliedRevision > policy.Revision {

@@ -268,3 +268,12 @@ func TestRemoteActionPlanMapsPreparedVariantsWithoutReclassifyingMetadata(t *tes
 		})
 	}
 }
+
+func TestRemoteAddRefusesNewAliasesOfTheYardIDForm(t *testing.T) {
+	fixture := &remoteControlFixture{}
+	_, err := RemoteService{Control: fixture}.Prepare(context.Background(),
+		[]string{"add", "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b", "owner.example"})
+	if err == nil || !strings.Contains(err.Error(), "stable yard ID") || fixture.probeCalls != 0 {
+		t.Fatalf("UUID alias = %v (probes %d)", err, fixture.probeCalls)
+	}
+}
