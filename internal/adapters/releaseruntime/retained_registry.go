@@ -2,8 +2,10 @@ package releaseruntime
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -43,7 +45,10 @@ type releaseSelection struct {
 	// this rollback target.
 	formatOwners     []string
 	rollbackBoundary bool
-	agentCleanup     []releasetransition.RollbackBoundary
+	// foreignTarget is a newer installed target whose sealed registry this
+	// release cannot parse; its own engine owns the history.
+	foreignTarget bool
+	agentCleanup  []releasetransition.RollbackBoundary
 }
 
 // appendRefusal reports a refusal beside the one already selected, whose
@@ -170,9 +175,18 @@ func (runtime *Runtime) captureTransitionSelection(ctx context.Context, target *
 	if selection.state.links != selection.links {
 		return nil, staleRetainedSelection(request.RuntimeRoot, request.Target)
 	}
-	// A newly downloaded forward candidate has its own migration planner.
-	// Registry identity is required when selecting an already installed engine.
+	// A newly downloaded forward candidate has its own migration planner, as
+	// has an installed newer release whose sealed registry this release cannot
+	// parse, such as the release a rollback left retained. Otherwise registry
+	// identity is required when selecting an already installed engine.
 	if freshDraft {
+		return selection, nil
+	}
+	if selection.foreignTarget = foreignNewerRegistry(request, active, target); selection.foreignTarget {
+		_, selection.activeRegistry, err = selectedRegistry(active)
+		if err != nil {
+			selection.refusal, selection.cause = "the active release's sealed migration registry cannot be verified", err
+		}
 		return selection, nil
 	}
 	history, refusal, err := assembleHistorySelection(request, links, selection.state, active, target)
@@ -189,6 +203,29 @@ func (runtime *Runtime) captureTransitionSelection(ctx context.Context, target *
 	}
 	selection.refusal, selection.cause = history.refusal()
 	return selection, nil
+}
+
+// foreignNewerRegistry reports a forward target newer than the active
+// release whose registry matches its sealed digest but uses migration kinds
+// this release does not know.
+func foreignNewerRegistry(request releasetransition.ProcessRequest, active, target *verifiedPublishedCandidate) bool {
+	activeVersion, activeErr := candidateVersion(active)
+	targetVersion, targetErr := candidateVersion(target)
+	if request.Direction != releasetransition.DirectionActivateTarget || activeErr != nil || targetErr != nil ||
+		!targetVersion.GT(activeVersion) || target.registryDigest == "" {
+		return false
+	}
+	file, err := openCandidateFile(int(target.root.Fd()), "config/release-transition.json")
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	payload, err := io.ReadAll(io.LimitReader(file, releasetransition.MaxRegistryV2Bytes+1))
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(payload)) != string(target.registryDigest) {
+		return false
+	}
+	_, _, err = releasetransition.ParseRegistryV2(payload, releasetransition.BuiltinCapabilityCatalog())
+	return err != nil
 }
 
 func solePublishedRelease(root string, target releasetransition.ReleaseID) (bool, error) {
@@ -287,8 +324,11 @@ func (runtime *Runtime) revalidateReleaseSelection(selection *releaseSelection, 
 		if !runtime.installedTransitionEngine(target, request.RuntimeRoot) {
 			return stale()
 		}
-		_, targetIdentity, err := selectedRegistry(target)
-		if err != nil || targetIdentity != selection.targetRegistry {
+		if selection.foreignTarget {
+			if !foreignNewerRegistry(request, active, target) {
+				return stale()
+			}
+		} else if _, targetIdentity, err := selectedRegistry(target); err != nil || targetIdentity != selection.targetRegistry {
 			return stale()
 		}
 	}
