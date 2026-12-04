@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -43,7 +44,9 @@ func yardIDsFixture(t *testing.T, installation string) (*yardIDsActivation, *tes
 	instance.LocalConfig = map[string]string{"user.subyard.managed": "true", "user.subyard.name": "work"}
 	incus.Instances[work.IncusProject+"/"+work.YardInstanceName] = instance
 	incus.Reconcile = ports.ReconcileState{ProjectFound: true, InstanceFound: true, Instance: instance,
-		ProjectConfig: map[string]string{"user.subyard.installation": installation, "user.subyard.yard_name": "work"}}
+		ProjectConfig: map[string]string{"user.subyard.installation": installation, "user.subyard.yard_name": "work",
+			"user.subyard.instance_name": work.YardInstanceName, "user.subyard.operator_uid": strconv.Itoa(os.Getuid()),
+			"user.subyard.data_home": work.Paths.DataHome, "user.subyard.config_home": work.Paths.ConfigHome}}
 	return &yardIDsActivation{cli: program, home: home}, incus, home, work
 }
 
@@ -236,4 +239,66 @@ func TestStrictNativeInspectorsAcceptTheStableYardIDMarker(t *testing.T) {
 			t.Fatalf("malformed marker: %v", err)
 		}
 	})
+}
+
+func TestYardIDsActivationLeavesAForeignOperatorsProjectUnmarked(t *testing.T) {
+	owner, incus, _, _ := yardIDsFixture(t, "1")
+	incus.Reconcile.ProjectConfig["user.subyard.data_home"] = "/foreign/data"
+	if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(incus.ConfigUpdates) != 0 || len(incus.ProjectUpdates) != 0 {
+		t.Fatalf("foreign project was marked: %+v %+v", incus.ConfigUpdates, incus.ProjectUpdates)
+	}
+}
+
+// A copied yard directory carries another yard's record: the copy gets its own
+// ID and never acts on the original's instance.
+func TestCopiedIdentityRecordIsReplacedAndOwnsNothing(t *testing.T) {
+	owner, incus, home, work := yardIDsFixture(t, "1")
+	ctx := context.Background()
+	if err := owner.Reconcile(ctx, releasetransition.ReleaseLinks{}); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := config.ReadYardID(home, "work")
+	writeConfigCommandFile(t, filepath.Join(home, "yards", "copy", "config.env"), "SSH_PORT=2230\n")
+	writeConfigCommandFile(t, config.YardIdentityPath(home, "copy"), `{"schema":1,"id":"`+id+`"}`+"\n")
+	copied, err := owner.cli.loadNativeTargetContext("copy", home, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := incus.Instances[work.IncusProject+"/"+work.YardInstanceName].Config
+	if localYardID(copied.Context) != "" || domain.YardMarkerOwned(marked, "user.subyard.name", "copy", id) {
+		t.Fatal("a copied record claimed the original yard's instance")
+	}
+	if err := owner.cli.initYardID(ctx, copied, false); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := config.ReadYardID(home, "copy"); again == id || !domain.YardIDShape(again) {
+		t.Fatalf("copy ID = %q", again)
+	}
+	if kept, _ := config.ReadYardID(home, "work"); kept != id || localYardID(work) != id {
+		t.Fatalf("original ID = %q", kept)
+	}
+}
+
+func TestYardIDsActivationRecordsFlatLayoutYards(t *testing.T) {
+	owner, _, home, work := yardIDsFixture(t, "1")
+	ctx := context.Background()
+	flat := filepath.Join(home, "yards", "work.env")
+	if err := os.Rename(filepath.Join(home, "yards", "work", "config.env"), flat); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(home, "yards", "work")); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Reconcile(ctx, releasetransition.ReleaseLinks{}); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := config.ReadYardID(home, "work"); err != nil || id == "" || localYardID(work) != id {
+		t.Fatalf("flat yard ID = %q, %v", id, err)
+	}
+	if observation, err := owner.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || !observation.Converged {
+		t.Fatalf("observation = %+v, %v", observation, err)
+	}
 }

@@ -2374,22 +2374,26 @@ are errors.
 ### Stable yard IDs
 
 `yard init` and the first release activation owner, `yard-ids`, give each local yard registered in
-`yards/<name>/config.env`, and the installed default yard, a stable ID in
+`yards/<name>/config.env` or `yards/<name>.env`, and the installed default yard, a stable ID in
 `yards/<name>/identity.json`. Remote aliases and yards only in the synced Git source get none.
 `yard-ids` covers yards that already have an instance or a record; a yard that is only registered
 gets its ID at its first init. It also writes the additive `user.subyard.yard_id` marker on the
-yard's instance and on a project this installation owns (`user.subyard.installation` `1` or
-`adopted-v1`); it leaves legacy-continuation yards unmarked. Its Desired is the set of yards and markable native objects
-without ID values, and it converges on host-local state only; a rerun resumes an interrupted step.
+yard's instance and on a project this installation and operator own (`user.subyard.installation`
+`1` or `adopted-v1`, with this operator's UID and homes); it leaves legacy-continuation yards
+unmarked. Its Desired is the set of yards and markable native objects without ID values, and it
+converges on host-local state only; a rerun resumes an interrupted step.
 An ID stays with the yard whose native marker carries it; a yard with a duplicate or lost record
 takes its own marker's ID or a new one. `teardown --reset-config` removes the record with the
 yard's other local settings.
 
-Native ownership checks compare the ID marker when both the marker and the yard have an ID, and
-names otherwise. Readers also accept stores keyed by ID: network policy schema 2 (yard names in
+Names stay authoritative for native ownership in this release: a check also requires the ID
+marker to match when both the marker and the yard have an ID, and ignores an ID that several local
+yards record. Readers also accept stores keyed by ID: network policy schema 2 (yard names in
 links, bindings and pending lists replaced by IDs), endpoint state schema 2 (allocations keyed by
-ID) and exclusive credential assignments to `HostID/<id>`. A policy or endpoint state is written
-back in the schema it was read in; new records and ACLs keep names.
+ID) and exclusive credential assignments to `HostID/<id>`. Endpoint reads open the identity record
+only for a schema 2 state, and the boot reconciler maps a schema 2 policy to names through the
+instance markers. A policy or endpoint state is written back in the schema it was read in; new
+records and ACLs keep names.
 
 ### Credential ledger
 

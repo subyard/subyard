@@ -97,7 +97,7 @@ func TestLocalYardRegistrationAndIDs(t *testing.T) {
 	}
 	testkit.WriteFile(t, filepath.Join(synced, "config.env"), []byte("SSH_PORT=2224\n"), 0o600)
 	testkit.WriteFile(t, filepath.Join(home, "yards", "flat.env"), []byte("SSH_PORT=2225\n"), 0o600)
-	for name, want := range map[string]bool{"work": true, "synced": false, "flat": false, "absent": false} {
+	for name, want := range map[string]bool{"work": true, "synced": false, "flat": true, "absent": false} {
 		if got, err := LocalYardRegistered(home, name); err != nil || got != want {
 			t.Errorf("%s registered = %t, %v", name, got, err)
 		}
@@ -116,5 +116,46 @@ func TestLocalYardRegistrationAndIDs(t *testing.T) {
 	}
 	if _, err := LocalYardIDs(home); err == nil || !strings.Contains(err.Error(), "share one stable yard ID") {
 		t.Fatalf("duplicate = %v", err)
+	}
+}
+
+// Only an endpoint state keyed by ID reads the identity record, so a malformed
+// record leaves a name-keyed endpoint usable.
+func TestMalformedIdentityLeavesNameKeyedEndpointsReadable(t *testing.T) {
+	root := syntheticResourceRoot(t)
+	operatorHome := testkit.TempDir(t)
+	dataHome := filepath.Join(operatorHome, ".subyard")
+	configHome := filepath.Join(operatorHome, ".config", "subyard")
+	writeSavedEndpointFixture(t, dataHome, `{"schema":1,"allocations":[{"yard":"default","resource":"fixture.fixture","host":"owner.example.ts.net","port":17678}]}`)
+	if err := os.MkdirAll(filepath.Join(configHome, "yards", "default"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, YardIdentityPath(configHome, "default"), []byte(`{"schema":1,"id":"default"}`), 0o600)
+	loaded, err := Load(LoadOptions{RepositoryRoot: root, OperatorHome: operatorHome,
+		Environment: map[string]string{"SUBYARD_OPERATOR_HOME": operatorHome, "SUBYARD_HOME": dataHome,
+			"SUBYARD_CONFIG_HOME": configHome, "ENVIRONMENT_PROFILES": "fixture"}})
+	if err != nil || loaded.Environment["FIXTURE_HOST_PORT"] != "17678" {
+		t.Fatalf("endpoint = %q, %v", loaded.Environment["FIXTURE_HOST_PORT"], err)
+	}
+}
+
+func TestFlatLayoutYardsAreRegisteredAndCopiedIDsAreShared(t *testing.T) {
+	home := identityHome(t)
+	if err := os.MkdirAll(filepath.Join(home, "yards"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(home, "yards", "flat.env"), []byte("SSH_PORT=2225\n"), 0o600)
+	if registered, err := LocalYardRegistered(home, "flat"); err != nil || !registered {
+		t.Fatalf("flat = %t, %v", registered, err)
+	}
+	if err := WriteYardIdentity(home, "flat", testYardID, PersistentFileSnapshot{}); err != nil {
+		t.Fatal(err)
+	}
+	if path, err := LocalYardSettingsFile(filepath.Join(home, "yards"), "flat"); err != nil || path != filepath.Join(home, "yards", "flat.env") {
+		t.Fatalf("settings = %q, %v", path, err)
+	}
+	records := YardIDRecords(home)
+	if records["flat"] != testYardID || YardIDShared(records, "flat", testYardID) || !YardIDShared(records, "copy", testYardID) {
+		t.Fatalf("records = %v", records)
 	}
 }

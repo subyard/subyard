@@ -452,7 +452,7 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 				return errors.New("selected yard native ownership differs from registration")
 			}
 		}
-		if !domain.YardMarkerOwned(instance.Config, "user.subyard.name", loaded.Context.YardName, id) || !domain.YardMarkerOwned(instance.LocalConfig, "user.subyard.name", loaded.Context.YardName, id) {
+		if !domain.YardMarkerOwned(instance.Config, "user.subyard.name", loaded.Context.YardName, id) {
 			return errors.New("selected yard native ownership differs from registration")
 		}
 		for _, project := range projects {

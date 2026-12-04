@@ -92,7 +92,7 @@ func TestResourceBootstrapProfileCASFailureDoesNotReserveEndpoint(t *testing.T) 
 	if !errors.Is(err, config.ErrPersistentTargetStale) {
 		t.Fatalf("error=%v", err)
 	}
-	_, _, exists, readErr := resourceendpoint.ReadSaved(b.request.Directory, b.request.Yard, "", b.request.Resource)
+	_, _, exists, readErr := resourceendpoint.ReadSaved(b.request.Directory, b.request.Yard, nil, b.request.Resource)
 	if readErr != nil || exists {
 		t.Fatalf("stale profile wrote endpoint: exists=%v error=%v", exists, readErr)
 	}
@@ -149,7 +149,7 @@ func TestResourceBootstrapPersistsEndpointAndLoadsItForNextCommand(t *testing.T)
 	if code := program.Run(context.Background()); code != 0 {
 		t.Fatalf("code=%d stderr=%s", code, stderr.String())
 	}
-	host, port, exists, err := resourceendpoint.ReadSaved(filepath.Join(root, "data", "resource-endpoints"), "default", "", "fixture.demo")
+	host, port, exists, err := resourceendpoint.ReadSaved(filepath.Join(root, "data", "resource-endpoints"), "default", nil, "fixture.demo")
 	if err != nil || !exists || host != "127.0.0.1" || port != 16768 {
 		t.Fatalf("saved=%q:%d exists=%v err=%v", host, port, exists, err)
 	}
@@ -272,7 +272,7 @@ func TestResourceBootstrapKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	if err != nil || string(content) != "ENVIRONMENT_PROFILES='existing fixture'\n" {
 		t.Fatalf("local profile selection copied cached settings: %q, %v", content, err)
 	}
-	host, port, exists, err := resourceendpoint.ReadSaved(filepath.Join(root, "data", "resource-endpoints"), "cached", "", "fixture.demo")
+	host, port, exists, err := resourceendpoint.ReadSaved(filepath.Join(root, "data", "resource-endpoints"), "cached", nil, "fixture.demo")
 	if err != nil || !exists || host != "127.0.0.1" || port != 16768 {
 		t.Fatalf("saved endpoint=%q:%d exists=%v err=%v", host, port, exists, err)
 	}

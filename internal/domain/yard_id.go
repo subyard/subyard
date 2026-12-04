@@ -12,11 +12,14 @@ var yardIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 // lowercase UUID. Yard names of this form are refused.
 func YardIDShape(value string) bool { return yardIDPattern.MatchString(value) }
 
-// YardMarkerOwned decides native ownership from a marker map: by stable yard
-// ID when both the marker and the yard carry one, otherwise by name.
+// YardMarkerOwned decides native ownership from a marker map. The name marker
+// stays authoritative; when both the marker and the yard carry a stable ID,
+// they must also agree, so a copied identity record never claims another
+// yard's native state.
 func YardMarkerOwned(markers map[string]string, nameKey, name, id string) bool {
-	if marker := markers[YardIDKey]; marker != "" && id != "" {
-		return marker == id
+	if markers[nameKey] != name {
+		return false
 	}
-	return markers[nameKey] == name
+	marker := markers[YardIDKey]
+	return marker == "" || id == "" || marker == id
 }

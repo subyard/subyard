@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -108,47 +109,84 @@ func WriteYardIdentity(configHome, name, id string, expected PersistentFileSnaps
 }
 
 // LocalYardRegistered reports whether a named yard is registered in this
-// host's own settings (yards/NAME/config.env). A yard only in the synced Git
-// source has no stable ID here.
+// host's own settings, in either local layout (yards/NAME/config.env or
+// yards/NAME.env). A yard only in the synced Git source has no stable ID here.
 func LocalYardRegistered(configHome, name string) (bool, error) {
 	if !domain.SafeName(name) {
 		return false, fmt.Errorf("invalid yard name %q", name)
 	}
-	info, err := os.Lstat(filepath.Join(configHome, "yards", name, "config.env"))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+	for _, path := range LocalYardSettingsCandidates(filepath.Join(configHome, "yards"), name) {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if info.Mode().IsRegular() {
+			return true, nil
+		}
 	}
-	if err != nil {
-		return false, err
-	}
-	return info.Mode().IsRegular(), nil
+	return false, nil
 }
 
-// LocalYardIDs maps each yard with an identity record to its ID.
-func LocalYardIDs(configHome string) (map[string]string, error) {
+// YardIDRecords maps each yard with a readable identity record to its ID.
+// Unreadable records are left out; LocalYardIDs reports them.
+func YardIDRecords(configHome string) map[string]string {
+	ids, _ := yardIDRecords(configHome)
+	return ids
+}
+
+func yardIDRecords(configHome string) (map[string]string, []error) {
+	ids := map[string]string{}
 	entries, err := os.ReadDir(filepath.Join(configHome, "yards"))
 	if errors.Is(err, os.ErrNotExist) {
-		return map[string]string{}, nil
+		return ids, nil
 	}
 	if err != nil {
-		return nil, err
+		return ids, []error{err}
 	}
-	ids, owners := map[string]string{}, map[string]string{}
 	var refusals []error
 	for _, entry := range entries {
 		if !entry.IsDir() || !domain.SafeName(entry.Name()) {
 			continue
 		}
 		id, err := ReadYardID(configHome, entry.Name())
-		if err != nil || id == "" {
+		if err != nil {
 			refusals = append(refusals, err)
+		} else if id != "" {
+			ids[entry.Name()] = id
+		}
+	}
+	return ids, refusals
+}
+
+// YardIDShared reports whether another yard records the same ID as name.
+func YardIDShared(records map[string]string, name, id string) bool {
+	for other, recorded := range records {
+		if other != name && recorded == id {
+			return true
+		}
+	}
+	return false
+}
+
+// LocalYardIDs maps each yard with an identity record to its ID. It refuses an
+// unreadable record and an ID that several yards record.
+func LocalYardIDs(configHome string) (map[string]string, error) {
+	ids, refusals := yardIDRecords(configHome)
+	names := make([]string, 0, len(ids))
+	for name := range ids {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	owners := map[string]string{}
+	for _, name := range names {
+		if owner, duplicate := owners[ids[name]]; duplicate {
+			refusals = append(refusals, fmt.Errorf("yards %s and %s share one stable yard ID; run yard migrate to give each its own", owner, name))
 			continue
 		}
-		if owner, duplicate := owners[id]; duplicate {
-			refusals = append(refusals, fmt.Errorf("yards %s and %s share one stable yard ID; run yard migrate", owner, entry.Name()))
-			continue
-		}
-		ids[entry.Name()], owners[id] = id, entry.Name()
+		owners[ids[name]] = name
 	}
 	return ids, domain.CollectRefusals(refusals...)
 }
