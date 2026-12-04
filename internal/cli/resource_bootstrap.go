@@ -105,7 +105,7 @@ func (cli *CLI) prepareProfileBootstrap(ctx context.Context, loaded config.Loade
 		host, port := config.ResourceEndpointOverrides(loaded, definition)
 		bootstrap.request = resourceendpoint.Request{
 			Directory: filepath.Join(loaded.Context.Paths.DataHome, "resource-endpoints"),
-			Yard:      loaded.Context.YardName, Resource: definition.Profile + "." + definition.Name,
+			Yard:      loaded.Context.YardName, YardID: localYardID(loaded.Context), Resource: definition.Profile + "." + definition.Name,
 			Host: host, Port: port, PreferredPort: definition.Endpoint.PreferredPort,
 		}
 		reserved, err := cli.resourceReservedPorts(loaded, definition)
@@ -266,7 +266,7 @@ func (bootstrap *profileBootstrap) augment(assessment domain.ActionAssessment) d
 	if bootstrap.endpoint != nil && (bootstrap.endpoint.HostSource != "saved" || bootstrap.endpoint.PortSource != "saved") {
 		// Explicit overrides can already be recorded; an idempotent commit does not
 		// change the route or existing client grants.
-		host, port, exists, err := resourceendpoint.ReadSaved(bootstrap.request.Directory, bootstrap.request.Yard, bootstrap.request.Resource)
+		host, port, exists, err := resourceendpoint.ReadSaved(bootstrap.request.Directory, bootstrap.request.Yard, bootstrap.request.YardID, bootstrap.request.Resource)
 		if err != nil || !exists || host != bootstrap.endpoint.Host || port != bootstrap.endpoint.Port {
 			consequences = append(consequences, fmt.Sprintf("reserve owner endpoint %s:%d for this yard", bootstrap.endpoint.Host, bootstrap.endpoint.Port))
 		}

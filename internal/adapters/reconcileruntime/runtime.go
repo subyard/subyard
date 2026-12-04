@@ -2,6 +2,7 @@ package reconcileruntime
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1794,6 +1795,8 @@ func (runtime Runtime) credentialRuntime() (*credentialruntime.Runtime, error) {
 	consumerRoot := runtime.environmentDefault("SUBYARD_KEYS_CONSUMER_ROOT",
 		filepath.Join(runtime.Yard.Paths.ConfigHome, "generated"))
 	dispatcher := runtime.environmentDefault("SUBYARD_DISPATCHER_PATH", filepath.Join(runtime.RepositoryRoot, "bin", "yard"))
+	// An unreadable identity leaves only the assignment by name.
+	yardID, _ := config.ReadYardID(runtime.Yard.Paths.ConfigHome, cmp.Or(runtime.Yard.YardName, "default"))
 	return credentialruntime.New(credentialruntime.Config{
 		RepositoryRoot: runtime.RepositoryRoot,
 		Root:           root,
@@ -1801,6 +1804,7 @@ func (runtime Runtime) credentialRuntime() (*credentialruntime.Runtime, error) {
 		ToolsDirectory: runtime.environmentValue("SUBYARD_KEYS_TOOLS_DIR"),
 		HostBase:       runtime.Yard.Paths.HostBase,
 		Context:        runtime.Yard.YardName,
+		ContextID:      yardID,
 		Dispatcher:     dispatcher,
 		Environment:    runtime.Environment,
 		Stdin:          runtime.Stdin,

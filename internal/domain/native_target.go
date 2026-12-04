@@ -5,11 +5,17 @@ import "fmt"
 // NativeTargetOwnership refuses a known foreign expanded owner before guest access.
 // Missing markers retain existing behavior; registered migration checks local consistency.
 func NativeTargetOwnership(yard Context, expanded map[string]string) error {
+	return NativeYardTargetOwnership(yard, "", expanded)
+}
+
+// NativeYardTargetOwnership also accepts a target whose ID marker carries the
+// yard's stable ID.
+func NativeYardTargetOwnership(yard Context, id string, expanded map[string]string) error {
 	if yard.YardName == "" {
 		yard.YardName = "default"
 	}
 	marker := expanded["user.subyard.name"]
-	if marker == "" || marker == yard.YardName {
+	if marker == "" || YardMarkerOwned(expanded, "user.subyard.name", yard.YardName, id) {
 		return nil
 	}
 	action := fmt.Sprintf("set INCUS_PROJECT or YARD_INSTANCE_NAME at yard scope for %s", yard.YardName)

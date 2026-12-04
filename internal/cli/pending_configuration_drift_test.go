@@ -107,7 +107,7 @@ esac
 	request, _ := repairRequest(t, fixture)
 	request.SchemaVersion, request.Mode, request.Yard = releasetransition.ProcessProtocolSchemaV1, releasetransition.ProcessInspect, "default"
 	request.InheritedSettingIDs = fixture.cli.releaseTransitionInheritedSettingIDs()
-	owner := fixture.cli.activationReconcilers(request)[len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
+	owner := fixture.cli.activationReconcilers(request)[1+len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
 	if !owner.cli.activation.repair {
 		t.Fatal("fixture does not inspect completed history in the installed view")
 	}
@@ -174,7 +174,7 @@ func (fixture pendingDriftFixture) execute(t *testing.T, execution *releasetrans
 
 // owner returns a fresh materialized-config owner, as a new engine process has.
 func (fixture pendingDriftFixture) owner() *materializedConfigActivationReconciler {
-	return fixture.cli.activationReconcilers(fixture.request)[len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
+	return fixture.cli.activationReconcilers(fixture.request)[1+len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
 }
 
 // The next step of drift beside a pending yard is release repair. After it, the

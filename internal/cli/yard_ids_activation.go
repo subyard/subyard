@@ -1,0 +1,310 @@
+package cli
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasetransition"
+)
+
+// yardIDsActivation gives every local registered yard, and the installed
+// default yard, a stable ID and marks the yard's instance and owned project
+// with it. It runs first, so later owners and the boot reconciler see the
+// markers. Everything it writes is additive: the previous release ignores the
+// identity record and the marker, so rollback needs no reverse step. Each step
+// is idempotent and a rerun resumes an interrupted one.
+type yardIDsActivation struct {
+	cli     *CLI
+	home    string
+	desired releasetransition.Fingerprint
+}
+
+func (*yardIDsActivation) ID() string { return "yard-ids" }
+
+func (owner *yardIDsActivation) activationConfiguration() *CLI { return owner.cli }
+
+// yardIDTarget is one local yard's identity record and native ID markers.
+// instance and project are set only for an instance of this yard in a project
+// this installation owns; a legacy-continuation yard has neither.
+type yardIDTarget struct {
+	name, local           string
+	snapshot              config.PersistentFileSnapshot
+	context               domain.Context
+	instance, project     bool
+	instanceID, projectID string
+}
+
+// native is the ID the yard's own markers carry, the instance's first.
+func (target yardIDTarget) native() string {
+	for _, marker := range []struct {
+		present bool
+		id      string
+	}{{target.instance, target.instanceID}, {target.project, target.projectID}} {
+		if marker.present && domain.YardIDShape(marker.id) {
+			return marker.id
+		}
+	}
+	return ""
+}
+
+func (target yardIDTarget) converged(id string) bool {
+	return target.local == id && (!target.instance || target.instanceID == id) && (!target.project || target.projectID == id)
+}
+
+// observeYardIDTarget reads one yard's identity and markers without writing.
+// eligible is false for a remote alias, a yard only in the synced Git source
+// and a yard that has neither an identity record nor an instance yet: init
+// gives that yard its ID, so a registration alone is not activation drift.
+func observeYardIDTarget(ctx context.Context, incus ports.Incus, loaded config.Loaded) (yardIDTarget, bool, error) {
+	yard := loaded.Context
+	name := firstNonempty(yard.YardName, "default")
+	target := yardIDTarget{name: name, context: yard}
+	if yard.AccessKind == domain.AccessRemote {
+		return target, false, nil
+	}
+	if name != "default" {
+		if registered, err := config.LocalYardRegistered(yard.Paths.ConfigHome, name); err != nil || !registered {
+			return target, false, err
+		}
+	}
+	var err error
+	installed := false
+	if target.local, target.snapshot, err = config.ReadYardIdentity(yard.Paths.ConfigHome, name); err != nil {
+		return target, false, err
+	}
+	if incus != nil && !ports.LocalInstallationAbsent(incus) {
+		// A yard without an instance has nothing to mark; its init does that.
+		if _, err := incus.Instance(ctx, yard.IncusProject, yard.YardInstanceName); errors.Is(err, ports.ErrInstanceNotFound) {
+			return target, target.local != "", nil
+		} else if err != nil {
+			return target, false, err
+		}
+		state, err := incus.ReconcileState(ctx, yard.IncusProject, yard.YardInstanceName,
+			loaded.Environment["SRV_POOL"], loaded.Environment["SRV_VOLUME"], yard.IncusBridge)
+		if err != nil {
+			return target, false, err
+		}
+		project := state.ProjectConfig
+		installation := project["user.subyard.installation"]
+		target.project = state.ProjectFound && (installation == "1" || installation == domain.AdoptedInstallation) &&
+			(project["user.subyard.yard_name"] == name || target.local != "" && project[domain.YardIDKey] == target.local)
+		instance := state.Instance.Config
+		installed = state.InstanceFound && instance["user.subyard.managed"] == "true" &&
+			(instance["user.subyard.name"] == name || target.local != "" && instance[domain.YardIDKey] == target.local)
+		target.instance = target.project && installed
+		target.projectID, target.instanceID = project[domain.YardIDKey], instance[domain.YardIDKey]
+	}
+	return target, target.local != "" || installed, nil
+}
+
+// resolveYardIDs applies the duplicate rule: an ID stays with the yard whose
+// native marker carries it, a recorded ID stays with its yard while no marker
+// claims it elsewhere, and every other yard gets a new one from mint.
+func resolveYardIDs(targets []yardIDTarget, mint func() (string, error)) (map[string]string, error) {
+	resolved, claimed := map[string]string{}, map[string]bool{}
+	claim := func(target yardIDTarget, id string) {
+		if _, done := resolved[target.name]; !done && id != "" && !claimed[id] {
+			resolved[target.name], claimed[id] = id, true
+		}
+	}
+	for _, target := range targets {
+		if target.native() == target.local {
+			claim(target, target.native())
+		}
+	}
+	for _, target := range targets {
+		claim(target, target.native())
+	}
+	for _, target := range targets {
+		claim(target, target.local)
+	}
+	for _, target := range targets {
+		if _, done := resolved[target.name]; done {
+			continue
+		}
+		id, err := mint()
+		if err != nil {
+			return nil, err
+		}
+		resolved[target.name] = id
+	}
+	return resolved, nil
+}
+
+func (owner *yardIDsActivation) observeTargets(ctx context.Context) ([]yardIDTarget, error) {
+	names, namesErr := config.YardNames(owner.home)
+	if len(names) == 0 {
+		return nil, namesErr
+	}
+	incus, _ := owner.cli.statusPorts()
+	var targets []yardIDTarget
+	var refusals []error
+	for _, name := range names {
+		// A yard whose settings cannot be read is reported by the owners
+		// that read them; it gets its ID once they load.
+		loaded, err := owner.cli.loadNativeTargetContext(name, owner.home, nil, "")
+		if err != nil {
+			continue
+		}
+		target, eligible, err := observeYardIDTarget(ctx, incus, loaded)
+		if err != nil {
+			refusals = append(refusals, fmt.Errorf("yard %s: %w", name, err))
+		} else if eligible {
+			targets = append(targets, target)
+		}
+	}
+	return targets, domain.CollectRefusals(refusals...)
+}
+
+func (owner *yardIDsActivation) Observe(ctx context.Context, _ releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {
+	targets, err := owner.observeTargets(ctx)
+	if err != nil {
+		return releasetransition.V2ActivationObservation{}, err
+	}
+	resolved, _ := resolveYardIDs(targets, func() (string, error) { return "", nil })
+	var shape, actual strings.Builder
+	var consequences []string
+	converged := true
+	for _, target := range targets {
+		fmt.Fprintf(&shape, "%s instance=%t project=%t\n", target.name, target.instance, target.project)
+		fmt.Fprintf(&actual, "%s %s %s %s\n", target.name, target.local, target.instanceID, target.projectID)
+		id := resolved[target.name]
+		if id != "" && target.converged(id) {
+			continue
+		}
+		converged = false
+		step := fmt.Sprintf("yard %s: record its stable yard ID", target.name)
+		if target.instance || target.project {
+			step += " and mark its instance and project with it"
+		}
+		consequences = append(consequences, step)
+	}
+	desired := sha256.Sum256([]byte(shape.String()))
+	observation := releasetransition.V2ActivationObservation{
+		Desired: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)), Converged: converged, Consequences: consequences,
+	}
+	observation.Actual = observation.Desired
+	if !converged {
+		digest := sha256.Sum256([]byte(shape.String() + actual.String()))
+		observation.Actual = releasetransition.Fingerprint(fmt.Sprintf("%x", digest))
+	}
+	owner.desired = observation.Desired
+	return observation, nil
+}
+
+func (owner *yardIDsActivation) Reconcile(ctx context.Context, links releasetransition.ReleaseLinks) error {
+	expected := owner.desired
+	observation, err := owner.Observe(ctx, releasetransition.ReleasePair{}, links)
+	if err != nil {
+		return err
+	}
+	if expected != "" && observation.Desired != expected {
+		return fmt.Errorf("%w: local yards changed since the yard ID plan", domain.ErrPlanStale)
+	}
+	if observation.Converged {
+		return nil
+	}
+	targets, err := owner.observeTargets(ctx)
+	if err != nil {
+		return err
+	}
+	resolved, err := resolveYardIDs(targets, config.NewYardID)
+	if err != nil {
+		return err
+	}
+	incus, _ := owner.cli.statusPorts()
+	var refusals []error
+	for _, target := range targets {
+		refusals = append(refusals, applyYardID(ctx, incus, target, resolved[target.name], true))
+	}
+	return domain.CollectRefusals(refusals...)
+}
+
+// applyYardID records id and then marks the yard's native instance and owned
+// project with it. Without replace it only fills absent markers.
+func applyYardID(ctx context.Context, incus ports.Incus, target yardIDTarget, id string, replace bool) error {
+	if target.local != id {
+		if err := config.WriteYardIdentity(target.context.Paths.ConfigHome, target.name, id, target.snapshot); err != nil {
+			return fmt.Errorf("yard %s: record stable yard ID: %w", target.name, err)
+		}
+	}
+	values := map[string]string{domain.YardIDKey: id}
+	if target.instance && target.instanceID != id && (replace || target.instanceID == "") {
+		writer, ok := incus.(ports.InstanceConfigWriter)
+		if !ok {
+			return errors.New("instance configuration writes are unavailable")
+		}
+		if err := writer.SetInstanceConfig(ctx, target.context.IncusProject, target.context.YardInstanceName, values); err != nil {
+			return fmt.Errorf("yard %s: mark instance with its yard ID: %w", target.name, err)
+		}
+	}
+	if target.project && target.projectID != id && (replace || target.projectID == "") {
+		writer, ok := incus.(ports.ProjectConfigWriter)
+		if !ok {
+			return errors.New("project configuration writes are unavailable")
+		}
+		if err := writer.SetProjectConfig(ctx, target.context.IncusProject, values); err != nil {
+			return fmt.Errorf("yard %s: mark project with its yard ID: %w", target.name, err)
+		}
+	}
+	return nil
+}
+
+// initYardID gives the initialized yard its ID: the one its own native marker
+// carries when no other local yard records it, otherwise a new one. With
+// markers it also fills the yard's absent native markers; it never replaces a
+// differing marker, which only release activation resolves.
+func (cli *CLI) initYardID(ctx context.Context, loaded config.Loaded, markers bool) error {
+	if loaded.Context.AccessKind == domain.AccessRemote {
+		return nil
+	}
+	incus, _ := cli.statusPorts()
+	target, eligible, err := observeYardIDTarget(ctx, incus, loaded)
+	if err != nil {
+		return err
+	}
+	if !eligible && target.name != "default" {
+		// An initialized named yard is registered even before its instance exists.
+		if registered, err := config.LocalYardRegistered(loaded.Context.Paths.ConfigHome, target.name); err != nil || !registered {
+			return err
+		}
+	}
+	id := target.local
+	if id == "" {
+		recorded, err := config.LocalYardIDs(loaded.Context.Paths.ConfigHome)
+		if err != nil {
+			return err
+		}
+		id = target.native()
+		for _, other := range recorded {
+			if other == id {
+				id = ""
+			}
+		}
+		if id == "" {
+			if id, err = config.NewYardID(); err != nil {
+				return err
+			}
+		}
+	}
+	if !markers {
+		target.instance, target.project = false, false
+	}
+	return applyYardID(ctx, incus, target, id, false)
+}
+
+// localYardID is the yard's stable ID for native ownership checks, or "" when
+// it has none or it cannot be read; the check then compares names.
+func localYardID(yard domain.Context) string {
+	id, err := config.ReadYardID(yard.Paths.ConfigHome, firstNonempty(yard.YardName, "default"))
+	if err != nil {
+		return ""
+	}
+	return id
+}

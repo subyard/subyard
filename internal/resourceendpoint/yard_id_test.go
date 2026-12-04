@@ -1,0 +1,59 @@
+package resourceendpoint
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/Subyard/Subyard/internal/testkit"
+)
+
+func TestIDKeyedEndpointStateIsReadByIDAndKeepsItsSchema(t *testing.T) {
+	const workID = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+	directory := filepath.Join(testkit.TempDir(t), "resource-endpoints")
+	protectParent(t, directory)
+	if err := os.Mkdir(directory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(directory, "state.json")
+	testkit.WriteFile(t, state, []byte(`{"schema":2,"allocations":[{"yard":"`+workID+`","resource":"sample.relay","host":"10.0.0.2","port":17000},{"yard":"legacy","resource":"sample.relay","host":"10.0.0.2","port":17001}]}`), 0o600)
+	if host, port, exists, err := ReadSaved(directory, "work", workID, "sample.relay"); err != nil || !exists || host != "10.0.0.2" || port != 17000 {
+		t.Fatalf("saved by ID = %q %d %t %v", host, port, exists, err)
+	}
+	if _, _, exists, err := ReadSaved(directory, "work", "", "sample.relay"); err != nil || exists {
+		t.Fatalf("saved without ID = %t %v", exists, err)
+	}
+	manager := Manager{Occupied: func(context.Context, string, int) (bool, error) { return false, nil }}
+	commit := func(request Request) error {
+		plan, err := manager.Preview(context.Background(), request)
+		if err != nil {
+			return err
+		}
+		return manager.Commit(context.Background(), request, plan)
+	}
+	// An override moves the ID-keyed allocation in place; another resource
+	// of the same yard is added under the yard's ID.
+	if err := commit(Request{Directory: directory, Yard: "work", YardID: workID, Resource: "sample.relay", Host: "10.0.0.3", PreferredPort: 17000}); err != nil {
+		t.Fatal(err)
+	}
+	if err := commit(Request{Directory: directory, Yard: "work", YardID: workID, Resource: "sample.other", Host: "10.0.0.3", PreferredPort: 17002}); err != nil {
+		t.Fatal(err)
+	}
+	if err := commit(Request{Directory: directory, Yard: "fresh", Resource: "sample.other", Host: "10.0.0.3", PreferredPort: 17003}); err == nil || !strings.Contains(err.Error(), "keyed by yard ID") {
+		t.Fatalf("new allocation without an ID = %v", err)
+	}
+	content, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(content), `"schema":2`) || strings.Contains(string(content), `"yard":"work"`) ||
+		strings.Count(string(content), workID) != 2 || !strings.Contains(string(content), `"yard":"legacy"`) {
+		t.Fatalf("state = %s", content)
+	}
+	testkit.WriteFile(t, state, []byte(`{"schema":3,"allocations":[]}`), 0o600)
+	if _, _, _, err := ReadSaved(directory, "work", workID, "sample.relay"); err == nil {
+		t.Fatal("an unknown endpoint state schema was accepted")
+	}
+}
