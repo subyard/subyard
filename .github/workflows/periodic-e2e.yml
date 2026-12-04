@@ -2,8 +2,8 @@ name: Periodic E2E
 run-name: >-
   ${{ inputs.origin && format('Nested VM checks on Intel, attempt {0}, for run {1}', inputs.attempt, inputs.origin)
   || (github.event_name == 'push' && github.event.head_commit.message) || github.workflow }}${{
-  github.ref == 'refs/heads/master' && format(' ({0})',
-  inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13') || '' }}
+  format(' ({0})',
+  inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13') }}
 
 # Periodic full end-to-end run: the long VM checks of release acceptance on hosted runners, so
 # their failures surface between releases. A red check here is a finding to fix early; this
@@ -48,9 +48,9 @@ permissions:
 concurrency:
   group: >-
     periodic-e2e-${{ github.ref }}${{ inputs.origin && format('-retry-{0}', inputs.origin)
-    || (github.ref == 'refs/heads/master' && format(':image:{0}',
-    inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13')) || '' }}
-  # Main runs replace earlier ones on the branch and, on master, only for the same image.
+    || format(':image:{0}',
+    inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13') }}
+  # Main runs replace earlier ones for the same branch and image.
   # Retries are grouped by their origin. The supersede job handles cancellation across groups.
   cancel-in-progress: ${{ !inputs.origin }}
 
@@ -110,7 +110,7 @@ jobs:
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
   # A main run that tests the branch cancels earlier retries in its scope. A retry dispatched
-  # while that happens cancels itself. On master both checks match the lease image.
+  # while that happens cancels itself. Both checks match the lease image on every branch.
   supersede:
     needs: changes
     if: ${{ needs.changes.outputs.matrix == 'true' }}
@@ -130,9 +130,8 @@ jobs:
           retry='Nested VM checks on Intel, '
           previous="$(gh run list --workflow periodic-e2e.yml --branch "$REF" --limit 100 \
             --json databaseId,status,displayTitle,event)"
-          if [ "$GITHUB_REF" = refs/heads/master ]; then
-            # A legacy schedule proves Debian for its unlabelled retries, even after it finishes.
-            previous="$(jq -c --arg image "$LEASE_IMAGE" --arg retry "$retry" '
+          # A legacy schedule proves Debian for its unlabelled retries, even after it finishes.
+          previous="$(jq -c --arg image "$LEASE_IMAGE" --arg retry "$retry" '
               def legacy_debian: .event == "schedule" and .displayTitle == "Periodic E2E";
               map(select(legacy_debian) | .databaseId) as $legacy
               | map(
@@ -145,13 +144,12 @@ jobs:
                         ($image == "debian-13" and $title.image == null and ($legacy | index($origin) != null)))
                     | . + {retry_origin: $origin}
                   else
-                    select((.event == "schedule" or .event == "workflow_dispatch")
+                    select((.event == "schedule" or .event == "workflow_dispatch" or .event == "push")
                       and (.displayTitle | endswith(" (\($image))")))
                   end
                 )' <<<"$previous")"
-          fi
           if [ -z "$ORIGIN" ]; then
-            # A retry can start after its replacement was queued. Compare its origin on master,
+            # A retry can start after its replacement was queued. Compare its origin,
             # and stop any legacy main before its retries so it cannot dispatch more.
             ids="$(jq -r --arg retry "$retry" --argjson run "$RUN_ID" 'sort_by(.legacy_debian != true)[]
               | select(.status != "completed" and (.legacy_debian or (.displayTitle | startswith($retry))))

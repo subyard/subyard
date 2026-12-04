@@ -453,8 +453,11 @@ assert re.findall(r"(?m)^    - cron: '([^']+)'", workflow) == ["23 0,12 * * *", 
 assert "  push:\n    branches:\n      - 'ci-probe/**'\n" in workflow
 lease_image = "inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13'"
 assert f"LEASE_IMAGE: ${{{{ {lease_image} }}}}" in workflow
-assert f"github.ref == 'refs/heads/master' && format(' ({{0}})',\n  {lease_image})" in workflow
-assert f"github.ref == 'refs/heads/master' && format(':image:{{0}}',\n    {lease_image})" in workflow
+run_name = workflow.split("run-name:", 1)[1].split("\n\n", 1)[0]
+concurrency = workflow.split("\nconcurrency:", 1)[1].split("\nenv:", 1)[0]
+assert f"format(' ({{0}})',\n  {lease_image})" in run_name and "github.ref" not in run_name
+assert f"|| format(':image:{{0}}',\n    {lease_image})" in concurrency
+assert "'refs/heads/master'" not in concurrency
 assert "inputs.origin && format('-retry-{0}', inputs.origin)" in workflow
 assert "cancel-in-progress: ${{ !inputs.origin }}" in workflow
 assert '--image "$LEASE_IMAGE"\n          bash dev/e2e/p0-acceptance.sh --lane boundary --slot 1' in workflow
@@ -539,11 +542,13 @@ legacy_retry = run_metadata(25, "workflow_dispatch", retry_title, "in_progress")
 retries = [ubuntu_retry, debian_retry, legacy_retry]
 assert exercise_step("supersede", ubuntu, retries, {}) == (0, "", ["cancel 40"])
 assert exercise_step("supersede", debian, retries, {}) == (0, "", ["cancel 30"])
-assert exercise_step("supersede", debian, [legacy_retry], {}, ref="ci-probe/test") == (0, "", ["cancel 25"])
+assert exercise_step("supersede", ubuntu, retries, {}, ref="ci-probe/test") == (0, "", ["cancel 40"])
+assert exercise_step("supersede", debian, [legacy_retry], {}, ref="ci-probe/test") == (0, "", [])
 assert exercise_step("supersede", debian, [ubuntu_run], {}, origin="10") == (0, "", [])
 supersede_ok = job_result("supersede", "success")
 assert exercise_step("supersede", ubuntu, [ubuntu_run, debian_run], {"20": supersede_ok}, origin="5") == (
     0, "", ["view 20", "cancel 50"])
+assert exercise_step("supersede", ubuntu, [debian_run], {"10": supersede_ok}, origin="5", ref="ci-probe/test") == (0, "", [])
 assert exercise_step("supersede", ubuntu, [ubuntu_run], {"20": job_result("supersede", "skipped")}, origin="5") == (
     0, "", ["view 20"])
 assert exercise_step("supersede", ubuntu, [manual], {"8": supersede_ok}, origin="5") == (
