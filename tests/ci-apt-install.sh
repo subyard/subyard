@@ -71,7 +71,7 @@ fi
 # A long version table after the candidate line. Its writer's status is apt-cache's, so a reader
 # that stops early ends apt-cache with SIGPIPE, as it would the real one.
 [ -n "$LONG_POLICY" ] || exit 0
-yes '     1.0-1 500 http://mirror.example/ubuntu noble/main amd64 Packages' | head -n 200000
+awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.example/ubuntu noble/main amd64 Packages" }'
 """)
     for tool in ("sudo", "systemctl", "apt-get", "apt-cache"):
         (tools / tool).chmod(0o700)

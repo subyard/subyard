@@ -116,7 +116,7 @@ index_diagnostics() {
       | sed -E 's#(://)[^/@[:space:]]+@#\1***@#g; s/^/  /' || true
   done
   printf 'Package indexes in %s:\n' "$lists"
-  find "$lists" -maxdepth 1 -type f -name '*_Packages*' -printf '  %s %f\n' 2>/dev/null | sort -k2 | head -n 60 \
+  find "$lists" -maxdepth 1 -type f -name '*_Packages*' -printf '  %s %f\n' 2>/dev/null | sort -k2 | sed -n '1,60p' \
     || true
 }
 
