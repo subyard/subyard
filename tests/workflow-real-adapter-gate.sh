@@ -843,16 +843,12 @@ assert not any(entry["id"].split(":")[-1] == "config-sync" or
 apparmor_id = "vm:incus-apparmor-probe"
 apparmor = [entry for group in plan.values() for entry in group["include"] if entry["id"] == apparmor_id]
 assert apparmor == [{"id": apparmor_id, "tier": "vm", "needs": ["apparmor", "idmap-shift"],
-    "tier_reason": "the live AppArmor confinement probe requires shifted Incus mounts", "command": [
+    "tier_reason": a.TIER_REASONS["needs-apparmor"], "command": [
     "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
     "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"]}]
 assert apparmor[0] in plan["checks"]["include"]  # Containers need no Intel-only nested VM job.
 assert apparmor_id not in commands  # Periodic-only; no new release acceptance gate.
 optional_leases = {}
-vm_reasons = {
-    "cleanup-acceptance": "yard bind needs idmapped shift=true devices unavailable in system-container leases",
-    "sudo-terminal-ownership": "the real init fixture uses an idmapped writable host mount",
-}
 for name, duration, guest_env in (
     ("cleanup-acceptance", "60m", ["env",
         "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh"]),
@@ -866,8 +862,8 @@ for name, duration, guest_env in (
         "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
         "--purpose", name, "--", *guest_env, "bash", f"dev/e2e/{name}.sh",
     ]}
-    if name in vm_reasons:
-        optional_leases[check_id].update(needs=["idmap-shift"], tier_reason=vm_reasons[name])
+    if expected_tier == "vm":
+        optional_leases[check_id].update(needs=["idmap-shift"], tier_reason=a.TIER_REASONS["needs-idmap-shift"])
     assert [entry for group in plan.values() for entry in group["include"]
             if entry["id"] == check_id] == [optional_leases[check_id]]
     assert optional_leases[check_id] in plan["checks"]["include"]
@@ -971,18 +967,26 @@ for lane in ("power-systemd", "legacy-continuation"):
 import subprocess
 from unittest.mock import patch
 declared = a.check_declarations(root, a.profile_inventory(root))
-assert "idmapped shift=true" in declared["profile:openclaw"]["tier_reason"]
+assert declared["profile:openclaw"]["tier_reason"] == "needs-idmap-shift"
+openclaw = next(item for item in ubuntu_plan["checks"]["include"] if item["id"] == "profile:openclaw")
+assert openclaw["tier_reason"] == a.TIER_REASONS["needs-idmap-shift"]
+with patch.object(p, "PERIODIC_ONLY", [{"id": "periodic:bad-reason", "tier_reason": "unknown", "command": []}]):
+    try:
+        p.plan(root, ubuntu)
+    except ValueError as error:
+        assert "unknown tier_reason code 'unknown'" in str(error)
+    else:
+        raise AssertionError("planner accepted an unknown tier_reason code")
 actual_tiers = {item["id"]: item["tier"] for matrix in ubuntu_plan.values() for item in matrix["include"]}
-session_store_reason = "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"
 for check_id, declaration in declared.items():
     agent_upgrade = check_id.startswith("vm:published-upgrade/") and declaration["command"][-1] not in ("none", "refusal")
     if agent_upgrade or check_id in {
         "vm:integration-selection/container", "vm:integration-selection/default",
     }:
         assert actual_tiers[check_id] == declaration["tier"] == "vm"
-        assert declaration["tier_reason"] == session_store_reason
+        assert declaration["tier_reason"] == "needs-agent-session-store"
 init_settings = next(item for item in default_plan["checks"]["include"] if item["id"] == "p0:init-settings")
-assert init_settings["tier"] == "vm" and init_settings["tier_reason"] == session_store_reason
+assert init_settings["tier"] == "vm" and init_settings["tier_reason"] == a.TIER_REASONS["needs-agent-session-store"]
 # Placement comes only from the catalogs: each declared check keeps its declared tier, and
 # split P0 lanes take their owning catalog check's declaration.
 for name, entry in declared.items():

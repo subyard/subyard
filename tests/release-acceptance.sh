@@ -2041,7 +2041,8 @@ printf 'packaged candidate\\n' > "$2/subyard-$4-linux-ARCH.tar.gz"
             self.assertEqual(m.resolve_tier({"tier": tier}, "full"), "vm")
         for entry in ({"tier": "system-container", "lease": {"type": "android-test"}}, {"tier": "lxc"}, {"needs": "kvm"}, {"needs": ["unknown"]},
                       {"tier": "runner", "needs": ["reboot"]}, {"tier": "system-container", "needs": ["kvm"]},
-                      {"tier_reason": ""}, {"tier_reason": "two\nlines"}, {"tier_reason": True}):
+                      {"tier_reason": ""}, {"tier_reason": "two\nlines"}, {"tier_reason": True},
+                      {"tier_reason": "needs-unlisted-capability"}):
             with self.assertRaises(ValueError):
                 m.resolve_tier(entry)
         with tempfile.TemporaryDirectory() as temporary:
@@ -2050,12 +2051,17 @@ printf 'packaged candidate\\n' > "$2/subyard-$4-linux-ARCH.tar.gz"
             manifest = json.loads(p.read_text())
             manifest["tier"] = "system-container"
             manifest["lanes"][0]["tier"] = "runner"
-            manifest["lanes"][0]["tier_reason"] = "needs a runner capability"
+            manifest["lanes"][0]["tier_reason"] = "needs-idmap-shift"
             p.write_text(json.dumps(manifest))
             declarations = m.check_declarations(checkout, m.profile_inventory(checkout))
             self.assertEqual(m.resolve_tier(declarations["profile:sample/one"]), "runner")
-            self.assertEqual(declarations["profile:sample/one"]["tier_reason"], "needs a runner capability")
+            self.assertEqual(declarations["profile:sample/one"]["tier_reason"], "needs-idmap-shift")
             self.assertEqual(m.resolve_tier(declarations["profile:sample/two"]), "system-container")
+            manifest["lanes"][0]["tier_reason"] = "needs-unlisted-capability"
+            p.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "unknown tier_reason code"):
+                m.profile_inventory(checkout)
+            manifest["lanes"][0]["tier_reason"] = "needs-idmap-shift"
             manifest["lanes"][1]["needs"] = ["bogus"]
             p.write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError, "needs"):

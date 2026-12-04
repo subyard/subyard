@@ -908,6 +908,10 @@ and Intel retry scheduling. `periodic:container-pool`
 proves a system-container lease on the candidate pool (acquire, SSH, release, empty slot project)
 as its own job, so a container defect does not skip the VM checks behind the `pool` gate.
 
+When a placement needs an explanation, set `tier_reason` to a code from `TIER_REASONS` in
+[`dev/release-acceptance.py`](../dev/release-acceptance.py). Inventory and Periodic planning
+reject unknown codes. The Periodic matrix shows the corresponding description.
+
 Periodic-only `vm:incus-apparmor-probe` installs the packaged candidate on one standard VM and
 checks failed AppArmor probes, both real Incus AppArmor transitions and nested Docker preservation.
 The inner Incus must start with AppArmor enabled; the fixture refuses a disabled baseline and

@@ -2,5 +2,5 @@
   "schema_version": 1,
   "tier": "vm",
   "needs": ["idmap-shift"],
-  "tier_reason": "yard bind needs idmapped shift=true devices unavailable in Ubuntu 24.04 hosted system-container leases"
+  "tier_reason": "needs-idmap-shift"
 }

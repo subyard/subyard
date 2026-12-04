@@ -313,16 +313,23 @@ def runner_problem(root, command):
 TIERS = ("system-container", "runner", "vm")
 VM_NEEDS = {"reboot", "kernel", "host-network", "disk-quota", "distro"}
 RUNNER_NEEDS = {"kvm", "idmap-shift", "apparmor"}
+TIER_REASONS = {
+    "needs-agent-session-store": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted",
+    "needs-idmap-shift": "needs idmapped shift=true mounts unavailable in system-container leases",
+    "needs-apparmor": "the live AppArmor confinement probe requires shifted Incus mounts",
+    "needs-kvm-vsock": "the test-vms role requires KVM and vsock devices unavailable in system-container leases",
+    "legacy-route-guard": "the published baseline's route guard rejects the veth uplink of a system-container lease",
+}
 
 
 def resolve_tier(entry, level="ordinary"):
     tier, needs = entry.get("tier", "vm"), entry.get("needs", [])
     if tier not in TIERS:
         raise ValueError(f"unknown acceptance tier {tier!r}")
-    if "tier_reason" in entry and (not isinstance(entry["tier_reason"], str)
-            or not entry["tier_reason"].strip() or len(entry["tier_reason"]) > 256
-            or any(ord(char) < 32 or ord(char) == 127 for char in entry["tier_reason"])):
-        raise ValueError("tier_reason must be one nonempty line of at most 256 characters")
+    if "tier_reason" in entry:
+        reason = entry["tier_reason"]
+        if not isinstance(reason, str) or reason not in TIER_REASONS:
+            raise ValueError(f"unknown tier_reason code {reason!r}")
     if (not isinstance(needs, list) or any(not isinstance(n, str) or n not in VM_NEEDS | RUNNER_NEEDS for n in needs)
             or len(needs) != len(set(needs))):
         raise ValueError(f"invalid acceptance needs {needs!r}")

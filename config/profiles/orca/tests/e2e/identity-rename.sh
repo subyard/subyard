@@ -53,11 +53,12 @@ cleanup() {
 }
 # shellcheck source=tests/helpers/incus-seed-remote.bash
 . "$ROOT/tests/helpers/incus-seed-remote.bash"
+# shellcheck source=config/profiles/orca/tests/e2e/identity-image.bash
+. "$ROOT/config/profiles/orca/tests/e2e/identity-image.bash"
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 sudo -n true
-image=images:debian/13/cloud
 if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
   (
     # shellcheck source=tests/helpers/test-context.sh
@@ -82,13 +83,7 @@ export SUBYARD_OPERATOR_HOME="$STATE/home" SUBYARD_CONFIG_HOME="$STATE/config" S
 export YARD_RUNTIME_ROOT="$STATE/candidate/runtime" SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1 MIN_DISK_GIB=1
 export STORAGE_PATH
 STORAGE_PATH="$(incus storage get default source)"
-install -d -m 0700 "$SUBYARD_OPERATOR_HOME" "$SUBYARD_CONFIG_HOME" "$SUBYARD_HOME"
-if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
-  # Native init uses the configured operator home for its Incus client.
-  e2e_seed_open "$STATE" subyard-e2e-debian-13-minimal-container \
-    owner env HOME="$SUBYARD_OPERATOR_HOME" /usr/bin/incus || die 'cannot serve the seeded image'
-  image="${seed_image:?loopback image unavailable}"
-fi
+prepare_identity_image
 launcher="$(owner bash -c '
   set -euo pipefail
   . "$1/tests/helpers/release-candidate.sh"

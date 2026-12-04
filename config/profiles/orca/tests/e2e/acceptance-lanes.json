@@ -4,13 +4,13 @@
   "needs": [],
   "lanes": [
     {"id": "bootstrap", "arguments": ["--lane", "bootstrap"], "tier": "system-container"},
-    {"id": "existing-yard", "arguments": ["--lane", "existing-yard"], "tier": "vm", "tier_reason": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"},
+    {"id": "existing-yard", "arguments": ["--lane", "existing-yard"], "tier": "vm", "tier_reason": "needs-agent-session-store"},
     {"id": "resource", "arguments": ["--lane", "resource"], "tier": "system-container"},
-    {"id": "projects", "arguments": ["--lane", "projects"], "tier": "vm", "tier_reason": "yard bind needs idmapped shift=true devices, which nested system containers cannot provide"},
+    {"id": "projects", "arguments": ["--lane", "projects"], "tier": "vm", "tier_reason": "needs-idmap-shift"},
     {"id": "ssh-agent", "arguments": ["--lane", "ssh-agent"], "tier": "system-container"},
-    {"id": "codex-permissions", "arguments": ["--lane", "codex-permissions"], "tier": "vm", "tier_reason": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"},
-    {"id": "managed-agents", "arguments": ["--lane", "managed-agents"], "tier": "vm", "tier_reason": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"},
+    {"id": "codex-permissions", "arguments": ["--lane", "codex-permissions"], "tier": "vm", "tier_reason": "needs-agent-session-store"},
+    {"id": "managed-agents", "arguments": ["--lane", "managed-agents"], "tier": "vm", "tier_reason": "needs-agent-session-store"},
     {"id": "identity-rename", "arguments": ["--lane", "identity-rename"], "tier": "system-container"},
-    {"id": "stuck-recovery", "arguments": ["--lane", "stuck-recovery"], "periodic_only": true, "tier": "vm", "tier_reason": "the published-release path installs old releases whose route guard rejects veth uplinks"}
+    {"id": "stuck-recovery", "arguments": ["--lane", "stuck-recovery"], "periodic_only": true, "tier": "vm", "tier_reason": "legacy-route-guard"}
   ]
 }

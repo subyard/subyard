@@ -12,8 +12,6 @@ SLOT = ["--slot", "1"]
 IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
 RUNNER_IMAGE = "ubuntu-24.04"
 YARD_MAINTENANCE = "vm:p0-yard-maintenance"
-AGENT_SESSION_STORE = "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"
-LEGACY_UPLINK = "the published baseline's route guard rejects the veth uplink of a system-container lease"
 
 
 def leased_guest(name, duration, *guest_env, **placement):
@@ -38,9 +36,9 @@ SPLIT = {"vm:p0-full"}
 P0_PLACEMENT = {
     "nested-teardown": {"tier": "vm", "needs": ["kvm"]},
     "release": {"tier": "vm", "needs": ["kvm"]},
-    "newer-release": {"tier": "vm", "tier_reason": LEGACY_UPLINK},
+    "newer-release": {"tier": "vm", "tier_reason": "legacy-route-guard"},
     "release-smoke": {"tier": "vm", "needs": ["reboot"]},
-    "init-settings": {"tier": "vm", "tier_reason": AGENT_SESSION_STORE},
+    "init-settings": {"tier": "vm", "tier_reason": "needs-agent-session-store"},
     "dependencies": {"tier": "system-container"},
     "transport": {"tier": "system-container"},
     "peer": {"tier": "system-container"},
@@ -52,15 +50,15 @@ PERIODIC_ONLY = [{"id": "periodic:config-sync", "tier": "system-container",
                               "bash", "dev/e2e/config-sync-acceptance.sh", *SLOT]},
                  # Physical regression outside the release acceptance catalog; uses the normal candidate bundle.
                  {"id": "vm:incus-apparmor-probe", "needs": ["apparmor", "idmap-shift"],
-                  "tier_reason": "the live AppArmor confinement probe requires shifted Incus mounts",
+                  "tier_reason": "needs-apparmor",
                   "command": ["dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
                               "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"]},
                  leased_guest("cleanup-acceptance", "60m", "env",
                               "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh",
                               optional=True, needs=["idmap-shift"],
-                              tier_reason="yard bind needs idmapped shift=true devices unavailable in system-container leases"),
+                              tier_reason="needs-idmap-shift"),
                  leased_guest("sudo-terminal-ownership", "45m", optional=True, needs=["idmap-shift"],
-                              tier_reason="the real init fixture uses an idmapped writable host mount"),
+                              tier_reason="needs-idmap-shift"),
                  leased_guest("zabbly-download-smoke", "15m", optional=True, tier="system-container"),
                  leased_guest("incus-group-reexec", "30m", manual=True, tier="system-container"),
                  # A system-container lease on the candidate pool: acquire, guest SSH, release, empty project.
@@ -136,7 +134,7 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
         catalog_version = expectation if expectation in ("anchor", "hop") else version
         if "vm:published-upgrade/" + catalog_version not in declared:
             include.append({"id": "published:" + version,
-                            **({"tier": "vm", "tier_reason": LEGACY_UPLINK}
+                            **({"tier": "vm", "tier_reason": "legacy-route-guard"}
                                if tuple(map(int, version.split("."))) < (0, 34, 0) else {}),
                             "command": published_upgrade(version, "none" if expectation in ("direct", "anchor", "hop") else "refusal")})
     include += [{"id": "p0:" + lane, "manual": True, **P0_PLACEMENT[lane],
@@ -154,7 +152,10 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
     # Catalog declarations own placement; periodic-only checks carry their own.
     # Runner-tier jobs use the hosted machine itself and run once per image cycle.
     for check in include:
-        tier = module.resolve_tier(declarations.get(check["id"], check))
+        declaration = declarations.get(check["id"], check)
+        tier = module.resolve_tier(declaration)
+        if reason := declaration.get("tier_reason"):
+            check["tier_reason"] = module.TIER_REASONS[reason]
         # Maintenance exercises OS-specific behavior on every image.
         if check["id"] == YARD_MAINTENANCE and image != RUNNER_IMAGE:
             tier = "vm"
