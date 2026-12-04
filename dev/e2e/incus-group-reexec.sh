@@ -22,6 +22,9 @@ OPERATOR_UID=''
 ACCESS_SOCKET=''
 SOCKET_ID=''
 SOCKET_ACL=''
+SEED_IMAGE=subyard-e2e-debian-13-minimal-container
+# shellcheck source=tests/helpers/incus-seed-remote.bash
+. "$ROOT/tests/helpers/incus-seed-remote.bash"
 POLICY_LOCK=/run/lock/subyard-network/policy.lock
 POLICY_LOCK_ID=''
 POLICY_LOCK_ACL=''
@@ -46,6 +49,7 @@ if [ "$(id -u)" -ne 0 ]; then
   fi
   exec sudo -n env \
     SUBYARD_E2E_VM="$SUBYARD_E2E_VM" \
+    SUBYARD_E2E_TYPE="${SUBYARD_E2E_TYPE:-}" \
     SUBYARD_GROUP_REEXEC_ROOT=1 \
     SUBYARD_E2E_CALLER="$(id -un)" \
     bash "$ROOT/dev/e2e/incus-group-reexec.sh"
@@ -173,6 +177,8 @@ cleanup() {
       rc=3
     fi
   fi
+
+  e2e_seed_close || rc=3
 
   if [ -n "$PROJECT" ] && command -v incus >/dev/null 2>&1 \
     && incus project show "$PROJECT" >/dev/null 2>&1; then
@@ -327,7 +333,6 @@ RELEASE="$STATE/release"
 LAUNCHER="$STATE/home/.local/bin/yard"
 
 ensure_incus_platform
-
 getent passwd "$OPERATOR" >/dev/null 2>&1 \
   && die "refusing existing fixture account $OPERATOR"
 [ ! -e "$SUDOERS" ] || die "refusing existing sudoers fixture $SUDOERS"
@@ -412,7 +417,13 @@ ok 'public installer completed the cold release transition without Incus access'
 
 
 base_image=subyard-e2e-debian-13-container
-if ! incus image info "$base_image" --project default >/dev/null 2>&1; then
+fallback_image=images:ubuntu/24.04
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  # Serve the local seed over loopback to its otherwise isolated image namespace.
+  e2e_seed_open "$STATE" "$SEED_IMAGE" operator_env /usr/bin/incus || die 'cannot serve the seeded image'
+  base_image="${seed_image:?loopback image unavailable}"
+  fallback_image="$base_image"
+elif ! incus image info "$base_image" --project default >/dev/null 2>&1; then
   base_image=images:debian/13
 fi
 # Host-wide settings are not yard state: the installation stays cold. Host
@@ -420,7 +431,7 @@ fi
 cat > "$OPERATOR_HOME/.config/subyard/config.env" <<EOF
 # $MARKER
 YARD_IMAGE=$base_image
-YARD_IMAGE_FALLBACK=images:ubuntu/24.04
+YARD_IMAGE_FALLBACK=$fallback_image
 CODING_TOOL_INTEGRATIONS=
 ENVIRONMENT_PROFILES=
 HOST_MOUNTS=
@@ -429,6 +440,9 @@ FORWARD_SSH_AGENT=0
 SUBYARD_POWER_RECONCILER_PATH=$POWER_RECONCILER
 SUBYARD_POWER_UNIT_PATH=$POWER_UNIT
 EOF
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  printf 'SHIFT_MODE=acl\n' >> "$OPERATOR_HOME/.config/subyard/config.env"
+fi
 chown "$OPERATOR:$OPERATOR" "$OPERATOR_HOME/.config/subyard/config.env"
 chmod 0600 "$OPERATOR_HOME/.config/subyard/config.env"
 

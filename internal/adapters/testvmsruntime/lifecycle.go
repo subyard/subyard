@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/Subyard/Subyard/internal/domain"
 )
 
 const (
@@ -1008,12 +1010,14 @@ func (runtime *Runtime) requireAllocationIdle(ctx context.Context) error {
 	if err := json.Unmarshal([]byte(body), &operations); err != nil || operations == nil {
 		return errors.New("allocation operation inventory unavailable")
 	}
+	var refusals []error
 	for _, operation := range operations {
 		if operation.StatusCode < 200 {
-			return errors.New("allocation operation still in progress")
+			refusals = append(refusals, fmt.Errorf("allocation operation still in progress: id=%q description=%q",
+				redactBrokerText(operation.ID, 64), redactBrokerText(operation.Description, 128)))
 		}
 	}
-	return nil
+	return domain.CollectRefusals(refusals...)
 }
 
 // RetireLegacySlot is the explicit destructive migration from retained guest

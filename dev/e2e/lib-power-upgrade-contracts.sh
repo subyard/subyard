@@ -18,6 +18,7 @@ operator_env() {
   sudo -n /usr/sbin/runuser -u "$OPERATOR" -- env \
     -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND \
     HOME="$OPERATOR_HOME" USER="$OPERATOR" LOGNAME="$OPERATOR" SHELL=/bin/bash \
+    SUBYARD_CONFIG_HOME="$OPERATOR_HOME/.config/subyard" \
     PATH="$OPERATOR_HOME/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     GOCACHE="$OPERATOR_HOME/.cache/go-build" GOMODCACHE="$OPERATOR_HOME/go/pkg/mod" \
     XDG_RUNTIME_DIR="/run/user/$uid" \

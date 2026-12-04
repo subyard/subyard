@@ -237,10 +237,10 @@ EOF
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
 
 printf 'openclaw_e2e_stage=init-first\n'
-yard init --yes
-printf 'openclaw_e2e_stage=init-repeat\n'
 instance="yard-$YARD_NAME"
 project="subyard-$YARD_NAME"
+yard init --yes
+printf 'openclaw_e2e_stage=init-repeat\n'
 # shellcheck source=dev/e2e/lib-repeat-init-signature.sh
 . "$ROOT/dev/e2e/lib-repeat-init-signature.sh"
 definition="$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"

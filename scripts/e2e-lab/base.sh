@@ -43,7 +43,9 @@ base_prepare_nested_host() {
   # The host installer grants its operator access using these tools on first boot.
   DEBIAN_FRONTEND=noninteractive apt-get -y -qq install --no-install-recommends acl
   install -d -m 0755 /etc/systemd/system/incus.service.d /var/lib/subyard/product-image
-  printf '%s\n' '[Service]' 'Environment=INCUS_SECURITY_APPARMOR=false' > /etc/systemd/system/incus.service.d/nested-host.conf
+  # A fresh lease imports the baked images before granting access to the controller.
+  printf '%s\n' '[Service]' 'Environment=INCUS_SECURITY_APPARMOR=false' \
+    'Environment=INCUS_SKIP_INSTANCE_TYPES=true' > /etc/systemd/system/incus.service.d/nested-host.conf
   systemctl daemon-reload
   # Retain only the public image bytes. Each new Incus daemon owns its database and keys.
   local variant source fingerprint

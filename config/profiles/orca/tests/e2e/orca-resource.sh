@@ -76,6 +76,11 @@ client=/usr/bin/orca-ide
 test -x "$client"
 
 stage 'launching the nested yard'
+image=images:debian/13/cloud
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  image=local:subyard-e2e-debian-13-minimal-container
+  sudo incus image info "$image" --project default >/dev/null || die 'seeded image is unavailable'
+fi
 sudo incus storage show "$storage" >/dev/null 2>&1 &&
   die "refusing to reuse storage pool $storage"
 sudo incus storage create "$storage" dir >/dev/null
@@ -83,7 +88,7 @@ sudo incus project create "$project" \
   -c features.images=false -c features.profiles=false >/dev/null
 "${incus[@]}" network create "$network" \
   ipv4.address=auto ipv4.nat=true ipv6.address=none >/dev/null
-"${incus[@]}" launch images:debian/13/cloud "$instance" \
+"${incus[@]}" launch "$image" "$instance" \
   --network "$network" --storage "$storage" >/dev/null
 for _ in $(seq 1 90); do
   "${incus[@]}" exec "$instance" -- true >/dev/null 2>&1 && break

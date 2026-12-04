@@ -210,6 +210,38 @@ def mkdir_owned(path, uid, gid=None):
         os.mkdir(directory, 0o755)
         os.chown(directory, uid, uid if gid is None else gid)
 
+def session_target_refusal(entry):
+    target = entry['target']
+    mount = '/' + '/'.join(target.strip('/').split('/')[:3])
+    directory = os.path.dirname(target) if entry.get('file_target') else target
+
+    def unavailable(detail):
+        return OwnershipConflict('artifact evidence unavailable', entry['path'], detail)
+
+    try:
+        if not stat.S_ISDIR(os.stat(mount, follow_symlinks=False).st_mode):
+            return unavailable('session mount is not a directory')
+        parent = directory
+        while True:
+            try:
+                info = os.stat(parent, follow_symlinks=False)
+                break
+            except FileNotFoundError:
+                if parent == mount:
+                    return unavailable('session mount is missing')
+                parent = os.path.dirname(parent)
+        if not stat.S_ISDIR(info.st_mode):
+            return unavailable('session target ancestor is not a directory')
+        if parent != directory and not os.access(parent, os.W_OK | os.X_OK):
+            return unavailable('session target parent is not writable and searchable')
+    except FileNotFoundError:
+        return unavailable('session mount is missing')
+    except PermissionError:
+        return unavailable('permission denied traversing session target')
+    except OSError:
+        return unavailable('cannot inspect session target')
+    return None
+
 def main():
     mode = sys.argv[1]
     request = json.load(sys.stdin)
@@ -450,13 +482,13 @@ def main():
         if entry.get('path') in deferred:
             observed[name] = None
             continue
+        if entry['kind'] == 'link':
+            refusal = session_target_refusal(entry)
+            if refusal is not None:
+                conflicts.append(refusal)
         try:
             current, current_metadata = observe_entry(entry, name)
             observed[name] = inventory_identity(entry, current)
-            if entry['kind'] == 'link':
-                mount = '/' + '/'.join(entry['target'].strip('/').split('/')[:3])
-                if not os.path.isdir(mount):
-                    raise ValueError('session mount is unavailable')
             if entry['kind'] in ('file', 'link'):
                 if name not in previous and current is not None:
                     if name in projected or adoptable_core(entry, current):
@@ -613,7 +645,11 @@ def main():
             ancestors(target_dir)
             if os.path.islink(target_dir):
                 raise ValueError('session target is a symlink')
-            mkdir_owned(target_dir, uid, entry['gid'])
+            try:
+                mkdir_owned(target_dir, uid, entry['gid'])
+            except PermissionError:
+                raise OwnershipConflict('artifact evidence unavailable', destination,
+                                        'permission denied creating session target') from None
             parent_fd = open_parent(destination)
             temporary = '.integration-' + secrets.token_hex(12)
             try:

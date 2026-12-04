@@ -389,4 +389,24 @@ for scenario in state-read active export status unreachable; do
   printf 'orca-resource: %s\n' "$expected" | diff -u - "$resource_work/output"
 done
 printf 'ok: Orca verifies the runtime stopped before recovery and preserves private child output\n'
+
+# The remote belongs to the home passed to native init, including relocated fixture homes.
+(
+  STATE="$tmp/identity-seed"
+  SUBYARD_OPERATOR_HOME="$STATE/operator" SUBYARD_CONFIG_HOME="$STATE/config" SUBYARD_HOME="$STATE/data"
+  e2e_seed_open() {
+    [ "$SUBYARD_E2E_TYPE" = system-container ] && [ -d "$SUBYARD_OPERATOR_HOME" ] &&
+      [ "$*" = "$STATE subyard-e2e-debian-13-minimal-container owner env HOME=$SUBYARD_OPERATOR_HOME /usr/bin/incus" ] || return 98
+    seed_image=fixture-seed:seed
+  }
+  die() { printf '%s\n' "$*" >&2; exit 1; }
+  # shellcheck source=config/profiles/orca/tests/e2e/identity-image.bash
+  . "$ROOT/config/profiles/orca/tests/e2e/identity-image.bash"
+  SUBYARD_E2E_TYPE=vm
+  prepare_identity_image
+  [ "$image" = images:debian/13/cloud ]
+  SUBYARD_E2E_TYPE=system-container
+  prepare_identity_image
+  [ "$image" = fixture-seed:seed ]
+)
 printf 'ok: complete and independent lane dispatch, argument rejection and failure propagation\n'

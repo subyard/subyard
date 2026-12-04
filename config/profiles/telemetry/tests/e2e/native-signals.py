@@ -46,6 +46,14 @@ RESOURCE_EXERCISE_TIMEOUT = RESOURCE_CODEX_TIMEOUT + RESOURCE_CLAUDE_TIMEOUT + 2
 ANDROID_RESOURCE_ERRORS = {'boot_timeout': 'android_boot_timeout', 'capacity': 'android_capacity_refusal',
                            'busy': 'android_pool_busy', 'timeout': 'android_pool_wait_timeout',
                            'stale': 'android_lease_stale'}
+RUN_REGISTRATION_REFUSALS = ('producer_spool_lock_contention', 'producer_spool_capacity', 'producer_spool_unavailable')
+
+
+def run_registration_refusal(output):
+    prefix = b'Managed telemetry registration failed; native command was not started; reason=run_registration category='
+    for line in (output or b'').splitlines():
+        if line.startswith(prefix):
+            return next((reason for reason in RUN_REGISTRATION_REFUSALS if line[len(prefix):] == reason.encode()), None)
 
 
 def claude_failure(phase, result, token):
@@ -498,8 +506,39 @@ def run_probe_code():
     return 'import sys,time\nsys.path.insert(0, '+repr(str(profile))+')\n'+inspect.getsource(managed_agent_matches)+'\n'
 
 
+BROKER_REFUSAL_REASONS = (
+    'slot provisioning failed', 'durable broker event failed', 'acquisition cancelled; cleanup required',
+    'invalid broker configuration', 'requester identity unavailable', 'admission cancellation failed',
+    'legacy_retirement_required', 'unsupported_environment', 'invalid_vm_count',
+    'invalid_disk_size', 'unsupported_image', 'invalid_slot', 'lease key must be Ed25519',
+)
+
+
+def allocation_refusal(output):
+    # Response details can contain host data. Keep only protocol vocabulary and fixed messages.
+    for line in reversed(output.splitlines()):
+        match = re.match(r'^agent-e2e: lease acquire failed \((quarantined|cancelled|unavailable|invalid_request|invalid_response): (.*)', line)
+        if match:
+            code, detail = match.groups()
+            reason = next((value for value in BROKER_REFUSAL_REASONS
+                           if re.match(re.escape(value) + r'(?=$|[):; ])', detail)), 'details omitted')
+            return f'lease acquire failed ({code}: {reason})'
+        if re.match(r'^agent-e2e: (?:timed out waiting for |requested E2E slot |lease slot unavailable)', line):
+            state = re.search(r'\bstate=(available|provisioning|held|draining|recovering|quarantined|unavailable)(?=[\s)]|$)', line)
+            return 'lease slot unavailable' + (f' (state={state[1]})' if state else '')
+        if re.match(r'^agent-e2e: (?:retryable capacity refusal for |lease capacity refused)', line):
+            resource = re.search(r'\bresource=(memory|disk)(?=[;\s)]|$)', line)
+            return 'lease capacity refused' + (f' (resource={resource[1]})' if resource else '')
+        if re.match(r'^agent-e2e: lease acquire outcome is unknown(?:;|$)', line):
+            return 'lease acquire outcome is unknown'
+
+
 def command_with_receipt(command, receipt, expected=None):
-    code = run_probe_code()+f'ANDROID_RESOURCE_ERRORS={ANDROID_RESOURCE_ERRORS!r}\n'+'''import hashlib,json,os,pathlib,re,signal,subprocess,sys
+    code = (run_probe_code() + f'ANDROID_RESOURCE_ERRORS={ANDROID_RESOURCE_ERRORS!r}\n'
+            + f'BROKER_REFUSAL_REASONS={BROKER_REFUSAL_REASONS!r}\n'
+            + f'RUN_REGISTRATION_REFUSALS={RUN_REGISTRATION_REFUSALS!r}\n'
+            + inspect.getsource(allocation_refusal) + '\n'
+            + inspect.getsource(run_registration_refusal) + '\n') + '''import hashlib,json,os,pathlib,re,signal,subprocess,sys
 expected=json.loads(sys.argv[2])
 context={}
 for name,value in expected.get('environment',{}).items():
@@ -570,11 +609,18 @@ def finish(status):
     elif android_error in ('boot_timeout','capacity','busy','timeout'):
         context['lease_granted']=False
         if android_error=='boot_timeout': context['allocation_started']=True
+    diagnostic={}
+    if status != 0:
+        registration=run_registration_refusal(raw)
+        if registration: diagnostic['run_registration_refusal']=registration
+    if status != 0 and kind=='vm' and context['allocation_started'] and not context['lease_granted']:
+        refusal=allocation_refusal(raw.decode('utf-8','replace'))
+        if refusal: diagnostic['allocation_refusal']=refusal
     fd=os.open(sys.argv[1],os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
     with os.fdopen(fd,'w') as receipt:
         os.fchmod(receipt.fileno(),0o600)
         json.dump(dict(schema='subyard.telemetry.native-command/v1',resource_kind=kind,exit_code=status,elapsed_seconds=round(time.monotonic()-started,3),context=context,error_class=reason,
-                       runner_error_callsites=callsites,output_sha256=fingerprint),receipt)
+                       runner_error_callsites=callsites,output_sha256=fingerprint,**diagnostic),receipt)
 process=subprocess.Popen(sys.argv[3:],stdout=stream,stderr=subprocess.STDOUT)
 def cancel(signum,frame):
     signal.signal(signal.SIGTERM,signal.SIG_IGN)
@@ -621,6 +667,16 @@ def require_command_success(receipt, agent):
             or reason in ANDROID_RESOURCE_ERRORS.values() else 'unclassified'
         facts['runner_error_callsites'] = [line for line in result.get('runner_error_callsites', [])
                                            if type(line) is int and 1 <= line <= 10000][:8]
+        registration = result.get('run_registration_refusal')
+        if status != 0 and registration in RUN_REGISTRATION_REFUSALS:
+            facts['run_registration_refusal'] = registration
+        refusal = result.get('allocation_refusal')
+        # Revalidate receipts before rendering them to the operator.
+        if isinstance(refusal, str) and len(refusal) <= 128 and facts.get('resource_kind') == 'vm' and \
+                status != 0 and facts['context'].get('allocation_started') is True and facts['context'].get('lease_granted') is False:
+            validated = allocation_refusal('agent-e2e: ' + refusal)
+            if validated == refusal:
+                facts['allocation_refusal'] = validated
         fingerprint = result.get('output_sha256', '')
         if isinstance(fingerprint, str) and re.fullmatch('[a-f0-9]{64}', fingerprint):
             facts['output_sha256'] = fingerprint
@@ -1083,10 +1139,15 @@ for batch in sys.stdin.buffer:
 print(run)
 """
     started = time.monotonic()
-    completed = subprocess.run(['subyard-telemetry-run', '--agent', 'other', '--agent-version', 'fixture',
-                                '--scope-mode', 'require', '--', sys.executable, '-c', code, endpoint],
-                               env=env, input=''.join(json.dumps(batch)+'\n' for batch in batches),
-                               text=True, stdout=subprocess.PIPE, check=True, timeout=10)
+    try:
+        completed = subprocess.run(['subyard-telemetry-run', '--agent', 'other', '--agent-version', 'fixture',
+                                    '--scope-mode', 'require', '--', sys.executable, '-c', code, endpoint],
+                                   env=env, input=''.join(json.dumps(batch)+'\n' for batch in batches),
+                                   text=True, capture_output=True, check=True, timeout=10)
+    except subprocess.CalledProcessError as error:
+        refusal = run_registration_refusal((error.stderr or '').encode())
+        failure_evidence.emit('short-run-traces', {}, return_code=error.returncode, run_registration_refusal=refusal)
+        raise
     elapsed = time.monotonic()-started
     run = completed.stdout.strip()
     found = []

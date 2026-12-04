@@ -22,7 +22,6 @@ require_unclaimed_key_units() {
   done
 }
 initialize_yard() {
-  local init_rc=0 instances
   if [ "$initialized" = 0 ]; then
     [ "$(incus project get "$PROJECT" user.subyard.git-fetch-fixture)" = "$STATE" ] \
       || die 'UID probe project ownership changed'
@@ -31,20 +30,7 @@ initialize_yard() {
     claimed=0
   fi
   init_attempted=1
-  yard init --yes || init_rc=$?
-  if [ "$init_rc" != 0 ]; then
-    # Retry with the shared seed only after init created its own empty project.
-    [ "$initialized" = 0 ] && [ "${SUBYARD_E2E_TYPE:-}" = system-container ] \
-      && [ "$(incus project get "$PROJECT" user.subyard.installation)" = 1 ] \
-      && [ "$(incus project get "$PROJECT" user.subyard.operator_uid)" = "$(id -u)" ] \
-      && [ "$(incus project get "$PROJECT" user.subyard.data_home)" = "$SUBYARD_HOME" ] \
-      && [ "$(incus project get "$PROJECT" user.subyard.config_home)" = "$SUBYARD_CONFIG_HOME" ] \
-      && [ "$(incus project get "$PROJECT" features.images)" = true ] \
-      && instances="$(incus list --project "$PROJECT" --format=csv -c n)" && [ -z "$instances" ] \
-      || return "$init_rc"
-    incus project set "$PROJECT" features.images=false || return "$?"
-    yard init --yes || return "$?"
-  fi
+  yard init --yes || return "$?"
   initialized=1
   incus project set "$PROJECT" user.subyard.git-fetch-fixture "$STATE" || return "$?"
   claimed=1
@@ -112,6 +98,7 @@ cleanup() {
     printf 'git_fetch_pending_fixture_cleanup=allocation-release original_exit=%s\n' "$original" >&2
     exit "$original"
   fi
+  if declare -F e2e_seed_close >/dev/null; then e2e_seed_close || failed=1; fi
   if [ "$claimed" = 0 ] && [ "$init_attempted" = 1 ] && incus project show "$PROJECT" >/dev/null 2>&1; then
     printf 'git-fetch-activation: preserving unclaimed partial init project\n' >&2
     failed=1
@@ -137,28 +124,25 @@ cleanup() {
   [ "$failed" = 0 ] || exit 3
   exit "$original"
 }
+# shellcheck source=tests/helpers/incus-seed-remote.bash
+. "$ROOT/tests/helpers/incus-seed-remote.bash"
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 image=images:debian/13/cloud
+probe_image="$image"
 if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
   cloud_alias=subyard-e2e-debian-13-cloud-container
-  image=local:$cloud_alias
-  # The shared platform preparation also checks its image cache.
-  export P0_REAL_INCUS_CONTAINER_CACHE_ALIAS="$cloud_alias" P0_REAL_INCUS_CONTAINER_IMAGE="$image"
-  # Skip the daemon's instance-type catalog download from the image server.
-  sudo -n install -d -m 0755 /etc/systemd/system/incus.service.d
-  printf '%s\n' '[Service]' 'Environment=INCUS_SKIP_INSTANCE_TYPES=true' |
-    sudo -n install -m 0644 /dev/stdin /etc/systemd/system/incus.service.d/git-fetch-fixture.conf
+  probe_image="local:$cloud_alias"
+  # Platform preparation also checks its image cache.
+  export P0_REAL_INCUS_CONTAINER_CACHE_ALIAS="$cloud_alias" P0_REAL_INCUS_CONTAINER_IMAGE="$probe_image"
 fi
 # Existing capacity and product platform preparation run before expensive init.
 bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight "$TOKEN"
 bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$TOKEN"
 if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
-  incus_pid="$(systemctl show incus.service --property=MainPID --value)"
-  [[ "$incus_pid" =~ ^[1-9][0-9]*$ ]] \
-    && sudo -n cat "/proc/$incus_pid/environ" | tr '\0' '\n' | grep -Fx 'INCUS_SKIP_INSTANCE_TYPES=true' >/dev/null \
-    || die 'running Incus daemon has not disabled instance-type downloads'
+  e2e_seed_open "$STATE" "$cloud_alias" /usr/bin/incus || die 'cannot serve the seeded image'
+  image="${seed_image:?loopback image unavailable}"
 fi
 # shellcheck source=tests/helpers/release-candidate.sh
 . "$ROOT/tests/helpers/release-candidate.sh"
@@ -194,7 +178,7 @@ chmod 0600 "$SUBYARD_CONFIG_HOME/config.env" "$SUBYARD_CONFIG_HOME/yards/$NAME/c
 ! incus project show "$PROJECT" >/dev/null 2>&1 || die 'fixture project already exists'
 incus project create "$PROJECT" -c features.images=false -c "user.subyard.git-fetch-fixture=$STATE"
 claimed=1
-incus launch "$image" uid-probe --project "$PROJECT" --storage default \
+incus launch "$probe_image" uid-probe --project "$PROJECT" --storage default \
   -c "user.subyard.git-fetch-fixture=$STATE" -c limits.memory=512MiB -c limits.cpu=1
 incus exec uid-probe --project "$PROJECT" -- sh -eu -c '
   command -v getent >/dev/null

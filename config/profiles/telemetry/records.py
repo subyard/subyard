@@ -398,7 +398,7 @@ def note_loss(directory, run, reason):
     write_loss_marker(directory/'spool-loss', run)
 
 
-def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, *, broker=False):
+def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, *, broker=False, on_refusal=None):
     directory = Path(data_dir)
     run = None
     try:
@@ -431,4 +431,6 @@ def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, 
         note_loss(directory, run, reason)
     except (OSError, ValueError, KeyError, TypeError):
         print('Telemetry coverage gap could not be saved', file=sys.stderr, flush=True)
+    if on_refusal is not None:
+        on_refusal(reason)
     return False

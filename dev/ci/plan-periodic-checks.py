@@ -10,10 +10,13 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SLOT = ["--slot", "1"]
 IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
+RUNNER_IMAGE = "ubuntu-24.04"
+YARD_MAINTENANCE = "vm:p0-yard-maintenance"
 
 
-def optional_vm(name, duration, *guest_env):
-    return {"id": "periodic:" + name, "optional": True,
+def leased_guest(name, duration, *guest_env, **placement):
+    return {"id": "periodic:" + name,
+            **placement,
             "command": ["timeout", "--signal=TERM", "--kill-after=600s", duration,
                         "dev/agent-e2e.sh", *SLOT, "--vm-count", "1", "--vm", "1",
                         "--purpose", name, "--", *guest_env, "bash", f"dev/e2e/{name}.sh"]}
@@ -27,27 +30,42 @@ NESTED = {"p0-release-smoke", "p0:release", "p0:nested-teardown", "profile:amnez
           "profile:telemetry/local", "profile:telemetry/resources",
           "profile:android/gradle", "profile:android/memory-lease", "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
           "vm:staging-reliability",
-          "vm:p0-yard-maintenance"}
+          YARD_MAINTENANCE}
 # The release catalog runs the full P0 matrix as one check; here its lanes run on separate runners.
 SPLIT = {"vm:p0-full"}
+P0_PLACEMENT = {
+    "nested-teardown": {"tier": "vm", "needs": ["kvm"]},
+    "release": {"tier": "vm", "needs": ["kvm"]},
+    "newer-release": {"tier": "vm", "tier_reason": "legacy-route-guard"},
+    "release-smoke": {"tier": "vm", "needs": ["reboot"]},
+    "init-settings": {"tier": "vm", "tier_reason": "needs-agent-session-store"},
+    "dependencies": {"tier": "system-container"},
+    "transport": {"tier": "system-container"},
+    "peer": {"tier": "system-container"},
+}
 # A hosted run took 17 minutes; 45m leaves room for slower runners. The 10m TERM grace covers
 # two 120s guest cleanups and the 180s lease release.
-PERIODIC_ONLY = [{"id": "periodic:config-sync",
+PERIODIC_ONLY = [{"id": "periodic:config-sync", "tier": "system-container",
                   "command": ["timeout", "--signal=TERM", "--kill-after=600s", "45m",
                               "bash", "dev/e2e/config-sync-acceptance.sh", *SLOT]},
                  # Physical regression outside the release acceptance catalog; uses the normal candidate bundle.
-                 {"id": "vm:incus-apparmor-probe",
+                 {"id": "vm:incus-apparmor-probe", "needs": ["apparmor", "idmap-shift"],
+                  "tier_reason": "needs-apparmor",
                   "command": ["dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
                               "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"]},
-                 optional_vm("cleanup-acceptance", "60m", "env",
-                             "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh"),
-                 optional_vm("sudo-terminal-ownership", "45m"),
-                 optional_vm("zabbly-download-smoke", "15m"),
+                 leased_guest("cleanup-acceptance", "60m", "env",
+                              "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh",
+                              optional=True, needs=["idmap-shift"],
+                              tier_reason="needs-idmap-shift"),
+                 leased_guest("sudo-terminal-ownership", "45m", optional=True, needs=["idmap-shift"],
+                              tier_reason="needs-idmap-shift"),
+                 leased_guest("zabbly-download-smoke", "15m", optional=True, tier="system-container"),
+                 leased_guest("incus-group-reexec", "30m", manual=True, tier="system-container"),
                  # A system-container lease on the candidate pool: acquire, guest SSH, release, empty project.
                  {"id": "periodic:container-pool", "tier": "system-container",
                   "command": ["bash", "dev/ci/container-pool.sh", *SLOT]}]
 # Both NM guard lanes keep their ordinary candidate bundle and own their lease/reboots.
-PERIODIC_ONLY += [{"id": f"periodic:nm-guard/{lane}", "optional": True,
+PERIODIC_ONLY += [{"id": f"periodic:nm-guard/{lane}", "optional": True, "needs": ["host-network", "reboot"],
                    "command": ["timeout", "--signal=TERM", "--kill-after=600s", "90m",
                                "bash", "dev/e2e/nm-admin-uplink.sh", *SLOT,
                                "--lane", lane]}
@@ -66,7 +84,7 @@ def published_upgrade(version, agents):
             "--vm", "1", "--", "bash", "dev/e2e/published-upgrade.sh", version, agents]
 
 
-def plan(root=ROOT, image=IMAGES[0]):
+def plan(root=ROOT, image=IMAGES[0], checks=None):
     module = collector()
     inventory = module.profile_inventory(root)
     declarations = module.check_declarations(root, inventory)
@@ -101,7 +119,9 @@ def plan(root=ROOT, image=IMAGES[0]):
     include = [check for check in include if [check["id"]] not in split_checks.values()]
     # The workflow's pool gate already runs boundary. The cleanup lane verifies a previous
     # lane's leftovers, and a fresh runner has none.
-    include += [{"id": "p0:" + lane, "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
+    include += [{"id": "p0:" + lane,
+                 **P0_PLACEMENT.get(lane, {}),
+                 "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
                 for lane in full[0] if lane not in ("boundary", "cleanup")]
     # The release catalog upgrades a few baselines with agents; the rest keep an agent-free run here.
     baselines = (root / "dev/e2e/published-upgrade-baselines.tsv").read_text().splitlines()
@@ -114,9 +134,12 @@ def plan(root=ROOT, image=IMAGES[0]):
         catalog_version = expectation if expectation in ("anchor", "hop") else version
         if "vm:published-upgrade/" + catalog_version not in declared:
             include.append({"id": "published:" + version,
+                            **({"tier": "vm", "tier_reason": "legacy-route-guard"}
+                               if tuple(map(int, version.split("."))) < (0, 34, 0) else {}),
                             "command": published_upgrade(version, "none" if expectation in ("direct", "anchor", "hop") else "refusal")})
-    include += [{"id": "p0:init-settings", "manual": True,
-                 "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "init-settings", *SLOT]}]
+    include += [{"id": "p0:" + lane, "manual": True, **P0_PLACEMENT[lane],
+                 "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
+                for lane in ("init-settings", "dependencies")]
     include.extend(check.copy() for check in PERIODIC_ONLY)
     missing = sorted(SPLIT - set(declared))
     if missing:
@@ -126,12 +149,32 @@ def plan(root=ROOT, image=IMAGES[0]):
         raise SystemExit("plan-periodic-checks: unknown nested checks: " + " ".join(unknown))
     # Every planned command leases through the hosted controller. Its image flag
     # applies to every acquisition without changing the release lane entrypoints.
-    # Catalog declarations own placement; periodic-only checks carry their own. A runner-tier
-    # job is the ubuntu-24.04 hosted runner itself, whatever image the run's leases use.
+    # Catalog declarations own placement; periodic-only checks carry their own.
+    # Runner-tier jobs use the hosted machine itself and run once per image cycle.
     for check in include:
-        tier = module.resolve_tier(declarations.get(check["id"], check))
+        declaration = declarations.get(check["id"], check)
+        tier = module.resolve_tier(declaration)
+        if reason := declaration.get("tier_reason"):
+            check["tier_reason"] = module.TIER_REASONS[reason]
+        # Maintenance exercises OS-specific behavior on every image.
+        if check["id"] == YARD_MAINTENANCE and image != RUNNER_IMAGE:
+            tier = "vm"
         check["tier"] = tier
-        check["command"] = ["--image", "ubuntu-24.04" if tier == "runner" else image, *check["command"]]
+        check["command"] = ["--image", image, *check["command"]]
+    available = {check["id"]: check for check in include
+                 if check["tier"] != "runner" or image == RUNNER_IMAGE}
+    requested = set((checks or "").split())
+    if unavailable := requested - available.keys():
+        known = {check["id"] for check in include}
+        reasons = [f"{name} runs on {RUNNER_IMAGE}" if name in known else f"unknown check {name}"
+                   for name in sorted(unavailable)]
+        raise SystemExit(f"Periodic checks unavailable for {image}: " + "; ".join(reasons))
+    include = list(available.values())
+    if requested:
+        include = [check for check in include if check["id"] in requested]
+    elif checks is not None:
+        # A dispatch with no IDs uses the default matrix. Catalog listings include manual checks.
+        include = [check for check in include if not check.get("manual")]
     nested = [check for check in include if check["id"] in NESTED and check["tier"] == "vm"]
     return {"checks": {"include": [c for c in include if c not in nested]},
             "nested": {"include": nested}}
@@ -140,5 +183,7 @@ def plan(root=ROOT, image=IMAGES[0]):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", choices=IMAGES, default=IMAGES[0])
-    json.dump(plan(image=parser.parse_args().image), sys.stdout, separators=(",", ":"))
+    parser.add_argument("--checks", help="space-separated dispatch check IDs; empty selects default checks")
+    args = parser.parse_args()
+    json.dump(plan(image=args.image, checks=args.checks), sys.stdout, separators=(",", ":"))
     print()

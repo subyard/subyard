@@ -518,11 +518,14 @@ def launch(args):
         except (OSError, subprocess.SubprocessError):
             pass
     run['start_time'] = records.now()
+    refusals = []
     registered = records.emit(data_dir, 'run', {**run, 'state': 'starting',
         'environment': {name: value for name, value in os.environ.items() if len(value) <= 4096},
-        'command_line': command})
+        'command_line': command}, on_refusal=refusals.append)
     if not registered and args.scope_mode == 'require':
-        print('Managed telemetry registration failed; native command was not started; reason=run_registration', file=sys.stderr)
+        category = f' category={refusals[0]}' if refusals else ''
+        print('Managed telemetry registration failed; native command was not started; reason=run_registration'+category,
+              file=sys.stderr)
         return 2
     tracked = registered and admit_manifest(data_dir, run, reserve=True)
     if not tracked:

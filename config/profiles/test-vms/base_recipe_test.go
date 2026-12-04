@@ -140,6 +140,43 @@ printf 'caller-complete\n'
 	}
 }
 
+func TestBaseRecipeDisablesNestedCatalogDownload(t *testing.T) {
+	source, err := os.ReadFile("../../../scripts/e2e-lab/base.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := testkit.TempDir(t)
+	body := strings.NewReplacer(
+		"/etc/systemd/system/incus.service.d", filepath.Join(root, "incus.service.d"),
+		"/var/lib/subyard/product-image", filepath.Join(root, "product-image"),
+	).Replace(string(source))
+	testkit.WriteFile(t, filepath.Join(root, "base.sh"), []byte(body), 0600)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, "/bin/bash", "-c", `
+set -euo pipefail
+. ./base.sh
+apt-get() { test "$*" = '-y -qq install --no-install-recommends acl'; }
+incus() { exit 98; }
+systemctl() {
+  test "$*" = daemon-reload || exit 99
+  cmp - incus.service.d/nested-host.conf <<'CONF'
+[Service]
+Environment=INCUS_SECURITY_APPARMOR=false
+Environment=INCUS_SKIP_INSTANCE_TYPES=true
+CONF
+  exit 42
+}
+base_prepare_nested_host
+`)
+	command.Dir = root
+	command.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	output, err := command.CombinedOutput()
+	if command.ProcessState == nil || command.ProcessState.ExitCode() != 42 {
+		t.Fatalf("nested Incus drop-in must contain both settings before daemon-reload: %v\n%s", err, output)
+	}
+}
+
 func TestBaseRecipeFinalizeDisablesGuestAutoUpgrade(t *testing.T) {
 	source, err := os.ReadFile("../../../scripts/e2e-lab/base.sh")
 	if err != nil {

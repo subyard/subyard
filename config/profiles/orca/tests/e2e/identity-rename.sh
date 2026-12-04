@@ -17,6 +17,7 @@ name="orca-identity-${STATE##*.}"
 name="${name,,}"
 project="subyard-$name" instance="yard-$name" launcher=''
 incus() { sudo -n /usr/bin/incus "$@"; }
+die() { printf 'orca-identity: %s\n' "$*" >&2; exit 2; }
 owner() {
   local command
   command=$(python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' "$@")
@@ -42,6 +43,7 @@ cleanup() {
     yard teardown --yes || cleanup_exit=3
     if incus project show "$project" >/dev/null 2>&1; then cleanup_exit=3; fi
   fi
+  e2e_seed_close || cleanup_exit=3
   if [ "$cleanup_exit" = 0 ] && [ ! -L "$STATE" ] && [ "$(cat "$STATE/.fixture-run")" = "$RUN_ID" ]; then
     sudo -n find "$STATE" -depth -delete || cleanup_exit=3
   fi
@@ -49,16 +51,39 @@ cleanup() {
   [ "$original" != 0 ] || original=$cleanup_exit
   exit "$original"
 }
+# shellcheck source=tests/helpers/incus-seed-remote.bash
+. "$ROOT/tests/helpers/incus-seed-remote.bash"
+# shellcheck source=config/profiles/orca/tests/e2e/identity-image.bash
+. "$ROOT/config/profiles/orca/tests/e2e/identity-image.bash"
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 sudo -n true
-bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$(date +%s)"
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  (
+    # shellcheck source=tests/helpers/test-context.sh
+    . "$ROOT/tests/helpers/test-context.sh"
+    setup_test_context "$STATE/incus-foundation"
+    # shellcheck source=tests/helpers/release-candidate.sh
+    . "$ROOT/tests/helpers/release-candidate.sh"
+    SUBYARD_DISPATCHER_PATH="$(release_candidate_prepare "$ROOT")"
+    export SUBYARD_DISPATCHER_PATH
+    export SUBYARD_USER=dev SUBYARD_OPERATOR_HOME="$HOME" SUBYARD_CONFIG_DIR="$ROOT/config"
+    set -a
+    # shellcheck source=config/host.env
+    . "$ROOT/config/host.env"
+    set +a
+    export STORAGE_PATH="$HOME/.cache/subyard-e2e-platform/incus/incus/storage"
+    bash "$ROOT/scripts/01-install-incus.sh" --yes --zabbly
+  )
+else
+  bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$(date +%s)"
+fi
 export SUBYARD_OPERATOR_HOME="$STATE/home" SUBYARD_CONFIG_HOME="$STATE/config" SUBYARD_HOME="$STATE/data"
 export YARD_RUNTIME_ROOT="$STATE/candidate/runtime" SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1 MIN_DISK_GIB=1
 export STORAGE_PATH
 STORAGE_PATH="$(incus storage get default source)"
-install -d -m 0700 "$SUBYARD_OPERATOR_HOME" "$SUBYARD_CONFIG_HOME" "$SUBYARD_HOME"
+prepare_identity_image
 launcher="$(owner bash -c '
   set -euo pipefail
   . "$1/tests/helpers/release-candidate.sh"
@@ -69,8 +94,8 @@ port=$((35000 + $$ % 10000))
 cat > "$SUBYARD_CONFIG_HOME/yards/$name/config.env" <<EOF
 SSH_PORT=$port
 YARD_KIND=container
-YARD_IMAGE=images:debian/13/cloud
-YARD_IMAGE_FALLBACK=images:debian/13/cloud
+YARD_IMAGE=$image
+YARD_IMAGE_FALLBACK=$image
 CODING_TOOL_INTEGRATIONS=
 ENVIRONMENT_PROFILES=orca
 DEV_USER=dev

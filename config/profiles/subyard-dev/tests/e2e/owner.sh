@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd -P)"
+# shellcheck source=tests/helpers/incus-seed-remote.bash
+. "$ROOT/tests/helpers/incus-seed-remote.bash"
 STATE=''
 YARD_NAME=''
 CANDIDATE_ENGINE=''
@@ -49,6 +51,7 @@ cleanup() {
     chmod 0600 "$SUBYARD_CONFIG_HOME/yards/platform-sentinel/config.env"
     yard teardown --yes >/dev/null 2>&1 || rc=3
   fi
+  e2e_seed_close || rc=3
   if [ -n "$STATE" ] && [[ "$STATE" = /var/tmp/subyard-subyard-dev.* ]] \
     && [ -f "$STATE/.marker" ] \
     && [ "$(<"$STATE/.marker")" = subyard-dev-profile-e2e-v1 ]; then
@@ -100,6 +103,10 @@ timeout 10 /usr/bin/incus query /1.0 >/dev/null
 timeout 10 /usr/bin/incus storage show default --project default >/dev/null
 timeout 10 /usr/bin/incus network show incusbr0 --project default >/dev/null
 printf 'STORAGE_PATH=%s\n' "$STORAGE_PATH" > "$SUBYARD_CONFIG_HOME/config.env"
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  e2e_seed_open "$STATE" subyard-e2e-debian-13-minimal-container /usr/bin/incus || die "cannot serve the seeded image"
+  printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "${seed_image:?loopback image unavailable}" "${seed_image:?loopback image unavailable}" >>"$SUBYARD_CONFIG_HOME/config.env"
+fi
 chmod 0600 "$SUBYARD_CONFIG_HOME/config.env"
 export YARD_RUNTIME_ROOT="$STATE/runtime"
 unset YARD_ENGINE_PATH
@@ -118,10 +125,10 @@ EOF
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
 
 printf 'subyard-dev_e2e_stage=init-first\n'
-yard init --yes
-printf 'subyard-dev_e2e_stage=init-repeat\n'
 instance="yard-$YARD_NAME"
 project="subyard-$YARD_NAME"
+yard init --yes
+printf 'subyard-dev_e2e_stage=init-repeat\n'
 # shellcheck source=dev/e2e/lib-repeat-init-signature.sh
 . "$ROOT/dev/e2e/lib-repeat-init-signature.sh"
 definition="$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"

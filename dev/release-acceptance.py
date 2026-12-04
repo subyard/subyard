@@ -313,12 +313,23 @@ def runner_problem(root, command):
 TIERS = ("system-container", "runner", "vm")
 VM_NEEDS = {"reboot", "kernel", "host-network", "disk-quota", "distro"}
 RUNNER_NEEDS = {"kvm", "idmap-shift", "apparmor"}
+TIER_REASONS = {
+    "needs-agent-session-store": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted",
+    "needs-idmap-shift": "needs idmapped shift=true mounts unavailable in system-container leases",
+    "needs-apparmor": "the live AppArmor confinement probe requires shifted Incus mounts",
+    "needs-kvm-vsock": "the test-vms role requires KVM and vsock devices unavailable in system-container leases",
+    "legacy-route-guard": "the published baseline's route guard rejects the veth uplink of a system-container lease",
+}
 
 
 def resolve_tier(entry, level="ordinary"):
     tier, needs = entry.get("tier", "vm"), entry.get("needs", [])
     if tier not in TIERS:
         raise ValueError(f"unknown acceptance tier {tier!r}")
+    if "tier_reason" in entry:
+        reason = entry["tier_reason"]
+        if not isinstance(reason, str) or reason not in TIER_REASONS:
+            raise ValueError(f"unknown tier_reason code {reason!r}")
     if (not isinstance(needs, list) or any(not isinstance(n, str) or n not in VM_NEEDS | RUNNER_NEEDS for n in needs)
             or len(needs) != len(set(needs))):
         raise ValueError(f"invalid acceptance needs {needs!r}")
@@ -366,7 +377,7 @@ def profile_inventory(root):
                 or (not lanes and ("lanes" in document or not document.keys() & {"preflight", "tier", "needs"}))):
                 raise ValueError("invalid profile acceptance lanes")
             resolve_tier(document)
-            result[name].update({key: document[key] for key in ("tier", "needs") if key in document})
+            result[name].update({key: document[key] for key in ("tier", "needs", "tier_reason") if key in document})
             if "preflight" in document:
                 command = document["preflight"]
                 if (not isinstance(command, list) or not command
@@ -379,7 +390,7 @@ def profile_inventory(root):
             ids = set()
             for lane in lanes:
                 # An optional "periodic_only": true lane runs in Periodic E2E and never gates a release.
-                if (not isinstance(lane, dict) or set(lane) - {"periodic_only", "tier", "needs"} != {"id", "arguments"}
+                if (not isinstance(lane, dict) or set(lane) - {"periodic_only", "tier", "needs", "tier_reason"} != {"id", "arguments"}
                     or lane.get("periodic_only", True) is not True
                     or not isinstance(lane["id"], str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", lane["id"])
                     or lane["id"] in ids or not isinstance(lane["arguments"], list)
@@ -705,7 +716,7 @@ def core_vm_catalog(root):
     for index, entry in enumerate(entries):
         label = entry.get("id") if isinstance(entry, dict) and isinstance(entry.get("id"), str) else f"entry {index}"
         lease = entry.get("lease", {}) if isinstance(entry, dict) else None
-        if (not isinstance(entry, dict) or set(entry) - {"id", "lease", "timeout_seconds", "command", "requires", "tier", "needs"}
+        if (not isinstance(entry, dict) or set(entry) - {"id", "lease", "timeout_seconds", "command", "requires", "tier", "needs", "tier_reason"}
                 or not isinstance(entry.get("id"), str) or not CORE_VM_ID.fullmatch(entry["id"])):
             refusals.append(f"{label}: invalid identity or fields")
             continue

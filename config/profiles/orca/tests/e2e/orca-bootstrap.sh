@@ -533,6 +533,7 @@ cleanup() {
   original_rc="$rc"
   trap - EXIT INT TERM
   set +e
+  if declare -F e2e_seed_close >/dev/null; then e2e_seed_close || { rc=3; cleanup_failed=1; }; fi
   [ "$FIXTURE_READY" = 1 ] || exit "$rc"
   if [ "$SSH_AGENT" = 1 ]; then
     if declare -F ssh_agent_cleanup >/dev/null; then
@@ -1049,6 +1050,8 @@ if [ -n "$RESUME_STATE" ]; then
       || die 'resume secondary-yard configuration is unsafe'
   fi
 fi
+# shellcheck source=tests/helpers/incus-seed-remote.bash
+. "$ROOT/tests/helpers/incus-seed-remote.bash"
 ensure_owner_incus
 if [ -n "$RESUME_STATE" ]; then
   STATE="$RESUME_STATE"
@@ -1083,6 +1086,9 @@ export STORAGE_PATH="$ORIGINAL_HOME/.cache/subyard-e2e-platform/incus/incus/stor
 export SUBYARD_NO_AUDIT=1
 export SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1
 export MIN_DISK_GIB=1
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  e2e_seed_open "$STATE" subyard-e2e-debian-13-minimal-container /usr/bin/incus || die 'cannot serve the seeded image'
+fi
 if [ "$CODEX_PERMISSIONS" = 1 ]; then
   # Immutable VM bases carry packages but reset the daemon and operator socket
   # access. Activation needs the native API before it can observe an absent yard.
@@ -1165,6 +1171,10 @@ HOST_BASE=$STATE/host
 RESTRICTED_DISK_PATHS=$STATE/host
 FORWARD_SSH_AGENT=0
 EOF
+  if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+    printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "${seed_image:?loopback image unavailable}" "${seed_image:?loopback image unavailable}" \
+      >> "$SUBYARD_CONFIG_HOME/config.env"
+  fi
   printf 'ENVIRONMENT_PROFILES=%q\n' "$yard_profiles" \
     > "$SUBYARD_CONFIG_HOME/yards/default/config.env"
   chmod 0600 "$SUBYARD_CONFIG_HOME/config.env" \

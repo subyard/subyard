@@ -192,6 +192,7 @@ hermes_cleanup() {
   if [ -n "$TAILSCALE_IP" ]; then
     sudo -n ip address del "$TAILSCALE_IP/32" dev lo >/dev/null 2>&1 || true
   fi
+  if declare -F e2e_seed_close >/dev/null; then e2e_seed_close || cleanup_rc=3; fi
   cleanup_fixture_pool || cleanup_rc=3
   if [ -n "$STATE" ] && [[ "$STATE" = /var/tmp/subyard-hermes-profile.* ]] \
     && [ -f "$STATE/.marker" ] \

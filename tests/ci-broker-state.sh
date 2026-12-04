@@ -151,6 +151,21 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
             for field in stop:
                 assert f"vm{vm}-{field}-newest" in incident, (marker, vm, field)
         assert "omitted fields: " in incident and "vm_1_guest_journal" in incident.split("omitted fields: ")[1], incident[-300:]
+        if marker == "readiness":
+            diagnostics.update(boot_console_log="boot console tail", boot_qemu_log="boot QEMU tail",
+                               builder_incus_events="QEMU exit event")
+            (state / "spool/incidents/pair.json").write_text(json.dumps({"incident_id": "pair", "diagnostics": diagnostics}))
+            captured = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, check=True).stdout
+            logs, artifact = fixture / "logs", fixture / "artifact"
+            logs.mkdir()
+            (logs / "broker-state.log").write_text(captured)
+            subprocess.run([sys.executable, "-B", str(root / "dev/ci/release-vm.py"), "--diagnostics",
+                            "--output", str(fixture / "acceptance"), "--logs", str(logs), "--destination", str(artifact),
+                            "--check", "vm:p0-dependencies", "--status", "failure"], capture_output=True, check=True)
+            uploaded = (artifact / "runner/broker-state.log").read_text()
+            for value in ("boot console tail", "boot QEMU tail", "QEMU exit event"):
+                assert value in uploaded, (value, uploaded)
+                assert uploaded.index(value) < uploaded.index("vm_2_state:"), uploaded
 
     # Unreadable state still prints the journal and Incus sections.
     for name in ("leases.json", "images.json"):

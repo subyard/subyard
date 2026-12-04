@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -60,9 +61,37 @@ func (err *vmStoppedError) Error() string {
 	return fmt.Sprintf("error_kind=vm_stopped status=STOPPED held=%s", err.held)
 }
 
-func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string) error {
+// Poll independently of the serial agent waits. QEMU may discard the console
+// ring of one VM while the broker is preparing another.
+func (runtime *Runtime) watchBootConsole(ctx context.Context, vm string) func() string {
+	ctx, cancel := context.WithCancel(ctx)
+	result := make(chan string, 1)
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		var latest string
+		for ctx.Err() == nil {
+			if value, err := runtime.readBootLog(ctx, "console", vm, "--show-log", "--project", runtime.Config.Project); err == nil && value != "" {
+				latest = value
+			}
+			select {
+			case <-ctx.Done():
+			case <-ticker.C:
+			}
+		}
+		result <- latest
+	}()
+	return sync.OnceValue(func() string {
+		cancel()
+		return <-result
+	})
+}
+
+func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string, stopConsole func() string) error {
 	var stoppedSince time.Time
-	if err := runtime.waitFor(ctx, label, func(ctx context.Context) error {
+	var lastConsole string
+	isVM := !runtime.Config.systemContainer()
+	err := runtime.waitFor(ctx, label, func(ctx context.Context) error {
 		_, err := runtime.guest(ctx, vm, nil, "true")
 		if err == nil {
 			return nil
@@ -70,6 +99,12 @@ func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string
 		// An unreadable state is not evidence of a stop; keep waiting on the agent.
 		state, stateErr := instanceColumn(ctx, runtime.incus, runtime.Config.Project, vm, "s")
 		if stateErr != nil || strings.TrimSpace(state) != "STOPPED" {
+			// Incus can discard a VM's console ring when QEMU exits.
+			if isVM && stopConsole == nil && stateErr == nil && strings.TrimSpace(state) == "RUNNING" {
+				if value, err := runtime.readBootLog(ctx, "console", vm, "--show-log", "--project", runtime.Config.Project); err == nil && value != "" {
+					lastConsole = value
+				}
+			}
 			stoppedSince = time.Time{}
 			return err
 		}
@@ -81,14 +116,22 @@ func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string
 			return &vmStoppedError{held: held.Round(time.Second)}
 		}
 		return err
-	}); err != nil {
+	})
+	if stopConsole != nil {
+		lastConsole = stopConsole()
+	}
+	if err != nil {
+		var failure *readinessFailure
+		if isVM && errors.As(err, &failure) && failure.stoppedDuringBoot() {
+			failure.bootDiagnostics = runtime.stoppedVMLogs(ctx, vm, lastConsole)
+		}
 		return guestReadinessFailure(err, vm, "incus-agent")
 	}
 	return nil
 }
 
-func (runtime *Runtime) waitAgent(ctx context.Context, vm string) error {
-	if err := runtime.waitAgentReachable(ctx, vm, "waiting for "+vm+" Incus agent"); err != nil {
+func (runtime *Runtime) waitAgent(ctx context.Context, vm string, stopConsole func() string) error {
+	if err := runtime.waitAgentReachable(ctx, vm, "waiting for "+vm+" Incus agent", stopConsole); err != nil {
 		return err
 	}
 	fmt.Fprintf(runtime.Stdout, "  [ ok ] %s Incus agent is ready\n", vm)

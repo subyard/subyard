@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
   "tier": "vm",
-  "needs": []
+  "needs": ["idmap-shift"],
+  "tier_reason": "needs-idmap-shift"
 }

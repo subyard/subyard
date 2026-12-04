@@ -512,23 +512,21 @@ tests check that exact-slot operations leave unselected slots and their allocati
 
 ### Test lanes and gates
 
-The focused configuration check uses one fresh pair and a synthetic private SSH Git remote.
+The focused configuration check uses a fresh pair of system containers and a synthetic private SSH Git remote.
 It installs the same runtime artifact built from the current worktree on both hosts, verifies two-way
 configuration convergence, and rejects dirty, diverged and conflicted checkouts without changing
 live settings or remote refs:
 
 ```sh
-bash dev/e2e/config-sync-acceptance.sh --slot "$slot"
+SUBYARD_E2E_TIER=system-container bash dev/e2e/config-sync-acceptance.sh --slot "$slot"
 ```
 
 [Periodic E2E](testing.md#periodic-e2e-on-hosted-runners) runs this check by default as
 `periodic:config-sync`; a manual dispatch can select it with `checks=periodic:config-sync`.
 It is not part of release acceptance. The [coverage ownership map](testing.md#coverage-ownership)
 requires it for configuration-sync and configuration-source SSH/Git transport changes.
-The hosted controller has a provisional 90-minute timeout plus 10-minute TERM cleanup grace,
-pending measurement. It uses the standard pair: 9 GiB including VM overhead, with a 2 GiB hosted
-memory reserve. The hosted wrapper uses 12 GiB VM disks when free space is below 65 GiB;
-normal broker memory and disk admission still apply.
+The hosted controller has a 45-minute timeout plus 10-minute TERM cleanup grace.
+Normal broker memory and disk admission applies.
 
 The boot check uses one standard VM. It packages the current worktree and installs it through the
 supported installer, reboots the VM, observes the installed power service waiting for a missing
@@ -589,7 +587,7 @@ The operator-extras upgrade lane installs published 0.28.0 with a host-scope `YA
 checks the attached `yx-dev-kvm`, then updates to the frozen candidate. The candidate must disclose
 the ignored assignment in `config show` and `update --check --json`, name the device in the
 unconfirmed `init` plan without changing it, remove it with the printed `config unset` and detach it
-on `init`:
+on `init`. This lane needs a VM lease for the real KVM device and the published release's uplink guard.
 
 ```sh
 bash dev/e2e/operator-extras-upgrade.sh --preflight
@@ -672,9 +670,11 @@ default yard's unchanged, and an idempotent retry.
 It removes the marked operator ACLs, account and yard after the check:
 
 ```sh
-dev/agent-e2e.sh --slot "$slot" --purpose incus-group-reexec --vm 1 -- \
+SUBYARD_E2E_TIER=system-container dev/agent-e2e.sh --slot "$slot" --purpose incus-group-reexec --vm 1 -- \
   bash dev/e2e/incus-group-reexec.sh
 ```
+
+The manual Periodic check is `periodic:incus-group-reexec`.
 
 The staging reliability fixture uses one Android VM for its 40 GiB disk, creates a marked
 broker owner, and cold-builds one base with post-upgrade boot validation. It observes the
@@ -812,21 +812,21 @@ retain host-free contracts.
 | `dev/process-coverage.sh` | Go toolchain; selected host-free process contracts | `.build/coverage` and test-owned temporary roots | optional coverage diagnostic |
 | `smoke` (default) | both allocated VMs; capacity/dependency preflight and one reboot | marked Incus, release and peer fixtures described below | publication smoke; see skill policy |
 | `boundary` | one broker lease; SSH connect deadlines | read-only facade, routes and negative probes | required in smoke and full |
-| `transport` | both allocated VMs; bounded SSH disconnect probe | one marker-owned remote stdin reader that must end on disconnect, and a temporary controller log | required in smoke and full |
+| `transport` | one system-container lease for the targeted lane and a bounded SSH disconnect probe | one marker-owned remote stdin reader that must end on disconnect, and a temporary controller log | also required in VM smoke and full |
 | `nested-teardown` | frozen current candidate, VM2, KVM and nested Incus; bounded install, boot and cleanup waits | marker-owned outer VM and nested yard, each bootstrapped through the public installer; data-boundary fixtures | targeted diagnostic; required in full |
 | `full-uninstall` | one allocated VM and installed current candidate; bounded phase/reboot deadlines and a sink delay longer than 60 seconds | marker-owned yards, producers, credentials and installation roots; preserve foreign resources and selected-yard neighbors | singleton held-lease uninstall, interruption/retry and reboot acceptance |
-| `dependencies` | immutable image baseline; 20-minute cold Go download deadline | marker-owned cold caches only | periodic targeted bootstrap diagnostic |
+| `dependencies` | system-container lease with immutable image baseline and a 20-minute cold Go download deadline | marker-owned cold caches only | manual Periodic check `p0:dependencies` |
 | `real-incus` | VM1 when targeted/smoke and in the full owner chain; KVM, persistent Incus pool and 15-minute mutation deadlines | marked project, container, VM and image aliases | required in smoke and full |
-| `profile-resource` | VM1 and current candidate | marked bound-resource profile | targeted physical diagnostic; generic resource consent/state checks run locally |
+| `profile-resource` | VM1 and current candidate | marked bound-resource profile | `yard bind` needs idmapped `shift=true` devices, unavailable in system-container leases |
 | `newer-release` | VM1; published v0.31.0 direct pin with the staged candidate's migration registry, Go toolchain and prepared base image | marked fixture project and isolated runtime under `/var/tmp` | required in smoke and full |
 | `release` | VM1 fixture with two-VM allocation/preflight; bounded nested install/boot deadlines | fresh candidate yards, current and legacy convergence | targeted diagnostic; covered by the full owner chain |
 | `power-systemd` | VM1 when targeted; VM2 worker in full; real Incus, Ubuntu 24.04/systemd 255; 900-second image-cache fill, 600-second local launch, 300-second restart and bounded TERM-to-KILL Incus commands | test-owned image alias, marker-owned synthetic incompatible-unit parser project plus snapshotted/restored host power runtime | targeted diagnostic; required in full; release acceptance runs it as `vm:p0-power-systemd` |
 | `reboot-verify` | VM1, real Incus and cached image preparation; published-anchor upgrade, refused anchor rollback and a candidate-built compatible rollback/roll-forward fixture; two boot checks with bounded power reconciliation: the desired-running yard is restored after the first and the desired-stopped yard stays stopped after the second | marked upgrade fixture, two guest reboots, snapshotted/restored host power runtime | targeted transport/recovery diagnostic |
 | `legacy-continuation` | VM1 when targeted; VM2 worker in full; frozen installed candidate and two bounded reboots | explicitly synthetic unmarked native project, protected continuation grant and snapshotted/restored host power runtime | targeted grant lifecycle acceptance; required in full; release acceptance runs it as `vm:p0-legacy-continuation` |
-| `yard-maintenance` | VM1, frozen candidate and pinned published 0.28.0 → 0.28.1 hop; one container and two bounded VMs, one weighted | Explicit synthetic pending-marker/foreign-policy drift after the supported hop on anchor-created VM yards, upfront restart disclosure and decline of the candidate's current-release retry, approved interruption of a live SSH session, isolated guest preflight refusal, ready warnings, marker-only selective retry and CPU scheduling | targeted migration acceptance; no host reboot |
+| `yard-maintenance` | Hosted `runner` in Periodic E2E on Ubuntu 24.04; VM1 for full release acceptance. Frozen candidate and pinned 0.28.0 → 0.28.1 hop; one container and two bounded VMs, one weighted | Explicit synthetic pending-marker/foreign-policy drift after the supported hop on anchor-created VM yards, upfront restart disclosure and decline of the candidate's current-release retry, approved interruption of a live SSH session, isolated guest preflight refusal, ready warnings, marker-only selective retry and CPU scheduling | targeted migration acceptance; no host reboot |
 | `init-settings` | VM1, frozen candidate; one container yard | `config set` to plain `init` without `migrate`, config apply/status and a configured guest file hash, ordinary commands before it, failed-hook retry and same-UID/GID `DEV_USER` rename with a native cut, stopped-yard recovery and a second rename | targeted; run for init-owned settings, release readiness or developer identity changes |
 | `release-smoke` | VM1, shared published anchor, candidate package and one reboot | marked yard/project plus retained operator and guest data | singleton retained-data/reboot evidence; also required in smoke and full |
-| `peer` | both VMs and synthetic keys | marked cross-owner RPC, project and credential fixtures | smoke and full both cover fresh init/projects/RPC, offline projects and credentials |
+| `peer` | pair of system containers for the targeted lane and synthetic keys | marked cross-owner RPC, project and credential fixtures | VM smoke and full also cover fresh init, cross-owner projects and RPC, offline projects, and credentials |
 | `peer-cleanup`, `cleanup` | current disposable allocation | exact marked fixtures and run worktrees | standalone idempotent cleanup/verifier |
 | `--lane full` | all prerequisites above | union of the marked scopes | periodic manual and risk-selected exhaustive matrix; includes release smoke |
 
@@ -876,7 +876,9 @@ lifecycle through product installation. Container checks also stop the installed
 that init refuses to replace an existing yard's inherited integration intent before restarting it.
 The `local-first` mode connects an isolated Git source to an initialized container, enables an
 integration locally, and verifies that source pull/sync preserve the local selection and explicit
-empty override. Other modes are `vm`, `default`, `special` (fresh test-vms role), and `upgrade` (owned
+empty override. This mode needs mapped write access to the private agent-session store and runs on
+`vm`. System-container leases mount the store unshifted.
+Other modes are `vm`, `default`, `special` (fresh test-vms role), and `upgrade` (owned
 ordinary-yard artifacts retired when adopting the test-vms role). The `default` mode installs
 the three fresh-default integrations, checks that OpenCode is absent, and needs their normal package download access. Test config,
 physical project and instance names, and teardown are isolated from the retained host baseline.
@@ -913,7 +915,9 @@ SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
 
 The remote fixture runs a temporary loopback OpenSSH server with a synthetic key forced to the
 selected owner's RPC endpoint. It uses independent controller settings and exercises real framed
-plan/execute, digest tampering, replay, public remote status/enable/disable and stopped refusal:
+plan/execute, digest tampering, replay, public remote status/enable/disable and stopped refusal.
+This check needs mapped write access to the private agent-session store and runs on `vm`.
+System-container leases mount the store unshifted.
 
 ```sh
 dev/agent-e2e.sh --slot "$slot" --purpose integration-remote --vm 1 -- \

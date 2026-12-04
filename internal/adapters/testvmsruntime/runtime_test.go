@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -73,6 +74,7 @@ func TestEnsureKeyRetainsOldPairWhenRevocationCannotBeRecorded(t *testing.T) {
 }
 
 type fakeRunner struct {
+	mu       sync.Mutex
 	calls    [][]string
 	contexts []context.Context
 	handler  func(string, []string, []string, io.Reader) ([]byte, []byte, error)
@@ -262,8 +264,10 @@ func (runner *fakeRunner) Run(
 	stdin io.Reader,
 ) ([]byte, []byte, error) {
 	call := append([]string{name}, arguments...)
+	runner.mu.Lock()
 	runner.calls = append(runner.calls, call)
 	runner.contexts = append(runner.contexts, ctx)
+	runner.mu.Unlock()
 	if runner.contextHandler != nil {
 		return runner.contextHandler(ctx, name, arguments, environment, stdin)
 	}

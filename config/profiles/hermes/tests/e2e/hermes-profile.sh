@@ -145,7 +145,6 @@ STATE="$(mktemp -d /var/tmp/subyard-hermes-profile.XXXXXX)"
 printf '%s\n' subyard-hermes-profile-e2e-v3 >"$STATE/.marker"
 token="$(printf '%s' "${STATE##*.}" | tr '[:upper:]' '[:lower:]')"
 YARD="hermes-e2e-$token"
-
 export SUBYARD_OPERATOR_HOME="$HOME"
 export SUBYARD_CONFIG_HOME="$STATE/config"
 export SUBYARD_HOME="$STATE/data"
@@ -154,6 +153,11 @@ export SUBYARD_NO_AUDIT=1
 export SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1
 export MIN_DISK_GIB=1
 install -d -m 0700 "$SUBYARD_CONFIG_HOME"
+# shellcheck source=tests/helpers/incus-seed-remote.bash
+. "$ROOT/tests/helpers/incus-seed-remote.bash"
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  e2e_seed_open "$STATE" subyard-e2e-debian-13-minimal-container /usr/bin/incus || die "cannot serve the seeded image"
+fi
 export YARD_RUNTIME_ROOT="$STATE/runtime"
 unset YARD_ENGINE_PATH
 YARD_BIN="$(release_candidate_install "$ROOT" "$STATE")"
@@ -170,6 +174,9 @@ printf 'hermes candidate release-preflight=PASS\n'
     'NESTED_E2E_VMS=1'
   printf 'HOST_MOUNTS=host-fixture:/mnt/host-fixture:ro:0755\n'
   printf 'HOST_LINKS=.claude/sessions:/mnt/host/agent-sessions/claude/sessions\n'
+  if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+    printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "${seed_image:?loopback image unavailable}" "${seed_image:?loopback image unavailable}"
+  fi
 } >"$SUBYARD_CONFIG_HOME/config.env"
 chmod 0600 "$SUBYARD_CONFIG_HOME/config.env"
 

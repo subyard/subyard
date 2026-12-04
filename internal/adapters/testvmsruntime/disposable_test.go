@@ -274,7 +274,11 @@ func TestCancelledAllocationWaitsForNativeCreationAndFencesLateGuest(t *testing.
 					}
 					switch phase {
 					case "active", "late-operation":
-						return []byte(`[{"class":"task","description":"Creating instance","status_code":103}]`), nil, nil
+						return []byte(`[
+							{"id":"00000000-0000-0000-0000-000000000002","description":"Executing command","status_code":103,"metadata":{"secret":"private-exec-token"}},
+							{"id":"00000000-0000-0000-0000-000000000001","description":"Creating instance","status_code":103},
+							{"id":"00000000-0000-0000-0000-000000000003","description":"Completed task","status_code":200}
+						]`), nil, nil
 					case "unknown":
 						return []byte(`null`), nil, nil
 					case "unavailable":
@@ -320,6 +324,12 @@ func TestCancelledAllocationWaitsForNativeCreationAndFencesLateGuest(t *testing.
 			cleanupErr := runtime.deleteAllocation(context.Background())
 			if cleanupErr == nil {
 				t.Fatal("cancelled init was treated as absent while native creation was active or unknown")
+			}
+			if phase == "active" || phase == "late-operation" {
+				const want = `allocation operation still in progress: id="00000000-0000-0000-0000-000000000001" description="Creating instance"; allocation operation still in progress: id="00000000-0000-0000-0000-000000000002" description="Executing command"`
+				if cleanupErr.Error() != want {
+					t.Fatalf("unexpected operation diagnostics: %v", cleanupErr)
+				}
 			}
 			if err := store.FinishDrain(grant.SlotID, cleanupErr); err != nil {
 				t.Fatal(err)
