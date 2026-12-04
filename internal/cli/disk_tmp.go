@@ -45,7 +45,7 @@ func (cli *CLI) pendingDiskTmpTargets(ctx context.Context, targets []configTarge
 			refusals = append(refusals, fmt.Errorf("yard %s has foreign guest temporary policy metadata", target.Name))
 			continue
 		}
-		if instance.Config["user.subyard.managed"] == "true" && instance.Config["user.subyard.name"] == target.Name {
+		if instance.Config["user.subyard.managed"] == "true" && domain.YardMarkerOwned(instance.Config, "user.subyard.name", target.Name, localYardID(target.Loaded.Context)) {
 			found[target.Name] = pendingDiskTmp{instance.Status, instance.Config["volatile.uuid"]}
 		}
 	}

@@ -446,10 +446,14 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		for key, want := range map[string]string{"user.subyard.managed": "true", "user.subyard.name": loaded.Context.YardName, "user.subyard.bridge": loaded.Context.IncusBridge} {
+		id := localYardID(loaded.Context)
+		for key, want := range map[string]string{"user.subyard.managed": "true", "user.subyard.bridge": loaded.Context.IncusBridge} {
 			if instance.Config[key] != want || instance.LocalConfig[key] != want {
 				return errors.New("selected yard native ownership differs from registration")
 			}
+		}
+		if !domain.YardMarkerOwned(instance.Config, "user.subyard.name", loaded.Context.YardName, id) || !domain.YardMarkerOwned(instance.LocalConfig, "user.subyard.name", loaded.Context.YardName, id) {
+			return errors.New("selected yard native ownership differs from registration")
 		}
 		for _, project := range projects {
 			if project.Mode == domain.ProjectBind && instance.Devices[state.WorkspaceDeviceFor(project)]["path"] != project.YardPath {

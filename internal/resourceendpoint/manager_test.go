@@ -86,7 +86,7 @@ func TestCommitPersistsEndpointAndPreviewReusesItWithoutLiveProbe(t *testing.T) 
 	if err := manager.Commit(context.Background(), request, plan); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
-	host, port, exists, err := ReadSaved(directory, "demo", "sample-runtime.sample-runtime")
+	host, port, exists, err := ReadSaved(directory, "demo", "", "sample-runtime.sample-runtime")
 	if err != nil || !exists || host != plan.Host || port != plan.Port {
 		t.Fatalf("ReadSaved = %q %d %v, %v", host, port, exists, err)
 	}
@@ -228,7 +228,7 @@ func TestConcurrentCommitsSerializeInitialAllocation(t *testing.T) {
 		t.Fatalf("concurrent results lack one winner and loser: %#v", observed)
 	}
 	for index, request := range requests {
-		host, port, exists, err := ReadSaved(directory, request.Yard, request.Resource)
+		host, port, exists, err := ReadSaved(directory, request.Yard, "", request.Resource)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -252,7 +252,7 @@ func TestConcurrentCommitsSerializeInitialAllocation(t *testing.T) {
 		t.Fatalf("loser fresh Commit: %v", err)
 	}
 	for index, request := range requests {
-		_, port, exists, err := ReadSaved(directory, request.Yard, request.Resource)
+		_, port, exists, err := ReadSaved(directory, request.Yard, "", request.Resource)
 		if err != nil || !exists {
 			t.Fatalf("final allocation %d exists=%v err=%v", index, exists, err)
 		}
@@ -317,7 +317,7 @@ func TestCommitWithCallbackFailureDoesNotPublishEndpoint(t *testing.T) {
 	}); !errors.Is(err, callbackErr) {
 		t.Fatalf("CommitWith callback error = %v", err)
 	}
-	if _, _, exists, err := ReadSaved(directory, request.Yard, request.Resource); err != nil || exists {
+	if _, _, exists, err := ReadSaved(directory, request.Yard, "", request.Resource); err != nil || exists {
 		t.Fatalf("failed callback published endpoint: exists=%v err=%v", exists, err)
 	}
 
@@ -335,7 +335,7 @@ func TestCommitWithCallbackFailureDoesNotPublishEndpoint(t *testing.T) {
 	}); !errors.Is(err, callbackErr) {
 		t.Fatalf("CommitWith update callback error = %v", err)
 	}
-	host, port, exists, err := ReadSaved(directory, request.Yard, request.Resource)
+	host, port, exists, err := ReadSaved(directory, request.Yard, "", request.Resource)
 	if err != nil || !exists || host != plan.Host || port != plan.Port {
 		t.Fatalf("failed callback changed endpoint to %q:%d: exists=%v err=%v", host, port, exists, err)
 	}
@@ -383,7 +383,7 @@ func TestReadSavedRejectsSymlinkState(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(directory, "state.json")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := ReadSaved(directory, "demo", "sample-runtime.sample-runtime"); err == nil {
+	if _, _, _, err := ReadSaved(directory, "demo", "", "sample-runtime.sample-runtime"); err == nil {
 		t.Fatal("symlink state was accepted")
 	}
 }

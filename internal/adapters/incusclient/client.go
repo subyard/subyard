@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -424,6 +425,30 @@ func (client *Client) SetInstanceConfig(
 	}
 	if err := operation.Wait(); err != nil {
 		return normalizeOperationError("wait for instance config update", operation.Get(), err)
+	}
+	return nil
+}
+
+// SetProjectConfig merges values into a project's config under the ETag of
+// the read that compared them.
+func (client *Client) SetProjectConfig(ctx context.Context, project string, values map[string]string) error {
+	server, err := client.reconcileServer(ctx)
+	if err != nil {
+		return err
+	}
+	current, etag, err := server.GetProject(project)
+	if err != nil {
+		return normalizeError("get project", err)
+	}
+	desired := cloneMap(current.Config)
+	maps.Copy(desired, values)
+	if maps.Equal(desired, current.Config) {
+		return nil
+	}
+	request := current.Writable()
+	request.Config = desired
+	if err := server.UpdateProject(project, request, etag); err != nil {
+		return normalizeError("update project config", err)
 	}
 	return nil
 }

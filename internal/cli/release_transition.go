@@ -168,14 +168,15 @@ func (cli *CLI) activationReconcilers(request releasetransition.ProcessRequest) 
 	cli.activation.pending.observe = func(ctx context.Context, releases releasetransition.ReleasePair) (releasetransition.V2ActivationObservation, error) {
 		return materialized.observe(ctx, releases, nil)
 	}
-	return slices.Insert(reconcilers, len(cli.profileRuntimeIDs()), releasetransition.V2ActivationReconciler(materialized))
+	return slices.Insert(reconcilers, 1+len(cli.profileRuntimeIDs()), releasetransition.V2ActivationReconciler(materialized))
 }
 
 // Keep the complete set of non-config activation owners shared by release
 // transitions and bounded materialized-config repair admission.
 func (cli *CLI) nonConfigActivationReconcilers(request releasetransition.ProcessRequest) []releasetransition.V2ActivationReconciler {
 	cli = cli.releaseActivationOperation(request)
-	var result []releasetransition.V2ActivationReconciler
+	// Stable yard IDs come first, so every later owner sees them.
+	result := []releasetransition.V2ActivationReconciler{&yardIDsActivation{cli: cli, home: request.ConfigHome}}
 	for _, id := range cli.profileRuntimeIDs() {
 		result = append(result, cli.profileActivationReconciler(request, id))
 	}
@@ -1476,7 +1477,7 @@ func (cli *CLI) appliedIntegrationTargetBaseline(ctx context.Context, target con
 	if err != nil || !strings.EqualFold(instance.Status, "running") {
 		return target, false, nil // The ordinary assessment owns absent/stopped/read failures.
 	}
-	if err := domain.NativeTargetOwnership(target.Loaded.Context, instance.Config); err != nil {
+	if err := domain.NativeYardTargetOwnership(target.Loaded.Context, localYardID(target.Loaded.Context), instance.Config); err != nil {
 		return target, false, err
 	}
 	applied, err := observer.AppliedIntegrationConfiguration(ctx)

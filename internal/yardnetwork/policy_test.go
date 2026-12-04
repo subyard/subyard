@@ -102,7 +102,7 @@ func TestLinksAreSymmetricExplicitAndSurviveIsolationToggle(t *testing.T) {
 
 func TestMalformedPolicyFailsClosed(t *testing.T) {
 	for _, content := range []string{
-		`{}`, `null`, `{"schema":2}`, `{"schema":1,"unknown":true}`,
+		`{}`, `null`, `{"schema":3}`, `{"schema":1,"unknown":true}`,
 		`{"schema":1,"links":[{"a":"alpha","b":"alpha"}]}`,
 		`{"schema":1,"links":[{"a":"../alpha","b":"beta"}]}`,
 		`{"schema":1,"links":[{"a":"alpha","b":"beta"},{"a":"beta","b":"alpha"}]}`,

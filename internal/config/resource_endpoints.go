@@ -74,10 +74,14 @@ func applySavedResourceEndpoints(
 		if !needsHost && !needsPort {
 			continue
 		}
-		host, port, exists, err := resourceendpoint.ReadSaved(
-			filepath.Join(ctx.Paths.DataHome, "resource-endpoints"),
-			ctx.YardName, identity,
-		)
+		yardID, err := savedEndpointYardID(ctx)
+		host, port, exists := "", 0, false
+		if err == nil {
+			host, port, exists, err = resourceendpoint.ReadSaved(
+				filepath.Join(ctx.Paths.DataHome, "resource-endpoints"),
+				ctx.YardName, yardID, identity,
+			)
+		}
 		if err != nil {
 			refusals = append(refusals, fmt.Errorf("read saved endpoint for %s: %w", identity, err))
 			// Only a port the saved endpoint would provide stays unchecked.
@@ -135,4 +139,17 @@ func explicitResourceEndpointValue(loaded Loaded, name string) string {
 		return value
 	}
 	return value
+}
+
+// savedEndpointYardID is the yard's stable ID, which an endpoint state keyed
+// by ID needs.
+func savedEndpointYardID(yard domain.Context) (string, error) {
+	if yard.Paths.ConfigHome == "" {
+		return "", nil
+	}
+	name := yard.YardName
+	if name == "" {
+		name = "default"
+	}
+	return ReadYardID(yard.Paths.ConfigHome, name)
 }

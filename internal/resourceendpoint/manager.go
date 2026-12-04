@@ -25,8 +25,11 @@ const (
 	SourceSaved    = "saved"
 	SourceAuto     = "auto"
 
-	stateSchema  = 1
-	maxStateSize = 1 << 20
+	stateSchema = 1
+	// stateSchemaIDKeyed keys allocations by stable yard ID. This release
+	// reads it and writes it back keyed by ID.
+	stateSchemaIDKeyed = 2
+	maxStateSize       = 1 << 20
 )
 
 var (
@@ -35,8 +38,10 @@ var (
 )
 
 type Request struct {
-	Directory     string
-	Yard          string
+	Directory string
+	Yard      string
+	// YardID is the yard's stable ID; an ID-keyed state needs it.
+	YardID        string
 	Resource      string
 	Host          string
 	Port          string
@@ -85,7 +90,7 @@ func (manager Manager) preview(ctx context.Context, request Request, current sta
 		return Plan{}, err
 	}
 	plan := Plan{Snapshot: stateSnapshot(current)}
-	saved, savedExists := findAllocation(current, request.Yard, request.Resource)
+	saved, savedExists := findAllocation(current, request.Yard, request.YardID, request.Resource)
 
 	if request.Host != "" {
 		plan.Host, plan.HostSource = request.Host, SourceOverride
@@ -143,7 +148,7 @@ func (manager Manager) preview(ctx context.Context, request Request, current sta
 		}
 	}
 
-	if conflict, found := portOwner(current, plan.Port, request.Yard, request.Resource); found {
+	if conflict, found := portOwner(current, plan.Port, request.Yard, request.YardID, request.Resource); found {
 		return Plan{}, fmt.Errorf("%w: port %d belongs to %s/%s",
 			ErrPortReserved, plan.Port, conflict.Yard, conflict.Resource)
 	}
@@ -194,7 +199,7 @@ func (manager Manager) CommitWith(
 	if err != nil {
 		return err
 	}
-	if saved, exists := findAllocation(current, request.Yard, request.Resource); exists &&
+	if saved, exists := findAllocation(current, request.Yard, request.YardID, request.Resource); exists &&
 		saved.Host == approved.Host && saved.Port == approved.Port {
 		if beforePublish != nil {
 			return beforePublish()
@@ -218,21 +223,29 @@ func (manager Manager) CommitWith(
 	}
 	updated := false
 	for index := range current.Allocations {
-		if current.Allocations[index].Yard == request.Yard && current.Allocations[index].Resource == request.Resource {
-			current.Allocations[index] = allocation{Yard: request.Yard, Resource: request.Resource, Host: approved.Host, Port: approved.Port}
+		if existing := current.Allocations[index]; allocationOf(existing, request.Yard, request.YardID, request.Resource) {
+			current.Allocations[index] = allocation{Yard: existing.Yard, Resource: request.Resource, Host: approved.Host, Port: approved.Port}
 			updated = true
 			break
 		}
 	}
 	if !updated {
+		key := request.Yard
+		if current.Schema == stateSchemaIDKeyed {
+			if request.YardID == "" {
+				return errors.New("endpoint state is keyed by yard ID, and this yard has none")
+			}
+			key = request.YardID
+		}
 		current.Allocations = append(current.Allocations, allocation{
-			Yard: request.Yard, Resource: request.Resource, Host: approved.Host, Port: approved.Port,
+			Yard: key, Resource: request.Resource, Host: approved.Host, Port: approved.Port,
 		})
 	}
 	return writeState(request.Directory, current)
 }
 
-func ReadSaved(directory, yard, resource string) (string, int, bool, error) {
+// ReadSaved finds the saved endpoint of a yard by name or stable ID.
+func ReadSaved(directory, yard, yardID, resource string) (string, int, bool, error) {
 	request := Request{Directory: directory, Yard: yard, Resource: resource, PreferredPort: 1}
 	if err := validateRequest(request); err != nil {
 		return "", 0, false, err
@@ -241,7 +254,7 @@ func ReadSaved(directory, yard, resource string) (string, int, bool, error) {
 	if err != nil {
 		return "", 0, false, err
 	}
-	saved, exists := findAllocation(current, yard, resource)
+	saved, exists := findAllocation(current, yard, yardID, resource)
 	if !exists {
 		return "", 0, false, nil
 	}
@@ -252,7 +265,7 @@ func validateRequest(request Request) error {
 	if !filepath.IsAbs(request.Directory) || filepath.Clean(request.Directory) != request.Directory {
 		return errors.New("endpoint state directory must be an absolute normalized path")
 	}
-	if !safeIdentity(request.Yard) || !safeIdentity(request.Resource) {
+	if !safeIdentity(request.Yard) || !safeIdentity(request.Resource) || request.YardID != "" && !safeIdentity(request.YardID) {
 		return errors.New("endpoint yard and resource identities are invalid")
 	}
 	if request.Host != "" && !safeHost(request.Host) {
@@ -335,18 +348,23 @@ func reservedSet(ports []int) map[int]struct{} {
 	return result
 }
 
-func findAllocation(current state, yard, resource string) (allocation, bool) {
+// allocationOf matches an allocation keyed by the yard's name or stable ID.
+func allocationOf(existing allocation, yard, yardID, resource string) bool {
+	return (existing.Yard == yard || yardID != "" && existing.Yard == yardID) && existing.Resource == resource
+}
+
+func findAllocation(current state, yard, yardID, resource string) (allocation, bool) {
 	for _, existing := range current.Allocations {
-		if existing.Yard == yard && existing.Resource == resource {
+		if allocationOf(existing, yard, yardID, resource) {
 			return existing, true
 		}
 	}
 	return allocation{}, false
 }
 
-func portOwner(current state, port int, yard, resource string) (allocation, bool) {
+func portOwner(current state, port int, yard, yardID, resource string) (allocation, bool) {
 	for _, existing := range current.Allocations {
-		if existing.Port == port && (existing.Yard != yard || existing.Resource != resource) {
+		if existing.Port == port && !allocationOf(existing, yard, yardID, resource) {
 			return existing, true
 		}
 	}
@@ -362,7 +380,7 @@ func stateSnapshot(current state) string {
 }
 
 func canonicalState(current state) state {
-	clone := state{Schema: stateSchema, Allocations: append([]allocation(nil), current.Allocations...)}
+	clone := state{Schema: max(current.Schema, stateSchema), Allocations: append([]allocation(nil), current.Allocations...)}
 	sort.Slice(clone.Allocations, func(left, right int) bool {
 		if clone.Allocations[left].Yard != clone.Allocations[right].Yard {
 			return clone.Allocations[left].Yard < clone.Allocations[right].Yard
@@ -423,7 +441,7 @@ func readState(directory string) (state, error) {
 }
 
 func validateState(current state) error {
-	if current.Schema != stateSchema || current.Allocations == nil || len(current.Allocations) > 4096 {
+	if current.Schema != stateSchema && current.Schema != stateSchemaIDKeyed || current.Allocations == nil || len(current.Allocations) > 4096 {
 		return errors.New("endpoint state has an unsupported schema or size")
 	}
 	identities := make(map[string]struct{}, len(current.Allocations))

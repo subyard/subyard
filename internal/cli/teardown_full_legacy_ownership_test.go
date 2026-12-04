@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
@@ -66,6 +67,11 @@ func TestLegacyFullYardRequiresEntireExactNativeScope(t *testing.T) {
 		mutate func(*teardownSnapshot)
 	}{
 		{"exact", nil},
+		{"accepted: stable yard ID markers", func(s *teardownSnapshot) {
+			s.State.ProjectConfig[domain.YardIDKey] = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+			s.State.Instance.Config[domain.YardIDKey] = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+		}},
+		{"malformed project yard ID", func(s *teardownSnapshot) { s.State.ProjectConfig[domain.YardIDKey] = "demo" }},
 		{"changed proxy binding", func(s *teardownSnapshot) { s.State.Instance.Devices["ssh"]["bind"] = "instance" }},
 		{"changed KVM target", func(s *teardownSnapshot) { s.State.Instance.Devices["kvm"]["path"] = "/foreign/device" }},
 		{"foreign proxy endpoint", func(s *teardownSnapshot) { s.State.Instance.Devices["ssh"]["connect"] = "tcp:192.0.2.1:22" }},
@@ -120,7 +126,7 @@ func TestLegacyFullYardRequiresEntireExactNativeScope(t *testing.T) {
 				scenario.mutate(&snapshot)
 			}
 			err = validateLegacyFullYard(loaded, installation, &snapshot)
-			if (err == nil) != (scenario.mutate == nil) {
+			if (err == nil) != (scenario.mutate == nil || strings.HasPrefix(scenario.name, "accepted:")) {
 				t.Fatalf("native scope admission: %v", err)
 			}
 		})
