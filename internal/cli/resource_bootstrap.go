@@ -266,7 +266,7 @@ func (bootstrap *profileBootstrap) augment(assessment domain.ActionAssessment) d
 	if bootstrap.endpoint != nil && (bootstrap.endpoint.HostSource != "saved" || bootstrap.endpoint.PortSource != "saved") {
 		// Explicit overrides can already be recorded; an idempotent commit does not
 		// change the route or existing client grants.
-		host, port, exists, err := resourceendpoint.ReadSaved(bootstrap.request.Directory, bootstrap.request.Yard, bootstrap.request.YardID, bootstrap.request.Resource)
+		host, port, exists, err := resourceendpoint.ReadSaved(bootstrap.request.Directory, bootstrap.request.Yard, func() (string, error) { return bootstrap.request.YardID, nil }, bootstrap.request.Resource)
 		if err != nil || !exists || host != bootstrap.endpoint.Host || port != bootstrap.endpoint.Port {
 			consequences = append(consequences, fmt.Sprintf("reserve owner endpoint %s:%d for this yard", bootstrap.endpoint.Host, bootstrap.endpoint.Port))
 		}

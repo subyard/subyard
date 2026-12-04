@@ -245,7 +245,8 @@ func (manager Manager) CommitWith(
 }
 
 // ReadSaved finds the saved endpoint of a yard by name or stable ID.
-func ReadSaved(directory, yard, yardID, resource string) (string, int, bool, error) {
+// yardID is read only for a state keyed by yard ID.
+func ReadSaved(directory, yard string, yardID func() (string, error), resource string) (string, int, bool, error) {
 	request := Request{Directory: directory, Yard: yard, Resource: resource, PreferredPort: 1}
 	if err := validateRequest(request); err != nil {
 		return "", 0, false, err
@@ -254,7 +255,13 @@ func ReadSaved(directory, yard, yardID, resource string) (string, int, bool, err
 	if err != nil {
 		return "", 0, false, err
 	}
-	saved, exists := findAllocation(current, yard, yardID, resource)
+	id := ""
+	if current.Schema == stateSchemaIDKeyed && yardID != nil {
+		if id, err = yardID(); err != nil {
+			return "", 0, false, err
+		}
+	}
+	saved, exists := findAllocation(current, yard, id, resource)
 	if !exists {
 		return "", 0, false, nil
 	}

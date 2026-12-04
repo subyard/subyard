@@ -8,8 +8,8 @@ func NativeTargetOwnership(yard Context, expanded map[string]string) error {
 	return NativeYardTargetOwnership(yard, "", expanded)
 }
 
-// NativeYardTargetOwnership also accepts a target whose ID marker carries the
-// yard's stable ID.
+// NativeYardTargetOwnership also refuses a target of the yard's name whose ID
+// marker carries another stable ID.
 func NativeYardTargetOwnership(yard Context, id string, expanded map[string]string) error {
 	if yard.YardName == "" {
 		yard.YardName = "default"

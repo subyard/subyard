@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/config"
@@ -90,13 +92,16 @@ func observeYardIDTarget(ctx context.Context, incus ports.Incus, loaded config.L
 		if err != nil {
 			return target, false, err
 		}
+		// Names stay authoritative in this release; an ID marker that differs
+		// from the record is resolved by the duplicate rule, not by ownership.
 		project := state.ProjectConfig
 		installation := project["user.subyard.installation"]
 		target.project = state.ProjectFound && (installation == "1" || installation == domain.AdoptedInstallation) &&
-			(project["user.subyard.yard_name"] == name || target.local != "" && project[domain.YardIDKey] == target.local)
+			project["user.subyard.operator_uid"] == strconv.Itoa(os.Getuid()) &&
+			project["user.subyard.data_home"] == yard.Paths.DataHome && project["user.subyard.config_home"] == yard.Paths.ConfigHome &&
+			project["user.subyard.yard_name"] == name && project["user.subyard.instance_name"] == yard.YardInstanceName
 		instance := state.Instance.Config
-		installed = state.InstanceFound && instance["user.subyard.managed"] == "true" &&
-			(instance["user.subyard.name"] == name || target.local != "" && instance[domain.YardIDKey] == target.local)
+		installed = state.InstanceFound && instance["user.subyard.managed"] == "true" && instance["user.subyard.name"] == name
 		target.instance = target.project && installed
 		target.projectID, target.instanceID = project[domain.YardIDKey], instance[domain.YardIDKey]
 	}
@@ -256,10 +261,11 @@ func applyYardID(ctx context.Context, incus ports.Incus, target yardIDTarget, id
 	return nil
 }
 
-// initYardID gives the initialized yard its ID: the one its own native marker
-// carries when no other local yard records it, otherwise a new one. With
-// markers it also fills the yard's absent native markers; it never replaces a
-// differing marker, which only release activation resolves.
+// initYardID gives the initialized yard its ID: its own record unless another
+// yard records the same ID and this yard's marker does not carry it, then the
+// ID its own marker carries unless another yard records it, otherwise a new
+// one. With markers it also fills the yard's absent native markers; it never
+// replaces a differing marker, which only release activation resolves.
 func (cli *CLI) initYardID(ctx context.Context, loaded config.Loaded, markers bool) error {
 	if loaded.Context.AccessKind == domain.AccessRemote {
 		return nil
@@ -275,22 +281,21 @@ func (cli *CLI) initYardID(ctx context.Context, loaded config.Loaded, markers bo
 			return err
 		}
 	}
+	// Another yard's unreadable record does not block this yard's init.
+	records := config.YardIDRecords(loaded.Context.Paths.ConfigHome)
+	shared := func(id string) bool { return config.YardIDShared(records, target.name, id) }
 	id := target.local
+	if id != "" && id != target.native() && shared(id) {
+		id = ""
+	}
 	if id == "" {
-		recorded, err := config.LocalYardIDs(loaded.Context.Paths.ConfigHome)
-		if err != nil {
+		if id = target.native(); id != "" && shared(id) {
+			id = ""
+		}
+	}
+	if id == "" {
+		if id, err = config.NewYardID(); err != nil {
 			return err
-		}
-		id = target.native()
-		for _, other := range recorded {
-			if other == id {
-				id = ""
-			}
-		}
-		if id == "" {
-			if id, err = config.NewYardID(); err != nil {
-				return err
-			}
 		}
 	}
 	if !markers {
@@ -300,11 +305,13 @@ func (cli *CLI) initYardID(ctx context.Context, loaded config.Loaded, markers bo
 }
 
 // localYardID is the yard's stable ID for native ownership checks, or "" when
-// it has none or it cannot be read; the check then compares names.
+// it has none, it cannot be read or another yard records it too; the check
+// then compares names only.
 func localYardID(yard domain.Context) string {
-	id, err := config.ReadYardID(yard.Paths.ConfigHome, firstNonempty(yard.YardName, "default"))
-	if err != nil {
-		return ""
+	name := firstNonempty(yard.YardName, "default")
+	records := config.YardIDRecords(yard.Paths.ConfigHome)
+	if id := records[name]; id != "" && !config.YardIDShared(records, name, id) {
+		return id
 	}
-	return id
+	return ""
 }

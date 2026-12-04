@@ -19,10 +19,10 @@ func TestIDKeyedEndpointStateIsReadByIDAndKeepsItsSchema(t *testing.T) {
 	}
 	state := filepath.Join(directory, "state.json")
 	testkit.WriteFile(t, state, []byte(`{"schema":2,"allocations":[{"yard":"`+workID+`","resource":"sample.relay","host":"10.0.0.2","port":17000},{"yard":"legacy","resource":"sample.relay","host":"10.0.0.2","port":17001}]}`), 0o600)
-	if host, port, exists, err := ReadSaved(directory, "work", workID, "sample.relay"); err != nil || !exists || host != "10.0.0.2" || port != 17000 {
+	if host, port, exists, err := ReadSaved(directory, "work", func() (string, error) { return workID, nil }, "sample.relay"); err != nil || !exists || host != "10.0.0.2" || port != 17000 {
 		t.Fatalf("saved by ID = %q %d %t %v", host, port, exists, err)
 	}
-	if _, _, exists, err := ReadSaved(directory, "work", "", "sample.relay"); err != nil || exists {
+	if _, _, exists, err := ReadSaved(directory, "work", nil, "sample.relay"); err != nil || exists {
 		t.Fatalf("saved without ID = %t %v", exists, err)
 	}
 	manager := Manager{Occupied: func(context.Context, string, int) (bool, error) { return false, nil }}
@@ -53,7 +53,7 @@ func TestIDKeyedEndpointStateIsReadByIDAndKeepsItsSchema(t *testing.T) {
 		t.Fatalf("state = %s", content)
 	}
 	testkit.WriteFile(t, state, []byte(`{"schema":3,"allocations":[]}`), 0o600)
-	if _, _, _, err := ReadSaved(directory, "work", workID, "sample.relay"); err == nil {
+	if _, _, _, err := ReadSaved(directory, "work", func() (string, error) { return workID, nil }, "sample.relay"); err == nil {
 		t.Fatal("an unknown endpoint state schema was accepted")
 	}
 }

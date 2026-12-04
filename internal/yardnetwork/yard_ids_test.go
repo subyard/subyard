@@ -2,9 +2,13 @@ package yardnetwork
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 )
 
 type storedPolicyHost struct {
@@ -75,4 +79,57 @@ func TestIDKeyedPolicyIsReadByNameAndWrittenBackByID(t *testing.T) {
 	if _, err := Decode([]byte(`{"schema":3,"isolation":false,"revision":0,"appliedRevision":0,"appliedIsolation":false}`)); err == nil {
 		t.Fatal("an unknown policy schema was accepted")
 	}
+}
+
+type markedInventory []ports.InstanceInfo
+
+func (inventory markedInventory) ListInstances(context.Context) ([]ports.InstanceInfo, error) {
+	return inventory, nil
+}
+
+// After a rollback from a release that keyed the policy by yard ID, boot maps
+// the IDs back to names through the instance markers and starts isolated yards.
+func TestBootReadsAnIDKeyedPolicyThroughInstanceMarkers(t *testing.T) {
+	ctx := context.Background()
+	host := newMemoryHost()
+	normal := memoryService(host)
+	on := true
+	plan, err := normal.Prepare(ctx, fixtureYards(host), Change{Isolation: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := normal.Apply(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	var inventory markedInventory
+	ids := map[string]string{}
+	for index, observed := range host.snapshot.Yards {
+		id := fmt.Sprintf("0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a%02x", index)
+		ids[observed.Yard.Name] = id
+		inventory = append(inventory, ports.InstanceInfo{Project: observed.Yard.Project, Name: observed.Yard.Instance,
+			Config: map[string]string{"user.subyard.managed": "true", "user.subyard.name": observed.Yard.Name, domain.YardIDKey: id}})
+	}
+	keyed, err := (IDKeyedHost{IDs: func() (map[string]string, error) { return ids, nil }}).rekey(withSchema(host.stored.Policy, SchemaIDKeyed), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.stored.Policy = keyed
+	target := host.snapshot.Yards[0].Yard
+	start := func() error { return nil }
+	unwrapped := memoryService(host)
+	unwrapped.UseApprovedIngress = true
+	if err := unwrapped.WithStart(ctx, target, start); err == nil {
+		t.Fatal("boot started a yard against a policy it could not read by name")
+	}
+	boot := memoryService(host)
+	boot.UseApprovedIngress = true
+	boot.Host = IDKeyedHost{Host: host, IDs: InstanceYardIDs(ctx, inventory)}
+	if err := boot.WithStart(ctx, target, start); err != nil {
+		t.Fatalf("boot refused an ID-keyed policy: %v", err)
+	}
+}
+
+func withSchema(policy Policy, schema int) Policy {
+	policy.Schema = schema
+	return policy
 }

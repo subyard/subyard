@@ -74,14 +74,10 @@ func applySavedResourceEndpoints(
 		if !needsHost && !needsPort {
 			continue
 		}
-		yardID, err := savedEndpointYardID(ctx)
-		host, port, exists := "", 0, false
-		if err == nil {
-			host, port, exists, err = resourceendpoint.ReadSaved(
-				filepath.Join(ctx.Paths.DataHome, "resource-endpoints"),
-				ctx.YardName, yardID, identity,
-			)
-		}
+		host, port, exists, err := resourceendpoint.ReadSaved(
+			filepath.Join(ctx.Paths.DataHome, "resource-endpoints"),
+			ctx.YardName, func() (string, error) { return savedEndpointYardID(ctx) }, identity,
+		)
 		if err != nil {
 			refusals = append(refusals, fmt.Errorf("read saved endpoint for %s: %w", identity, err))
 			// Only a port the saved endpoint would provide stays unchecked.
@@ -141,8 +137,8 @@ func explicitResourceEndpointValue(loaded Loaded, name string) string {
 	return value
 }
 
-// savedEndpointYardID is the yard's stable ID, which an endpoint state keyed
-// by ID needs.
+// savedEndpointYardID is the yard's stable ID, which only an endpoint state
+// keyed by ID needs. An ID that another yard records too keys nothing.
 func savedEndpointYardID(yard domain.Context) (string, error) {
 	if yard.Paths.ConfigHome == "" {
 		return "", nil
@@ -151,5 +147,9 @@ func savedEndpointYardID(yard domain.Context) (string, error) {
 	if name == "" {
 		name = "default"
 	}
-	return ReadYardID(yard.Paths.ConfigHome, name)
+	id, err := ReadYardID(yard.Paths.ConfigHome, name)
+	if err != nil || id == "" || YardIDShared(YardIDRecords(yard.Paths.ConfigHome), name, id) {
+		return "", err
+	}
+	return id, nil
 }

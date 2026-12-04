@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 )
 
 // SchemaIDKeyed is a policy that names yards by stable yard ID instead of
@@ -40,8 +43,36 @@ func (host IDKeyedHost) WritePolicy(ctx context.Context, observed StoredPolicy, 
 	return stored, err
 }
 
-// rekey maps an ID-keyed policy to names, or back to IDs. A key without a
-// local yard stays as it is; a yard name never has the ID form.
+// InstanceYardIDs maps yard names to stable IDs from the markers on managed
+// instances, for the boot reconciler, which reads no operator settings. A
+// name whose instances carry different IDs is left out.
+func InstanceYardIDs(ctx context.Context, inventory ports.InstanceInventory) func() (map[string]string, error) {
+	return func() (map[string]string, error) {
+		instances, err := inventory.ListInstances(ctx)
+		if err != nil {
+			return nil, err
+		}
+		ids, conflicting := map[string]string{}, map[string]bool{}
+		for _, instance := range instances {
+			name, id := instance.Config["user.subyard.name"], instance.Config[domain.YardIDKey]
+			if instance.Config["user.subyard.managed"] != "true" || name == "" || !domain.YardIDShape(id) {
+				continue
+			}
+			if known, found := ids[name]; found && known != id {
+				conflicting[name] = true
+			}
+			ids[name] = id
+		}
+		for name := range conflicting {
+			delete(ids, name)
+		}
+		return ids, nil
+	}
+}
+
+// rekey maps an ID-keyed policy to names, or back to IDs. A key that names no
+// known yard stays as it is: yard names are refused in the ID form, so such a
+// key cannot be mistaken for a name.
 func (host IDKeyedHost) rekey(policy Policy, toNames bool) (Policy, error) {
 	if policy.Schema != SchemaIDKeyed {
 		return policy, nil
