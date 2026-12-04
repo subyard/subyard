@@ -1719,35 +1719,32 @@ print('\\n'.join(key+'='+value for key,value in fields.items()))
                 with self.assertRaisesRegex(ValueError, 'unmanaged collector assets'):
                     source_run.observe()
 
-    def test_unit_states_resample_a_main_process_until_it_settles(self):
+    def test_exited_main_process_runs_nothing_privileged(self):
         exited = subprocess.Popen([sys.executable, '-c', 'pass'])
         exited.wait(timeout=10)
-        samples = {guest.COLLECTOR: [dict(ActiveState='inactive')]*2,
-                   guest.MANAGER: [dict(ActiveState='active', MainPID=str(exited.pid)), dict(ActiveState='inactive')]}
-        runtime = types.SimpleNamespace(uid=os.getuid())
-        runtime.manager = lambda unit: samples[unit].pop(0)
+        runtime = types.SimpleNamespace(uid=os.getuid()+1)
+        # The drain manager exited between the systemd and /proc reads.
+        self.assertTrue(guest.Runtime.running_no_new_privs(runtime, dict(ActiveState='active', MainPID=str(exited.pid))))
+
+    def test_main_process_in_systemd_start_path_follows_loaded_unit(self):
+        runtime = types.SimpleNamespace(uid=os.getuid()+1, loaded=True,
+                                        starts={guest.MANAGER: '/usr/bin/setpriv --no-new-privs /usr/bin/python3 -B launcher.py manager'})
         runtime.running_no_new_privs = lambda fields: guest.Runtime.running_no_new_privs(runtime, fields)
-        runtime.process_settling = lambda fields: guest.Runtime.process_settling(runtime, fields)
-        with patch.object(guest.time, 'sleep') as sleep:
-            states, privileges = guest.Runtime.unit_states(runtime)
-        # The drain manager exited between the systemd and /proc reads: the next sample is settled.
-        self.assertEqual(states[guest.MANAGER], dict(ActiveState='inactive'))
-        self.assertEqual(privileges, {guest.COLLECTOR: True, guest.MANAGER: True})
-        self.assertEqual(sleep.call_count, 1)
-        # A running process that is past setpriv's exec is judged at once.
-        runtime.uid += 1
-        current = dict(ActiveState='active', MainPID=str(os.getpid()))
-        runtime.manager = lambda _unit: current
-        with patch.object(guest.time, 'sleep') as sleep:
-            _, privileges = guest.Runtime.unit_states(runtime)
-        self.assertEqual(privileges, {guest.COLLECTOR: False, guest.MANAGER: False})
-        sleep.assert_not_called()
-        # A process systemd still runs as its executor never counts as settled.
-        with patch.object(guest.os, 'readlink', return_value='/usr/lib/systemd/systemd-executor'), \
-             patch.object(guest.time, 'sleep') as sleep:
-            _, privileges = guest.Runtime.unit_states(runtime)
-        self.assertEqual(privileges, {guest.COLLECTOR: False, guest.MANAGER: False})
-        self.assertEqual(sleep.call_count, guest.UNIT_SETTLE_SAMPLES-1)
+        runtime.loaded_as = lambda _unit, _fields, _command: runtime.loaded
+        # This process runs as another account without no_new_privs: as if systemd's executor
+        # had not yet applied User= or setpriv had not yet called prctl.
+        fields = dict(ActiveState='active', MainPID=str(os.getpid()), NeedDaemonReload='no')
+        check = lambda: guest.Runtime.unprivileged(runtime, guest.MANAGER, fields)
+        self.assertFalse(check(), 'an exec\'d process is judged by the kernel')
+        for executable in ('/usr/lib/systemd/systemd-executor', '/usr/lib/systemd/systemd', '/usr/bin/setpriv'):
+            with self.subTest(executable=executable), patch.object(guest.os, 'readlink', return_value=executable):
+                self.assertTrue(check())
+                runtime.loaded = False
+                self.assertFalse(check(), 'a unit loaded from another definition')
+                runtime.loaded = True
+                fields['NeedDaemonReload'] = 'yes'
+                self.assertFalse(check(), 'a unit whose file changed after loading')
+                fields['NeedDaemonReload'] = 'no'
 
     def test_unconverged_failure_names_only_closed_settings(self):
         error = guest.Unconverged([

@@ -48,3 +48,15 @@ teardown_session_guard() {
   fi
   [ "$result" != active ] || die "VS Code Remote-SSH, the SSH agent forwarder or another SSH session is still connected to yard instance '$instance' — if the SSH agent is unlocked, run '$(yard_cmd_hint) ssh-agent lock'; close every remote window (File > Close Remote Connection) and shell, then retry teardown; with no open window, an idle multiplexed connection of a 'yard remote add' controller closes itself within 60 s after its last command, so wait and retry"
 }
+
+# Removes every profile owner service. A removed owner has nothing to resume, so
+# when this or a later teardown step fails, only paused owners still installed resume.
+teardown_remove_profiles() {
+  local removed rc=0 name remaining=""
+  removed="$("$SCRIPT_DIR/profile-services.sh" --remove)" || rc=$?
+  for name in ${TEARDOWN_SESSION_PROFILES:-}; do
+    grep -Fxq -- "$name" <<<"$removed" || remaining="${remaining:+$remaining }$name"
+  done
+  TEARDOWN_SESSION_PROFILES="$remaining"
+  return "$rc"
+}

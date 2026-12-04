@@ -42,11 +42,8 @@ REPLACED = 'replaced'
 # without Authorization, which the receiver rejects.
 CODEX_LINK = Path('/opt/subyard/codex/codex')
 CODEX_HELPER_VERSION = (0, 170, 0)
-# A main process seen by systemd before its exec into setpriv's target: the
-# systemd executor (or its fork) still as root, or setpriv before prctl.
-STARTING_EXECUTABLES = ('systemd-executor', 'systemd', 'setpriv')
-# Resamples of a unit whose main process is starting or exiting; each waits 0.1 s.
-UNIT_SETTLE_SAMPLES = 50
+# systemd's process for a unit before it execs ExecStart: its executor, or a fork of PID 1 before v255.
+STARTING_EXECUTABLES = ('systemd-executor', 'systemd')
 # Fixed source-owned diagnostic names and installed values that cross the owner transport.
 DIAGNOSTIC_PARAMETER = re.compile('telemetry\\.[A-Za-z0-9_.-]{1,96}')
 DIAGNOSTIC_INSTALLED = re.compile('[a-z][a-z -]{0,39}')
@@ -483,6 +480,11 @@ class Runtime:
                 and fields.get('NoNewPrivileges') in (('yes', 'no') if fields.get('DropInPaths', '').split() else ('yes',)))
 
     def running_no_new_privs(self, fields):
+        """Whether the kernel shows the active main process as the developer with no_new_privs.
+
+        A main process that already exited runs nothing: the systemd and /proc
+        reads are separate, and a drain manager may exit between them.
+        """
         if fields.get('ActiveState') != 'active':
             return True
         try:
@@ -491,36 +493,36 @@ class Runtime:
                 return False
             status = dict(line.split(':', 1) for line in (Path('/proc')/str(pid)/'status').read_text().splitlines() if ':' in line)
             return status.get('NoNewPrivs', '').strip() == '1' and all(int(uid) == self.uid for uid in status.get('Uid', '').split()) and bool(status.get('Uid'))
-        except (OSError, ValueError):
-            return False
-
-    def process_settling(self, fields):
-        """Whether an active unit's main process has not reached setpriv's target yet or is gone."""
-        try:
-            pid = int(fields.get('MainPID', '0'))
-            if fields.get('ActiveState') != 'active' or pid <= 1:
-                return False
-            return Path(os.readlink(f'/proc/{pid}/exe')).name in STARTING_EXECUTABLES
         except (FileNotFoundError, ProcessLookupError):
-            # Exited, possibly a zombie whose exe is gone: systemd's next state settles it.
             return True
         except (OSError, ValueError):
             return False
 
-    def unit_states(self):
-        """Unit fields and whether each running main process is unprivileged.
+    def unprivileged(self, unit, fields, rollback=False):
+        """Whether an active unit's main process runs, or is being started, unprivileged.
 
-        systemctl start returns once a simple unit forked, before its exec into
-        setpriv's target, and a drain manager may exit between the systemd and
-        /proc reads. Resample those until systemd reports a settled process.
+        systemctl start returns once a simple unit forked, before systemd's executor
+        applied User= and exec'd setpriv, and before setpriv set no_new_privs. A main
+        process still in that start path of the unit loaded exactly as ours gets the
+        developer account and no_new_privs from those loaded properties before its
+        target runs. Any other process, including one that predates the loaded
+        definition, is judged by the kernel.
         """
-        for attempt in range(UNIT_SETTLE_SAMPLES):
-            states = {unit: self.manager(unit) for unit in (COLLECTOR, MANAGER)}
-            privileges = {unit: self.running_no_new_privs(fields) for unit, fields in states.items()}
-            settling = [unit for unit, unprivileged in privileges.items() if not unprivileged and self.process_settling(states[unit])]
-            if not settling or attempt == UNIT_SETTLE_SAMPLES-1:
-                return states, privileges
-            time.sleep(0.1)
+        if self.running_no_new_privs(fields):
+            return True
+        starts = self.rollback_starts if rollback else self.starts
+        if fields.get('NeedDaemonReload') != 'no' or not self.loaded_as(unit, fields, starts[unit]):
+            return False
+        try:
+            executable = os.readlink(f'/proc/{int(fields.get("MainPID", "0"))}/exe')
+        except (OSError, ValueError):
+            return False
+        return Path(executable).name in STARTING_EXECUTABLES or executable == starts[unit].split()[0]
+
+    def unit_states(self, rollback=False):
+        """Loaded unit fields and whether each active main process is unprivileged."""
+        states = {unit: self.manager(unit) for unit in (COLLECTOR, MANAGER)}
+        return states, {unit: self.unprivileged(unit, fields, rollback) for unit, fields in states.items()}
 
     def startup(self):
         if not self.selected or not self.owned():
@@ -994,7 +996,7 @@ class Runtime:
         self.publish_asset(self.helper, saved)
         self.reconcile_native(check=False, token=token)
         stop = [unit for unit, fields in before_states.items() if fields.get('LoadState') == 'loaded'
-                and (retiring or changed or not self.running_no_new_privs(fields)
+                and (retiring or changed or not self.unprivileged(unit, fields)
                      or (unit == MANAGER and not support.current)
                      or (unit == COLLECTOR and (old_auth.exists() or (self.selected and not prepared))))]
         if retiring:
@@ -1094,7 +1096,7 @@ class Runtime:
         facts['inventory'] = saved == on_disk
         if saved != on_disk:
             pending.append({'parameter': 'telemetry.rollback.inventory', 'installed': 'changed', 'desired': 'current'})
-        states, privileges = self.unit_states()
+        states, privileges = self.unit_states(rollback=True)
         for unit in (COLLECTOR, MANAGER):
             fields = states[unit]
             loaded = (fields.get('LoadState') == 'loaded' and fields.get('NeedDaemonReload') == 'no'

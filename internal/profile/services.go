@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/domain"
 )
 
 // ReadinessTimeout bounds read-only profile readiness observation.
@@ -156,6 +158,12 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 		}
 		return nil
 	}
+	// Each paused owner resumes independently: one refusal must not leave the
+	// later owners paused.
+	resumeFailures := []error{}
+	// An unscoped removal names each removed owner on stdout, so teardown resumes
+	// only the paused owners that are still installed when a later step fails.
+	reportRemoved := action == "--remove" && len(arguments) == 1
 	for _, definition := range definitions {
 		if definition.OwnerService == "" {
 			continue
@@ -168,7 +176,18 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 		if action == "--pause" {
 			output = &captured
 		}
-		if err := run(definition, action, output); err != nil {
+		if reportRemoved {
+			output = stderr
+		}
+		err := run(definition, action, output)
+		if action == "--resume" {
+			resumeFailures = append(resumeFailures, err)
+			continue
+		}
+		if err == nil && reportRemoved {
+			fmt.Fprintln(stdout, definition.Name)
+		}
+		if err != nil {
 			// A failed pause must not strand earlier services; the caller receives no
 			// usable pause list on failure and cannot restore those itself.
 			for _, previous := range paused {
@@ -195,7 +214,7 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 			fmt.Fprintln(stdout, definition.Name)
 		}
 	}
-	return nil
+	return domain.CollectRefusals(resumeFailures...)
 }
 
 // InitRefreshTimeout bounds one profile's best-effort refresh after init.

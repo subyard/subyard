@@ -170,3 +170,47 @@ func mustLoad(t *testing.T, root string) []Definition {
 	}
 	return definitions
 }
+
+func TestResumeTriesEveryOwnerAndRemovalNamesRemovedOwners(t *testing.T) {
+	root := testkit.TempDir(t)
+	log := filepath.Join(root, "calls.log")
+	owner := func(name, fail string) string {
+		return fmt.Sprintf("#!/bin/bash\nprintf '%%s %%s\\n' %s \"$1\" >>%q\nprintf '%s output\\n'\n[ \"$1\" != %s ] || { printf '%s: refused\\n' >&2; exit 2; }\n", name, log, name, fail, name)
+	}
+	selected := []string{"default"}
+	fixture(t, root, "a-first", owner("a-first", "--resume"), Definition{DefaultYards: selected})
+	fixture(t, root, "b-second", owner("b-second", "--remove"), Definition{DefaultYards: selected})
+	fixture(t, root, "c-third", owner("c-third", "--resume"), Definition{DefaultYards: selected})
+	env := map[string]string{"SUBYARD_ENGINE_CONTEXT": "1", "SUBYARD_ENGINE_CONTEXT_SCHEMA": "1"}
+	readLog := func() string {
+		t.Helper()
+		data, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(log); err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	var stdout, stderr bytes.Buffer
+	err := RunServices(context.Background(), root, []string{"--resume", "a-first b-second c-third"}, env, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "profile a-first owner service --resume failed") || !strings.Contains(err.Error(), "profile c-third owner service --resume failed") {
+		t.Fatalf("resume refusals: %v", err)
+	}
+	if calls := readLog(); calls != "a-first --resume\nb-second --resume\nc-third --resume\n" {
+		t.Fatalf("a refused resume stopped later owners: %q", calls)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	err = RunServices(context.Background(), root, []string{"--remove"}, env, &stdout, &stderr)
+	if err == nil || stdout.String() != "a-first\n" || !strings.Contains(stderr.String(), "a-first output\n") || readLog() != "a-first --remove\nb-second --remove\n" {
+		t.Fatalf("removal report: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	stdout.Reset()
+	if err := RunServices(context.Background(), root, []string{"--remove", "a-first"}, env, &stdout, io.Discard); err != nil || stdout.String() != "a-first output\n" {
+		t.Fatalf("scoped removal changed its output: err=%v stdout=%q", err, stdout.String())
+	}
+}
