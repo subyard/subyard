@@ -4,6 +4,7 @@
   "migrations": [],
   "profileFormats": [],
   "registryFeatures": [
+    "foreign-source-registry",
     "retired-prefix-dependencies"
   ],
   "boundaries": [

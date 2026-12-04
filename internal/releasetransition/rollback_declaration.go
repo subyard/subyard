@@ -18,10 +18,17 @@ const (
 // Its meaning is frozen while any release declaring it can be a rollback target.
 const RegistryFeatureRetiredPrefixDependencies = "retired-prefix-dependencies"
 
+// RegistryFeatureForeignSourceRegistry: as a rollback target, this release
+// binds the newer source release's registry by its sealed digest without
+// parsing it, so the source may append migration kinds this release does not
+// know once it has lowered the history to this release's epochs. A newer
+// release admits migration down steps only to a target declaring it.
+const RegistryFeatureForeignSourceRegistry = "foreign-source-registry"
+
 // RegistryReaderFeatures is bound to the shipped declaration by a repository
 // test. Packaging does not infer or negotiate compiled parser capabilities.
 func RegistryReaderFeatures() []string {
-	return []string{RegistryFeatureRetiredPrefixDependencies}
+	return []string{RegistryFeatureForeignSourceRegistry, RegistryFeatureRetiredPrefixDependencies}
 }
 
 // RollbackDeclaration is a release's sealed config/release-rollback.json. It
