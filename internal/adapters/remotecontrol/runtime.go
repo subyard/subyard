@@ -412,6 +412,9 @@ func (runtime Runtime) applyRemove(ctx context.Context, prepared domain.RemotePr
 	if err != nil {
 		return domain.RemoteResult{}, err
 	}
+	// The alias's idle multiplexed master would otherwise keep an SSH session
+	// in the yard for ControlPersist; it resolves only while the snippet exists.
+	runtime.closeControlMaster(ctx, prepared.Spec.LegacyAlias)
 	err = transactional([]string{envPath, snippet, sshConfig, known, cache}, func() error {
 		configData, err := readOptional(sshConfig)
 		if err != nil {
@@ -530,6 +533,11 @@ func (runtime Runtime) hostCall(ctx context.Context, destination string, executi
 func (runtime Runtime) probeData(ctx context.Context, name string) error {
 	_, err := runtime.call(ctx, []string{"-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=" + strconv.Itoa(runtime.timeoutSeconds()), "-o", "ControlMaster=no", "-o", "ControlPath=none", "yard-" + name, "--", "true"}, nil, runtime.timeout())
 	return err
+}
+
+// closeControlMaster is best effort: a missing master is the common case.
+func (runtime Runtime) closeControlMaster(ctx context.Context, name string) {
+	_, _ = runtime.call(ctx, []string{"-O", "exit", "-o", "BatchMode=yes", "yard-" + name}, nil, runtime.timeout())
 }
 
 func (runtime Runtime) call(ctx context.Context, arguments []string, stdin []byte, executionTimeout time.Duration) ([]byte, error) {
