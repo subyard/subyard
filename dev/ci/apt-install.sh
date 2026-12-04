@@ -10,7 +10,7 @@ say() { printf 'apt-install: %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
 [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] \
   || die 'refusing to change apt sources outside a disposable GitHub-hosted runner'
-[ "$#" -gt 0 ] || die 'usage: dev/ci/apt-install.sh [APT-INSTALL-OPTION...] PACKAGE...'
+[ "$#" -gt 0 ] || die 'usage: dev/ci/apt-install.sh [FLAG-OPTION...] PACKAGE[=VERSION|/RELEASE]...'
 
 # Overridable only so host-free tests can use fixture directories and short limits.
 sources="${SUBYARD_CI_APT_SOURCES:-/etc/apt/sources.list.d}"
@@ -24,18 +24,28 @@ install_limit="${SUBYARD_CI_APT_INSTALL_TIMEOUT:-900}"
 # times in all, this many seconds apart, until every requested package has a candidate.
 update_attempts="${SUBYARD_CI_APT_UPDATE_ATTEMPTS:-3}"
 retry_delay="${SUBYARD_CI_APT_RETRY_DELAY:-30}"
+[[ "$update_attempts" =~ ^[1-9][0-9]*$ ]] \
+  || die "SUBYARD_CI_APT_UPDATE_ATTEMPTS must be a positive integer, got '$update_attempts'"
+[[ "$retry_delay" =~ ^[0-9]+$ ]] || die "SUBYARD_CI_APT_RETRY_DELAY must be a whole number of seconds, got '$retry_delay'"
 main_list="${SUBYARD_CI_APT_MAIN_LIST:-/etc/apt/sources.list}"
 lists="${SUBYARD_CI_APT_LISTS:-/var/lib/apt/lists}"
 
-# Requested package names, without install options or version and release suffixes.
+# Requested package names, without version and release suffixes. Callers pass archive packages
+# and options without a separate value; an option value or a local package file would be read as
+# a package name below, so they are refused.
 packages=()
 for arg in "$@"; do
   case "$arg" in
+    -o | -t | -c | -a | --option | --target-release | --default-release | --config-file | --host-architecture)
+      die "option $arg takes a separate value, which this helper does not accept; usage: dev/ci/apt-install.sh [FLAG-OPTION...] PACKAGE[=VERSION|/RELEASE]..." ;;
     -*) ;;
-    *) packages+=("${arg%%[=/]*}") ;;
+    */* | *.deb) [[ "$arg" =~ ^[a-z0-9][a-z0-9+.-]*/[A-Za-z0-9.~+-]+$ ]] \
+      || die "not an archive package: $arg; usage: dev/ci/apt-install.sh [FLAG-OPTION...] PACKAGE[=VERSION|/RELEASE]..."
+      packages+=("${arg%%/*}") ;;
+    *) packages+=("${arg%%=*}") ;;
   esac
 done
-[ "${#packages[@]}" -gt 0 ] || die 'usage: dev/ci/apt-install.sh [APT-INSTALL-OPTION...] PACKAGE...'
+[ "${#packages[@]}" -gt 0 ] || die 'usage: dev/ci/apt-install.sh [FLAG-OPTION...] PACKAGE[=VERSION|/RELEASE]...'
 
 # Runner images can start apt's periodic update or unattended upgrades soon after boot. Stop them
 # so they neither hold the apt and dpkg locks nor compete for the mirror; the runner is discarded.
@@ -52,22 +62,23 @@ printf '%s\n' 'Acquire::Retries "5";' 'Acquire::http::Timeout "30";' 'Acquire::h
 
 shopt -s nullglob
 for source in "$sources"/*.list "$sources"/*.sources; do
-  grep -q 'packages\.microsoft\.com' "$source" || continue
+  # Only an active entry counts; a comment that mentions the host leaves the file in place.
+  grep -Eq '^[[:space:]]*(deb|deb-src|URIs:)[[:space:]].*packages\.microsoft\.com' "$source" || continue
   sudo -n install -d -m 0755 "$disabled"
   sudo -n mv -- "$source" "$disabled/"
   printf 'apt-install: disabled unused runner source %s\n' "$source"
 done
 
-update_output=''
+# The update's output streams to the log and is kept for the diagnostics below; the runner's
+# temporary directory is discarded with the runner.
+update_log="$(mktemp "${RUNNER_TEMP:-/tmp}/subyard-apt-update.XXXXXX")"
 run_apt() {
   local limit="$1" rc=0
   shift
   say "apt-get $1 started"
   if [ "$1" = update ]; then
-    # Kept for the diagnostics below when indexes stay incomplete.
-    update_output="$(sudo -n timeout --kill-after=30 "$limit" env DEBIAN_FRONTEND=noninteractive \
-      apt-get "$@" 2>&1)" || rc=$?
-    [ -z "$update_output" ] || printf '%s\n' "$update_output"
+    sudo -n timeout --kill-after=30 "$limit" env DEBIAN_FRONTEND=noninteractive apt-get "$@" 2>&1 \
+      | tee "$update_log" || rc=$?
   else
     sudo -n timeout --kill-after=30 "$limit" env DEBIAN_FRONTEND=noninteractive apt-get "$@" || rc=$?
   fi
@@ -86,7 +97,9 @@ run_apt() {
 missing_candidates() {
   local package
   for package in "${packages[@]}"; do
-    apt-cache policy -- "$package" 2>/dev/null | grep -Eq '^ *Candidate: [^(]' || printf '%s\n' "$package"
+    # grep reads all of apt-cache's output, so apt-cache never ends on a closed pipe.
+    LC_ALL=C apt-cache policy -- "$package" 2>/dev/null | grep -E '^ *Candidate: [^(]' >/dev/null \
+      || printf '%s\n' "$package"
   done
 }
 
@@ -94,7 +107,7 @@ missing_candidates() {
 index_diagnostics() {
   local source
   printf 'Fetch failures reported by apt-get update:\n'
-  grep -E '^(Err:|W: |E: )' <<<"$update_output" || printf '(none)\n'
+  grep -E '^(Err:|W: |E: )' "$update_log" || printf '(none)\n'
   printf 'Enabled apt sources:\n'
   for source in "$main_list" "$sources"/*.list "$sources"/*.sources; do
     [ -f "$source" ] || continue

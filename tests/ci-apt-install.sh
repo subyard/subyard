@@ -60,12 +60,18 @@ exit 95
 [ "$1" = policy ] && [ "$2" = -- ] && [ "$#" = 3 ] || exit 94
 updates="$(grep -c '^apt-get update' "$TRACE" || true)"
 [[ " $UNKNOWN " != *" $3 "* ]] || exit 0
+# A localized apt names the field differently; the helper reads it in the C locale.
+[ "${LC_ALL:-}" = C ] || { printf '%s:\n  Kandidat: 1.0-1\n' "$3"; exit 0; }
 printf '%s:\n  Installed: (none)\n' "$3"
 if [ "$updates" -ge "$READY_AFTER" ] && [[ " $UNAVAILABLE " != *" $3 "* ]]; then
   printf '  Candidate: 1.0-1\n'
 else
   printf '  Candidate: (none)\n'
 fi
+# A long version table after the candidate line. Its writer's status is apt-cache's, so a reader
+# that stops early ends apt-cache with SIGPIPE, as it would the real one.
+[ -n "$LONG_POLICY" ] || exit 0
+yes '     1.0-1 500 http://mirror.example/ubuntu noble/main amd64 Packages' | head -n 200000
 """)
     for tool in ("sudo", "systemctl", "apt-get", "apt-cache"):
         (tools / tool).chmod(0o700)
@@ -81,7 +87,7 @@ fi
     (package_lists / "lock").write_text("")
 
     def run(update=0, install=0, hosted=True, args=("jq", "ripgrep"), stop=0, hang="", ready_after=1,
-            unavailable="", unknown="", update_output=""):
+            unavailable="", unknown="", update_output="", long_policy="", extra_env=None):
         sources, disabled, trace = fixture / "sources", fixture / "disabled", fixture / "trace"
         aptconf = fixture / "apt.conf.d"
         trace.unlink(missing_ok=True)
@@ -99,12 +105,15 @@ fi
             "Types: deb\nURIs: https://packages.microsoft.com/repos/edge\nSuites: stable\n")
         (sources / "ubuntu.sources").write_text("Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\n")
         (sources / "notes.txt").write_text("https://packages.microsoft.com/ is not an apt source\n")
+        # Only a comment mentions the host; the active entry is the Ubuntu archive.
+        (sources / "universe.list").write_text("# deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n"
+                                               "deb http://archive.ubuntu.com/ubuntu noble universe\n")
         env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TRACE=str(trace),
                    UPDATE_EXIT=str(update), INSTALL_EXIT=str(install), STOP_EXIT=str(stop), HANG=hang,
                    READY_AFTER=str(ready_after), UNAVAILABLE=unavailable, UNKNOWN=unknown,
                    UPDATE_OUTPUT=update_output, SUBYARD_CI_APT_UPDATE_ATTEMPTS="3",
                    SUBYARD_CI_APT_RETRY_DELAY="0", SUBYARD_CI_APT_MAIN_LIST=str(main_list),
-                   SUBYARD_CI_APT_LISTS=str(package_lists),
+                   SUBYARD_CI_APT_LISTS=str(package_lists), LONG_POLICY=long_policy, RUNNER_TEMP=str(fixture),
                    SUBYARD_CI_APT_UPDATE_TIMEOUT="2", SUBYARD_CI_APT_INSTALL_TIMEOUT="2",
                    SUBYARD_CI_APT_SOURCES=str(sources), SUBYARD_CI_APT_DISABLED=str(disabled),
                    SUBYARD_CI_APT_CONF=str(aptconf), CONF=str(conf))
@@ -112,6 +121,7 @@ fi
         env.pop("RUNNER_ENVIRONMENT", None)
         if hosted:
             env.update(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted")
+        env.update(extra_env or {})
         result = subprocess.run(["bash", str(helper), *args], env=env, capture_output=True, text=True)
         calls = trace.read_text().splitlines() if trace.exists() else []
         left = sorted(entry.name for entry in sources.iterdir())
@@ -123,7 +133,7 @@ fi
     result, calls, left, moved = run()
     assert result.returncode == 0, result.stderr
     assert calls == [stop, "apt-get update -q", "apt-get install -y jq ripgrep"], calls
-    assert left == ["notes.txt", "ubuntu.sources"], left
+    assert left == ["notes.txt", "ubuntu.sources", "universe.list"], left
     assert moved == ["microsoft-edge.sources", "microsoft-prod.list"], moved
     # Each apt operation is logged with a time when it starts and ends.
     assert re.search(r"(?m)^apt-install: \d\d:\d\d:\d\d apt-get update started$", result.stdout), result.stdout
@@ -192,10 +202,34 @@ fi
         assert f"after apt-get update attempt 3 of 3 no installation candidate for: {missing}" in result.stderr
         assert "Fetch failures reported by apt-get update:\n(none)\n" in result.stderr, result.stderr
 
+    # The candidate check reads apt-cache's whole output, so a long version table cannot end it
+    # with SIGPIPE under pipefail and turn an available package into a missing one.
+    for _ in range(3):
+        result, calls, _, _ = run(long_policy="1")
+        assert result.returncode == 0, (result.returncode, result.stderr)
+        assert calls == [stop, "apt-get update -q", "apt-get install -y jq ripgrep"], calls
+
+    # Invalid retry settings and arguments the name parser cannot read stop before anything runs.
+    for env, message in ((dict(SUBYARD_CI_APT_UPDATE_ATTEMPTS="0"), "must be a positive integer, got '0'"),
+                         (dict(SUBYARD_CI_APT_UPDATE_ATTEMPTS="two"), "must be a positive integer, got 'two'"),
+                         (dict(SUBYARD_CI_APT_UPDATE_ATTEMPTS="1.5"), "must be a positive integer, got '1.5'"),
+                         (dict(SUBYARD_CI_APT_RETRY_DELAY="5s"), "whole number of seconds, got '5s'")):
+        result, calls, _, moved = run(extra_env=env)
+        assert result.returncode == 2 and message in result.stderr, (env, result.returncode, result.stderr)
+        assert calls == [] and moved == [], (env, calls, moved)
+    for args, message in ((("-o", "APT::Get::Fix-Broken=true", "jq"), "option -o takes a separate value"),
+                          (("--target-release", "noble-backports", "jq"), "option --target-release takes"),
+                          (("./tool_1.0_amd64.deb",), "not an archive package: ./tool_1.0_amd64.deb"),
+                          (("tool.deb",), "not an archive package: tool.deb"),
+                          (("-qq",), "usage: dev/ci/apt-install.sh [FLAG-OPTION...] PACKAGE[=VERSION|/RELEASE]...")):
+        result, calls, _, moved = run(args=args)
+        assert result.returncode == 2 and message in result.stderr, (args, result.returncode, result.stderr)
+        assert calls == [] and moved == [], (args, calls, moved)
+
     # Outside a GitHub-hosted runner it changes nothing and runs no apt command.
     result, calls, left, moved = run(hosted=False)
     assert result.returncode == 2 and "outside a disposable GitHub-hosted runner" in result.stderr, result
-    assert calls == [] and moved == [] and len(left) == 4, (calls, left, moved)
+    assert calls == [] and moved == [] and len(left) == 5, (calls, left, moved)
     assert not conf.exists()
 
     result, calls, _, _ = run(args=())
