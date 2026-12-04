@@ -33,6 +33,8 @@ e2e_seed_open() { : > "$STATE/listener-open"; return 23; }
 e2e_seed_close() { [ -f "$STATE/listener-open" ] && : > "$STATE/listener-closed"; }
 SEED
   STATE="$ROOT/state"
+  # The extracted fixture setup below uses token to derive the yard name.
+  # shellcheck disable=SC2034
   token=fixture TAILSCALE_IP='' SUBYARD_E2E_TYPE=system-container
   unset SUBYARD_CONFIG_HOME STORAGE_PATH
   # shellcheck source=config/profiles/hermes/tests/e2e/failure-capture.sh
@@ -55,9 +57,6 @@ for scenario in free busy occupied-address container-seeded container-first-init
     STATE="$fixture/$scenario"
     install -d -m 0700 "$STATE/config"
     SUBYARD_CONFIG_HOME="$STATE/config"
-    SUBYARD_HOME="$STATE/data"
-    SUBYARD_E2E_TYPE=vm
-    case "$scenario" in container-*) SUBYARD_E2E_TYPE=system-container ;; esac
     YARD=fixture
     # Consumed by the actual fixture sections evaluated below.
     # shellcheck disable=SC2034
