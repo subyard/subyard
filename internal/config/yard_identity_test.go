@@ -38,9 +38,14 @@ func TestEnsureYardIdentityMintsOnceAndOnlyForLocalYards(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("identity mode = %v, %v", info, err)
 	}
-	// A remote alias, an unknown yard and a default yard without yards/default
-	// stay unwritten.
-	for _, name := range []string{"remote", "absent", "default"} {
+	// A remote alias, an unknown yard, a yard only in the synced Git source
+	// and a default yard without yards/default stay unwritten.
+	synced := filepath.Join(home, GitSettingsRelativePath, "yards", "synced")
+	if err := os.MkdirAll(synced, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(synced, "config.env"), []byte("DEV_UID=2234\n"), 0o600)
+	for _, name := range []string{"remote", "absent", "synced", "default"} {
 		if identity, err := EnsureYardIdentity(home, name); err != nil || identity != nil {
 			t.Fatalf("%s: minted %+v, %v", name, identity, err)
 		}

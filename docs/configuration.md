@@ -213,8 +213,9 @@ relabeled automatically.
 
 ### Yard identity and rename
 
-Every local yard gets a stable ID in `yards/<name>/identity.json` with its first successful
-mutating command on this owner, or when the owner inventory first serves it. The ID lives with
+Every locally registered yard gets a stable ID in `yards/<name>/identity.json` with its first
+successful mutating command on this owner, or when the owner inventory is first served to a
+controller. The ID lives with
 the yard's registration: `teardown` keeps the yard definition, including its ID, so a yard
 recreated from it is the same yard. `teardown --reset-config`, `teardown --full` or deleting
 `yards/<name>` ends it, and a yard created later under the name is a replacement with a new ID.
@@ -251,8 +252,9 @@ The rename never writes the Git configuration source. A yard with settings in it
 refuses, with its other refusals: rename `yards/OLD` to `yards/NEW` in the source repository, run
 `yard config sync`, then run `yard -Y OLD rename NEW`. That sync moves only the synced settings:
 the yard stays registered as OLD with its instance (a yard defined only by the source keeps an
-empty local registration), sync names the pending rename instead of an init of NEW, and the
-rename adopts the settings already under `yards/NEW`. If the source already holds an unrelated
+empty local registration), sync records the pending rename in `.sync/pending-yard-renames/OLD`,
+every later sync and `yard config sync status` name it instead of an init of NEW, and the rename
+adopts the settings already under `yards/NEW`. If the source already holds an unrelated
 yard named NEW, the rename merges OLD's local settings into it. Sync recognizes the pending rename
 only when it removes exactly one yard definition and adds exactly one; otherwise it deletes the
 removed yard as usual, which a yard with state still refuses.

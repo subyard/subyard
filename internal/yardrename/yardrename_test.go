@@ -268,6 +268,12 @@ func TestRenameAdoptsARenameAlreadyDoneInTheGitSource(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "vpn"), 0o700); err != nil {
 				t.Fatal(err)
 			}
+			// Config sync records the pending rename; the rename ends it.
+			marker := config.PendingYardSourceRenamePath(f.home, "vpn")
+			if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, marker, []byte("work\n"), 0o600)
 			facts := f.facts("work")
 			if test.empty {
 				facts.Environment["HOST_BASE"] = DerivedNativeValue("HOST_BASE", "vpn")
@@ -300,6 +306,9 @@ func TestRenameAdoptsARenameAlreadyDoneInTheGitSource(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertRenamed(t, f, "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b")
+			if _, err := os.Lstat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("pending source rename record survived: %v", err)
+			}
 			if content, err := os.ReadFile(synced); err != nil || string(content) != "DEV_UID=2234\n" {
 				t.Fatalf("synced settings = %q, %v", content, err)
 			}

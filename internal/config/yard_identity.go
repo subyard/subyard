@@ -106,6 +106,13 @@ func EnsureYardIdentity(configHome, name string) (*YardIdentity, error) {
 			return nil, err
 		}
 	} else {
+		// Only a locally registered yard gets an ID: a yard only in the
+		// synced Git source may be the pending new name of a renamed yard.
+		if _, err := os.Lstat(filepath.Join(configHome, "yards", name, "config.env")); errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		} else if err != nil {
+			return nil, err
+		}
 		remote, err := RegisteredRemoteAlias(configHome, name)
 		if errors.Is(err, ErrUnknownYard) || err == nil && remote {
 			return nil, nil
@@ -161,4 +168,11 @@ func RegisteredRemoteAlias(configHome, name string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// PendingYardSourceRenamePath records that config sync kept yard old
+// registered after the Git source renamed its settings; it holds the new name
+// until yard rename adopts them.
+func PendingYardSourceRenamePath(configHome, old string) string {
+	return filepath.Join(configHome, ".sync", "pending-yard-renames", old)
 }

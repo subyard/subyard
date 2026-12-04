@@ -4735,7 +4735,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
 		}
-		inventory, err := handler.cli.rpcOperation(call.OperationID).ownerInventoryReadOnly(ctx, handler.loaded)
+		inventory, err := handler.cli.rpcOperation(call.OperationID).ownerInventoryServed(ctx, handler.loaded)
 		if err != nil {
 			return nil, &rpc.Error{Code: rpc.CodeOwnerInventoryFailed, Message: err.Error()}
 		}

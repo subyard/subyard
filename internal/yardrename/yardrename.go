@@ -344,7 +344,8 @@ func Prepare(facts Facts) (Plan, error) {
 	plan.SSHSnippet = exists(artifacts.SSHSnippet)
 	// The space cache is derived and rebuilt under the new name; its lock
 	// file stays, since a concurrent holder may still have it open.
-	for _, path := range append([]string{config.AppliedIdentityHintPath(home, facts.Old)}, artifacts.SpaceCache...) {
+	// The record of a source rename that config sync kept pending ends here.
+	for _, path := range append([]string{config.AppliedIdentityHintPath(home, facts.Old), config.PendingYardSourceRenamePath(home, facts.Old)}, artifacts.SpaceCache...) {
 		if strings.HasSuffix(path, ".lock") {
 			continue
 		}

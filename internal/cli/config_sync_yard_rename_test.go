@@ -54,6 +54,18 @@ func TestConfigSyncKeepsASourceRenamedYardPendingAndNamesTheRename(t *testing.T)
 		}
 	}
 
+	// The pending rename is read from what the sync kept, so a later sync and
+	// the status still name it.
+	author.run(0, "config", "sync", "--yes")
+	if !strings.Contains(author.stdout.String(), "\n  yard rename: yard -Y old rename new (the source renamed the yard's settings)\n") {
+		t.Fatalf("repeated config sync next actions:\n%s", author.stdout.String())
+	}
+	// Status exits 1 while the checkout is ahead of its upstream.
+	author.run(1, "config", "sync", "status", "--offline")
+	if !strings.Contains(author.stdout.String(), "  pending-yard-rename: old -> new; next: yard -Y old rename new\n") {
+		t.Fatalf("config sync status:\n%s", author.stdout.String())
+	}
+
 	// Without a single added definition the source deletes the yard, which
 	// its state still refuses.
 	runConfigSyncGit(t, checkout, "rm", "-q", "-r", "hosts/owner-a/yards/new")

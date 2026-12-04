@@ -180,6 +180,38 @@ func TestYardGetsItsIDAtItsFirstLocalChange(t *testing.T) {
 	}
 }
 
+// The inventory served to a controller gives a locally registered yard its
+// missing ID, so the controller can follow a later rename; a local read-only
+// inventory only reads it, and a yard only in the synced Git source, which
+// may be the pending new name of a renamed yard, never gets one.
+func TestServedInventoryGivesOnlyLocallyRegisteredYardsTheirID(t *testing.T) {
+	fixture := newFixture(t, withCheckoutConfig(), withYards("synced"))
+	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "synced", "config.env"), "SSH_PORT=2225\n")
+	fixture.Write(filepath.Join(fixture.ConfigHome, config.GitSettingsRelativePath, "yards", "pending", "config.env"), "DEV_UID=2234\n")
+	program := fixture.New(Options{Incus: lifecycleIncus()})
+	runtime := func(source cliOwnerSource, name string) string {
+		t.Helper()
+		source.cli = program
+		result, _ := source.Runtime(context.Background(), domain.Context{YardName: name, Paths: domain.RuntimePaths{ConfigHome: fixture.ConfigHome}})
+		return result.ID
+	}
+	if id := runtime(cliOwnerSource{readOnly: true}, "synced"); id != "" {
+		t.Fatalf("local read-only inventory minted %s", id)
+	}
+	id := runtime(cliOwnerSource{readOnly: true, mintIDs: true}, "synced")
+	if identity, _, err := config.ReadYardIdentity(fixture.ConfigHome, "synced"); err != nil || identity == nil || identity.ID != id {
+		t.Fatalf("served inventory ID %q, identity %+v, %v", id, identity, err)
+	}
+	for _, source := range []cliOwnerSource{{}, {readOnly: true, mintIDs: true}} {
+		if id := runtime(source, "pending"); id != "" {
+			t.Fatalf("Git-only yard got ID %s", id)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(fixture.ConfigHome, "yards", "pending")); !os.IsNotExist(err) {
+		t.Fatalf("minting created yards/pending: %v", err)
+	}
+}
+
 type renameProfileRuntime struct{ calls *[]string }
 
 func (runtime renameProfileRuntime) ProfileServiceConverged(context.Context, string) (bool, error) {

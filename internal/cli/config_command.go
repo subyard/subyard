@@ -526,18 +526,20 @@ func (cli *CLI) writeConfigSyncFollowups(
 	}
 	// A yard the source renamed stays under its old name until yard rename;
 	// init under the new name would create a second yard.
-	rename, renamed := plan.PendingYardSourceRename()
-	if renamed {
+	renames, _ := configsync.PendingYardSourceRenames(loaded.Context.Paths.ConfigHome)
+	pendingNew := map[string]bool{}
+	for _, rename := range renames {
+		pendingNew[rename.New] = true
 		delete(initYards, rename.New)
 		delete(applyYards, rename.New)
-		needsInit = initAll || len(initYards) != 0
-		needsApply = applyAll || len(applyYards) != 0
 	}
-	if !nextCommand && !needsApply && !needsInit && !renamed {
+	needsInit = initAll || len(initYards) != 0
+	needsApply = applyAll || len(applyYards) != 0
+	if !nextCommand && !needsApply && !needsInit && len(renames) == 0 {
 		return
 	}
 	fmt.Fprintln(cli.options.Stdout, "Next actions")
-	if renamed {
+	for _, rename := range renames {
 		fmt.Fprintf(cli.options.Stdout, "  yard rename: %s -Y %s rename %s (the source renamed the yard's settings)\n",
 			cli.options.Program, rename.Old, rename.New)
 	}
@@ -561,7 +563,7 @@ func (cli *CLI) writeConfigSyncFollowups(
 			names = cli.configSyncLocalYards(loaded)
 		}
 		for _, name := range names {
-			if renamed && name == rename.New {
+			if pendingNew[name] {
 				continue
 			}
 			if name == "default" {
