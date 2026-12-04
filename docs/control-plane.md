@@ -495,10 +495,11 @@ locally, and updates identity/cache provenance without changing runtime resource
 `--source-host-id` recovery validates preserved settings before loading broken effective configuration.
 `yard -Y OLD rename NEW` renames an owner-local yard under its stable yard ID and keeps its native
 addresses pinned (see [configuration](configuration.md#yard-identity-and-rename)). Owner inventory
-reports each yard's `id` and `formerNames` under capability `yard-identity-v1`. A controller
-refresh follows a rename by ID, or by a unique former name, through a journaled move of its
-routes, routing state, alias `OWNER_YARD_NAME` and cache; an ambiguous rename changes nothing and
-is a `yard check` blocker. Update and migration refuse while that journal is pending.
+reports each yard's `id` under capability `yard-identity-v1`. A controller refresh follows a
+rename when the old name is gone and the ID its previous snapshot saw under that name belongs to
+exactly one served yard: it moves the route, routing state and alias `OWNER_YARD_NAME` with
+idempotent writes and fails the refresh on an I/O error, so the next refresh repeats it. A new
+name already taken keeps the existing state and prints a warning.
 `yard host add <owner-endpoint>` first lets OpenSSH resolve the endpoint (including ordinary aliases
 and proxy configuration), shows the concrete SSH server-key SHA256 fingerprint, HostID and discovered
 yards, then atomically stores the connection, strict host-key pin and initial inventory cache after
@@ -602,7 +603,7 @@ independent finding:
 - `host`: the `check --host` facts of the default yard as notices and blockers, without its
   new-yard SSH port probes, and credential store initialization.
 - `state`: pending owner-inventory, hard cleanup, host rename and yard rename journals,
-  controller yard rename conflicts, flat registrations
+  flat registrations
   that `config repair-registration` repairs, and each local yard's project store.
 
 Yard substrate is not inspected and the text report ends with that line; run

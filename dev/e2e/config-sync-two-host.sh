@@ -318,76 +318,6 @@ acceptance_fail_closed() {
   acceptance_status images:debian/13
 }
 
-# The yard's Git-managed DEV_UID and its host-local SSH port follow every rename.
-rename_effective_port() { # yard
-  "$yard" -Y "$1" config show DEV_UID >"$root/rename-show.out" 2>&1 \
-    && grep -Fq 'effective: 2234' "$root/rename-show.out" \
-    || { cat "$root/rename-show.out" >&2; fail "yard $1 lost its source-managed settings"; }
-  "$yard" -Y "$1" config show SSH_PORT >"$root/rename-show.out" 2>&1 \
-    && grep -Fq 'effective: 3330' "$root/rename-show.out" \
-    || { cat "$root/rename-show.out" >&2; fail "yard $1 lost its host-local SSH port"; }
-}
-
-# A yard with Git-managed settings in this host's subtree is renamed with one source commit; a
-# rename whose source moves on after its commit point leaves the source alone, and config sync
-# refuses until the operator commits the subtree move.
-acceptance_rename() {
-  local cut="$root/rename-cut" subtree="$checkout/hosts/$name/yards" rc=0
-  # shellcheck source=dev/e2e/lib-yard-rename.sh
-  . "$ROOT/dev/e2e/lib-yard-rename.sh"
-  yard_rename_cut_shim "$cut"
-  install -d -m 0700 "$subtree/cs-old"
-  printf 'DEV_UID=2234\n' >"$subtree/cs-old/config.env"
-  chmod 0600 "$subtree/cs-old/config.env"
-  # SSH_PORT is host-local: config sync strips it from Git settings, so the
-  # yard's registration on this host owns its port beside the default yard's.
-  install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/cs-old"
-  printf 'SSH_PORT=3330\n' >"$SUBYARD_CONFIG_HOME/yards/cs-old/config.env"
-  chmod 0600 "$SUBYARD_CONFIG_HOME/yards/cs-old/config.env"
-  git -C "$checkout" add "hosts/$name/yards/cs-old"
-  git -C "$checkout" commit -q -m 'Add a source-managed yard'
-  "$yard" config sync push --apply --yes >/dev/null
-  rename_effective_port cs-old
-
-  "$yard" -Y cs-old rename cs-new --yes >"$root/rename.out" 2>&1 || { cat "$root/rename.out" >&2; fail 'source-managed rename failed'; }
-  [ "$(git -C "$checkout" log -1 --format=%s)" = 'Rename yard settings cs-old to cs-new' ] \
-    && [ -z "$(git -C "$checkout" status --porcelain)" ] \
-    && git -C "$checkout" cat-file -e "HEAD:hosts/$name/yards/cs-new/config.env" \
-    && ! git -C "$checkout" cat-file -e "HEAD:hosts/$name/yards/cs-old" 2>/dev/null \
-    || fail 'source-managed rename did not write one clean source commit'
-  rename_effective_port cs-new
-  "$yard" config sync push --apply --yes >/dev/null
-  acceptance_status images:debian/13
-
-  PATH="$cut:$PATH" SUBYARD_E2E_RENAME_CUT=after-commit "$yard" -Y cs-new rename cs-next --yes \
-    >"$root/rename-cut.out" 2>&1 || rc=$?
-  [ "$rc" = 137 ] && [ "$(cat "$cut/cut")" = after-commit ] \
-    || { cat "$root/rename-cut.out" >&2; fail "rename killed after its commit point exited $rc"; }
-  printf '# moved on during a yard rename\n' >>"$checkout/shared/config.env"
-  git -C "$checkout" commit -q -am 'Move the source on during a yard rename'
-  "$yard" -Y cs-new rename cs-next --yes >"$root/rename-resume.out" 2>&1 \
-    && grep -Fxq 'Yard renamed: cs-new -> cs-next' "$root/rename-resume.out" \
-    || { cat "$root/rename-resume.out" >&2; fail 'resumed rename with a moved source did not finish'; }
-  git -C "$checkout" cat-file -e "HEAD:hosts/$name/yards/cs-new/config.env" \
-    || fail 'the deferred rename changed a source that moved on'
-  rename_effective_port cs-next
-  if "$yard" config sync push --apply --yes >"$root/rename-refused.out" 2>&1; then
-    fail 'config sync applied a source that still has the renamed yard under its old name'
-  fi
-  grep -Fq "still has hosts/$name/yards/cs-new; move it to hosts/$name/yards/cs-next there and commit it before yard config sync" \
-    "$root/rename-refused.out" || { cat "$root/rename-refused.out" >&2; fail 'deferred source refusal was not actionable'; }
-  git -C "$checkout" mv "hosts/$name/yards/cs-new" "hosts/$name/yards/cs-next"
-  if "$yard" config sync push --apply --yes >"$root/rename-refused.out" 2>&1; then
-    fail 'an uncommitted subtree move lifted the deferred source refusal'
-  fi
-  git -C "$checkout" commit -q -m 'Move the renamed yard settings'
-  "$yard" config sync push --apply --yes >"$root/rename-sync.out" 2>&1 \
-    || { cat "$root/rename-sync.out" >&2; fail 'config sync after the subtree move failed'; }
-  rename_effective_port cs-next
-  acceptance_status images:debian/13
-  printf 'ok: %s source-managed rename, deferred source refusal and sync after the subtree move\n' "$name"
-}
-
 if [[ "$MODE" = acceptance-* ]]; then
   case "$MODE" in
     acceptance-package) acceptance_package ;;
@@ -455,12 +385,6 @@ EOF
       [ "$(cat "$root/generation")" -gt "$previous" ] || fail "$name pull generation did not advance"
       ;;
     acceptance-verify) acceptance_host; acceptance_status "${3:?expected typed value required}" ;;
-    acceptance-rename) acceptance_host; [ "$name" = host-a ] || fail "rename phase owns host A settings"; acceptance_rename ;;
-    acceptance-pull-renamed)
-      acceptance_host
-      "$yard" config sync pull --apply --yes >/dev/null
-      acceptance_status "${3:?expected typed value required}"
-      ;;
     acceptance-fail-closed) acceptance_host; [ "$name" = host-a ] || fail "fail-closed phase owns host A remote"; acceptance_fail_closed ;;
     acceptance-cleanup)
       if [ -e "$STATE" ]; then
@@ -489,4 +413,4 @@ EOF
   exit 0
 fi
 
-fail "usage: $0 acceptance-{package,prepare,server,auth,connect,change,pull,verify,rename,pull-renamed,fail-closed,cleanup}"
+fail "usage: $0 acceptance-{package,prepare,server,auth,connect,change,pull,verify,fail-closed,cleanup}"

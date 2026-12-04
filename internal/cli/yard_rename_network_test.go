@@ -3,13 +3,10 @@ package cli
 import (
 	"context"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
@@ -89,42 +86,16 @@ func TestYardRenameRefusesANameTheNetworkPolicyAlreadyLinks(t *testing.T) {
 	}
 }
 
-func TestYardCheckReportsARenameNetworkFinding(t *testing.T) {
-	home := testkit.TempDir(t)
-	if err := os.MkdirAll(filepath.Join(home, ".sync", "yard-rename-network"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	testkit.WriteFile(t, filepath.Join(home, ".sync", "yard-rename-network", "work.json"),
-		[]byte(`{"old":"vpn","new":"work","reason":"the network policy names both yard vpn and yard work"}`+"\n"), 0o600)
-	var found bool
-	for _, item := range inspectYardRename(home) {
-		if item.Key == "yards.work.rename-network" && item.State == domain.InspectedBlocked &&
-			strings.Contains(item.Message, "names both yard vpn and yard work") && strings.Contains(item.Next, "links of yard vpn") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("check items = %+v", inspectYardRename(home))
-	}
-}
-
 // A rollback refuses on the current engine while a renamed yard's ACL keeps
-// its former name, collected with a pending adoption, naming each yard.
+// its former name, collected with the release's own refusals, naming each yard.
 func TestRollbackRefusesWhileARenamedYardsACLKeepsItsFormerName(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
-	fixture.Write(filepath.Join(fixture.DataHome, "owner-inventory", "yard-rename-adoption.json"), "{}\n")
 	stored := linkedRenamePolicy(t, yardnetwork.Link{A: "peer", B: "vpn"})
 	stored.Policy.Bindings[0].Yard.Name = "work"
 	stored.Policy.Bindings[0].ACLLabel = "vpn"
 	stored.Policy.Links = []yardnetwork.Link{{A: "peer", B: "work"}}
 	host := &renameNetworkHost{stored: stored}
 	options := Options{Incus: lifecycleIncus(), NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}}}
-	run := fixture.Run(options, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
-	if run.Code == 0 || !strings.Contains(run.Stderr, "yard rename adoption is pending") ||
-		!strings.Contains(run.Stderr, "yard work: its isolation network ACL still carries its former name vpn") ||
-		!strings.Contains(run.Stderr, "run yard network reconcile") {
-		t.Fatalf("rollback = %+v", run)
-	}
 	// Selecting an older release is a downgrade like a rollback.
 	previous := Version
 	Version = "0.35.0"
@@ -133,10 +104,7 @@ func TestRollbackRefusesWhileARenamedYardsACLKeepsItsFormerName(t *testing.T) {
 	if downgrade.Code == 0 || !strings.Contains(downgrade.Stderr, "former name vpn") {
 		t.Fatalf("update --version 0.34.0 = %+v", downgrade)
 	}
-	if err := os.Remove(filepath.Join(fixture.DataHome, "owner-inventory", "yard-rename-adoption.json")); err != nil {
-		t.Fatal(err)
-	}
-	// Without a pending adoption the label joins the release's own refusals.
+	// The label joins the release's own refusals.
 	labeled := fixture.Run(options, "update", "--rollback", "--yes", "--runtime-root", filepath.Join(fixture.Root, "missing-runtime"))
 	stored.Policy.Bindings[0].ACLLabel = ""
 	host.stored = stored

@@ -179,8 +179,8 @@ HOST_RULES_DIGEST=''
 # lack its symlink refusal.
 LOCAL_CONFIG_CHECKS=0
 if [ "$OLD_VERSION" = 0.31.0 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then LOCAL_CONFIG_CHECKS=1; fi
-# 0.34.0 is the last release without yard IDs and rename: its yards get IDs on update, the
-# candidate renames one, and the rollback target reads the renamed registration.
+# 0.34.0 is the last release without yard IDs and rename: the candidate renames one of its
+# yards, which gets its ID with the rename, and the rollback target reads the renamed registration.
 RENAME_CHECKS=0
 if [ "$OLD_VERSION" = 0.34.0 ]; then RENAME_CHECKS=1; fi
 SETTINGS="$OPERATOR_HOME/.config/subyard"
@@ -541,30 +541,20 @@ seed_historical_named_yard() {
 
 yard_id() { operator_env jq -er '.id | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$SETTINGS/yards/$1/identity.json"; }
 
-# The update identifies every historical yard, including the implicit default yard; the
-# candidate then renames one and keeps its ID, registration values and native addresses.
+# The candidate renames a yard the published release created; the yard gets its ID with the
+# rename and keeps its registration values and native addresses.
 verify_yard_identity_and_rename() {
-  local default_id renamed_id
-  default_id="$(yard_id default)" || die 'the update did not give the historical default yard an ID'
-  RENAMED_YARD_ID="$(yard_id pu-old)" || die 'the update did not give the historical named yard an ID'
-  [ "$default_id" != "$RENAMED_YARD_ID" ] || die 'two historical yards share one ID'
-  operator_env test -f "$SETTINGS/.sync/yard-identity-v1" || die 'the identity backfill was not recorded'
   operator_yard -Y pu-old rename pu-new --check >"$STATE_ROOT/rename-check.log" 2>&1 \
     || { cat "$STATE_ROOT/rename-check.log" >&2; die 'rename --check of the historical yard failed'; }
   operator_yard -Y pu-old rename pu-new --yes >"$STATE_ROOT/rename.log" 2>&1 \
     || { cat "$STATE_ROOT/rename.log" >&2; die 'rename of the historical yard failed'; }
-  renamed_id="$(yard_id pu-new)" || die 'the renamed yard lost its identity'
-  [ "$renamed_id" = "$RENAMED_YARD_ID" ] || die 'the rename changed the yard ID'
-  operator_env jq -e '.formerNames == ["pu-old"]' "$SETTINGS/yards/pu-new/identity.json" >/dev/null \
-    || die 'the renamed yard does not record its former name'
+  RENAMED_YARD_ID="$(yard_id pu-new)" || die 'the renamed yard has no ID'
+  grep -Fq "yard ID $RENAMED_YARD_ID" "$STATE_ROOT/rename.log" || die 'the rename did not report the yard ID'
   operator_env test ! -e "$SETTINGS/yards/pu-old" || die 'the old yard directory survived the rename'
   operator_env grep -Fxq "INCUS_PROJECT='subyard-pu-old'" "$SETTINGS/yards/pu-new/config.env" \
     || die 'the rename did not pin the native project'
-  operator_yard -Y "$RENAMED_YARD_ID" rename pu-new --check >/dev/null 2>&1 \
-    && die 'a rename onto the same name was accepted'
-  [ "$(yard_id default)" = "$default_id" ] || die 'the rename changed the default yard ID'
   assert_ready
-  ok 'the update identified the historical yards and the candidate renamed one'
+  ok 'the candidate renamed a yard of the published release and gave it an ID'
 }
 
 # The rollback target reads the renamed registration with its pinned native addresses, and

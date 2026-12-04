@@ -334,7 +334,6 @@ func inspectLocalState(ctx context.Context, home, data string, names []string, l
 	}
 	if home != "" {
 		result = append(result, inspectYardRename(home)...)
-		result = append(result, inspectDuplicateYardIDs(home)...)
 	}
 	if !filepath.IsAbs(data) {
 		return append(result, domain.Inspected{Key: "data.read", State: domain.InspectedUnknown, Resource: data, Message: "the data root is not an absolute path"})
@@ -344,7 +343,6 @@ func inspectLocalState(ctx context.Context, home, data string, names []string, l
 	for _, name := range journals {
 		pending("journals.owner-inventory."+domain.InspectionName(name), filepath.Join(data, "owner-inventory", name), "owner inventory recovery is pending", "retry the interrupted owner operation")
 	}
-	result = append(result, inspectYardAdoptionConflicts(data)...)
 	journals, err = inspectHardCleanupJournals(data)
 	result = append(result, domain.InspectionRead("journals.cleanup.read", "cleanup", err)...)
 	for _, name := range journals {

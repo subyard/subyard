@@ -90,8 +90,7 @@ func BuildPlan(options Options) (Plan, error) {
 	if candidateErr != nil {
 		candidateErr = fmt.Errorf("candidate configuration: %w", candidateErr)
 	}
-	renameErr := yardRenameSourceRefusals(options.ConfigHome)
-	if err := domain.CollectRefusals(sourceErr, identityErr, candidateErr, renameErr); err != nil {
+	if err := domain.CollectRefusals(sourceErr, identityErr, candidateErr); err != nil {
 		return Plan{}, err
 	}
 	allowedAssets := map[string]bool{}

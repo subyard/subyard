@@ -1150,29 +1150,6 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 	if hostID != execution.hostID {
 		return fmt.Errorf("%w: owner HostID changed during initialization", domain.ErrPlanStale)
 	}
-	if execution.loaded.Context.AccessKind != domain.AccessRemote {
-		if _, _, err := config.EnsureYardIdentity(execution.loaded.Context.Paths.ConfigHome, firstNonempty(execution.loaded.Context.YardName, "default")); err != nil {
-			return fmt.Errorf("initialize yard identity: %w", err)
-		}
-		duplicates, err := config.DuplicateYardIDs(execution.loaded.Context.Paths.ConfigHome)
-		if err != nil {
-			return fmt.Errorf("read yard identities: %w", err)
-		}
-		for id, names := range duplicates {
-			if slices.Contains(names, firstNonempty(execution.loaded.Context.YardName, "default")) {
-				return config.DuplicateYardIDError(id, names)
-			}
-		}
-		// A fresh installation has every yard it knows identified now; the
-		// implicit default yard only when it exists.
-		includeDefault, err := config.DefaultYardDefined(execution.loaded.Context.Paths.ConfigHome, execution.loaded.Context.Paths.OperatorHome)
-		if err != nil {
-			return fmt.Errorf("read the default yard settings: %w", err)
-		}
-		if err := config.BackfillYardIdentities(execution.loaded.Context.Paths.ConfigHome, includeDefault); err != nil {
-			return fmt.Errorf("initialize yard identities: %w", err)
-		}
-	}
 	if err := execution.profileSetup.apply(ctx, execution, output); err != nil {
 		return err
 	}

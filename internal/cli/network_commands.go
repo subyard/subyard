@@ -18,7 +18,6 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
-	"github.com/Subyard/Subyard/internal/yardrename"
 )
 
 var errNetworkUsage = errors.New("invalid network arguments")
@@ -289,15 +288,6 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		}
 		orchestrator.Runner = networkPolicyAdapter{service: service, plan: plan}
 		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "network", Action: "apply"}, nil)
-		if err == nil {
-			// A policy that no longer names a renamed yard's old name
-			// resolves the rename's network finding.
-			if stored, readErr := service.Host.ReadPolicy(ctx); readErr == nil {
-				if resolveErr := yardrename.ResolveNetworkFindings(prepared.Loaded.Context.Paths.ConfigHome, stored.Policy.Mentions); resolveErr != nil {
-					fmt.Fprintf(diagnostics, "yard rename network finding: %v\n", resolveErr)
-				}
-			}
-		}
 		return result, err
 	}
 	prepared.printResult = func(domain.AdapterResult) { fmt.Fprintln(prepared.CLI.options.Stdout, "Network policy converged.") }

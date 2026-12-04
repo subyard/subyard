@@ -82,13 +82,16 @@ func (client Client) FetchForConnection(ctx context.Context, connection Connecti
 func RefreshConnection(
 	ctx context.Context, client Client, store Connections, connection Connection, fetchedAt time.Time,
 ) (domain.OwnerInventory, error) {
-	return RefreshConnectionWithAliases(ctx, client, store, connection, fetchedAt, nil)
+	return RefreshConnectionWithAliases(ctx, client, store, connection, fetchedAt, nil, nil)
 }
 
 // RefreshConnectionWithAliases also follows owner-side yard renames, including
-// the controller alias registrations that address a renamed yard.
+// the controller alias registrations that address a renamed yard. A failed
+// adoption fails the refresh, so the previous snapshot stays and the next
+// refresh repeats it; warn receives each conflict the name won.
 func RefreshConnectionWithAliases(
-	ctx context.Context, client Client, store Connections, connection Connection, fetchedAt time.Time, aliases AliasRegistrations,
+	ctx context.Context, client Client, store Connections, connection Connection, fetchedAt time.Time,
+	aliases AliasRegistrations, warn func(string),
 ) (domain.OwnerInventory, error) {
 	fetched, err := client.FetchForConnection(ctx, connection)
 	if err != nil {
@@ -101,19 +104,14 @@ func RefreshConnectionWithAliases(
 		}
 		connection.HostID = fetched.Inventory.HostID
 	}
-	// An adoption problem or conflict adopts nothing; the refresh and its
-	// snapshot still succeed. What this refresh decided is what yard check
-	// reports, until the next refresh decides again.
-	plan, err := store.AdoptYardRenames(connection, snapshot, aliases)
-	if err != nil {
-		err = fmt.Errorf("adopt owner yard rename: %w", err)
-	}
-	if problem := errors.Join(append([]error{err}, plan.Conflicts...)...); problem != nil {
-		if recordErr := store.RecordYardAdoptionProblem(connection.HostID, problem); recordErr != nil {
-			return domain.OwnerInventory{}, errors.Join(problem, recordErr)
+	conflicts, err := store.AdoptYardRenames(connection, snapshot, aliases)
+	if warn != nil {
+		for _, conflict := range conflicts {
+			warn(conflict)
 		}
-	} else if err := store.ClearYardAdoptionProblem(connection.HostID); err != nil {
-		return domain.OwnerInventory{}, err
+	}
+	if err != nil {
+		return domain.OwnerInventory{}, fmt.Errorf("adopt owner yard rename: %w", err)
 	}
 	return fetched.Inventory, nil
 }

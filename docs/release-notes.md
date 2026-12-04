@@ -15,8 +15,8 @@
 
 ### Yards
 
-- Every yard has a stable ID; `-Y` accepts it in place of the name. The update gives existing
-  local yards their ID.
+- Every local yard gets a stable ID with its first change on this release; service events in
+  the yard's host errors follow it across renames.
 - `yard -Y OLD rename NEW` renames an owner-local yard and keeps its projects, running instance and
   native addresses. Controllers follow the new name on their next inventory refresh.
 - An isolated yard keeps its network ACL through a rename until `yard network reconcile` rewrites

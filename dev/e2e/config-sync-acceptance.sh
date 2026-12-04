@@ -115,9 +115,7 @@ fixture 1 acceptance-verify host-a images:debian/12
 fixture 2 acceptance-change host-b images:debian/13
 fixture 1 acceptance-pull host-a images:debian/13
 fixture 2 acceptance-verify host-b images:debian/13
-fixture 1 acceptance-rename host-a
-fixture 2 acceptance-pull-renamed host-b images:debian/13
 fixture 1 acceptance-fail-closed host-a
 fixture 2 acceptance-verify host-b images:debian/13
 for vm in 1 2; do fixture "$vm" acceptance-cleanup; done
-ok 'current-worktree SSH sync, bidirectional live convergence, yard rename and fail-closed recovery passed'
+ok 'current-worktree SSH sync, bidirectional live convergence and fail-closed recovery passed'

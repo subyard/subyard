@@ -264,8 +264,7 @@ func (store Connections) applyRemovalLocked(hostID string) error {
 	connectionPath := filepath.Join(store.Root, "connections", hostID+".json")
 	cachePath := store.cache().path(hostID)
 	routingPath := store.routingPath(hostID)
-	// An adoption problem belongs to the snapshot and goes with it.
-	for _, path := range []string{connectionPath, cachePath, store.yardAdoptionProblemPath(hostID)} {
+	for _, path := range []string{connectionPath, cachePath} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

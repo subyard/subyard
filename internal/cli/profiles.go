@@ -18,7 +18,6 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/safefs"
-	"github.com/Subyard/Subyard/internal/yardrename"
 )
 
 // ProfileServiceRuntime applies only the named profile's declared owner hook.
@@ -561,10 +560,6 @@ func (prepared *preparedCommand) prepareProfile(ctx context.Context, _ *initBoot
 			}
 			if !ready {
 				return result, errors.New("profile runtime did not converge; desired selection retained for retry")
-			}
-			// A yard rename that could not apply this service is resolved.
-			if err := yardrename.ResolveProfileFinding(loaded.Context.Paths.ConfigHome, loaded.Context.YardName, request.id); err != nil {
-				return result, err
 			}
 			if recorder, ok := runtime.(profileSelectionRecorder); ok {
 				if err := recorder.RecordAppliedProfile(ctx, request.id, request.verb == "enable"); err != nil {

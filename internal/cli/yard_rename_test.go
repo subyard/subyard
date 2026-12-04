@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,9 +12,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/config"
-	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/ownerinventory"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -86,9 +83,9 @@ func yardRenameFixture(t *testing.T) (*cliFixture, *renameIncus, string) {
 	t.Helper()
 	fixture := newFixture(t, withCheckoutConfig(), withYards("vpn"))
 	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "vpn", "config.env"), "SSH_PORT=2224\n")
-	identity, _, err := config.EnsureYardIdentity(fixture.ConfigHome, "vpn")
-	if err != nil {
-		t.Fatal(err)
+	identity, err := config.EnsureYardIdentity(fixture.ConfigHome, "vpn")
+	if err != nil || identity == nil {
+		t.Fatal(identity, err)
 	}
 	incus := &renameIncus{Incus: &testkit.Incus{Instances: map[string]ports.InstanceInfo{"subyard-vpn/yard-vpn": {
 		Name: "yard-vpn", Project: "subyard-vpn", Status: "Running", Config: map[string]string{"user.subyard.name": "vpn"},
@@ -96,7 +93,7 @@ func yardRenameFixture(t *testing.T) (*cliFixture, *renameIncus, string) {
 	return fixture, incus, identity.ID
 }
 
-func TestYardRenameCheckRenameAndSelectByID(t *testing.T) {
+func TestYardRenameCheckAndRename(t *testing.T) {
 	fixture, incus, id := yardRenameFixture(t)
 	check := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--check")
 	if check.Code != 0 || !strings.Contains(check.Stdout, "can be renamed to work") || len(incus.relabeled) != 0 {
@@ -118,13 +115,11 @@ func TestYardRenameCheckRenameAndSelectByID(t *testing.T) {
 			t.Fatalf("registration %q lacks %s", registration, pin)
 		}
 	}
-	// The stable ID now selects the renamed yard; a profile command name stays refused.
-	if refused := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", id, "rename", "vpn", "--check"); refused.Code == 0 || !strings.Contains(refused.Stderr, "profile command name") {
-		t.Fatalf("rename to a command name = %+v", refused)
+	if identity, _, err := config.ReadYardIdentity(fixture.ConfigHome, "work"); err != nil || identity == nil || identity.ID != id {
+		t.Fatalf("renamed identity = %+v, %v; want ID %s", identity, err, id)
 	}
-	byID := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", id, "rename", "play", "--check")
-	if byID.Code != 0 || !strings.Contains(byID.Stdout, "Yard work can be renamed to play") {
-		t.Fatalf("-Y by ID = %+v", byID)
+	if refused := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "work", "rename", "vpn", "--check"); refused.Code == 0 || !strings.Contains(refused.Stderr, "profile command name") {
+		t.Fatalf("rename to a command name = %+v", refused)
 	}
 }
 
@@ -160,16 +155,7 @@ func TestYardRenamePendingJournalGatesAndRecovers(t *testing.T) {
 	}
 }
 
-func TestPendingYardRenameAdoptionRefusesMigration(t *testing.T) {
-	fixture := newFixture(t, withCheckoutConfig())
-	fixture.Write(filepath.Join(fixture.DataHome, "owner-inventory", "yard-rename-adoption.json"), "{}\n")
-	run := fixture.Run(Options{Incus: lifecycleIncus()}, "migrate", "--yes")
-	if run.Code == 0 || !strings.Contains(run.Stderr, "yard rename adoption is pending") {
-		t.Fatalf("migrate with a pending adoption = %+v", run)
-	}
-}
-
-func TestSyncedYardGetsItsIDAtItsFirstOwnerLocalMutation(t *testing.T) {
+func TestYardGetsItsIDAtItsFirstLocalChange(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig(), withYards("synced"))
 	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "synced", "config.env"), "SSH_PORT=2225\n")
 	// Read-only commands and refusals leave the absent identity alone.
@@ -252,65 +238,6 @@ func TestYardRenameRefusesStateThatChangedAfterConfirmation(t *testing.T) {
 	}
 }
 
-func TestYardRenameCommitsSourceManagedSettingsLocally(t *testing.T) {
-	testkit.UseHostTempDir(t)
-	fixture, incus, _ := yardRenameFixture(t)
-	origin, source := configBareSourceRepository(t, "owner-a", "YARD_IMAGE=images:debian/13\n")
-	writeConfigCommandFile(t, filepath.Join(source, "hosts", "owner-a", "yards", "vpn", "config.env"), "SSH_PORT=2224\n")
-	writeConfigCommandFile(t, filepath.Join(source, "hosts", "owner-a", "yards", "vpn", "overrides", "agents", "codex", "rules", "repo.rules"), "allow\n")
-	commitConfigSource(t, source, "vpn rules")
-	runConfigSyncGit(t, source, "config", "user.name", "Subyard Test")
-	runConfigSyncGit(t, source, "config", "user.email", "test@invalid")
-	fixture.Write(configsync.HostIDPath(fixture.ConfigHome), "owner-a\n")
-	syncOptions := func() configsync.Options {
-		loaded := loadConfigCommandContext(t, fixture.Root, fixture.Environment, "default")
-		return configsync.Options{SourceRoot: source, ConfigHome: fixture.ConfigHome, RepositoryRoot: fixture.Root, OperatorHome: fixture.Home,
-			Environment: environmentMap(fixture.Environment), FileSettings: config.SyncableFileMappings(loaded)}
-	}
-	plan, err := configsync.BuildPlan(syncOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := configsync.Apply(plan); err != nil {
-		t.Fatal(err)
-	}
-	if err := configsync.RegisterSourceOrigin(fixture.ConfigHome, source, origin); err != nil {
-		t.Fatal(err)
-	}
-	before := strings.TrimSpace(configSourceGitOutput(t, source, "rev-parse", "HEAD"))
-	published := strings.TrimSpace(configSourceGitOutput(t, origin, "rev-parse", "HEAD"))
-	subtree := strings.TrimSpace(configSourceGitOutput(t, source, "rev-parse", "HEAD:hosts/owner-a/yards/vpn"))
-	check := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--check")
-	if check.Code != 0 || !strings.Contains(check.Stdout, "separate local Git commit") || !strings.Contains(check.Stdout, "managed settings cache") {
-		t.Fatalf("check = %+v", check)
-	}
-	if configSourceGitOutput(t, source, "rev-parse", "HEAD") != before+"\n" {
-		t.Fatal("check changed the source")
-	}
-	run := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes")
-	if run.Code != 0 {
-		t.Fatalf("rename = %+v", run)
-	}
-	if strings.TrimSpace(configSourceGitOutput(t, source, "rev-parse", "HEAD:hosts/owner-a/yards/work")) != subtree ||
-		strings.TrimSpace(configSourceGitOutput(t, source, "rev-parse", "HEAD^")) != before ||
-		strings.TrimSpace(configSourceGitOutput(t, origin, "rev-parse", "HEAD")) != published {
-		t.Fatal("rename changed content, produced extra commits or pushed")
-	}
-	if status := configSourceGitOutput(t, source, "status", "--porcelain"); status != "" {
-		t.Fatalf("source is not clean: %s", status)
-	}
-	if _, err := os.Stat(filepath.Join(fixture.ConfigHome, config.GitSettingsRelativePath, "yards", "work", "overrides", "agents", "codex", "rules", "repo.rules")); err != nil {
-		t.Fatalf("managed cache did not move: %v", err)
-	}
-	next, err := configsync.BuildPlan(syncOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next.NeedsApply() {
-		t.Fatalf("config sync after the rename is not converged: %+v", next)
-	}
-}
-
 // A yard that only uses test VMs has no host state under its name: its
 // client state lives in the guest, keyed by the service yard, and a held
 // lease is bound to its credentials. Only a yard that runs the test-VM
@@ -331,39 +258,6 @@ func TestYardRenameKeepsTestVMClientYardsRenamable(t *testing.T) {
 	refused := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "work", "rename", "lab", "--check")
 	if refused.Code == 0 || !strings.Contains(refused.Stderr, "e2e/routes/work") {
 		t.Fatalf("backend yard rename = %+v", refused)
-	}
-}
-
-func TestYardRenameMovesTheSSHClientSnippet(t *testing.T) {
-	fixture, incus, _ := yardRenameFixture(t)
-	fixture.Write(filepath.Join(fixture.Home, ".ssh", "subyard-vpn.config"), "Host yard-vpn\n    Port 2224\n")
-	fixture.Write(filepath.Join(fixture.Home, ".ssh", "config"), "Include subyard-vpn.config\nHost other\n")
-	check := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--check")
-	if check.Code != 0 || !strings.Contains(check.Stdout, "move the SSH client snippet ~/.ssh/subyard-vpn.config") {
-		t.Fatalf("check = %+v", check)
-	}
-	if run := fixture.Run(Options{Incus: incus, Executor: incus}, "-Y", "vpn", "rename", "work", "--yes"); run.Code != 0 {
-		t.Fatalf("rename = %+v", run)
-	}
-	if content, err := os.ReadFile(filepath.Join(fixture.Home, ".ssh", "config")); err != nil || string(content) != "Include subyard-work.config\nHost other\n" {
-		t.Fatalf("SSH config = %q, %v", content, err)
-	}
-	if content, err := os.ReadFile(filepath.Join(fixture.Home, ".ssh", "subyard-work.config")); err != nil || !strings.Contains(string(content), "Host yard-vpn\n") {
-		t.Fatalf("snippet = %q, %v", content, err)
-	}
-}
-
-func TestYardCheckReportsAYardRenameAdoptionProblem(t *testing.T) {
-	data := testkit.TempDir(t)
-	store := ownerinventory.Connections{Root: filepath.Join(data, "owner-inventory")}
-	if err := store.RecordYardAdoptionProblem("owner-a", errors.New("alias work is registered in the Git configuration cache; register it locally")); err != nil {
-		t.Fatal(err)
-	}
-	findings := inspectYardAdoptionConflicts(data)
-	if !slices.ContainsFunc(findings, func(finding domain.Inspected) bool {
-		return finding.State == domain.InspectedBlocked && finding.Resource == "owner-a" && strings.Contains(finding.Message, "register it locally")
-	}) {
-		t.Fatalf("findings = %+v", findings)
 	}
 }
 
@@ -402,6 +296,9 @@ func TestYardRenameRecoveryWaitsForTheReleaseLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Dir(yardrename.JournalPath(fixture.ConfigHome)), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	testkit.WriteFile(t, yardrename.JournalPath(fixture.ConfigHome), payload, 0o600)
 	store, err := releasetransition.NewPOSIXV2Store(fixture.ConfigHome)
 	if err != nil {
@@ -422,22 +319,6 @@ func TestYardRenameRecoveryWaitsForTheReleaseLock(t *testing.T) {
 	unlock()
 	if recovered := <-done; recovered.Code != 0 || !strings.Contains(recovered.Stdout, "Yard renamed: vpn -> work") {
 		t.Fatalf("recovery = %+v", recovered)
-	}
-}
-
-func TestYardCheckNamesYardsThatShareAnID(t *testing.T) {
-	fixture, _, id := yardRenameFixture(t)
-	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "copy", "config.env"), "SSH_PORT=2225\n")
-	identity, err := os.ReadFile(config.YardIdentityPath(fixture.ConfigHome, "vpn"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture.Write(config.YardIdentityPath(fixture.ConfigHome, "copy"), string(identity))
-	findings := inspectDuplicateYardIDs(fixture.ConfigHome)
-	if !slices.ContainsFunc(findings, func(finding domain.Inspected) bool {
-		return finding.State == domain.InspectedBlocked && strings.Contains(finding.Message, "yards copy, vpn share yard ID "+id)
-	}) {
-		t.Fatalf("findings = %+v", findings)
 	}
 }
 
@@ -466,12 +347,12 @@ func TestYardRenameWaitsForAPendingPersistTransfer(t *testing.T) {
 
 func TestOrdinaryTeardownKeepsTheYardIdentity(t *testing.T) {
 	fixture := newFixture(t)
-	if err := os.MkdirAll(fixture.ConfigHome, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(fixture.ConfigHome, "yards", "default"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	identity, _, err := config.EnsureYardIdentity(fixture.ConfigHome, "default")
-	if err != nil {
-		t.Fatal(err)
+	identity, err := config.EnsureYardIdentity(fixture.ConfigHome, "default")
+	if err != nil || identity == nil {
+		t.Fatal(identity, err)
 	}
 	incus := lifecycleIncus()
 	incus.Reconcile.InstanceFound = true

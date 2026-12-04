@@ -17,7 +17,6 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
@@ -193,11 +192,6 @@ func newFixture(t *testing.T, options ...fixtureOption) *cliFixture {
 	fixture.Environment = slices.Clip(fixture.Environment)
 	fixture.Home, fixture.ConfigHome, fixture.DataHome = fixture.Env("HOME"), fixture.Env("SUBYARD_CONFIG_HOME"), fixture.Env("SUBYARD_HOME")
 	t.Cleanup(func() { testkit.AssertNoSharedOwnerLock(t, fixture.DataHome) })
-	// The fixture installation already finished the one-time yard identity backfill.
-	// A cold fixture without a configuration root stays without one.
-	if info, err := os.Stat(fixture.ConfigHome); err == nil && info.IsDir() {
-		writeYardIdentityBackfill(t, fixture.ConfigHome)
-	}
 	for _, home := range []string{fixture.Home, fixture.ConfigHome, fixture.DataHome} {
 		if !filepath.IsAbs(home) || !slices.ContainsFunc(fixture.owned, func(owned string) bool { return below(owned, home) }) {
 			t.Fatalf("fixture home %q is not below the fixture's directories", home)
@@ -807,14 +801,4 @@ func TestCLIFixtureCopiesIgnoredNestedExport(t *testing.T) {
 			t.Fatalf("copied excluded %s: %v", excluded, err)
 		}
 	}
-}
-
-// writeYardIdentityBackfill records that the fixture installation finished
-// the one-time yard identity backfill of its release activation.
-func writeYardIdentityBackfill(t *testing.T, configHome string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(config.YardIdentityBackfillPath(configHome)), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	testkit.WriteFile(t, config.YardIdentityBackfillPath(configHome), []byte("1\n"), 0o600)
 }

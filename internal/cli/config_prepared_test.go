@@ -531,10 +531,8 @@ func TestConfigExactScalarCreatesAbsentConfigurationRoot(t *testing.T) {
 	fixture := newFixture(t, withCheckoutConfig())
 	root, configHome, environment := fixture.Root, fixture.ConfigHome, fixture.Environment
 	loaded := loadConfigCommandContext(t, root, environment, "default")
-	for _, path := range []string{filepath.Join(configHome, "config.env"), config.YardIdentityBackfillPath(configHome), filepath.Join(configHome, ".sync")} {
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Remove(filepath.Join(configHome, "config.env")); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Remove(configHome); err != nil {
 		t.Fatal(err)

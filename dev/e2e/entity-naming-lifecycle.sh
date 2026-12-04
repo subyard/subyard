@@ -9,8 +9,6 @@ phase() { PHASE="$1"; printf 'evidence: phase=%s\n' "$PHASE"; }
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 # shellcheck source=dev/e2e/lib-owner-inventory-fixture.sh
 . "$ROOT/dev/e2e/lib-owner-inventory-fixture.sh"
-# shellcheck source=dev/e2e/lib-yard-rename.sh
-. "$ROOT/dev/e2e/lib-yard-rename.sh"
 cd "$ROOT"
 RUN_ID="${SUBYARD_E2E_RUN_ID:?run through dev/agent-e2e.sh}"
 [ "${SUBYARD_E2E_VM:?}" = 1 ] || { printf 'entity-naming-lifecycle: requires VM1\n' >&2; exit 2; }
@@ -614,89 +612,32 @@ yard_env "$FIXTURE" host remove owner-d --yes >/dev/null || fail 'guard-free hos
   && [ ! -e "$FIXTURE/data/owner-inventory/routing/owner-d" ] \
   || fail 'host removal left controller state'
 
-# Owner-local yard rename: real process interruption at the commit point, a live yard with an
-# open SSH session and an exclusive credential, and a 0.34.0 controller that follows the rename
-# after its update and refuses a rollback while its adoption journal is pending.
+# Owner-local yard rename: a source-managed yard refuses, a live yard with an open SSH session and
+# an exclusive credential renames, and a controller updated from 0.34.0 follows the rename,
+# repeats an interrupted adoption and keeps state 0.34.0 reads after a rollback.
 phase yard-rename-prerequisites
 owner_yard config sync --yes >/dev/null
 owner_yard config validate --all-local >/dev/null
 HOST_ID="$(remote_dev cat "$REMOTE/config-home/host-id")"
 remote_dev test -f "$REMOTE/source/hosts/$HOST_ID/yards/demo/config.env" \
   || fail 'demo yard settings are not in the registered Git source'
-{ declare -f yard_rename_cut_shim; printf 'yard_rename_cut_shim %q\n' "$REMOTE/rename-cut"; } | remote_dev bash -s
-owner_yard_cut() { # point command...
-  local point="$1"; shift
-  remote_dev env HOME="$REMOTE/home" SUBYARD_OPERATOR_HOME="$REMOTE/home" \
-    SUBYARD_CONFIG_HOME="$REMOTE/config-home" SUBYARD_HOME="$REMOTE_DATA" \
-    PATH="$REMOTE/rename-cut:/usr/local/bin:/usr/bin:/bin" SUBYARD_E2E_RENAME_CUT="$point" \
-    "$REMOTE/bin/yard" "$@"
-}
-# A killed rename leaves its journal; the cut point is recorded by the shim itself.
-assert_rename_cut() { # point old new present-yard absent-yard
-  remote_dev bash -s -- "$REMOTE" "$@" <<'EOS'
-set -Eeuo pipefail
-trap 'rc=$?; printf "entity-naming-lifecycle: rename cut line=%s exit=%s\n" "$LINENO" "$rc" >&2' ERR
-root="$1" point="$2" old="$3" new="$4" present="$5" absent="$6"
-[ "$(cat "$root/rename-cut/cut")" = "$point" ]
-rm -f -- "$root/rename-cut/cut"
-jq -e --arg old "$old" --arg new "$new" '.old == $old and .new == $new' "$root/config-home/.sync/yard-rename.json" >/dev/null
-[ -f "$root/config-home/yards/$present/config.env" ]
-[ ! -e "$root/config-home/yards/$absent" ]
-EOS
-}
-# The source holds one clean rename commit, the manifest applied it and no old trace stays.
-assert_source_renamed() { # old new
-  remote_dev bash -s -- "$REMOTE" "$HOST_ID" "$@" <<'EOS'
-set -Eeuo pipefail
-trap 'rc=$?; printf "entity-naming-lifecycle: renamed source line=%s exit=%s\n" "$LINENO" "$rc" >&2' ERR
-root="$1" host="$2" old="$3" new="$4"
-[ -z "$(git -C "$root/source" status --porcelain)" ]
-head="$(git -C "$root/source" rev-parse HEAD)"
-[ "$(git -C "$root/source" log -1 --format=%s)" = "Rename yard settings $old to $new" ]
-[ "$(git -C "$root/source" rev-parse "HEAD^:hosts/$host/yards/$old")" = "$(git -C "$root/source" rev-parse "HEAD:hosts/$host/yards/$new")" ]
-if git -C "$root/source" cat-file -e "HEAD:hosts/$host/yards/$old" 2>/dev/null; then exit 1; fi
-jq -e --arg head "$head" '.sourceCommit == $head' "$root/config-home/.sync/manifest.json" >/dev/null
-[ ! -e "$root/config-home/.sync/yard-rename.json" ]
-[ ! -e "$root/config-home/yards/$old" ]
-grep -Fxq 'SSH_PORT=3225' "$root/config-home/yards/$new/config.env"
-jq -e --arg old "$old" '.formerNames | index($old)' "$root/config-home/yards/$new/identity.json" >/dev/null
-EOS
-}
 
-phase yard-rename-before-commit
-rc=0
-owner_yard_cut before-commit -Y demo rename demo-cut --yes >"$LOCAL/rename-before.out" 2>&1 || rc=$?
-[ "$rc" = 137 ] || { cat "$LOCAL/rename-before.out" >&2; fail "rename killed before its commit point exited $rc"; }
-assert_rename_cut before-commit demo demo-cut demo demo-cut || fail 'interrupted rename did not stop before its commit point'
-if owner_yard config set YARD_IMAGE images:debian/13 --scope host --yes >"$LOCAL/rename-gate.out" 2>&1; then
-  fail 'a pending rename journal admitted another mutating command'
+phase yard-rename-source-refusal
+# Subyard never writes the operator's Git settings source: a yard with settings
+# there refuses the rename with the steps that move it, and nothing changes.
+source_head="$(remote_dev git -C "$REMOTE/source" rev-parse HEAD)"
+if owner_yard -Y demo rename demo-renamed --yes >"$LOCAL/rename-source.out" 2>&1; then
+  fail 'rename of a source-managed yard was admitted'
 fi
-grep -Fq 'yard rename demo -> demo-cut is pending' "$LOCAL/rename-gate.out" || fail 'pending rename gate was not actionable'
-owner_yard -Y demo rename demo-cut --yes >"$LOCAL/rename-before-resume.out" 2>&1 \
-  || { cat "$LOCAL/rename-before-resume.out" >&2; fail 'rename after a cut before its commit point failed'; }
-grep -Fq 'Interrupted yard rename demo -> demo-cut rolled back; renaming again.' "$LOCAL/rename-before-resume.out" \
-  && grep -Fq 'Yard renamed: demo -> demo-cut' "$LOCAL/rename-before-resume.out" \
-  || fail 'resume before the commit point did not roll back and rename again'
-assert_source_renamed demo demo-cut || fail 'rename after rollback left the wrong source, manifest or registration'
-demo_id="$(remote_dev jq -er .id "$REMOTE/config-home/yards/demo-cut/identity.json")"
-printf 'evidence: rename killed before its commit point rolled back and renamed again\n'
-
-phase yard-rename-after-commit
-rc=0
-owner_yard_cut after-commit -Y demo-cut rename demo --yes >"$LOCAL/rename-after.out" 2>&1 || rc=$?
-[ "$rc" = 137 ] || { cat "$LOCAL/rename-after.out" >&2; fail "rename killed after its commit point exited $rc"; }
-assert_rename_cut after-commit demo-cut demo demo demo-cut || fail 'interrupted rename did not stop after its commit point'
-owner_yard -Y demo-cut rename demo --yes >"$LOCAL/rename-after-resume.out" 2>&1 \
-  || { cat "$LOCAL/rename-after-resume.out" >&2; fail 'rename after a cut after its commit point failed'; }
-grep -Fxq 'Yard renamed: demo-cut -> demo' "$LOCAL/rename-after-resume.out" \
-  || fail 'resume after the commit point did not finish the rename'
-assert_source_renamed demo-cut demo || fail 'finished rename left the wrong source, manifest or registration'
-[ "$(remote_dev jq -r .id "$REMOTE/config-home/yards/demo/identity.json")" = "$demo_id" ] \
-  || fail 'renames changed the demo yard ID'
-owner_yard config sync --yes >/dev/null
-owner_yard config validate --all-local >/dev/null
-owner_yard config sync push --yes >/dev/null
-printf 'evidence: rename killed after its commit point finished on resume; source and cache agree\n'
+grep -Fq 'rename its yards/demo directory in the source repository, run yard config sync, then retry' "$LOCAL/rename-source.out" \
+  || { cat "$LOCAL/rename-source.out" >&2; fail 'source-managed rename refusal was not actionable'; }
+[ "$(remote_dev git -C "$REMOTE/source" rev-parse HEAD)" = "$source_head" ] \
+  && [ -z "$(remote_dev git -C "$REMOTE/source" status --porcelain)" ] \
+  && remote_dev test -d "$REMOTE/config-home/yards/demo" \
+  && ! remote_dev test -e "$REMOTE/config-home/yards/demo-renamed" \
+  && ! remote_dev test -e "$REMOTE/config-home/.sync/yard-rename.json" \
+  || fail 'refused source-managed rename changed the source or the registration'
+printf 'evidence: source-managed yard rename refused without changes\n'
 
 phase yard-rename-live-init
 remote_dev bash -s -- "$REMOTE" <<'EOS'
@@ -757,6 +698,14 @@ printf 'routed\n' > "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-a/projec
 chmod 0600 "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-a/projects/rename-routed"
 legacy_yard yards >"$LOCAL/legacy-before.out" 2>&1 || { cat "$LOCAL/legacy-before.out" >&2; fail '0.34.0 controller did not list the owner yards'; }
 grep -Fq "$HOST_ID/live-a" "$LOCAL/legacy-before.out" || fail '0.34.0 controller does not route live-a'
+# The updated controller learns the yard IDs with its next refresh, before the rename.
+legacy_env env YARD_RELEASE_BASE_URL="file://$RELEASE" YARD_RELEASE_VERSION="$VERSION" "$LEGACY/bin/yard" update --yes \
+  >"$LOCAL/legacy-update.out" 2>&1 || { tail -n 60 "$LOCAL/legacy-update.out" >&2; fail 'controller update from 0.34.0 failed'; }
+[ "$(legacy_yard version)" = "yard $VERSION" ] || fail 'controller update did not activate the candidate'
+expire_owner_inventory "$LEGACY/data/owner-inventory/owners/$HOST_ID.json" "$HOST_ID"
+legacy_yard yards >"$LOCAL/legacy-learn.out" 2>&1 || { cat "$LOCAL/legacy-learn.out" >&2; fail 'the updated controller did not list the owner yards'; }
+jq -e --arg id "$live_id" '.inventory.yards[] | select(.name == "live-a") | .id == $id' \
+  "$LEGACY/data/owner-inventory/owners/$HOST_ID.json" >/dev/null || fail 'the controller did not learn the live-a yard ID'
 
 phase yard-rename-live-session
 remote_dev bash -s -- "$REMOTE" <<'EOS'
@@ -779,7 +728,7 @@ root="$1" data="$2" uuid="$3" id="$4" credential="$5"
 kill -0 "$(cat "$root/live-session.pid")"
 [ "$(incus config get yard-live-a volatile.uuid --project subyard-live-a)" = "$uuid" ]
 [ "$(incus list yard-live-a --project subyard-live-a --format csv -c s)" = RUNNING ]
-jq -e --arg id "$id" '.id == $id and (.formerNames | index("live-a"))' "$root/config-home/yards/live-b/identity.json" >/dev/null
+jq -e --arg id "$id" '.id == $id' "$root/config-home/yards/live-b/identity.json" >/dev/null
 [ ! -e "$root/config-home/yards/live-a" ]
 [ -f "$root/home/.ssh/subyard-live-b.config" ]
 [ ! -e "$root/home/.ssh/subyard-live-a.config" ]
@@ -823,28 +772,18 @@ if owner_yard -Y live-a status >/dev/null 2>&1; then fail 'the old live yard nam
 printf 'evidence: live yard renamed with an open SSH session; instance, ID, SSH alias and credential followed\n'
 
 phase yard-rename-legacy-adoption
-expire_owner_inventory "$LEGACY/data/owner-inventory/owners/$HOST_ID.json" "$HOST_ID"
-legacy_yard yards >"$LOCAL/legacy-after.out" 2>&1 || true
-[ -f "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-a/projects/rename-routed" ] \
-  || { cat "$LOCAL/legacy-after.out" >&2; fail '0.34.0 controller dropped the routed project of the renamed yard'; }
-legacy_env env YARD_RELEASE_BASE_URL="file://$RELEASE" YARD_RELEASE_VERSION="$VERSION" "$LEGACY/bin/yard" update --yes \
-  >"$LOCAL/legacy-update.out" 2>&1 || { tail -n 60 "$LOCAL/legacy-update.out" >&2; fail 'controller update from 0.34.0 failed'; }
-[ "$(legacy_yard version)" = "yard $VERSION" ] || fail 'controller update did not activate the candidate'
-# A read-only alias directory stops the adoption after its journal is published.
+# A read-only alias directory stops the adoption after it moved the route and routing state; the
+# refresh fails and keeps its previous snapshot, so the next refresh finishes the adoption.
 chmod 0500 "$LEGACY/config/yards/la"
 if touch "$LEGACY/config/yards/la/.probe" 2>/dev/null; then fail 'the fixture cannot make the alias directory read-only'; fi
 expire_owner_inventory "$LEGACY/data/owner-inventory/owners/$HOST_ID.json" "$HOST_ID"
 legacy_yard yards >"$LOCAL/legacy-adopt.out" 2>&1 || true
-[ -f "$LEGACY/data/owner-inventory/yard-rename-adoption.json" ] \
-  || { cat "$LOCAL/legacy-adopt.out" >&2; fail 'the interrupted adoption left no journal'; }
-if legacy_yard update --rollback --yes >"$LOCAL/legacy-rollback-refused.out" 2>&1; then
-  fail 'rollback to 0.34.0 ran while a yard rename adoption was pending'
-fi
-grep -Fq 'a yard rename adoption is pending' "$LOCAL/legacy-rollback-refused.out" \
-  && [ "$(legacy_yard version)" = "yard $VERSION" ] || fail 'pending adoption rollback refusal was not actionable'
+grep -Fxq 'OWNER_YARD_NAME=live-a' "$LEGACY/config/yards/la/config.env" \
+  && jq -e '.inventory.yards[] | select(.name == "live-a")' "$LEGACY/data/owner-inventory/owners/$HOST_ID.json" >/dev/null \
+  || { cat "$LOCAL/legacy-adopt.out" >&2; fail 'the interrupted adoption replaced the alias or the previous snapshot'; }
 chmod 0700 "$LEGACY/config/yards/la"
 legacy_yard host list >"$LOCAL/legacy-host-list.out" 2>&1 \
-  || { cat "$LOCAL/legacy-host-list.out" >&2; fail 'host list did not finish the pending adoption'; }
+  || { cat "$LOCAL/legacy-host-list.out" >&2; fail 'host list did not finish the adoption'; }
 # Keep what the adoption left in the lane log before any check or cleanup.
 {
   printf 'evidence: adopted alias config.env:\n'
@@ -852,8 +791,6 @@ legacy_yard host list >"$LOCAL/legacy-host-list.out" 2>&1 \
   printf 'evidence: controller routing after the adoption:\n'
   (cd "$LEGACY/data/owner-inventory/routing/$HOST_ID" && find . -mindepth 1 -maxdepth 3 | LC_ALL=C sort | sed 's/^/  /') || true
 } >&2
-[ ! -e "$LEGACY/data/owner-inventory/yard-rename-adoption.json" ] \
-  || fail 'the finished adoption left its journal'
 [ "$(cat "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-b/projects/rename-routed" 2>/dev/null)" = routed ] \
   || fail 'the adoption did not move the routed project to live-b'
 [ ! -e "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-a" ] \
@@ -872,6 +809,6 @@ legacy_yard yards >"$LOCAL/legacy-rolled-back.out" 2>&1 \
   || { cat "$LOCAL/legacy-rolled-back.out" >&2; fail '0.34.0 did not read the adopted controller state'; }
 grep -Fq "$HOST_ID/live-b" "$LOCAL/legacy-rolled-back.out" || fail '0.34.0 does not route the renamed yard'
 owner_yard -Y live-b teardown --yes >/dev/null || { live_ssh_diagnostics; fail 'renamed live yard teardown failed'; }
-printf 'evidence: 0.34.0 controller kept state; updated controller adopted it; rollback waited for the adoption\n'
+printf 'evidence: updated controller adopted the rename after an interruption; 0.34.0 reads the adopted state\n'
 
 printf 'ok: real OpenSSH direct, alias, proxy, full HostID lifecycle and yard rename verified\n'

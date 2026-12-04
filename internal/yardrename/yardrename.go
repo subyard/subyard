@@ -21,7 +21,6 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/config"
-	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resourceendpoint"
 	"github.com/Subyard/Subyard/internal/safefs"
@@ -73,12 +72,8 @@ type Facts struct {
 	Network bool
 	// MintID names the ID to mint when the yard has none yet, so a plan
 	// prepared again after confirmation binds the same state.
-	MintID string
-	// Source is the prepared source step of a yard with Git-managed
-	// settings; SourceRefusal is why it could not be prepared.
-	Source        *configsync.YardSourceRename
-	SourceRefusal error
-	Refusals      []error
+	MintID   string
+	Refusals []error
 }
 
 // Plan is the exact rename and, once applied, its journal.
@@ -110,10 +105,6 @@ type Plan struct {
 	// Network moves the yard's links and binding in the host network policy
 	// and the owner label of its network ACL.
 	Network bool `json:"network,omitempty"`
-	// CreatedDirectory marks a yard registered only by the Git source: the
-	// rename creates its local yards/OLD directory before the commit point.
-	CreatedDirectory bool                         `json:"createdDirectory,omitempty"`
-	Source           *configsync.YardSourceRename `json:"source,omitempty"`
 }
 
 func (plan Plan) yardDir(name string) string { return filepath.Join(plan.ConfigHome, "yards", name) }
@@ -128,7 +119,7 @@ func (plan Plan) StateDigest() string {
 func (plan Plan) Consequences() []string {
 	result := []string{
 		fmt.Sprintf("rename yard %s -> %s (yard ID %s)", plan.Old, plan.New, plan.ID),
-		fmt.Sprintf("move the yard configuration yards/%s to yards/%s and record %s as a former name", plan.Old, plan.New, plan.Old),
+		fmt.Sprintf("move the yard configuration yards/%s to yards/%s", plan.Old, plan.New),
 	}
 	if len(plan.Pins) != 0 {
 		result = append(result, "keep the native addresses by pinning them at yard scope: "+strings.Join(plan.Pins, ", "))
@@ -157,7 +148,7 @@ func (plan Plan) Consequences() []string {
 		result = append(result, fmt.Sprintf("assign exclusive credentials %s to yard %s with their next assignment epoch; peers follow on their next sync",
 			strings.Join(plan.Credentials, ", "), plan.New))
 	}
-	return append(result, plan.Source.Consequences()...)
+	return result
 }
 
 // Prepare plans a rename and collects every independent refusal.
@@ -176,8 +167,8 @@ func Prepare(facts Facts) (Plan, error) {
 		return Plan{}, errors.New("yard rename requires absolute configuration, data and operator roots")
 	}
 	// New name.
-	if err := config.ValidateNewYardName(facts.New); err != nil {
-		refusals = append(refusals, err)
+	if !domain.SafeName(facts.New) {
+		refuse("invalid yard name %q", facts.New)
 	} else if facts.New == "default" {
 		refuse("the new name cannot be default")
 	} else if facts.New == facts.Old {
@@ -199,12 +190,12 @@ func Prepare(facts Facts) (Plan, error) {
 			refusals = append(refusals, err)
 		case path == filepath.Join(home, "yards", facts.Old+".env"):
 			refuse("yard %s has a flat registration yards/%s.env; run yard config repair-registration %s first", facts.Old, facts.Old, facts.Old)
-		case path != filepath.Join(home, "yards", facts.Old, "config.env") && path != filepath.Join(home, config.GitSettingsRelativePath, "yards", facts.Old, "config.env"):
+		case path == filepath.Join(home, config.GitSettingsRelativePath, "yards", facts.Old, "config.env"):
+			// Refused below with the Git source hint.
+		case path != filepath.Join(home, "yards", facts.Old, "config.env"):
 			refuse("yard %s has an unexpected registration %s", facts.Old, path)
 		default:
-			// A yard registered only by the Git source gets its local
-			// yards/OLD/config.env layer when the rename pins native names.
-			registration = filepath.Join(home, "yards", facts.Old, "config.env")
+			registration = path
 		}
 		if registration != "" {
 			if remote, err := config.RegisteredRemoteAlias(home, facts.Old); err != nil {
@@ -214,13 +205,9 @@ func Prepare(facts Facts) (Plan, error) {
 				registration = ""
 			}
 		}
+		// Subyard never writes the operator's Git settings source.
 		if exists(filepath.Join(home, config.GitSettingsRelativePath, "yards", facts.Old)) {
-			switch {
-			case facts.SourceRefusal != nil:
-				refusals = append(refusals, facts.SourceRefusal)
-			case facts.Source == nil:
-				refuse("yard %s has Git-managed settings but its source rename was not prepared", facts.Old)
-			}
+			refuse("yard %s has settings in the Git configuration source; rename its yards/%s directory in the source repository, run yard config sync, then retry", facts.Old, facts.Old)
 		}
 		if reset, err := config.YardFallbackReset(home, facts.Old); err != nil {
 			refusals = append(refusals, err)
@@ -281,11 +268,6 @@ func Prepare(facts Facts) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	if _, err := os.Lstat(filepath.Dir(registration)); errors.Is(err, os.ErrNotExist) {
-		plan.CreatedDirectory = true
-	} else if err != nil {
-		return Plan{}, err
-	}
 	assigned := map[string]bool{}
 	assignments, err := config.ParsePersistentAssignments(registration, before)
 	if err != nil {
@@ -312,26 +294,24 @@ func Prepare(facts Facts) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	next := config.YardIdentity{Schema: 1}
+	// A yard without an ID yet gets one with the rename; an existing record
+	// moves unchanged with its directory.
 	if identity != nil {
-		plan.IdentityBefore = snapshot.Content
-		next = *identity
-	} else if facts.MintID != "" {
-		next.ID = facts.MintID
-	} else if next.ID, err = config.NewYardID(); err != nil {
-		return Plan{}, err
-	}
-	next.FormerNames = slices.DeleteFunc(slices.Clone(next.FormerNames), func(name string) bool { return name == facts.New || name == facts.Old })
-	next.FormerNames = append(next.FormerNames, facts.Old)
-	if len(next.FormerNames) > 64 {
-		next.FormerNames = next.FormerNames[len(next.FormerNames)-64:]
-	}
-	if err := next.Validate(facts.New); err != nil {
-		return Plan{}, err
-	}
-	plan.ID = next.ID
-	if plan.IdentityAfter, err = next.Encode(); err != nil {
-		return Plan{}, err
+		plan.ID, plan.IdentityBefore, plan.IdentityAfter = identity.ID, snapshot.Content, snapshot.Content
+	} else {
+		next := config.YardIdentity{Schema: 1, ID: facts.MintID}
+		if next.ID == "" {
+			if next.ID, err = config.NewYardID(); err != nil {
+				return Plan{}, err
+			}
+		}
+		if err := next.Validate(); err != nil {
+			return Plan{}, err
+		}
+		plan.ID = next.ID
+		if plan.IdentityAfter, err = next.Encode(); err != nil {
+			return Plan{}, err
+		}
 	}
 	artifacts := domain.NameArtifacts(facts.OperatorHome, facts.DataHome, facts.Old)
 	plan.SSHSnippet = exists(artifacts.SSHSnippet)
@@ -345,7 +325,7 @@ func Prepare(facts Facts) (Plan, error) {
 			plan.Removals = append(plan.Removals, path)
 		}
 	}
-	plan.Profiles, plan.Credentials, plan.Source = slices.Clone(facts.Profiles), slices.Clone(facts.Credentials), facts.Source
+	plan.Profiles, plan.Credentials = slices.Clone(facts.Profiles), slices.Clone(facts.Credentials)
 	plan.Network = facts.Network
 	slices.Sort(plan.Profiles)
 	slices.Sort(plan.Credentials)
@@ -357,8 +337,10 @@ func Prepare(facts Facts) (Plan, error) {
 // RemoveProfiles and ApplyProfiles run the profiles' owner service contract
 // (--remove, --yes) for one yard name; MoveCredentials reassigns exclusive
 // credentials; Network moves the yard in the host network policy. Each is
-// idempotent, so recovery can repeat it.
+// idempotent, so recovery can repeat it. Warn prints what a rename finished
+// without, with the command that repairs it.
 type Engine struct {
+	Warn            func(string)
 	Markers         func(ctx context.Context, project, instance, old, renamed string) error
 	Network         func(ctx context.Context, old, renamed string) error
 	LockAgent       func(ctx context.Context) error
@@ -397,13 +379,6 @@ func (engine Engine) Apply(ctx context.Context, plan Plan) error {
 		return err
 	}
 	if err := locked(plan.ConfigHome, func() error { return engine.commit(plan) }); err != nil {
-		// A source that moved since confirmation is refused before the
-		// commit point; restore the old yard at once.
-		if errors.Is(err, domain.ErrPlanStale) {
-			if rollbackErr := engine.rollback(ctx, plan); rollbackErr != nil {
-				return errors.Join(err, rollbackErr)
-			}
-		}
 		return err
 	}
 	return engine.forward(ctx, plan)
@@ -447,7 +422,7 @@ func (engine Engine) publishJournal(plan Plan) error {
 	if err != nil || !bytes.Equal(current, plan.RegistrationBefore) || (current == nil) != (plan.RegistrationBefore == nil) {
 		return fmt.Errorf("%w: yard %s registration changed", domain.ErrPlanStale, plan.Old)
 	}
-	if _, err := os.Lstat(plan.yardDir(plan.Old)); errors.Is(err, os.ErrNotExist) != plan.CreatedDirectory {
+	if _, err := os.Lstat(plan.yardDir(plan.Old)); err != nil {
 		return fmt.Errorf("%w: yards/%s changed", domain.ErrPlanStale, plan.Old)
 	}
 	identity, err := readOptional(filepath.Join(plan.yardDir(plan.Old), "identity.json"))
@@ -470,14 +445,6 @@ func (engine Engine) publishJournal(plan Plan) error {
 	if err := safefs.WriteFile(JournalPath(plan.ConfigHome), append(payload, '\n'), safefs.Options{Mode: 0o600, ExactMode: true}); err != nil {
 		return err
 	}
-	if plan.CreatedDirectory {
-		if err := engine.hit("directory-create"); err != nil {
-			return err
-		}
-		if err := os.MkdirAll(plan.yardDir(plan.Old), 0o700); err != nil {
-			return err
-		}
-	}
 	if err := engine.writeExpected(filepath.Join(plan.yardDir(plan.Old), "config.env"), plan.RegistrationBefore, plan.RegistrationAfter, "registration-write"); err != nil {
 		return err
 	}
@@ -491,13 +458,6 @@ func (engine Engine) publishJournal(plan Plan) error {
 }
 
 func (engine Engine) commit(plan Plan) error {
-	// Nothing in the source changed before the commit point, so a source
-	// that moved since planning refuses here and recovery rolls back.
-	if plan.Source != nil {
-		if err := plan.Source.Verify(plan.ConfigHome); err != nil {
-			return err
-		}
-	}
 	if err := engine.hit("commit"); err != nil {
 		return err
 	}
@@ -549,21 +509,6 @@ func (engine Engine) writeExpected(path string, before, after []byte, point stri
 }
 
 func (engine Engine) forward(ctx context.Context, plan Plan) error {
-	// The yard's settings follow its directory first, so every later step
-	// loads the renamed yard with its Git-managed layer. A source that moved
-	// on since cannot take the commit; that is a yard check finding.
-	if plan.Source != nil {
-		err := locked(plan.ConfigHome, func() error {
-			return plan.Source.Publish(plan.ConfigHome, engine.failIO)
-		})
-		var deferred *configsync.SourceDeferred
-		if errors.As(err, &deferred) {
-			err = configsync.RecordYardRenameSourceFinding(plan.ConfigHome, plan.Old, plan.New, deferred)
-		}
-		if err != nil {
-			return fmt.Errorf("publish the source rename: %w", err)
-		}
-	}
 	if plan.Markers {
 		if err := engine.hit("markers"); err != nil {
 			return err
@@ -576,11 +521,12 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 		if err := engine.hit("network"); err != nil {
 			return err
 		}
-		// A policy edited out of band to name both yards is a yard check
-		// finding; the rename finishes.
+		// A policy edited out of band to name both yards stays as it is; the
+		// rename finishes and says so.
 		err := engine.Network(ctx, plan.Old, plan.New)
 		if conflict := (*yardnetwork.RenameConflict)(nil); errors.As(err, &conflict) {
-			err = recordNetworkFinding(plan.ConfigHome, plan.Old, plan.New, conflict)
+			engine.warn(fmt.Sprintf("the network policy was left unchanged: %v; run yard network status, remove the links of yard %s with yard network unlink, then yard network reconcile", conflict, plan.Old))
+			err = nil
 		}
 		if err != nil {
 			return fmt.Errorf("move the yard in the network policy: %w", err)
@@ -614,8 +560,8 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 		if err := engine.hit("profiles-apply"); err != nil {
 			return err
 		}
-		// A failed apply is a yard check finding; the rename finishes.
-		if err := engine.applyProfilesOrRecord(ctx, plan.ConfigHome, plan.New, plan.Profiles); err != nil {
+		// A failed apply is reported; the rename finishes.
+		if err := engine.applyProfilesOrWarn(ctx, plan.New, plan.Profiles); err != nil {
 			return fmt.Errorf("apply profile services of yard %s: %w", plan.New, err)
 		}
 	}
@@ -686,9 +632,7 @@ func (engine Engine) Recover(ctx context.Context, configHome string) (Plan, bool
 		return plan, false, err
 	}
 	switch {
-	case oldErr == nil && errors.Is(newErr, os.ErrNotExist),
-		// Interrupted before a source-only yard's directory was created.
-		plan.CreatedDirectory && errors.Is(oldErr, os.ErrNotExist) && errors.Is(newErr, os.ErrNotExist):
+	case oldErr == nil && errors.Is(newErr, os.ErrNotExist):
 		return plan, false, engine.rollback(ctx, plan)
 	case errors.Is(oldErr, os.ErrNotExist) && newErr == nil:
 		return plan, true, engine.forward(ctx, plan)
@@ -708,7 +652,7 @@ func (engine Engine) rollback(ctx context.Context, plan Plan) error {
 	}
 	// Profile services removed under the old name before the commit come back.
 	if len(plan.Profiles) != 0 {
-		if err := engine.applyProfilesOrRecord(ctx, plan.ConfigHome, plan.Old, plan.Profiles); err != nil {
+		if err := engine.applyProfilesOrWarn(ctx, plan.Old, plan.Profiles); err != nil {
 			return fmt.Errorf("restore profile services of yard %s: %w", plan.Old, err)
 		}
 	}
@@ -743,12 +687,6 @@ func restoreFiles(plan Plan) error {
 			}
 		}
 	}
-	if plan.CreatedDirectory {
-		// A directory holding an edit made since keeps it.
-		if err := os.Remove(plan.yardDir(plan.Old)); err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, unix.ENOTEMPTY) {
-			return fmt.Errorf("remove the created yards/%s: %w", plan.Old, err)
-		}
-	}
 	return nil
 }
 
@@ -779,11 +717,27 @@ func validatePlan(plan Plan) error {
 			return errors.New("invalid yard rename removal")
 		}
 	}
-	if _, err := config.DecodeYardIdentity(plan.New, plan.IdentityAfter); err != nil {
+	if _, err := config.DecodeYardIdentity(plan.IdentityAfter); err != nil {
 		return err
 	}
-	if plan.Source != nil && (plan.Source.Old != plan.Old || plan.Source.New != plan.New || plan.Source.AfterCommit == "") {
-		return errors.New("invalid yard rename source step")
+	return nil
+}
+
+func (engine Engine) warn(message string) {
+	if engine.Warn != nil {
+		engine.Warn(message)
+	}
+}
+
+// applyProfilesOrWarn applies profile services under yard. A failure other
+// than cancellation is reported instead of holding the journal.
+func (engine Engine) applyProfilesOrWarn(ctx context.Context, yard string, profiles []string) error {
+	err := engine.ApplyProfiles(ctx, yard, profiles)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	for _, name := range profiles {
+		engine.warn(fmt.Sprintf("profile %s service was not applied under yard %s: %v; fix it, then run yard -Y %s profile enable %s", name, yard, err, yard, name))
 	}
 	return nil
 }

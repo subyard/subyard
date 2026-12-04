@@ -20,7 +20,6 @@
         "type": "object",
         "properties": {
           "id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
-          "formerNames": {"type": "array", "items": {"type": "string", "maxLength": 8192}, "maxItems": 64},
           "role": {"type": "string", "maxLength": 8192, "examples": ["infrastructure-service"]},
           "service": {"type": "string", "maxLength": 128},
           "pool": {"type": "string", "maxLength": 128},

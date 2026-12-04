@@ -69,7 +69,6 @@ func newActivationSelectionRepairFixture(t *testing.T, extraAssets ...map[string
 		t.Fatal(err)
 	}
 	writeReleaseTransitionTestFile(t, filepath.Join(configHome, "release-transition/v2/ledger.json"), payload, 0o600)
-	writeYardIdentityBackfill(t, configHome)
 	// Frozen historical-Go fixture data: no assessed plan or reducer executes.
 	// The owning codec validates the explicit empty intent and real asset hashes.
 	catalog := releasetransition.BuiltinCapabilityCatalog()

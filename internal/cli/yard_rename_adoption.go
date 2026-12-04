@@ -4,17 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/Subyard/Subyard/internal/ports"
-	"github.com/Subyard/Subyard/internal/yardnetwork"
-	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
+	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/blang/semver/v4"
 )
 
@@ -57,63 +55,27 @@ func (aliases aliasRegistrations) Yards(destination string) ([]string, error) {
 	return names, nil
 }
 
-func (aliases aliasRegistrations) Rewrites(destination string, renames []ownerinventory.YardRename) ([]ownerinventory.AliasRewrite, error) {
+func (aliases aliasRegistrations) Move(destination, old, renamed string) error {
 	records, err := aliases.records(destination)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	target := make(map[string]string, len(renames))
-	for _, rename := range renames {
-		target[rename.Old] = rename.New
-	}
-	var result []ownerinventory.AliasRewrite
 	for _, record := range records {
-		renamed, ok := target[firstNonempty(record.Spec.OwnerYardName, "default")]
-		if !ok {
-			continue
+		if err := ownerinventory.MoveAliasYard(record.Path, old, renamed); err != nil {
+			return err
 		}
-		// Alias settings are local-only; a registration below the Git cache would
-		// be restored by the next config sync, so it is never rewritten there.
-		if strings.HasPrefix(record.Path, filepath.Join(aliases.loaded.Context.Paths.ConfigHome, config.GitSettingsRelativePath)+string(filepath.Separator)) {
-			return nil, fmt.Errorf("alias %s is registered in the Git configuration cache; register it locally", record.Spec.LegacyAlias)
-		}
-		info, err := os.Lstat(record.Path)
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() {
-			return nil, fmt.Errorf("alias registration %s is not a regular file", record.Path)
-		}
-		result = append(result, ownerinventory.AliasRewrite{Path: record.Path, Old: firstNonempty(record.Spec.OwnerYardName, "default"), New: renamed})
 	}
-	return result, nil
+	return nil
 }
 
-// refusePendingYardRenameAdoption keeps an update or rollback from activating
-// a release while a controller yard rename adoption is unfinished: an older
-// release would not recognize the journal. The current engine refuses before
-// any release takes over, with a downgrade's network refusals; without this
-// refusal those join the release preparation's own.
-func (cli *CLI) refusePendingYardRenameAdoption(ctx context.Context, dataHome, handler string, arguments []string, readOnly bool) (int, bool) {
-	if readOnly || dataHome == "" || !slices.Contains([]string{"@update", "@current-migration"}, handler) {
-		return 0, false
-	}
-	var refusal error
-	pending, err := (ownerinventory.Connections{Root: filepath.Join(dataHome, "owner-inventory")}).InspectPendingRecovery()
-	if err != nil {
-		refusal = fmt.Errorf("inspect owner inventory journals: %w", err)
-	} else if slices.Contains(pending, ownerinventory.YardAdoptionJournalName) {
-		refusal = errors.New("a yard rename adoption is pending; finish it with yard host list before update, migration or rollback")
-	}
-	if refusal == nil {
-		return 0, false
-	}
-	var network error
-	if handler == "@update" {
-		network = cli.downgradeNetworkRefusals(ctx, arguments)
-	}
-	cli.errorf("%v", domain.CollectRefusals(refusal, network))
-	return 1, true
+var adoptionWarningMu sync.Mutex
+
+// warnAdoption prints a conflict of a yard rename adoption; owner refreshes
+// run concurrently.
+func (cli *CLI) warnAdoption(message string) {
+	adoptionWarningMu.Lock()
+	defer adoptionWarningMu.Unlock()
+	fmt.Fprintf(cli.options.Stderr, "warning: %s\n", message)
 }
 
 // downgradeNetworkRefusals holds a rollback or an older --version until every
@@ -171,20 +133,4 @@ func (cli *CLI) formerACLLabelRefusals(ctx context.Context) error {
 		}
 	}
 	return domain.CollectRefusals(refusals...)
-}
-
-// inspectYardAdoptionConflicts reports what the last refresh of each owner
-// decided it could not adopt: a problem or an ambiguity keeps controller
-// state under the old name until the next refresh resolves it.
-func inspectYardAdoptionConflicts(data string) []domain.Inspected {
-	store := ownerinventory.Connections{Root: filepath.Join(data, "owner-inventory")}
-	problems, err := store.YardAdoptionProblems()
-	result := domain.InspectionRead("owners.yard-rename.problems.read", "owner-inventory", err)
-	for _, hostID := range slices.Sorted(maps.Keys(problems)) {
-		for index, line := range strings.Split(problems[hostID], "\n") {
-			result = append(result, domain.Inspected{Key: fmt.Sprintf("owners.%s.yard-rename.%d", domain.InspectionName(hostID), index+1), State: domain.InspectedBlocked, Resource: hostID,
-				Message: line, Next: "resolve it on the owner or in the named controller state; the next yard host list retries the adoption"})
-		}
-	}
-	return result
 }

@@ -176,10 +176,8 @@ func (store Connections) applyHostIDAdoptionLocked(journal hostIDAdoptionJournal
 		return err
 	}
 	oldCache := store.cache().path(journal.OldConnection.HostID)
-	for _, path := range []string{oldCache, store.yardAdoptionProblemPath(journal.OldConnection.HostID)} {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
+	if err := os.Remove(oldCache); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	for _, directory := range []string{filepath.Dir(oldConnection), filepath.Dir(oldCache)} {
 		if err := store.syncDirectory(directory); err != nil {

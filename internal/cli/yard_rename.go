@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -81,6 +80,7 @@ func (cli *CLI) yardRenameRoots() (string, string, string, error) {
 func (cli *CLI) yardRenameEngine(data, operatorHome, old string) yardrename.Engine {
 	incusPort, _ := cli.statusPorts()
 	engine := yardrename.Engine{
+		Warn: func(message string) { fmt.Fprintf(cli.options.Stderr, "warning: %s\n", message) },
 		LockAgent: func(ctx context.Context) error {
 			return sshagentruntime.Manager{Config: sshagentruntime.Config{Directory: sshagentruntime.Directory(data, old)}}.Lock(ctx)
 		},
@@ -193,9 +193,6 @@ func (cli *CLI) yardRenameFacts(ctx context.Context, home, data, operatorHome, y
 	facts := yardrename.Facts{ConfigHome: home, DataHome: data, OperatorHome: operatorHome, Old: yard, New: target, MintID: mintID,
 		Environment: loaded.Environment, Project: loaded.Context.IncusProject, Instance: loaded.Context.YardInstanceName}
 	cli.observeYardRenameOwners(ctx, loaded, home, data, target, &facts)
-	// Git-managed settings move with a separate local source commit; planning
-	// writes nothing to the source.
-	facts.Source, facts.SourceRefusal = configsync.PrepareYardSourceRename(configsync.Options{ConfigHome: home}, yard, target)
 	if loaded.Context.AccessKind == domain.AccessLocal && yard != "default" {
 		incusPort, _ := cli.statusPorts()
 		if inspector, ok := incusPort.(yardMarkerInspector); ok {
@@ -351,14 +348,6 @@ func (cli *CLI) runYardRename(ctx context.Context, yard string, arguments []stri
 	if err != nil {
 		cli.errorf("rename: %v", err)
 		return 1
-	}
-	if plan.Source != nil {
-		// The source rename commit is written only after confirmation; it
-		// stays unreachable until the yard rename commits.
-		if err := plan.Source.Finalize(); err != nil {
-			cli.errorf("rename: prepare the source rename commit: %v", err)
-			return 1
-		}
 	}
 	if err := cli.yardRenameEngine(data, operatorHome, plan.Old).Apply(ctx, plan); err != nil {
 		if errors.Is(err, domain.ErrPlanStale) {
@@ -516,64 +505,22 @@ func inspectYardRename(home string) []domain.Inspected {
 		result = append(result, domain.Inspected{Key: "journals.yard-rename", State: domain.InspectedBlocked, Resource: yardrename.JournalPath(home),
 			Message: fmt.Sprintf("yard rename %s -> %s is pending", plan.Old, plan.New), Next: fmt.Sprintf("yard -Y %s rename %s", plan.Old, plan.New)})
 	}
-	profiles, err := yardrename.ProfileFindings(home)
-	result = append(result, domain.InspectionRead("journals.yard-rename.profiles.read", "config", err)...)
-	for _, finding := range profiles {
-		for _, name := range finding.Profiles {
-			result = append(result, domain.Inspected{Key: "yards." + domain.InspectionName(finding.Yard) + ".rename-profile." + domain.InspectionName(name), State: domain.InspectedBlocked, Resource: finding.Yard,
-				Message: fmt.Sprintf("profile %s service was not applied under yard %s after its rename: %s", name, finding.Yard, finding.Reason),
-				Next:    fmt.Sprintf("fix the reported problem, then yard -Y %s profile enable %s", finding.Yard, name)})
-		}
-	}
-	networks, err := yardrename.NetworkFindings(home)
-	result = append(result, domain.InspectionRead("journals.yard-rename.network.read", "config", err)...)
-	for _, finding := range networks {
-		result = append(result, domain.Inspected{Key: "yards." + domain.InspectionName(finding.New) + ".rename-network", State: domain.InspectedBlocked, Resource: finding.New,
-			Message: fmt.Sprintf("the rename of yard %s to %s left the network policy unchanged: %s", finding.Old, finding.New, finding.Reason),
-			Next:    fmt.Sprintf("run yard network status, remove the links of yard %s with yard network unlink, then yard network reconcile", finding.Old)})
-	}
-	findings, err := configsync.YardRenameSourceFindings(home)
-	result = append(result, domain.InspectionRead("journals.yard-rename.source.read", "config", err)...)
-	for _, finding := range findings {
-		result = append(result, domain.Inspected{Key: "yards." + domain.InspectionName(finding.New) + ".rename-source", State: domain.InspectedBlocked, Resource: finding.Root,
-			Message: finding.Message(),
-			Next:    fmt.Sprintf("move %s to %s in %s and commit it before the next yard config sync, which would otherwise register yard %s again", finding.OldPath, finding.NewPath, finding.Root, finding.Old)})
-	}
-	return result
-}
-
-// inspectDuplicateYardIDs reports yards that share an ID, as after copying a
-// yard directory; the owner inventory serves them without an ID meanwhile.
-func inspectDuplicateYardIDs(home string) []domain.Inspected {
-	duplicates, err := config.DuplicateYardIDs(home)
-	result := domain.InspectionRead("yards.identity.read", home, err)
-	for _, id := range slices.Sorted(maps.Keys(duplicates)) {
-		result = append(result, domain.Inspected{Key: "yards.identity." + domain.InspectionName(id), State: domain.InspectedBlocked, Resource: strings.Join(duplicates[id], ","),
-			Message: config.DuplicateYardIDError(id, duplicates[id]).Error(), Next: "remove identity.json from the copied yard, then run yard -Y NAME init for it"})
-	}
 	return result
 }
 
 type yardIdentityMint struct{ yard, handler string }
 
-// mintSelectedYardIdentity gives a registered owner-local yard without an ID
-// (one a configuration sync brought after the release backfill) its ID after
-// its first owner-local mutation succeeds; a declined command changes nothing.
-// Like the backfill, it identifies the implicit default yard only on an
-// installation that is not cold.
+// mintSelectedYardIdentity gives the selected owner-local yard its ID after
+// its first successful local change; a declined command changes nothing.
 // Absence is expected state: a failure here refuses nothing and the next
-// mutation tries again.
+// change tries again.
 func (cli *CLI) mintSelectedYardIdentity(yard, handler string) {
-	if slices.Contains([]string{"@teardown", "@yard-rename", "@release-transition", "@current-migration", "@update", "@help", "@init"}, handler) {
+	if slices.Contains([]string{"@teardown", "@yard-rename", "@release-transition", "@current-migration", "@update", "@help"}, handler) {
 		return
 	}
 	home, _, _, err := cli.yardRenameRoots()
 	if err != nil || !filepath.IsAbs(home) {
 		return
 	}
-	missing, err := config.YardIdentityBackfill(home, !cli.coldInstallation())
-	if err != nil || !slices.Contains(missing, firstNonempty(yard, "default")) {
-		return
-	}
-	_, _, _ = config.EnsureYardIdentity(home, firstNonempty(yard, "default"))
+	_, _ = config.EnsureYardIdentity(home, firstNonempty(yard, "default"))
 }

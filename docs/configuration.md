@@ -213,24 +213,14 @@ relabeled automatically.
 
 ### Yard identity and rename
 
-Every yard has a stable ID in `yards/<name>/identity.json`, together with the names it had
-before. `init` creates it. When this release first activates, it gives every registered local
-yard its ID once, including a default yard that still reads the host-wide `config.env`, which
-`init` of that yard marks with its `~/.ssh/subyard.config`; host-wide settings alone, on a host with
-only named yards, do not create a default yard. A yard
-that configuration sync adds later gets its ID with its first mutating command on this owner.
-`-Y` accepts the ID in place of the name, and yard names may not look like an ID. The ID lives
-with the yard's registration: `teardown` keeps the yard definition, including its ID, so a yard
+Every local yard gets a stable ID in `yards/<name>/identity.json` with its first successful
+mutating command on this owner, or when the owner inventory first serves it. The ID lives with
+the yard's registration: `teardown` keeps the yard definition, including its ID, so a yard
 recreated from it is the same yard. `teardown --reset-config`, `teardown --full` or deleting
 `yards/<name>` ends it, and a yard created later under the name is a replacement with a new ID.
-Controllers keep their state under the name and learn the new ID on their next refresh: a
-stored ID only helps find a renamed yard, and the name wins unless the yard with that ID lists
-the name among its former names. If a yard is renamed onto a name that was reset earlier, the
-controller replaces the state it kept for the reset yard under that name with the renamed
-yard's state, provided the refresh that sees the rename is also the first to see the new ID
-under that name; otherwise `yard check` reports the conflict. A copied yard directory shares the original's ID: `yard check`
-names both yards, `init` of either refuses and the owner inventory lists them without an ID
-until you remove `identity.json` from the copy.
+Controllers keep their state under the name. A refresh follows a rename only when the name it
+knew is gone and the ID it saw under that name in its previous snapshot now belongs to exactly
+one served yard; otherwise the name wins and existing state stays.
 
 `yard -Y OLD rename NEW` renames an owner-local yard; `--check` shows the plan without changing
 anything. The yard keeps its ID, projects, running instance and its native Incus project,
@@ -239,33 +229,27 @@ name at yard scope. It moves `yards/OLD` to `yards/NEW`, relabels the Incus owne
 moves the yard's network links and isolation binding to the new name (the enforced rules and
 open connections stay), moves saved resource endpoints and locks the yard's SSH-agent grant. Running project
 environments keep the old `SUBYARD_YARD_NAME` until they restart. Controllers follow the rename
-on their next inventory refresh; when the old name is ambiguous, or a controller alias cannot
-follow it, they keep the old routes, the refresh still succeeds and `yard check` names what
-that refresh decided. The SSH client config gets the `Include` of the new snippet before the
+on their next inventory refresh: the route, routing state and alias `OWNER_YARD_NAME` move to the
+new name. When the new name is already taken there, they keep the old state and print a warning.
+A refresh interrupted during the move fails and keeps its previous snapshot, so the next refresh
+finishes it. The SSH client config gets the `Include` of the new snippet before the
 yard moves; afterwards the snippet moves and the old `Include` goes. A symlinked
 `~/.ssh/config` is read through its link and replaced by a regular file, as `init` does.
 
 Profiles whose owner services keep per-yard state, such as the GitHub broker, are removed under
 the old name and applied again under the new one; their services are unavailable for a few
 seconds. If a service cannot be applied under the new name (or, when an interrupted rename rolls
-back, under the old one), the rename still finishes and `yard check` asks you to fix the problem
-and run `yard -Y NAME profile enable PROFILE`. A yard that only uses test VMs keeps its client state inside the guest, and a lease it
+back, under the old one), the rename still finishes and prints a warning that asks you to fix the
+problem and run `yard -Y NAME profile enable PROFILE`. A yard that only uses test VMs keeps its client state inside the guest, and a lease it
 holds stays valid: the lease is bound to its credentials, and its yard name is a label recorded
 when the lease was granted. Exclusive credentials assigned to the yard move to the new name
 with their next assignment epoch, and peers follow on their next sync. The plan you confirm is bound to the
 state it shows: if the yard changes before the rename starts, it stops and asks you to review
 the new plan.
 
-A yard with settings in the registered Git configuration source moves there too: the rename
-writes one separate local commit that moves `hosts/<HostID>/yards/OLD` to
-`hosts/<HostID>/yards/NEW` without changing any setting, moves the managed settings cache and
-records the new commit, so the next `yard config sync` has nothing to apply. It never pushes;
-push the commit like any other source change. The source must be clean and at the commit this
-owner last applied, and its managed cache must match it; otherwise run `yard config sync` first.
-If the source changes while an interrupted rename is pending (a new commit, a branch switch or
-an edit), the rename still finishes but leaves the source alone, and `yard check` asks you to
-move the subtree there yourself. Until you commit that move, `yard config sync` refuses, because applying the
-old subtree would register the old yard again.
+The rename never writes the Git configuration source. A yard with settings there refuses, with
+its other refusals, until you rename its `yards/OLD` directory in the source repository and run
+`yard config sync`.
 
 The rename refuses the `default` yard, remote aliases, flat registrations, service
 yards, credentials another host governs, per-yard profile state without an owner service (such
@@ -279,8 +263,8 @@ It reports every refusal it finds; after these checks pass, a rename that has mo
 always finishes. The journal `.sync/yard-rename.json` blocks other mutating
 commands until the same rename command runs again: before `yards/OLD` moved it rolls back and
 retries, afterwards it finishes the rename. Edits made in the meantime are kept.
-If the network policy names both yards by then, the rename leaves it alone and `yard check`
-reports it until a `yard network` command sees a policy without the old yard.
+If the network policy names both yards by then, the rename leaves it alone and prints a warning
+with the `yard network` commands that clean it up.
 
 A running isolated yard keeps its network ACL through the rename: Incus cannot change an ACL that
 an instance's NIC uses, so the policy records the former name the ACL still carries.

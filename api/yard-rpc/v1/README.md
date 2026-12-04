@@ -159,10 +159,9 @@ fields for older Go clients, which ignore unknown members and omit the new detai
 Clients validating an older closed schema need the updated contract.
 
 With capability `yard-identity-v1`, each `owner.inventory` yard may carry its
-stable `id` (a lowercase UUID) and `formerNames`. The ID survives `yard rename`;
-key a yard by `(hostId, id)` and read its current `name` from the inventory.
-Owners and yards without an identity record omit both members; older clients
-ignore them.
+stable `id` (a lowercase UUID). The ID survives `yard rename`; key a yard by
+`(hostId, id)` and read its current `name` from the inventory. Yards without an
+identity record omit it; older clients ignore it.
 
 `profile.list` includes unselected profiles. Its `eligibility` reason can be
 `allowed`, `dedicated-role-required`, `exclusive-role`, `lifecycle-only` or

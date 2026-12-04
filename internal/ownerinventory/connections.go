@@ -96,8 +96,6 @@ type Connection struct {
 
 type YardRoute struct {
 	SSHHost string `json:"sshHost"`
-	// ID is the owner's stable yard ID once the controller learned it.
-	ID string `json:"id,omitempty"`
 }
 
 func (connection Connection) Validate() error {
@@ -118,7 +116,7 @@ func (connection Connection) Validate() error {
 		}
 	}
 	for yard, route := range connection.Yards {
-		if !domain.SafeName(yard) || !domain.SafeSSHTarget(route.SSHHost) || route.ID != "" && !domain.OwnerYardIDShape(route.ID) {
+		if !domain.SafeName(yard) || !domain.SafeSSHTarget(route.SSHHost) {
 			return fmt.Errorf("invalid transport route for owner yard %q", yard)
 		}
 	}

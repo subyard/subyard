@@ -187,11 +187,32 @@ func PrepareHostIDRenameWithSource(options Options, newHostID, sourceHostID stri
 		transaction.Cache = append(transaction.Cache, renameCacheFile{Path: path, Before: before, Content: file.Content, Mode: uint32(file.Mode)})
 	}
 	sort.Slice(transaction.Cache, func(i, j int) bool { return transaction.Cache[i].Path < transaction.Cache[j].Path })
-	entries, paths, err := transformSourceTree(record.Checkout, "hosts/"+sourceHostID+"/", "hosts/"+newHostID+"/")
+	listing, err := gitOutputBytes(record.Checkout, "ls-tree", "-r", "-z", "HEAD")
 	if err != nil {
 		return plan, err
 	}
-	transaction.Paths = paths
+	var transformed bytes.Buffer
+	oldPrefix, newPrefix := "hosts/"+sourceHostID+"/", "hosts/"+newHostID+"/"
+	for _, entry := range bytes.Split(listing, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		parts := bytes.SplitN(entry, []byte{'\t'}, 2)
+		if len(parts) != 2 {
+			return plan, errors.New("invalid source tree")
+		}
+		path := string(parts[1])
+		if strings.HasPrefix(path, oldPrefix) {
+			transaction.Paths = append(transaction.Paths, path+" -> "+newPrefix+strings.TrimPrefix(path, oldPrefix))
+			path = newPrefix + strings.TrimPrefix(path, oldPrefix)
+		}
+		// update-index accepts mode and object ID, without ls-tree's object type.
+		fields := strings.Fields(string(parts[0]))
+		if len(fields) != 3 {
+			return plan, errors.New("invalid source tree entry")
+		}
+		fmt.Fprintf(&transformed, "%s %s\t%s%c", fields[0], fields[2], path, 0)
+	}
 	if len(transaction.Paths) == 0 {
 		return plan, errors.New("source host subtree has no tracked settings")
 	}
@@ -200,7 +221,7 @@ func PrepareHostIDRenameWithSource(options Options, newHostID, sourceHostID stri
 			return plan, errors.New("configure Git author and committer identity before renaming the owner")
 		}
 	}
-	transaction.IndexEntries = entries
+	transaction.IndexEntries = transformed.Bytes()
 	transaction.BeforeTree, err = gitOutput(record.Checkout, "rev-parse", "HEAD^{tree}")
 	transaction.BeforeTree = strings.TrimSpace(transaction.BeforeTree)
 	if err != nil {
@@ -508,13 +529,7 @@ func selectedCommitDigest(root, commit, hostID string) (string, error) {
 }
 
 func verifyRenameSubtree(root, commit, oldID, currentID string) error {
-	return verifySourceSubtree(root, commit, "hosts/"+oldID, "hosts/"+currentID)
-}
-
-// verifySourceSubtree proves the worktree directory currentRel holds exactly
-// the regular settings that commit recorded under oldRel.
-func verifySourceSubtree(root, commit, oldRel, currentRel string) error {
-	listing, err := gitOutputBytes(root, "ls-tree", "-r", "-z", commit, "--", oldRel)
+	listing, err := gitOutputBytes(root, "ls-tree", "-r", "-z", commit, "--", "hosts/"+oldID)
 	if err != nil {
 		return err
 	}
@@ -531,10 +546,10 @@ func verifySourceSubtree(root, commit, oldRel, currentRel string) error {
 		if len(fields) != 3 || fields[1] != "blob" || fields[0] != "100644" {
 			return errors.New("unsafe rename source tree mode")
 		}
-		relative := strings.TrimPrefix(string(parts[1]), oldRel+"/")
+		relative := strings.TrimPrefix(string(parts[1]), "hosts/"+oldID+"/")
 		expected[relative] = fields[2]
 	}
-	subtree := filepath.Join(root, filepath.FromSlash(currentRel))
+	subtree := filepath.Join(root, "hosts", currentID)
 	err = filepath.WalkDir(subtree, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -578,14 +593,46 @@ func verifySourceSubtree(root, commit, oldRel, currentRel string) error {
 
 func finalizeSourceRename(plan *HostIDRenamePlan) error {
 	transaction := plan.source
-	var err error
-	transaction.AfterTree, transaction.AfterCommit, transaction.AfterIndex, err = buildRenameCommit(transaction.Root, transaction.IndexEntries, transaction.BeforeCommit,
-		fmt.Sprintf("Rename owner settings %s to %s\n", transaction.SourceHostID, plan.NewHostID))
+	// Isolated index: planning never stages or rewrites the operator's index.
+	index, err := os.CreateTemp("/tmp", "subyard-rename-index-") //nolint:forbidigo // scratch name for an isolated Git index
+	if err != nil {
+		return err
+	}
+	indexPath := index.Name()
+	index.Close()
+	os.Remove(indexPath)
+	defer os.Remove(indexPath)
+	run := func(input []byte, args ...string) (string, error) {
+		cmd := exec.Command("git", append([]string{"-C", transaction.Root, "-c", "commit.gpgSign=false"}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+indexPath, "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+		cmd.Stdin = bytes.NewReader(input)
+		out, err := cmd.Output()
+		if err != nil {
+			return "", errors.New("prepare source rename Git object failed")
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if _, err = run(nil, "read-tree", "--empty"); err != nil {
+		return err
+	}
+	if _, err = run(transaction.IndexEntries, "update-index", "-z", "--index-info"); err != nil {
+		return err
+	}
+	transaction.AfterTree, err = run(nil, "write-tree")
 	if err != nil {
 		return err
 	}
 	transaction.BeforeTree, err = gitOutput(transaction.Root, "rev-parse", "HEAD^{tree}")
 	transaction.BeforeTree = strings.TrimSpace(transaction.BeforeTree)
+	if err != nil {
+		return err
+	}
+	transaction.AfterCommit, err = run([]byte(fmt.Sprintf("Rename owner settings %s to %s\n", transaction.SourceHostID, plan.NewHostID)), "commit-tree", transaction.AfterTree, "-p", transaction.BeforeCommit)
+	if err != nil {
+		return err
+	}
+
+	transaction.AfterIndex, err = os.ReadFile(indexPath)
 	if err != nil {
 		return err
 	}
@@ -600,75 +647,6 @@ func finalizeSourceRename(plan *HostIDRenamePlan) error {
 	}
 	plan.manifestAfter = append(payload, '\n')
 	return nil
-}
-
-// transformSourceTree lists HEAD as update-index entries with every path under
-// oldPrefix moved to newPrefix; paths names each move.
-func transformSourceTree(root, oldPrefix, newPrefix string) ([]byte, []string, error) {
-	listing, err := gitOutputBytes(root, "ls-tree", "-r", "-z", "HEAD")
-	if err != nil {
-		return nil, nil, err
-	}
-	var transformed bytes.Buffer
-	var paths []string
-	for _, entry := range bytes.Split(listing, []byte{0}) {
-		if len(entry) == 0 {
-			continue
-		}
-		parts := bytes.SplitN(entry, []byte{'\t'}, 2)
-		if len(parts) != 2 {
-			return nil, nil, errors.New("invalid source tree")
-		}
-		path := string(parts[1])
-		if strings.HasPrefix(path, oldPrefix) {
-			paths = append(paths, path+" -> "+newPrefix+strings.TrimPrefix(path, oldPrefix))
-			path = newPrefix + strings.TrimPrefix(path, oldPrefix)
-		}
-		// update-index accepts mode and object ID, without ls-tree's object type.
-		fields := strings.Fields(string(parts[0]))
-		if len(fields) != 3 {
-			return nil, nil, errors.New("invalid source tree entry")
-		}
-		fmt.Fprintf(&transformed, "%s %s\t%s%c", fields[0], fields[2], path, 0)
-	}
-	return transformed.Bytes(), paths, nil
-}
-
-// buildRenameCommit writes the unreachable rename commit over before from an
-// isolated index; it never stages or rewrites the operator's index.
-func buildRenameCommit(root string, entries []byte, before, message string) (tree, commit string, indexImage []byte, err error) {
-	index, err := os.CreateTemp("/tmp", "subyard-rename-index-") //nolint:forbidigo // scratch name for an isolated Git index
-	if err != nil {
-		return "", "", nil, err
-	}
-	indexPath := index.Name()
-	index.Close()
-	os.Remove(indexPath)
-	defer os.Remove(indexPath)
-	run := func(input []byte, args ...string) (string, error) {
-		cmd := exec.Command("git", append([]string{"-C", root, "-c", "commit.gpgSign=false"}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+indexPath, "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
-		cmd.Stdin = bytes.NewReader(input)
-		out, err := cmd.Output()
-		if err != nil {
-			return "", errors.New("prepare source rename Git object failed")
-		}
-		return strings.TrimSpace(string(out)), nil
-	}
-	if _, err = run(nil, "read-tree", "--empty"); err != nil {
-		return "", "", nil, err
-	}
-	if _, err = run(entries, "update-index", "-z", "--index-info"); err != nil {
-		return "", "", nil, err
-	}
-	if tree, err = run(nil, "write-tree"); err != nil {
-		return "", "", nil, err
-	}
-	if commit, err = run([]byte(message), "commit-tree", tree, "-p", before); err != nil {
-		return "", "", nil, err
-	}
-	indexImage, err = os.ReadFile(indexPath)
-	return tree, commit, indexImage, err
 }
 
 func renameIndexImage(source *hostSourceRename) string {

@@ -126,10 +126,19 @@ func (source cliOwnerSource) Runtime(
 	ctx context.Context, yard domain.Context,
 ) (application.OwnerYardRuntime, error) {
 	runtime, err := source.runtime(ctx, yard)
-	// An unreadable or absent identity record leaves the optional members out;
-	// controllers then keep addressing the yard by name.
-	if identity, _, identityErr := config.ReadYardIdentity(yard.Paths.ConfigHome, firstNonempty(yard.YardName, "default")); identityErr == nil && identity != nil {
-		runtime.ID, runtime.FormerNames = identity.ID, identity.FormerNames
+	// Serving a yard gives it its ID once; a read-only inventory only reads
+	// it. An identity that cannot be read or written leaves the optional
+	// member out; controllers then keep addressing the yard by name.
+	name := firstNonempty(yard.YardName, "default")
+	var identity *config.YardIdentity
+	var identityErr error
+	if source.readOnly {
+		identity, _, identityErr = config.ReadYardIdentity(yard.Paths.ConfigHome, name)
+	} else {
+		identity, identityErr = config.EnsureYardIdentity(yard.Paths.ConfigHome, name)
+	}
+	if identityErr == nil && identity != nil {
+		runtime.ID = identity.ID
 	}
 	return runtime, err
 }
@@ -411,7 +420,7 @@ func (cli *CLI) allOwnerInventories(
 						fetchedAt = cli.options.Clock.Now().UTC()
 					}
 					return ownerinventory.RefreshConnectionWithAliases(
-						fetchCtx, client, connectionStore, request.connection, fetchedAt, cli.aliasRegistrations(fetchCtx, loaded),
+						fetchCtx, client, connectionStore, request.connection, fetchedAt, cli.aliasRegistrations(fetchCtx, loaded), cli.warnAdoption,
 					)
 				},
 			}
@@ -548,7 +557,7 @@ func (cli *CLI) observeOwnerInventories(
 						if err != nil {
 							return domain.OwnerInventory{}, err
 						}
-						return ownerinventory.RefreshConnectionWithAliases(fetchCtx, client, connectionStore, connection, nowUTC(cli), cli.aliasRegistrations(fetchCtx, loaded))
+						return ownerinventory.RefreshConnectionWithAliases(fetchCtx, client, connectionStore, connection, nowUTC(cli), cli.aliasRegistrations(fetchCtx, loaded), cli.warnAdoption)
 					},
 				}).Read(common, connection.HostID, force)
 				remote[index] = ownerInventoryResult{
@@ -628,7 +637,7 @@ func mergeLegacyRoutes(
 			return false, errors.New("invalid registered remote data-plane SSH target")
 		}
 		route := ownerinventory.YardRoute{SSHHost: sshHost}
-		if existing, exists := connection.Yards[yard]; exists && existing.SSHHost != route.SSHHost {
+		if existing, exists := connection.Yards[yard]; exists && existing != route {
 			return false, fmt.Errorf(
 				"OwnerHost %q has conflicting transport routes for yard %q",
 				connection.HostID, yard,

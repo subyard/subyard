@@ -3,6 +3,7 @@ package yardrename
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
-	"github.com/Subyard/Subyard/internal/testkit/interrupt"
 )
 
 type fixture struct {
@@ -139,7 +139,7 @@ func assertRenamed(t *testing.T, f *fixture, id string) {
 		t.Fatalf("registration = %q, %v", registration, err)
 	}
 	identity, _, err := config.ReadYardIdentity(f.home, "work")
-	if err != nil || identity == nil || identity.ID != id || strings.Join(identity.FormerNames, ",") != "vpn" {
+	if err != nil || identity == nil || identity.ID != id {
 		t.Fatalf("identity = %+v, %v", identity, err)
 	}
 	if f.network != "work" {
@@ -201,7 +201,6 @@ func TestRenameRefusesEveryIndependentProblemInStableOrder(t *testing.T) {
 	for name, facts := range map[string]Facts{
 		"default":   {ConfigHome: f.home, DataHome: f.data, OperatorHome: f.operator, Old: "default", New: "work"},
 		"unknown":   {ConfigHome: f.home, DataHome: f.data, OperatorHome: f.operator, Old: "nope", New: "work"},
-		"id name":   {ConfigHome: f.home, DataHome: f.data, OperatorHome: f.operator, Old: "vpn", New: "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"},
 		"same name": {ConfigHome: f.home, DataHome: f.data, OperatorHome: f.operator, Old: "vpn", New: "vpn"},
 	} {
 		if _, err := Prepare(facts); err == nil {
@@ -210,7 +209,7 @@ func TestRenameRefusesEveryIndependentProblemInStableOrder(t *testing.T) {
 	}
 }
 
-func TestRenameRefusesRemoteFlatAndUnpreparedSourceYards(t *testing.T) {
+func TestRenameRefusesRemoteFlatAndSourceManagedYards(t *testing.T) {
 	f := newFixture(t)
 	if err := os.MkdirAll(filepath.Join(f.home, "yards", "alias"), 0o700); err != nil {
 		t.Fatal(err)
@@ -221,17 +220,24 @@ func TestRenameRefusesRemoteFlatAndUnpreparedSourceYards(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "synced", "config.env"), []byte("SSH_PORT=2225\n"), 0o600)
-	for old, want := range map[string]string{"alias": "remote alias", "flat": "flat registration", "synced": "source rename was not prepared"} {
+	// A yard with settings in the Git source refuses whether or not it also
+	// has a local registration, and the refusal is collected with the others.
+	if err := os.MkdirAll(filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "vpn"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const sourceHint = "settings in the Git configuration source; rename its yards/%s directory in the source repository, run yard config sync, then retry"
+	for old, want := range map[string]string{"alias": "remote alias", "flat": "flat registration",
+		"synced": fmt.Sprintf(sourceHint, "synced"), "vpn": fmt.Sprintf(sourceHint, "vpn")} {
 		facts := f.facts("work")
 		facts.Old = old
 		if _, err := Prepare(facts); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: error = %v, want %q", old, err, want)
 		}
 	}
-	facts := f.facts("work")
-	facts.Old, facts.SourceRefusal = "synced", errors.New("configuration source must be clean before a yard rename")
-	if _, err := Prepare(facts); err == nil || !strings.Contains(err.Error(), "must be clean") {
-		t.Errorf("source refusal = %v", err)
+	facts := f.facts("vpn-new")
+	facts.Refusals = []error{errors.New("independent refusal")}
+	if _, err := Prepare(facts); err == nil || !strings.Contains(err.Error(), fmt.Sprintf(sourceHint, "vpn")) || !strings.Contains(err.Error(), "independent refusal") {
+		t.Errorf("collected refusals = %v", err)
 	}
 }
 
@@ -265,61 +271,6 @@ func TestRenameJournalCodecIsStrict(t *testing.T) {
 			t.Errorf("%s: journal accepted", name)
 		}
 	}
-}
-
-func TestRenameRecoversFromEveryInterruption(t *testing.T) {
-	type state struct{ f *fixture }
-	var id string
-	interrupt.Sweep(t, interrupt.Case[state]{
-		Setup: func(t *testing.T) state {
-			f := newFixture(t)
-			identity, _, _ := config.ReadYardIdentity(f.home, "vpn")
-			id = identity.ID
-			return state{f}
-		},
-		Run: func(t *testing.T, s state, in *interrupt.Injector) interrupt.Outcome {
-			plan, err := Prepare(s.f.facts("work"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			engine := s.f.engine()
-			engine.failIO = in.Hook("rename")
-			return interrupt.Outcome{Err: engine.Apply(context.Background(), plan)}
-		},
-		Resume: func(t *testing.T, s state) interrupt.Outcome {
-			_, _, err := s.f.engine().Recover(context.Background(), s.f.home)
-			return interrupt.Outcome{Err: err}
-		},
-		Signature: func(t *testing.T, s state) any {
-			tree := interrupt.Tree(t, filepath.Dir(s.f.home), "operator/.ssh/.subyard-config.lock")
-			tree["marker"] = s.f.markers["subyard-vpn/yard-vpn"]
-			tree["service"] = s.f.services["github"]
-			tree["credential"] = s.f.credentials["cred-1"]
-			tree["network"] = s.f.network
-			return tree
-		},
-		Completed: func(t *testing.T, s state, o interrupt.Outcome) {
-			if o.Err != nil {
-				t.Fatal(o.Err)
-			}
-			assertRenamed(t, s.f, id)
-		},
-		Interrupted: func(t *testing.T, _ state, p interrupt.Point, o interrupt.Outcome) {
-			if !errors.Is(o.Err, interrupt.ErrInjected) {
-				t.Fatalf("error = %v, want the injected failure at %s", o.Err, p)
-			}
-		},
-		Resumed: func(t *testing.T, _ state, p interrupt.Point, o interrupt.Outcome) {
-			if o.Err != nil {
-				t.Fatalf("Recover after %s: %v", p, o.Err)
-			}
-		},
-		// Moving yards/OLD to yards/NEW is the commit point.
-		Committed: func(p interrupt.Point) bool { return p.Ordinal > 7 },
-		MinPoints: 15,
-		Require: []string{"journal-write", "registration-write", "identity-write", "ssh-include-add", "agent-lock", "profiles-remove", "commit",
-			"markers", "network", "ssh-snippet", "ssh-include", "endpoints", "credentials", "profiles-apply", "removal", "journal-cleanup"},
-	})
 }
 
 func TestRenameRequiresEveryHookBeforeTheJournal(t *testing.T) {

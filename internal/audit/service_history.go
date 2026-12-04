@@ -19,11 +19,13 @@ const (
 // runtime: a release recreation that ran, failed or was declined because of
 // its live work. LiveWork lists the work it interrupted or kept.
 type ServiceEvent struct {
-	SchemaVersion   string            `json:"schema"`
-	EventID         string            `json:"eventId"`
-	OperationID     string            `json:"operationId"`
-	Service         string            `json:"service"`
-	Yard            string            `json:"yard"`
+	SchemaVersion string `json:"schema"`
+	EventID       string `json:"eventId"`
+	OperationID   string `json:"operationId"`
+	Service       string `json:"service"`
+	Yard          string `json:"yard"`
+	// YardID is the service yard's stable ID, when it has one.
+	YardID          string            `json:"yardId,omitempty"`
 	Action          string            `json:"action"`
 	Reason          string            `json:"reason"`
 	Status          string            `json:"status"`
@@ -35,12 +37,15 @@ type ServiceEvent struct {
 }
 
 // ServiceLiveWork is one item of a service's live work. Yard, when set, is the
-// yard the item belongs to; publication shows the item only to that yard.
+// yard the item belongs to, and YardID its stable ID when the owner knows it;
+// publication shows the item only to that yard, by ID when both sides have
+// one and by name otherwise, so a renamed yard keeps its items.
 type ServiceLiveWork struct {
-	Kind  string `json:"kind"`
-	ID    string `json:"id"`
-	State string `json:"state"`
-	Yard  string `json:"yard,omitempty"`
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	State  string `json:"state"`
+	Yard   string `json:"yard,omitempty"`
+	YardID string `json:"yardId,omitempty"`
 }
 
 // ServiceHistory keeps the newest service events under logs/services of the
@@ -93,7 +98,7 @@ func (history ServiceHistory) now() time.Time {
 
 func validServiceEvent(event ServiceEvent) bool {
 	if event.SchemaVersion != ServiceHistorySchema || !safeHistoryID(event.EventID) || !safeHistoryID(event.OperationID) ||
-		!domain.SafeName(event.Service) || !domain.SafeName(event.Yard) || event.At.IsZero() ||
+		!domain.SafeName(event.Service) || !domain.SafeName(event.Yard) || event.YardID != "" && !domain.OwnerYardIDShape(event.YardID) || event.At.IsZero() ||
 		event.Action != "recreate" || event.Reason != "release-update" ||
 		len(event.LiveWork) > ServiceLiveWorkLimit || event.OmittedLiveWork < 0 || event.LiveWork == nil {
 		return false
@@ -119,5 +124,5 @@ func validServiceEvent(event ServiceEvent) bool {
 // reader to one live work item.
 func ValidLiveWork(item ServiceLiveWork) bool {
 	return safeHistoryToken(item.Kind) && safeHistoryToken(item.ID) && safeHistoryToken(item.State) &&
-		(item.Yard == "" || domain.SafeName(item.Yard))
+		(item.Yard == "" || domain.SafeName(item.Yard)) && (item.YardID == "" || domain.OwnerYardIDShape(item.YardID))
 }

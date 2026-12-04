@@ -32,9 +32,6 @@ func (cli *CLI) loadEmptyNamedYard(yard string) (config.Loaded, *initBootstrap, 
 	if err != nil {
 		return config.Loaded{}, nil, err
 	}
-	if err := config.ValidateNewYardName(yard); err != nil {
-		return config.Loaded{}, nil, err
-	}
 	bootstrap := &initBootstrap{targetPath: filepath.Join(configHome, "yards", yard, "config.env")}
 	// Clear the independent selections, including an inherited yard preset.
 	bootstrap.content = []byte("YARD_TEMPLATE=''\nENVIRONMENT_PROFILES=''\nCODING_TOOL_INTEGRATIONS=''\nSSH_PORT=2222\n")

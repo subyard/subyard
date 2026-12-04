@@ -20,7 +20,6 @@ type OwnerYardSource interface {
 
 type OwnerYardRuntime struct {
 	ID                   string
-	FormerNames          []string
 	Role, Service, Pool  string
 	State                string
 	ResolvedYardImage    domain.ResolvedYardImage
@@ -66,7 +65,7 @@ func (builder OwnerInventoryBuilder) Read(ctx context.Context) (domain.OwnerInve
 		if err != nil {
 			return domain.OwnerInventory{}, fmt.Errorf("read state for yard %q: %w", yard.YardName, err)
 		}
-		entry := domain.OwnerYard{ID: runtime.ID, FormerNames: runtime.FormerNames, Role: runtime.Role, Service: runtime.Service, Pool: runtime.Pool,
+		entry := domain.OwnerYard{ID: runtime.ID, Role: runtime.Role, Service: runtime.Service, Pool: runtime.Pool,
 			Name: yard.YardName, Kind: string(yard.YardKind), Instance: yard.YardInstanceName,
 			State: strings.ToUpper(runtime.State), SSHPort: yard.SSHPort, DevUser: yard.DevUser,
 			YardImageRef: yard.YardImageRef, ResolvedYardImage: runtime.ResolvedYardImage,
@@ -90,19 +89,6 @@ func (builder OwnerInventoryBuilder) Read(ctx context.Context) (domain.OwnerInve
 		result.Yards = append(result.Yards, entry)
 	}
 	sort.Slice(result.Yards, func(i, j int) bool { return result.Yards[i].Name < result.Yards[j].Name })
-	// A yard ID shared by copied yards proves no continuity: those yards are
-	// served without an ID, the others keep theirs, and yard check reports it.
-	shared := map[string]int{}
-	for _, yard := range result.Yards {
-		if yard.ID != "" {
-			shared[yard.ID]++
-		}
-	}
-	for index, yard := range result.Yards {
-		if shared[yard.ID] > 1 {
-			result.Yards[index].ID, result.Yards[index].FormerNames = "", nil
-		}
-	}
 	if err := result.Validate(); err != nil {
 		return domain.OwnerInventory{}, err
 	}

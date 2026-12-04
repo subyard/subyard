@@ -497,18 +497,6 @@ func (cli *CLI) run(ctx context.Context) int {
 		cli.errorf("%v", err)
 		return 2
 	}
-	if config.LooksLikeYardID(yard) {
-		// A yard ID selects the yard that currently carries it, across renames.
-		values := cli.configSourceEnvironment()
-		home, err := config.ResolveConfigHome(values["SUBYARD_OPERATOR_HOME"], values)
-		if err == nil {
-			yard, err = config.ResolveYardSelector(home, yard)
-		}
-		if err != nil {
-			cli.errorf("%v", err)
-			return 2
-		}
-	}
 	if len(remaining) == 0 {
 		cli.usage()
 		return 0
@@ -576,10 +564,6 @@ func (cli *CLI) run(ctx context.Context) int {
 			cli.errorf("hard cleanup is pending; finish selected-yard recovery before changing shared owner configuration or runtime")
 			return 1
 		}
-	}
-	// Migration dispatches early, before owner inventory recovery runs.
-	if code, refused := cli.refusePendingYardRenameAdoption(ctx, firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard")), definition.Handler, commandArguments, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
-		return code
 	}
 	if code, refused := cli.refusePendingYardRename(definition.Handler, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
 		return code
