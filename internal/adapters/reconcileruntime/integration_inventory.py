@@ -378,11 +378,14 @@ def main():
     kept = {name for name, entry in previous.items() if entry.get('id') in unread and name not in wanted}
     intent = kept | {name for name, entry in previous.items()
                      if retain and name not in wanted and entry.get('uncommitted') is True}
-    # A path the installed view requests again while an unread integration
-    # owns it would be rewritten before init retires that record.
-    conflicts = [OwnershipConflict('owned artifact drift', entry.get('path', ''))
-                 for name, entry in previous.items()
-                 if entry.get('id') in unread and name in wanted]
+    # A destination the installed view requests at, above or below a path an
+    # unread integration owns, of any kind, would be written before init
+    # retires that record.
+    def overlaps(left, right):
+        return left == right or left.startswith(right + '/') or right.startswith(left + '/')
+    conflicts = [OwnershipConflict('owned artifact drift', entry['path'])
+                 for entry in records if entry.get('id') in unread and entry.get('path')
+                 and any(e.get('path') and overlaps(entry['path'], e['path']) for e in desired)]
     # The separate persist transfer owns directory data. A projected path is the
     # exact link that transfer publishes before inventory apply; a deferred path
     # is pending configuration reported by that transfer, not an artifact conflict.

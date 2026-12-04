@@ -324,34 +324,58 @@ func TestInstalledViewKeepsUnreadIntegrationRecordsForInit(t *testing.T) {
 	// The newer release moved a known owner's path to the unread integration;
 	// the repair would rewrite it before init retires the record.
 	t.Run("path-collision-refuses", func(t *testing.T) {
-		var shared string
-		var before []byte
-		_, repair, installed, _ := setup(t, func(home string, installed []integrationArtifact) []integrationArtifact {
-			entries := slices.Clone(installed)
-			for index, entry := range entries {
-				if entry.Kind == "file" && shared == "" {
-					shared = entry.Path
-					entries[index] = futureFile(entry.Path)
-				}
+		known := func(kind, path string) integrationArtifact {
+			payload := []byte("{\"older\": true}\n")
+			entry := integrationArtifact{ID: "known", Kind: kind, Path: path, Mode: 0644,
+				Digest: fmt.Sprintf("%x", sha256.Sum256(payload)), Content: base64.StdEncoding.EncodeToString(payload)}
+			if kind == "structured" {
+				entry.Format, entry.Content, entry.Mode = "json", "", 0
 			}
-			return entries
-		})
-		before = mustReadIntegrationFile(t, shared)
-		if _, err := repair.IntegrationPlan(ctx); err == nil {
-			t.Fatal("collision with an unread record was not refused")
+			return entry
 		}
-		// The fixture transport does not classify guest exits; the same view
-		// without the unread record observes cleanly.
-		known := repair
-		known.UnreadInstalled = nil
-		if _, err := known.IntegrationPlan(ctx); err != nil {
-			t.Fatalf("refusal is not the collision: %v", err)
-		}
-		if _, err := repair.integrationInventory(ctx, "apply", installed, ""); err == nil {
-			t.Fatal("apply rewrote a path an unread record owns")
-		}
-		if !bytes.Equal(before, mustReadIntegrationFile(t, shared)) {
-			t.Fatal("refused repair changed the unread integration's file")
+		// The unread record's path, the path the older release requests, and
+		// whether the retained file is absent.
+		for _, test := range []struct {
+			name, retained, requested, kind string
+			absent                          bool
+		}{
+			{"same-kind", "/settings.json", "/settings.json", "file", false},
+			{"cross-kind", "/settings.json", "/settings.json", "structured", false},
+			{"ancestor", "/tool/prefs", "/tool", "file", true},
+			{"descendant", "/tool", "/tool/prefs", "file", false},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				var home string
+				_, repair, installed, executor := setup(t, func(fixtureHome string, installed []integrationArtifact) []integrationArtifact {
+					home = fixtureHome
+					if err := os.MkdirAll(filepath.Dir(home+test.retained), 0700); err != nil {
+						t.Fatal(err)
+					}
+					return append(slices.Clone(installed), futureFile(home+test.retained))
+				})
+				if test.absent {
+					if err := os.RemoveAll(filepath.Dir(home + test.retained)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				state := func() string {
+					inventory := mustReadIntegrationFile(t, executor.state+"/inventory.json")
+					files := ""
+					for _, path := range []string{home + test.retained, home + test.requested} {
+						data, err := os.ReadFile(path)
+						files += fmt.Sprintf("%s:%q:%v;", path, data, errors.Is(err, os.ErrNotExist))
+					}
+					return string(inventory) + files
+				}
+				before := state()
+				requested := append(slices.Clone(installed), known(test.kind, home+test.requested))
+				if _, err := repair.integrationInventory(ctx, "apply", requested, ""); err == nil {
+					t.Fatal("repair applied a path that overlaps an unread record")
+				}
+				if state() != before {
+					t.Fatal("refused repair changed the inventory or the overlapping paths")
+				}
+			})
 		}
 	})
 
