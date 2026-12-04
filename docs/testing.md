@@ -835,9 +835,9 @@ check matrix and supersede, so a changed upstream build fails within one slot on
 passed before. Such a pool-only run does not count as coverage. Each check job's summary names the exact Incus packages on the runner and in the
 test yard, also kept in `incus-builds.log` once the pool is installed.
 
-On `master`, a new main run replaces an earlier run for the same image and, when it proceeds to
-testing, stops its Intel retries. Main runs and retries on `master` show the image in their titles.
-Other branches retain branch-wide replacement. A red check is a finding to fix early. Periodic E2E
+On every branch, a new main run replaces an earlier run for the same branch and image and, when it
+proceeds to testing, stops that run's Intel retries. Main runs and retries show the image in their
+titles. A red check is a finding to fix early. Periodic E2E
 is separate from [release acceptance](reference/release-publication.md#one-release-candidate).
 
 `dev/ci/plan-periodic-checks.py` takes the checks from their existing owners: the release collector's
@@ -900,10 +900,9 @@ Only the `reschedule` job may
 start runs, and the `supersede` job cancels replaced ones; neither checks out code.
 
 Each matrix entry carries the tier its catalog declares; periodic-only checks declare their own.
-A `vm` or `system-container` check leases from the candidate pool on its runner. A `runner`
-check skips the pool: `dev/ci/runner-lease.sh` grants the ubuntu-24.04 hosted job itself as the
-single guest, so it reports `image=ubuntu-24.04` whatever the run's lease image is, and nothing
-nests, so a nested check declared `runner` is not retried on Intel. `periodic:container-pool`
+A `vm` or `system-container` check leases from the candidate pool on its runner. Periodic schedules
+`runner` checks only in the `ubuntu-24.04` plan. `dev/ci/runner-lease.sh` grants the hosted job
+itself as the single guest. These jobs skip the pool and Intel retry scheduling. `periodic:container-pool`
 proves a system-container lease on the candidate pool (acquire, SSH, release, empty slot project)
 as its own job, so a container defect does not skip the VM checks behind the `pool` gate.
 
@@ -914,7 +913,7 @@ restores its marked override before teardown. It runs in the ordinary `checks` m
 creates a container, without booting a further VM. See the [focused probe recipe](test-vms.md#test-lanes-and-gates).
 
 The periodic-only `periodic:config-sync` check runs by default and can be selected with `checks`.
-It leases a standard pair for installed configuration sync over SSH/Git, using the ordinary candidate
+It leases a system-container pair for installed configuration sync over SSH/Git, using the ordinary candidate
 bundle. Its controller budget is 45 minutes plus 10 minutes for TERM cleanup; a hosted run took
 17 minutes. It is outside the release catalog and release acceptance; changes listed in
 [coverage ownership](#coverage-ownership) require this lane.
@@ -922,7 +921,8 @@ bundle. Its controller budget is 45 minutes plus 10 minutes for TERM cleanup; a 
 The optional `periodic:nm-guard/fresh` and `periodic:nm-guard/upgrade` checks use the selected
 lease image and run by default. They are outside release acceptance.
 
-A manual dispatch can name the check ids to run in `checks`. A check the planner marks `manual`, such
+A manual dispatch can name the check ids to run in `checks`. The planner refuses the dispatch if
+any requested check is unavailable for its image. A check the planner marks `manual`, such
 as `p0:init-settings`, runs only when named there. The separate Stale runs workflow cancels
 runs of any workflow whose latest attempt has been queued or in progress for over a day, because such
 a run holds its concurrency group.

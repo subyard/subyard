@@ -23,6 +23,30 @@ fi
 # Execute the owning setup with native effects replaced at their boundary.
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/subyard-hermes-bootstrap.XXXXXX")"
 trap 'find "$fixture" -depth -delete' EXIT
+# An image publish failure must still run cleanup with the fixture paths set.
+(
+  real_root="$ROOT"
+  ROOT="$fixture/seed-cleanup"
+  mkdir -p "$ROOT/tests/helpers"
+  cat > "$ROOT/tests/helpers/incus-seed-remote.bash" <<'SEED'
+e2e_seed_open() { : > "$STATE/listener-open"; return 23; }
+e2e_seed_close() { [ -f "$STATE/listener-open" ] && : > "$STATE/listener-closed"; }
+SEED
+  STATE="$ROOT/state"
+  token=fixture TAILSCALE_IP='' SUBYARD_E2E_TYPE=system-container
+  unset SUBYARD_CONFIG_HOME STORAGE_PATH
+  # shellcheck source=config/profiles/hermes/tests/e2e/failure-capture.sh
+  . "$real_root/config/profiles/hermes/tests/e2e/failure-capture.sh"
+  hermes_capture_failure() { :; }
+  cleanup_fixture_pool() { [ "$STORAGE_PATH" = "$STATE/storage" ]; }
+  die() { exit 23; }
+  setup="$(sed -n '/^YARD="hermes-e2e-\$token"/,/^export YARD_RUNTIME_ROOT/p' "$E2E")"
+  rc=0
+  set +e
+  (set -e; trap hermes_cleanup EXIT; eval "$setup") || rc=$?
+  set -e
+  [ "$rc" = 23 ] && [ -f "$STATE/listener-closed" ] || fail 'early seed failure did not run cleanup'
+)
 bootstrap="$(sed -n '/^# Keep the synthetic owner endpoint stable/,/^printf .*provisioning only/p' "$E2E")"
 fault="$(sed -n '/^cat >.*faultbin\/timeout/,/^rm -f -- .*faultbin\/timeout/p' "$E2E")"
 [ -n "$bootstrap" ] && [ -n "$fault" ] || fail 'missing fixture setup or fault operation'

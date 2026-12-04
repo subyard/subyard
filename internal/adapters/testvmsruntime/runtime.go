@@ -412,14 +412,20 @@ func (runtime *Runtime) provisionPair(ctx context.Context) (err error) {
 			}()
 		}
 	}
+	consoles := make(map[string]func() string)
 	for index := 1; index <= cfg.guestCount(); index++ {
-		if err = runtime.startVM(ctx, cfg.vm(index)); err != nil {
+		vm := cfg.vm(index)
+		consoles[vm], err = runtime.launchSlotVM(ctx, vm)
+		if consoles[vm] != nil {
+			defer consoles[vm]()
+		}
+		if err != nil {
 			return err
 		}
 	}
 	for index := 1; index <= cfg.guestCount(); index++ {
 		vm := cfg.vm(index)
-		if err = runtime.waitAgent(ctx, vm); err != nil {
+		if err = runtime.waitAgent(ctx, vm, consoles[vm]); err != nil {
 			return err
 		}
 		if err = runtime.ensureGuestTools(ctx, vm); err != nil {
@@ -447,6 +453,14 @@ func (runtime *Runtime) provisionPair(ctx context.Context) (err error) {
 	fmt.Fprintln(runtime.Stdout,
 		"  [ ok ] all VMs are ready for lease context and bounded agent access")
 	return nil
+}
+
+func (runtime *Runtime) launchSlotVM(ctx context.Context, vm string) (func() string, error) {
+	var stopConsole func() string
+	if !runtime.Config.systemContainer() && runtime.Config.guestCount() > 1 {
+		stopConsole = runtime.watchBootConsole(ctx, vm)
+	}
+	return stopConsole, runtime.startVM(ctx, vm)
 }
 
 func (runtime *Runtime) ensureProject(ctx context.Context) error {

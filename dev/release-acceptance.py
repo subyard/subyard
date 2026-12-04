@@ -370,7 +370,7 @@ def profile_inventory(root):
                 or (not lanes and ("lanes" in document or not document.keys() & {"preflight", "tier", "needs"}))):
                 raise ValueError("invalid profile acceptance lanes")
             resolve_tier(document)
-            result[name].update({key: document[key] for key in ("tier", "needs") if key in document})
+            result[name].update({key: document[key] for key in ("tier", "needs", "tier_reason") if key in document})
             if "preflight" in document:
                 command = document["preflight"]
                 if (not isinstance(command, list) or not command

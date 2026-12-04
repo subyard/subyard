@@ -37,7 +37,7 @@ func TestWaitAgentRequiresCompletedCloudInit(t *testing.T) {
 				return nil, nil, nil
 			}}
 			rt := &Runtime{Config: fixtureConfig(t), Runner: runner, Stdout: io.Discard, Now: time.Now}
-			err := rt.waitAgent(context.Background(), "e2e-vm-1")
+			err := rt.waitAgent(context.Background(), "e2e-vm-1", nil)
 			if (err == nil) != tc.ready {
 				t.Fatalf("readiness error = %v, want ready=%v", err, tc.ready)
 			}

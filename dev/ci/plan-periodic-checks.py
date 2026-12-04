@@ -85,7 +85,7 @@ def published_upgrade(version, agents):
             "--vm", "1", "--", "bash", "dev/e2e/published-upgrade.sh", version, agents]
 
 
-def plan(root=ROOT, image=IMAGES[0]):
+def plan(root=ROOT, image=IMAGES[0], checks=""):
     module = collector()
     inventory = module.profile_inventory(root)
     declarations = module.check_declarations(root, inventory)
@@ -156,8 +156,15 @@ def plan(root=ROOT, image=IMAGES[0]):
         tier = module.resolve_tier(declarations.get(check["id"], check))
         check["tier"] = tier
         check["command"] = ["--image", image, *check["command"]]
-    if image != RUNNER_IMAGE:
-        include = [check for check in include if check["tier"] != "runner"]
+    available = {check["id"]: check for check in include
+                 if check["tier"] != "runner" or image == RUNNER_IMAGE}
+    requested = set(checks.split())
+    if unavailable := requested - available.keys():
+        known = {check["id"] for check in include}
+        reasons = [f"{name} runs on {RUNNER_IMAGE}" if name in known else f"unknown check {name}"
+                   for name in sorted(unavailable)]
+        raise SystemExit(f"Periodic checks unavailable for {image}: " + "; ".join(reasons))
+    include = [check for name, check in available.items() if not requested or name in requested]
     nested = [check for check in include if check["id"] in NESTED and check["tier"] == "vm"]
     return {"checks": {"include": [c for c in include if c not in nested]},
             "nested": {"include": nested}}
@@ -166,5 +173,7 @@ def plan(root=ROOT, image=IMAGES[0]):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", choices=IMAGES, default=IMAGES[0])
-    json.dump(plan(image=parser.parse_args().image), sys.stdout, separators=(",", ":"))
+    parser.add_argument("--checks", default="", help="space-separated check IDs")
+    args = parser.parse_args()
+    json.dump(plan(image=args.image, checks=args.checks), sys.stdout, separators=(",", ":"))
     print()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,7 +83,7 @@ func TestWaitAgentStopsOnHeldStoppedState(t *testing.T) {
 					return nil
 				}}
 			started := now
-			err := rt.waitAgent(context.Background(), "e2e-vm-1")
+			err := rt.waitAgent(context.Background(), "e2e-vm-1", nil)
 			if tc.ready {
 				if err != nil {
 					t.Fatalf("reboot was treated as a stop: %v", err)
@@ -123,5 +124,85 @@ func TestWaitAgentStopsOnHeldStoppedState(t *testing.T) {
 				t.Fatalf("wait ended before the agent budget: %+v after %s", failure, now.Sub(started))
 			}
 		})
+	}
+}
+
+func TestPairPreservesSecondVMBootConsoleWhileFirstVMPrepares(t *testing.T) {
+	cfg := fixtureConfig(t)
+	cfg.BootTimeout = time.Minute
+	vm1, vm2 := cfg.vm(1), cfg.vm(2)
+	var secondRunning, firstPreparing atomic.Bool
+	ringRead := make(chan struct{})
+	now := time.Unix(1_700_000_000, 0)
+	runner := &fakeRunner{contextHandler: func(ctx context.Context, _ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
+		switch args[0] {
+		case "list":
+			state := "STOPPED"
+			if args[1] == vm1 || secondRunning.Load() {
+				state = "RUNNING"
+			}
+			return []byte(args[1] + "," + state), nil, nil
+		case "query":
+			if strings.Contains(args[1], "/logs/qemu.log") {
+				return []byte("second QEMU exit"), nil, nil
+			}
+			return []byte(`{"type":"virtual-machine","config":{"user.subyard.managed":"` + managedMarker +
+				`"},"devices":{"` + cloudInitDevice + `":{"type":"disk","source":"cloud-init:config"}},` +
+				`"expanded_devices":{"` + cloudInitDevice + `":{"type":"disk","source":"cloud-init:config"}}}`), nil, nil
+		case "start":
+			secondRunning.Store(true)
+			return nil, nil, nil
+		case "console":
+			if args[1] == vm2 && firstPreparing.Load() && secondRunning.CompareAndSwap(true, false) {
+				close(ringRead)
+				return []byte("second console token=private"), nil, nil
+			}
+			return nil, nil, errors.New("console ring unavailable")
+		case "exec":
+			if args[1] == vm2 {
+				return nil, nil, errors.New("agent unavailable")
+			}
+			if strings.Contains(strings.Join(args, " "), "cloud-init status") {
+				firstPreparing.Store(true)
+				select {
+				case <-ringRead:
+					return []byte(`{"status":"done"}`), nil, nil
+				case <-ctx.Done():
+					return nil, nil, ctx.Err()
+				}
+			}
+			return nil, nil, nil
+		default:
+			return nil, nil, errors.New("unexpected pair fixture command")
+		}
+	}}
+	rt := &Runtime{Config: cfg, Runner: runner, Stdout: io.Discard,
+		Now:   func() time.Time { return now },
+		Sleep: func(_ context.Context, duration time.Duration) error { now = now.Add(duration); return nil }}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	first, err := rt.launchSlotVM(ctx, vm1)
+	if first != nil {
+		defer first()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := rt.launchSlotVM(ctx, vm2)
+	if second != nil {
+		defer second()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.waitAgent(ctx, vm1, first); err != nil {
+		t.Fatalf("first VM could not prepare while the second VM console was open: %v", err)
+	}
+	err = rt.waitAgent(ctx, vm2, second)
+	var failure *readinessFailure
+	if !errors.As(err, &failure) || !failure.stoppedDuringBoot() ||
+		failure.bootDiagnostics["boot_console_log"] != "second console token=[redacted]" ||
+		failure.bootDiagnostics["boot_qemu_log"] != "second QEMU exit" {
+		t.Fatalf("second VM stop lost its boot diagnostics: %v", err)
 	}
 }
