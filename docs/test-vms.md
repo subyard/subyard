@@ -195,7 +195,7 @@ from `reboot-verify` and is also included in the full P0 matrix.
 
 The focused temporary-storage fixture uses one standard disposable VM and creates
 its container and 1 GiB nested VM sequentially. It needs nested KVM, passwordless
-root helpers in that allocation, and at least 10 GiB free on `/var/tmp`. Run its
+root helpers in that allocation, and at least 6 GiB free on `/var/tmp`. Run its
 owning local checks from the coverage table before acquiring a slot:
 
 ```sh

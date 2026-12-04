@@ -349,6 +349,8 @@ token_sites = {
     "periodic-e2e.yml": {
         ("changes", "Compare with the last finished run", "GH_TOKEN: ${{ github.token }}"),
         ("supersede", "Replace earlier runs on this branch", "GH_TOKEN: ${{ github.token }}"),
+        # Reads sibling jobs before the source is checked out on this runner.
+        ("nested", "Leave the check to an earlier copy on Intel", "GH_TOKEN: ${{ github.token }}"),
         ("reschedule", "Retry nested VM checks that landed on an excluded CPU", "GH_TOKEN: ${{ github.token }}"),
     },
 }
@@ -455,10 +457,16 @@ lease_image = "inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubu
 assert f"LEASE_IMAGE: ${{{{ {lease_image} }}}}" in workflow
 run_name = workflow.split("run-name:", 1)[1].split("\n\n", 1)[0]
 concurrency = workflow.split("\nconcurrency:", 1)[1].split("\nenv:", 1)[0]
+# Every run names its image, pushes too; the image does not depend on the branch.
 assert f"format(' ({{0}})',\n  {lease_image})" in run_name and "github.ref" not in run_name
-assert f"|| format(':image:{{0}}',\n    {lease_image})" in concurrency
 assert "'refs/heads/master'" not in concurrency
-assert "inputs.origin && format('-retry-{0}', inputs.origin)" in workflow
+# On every branch a full run replaces only the earlier full run for the same image; a run of
+# selected checks has a group of its own, and retries keep their own group per origin.
+assert ("  group: >-\n    periodic-e2e-${{ github.ref }}${{ inputs.origin && format('-retry-{0}', inputs.origin)\n"
+        "    || inputs.checks && format(':selected:{0}', github.run_id)\n"
+        f"    || format(':image:{{0}}',\n    {lease_image}) }}}}\n") in concurrency
+# A dispatch of selected checks says so in its title; supersede tells its retries apart by it.
+assert "  || (inputs.checks && format('{0}, selected checks', github.workflow)) || github.workflow }}" in run_name
 assert "cancel-in-progress: ${{ !inputs.origin }}" in workflow
 assert '--image "$LEASE_IMAGE"\n          bash dev/e2e/p0-acceptance.sh --lane boundary --slot 1' in workflow
 assert '-f attempt="$attempt" -f image="$LEASE_IMAGE"' in workflow
@@ -533,32 +541,70 @@ assert exercise_step("changes", ubuntu, [], {}, list_exit=93) == (93, "", [])
 # A covered schedule still builds the candidate and leases through pool, but plans no checks.
 assert "if:" not in periodic_jobs["candidate"].split("    steps:", 1)[0], "candidate must run on covered commits"
 assert "needs.changes" not in periodic_jobs["pool"], "pool must run on covered commits"
-assert "needs.changes.outputs.matrix == 'true'" in periodic_jobs["supersede"], "a pool-only run must not supersede"
+assert ("    if: ${{ needs.changes.outputs.matrix == 'true' && (inputs.origin || !inputs.checks) }}\n"
+        in periodic_jobs["supersede"]), "pool-only runs and runs of selected checks must not supersede"
 
 retry_title = "Nested VM checks on Intel, attempt 1, for run 10"
+def full_run(run_id, image, event="schedule", status="completed"):
+    return run_metadata(run_id, event, f"Periodic E2E ({image})", status)
 debian_retry = run_metadata(30, "workflow_dispatch", f"{retry_title} ({debian})", "in_progress")
 ubuntu_retry = run_metadata(40, "workflow_dispatch", f"{retry_title} ({ubuntu})", "in_progress")
 legacy_retry = run_metadata(25, "workflow_dispatch", retry_title, "in_progress")
 retries = [ubuntu_retry, debian_retry, legacy_retry]
-assert exercise_step("supersede", ubuntu, retries, {}) == (0, "", ["cancel 40"])
-assert exercise_step("supersede", debian, retries, {}) == (0, "", ["cancel 30"])
-assert exercise_step("supersede", ubuntu, retries, {}, ref="ci-probe/test") == (0, "", ["cancel 40"])
+assert exercise_step("supersede", ubuntu, [*retries, full_run(10, ubuntu)], {}) == (0, "", ["cancel 40"])
+assert exercise_step("supersede", debian, [*retries, full_run(10, debian)], {}) == (0, "", ["cancel 30"])
+# Branches supersede per image too: a run for one image leaves retries for another running.
+for image, cancelled_retry in ((debian, "cancel 30"), (ubuntu, "cancel 40")):
+    assert exercise_step("supersede", image, [*retries, full_run(10, image, "workflow_dispatch")], {},
+                         event="workflow_dispatch", ref="feature") == (0, "", [cancelled_retry])
+assert exercise_step("supersede", debian, [*retries, run_metadata(10, "push", "Probe")], {}, event="push",
+                     ref="ci-probe/test") == (0, "", ["cancel 30"])
+assert exercise_step("supersede", ubuntu, [*retries, full_run(10, ubuntu)], {}, ref="ci-probe/test") == (
+    0, "", ["cancel 40"])
 assert exercise_step("supersede", debian, [legacy_retry], {}, ref="ci-probe/test") == (0, "", [])
+# Retries of selected checks, and retries whose origin is no longer listed, keep running.
+selected_main = run_metadata(12, "workflow_dispatch", f"Periodic E2E, selected checks ({debian})")
+selected_retry = run_metadata(32, "workflow_dispatch", f"{retry_title.replace('run 10', 'run 12')} ({debian})",
+                              "in_progress")
+orphan_retry = run_metadata(33, "workflow_dispatch", f"{retry_title.replace('run 10', 'run 4')} ({debian})",
+                            "in_progress")
+assert exercise_step("supersede", debian, [orphan_retry, selected_retry, debian_retry, selected_main,
+                                           full_run(10, debian)], {}) == (0, "", ["cancel 30"])
+branch_debian = run_metadata(60, "workflow_dispatch", f"Periodic E2E ({debian})", "in_progress")
+branch_push = run_metadata(61, "push", "Probe a runner change", "in_progress")
 assert exercise_step("supersede", debian, [ubuntu_run], {}, origin="10") == (0, "", [])
 supersede_ok = job_result("supersede", "success")
-assert exercise_step("supersede", ubuntu, [ubuntu_run, debian_run], {"20": supersede_ok}, origin="5") == (
-    0, "", ["view 20", "cancel 50"])
-assert exercise_step("supersede", ubuntu, [debian_run], {"10": supersede_ok}, origin="5", ref="ci-probe/test") == (0, "", [])
-assert exercise_step("supersede", ubuntu, [ubuntu_run], {"20": job_result("supersede", "skipped")}, origin="5") == (
-    0, "", ["view 20"])
-assert exercise_step("supersede", ubuntu, [manual], {"8": supersede_ok}, origin="5") == (
+assert exercise_step("supersede", ubuntu, [ubuntu_run, debian_run, full_run(5, ubuntu)], {"20": supersede_ok},
+                     origin="5") == (0, "", ["view 20", "cancel 50"])
+assert exercise_step("supersede", ubuntu, [debian_run, full_run(5, ubuntu)], {"10": supersede_ok}, origin="5",
+                     ref="ci-probe/test") == (0, "", [])
+assert exercise_step("supersede", ubuntu, [ubuntu_run, full_run(5, ubuntu)], {"20": job_result("supersede", "skipped")},
+                     origin="5") == (0, "", ["view 20"])
+assert exercise_step("supersede", ubuntu, [manual, full_run(5, ubuntu)], {"8": supersede_ok}, origin="5") == (
     0, "", ["view 8", "cancel 50"])
+# A retry on a branch stops only for a newer main run of its own image; pushes are Debian runs.
+for ref in ("feature", "ci-probe/test"):
+    assert exercise_step("supersede", ubuntu, [branch_push, branch_debian, full_run(5, ubuntu, "workflow_dispatch")],
+                         {}, event="workflow_dispatch", ref=ref, origin="5") == (0, "", [])
+assert exercise_step("supersede", debian, [branch_debian, full_run(5, debian, "workflow_dispatch")],
+                     {"60": supersede_ok}, event="workflow_dispatch", ref="feature", origin="5") == (
+    0, "", ["view 60", "cancel 50"])
+assert exercise_step("supersede", debian, [branch_push, run_metadata(5, "push", "Probe")], {"61": supersede_ok},
+                     event="workflow_dispatch", ref="ci-probe/test", origin="5") == (0, "", ["view 61", "cancel 50"])
+# A retry of selected checks, or of a run no longer listed, is never replaced; a newer run of
+# selected checks replaces no retry.
+newer_selected = run_metadata(70, "workflow_dispatch", f"Periodic E2E, selected checks ({debian})", "in_progress")
+for origin in ("12", "4"):
+    assert exercise_step("supersede", debian, [branch_debian, selected_main], {"60": supersede_ok},
+                         event="workflow_dispatch", ref="feature", origin=origin) == (0, "", [])
+assert exercise_step("supersede", debian, [newer_selected, full_run(5, debian, "workflow_dispatch")],
+                     {"70": supersede_ok}, event="workflow_dispatch", ref="feature", origin="5") == (0, "", [])
 
 # While its replacement was queued, a retry of run 10 could have started with a later run ID.
 late_retry = run_metadata(50, "workflow_dispatch", f"{retry_title} ({debian})", "in_progress")
 new_chain = run_metadata(55, "workflow_dispatch", f"{retry_title.replace('run 10', 'run 21')} ({debian})", "in_progress")
-assert exercise_step("supersede", debian, [new_chain, late_retry, ubuntu_retry], {}, run_id=20) == (
-    0, "", ["cancel 50"])
+assert exercise_step("supersede", debian, [new_chain, late_retry, ubuntu_retry, full_run(21, debian, status="in_progress"),
+                                           full_run(10, debian)], {}, run_id=20) == (0, "", ["cancel 50"])
 
 # The old concurrency group is still active. Only the scheduled origin proves the image.
 legacy_main = run_metadata(10, "schedule", "Periodic E2E", "in_progress")
@@ -567,7 +613,7 @@ manual_retry = run_metadata(26, "workflow_dispatch", retry_title.replace("run 10
 legacy_runs = [manual_retry, legacy_retry, legacy_manual, legacy_main]
 assert exercise_step("supersede", debian, legacy_runs, {}, run_id=20) == (0, "", ["cancel 10", "cancel 25"])
 assert exercise_step("supersede", ubuntu, legacy_runs, {}, run_id=20) == (0, "", [])
-print("ok: periodic schedule tracks commit coverage and supersedes retries per lease image")
+print("ok: periodic schedule tracks commit coverage and supersedes full-run retries per lease image")
 
 # A nested check runs only on Intel models other than the Xeon Platinum 8573C. Reschedule retries
 # each check whose copies all skipped it, found by the CPU step's exact name.
@@ -607,11 +653,66 @@ assert ran == "run=false\n" and len(warnings) == 1, warnings
 assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs are too slow on AMD::")
 assert summary.startswith("### p0-release-smoke\nNot run on this AMD EPYC 7763 64-Core Processor runner.")
 
+# A later Intel copy leaves the check to an earlier copy that already checked out the source.
+copy_step = next(step for step in nested_steps if step.startswith("name: Leave the check to an earlier copy"))
+assert nested_steps.index(copy_step) == nested_steps.index(cpu_step) + 1
+assert "\n        id: copy\n        if: steps.cpu.outputs.run == 'true'\n" in copy_step
+gated = nested_steps[nested_steps.index(copy_step) + 1:]
+assert gated[0].startswith("name: Check out the source\n") and len(gated) == 6
+assert all("steps.copy.outputs.run == 'true'" in step and "steps.cpu.outputs" not in step for step in gated)
+assert "    permissions:\n      contents: read\n      actions: read\n" in periodic_jobs["nested"]
+copy_script = dedent(copy_step.split("        run: |\n", 1)[1])
+fake_jobs = r"""
+gh() {
+  [ "$1 $2" = "api --paginate" ] && [ "$4" = "repos/owner/repo/actions/runs/10/attempts/2/jobs?per_page=100" ] || return 92
+  printf '%s\n' "$JOBS"
+}
+"""
+
+def copy_job(name, check, checkout=None):
+    # A copy that skipped the check also skipped checkout; one that failed checkout skipped the check.
+    checkout = checkout or ({"status": "completed", "conclusion": "success"} if check["status"] != "queued" else check)
+    return {"name": name, "steps": [{"name": cpu_name, "status": "completed", "conclusion": "success"},
+                                     {"name": "Check out the source", **checkout},
+                                     {"name": "Run the check", **check}]}
+
+started = {"status": "in_progress", "conclusion": None}
+skipped = {"status": "completed", "conclusion": "skipped"}
+queued = {"status": "queued", "conclusion": None}
+failed = {"status": "completed", "conclusion": "failure"}
+
+def exercise_copy(copy, jobs, check="p0:release"):
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        output, summary = Path(directory) / "output", Path(directory) / "summary"
+        output.touch()
+        summary.touch()
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", fake_jobs + copy_script], cwd=root,
+                                capture_output=True, text=True,
+                                env=dict(os.environ, JOBS=json.dumps([{"jobs": jobs}]), GH_REPO="owner/repo",
+                                         RUN_ID="10", RUN_ATTEMPT="2", CHECK_ID=check, COPY=copy,
+                                         GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary)))
+        assert result.returncode == 0, result.stderr
+        return output.read_text(), summary.read_text()
+
+others = [copy_job("p0:release #1", skipped, skipped), copy_job("p0:release-smoke #1", started),
+          copy_job("p0:release #3", started), copy_job("p0:release #2", queued), copy_job("changes", started),
+          # Failed checkout on Intel: this copy never started the check.
+          copy_job("p0:release #1", skipped, failed),
+          # Still preparing on Intel: the check has not started yet.
+          copy_job("p0:release #2", queued, started)]
+# A main run has no copies, and the first copy never waits for another.
+assert exercise_copy("", [copy_job("p0:release #1", started)]) == ("run=true\n", "")
+assert exercise_copy("1", [copy_job("p0:release #2", started)]) == ("run=true\n", "")
+# Earlier copies on AMD, other checks, later copies and queued steps do not count.
+assert exercise_copy("2", others) == ("run=true\n", "")
+for check in (started, failed):
+    ran, summary = exercise_copy("3", [*others, copy_job("p0:release #2", check)])
+    assert ran == "run=false\n" and summary == "### p0:release\nNot run on this copy: p0:release #2 runs this check on Intel.\n"
 reschedule_script = dedent(periodic_jobs["reschedule"].split("        run: |\n", 1)[1])
 fake_actions = r"""
 gh() {
   case "$1" in
-    api) printf '%s\n' "$JOBS" ;;
+    api) [ -n "${API_EXIT:-}" ] && return "$API_EXIT"; printf '%s\n' "$JOBS" ;;
     workflow) printf '%s\n' "$*" >> "$TRACE" ;;
     *) return 92 ;;
   esac
@@ -622,13 +723,13 @@ def nested_job(name, ran):
     return {"name": name, "steps": [{"name": cpu_name, "conclusion": "success"},
                                      {"name": "Run the check", "conclusion": "success" if ran else "skipped"}]}
 
-def exercise_reschedule(jobs):
+def exercise_reschedule(jobs, api_exit="", shell=("bash", "-euo", "pipefail", "-c")):
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         trace, summary = Path(directory) / "trace", Path(directory) / "summary"
         trace.touch()
         summary.touch()
-        result = subprocess.run(["bash", "-euo", "pipefail", "-c", fake_actions + reschedule_script], cwd=root,
-                                env=dict(os.environ, JOBS=json.dumps([{"jobs": jobs}]), TRACE=str(trace),
+        result = subprocess.run([*shell, fake_actions + reschedule_script], cwd=root,
+                                env=dict(os.environ, JOBS=json.dumps([{"jobs": jobs}]), TRACE=str(trace), API_EXIT=api_exit,
                                          GH_REPO="owner/repo", RUN_ID="10", RUN_ATTEMPT="1", REF="master",
                                          ORIGIN="10", ATTEMPT="0", NESTED_ATTEMPTS="30", LEASE_IMAGE=debian,
                                          GITHUB_STEP_SUMMARY=str(summary)))
@@ -640,6 +741,14 @@ code, dispatched, _ = exercise_reschedule([nested_job("p0-release-smoke #1", Fal
 assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0-release-smoke -f origin=10 -f attempt=1 -f image={debian}"])
 code, dispatched, summary = exercise_reschedule([nested_job("p0:release #1", True)])
 assert (code, dispatched) == (0, []) and summary == "Every nested VM check ran on a supported Intel runner.\n"
+# A failed jobs read fails the step without dispatching, also under GitHub's default shell, which
+# has no pipefail. The step itself selects bash, which adds pipefail.
+assert "        shell: bash\n" in periodic_jobs["reschedule"].split("        run: |\n", 1)[0]
+for shell in (("bash", "-e", "-c"), ("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c")):
+    code, dispatched, summary = exercise_reschedule([nested_job("p0:release #1", False)], api_exit="7", shell=shell)
+    assert code != 0 and dispatched == [] and summary == "", (shell, code, dispatched, summary)
+code, dispatched, _ = exercise_reschedule([nested_job("p0:release #1", False)], shell=("bash", "-e", "-c"))
+assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0:release -f origin=10 -f attempt=1 -f image={debian}"])
 print("ok: nested VM checks skip AMD and the Xeon Platinum 8573C and reschedule on other runners")
 
 # Release VM: the same CPU gate, and a reschedule that keeps the request, commit and candidate inputs,
@@ -696,13 +805,19 @@ assert release_reschedule([release_copy("vm:p0-full #3", True)])[0] == "[]"
 print("ok: release nested checks run on Intel copies and reschedule only at the candidate commit")
 
 ubuntu_plan = p.plan(root, ubuntu)
+# A check is manual on an image outside its default images, and on every image when it is manual
+# where it runs by default.
+def for_image(entry, image):
+    intrinsic = entry.get("manual") and ubuntu in p.default_images(entry["id"])
+    manual = intrinsic or image not in p.default_images(entry["id"])
+    return ({key: value for key, value in entry.items() if key != "manual"}
+            | {"command": ["--image", image, *entry["command"][2:]]} | ({"manual": True} if manual else {}))
 maintenance = "vm:p0-yard-maintenance"
 for image in images:
     selected = json.loads(subprocess.check_output(planner + ["--image", image], cwd=root, text=True))
     assert {kind: {"include": [entry for entry in group["include"] if entry["id"] != maintenance]}
             for kind, group in selected.items()} == {
-        kind: {"include": [entry | {"command": ["--image", image, *entry["command"][2:]]}
-                           for entry in group["include"]
+        kind: {"include": [for_image(entry, image) for entry in group["include"]
                            if entry["id"] != maintenance and (entry["tier"] != "runner" or image == ubuntu)]}
         for kind, group in ubuntu_plan.items()
     }
@@ -848,28 +963,38 @@ assert apparmor == [{"id": apparmor_id, "tier": "vm", "needs": ["apparmor", "idm
     "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"]}]
 assert apparmor[0] in plan["checks"]["include"]  # Containers need no Intel-only nested VM job.
 assert apparmor_id not in commands  # Periodic-only; no new release acceptance gate.
-optional_leases = {}
-for name, duration, guest_env in (
+# Periodic-only physical checks on one leased guest. A failure of any of them fails the run.
+idmap = {"tier": "vm", "needs": ["idmap-shift"], "tier_reason": a.TIER_REASONS["needs-idmap-shift"]}
+guest_vms = {}
+for name, duration, guest_env, placement in (
     ("cleanup-acceptance", "60m", ["env",
-        "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh"]),
-    ("sudo-terminal-ownership", "45m", []),
-    ("zabbly-download-smoke", "15m", []),
+        "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh"], idmap),
+    ("disk-tmp-acceptance", "60m", [], {"tier": "vm", "needs": ["kvm", "reboot"]}),
+    ("sudo-terminal-ownership", "45m", [], idmap),
+    ("zabbly-download-smoke", "15m", [], {"tier": "system-container"}),
 ):
     check_id = "periodic:" + name
-    expected_tier = "system-container" if name == "zabbly-download-smoke" else "vm"
-    optional_leases[check_id] = {"id": check_id, "tier": expected_tier, "optional": True, "command": [
+    guest_vms[check_id] = {"id": check_id, **placement, "command": [
         "timeout", "--signal=TERM", "--kill-after=600s", duration,
         "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
         "--purpose", name, "--", *guest_env, "bash", f"dev/e2e/{name}.sh",
     ]}
-    if expected_tier == "vm":
-        optional_leases[check_id].update(needs=["idmap-shift"], tier_reason=a.TIER_REASONS["needs-idmap-shift"])
     assert [entry for group in plan.values() for entry in group["include"]
-            if entry["id"] == check_id] == [optional_leases[check_id]]
-    assert optional_leases[check_id] in plan["checks"]["include"]
+            if entry["id"] == check_id] == [guest_vms[check_id]]
+    # The /tmp policy check boots a VM inside the leased VM, so it runs only on Intel.
+    group = "nested" if name == "disk-tmp-acceptance" else "checks"
+    assert guest_vms[check_id] in plan[group]["include"]
+# Controller-side checks that own their lease and reboot it.
+controllers = {}
+for name, duration, needs in (("yard-network-policy", "90m", ["host-network", "reboot"]),
+                              ("proxy-address-boot", "60m", ["reboot"])):
+    check_id = "periodic:" + name
+    controllers[check_id] = {"id": check_id, "tier": "vm", "needs": needs, "command": [
+        "timeout", "--signal=TERM", "--kill-after=600s", duration, "bash", f"dev/e2e/{name}.sh", "--slot", "1"]}
+    assert plan["checks"]["include"].count(controllers[check_id]) == 1
+assert not (set(guest_vms) | set(controllers)) & set(commands)
 nm_checks = [entry for entry in plan["checks"]["include"] if entry["id"].startswith("periodic:nm-guard/")]
-assert nm_checks == [{"id": f"periodic:nm-guard/{lane}", "tier": "vm", "optional": True,
-                      "needs": ["host-network", "reboot"],
+assert nm_checks == [{"id": f"periodic:nm-guard/{lane}", "tier": "vm", "needs": ["host-network", "reboot"],
                       "command": ["timeout", "--signal=TERM", "--kill-after=600s", "90m",
                                   "bash", "dev/e2e/nm-admin-uplink.sh", "--slot", "1",
                                   "--lane", lane]}
@@ -887,23 +1012,29 @@ assert container_pool["id"] not in commands
 assert plan["checks"]["include"].count(incus_group) == 1
 assert incus_group["id"] not in commands
 # Adding periodic-only checks must preserve every existing matrix entry.
-p.PERIODIC_ONLY = []
-added_ids = {config_sync["id"], apparmor_id, container_pool["id"], incus_group["id"], *optional_leases,
+periodic_only_checks, p.PERIODIC_ONLY = p.PERIODIC_ONLY, []
+added_ids = {config_sync["id"], apparmor_id, container_pool["id"], incus_group["id"], *guest_vms, *controllers,
              *(entry["id"] for entry in nm_checks)}
+nested_ids = p.NESTED
+p.NESTED = nested_ids - added_ids
 assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in added_ids]}
         for kind, group in default_plan.items()} == p.plan(root)
+p.NESTED, p.PERIODIC_ONLY = nested_ids, periodic_only_checks
 # Execute the workflow's actual default/dispatch filtering, without running any VM commands.
 plan = default_plan
 selection = workflow.split('        id: plan\n', 1)[1].split('        run: |\n', 1)[1]
 selection = selection.split('          if [ -n "$RETRY" ]; then', 1)[0]
-assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:init-settings")["manual"]
+# Init settings run by default; the dependencies lane runs only when named.
+assert "manual" not in next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:init-settings")
 assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:dependencies") == {
     "id": "p0:dependencies", "manual": True, "tier": "system-container",
     "command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "dependencies", "--slot", "1"],
 }
-for only in ("", " ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0p0:init-settings\u202f", "p0:dependencies",
-             config_sync["id"], container_pool["id"], incus_group["id"],
-             *optional_leases, *(entry["id"] for entry in nm_checks)):
+assert {entry["id"] for group in plan.values() for entry in group["include"] if entry.get("manual")} == {
+    "p0:dependencies", incus_group["id"]}
+for only in ("", " ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0p0:init-settings\u202f", "p0:init-settings",
+             "p0:dependencies", config_sync["id"], container_pool["id"], incus_group["id"],
+             *guest_vms, *controllers, *(entry["id"] for entry in nm_checks)):
     selected = json.loads(subprocess.check_output(
         ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
         env=dict(os.environ, ONLY=only, LEASE_IMAGE=debian, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null")))
@@ -938,6 +1069,29 @@ selected = json.loads(subprocess.check_output(
     ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
     env=dict(os.environ, ONLY="", LEASE_IMAGE=debian, MATRIX="false", GITHUB_STEP_SUMMARY="/dev/null")))
 assert selected == {kind: {"include": []} for kind in plan}, selected
+# Image-independent checks run by default only on some images; other images run them when named.
+first_only = {"vm:published-upgrade/anchor", "periodic:zabbly-download-smoke",
+              *(entry["id"] for group in plan.values() for entry in group["include"] if entry["id"].startswith("published:"))}
+assert len(first_only) == 5
+# Profile service lanes skip the newest image; test-VM pool and nested profile lanes keep it.
+lts_only = {entry["id"] for entry in plan["checks"]["include"]
+            if entry["id"].startswith("profile:") and not entry["id"].startswith("profile:test-vms")}
+# Runner-tier lanes such as profile:android/full exist only in the ubuntu-24.04 plan.
+assert {"profile:orca/bootstrap", "profile:hermes", "profile:openclaw"} <= lts_only and len(lts_only) >= 15
+assert {entry["id"] for entry in plan["nested"]["include"] if entry["id"].startswith("profile:")}.isdisjoint(lts_only)
+always_manual = {"p0:dependencies", incus_group["id"]}
+for other, expected in ((images[1], first_only), (images[2], first_only | lts_only)):
+    other_plan = json.loads(subprocess.check_output(planner + ["--image", other], cwd=root, text=True))
+    assert {entry["id"] for group in other_plan.values() for entry in group["include"]
+            if entry.get("manual")} == expected | always_manual
+    expected |= always_manual
+    for only in ("", "published:0.29.0 periodic:zabbly-download-smoke profile:hermes"):
+        selected = json.loads(subprocess.check_output(
+            ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
+            env=dict(os.environ, ONLY=only, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null", LEASE_IMAGE=other)))
+        ids = {entry["id"] for group in selected.values() for entry in group["include"]}
+        assert ids == (set(only.split()) if only else
+                       {entry["id"] for group in other_plan.values() for entry in group["include"]} - expected)
 print("ok: periodic config sync runs by default and by dispatch, outside release acceptance")
 # Periodic-only profile lanes are planned for Periodic E2E but are never release checks.
 periodic_only = {"profile:" + name + "/" + lane["id"] for name, entry in a.profile_inventory(root).items()
@@ -953,9 +1107,8 @@ baselines = [(fields[0], fields[3]) for line in (root / "dev/e2e/published-upgra
 assert {name for name in entries if name.startswith("published:")} == {
     "published:" + version for version, role in baselines
     if "vm:published-upgrade/" + (role if role in ("anchor", "hop") else version) not in commands}
-# Only the explicitly optional physical diagnostics remain nonblocking.
-optional = {entry["id"] for group in plan.values() for entry in group["include"] if entry.get("optional")}
-assert optional == {*optional_leases, *(entry["id"] for entry in nm_checks)}
+# No planned check is nonblocking; a check declared optional would still not fail the run.
+assert not [entry for group in plan.values() for entry in group["include"] if entry.get("optional")]
 assert not {"vm:p0-source-upgrade", *("vm:published-upgrade/" + v for v in ("0.11.0", "0.17.3", "0.27.0"))} & set(commands)
 assert "p0:source-upgrade" not in entries
 assert all(tuple(map(int, version.split("."))) >= (0, 28, 0) for version, _ in baselines)
@@ -970,7 +1123,9 @@ declared = a.check_declarations(root, a.profile_inventory(root))
 assert declared["profile:openclaw"]["tier_reason"] == "needs-idmap-shift"
 openclaw = next(item for item in ubuntu_plan["checks"]["include"] if item["id"] == "profile:openclaw")
 assert openclaw["tier_reason"] == a.TIER_REASONS["needs-idmap-shift"]
-with patch.object(p, "PERIODIC_ONLY", [{"id": "periodic:bad-reason", "tier_reason": "unknown", "command": []}]):
+# Keep the real periodic-only checks: a nested one must stay planned.
+with patch.object(p, "PERIODIC_ONLY", [*p.PERIODIC_ONLY,
+                                       {"id": "periodic:bad-reason", "tier_reason": "unknown", "command": []}]):
     try:
         p.plan(root, ubuntu)
     except ValueError as error:

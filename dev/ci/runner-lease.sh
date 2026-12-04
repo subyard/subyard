@@ -67,6 +67,18 @@ acquire_lease() {
   GUEST_IDENTITY="$LOCAL_TEMP/lease_id_ed25519"
   ssh-keygen -q -t ed25519 -N '' -C subyard-runner-lease -f "$GUEST_IDENTITY"
   sudo -n install -m 0600 "$GUEST_IDENTITY.pub" /run/subyard-e2e-runner/used/authorized_keys
+  # PAM gives each session the runner's /etc/environment, whose XDG base directories name the
+  # runner account's home. Drop them so the guest resolves its own; keep logind's session values.
+  sudo -n install -m 0555 /dev/stdin /run/subyard-e2e-runner/used/session <<'SESSION'
+#!/bin/sh
+for name in $(env | sed -n 's/^\(XDG_[A-Za-z0-9_]*\)=.*/\1/p'); do
+  case "$name" in XDG_RUNTIME_DIR|XDG_SESSION_*) ;; *) unset "$name" ;; esac
+done
+command="${SSH_ORIGINAL_COMMAND:-}"
+unset SSH_ORIGINAL_COMMAND
+[ -n "$command" ] || exec "${SHELL:-/bin/sh}" -l
+exec "${SHELL:-/bin/sh}" -c "$command"
+SESSION
   sudo -n install -m 0600 /dev/stdin /run/subyard-e2e-runner/used/sshd_config <<'CONFIG'
 ListenAddress 127.0.0.1
 Port 22222
@@ -78,6 +90,7 @@ PermitRootLogin prohibit-password
 AuthenticationMethods publickey
 DisableForwarding yes
 UsePAM yes
+ForceCommand /run/subyard-e2e-runner/used/session
 CONFIG
   sudo -n systemd-run --quiet --unit="subyard-runner-lease-$LEASE_RUN" --property=Type=exec \
     /usr/sbin/sshd -D -e -f /run/subyard-e2e-runner/used/sshd_config
@@ -91,6 +104,7 @@ CONFIG
   # callers will use before issuing a grant.
   facts="$(E2E_GUEST_TIMEOUT=30 guest 1 sh -ec '
     test -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}${ACTIONS_RUNTIME_TOKEN:-}${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}${SSH_AUTH_SOCK:-}"
+    test -z "$(env | grep "^XDG_" | grep -Ev "^XDG_(RUNTIME_DIR|SESSION_[A-Za-z0-9_]*)=")"
     . /etc/os-release
     printf "image=%s-%s arch=%s" "$ID" "$VERSION_ID" "$(dpkg --print-architecture)"' </dev/null)" ||
     die 'hosted runner SSH identity probe failed'
@@ -114,7 +128,7 @@ facade_request() {
     sudo -n systemctl stop "$unit" || rc=1
   fi
   if [ "$rc" = 0 ]; then
-    sudo -n rm -f /run/subyard-e2e-runner/used/authorized_keys /run/subyard-e2e-runner/used/sshd_config /run/subyard-e2e-runner/used/sshd.pid || rc=1
+    sudo -n rm -f /run/subyard-e2e-runner/used/authorized_keys /run/subyard-e2e-runner/used/sshd_config /run/subyard-e2e-runner/used/session /run/subyard-e2e-runner/used/sshd.pid || rc=1
     if [ -e /run/subyard-e2e-lease.json ]; then
       jq -e --arg run "$LEASE_RUN" --arg slot "$LEASE_SLOT" '.run == $run and .slot == $slot' \
         /run/subyard-e2e-lease.json >/dev/null && sudo -n rm /run/subyard-e2e-lease.json || rc=1

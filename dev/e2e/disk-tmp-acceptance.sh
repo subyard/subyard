@@ -113,7 +113,12 @@ for command in go incus jq sudo sg python3; do command -v "$command" >/dev/null 
 sudo -n true || die 'disposable VM requires passwordless root helpers'
 test -c /dev/kvm || die 'nested VM acceptance requires /dev/kvm'
 free_bytes=$(df -B1 --output=avail /var/tmp | tail -n 1)
-[ "$free_bytes" -ge $((10 * 1024 * 1024 * 1024)) ] || die 'need 10 GiB free for sequential container/VM fixtures'
+printf 'evidence: var_tmp_free_bytes=%s\n' "$free_bytes"
+# Hosted runs on Debian 13 and Ubuntu 24.04 lowered free space on this filesystem from 16 to at
+# most 13 GiB over the container and VM fixtures. 6 GiB keeps twice that and fits the 12 GiB VM
+# disk that small hosted runners lease.
+[ "$free_bytes" -ge $((6 * 1024 * 1024 * 1024)) ] \
+  || die "need 6 GiB free on /var/tmp for sequential container/VM fixtures; $((free_bytes / 1024 / 1024)) MiB free"
 
 # Reuse the owning platform reconciler and image preflight; no second installer recipe.
 bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$(date +%s)"
