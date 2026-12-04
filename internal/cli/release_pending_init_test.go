@@ -308,7 +308,17 @@ func TestPendingInitReadsInstalledIntegrationsOfNewerReleases(t *testing.T) {
 			t.Fatalf("installed-view runtime would retire the unread integration: %v", ok)
 		}
 	}
+	// The repair rewrites kept records in sorted order; the listing does not
+	// depend on the order the inventory reports them in.
 	executor.settings = maps.Clone(settings)
+	for _, selected := range [][]string{{"codex", "znew", "anew"}, {"codex", "anew", "znew"}} {
+		executor.selected = selected
+		fixture.cli.options.Executor = executor
+		plan, err := fixture.cli.inspectPendingInit(context.Background(), fixture.cli.env["SUBYARD_CONFIG_HOME"])
+		if listing := strings.Join(plan.lines(), "\n"); err != nil || !strings.Contains(listing, "CODING_TOOL_INTEGRATIONS  codex anew znew -> codex") {
+			t.Fatalf("unread order %v: %s %v", selected, listing, err)
+		}
+	}
 	executor.settings["AGENT_custom_COMMAND"] = "custom"
 	executor.selected = []string{"codex", "custom"}
 	fixture.cli.options.Executor = executor

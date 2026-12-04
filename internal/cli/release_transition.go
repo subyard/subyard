@@ -1488,6 +1488,7 @@ func (cli *CLI) appliedIntegrationTargetBaseline(ctx context.Context, target con
 	recorded := applied.Selected
 	applied.Selected, applied.Settings = target.Loaded.Catalog.ReadableAppliedIntegrations(target.Loaded.Environment, applied.Selected, applied.Settings)
 	unread := slices.DeleteFunc(slices.Clone(recorded), func(id string) bool { return slices.Contains(applied.Selected, id) })
+	slices.Sort(unread) // The inventory's order changes when the repair keeps their records.
 	baseline := applied.Settings != nil
 	target.installed = &installedConfigurationEvidence{applied: applied, known: map[string]bool{}}
 	for name := range applied.Identity {

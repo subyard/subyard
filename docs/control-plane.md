@@ -828,7 +828,10 @@ records it introduced stay marked uncommitted until a successful init commits th
 readiness and repair own only the committed installed scope: they neither report uncommitted
 records outside that scope as drift nor retire or drop them, so the release stays ready and the
 next successful init commits or retires them. Committed records that leave the installed scope
-are still retired, even when a failed apply left intent labels on them.
+are still retired, even when a failed apply left intent labels on them, except the records of an
+installed integration this release cannot read: the repair keeps them without reading their paths
+and leaves deselected persist transfers to init, refuses when the installed view requests a path
+such a record owns, and the next successful init retires them.
 Retirement of deselected owned file, link and structured assets follows the hook boundary: the
 inventory commit removes the files and links, and structured owned fields are released only after
 the hooks succeed. A failed init that deselects an installed integration therefore leaves those

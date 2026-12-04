@@ -350,8 +350,19 @@ func (runtime Runtime) runPersist(ctx context.Context, mode string, mappings []P
 	return nil, runtime.persistRefusal(result.Stderr, mappings)
 }
 
-func (runtime Runtime) observePersist(ctx context.Context, entries []integrationArtifact) (persistObservation, error) {
+// transferMappings are the mappings a persist transfer may act on. While the
+// installed view keeps an unread integration's records, a deselected path may
+// be that integration's, so its finish and retirement are left to yard init.
+func (runtime Runtime) transferMappings(entries []integrationArtifact) ([]PersistMapping, error) {
 	mappings, err := runtime.persistMappings(entries)
+	if runtime.appliedIntegrationInspection && len(runtime.UnreadInstalled) != 0 {
+		mappings = slices.DeleteFunc(mappings, func(mapping PersistMapping) bool { return !mapping.Selected })
+	}
+	return mappings, err
+}
+
+func (runtime Runtime) observePersist(ctx context.Context, entries []integrationArtifact) (persistObservation, error) {
+	mappings, err := runtime.transferMappings(entries)
 	if err != nil || len(mappings) == 0 {
 		return persistObservation{}, err
 	}
@@ -379,7 +390,7 @@ func (runtime Runtime) applyPersist(ctx context.Context, entries []integrationAr
 	if !approved.changed() {
 		return nil
 	}
-	mappings, err := runtime.persistMappings(entries)
+	mappings, err := runtime.transferMappings(entries)
 	if err != nil {
 		return err
 	}

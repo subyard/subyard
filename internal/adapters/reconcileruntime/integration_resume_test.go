@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -252,57 +253,151 @@ func TestIntegrationInterruptedInstalledApplyFinishesInventoryTail(t *testing.T)
 // release installed before a rollback, is not repaired away by the installed
 // view: its records and files stay for the pending yard init to retire.
 func TestInstalledViewKeepsUnreadIntegrationRecordsForInit(t *testing.T) {
-	executor := newInterruptedInventoryExecutor(t)
-	root := testkit.TempDir(t)
-	if err := os.Mkdir(filepath.Join(root, "config"), 0700); err != nil {
-		t.Fatal(err)
+	setup := func(t *testing.T, newer func(home string, installed []integrationArtifact) []integrationArtifact) (Runtime, Runtime, []integrationArtifact, *interruptedInventoryExecutor) {
+		t.Helper()
+		executor := newInterruptedInventoryExecutor(t)
+		root := testkit.TempDir(t)
+		if err := os.Mkdir(filepath.Join(root, "config"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(root, "config/projects-changed.sh"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+		runtime := Runtime{RepositoryRoot: root, Executor: executor, Integrations: []profile.IntegrationDefinition{},
+			Incus: &testkit.Incus{Reconcile: ports.ReconcileState{InstanceFound: true, Instance: ports.InstanceInfo{Status: "Running"}}},
+			Yard:  domain.Context{DevUser: "dev", DevUID: os.Getuid()}}
+		installed, err := runtime.integrationArtifactsPhase("apply")
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries := newer(executor.home, installed)
+		for _, mode := range []string{"apply", "commit"} {
+			if _, err := runtime.integrationInventory(context.Background(), mode, entries, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		repair := runtime.WithInstalledConfiguration()
+		repair.UnreadInstalled = []string{"futuretool"}
+		return runtime, repair, installed, executor
 	}
-	testkit.WriteFile(t, filepath.Join(root, "config/projects-changed.sh"), []byte("#!/bin/sh\nexit 0\n"), 0755)
-	runtime := Runtime{RepositoryRoot: root, Executor: executor, Integrations: []profile.IntegrationDefinition{},
-		Incus: &testkit.Incus{Reconcile: ports.ReconcileState{InstanceFound: true, Instance: ports.InstanceInfo{Status: "Running"}}},
-		Yard:  domain.Context{DevUser: "dev", DevUID: os.Getuid()}}
+	futureFile := func(path string) integrationArtifact {
+		payload := []byte("newer release config\n")
+		return integrationArtifact{ID: "futuretool", Kind: "file", Path: path, Mode: 0644,
+			Digest: fmt.Sprintf("%x", sha256.Sum256(payload)), Content: base64.StdEncoding.EncodeToString(payload)}
+	}
 	ctx := context.Background()
-	installed, err := runtime.integrationArtifactsPhase("apply")
-	if err != nil {
-		t.Fatal(err)
-	}
-	inventory := func(runtime Runtime, mode string, entries []integrationArtifact) {
+	inventory := func(t *testing.T, runtime Runtime, mode string, entries []integrationArtifact) {
 		t.Helper()
 		if _, err := runtime.integrationInventory(ctx, mode, entries, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	payload := []byte("newer release config\n")
-	future := executor.home + "/future-config"
-	newer := append(append([]integrationArtifact{}, installed...), integrationArtifact{
-		ID: "futuretool", Kind: "file", Path: future, Mode: 0644,
-		Digest: fmt.Sprintf("%x", sha256.Sum256(payload)), Content: base64.StdEncoding.EncodeToString(payload)})
-	inventory(runtime, "apply", newer)
-	inventory(runtime, "commit", newer)
 
-	repair := runtime.WithInstalledConfiguration()
-	repair.UnreadInstalled = []string{"futuretool"}
-	plan, err := repair.IntegrationPlan(ctx)
-	if err != nil || plan.Changed {
-		t.Fatalf("installed view would retire the unread integration: %#v %v", plan, err)
-	}
-	inventory(repair, "apply", installed)
-	inventory(repair, "commit", installed)
-	if _, err := os.Stat(future); err != nil {
-		t.Fatalf("installed-view repair removed the unread integration's file: %v", err)
-	}
-	if !strings.Contains(string(mustReadIntegrationFile(t, executor.state+"/inventory.json")), "futuretool") {
-		t.Fatal("installed-view repair forgot the unread integration's records")
-	}
+	t.Run("kept-until-init", func(t *testing.T) {
+		var future string
+		runtime, repair, installed, executor := setup(t, func(home string, installed []integrationArtifact) []integrationArtifact {
+			future = home + "/future-config"
+			return append(slices.Clone(installed), futureFile(future))
+		})
+		plan, err := repair.IntegrationPlan(ctx)
+		if err != nil || plan.Changed {
+			t.Fatalf("installed view would retire the unread integration: %#v %v", plan, err)
+		}
+		inventory(t, repair, "apply", installed)
+		inventory(t, repair, "commit", installed)
+		if _, err := os.Stat(future); err != nil {
+			t.Fatalf("installed-view repair removed the unread integration's file: %v", err)
+		}
+		if !strings.Contains(string(mustReadIntegrationFile(t, executor.state+"/inventory.json")), "futuretool") {
+			t.Fatal("installed-view repair forgot the unread integration's records")
+		}
+		// Ordinary init with a selection without it retires the records.
+		init, err := runtime.IntegrationPlan(ctx)
+		if err != nil || !init.Changed {
+			t.Fatalf("init does not retire the unread integration: %#v %v", init, err)
+		}
+		inventory(t, runtime, "apply", installed)
+		inventory(t, runtime, "commit", installed)
+		if _, err := os.Stat(future); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("init kept the unread integration's file: %v", err)
+		}
+	})
 
-	// Ordinary init with a selection without it retires the records.
-	init, err := runtime.IntegrationPlan(ctx)
-	if err != nil || !init.Changed {
-		t.Fatalf("init does not retire the unread integration: %#v %v", init, err)
-	}
-	inventory(runtime, "apply", installed)
-	inventory(runtime, "commit", installed)
-	if _, err := os.Stat(future); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("init kept the unread integration's file: %v", err)
+	// The newer release moved a known owner's path to the unread integration;
+	// the repair would rewrite it before init retires the record.
+	t.Run("path-collision-refuses", func(t *testing.T) {
+		var shared string
+		var before []byte
+		_, repair, installed, _ := setup(t, func(home string, installed []integrationArtifact) []integrationArtifact {
+			entries := slices.Clone(installed)
+			for index, entry := range entries {
+				if entry.Kind == "file" && shared == "" {
+					shared = entry.Path
+					entries[index] = futureFile(entry.Path)
+				}
+			}
+			return entries
+		})
+		before = mustReadIntegrationFile(t, shared)
+		if _, err := repair.IntegrationPlan(ctx); err == nil {
+			t.Fatal("collision with an unread record was not refused")
+		}
+		// The fixture transport does not classify guest exits; the same view
+		// without the unread record observes cleanly.
+		known := repair
+		known.UnreadInstalled = nil
+		if _, err := known.IntegrationPlan(ctx); err != nil {
+			t.Fatalf("refusal is not the collision: %v", err)
+		}
+		if _, err := repair.integrationInventory(ctx, "apply", installed, ""); err == nil {
+			t.Fatal("apply rewrote a path an unread record owns")
+		}
+		if !bytes.Equal(before, mustReadIntegrationFile(t, shared)) {
+			t.Fatal("refused repair changed the unread integration's file")
+		}
+	})
+
+	// A kept record's path is init's to validate: an unreadable path does not
+	// block the unrelated repair.
+	t.Run("kept-path-not-read", func(t *testing.T) {
+		var directory string
+		_, repair, _, _ := setup(t, func(home string, installed []integrationArtifact) []integrationArtifact {
+			directory = home + "/tool"
+			if err := os.Mkdir(directory, 0700); err != nil {
+				t.Fatal(err)
+			}
+			return append(slices.Clone(installed), futureFile(directory+"/prefs"))
+		})
+		if err := os.RemoveAll(directory); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(testkit.TempDir(t), directory); err != nil {
+			t.Fatal(err)
+		}
+		if plan, err := repair.IntegrationPlan(ctx); err != nil || plan.Changed {
+			t.Fatalf("kept record blocked the repair: %#v %v", plan, err)
+		}
+	})
+}
+
+// While the installed view keeps an unread integration's records, a deselected
+// persist path may be that integration's: its transfer is left to yard init.
+func TestInstalledViewLeavesDeselectedPersistToInit(t *testing.T) {
+	runtime := Runtime{Integrations: []profile.IntegrationDefinition{{Name: "older"}},
+		Environment: []string{"AGENT_older_PERSIST=.sessions:/srv/agents/sessions"}, Yard: domain.Context{DevUser: "dev"}}
+	for _, test := range []struct {
+		runtime Runtime
+		want    int
+	}{
+		{runtime, 1},
+		{runtime.WithInstalledConfiguration(), 1},
+		{func() Runtime {
+			repair := runtime.WithInstalledConfiguration()
+			repair.UnreadInstalled = []string{"futuretool"}
+			return repair
+		}(), 0},
+	} {
+		mappings, err := test.runtime.transferMappings(nil)
+		if err != nil || len(mappings) != test.want {
+			t.Fatalf("unread %v: mappings %#v %v", test.runtime.UnreadInstalled, mappings, err)
+		}
 	}
 }

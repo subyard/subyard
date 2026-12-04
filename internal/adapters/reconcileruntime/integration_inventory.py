@@ -375,9 +375,14 @@ def main():
     # integration this release cannot read: yard init retires them.
     retain = request.get('retain_pending_intent') is True or mode == 'observe-applied'
     unread = set(request.get('retain_ids') or []) if retain else set()
-    intent = {name for name, entry in previous.items()
-              if retain and name not in wanted and (entry.get('uncommitted') is True or entry.get('id') in unread)}
-    conflicts = []
+    kept = {name for name, entry in previous.items() if entry.get('id') in unread and name not in wanted}
+    intent = kept | {name for name, entry in previous.items()
+                     if retain and name not in wanted and entry.get('uncommitted') is True}
+    # A path the installed view requests again while an unread integration
+    # owns it would be rewritten before init retires that record.
+    conflicts = [OwnershipConflict('owned artifact drift', entry.get('path', ''))
+                 for name, entry in previous.items()
+                 if entry.get('id') in unread and name in wanted]
     # The separate persist transfer owns directory data. A projected path is the
     # exact link that transfer publishes before inventory apply; a deferred path
     # is pending configuration reported by that transfer, not an artifact conflict.
@@ -414,7 +419,8 @@ def main():
     retired = []
     adopted = []
     for name, entry in previous.items():
-        if entry.get('path') in deferred:
+        # Kept records are init's to validate and retire; their paths are not read.
+        if entry.get('path') in deferred or name in kept:
             continue
         try:
             current, current_metadata = observe_entry(entry, name)
