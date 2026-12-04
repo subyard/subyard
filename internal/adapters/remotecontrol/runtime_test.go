@@ -484,8 +484,19 @@ func TestApplyRemoveDeletesOnlyTheSelectedRemote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var closed []string
+	runtime.processCall = func(_ context.Context, _ string, arguments []string, _ []byte) ([]byte, error) {
+		if _, err := os.Lstat(runtime.snippetPath("demo")); err != nil {
+			t.Fatalf("control master closed after its alias was removed: %v", err)
+		}
+		closed = arguments
+		return nil, errors.New("Control socket connect: No such file or directory")
+	}
 	if _, err := runtime.Apply(context.Background(), prepared); err != nil {
-		t.Fatal(err)
+		t.Fatalf("remove without a control master failed: %v", err)
+	}
+	if strings.Join(closed, " ") != "-O exit -o BatchMode=yes yard-demo" {
+		t.Fatalf("alias control master not closed: %q", closed)
 	}
 	for _, path := range []string{envPath, runtime.snippetPath("demo"), runtime.cachePath("demo")} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {

@@ -108,7 +108,8 @@ trap - EXIT
 				t.Fatalf("wrong deletion decision for %s: %s", state, content)
 			}
 			if (state == "active" || state == "paused-active") && !strings.Contains(string(output), "yard instance 'selected'") ||
-				(state == "active" || state == "paused-active") && !strings.Contains(string(output), "'yard -Y fixture ssh-agent lock'") {
+				(state == "active" || state == "paused-active") && !strings.Contains(string(output), "'yard -Y fixture ssh-agent lock'") ||
+				(state == "active" || state == "paused-active") && !strings.Contains(string(output), "idle multiplexed connection of a 'yard remote add' controller closes itself within 60 s") {
 				t.Fatalf("active refusal does not name the cause and repair: %s", output)
 			}
 			if (state == "active" || state == "fence-failed" || state == "pause-failed" || state == "paused-active" || state == "late-failure") && !strings.Contains(string(content), "restore") {
