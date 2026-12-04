@@ -79,7 +79,9 @@ tar -xzf "$tools/release.tar.gz" --strip-components=1 -C "$tools"
 # --- plain laptop: its own account and key, authorized only for the owner login.
 id "$laptop" >/dev/null 2>&1 || sudo -n useradd -m -s /bin/bash "$laptop"
 as_laptop sh -euc 'install -d -m 0700 ~/.ssh; [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
-printf "Host *\n  BatchMode yes\n  StrictHostKeyChecking accept-new\n" > ~/.ssh/config'
+printf "Host *\n  BatchMode yes\n  StrictHostKeyChecking accept-new\n  LogLevel DEBUG1\n" > ~/.ssh/config'
+# Debug output of the owner hop reaches the laptop terminal; it is printed only when the chain fails.
+printf 'Host *\n  LogLevel DEBUG1\n' >> "$HOME/.ssh/config"
 install -d -m 0700 "$HOME/.ssh"
 as_laptop sh -c 'cat ~/.ssh/id_ed25519.pub' >> "$HOME/.ssh/authorized_keys"
 chmod 0600 "$HOME/.ssh/authorized_keys"
@@ -104,7 +106,8 @@ adb_port="${viewer%% *}"; adb_port="${adb_port#*=}"
 
 # --- laptop terminal 1, kept open with a terminal as an operator would.
 as_laptop setsid -w script -qfec "$tunnel" /dev/null > "$work/tunnel.log" 2>&1 < /dev/null &
-tunnel_pid=$!
+# The background job is root's sudo; follow the laptop account's own ssh.
+laptop_running() { pgrep -u "$laptop" -x ssh >/dev/null; }
 for _ in $(seq 100); do ss -H -ltn "sport = :$adb_port" | grep >/dev/null . && break; sleep 0.2; done
 ss -H -ltn "sport = :$adb_port" | grep >/dev/null . || { cat "$work/tunnel.log" >&2; fail 'laptop SSH command did not forward'; }
 # One host:version probe per link, printed when the chain does not answer.
@@ -122,8 +125,9 @@ except Exception as exc:
     print(f'probe {sys.argv[1]}: {exc!r}')
 PY
 chain_diagnostics() {
-  {
-    printf 'android-share diagnostics: laptop command running=%s\n' "$(kill -0 "$tunnel_pid" 2>/dev/null && echo yes || echo no)"
+  (
+    set +e
+    printf 'android-share diagnostics: laptop command running=%s\n' "$(laptop_running && echo yes || echo no)"
     printf -- '--- laptop command output\n'; cat "$work/tunnel.log"
     printf -- '--- owner sockets\n'; ls -la "$HOME/.cache/subyard-emu" "$HOME"/.cache/subyard-emu/* 2>&1
     printf -- '--- owner processes\n'; ps -eo pid,ppid,user,etimes,args | grep -E '[s]sh |[s]h -c umask|[_]share' || true
@@ -133,7 +137,9 @@ chain_diagnostics() {
     yard_root ps -eo pid,ppid,user,etimes,args | grep -E '[s]shd|[_]share' || true
     yard_dev python3 - "$lease.share/adb.sock" < "$work/probe.py" 2>&1
     python3 "$work/probe.py" "$adb_port"
-  } >&2
+    printf -- '--- owner sshd journal\n'; sudo -n journalctl --no-pager -q -t sshd -t sshd-session --since=-10min | tail -60
+    printf -- '--- yard sshd journal\n'; yard_root journalctl --no-pager -q -t sshd -t sshd-session --since=-10min | tail -60
+  ) >&2
 }
 # A different laptop adb would stop the agent's server; the share relay refuses that request.
 # The laptop port listens before the owner hop has bound its sockets: wait for the whole chain first.
@@ -187,8 +193,8 @@ oom_after="$(yard_root sh -c 'cat /sys/fs/cgroup/system.slice/subyard-android-sl
 
 # --- unshare ends the laptop command; the agent's lease keeps working.
 yard_dev android-broker unshare --lease-file "$lease" >/dev/null
-for _ in $(seq 60); do kill -0 "$tunnel_pid" 2>/dev/null || break; sleep 0.5; done
-! kill -0 "$tunnel_pid" 2>/dev/null || fail 'the laptop SSH command outlived the share'
+for _ in $(seq 60); do laptop_running || break; sleep 0.5; done
+! laptop_running || fail 'the laptop SSH command outlived the share'
 ! ss -H -ltn "sport = :$adb_port" | grep >/dev/null . || fail 'the laptop still forwards after unshare'
 [ -z "$(ls -A "$HOME/.cache/subyard-emu" 2>/dev/null)" ] || fail 'the owner kept share sockets after unshare'
 yard_dev test ! -e "$lease.share" || fail 'the yard kept the share directory after unshare'
