@@ -108,9 +108,23 @@ tunnel_pid=$!
 for _ in $(seq 100); do ss -H -ltn "sport = :$adb_port" | grep >/dev/null . && break; sleep 0.2; done
 ss -H -ltn "sport = :$adb_port" | grep >/dev/null . || { cat "$work/tunnel.log" >&2; fail 'laptop SSH command did not forward'; }
 # A different laptop adb would stop the agent's server; the share relay refuses that request.
-python3 - "$adb_port" <<'PY' || fail 'shared ADB relay did not refuse host:kill'
-import socket, sys
-with socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=30) as stream:
+# The laptop port listens before the owner hop has bound its sockets: wait for the whole chain first.
+python3 - "$adb_port" <<'PY' || { cat "$work/tunnel.log" >&2; fail 'shared ADB relay did not refuse host:kill'; }
+import socket, sys, time
+port = int(sys.argv[1])
+deadline = time.monotonic() + 60
+while True:
+    try:
+        with socket.create_connection(('127.0.0.1', port), timeout=10) as stream:
+            stream.sendall(b'000chost:version')
+            if stream.recv(4) == b'OKAY':
+                break
+    except OSError:
+        pass
+    if time.monotonic() > deadline:
+        sys.exit('the shared ADB relay did not answer through the laptop command')
+    time.sleep(0.5)
+with socket.create_connection(('127.0.0.1', port), timeout=30) as stream:
     stream.sendall(b'0009host:kill')
     sys.exit(0 if stream.recv(4) == b'FAIL' else 1)
 PY
