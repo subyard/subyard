@@ -42,6 +42,35 @@ REPLACED = 'replaced'
 # without Authorization, which the receiver rejects.
 CODEX_LINK = Path('/opt/subyard/codex/codex')
 CODEX_HELPER_VERSION = (0, 170, 0)
+# A main process seen by systemd before its exec into setpriv's target: the
+# systemd executor (or its fork) still as root, or setpriv before prctl.
+STARTING_EXECUTABLES = ('systemd-executor', 'systemd', 'setpriv')
+# Resamples of a unit whose main process is starting or exiting; each waits 0.1 s.
+UNIT_SETTLE_SAMPLES = 50
+# Fixed source-owned diagnostic names and installed values that cross the owner transport.
+DIAGNOSTIC_PARAMETER = re.compile('telemetry\\.[A-Za-z0-9_.-]{1,96}')
+DIAGNOSTIC_INSTALLED = re.compile('[a-z][a-z -]{0,39}')
+
+
+class Unconverged(ValueError):
+    """Verification after apply found settings that are neither current nor absent."""
+
+    def __init__(self, diagnostics):
+        super().__init__('telemetry did not converge')
+        self.diagnostics = diagnostics
+
+    def public(self):
+        """Closed parameter names with their installed state, never paths or values."""
+        names = []
+        for item in self.diagnostics[:32] if isinstance(self.diagnostics, list) else []:
+            parameter = item.get('parameter', '') if isinstance(item, dict) else ''
+            installed = item.get('installed', '') if isinstance(item, dict) else ''
+            if not isinstance(parameter, str) or not DIAGNOSTIC_PARAMETER.fullmatch(parameter):
+                parameter = 'telemetry.runtime'
+            if not isinstance(installed, str) or not DIAGNOSTIC_INSTALLED.fullmatch(installed):
+                installed = 'unknown'
+            names.append([parameter, installed])
+        return names or [['telemetry.runtime', 'unknown']]
 
 
 def headers_helper(auth):
@@ -465,6 +494,34 @@ class Runtime:
         except (OSError, ValueError):
             return False
 
+    def process_settling(self, fields):
+        """Whether an active unit's main process has not reached setpriv's target yet or is gone."""
+        try:
+            pid = int(fields.get('MainPID', '0'))
+            if fields.get('ActiveState') != 'active' or pid <= 1:
+                return False
+            return Path(os.readlink(f'/proc/{pid}/exe')).name in STARTING_EXECUTABLES
+        except (FileNotFoundError, ProcessLookupError):
+            # Exited, possibly a zombie whose exe is gone: systemd's next state settles it.
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def unit_states(self):
+        """Unit fields and whether each running main process is unprivileged.
+
+        systemctl start returns once a simple unit forked, before its exec into
+        setpriv's target, and a drain manager may exit between the systemd and
+        /proc reads. Resample those until systemd reports a settled process.
+        """
+        for attempt in range(UNIT_SETTLE_SAMPLES):
+            states = {unit: self.manager(unit) for unit in (COLLECTOR, MANAGER)}
+            privileges = {unit: self.running_no_new_privs(fields) for unit, fields in states.items()}
+            settling = [unit for unit, unprivileged in privileges.items() if not unprivileged and self.process_settling(states[unit])]
+            if not settling or attempt == UNIT_SETTLE_SAMPLES-1:
+                return states, privileges
+            time.sleep(0.1)
+
     def startup(self):
         if not self.selected or not self.owned():
             return {'state': 'drift'}
@@ -531,11 +588,11 @@ class Runtime:
         policy_status = self.policy_status() if self.selected else 'present'
         policy_current = policy_status == 'present'
         ready = ready and not cutover_pending and not (self.data/'auth.token').exists() and inventory_current and all(files[str(path)][1] in (None, mode) for path, mode in self.retained.items())
-        states = {unit: self.manager(unit) for unit in (COLLECTOR, MANAGER)}
+        states, privileges = self.unit_states()
         active = states[COLLECTOR].get('ActiveState') == 'active'
         enabled = states[COLLECTOR].get('UnitFileState') == 'enabled'
         converged = ready and active == self.selected and enabled == self.selected
-        converged = converged and all(self.running_no_new_privs(state) for state in states.values())
+        converged = converged and all(privileges.values())
         if self.selected:
             converged = converged and states[MANAGER].get('ActiveState') == 'active' and states[MANAGER].get('UnitFileState') == 'enabled'
         try:
@@ -580,6 +637,8 @@ class Runtime:
             if self.selected and 'codex' in self.agents and not codex_helper_supported():
                 diagnostics.append({'parameter': 'telemetry.codex-headers-helper', 'installed': 'missing', 'desired': 'present'})
             for unit in (COLLECTOR, MANAGER):
+                if not privileges[unit]:
+                    diagnostics.append({'parameter': 'telemetry.' + unit + '.NoNewPrivs', 'installed': 'unverified', 'desired': 'developer'})
                 expected = self.selected if unit == COLLECTOR else True if self.selected else None
                 if expected is None:
                     continue
@@ -1035,14 +1094,15 @@ class Runtime:
         facts['inventory'] = saved == on_disk
         if saved != on_disk:
             pending.append({'parameter': 'telemetry.rollback.inventory', 'installed': 'changed', 'desired': 'current'})
+        states, privileges = self.unit_states()
         for unit in (COLLECTOR, MANAGER):
-            fields = self.manager(unit)
+            fields = states[unit]
             loaded = (fields.get('LoadState') == 'loaded' and fields.get('NeedDaemonReload') == 'no'
                       and self.loaded_as(unit, fields, self.rollback_starts[unit]))
             facts[unit] = dict(loaded=loaded, **{key: fields.get(key, '') for key in ('LoadState', 'UnitFileState')})
             if not loaded:
                 pending.append({'parameter': 'telemetry.rollback.loaded.'+unit, 'installed': 'changed', 'desired': 'current'})
-            if not self.running_no_new_privs(fields) or unit == COLLECTOR and (
+            if not privileges[unit] or unit == COLLECTOR and (
                     fields.get('ActiveState') == 'active' or fields.get('UnitFileState') == 'enabled'):
                 raise unconverged
         tokens = {}
@@ -1171,7 +1231,7 @@ def main():
             runtime.rollback_apply()
             observation = runtime.rollback_observe()
             if observation['state'] != 'current':
-                raise ValueError('telemetry did not converge')
+                raise Unconverged(observation.get('diagnostics', []))
         print(json.dumps(observation))
         return
     observation = runtime.observe()
@@ -1191,7 +1251,7 @@ def main():
     runtime.apply()
     verified = runtime.observe()
     if verified['state'] not in ('current', 'absent'):
-        raise ValueError('telemetry did not converge')
+        raise Unconverged(verified.get('diagnostics', []))
     if mode == 'refresh':
         print(json.dumps(verified))
 
@@ -1204,7 +1264,7 @@ def failure_diagnostic(error):
         if filename in ('guest.py', 'native.py'):
             location = filename+':'+str(trace.tb_lineno)
         trace = trace.tb_next
-    kind = 'ValueError' if isinstance(error, (native.Refusal, safefs.Unsafe)) else type(error).__name__
+    kind = 'ValueError' if isinstance(error, (native.Refusal, safefs.Unsafe, Unconverged)) else type(error).__name__
     return 'telemetry: local reconciliation failed ('+kind+' at '+location+')'
 
 
@@ -1214,6 +1274,8 @@ if __name__ == '__main__':
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         if isinstance(error, native.Refusal):
             print('telemetry-native-refusal-v2 '+json.dumps(error.reasons), file=sys.stderr)
+        if isinstance(error, Unconverged):
+            print('telemetry-unconverged-v1 '+json.dumps(error.public()), file=sys.stderr)
         if sys.argv[1:2] in (['identity-observe'], ['identity-apply']):
             import authority
             print(authority.refusal('Telemetry', error), file=sys.stderr)

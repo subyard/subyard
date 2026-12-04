@@ -1719,6 +1719,51 @@ print('\\n'.join(key+'='+value for key,value in fields.items()))
                 with self.assertRaisesRegex(ValueError, 'unmanaged collector assets'):
                     source_run.observe()
 
+    def test_unit_states_resample_a_main_process_until_it_settles(self):
+        exited = subprocess.Popen([sys.executable, '-c', 'pass'])
+        exited.wait(timeout=10)
+        samples = {guest.COLLECTOR: [dict(ActiveState='inactive')]*2,
+                   guest.MANAGER: [dict(ActiveState='active', MainPID=str(exited.pid)), dict(ActiveState='inactive')]}
+        runtime = types.SimpleNamespace(uid=os.getuid())
+        runtime.manager = lambda unit: samples[unit].pop(0)
+        runtime.running_no_new_privs = lambda fields: guest.Runtime.running_no_new_privs(runtime, fields)
+        runtime.process_settling = lambda fields: guest.Runtime.process_settling(runtime, fields)
+        with patch.object(guest.time, 'sleep') as sleep:
+            states, privileges = guest.Runtime.unit_states(runtime)
+        # The drain manager exited between the systemd and /proc reads: the next sample is settled.
+        self.assertEqual(states[guest.MANAGER], dict(ActiveState='inactive'))
+        self.assertEqual(privileges, {guest.COLLECTOR: True, guest.MANAGER: True})
+        self.assertEqual(sleep.call_count, 1)
+        # A running process that is past setpriv's exec is judged at once.
+        runtime.uid += 1
+        current = dict(ActiveState='active', MainPID=str(os.getpid()))
+        runtime.manager = lambda _unit: current
+        with patch.object(guest.time, 'sleep') as sleep:
+            _, privileges = guest.Runtime.unit_states(runtime)
+        self.assertEqual(privileges, {guest.COLLECTOR: False, guest.MANAGER: False})
+        sleep.assert_not_called()
+        # A process systemd still runs as its executor never counts as settled.
+        with patch.object(guest.os, 'readlink', return_value='/usr/lib/systemd/systemd-executor'), \
+             patch.object(guest.time, 'sleep') as sleep:
+            _, privileges = guest.Runtime.unit_states(runtime)
+        self.assertEqual(privileges, {guest.COLLECTOR: False, guest.MANAGER: False})
+        self.assertEqual(sleep.call_count, guest.UNIT_SETTLE_SAMPLES-1)
+
+    def test_unconverged_failure_names_only_closed_settings(self):
+        error = guest.Unconverged([
+            {'parameter': 'telemetry.subyard-telemetry-runs.service.NoNewPrivs', 'installed': 'unverified', 'desired': 'developer'},
+            {'parameter': 'telemetry.subyard-telemetry.service.ActiveState', 'installed': 'active', 'desired': 'inactive'},
+            {'parameter': 'telemetry.asset./private/PRIVATE', 'installed': 'PRIVATE_VALUE\n', 'desired': 'current'},
+            'PRIVATE'])
+        self.assertEqual(error.public(), [['telemetry.subyard-telemetry-runs.service.NoNewPrivs', 'unverified'],
+                                          ['telemetry.subyard-telemetry.service.ActiveState', 'active'],
+                                          ['telemetry.runtime', 'unknown'], ['telemetry.runtime', 'unknown']])
+        self.assertEqual(guest.Unconverged([]).public(), [['telemetry.runtime', 'unknown']])
+        try:
+            raise error
+        except ValueError as raised:
+            self.assertEqual(guest.failure_diagnostic(raised).split(' at ')[0], 'telemetry: local reconciliation failed (ValueError')
+
     def test_failure_diagnostic_omits_private_exception_payload(self):
         try:
             raise ValueError('Authorization=Bearer PRIVATE /private/config.json\nPRIVATE_ARGV')

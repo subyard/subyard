@@ -321,7 +321,14 @@ print(json.dumps({'state':'absent','actual':'','desired':''}))
                 ('telemetry-native-refusal-v2 [["check-refusal","PRIVATE_CREDENTIAL"]]', ''),
                 ('telemetry-native-refusal-v2 [["check-errno","PRIVATE_CREDENTIAL",20]]', ''),
                 ('telemetry-native-refusal-v2 [["check-errno","native","PRIVATE_CREDENTIAL"]]', ''),
-                (safe.replace('PermissionError','PRIVATE_CREDENTIAL'), '')]:
+                (safe.replace('PermissionError','PRIVATE_CREDENTIAL'), ''),
+                ('telemetry-unconverged-v1 [["telemetry.subyard-telemetry-runs.service.NoNewPrivs","unverified"],["telemetry.inventory","changed"]]\n'+safe,
+                 'telemetry: unconverged settings: telemetry.subyard-telemetry-runs.service.NoNewPrivs (unverified), telemetry.inventory (changed)\n'
+                 +safe+'\nsubyard-profile-observation-diagnostic-v1 PermissionError native.py:28\n'),
+                ('telemetry-unconverged-v1 [["telemetry.asset./PRIVATE","changed"]]', ''),
+                ('telemetry-unconverged-v1 [["telemetry.inventory","PRIVATE_VALUE"]]', ''),
+                ('telemetry-unconverged-v1 [["telemetry.inventory","changed","PRIVATE"]]', ''),
+                ('telemetry-unconverged-v1 PRIVATE_CREDENTIAL', '')]:
             with self.subTest(message_class=bool(expected)):
                 stderr = io.StringIO()
                 with redirect_stderr(stderr), self.assertRaisesRegex(ValueError,'telemetry owner transport failed'):
