@@ -2384,7 +2384,8 @@ are errors.
 
 `yard init` and the first release activation owner, `yard-ids`, give each local yard registered in
 `yards/<name>/config.env` or `yards/<name>.env`, and the installed default yard, a stable ID in
-`yards/<name>/identity.json`. Remote aliases and yards only in the synced Git source get none.
+`yards/<name>/identity.json`. Remote aliases and yards only in the synced Git source get none; an
+existing yard whose name has the ID form gets none either and appears as a release warning.
 `yard-ids` covers yards that already have an instance or a record; a yard that is only registered
 gets its ID at its first init. It also writes the additive `user.subyard.yard_id` marker on the
 yard's instance and on a project this installation and operator own (`user.subyard.installation`

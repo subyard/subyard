@@ -303,15 +303,25 @@ func TestYardIDsActivationRecordsFlatLayoutYards(t *testing.T) {
 	}
 }
 
-func TestYardIDsActivationRefusesAYardNamedLikeAnID(t *testing.T) {
+func TestYardIDsActivationSkipsAYardNamedLikeAnIDWithAWarning(t *testing.T) {
 	owner, _, home, _ := yardIDsFixture(t, "1")
+	ctx := context.Background()
+	if err := owner.Reconcile(ctx, releasetransition.ReleaseLinks{}); err != nil {
+		t.Fatal(err)
+	}
 	writeConfigCommandFile(t, filepath.Join(home, "yards", yardIDOne, "config.env"), "SSH_PORT=2231\n")
-	_, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
-	if err == nil || !strings.Contains(err.Error(), "form of a stable yard ID") {
-		t.Fatalf("observe = %v", err)
+	observation, err := owner.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	if err != nil || !observation.Converged || len(observation.Warnings) != 1 || !strings.Contains(observation.Warnings[0], "form of a stable yard ID") {
+		t.Fatalf("observation = %+v, %v", observation, err)
+	}
+	if err := owner.Reconcile(ctx, releasetransition.ReleaseLinks{}); err != nil {
+		t.Fatal(err)
 	}
 	if _, statErr := os.Lstat(config.YardIdentityPath(home, yardIDOne)); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("UUID-named yard got an identity: %v", statErr)
+	}
+	if loaded, err := owner.cli.loadNativeTargetContext(yardIDOne, home, nil, ""); err != nil || localYardID(loaded.Context) != "" {
+		t.Fatalf("UUID-named yard = %v", err)
 	}
 }
 
