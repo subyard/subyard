@@ -198,6 +198,11 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
     available = {check["id"]: check for check in include
                  if check["tier"] != "runner" or image == RUNNER_IMAGE}
     requested = set((checks or "").split())
+    # The run title, concurrency group and supersede job treat any non-empty checks input as a
+    # run of selected checks, and workflow expressions cannot trim it; such a run must name checks.
+    if checks and not requested:
+        raise SystemExit("Periodic checks: the checks input names no check IDs; "
+                         "leave it empty to run the default checks")
     if unavailable := requested - available.keys():
         known = {check["id"] for check in include}
         reasons = [f"{name} runs on {RUNNER_IMAGE}" if name in known else f"unknown check {name}"

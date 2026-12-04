@@ -1032,7 +1032,21 @@ assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:d
 }
 assert {entry["id"] for group in plan.values() for entry in group["include"] if entry.get("manual")} == {
     "p0:dependencies", incus_group["id"]}
-for only in ("", " ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0p0:init-settings\u202f", "p0:init-settings",
+# A checks input that names no IDs is refused: the title, concurrency group and supersede job
+# already treat any non-empty input as a run of selected checks.
+for blank in (" ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0\u202f "):
+    refused = subprocess.run(["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
+                             capture_output=True, env=dict(os.environ, ONLY=blank, LEASE_IMAGE=debian, MATRIX="true",
+                                                           GITHUB_STEP_SUMMARY="/dev/null"))
+    assert refused.returncode != 0 and not refused.stdout, repr(blank)
+    assert "the checks input names no check IDs" in refused.stderr, refused.stderr
+    try:
+        p.plan(root, debian, blank)
+    except SystemExit as error:
+        assert "names no check IDs" in str(error)
+    else:
+        raise AssertionError(f"planner accepted a checks input without IDs: {blank!r}")
+for only in ("", "\u00a0p0:init-settings\u202f", "p0:init-settings",
              "p0:dependencies", config_sync["id"], container_pool["id"], incus_group["id"],
              *guest_vms, *controllers, *(entry["id"] for entry in nm_checks)):
     selected = json.loads(subprocess.check_output(

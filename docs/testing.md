@@ -944,7 +944,8 @@ temporary storage check `periodic:disk-tmp-acceptance`, which boots a VM inside 
 therefore runs as a nested check on Intel.
 
 A manual dispatch can name the check ids to run in `checks`. The planner refuses the dispatch if
-any requested check is unavailable for its image. A check the planner marks `manual`, such as
+any requested check is unavailable for its image, or if `checks` is not empty but names no check
+id; leave it empty for the default checks. A check the planner marks `manual`, such as
 `p0:dependencies`, runs only when named there. Checks whose contract does not depend on the
 lease image run by default only on some images and are `manual` on the others: the
 `published:*` upgrades, `vm:published-upgrade/anchor` and `periodic:zabbly-download-smoke` only
