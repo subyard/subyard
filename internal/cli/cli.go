@@ -101,6 +101,9 @@ type Options struct {
 }
 
 type CLI struct {
+	// identityAfterSuccess names a selected yard without an ID that gets one
+	// once this mutating command succeeds.
+	identityAfterSuccess *yardIdentityMint
 	// A direct update follow-up may repair only this already active release.
 	releaseRepairTarget  releasetransition.ReleaseID
 	serviceExpectedOwner string
@@ -473,6 +476,15 @@ func New(options Options) (*CLI, error) {
 }
 
 func (cli *CLI) Run(ctx context.Context) int {
+	cli.identityAfterSuccess = nil
+	code := cli.run(ctx)
+	if mint := cli.identityAfterSuccess; mint != nil && code == 0 {
+		cli.mintSelectedYardIdentity(mint.yard, mint.handler)
+	}
+	return code
+}
+
+func (cli *CLI) run(ctx context.Context) int {
 	cli.localMetadataDiagnostics = !cli.releaseTransitionChild
 	cli.configResources, cli.configResourcesRoot = nil, ""
 	// No admission until a path decides one: each path before the release
@@ -553,6 +565,12 @@ func (cli *CLI) Run(ctx context.Context) int {
 			return 1
 		}
 	}
+	if code, refused := cli.refusePendingYardRename(definition.Handler, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
+		return code
+	}
+	if !readOnlyInvocation && !commandHelpRequested(commandArguments) {
+		cli.identityAfterSuccess = &yardIdentityMint{yard: yard, handler: definition.Handler}
+	}
 	if admission.early != earlyNone {
 		// Early dispatch owns its release admission.
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
@@ -587,6 +605,8 @@ func (cli *CLI) Run(ctx context.Context) int {
 		if code, handled := cli.runRegisteredHostRename(ctx, yard, commandArguments, yes); handled {
 			return code
 		}
+	case earlyYardRename:
+		return cli.runYardRename(ctx, yard, commandArguments, yes)
 	case earlyConfigRepairAlias:
 		return cli.runConfigAliasRepair(ctx, yard, admission.earlyArguments, yes)
 	case earlyConfigReduceSelection:
@@ -4715,7 +4735,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
 		}
-		inventory, err := handler.cli.rpcOperation(call.OperationID).ownerInventoryReadOnly(ctx, handler.loaded)
+		inventory, err := handler.cli.rpcOperation(call.OperationID).ownerInventoryServed(ctx, handler.loaded)
 		if err != nil {
 			return nil, &rpc.Error{Code: rpc.CodeOwnerInventoryFailed, Message: err.Error()}
 		}

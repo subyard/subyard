@@ -332,6 +332,9 @@ func inspectLocalState(ctx context.Context, home, data string, names []string, l
 			pending("journals.host-rename", home, "host identity rename recovery is pending", "retry the interrupted yard host rename command")
 		}
 	}
+	if home != "" {
+		result = append(result, inspectYardRename(home)...)
+	}
 	if !filepath.IsAbs(data) {
 		return append(result, domain.Inspected{Key: "data.read", State: domain.InspectedUnknown, Resource: data, Message: "the data root is not an absolute path"})
 	}

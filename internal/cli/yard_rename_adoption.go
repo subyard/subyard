@@ -1,0 +1,136 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ownerinventory"
+	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
+	"github.com/blang/semver/v4"
+)
+
+// aliasRegistrations exposes controller alias registrations to owner yard
+// rename adoption. An alias names its owner yard by OWNER_YARD_NAME; adoption
+// rewrites that one assignment and keeps every other line of the file.
+type aliasRegistrations struct {
+	cli    *CLI
+	loaded config.Loaded
+	ctx    context.Context
+}
+
+func (cli *CLI) aliasRegistrations(ctx context.Context, loaded config.Loaded) ownerinventory.AliasRegistrations {
+	return aliasRegistrations{cli: cli, loaded: loaded, ctx: ctx}
+}
+
+func (aliases aliasRegistrations) records(destination string) ([]domain.RemoteRecord, error) {
+	records, err := aliases.cli.remoteControl(aliases.loaded, 0).List(aliases.ctx)
+	if err != nil {
+		return nil, err
+	}
+	var result []domain.RemoteRecord
+	for _, record := range records {
+		if record.Remote && record.Spec.OwnerEndpoint == destination && record.Path != "" {
+			result = append(result, record)
+		}
+	}
+	return result, nil
+}
+
+func (aliases aliasRegistrations) Yards(destination string) ([]string, error) {
+	records, err := aliases.records(destination)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(records))
+	for _, record := range records {
+		names = append(names, firstNonempty(record.Spec.OwnerYardName, "default"))
+	}
+	return names, nil
+}
+
+func (aliases aliasRegistrations) Move(destination, old, renamed string) error {
+	records, err := aliases.records(destination)
+	if err != nil {
+		return err
+	}
+	for _, record := range records {
+		if err := ownerinventory.MoveAliasYard(record.Path, old, renamed); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var adoptionWarningMu sync.Mutex
+
+// warnAdoption prints a conflict of a yard rename adoption; owner refreshes
+// run concurrently.
+func (cli *CLI) warnAdoption(message string) {
+	adoptionWarningMu.Lock()
+	defer adoptionWarningMu.Unlock()
+	fmt.Fprintf(cli.options.Stderr, "warning: %s\n", message)
+}
+
+// downgradeNetworkRefusals holds a rollback or an older --version until every
+// renamed yard's isolation ACL carries its current name. The release
+// preparation collects them with its own refusals.
+func (cli *CLI) downgradeNetworkRefusals(ctx context.Context, arguments []string) error {
+	if !slices.Contains(arguments, "--rollback") && !olderVersionSelected(arguments, Version) {
+		return nil
+	}
+	return cli.formerACLLabelRefusals(ctx)
+}
+
+// olderVersionSelected reports an update --version that selects a release
+// older than the running one: a downgrade like a rollback. An unparsable
+// version is not a downgrade this check can name.
+func olderVersionSelected(arguments []string, current string) bool {
+	selected := ""
+	for index, argument := range arguments {
+		if value, ok := strings.CutPrefix(argument, "--version="); ok {
+			selected = value
+		} else if argument == "--version" && index+1 < len(arguments) {
+			selected = arguments[index+1]
+		}
+	}
+	target, targetErr := semver.Parse(strings.TrimPrefix(selected, "v"))
+	running, runningErr := semver.Parse(strings.TrimPrefix(current, "v"))
+	return selected != "" && targetErr == nil && runningErr == nil && target.LT(running)
+}
+
+// formerACLLabelRefusals names each renamed yard whose isolation ACL still
+// carries its former name: an older release reads neither the recorded label
+// nor a policy that holds one.
+func (cli *CLI) formerACLLabelRefusals(ctx context.Context) error {
+	service := cli.yardRenameNetwork()
+	if service == nil {
+		return nil
+	}
+	// A host without an Incus installation holds no network policy. One whose
+	// policy cannot be read might hold a label an older release cannot read.
+	if ports.LocalInstallationAbsent(service.Host) {
+		return nil
+	}
+	stored, err := service.Host.ReadPolicy(ctx)
+	if errors.Is(err, yardnetwork.ErrPolicyStoreAbsent) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("network policy could not be read (%v); retry when Incus is available", err)
+	}
+	var refusals []error
+	for _, binding := range stored.Policy.Bindings {
+		if binding.ACLLabel != "" {
+			refusals = append(refusals, fmt.Errorf("yard %s: its isolation network ACL still carries its former name %s, which an older release cannot read; run yard network reconcile, which briefly restarts yard %s and rewrites the ACL, then retry the move to the older release",
+				binding.Yard.Name, binding.ACLLabel, binding.Yard.Name))
+		}
+	}
+	return domain.CollectRefusals(refusals...)
+}

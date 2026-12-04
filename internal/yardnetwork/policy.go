@@ -49,6 +49,11 @@ type Binding struct {
 	OriginalNIC     map[string]string `json:"originalNic"`
 	OriginalAccess  string            `json:"originalAccess"`
 	ApprovedIngress []ApprovedIngress `json:"approvedIngress,omitempty"`
+	// ACLLabel is the former yard name the binding's network ACL still
+	// carries after a rename. Incus cannot update an ACL that a
+	// restricted-project NIC references, so the label follows on the next
+	// ACL rewrite, which happens with the yard stopped and detached.
+	ACLLabel string `json:"aclLabel,omitempty"`
 }
 
 // ApprovedIngress is the exact registry-authorized route last applied by the
@@ -62,6 +67,10 @@ type ApprovedIngress struct {
 
 	legacyFingerprint *string
 }
+
+// ErrPolicyStoreAbsent reports a host whose Incus has no default project,
+// which stores the policy: no policy exists there.
+var ErrPolicyStoreAbsent = errors.New("the network policy store is absent")
 
 func (approved *ApprovedIngress) UnmarshalJSON(content []byte) error {
 	type plain ApprovedIngress

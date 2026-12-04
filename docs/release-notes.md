@@ -21,6 +21,15 @@
   in `facts.py host-errors` (`services`). The snapshot schema is now 2; older guest helpers
   report it as unknown until the guest helper refresh.
 
+### Yards
+
+- Every local yard gets a stable ID with its first change on this release; service events in
+  the yard's host errors follow it across renames.
+- `yard -Y OLD rename NEW` renames an owner-local yard and keeps its projects, running instance and
+  native addresses. Controllers follow the new name on their next inventory refresh.
+- An isolated yard keeps its network ACL through a rename until `yard network reconcile` rewrites
+  it under the new name; a rollback or an older `--version` waits for that.
+
 ## 0.34.0
 
 ### Yard provisioning

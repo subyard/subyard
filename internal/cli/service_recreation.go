@@ -418,8 +418,24 @@ func (recreation *serviceRecreation) record(record ownerservice.Registration, st
 	if operation == "" {
 		operation = recreation.cli.ensureOperationID()
 	}
+	// The service yard and each item's yard are recorded with their IDs, so
+	// a yard renamed later still finds its items.
+	configHome, _, _, _ := recreation.cli.yardRenameRoots()
+	yardID := func(name string) string {
+		if !filepath.IsAbs(configHome) || !domain.SafeName(name) {
+			return ""
+		}
+		if identity, _, err := config.ReadYardIdentity(configHome, name); err == nil && identity != nil {
+			return identity.ID
+		}
+		return ""
+	}
+	items = slices.Clone(items)
+	for index := range items {
+		items[index].YardID = yardID(items[index].Yard)
+	}
 	event := audit.ServiceEvent{
-		OperationID: operation, Service: record.Service, Yard: record.Yard,
+		OperationID: operation, Service: record.Service, Yard: record.Yard, YardID: yardID(record.Yard),
 		Action: "recreate", Reason: "release-update", Status: status, ErrorCode: code,
 		TargetRelease: string(recreation.target), LiveWork: items,
 	}

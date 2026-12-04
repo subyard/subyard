@@ -493,6 +493,13 @@ named in the loader code:
 `yard host rename` transactionally moves a registered Git owner subtree, commits the exact move
 locally, and updates identity/cache provenance without changing runtime resource names. Explicit
 `--source-host-id` recovery validates preserved settings before loading broken effective configuration.
+`yard -Y OLD rename NEW` renames an owner-local yard under its stable yard ID and keeps its native
+addresses pinned (see [configuration](configuration.md#yard-identity-and-rename)). Owner inventory
+reports each yard's `id` under capability `yard-identity-v1`. A controller refresh follows a
+rename when the old name is gone and the ID its previous snapshot saw under that name belongs to
+exactly one served yard: it moves the route, routing state and alias `OWNER_YARD_NAME` with
+idempotent writes and fails the refresh on an I/O error, so the next refresh repeats it. A new
+name already taken keeps the existing state and prints a warning.
 `yard host add <owner-endpoint>` first lets OpenSSH resolve the endpoint (including ordinary aliases
 and proxy configuration), shows the concrete SSH server-key SHA256 fingerprint, HostID and discovered
 yards, then atomically stores the connection, strict host-key pin and initial inventory cache after
@@ -595,7 +602,8 @@ independent finding:
   owners of every local yard. Typed pending configuration is `pending`.
 - `host`: the `check --host` facts of the default yard as notices and blockers, without its
   new-yard SSH port probes, and credential store initialization.
-- `state`: pending owner-inventory, hard cleanup and host rename journals, flat registrations
+- `state`: pending owner-inventory, hard cleanup, host rename and yard rename journals,
+  flat registrations
   that `config repair-registration` repairs, and each local yard's project store.
 
 Yard substrate is not inspected and the text report ends with that line; run

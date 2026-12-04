@@ -103,14 +103,19 @@ func (cli *CLI) prepareRelease(ctx context.Context, loaded config.Loaded, argume
 		OperationID:  cli.env["SUBYARD_OPERATION_ID"],
 	})
 	runtimeConfig.ConfigurationState = func() []config.ConfigurationState { return cli.localConfigurationState(loaded) }
+	// A downgrade's network refusals join the release's own.
+	network := cli.downgradeNetworkRefusals(ctx, arguments)
 	runtime := releaseruntime.New(runtimeConfig)
 	prepared, err := runtime.PrepareTransition(
 		ctx, arguments, loaded.Environment["SUBYARD_CONFIG_HOME"],
 		loaded.Context.YardName,
 	)
-	if err != nil {
+	if err != nil || network != nil {
+		if err == nil && prepared.Close != nil {
+			_ = prepared.Close()
+		}
 		_ = runtime.Close()
-		return nil, err
+		return nil, domain.CollectRefusals(err, network)
 	}
 	return &releaseExecution{
 		prepared: prepared, yard: loaded.Context.YardName, runtime: runtime,

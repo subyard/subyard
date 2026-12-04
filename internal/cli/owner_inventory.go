@@ -24,12 +24,16 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/state"
+	"github.com/Subyard/Subyard/internal/yardrename"
 )
 
 type cliOwnerSource struct {
 	cli      *CLI
 	loaded   config.Loaded
 	readOnly bool
+	// mintIDs gives a read-only inventory that a controller is served the
+	// missing IDs of its locally registered yards.
+	mintIDs  bool
 	selected *domain.Context
 }
 
@@ -125,6 +129,28 @@ func (source cliOwnerSource) Projects(ctx context.Context, yard domain.Context) 
 func (source cliOwnerSource) Runtime(
 	ctx context.Context, yard domain.Context,
 ) (application.OwnerYardRuntime, error) {
+	runtime, err := source.runtime(ctx, yard)
+	// Serving a locally registered yard gives it its ID once, also to a
+	// controller's inventory request, unless a yard rename is pending; a
+	// local read-only inventory only reads it. An identity that cannot be read
+	// or written leaves the optional member out; controllers then keep
+	// addressing the yard by name.
+	name := firstNonempty(yard.YardName, "default")
+	identity, _, identityErr := config.ReadYardIdentity(yard.Paths.ConfigHome, name)
+	if identityErr == nil && identity == nil && (!source.readOnly || source.mintIDs) {
+		if _, pending, pendingErr := yardrename.Pending(yard.Paths.ConfigHome); pendingErr == nil && !pending {
+			identity, identityErr = config.EnsureYardIdentity(yard.Paths.ConfigHome, name)
+		}
+	}
+	if identityErr == nil && identity != nil {
+		runtime.ID = identity.ID
+	}
+	return runtime, err
+}
+
+func (source cliOwnerSource) runtime(
+	ctx context.Context, yard domain.Context,
+) (application.OwnerYardRuntime, error) {
 	incusPort, _ := source.cli.statusPorts()
 	instance, err := incusPort.Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 	if errors.Is(err, ports.ErrInstanceNotFound) {
@@ -158,6 +184,15 @@ func (cli *CLI) ownerInventory(ctx context.Context, loaded config.Loaded) (domai
 func (cli *CLI) ownerInventoryReadOnly(ctx context.Context, loaded config.Loaded) (domain.OwnerInventory, error) {
 	return (application.OwnerInventoryBuilder{
 		Source: cliOwnerSource{cli: cli, loaded: loaded, readOnly: true}, Clock: cli.options.Clock,
+	}).Read(ctx)
+}
+
+// ownerInventoryServed is the read-only inventory a controller requests; it
+// gives a locally registered yard its missing ID, so a controller can follow
+// a later rename of a yard that has not changed since the update.
+func (cli *CLI) ownerInventoryServed(ctx context.Context, loaded config.Loaded) (domain.OwnerInventory, error) {
+	return (application.OwnerInventoryBuilder{
+		Source: cliOwnerSource{cli: cli, loaded: loaded, readOnly: true, mintIDs: true}, Clock: cli.options.Clock,
 	}).Read(ctx)
 }
 
@@ -398,8 +433,8 @@ func (cli *CLI) allOwnerInventories(
 					if cli.options.Clock != nil {
 						fetchedAt = cli.options.Clock.Now().UTC()
 					}
-					return ownerinventory.RefreshConnection(
-						fetchCtx, client, connectionStore, request.connection, fetchedAt,
+					return ownerinventory.RefreshConnectionWithAliases(
+						fetchCtx, client, connectionStore, request.connection, fetchedAt, cli.aliasRegistrations(fetchCtx, loaded), cli.warnAdoption,
 					)
 				},
 			}
@@ -536,7 +571,7 @@ func (cli *CLI) observeOwnerInventories(
 						if err != nil {
 							return domain.OwnerInventory{}, err
 						}
-						return ownerinventory.RefreshConnection(fetchCtx, client, connectionStore, connection, nowUTC(cli))
+						return ownerinventory.RefreshConnectionWithAliases(fetchCtx, client, connectionStore, connection, nowUTC(cli), cli.aliasRegistrations(fetchCtx, loaded), cli.warnAdoption)
 					},
 				}).Read(common, connection.HostID, force)
 				remote[index] = ownerInventoryResult{

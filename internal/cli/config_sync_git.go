@@ -232,6 +232,12 @@ func (cli *CLI) runConfigSyncStatus(
 		recovery = "required"
 	}
 	fmt.Fprintf(cli.options.Stdout, "  recovery: %s\n", recovery)
+	if renames, err := configsync.PendingYardSourceRenames(loaded.Context.Paths.ConfigHome); err == nil {
+		for _, rename := range renames {
+			fmt.Fprintf(cli.options.Stdout, "  pending-yard-rename: %s -> %s; next: %s -Y %s rename %s\n",
+				rename.Old, rename.New, cli.options.Program, rename.Old, rename.New)
+		}
+	}
 	applied := "none"
 	if syncStatus.ManifestPresent {
 		applied = syncStatus.SourceCommit

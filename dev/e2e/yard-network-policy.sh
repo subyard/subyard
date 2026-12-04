@@ -245,6 +245,8 @@ STATE=''
 MARKER=''
 ESTABLISHED_PID=''
 YARDS=()
+# The new name of linked B while the rename scenario holds it; cleanup renames it back.
+RENAMED_B=''
 MODE="${1:-}"
 PRESERVE_SUCCESS=0
 WORK_COMPLETE=0
@@ -337,20 +339,24 @@ ensure_incus_platform() {
   fi
 }
 
+# Each check is A && B || reject; reject always returns.
+# shellcheck disable=SC2015
 validate_fixture_state() {
-  local name config_path config_dir entry expected=0
+  local name config_path config_dir entry expected=0 key value
+  # Each rejection names its check, so a refused resume or cleanup is diagnosable.
+  reject() { printf 'yard-network-policy-e2e: fixture state check failed: %s\n' "$1" >&2; return 1; }
   [ -d "$STATE" ] && [ ! -L "$STATE" ] \
     && [ "$(stat -c '%u:%a' "$STATE")" = "$(id -u):700" ] \
-    || return 1
+    || { reject "state directory $STATE"; return 1; }
   [ -f "$STATE/.marker" ] && [ ! -L "$STATE/.marker" ] \
     && [ "$(stat -c '%u:%a' "$STATE/.marker")" = "$(id -u):600" ] \
     && [ "$(<"$STATE/.marker")" = "$MARKER" ] \
-    || return 1
+    || { reject 'marker file'; return 1; }
   [ ! -e "$STATE/.armed" ] \
     || { [ -f "$STATE/.armed" ] && [ ! -L "$STATE/.armed" ] \
       && [ "$(stat -c '%u:%a' "$STATE/.armed")" = "$(id -u):600" ] \
       && [ "$(<"$STATE/.armed")" = "$MARKER" ]; } \
-    || return 1
+    || { reject 'armed file'; return 1; }
   [ ! -e "$STATE/bindings.json" ] \
     || { [ -f "$STATE/bindings.json" ] && [ ! -L "$STATE/bindings.json" ] \
       && [ "$(stat -c '%u:%a' "$STATE/bindings.json")" = "$(id -u):600" ] \
@@ -359,17 +365,17 @@ validate_fixture_state() {
         all(.[]; type == "string" and test("^[a-z0-9][a-z0-9_-]*$")) and
         . == (sort | unique)
       ' "$STATE/bindings.json" >/dev/null; } \
-    || return 1
+    || { reject 'bindings.json'; return 1; }
   [ ! -e "$STATE/config/yards" ] \
     || { [ -d "$STATE/config/yards" ] && [ ! -L "$STATE/config/yards" ]; } \
-    || return 1
+    || { reject 'yards directory'; return 1; }
   if [ -d "$STATE/config/yards" ]; then
     while IFS= read -r entry; do
       expected=0
       for name in "${YARDS[@]}"; do
         [ "$entry" = "$name" ] && expected=1
       done
-      [ "$expected" = 1 ] || return 1
+      [ "$expected" = 1 ] || { reject "unexpected yard registration $entry"; return 1; }
     done < <(find "$STATE/config/yards" -mindepth 1 -maxdepth 1 -printf '%f\n')
   fi
   for name in "${YARDS[@]}"; do
@@ -378,13 +384,22 @@ validate_fixture_state() {
     [ ! -e "$config_path" ] && continue
     [ -d "$config_dir" ] && [ ! -L "$config_dir" ] \
       && [ "$(stat -c '%u:%a' "$config_dir")" = "$(id -u):700" ] \
-      || return 1
+      || { reject "registration directory of $name"; return 1; }
     [ -f "$config_path" ] && [ ! -L "$config_path" ] \
       && [ "$(stat -c '%u:%a' "$config_path")" = "$(id -u):600" ] \
       && grep -Fqx "# $MARKER" "$config_path" \
-      && ! grep -Eq '^(YARD_NAME|INCUS_PROJECT|YARD_INSTANCE_NAME|INCUS_BRIDGE)=' \
-        "$config_path" \
-      || return 1
+      || { reject "config.env of $name"; return 1; }
+    ! grep -Eq '^(YARD_NAME|INCUS_BRIDGE)=' "$config_path" \
+      || { reject "config.env of $name sets YARD_NAME or INCUS_BRIDGE"; return 1; }
+    # A rename pins the native names it keeps; they must stay this yard's own.
+    while IFS='=' read -r key value; do
+      value="${value#\'}"
+      value="${value%\'}"
+      case "$key" in
+        INCUS_PROJECT) [ "$value" = "$(project "$name")" ] ;;
+        YARD_INSTANCE_NAME) [ "$value" = "$(instance "$name")" ] ;;
+      esac || { reject "config.env of $name pins $key=$value"; return 1; }
+    done < <(grep -E '^(INCUS_PROJECT|YARD_INSTANCE_NAME)=' "$config_path")
   done
 }
 
@@ -413,6 +428,11 @@ cleanup() {
   fi
   if [ -f "$STATE/.armed" ] && [ "$(<"$STATE/.armed")" = "$MARKER" ]; then
     mutation_armed=1
+  fi
+  if [ "$mutation_armed" = 1 ] && [ -n "$RENAMED_B" ] && [ -d "$STATE/config/yards/$RENAMED_B" ] \
+    && [ ! -e "$STATE/config/yards/${YARDS[1]}" ]; then
+    # A failure while B is renamed leaves its registration under the new name.
+    yard "$RENAMED_B" rename "${YARDS[1]}" --yes >/dev/null 2>&1 || cleanup_failed=1
   fi
   if ! validate_fixture_state; then
     printf 'yard-network-policy-e2e: refusing invalid persistent fixture state\n' >&2
@@ -960,6 +980,58 @@ if ! jq -e --argjson baseline "$baseline_bindings" '
   status_diagnostic "$reset_status"
   die 'reset/recreate left the network policy unconverged'
 fi
+
+info 'renaming linked B while isolation is enabled, then renaming it back'
+# The native project and instance keep B's original name, so guest() still reaches it.
+instance_pid() {
+  incus query "/1.0/instances/$(instance "$1")/state?project=$(project "$1")" | jq -er '.pid'
+}
+renamed="net-r-$token"
+b_pid="$(instance_pid "${YARDS[1]}")"
+RENAMED_B="$renamed"
+yard "${YARDS[1]}" rename "$renamed" --yes
+renamed_status="$(status_json)"
+if ! jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" --arg r "$renamed" '
+  .isolation == true and .converged == true and
+  (.links == [{"a":$a,"b":$r}]) and
+  ([.bindings[].yard.name] | index($r) != null and index($b) == null) and
+  ([.bindings[] | select(.yard.name == $r) | .yard.instance] == ["yard-" + $b]) and
+  ([.bindings[] | select(.yard.name == $r) | .aclLabel] == [$b])
+' <<<"$renamed_status" >/dev/null; then
+  status_diagnostic "$renamed_status"
+  die 'the rename did not move the link and binding of B or record the label its attached ACL keeps'
+fi
+[ "$(instance_pid "${YARDS[1]}")" = "$b_pid" ] || die 'the rename restarted the linked yard'
+start_tcp_server "${YARDS[0]}"
+start_tcp_server "${YARDS[1]}"
+can_connect "${YARDS[0]}" "$b_ip" || die 'the rename lost the isolated A-B link'
+can_connect "${YARDS[1]}" "$a_ip" || die 'the rename lost the reverse B-A link'
+assert_blocked "${YARDS[1]}" "$(address "${YARDS[2]}")"
+# Reconcile rewrites the attached ACL under the new name, restarting only B.
+acl_label() {
+  status_json | jq -r --arg y "$1" '[.bindings[] | select(.yard.name == $y) | .aclLabel // ""] | if length == 1 then .[0] else error("binding") end'
+}
+network reconcile --yes
+[ "$(acl_label "$renamed")" = '' ] || die 'reconcile left the former ACL label of the renamed yard'
+status_json | jq -e '.converged == true and ((.diagnostic // "") == "")' >/dev/null \
+  || { status_diagnostic "$(status_json)"; die 'the renamed yard left the network policy unconverged'; }
+[ "$(incus network acl list --project default -f json | jq -r --arg y "$renamed" '[.[] | select(.config["user.subyard.yard"] == $y)] | length')" = 1 ] \
+  || die 'reconcile did not label the ACL with the new yard name'
+start_tcp_server "${YARDS[0]}"
+start_tcp_server "${YARDS[1]}"
+can_connect "${YARDS[0]}" "$b_ip" || die 'the rewritten ACL lost the A-B link'
+assert_blocked "${YARDS[1]}" "$(address "${YARDS[2]}")"
+yard "$renamed" rename "${YARDS[1]}" --yes
+RENAMED_B=''
+status_json | jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" '
+  .converged == true and (.links == [{"a":$a,"b":$b}]) and ([.bindings[].yard.name] | index($b) != null)
+' >/dev/null || die 'renaming B back did not restore its link and binding'
+[ "$(acl_label "${YARDS[1]}")" = "$renamed" ] || die 'renaming B back did not record the label its rewritten ACL keeps'
+network reconcile --yes
+[ "$(acl_label "${YARDS[1]}")" = '' ] || die 'reconcile left the former ACL label after renaming B back'
+start_tcp_server "${YARDS[1]}"
+can_connect "${YARDS[0]}" "$b_ip" || die 'renaming B back lost the A-B link'
+ok 'a linked yard rename moves its link and binding without restarting it; reconcile relabels its ACL'
 
 WORK_COMPLETE=1
 printf 'ok: explicit links, opt-in isolation, late yard creation, and reset are ready for reboot\n'
