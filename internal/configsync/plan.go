@@ -228,6 +228,9 @@ func BuildPlan(options Options) (Plan, error) {
 		}
 	}
 	removed := make([]string, 0, len(previousFiles))
+	// A yard the source renamed whose state still exists keeps a local
+	// registration under its old name until yard rename adopts the new one.
+	renamedFrom := sourceRenamedYard(options.ConfigHome, source, previousFiles)
 	for path, desired := range localDesired {
 		live, exists, err := inspectLiveFile(options.ConfigHome, filepath.Join(options.ConfigHome, filepath.FromSlash(path)), true)
 		if err != nil {
@@ -250,7 +253,19 @@ func BuildPlan(options Options) (Plan, error) {
 			return Plan{}, err
 		}
 		if err := guardDeletedGitYard(options, source, previous, path); err != nil {
-			return Plan{}, err
+			name, _ := deletedYardDefinition(path)
+			if renamedFrom == "" || name != renamedFrom {
+				return Plan{}, err
+			}
+			keep, err := keepRegistrationChange(options.ConfigHome, name)
+			if err != nil {
+				return Plan{}, err
+			}
+			if plan.localDesired == nil {
+				plan.localDesired = map[string]candidateFile{}
+			}
+			plan.localDesired[keep.Path] = candidateFile{Content: []byte{}, Digest: keep.AfterDigest, Mode: keep.Mode}
+			plan.Changes = append(plan.Changes, keep)
 		}
 		applications := applicationsWithPrevious(catalog, allowedAssets, path, live.content, nil)
 		action, detail := "delete", ""
@@ -450,7 +465,7 @@ func validateCandidate(
 		contexts = append(contexts, loaded)
 	}
 	if !options.inspectionOnly {
-		refusals = append(refusals, validateInventory(contexts))
+		refusals = append(refusals, validateInventory(contexts, pendingSourceRenamePair(options.ConfigHome, localYards, gitYards)))
 	}
 	if err := domain.CollectRefusals(refusals...); err != nil {
 		return err
@@ -484,7 +499,10 @@ func candidateEnvironment(
 	return result
 }
 
-func validateInventory(contexts []config.Loaded) error {
+// validateInventory refuses a native resource two yards share, except the
+// pair of a yard the source renamed and its new name, which are one yard
+// until yard rename adopts it.
+func validateInventory(contexts []config.Loaded, pending [2]string) error {
 	type owner struct {
 		yard string
 		kind string
@@ -508,7 +526,8 @@ func validateInventory(contexts []config.Loaded) error {
 				continue
 			}
 			key := value.kind + "\x00" + value.value
-			if existing, duplicate := resources[key]; duplicate {
+			if existing, duplicate := resources[key]; duplicate &&
+				!(pending[0] != "" && ([2]string{existing.yard, ctx.YardName} == pending || [2]string{ctx.YardName, existing.yard} == pending)) {
 				return fmt.Errorf(
 					"%s %q is used by both yard %s and yard %s",
 					value.kind, value.value, existing.yard, ctx.YardName,

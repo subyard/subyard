@@ -244,31 +244,66 @@ func TestRenameRefusesRemoteFlatAndSourceManagedYards(t *testing.T) {
 
 // After the operator renamed the yard's directory in the Git source and synced
 // it, the synced copy holds yards/work and no yards/vpn: the rename adopts it
-// and renames everything else as usual.
+// and renames everything else as usual. A yard defined only by the source
+// has the empty registration config sync kept for it; an interrupted rename
+// of it rolls back to that empty file or finishes.
 func TestRenameAdoptsARenameAlreadyDoneInTheGitSource(t *testing.T) {
-	f := newFixture(t)
-	synced := filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "work", "config.env")
-	if err := os.MkdirAll(filepath.Dir(synced), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	testkit.WriteFile(t, synced, []byte("DEV_UID=2234\n"), 0o600)
-	// Config sync leaves the emptied directory of the old name behind.
-	if err := os.MkdirAll(filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "vpn"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	plan, err := Prepare(f.facts("work"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !plan.SourceRenamed || !strings.Contains(strings.Join(plan.Consequences(), "\n"), "adopt the Git settings the source already renamed to yards/work") {
-		t.Fatalf("plan = %+v", plan.Consequences())
-	}
-	if err := f.engine().Apply(context.Background(), plan); err != nil {
-		t.Fatal(err)
-	}
-	assertRenamed(t, f, "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b")
-	if content, err := os.ReadFile(synced); err != nil || string(content) != "DEV_UID=2234\n" {
-		t.Fatalf("synced settings = %q, %v", content, err)
+	for _, test := range []struct {
+		name      string
+		empty     bool
+		interrupt int
+	}{{"local registration", false, 0}, {"kept empty registration", true, 0},
+		{"kept empty registration, interrupted before the commit", true, 3}, {"kept empty registration, interrupted after the commit", true, 7}} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+			if test.empty {
+				testkit.WriteFile(t, filepath.Join(f.home, "yards", "vpn", "config.env"), nil, 0o600)
+			}
+			synced := filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "work", "config.env")
+			if err := os.MkdirAll(filepath.Dir(synced), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, synced, []byte("DEV_UID=2234\n"), 0o600)
+			// Config sync leaves the emptied directory of the old name behind.
+			if err := os.MkdirAll(filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "vpn"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			facts := f.facts("work")
+			if test.empty {
+				facts.Environment["HOST_BASE"] = DerivedNativeValue("HOST_BASE", "vpn")
+			}
+			plan, err := Prepare(facts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !plan.SourceRenamed || !strings.Contains(strings.Join(plan.Consequences(), "\n"), "adopt the Git settings the source already renamed to yards/work") {
+				t.Fatalf("plan = %+v", plan.Consequences())
+			}
+			engine := f.engine()
+			if test.interrupt != 0 {
+				engine.failIO, _ = failAt(test.interrupt)
+				if err := engine.Apply(context.Background(), plan); err == nil {
+					t.Fatal("the interrupted rename finished")
+				}
+				_, committed, err := f.engine().Recover(context.Background(), f.home)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !committed {
+					if content, err := os.ReadFile(filepath.Join(f.home, "yards", "vpn", "config.env")); err != nil || len(content) != 0 {
+						t.Fatalf("rolled back registration = %q, %v", content, err)
+					}
+					assertNoJournal(t, f.home)
+					return
+				}
+			} else if err := engine.Apply(context.Background(), plan); err != nil {
+				t.Fatal(err)
+			}
+			assertRenamed(t, f, "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b")
+			if content, err := os.ReadFile(synced); err != nil || string(content) != "DEV_UID=2234\n" {
+				t.Fatalf("synced settings = %q, %v", content, err)
+			}
+		})
 	}
 }
 

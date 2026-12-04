@@ -250,8 +250,12 @@ the new plan.
 The rename never writes the Git configuration source. A yard with settings in its synced copy
 refuses, with its other refusals: rename `yards/OLD` to `yards/NEW` in the source repository, run
 `yard config sync`, then run `yard -Y OLD rename NEW`. That sync moves only the synced settings:
-the yard stays registered as OLD with its instance, sync names the pending rename instead of an
-init of NEW, and the rename adopts the settings already under `yards/NEW`.
+the yard stays registered as OLD with its instance (a yard defined only by the source keeps an
+empty local registration), sync names the pending rename instead of an init of NEW, and the
+rename adopts the settings already under `yards/NEW`. If the source already holds an unrelated
+yard named NEW, the rename merges OLD's local settings into it. Sync recognizes the pending rename
+only when it removes exactly one yard definition and adds exactly one; otherwise it deletes the
+removed yard as usual, which a yard with state still refuses.
 
 The rename refuses the `default` yard, remote aliases, flat registrations, service
 yards, credentials another host governs, per-yard profile state without an owner service (such
