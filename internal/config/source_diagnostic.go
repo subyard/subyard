@@ -320,6 +320,8 @@ func settingValueReason(definition SettingDefinition) string {
 		return "invalid IPv4 value"
 	case SettingInterface:
 		return "invalid network interface value"
+	case SettingHost:
+		return "invalid host value"
 	case SettingSHA256:
 		return "invalid SHA-256 value"
 	case SettingVersion:

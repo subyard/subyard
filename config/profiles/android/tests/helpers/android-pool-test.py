@@ -3216,11 +3216,16 @@ class Share(unittest.TestCase):
         tunnel, viewer = client.share_commands(resolved, dict(android_serial='emulator-5554'), record, args)
         owner, yard = '/home/op/.cache/subyard-emu/0123abcd', f'{lease}.share'
         wait = f'python3 {Path(client.__file__).resolve()} _share-wait {lease}'
-        self.assertEqual(tunnel, "ssh -t -o ControlPath=none -o ExitOnForwardFailure=yes -p 22 "
-                         f"-L 127.0.0.1:21000:{owner}/adb.sock -L 127.0.0.1:21001:{owner}/media.sock op@100.64.0.1 "
-                         f"'umask 077 && mkdir -p {owner} && exec ssh -t -o ControlPath=none -o ExitOnForwardFailure=yes "
-                         f"-o StreamLocalBindUnlink=yes -L {owner}/adb.sock:{yard}/adb.sock "
-                         f"-L {owner}/media.sock:{yard}/media.sock yard '\"'\"'{wait}'\"'\"''")
+        words = __import__('shlex').split(tunnel)
+        self.assertEqual(words[:-1], ['ssh', '-t', '-o', 'ControlPath=none', '-o', 'ExitOnForwardFailure=yes', '-p', '22',
+                                      '-L', f'127.0.0.1:21000:{owner}/adb.sock', '-L', f'127.0.0.1:21001:{owner}/media.sock',
+                                      'op@100.64.0.1'])
+        self.assertEqual(__import__('shlex').split(words[-1]), [
+            'sh', '-c', f"umask 077 && mkdir -p {owner} || exit 1; "
+            f"trap 'rm -f {owner}/adb.sock {owner}/media.sock; rmdir {owner}' EXIT; trap 'exit 129' HUP INT TERM; "
+            "ssh -t -o ControlPath=none -o ExitOnForwardFailure=yes "
+            f"-o StreamLocalBindUnlink=yes -L {owner}/adb.sock:{yard}/adb.sock "
+            f"-L {owner}/media.sock:{yard}/media.sock yard '{wait}'"])
         self.assertEqual(viewer, 'ANDROID_ADB_SERVER_PORT=21000 scrcpy --serial=emulator-5554 --no-audio '
                          '--max-size=1024 --no-control --port=27183 --tunnel-host=127.0.0.1 --tunnel-port=21001')
 
@@ -3271,6 +3276,31 @@ class Share(unittest.TestCase):
         self.assertFalse(client.share_record_path(lease).exists())
         self.assertEqual(sorted(path.name for path in client.share_directory(lease).iterdir()), ['lock'])
 
+    def test_exiting_daemon_keeps_a_successors_sockets_and_clear_removes_the_directory(self):
+        pool, lease, share = self.shared()
+        with contextlib.redirect_stdout(io.StringIO()):
+            record = share()
+        directory = client.share_directory(lease)
+        successor = socket.socket(socket.AF_UNIX)
+        self.addCleanup(successor.close)
+        (directory / 'adb.sock').unlink()
+        successor.bind(str(directory / 'adb.sock'))
+        pool.state = 'stale'
+        self.assertTrue(self.wait_gone(record))
+        self.assertEqual(sorted(path.name for path in directory.iterdir()), ['adb.sock', 'lock'])
+        client.clear_share(str(lease))
+        self.assertFalse(directory.exists())
+
+    def test_share_directory_that_is_not_a_directory_is_a_clear_refusal(self):
+        _pool, lease, _share = self.shared()
+        client.share_directory(lease).write_text('')
+        self.addCleanup(client.share_directory(lease).unlink)
+        with self.assertRaisesRegex(client.Error, 'share record .* is unreadable'):
+            client.live_share(lease)
+        for verb in ('share', 'unshare'):
+            with self.assertRaisesRegex(client.Error, 'must be a private directory'):
+                getattr(client, verb)(client.validate([verb, '--lease-file', str(lease)]))
+
     def test_concurrent_shares_start_one_daemon_and_unshare_stops_it(self):
         _pool, lease, share = self.shared()
         records = []
@@ -3286,7 +3316,9 @@ class Share(unittest.TestCase):
             client.unshare(client.validate(['unshare', '--lease-file', str(lease)]))
         self.assertTrue(self.wait_gone(records[0], 1))
         self.assertIsNone(client.live_share(lease))
+        self.assertFalse(client.share_directory(lease).exists())
         # A stale record of a dead daemon never blocks a new share.
+        client.share_directory(lease).mkdir(mode=0o700)
         client.save_lease(client.share_record_path(lease), dict(records[0]))
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertNotEqual(share()['pid'], records[0]['pid'])
@@ -3310,7 +3342,8 @@ class Share(unittest.TestCase):
         hop = __import__('shlex').split(tunnel)[-1]
         bin_dir = self.root / 'bin'
         bin_dir.mkdir()
-        for name in ('mkdir', 'ssh'):
+        (bin_dir / 'sh').symlink_to('/bin/sh')
+        for name in ('mkdir', 'ssh', 'rm', 'rmdir'):
             (bin_dir / name).write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
             (bin_dir / name).chmod(0o755)
         output = subprocess.run(['/bin/sh', '-c', hop], env=dict(PATH=str(bin_dir)), capture_output=True, text=True, check=True)
@@ -3319,7 +3352,7 @@ class Share(unittest.TestCase):
         self.assertEqual(output.stdout.splitlines(), [
             '-p', owner, '-t', '-o', 'ControlPath=none', '-o', 'ExitOnForwardFailure=yes', '-o', 'StreamLocalBindUnlink=yes',
             '-L', f'{owner}/adb.sock:{lease}.share/adb.sock', '-L', f'{owner}/media.sock:{lease}.share/media.sock',
-            'yard', wait])
+            'yard', wait, '-f', f'{owner}/adb.sock', f'{owner}/media.sock', owner])
 
     @unittest.skipUnless(Path('/usr/sbin/sshd').is_file() and shutil.which('ssh') and shutil.which('script'),
                          'requires OpenSSH client/server and util-linux script')
@@ -3414,6 +3447,9 @@ class Share(unittest.TestCase):
         laptop.wait(20)
         with self.assertRaises(OSError):
             socket.create_connection(('127.0.0.1', adb_port), timeout=2).close()
+        # The owner's socket directory and the yard's share directory end with the share.
+        self.assertFalse(owner.exists())
+        self.assertFalse(client.share_directory(lease).exists())
 
 if __name__ == '__main__':
     unittest.main()

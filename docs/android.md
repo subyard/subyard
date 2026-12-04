@@ -410,7 +410,7 @@ android-broker unshare --lease-file /tmp/my-android-lease.json
 ssh -t -o ControlPath=none -o ExitOnForwardFailure=yes -p OWNER_PORT \
   -L 127.0.0.1:LAPTOP_ADB:OWNER_HOME/.cache/subyard-emu/ID/adb.sock \
   -L 127.0.0.1:LAPTOP_MEDIA:OWNER_HOME/.cache/subyard-emu/ID/media.sock OWNER_USER@OWNER_HOST \
-  'umask 077 && mkdir -p ... && exec ssh -t ... YARD_ALIAS ... _share-wait LEASE_FILE'
+  'sh -c '\''umask 077 && mkdir -p ... || exit 1; trap ... EXIT; ...; ssh -t ... YARD_ALIAS ... _share-wait LEASE_FILE'\'''
 ANDROID_ADB_SERVER_PORT=LAPTOP_ADB scrcpy --serial=SERIAL --no-audio --max-size=1024 --no-control \
   --port=27183 --tunnel-host=127.0.0.1 --tunnel-port=LAPTOP_MEDIA
 ```
@@ -428,7 +428,7 @@ it; this only shapes the printed command, because the forwarded ADB port already
 shell. While the first command runs, any process on that computer can use its loopback ADB port.
 
 Core setup publishes this owner route in the yard's `/etc/subyard/ssh.json`
-([metadata](control-plane.md)). Set `OWNER_SSH_HOST`, `OWNER_SSH_PORT` or `OWNER_SSH_USER` for
+([metadata](control-plane.md)). Set `OWNER_SSH_HOST` or `OWNER_SSH_PORT` for
 the yard, for example to the operator's own SSH alias for the owner, then run `yard -Y NAME init`;
 an explicit value wins over detection. The printed `-p PORT USER@HOST` override `Port` and `User`
 of an SSH alias used as `OWNER_SSH_HOST`; the user is always the setup account that owns the yard
@@ -441,10 +441,12 @@ sshd must allow its default TCP and Unix-socket forwarding.
 The share runs only in the L1 yard, as a detached relay owned by the lease holder, in the private
 directory named after the lease file with a `.share` suffix. It never renews or releases the lease;
 it stops at release, expiry, `unshare` or when the pool cannot confirm the lease, like the lease's
-own ADB relay. Repeating `share`, also concurrently, keeps one relay and prints the same commands;
+own ADB relay. `unshare` and `release` remove that directory, and the owner hop removes its
+`subyard-emu/ID` socket directory when it ends. Repeating `share`, also concurrently, keeps one relay and prints the same commands;
 a lease file acquired again gets a new relay. The lease file path may contain only letters,
 digits and `. _ + @ -`, and the share socket path must fit in 107 bytes. Its ADB relay refuses requests to stop the shared ADB server, so a
-viewer adb with a different server protocol fails instead of disconnecting the agent. The newest
+viewer adb with a different server protocol fails instead of disconnecting the agent; this guards
+against a mismatched adb, not against the viewer, which already has the lease's ADB access. The newest
 viewer session replaces an earlier one, such as a session left half-open by a sleeping laptop.
 `yard emu view` is unaffected.
 
@@ -536,10 +538,10 @@ diagnostics: `--lane diagnostics` runs the former broad sequence; `recovery`, `v
 controller and fresh disposable allocation. Run them when changes need those physical contracts.
 
 The `share` lane runs the commands printed by `android-broker share --control` verbatim from a separate
-VM account that has only `ssh`, `adb` and pinned portable `scrcpy`, through the owner's SSH and
-yard alias. It requires root-owned `/etc/subyard/ssh.json`, an unchanged repeated `share`, a
-refused `host:kill`, a first frame within 60 seconds, a click that changes the device's focused
-window, no emulator OOM kill, and that `unshare` ends the laptop command while the agent's lease
+local account that has only `ssh`, `adb` and pinned portable `scrcpy`, through the owner's SSH and
+yard alias. It requires root-owned `/etc/subyard/ssh.json`, an owner sshd that forwards and listens
+on the published port, an unchanged repeated `share`, a refused `host:kill`, a first frame within
+60 seconds, at least 4 of 8 clicks that change the device's focused window, no emulator OOM kill, and that `unshare` ends the laptop command while the agent's lease
 keeps its device. Click latency and scroll frame rates are logged only. Host-free tests run the
 printed commands verbatim through an unprivileged local sshd.
 

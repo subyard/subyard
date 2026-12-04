@@ -295,7 +295,10 @@ def server_kill(service):
 
 
 class ShareAdbHandler(RelayHandler):
-    """A laptop adb whose version differs sends host:kill; the lease's server must survive it."""
+    """Keep the lease's ADB server alive when a laptop adb of another version sends host:kill.
+
+    This protects against a mismatched adb restarting the shared server; it is not a security
+    boundary. Anyone who can reach this socket already has the lease's full ADB access."""
 
     def handle(self):
         try:
@@ -769,12 +772,74 @@ def lease_digest(token):
 
 def live_share(lease_file):
     """The share daemon's record, or None when no daemon of that record still runs."""
+    path = share_record_path(lease_file)
     try:
-        record = read_lease(share_record_path(lease_file))
+        record = read_lease(path)
+    except (FileNotFoundError, ValueError):
+        return None
+    except OSError as exc:
+        # For example <lease>.share is not a directory or the record is a symlink.
+        raise Error('credential', f'share record {path} is unreadable: {exc.strerror or exc}') from None
+    try:
         alive = requester_identity(record['pid']) == record['start']
-    except (FileNotFoundError, ValueError, KeyError, TypeError):
+    except (KeyError, TypeError):
         return None
     return record if alive else None
+
+
+SHARE_SOCKETS = ('pool.sock', 'adb.sock', 'media.sock')
+
+
+@contextlib.contextmanager
+def share_lock(lease_file, create=True):
+    """Hold the lease's share lock; yields None when there is no share directory and create is false.
+
+    clear_share removes the lock file while holding it, so a waiter retries on a fresh one."""
+    import fcntl
+    directory = share_directory(lease_file)
+    while True:
+        if create:
+            with contextlib.suppress(FileExistsError):
+                directory.mkdir(mode=0o700)
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            if create:
+                continue
+            yield None
+            return
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise Error('credential', f'share directory {directory} must be a private directory owned by the caller')
+        try:
+            fd = os.open(directory / 'lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        except FileNotFoundError:
+            continue
+        with os.fdopen(fd) as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            held = os.fstat(fd)
+            try:
+                current = os.stat(directory / 'lock', follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if (current.st_dev, current.st_ino) != (held.st_dev, held.st_ino):
+                continue
+            yield directory
+            return
+
+
+def clear_share(lease_file):
+    """Stop the lease's share daemon and remove its directory; the caller holds no share lock."""
+    with share_lock(lease_file, create=False) as directory:
+        if directory is None:
+            return
+        record = live_share(lease_file)
+        if record is not None:
+            stop_share(record)
+        for name in ('record.json', *SHARE_SOCKETS):
+            (directory / name).unlink(missing_ok=True)
+        (directory / 'lock').unlink()
+        with contextlib.suppress(OSError):
+            directory.rmdir()
 
 
 def stop_share(record):
@@ -795,8 +860,9 @@ def share_daemon(lease_file):
         raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
-    sockets = [directory / name for name in ('pool.sock', 'adb.sock', 'media.sock')]
+    sockets = [directory / name for name in SHARE_SOCKETS]
     relays = []
+    owned = {}
     try:
         for path in sockets:
             path.unlink(missing_ok=True)
@@ -810,6 +876,9 @@ def share_daemon(lease_file):
         relays.append(start_viewer_relay(sockets[0], lease['allocation']['android_serial'], ShareViewerRelay,
                                          str(sockets[2]), forward_port))
         os.chmod(sockets[2], 0o600)
+        for path in sockets:
+            info = path.lstat()
+            owned[path] = (info.st_dev, info.st_ino)
         # Laptop ports differ per share so a still-open tunnel of an earlier share never collides.
         laptop = 20000 + 2 * secrets.randbelow(5000)
         record = dict(pid=os.getpid(), start=requester_identity(os.getpid()), id=secrets.token_hex(4),
@@ -833,8 +902,12 @@ def share_daemon(lease_file):
         with contextlib.suppress(OSError, ValueError, KeyError, Error):
             if read_lease(record_path)['pid'] == os.getpid():
                 record_path.unlink()
-        for path in sockets:
-            path.unlink(missing_ok=True)
+        # A successor daemon may already serve new sockets at these paths; remove only this daemon's.
+        for path, identity in owned.items():
+            with contextlib.suppress(OSError):
+                info = path.lstat()
+                if (info.st_dev, info.st_ino) == identity:
+                    path.unlink()
 
 
 def share_wait(lease_file):
@@ -877,10 +950,13 @@ def share_commands(route, allocation, record, args):
     owner = owner_socket_directory(route, record)
     socket_dir = share_directory(args.lease_file)
     wait = shlex.join(['python3', str(Path(__file__).resolve()), '_share-wait', args.lease_file])
-    hop = 'umask 077 && ' + shlex.join(['mkdir', '-p', owner]) + ' && exec ' + shlex.join(
+    # The owner's socket directory lives only as long as the hop.
+    remove = shlex.join(['rm', '-f', f'{owner}/adb.sock', f'{owner}/media.sock']) + '; ' + shlex.join(['rmdir', owner])
+    hop = shlex.join(['sh', '-c', 'umask 077 && ' + shlex.join(['mkdir', '-p', owner]) + ' || exit 1; '
+                      + 'trap ' + shlex.quote(remove) + " EXIT; trap 'exit 129' HUP INT TERM; " + shlex.join(
         ['ssh', '-t', '-o', 'ControlPath=none', '-o', 'ExitOnForwardFailure=yes', '-o', 'StreamLocalBindUnlink=yes',
          '-L', f'{owner}/adb.sock:{socket_dir}/adb.sock', '-L', f'{owner}/media.sock:{socket_dir}/media.sock',
-         route['alias'], wait])
+         route['alias'], wait])])
     tunnel = ['ssh', '-t', '-o', 'ControlPath=none', '-o', 'ExitOnForwardFailure=yes', '-p', str(route['port']),
               '-L', f"127.0.0.1:{record['laptop_adb']}:{owner}/adb.sock",
               '-L', f"127.0.0.1:{record['laptop_media']}:{owner}/media.sock",
@@ -927,16 +1003,8 @@ def share(args):
                 refusals.append(f'lease is not active: {exc}')
     if refusals:
         raise Error('share', '; '.join(refusals))
-    try:
-        directory.mkdir(mode=0o700)
-    except FileExistsError:
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise Error('credential', 'share directory must be a private directory owned by the caller') from None
-    import fcntl
-    with open(directory / 'lock', 'a') as lock:
-        # Concurrent shares of one lease start one daemon.
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    # Concurrent shares of one lease start one daemon.
+    with share_lock(args.lease_file):
         record = live_share(args.lease_file)
         if record is not None and record.get('lease') != lease_digest(lease['token']):
             # A daemon of an earlier lease in this file never serves the new one.
@@ -964,10 +1032,7 @@ def share(args):
 
 def unshare(args):
     args.lease_file = str(Path(args.lease_file).absolute())
-    record = live_share(args.lease_file)
-    if record is not None:
-        stop_share(record)
-    share_record_path(args.lease_file).unlink(missing_ok=True)
+    clear_share(args.lease_file)
     print('Android screen is not shared')
     return 0
 
@@ -1088,6 +1153,9 @@ def main(argv=None):
     if args.verb in ('renew', 'release'):
         lease = read_lease(args.lease_file)
         print(json.dumps(rpc(args.verb, token=lease['token']), indent=2))
+        if args.verb == 'release':
+            # A share ends with its lease; remove its yard directory too.
+            clear_share(str(Path(args.lease_file).absolute()))
         return 0
     if args.verb == 'view':
         for program in ('scrcpy', 'adb'):

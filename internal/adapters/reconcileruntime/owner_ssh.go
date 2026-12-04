@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Subyard/Subyard/internal/config"
 )
 
 // ownerSSHEndpointPath publishes how an operator who can already SSH to the owner
@@ -22,8 +23,6 @@ const ownerSSHEndpointCheck = `f=` + ownerSSHEndpointPath + `
 
 // ownerSSHDConfig is the owner's sshd configuration; tests replace it.
 var ownerSSHDConfig = "/etc/ssh/sshd_config"
-
-var ownerSSHHostPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.:-]*$`)
 
 type ownerSSHRoute struct {
 	Version int    `json:"version"`
@@ -47,7 +46,7 @@ func (runtime Runtime) ownerSSHEndpoint(ctx context.Context) ([]byte, error) {
 	route := ownerSSHRoute{Version: 1, User: operator.Username, Home: operator.HomeDir, Alias: alias}
 	// An explicit host such as the operator's own name for the owner wins over detection.
 	if host := runtime.environmentValue("OWNER_SSH_HOST"); host != "" {
-		if !ownerSSHHostPattern.MatchString(host) {
+		if !config.ValidHost(host) {
 			return nil, fmt.Errorf("OWNER_SSH_HOST %q must be a host name or IP address", host)
 		}
 		route.Host = host

@@ -50,6 +50,10 @@ for option in allowtcpforwarding allowstreamlocalforwarding; do
   grep -Ex "$option (yes|all|local)" <<<"$forwarding" >/dev/null \
     || fail "owner sshd does not allow $option for $owner_user: $(grep "^$option " <<<"$forwarding")"
 done
+owner_endpoint="$(printf '%s' "$route" | python3 -c 'import json,sys; r=json.load(sys.stdin); print(r["host"], r["port"])')"
+read -r owner_host owner_port <<<"$owner_endpoint"
+timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$owner_host" "$owner_port" \
+  || fail "owner sshd is not listening on the published $owner_host:$owner_port"
 
 # --- laptop dependencies, with bounded retries, before the lease.
 phase() {
@@ -128,8 +132,10 @@ for _ in $(seq 50); do [ -s "$work/fb/Xvfb_screen0" ] && break; sleep 0.1; done
 [ -s "$work/fb/Xvfb_screen0" ] || fail 'Xvfb framebuffer missing'
 viewer_status=0
 as_laptop env DISPLAY="$display" timeout --kill-after=10 420 python3 "$work/viewer.py" \
-  --adb "$tools/adb" --scrcpy "$tools/scrcpy" --fb "$work/fb/Xvfb_screen0" --log /dev/stderr "$viewer" \
+  --adb "$tools/adb" --scrcpy "$tools/scrcpy" --fb "$work/fb/Xvfb_screen0" --log "$work/fb/viewer.log" "$viewer" \
   > "$work/result.json" || viewer_status=$?
+# The laptop account owns its log; the runner's stderr is not reopenable by it.
+cat "$work/fb/viewer.log" >&2 2>/dev/null || true
 oom_after="$(yard_root sh -c 'cat /sys/fs/cgroup/system.slice/subyard-android-slot-*[0-9].service/memory.events' | awk '$1 == "oom_kill" {s += $2} END {print s + 0}')"
 [ "$oom_after" = "$oom_before" ] || fail "emulator slot OOM kills during sharing: $((oom_after - oom_before))"
 [ "$viewer_status" = 0 ] || fail 'shared viewer showed no frame or fewer than 4 of 8 clicks reached the device'
@@ -139,6 +145,8 @@ yard_dev android-broker unshare --lease-file "$lease" >/dev/null
 for _ in $(seq 60); do kill -0 "$tunnel_pid" 2>/dev/null || break; sleep 0.5; done
 ! kill -0 "$tunnel_pid" 2>/dev/null || fail 'the laptop SSH command outlived the share'
 ! ss -H -ltn "sport = :$adb_port" | grep >/dev/null . || fail 'the laptop still forwards after unshare'
+[ -z "$(ls -A "$HOME/.cache/subyard-emu" 2>/dev/null)" ] || fail 'the owner kept share sockets after unshare'
+yard_dev test ! -e "$lease.share" || fail 'the yard kept the share directory after unshare'
 yard_dev sh -euc '. /dev/stdin; [ "$(adb -s "$ANDROID_SERIAL" get-state)" = device ]' < <(
   python3 -c 'import json,shlex,sys; [print(f"export {k}={shlex.quote(v)}") for k, v in json.load(open(sys.argv[1]))["environment"].items()]' "$work/acquire.json") \
   || fail 'the agent lost its device after unshare'
