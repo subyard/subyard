@@ -22,6 +22,13 @@ def leased_guest(name, duration, *guest_env, **placement):
                         "--purpose", name, "--", *guest_env, "bash", f"dev/e2e/{name}.sh"]}
 
 
+def controller(name, duration, **placement):
+    return {"id": "periodic:" + name,
+            **placement,
+            "command": ["timeout", "--signal=TERM", "--kill-after=600s", duration,
+                        "bash", f"dev/e2e/{name}.sh", *SLOT]}
+
+
 # Checks that boot a VM inside the leased VM. On AMD hosted runners such a VM boots far too slowly
 # under the runner's hypervisor for these checks to finish, so on the vm tier they run only on Intel
 # runners, and not on the Xeon Platinum 8573C (see the nested job in periodic-e2e.yml). On the
@@ -29,7 +36,7 @@ def leased_guest(name, duration, *guest_env, **placement):
 NESTED = {"p0-release-smoke", "p0:release", "p0:nested-teardown", "profile:amnezia",
           "profile:telemetry/local", "profile:telemetry/resources",
           "profile:android/gradle", "profile:android/memory-lease", "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
-          "vm:staging-reliability",
+          "vm:staging-reliability", "periodic:disk-tmp-acceptance",
           YARD_MAINTENANCE}
 # The release catalog runs the full P0 matrix as one check; here its lanes run on separate runners.
 SPLIT = {"vm:p0-full"}
@@ -43,6 +50,26 @@ P0_PLACEMENT = {
     "transport": {"tier": "system-container"},
     "peer": {"tier": "system-container"},
 }
+# Checks whose contract does not depend on the lease image run by default only on some images;
+# on the others they run when a dispatch names them. Upgrades from the oldest published releases
+# follow one path on every image, and the Zabbly key download is the same HTTPS fetch. The Zabbly
+# repository suite follows the guest OS, so an Ubuntu suite is checked only when a dispatch names it.
+FIRST_IMAGE_ONLY = {"vm:published-upgrade/anchor", "periodic:zabbly-download-smoke"}
+FIRST_IMAGE_ONLY_PREFIXES = ("published:",)
+# Profile lanes test profile services inside yards whose images do not follow the lease image,
+# so the Debian and Ubuntu LTS hosts cover them. Test-VM pool lanes and nested checks stay on
+# every image they already run on.
+PROFILE_IMAGES = IMAGES[:2]
+
+
+def default_images(check_id):
+    if check_id in FIRST_IMAGE_ONLY or check_id.startswith(FIRST_IMAGE_ONLY_PREFIXES):
+        return IMAGES[:1]
+    if check_id.startswith("profile:") and not check_id.startswith("profile:test-vms") and check_id not in NESTED:
+        return PROFILE_IMAGES
+    return IMAGES
+
+
 # A hosted run took 17 minutes; 45m leaves room for slower runners. The 10m TERM grace covers
 # two 120s guest cleanups and the 180s lease release.
 PERIODIC_ONLY = [{"id": "periodic:config-sync", "tier": "system-container",
@@ -55,17 +82,22 @@ PERIODIC_ONLY = [{"id": "periodic:config-sync", "tier": "system-container",
                               "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"]},
                  leased_guest("cleanup-acceptance", "60m", "env",
                               "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh",
-                              optional=True, needs=["idmap-shift"],
+                              needs=["idmap-shift"], tier_reason="needs-idmap-shift"),
+                 # Guest /tmp policy: container and nested VM creation, reboot, ageing and rollback.
+                 leased_guest("disk-tmp-acceptance", "60m", tier="vm", needs=["kvm", "reboot"]),
+                 # Same-host links, isolation, spoofing and host reboot with real yards.
+                 controller("yard-network-policy", "90m", tier="vm", needs=["host-network", "reboot"]),
+                 # The power service waiting for a delayed proxy address across a real reboot.
+                 controller("proxy-address-boot", "60m", tier="vm", needs=["reboot"]),
+                 leased_guest("sudo-terminal-ownership", "45m", needs=["idmap-shift"],
                               tier_reason="needs-idmap-shift"),
-                 leased_guest("sudo-terminal-ownership", "45m", optional=True, needs=["idmap-shift"],
-                              tier_reason="needs-idmap-shift"),
-                 leased_guest("zabbly-download-smoke", "15m", optional=True, tier="system-container"),
+                 leased_guest("zabbly-download-smoke", "15m", tier="system-container"),
                  leased_guest("incus-group-reexec", "30m", manual=True, tier="system-container"),
                  # A system-container lease on the candidate pool: acquire, guest SSH, release, empty project.
                  {"id": "periodic:container-pool", "tier": "system-container",
                   "command": ["bash", "dev/ci/container-pool.sh", *SLOT]}]
 # Both NM guard lanes keep their ordinary candidate bundle and own their lease/reboots.
-PERIODIC_ONLY += [{"id": f"periodic:nm-guard/{lane}", "optional": True, "needs": ["host-network", "reboot"],
+PERIODIC_ONLY += [{"id": f"periodic:nm-guard/{lane}", "needs": ["host-network", "reboot"],
                    "command": ["timeout", "--signal=TERM", "--kill-after=600s", "90m",
                                "bash", "dev/e2e/nm-admin-uplink.sh", *SLOT,
                                "--lane", lane]}
@@ -152,6 +184,8 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
     # Catalog declarations own placement; periodic-only checks carry their own.
     # Runner-tier jobs use the hosted machine itself and run once per image cycle.
     for check in include:
+        if image not in default_images(check["id"]):
+            check["manual"] = True
         declaration = declarations.get(check["id"], check)
         tier = module.resolve_tier(declaration)
         if reason := declaration.get("tier_reason"):
@@ -164,6 +198,11 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
     available = {check["id"]: check for check in include
                  if check["tier"] != "runner" or image == RUNNER_IMAGE}
     requested = set((checks or "").split())
+    # The run title, concurrency group and supersede job treat any non-empty checks input as a
+    # run of selected checks, and workflow expressions cannot trim it; such a run must name checks.
+    if checks and not requested:
+        raise SystemExit("Periodic checks: the checks input names no check IDs; "
+                         "leave it empty to run the default checks")
     if unavailable := requested - available.keys():
         known = {check["id"] for check in include}
         reasons = [f"{name} runs on {RUNNER_IMAGE}" if name in known else f"unknown check {name}"

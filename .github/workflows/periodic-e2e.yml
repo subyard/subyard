@@ -1,7 +1,8 @@
 name: Periodic E2E
 run-name: >-
   ${{ inputs.origin && format('Nested VM checks on Intel, attempt {0}, for run {1}', inputs.attempt, inputs.origin)
-  || (github.event_name == 'push' && github.event.head_commit.message) || github.workflow }}${{
+  || (github.event_name == 'push' && github.event.head_commit.message)
+  || (inputs.checks && format('{0}, selected checks', github.workflow)) || github.workflow }}${{
   format(' ({0})',
   inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13') }}
 
@@ -48,10 +49,13 @@ permissions:
 concurrency:
   group: >-
     periodic-e2e-${{ github.ref }}${{ inputs.origin && format('-retry-{0}', inputs.origin)
+    || inputs.checks && format(':selected:{0}', github.run_id)
     || format(':image:{0}',
     inputs.image || (github.event.schedule == '23 6,18 * * *' && 'ubuntu-24.04') || 'debian-13') }}
-  # Main runs replace earlier ones for the same branch and image.
-  # Retries are grouped by their origin. The supersede job handles cancellation across groups.
+  # A full run replaces the unfinished earlier full run on the branch for the same image. A run of
+  # selected checks has a group of its own and never replaces or is replaced. Retries are grouped
+  # by their origin, so only the supersede job cancels them: a run on another branch or image, or
+  # the retries of selected checks, keep running.
   cancel-in-progress: ${{ !inputs.origin }}
 
 env:
@@ -109,11 +113,12 @@ jobs:
           fi
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
 
-  # A main run that tests the branch cancels earlier retries in its scope. A retry dispatched
-  # while that happens cancels itself. Both checks match the lease image on every branch.
+  # A full run that tests the branch cancels earlier retries of full runs in its scope. A retry of
+  # a full run dispatched while that happens cancels itself. Both checks match the lease image. A
+  # run of selected checks skips this job, and its retries are never replaced.
   supersede:
     needs: changes
-    if: ${{ needs.changes.outputs.matrix == 'true' }}
+    if: ${{ needs.changes.outputs.matrix == 'true' && (inputs.origin || !inputs.checks) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -128,31 +133,38 @@ jobs:
           ORIGIN: ${{ inputs.origin }}
         run: |
           retry='Nested VM checks on Intel, '
+          selected='Periodic E2E, selected checks ('
           previous="$(gh run list --workflow periodic-e2e.yml --branch "$REF" --limit 100 \
             --json databaseId,status,displayTitle,event)"
-          # A legacy schedule proves Debian for its unlabelled retries, even after it finishes.
-          previous="$(jq -c --arg image "$LEASE_IMAGE" --arg retry "$retry" '
-              def legacy_debian: .event == "schedule" and .displayTitle == "Periodic E2E";
-              map(select(legacy_debian) | .databaseId) as $legacy
-              | map(
-                  if legacy_debian then
-                    select($image == "debian-13") | . + {legacy_debian: true}
-                  elif .event == "workflow_dispatch" and (.displayTitle | startswith($retry)) then
-                    (.displayTitle | capture("^" + $retry + "attempt [0-9]+, for run (?<origin>[0-9]+)( \\((?<image>[^)]+)\\))?$")) as $title
-                    | ($title.origin | tonumber) as $origin
-                    | select($title.image == $image or
-                        ($image == "debian-13" and $title.image == null and ($legacy | index($origin) != null)))
-                    | . + {retry_origin: $origin}
-                  else
-                    select((.event == "schedule" or .event == "workflow_dispatch" or .event == "push")
-                      and (.displayTitle | endswith(" (\($image))")))
-                  end
-                )' <<<"$previous")"
+          # Only runs for this lease image count. Pushes run Debian; dispatches show the image in
+          # their titles. A legacy schedule proves Debian for its unlabelled retries, even after it
+          # finishes. A retry continues a full run only when its origin is a listed full run.
+          previous="$(jq -c --arg image "$LEASE_IMAGE" --arg retry "$retry" --arg selected "$selected" '
+            def legacy_debian: .event == "schedule" and .displayTitle == "Periodic E2E";
+            map(select(legacy_debian) | .databaseId) as $legacy
+            | map(
+                if legacy_debian then
+                  select($image == "debian-13") | . + {legacy_debian: true, selected: false}
+                elif .event == "workflow_dispatch" and (.displayTitle | startswith($retry)) then
+                  (.displayTitle | capture("^" + $retry + "attempt [0-9]+, for run (?<origin>[0-9]+)( \\((?<image>[^)]+)\\))?$")) as $title
+                  | ($title.origin | tonumber) as $origin
+                  | select($title.image == $image or
+                      ($image == "debian-13" and $title.image == null and ($legacy | index($origin) != null)))
+                  | . + {retry_origin: $origin}
+                else
+                  select((.event == "push" and $image == "debian-13")
+                    or (.event != "push" and (.displayTitle | endswith(" (\($image))"))))
+                  | . + {selected: (.event == "workflow_dispatch" and (.displayTitle | startswith($selected)))}
+                end
+              )
+            | (map(select((has("retry_origin") | not) and (.selected | not)) | .databaseId)) as $full
+            | map(if has("retry_origin") then .retry_origin as $origin | . + {full_origin: ($full | index($origin) != null)}
+                else . end)' <<<"$previous")"
           if [ -z "$ORIGIN" ]; then
             # A retry can start after its replacement was queued. Compare its origin,
             # and stop any legacy main before its retries so it cannot dispatch more.
             ids="$(jq -r --arg retry "$retry" --argjson run "$RUN_ID" 'sort_by(.legacy_debian != true)[]
-              | select(.status != "completed" and (.legacy_debian or (.displayTitle | startswith($retry))))
+              | select(.status != "completed" and (.legacy_debian or .full_origin))
               | select((.retry_origin // .databaseId) < $run)
               | .databaseId' <<<"$previous")"
             for id in $ids; do
@@ -165,9 +177,14 @@ jobs:
             done
             exit 0
           fi
-          # A newer main run that tests this branch supersedes the run this retry continues.
-          ids="$(jq -r --arg retry "$retry" --argjson origin "$ORIGIN" --argjson run "$RUN_ID" '.[] | select(
-            .databaseId > $origin and .databaseId != $run and (.displayTitle | startswith($retry) | not))
+          if ! jq -e --argjson origin "$ORIGIN" 'any(.[]; .databaseId == $origin and (has("retry_origin") | not)
+              and (.selected | not))' <<<"$previous" >/dev/null; then
+            printf 'Run %s is not a listed full run; nothing replaces this retry.\n' "$ORIGIN" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A newer full run that tests this branch supersedes the run this retry continues.
+          ids="$(jq -r --argjson origin "$ORIGIN" --argjson run "$RUN_ID" '.[] | select(
+            .databaseId > $origin and .databaseId != $run and (has("retry_origin") | not) and (.selected | not))
             | .databaseId' <<<"$previous")"
           for id in $ids; do
             for _ in $(seq 1 36); do
@@ -369,6 +386,9 @@ jobs:
       && (needs.pool.result == 'success' || (needs.pool.result == 'skipped' && inputs.origin)) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -401,24 +421,53 @@ jobs:
           printf 'run=false\n' >> "$GITHUB_OUTPUT"
           printf '::warning title=%s::%s\n' "$title" "$reason"
           printf '### %s\n%s\n' "$CHECK_ID" "$reason" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A retry starts several copies of a check so that one lands on Intel. Once an earlier copy
+      # has started the check, a later copy leaves it to that one. A copy that failed before it
+      # started the check does not count, and copies that are both still preparing may both run it.
+      - name: Leave the check to an earlier copy on Intel
+        id: copy
         if: steps.cpu.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          CHECK_ID: ${{ matrix.id }}
+          COPY: ${{ matrix.copy }}
+        run: |
+          if [ -n "$COPY" ] && [ "$COPY" -gt 1 ]; then
+            earlier="$(gh api --paginate --slurp "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+              | jq -r --arg id "$CHECK_ID" --argjson copy "$COPY" '[.[].jobs[]
+                | (.name | capture("^(?<id>.*) #(?<copy>[0-9]+)$")) as $job
+                | select($job.id == $id and ($job.copy | tonumber) < $copy)
+                | select(any(.steps[]; .name == "Run the check" and .status != "queued" and .conclusion != "skipped"))
+                | .name] | first // empty')"
+            if [ -n "$earlier" ]; then
+              printf 'run=false\n' >> "$GITHUB_OUTPUT"
+              printf '### %s\nNot run on this copy: %s runs this check on Intel.\n' "$CHECK_ID" "$earlier" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          printf 'run=true\n' >> "$GITHUB_OUTPUT"
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.copy.outputs.run == 'true'
         with:
           persist-credentials: false
       - name: Set up Go
-        if: steps.cpu.outputs.run == 'true'
+        if: steps.copy.outputs.run == 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.cpu.outputs.run == 'true'
+        if: steps.copy.outputs.run == 'true'
         with:
           name: candidate-bundle
           path: ${{ runner.temp }}/candidate
       - name: Run the check
         timeout-minutes: 340
-        if: steps.cpu.outputs.run == 'true'
+        if: steps.copy.outputs.run == 'true'
         env:
           CHECK_ID: ${{ matrix.id }}
           CHECK_COMMAND: ${{ toJSON(matrix.command) }}
@@ -429,7 +478,7 @@ jobs:
             "$RUNNER_TEMP/candidate/candidate-bundle.tar.gz" "${command[@]}"
       - name: Snapshot hosted check diagnostics
         continue-on-error: true
-        if: always() && steps.cpu.outputs.run == 'true'
+        if: always() && steps.copy.outputs.run == 'true'
         timeout-minutes: 2
         env:
           CHECK: ${{ matrix.id }}
@@ -442,7 +491,7 @@ jobs:
             --destination "$RUNNER_TEMP/hosted-diagnostics" --check "$CHECK"
       - name: Upload hosted check diagnostics
         continue-on-error: true
-        if: always() && steps.cpu.outputs.run == 'true'
+        if: always() && steps.copy.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nested-diagnostics-${{ strategy.job-index }}-${{ github.run_attempt }}
@@ -460,6 +509,8 @@ jobs:
       actions: write
     steps:
       - name: Retry nested VM checks that landed on an excluded CPU
+        # Runs with pipefail, unlike the default shell.
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -471,11 +522,15 @@ jobs:
         run: |
           # A nested job whose check step was skipped ran on AMD or an excluded Intel model. A check
           # is retried only when every copy of it did.
-          checks="$(gh api --paginate --slurp "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
-            | jq -r '[.[].jobs[] | select(any(.steps[]; .name == "Require a runner CPU on which nested VMs work for these checks" and .conclusion == "success"))
+          if ! jobs="$(gh api --paginate --slurp "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100")"; then
+            printf '::error title=Nested VM checks unknown::Could not read the jobs of run %s attempt %s; no retry was dispatched\n' \
+              "$RUN_ID" "$RUN_ATTEMPT"
+            exit 1
+          fi
+          checks="$(jq -r '[.[].jobs[] | select(any(.steps[]; .name == "Require a runner CPU on which nested VMs work for these checks" and .conclusion == "success"))
               | {id: (.name | sub(" #[0-9]+$"; "")),
                  ran: any(.steps[]; .name == "Run the check" and .conclusion != "skipped")}]
-              | group_by(.id)[] | select(all(.[]; .ran | not)) | .[0].id' | sort | xargs)"
+              | group_by(.id)[] | select(all(.[]; .ran | not)) | .[0].id' <<<"$jobs" | sort | xargs)"
           if [ -z "$checks" ]; then
             printf 'Every nested VM check ran on a supported Intel runner.\n' >> "$GITHUB_STEP_SUMMARY"
             exit 0

@@ -230,17 +230,30 @@ class TestAcceptance(unittest.TestCase):
             shutil.copy2(root / "dev/ci/apt-install.sh", directory / "apt-install.sh")
             (directory / "sources").mkdir()
             (directory / "apt.conf.d").mkdir()
+            # The helper runs every privileged command through timeout; apt runs non-interactively.
             (tools / "sudo").write_text('''#!/bin/bash
 [ "$1" = -n ] || exit 99
 if [ "$2" = install ]; then shift; exec "$@"; fi
-[ "$2" = apt-get ] || exit 99
-printf '%s\\n' "$3" >> "$TRACE"
-if [ "$3" = update ]; then exit "$UPDATE_EXIT"; fi
-[ "$3" = install ] || exit 99
+[ "$2" = timeout ] || exit 99
+shift 2
+[ "${1#--kill-after=}" = "$1" ] || shift
+shift
+[ "$1" = systemctl ] && exit 0
+[ "$1 $2" = "env DEBIAN_FRONTEND=noninteractive" ] && shift 2
+[ "$1" = apt-get ] || exit 99
+shift
+printf '%s\\n' "$1" >> "$TRACE"
+if [ "$1" = update ]; then exit "$UPDATE_EXIT"; fi
+[ "$1" = install ] || exit 99
 case " $* " in *' jq '*) ;; *) exit 98;; esac
 case " $* " in *' ripgrep '*) ;; *) exit 98;; esac
 [ "$INSTALL_EXIT" = 0 ] || exit "$INSTALL_EXIT"
 touch "$READY"
+''')
+            # Every requested package has a candidate after the update.
+            (tools / "apt-cache").write_text('''#!/bin/bash
+[ "$1" = policy ] || exit 99
+printf '%s:\\n  Candidate: 1.0-1\\n' "$3"
 ''')
             (tools / "python3").write_text('''#!/bin/bash
 [ -f "$READY" ] || exit 127
