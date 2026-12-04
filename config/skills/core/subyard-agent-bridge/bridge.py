@@ -298,7 +298,8 @@ class Codex:
         self.counter = 0
         self.sent = set()
         self.turn_error = None
-        self.model_candidates = []
+        self.best_model = None
+        self.model_cursors = set()
         self.arguments, self.sandbox = codex_arguments(worker.config.get('vendor_args', []))
         # Pin the complete reviewer profile after native overrides.
         self.arguments.extend(role_arguments(worker.config, worker.env))
@@ -325,25 +326,30 @@ class Codex:
             return
         family = CODEX_FAMILIES[self.w.config['role']]
         for entry in result['data']:
-            model = entry.get('model') if isinstance(entry, dict) else None
-            if not isinstance(model, str):
+            if (not isinstance(entry, dict) or not isinstance(entry.get('model'), str)
+                    or not isinstance(entry.get('hidden'), bool)):
                 self.model_fallback('error')
                 return
+            model = entry['model']
             match = re.fullmatch(rf'gpt-([0-9]+(?:\.[0-9]+)*)-{family}', model)
-            if match and not entry.get('hidden'):
+            if match and not entry['hidden']:
                 try:
                     version = tuple(map(int, match[1].split('.')))
                 except ValueError:
                     self.model_fallback('error')
                     return
-                self.model_candidates.append((version, model))
+                candidate = (version, model)
+                if self.best_model is None or candidate > self.best_model:
+                    self.best_model = candidate
         cursor = result.get('nextCursor')
-        if isinstance(cursor, str) and cursor:
+        if cursor is not None:
+            if not isinstance(cursor, str) or not cursor or cursor in self.model_cursors:
+                self.model_fallback('error')
+                return
+            self.model_cursors.add(cursor)
             self.request('model/list', {'cursor': cursor}, self.model_list)
-        elif cursor is not None:
-            self.model_fallback('error')
-        elif self.model_candidates:
-            self.open_thread(max(self.model_candidates)[1])
+        elif self.best_model:
+            self.open_thread(self.best_model[1])
         else:
             self.model_fallback('no_match')
 
@@ -825,6 +831,24 @@ def recover(root, state, deadline, stopped=False):
     return False
 
 
+def reported_codex_model(root, state):
+    if not state.get('result_file'):
+        return None
+    # Older Codex bridge runs kept the reported model only in the published result.
+    try:
+        path = turn_dir(root, state) / 'result.json'
+        with private_open(path, os.O_RDONLY, 'r') as stream:
+            result = json.load(stream)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if (isinstance(result, dict) and result.get('vendor') == 'codex'
+            and result.get('session_id') == state['session_id']):
+        model = result.get('model')
+        if isinstance(model, str) and model:
+            return model
+    return None
+
+
 def launch(root, state, config, task, deadline):
     config.setdefault('name', root.name)
     lock = lock_until(root / 'worker.lock', deadline)
@@ -834,13 +858,16 @@ def launch(root, state, config, task, deadline):
     with lock:
         if not recover(root, state, deadline):
             return 1
+        model = state.get('model', config['model'])
+        if config['vendor'] == 'codex' and state['session_id']:
+            model = reported_codex_model(root, state) or model
         generation = uuid.uuid4().hex
         scope = 'subyard-bridge-' + generation + '.scope'
         state = dict(session_id=state['session_id'], approval_sequence=state['approval_sequence'],
                      status='launching', pid=os.getpid(), process_start=process_identity(os.getpid()),
                      turn_id=None, pending_approvals=[], generation=generation, scope=scope,
                      cleanup='unverified', vendor=config['vendor'], name=config['name'],
-                     model=state.get('model', config['model']), started_at=time.time())
+                     model=model, started_at=time.time())
         directory(root / 'turns')
         turn = turn_dir(root, state)
         directory(turn)

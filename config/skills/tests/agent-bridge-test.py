@@ -126,6 +126,7 @@ session = 'fixture-session'
 resumed = any(arg == '--resume=' + session for arg in sys.argv)
 scenario = ''
 model_list_mode = os.environ.get('BRIDGE_TEST_MODEL_LIST')
+model_list_count = 0
 if marker := os.environ.get('BRIDGE_TEST_NOT_READING'):
     assert select.select([sys.stdin], [], [], 5)[0], 'assignment never reached stdin'
     Path(marker).write_text(str(os.getpid()))
@@ -261,7 +262,10 @@ for line in sys.stdin:
             emit({'id': message['id'], 'result': {}})
         elif method == 'model/list':
             assert model_list_mode != 'forbidden', 'explicit model must skip discovery'
+            model_list_count += 1
             cursor = message['params'].get('cursor')
+            if model_list_mode == 'repeated-cursor':
+                assert model_list_count <= 2, 'bridge requested a page after the cursor repeated'
             if cursor is None and (marker := os.environ.get('BRIDGE_TEST_MODEL_LIST_MARKER')):
                 Path(marker).touch(exist_ok=False)
             if model_list_mode == 'error':
@@ -272,12 +276,16 @@ for line in sys.stdin:
                 models = ['gpt-6.2-sol', 'gpt-6.10-sol', 'gpt-6.1-astra', 'gpt-6.2-luna']
                 if cursor == 'next':
                     models = ['gpt-6.2-astra', 'gpt-6.9-sol', 'gpt-6.10-luna']
-                entries = [{'model': model} for model in models]
+                entries = [{'model': model, 'hidden': False} for model in models]
                 if model_list_mode == 'no-match':
-                    entries = [{'model': 'gpt-99-astra'}]
+                    entries = [{'model': 'gpt-99-astra', 'hidden': False}]
                 entries.append({'model': 'gpt-99-sol', 'hidden': True})
-                emit({'id': message['id'], 'result': {
-                    'data': entries, 'nextCursor': None if cursor else 'next'}})
+                if model_list_mode == 'null-hidden':
+                    entries.append({'model': 'gpt-99-sol', 'hidden': None})
+                if model_list_mode == 'missing-hidden':
+                    entries.append({'model': 'gpt-99-sol'})
+                next_cursor = None if cursor and model_list_mode != 'repeated-cursor' else 'next'
+                emit({'id': message['id'], 'result': {'data': entries, 'nextCursor': next_cursor}})
         elif method in ('thread/start', 'thread/resume'):
             resumed = method == 'thread/resume'
             if resumed:
@@ -941,7 +949,8 @@ runpy.run_path(bridge, run_name='__main__')
                 self.assertEqual(self.result(root)['model'], expected)
 
     def test_codex_falls_back_to_native_default_when_discovery_is_unavailable(self):
-        for mode, reason in (('error', 'error'), ('malformed', 'error'), ('no-match', 'no_match')):
+        for mode, reason in (('error', 'error'), ('malformed', 'error'), ('no-match', 'no_match'),
+                             ('repeated-cursor', 'error'), ('null-hidden', 'error'), ('missing-hidden', 'error')):
             with self.subTest(mode=mode):
                 root = self.start('codex', 'complete', '--role', 'developer',
                                   '--env', f'BRIDGE_TEST_MODEL_LIST={mode}', preset=True)
@@ -962,6 +971,20 @@ runpy.run_path(bridge, run_name='__main__')
         self.cli('resume', root)
         self.assertEqual(self.done(root), 'resumed:complete')
         self.assertEqual(self.result(root)['model'], 'resolved-override')
+
+    def test_codex_resume_uses_reported_model_from_legacy_result(self):
+        root = self.start('codex', 'complete', '--model', 'override', '--effort', 'high',
+                          '--env', 'BRIDGE_TEST_MODEL_LIST=forbidden',
+                          '--env', 'BRIDGE_TEST_REPORTED_MODEL=resolved-override', preset=True)
+        self.done(root)
+        state = self.state(root)
+        self.assertEqual(self.result(root)['model'], 'resolved-override')
+        # Older bridges stored the requested model in state.
+        state['model'] = 'override'
+        (root / 'state').write_text(json.dumps(state) + '\n')
+        self.cli('resume', root)
+        self.assertEqual(self.done(root), 'resumed:complete')
+        self.assertEqual(self.state(root)['model'], 'resolved-override')
 
     def test_role_defaults_overrides_and_reviewer_temporary_writes(self):
         scratch = self.root.parent / (self.root.name + '-scratch')
