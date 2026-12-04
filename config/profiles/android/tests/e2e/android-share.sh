@@ -43,6 +43,10 @@ route="$(yard_root sh -euc 'f=/etc/subyard/ssh.json; [ "$(stat -c %a:%u:%g "$f")
 owner_user="$(printf '%s' "$route" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["version"] == 1 and r["host"] and r["alias"]; print(r["user"])')" \
   || fail "owner SSH route is incomplete: $route"
 [ "$owner_user" = "$(id -un)" ] || fail "owner SSH route user $owner_user is not the setup account $(id -un)"
+# The owner hop runs `ssh ALIAS` as the setup account: its own ~/.ssh must resolve the yard alias.
+owner_alias="$(printf '%s' "$route" | python3 -c 'import json,sys; print(json.load(sys.stdin)["alias"])')"
+ssh -G "$owner_alias" | grep -x 'hostname 127.0.0.1' >/dev/null \
+  || fail "the setup account's SSH config does not resolve the yard alias $owner_alias"
 
 # --- preflight before any lease: the owner sshd must forward TCP and Unix sockets for the setup account.
 forwarding="$(sudo -n /usr/sbin/sshd -T -C "user=$owner_user,host=localhost,addr=127.0.0.1")" || fail 'owner sshd -T failed'
@@ -80,9 +84,9 @@ tar -xzf "$tools/release.tar.gz" --strip-components=1 -C "$tools"
 id "$laptop" >/dev/null 2>&1 || sudo -n useradd -m -s /bin/bash "$laptop"
 as_laptop sh -euc 'install -d -m 0700 ~/.ssh; [ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
 printf "Host *\n  BatchMode yes\n  StrictHostKeyChecking accept-new\n  LogLevel DEBUG1\n" > ~/.ssh/config'
+install -d -m 0700 "$HOME/.ssh"
 # Debug output of the owner hop reaches the laptop terminal; it is printed only when the chain fails.
 printf 'Host *\n  LogLevel DEBUG1\n' >> "$HOME/.ssh/config"
-install -d -m 0700 "$HOME/.ssh"
 as_laptop sh -c 'cat ~/.ssh/id_ed25519.pub' >> "$HOME/.ssh/authorized_keys"
 chmod 0600 "$HOME/.ssh/authorized_keys"
 install -m 0644 "$here/android-share-viewer.py" "$work/viewer.py"
@@ -109,7 +113,7 @@ as_laptop setsid -w script -qfec "$tunnel" /dev/null > "$work/tunnel.log" 2>&1 <
 # The background job is root's sudo; follow the laptop account's own ssh.
 laptop_running() { pgrep -u "$laptop" -x ssh >/dev/null; }
 for _ in $(seq 100); do ss -H -ltn "sport = :$adb_port" | grep >/dev/null . && break; sleep 0.2; done
-ss -H -ltn "sport = :$adb_port" | grep >/dev/null . || { cat "$work/tunnel.log" >&2; fail 'laptop SSH command did not forward'; }
+ss -H -ltn "sport = :$adb_port" | grep >/dev/null . || { tr -d "\r" < "$work/tunnel.log" >&2; fail 'laptop SSH command did not forward'; }
 # One host:version probe per link, printed when the chain does not answer.
 cat > "$work/probe.py" <<'PY'
 import socket, sys
@@ -128,7 +132,7 @@ chain_diagnostics() {
   (
     set +e
     printf 'android-share diagnostics: laptop command running=%s\n' "$(laptop_running && echo yes || echo no)"
-    printf -- '--- laptop command output\n'; cat "$work/tunnel.log"
+    printf -- '--- laptop command output\n'; tr -d '\r' < "$work/tunnel.log"
     printf -- '--- owner sockets\n'; ls -la "$HOME/.cache/subyard-emu" "$HOME"/.cache/subyard-emu/* 2>&1
     printf -- '--- owner processes\n'; ps -eo pid,ppid,user,etimes,args | grep -E '[s]sh |[s]h -c umask|[_]share' || true
     for socket_path in "$HOME"/.cache/subyard-emu/*/adb.sock; do [ -S "$socket_path" ] && python3 "$work/probe.py" "$socket_path"; done
@@ -186,7 +190,7 @@ as_laptop env DISPLAY="$display" timeout --kill-after=10 420 python3 "$work/view
   --adb "$tools/adb" --scrcpy "$tools/scrcpy" --fb "$work/fb/Xvfb_screen0" --log "$work/fb/viewer.log" "$viewer" \
   > "$work/result.json" || viewer_status=$?
 # The laptop account owns its log; the runner's stderr is not reopenable by it.
-cat "$work/fb/viewer.log" >&2 2>/dev/null || true
+tr -d '\r' < "$work/fb/viewer.log" >&2 2>/dev/null || true
 oom_after="$(yard_root sh -c 'cat /sys/fs/cgroup/system.slice/subyard-android-slot-*[0-9].service/memory.events' | awk '$1 == "oom_kill" {s += $2} END {print s + 0}')"
 [ "$oom_after" = "$oom_before" ] || fail "emulator slot OOM kills during sharing: $((oom_after - oom_before))"
 [ "$viewer_status" = 0 ] || fail 'shared viewer showed no frame or fewer than 4 of 8 clicks reached the device'
