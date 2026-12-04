@@ -41,9 +41,10 @@ lock, run `stop` to recover the scope before retrying.
 
 `start --role developer|reviewer|observer` supplies model and effort defaults.
 Codex selects the newest available Sol for developer, Astra for reviewer, and
-Luna for observer. Discovery runs in a separate, short-lived systemd scope
-before the worker starts. If discovery fails, times out, or finds no match, Codex uses its
-configured default model. Claude uses `opus` for developer and reviewer
+Luna for observer. The bridge looks up models on the worker's app-server
+connection before starting the thread. If the catalog returns an error, a
+malformed page, or no match, Codex uses its configured default model. Claude
+uses `opus` for developer and reviewer
 and `haiku` for observer. Effort defaults to high for developer and reviewer
 and medium for observer. Explicit `--model` and `--effort` override these defaults.
 Developer and observer inherit native permissions; observer receives a no-source-edit
@@ -75,9 +76,7 @@ approval IDs and terminal outcomes. Terminal state
 publishes `result_file`, the path to the run's
 `result.json` with state, exit code, session ID, model, duration and token usage.
 If Codex falls back to its default model, state and results include a
-`model_fallback` reason of `timeout`, `no_match`, or `error`. If a discovery scope
-is unavailable, the bridge cleans up its process group and records
-`model_discovery_cleanup` as `process_group`.
+`model_fallback` reason of `no_match` or `error`.
 Claude token usage sums top-level integer counters across all results in the run.
 Immediately after a crash, `status` and `wait` can report `failed` before recovery
 publishes `result_file`.
@@ -100,7 +99,8 @@ its result arrives. A `send` receipt confirms the inbox write. `status` shows th
 
 To continue a finished or stopped worker, run `resume --dir /tmp/WORKER --task FILE`,
 or replace `task.md` and omit `--task`. A worker needs a session ID to resume
-with its existing model, effort and cwd.
+with its existing model, effort and cwd. Codex reuses the reported session
+model and skips model discovery on resume.
 
 ## Operator approvals
 
