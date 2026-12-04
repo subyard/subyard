@@ -498,7 +498,7 @@ func (cli *CLI) writeConfigSyncFollowups(
 	plan configsync.Plan,
 	materialized bool,
 ) {
-	needsApply, needsInit, nextCommand := false, false, false
+	nextCommand := false
 	initAll, applyAll := false, false
 	initYards, applyYards := map[string]struct{}{}, map[string]struct{}{}
 	for _, change := range plan.Changes {
@@ -508,14 +508,12 @@ func (cli *CLI) writeConfigSyncFollowups(
 			case config.SettingNextCommand:
 				nextCommand = true
 			case config.SettingConfigApply:
-				needsApply = true
 				if scoped {
 					applyYards[yard] = struct{}{}
 				} else {
 					applyAll = true
 				}
 			case config.SettingYardInit:
-				needsInit = true
 				if scoped {
 					initYards[yard] = struct{}{}
 				} else {
@@ -533,8 +531,8 @@ func (cli *CLI) writeConfigSyncFollowups(
 		delete(initYards, rename.New)
 		delete(applyYards, rename.New)
 	}
-	needsInit = initAll || len(initYards) != 0
-	needsApply = applyAll || len(applyYards) != 0
+	needsInit := initAll || len(initYards) != 0
+	needsApply := applyAll || len(applyYards) != 0
 	if !nextCommand && !needsApply && !needsInit && len(renames) == 0 {
 		return
 	}
