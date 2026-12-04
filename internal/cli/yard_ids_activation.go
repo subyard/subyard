@@ -22,9 +22,10 @@ import (
 // identity record and the marker, so rollback needs no reverse step. Each step
 // is idempotent and a rerun resumes an interrupted one.
 type yardIDsActivation struct {
-	cli     *CLI
-	home    string
-	desired releasetransition.Fingerprint
+	cli      *CLI
+	home     string
+	desired  releasetransition.Fingerprint
+	warnings []string
 }
 
 func (*yardIDsActivation) ID() string { return "yard-ids" }
@@ -142,7 +143,13 @@ func resolveYardIDs(targets []yardIDTarget, mint func() (string, error)) (map[st
 	return resolved, nil
 }
 
+// uuidNamedYardWarning reports a yard that a stable ID cannot be given to.
+func uuidNamedYardWarning(name string) string {
+	return fmt.Sprintf("yard %s: its name has the form of a stable yard ID, so it gets none; register it under another name", name)
+}
+
 func (owner *yardIDsActivation) observeTargets(ctx context.Context) ([]yardIDTarget, error) {
+	owner.warnings = nil
 	names, namesErr := config.YardNames(owner.home)
 	if len(names) == 0 {
 		return nil, namesErr
@@ -151,9 +158,10 @@ func (owner *yardIDsActivation) observeTargets(ctx context.Context) ([]yardIDTar
 	var targets []yardIDTarget
 	var refusals []error
 	for _, name := range names {
-		// A yard name of the ID form could be mistaken for another yard's ID.
+		// A yard name of the ID form could be mistaken for another yard's ID:
+		// it keeps working by name and gets no ID, without blocking the release.
 		if domain.YardIDShape(name) {
-			refusals = append(refusals, fmt.Errorf("yard %s: its name has the form of a stable yard ID; register it under another name", name))
+			owner.warnings = append(owner.warnings, uuidNamedYardWarning(name))
 			continue
 		}
 		// A yard whose settings cannot be read is reported by the owners
@@ -198,6 +206,11 @@ func (owner *yardIDsActivation) Observe(ctx context.Context, _ releasetransition
 	desired := sha256.Sum256([]byte(shape.String()))
 	observation := releasetransition.V2ActivationObservation{
 		Desired: releasetransition.Fingerprint(fmt.Sprintf("%x", desired)), Converged: converged, Consequences: consequences,
+		Warnings: owner.warnings,
+	}
+	// The engine bounds an owner's warnings.
+	if len(observation.Warnings) > 16 {
+		observation.Warnings = append(observation.Warnings[:16:16], fmt.Sprintf("%d more yards have names of the stable yard ID form", len(owner.warnings)-16))
 	}
 	observation.Actual = observation.Desired
 	if !converged {
