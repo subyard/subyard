@@ -242,7 +242,7 @@ CODING_TOOL_INTEGRATIONS=""
 EOF
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/secondary/config.env"
 fi
-init_orca_yard "$PROJECT-secondary" -Y secondary > "$STATE/agent-secondary-init.out" 2>&1 \
+yard -Y secondary init --yes > "$STATE/agent-secondary-init.out" 2>&1 \
   || die 'second yard initialization failed'
 # Named yards deliberately finish their first init with desired power stopped.
 yard -Y secondary start --yes > "$STATE/agent-secondary-start.out" 2>&1 \

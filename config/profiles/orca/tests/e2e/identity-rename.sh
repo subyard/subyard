@@ -75,8 +75,6 @@ if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
     export STORAGE_PATH="$HOME/.cache/subyard-e2e-platform/incus/incus/storage"
     bash "$ROOT/scripts/01-install-incus.sh" --yes --zabbly
   )
-  e2e_seed_open "$STATE" subyard-e2e-debian-13-minimal-container /usr/bin/incus || die 'cannot serve the seeded image'
-  image="${seed_image:?loopback image unavailable}"
 else
   bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$(date +%s)"
 fi
@@ -85,6 +83,12 @@ export YARD_RUNTIME_ROOT="$STATE/candidate/runtime" SUBYARD_KEYS_SYSTEMD_SKIP_EN
 export STORAGE_PATH
 STORAGE_PATH="$(incus storage get default source)"
 install -d -m 0700 "$SUBYARD_OPERATOR_HOME" "$SUBYARD_CONFIG_HOME" "$SUBYARD_HOME"
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  # Native init uses the configured operator home for its Incus client.
+  e2e_seed_open "$STATE" subyard-e2e-debian-13-minimal-container \
+    owner env HOME="$SUBYARD_OPERATOR_HOME" /usr/bin/incus || die 'cannot serve the seeded image'
+  image="${seed_image:?loopback image unavailable}"
+fi
 launcher="$(owner bash -c '
   set -euo pipefail
   . "$1/tests/helpers/release-candidate.sh"

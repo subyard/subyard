@@ -390,4 +390,28 @@ for scenario in state-read active export status unreachable; do
 done
 printf 'ok: Orca verifies the runtime stopped before recovery and preserves private child output\n'
 
+# The remote belongs to the home passed to native init, including relocated fixture homes.
+(
+  STATE="$tmp/identity-seed"
+  SUBYARD_OPERATOR_HOME="$STATE/operator" SUBYARD_CONFIG_HOME="$STATE/config" SUBYARD_HOME="$STATE/data"
+  SUBYARD_E2E_TYPE=system-container
+  e2e_seed_open() {
+    [ -d "$SUBYARD_OPERATOR_HOME" ] &&
+      [ "$*" = "$STATE subyard-e2e-debian-13-minimal-container owner env HOME=$SUBYARD_OPERATOR_HOME /usr/bin/incus" ] || return 98
+    seed_image=fixture-seed:seed
+  }
+  eval "$(sed -n '/^install -d -m 0700 "\$SUBYARD_OPERATOR_HOME"/,/^launcher=/{ /^launcher=/!p; }' \
+    "$ROOT/config/profiles/orca/tests/e2e/identity-rename.sh")"
+  [ "$image" = fixture-seed:seed ]
+)
+
+# Run the secondary init call with a native boundary fake and no obsolete retry helper.
+(
+  STATE="$tmp"
+  yard() { [ "$*" = '-Y secondary init --yes' ]; }
+  die() { printf '%s\n' "$*" >&2; exit 1; }
+  call="$(sed -n '/^[a-z_].*agent-secondary-init\.out/,+1p' "$ROOT/config/profiles/orca/tests/e2e/ssh-agent.sh")"
+  [ -n "$call" ]
+  eval "$call"
+)
 printf 'ok: complete and independent lane dispatch, argument rejection and failure propagation\n'
