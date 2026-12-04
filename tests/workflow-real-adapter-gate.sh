@@ -690,15 +690,16 @@ assert (code, dispatched) == (1, []) and "No supported Intel runner in 45 attemp
 assert release_reschedule([release_copy("vm:p0-full #3", True)])[0] == "[]"
 print("ok: release nested checks run on Intel copies and reschedule only at the candidate commit")
 
+ubuntu_plan = p.plan(root, ubuntu)
 for image in images:
     selected = json.loads(subprocess.check_output(planner + ["--image", image], cwd=root, text=True))
     assert selected == {
-        kind: {"include": [entry | {"command": ["--image", ubuntu if entry["tier"] == "runner" else image, *entry["command"][2:]]}
-                           for entry in group["include"]]}
-        for kind, group in default_plan.items()
+        kind: {"include": [entry | {"command": ["--image", image, *entry["command"][2:]]}
+                           for entry in group["include"] if entry["tier"] != "runner" or image == ubuntu]}
+        for kind, group in ubuntu_plan.items()
     }
 for group in default_plan.values():
-    assert all(entry["command"][:2] == ["--image", ubuntu if entry["tier"] == "runner" else debian]
+    assert all(entry["command"][:2] == ["--image", debian]
                for entry in group["include"])
 # Exercise both hosted check paths through the real probe and its log pipeline.
 def write_proc_sample(proc, available, swap_free, avgs, totals, kills, swap_out, with_psi):
@@ -935,7 +936,7 @@ for lane in ("power-systemd", "legacy-continuation"):
 import subprocess
 from unittest.mock import patch
 declared = a.check_declarations(root, a.profile_inventory(root))
-actual_tiers = {item["id"]: item["tier"] for matrix in default_plan.values() for item in matrix["include"]}
+actual_tiers = {item["id"]: item["tier"] for matrix in ubuntu_plan.values() for item in matrix["include"]}
 session_store_reason = "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"
 for check_id, declaration in declared.items():
     agent_upgrade = check_id.startswith("vm:published-upgrade/") and declaration["command"][-1] not in ("none", "refusal")
@@ -964,11 +965,12 @@ runner_checks = {
 }
 assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks
 assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
-           for item in default_plan["checks"]["include"] if item["id"] in runner_checks)
+           for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks)
+assert all(a.resolve_tier(declared[name], "full") == "vm" for name in runner_checks)
 declared["vm:p0-legacy-continuation"] = {"tier": "runner", "needs": ["kvm"]}
 declared["vm:p0-yard-maintenance"] = declared["vm:p0-yard-maintenance"] | {"tier": "vm"}
 with patch.object(p, "collector", return_value=a), patch.object(a, "check_declarations", return_value=declared):
-    moved = p.plan(root)
+    moved = p.plan(root, ubuntu)
     tiers = {item["id"]: item["tier"] for matrix in moved.values() for item in matrix["include"]}
     assert tiers["p0:legacy-continuation"] == "runner" and tiers["vm:p0-yard-maintenance"] == "vm"
     # A check restored to the VM tier also resumes its Intel scheduling.

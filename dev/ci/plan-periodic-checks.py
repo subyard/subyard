@@ -10,6 +10,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SLOT = ["--slot", "1"]
 IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
+RUNNER_IMAGE = "ubuntu-24.04"
 AGENT_SESSION_STORE = "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"
 LEGACY_UPLINK = "the published baseline's route guard rejects the veth uplink of a system-container lease"
 
@@ -149,12 +150,14 @@ def plan(root=ROOT, image=IMAGES[0]):
         raise SystemExit("plan-periodic-checks: unknown nested checks: " + " ".join(unknown))
     # Every planned command leases through the hosted controller. Its image flag
     # applies to every acquisition without changing the release lane entrypoints.
-    # Catalog declarations own placement; periodic-only checks carry their own. A runner-tier
-    # job is the ubuntu-24.04 hosted runner itself, whatever image the run's leases use.
+    # Catalog declarations own placement; periodic-only checks carry their own.
+    # Runner-tier jobs use the hosted machine itself and run once per image cycle.
     for check in include:
         tier = module.resolve_tier(declarations.get(check["id"], check))
         check["tier"] = tier
-        check["command"] = ["--image", "ubuntu-24.04" if tier == "runner" else image, *check["command"]]
+        check["command"] = ["--image", image, *check["command"]]
+    if image != RUNNER_IMAGE:
+        include = [check for check in include if check["tier"] != "runner"]
     nested = [check for check in include if check["id"] in NESTED and check["tier"] == "vm"]
     return {"checks": {"include": [c for c in include if c not in nested]},
             "nested": {"include": nested}}
