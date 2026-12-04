@@ -247,9 +247,11 @@ with their next assignment epoch, and peers follow on their next sync. The plan 
 state it shows: if the yard changes before the rename starts, it stops and asks you to review
 the new plan.
 
-The rename never writes the Git configuration source. A yard with settings there refuses, with
-its other refusals, until you rename its `yards/OLD` directory in the source repository and run
-`yard config sync`.
+The rename never writes the Git configuration source. A yard with settings in its synced copy
+refuses, with its other refusals: rename `yards/OLD` to `yards/NEW` in the source repository, run
+`yard config sync`, then run `yard -Y OLD rename NEW`. That sync moves only the synced settings:
+the yard stays registered as OLD with its instance, sync names the pending rename instead of an
+init of NEW, and the rename adopts the settings already under `yards/NEW`.
 
 The rename refuses the `default` yard, remote aliases, flat registrations, service
 yards, credentials another host governs, per-yard profile state without an owner service (such

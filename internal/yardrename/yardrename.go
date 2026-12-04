@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,6 +106,9 @@ type Plan struct {
 	// Network moves the yard's links and binding in the host network policy
 	// and the owner label of its network ACL.
 	Network bool `json:"network,omitempty"`
+	// SourceRenamed reports that the synced Git source already holds the
+	// yard's settings under the new name; the rename adopts them.
+	SourceRenamed bool `json:"sourceRenamed,omitempty"`
 }
 
 func (plan Plan) yardDir(name string) string { return filepath.Join(plan.ConfigHome, "yards", name) }
@@ -120,6 +124,9 @@ func (plan Plan) Consequences() []string {
 	result := []string{
 		fmt.Sprintf("rename yard %s -> %s (yard ID %s)", plan.Old, plan.New, plan.ID),
 		fmt.Sprintf("move the yard configuration yards/%s to yards/%s", plan.Old, plan.New),
+	}
+	if plan.SourceRenamed {
+		result = append(result, fmt.Sprintf("adopt the Git settings the source already renamed to yards/%s", plan.New))
 	}
 	if len(plan.Pins) != 0 {
 		result = append(result, "keep the native addresses by pinning them at yard scope: "+strings.Join(plan.Pins, ", "))
@@ -163,6 +170,25 @@ func Prepare(facts Facts) (Plan, error) {
 		}
 		return err == nil
 	}
+	// A yard has synced Git settings when its directory in the synced copy
+	// of the source holds a file; config sync leaves emptied directories.
+	synced := func(name string) bool {
+		found := false
+		err := filepath.WalkDir(filepath.Join(home, config.GitSettingsRelativePath, "yards", name), func(_ string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !entry.IsDir() {
+				found = true
+				return fs.SkipAll
+			}
+			return nil
+		})
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			refusals = append(refusals, err)
+		}
+		return found
+	}
 	if !filepath.IsAbs(home) || !filepath.IsAbs(facts.DataHome) || !filepath.IsAbs(facts.OperatorHome) {
 		return Plan{}, errors.New("yard rename requires absolute configuration, data and operator roots")
 	}
@@ -205,9 +231,11 @@ func Prepare(facts Facts) (Plan, error) {
 				registration = ""
 			}
 		}
-		// Subyard never writes the operator's Git settings source.
-		if exists(filepath.Join(home, config.GitSettingsRelativePath, "yards", facts.Old)) {
-			refuse("yard %s has settings in the Git configuration source; rename its yards/%s directory in the source repository, run yard config sync, then retry", facts.Old, facts.Old)
+		// Subyard never writes the operator's Git settings source. The check
+		// reads the synced copy of the source.
+		if synced(facts.Old) {
+			refuse("yard %s has settings in the synced Git configuration source; rename yards/%s to yards/%s in the source repository, run yard config sync, then run yard -Y %s rename %s",
+				facts.Old, facts.Old, facts.New, facts.Old, facts.New)
 		}
 		if reset, err := config.YardFallbackReset(home, facts.Old); err != nil {
 			refusals = append(refusals, err)
@@ -235,7 +263,6 @@ func Prepare(facts Facts) (Plan, error) {
 		for _, path := range []string{
 			filepath.Join(home, "yards", facts.New),
 			filepath.Join(home, "yards", facts.New+".env"),
-			filepath.Join(home, config.GitSettingsRelativePath, "yards", facts.New),
 			config.YardResetMarkerPath(home, facts.New),
 			config.DeveloperIdentityMarkerPath(home, facts.New),
 			filepath.Join(home, "activation-pending", "v1", facts.New),
@@ -327,6 +354,7 @@ func Prepare(facts Facts) (Plan, error) {
 	}
 	plan.Profiles, plan.Credentials = slices.Clone(facts.Profiles), slices.Clone(facts.Credentials)
 	plan.Network = facts.Network
+	plan.SourceRenamed = synced(facts.New)
 	slices.Sort(plan.Profiles)
 	slices.Sort(plan.Credentials)
 	return plan, nil

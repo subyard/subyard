@@ -622,14 +622,14 @@ HOST_ID="$(remote_dev cat "$REMOTE/config-home/host-id")"
 remote_dev test -f "$REMOTE/source/hosts/$HOST_ID/yards/demo/config.env" \
   || fail 'demo yard settings are not in the registered Git source'
 
-phase yard-rename-source-refusal
+phase yard-rename-source-adoption
 # Subyard never writes the operator's Git settings source: a yard with settings
 # there refuses the rename with the steps that move it, and nothing changes.
 source_head="$(remote_dev git -C "$REMOTE/source" rev-parse HEAD)"
 if owner_yard -Y demo rename demo-renamed --yes >"$LOCAL/rename-source.out" 2>&1; then
   fail 'rename of a source-managed yard was admitted'
 fi
-grep -Fq 'rename its yards/demo directory in the source repository, run yard config sync, then retry' "$LOCAL/rename-source.out" \
+grep -Fq 'rename yards/demo to yards/demo-renamed in the source repository, run yard config sync, then run yard -Y demo rename demo-renamed' "$LOCAL/rename-source.out" \
   || { cat "$LOCAL/rename-source.out" >&2; fail 'source-managed rename refusal was not actionable'; }
 [ "$(remote_dev git -C "$REMOTE/source" rev-parse HEAD)" = "$source_head" ] \
   && [ -z "$(remote_dev git -C "$REMOTE/source" status --porcelain)" ] \
@@ -637,7 +637,26 @@ grep -Fq 'rename its yards/demo directory in the source repository, run yard con
   && ! remote_dev test -e "$REMOTE/config-home/yards/demo-renamed" \
   && ! remote_dev test -e "$REMOTE/config-home/.sync/yard-rename.json" \
   || fail 'refused source-managed rename changed the source or the registration'
-printf 'evidence: source-managed yard rename refused without changes\n'
+# The operator renames the directory in the source and syncs: the yard stays
+# demo, sync names the pending rename, and the rename adopts the moved settings.
+remote_dev git -C "$REMOTE/source" mv "hosts/$HOST_ID/yards/demo" "hosts/$HOST_ID/yards/demo-renamed"
+remote_dev git -C "$REMOTE/source" -c user.name=Subyard -c user.email=test@invalid commit -q -m 'Rename yard demo'
+owner_yard config sync --yes >"$LOCAL/rename-source-sync.out" 2>&1 \
+  || { cat "$LOCAL/rename-source-sync.out" >&2; fail 'config sync after the source rename failed'; }
+grep -Fq -- '-Y demo rename demo-renamed' "$LOCAL/rename-source-sync.out" \
+  || { cat "$LOCAL/rename-source-sync.out" >&2; fail 'config sync did not name the pending yard rename'; }
+remote_dev test -f "$REMOTE/config-home/yards/demo/config.env" \
+  && ! remote_dev test -e "$REMOTE/config-home/yards/demo-renamed" \
+  || fail 'config sync created a local yard under the new name or dropped the old registration'
+owner_yard -Y demo rename demo-renamed --yes >"$LOCAL/rename-source-adopt.out" 2>&1 \
+  || { cat "$LOCAL/rename-source-adopt.out" >&2; fail 'rename after the source rename failed'; }
+remote_dev test -f "$REMOTE/config-home/yards/demo-renamed/config.env" \
+  && ! remote_dev test -e "$REMOTE/config-home/yards/demo" \
+  && [ "$(remote_dev git -C "$REMOTE/source" log -1 --format=%s)" = 'Rename yard demo' ] \
+  || fail 'rename did not adopt the source rename or wrote the source'
+owner_yard config validate --all-local >/dev/null
+owner_yard config sync push --yes >/dev/null
+printf 'evidence: source-managed rename refused, then adopted after the source rename and sync\n'
 
 phase yard-rename-live-init
 remote_dev bash -s -- "$REMOTE" <<'EOS'

@@ -222,10 +222,11 @@ func TestRenameRefusesRemoteFlatAndSourceManagedYards(t *testing.T) {
 	testkit.WriteFile(t, filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "synced", "config.env"), []byte("SSH_PORT=2225\n"), 0o600)
 	// A yard with settings in the Git source refuses whether or not it also
 	// has a local registration, and the refusal is collected with the others.
-	if err := os.MkdirAll(filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "vpn"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "vpn", "overrides"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const sourceHint = "settings in the Git configuration source; rename its yards/%s directory in the source repository, run yard config sync, then retry"
+	testkit.WriteFile(t, filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "vpn", "overrides", "rules"), []byte("allow\n"), 0o600)
+	const sourceHint = "settings in the synced Git configuration source; rename yards/%[1]s to yards/work in the source repository, run yard config sync, then run yard -Y %[1]s rename work"
 	for old, want := range map[string]string{"alias": "remote alias", "flat": "flat registration",
 		"synced": fmt.Sprintf(sourceHint, "synced"), "vpn": fmt.Sprintf(sourceHint, "vpn")} {
 		facts := f.facts("work")
@@ -234,10 +235,40 @@ func TestRenameRefusesRemoteFlatAndSourceManagedYards(t *testing.T) {
 			t.Errorf("%s: error = %v, want %q", old, err, want)
 		}
 	}
-	facts := f.facts("vpn-new")
+	facts := f.facts("work")
 	facts.Refusals = []error{errors.New("independent refusal")}
 	if _, err := Prepare(facts); err == nil || !strings.Contains(err.Error(), fmt.Sprintf(sourceHint, "vpn")) || !strings.Contains(err.Error(), "independent refusal") {
 		t.Errorf("collected refusals = %v", err)
+	}
+}
+
+// After the operator renamed the yard's directory in the Git source and synced
+// it, the synced copy holds yards/work and no yards/vpn: the rename adopts it
+// and renames everything else as usual.
+func TestRenameAdoptsARenameAlreadyDoneInTheGitSource(t *testing.T) {
+	f := newFixture(t)
+	synced := filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "work", "config.env")
+	if err := os.MkdirAll(filepath.Dir(synced), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, synced, []byte("DEV_UID=2234\n"), 0o600)
+	// Config sync leaves the emptied directory of the old name behind.
+	if err := os.MkdirAll(filepath.Join(f.home, config.GitSettingsRelativePath, "yards", "vpn"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Prepare(f.facts("work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.SourceRenamed || !strings.Contains(strings.Join(plan.Consequences(), "\n"), "adopt the Git settings the source already renamed to yards/work") {
+		t.Fatalf("plan = %+v", plan.Consequences())
+	}
+	if err := f.engine().Apply(context.Background(), plan); err != nil {
+		t.Fatal(err)
+	}
+	assertRenamed(t, f, "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b")
+	if content, err := os.ReadFile(synced); err != nil || string(content) != "DEV_UID=2234\n" {
+		t.Fatalf("synced settings = %q, %v", content, err)
 	}
 }
 
