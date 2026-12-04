@@ -107,21 +107,52 @@ as_laptop setsid -w script -qfec "$tunnel" /dev/null > "$work/tunnel.log" 2>&1 <
 tunnel_pid=$!
 for _ in $(seq 100); do ss -H -ltn "sport = :$adb_port" | grep >/dev/null . && break; sleep 0.2; done
 ss -H -ltn "sport = :$adb_port" | grep >/dev/null . || { cat "$work/tunnel.log" >&2; fail 'laptop SSH command did not forward'; }
+# One host:version probe per link, printed when the chain does not answer.
+cat > "$work/probe.py" <<'PY'
+import socket, sys
+try:
+    family, address = ((socket.AF_INET, ('127.0.0.1', int(sys.argv[1]))) if sys.argv[1].isdigit()
+                       else (socket.AF_UNIX, sys.argv[1]))
+    with socket.socket(family) as stream:
+        stream.settimeout(15)
+        stream.connect(address)
+        stream.sendall(b'000chost:version')
+        print(f'probe {sys.argv[1]}: {stream.recv(12)!r}')
+except Exception as exc:
+    print(f'probe {sys.argv[1]}: {exc!r}')
+PY
+chain_diagnostics() {
+  {
+    printf 'android-share diagnostics: laptop command running=%s\n' "$(kill -0 "$tunnel_pid" 2>/dev/null && echo yes || echo no)"
+    printf -- '--- laptop command output\n'; cat "$work/tunnel.log"
+    printf -- '--- owner sockets\n'; ls -la "$HOME/.cache/subyard-emu" "$HOME"/.cache/subyard-emu/* 2>&1
+    printf -- '--- owner processes\n'; ps -eo pid,ppid,user,etimes,args | grep -E '[s]sh |[s]h -c umask|[_]share' || true
+    for socket_path in "$HOME"/.cache/subyard-emu/*/adb.sock; do [ -S "$socket_path" ] && python3 "$work/probe.py" "$socket_path"; done
+    printf -- '--- yard share\n'
+    yard_dev sh -c 'ls -la "$1"; cat "$1/record.json"; echo' _ "$lease.share" 2>&1
+    yard_root ps -eo pid,ppid,user,etimes,args | grep -E '[s]shd|[_]share' || true
+    yard_dev python3 - "$lease.share/adb.sock" < "$work/probe.py" 2>&1
+    python3 "$work/probe.py" "$adb_port"
+  } >&2
+}
 # A different laptop adb would stop the agent's server; the share relay refuses that request.
 # The laptop port listens before the owner hop has bound its sockets: wait for the whole chain first.
-python3 - "$adb_port" <<'PY' || { cat "$work/tunnel.log" >&2; fail 'shared ADB relay did not refuse host:kill'; }
+python3 - "$adb_port" <<'PY' || { chain_diagnostics; fail 'shared ADB relay did not refuse host:kill'; }
 import socket, sys, time
 port = int(sys.argv[1])
-deadline = time.monotonic() + 60
+started = time.monotonic()
 while True:
     try:
         with socket.create_connection(('127.0.0.1', port), timeout=10) as stream:
             stream.sendall(b'000chost:version')
-            if stream.recv(4) == b'OKAY':
-                break
-    except OSError:
-        pass
-    if time.monotonic() > deadline:
+            reply = stream.recv(4)
+        if reply == b'OKAY':
+            break
+        outcome = f'reply {reply!r}'
+    except OSError as exc:
+        outcome = repr(exc)
+    print(f'android-share: chain attempt at {time.monotonic() - started:.1f}s: {outcome}', file=sys.stderr)
+    if time.monotonic() > started + 60:
         sys.exit('the shared ADB relay did not answer through the laptop command')
     time.sleep(0.5)
 with socket.create_connection(('127.0.0.1', port), timeout=30) as stream:
