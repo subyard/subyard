@@ -302,3 +302,37 @@ func TestYardIDsActivationRecordsFlatLayoutYards(t *testing.T) {
 		t.Fatalf("observation = %+v, %v", observation, err)
 	}
 }
+
+func TestYardIDsActivationRefusesAYardNamedLikeAnID(t *testing.T) {
+	owner, _, home, _ := yardIDsFixture(t, "1")
+	writeConfigCommandFile(t, filepath.Join(home, "yards", yardIDOne, "config.env"), "SSH_PORT=2231\n")
+	_, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	if err == nil || !strings.Contains(err.Error(), "form of a stable yard ID") {
+		t.Fatalf("observe = %v", err)
+	}
+	if _, statErr := os.Lstat(config.YardIdentityPath(home, yardIDOne)); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("UUID-named yard got an identity: %v", statErr)
+	}
+}
+
+func TestHardCleanupRequiresTheInstancesOwnNameMarker(t *testing.T) {
+	yard := domain.Context{YardName: "work", IncusBridge: "subyard-br"}
+	own := map[string]string{"user.subyard.managed": "true", "user.subyard.name": "work", "user.subyard.bridge": "subyard-br"}
+	instance := ports.InstanceInfo{Config: maps.Clone(own), LocalConfig: maps.Clone(own)}
+	if err := hardCleanupOwnsInstance(yard, "", instance); err != nil {
+		t.Fatal(err)
+	}
+	// The name marker only inherited from a profile is not ownership.
+	delete(instance.LocalConfig, "user.subyard.name")
+	if err := hardCleanupOwnsInstance(yard, "", instance); err == nil {
+		t.Fatal("an inherited name marker passed the hard cleanup guard")
+	}
+	instance.LocalConfig["user.subyard.name"] = "work"
+	instance.Config[domain.YardIDKey], instance.LocalConfig[domain.YardIDKey] = yardIDTwo, yardIDTwo
+	if err := hardCleanupOwnsInstance(yard, yardIDOne, instance); err == nil {
+		t.Fatal("another yard ID passed the hard cleanup guard")
+	}
+	if err := hardCleanupOwnsInstance(yard, yardIDTwo, instance); err != nil {
+		t.Fatal(err)
+	}
+}
