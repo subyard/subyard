@@ -901,8 +901,10 @@ start runs, and the `supersede` job cancels replaced ones; neither checks out co
 
 Each matrix entry carries the tier its catalog declares; periodic-only checks declare their own.
 A `vm` or `system-container` check leases from the candidate pool on its runner. Periodic schedules
-`runner` checks only in the `ubuntu-24.04` plan. `dev/ci/runner-lease.sh` grants the hosted job
-itself as the single guest. These jobs skip the pool and Intel retry scheduling. `periodic:container-pool`
+`runner` checks only in the `ubuntu-24.04` plan. The OS-dependent `vm:p0-yard-maintenance` also
+runs on the `vm` tier for `debian-13` and `ubuntu-26.04`, with Intel scheduling.
+`dev/ci/runner-lease.sh` grants the hosted job itself as the single guest. These jobs skip the pool
+and Intel retry scheduling. `periodic:container-pool`
 proves a system-container lease on the candidate pool (acquire, SSH, release, empty slot project)
 as its own job, so a container defect does not skip the VM checks behind the `pool` gate.
 

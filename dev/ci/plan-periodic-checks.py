@@ -11,6 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 SLOT = ["--slot", "1"]
 IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
 RUNNER_IMAGE = "ubuntu-24.04"
+YARD_MAINTENANCE = "vm:p0-yard-maintenance"
 AGENT_SESSION_STORE = "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"
 LEGACY_UPLINK = "the published baseline's route guard rejects the veth uplink of a system-container lease"
 
@@ -31,7 +32,7 @@ NESTED = {"p0-release-smoke", "p0:release", "p0:nested-teardown", "profile:amnez
           "profile:telemetry/local", "profile:telemetry/resources",
           "profile:android/gradle", "profile:android/memory-lease", "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
           "vm:staging-reliability",
-          "vm:p0-yard-maintenance"}
+          YARD_MAINTENANCE}
 # The release catalog runs the full P0 matrix as one check; here its lanes run on separate runners.
 SPLIT = {"vm:p0-full"}
 P0_PLACEMENT = {
@@ -154,6 +155,9 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
     # Runner-tier jobs use the hosted machine itself and run once per image cycle.
     for check in include:
         tier = module.resolve_tier(declarations.get(check["id"], check))
+        # Maintenance exercises OS-specific behavior on every image.
+        if check["id"] == YARD_MAINTENANCE and image != RUNNER_IMAGE:
+            tier = "vm"
         check["tier"] = tier
         check["command"] = ["--image", image, *check["command"]]
     available = {check["id"]: check for check in include

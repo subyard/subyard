@@ -696,13 +696,21 @@ assert release_reschedule([release_copy("vm:p0-full #3", True)])[0] == "[]"
 print("ok: release nested checks run on Intel copies and reschedule only at the candidate commit")
 
 ubuntu_plan = p.plan(root, ubuntu)
+maintenance = "vm:p0-yard-maintenance"
 for image in images:
     selected = json.loads(subprocess.check_output(planner + ["--image", image], cwd=root, text=True))
-    assert selected == {
+    assert {kind: {"include": [entry for entry in group["include"] if entry["id"] != maintenance]}
+            for kind, group in selected.items()} == {
         kind: {"include": [entry | {"command": ["--image", image, *entry["command"][2:]]}
-                           for entry in group["include"] if entry["tier"] != "runner" or image == ubuntu]}
+                           for entry in group["include"]
+                           if entry["id"] != maintenance and (entry["tier"] != "runner" or image == ubuntu)]}
         for kind, group in ubuntu_plan.items()
     }
+    kind, tier = ("checks", "runner") if image == ubuntu else ("nested", "vm")
+    maintenance_entry = next(entry for entry in ubuntu_plan["checks"]["include"] if entry["id"] == maintenance)
+    maintenance_entry = maintenance_entry | {"tier": tier, "command": ["--image", image, *maintenance_entry["command"][2:]]}
+    assert [(group, entry) for group, matrix in selected.items() for entry in matrix["include"]
+            if entry["id"] == maintenance] == [(kind, maintenance_entry)]
 for group in default_plan.values():
     assert all(entry["command"][:2] == ["--image", debian]
                for entry in group["include"])
@@ -910,6 +918,12 @@ for only in ("", " ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0p0:init-settings\u20
                  for kind, group in plan.items()})
     assert selected == expected
 for image in images:
+    selected = json.loads(subprocess.check_output(
+        ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
+        env=dict(os.environ, ONLY=maintenance, LEASE_IMAGE=image, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null")))
+    kind, tier = ("checks", "runner") if image == ubuntu else ("nested", "vm")
+    assert [(group, entry["id"], entry["tier"]) for group, matrix in selected.items()
+            for entry in matrix["include"]] == [(kind, maintenance, tier)]
     mixed = subprocess.run(["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root,
                            env=dict(os.environ, ONLY="profile:android/full p0:peer", LEASE_IMAGE=image,
                                     MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null"),
@@ -980,7 +994,7 @@ assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
 } | {container_pool["id"], incus_group["id"], config_sync["id"],
      "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
-    name for name in p.NESTED if actual_tiers[name] == "vm"}
+    name for name in p.NESTED if actual_tiers[name] == "vm"} | {maintenance}
 runner_checks = {
     "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
     "profile:android/full", "profile:android/memory-lease", "vm:p0-yard-maintenance",
