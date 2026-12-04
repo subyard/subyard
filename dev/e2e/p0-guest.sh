@@ -1160,6 +1160,8 @@ peer_yard_start() (
     "$base_image" "$base_image" "$PEER_KEYS_CONSUMER_ROOT" > "$PEER_ROOT/config/config.env"
   chmod 0600 "$PEER_ROOT/config/config.env"
   timeout --foreground "${P0_PEER_YARD_TIMEOUT:-1800}" "$PEER_YARD_ENTRY" init --yes
+  # Exercise convergence on the existing yard only after fresh init succeeds.
+  timeout --foreground "${P0_PEER_YARD_TIMEOUT:-1800}" "$PEER_YARD_ENTRY" init --yes
   "$PEER_YARD_ENTRY" check --host
   "$PEER_YARD_ENTRY" start --yes
   printf 'ok: VM2 release-installed remote yard is running\n'
