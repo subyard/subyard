@@ -39,9 +39,14 @@ A crashed run reports `failed`. If scope cleanup cannot be verified, `stop` and
 `resume` fail with a cleanup diagnostic. If `resume` times out waiting for a
 lock, run `stop` to recover the scope before retrying.
 
-`start --role developer|reviewer|observer` supplies model/effort defaults: developer
-and reviewer use Codex `gpt-6.1-sol` or Claude `opus`, high effort; observer uses
-`gpt-6-luna` or `haiku`, medium effort. Explicit `--model`/`--effort` override them.
+`start --role developer|reviewer|observer` supplies model and effort defaults.
+Codex selects the newest available Sol for developer, Astra for reviewer, and
+Luna for observer. The bridge looks up models on the worker's app-server
+connection before starting the thread. If the catalog returns an error, a
+malformed page, or no match, Codex uses its configured default model. Claude
+uses `opus` for developer and reviewer
+and `haiku` for observer. Effort defaults to high for developer and reviewer
+and medium for observer. Explicit `--model` and `--effort` override these defaults.
 Developer and observer inherit native permissions; observer receives a no-source-edit
 instruction. Reviewer uses a native Codex read-only profile with writable `/tmp`
 and `$TMPDIR`, or Claude's required Bash sandbox plus an Edit deny rule covering
@@ -70,6 +75,8 @@ gone, or `unverified` otherwise. `events.jsonl` contains messages, tool summarie
 approval IDs and terminal outcomes. Terminal state
 publishes `result_file`, the path to the run's
 `result.json` with state, exit code, session ID, model, duration and token usage.
+If Codex falls back to its default model, state and results include a
+`model_fallback` reason of `no_match` or `error`.
 Claude token usage sums top-level integer counters across all results in the run.
 Immediately after a crash, `status` and `wait` can report `failed` before recovery
 publishes `result_file`.
@@ -92,7 +99,8 @@ its result arrives. A `send` receipt confirms the inbox write. `status` shows th
 
 To continue a finished or stopped worker, run `resume --dir /tmp/WORKER --task FILE`,
 or replace `task.md` and omit `--task`. A worker needs a session ID to resume
-with its existing model, effort and cwd.
+with its existing model, effort and cwd. On resume, Codex continues the thread
+with its existing model. The bridge records the model Codex reports.
 
 ## Operator approvals
 

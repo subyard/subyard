@@ -31,8 +31,8 @@ COMPACT_SETTINGS = {'claude': 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'codex': 'model
 CLEANUP_UNVERIFIED = 'Cleanup unverified. Could not verify that the systemd user scope is empty or gone.'
 CODEX_SANDBOXES = {'read-only': 'readOnly', 'workspace-write': 'workspaceWrite',
                    'danger-full-access': 'dangerFullAccess'}
-MODELS = {'codex': {'developer': 'gpt-6.1-sol', 'reviewer': 'gpt-6.1-sol', 'observer': 'gpt-6-luna'},
-          'claude': {'developer': 'opus', 'reviewer': 'opus', 'observer': 'haiku'}}
+CODEX_FAMILIES = {'developer': 'sol', 'reviewer': 'astra', 'observer': 'luna'}
+CLAUDE_MODELS = {'developer': 'opus', 'reviewer': 'opus', 'observer': 'haiku'}
 SECRET_NAME = r'token|secret|password|passwd|passphrase|credentials?|cookie|api[_-]?key|private[_-]?key|access[_-]?key|signing[_-]?key'
 SECRET_ENV = re.compile(rf'(?:^|_)(?:{SECRET_NAME})(?:_|$)', re.IGNORECASE)
 SECRET_HEADER = re.compile(r'(?i)(\b(?:(?:proxy-)?authorization[ \t]*[:=]|(?:set-)?cookie[ \t]*:))[^\r\n]*')
@@ -278,6 +278,8 @@ def publish_result(root, state, model, tokens=None, duration=None, answers=()):
               'model': model, 'duration_seconds': duration, 'tokens': tokens}
     if state.get('error'):
         result['error'] = state['error']
+    if 'model_fallback' in state:
+        result['model_fallback'] = state['model_fallback']
     write(turn / 'result.json', json.dumps(result) + '\n')
     if state['status'] == 'done':
         write(turn / 'final.md', '\n\n'.join(answers) + '\n')
@@ -296,6 +298,8 @@ class Codex:
         self.counter = 0
         self.sent = set()
         self.turn_error = None
+        self.best_model = None
+        self.model_cursors = set()
         self.arguments, self.sandbox = codex_arguments(worker.config.get('vendor_args', []))
         # Pin the complete reviewer profile after native overrides.
         self.arguments.extend(role_arguments(worker.config, worker.env))
@@ -311,14 +315,63 @@ class Codex:
 
     def initialized(self, result):
         self.w.send({'method': 'initialized'})
-        params = {'cwd': self.w.config['cwd'], 'model': self.w.config['model']}
-        method = 'thread/start'
-        if self.w.state.get('session_id'):
-            method = 'thread/resume'
-            params['threadId'] = self.w.state['session_id']
-        self.request(method, params, self.thread)
+        if session := self.w.state.get('session_id'):
+            self.request('thread/resume', {'cwd': self.w.config['cwd'], 'threadId': session}, self.thread)
+            return
+        model = self.w.config['model']
+        if not model and self.w.config.get('role'):
+            self.request('model/list', {}, self.model_list)
+        else:
+            self.start_thread(model)
+
+    def model_list(self, result):
+        if not isinstance(result, dict) or not isinstance(result.get('data'), list):
+            self.model_fallback('error')
+            return
+        family = CODEX_FAMILIES[self.w.config['role']]
+        for entry in result['data']:
+            if (not isinstance(entry, dict) or not isinstance(entry.get('model'), str)
+                    or not isinstance(entry.get('hidden'), bool)):
+                self.model_fallback('error')
+                return
+            model = entry['model']
+            match = re.fullmatch(rf'gpt-([0-9]+(?:\.[0-9]+)*)-{family}', model)
+            if match and not entry['hidden']:
+                try:
+                    version = tuple(map(int, match[1].split('.')))
+                except ValueError:
+                    self.model_fallback('error')
+                    return
+                candidate = (version, model)
+                if self.best_model is None or candidate > self.best_model:
+                    self.best_model = candidate
+        cursor = result.get('nextCursor')
+        if cursor is not None:
+            if not isinstance(cursor, str) or not cursor or cursor in self.model_cursors:
+                self.model_fallback('error')
+                return
+            self.model_cursors.add(cursor)
+            self.request('model/list', {'cursor': cursor}, self.model_list)
+        elif self.best_model:
+            self.start_thread(self.best_model[1])
+        else:
+            self.model_fallback('no_match')
+
+    def model_fallback(self, reason):
+        self.w.state['model_fallback'] = reason
+        self.w.save()
+        self.start_thread()
+
+    def start_thread(self, model=None):
+        params = {'cwd': self.w.config['cwd']}
+        if model:
+            params['model'] = model
+        self.request('thread/start', params, self.thread)
 
     def thread(self, result):
+        session = result['thread']['id']
+        if self.w.state.get('session_id') not in (None, session):
+            raise BridgeError('Codex resumed a different session')
         sandbox = result.get('sandbox') or {}
         if self.w.config.get('role') == 'reviewer':
             profile = result.get('activePermissionProfile') or {}
@@ -329,10 +382,7 @@ class Codex:
         if self.sandbox and sandbox.get('type') != self.sandbox:
             raise BridgeError('Codex did not apply the requested sandbox.')
         self.w.model = result.get('model', self.w.model)
-        session = result['thread']['id']
-        if self.w.state.get('session_id') not in (None, session):
-            raise BridgeError('Codex resumed a different session')
-        self.w.state['session_id'] = session
+        self.w.state.update(session_id=session, model=self.w.model)
         queued = [self.w.root / 'inbox' / name for name in self.w.state.pop('carryover', [])]
         self.w.save()
         self.request('turn/start', {'threadId': self.w.state['session_id'],
@@ -376,6 +426,9 @@ class Codex:
         method = event.get('method')
         if method is None and 'id' in event:
             request, callback = self.requests.pop(event['id'])
+            if request == 'model/list':
+                callback(None if 'error' in event else event.get('result'))
+                return
             if 'error' in event:
                 if request == 'turn/steer':
                     # The inbox file has not been acknowledged. Deliver it on the next turn.
@@ -511,7 +564,7 @@ class Worker:
         self.approval_ids = set()
         self.outcome = None
         self.answers = []
-        self.model = self.config['model']
+        self.model = self.state['model']
         self.tokens = None
         self.interrupted = False
         self.adapter = Codex(self) if self.config['vendor'] == 'codex' else Claude(self)
@@ -787,13 +840,15 @@ def launch(root, state, config, task, deadline):
     with lock:
         if not recover(root, state, deadline):
             return 1
+        # Keep the last model for status and failure results.
+        model = state.get('model', config['model'])
         generation = uuid.uuid4().hex
         scope = 'subyard-bridge-' + generation + '.scope'
         state = dict(session_id=state['session_id'], approval_sequence=state['approval_sequence'],
                      status='launching', pid=os.getpid(), process_start=process_identity(os.getpid()),
                      turn_id=None, pending_approvals=[], generation=generation, scope=scope,
                      cleanup='unverified', vendor=config['vendor'], name=config['name'],
-                     model=config['model'], started_at=time.time())
+                     model=model, started_at=time.time())
         directory(root / 'turns')
         turn = turn_dir(root, state)
         directory(turn)
@@ -969,9 +1024,10 @@ def start_config(args, vendor_args, root):
         # Includes symlinks, non-regular files, unreadable files and invalid text.
         refusals.append('The assignment file must be a readable regular text file, not a symlink.')
     if args.role:
-        args.model = args.model or MODELS[args.vendor][args.role]
+        if args.vendor == 'claude':
+            args.model = args.model or CLAUDE_MODELS[args.role]
         args.effort = args.effort or ('medium' if args.role == 'observer' else 'high')
-    if not args.model or not args.effort:
+    if not args.role and (not args.model or not args.effort):
         refusals.append('start requires --role or explicit --model and --effort')
     cwd = args.cwd.is_dir()
     if not cwd:

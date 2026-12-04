@@ -125,6 +125,8 @@ codex = Path(sys.argv[0]).name == 'codex'
 session = 'fixture-session'
 resumed = any(arg == '--resume=' + session for arg in sys.argv)
 scenario = ''
+model_list_mode = os.environ.get('BRIDGE_TEST_MODEL_LIST')
+model_list_count = 0
 if marker := os.environ.get('BRIDGE_TEST_NOT_READING'):
     assert select.select([sys.stdin], [], [], 5)[0], 'assignment never reached stdin'
     Path(marker).write_text(str(os.getpid()))
@@ -258,10 +260,37 @@ for line in sys.stdin:
         method = message.get('method')
         if method == 'initialize':
             emit({'id': message['id'], 'result': {}})
+        elif method == 'model/list':
+            assert model_list_mode != 'forbidden', 'explicit model must skip discovery'
+            model_list_count += 1
+            cursor = message['params'].get('cursor')
+            if model_list_mode == 'repeated-cursor':
+                assert model_list_count <= 2, 'bridge requested a page after the cursor repeated'
+            if cursor is None and (marker := os.environ.get('BRIDGE_TEST_MODEL_LIST_MARKER')):
+                Path(marker).touch(exist_ok=False)
+            if model_list_mode == 'error':
+                emit({'id': message['id'], 'error': {'code': -32601, 'message': 'Method not found'}})
+            elif model_list_mode == 'malformed' and cursor == 'next':
+                emit({'id': message['id'], 'result': {'data': {}}})
+            else:
+                models = ['gpt-6.2-sol', 'gpt-6.10-sol', 'gpt-6.1-astra', 'gpt-6.2-luna']
+                if cursor == 'next':
+                    models = ['gpt-6.2-astra', 'gpt-6.9-sol', 'gpt-6.10-luna']
+                entries = [{'model': model, 'hidden': False} for model in models]
+                if model_list_mode == 'no-match':
+                    entries = [{'model': 'gpt-99-astra', 'hidden': False}]
+                entries.append({'model': 'gpt-99-sol', 'hidden': True})
+                if model_list_mode == 'null-hidden':
+                    entries.append({'model': 'gpt-99-sol', 'hidden': None})
+                if model_list_mode == 'missing-hidden':
+                    entries.append({'model': 'gpt-99-sol'})
+                next_cursor = None if cursor and model_list_mode != 'repeated-cursor' else 'next'
+                emit({'id': message['id'], 'result': {'data': entries, 'nextCursor': next_cursor}})
         elif method in ('thread/start', 'thread/resume'):
             resumed = method == 'thread/resume'
             if resumed:
                 assert message['params']['threadId'] == session
+                assert 'model' not in message['params']
             sandbox = 'dangerFullAccess'
             modes = {'read-only': 'readOnly', 'workspace-write': 'workspaceWrite',
                      'danger-full-access': 'dangerFullAccess'}
@@ -272,7 +301,21 @@ for line in sys.stdin:
             permissions = {'sandbox': {'type': sandbox}}
             if report := os.environ.get('BRIDGE_TEST_REVIEWER_REPORT'):
                 permissions = json.loads(Path(report).read_text())
-            emit({'id': message['id'], 'result': {'thread': {'id': session}, **permissions}})
+            model = message['params'].get('model', 'fixture-codex-default')
+            if reported := os.environ.get('BRIDGE_TEST_REPORTED_MODEL'):
+                if not resumed:
+                    assert model == 'override'
+                model = reported
+            if marker := os.environ.get('BRIDGE_TEST_MODEL_LIST_MARKER'):
+                if resumed:
+                    model = Path(marker).read_text()
+                else:
+                    Path(marker).write_text(model)
+            reply_session = session
+            if resumed and (wrong_thread := os.environ.get('BRIDGE_TEST_WRONG_THREAD')):
+                if Path(wrong_thread).exists():
+                    reply_session, model = 'wrong-session', 'wrong-model'
+            emit({'id': message['id'], 'result': {'thread': {'id': reply_session}, 'model': model, **permissions}})
         elif method == 'turn/start':
             if stamp := os.environ.get('BRIDGE_TEST_TURN_START'):
                 Path(stamp).touch()
@@ -897,6 +940,69 @@ runpy.run_path(bridge, run_name='__main__')
         self.assertEqual(self.done(root), 'resumed:complete')
         self.assertTrue(stamp.exists())
 
+    def test_codex_discovers_the_newest_model_for_each_role_and_retains_it_on_resume(self):
+        report = self.root / 'reviewer-report.json'
+        report.write_text(json.dumps({
+            'sandbox': {'type': 'workspaceWrite', 'writableRoots': ['/tmp']},
+            'activePermissionProfile': {'id': 'bridge-reviewer', 'extends': ':read-only'}}))
+        for role, expected in (('developer', 'gpt-6.10-sol'), ('reviewer', 'gpt-6.2-astra'),
+                               ('observer', 'gpt-6.10-luna')):
+            with self.subTest(role=role):
+                marker = self.root / f'{role}-catalog'
+                root = self.start('codex', 'complete', '--role', role, '--env', 'TMPDIR=/tmp',
+                                  '--env', f'BRIDGE_TEST_REVIEWER_REPORT={report}',
+                                  '--env', f'BRIDGE_TEST_MODEL_LIST_MARKER={marker}', preset=True)
+                self.done(root)
+                self.assertEqual(self.state(root)['model'], expected)
+                self.assertEqual(self.result(root)['model'], expected)
+                self.cli('resume', root)
+                self.assertEqual(self.done(root), 'resumed:complete')
+                self.assertEqual(self.result(root)['model'], expected)
+
+    def test_codex_falls_back_to_native_default_when_discovery_is_unavailable(self):
+        for mode, reason in (('error', 'error'), ('malformed', 'error'), ('no-match', 'no_match'),
+                             ('repeated-cursor', 'error'), ('null-hidden', 'error'), ('missing-hidden', 'error')):
+            with self.subTest(mode=mode):
+                root = self.start('codex', 'complete', '--role', 'developer',
+                                  '--env', f'BRIDGE_TEST_MODEL_LIST={mode}', preset=True)
+                self.done(root)
+                self.assertEqual(self.state(root)['model'], 'fixture-codex-default')
+                self.assertEqual(self.result(root)['model'], 'fixture-codex-default')
+                self.assertEqual(self.state(root)['model_fallback'], reason)
+                self.assertEqual(self.result(root)['model_fallback'], reason)
+
+    def test_explicit_codex_model_skips_discovery(self):
+        root = self.start('codex', 'complete', '--role', 'observer', '--model', 'override',
+                          '--env', 'BRIDGE_TEST_MODEL_LIST=forbidden',
+                          '--env', 'BRIDGE_TEST_REPORTED_MODEL=resolved-override', preset=True)
+        self.done(root)
+        self.assertEqual(self.state(root)['model'], 'resolved-override')
+        self.assertEqual(self.result(root)['model'], 'resolved-override')
+        self.assertNotIn('model_fallback', self.result(root))
+        self.cli('resume', root)
+        self.assertEqual(self.done(root), 'resumed:complete')
+        self.assertEqual(self.result(root)['model'], 'resolved-override')
+
+    def test_rejected_codex_resume_preserves_reported_model_and_thread(self):
+        wrong_thread = self.root / 'wrong-thread'
+        root = self.start('codex', 'complete', '--model', 'override', '--effort', 'high',
+                          '--env', 'BRIDGE_TEST_MODEL_LIST=forbidden',
+                          '--env', 'BRIDGE_TEST_REPORTED_MODEL=resolved-override',
+                          '--env', f'BRIDGE_TEST_WRONG_THREAD={wrong_thread}', preset=True)
+        self.done(root)
+        wrong_thread.touch()
+        self.cli('resume', root)
+        self.done(root, 'failed')
+        state, result = self.state(root), self.result(root)
+        self.assertEqual(result['error'], 'Codex resumed a different session')
+        for record in (state, result):
+            self.assertEqual(record['session_id'], 'fixture-session')
+            self.assertEqual(record['model'], 'resolved-override')
+        wrong_thread.unlink()
+        self.cli('resume', root)
+        self.assertEqual(self.done(root), 'resumed:complete')
+        self.assertEqual(self.result(root)['model'], 'resolved-override')
+
     def test_role_defaults_overrides_and_reviewer_temporary_writes(self):
         scratch = self.root.parent / (self.root.name + '-scratch')
         scratch.mkdir()
@@ -917,8 +1023,8 @@ runpy.run_path(bridge, run_name='__main__')
                         self.assertFalse(stamp.exists())
                     config = json.loads((root / 'config.json').read_text())
                     self.assertEqual(config['effort'], 'medium' if role == 'observer' else 'high')
-                    if role == 'observer':
-                        self.assertEqual(config['model'], 'gpt-6-luna' if vendor == 'codex' else 'haiku')
+                    if vendor == 'claude':
+                        self.assertEqual(config['model'], 'haiku' if role == 'observer' else 'opus')
                     if role == 'reviewer':
                         argv = json.loads(capture.read_text())['argv']
                         if vendor == 'codex':
