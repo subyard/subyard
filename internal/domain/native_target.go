@@ -18,6 +18,9 @@ func NativeYardTargetOwnership(yard Context, id string, expanded map[string]stri
 	if marker == "" || YardMarkerOwned(expanded, "user.subyard.name", yard.YardName, id) {
 		return nil
 	}
+	if marker == yard.YardName {
+		return &NativeTargetRefusal{Message: fmt.Sprintf("yard %s: native target %s/%s carries another stable yard ID (%s)", yard.YardName, yard.IncusProject, yard.YardInstanceName, YardIDKey), Action: "run yard migrate to resolve the yard's stable ID"}
+	}
 	action := fmt.Sprintf("set INCUS_PROJECT or YARD_INSTANCE_NAME at yard scope for %s", yard.YardName)
 	return &NativeTargetRefusal{Message: fmt.Sprintf("yard %s: native target %s/%s belongs to yard %s (user.subyard.name); configuration points at another yard's instance", yard.YardName, yard.IncusProject, yard.YardInstanceName, MigrationDiagnosticValue(marker)), Action: action}
 }

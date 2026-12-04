@@ -151,6 +151,11 @@ func (owner *yardIDsActivation) observeTargets(ctx context.Context) ([]yardIDTar
 	var targets []yardIDTarget
 	var refusals []error
 	for _, name := range names {
+		// A yard name of the ID form could be mistaken for another yard's ID.
+		if domain.YardIDShape(name) {
+			refusals = append(refusals, fmt.Errorf("yard %s: its name has the form of a stable yard ID; register it under another name", name))
+			continue
+		}
 		// A yard whose settings cannot be read is reported by the owners
 		// that read them; it gets its ID once they load.
 		loaded, err := owner.cli.loadNativeTargetContext(name, owner.home, nil, "")

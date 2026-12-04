@@ -1,6 +1,9 @@
 package domain
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestYardMarkerOwnedNeedsTheNameAndAnyKnownID(t *testing.T) {
 	const id, other = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b", "1c9d8e7f-2a3b-4c5d-8e9f-0a1b2c3d4e5f"
@@ -34,5 +37,13 @@ func TestYardMarkerOwnedNeedsTheNameAndAnyKnownID(t *testing.T) {
 	}
 	if NativeYardTargetOwnership(Context{YardName: "work"}, id, map[string]string{"user.subyard.name": "work", YardIDKey: other}) == nil {
 		t.Fatal("another yard's ID marker was accepted")
+	}
+}
+
+func TestNativeTargetIDMismatchPointsAtMigration(t *testing.T) {
+	const id, other = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b", "1c9d8e7f-2a3b-4c5d-8e9f-0a1b2c3d4e5f"
+	refusal := NativeYardTargetOwnership(Context{YardName: "work"}, id, map[string]string{"user.subyard.name": "work", YardIDKey: other})
+	if refusal == nil || !strings.Contains(refusal.Error(), "yard migrate") || strings.Contains(refusal.Error(), "INCUS_PROJECT") {
+		t.Fatalf("refusal = %v", refusal)
 	}
 }
