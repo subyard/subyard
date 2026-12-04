@@ -95,6 +95,9 @@ type Runtime struct {
 	// Release activation only finishes an already committed persist
 	// transfer; a new adoption stays pending configuration for yard init.
 	PersistFinishOnly bool
+	// UnreadInstalled are installed integrations this release cannot read.
+	// The installed view keeps their records for yard init to retire.
+	UnreadInstalled []string
 	// ApprovedPersist, when set, is the persist observation fingerprint that an
 	// init plan disclosed and the operator confirmed ("" when it disclosed no
 	// transfer). Execution refuses a fresh transfer that differs from it.

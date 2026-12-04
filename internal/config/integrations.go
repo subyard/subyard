@@ -27,6 +27,10 @@ type IntegrationSelection struct {
 	// not ship them and no settings define them, such as a newer release's.
 	// Diagnostics count them; the IDs are not rendered.
 	Unknown []string `json:"-"`
+	// Unread lists installed IDs that the installed view drops because this
+	// release cannot read their records, such as a newer release's. Their
+	// records stay until yard init retires them.
+	Unread []string `json:"-"`
 }
 
 var integrationMetadataSuffixes = [...]string{"COMMAND", "CHECK", "HEALTH", "CONFIG", "CONFIG_DEST", "DEPENDS", "PERSIST", "PROJECTS_CHANGED", "PROVISION", "RULES", "RULES_DEST"}

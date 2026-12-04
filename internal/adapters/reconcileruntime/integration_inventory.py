@@ -371,10 +371,12 @@ def main():
     # uncommitted; outside that scope they belong to the pending init, which
     # completes or retires them. Release repair neither judges, retires nor
     # forgets them. Committed records keep ordinary retirement even when a
-    # failed apply left intent labels on them.
+    # failed apply left intent labels on them, except those of an installed
+    # integration this release cannot read: yard init retires them.
     retain = request.get('retain_pending_intent') is True or mode == 'observe-applied'
+    unread = set(request.get('retain_ids') or []) if retain else set()
     intent = {name for name, entry in previous.items()
-              if retain and name not in wanted and entry.get('uncommitted') is True}
+              if retain and name not in wanted and (entry.get('uncommitted') is True or entry.get('id') in unread)}
     conflicts = []
     # The separate persist transfer owns directory data. A projected path is the
     # exact link that transfer publishes before inventory apply; a deferred path

@@ -440,6 +440,7 @@ func (cli *CLI) initPlatformWithDispatcher(
 		SRVPool:           loaded.Environment["SRV_POOL"],
 		SRVVolume:         loaded.Environment["SRV_VOLUME"],
 		PersistFinishOnly: cli.releaseTransitionChild || cli.activation != nil,
+		UnreadInstalled:   loaded.Integrations.Unread,
 	})
 }
 

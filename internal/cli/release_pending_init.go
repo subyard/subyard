@@ -286,9 +286,12 @@ func pendingInitSettings(desired, installed config.Loaded) []pendingInitSetting 
 		result = append(result, pendingInitSetting{Name: name, Installed: installedValue, InstalledSet: installedSet,
 			Desired: desiredValue, DesiredSet: desiredSet, Kind: kind})
 	}
-	if !slices.Equal(installed.Integrations.Effective, desired.Integrations.Effective) {
+	// Yard init retires the records of an installed integration this release
+	// cannot read, so it awaits init like a deselected one.
+	installedSelection := append(slices.Clone(installed.Integrations.Effective), installed.Integrations.Unread...)
+	if !slices.Equal(installedSelection, desired.Integrations.Effective) {
 		result = append(result, pendingInitSetting{Name: "CODING_TOOL_INTEGRATIONS",
-			Installed: strings.Join(installed.Integrations.Effective, " "), InstalledSet: true,
+			Installed: strings.Join(installedSelection, " "), InstalledSet: true,
 			Desired: strings.Join(desired.Integrations.Effective, " "), DesiredSet: true})
 	}
 	listed := slices.ContainsFunc(result, func(setting pendingInitSetting) bool { return setting.Name == "ALLOWS_CODING_TOOLS" })

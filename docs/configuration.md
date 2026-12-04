@@ -170,7 +170,9 @@ settings. Loading does not refuse it:
   Only its content is checked for secret material.
 - An integration that another release shipped and installed in the yard, and this one does not
   ship, is not installed evidence: the installed view drops it with its recorded `AGENT_<id>_*`
-  settings. An installed custom integration stays in the view after it leaves the configuration.
+  settings. A release repair keeps its installed records; the pending init lists its removal in
+  `CODING_TOOL_INTEGRATIONS`, and `yard init` removes them. An installed custom integration stays
+  in the view after it leaves the configuration.
 
 `config show`, `config validate`, `status`, `yard update --check` (also in its JSON `configuration`
 array, with `reason` and `message`) and the `init` plan list each ignored assignment, selection

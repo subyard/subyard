@@ -247,3 +247,62 @@ func TestIntegrationInterruptedInstalledApplyFinishesInventoryTail(t *testing.T)
 		})
 	}
 }
+
+// An installed integration this release cannot read, such as one a newer
+// release installed before a rollback, is not repaired away by the installed
+// view: its records and files stay for the pending yard init to retire.
+func TestInstalledViewKeepsUnreadIntegrationRecordsForInit(t *testing.T) {
+	executor := newInterruptedInventoryExecutor(t)
+	root := testkit.TempDir(t)
+	if err := os.Mkdir(filepath.Join(root, "config"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(root, "config/projects-changed.sh"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+	runtime := Runtime{RepositoryRoot: root, Executor: executor, Integrations: []profile.IntegrationDefinition{},
+		Incus: &testkit.Incus{Reconcile: ports.ReconcileState{InstanceFound: true, Instance: ports.InstanceInfo{Status: "Running"}}},
+		Yard:  domain.Context{DevUser: "dev", DevUID: os.Getuid()}}
+	ctx := context.Background()
+	installed, err := runtime.integrationArtifactsPhase("apply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory := func(runtime Runtime, mode string, entries []integrationArtifact) {
+		t.Helper()
+		if _, err := runtime.integrationInventory(ctx, mode, entries, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload := []byte("newer release config\n")
+	future := executor.home + "/future-config"
+	newer := append(append([]integrationArtifact{}, installed...), integrationArtifact{
+		ID: "futuretool", Kind: "file", Path: future, Mode: 0644,
+		Digest: fmt.Sprintf("%x", sha256.Sum256(payload)), Content: base64.StdEncoding.EncodeToString(payload)})
+	inventory(runtime, "apply", newer)
+	inventory(runtime, "commit", newer)
+
+	repair := runtime.WithInstalledConfiguration()
+	repair.UnreadInstalled = []string{"futuretool"}
+	plan, err := repair.IntegrationPlan(ctx)
+	if err != nil || plan.Changed {
+		t.Fatalf("installed view would retire the unread integration: %#v %v", plan, err)
+	}
+	inventory(repair, "apply", installed)
+	inventory(repair, "commit", installed)
+	if _, err := os.Stat(future); err != nil {
+		t.Fatalf("installed-view repair removed the unread integration's file: %v", err)
+	}
+	if !strings.Contains(string(mustReadIntegrationFile(t, executor.state+"/inventory.json")), "futuretool") {
+		t.Fatal("installed-view repair forgot the unread integration's records")
+	}
+
+	// Ordinary init with a selection without it retires the records.
+	init, err := runtime.IntegrationPlan(ctx)
+	if err != nil || !init.Changed {
+		t.Fatalf("init does not retire the unread integration: %#v %v", init, err)
+	}
+	inventory(runtime, "apply", installed)
+	inventory(runtime, "commit", installed)
+	if _, err := os.Stat(future); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("init kept the unread integration's file: %v", err)
+	}
+}
