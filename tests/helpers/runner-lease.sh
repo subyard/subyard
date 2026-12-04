@@ -53,19 +53,23 @@ ssh-keygen -F e2e-vm-1 -f "$BASTION_KNOWN_HOSTS" >/dev/null
 # PAM gives every lease session the runner's /etc/environment. The forced session command drops
 # its XDG base directories, so the guest resolves them for its own account; logind's session
 # variables stay.
+# The hosted image mounts /run noexec: the forced command reads the script through a shell, so
+# run it exactly as configured, from a file that cannot be executed directly.
 session="$STATE/run/subyard-e2e-runner/used/session"
-grep -qx "ForceCommand $session" "$STATE/run/subyard-e2e-runner/used/sshd_config"
-test "$(stat -c %a "$session")" = 555
+forced="$(sed -n 's/^ForceCommand //p' "$STATE/run/subyard-e2e-runner/used/sshd_config")"
+test "$forced" = "/bin/sh $session"
+test "$(stat -c %a "$session")" = 444
+if [ -x "$session" ]; then exit 1; fi
 env -i PATH="$PATH" SHELL=/bin/bash XDG_CONFIG_HOME=/home/runner/.config XDG_CACHE_HOME=/home/runner/.cache \
   XDG_DATA_DIRS=/usr/share XDG_RUNTIME_DIR=/run/user/0 XDG_SESSION_ID=4 KEEP=1 \
-  SSH_ORIGINAL_COMMAND='env; exit 7' "$session" > "$STATE/session-env" && exit 1
+  SSH_ORIGINAL_COMMAND='env; exit 7' bash -c "$forced" > "$STATE/session-env" && exit 1
 test "$?" = 7
 grep '^XDG_' "$STATE/session-env" | sort > "$STATE/session-xdg"
 printf 'XDG_RUNTIME_DIR=/run/user/0\nXDG_SESSION_ID=4\n' | cmp - "$STATE/session-xdg"
 grep -qx KEEP=1 "$STATE/session-env"
 if grep -q '^SSH_ORIGINAL_COMMAND=' "$STATE/session-env"; then exit 1; fi
 test "$(env -i PATH="$PATH" SHELL=/bin/bash XDG_CONFIG_HOME=/home/runner/.config \
-  SSH_ORIGINAL_COMMAND='printf %s "${XDG_CONFIG_HOME-unset}"' "$session")" = unset
+  SSH_ORIGINAL_COMMAND='printf %s "${XDG_CONFIG_HOME-unset}"' bash -c "$forced")" = unset
 # The grant's identity probe applies the same rule: only logind's session variables may remain.
 probe="$(awk '/guest 1 sh -ec/ {f = 1; next} f && /^    test -z/ {print} f && /os-release/ {exit}' "$STATE/adapter")"
 grep -q XDG_ <<<"$probe"

@@ -69,7 +69,8 @@ acquire_lease() {
   sudo -n install -m 0600 "$GUEST_IDENTITY.pub" /run/subyard-e2e-runner/used/authorized_keys
   # PAM gives each session the runner's /etc/environment, whose XDG base directories name the
   # runner account's home. Drop them so the guest resolves its own; keep logind's session values.
-  sudo -n install -m 0555 /dev/stdin /run/subyard-e2e-runner/used/session <<'SESSION'
+  # /run is mounted noexec on the hosted image, so sshd reads the script through /bin/sh.
+  sudo -n install -m 0444 /dev/stdin /run/subyard-e2e-runner/used/session <<'SESSION'
 #!/bin/sh
 for name in $(env | sed -n 's/^\(XDG_[A-Za-z0-9_]*\)=.*/\1/p'); do
   case "$name" in XDG_RUNTIME_DIR|XDG_SESSION_*) ;; *) unset "$name" ;; esac
@@ -90,7 +91,7 @@ PermitRootLogin prohibit-password
 AuthenticationMethods publickey
 DisableForwarding yes
 UsePAM yes
-ForceCommand /run/subyard-e2e-runner/used/session
+ForceCommand /bin/sh /run/subyard-e2e-runner/used/session
 CONFIG
   sudo -n systemd-run --quiet --unit="subyard-runner-lease-$LEASE_RUN" --property=Type=exec \
     /usr/sbin/sshd -D -e -f /run/subyard-e2e-runner/used/sshd_config
