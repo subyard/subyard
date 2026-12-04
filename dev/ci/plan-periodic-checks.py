@@ -169,6 +169,11 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
                             **({"tier": "vm", "tier_reason": "legacy-route-guard"}
                                if tuple(map(int, version.split("."))) < (0, 34, 0) else {}),
                             "command": published_upgrade(version, "none" if expectation in ("direct", "anchor", "hop") else "refusal")})
+    # Probe (not for merge): the R1 stand-in and journal-less staged candidates, run only when named.
+    include += [{"id": check_id, "manual": True, "tier": "vm", "command": published_upgrade(version, mode)}
+                for check_id, version, mode in (("probe:r1", "r1", "none"), ("probe:r1/staged", "r1", "staged"),
+                                                ("probe:0.33.0/staged", "0.33.0", "staged"),
+                                                ("probe:0.34.0/staged", "0.34.0", "staged"))]
     include += [{"id": "p0:" + lane, "manual": True, **P0_PLACEMENT[lane],
                  "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
                 for lane in ("init-settings", "dependencies")]

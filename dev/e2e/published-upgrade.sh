@@ -20,7 +20,17 @@ IFS=$'\t' read -r HOP_VERSION _ _ _ < <(published_hop)
 # The `hop` alias has no release catalog check; it remains for targeted and periodic runs.
 [ "$VERSION" != hop ] || VERSION="$HOP_VERSION"
 PUBLISHED_MODE=direct
-case "${2:-}" in refusal) PUBLISHED_MODE="$2" ;; esac
+# Probe (not for merge): `staged` publishes the candidate into releases/ without a journal before
+# the update, as a crash right after draft publication or --publish-only leaves it.
+STAGED_CANDIDATE=0
+case "${2:-}" in
+  refusal) PUBLISHED_MODE="$2" ;;
+  staged) STAGED_CANDIDATE=1; set -- "$1" none "${@:3}" ;;
+esac
+# Probe (not for merge): `r1` stands in for the nearest unpublished release with a build of the
+# pinned default-branch commit, so the candidate can test it as a rollback target.
+R1_VERSION=0.35.0
+R1_SOURCE_COMMIT=7cee12b6d7113531ca7d76db59f8c12d6e4238c7
 # The catalog omits Codex for the v0.28.0 anchor because its anonymous GitHub REST
 # metadata request can return HTTP 403. Later releases include the fix from #62.
 published_agent_selection() {
@@ -151,7 +161,11 @@ print(hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure
 }
 [ -f "$ROOT/.subyard-acceptance/candidate.json" ] \
   || { printf 'published-upgrade: a frozen candidate bundle is required\n' >&2; exit 2; }
-PINS="$(awk -F '\t' -v version="$VERSION" '$1 == version' "$ROOT/dev/e2e/published-upgrade-baselines.tsv")"
+if [ "$VERSION" = r1 ]; then
+  PINS="$(printf '%s\t-\t-\tdirect' "$R1_VERSION")"
+else
+  PINS="$(awk -F '\t' -v version="$VERSION" '$1 == version' "$ROOT/dev/e2e/published-upgrade-baselines.tsv")"
+fi
 [ -n "$PINS" ] || { printf 'published-upgrade: unpinned baseline %q\n' "$VERSION" >&2; exit 2; }
 platform=fixture-platform
 if [[ "$PUBLISHED_AGENTS" =~ (^|[[:space:]])(claude|codex)($|[[:space:]]) ]]; then
@@ -548,6 +562,23 @@ install -d "$RELEASE_ROOT"
 cp -a "$ROOT/.subyard-acceptance/release/." "$RELEASE_ROOT/"
 chmod -R a+rX "$RELEASE_ROOT"
 
+if [ "$VERSION" = r1 ]; then
+  R1_SOURCE="$STATE_ROOT/r1-source"
+  R1_RELEASE_ROOT="$STATE_ROOT/r1-release"
+  info "building R1 stand-in v$OLD_VERSION from $R1_SOURCE_COMMIT"
+  install -d "$R1_SOURCE" "$R1_RELEASE_ROOT"
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 300 \
+    "https://codeload.github.com/subyard/subyard/tar.gz/$R1_SOURCE_COMMIT" -o "$STATE_ROOT/r1-source.tar.gz"
+  tar -xzf "$STATE_ROOT/r1-source.tar.gz" -C "$R1_SOURCE" --strip-components=1
+  bash "$R1_SOURCE/dev/package-engine.sh" --version "$OLD_VERSION" --output-dir "$R1_RELEASE_ROOT" >/dev/null
+  chmod -R a+rX "$R1_RELEASE_ROOT"
+  chmod 0755 "$R1_RELEASE_ROOT/subyard-install.sh"
+  operator_env env YARD_RELEASE_BASE_URL="file://$R1_RELEASE_ROOT" YARD_RELEASE_VERSION="$OLD_VERSION" \
+    "$R1_RELEASE_ROOT/subyard-install.sh" --version "$OLD_VERSION" --yes
+  operator_env cmp -s "$R1_RELEASE_ROOT/subyard-$OLD_VERSION-linux-amd64.tar.gz" \
+    "$OPERATOR_HOME/.subyard/releases/$OLD_VERSION/subyard-$OLD_VERSION-linux-amd64.tar.gz" \
+    || die 'R1 runtime archive differs from the built bundle'
+else
 info "installing exact published v$OLD_VERSION"
 curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 300 \
   "https://github.com/Subyard/Subyard/releases/download/v$OLD_VERSION/subyard-install.sh" -o "$INSTALLER"
@@ -558,6 +589,7 @@ operator_env env YARD_RELEASE_VERSION="$OLD_VERSION" "$INSTALLER" --version "$OL
 [ "$(operator_env sha256sum \
   "$OPERATOR_HOME/.subyard/releases/$OLD_VERSION/subyard-$OLD_VERSION-linux-amd64.tar.gz" \
   | awk '{print $1}')" = "$OLD_BUNDLE_SHA256" ] || die 'published runtime archive checksum changed'
+fi
 
 printf '%s\n' "$MARKER" > "$PROJECT_MUTATION_ARMED"
 operator_yard init --yes
@@ -584,6 +616,48 @@ if [ "$PUBLISHED_MODE" != direct ]; then
   exit 0
 fi
 
+# Probe: the yard's stable ID record and native markers, printed as "record instance project".
+yard_id_state() {
+  local record instance project
+  record="$(operator_env sh -c 'cat "$1"/.config/subyard/yards/*/identity.json 2>/dev/null' _ "$OPERATOR_HOME" \
+    | jq -r '.id' 2>/dev/null | sort -u | paste -sd, -)"
+  instance="$(incus config get "$INSTANCE" user.subyard.yard_id --project "$PROJECT" 2>/dev/null || true)"
+  project="$(incus project get "$PROJECT" user.subyard.yard_id 2>/dev/null || true)"
+  printf '%s %s %s\n' "${record:--}" "${instance:--}" "${project:--}"
+}
+info "probe: yard ID state before the update: $(yard_id_state)"
+
+if [ "$STAGED_CANDIDATE" = 1 ]; then
+  info "probe: publishing the candidate $CANDIDATE_VERSION into releases/ without a journal"
+  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
+    bash "$RELEASE_ROOT/subyard-install.sh" --publish-only --version "$CANDIDATE_VERSION" \
+    > "$STATE_ROOT/staged-publish.log" 2>&1 \
+    || { cat "$STATE_ROOT/staged-publish.log" >&2; die 'publish-only staging of the candidate failed'; }
+  cat "$STATE_ROOT/staged-publish.log"
+  [ "$(operator_yard --version)" = "yard $OLD_VERSION" ] || die 'staging changed the active release'
+  operator_env ls -1 "$OPERATOR_HOME/.subyard/runtime/releases" || true
+  if operator_env test -e "$V2_JOURNAL"; then
+    info "probe: journal after staging: $(operator_env jq -c '{transaction, checkpoint, goal}' "$V2_JOURNAL" 2>/dev/null || echo unreadable)"
+  else
+    info 'probe: no journal after staging'
+  fi
+  for attempt in 1 2; do
+    status=0
+    operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
+      "$OPERATOR_HOME/.local/bin/yard" update --yes > "$STATE_ROOT/staged-update-$attempt.log" 2>&1 || status=$?
+    cat "$STATE_ROOT/staged-update-$attempt.log"
+    if [ "$status" = 0 ]; then
+      printf 'PROBE-VERDICT: staged candidate without journal: v%s update attempt %s accepted\n' "$OLD_VERSION" "$attempt"
+      break
+    fi
+    reason=other
+    grep -Fqi 'registry differs' "$STATE_ROOT/staged-update-$attempt.log" && reason='registry differs'
+    printf 'PROBE-VERDICT: staged candidate without journal: v%s update attempt %s refused (exit=%s, %s)\n' \
+      "$OLD_VERSION" "$attempt" "$status" "$reason"
+    report_failed_transition
+    [ "$attempt" = 2 ] && die "staged candidate update refused on retry ($reason)"
+  done
+else
 info "updating to the frozen candidate $CANDIDATE_VERSION"
 # The published launcher starts the update, as it does for an operator.
 operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
@@ -592,6 +666,7 @@ operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSI
     report_failed_transition
     die 'candidate update failed'
   }
+fi
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
@@ -616,16 +691,42 @@ if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
   verify_offline_activation_repair
 fi
 ok 'update reached Ready with the same instance and guest data'
+ID_STATE_AFTER_UPDATE="$(yard_id_state)"
+info "probe: yard ID state after the update: $ID_STATE_AFTER_UPDATE"
+read -r id_record id_instance _ <<<"$ID_STATE_AFTER_UPDATE"
+[ "$id_record" != - ] && [ "$id_record" = "$id_instance" ] \
+  || die "candidate update did not give the yard a matching ID record and instance marker: $ID_STATE_AFTER_UPDATE"
 
-# A published release that ships the candidate's exact registry stays its rollback target.
+# The published release stays the candidate's rollback target unless the candidate declares a
+# registry rollback boundary through its version; a differing registry alone is no reason to skip.
 runtime="$OPERATOR_HOME/.subyard/runtime"
 registry_relation=0
 operator_env cmp -s "$runtime/$OLD_RELEASE_TARGET/config/release-transition.json" \
   "$runtime/$CANDIDATE_RELEASE_TARGET/config/release-transition.json" || registry_relation=$?
 # cmp exits 1 for different registries and 2 when either cannot be read.
 [ "$registry_relation" -le 1 ] || die 'cannot compare the published and candidate registries'
-[ -z "$ROLLBACK_SCENARIO" ] || [ "$registry_relation" = 0 ] || die 'the rollback scenario needs a rollback target'
-if [ "$registry_relation" = 0 ]; then
+info "probe: published and candidate registries $([ "$registry_relation" = 0 ] && echo match || echo differ)"
+# shellcheck disable=SC2016 # jq binds $version itself.
+registry_boundary="$(operator_env jq -er --arg version "$OLD_VERSION" '
+  def semver: split(".") | map(tonumber);
+  [.boundaries[]? | select(.component == "registry" and (.throughVersion | semver) >= ($version | semver)) | .throughVersion]
+  | first // ""' "$runtime/$CANDIDATE_RELEASE_TARGET/config/release-rollback.json")" \
+  || die 'cannot read the candidate rollback boundaries'
+[ -z "$ROLLBACK_SCENARIO" ] || [ -z "$registry_boundary" ] || die 'the rollback scenario needs a rollback target'
+if [ -n "$registry_boundary" ]; then
+  info "expecting the candidate registry boundary through v$registry_boundary to refuse rollback to v$OLD_VERSION"
+  status=0
+  operator_yard update --rollback --yes > "$STATE_ROOT/published-rollback.log" 2>&1 || status=$?
+  [ "$status" != 0 ] && { grep -Fq "declared rollback boundary for registry through $registry_boundary" "$STATE_ROOT/published-rollback.log" \
+      || grep -Fq 'rollback is blocked by a declared release boundary' "$STATE_ROOT/published-rollback.log"; } \
+    && grep -Fq 'code=rollback-incompatible' "$STATE_ROOT/published-rollback.log" \
+    && [ "$(operator_env readlink "$runtime/current")" = "$CANDIDATE_RELEASE_TARGET" ] \
+    && [ "$(operator_env readlink "$runtime/previous")" = "$OLD_RELEASE_TARGET" ] \
+    || { cat "$STATE_ROOT/published-rollback.log" >&2; die "registry boundary did not refuse rollback to v$OLD_VERSION (exit=$status)"; }
+  cat "$STATE_ROOT/published-rollback.log"
+  assert_ready
+  ok "registry boundary refused rollback to v$OLD_VERSION without changing the runtime links"
+else
   # Disabling user-dotfiles saves the rest of the selection explicitly.
   # These targets predate user-skills and cannot read that selection.
   case "$OLD_VERSION" in
@@ -664,6 +765,19 @@ if [ "$registry_relation" = 0 ]; then
     && jq -e '(.outcome // .inspection.outcome).status == "ready"' "$STATE_ROOT/rollback-migrate-check.log" >/dev/null \
     || die 'published release does not report Ready after rollback'
   ok 'rollback to the published release kept migration history'
+  printf 'PROBE-VERDICT: v%s accepted rollback from the candidate with ID markers\n' "$OLD_VERSION"
+  info "probe: yard ID state after rollback: $(yard_id_state)"
+  [ "$(yard_id_state)" = "$ID_STATE_AFTER_UPDATE" ] || die 'rollback changed the yard ID record or markers'
+  if [ "$VERSION" = r1 ]; then
+    operator_yard check --host > "$STATE_ROOT/rollback-check-host.log" 2>&1 \
+      || { cat "$STATE_ROOT/rollback-check-host.log" >&2; die "v$OLD_VERSION check --host failed with ID markers present"; }
+    ok "v$OLD_VERSION check --host passed with the candidate's ID markers present"
+  fi
+  status=0
+  operator_yard status > "$STATE_ROOT/rollback-status.log" 2>&1 || status=$?
+  cat "$STATE_ROOT/rollback-status.log"
+  printf 'PROBE-VERDICT: v%s status after rollback with ID markers exited %s\n' "$OLD_VERSION" "$status"
+  [ "$(guest cat "$GUEST_MARKER")" = "$MARKER" ] || die 'guest data did not survive the rollback'
   [ "$LOCAL_CONFIG_CHECKS" = 0 ] || verify_config_workflow 'rollback'
   operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
     "$OPERATOR_HOME/.local/bin/yard" update --yes \
@@ -675,5 +789,7 @@ if [ "$registry_relation" = 0 ]; then
     guest_dev test ! -e "$INSTRUCTION_COPY" || die 'the update after rollback kept the unchanged instruction copy'
     verify_config_workflow 'update after rollback'
   fi
-  ok 'update after rollback reached Ready again'
+  [ "$(yard_id_state)" = "$ID_STATE_AFTER_UPDATE" ] || die "update after rollback changed the yard ID: $(yard_id_state)"
+  ok 'update after rollback reached Ready again with the same yard ID'
+  printf 'PROBE-VERDICT: v%s -> candidate -> rollback -> candidate completed\n' "$OLD_VERSION"
 fi
