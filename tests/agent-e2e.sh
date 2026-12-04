@@ -2047,7 +2047,7 @@ EOF_PEER_INSTALL
 # Globals below are consumed by the extracted function.
 # shellcheck disable=SC2034
 (
-  eval "$(sed -n '/^peer_yard_start() (/,/^)/p' "$ROOT/dev/e2e/p0-guest.sh")"
+  eval "$(sed -n '/^peer_yard_start() {/,/^}/p' "$ROOT/dev/e2e/p0-guest.sh")"
   PEER_ROOT="$TMP/peer-fresh-init"
   PEER_REAL_YARD_MARKER="$PEER_ROOT/real-yard"
   PEER_KEYS_CONSUMER_ROOT="$PEER_ROOT/consumer"

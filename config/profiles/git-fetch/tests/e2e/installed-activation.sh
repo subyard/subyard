@@ -142,7 +142,7 @@ bash "$ROOT/dev/e2e/p0-guest.sh" capacity-preflight "$TOKEN"
 bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$TOKEN"
 if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
   e2e_seed_open "$STATE" "$cloud_alias" /usr/bin/incus || die 'cannot serve the seeded image'
-  image="$seed_image"
+  image="${seed_image:?loopback image unavailable}"
 fi
 # shellcheck source=tests/helpers/release-candidate.sh
 . "$ROOT/tests/helpers/release-candidate.sh"

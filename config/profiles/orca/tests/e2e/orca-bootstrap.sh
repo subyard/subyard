@@ -1172,7 +1172,7 @@ RESTRICTED_DISK_PATHS=$STATE/host
 FORWARD_SSH_AGENT=0
 EOF
   if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
-    printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "$seed_image" "$seed_image" \
+    printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "${seed_image:?loopback image unavailable}" "${seed_image:?loopback image unavailable}" \
       >> "$SUBYARD_CONFIG_HOME/config.env"
   fi
   printf 'ENVIRONMENT_PROFILES=%q\n' "$yard_profiles" \

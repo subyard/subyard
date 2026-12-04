@@ -105,7 +105,7 @@ timeout 10 /usr/bin/incus network show incusbr0 --project default >/dev/null
 printf 'STORAGE_PATH=%s\n' "$STORAGE_PATH" > "$SUBYARD_CONFIG_HOME/config.env"
 if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
   e2e_seed_open "$STATE" subyard-e2e-debian-13-minimal-container /usr/bin/incus || die "cannot serve the seeded image"
-  printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "$seed_image" "$seed_image" >>"$SUBYARD_CONFIG_HOME/config.env"
+  printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "${seed_image:?loopback image unavailable}" "${seed_image:?loopback image unavailable}" >>"$SUBYARD_CONFIG_HOME/config.env"
 fi
 chmod 0600 "$SUBYARD_CONFIG_HOME/config.env"
 export YARD_RUNTIME_ROOT="$STATE/runtime"

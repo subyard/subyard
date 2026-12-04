@@ -76,7 +76,7 @@ if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
     bash "$ROOT/scripts/01-install-incus.sh" --yes --zabbly
   )
   e2e_seed_open "$STATE" subyard-e2e-debian-13-minimal-container /usr/bin/incus || die 'cannot serve the seeded image'
-  image="$seed_image"
+  image="${seed_image:?loopback image unavailable}"
 else
   bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$(date +%s)"
 fi

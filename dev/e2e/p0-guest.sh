@@ -1138,34 +1138,36 @@ peer_prepare_finish() {
   printf 'ok: VM%s local cross-owner fixture staged\n' "$SUBYARD_E2E_VM"
 }
 
-peer_yard_start() (
-  base_image=images:debian/13
-  exec </dev/null
-  [ "$SUBYARD_E2E_VM" = 2 ] || die 'remote project target requires VM2'
-  if [ -e "$PEER_REAL_YARD_MARKER" ]; then
-    [ "$(cat "$PEER_REAL_YARD_MARKER" 2>/dev/null)" = "$MARKER" ] \
-      || die 'real peer yard resume marker is invalid'
-  else
-    printf '%s\n' "$MARKER" > "$PEER_REAL_YARD_MARKER"
-  fi
-  if [ "${SHIFT_MODE:-}" = acl ]; then
-    # shellcheck source=tests/helpers/incus-seed-remote.bash
-    . "$ROOT/tests/helpers/incus-seed-remote.bash"
-    trap 'status=$?; e2e_seed_close || { [ "$status" != 0 ] || status=3; }; exit "$status"' EXIT
-    e2e_seed_open "$PEER_ROOT" subyard-e2e-debian-13-minimal-container /usr/bin/incus || die 'cannot serve the seeded peer image'
-    base_image="$seed_image"
-  fi
-  install -d -m 0700 "$PEER_ROOT/config"
-  printf 'AGENTS=none\nSSH_PORT=3222\nDEV_UID=1001\nBASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\nSUBYARD_KEYS_CONSUMER_ROOT=%s\n' \
-    "$base_image" "$base_image" "$PEER_KEYS_CONSUMER_ROOT" > "$PEER_ROOT/config/config.env"
-  chmod 0600 "$PEER_ROOT/config/config.env"
-  timeout --foreground "${P0_PEER_YARD_TIMEOUT:-1800}" "$PEER_YARD_ENTRY" init --yes
-  # Exercise convergence on the existing yard only after fresh init succeeds.
-  timeout --foreground "${P0_PEER_YARD_TIMEOUT:-1800}" "$PEER_YARD_ENTRY" init --yes
-  "$PEER_YARD_ENTRY" check --host
-  "$PEER_YARD_ENTRY" start --yes
-  printf 'ok: VM2 release-installed remote yard is running\n'
-)
+peer_yard_start() {
+  (
+    base_image=images:debian/13
+    exec </dev/null
+    [ "$SUBYARD_E2E_VM" = 2 ] || die 'remote project target requires VM2'
+    if [ -e "$PEER_REAL_YARD_MARKER" ]; then
+      [ "$(cat "$PEER_REAL_YARD_MARKER" 2>/dev/null)" = "$MARKER" ] \
+        || die 'real peer yard resume marker is invalid'
+    else
+      printf '%s\n' "$MARKER" > "$PEER_REAL_YARD_MARKER"
+    fi
+    if [ "${SHIFT_MODE:-}" = acl ]; then
+      # shellcheck source=tests/helpers/incus-seed-remote.bash
+      . "$ROOT/tests/helpers/incus-seed-remote.bash"
+      trap 'status=$?; e2e_seed_close || { [ "$status" != 0 ] || status=3; }; exit "$status"' EXIT
+      e2e_seed_open "$PEER_ROOT" subyard-e2e-debian-13-minimal-container /usr/bin/incus || die 'cannot serve the seeded peer image'
+      base_image="${seed_image:?loopback image unavailable}"
+    fi
+    install -d -m 0700 "$PEER_ROOT/config"
+    printf 'AGENTS=none\nSSH_PORT=3222\nDEV_UID=1001\nBASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\nSUBYARD_KEYS_CONSUMER_ROOT=%s\n' \
+      "$base_image" "$base_image" "$PEER_KEYS_CONSUMER_ROOT" > "$PEER_ROOT/config/config.env"
+    chmod 0600 "$PEER_ROOT/config/config.env"
+    timeout --foreground "${P0_PEER_YARD_TIMEOUT:-1800}" "$PEER_YARD_ENTRY" init --yes
+    # Exercise convergence on the existing yard only after fresh init succeeds.
+    timeout --foreground "${P0_PEER_YARD_TIMEOUT:-1800}" "$PEER_YARD_ENTRY" init --yes
+    "$PEER_YARD_ENTRY" check --host
+    "$PEER_YARD_ENTRY" start --yes
+    printf 'ok: VM2 release-installed remote yard is running\n'
+  )
+}
 
 # The clean release install converges: the read-only installation check is ok.
 peer_installation_check() {

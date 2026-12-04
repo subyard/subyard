@@ -421,7 +421,7 @@ fallback_image=images:ubuntu/24.04
 if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
   # Serve the local seed over loopback to its otherwise isolated image namespace.
   e2e_seed_open "$STATE" "$SEED_IMAGE" operator_env /usr/bin/incus || die 'cannot serve the seeded image'
-  base_image="$seed_image"
+  base_image="${seed_image:?loopback image unavailable}"
   fallback_image="$base_image"
 elif ! incus image info "$base_image" --project default >/dev/null 2>&1; then
   base_image=images:debian/13

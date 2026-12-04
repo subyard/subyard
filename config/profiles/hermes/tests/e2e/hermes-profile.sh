@@ -176,7 +176,7 @@ printf 'hermes candidate release-preflight=PASS\n'
   printf 'HOST_MOUNTS=host-fixture:/mnt/host-fixture:ro:0755\n'
   printf 'HOST_LINKS=.claude/sessions:/mnt/host/agent-sessions/claude/sessions\n'
   if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
-    printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "$seed_image" "$seed_image"
+    printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "${seed_image:?loopback image unavailable}" "${seed_image:?loopback image unavailable}"
   fi
 } >"$SUBYARD_CONFIG_HOME/config.env"
 chmod 0600 "$SUBYARD_CONFIG_HOME/config.env"
