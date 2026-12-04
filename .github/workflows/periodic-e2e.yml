@@ -210,15 +210,10 @@ jobs:
           RETRY: ${{ inputs.origin }}
           MATRIX: ${{ needs.changes.outputs.matrix }}
         run: |
-          ONLY="${ONLY#"${ONLY%%[![:space:]]*}"}"
-          ONLY="${ONLY%"${ONLY##*[![:space:]]}"}"
           plan="$(python3 -B dev/ci/plan-periodic-checks.py --image "$LEASE_IMAGE" --checks="$ONLY")"
           if [ "$MATRIX" != true ]; then
             plan="$(jq -c 'map_values(.include = [])' <<<"$plan")"
             echo 'Covered commit: only candidate and pool run' >> "$GITHUB_STEP_SUMMARY"
-          elif [ -z "$ONLY" ]; then
-            # Manual checks run only when named.
-            plan="$(jq -c 'map_values(.include |= map(select(.manual | not)))' <<<"$plan")"
           fi
           if [ -n "$RETRY" ]; then
             plan="$(jq -c --argjson copies "$NESTED_COPIES" \

@@ -897,7 +897,8 @@ assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:d
     "id": "p0:dependencies", "manual": True, "tier": "system-container",
     "command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "dependencies", "--slot", "1"],
 }
-for only in ("", " ", "\t\r\n ", " \tp0:init-settings \n", "p0:dependencies", config_sync["id"], container_pool["id"], incus_group["id"],
+for only in ("", " ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0p0:init-settings\u202f", "p0:dependencies",
+             config_sync["id"], container_pool["id"], incus_group["id"],
              *optional_leases, *(entry["id"] for entry in nm_checks)):
     selected = json.loads(subprocess.check_output(
         ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,

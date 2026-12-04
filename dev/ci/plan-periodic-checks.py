@@ -85,7 +85,7 @@ def published_upgrade(version, agents):
             "--vm", "1", "--", "bash", "dev/e2e/published-upgrade.sh", version, agents]
 
 
-def plan(root=ROOT, image=IMAGES[0], checks=""):
+def plan(root=ROOT, image=IMAGES[0], checks=None):
     module = collector()
     inventory = module.profile_inventory(root)
     declarations = module.check_declarations(root, inventory)
@@ -158,13 +158,18 @@ def plan(root=ROOT, image=IMAGES[0], checks=""):
         check["command"] = ["--image", image, *check["command"]]
     available = {check["id"]: check for check in include
                  if check["tier"] != "runner" or image == RUNNER_IMAGE}
-    requested = set(checks.split())
+    requested = set((checks or "").split())
     if unavailable := requested - available.keys():
         known = {check["id"] for check in include}
         reasons = [f"{name} runs on {RUNNER_IMAGE}" if name in known else f"unknown check {name}"
                    for name in sorted(unavailable)]
         raise SystemExit(f"Periodic checks unavailable for {image}: " + "; ".join(reasons))
-    include = [check for name, check in available.items() if not requested or name in requested]
+    include = list(available.values())
+    if requested:
+        include = [check for check in include if check["id"] in requested]
+    elif checks is not None:
+        # A dispatch with no IDs uses the default matrix. Catalog listings include manual checks.
+        include = [check for check in include if not check.get("manual")]
     nested = [check for check in include if check["id"] in NESTED and check["tier"] == "vm"]
     return {"checks": {"include": [c for c in include if c not in nested]},
             "nested": {"include": nested}}
@@ -173,7 +178,7 @@ def plan(root=ROOT, image=IMAGES[0], checks=""):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", choices=IMAGES, default=IMAGES[0])
-    parser.add_argument("--checks", default="", help="space-separated check IDs")
+    parser.add_argument("--checks", help="space-separated dispatch check IDs; empty selects default checks")
     args = parser.parse_args()
     json.dump(plan(image=args.image, checks=args.checks), sys.stdout, separators=(",", ":"))
     print()
