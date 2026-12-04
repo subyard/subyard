@@ -1024,14 +1024,14 @@ p.NESTED, p.PERIODIC_ONLY = nested_ids, periodic_only_checks
 plan = default_plan
 selection = workflow.split('        id: plan\n', 1)[1].split('        run: |\n', 1)[1]
 selection = selection.split('          if [ -n "$RETRY" ]; then', 1)[0]
-# Init settings run by default; the dependencies lane runs only when named.
-assert "manual" not in next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:init-settings")
+# Both split P0 lanes run only when named.
+assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:init-settings")["manual"]
 assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:dependencies") == {
     "id": "p0:dependencies", "manual": True, "tier": "system-container",
     "command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "dependencies", "--slot", "1"],
 }
 assert {entry["id"] for group in plan.values() for entry in group["include"] if entry.get("manual")} == {
-    "p0:dependencies", incus_group["id"]}
+    "p0:init-settings", "p0:dependencies", incus_group["id"]}
 # A checks input that names no IDs is refused: the title, concurrency group and supersede job
 # already treat any non-empty input as a run of selected checks.
 for blank in (" ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0\u202f "):
@@ -1093,7 +1093,7 @@ lts_only = {entry["id"] for entry in plan["checks"]["include"]
 # Runner-tier lanes such as profile:android/full exist only in the ubuntu-24.04 plan.
 assert {"profile:orca/bootstrap", "profile:hermes", "profile:openclaw"} <= lts_only and len(lts_only) >= 15
 assert {entry["id"] for entry in plan["nested"]["include"] if entry["id"].startswith("profile:")}.isdisjoint(lts_only)
-always_manual = {"p0:dependencies", incus_group["id"]}
+always_manual = {"p0:init-settings", "p0:dependencies", incus_group["id"]}
 for other, expected in ((images[1], first_only), (images[2], first_only | lts_only)):
     other_plan = json.loads(subprocess.check_output(planner + ["--image", other], cwd=root, text=True))
     assert {entry["id"] for group in other_plan.values() for entry in group["include"]

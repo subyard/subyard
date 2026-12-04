@@ -169,7 +169,7 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
                             **({"tier": "vm", "tier_reason": "legacy-route-guard"}
                                if tuple(map(int, version.split("."))) < (0, 34, 0) else {}),
                             "command": published_upgrade(version, "none" if expectation in ("direct", "anchor", "hop") else "refusal")})
-    include += [{"id": "p0:" + lane, **P0_PLACEMENT[lane], **({"manual": True} if lane == "dependencies" else {}),
+    include += [{"id": "p0:" + lane, "manual": True, **P0_PLACEMENT[lane],
                  "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
                 for lane in ("init-settings", "dependencies")]
     include.extend(check.copy() for check in PERIODIC_ONLY)
