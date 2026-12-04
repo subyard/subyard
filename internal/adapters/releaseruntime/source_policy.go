@@ -303,6 +303,15 @@ func CheckSourcePolicy(ctx context.Context, request releasetransition.ProcessReq
 	if err != nil {
 		return err
 	}
+	// A rollback source may be a newer release appending migration kinds this
+	// release does not know; it reads only the lowered history, so the source
+	// registry is bound by its sealed digest alone.
+	if request.Direction == releasetransition.DirectionActivatePrevious && !activatedTakeover {
+		if fmt.Sprintf("%x", sha256.Sum256(registryPayload)) != string(verified.registryDigest) {
+			return errors.New("source release has invalid or foreign V2 registry provenance")
+		}
+		return admissionErr
+	}
 	registry, registryDigest, err := releasetransition.ParseRegistryV2(registryPayload, releasetransition.BuiltinCapabilityCatalog())
 	if err != nil || registryDigest != verified.registryDigest {
 		return errors.New("source release has invalid or foreign V2 registry provenance")
