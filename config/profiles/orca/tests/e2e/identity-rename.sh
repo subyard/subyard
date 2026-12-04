@@ -43,6 +43,7 @@ cleanup() {
     yard teardown --yes || cleanup_exit=3
     if incus project show "$project" >/dev/null 2>&1; then cleanup_exit=3; fi
   fi
+  e2e_seed_close || cleanup_exit=3
   if [ "$cleanup_exit" = 0 ] && [ ! -L "$STATE" ] && [ "$(cat "$STATE/.fixture-run")" = "$RUN_ID" ]; then
     sudo -n find "$STATE" -depth -delete || cleanup_exit=3
   fi
@@ -50,16 +51,14 @@ cleanup() {
   [ "$original" != 0 ] || original=$cleanup_exit
   exit "$original"
 }
+# shellcheck source=tests/helpers/incus-seed-remote.bash
+. "$ROOT/tests/helpers/incus-seed-remote.bash"
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 sudo -n true
 image=images:debian/13/cloud
 if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
-  # shellcheck source=config/profiles/orca/tests/e2e/seeded-image.bash
-  . "$ROOT/config/profiles/orca/tests/e2e/seeded-image.bash"
-  orca_disable_incus_catalog
-  image="$orca_seeded_image"
   (
     # shellcheck source=tests/helpers/test-context.sh
     . "$ROOT/tests/helpers/test-context.sh"
@@ -76,6 +75,8 @@ if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
     export STORAGE_PATH="$HOME/.cache/subyard-e2e-platform/incus/incus/storage"
     bash "$ROOT/scripts/01-install-incus.sh" --yes --zabbly
   )
+  e2e_seed_open "$STATE" subyard-e2e-debian-13-minimal-container /usr/bin/incus || die 'cannot serve the seeded image'
+  image="$seed_image"
 else
   bash "$ROOT/dev/e2e/p0-guest.sh" fixture-platform "$(date +%s)"
 fi
@@ -107,11 +108,7 @@ LIMITS_CPU=1
 LIMITS_MEMORY=1GiB
 EOF
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$name/config.env"
-if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
-  orca_init_seeded_project "$project" yard init --yes
-else
-  yard init --yes
-fi
+yard init --yes
 yard start --yes
 orca_runtime() {
   owner env SUBYARD_ENGINE_CONTEXT=1 SUBYARD_ENGINE_CONTEXT_SCHEMA=1 \

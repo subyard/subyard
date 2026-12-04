@@ -12,7 +12,6 @@ STATE=''
 PROJECT=''
 INSTANCE=''
 COLLISION_PID=''
-SEED_LISTENER=''
 KEEP_FAILED_UPGRADE=0
 ORIGINAL_HOME="$HOME"
 YARD_BIN="$ROOT/.build/yard"
@@ -183,15 +182,6 @@ yard() {
     timeout --signal=TERM --kill-after=5s 900 sg incus-admin -c "exec $command"
   else
     timeout --signal=TERM --kill-after=5s 900 "$YARD_BIN" "$@"
-  fi
-}
-init_orca_yard() {
-  local project="$1"
-  shift
-  if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
-    orca_init_seeded_project "$project" yard "$@" init --yes
-  else
-    yard "$@" init --yes
   fi
 }
 guest_root() { incus --project "$PROJECT" exec "$INSTANCE" -- "$@"; }
@@ -543,14 +533,8 @@ cleanup() {
   original_rc="$rc"
   trap - EXIT INT TERM
   set +e
+  if declare -F e2e_seed_close >/dev/null; then e2e_seed_close || { rc=3; cleanup_failed=1; }; fi
   [ "$FIXTURE_READY" = 1 ] || exit "$rc"
-  if [ -n "$SEED_LISTENER" ]; then
-    if [ "$(incus config get core.https_address)" = "$SEED_LISTENER" ]; then
-      incus config unset core.https_address || { rc=3; cleanup_failed=1; }
-    fi
-    incus image edit "$orca_seeded_image" --project default < "$STATE/bootstrap-seed-image.yaml" \
-      || { rc=3; cleanup_failed=1; }
-  fi
   if [ "$SSH_AGENT" = 1 ]; then
     if declare -F ssh_agent_cleanup >/dev/null; then
       ssh_agent_cleanup || { rc=3; cleanup_failed=1; }
@@ -1066,11 +1050,8 @@ if [ -n "$RESUME_STATE" ]; then
       || die 'resume secondary-yard configuration is unsafe'
   fi
 fi
-if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
-  # shellcheck source=config/profiles/orca/tests/e2e/seeded-image.bash
-  . "$ROOT/config/profiles/orca/tests/e2e/seeded-image.bash"
-  orca_disable_incus_catalog
-fi
+# shellcheck source=tests/helpers/incus-seed-remote.bash
+. "$ROOT/tests/helpers/incus-seed-remote.bash"
 ensure_owner_incus
 if [ -n "$RESUME_STATE" ]; then
   STATE="$RESUME_STATE"
@@ -1105,6 +1086,9 @@ export STORAGE_PATH="$ORIGINAL_HOME/.cache/subyard-e2e-platform/incus/incus/stor
 export SUBYARD_NO_AUDIT=1
 export SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1
 export MIN_DISK_GIB=1
+if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
+  e2e_seed_open "$STATE" subyard-e2e-debian-13-minimal-container /usr/bin/incus || die 'cannot serve the seeded image'
+fi
 if [ "$CODEX_PERMISSIONS" = 1 ]; then
   # Immutable VM bases carry packages but reset the daemon and operator socket
   # access. Activation needs the native API before it can observe an absent yard.
@@ -1188,23 +1172,7 @@ RESTRICTED_DISK_PATHS=$STATE/host
 FORWARD_SSH_AGENT=0
 EOF
   if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
-    bootstrap_image="$orca_seeded_image"
-    if [ "$EXISTING_YARD" = 0 ] && [ "$SSH_AGENT" = 0 ] && [ "$CODEX_PERMISSIONS" = 0 ] && [ -z "$UPGRADE_FROM" ]; then
-      # The interactive up must start with an absent project. Offer the
-      # seeded image over loopback so Incus can import it into the new project.
-      [ -z "$(incus config get core.https_address)" ] || die 'Incus already has an HTTPS listener'
-      incus image show "$orca_seeded_image" --project default > "$STATE/bootstrap-seed-image.yaml"
-      grep -Fxq 'public: false' "$STATE/bootstrap-seed-image.yaml" || die 'the seeded image is already public'
-      SEED_LISTENER="127.0.0.1:$(free_port)"
-      FIXTURE_READY=1
-      sed 's/^public: false$/public: true/' "$STATE/bootstrap-seed-image.yaml" |
-        incus image edit "$orca_seeded_image" --project default
-      incus config set core.https_address "$SEED_LISTENER"
-      /usr/bin/incus remote add orca-seed "https://$SEED_LISTENER" --public --accept-certificate </dev/null
-      bootstrap_image="orca-seed:${orca_seeded_image#local:}"
-      /usr/bin/incus image info "$bootstrap_image" >/dev/null || die 'the loopback image source is unavailable'
-    fi
-    printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "$bootstrap_image" "$bootstrap_image" \
+    printf 'BASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' "$seed_image" "$seed_image" \
       >> "$SUBYARD_CONFIG_HOME/config.env"
   fi
   printf 'ENVIRONMENT_PROFILES=%q\n' "$yard_profiles" \
@@ -1246,7 +1214,7 @@ fi
 if [ "$SSH_AGENT" = 1 ]; then
   install_stock_orca_client
   stage 'initializing the candidate and stock Orca for focused SSH agent acceptance'
-  init_orca_yard "$PROJECT"
+  yard init --yes
   prepare_cached_orca_guest
   focused_release_ready after-cache || die 'focused activation did not become ready after cached Orca installation'
   yard orca up --yes

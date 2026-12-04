@@ -23,8 +23,8 @@ ACCESS_SOCKET=''
 SOCKET_ID=''
 SOCKET_ACL=''
 SEED_IMAGE=subyard-e2e-debian-13-minimal-container
-SEED_LISTENER=''
-INCUS_CATALOG_DROPIN=/etc/systemd/system/incus.service.d/subyard-group-reexec-fixture.conf
+# shellcheck source=tests/helpers/incus-seed-remote.bash
+. "$ROOT/tests/helpers/incus-seed-remote.bash"
 POLICY_LOCK=/run/lock/subyard-network/policy.lock
 POLICY_LOCK_ID=''
 POLICY_LOCK_ACL=''
@@ -160,7 +160,7 @@ PYACL
 }
 
 cleanup() {
-  local rc=$? project_marker='' account_home='' expected_sudoers keep_state=0 listener
+  local rc=$? project_marker='' account_home='' expected_sudoers keep_state=0
   trap - EXIT INT TERM
   set +e
 
@@ -178,16 +178,7 @@ cleanup() {
     fi
   fi
 
-  if [ -n "$SEED_LISTENER" ]; then
-    listener="$(incus config get core.https_address)" || { listener=unknown; rc=3; }
-    if [ "$listener" = "$SEED_LISTENER" ]; then
-      incus config unset core.https_address || rc=3
-    elif [ -n "$listener" ]; then
-      printf 'incus-group-reexec-e2e: refusing to change an unexpected Incus HTTPS listener\n' >&2
-      rc=3
-    fi
-    incus image edit "local:$SEED_IMAGE" --project default < "$STATE/seed-image.yaml" || rc=3
-  fi
+  e2e_seed_close || rc=3
 
   if [ -n "$PROJECT" ] && command -v incus >/dev/null 2>&1 \
     && incus project show "$PROJECT" >/dev/null 2>&1; then
@@ -342,26 +333,6 @@ RELEASE="$STATE/release"
 LAUNCHER="$STATE/home/.local/bin/yard"
 
 ensure_incus_platform
-if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
-  # Apply this before recording the socket inode and ACL. This lease is disposable.
-  [ ! -e "$INCUS_CATALOG_DROPIN" ] || die 'Incus fixture drop-in already exists'
-  install -d -m 0755 /etc/systemd/system/incus.service.d
-  printf '%s\n' '[Service]' 'Environment=INCUS_SKIP_INSTANCE_TYPES=true' |
-    install -m 0644 /dev/stdin "$INCUS_CATALOG_DROPIN"
-  systemctl daemon-reload
-  systemctl restart incus.service
-  if ! incus admin waitready --timeout 120; then
-    systemctl show incus.service -p ActiveState -p SubState -p Result -p MainPID >&2 || true
-    journalctl -u incus.service -n 40 --no-pager >&2 || true
-    die 'Incus did not become ready after the fixture restart'
-  fi
-  pid="$(systemctl show incus.service --property=MainPID --value)"
-  if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]] ||
-    ! tr '\0' '\n' < "/proc/$pid/environ" | grep -Fx 'INCUS_SKIP_INSTANCE_TYPES=true' >/dev/null; then
-    die 'running Incus daemon has not disabled instance-type downloads'
-  fi
-fi
-
 getent passwd "$OPERATOR" >/dev/null 2>&1 \
   && die "refusing existing fixture account $OPERATOR"
 [ ! -e "$SUDOERS" ] || die "refusing existing sudoers fixture $SUDOERS"
@@ -448,18 +419,9 @@ ok 'public installer completed the cold release transition without Incus access'
 base_image=subyard-e2e-debian-13-container
 fallback_image=images:ubuntu/24.04
 if [ "${SUBYARD_E2E_TYPE:-}" = system-container ]; then
-  # The first init must create the project itself and run exactly once.
   # Serve the local seed over loopback to its otherwise isolated image namespace.
-  [ -z "$(incus config get core.https_address)" ] || die 'Incus already has an HTTPS listener'
-  incus image show "local:$SEED_IMAGE" --project default > "$STATE/seed-image.yaml"
-  grep -Fxq 'public: false' "$STATE/seed-image.yaml" || die 'seeded image is already public'
-  port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-  SEED_LISTENER="127.0.0.1:$port"
-  sed 's/^public: false$/public: true/' "$STATE/seed-image.yaml" |
-    incus image edit "local:$SEED_IMAGE" --project default
-  incus config set core.https_address "$SEED_LISTENER"
-  operator_env /usr/bin/incus remote add fixture-seed "https://$SEED_LISTENER" --public --accept-certificate </dev/null
-  base_image="fixture-seed:$SEED_IMAGE"
+  e2e_seed_open "$STATE" "$SEED_IMAGE" operator_env /usr/bin/incus || die 'cannot serve the seeded image'
+  base_image="$seed_image"
   fallback_image="$base_image"
 elif ! incus image info "$base_image" --project default >/dev/null 2>&1; then
   base_image=images:debian/13
