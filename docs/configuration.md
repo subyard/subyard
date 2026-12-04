@@ -1224,6 +1224,7 @@ ordinary init. Corrupt installed artifacts and unsafe configuration retain their
 | Installed consumer | Settings applied by `yard init` |
 | --- | --- |
 | Preview endpoint | `WEB_PREVIEW_HOST_PORT` |
+| Owner SSH route (`/etc/subyard/ssh.json`) | `OWNER_SSH_HOST`, `OWNER_SSH_PORT` |
 | Guest usage reporter | `CCUSAGE_VERSION`, `CCUSAGE_SHA256_AMD64`, `CCUSAGE_SHA256_ARM64` |
 | Coding tools and skills | `CODING_TOOL_INTEGRATIONS`, `CODING_TOOL_GIT_APPROVAL`, `ENVIRONMENT_PROFILES`, `ALLOWS_CODING_TOOLS`, `DEV_USER` |
 | Custom integration inputs | `AGENT_<id>_COMMAND`, `_CHECK`, `_HEALTH`, `_PROJECTS_CHANGED`, `_DEPENDS`, `_PERSIST` and configured provisioning paths |

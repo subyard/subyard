@@ -522,7 +522,7 @@ CI_HOSTED_CHECKS = frozenset({
     "profile:telemetry/published-rollback", "profile:user-dotfiles", "profile:user-skills",
     "profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client",
     # Nested-VM checks: release-vm.yml runs them only on Intel runners, see CI_HOSTED_NESTED.
-    "profile:amnezia", "profile:android/gradle", "profile:android/memory-lease",
+    "profile:amnezia", "profile:android/gradle", "profile:android/memory-lease", "profile:android/share",
     "profile:telemetry/local", "profile:telemetry/resources",
     "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
     "vm:staging-reliability", "vm:p0-yard-maintenance",
@@ -531,7 +531,7 @@ CI_HOSTED_CHECKS = frozenset({
 # Hosted checks that boot a VM inside the leased VM: the Periodic E2E NESTED and SPLIT checks.
 # release-vm.yml runs them in copies on Intel runners only and reschedules those that found none.
 CI_HOSTED_NESTED = CI_HOSTED_CHECKS & frozenset({
-    "profile:amnezia", "profile:android/gradle", "profile:android/memory-lease",
+    "profile:amnezia", "profile:android/gradle", "profile:android/memory-lease", "profile:android/share",
     "profile:telemetry/local", "profile:telemetry/resources",
     "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
     "vm:staging-reliability", "vm:p0-yard-maintenance", "vm:p0-full",

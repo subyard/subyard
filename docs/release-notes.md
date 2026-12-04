@@ -10,6 +10,16 @@
   `/opt/subyard/codex/releases` stay after rollback to 0.34.0. Run `yard init` in each affected
   yard to reconcile retained packages before restarting Codex sessions.
 
+### Android emulators
+
+- `android-broker share --lease-file PATH` prints `ssh` and `scrcpy` commands that show an agent's
+  leased screen on any computer that can already SSH to the owner; `unshare` or the end of the
+  lease stops it. Yards get the owner route `/etc/subyard/ssh.json` on `yard -Y NAME init`;
+  `OWNER_SSH_HOST` and `OWNER_SSH_PORT` override detection.
+- With `software` or `software-gles` graphics (the default), each emulator slot reserves 1 GiB
+  more memory: a phone or tablet slot goes from 3.5 to 4.5 GiB. Running emulators keep their
+  previous limit until their lease ends.
+
 ### Profile services
 
 - When a release update recreates a profile service runtime that has live work at that moment,

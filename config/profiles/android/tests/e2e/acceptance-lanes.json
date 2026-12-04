@@ -5,6 +5,7 @@
   "lanes": [
     {"id": "full", "arguments": ["--lane", "full"]},
     {"id": "memory-lease", "arguments": ["--lane", "memory-lease"]},
-    {"id": "gradle", "arguments": ["--lane", "gradle"]}
+    {"id": "gradle", "arguments": ["--lane", "gradle"]},
+    {"id": "share", "arguments": ["--lane", "share"]}
   ]
 }

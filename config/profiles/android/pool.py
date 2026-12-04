@@ -45,6 +45,8 @@ VERSIONS = {34: '14', 35: '15', 36: '16'}
 # https://android.googlesource.com/platform/external/qemu/+/refs/heads/emu-main-dev/android/android-emu/android/main-common.c
 PRESETS = {'phone': (1080, 1920, 420, 2560), 'tablet': (800, 1280, 160, 2560)}
 RUNTIME_OVERHEAD_MIB = 1024
+# SwiftShader rendering plus a screen encoder exhausts the base overhead; viewers then trigger the OOM killer.
+SOFTWARE_GRAPHICS_OVERHEAD_MIB = 1024
 MEMORY_RESERVE = 512 * 1024**2
 VARIANTS = {'google_apis', 'google_apis_playstore'}
 
@@ -736,8 +738,12 @@ class Runtime:
         self.sdk = Path(config['sdk_root'])
 
     @staticmethod
-    def budget(request):
-        return (PRESETS[request['device']][3] + RUNTIME_OVERHEAD_MIB) * 1024**2
+    def memory_budget(request, gpu):
+        extra = SOFTWARE_GRAPHICS_OVERHEAD_MIB if gpu in ('software', 'software-gles') else 0
+        return (PRESETS[request['device']][3] + RUNTIME_OVERHEAD_MIB + extra) * 1024**2
+
+    def budget(self, request):
+        return self.memory_budget(request, self.config.get('gpu', 'host'))
 
     @staticmethod
     def meminfo(body):
@@ -1582,7 +1588,7 @@ class Pool:
             for key in ('acquired_at', 'ready_at', 'last_heartbeat_at', 'expires_at'):
                 result[key] = utc(slot.get(key))
         if 'request' in slot:
-            result['reserved_memory_bytes'] = Runtime.budget(slot['request'])
+            result['reserved_memory_bytes'] = self.runtime.budget(slot['request'])
         result['lease'] = dict(contract='resource-lease/v1', resource_type='android-emulator',
                                resource_id='emulator', slot_id=slot['slot_id'],
                                generation=slot['generation'], state=('draining' if slot['state'] in ('provisioning', 'held')

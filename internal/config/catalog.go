@@ -241,6 +241,11 @@ var catalog = map[string]SettingDefinition{
 		scopes(ScopeHost, ScopeYard, ScopeCommand), optional()),
 	"OWNER_YARD_NAME": scalar("remote-connection", SettingName, SettingNextCommand, false,
 		scopes(ScopeHost, ScopeYard, ScopeCommand), optional()),
+	// Owner SSH route published in the yard; explicit values win over detection.
+	"OWNER_SSH_HOST": scalar("owner-ssh-route", SettingString, SettingYardInit, true,
+		scopes(ScopeHost, ScopeYard, ScopeCommand), optional()),
+	"OWNER_SSH_PORT": scalar("owner-ssh-route", SettingPort, SettingYardInit, true,
+		scopes(ScopeHost, ScopeYard, ScopeCommand), optionalRange(1, 65535)),
 }
 
 type definitionOption func(*SettingDefinition)

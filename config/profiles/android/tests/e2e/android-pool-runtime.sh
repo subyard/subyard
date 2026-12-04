@@ -6,10 +6,10 @@ lane=full
 if [ "$#" -eq 2 ] && [ "$1" = --lane ]; then
   lane="$2"
 elif [ "$#" -ne 0 ]; then
-  printf 'usage: android-pool-runtime.sh [--lane full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle]\n' >&2
+  printf 'usage: android-pool-runtime.sh [--lane full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share]\n' >&2
   exit 2
 fi
-case "$lane" in full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle) ;; *) printf 'invalid Android test lane\n' >&2; exit 2 ;; esac
+case "$lane" in full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share) ;; *) printf 'invalid Android test lane\n' >&2; exit 2 ;; esac
 
 [ "${SUBYARD_E2E_VM:-}" = 1 ] || { printf 'android-pool-runtime: requires VM1\n' >&2; exit 1; }
 [ -r /run/subyard-e2e-lease.json ] || { printf 'android-pool-runtime: missing E2E lease guard\n' >&2; exit 1; }
@@ -639,6 +639,17 @@ if [ "$catalog_failed" -ne 0 ]; then
   exit 1
 fi
 android_phase_end 0
+if [ "$lane" = share ]; then
+  android_phase_begin images
+  sdk_api=36
+  yard emu cache prepare --api 36
+  android_phase_end 0
+  android_phase_begin share
+  timeout --foreground --kill-after=60 3600 bash "$root/config/profiles/android/tests/e2e/android-share.sh" \
+    "$root" "$state" "$project" "$instance"
+  android_phase_end 0
+  exit 0
+fi
 if [ "$lane" != viewer ] && [ "$lane" != viewer-native-debug ] && [ "$lane" != sdk-images ]; then
 android_phase_begin remote-owner-route
 printf 'android phase=remote-owner-route\n'

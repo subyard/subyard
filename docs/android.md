@@ -114,10 +114,13 @@ time and installed SDK/JDK bytes. Download bytes describe the final successful a
 failed retry traffic; they are not a total network counter. Compatible components report reuse.
 No additional persistent archive cache is enabled.
 
-Provision adequate capacity before use: two devices reserve 7.5 GiB including the pool's
-yard allowance. Yard processes and other workloads need additional capacity; this budget
-does not guarantee that two active emulators fit in 8 GiB. Both presets use
-two guest vCPUs and 2560 MiB guest RAM plus 1024 MiB per emulator for the runtime and renderer. Phone is
+Provision adequate capacity before use: with the default software graphics, two devices reserve
+9.5 GiB including the pool's yard allowance (7.5 GiB with `host` graphics). Yard processes and
+other workloads need additional capacity. Both presets use two guest vCPUs and 2560 MiB guest RAM
+plus 1024 MiB per emulator for the runtime and renderer; `software` and `software-gles` add another
+1024 MiB because CPU rendering and a screen viewer otherwise exhaust the emulator's memory ceiling.
+This raises each default slot's ceiling from 3.5 to 4.5 GiB; an emulator already running keeps its
+previous ceiling until its lease ends. Phone is
 1080×1920 at 420 dpi; tablet is 800×1280 at 160 dpi (an 800×1280 dp tablet layout).
 These are fixed presets, not a fallback chosen under memory pressure. The tablet stays below
 the emulator's three-million-pixel threshold, which otherwise forces 4 GiB guest RAM in
@@ -390,6 +393,61 @@ with the viewer; it does not publish the emulator's private ports. As with norma
 the invoking environment must be trusted while its local viewer is open.
 GUI sockets are not mounted into agent environments.
 
+### Share a leased screen over the owner's SSH
+
+When the operator cannot run Subyard on the viewing computer, an agent in an L1 yard can share its
+explicit lease with any computer that has `ssh`, `adb` and `scrcpy` 2.0 or newer and can already
+log in to the owner over SSH:
+
+```sh
+android-broker share --lease-file /tmp/my-android-lease.json
+android-broker unshare --lease-file /tmp/my-android-lease.json
+```
+
+`share` prints two complete commands for that computer, always in the same shape:
+
+```sh
+ssh -t -o ControlPath=none -o ExitOnForwardFailure=yes -p OWNER_PORT \
+  -L 127.0.0.1:LAPTOP_ADB:OWNER_HOME/.cache/subyard-emu/ID/adb.sock \
+  -L 127.0.0.1:LAPTOP_MEDIA:OWNER_HOME/.cache/subyard-emu/ID/media.sock OWNER_USER@OWNER_HOST \
+  'umask 077 && mkdir -p ... && exec ssh -t ... YARD_ALIAS ... _share-wait LEASE_FILE'
+ANDROID_ADB_SERVER_PORT=LAPTOP_ADB scrcpy --serial=SERIAL --no-audio --max-size=1024 --no-control \
+  --port=27183 --tunnel-host=127.0.0.1 --tunnel-port=LAPTOP_MEDIA
+```
+
+The first opens one SSH session to the owner. There, a second hop through the owner's existing
+yard SSH alias forwards two private sockets in the owner home to the share's mode-0600 sockets in
+the yard and waits on the share, so both hops and the laptop forwards end when sharing stops.
+No key, account or network listener is added: access requires the operator's own owner login.
+Laptop ports are chosen per share, so a tunnel left open by an earlier share never collides.
+Repeating `share` keeps the same ports; if another program holds one of them, the first command
+stops with a forwarding error, and `unshare` followed by `share` prints new ports.
+The second command starts `scrcpy`. It is limited to 1024 pixels; `--max-size` changes that
+(`0` keeps the device size). `--no-control` is the default printed choice and `--control` drops
+it; this only shapes the printed command, because the forwarded ADB port already gives a device
+shell. While the first command runs, any process on that computer can use its loopback ADB port.
+
+Core setup publishes this owner route in the yard's `/etc/subyard/ssh.json`
+([metadata](control-plane.md)). Set `OWNER_SSH_HOST`, `OWNER_SSH_PORT` or `OWNER_SSH_USER` for
+the yard, for example to the operator's own SSH alias for the owner, then run `yard -Y NAME init`;
+an explicit value wins over detection. The printed `-p PORT USER@HOST` override `Port` and `User`
+of an SSH alias used as `OWNER_SSH_HOST`; the user is always the setup account that owns the yard
+alias. With Tailscale SSH enabled on the owner, Unix-socket forwarding may not work; point
+`OWNER_SSH_HOST` and `OWNER_SSH_PORT` at a plain sshd instead. An owner without a Tailscale or private address and without
+`OWNER_SSH_HOST` publishes no host, and `share` refers to `yard emu view` instead. Yards set up by
+an older release have no route until `yard -Y NAME init`; `share` names that command. The owner
+sshd must allow its default TCP and Unix-socket forwarding.
+
+The share runs only in the L1 yard, as a detached relay owned by the lease holder, in the private
+directory named after the lease file with a `.share` suffix. It never renews or releases the lease;
+it stops at release, expiry, `unshare` or when the pool cannot confirm the lease, like the lease's
+own ADB relay. Repeating `share`, also concurrently, keeps one relay and prints the same commands;
+a lease file acquired again gets a new relay. The lease file path may contain only letters,
+digits and `. _ + @ -`, and the share socket path must fit in 107 bytes. Its ADB relay refuses requests to stop the shared ADB server, so a
+viewer adb with a different server protocol fails instead of disconnecting the agent. The newest
+viewer session replaces an earlier one, such as a session left half-open by a sleeping laptop.
+`yard emu view` is unaffected.
+
 ```sh
 android-broker cache prepare --api 35
 android-broker cache prepare --api 36
@@ -466,7 +524,7 @@ prints redacted, bounded sections of them with a meminfo snapshot taken as Gradl
 bash config/profiles/android/tests/e2e/acceptance.sh --slot "$slot" --lane gradle
 ```
 
-Release acceptance declares parallel `full`, `memory-lease` and `gradle` lanes. `memory-lease` owns
+Release acceptance declares parallel `full`, `memory-lease`, `gradle` and `share` lanes. `memory-lease` owns
 memory-budget, renewal, requester-death natural expiry and clean reuse assertions.
 The shorter `memory-budget` lane keeps provisioning, memory-budget checks and image
 preparation plus the existing optional observation callbacks; Telemetry uses it without
@@ -476,6 +534,14 @@ The longer viewer, restart/recovery and two-project workflows are explicit optio
 diagnostics: `--lane diagnostics` runs the former broad sequence; `recovery`, `viewer`,
 `viewer-native-debug` and `sdk-images` select focused diagnostics. They use the same
 controller and fresh disposable allocation. Run them when changes need those physical contracts.
+
+The `share` lane runs the commands printed by `android-broker share --control` verbatim from a separate
+VM account that has only `ssh`, `adb` and pinned portable `scrcpy`, through the owner's SSH and
+yard alias. It requires root-owned `/etc/subyard/ssh.json`, an unchanged repeated `share`, a
+refused `host:kill`, a first frame within 60 seconds, a click that changes the device's focused
+window, no emulator OOM kill, and that `unshare` ends the laptop command while the agent's lease
+keeps its device. Click latency and scroll frame rates are logged only. Host-free tests run the
+printed commands verbatim through an unprivileged local sshd.
 
 ## Agent guidance
 
