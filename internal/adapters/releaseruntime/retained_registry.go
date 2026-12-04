@@ -176,16 +176,18 @@ func (runtime *Runtime) captureTransitionSelection(ctx context.Context, target *
 		return nil, staleRetainedSelection(request.RuntimeRoot, request.Target)
 	}
 	// A newly downloaded forward candidate has its own migration planner, as
-	// has an installed newer release whose sealed registry this release cannot
-	// parse, such as the release a rollback left retained. Otherwise registry
-	// identity is required when selecting an already installed engine.
+	// has the retained newer release a rollback left behind whose sealed
+	// registry this release cannot parse; it still needs existing history.
+	// Otherwise registry identity is required when selecting an installed engine.
 	if freshDraft {
 		return selection, nil
 	}
-	if selection.foreignTarget = foreignNewerRegistry(request, active, target); selection.foreignTarget {
+	if selection.foreignTarget = retained && foreignNewerRegistry(request, active, target); selection.foreignTarget {
 		_, selection.activeRegistry, err = selectedRegistry(active)
 		if err != nil {
 			selection.refusal, selection.cause = "the active release's sealed migration registry cannot be verified", err
+		} else if !selection.state.ledger.Exists && !selection.state.checkpoint.Exists {
+			selection.refusal = "the authoritative active migration history is missing"
 		}
 		return selection, nil
 	}

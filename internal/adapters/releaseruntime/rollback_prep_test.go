@@ -1235,14 +1235,20 @@ func TestRollbackPreparationReportsEveryChangedYard(t *testing.T) {
 // After a rollback, the retained newer release, or a fresh copy of it, is
 // selected forward although its registry appends a migration kind this
 // release does not know: its sealed digest binds it and its own engine
-// owns the history.
+// owns the history. An installed release that the previous link does not
+// name, or missing history, is refused before any transition runs.
 func TestForwardUpdateAcceptsAForeignNewerRegistry(t *testing.T) {
 	const foreign = `{"schemaVersion":2,"minimumEpochs":{"settings":1},"currentEpochs":{"settings":2},"migrations":[` +
 		`{"id":"future-settings-v2","domain":"settings","fromEpoch":1,"toEpoch":2,"kind":"future-settings-kind-v1"}]}`
-	for _, staged := range []string{"fresh", "retained"} {
+	for _, staged := range []string{"fresh", "retained", "staged", "retained without history"} {
 		t.Run(staged, func(t *testing.T) {
 			const version = "0.33.0"
 			fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{})
+			if staged == "retained without history" {
+				if err := os.Remove(filepath.Join(fixture.home, "release-transition/v2/ledger.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := os.Remove(filepath.Join(fixture.home, "release-transition/v2/journal.json")); err != nil {
 				t.Fatal(err)
 			}
@@ -1279,13 +1285,24 @@ func TestForwardUpdateAcceptsAForeignNewerRegistry(t *testing.T) {
 				if err := os.Rename(newer, source); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := os.Symlink(release, previous); err != nil {
-				t.Fatal(err)
+			} else if staged != "staged" {
+				if err := os.Symlink(release, previous); err != nil {
+					t.Fatal(err)
+				}
 			}
 			fixture.runtime.config.Installer = filepath.Join(root, "installer")
 			testkit.WriteFile(t, fixture.runtime.config.Installer, []byte(fmt.Sprintf("#!/bin/sh\n# --publish-only\nset -eu\nmkdir -p \"$2/releases\"\n[ -e \"$2/%s\" ] || cp -a %q \"$2/%s\"\nprintf '%%s\\n' %q\n", release, source, release, release)), 0o700)
 			fixture.runtime.config.Inputs.values["YARD_RELEASE_CACHE"] = cache
 			prepared, err := fixture.runtime.PrepareTransition(context.Background(), []string{"--offline", "--version", version, "--runtime-root", fixture.runtimeRoot}, fixture.home, "default")
+			if staged == "staged" || staged == "retained without history" {
+				if err == nil || strings.Contains(fixture.engineLog(t), "inspect") {
+					t.Fatalf("forward update = %s, %v, engine log %q", prepared.Action, err, fixture.engineLog(t))
+				}
+				if staged == "retained without history" && !strings.Contains(err.Error(), "the authoritative active migration history is missing") {
+					t.Fatalf("missing history refusal = %v", err)
+				}
+				return
+			}
 			if err != nil || prepared.TargetVersion != version || !strings.Contains(fixture.engineLog(t), "inspect") {
 				t.Fatalf("forward update = %s, %v, engine log %q", prepared.Action, err, fixture.engineLog(t))
 			}
