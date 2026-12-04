@@ -55,6 +55,8 @@ type preparedRollbackOptions struct {
 	targetVersion  string
 	active, target string // the sample runtime's extra declaration fields
 	seed           func(active, target string)
+	// activeRegistry replaces the active release's migration registry.
+	activeRegistry string
 }
 
 var preparedSample = preparedRollbackOptions{active: `,"format":2,"prepares_rollback_to":1`}
@@ -103,7 +105,11 @@ case "${1:-}" in
 esac
 `, candidate.version, fixture.log, fixture.drift, ready, fixture.log, inspection)
 		testkit.WriteFile(t, filepath.Join(candidate.path, "bin/yard-engine"), []byte(engine), 0o700)
-		testkit.WriteFile(t, filepath.Join(candidate.path, "config/release-transition.json"), []byte(sourceAdmissionRegistry), 0o600)
+		registry := sourceAdmissionRegistry
+		if candidate.id == fixture.activeID && options.activeRegistry != "" {
+			registry = options.activeRegistry
+		}
+		testkit.WriteFile(t, filepath.Join(candidate.path, "config/release-transition.json"), []byte(registry), 0o600)
 		sealPrepRelease(t, candidate.path)
 		if err := os.Rename(candidate.path, filepath.Join(fixture.runtimeRoot, "releases", candidate.id)); err != nil {
 			t.Fatal(err)
@@ -1240,11 +1246,15 @@ func TestRollbackPreparationReportsEveryChangedYard(t *testing.T) {
 func TestForwardUpdateAcceptsAForeignNewerRegistry(t *testing.T) {
 	const foreign = `{"schemaVersion":2,"minimumEpochs":{"settings":1},"currentEpochs":{"settings":2},"migrations":[` +
 		`{"id":"future-settings-v2","domain":"settings","fromEpoch":1,"toEpoch":2,"kind":"future-settings-kind-v1"}]}`
-	for _, staged := range []string{"fresh", "retained", "staged", "retained without history"} {
+	for _, staged := range []string{"fresh", "retained", "staged", "retained without history", "retained without history or active registry"} {
 		t.Run(staged, func(t *testing.T) {
 			const version = "0.33.0"
-			fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{})
-			if staged == "retained without history" {
+			options := preparedRollbackOptions{}
+			if staged == "retained without history or active registry" {
+				options.activeRegistry = foreign
+			}
+			fixture := newPreparedRollbackFixture(t, options)
+			if strings.HasPrefix(staged, "retained without history") {
 				if err := os.Remove(filepath.Join(fixture.home, "release-transition/v2/ledger.json")); err != nil {
 					t.Fatal(err)
 				}
@@ -1294,12 +1304,17 @@ func TestForwardUpdateAcceptsAForeignNewerRegistry(t *testing.T) {
 			testkit.WriteFile(t, fixture.runtime.config.Installer, []byte(fmt.Sprintf("#!/bin/sh\n# --publish-only\nset -eu\nmkdir -p \"$2/releases\"\n[ -e \"$2/%s\" ] || cp -a %q \"$2/%s\"\nprintf '%%s\\n' %q\n", release, source, release, release)), 0o700)
 			fixture.runtime.config.Inputs.values["YARD_RELEASE_CACHE"] = cache
 			prepared, err := fixture.runtime.PrepareTransition(context.Background(), []string{"--offline", "--version", version, "--runtime-root", fixture.runtimeRoot}, fixture.home, "default")
-			if staged == "staged" || staged == "retained without history" {
+			if staged == "staged" || strings.HasPrefix(staged, "retained without history") {
 				if err == nil || strings.Contains(fixture.engineLog(t), "inspect") {
 					t.Fatalf("forward update = %s, %v, engine log %q", prepared.Action, err, fixture.engineLog(t))
 				}
-				if staged == "retained without history" && !strings.Contains(err.Error(), "the authoritative active migration history is missing") {
+				if strings.HasPrefix(staged, "retained without history") && !strings.Contains(err.Error(), "the authoritative active migration history is missing") {
 					t.Fatalf("missing history refusal = %v", err)
+				}
+				// Each independent refusal is reported, the registry first.
+				if staged == "retained without history or active registry" &&
+					!strings.Contains(err.Error(), "the active release's sealed migration registry cannot be verified; the authoritative active migration history is missing") {
+					t.Fatalf("combined refusal = %v", err)
 				}
 				return
 			}

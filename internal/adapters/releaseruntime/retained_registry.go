@@ -185,9 +185,10 @@ func (runtime *Runtime) captureTransitionSelection(ctx context.Context, target *
 	if selection.foreignTarget = retained && foreignNewerRegistry(request, active, target); selection.foreignTarget {
 		_, selection.activeRegistry, err = selectedRegistry(active)
 		if err != nil {
-			selection.refusal, selection.cause = "the active release's sealed migration registry cannot be verified", err
-		} else if !selection.state.ledger.Exists && !selection.state.checkpoint.Exists {
-			selection.refusal = "the authoritative active migration history is missing"
+			selection.appendRefusal("the active release's sealed migration registry cannot be verified", "", err)
+		}
+		if !selection.state.ledger.Exists && !selection.state.checkpoint.Exists {
+			selection.appendRefusal("the authoritative active migration history is missing", "", nil)
 		}
 		return selection, nil
 	}
