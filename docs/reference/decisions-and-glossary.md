@@ -79,6 +79,17 @@ default. Short names resolve only uniquely; ambiguity fails with canonical sugge
 Yard-only selection is `<HostID>/<yard>`. Technical transport details belong to explicit
 verbose/JSON output, not minimal human identity tables.
 
+<a id="per-yard-record-keys"></a>
+
+### Per-yard record keys
+
+A yard has a stable ID beside its name. New per-yard records are keyed by that ID or live inside
+`yards/<name>/`, never in a new name-keyed store beside it. Existing name-keyed stores (Incus
+markers, network policy, credential ledger, resource endpoints, profile state, guest facts,
+controller routes) are re-keyed by ID only when their schema changes for another reason. Native
+Incus, volume and SSH names stay pinned at creation. A yard rename then needs only a directory
+move plus pointers.
+
 <a id="host-identity-and-trust"></a>
 
 ## Host identity and controller trust

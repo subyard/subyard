@@ -224,7 +224,8 @@ knew is gone and the ID it saw under that name in its previous snapshot now belo
 one served yard; otherwise the name wins and existing state stays.
 
 `yard -Y OLD rename NEW` renames an owner-local yard; `--check` shows the plan without changing
-anything. The yard keeps its ID, projects, running instance and its native Incus project,
+anything. Where per-yard records live is decided in
+[per-yard record keys](reference/decisions-and-glossary.md#per-yard-record-keys). The yard keeps its ID, projects, running instance and its native Incus project,
 instance, `/srv` volume, host base and SSH host: the rename pins the values derived from the old
 name at yard scope. It moves `yards/OLD` to `yards/NEW`, relabels the Incus ownership markers,
 moves the yard's network links and isolation binding to the new name (the enforced rules and
