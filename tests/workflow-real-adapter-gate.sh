@@ -890,21 +890,21 @@ assert {kind: {"include": [entry for entry in group["include"] if entry["id"] no
         for kind, group in default_plan.items()} == p.plan(root)
 # Execute the workflow's actual default/dispatch filtering, without running any VM commands.
 plan = default_plan
-planner_step = '          plan="$(python3 -B dev/ci/plan-periodic-checks.py --image "$LEASE_IMAGE" --checks="$ONLY")"\n'
-selection = planner_step + workflow.split(planner_step, 1)[1]
+selection = workflow.split('        id: plan\n', 1)[1].split('        run: |\n', 1)[1]
 selection = selection.split('          if [ -n "$RETRY" ]; then', 1)[0]
 assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:init-settings")["manual"]
 assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:dependencies") == {
     "id": "p0:dependencies", "manual": True, "tier": "system-container",
     "command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "dependencies", "--slot", "1"],
 }
-for only in ("", "p0:init-settings", "p0:dependencies", config_sync["id"], container_pool["id"], incus_group["id"],
+for only in ("", " ", "\t\r\n ", " \tp0:init-settings \n", "p0:dependencies", config_sync["id"], container_pool["id"], incus_group["id"],
              *optional_leases, *(entry["id"] for entry in nm_checks)):
     selected = json.loads(subprocess.check_output(
         ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
         env=dict(os.environ, ONLY=only, LEASE_IMAGE=debian, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null")))
-    expected = ({kind: {"include": [entry for entry in group["include"] if entry["id"] == only]}
-                 for kind, group in plan.items()} if only else
+    requested = only.strip()
+    expected = ({kind: {"include": [entry for entry in group["include"] if entry["id"] == requested]}
+                 for kind, group in plan.items()} if requested else
                 {kind: {"include": [entry for entry in group["include"] if not entry.get("manual")]}
                  for kind, group in plan.items()})
     assert selected == expected
