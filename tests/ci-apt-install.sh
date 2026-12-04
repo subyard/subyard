@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Host-free contract for the CI apt helper: periodic apt jobs are stopped, the runner image's
 # packages.microsoft.com source is disabled and libapt retries, timeouts and lock waits are
-# configured before apt runs, every apt failure stops the helper with apt's own status, and a
-# stalled apt operation ends at its limit with the operation named.
+# configured before apt runs, every apt failure stops the helper with apt's own status, a
+# stalled apt operation ends at its limit with the operation named, and an update that leaves a
+# requested package without a candidate is repeated, explained and finally refused before install.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 python3 -B - "$ROOT" <<'PY'
@@ -47,15 +48,40 @@ exit "$STOP_EXIT"
 [ "$DEBIAN_FRONTEND" = noninteractive ] || exit 96
 printf 'apt-get %s\\n' "$*" >> "$TRACE"
 [ "$1" != "$HANG" ] || exec sleep 60
-case "$1" in update) exit "$UPDATE_EXIT" ;; install) exit "$INSTALL_EXIT" ;; esac
+case "$1" in
+  update) [ -z "$UPDATE_OUTPUT" ] || printf '%s\n' "$UPDATE_OUTPUT"; exit "$UPDATE_EXIT" ;;
+  install) exit "$INSTALL_EXIT" ;;
+esac
 exit 95
 """)
-    for tool in ("sudo", "systemctl", "apt-get"):
+    # A package has a candidate once READY_AFTER updates ran, unless it is UNAVAILABLE; an unknown
+    # package prints nothing, as apt-cache does.
+    (tools / "apt-cache").write_text("""#!/bin/bash
+[ "$1" = policy ] && [ "$2" = -- ] && [ "$#" = 3 ] || exit 94
+updates="$(grep -c '^apt-get update' "$TRACE" || true)"
+[[ " $UNKNOWN " != *" $3 "* ]] || exit 0
+printf '%s:\n  Installed: (none)\n' "$3"
+if [ "$updates" -ge "$READY_AFTER" ] && [[ " $UNAVAILABLE " != *" $3 "* ]]; then
+  printf '  Candidate: 1.0-1\n'
+else
+  printf '  Candidate: (none)\n'
+fi
+""")
+    for tool in ("sudo", "systemctl", "apt-get", "apt-cache"):
         (tools / tool).chmod(0o700)
 
     conf = fixture / "apt.conf.d/80-subyard-ci-network"
 
-    def run(update=0, install=0, hosted=True, args=("jq", "ripgrep"), stop=0, hang=""):
+    main_list = fixture / "sources.list"
+    main_list.write_text("# Ubuntu sources moved to ubuntu.sources\n"
+                         "deb https://ci-user:index-secret@mirror.example/ubuntu noble main\n")
+    package_lists = fixture / "lists"
+    package_lists.mkdir()
+    (package_lists / "mirror.example_ubuntu_dists_noble_main_binary-amd64_Packages").write_text("Package: jq\n")
+    (package_lists / "lock").write_text("")
+
+    def run(update=0, install=0, hosted=True, args=("jq", "ripgrep"), stop=0, hang="", ready_after=1,
+            unavailable="", unknown="", update_output=""):
         sources, disabled, trace = fixture / "sources", fixture / "disabled", fixture / "trace"
         aptconf = fixture / "apt.conf.d"
         trace.unlink(missing_ok=True)
@@ -75,6 +101,10 @@ exit 95
         (sources / "notes.txt").write_text("https://packages.microsoft.com/ is not an apt source\n")
         env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TRACE=str(trace),
                    UPDATE_EXIT=str(update), INSTALL_EXIT=str(install), STOP_EXIT=str(stop), HANG=hang,
+                   READY_AFTER=str(ready_after), UNAVAILABLE=unavailable, UNKNOWN=unknown,
+                   UPDATE_OUTPUT=update_output, SUBYARD_CI_APT_UPDATE_ATTEMPTS="3",
+                   SUBYARD_CI_APT_RETRY_DELAY="0", SUBYARD_CI_APT_MAIN_LIST=str(main_list),
+                   SUBYARD_CI_APT_LISTS=str(package_lists),
                    SUBYARD_CI_APT_UPDATE_TIMEOUT="2", SUBYARD_CI_APT_INSTALL_TIMEOUT="2",
                    SUBYARD_CI_APT_SOURCES=str(sources), SUBYARD_CI_APT_DISABLED=str(disabled),
                    SUBYARD_CI_APT_CONF=str(aptconf), CONF=str(conf))
@@ -129,6 +159,38 @@ exit 95
         assert f"apt-get {operation} did not finish within 2s and was stopped; other apt and dpkg processes still running:" in result.stderr, result.stderr
         # The process list shows names and states, never command lines.
         assert "COMMAND" in result.stderr and "jq ripgrep" not in result.stderr, result.stderr
+
+    # An update that apt reports as successful can leave archive indexes missing or partial. The
+    # helper repeats it until every requested package has a candidate, and explains each miss.
+    partial = ("Hit:1 http://mirror.example/ubuntu noble InRelease\n"
+               "Err:2 http://mirror.example/ubuntu noble-updates InRelease\n  Connection failed\n"
+               "W: Failed to fetch http://mirror.example/ubuntu/dists/noble-updates/InRelease  Connection failed\n"
+               "W: Some index files failed to download. They have been ignored, or old ones used instead.")
+    result, calls, _, _ = run(ready_after=2, update_output=partial)
+    assert result.returncode == 0, (result.returncode, result.stderr)
+    assert calls == [stop, "apt-get update -q", "apt-get update -q", "apt-get install -y jq ripgrep"], calls
+    assert "after apt-get update attempt 1 of 3 no installation candidate for: jq ripgrep" in result.stderr, result.stderr
+    assert "attempt 2" not in result.stderr, result.stderr
+    for detail in ("Fetch failures reported by apt-get update:", "W: Failed to fetch http://mirror.example",
+                   "Enabled apt sources:", f"{main_list}\n  deb https://***@mirror.example/ubuntu noble main",
+                   "  URIs: http://archive.ubuntu.com/ubuntu", f"Package indexes in {package_lists}:",
+                   "  12 mirror.example_ubuntu_dists_noble_main_binary-amd64_Packages"):
+        assert detail in result.stderr, (detail, result.stderr)
+    # Disabled third-party sources and source comments are not listed; credentials never are.
+    assert "packages.microsoft.com" not in result.stderr and "index-secret" not in result.stderr + result.stdout
+    assert "moved to ubuntu.sources" not in result.stderr and " lock" not in result.stderr, result.stderr
+
+    # Indexes that stay incomplete stop the helper before install, naming only what is missing.
+    # Version and release suffixes and install options do not count as package names.
+    for kwargs, missing in ((dict(ready_after=99), "jq ripgrep"), (dict(unavailable="ripgrep"), "ripgrep"),
+                            (dict(unknown="jq"), "jq")):
+        result, calls, _, _ = run(args=("-qq", "--no-install-recommends", "jq=1.7.1-3", "ripgrep/noble"), **kwargs)
+        assert result.returncode == 100, (kwargs, result.returncode, result.stderr)
+        assert calls == [stop] + ["apt-get update -q"] * 3, (kwargs, calls)
+        assert (f"::error title=APT indexes incomplete::After 3 apt-get update attempts no installation candidate "
+                f"for: {missing}\n") in result.stdout, (kwargs, result.stdout)
+        assert f"after apt-get update attempt 3 of 3 no installation candidate for: {missing}" in result.stderr
+        assert "Fetch failures reported by apt-get update:\n(none)\n" in result.stderr, result.stderr
 
     # Outside a GitHub-hosted runner it changes nothing and runs no apt command.
     result, calls, left, moved = run(hosted=False)

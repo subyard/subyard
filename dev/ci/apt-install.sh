@@ -20,6 +20,22 @@ conf="${SUBYARD_CI_APT_CONF:-/etc/apt/apt.conf.d}/80-subyard-ci-network"
 # processes, so it frees the shared runner instead of holding it until the job's own limit.
 update_limit="${SUBYARD_CI_APT_UPDATE_TIMEOUT:-300}"
 install_limit="${SUBYARD_CI_APT_INSTALL_TIMEOUT:-900}"
+# An update can succeed while archive indexes stay missing or partial. It is repeated this many
+# times in all, this many seconds apart, until every requested package has a candidate.
+update_attempts="${SUBYARD_CI_APT_UPDATE_ATTEMPTS:-3}"
+retry_delay="${SUBYARD_CI_APT_RETRY_DELAY:-30}"
+main_list="${SUBYARD_CI_APT_MAIN_LIST:-/etc/apt/sources.list}"
+lists="${SUBYARD_CI_APT_LISTS:-/var/lib/apt/lists}"
+
+# Requested package names, without install options or version and release suffixes.
+packages=()
+for arg in "$@"; do
+  case "$arg" in
+    -*) ;;
+    *) packages+=("${arg%%[=/]*}") ;;
+  esac
+done
+[ "${#packages[@]}" -gt 0 ] || die 'usage: dev/ci/apt-install.sh [APT-INSTALL-OPTION...] PACKAGE...'
 
 # Runner images can start apt's periodic update or unattended upgrades soon after boot. Stop them
 # so they neither hold the apt and dpkg locks nor compete for the mirror; the runner is discarded.
@@ -42,11 +58,19 @@ for source in "$sources"/*.list "$sources"/*.sources; do
   printf 'apt-install: disabled unused runner source %s\n' "$source"
 done
 
+update_output=''
 run_apt() {
   local limit="$1" rc=0
   shift
   say "apt-get $1 started"
-  sudo -n timeout --kill-after=30 "$limit" env DEBIAN_FRONTEND=noninteractive apt-get "$@" || rc=$?
+  if [ "$1" = update ]; then
+    # Kept for the diagnostics below when indexes stay incomplete.
+    update_output="$(sudo -n timeout --kill-after=30 "$limit" env DEBIAN_FRONTEND=noninteractive \
+      apt-get "$@" 2>&1)" || rc=$?
+    [ -z "$update_output" ] || printf '%s\n' "$update_output"
+  else
+    sudo -n timeout --kill-after=30 "$limit" env DEBIAN_FRONTEND=noninteractive apt-get "$@" || rc=$?
+  fi
   case "$rc" in
     0) say "apt-get $1 finished" ;;
     124|137)
@@ -58,6 +82,45 @@ run_apt() {
   return "$rc"
 }
 
-# Each source's fetch is listed, so a slow mirror shows in the log.
-run_apt "$update_limit" update -q
+# Packages apt knows no installable version of, after the last update.
+missing_candidates() {
+  local package
+  for package in "${packages[@]}"; do
+    apt-cache policy -- "$package" 2>/dev/null | grep -Eq '^ *Candidate: [^(]' || printf '%s\n' "$package"
+  done
+}
+
+# Source entries without credentials, the index files apt holds and the update's fetch failures.
+index_diagnostics() {
+  local source
+  printf 'Fetch failures reported by apt-get update:\n'
+  grep -E '^(Err:|W: |E: )' <<<"$update_output" || printf '(none)\n'
+  printf 'Enabled apt sources:\n'
+  for source in "$main_list" "$sources"/*.list "$sources"/*.sources; do
+    [ -f "$source" ] || continue
+    printf '%s\n' "$source"
+    grep -E '^[[:space:]]*(deb|deb-src|Types|URIs|Suites|Components|Enabled):?[[:space:]]' "$source" \
+      | sed -E 's#(://)[^/@[:space:]]+@#\1***@#g; s/^/  /' || true
+  done
+  printf 'Package indexes in %s:\n' "$lists"
+  find "$lists" -maxdepth 1 -type f -name '*_Packages*' -printf '  %s %f\n' 2>/dev/null | sort -k2 | head -n 60 \
+    || true
+}
+
+attempt=1
+while :; do
+  # Each source's fetch is listed, so a slow mirror shows in the log.
+  run_apt "$update_limit" update -q
+  missing="$(missing_candidates | xargs)"
+  [ -n "$missing" ] || break
+  say "after apt-get update attempt $attempt of $update_attempts no installation candidate for: $missing" >&2
+  index_diagnostics >&2
+  if [ "$attempt" -ge "$update_attempts" ]; then
+    printf '::error title=APT indexes incomplete::After %s apt-get update attempts no installation candidate for: %s\n' \
+      "$update_attempts" "$missing"
+    exit 100
+  fi
+  attempt=$((attempt + 1))
+  sleep "$retry_delay"
+done
 run_apt "$install_limit" install -y "$@"
