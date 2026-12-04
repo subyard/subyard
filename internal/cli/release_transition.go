@@ -1485,7 +1485,10 @@ func (cli *CLI) appliedIntegrationTargetBaseline(ctx context.Context, target con
 	}
 	// A newer release may have installed an integration this one does not
 	// ship; its record is not installed evidence this release can read.
+	recorded := applied.Selected
 	applied.Selected, applied.Settings = target.Loaded.Catalog.ReadableAppliedIntegrations(target.Loaded.Environment, applied.Selected, applied.Settings)
+	unread := slices.DeleteFunc(slices.Clone(recorded), func(id string) bool { return slices.Contains(applied.Selected, id) })
+	slices.Sort(unread) // The inventory's order changes when the repair keeps their records.
 	baseline := applied.Settings != nil
 	target.installed = &installedConfigurationEvidence{applied: applied, known: map[string]bool{}}
 	for name := range applied.Identity {
@@ -1539,6 +1542,7 @@ func (cli *CLI) appliedIntegrationTargetBaseline(ctx context.Context, target con
 		return target, baseline, nil
 	}
 	loaded, err = config.WithIntegrationSelection(loaded, applied.Selected)
+	loaded.Integrations.Unread = unread
 	for _, name := range []string{"HOST_LINKS", "INTEGRATION_HOST_LINKS"} {
 		if value, ok := applied.Settings[name]; ok && err == nil {
 			loaded.Environment[name] = value

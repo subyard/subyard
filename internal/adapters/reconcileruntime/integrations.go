@@ -816,6 +816,9 @@ func (runtime Runtime) integrationInventory(ctx context.Context, mode string, en
 		// The installed view never retires or forgets a pending init's intent
 		// for its desired selection outside the installed scope.
 		request["retain_pending_intent"] = true
+		if len(runtime.UnreadInstalled) != 0 {
+			request["retain_ids"] = runtime.UnreadInstalled
+		}
 	}
 	if mode == "capture-settings" {
 		catalog, err := config.LoadCatalog(runtime.RepositoryRoot)

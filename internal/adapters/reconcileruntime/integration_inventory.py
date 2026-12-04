@@ -371,11 +371,21 @@ def main():
     # uncommitted; outside that scope they belong to the pending init, which
     # completes or retires them. Release repair neither judges, retires nor
     # forgets them. Committed records keep ordinary retirement even when a
-    # failed apply left intent labels on them.
+    # failed apply left intent labels on them, except those of an installed
+    # integration this release cannot read: yard init retires them.
     retain = request.get('retain_pending_intent') is True or mode == 'observe-applied'
-    intent = {name for name, entry in previous.items()
-              if retain and name not in wanted and entry.get('uncommitted') is True}
-    conflicts = []
+    unread = set(request.get('retain_ids') or []) if retain else set()
+    kept = {name for name, entry in previous.items() if entry.get('id') in unread and name not in wanted}
+    intent = kept | {name for name, entry in previous.items()
+                     if retain and name not in wanted and entry.get('uncommitted') is True}
+    # A destination the installed view requests at, above or below a path an
+    # unread integration owns, of any kind, would be written before init
+    # retires that record.
+    def overlaps(left, right):
+        return left == right or left.startswith(right + '/') or right.startswith(left + '/')
+    conflicts = [OwnershipConflict('owned artifact drift', entry['path'])
+                 for entry in records if entry.get('id') in unread and entry.get('path')
+                 and any(e.get('path') and overlaps(entry['path'], e['path']) for e in desired)]
     # The separate persist transfer owns directory data. A projected path is the
     # exact link that transfer publishes before inventory apply; a deferred path
     # is pending configuration reported by that transfer, not an artifact conflict.
@@ -412,7 +422,8 @@ def main():
     retired = []
     adopted = []
     for name, entry in previous.items():
-        if entry.get('path') in deferred:
+        # Kept records are init's to validate and retire; their paths are not read.
+        if entry.get('path') in deferred or name in kept:
             continue
         try:
             current, current_metadata = observe_entry(entry, name)

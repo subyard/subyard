@@ -264,8 +264,10 @@ func TestPendingInitInspectsRunningYardsAndSkipsStoppedOnes(t *testing.T) {
 
 // A newer release may have installed an integration this one does not ship.
 // Its record, without metadata or with shipped sources this release cannot
-// read, is not installed evidence: the installed view stays readable. A custom
-// integration removed from the configuration stays installed evidence.
+// read, is not installed evidence: the installed view stays readable. Its
+// removal awaits yard init like a deselected integration, so the repair keeps
+// its records. A custom integration removed from the configuration stays
+// installed evidence.
 func TestPendingInitReadsInstalledIntegrationsOfNewerReleases(t *testing.T) {
 	fixture := newPendingInitFixture(t, false, nil)
 	executor := fixture.cli.options.Executor.(installedSettingsExecutor)
@@ -287,19 +289,36 @@ func TestPendingInitReadsInstalledIntegrationsOfNewerReleases(t *testing.T) {
 		executor.selected = []string{"codex", "futuretool"}
 		fixture.cli.options.Executor = executor
 		plan, err := fixture.cli.inspectPendingInit(context.Background(), fixture.cli.env["SUBYARD_CONFIG_HOME"])
-		if err != nil || len(plan.pendingYards()) != 0 {
-			t.Fatalf("metadata %v: %v %v", metadata, plan.lines(), err)
+		listing := plan.lines()
+		if err != nil || !slices.Equal(plan.pendingYards(), []string{"default"}) || len(listing) != 3 ||
+			listing[2] != "    CODING_TOOL_INTEGRATIONS  codex futuretool -> codex" {
+			t.Fatalf("metadata %v: removal is not pending init: %q %v", metadata, listing, err)
 		}
 		loaded, err := fixture.cli.resolveReleaseTransitionContext(context.Background(), "default", fixture.cli.env["SUBYARD_CONFIG_HOME"])
 		if err != nil {
 			t.Fatal(err)
 		}
 		target, err := fixture.cli.appliedIntegrationTarget(context.Background(), configTarget{Name: "default", Loaded: loaded})
-		if err != nil || slices.Contains(target.Loaded.Integrations.Effective, "futuretool") || target.Loaded.Environment["AGENT_futuretool_COMMAND"] != "" {
+		if err != nil || slices.Contains(target.Loaded.Integrations.Effective, "futuretool") || target.Loaded.Environment["AGENT_futuretool_COMMAND"] != "" ||
+			!slices.Equal(target.Loaded.Integrations.Unread, []string{"futuretool"}) {
 			t.Fatalf("installed view %#v %v", target.Loaded.Integrations, err)
 		}
+		// The installed-view runtime keeps the unread records for yard init.
+		if runtime, ok := fixture.cli.initPlatform(target.Loaded, nil).(reconcileruntime.Runtime); !ok || !slices.Equal(runtime.UnreadInstalled, []string{"futuretool"}) {
+			t.Fatalf("installed-view runtime would retire the unread integration: %v", ok)
+		}
 	}
+	// The repair rewrites kept records in sorted order; the listing does not
+	// depend on the order the inventory reports them in.
 	executor.settings = maps.Clone(settings)
+	for _, selected := range [][]string{{"codex", "znew", "anew"}, {"codex", "anew", "znew"}} {
+		executor.selected = selected
+		fixture.cli.options.Executor = executor
+		plan, err := fixture.cli.inspectPendingInit(context.Background(), fixture.cli.env["SUBYARD_CONFIG_HOME"])
+		if listing := strings.Join(plan.lines(), "\n"); err != nil || !strings.Contains(listing, "CODING_TOOL_INTEGRATIONS  codex anew znew -> codex") {
+			t.Fatalf("unread order %v: %s %v", selected, listing, err)
+		}
+	}
 	executor.settings["AGENT_custom_COMMAND"] = "custom"
 	executor.selected = []string{"codex", "custom"}
 	fixture.cli.options.Executor = executor

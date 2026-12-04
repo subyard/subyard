@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -245,5 +246,182 @@ func TestIntegrationInterruptedInstalledApplyFinishesInventoryTail(t *testing.T)
 				t.Fatal("repeat reran hooks")
 			}
 		})
+	}
+}
+
+// An installed integration this release cannot read, such as one a newer
+// release installed before a rollback, is not repaired away by the installed
+// view: its records and files stay for the pending yard init to retire.
+func TestInstalledViewKeepsUnreadIntegrationRecordsForInit(t *testing.T) {
+	setup := func(t *testing.T, newer func(home string, installed []integrationArtifact) []integrationArtifact) (Runtime, Runtime, []integrationArtifact, *interruptedInventoryExecutor) {
+		t.Helper()
+		executor := newInterruptedInventoryExecutor(t)
+		root := testkit.TempDir(t)
+		if err := os.Mkdir(filepath.Join(root, "config"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(root, "config/projects-changed.sh"), []byte("#!/bin/sh\nexit 0\n"), 0755)
+		runtime := Runtime{RepositoryRoot: root, Executor: executor, Integrations: []profile.IntegrationDefinition{},
+			Incus: &testkit.Incus{Reconcile: ports.ReconcileState{InstanceFound: true, Instance: ports.InstanceInfo{Status: "Running"}}},
+			Yard:  domain.Context{DevUser: "dev", DevUID: os.Getuid()}}
+		installed, err := runtime.integrationArtifactsPhase("apply")
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries := newer(executor.home, installed)
+		for _, mode := range []string{"apply", "commit"} {
+			if _, err := runtime.integrationInventory(context.Background(), mode, entries, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		repair := runtime.WithInstalledConfiguration()
+		repair.UnreadInstalled = []string{"futuretool"}
+		return runtime, repair, installed, executor
+	}
+	futureFile := func(path string) integrationArtifact {
+		payload := []byte("newer release config\n")
+		return integrationArtifact{ID: "futuretool", Kind: "file", Path: path, Mode: 0644,
+			Digest: fmt.Sprintf("%x", sha256.Sum256(payload)), Content: base64.StdEncoding.EncodeToString(payload)}
+	}
+	ctx := context.Background()
+	inventory := func(t *testing.T, runtime Runtime, mode string, entries []integrationArtifact) {
+		t.Helper()
+		if _, err := runtime.integrationInventory(ctx, mode, entries, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("kept-until-init", func(t *testing.T) {
+		var future string
+		runtime, repair, installed, executor := setup(t, func(home string, installed []integrationArtifact) []integrationArtifact {
+			future = home + "/future-config"
+			return append(slices.Clone(installed), futureFile(future))
+		})
+		plan, err := repair.IntegrationPlan(ctx)
+		if err != nil || plan.Changed {
+			t.Fatalf("installed view would retire the unread integration: %#v %v", plan, err)
+		}
+		inventory(t, repair, "apply", installed)
+		inventory(t, repair, "commit", installed)
+		if _, err := os.Stat(future); err != nil {
+			t.Fatalf("installed-view repair removed the unread integration's file: %v", err)
+		}
+		if !strings.Contains(string(mustReadIntegrationFile(t, executor.state+"/inventory.json")), "futuretool") {
+			t.Fatal("installed-view repair forgot the unread integration's records")
+		}
+		// Ordinary init with a selection without it retires the records.
+		init, err := runtime.IntegrationPlan(ctx)
+		if err != nil || !init.Changed {
+			t.Fatalf("init does not retire the unread integration: %#v %v", init, err)
+		}
+		inventory(t, runtime, "apply", installed)
+		inventory(t, runtime, "commit", installed)
+		if _, err := os.Stat(future); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("init kept the unread integration's file: %v", err)
+		}
+	})
+
+	// The newer release moved a known owner's path to the unread integration;
+	// the repair would rewrite it before init retires the record.
+	t.Run("path-collision-refuses", func(t *testing.T) {
+		known := func(kind, path string) integrationArtifact {
+			payload := []byte("{\"older\": true}\n")
+			entry := integrationArtifact{ID: "known", Kind: kind, Path: path, Mode: 0644,
+				Digest: fmt.Sprintf("%x", sha256.Sum256(payload)), Content: base64.StdEncoding.EncodeToString(payload)}
+			if kind == "structured" {
+				entry.Format, entry.Content, entry.Mode = "json", "", 0
+			}
+			return entry
+		}
+		// The unread record's path, the path the older release requests, and
+		// whether the retained file is absent.
+		for _, test := range []struct {
+			name, retained, requested, kind string
+			absent                          bool
+		}{
+			{"same-kind", "/settings.json", "/settings.json", "file", false},
+			{"cross-kind", "/settings.json", "/settings.json", "structured", false},
+			{"ancestor", "/tool/prefs", "/tool", "file", true},
+			{"descendant", "/tool", "/tool/prefs", "file", false},
+		} {
+			t.Run(test.name, func(t *testing.T) {
+				var home string
+				_, repair, installed, executor := setup(t, func(fixtureHome string, installed []integrationArtifact) []integrationArtifact {
+					home = fixtureHome
+					if err := os.MkdirAll(filepath.Dir(home+test.retained), 0700); err != nil {
+						t.Fatal(err)
+					}
+					return append(slices.Clone(installed), futureFile(home+test.retained))
+				})
+				if test.absent {
+					if err := os.RemoveAll(filepath.Dir(home + test.retained)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				state := func() string {
+					inventory := mustReadIntegrationFile(t, executor.state+"/inventory.json")
+					files := ""
+					for _, path := range []string{home + test.retained, home + test.requested} {
+						data, err := os.ReadFile(path)
+						files += fmt.Sprintf("%s:%q:%v;", path, data, errors.Is(err, os.ErrNotExist))
+					}
+					return string(inventory) + files
+				}
+				before := state()
+				requested := append(slices.Clone(installed), known(test.kind, home+test.requested))
+				if _, err := repair.integrationInventory(ctx, "apply", requested, ""); err == nil {
+					t.Fatal("repair applied a path that overlaps an unread record")
+				}
+				if state() != before {
+					t.Fatal("refused repair changed the inventory or the overlapping paths")
+				}
+			})
+		}
+	})
+
+	// A kept record's path is init's to validate: an unreadable path does not
+	// block the unrelated repair.
+	t.Run("kept-path-not-read", func(t *testing.T) {
+		var directory string
+		_, repair, _, _ := setup(t, func(home string, installed []integrationArtifact) []integrationArtifact {
+			directory = home + "/tool"
+			if err := os.Mkdir(directory, 0700); err != nil {
+				t.Fatal(err)
+			}
+			return append(slices.Clone(installed), futureFile(directory+"/prefs"))
+		})
+		if err := os.RemoveAll(directory); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(testkit.TempDir(t), directory); err != nil {
+			t.Fatal(err)
+		}
+		if plan, err := repair.IntegrationPlan(ctx); err != nil || plan.Changed {
+			t.Fatalf("kept record blocked the repair: %#v %v", plan, err)
+		}
+	})
+}
+
+// While the installed view keeps an unread integration's records, a deselected
+// persist path may be that integration's: its transfer is left to yard init.
+func TestInstalledViewLeavesDeselectedPersistToInit(t *testing.T) {
+	runtime := Runtime{Integrations: []profile.IntegrationDefinition{{Name: "older"}},
+		Environment: []string{"AGENT_older_PERSIST=.sessions:/srv/agents/sessions"}, Yard: domain.Context{DevUser: "dev"}}
+	for _, test := range []struct {
+		runtime Runtime
+		want    int
+	}{
+		{runtime, 1},
+		{runtime.WithInstalledConfiguration(), 1},
+		{func() Runtime {
+			repair := runtime.WithInstalledConfiguration()
+			repair.UnreadInstalled = []string{"futuretool"}
+			return repair
+		}(), 0},
+	} {
+		mappings, err := test.runtime.transferMappings(nil)
+		if err != nil || len(mappings) != test.want {
+			t.Fatalf("unread %v: mappings %#v %v", test.runtime.UnreadInstalled, mappings, err)
+		}
 	}
 }
