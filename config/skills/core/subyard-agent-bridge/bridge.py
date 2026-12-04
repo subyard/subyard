@@ -315,10 +315,14 @@ class Codex:
 
     def initialized(self, result):
         self.w.send({'method': 'initialized'})
-        if not self.w.state.get('session_id') and not self.w.model and self.w.config.get('role'):
+        if session := self.w.state.get('session_id'):
+            self.request('thread/resume', {'cwd': self.w.config['cwd'], 'threadId': session}, self.thread)
+            return
+        model = self.w.config['model']
+        if not model and self.w.config.get('role'):
             self.request('model/list', {}, self.model_list)
         else:
-            self.open_thread(self.w.model)
+            self.start_thread(model)
 
     def model_list(self, result):
         if not isinstance(result, dict) or not isinstance(result.get('data'), list):
@@ -349,26 +353,25 @@ class Codex:
             self.model_cursors.add(cursor)
             self.request('model/list', {'cursor': cursor}, self.model_list)
         elif self.best_model:
-            self.open_thread(self.best_model[1])
+            self.start_thread(self.best_model[1])
         else:
             self.model_fallback('no_match')
 
     def model_fallback(self, reason):
         self.w.state['model_fallback'] = reason
         self.w.save()
-        self.open_thread()
+        self.start_thread()
 
-    def open_thread(self, model=None):
+    def start_thread(self, model=None):
         params = {'cwd': self.w.config['cwd']}
         if model:
             params['model'] = model
-        method = 'thread/start'
-        if self.w.state.get('session_id'):
-            method = 'thread/resume'
-            params['threadId'] = self.w.state['session_id']
-        self.request(method, params, self.thread)
+        self.request('thread/start', params, self.thread)
 
     def thread(self, result):
+        session = result['thread']['id']
+        if self.w.state.get('session_id') not in (None, session):
+            raise BridgeError('Codex resumed a different session')
         sandbox = result.get('sandbox') or {}
         if self.w.config.get('role') == 'reviewer':
             profile = result.get('activePermissionProfile') or {}
@@ -379,9 +382,6 @@ class Codex:
         if self.sandbox and sandbox.get('type') != self.sandbox:
             raise BridgeError('Codex did not apply the requested sandbox.')
         self.w.model = result.get('model', self.w.model)
-        session = result['thread']['id']
-        if self.w.state.get('session_id') not in (None, session):
-            raise BridgeError('Codex resumed a different session')
         self.w.state.update(session_id=session, model=self.w.model)
         queued = [self.w.root / 'inbox' / name for name in self.w.state.pop('carryover', [])]
         self.w.save()
@@ -831,24 +831,6 @@ def recover(root, state, deadline, stopped=False):
     return False
 
 
-def reported_codex_model(root, state):
-    if not state.get('result_file'):
-        return None
-    # Older Codex bridge runs kept the reported model only in the published result.
-    try:
-        path = turn_dir(root, state) / 'result.json'
-        with private_open(path, os.O_RDONLY, 'r') as stream:
-            result = json.load(stream)
-    except (OSError, ValueError, RecursionError):
-        return None
-    if (isinstance(result, dict) and result.get('vendor') == 'codex'
-            and result.get('session_id') == state['session_id']):
-        model = result.get('model')
-        if isinstance(model, str) and model:
-            return model
-    return None
-
-
 def launch(root, state, config, task, deadline):
     config.setdefault('name', root.name)
     lock = lock_until(root / 'worker.lock', deadline)
@@ -858,9 +840,8 @@ def launch(root, state, config, task, deadline):
     with lock:
         if not recover(root, state, deadline):
             return 1
+        # Keep the last model for status and failure results.
         model = state.get('model', config['model'])
-        if config['vendor'] == 'codex' and state['session_id']:
-            model = reported_codex_model(root, state) or model
         generation = uuid.uuid4().hex
         scope = 'subyard-bridge-' + generation + '.scope'
         state = dict(session_id=state['session_id'], approval_sequence=state['approval_sequence'],

@@ -290,6 +290,7 @@ for line in sys.stdin:
             resumed = method == 'thread/resume'
             if resumed:
                 assert message['params']['threadId'] == session
+                assert 'model' not in message['params']
             sandbox = 'dangerFullAccess'
             modes = {'read-only': 'readOnly', 'workspace-write': 'workspaceWrite',
                      'danger-full-access': 'dangerFullAccess'}
@@ -302,9 +303,19 @@ for line in sys.stdin:
                 permissions = json.loads(Path(report).read_text())
             model = message['params'].get('model', 'fixture-codex-default')
             if reported := os.environ.get('BRIDGE_TEST_REPORTED_MODEL'):
-                assert model == (reported if resumed else 'override')
+                if not resumed:
+                    assert model == 'override'
                 model = reported
-            emit({'id': message['id'], 'result': {'thread': {'id': session}, 'model': model, **permissions}})
+            if marker := os.environ.get('BRIDGE_TEST_MODEL_LIST_MARKER'):
+                if resumed:
+                    model = Path(marker).read_text()
+                else:
+                    Path(marker).write_text(model)
+            reply_session = session
+            if resumed and (wrong_thread := os.environ.get('BRIDGE_TEST_WRONG_THREAD')):
+                if Path(wrong_thread).exists():
+                    reply_session, model = 'wrong-session', 'wrong-model'
+            emit({'id': message['id'], 'result': {'thread': {'id': reply_session}, 'model': model, **permissions}})
         elif method == 'turn/start':
             if stamp := os.environ.get('BRIDGE_TEST_TURN_START'):
                 Path(stamp).touch()
@@ -960,7 +971,7 @@ runpy.run_path(bridge, run_name='__main__')
                 self.assertEqual(self.state(root)['model_fallback'], reason)
                 self.assertEqual(self.result(root)['model_fallback'], reason)
 
-    def test_explicit_codex_model_skips_discovery_and_resume_uses_reported_model(self):
+    def test_explicit_codex_model_skips_discovery(self):
         root = self.start('codex', 'complete', '--role', 'observer', '--model', 'override',
                           '--env', 'BRIDGE_TEST_MODEL_LIST=forbidden',
                           '--env', 'BRIDGE_TEST_REPORTED_MODEL=resolved-override', preset=True)
@@ -972,19 +983,25 @@ runpy.run_path(bridge, run_name='__main__')
         self.assertEqual(self.done(root), 'resumed:complete')
         self.assertEqual(self.result(root)['model'], 'resolved-override')
 
-    def test_codex_resume_uses_reported_model_from_legacy_result(self):
+    def test_rejected_codex_resume_preserves_reported_model_and_thread(self):
+        wrong_thread = self.root / 'wrong-thread'
         root = self.start('codex', 'complete', '--model', 'override', '--effort', 'high',
                           '--env', 'BRIDGE_TEST_MODEL_LIST=forbidden',
-                          '--env', 'BRIDGE_TEST_REPORTED_MODEL=resolved-override', preset=True)
+                          '--env', 'BRIDGE_TEST_REPORTED_MODEL=resolved-override',
+                          '--env', f'BRIDGE_TEST_WRONG_THREAD={wrong_thread}', preset=True)
         self.done(root)
-        state = self.state(root)
-        self.assertEqual(self.result(root)['model'], 'resolved-override')
-        # Older bridges stored the requested model in state.
-        state['model'] = 'override'
-        (root / 'state').write_text(json.dumps(state) + '\n')
+        wrong_thread.touch()
+        self.cli('resume', root)
+        self.done(root, 'failed')
+        state, result = self.state(root), self.result(root)
+        self.assertEqual(result['error'], 'Codex resumed a different session')
+        for record in (state, result):
+            self.assertEqual(record['session_id'], 'fixture-session')
+            self.assertEqual(record['model'], 'resolved-override')
+        wrong_thread.unlink()
         self.cli('resume', root)
         self.assertEqual(self.done(root), 'resumed:complete')
-        self.assertEqual(self.state(root)['model'], 'resolved-override')
+        self.assertEqual(self.result(root)['model'], 'resolved-override')
 
     def test_role_defaults_overrides_and_reviewer_temporary_writes(self):
         scratch = self.root.parent / (self.root.name + '-scratch')

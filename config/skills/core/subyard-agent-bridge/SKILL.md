@@ -99,8 +99,8 @@ its result arrives. A `send` receipt confirms the inbox write. `status` shows th
 
 To continue a finished or stopped worker, run `resume --dir /tmp/WORKER --task FILE`,
 or replace `task.md` and omit `--task`. A worker needs a session ID to resume
-with its existing model, effort and cwd. Codex reuses the reported session
-model and skips model discovery on resume.
+with its existing model, effort and cwd. On resume, Codex continues the thread
+with its existing model. The bridge records the model Codex reports.
 
 ## Operator approvals
 
