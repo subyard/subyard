@@ -246,6 +246,7 @@ full_grant='{"schema_version":1,"status":"ok","grant":{"environment":{"type":"su
     'agent-e2e: lease acquire failed (quarantined: slot provisioning failed)' \
     'agent-e2e: lease acquire failed (invalid_request: open /fixture/private/key: fixture-secret)' \
     'agent-e2e: memory admission={"headroom_bytes":1,"required_bytes":2}' \
+    'kex_exchange_identification: Connection closed by remote host' \
     '  [ .. ] creating e2e-vm-1 from 0123abcd' \
     'test-vms: failure diagnostics saved to /fixture/private/failure.log' \
     "worker_error=Failed creating instance \"e2e-vm-1\": fixture-secret's key" \
@@ -274,6 +275,7 @@ full_grant='{"schema_version":1,"status":"ok","grant":{"environment":{"type":"su
   grep -Fqx 'agent-e2e: lease acquire failed (invalid_request: withheld)' "$TMP/reuse-diagnostics.log" &&
   grep -Fqx 'agent-e2e: memory admission={"headroom_bytes":1,"required_bytes":2}' "$TMP/reuse-diagnostics.log" &&
   grep -Fqx '  [ .. ] creating e2e-vm-1 from 0123abcd' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx 'holder SSH connection closed before authentication' "$TMP/reuse-diagnostics.log" &&
   grep -Fqx 'test-vms: failure diagnostics saved' "$TMP/reuse-diagnostics.log" &&
   grep -Fqx 'worker_error: withheld' "$TMP/reuse-diagnostics.log" &&
   grep -Fqx 'test-vms: allocation operation still in progress: id="op1" description="Stopping instance"' "$TMP/reuse-diagnostics.log" &&

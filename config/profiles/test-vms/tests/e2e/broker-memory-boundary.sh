@@ -1163,6 +1163,7 @@ holder_failure() {
       /^agent-e2e: (cannot canonicalize|E2E runner must execute|managed workspace|project metadata)/ { print "holder workspace attribution failed"; next }
       /Permission denied \(publickey\)/ { print "holder SSH authentication failed"; next }
       /^ssh:/ { print "holder SSH transport failed"; next }
+      /^(kex_exchange_identification: |Connection (closed|reset) by )/ { print "holder SSH connection closed before authentication"; next }
       /: unbound variable$/ { print "holder shell variable was unset" }
     ' >&2
     if tail -n 240 "$STATE_PARENT/$client.log" | grep -E '^agent-e2e: retryable capacity refusal for slot-[0-9][0-9][0-9]: resource=memory; retry after resources become available$' >/dev/null; then
