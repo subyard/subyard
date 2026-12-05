@@ -4050,7 +4050,8 @@ func publicActivationDiagnostic(err error, message, retry string) (string, strin
 			}
 		}
 		if len(messages) > 0 {
-			slices.Sort(messages)
+			// Target order: the default yard first, then by text.
+			slices.SortFunc(messages, domain.CompareYardMessages)
 			messages = slices.Compact(messages)
 			slices.Sort(actions)
 			actions = slices.Compact(actions)
