@@ -169,6 +169,10 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
                             **({"tier": "vm", "tier_reason": "legacy-route-guard"}
                                if tuple(map(int, version.split("."))) < (0, 34, 0) else {}),
                             "command": published_upgrade(version, "none" if expectation in ("direct", "anchor", "hop") else "refusal")})
+    # Release probe lanes run only when selected explicitly.
+    include += [{"id": f"probe:{version}/staged", "manual": True, "tier": "vm",
+                 "command": published_upgrade(version, "staged")}
+                for version in ("0.28.0", "0.30.0", "0.31.0", "0.32.0", "0.33.0", "0.34.0", "0.35.0")]
     include += [{"id": "p0:" + lane, "manual": True, **P0_PLACEMENT[lane],
                  "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
                 for lane in ("init-settings", "dependencies")]

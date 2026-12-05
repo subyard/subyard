@@ -20,7 +20,11 @@ IFS=$'\t' read -r HOP_VERSION _ _ _ < <(published_hop)
 # The `hop` alias has no release catalog check; it remains for targeted and periodic runs.
 [ "$VERSION" != hop ] || VERSION="$HOP_VERSION"
 PUBLISHED_MODE=direct
-case "${2:-}" in refusal) PUBLISHED_MODE="$2" ;; esac
+STAGED_CANDIDATE=0
+case "${2:-}" in
+  refusal) PUBLISHED_MODE="$2" ;;
+  staged) STAGED_CANDIDATE=1; set -- "$1" none "${@:3}" ;;
+esac
 # The catalog omits Codex for the v0.28.0 anchor because its anonymous GitHub REST
 # metadata request can return HTTP 403. Later releases include the fix from #62.
 published_agent_selection() {
@@ -37,7 +41,7 @@ published_agent_selection() {
   done
   printf '%s\n' "$selection"
 }
-[ "$#" -le 3 ] || { printf 'usage: published-upgrade.sh VERSION [AGENTS|all|none|refusal] [ROLLBACK_SCENARIO]\n' >&2; exit 2; }
+[ "$#" -le 3 ] || { printf 'usage: published-upgrade.sh VERSION [AGENTS|all|none|refusal|staged] [ROLLBACK_SCENARIO]\n' >&2; exit 2; }
 # An owning profile's scenario runs on the candidate before the rollback and leaves the
 # rollback admissible; the rollback, Ready and the update after it stay this lane's checks.
 ROLLBACK_SCENARIO="${3:-}"
@@ -152,6 +156,10 @@ print(hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure
 [ -f "$ROOT/.subyard-acceptance/candidate.json" ] \
   || { printf 'published-upgrade: a frozen candidate bundle is required\n' >&2; exit 2; }
 PINS="$(awk -F '\t' -v version="$VERSION" '$1 == version' "$ROOT/dev/e2e/published-upgrade-baselines.tsv")"
+if [ "$STAGED_CANDIDATE" = 1 ] && [ "$VERSION" = 0.35.0 ] && [ -z "$PINS" ]; then
+  # This probe uses the published 0.35.0 assets before they enter the release catalog.
+  PINS=$'0.35.0\t92fb00fcc99b9860cc5341e4023cb713494f357b7e65208749e0675eaa50e573\t47982e6b6e412ebc0c49537f498bfbf85c77abbfb5f444d90354f7851772ee69\tdirect'
+fi
 [ -n "$PINS" ] || { printf 'published-upgrade: unpinned baseline %q\n' "$VERSION" >&2; exit 2; }
 platform=fixture-platform
 if [[ "$PUBLISHED_AGENTS" =~ (^|[[:space:]])(claude|codex)($|[[:space:]]) ]]; then
@@ -584,15 +592,59 @@ if [ "$PUBLISHED_MODE" != direct ]; then
   exit 0
 fi
 
+update_to_candidate() {
+  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
+    "$OPERATOR_HOME/.local/bin/yard" update --yes
+}
+
+if [ "$STAGED_CANDIDATE" = 1 ]; then
+  runtime="$OPERATOR_HOME/.subyard/runtime"
+  source_journal="$(operator_env sha256sum "$V2_JOURNAL")"
+  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
+    bash "$RELEASE_ROOT/subyard-install.sh" --version "$CANDIDATE_VERSION" --publish-only \
+    > "$STATE_ROOT/staged-publish.log"
+  cat "$STATE_ROOT/staged-publish.log"
+  staged_target="$(sed -n 's/^staged release=\([^ ]*\) candidate=.*/\1/p' "$STATE_ROOT/staged-publish.log")"
+  [[ "$staged_target" == releases/"$CANDIDATE_VERSION"-* ]] \
+    && operator_env test -d "$runtime/$staged_target" \
+    && [ "$(operator_env readlink "$runtime/current")" = "$OLD_RELEASE_TARGET" ] \
+    && operator_env test ! -L "$runtime/previous" \
+    && [ "$(operator_env sha256sum "$V2_JOURNAL")" = "$source_journal" ] \
+    || die 'staging failed to publish the candidate with the source links and journal intact'
+  staged_inode="$(operator_env stat -c '%d:%i' "$runtime/$staged_target")"
+fi
+
 info "updating to the frozen candidate $CANDIDATE_VERSION"
-# The published launcher starts the update, as it does for an operator.
-operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
-  "$OPERATOR_HOME/.local/bin/yard" update --yes \
-  || {
-    report_failed_transition
-    die 'candidate update failed'
-  }
+if [ "$STAGED_CANDIDATE" = 1 ] && [ "$OLD_VERSION" = 0.31.0 ]; then
+  # That caller checks a live registry with a parser that predates retired dependencies.
+  for attempt in 1 2; do
+    log="$STATE_ROOT/staged-update-$attempt.log"
+    if update_to_candidate > "$log" 2>&1; then
+      die 'published 0.31.0 unexpectedly admitted the staged retiring registry'
+    fi
+    cat "$log"
+    grep -Fq 'code=rollback-incompatible' "$log" \
+      && grep -Fq "dependency \"complete-registered-guest-disk-tmp-v3\" is unknown" "$log" \
+      && [ "$(operator_env readlink "$runtime/current")" = "$OLD_RELEASE_TARGET" ] \
+      && operator_env test ! -L "$runtime/previous" \
+      && [ "$(operator_env sha256sum "$V2_JOURNAL")" = "$source_journal" ] \
+      || die "staged update attempt $attempt failed outside the expected registry check"
+  done
+  ok 'published 0.31.0 refused the staged registry twice with unchanged links and journal'
+  operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" \
+    bash "$RELEASE_ROOT/subyard-install.sh" --version "$CANDIDATE_VERSION" --yes \
+    || { report_failed_transition; die 'verified bootstrap did not recover the staged candidate'; }
+else
+  update_to_candidate || { report_failed_transition; die 'candidate update failed'; }
+fi
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
+if [ "$STAGED_CANDIDATE" = 1 ]; then
+  [ "$CANDIDATE_RELEASE_TARGET" = "$staged_target" ] \
+    && [ "$(operator_env stat -c '%d:%i' "$runtime/$staged_target")" = "$staged_inode" ] \
+    && [ "$(operator_env readlink "$runtime/previous")" = "$OLD_RELEASE_TARGET" ] \
+    || die 'update did not activate the staged publication over the original source'
+  ok 'activated the staged publication'
+fi
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
 guest test ! -e /etc/apt/apt.conf.d/99force-ipv4 || die 'candidate kept the legacy APT IPv4 override'
