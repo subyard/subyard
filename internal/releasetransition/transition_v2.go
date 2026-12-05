@@ -22,6 +22,7 @@ import (
 
 const v2ActionID domain.ActionID = "release.transition.v2"
 const v2RollbackBlockedActionID domain.ActionID = "release.transition.v2.rollback-compatibility"
+const v2HistoryBlockedActionID domain.ActionID = "release.transition.v2.migration-history"
 
 const v2ChangedConsequence = "apply the exact typed migration and release activation plan"
 const v2RollbackNoOpConsequence = "preserve applied migrations as backward-compatible no-ops"
@@ -40,6 +41,10 @@ func newV2ActionPolicy() (*domain.ActionRegistry, error) {
 		},
 		{
 			Action: v2RollbackBlockedActionID, Summary: "inspect rollback compatibility",
+			Effect: domain.ActionRead, Recovery: domain.RecoveryNotNeeded,
+		},
+		{
+			Action: v2HistoryBlockedActionID, Summary: "inspect protected migration history",
 			Effect: domain.ActionRead, Recovery: domain.RecoveryNotNeeded,
 		},
 	})
@@ -1556,20 +1561,36 @@ func (transition *V2Transition) observe(ctx context.Context, goal Goal) (v2Obser
 	if rollbackBlocker == nil {
 		rollbackBlocker = transition.rollbackCompatibilityBlocker(journal == nil || journal.Goal != goal)
 	}
-	if ledgerAbsent && rollbackBlocker == nil && !transition.initialLedgerAdmitted(observation) {
-		return v2Observation{}, ErrMigrationLedgerAbsent
+	// Rollback compatibility and absent history are independent findings; every
+	// later finding needs the history that one of them refuses.
+	var historyBlocker *Blocker
+	if ledgerAbsent && !transition.initialLedgerAdmitted(observation) {
+		historyBlocker = absentHistoryBlocker(journal)
 	}
-	if rollbackBlocker != nil {
-		observation.blockers = []Blocker{*rollbackBlocker}
-		observation.observations = []ResourceObservation{{
-			Resource: "transition.rollback-compatibility", Class: "rollback-compatibility-v1",
-			Fingerprint: ledgerSnapshot.Fingerprint,
-		}}
+	if rollbackBlocker != nil || historyBlocker != nil {
+		if rollbackBlocker != nil {
+			observation.blockers = append(observation.blockers, *rollbackBlocker)
+			observation.observations = append(observation.observations, ResourceObservation{
+				Resource: "transition.rollback-compatibility", Class: "rollback-compatibility-v1",
+				Fingerprint: ledgerSnapshot.Fingerprint,
+			})
+		}
+		if historyBlocker != nil {
+			observation.blockers = append(observation.blockers, *historyBlocker)
+			observation.observations = append(observation.observations, ResourceObservation{
+				Resource: historyBlocker.Resource, Class: "migration-history-absent-v1",
+				Fingerprint: ledgerSnapshot.Fingerprint,
+			})
+		}
 		observation.observationScope, err = transition.bindObservationScope(nil)
 		if err != nil {
 			return v2Observation{}, err
 		}
-		observation.assessment, err = assessV2BlockedRollback(transition.policy)
+		if rollbackBlocker != nil {
+			observation.assessment, err = assessV2BlockedRollback(transition.policy)
+		} else {
+			observation.assessment, err = transition.policy.Assess(v2HistoryBlockedActionID, domain.ActionDelta{})
+		}
 		return observation, err
 	}
 	checkpointSourceBlocked := false

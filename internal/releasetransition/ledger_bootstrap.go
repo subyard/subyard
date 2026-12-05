@@ -35,3 +35,16 @@ func (transition *V2Transition) initialLedgerAdmitted(observation v2Observation)
 func initialReleasePair(pair ReleasePair) bool {
 	return pair.From == pair.Target && pair.Previous == nil
 }
+
+// absentHistoryBlocker refuses absent history outside initial self-activation.
+// An unfinished initial journal names the step that completes it.
+func absentHistoryBlocker(journal *JournalRecord) *Blocker {
+	blocker := ErrMigrationLedgerAbsent.(migrationBlockerError).Blocker
+	if journal != nil && journal.Checkpoint != JournalComplete && journal.SourceIngress == nil &&
+		initialReleasePair(journal.Releases) {
+		blocker.Message = "the first installation of release " + string(journal.Releases.Target) +
+			" was interrupted before it published its migration history"
+		blocker.Retry = "rerun the installer, or run yard migrate of the installed release, then retry"
+	}
+	return &blocker
+}

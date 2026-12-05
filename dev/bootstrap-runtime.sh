@@ -744,11 +744,12 @@ installation() {
   env YARD_RUNTIME_ROOT="$RUNTIME_ROOT" YARD_RELEASE_CACHE="$CACHE_ROOT" \
     SUBYARD_REPOSITORY_ROOT="$candidate" "$candidate/bin/yard-engine" _installation "$@"
 }
-# A first install interrupted before its authority was published leaves current
-# without ledger and checkpoint. A retry with another version first runs that
-# supported release's own migrate: it resumes its unfinished initial journal and
-# refuses a journal whose history was lost. With no journal, ledger, checkpoint
-# or previous link at all, the installation is fresh and is initialized.
+# A first install interrupted before it completed leaves current without ledger
+# and checkpoint, or with an unfinished initial journal whose ledger may stop
+# below a newer release's retired floor. A retry with another version first runs
+# that supported release's own migrate: it resumes its unfinished initial journal
+# and refuses a journal whose history was lost. With no journal, ledger,
+# checkpoint or previous link at all, the installation is fresh and is initialized.
 uninitialized_current=0
 if [ "$run_transition" = 1 ] && [ -z "$SOURCE_INGRESS_ROOT" ] &&
    [ ! -e "$RUNTIME_ROOT/previous" ] && [ ! -L "$RUNTIME_ROOT/previous" ]; then
@@ -774,6 +775,11 @@ if [ "$run_transition" = 1 ] && [ -z "$SOURCE_INGRESS_ROOT" ] &&
           uninitialized_current=0
         fi
       done
+      initial_journal="$CONFIG_HOME/release-transition/v2/journal.json"
+      if [ -f "$initial_journal" ] && [ ! -L "$initial_journal" ] &&
+         jq -e '.checkpoint != "complete"' "$initial_journal" >/dev/null 2>&1; then
+        uninitialized_current=1
+      fi
     fi
   fi
 fi

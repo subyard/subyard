@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -141,9 +142,7 @@ func TestRetiredRegistryRefusesAbsentHistoryOutsideInitialActivation(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := transition.Inspect(context.Background(), Goal{Target: test.releases.Target, Direction: DirectionActivateTarget}); !errors.Is(err, ErrMigrationLedgerAbsent) {
-				t.Fatalf("absent history admitted: %v", err)
-			}
+			assertAbsentHistoryRefused(t, transition, test.releases.Target, "restore the missing protected files")
 		})
 	}
 	t.Run("lost after install", func(t *testing.T) {
@@ -160,10 +159,68 @@ func TestRetiredRegistryRefusesAbsentHistoryOutsideInitialActivation(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := transition.Inspect(context.Background(), Goal{Target: links.Active, Direction: DirectionActivateTarget}); !errors.Is(err, ErrMigrationLedgerAbsent) {
-			t.Fatalf("lost history admitted after a completed install: %v", err)
-		}
+		assertAbsentHistoryRefused(t, transition, links.Active, "restore the missing protected files")
 	})
+	// An interrupted first installation names the step that completes it when
+	// another goal, such as yard update --version, finds its unfinished journal.
+	t.Run("interrupted initial journal", func(t *testing.T) {
+		configHome := settingsV2Fixture(t, nil)
+		links := ReleaseLinks{Active: "1.0.0-aaaaaaaaaaaa"}
+		options := retirementTransitionOptions(t, configHome, retiring, &links, ReleasePair{From: links.Active, Target: links.Active}, "tx-install")
+		transition, err := NewV2Transition(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inspection, err := transition.Inspect(context.Background(), Goal{Target: links.Active, Direction: DirectionActivateTarget})
+		if err != nil {
+			t.Fatal(err)
+		}
+		transition.options.fault = func(point string) error {
+			if point == "after-journal-authorized" {
+				return errors.New("interrupted")
+			}
+			return nil
+		}
+		if outcome, err := transition.Converge(context.Background(), Execution{Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan)}); err == nil && outcome.Status == StatusReady {
+			t.Fatal("the interrupted first installation completed")
+		}
+		store, err := NewPOSIXV2Store(configHome)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ledger, err := store.ReadLedger(); err != nil || ledger.Exists {
+			t.Fatalf("the interruption followed the first ledger publication: %v", err)
+		}
+		current, err := store.ReadCurrentJournal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A newer release, such as yard update --version, replaces the unfinished journal.
+		options.Releases = ReleasePair{From: links.Active, Target: "1.1.0-bbbbbbbbbbbb"}
+		options.RegistryPayload, options.ArtifactDigest = retiring, digestB
+		options.Replacement = &JournalReplacement{Transaction: "tx-install", Fingerprint: current.Fingerprint, Reason: JournalReplacementNewerRelease}
+		update, err := NewV2Transition(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAbsentHistoryRefused(t, update, options.Releases.Target, "rerun the installer, or run yard migrate of the installed release")
+	})
+}
+
+// assertAbsentHistoryRefused requires a read-only inspection whose blockers
+// include the absent-history refusal with the given retry.
+func assertAbsentHistoryRefused(t *testing.T, transition *V2Transition, target ReleaseID, retry string) {
+	t.Helper()
+	inspection, err := transition.Inspect(context.Background(), Goal{Target: target, Direction: DirectionActivateTarget})
+	if err != nil {
+		t.Fatalf("absent history is not a collected finding: %v", err)
+	}
+	for _, blocker := range inspection.Blockers {
+		if blocker.Resource == "migration-history" && blocker.Code == CodeRecoveryAmbiguous && strings.Contains(blocker.Retry, retry) {
+			return
+		}
+	}
+	t.Fatalf("absent history admitted or not actionable: %+v", inspection.Blockers)
 }
 
 func TestRetiredRegistryRefusesHistoryBelowTheFloor(t *testing.T) {
