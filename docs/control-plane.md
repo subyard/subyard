@@ -1488,6 +1488,11 @@ Publication-only staging first appeared in the v0.18.9 installer.
 [v0.18.9 bootstrap options](https://github.com/Subyard/Subyard/blob/v0.18.9/dev/bootstrap-runtime.sh#L17-L29)
 
 A candidate already in the live release store still has to meet retained-release compatibility.
+If the v0.31.0 updater refuses a staged retiring release because a dependency on
+`complete-registered-guest-disk-tmp-v3` is unknown, rerun the verified standalone installer
+from the target release with `bash subyard-install.sh --version TARGET_VERSION`. The retiring
+engine reads the installed history, verifies the staged publication against the bundle, and
+assesses the same forward update for confirmation.
 If a prior attempt left a published, incompatible candidate without a matching authorized
 transition, keep the active release and select a different verified forward release.
 The superseded runtime is never allowed to call mutating `_migrate` verbs against the candidate.

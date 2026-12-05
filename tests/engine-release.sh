@@ -1175,8 +1175,9 @@ pre_retirement_next="$TMP/pre-retirement-next"
     && jq -e '.checkpoint == "complete" and (.goal.target | startswith("1.1.0-test-"))' "$protected/journal.json" >/dev/null \
     || { cat "$TMP/bootstrap-stopped-update-retry.log" >&2; fail 'stopped-update replacement omitted readiness or previous'; }
 )
-# The retiring release rolls back to its declared full-registry predecessor,
-# which reads retired-prefix registries, and forward again without rewriting history.
+# The verified bootstrap activates an already published retiring release without
+# a candidate journal. With its declared predecessor it can roll back and up
+# again without rewriting history.
 (
   retry_environment "$TMP/retired-round-trip-home"
   export YARD_SHELL_RC="$HOME/.bashrc" YARD_LOGIN_RC="$HOME/.profile"
@@ -1195,10 +1196,24 @@ pre_retirement_next="$TMP/pre-retirement-next"
   history_files() {
     sha256sum "$SUBYARD_CONFIG_HOME"/release-transition/v2/{ledger,history-checkpoint}.json 2>/dev/null || true
   }
-  retiring_update
+  journal="$SUBYARD_CONFIG_HOME/release-transition/v2/journal.json"
+  source_journal="$(sha256sum "$journal")"
+  YARD_RELEASE_BASE_URL="file://$release" "$release/subyard-install.sh" --version 1.1.0-test --publish-only \
+    > "$TMP/retired-round-trip-stage.log" 2>&1 || fail 'could not stage the retiring release'
+  staged="$(sed -n 's/^staged release=\([^ ]*\) candidate=.*/\1/p' "$TMP/retired-round-trip-stage.log")"
+  [[ "$staged" == releases/1.1.0-test-* ]] && [ -d "$YARD_RUNTIME_ROOT/$staged" ] \
+    && [ "$(readlink "$YARD_RUNTIME_ROOT/current")" = "$predecessor" ] \
+    && [ "$(sha256sum "$journal")" = "$source_journal" ] \
+    || fail 'staging did not preserve the source links and journal'
+  staged_inode="$(stat -c '%d:%i' "$YARD_RUNTIME_ROOT/$staged")"
+  YARD_RELEASE_BASE_URL="file://$release" "$release/subyard-install.sh" --version 1.1.0-test --yes \
+    > "$TMP/retired-round-trip-bootstrap.log" 2>&1 \
+    || { cat "$TMP/retired-round-trip-bootstrap.log" >&2; fail 'bootstrap did not activate the staged retiring release'; }
   retiring="$(readlink "$YARD_RUNTIME_ROOT/current")"
-  [[ "$retiring" == releases/1.1.0-test-* ]] && [ "$(readlink "$YARD_RUNTIME_ROOT/previous")" = "$predecessor" ] \
-    || fail 'retiring release did not activate over its full-registry predecessor'
+  [ "$retiring" = "$staged" ] && [ "$(stat -c '%d:%i' "$YARD_RUNTIME_ROOT/$staged")" = "$staged_inode" ] \
+    && [ "$(readlink "$YARD_RUNTIME_ROOT/previous")" = "$predecessor" ] \
+    && jq -e --arg target "${staged#releases/}" '.checkpoint == "complete" and .goal.target == $target' "$journal" >/dev/null \
+    || fail 'bootstrap did not reuse the staged release and complete its transition'
   history_before="$(history_files)"
   verdict="$(history_verdict "$predecessor")"
   jq -e '.admitted and .kind == "equivalent" and .registry == "differs" and .declaredPredecessor and (.successor | not)' \

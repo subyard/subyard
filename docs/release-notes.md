@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Release updates
+
+- Subyard retires the 0.28-era migrations and blocks rollback to v0.31.0 and earlier.
+  When upgrading from v0.31.0, a staged candidate can make `yard update` refuse with an
+  unknown migration dependency. Run the verified standalone installer from the target release
+  to finish the update.
+  See [staged release recovery](control-plane.md#release-migrations).
+
 ### Yard provisioning
 
 - Core no longer installs the Docker Model plugin. The `subyard-dev` profile installs `pipx`, and the OpenClaw profile installs `python3-venv`. OpenClaw also installs `uidmap` and Docker rootless extras with `sandbox_tests`. Existing yards retain their installed packages.
