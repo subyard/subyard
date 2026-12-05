@@ -12,6 +12,19 @@ published_anchor() { published_role anchor; }
 # The release a below-anchor install steps through on its way to a newer candidate.
 published_hop() { published_role hop; }
 
+# Old releases can hit the Incus file server's idle shutdown during a file push.
+published_baseline_init() {
+  local output status=0
+  output="$(operator_yard init --yes 2>&1)" || status=$?
+  printf '%s\n' "$output"
+  if [ "$status" -ne 0 ] && [[ "$output" == *'error receiving version packet from server: server unexpectedly closed connection'* ]]; then
+    printf '  [warn] retrying published baseline init after the Incus file server disconnected\n' >&2
+    operator_yard init --yes
+    return
+  fi
+  return "$status"
+}
+
 operator_env() {
   local uid
   uid="$(operator_uid)"
