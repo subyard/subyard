@@ -35,7 +35,7 @@ def controller(name, duration, **placement):
 # runner tier the hosted job itself is the host and nothing nests.
 NESTED = {"p0-release-smoke", "p0:release", "p0:nested-teardown", "profile:amnezia",
           "profile:telemetry/local", "profile:telemetry/resources",
-          "profile:android/gradle", "profile:android/memory-lease", "profile:android/share", "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
+          "profile:android/gradle", "profile:android/memory-lease", "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
           "vm:staging-reliability", "periodic:disk-tmp-acceptance",
           YARD_MAINTENANCE}
 # The release catalog runs the full P0 matrix as one check; here its lanes run on separate runners.

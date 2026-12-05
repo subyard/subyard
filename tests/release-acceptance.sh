@@ -257,6 +257,7 @@ printf '%s:\\n  Candidate: 1.0-1\\n' "$3"
 ''')
             (tools / "python3").write_text('''#!/bin/bash
 [ -f "$READY" ] || exit 127
+if [ "$1" = -B ] && [ "$3" = hosted-tier ]; then printf 'vm\\n'; exit 0; fi
 [ "$1" = -B ] && [ "$3" = prepare ] && [ "$4" = --prepared ] || exit 97
 printf 'collector\\n' >> "$TRACE"
 exit "$COLLECTOR_EXIT"
@@ -3899,6 +3900,25 @@ class LiveRetry(unittest.TestCase):
 
 
 class HostedInventory(unittest.TestCase):
+    def test_runner_tier_hosted_check_leases_its_own_runner(self):
+        # The share lane needs a responsive emulator UI; a VM inside the hosted runner VM is too slow.
+        self.assertEqual(m.CI_HOSTED_RUNNER, {"profile:android/share"})
+        self.assertFalse(m.CI_HOSTED_RUNNER & m.CI_HOSTED_NESTED)
+        environment = {key: value for key, value in os.environ.items() if key != "SUBYARD_E2E_TIER"}
+        with patch.dict(os.environ, dict(environment, SUBYARD_CI_VM_TIER="1"), clear=True):
+            self.assertEqual(m.local_lease_tier("runner"), "vm")
+            os.environ["SUBYARD_E2E_TIER"] = "runner"
+            self.assertEqual(m.local_lease_tier("runner"), "runner")
+            self.assertEqual(m.local_lease_tier("vm"), "vm")
+        self.assertEqual(m.broker_slots({"SUBYARD_E2E_TIER": "runner"}), {1: "available"})
+        # The full release level still requires a VM for every physical check.
+        self.assertEqual(m.resolve_tier({"tier": "runner", "needs": ["kvm"]}, "full"), "vm")
+        for check, tier in (("profile:android/share", "runner"), ("profile:android/full", "vm")):
+            with patch.object(sys, "argv", ["release-acceptance.py", "hosted-tier", check]), \
+                 redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(m.main(), 0)
+            self.assertEqual(printed.getvalue(), tier + "\n")
+
     def test_hosted_inventory_uses_exact_commands_reviewed_for_controller_and_candidate(self):
         added = {
             "vm:integration-selection/default", "profile:user-dotfiles", "profile:user-skills",
@@ -3909,7 +3929,7 @@ class HostedInventory(unittest.TestCase):
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
         self.assertEqual(len(current), 43)
-        self.assertEqual(len(m.CI_HOSTED_NESTED), 11)
+        self.assertEqual(len(m.CI_HOSTED_NESTED), 10)
         self.assertTrue(added <= current)
 
         # The same controller can prepare or resume a frozen 25-job candidate.

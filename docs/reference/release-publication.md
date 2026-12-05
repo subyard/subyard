@@ -71,6 +71,11 @@ exceeds the reviewed limit, every requested hosted check falls back to a local r
 rest pending for a later `accept`. Collection prints `CI-HOSTED CHECK run=RUN job=JOB` or
 `CI-HOSTED-SKIP CHECK: REASON`.
 
+Hosted jobs lease a VM for every check except those in `CI_HOSTED_RUNNER`, currently
+`profile:android/share`: its job runs `periodic-e2e.sh acceptance` with `SUBYARD_E2E_TIER=runner`
+and leases the ubuntu-24.04 runner itself at the check's declared runner tier, as Periodic E2E
+does. At the full release level every physical check still requires a VM.
+
 The 10 checks in `CI_HOSTED_NESTED` boot a VM inside the leased VM, so they need an Intel runner:
 the hosted Periodic E2E `NESTED` and `SPLIT` checks, `vm:p0-full` included. They go in the `nested`
 input, which `prepare` sends only when the candidate's `release-vm.yml` blob is in
