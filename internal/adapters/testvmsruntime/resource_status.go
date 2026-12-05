@@ -26,6 +26,7 @@ type ResourceStatus struct {
 	Bases                []BaseResourceStatus   `json:"bases"`
 	RetryAfter           time.Time              `json:"base_retry_after,omitempty"`
 	LastBuildError       string                 `json:"last_build_error,omitempty"`
+	BaseRefreshDeferred  string                 `json:"upstream_refresh_deferred,omitempty"`
 	Errors               []string               `json:"errors,omitempty"`
 }
 
@@ -194,8 +195,10 @@ func (rt *Runtime) ResourceStatus(ctx context.Context, pool LeasePool) ResourceS
 	}
 	result.RetryAfter = registry.RetryAfter
 	switch registry.LastError {
-	case "", "base_build_failed", "capacity_memory", "capacity_disk", "upstream_lookup_failed":
+	case "", "base_build_failed", "capacity_memory", "capacity_disk", "upstream_lookup_failed", "cached_base_check_failed":
 		result.LastBuildError = registry.LastError
+	case upstreamRefreshDeferredPrefix + "disk", upstreamRefreshDeferredPrefix + "memory":
+		result.BaseRefreshDeferred = registry.LastError[len(upstreamRefreshDeferredPrefix):]
 	default:
 		result.LastBuildError = "base_build_failed"
 	}

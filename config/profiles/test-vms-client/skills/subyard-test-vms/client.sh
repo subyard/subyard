@@ -671,6 +671,7 @@ render_pool_status() {
     "Budgets: disk=\(if .budgets.disk_bytes == 0 then "unlimited" else (.budgets.disk_bytes | tostring) end) cache=\(.budgets.cache_bytes) bytes",
     (.bases[] | "Base: type=\(.type) image=\(.image // "debian-13") fingerprint=\(.fingerprint) age=\(.age_seconds)s current=\(.current) expired=\(.expired)"),
     (if .builder then "Builder: type=\(.builder.type) image=\(.builder.image // "debian-13") reserved_memory=\(.builder.reserved_memory_bytes) reserved_disk_peak=\(.builder.reserved_disk_peak_bytes) bytes; observed_peak=\(.builder.observed_peak)" else empty end),
+    (if .upstream_refresh_deferred then "Base refresh deferred (\(.upstream_refresh_deferred)), serving cached base" else empty end),
     (if .last_build_error then "Base failure: \(.last_build_error)" else empty end),
     (.errors[]? | "Telemetry gap: " + .)
   ' <<<"$response"

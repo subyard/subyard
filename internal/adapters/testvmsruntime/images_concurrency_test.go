@@ -34,6 +34,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	}()
 	project := cfg.Project + "-builder"
 	upstream, fingerprint := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	var storageTotal uint64 = 160 << 30
 	var mu sync.Mutex
 	var projectExists, vmExists, builderRunning bool
 	var recipeCompleted, stoppedAfterRecipe, restartedAfterRecipe, agentAfterRestart, cloudAfterRestart, toolsAfterRestart, sanitized bool
@@ -52,6 +53,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	images := map[string]incusImage{}
 	var deletedImages []string
 	refreshedFingerprint := strings.Repeat("d", 64)
+	retriedFingerprint := strings.Repeat("e", 64)
 	// Each request has its own fakeRunner call log; only the simulated Incus
 	// state is shared. No fixture lock serializes the blocked recipe execution.
 	handler := func(callCtx context.Context, _ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
@@ -89,7 +91,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 		}
 		switch command {
 		case "query /1.0/storage-pools/default/resources":
-			return []byte(`{"space":{"total":171798691840,"used":10737418240}}`), nil, nil
+			return fmt.Appendf(nil, `{"space":{"total":%d,"used":10737418240}}`, storageTotal), nil, nil
 		case "image list images: debian/13/cloud type=virtual-machine --format json":
 			return []byte(`[{"fingerprint":"` + upstream + `","architecture":"` + imageArchitecture() + `","type":"virtual-machine","aliases":[{"name":"debian/13/cloud"}]}]`), nil, nil
 		case "project list --format csv -c n":
@@ -179,10 +181,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				return nil, nil, errors.New("base published without post-upgrade boot validation")
 			}
 			publications++
-			published := fingerprint
-			if publications > 1 {
-				published = refreshedFingerprint
-			}
+			published := []string{fingerprint, refreshedFingerprint, retriedFingerprint}[publications-1]
 			images[published] = incusImage{Fingerprint: published, Architecture: imageArchitecture(), Type: "virtual-machine", Properties: properties()}
 		case strings.HasPrefix(command, "query /1.0/images/"):
 			selected := strings.TrimSuffix(strings.TrimPrefix(args[1], "/1.0/images/"), "?project=default")
@@ -636,6 +635,38 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 		mu.Unlock()
 		if gotBuilds != 7 || gotPublications != 2 || gotDeletions != 7 {
 			t.Fatalf("refresh totals: builds=%d publications=%d staging deletions=%d; want seven builds/deletions and two publications", gotBuilds, gotPublications, gotDeletions)
+		}
+	})
+	t.Run("later lease retries a deferred upstream refresh", func(t *testing.T) {
+		upstream = strings.Repeat("f", 64)
+		storageTotal = 40 << 30
+		rt := newRuntime()
+		rt.Now = func() time.Time { return now.Add(2 * time.Hour) }
+		prepareLease := func() LeaseGrant {
+			t.Helper()
+			grant, err := store.AcquireV3Slot(spec, "client", "SHA256:key", "yard", "Project", "run", "tests", "slot-001")
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant, err = rt.prepareEnvironment(ctx, store, grant, rt.slotRuntime(1, ""))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return grant
+		}
+		deferred := prepareLease()
+		status := rt.ResourceStatus(ctx, LeasePool{})
+		if deferred.BaseFingerprint != refreshedFingerprint || status.BaseRefreshDeferred != "disk" {
+			t.Fatalf("expected the cached base and disk deferral, got %q and %q", deferred.BaseFingerprint, status.BaseRefreshDeferred)
+		}
+		if err := store.AbortProvisioning(deferred); err != nil {
+			t.Fatal(err)
+		}
+		storageTotal = 160 << 30
+		retried := prepareLease()
+		status = rt.ResourceStatus(ctx, LeasePool{})
+		if retried.BaseFingerprint != retriedFingerprint || status.BaseRefreshDeferred != "" || status.LastBuildError != "" {
+			t.Fatalf("expected a fresh base and cleared diagnostics, got %q, deferred=%q error=%q", retried.BaseFingerprint, status.BaseRefreshDeferred, status.LastBuildError)
 		}
 	})
 }
