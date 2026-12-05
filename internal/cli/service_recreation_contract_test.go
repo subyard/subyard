@@ -259,6 +259,78 @@ func productionBroker(t *testing.T) (*CLI, *activationStageReconciler, *serviceR
 	return program, broker, calls, projections
 }
 
+func TestForwardUpdateConfirmationDisclosesBrokerRecreation(t *testing.T) {
+	fixture, root, environment, runtimeRoot := newUpdateReleaseFixture(t)
+	program, broker, calls, _ := productionBroker(t)
+	brokerRoot := program.options.RepositoryRoot
+	registry, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "release-transition.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(brokerRoot, "config", "release-transition.json"), registry, 0o600)
+	const target = "1.2.3-f16d05ec6b29"
+	request := releasetransition.ProcessRequest{
+		SchemaVersion: releasetransition.ProcessProtocolSchemaV1, Mode: releasetransition.ProcessInspect,
+		RuntimeRoot: runtimeRoot, ConfigHome: environmentValue(program.options.Environment, "SUBYARD_CONFIG_HOME"),
+		Target: target, Direction: releasetransition.DirectionActivateTarget,
+		ArtifactDigest: releasetransition.Fingerprint(strings.Repeat("a", 64)),
+	}
+	refuse := func(releasetransition.PlanToken, releasetransition.Authorization) bool { return false }
+	response, err := executeReleaseTransitionRequest(context.Background(), brokerRoot, request, refuse,
+		[]releasetransition.V2ActivationReconciler{broker}, releaseTransitionOwnerFixture{}, nil)
+	if err != nil || response.Inspection == nil {
+		t.Fatalf("inspect changed broker engine: %#v %v", response, err)
+	}
+	const recreate = "recreate service fixture-service in yard fixture-runtime"
+	if !slices.ContainsFunc(response.Inspection.Assessment.Consequences, func(line string) bool { return strings.HasPrefix(line, recreate) }) {
+		t.Fatalf("native inspection omitted recreation: %q", response.Inspection.Assessment.Consequences)
+	}
+	encoded, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	responsePath := filepath.Join(root, "forward-inspection.json")
+	testkit.WriteFile(t, responsePath, encoded, 0o600)
+	installer := filepath.Join(root, "scripts", "install-runtime-release.sh")
+	script, err := os.ReadFile(installer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inspect = `if [ "$mode" = inspect ]; then`
+	const replay = `if [ "$mode" = inspect ] && [ -n "$UPDATE_FORWARD_INSPECTION" ]; then
+      cat "$UPDATE_FORWARD_INSPECTION"
+      exit 0
+    fi
+    `
+	testkit.WriteFile(t, installer, []byte(strings.Replace(string(script), inspect, replay+inspect, 1)), 0o700)
+	var stdout, stderr bytes.Buffer
+	update := fixture.New(Options{RepositoryRoot: root, WorkingDir: root, Program: "yard",
+		Arguments:   []string{"update", "--version", "1.2.3", "--runtime-root", runtimeRoot},
+		Environment: append(environment, "UPDATE_FORWARD_INSPECTION="+responsePath),
+		Stdin:       strings.NewReader("n\n"), Stdout: &stdout, Stderr: &stderr})
+	update.promptInputTerminal = func() bool { return true }
+	if code := update.Run(context.Background()); code == 0 || !strings.Contains(stderr.String(), "operation declined") {
+		t.Fatalf("update did not reach confirmation: exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
+	}
+	_, prompt, _ := strings.Cut(stdout.String(), "This will:\n")
+	plan, _, _ := strings.Cut(prompt, "\nProceed?")
+	for _, expected := range []string{"publish immutable release " + target, "canonicalize activation runtime activation.test-vm-broker", "activate and verify release " + target, recreate} {
+		if strings.Count(plan, expected) != 1 {
+			t.Fatalf("expected %q once in confirmation, got:\n%s", expected, plan)
+		}
+	}
+	_, details, _ := strings.Cut(plan, "  - "+recreate)
+	line, _, _ := strings.Cut(details, "\n")
+	for _, removed := range []string{"VMs", "leases", "base images", "/srv volume", "SSH config", "service registration"} {
+		if !strings.Contains(line, removed) {
+			t.Errorf("recreation did not disclose %q in %q", removed, line)
+		}
+	}
+	if len(calls.calls) != 0 {
+		t.Fatalf("broker changed before consent: %v", calls.calls)
+	}
+}
+
 // brokerUpdate runs `yard update` through the engine with the broker owner.
 // With pending source work the engine first projects the broker's Desired
 // from the prepared settings, then verifies it against the native one.

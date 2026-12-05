@@ -61,9 +61,10 @@ type Config struct {
 }
 
 type Prepared struct {
-	Request      releasetransition.ProcessRequest `json:"-"`
-	Action       domain.ActionID
-	Changed      bool
+	Request releasetransition.ProcessRequest `json:"-"`
+	Action  domain.ActionID
+	Changed bool
+	// Consequences includes the candidate assessment, operation steps and release notices.
 	Consequences []string
 	// AgentCleanup reports accepted rollback limitations, without authorizing cleanup.
 	AgentCleanup        []releasetransition.RollbackBoundary `json:",omitempty"`
@@ -1029,6 +1030,8 @@ func (runtime *Runtime) prepareTransitionStep(
 		if canonicalPresent {
 			publication.Observed = "exact verified candidate already published"
 			publication.Decision = domain.StepSkip
+		} else {
+			prepared.Consequences = append([]string{publication.Consequence}, prepared.Consequences...)
 		}
 		for index := range prepared.Steps {
 			prepared.Steps[index].DependsOn = append(prepared.Steps[index].DependsOn, publication.ID)
@@ -1771,6 +1774,7 @@ func (runtime *Runtime) prepareInspectedCandidateTransitionWithRecovery(
 		if err == nil && !parsed.check {
 			prepared.nativePlan = inspection.Plan
 			prepared.Steps = releaseOperationSteps(request, inspection)
+			prepared.Consequences = append(prepared.Consequences, domain.OperationStepConsequences(prepared.Steps)...)
 			prepared.AgentCleanup = cleanup
 			prepared.AgentCleanupWarning = cleanupWarning
 			prepared.Consequences = append(prepared.Consequences, prepared.AgentCleanupConsequences()...)
@@ -1803,12 +1807,6 @@ func (runtime *Runtime) prepareInspectedCandidateTransitionWithRecovery(
 	consequences := slices.Clone(inspection.Assessment.Consequences)
 	if request.Direction == releasetransition.DirectionActivatePrevious {
 		consequences = append([]string{"reactivate the verified retained previous runtime"}, consequences...)
-	}
-	for _, decision := range inspection.Decisions {
-		if decision.Scope == releasetransition.YardAttributionScope {
-			continue
-		}
-		consequences = append(consequences, releaseDecisionConsequence(decision))
 	}
 	changed := inspection.Assessment.Changed
 	if inspection.Resume != nil {

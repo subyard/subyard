@@ -353,7 +353,9 @@ func (recreation *serviceRecreation) assess(ctx context.Context, yard string) (s
 
 func (recreation *serviceRecreation) consequence(plan serviceRecreationPlan) string {
 	record := plan.selection.record
-	return fmt.Sprintf("recreate service %s in yard %s for the new release: its open SSH sessions are interrupted; teardown deletes its instance, Incus project and /srv volume with their VMs, leases and base images; the shared bridge, storage pool, guard binding, power reconciler and yard settings are kept and the runtime gets a new UUID", record.Service, record.Yard)
+	return fmt.Sprintf("recreate service %s in yard %s for the new release. Open SSH sessions are interrupted when it stops. "+
+		"Teardown removes its instance, Incus project, /srv volume, VMs, leases, base images, SSH config and service registration. "+
+		"The replacement gets a new UUID and reuses the shared bridge, storage pool, guard binding, power reconciler and yard settings", record.Service, record.Yard)
 }
 
 // liveWorkItems reads the selected runtime's live work.
