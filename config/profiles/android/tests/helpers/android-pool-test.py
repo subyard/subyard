@@ -3078,6 +3078,25 @@ class FakePool:
         self.server.server_close()
 
 
+class ShareViewerFixture(unittest.TestCase):
+    """The share lane clicks a Settings row the device reports as clickable, never a fixed point."""
+
+    def test_clickable_entries_are_settings_list_rows(self):
+        viewer = load('tests/e2e/android-share-viewer')
+        dump = (
+            '<hierarchy><node package="com.android.settings" clickable="true" enabled="true" '
+            'resource-id="com.android.settings:id/search_action_bar" bounds="[0,200][1080,330]"/>'
+            '<node package="com.android.settings" clickable="true" enabled="false" bounds="[0,700][1080,900]"/>'
+            '<node package="com.android.settings" clickable="true" enabled="true" bounds="[900,700][1000,800]"/>'
+            '<node package="com.android.systemui" clickable="true" enabled="true" bounds="[0,900][1080,1100]"/>'
+            '<node package="com.android.settings" clickable="true" enabled="true" bounds="[0,900][1080,1100]">'
+            '<node package="com.android.settings" text="Network &amp; internet" bounds="[200,950][900,1000]"/></node>'
+            '<node package="com.android.settings" clickable="true" enabled="true" bounds="[0,2200][1080,2400]"/>'
+            '</hierarchy>')
+        self.assertEqual(viewer.clickable_entries(dump, 1080, 2400), [('Network & internet', 540, 1000)])
+        self.assertEqual(viewer.clickable_entries('<hierarchy/>', 1080, 2400), [])
+
+
 class Share(unittest.TestCase):
     def setUp(self):
         sockets = tempfile.TemporaryDirectory(prefix='android-share-', dir='/tmp')

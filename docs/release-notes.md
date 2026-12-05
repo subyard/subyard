@@ -4,21 +4,20 @@
 
 ### Yard provisioning
 
-- Core no longer installs the Docker Model plugin. The `subyard-dev` profile installs `pipx`, and the OpenClaw profile installs `python3-venv`. OpenClaw also installs `uidmap` and Docker rootless extras with `sandbox_tests`. Existing yards retain their installed packages.
+- Core installs Docker Engine with the Compose and Buildx plugins. The `subyard-dev` profile installs `pipx`, and the OpenClaw profile installs `python3-venv`. OpenClaw also installs `uidmap` and Docker rootless extras with `sandbox_tests`. Existing yards retain their installed packages.
 
-- Codex release downloads retry transient HTTP responses such as 618. Codex packages in
-  `/opt/subyard/codex/releases` stay after rollback to 0.34.0. Run `yard init` in each affected
-  yard to reconcile retained packages before restarting Codex sessions.
+- Codex release downloads retry HTTP 429 and every status from 500 to 999, including nonstandard
+  ones such as 618. Codex packages in `/opt/subyard/codex/releases` stay after rollback to
+  0.34.0. Run `yard init` in each affected yard to reconcile retained packages before restarting
+  Codex sessions.
 
-### Android emulators
+### Update and rollback
 
-- `android-broker share --lease-file PATH` prints `ssh` and `scrcpy` commands that show an agent's
-  leased screen on any computer that can already SSH to the owner; `unshare` or the end of the
-  lease stops it. Yards get the owner route `/etc/subyard/ssh.json` on `yard -Y NAME init`;
-  `OWNER_SSH_HOST` and `OWNER_SSH_PORT` override detection.
-- With `software` or `software-gles` graphics (the default), each emulator slot reserves 1 GiB
-  more memory: a phone or tablet slot goes from 3.5 to 4.5 GiB. Running emulators keep their
-  previous limit until their lease ends.
+- A rollback to this release accepts a newer release's registry by its sealed digest, so a newer
+  release that adds migration kinds this release does not know can roll back to it and return.
+- When a release repair leaves records of an installed integration that this release cannot read,
+  such as one a newer release installed, the pending init lists them in
+  `CODING_TOOL_INTEGRATIONS`, and `yard init` retires them after confirmation.
 
 ### Profile services
 
@@ -30,6 +29,49 @@
 - Yards see service recreations, their reason, result and their own interrupted or kept leases
   in `facts.py host-errors` (`services`). The snapshot schema is now 2; older guest helpers
   report it as unknown until the guest helper refresh.
+
+### Telemetry
+
+- Teardown and rollback recognize a telemetry unit that systemd is still starting, or whose
+  manager process has exited, and judge its privileges correctly.
+- When telemetry does not converge, the owner prints `telemetry: unconverged settings:` with
+  each setting name and its installed state, without paths or values.
+- Teardown resumes only the paused profile services that are still installed when a later step
+  fails or is interrupted; each owner resumes independently, so one refusal leaves no later
+  owner paused.
+- A managed Codex run with `--scope-mode require` that cannot register with telemetry prints
+  `Managed telemetry registration failed; native command was not started; reason=run_registration category=<refusal>`
+  and exits with status 2.
+
+### Remote controllers
+
+- `yard remote remove` closes the alias's idle multiplexed SSH connection together with the
+  alias. A teardown that stops on a remaining SSH session explains that
+  an idle connection of a `yard remote add` controller closes itself within 60 seconds.
+
+### Preview
+
+- A new `subyard-preview` run stops the same user's previous preview with SIGTERM and serves its
+  own directory at the same URL; a listener held by another process is still refused. A preview
+  that ends with SIGTERM (exit 143) was replaced by another run.
+
+### Agent bridge
+
+- Codex workers started with `--role` pick the newest available Sol (developer), Astra (reviewer)
+  or Luna (observer) from the app-server model catalog instead of a pinned version. When the
+  catalog returns an error or no match, Codex uses its configured default and state and results
+  carry `model_fallback` (`no_match` or `error`). `resume` keeps the thread's model. Explicit
+  `--model` still wins.
+
+### Android emulators
+
+- `android-broker share --lease-file PATH` prints `ssh` and `scrcpy` commands that show an agent's
+  leased screen on any computer that can already SSH to the owner; `unshare` or the end of the
+  lease stops it. Yards get the owner route `/etc/subyard/ssh.json` on `yard -Y NAME init`;
+  `OWNER_SSH_HOST` and `OWNER_SSH_PORT` override detection.
+- With `software` or `software-gles` graphics (the default), each emulator slot reserves 1 GiB
+  more memory: a phone or tablet slot goes from 3.5 to 4.5 GiB. Running emulators keep their
+  previous limit until their lease ends.
 
 ## 0.34.0
 
