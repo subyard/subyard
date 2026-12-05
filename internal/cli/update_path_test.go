@@ -152,7 +152,7 @@ esac
 
 // newUpdatePathWalkFixture serves target v1.3.0, whose sealed table routes the
 // installed v1.2.2 through the v1.2.3 hop of the update follow-up fixture.
-func newUpdatePathWalkFixture(t *testing.T, scenario, exit string) (*cliFixture, string, []string, string, string) {
+func newUpdatePathWalkFixture(t *testing.T, scenario, exit, table string) (*cliFixture, string, []string, string, string) {
 	t.Helper()
 	cliFixture, root, environment, runtimeRoot := newUpdateFollowupFixture(t)
 	name := "subyard-1.3.0-linux-" + runtime.GOARCH + ".tar.gz"
@@ -160,14 +160,15 @@ func newUpdatePathWalkFixture(t *testing.T, scenario, exit string) (*cliFixture,
 		writeCLIFile(t, filepath.Join(root, "release", name+suffix), "fixture", 0o600)
 	}
 	writeCLIFile(t, filepath.Join(root, "target-engine"), walkTargetEngine, 0o700)
-	writeCLIFile(t, filepath.Join(root, "config", "release-update-path.json"),
-		`{"schemaVersion":1,"minimumSourceVersion":"0.1.0","boundaries":[{"anchor":"1.2.3","hop":"1.2.3"}]}`, 0o600)
+	writeCLIFile(t, filepath.Join(root, "config", "release-update-path.json"), table, 0o600)
 	writeCLIFile(t, filepath.Join(root, "hop-launcher"), walkHopLauncher, 0o700)
 	writeCLIFile(t, filepath.Join(root, "scripts", "install-runtime-release.sh"), walkInstaller, 0o700)
 	log := filepath.Join(root, "walk.log")
 	environment = append(environment, "UPDATE_FOLLOWUP_SCENARIO="+scenario, "WALK_LOG="+log, "WALK_EXIT="+exit)
 	return cliFixture, root, environment, runtimeRoot, log
 }
+
+const oneHopTable = `{"schemaVersion":1,"minimumSourceVersion":"0.1.0","boundaries":[{"anchor":"1.2.3","hop":"1.2.3"}]}`
 
 func TestUpdateCommandWalksThroughTheHop(t *testing.T) {
 	for _, test := range []struct {
@@ -181,7 +182,7 @@ func TestUpdateCommandWalksThroughTheHop(t *testing.T) {
 		{name: "activation repair fails", scenario: "drift", exit: "0", code: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			cliFixture, root, environment, runtimeRoot, log := newUpdatePathWalkFixture(t, test.scenario, test.exit)
+			cliFixture, root, environment, runtimeRoot, log := newUpdatePathWalkFixture(t, test.scenario, test.exit, oneHopTable)
 			arguments := []string{"update", "--version", "1.3.0", "--runtime-root", runtimeRoot, "--yes"}
 			var stdout, stderr bytes.Buffer
 			program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, Arguments: arguments,
@@ -216,4 +217,58 @@ func TestUpdateCommandWalksThroughTheHop(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An interrupted first hop leaves its journal unfinished. Updating to the
+// target again resumes that exact journal, rather than replacing it, then
+// continues; a plain update resumes it and suggests running again.
+func TestUpdateCommandResumesAnInterruptedHop(t *testing.T) {
+	const twoHopTable = `{"schemaVersion":1,"minimumSourceVersion":"0.1.0","boundaries":[{"anchor":"1.2.3","hop":"1.2.3"},{"anchor":"1.2.4","hop":"1.2.4"}]}`
+	for _, plain := range []bool{false, true} {
+		cliFixture, root, environment, runtimeRoot, log := newUpdatePathWalkFixture(t, "interrupt", "0", twoHopTable)
+		run := func(arguments ...string) (int, string) {
+			var stdout, stderr bytes.Buffer
+			program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment,
+				Arguments:  append(append([]string{"update"}, arguments...), "--runtime-root", runtimeRoot, "--yes"),
+				WorkingDir: root, Stdin: strings.NewReader(""), Prompt: &testkit.Prompt{}, Stdout: &stdout, Stderr: &stderr})
+			return program.Run(context.Background()), stdout.String() + stderr.String()
+		}
+		code, output := run("--version", "1.3.0")
+		if code == 0 || !strings.Contains(output, "update path v1.2.2 -> v1.2.3 -> v1.2.4 -> v1.3.0, 3 steps is incomplete: v1.2.3 is not ready; next: yard update --version 1.3.0") {
+			t.Fatalf("interrupted hop: code=%d\n%s", code, output)
+		}
+		journalPath := filepath.Join(environmentValue(environment, "SUBYARD_CONFIG_HOME"), "release-transition", "v2", "journal.json")
+		journal, err := releasetransition.ParseJournal(mustReadCLIFile(t, journalPath))
+		if err != nil || journal.Checkpoint == releasetransition.JournalComplete || journal.Goal.Target != "1.2.3-f16d05ec6b29" {
+			t.Fatalf("interrupted hop left journal %+v, %v", journal, err)
+		}
+		if _, err := os.Stat(log); err == nil {
+			t.Fatal("interrupted hop continued")
+		}
+		if plain {
+			code, output = run()
+			if code != 0 || !strings.Contains(output, "Next: run yard update again to check for and install a newer release; an interrupted update path continues from here") {
+				t.Fatalf("plain resume: code=%d\n%s", code, output)
+			}
+		} else {
+			code, output = run("--version", "1.3.0")
+			want := fmt.Sprintf("-Y default update --version 1.3.0 --runtime-root %s --yes\n1.2.2,1.2.3,1.2.4,1.3.0\n", runtimeRoot)
+			if recorded, err := os.ReadFile(log); code != 0 || err != nil || string(recorded) != want {
+				t.Fatalf("resume to target: code=%d continuation=%q, %v; want %q\n%s", code, recorded, err, want, output)
+			}
+		}
+		resumed, err := releasetransition.ParseJournal(mustReadCLIFile(t, journalPath))
+		if err != nil || resumed.Transaction != journal.Transaction || resumed.Checkpoint != releasetransition.JournalComplete {
+			t.Fatalf("plain=%t did not complete the exact journal %s: %+v, %v\n%s", plain, journal.Transaction, resumed, err, output)
+		}
+	}
+}
+
+func mustReadCLIFile(t *testing.T, path string) []byte {
+	t.Helper()
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
 }

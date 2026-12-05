@@ -25,10 +25,12 @@ func (runtime *Runtime) activeVersion(ctx context.Context, root string) (string,
 	if err != nil || !current.present {
 		return "", false
 	}
-	candidate := publishedCandidate{
-		release: releasetransition.ReleaseID(strings.TrimPrefix(current.target, "releases/")),
-		root:    filepath.Join(root, current.target),
-	}
+	return runtime.releaseVersion(ctx, root, releasetransition.ReleaseID(strings.TrimPrefix(current.target, "releases/")))
+}
+
+// releaseVersion returns the verified version of a published release.
+func (runtime *Runtime) releaseVersion(ctx context.Context, root string, release releasetransition.ReleaseID) (string, bool) {
+	candidate := publishedCandidate{release: release, root: filepath.Join(root, "releases", string(release))}
 	verified, err := runtime.verifyPublishedCandidate(ctx, candidate, root, nil)
 	if err != nil {
 		return "", false
@@ -65,20 +67,18 @@ func (runtime *Runtime) updatePath(ctx context.Context, parsed options, target *
 	if len(hops) == 0 {
 		return nil, nil
 	}
-	path := append(append([]string{active}, hops...), target.version)
-	if parsed.offline {
-		if err := offlineUpdatePathRefusals(parsed.cache, path); err != nil {
-			return nil, err
-		}
-	}
-	return path, nil
+	return append(append([]string{active}, hops...), target.version), nil
 }
 
 // offlineUpdatePathRefusals reports every hop whose release assets are not
-// in the cache. The target's own assets were already read.
-func offlineUpdatePathRefusals(cache string, path []string) error {
+// in the cache. The target's own assets were already read, and a resumed hop
+// is already published.
+func offlineUpdatePathRefusals(cache string, path []string, resumed string) error {
 	var refusals []error
 	for _, version := range path[1 : len(path)-1] {
+		if version == resumed {
+			continue
+		}
 		name := fmt.Sprintf("subyard-%s-%s-%s.tar.gz", version, goruntime.GOOS, goruntime.GOARCH)
 		var missing []string
 		for _, suffix := range []string{"", ".sha256", ".manifest.json", ".provenance.json"} {
@@ -110,11 +110,26 @@ func updatePathEligible(walking, tagPinned, bootstrapDraft, completedAdmission b
 	return !walking && !tagPinned && !bootstrapDraft && !completedAdmission
 }
 
-// updatePathRedirect selects the first hop of path. A newer target that would
-// replace an unfinished journal redirects only when that journal targets the
-// first hop: the walk resumes it, rather than replacing it, then continues.
-func updatePathRedirect(path []string, replacing bool, unfinishedTarget string) bool {
-	return len(path) > 2 && (!replacing || path[1] == unfinishedTarget)
+// unfinishedHop names the versions of an unfinished journal that a newer
+// target would replace.
+type unfinishedHop struct{ source, target string }
+
+// updatePathSelection returns the path whose first hop this preparation
+// selects, or nil for the target's own decision. A newer target that would
+// replace an unfinished journal walks only when that journal is a hop of the
+// path: the walk resumes it, rather than replacing it, then continues. Its
+// target may be the first hop, or already active while it still reconciles.
+func updatePathSelection(path []string, replacing bool, unfinished unfinishedHop) []string {
+	switch {
+	case len(path) < 3:
+		return nil
+	case !replacing || path[1] == unfinished.target:
+		return path
+	case path[0] == unfinished.target && unfinished.source != "":
+		return append([]string{unfinished.source}, path...)
+	default:
+		return nil
+	}
 }
 
 // withVersion replaces any requested version with version.

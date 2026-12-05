@@ -758,9 +758,9 @@ func (runtime *Runtime) prepareTransitionStep(
 		}
 	}
 	var newerRelease *releasetransition.JournalReplacement
-	// unfinishedTarget is the version an unfinished journal that a newer
-	// release would replace still targets.
-	var unfinishedTarget string
+	// replaced is the unfinished journal a newer release would replace, by its source
+	// and target versions.
+	var replaced unfinishedHop
 	if err != nil {
 		if newerRelease = newerReleaseAfterInspectionError(parsed, configHome, err); newerRelease != nil {
 			err, protected = nil, nil
@@ -781,7 +781,8 @@ func (runtime *Runtime) prepareTransitionStep(
 			if unfinished {
 				newerRelease = newerReleaseReplacement(parsed, configHome)
 				if newerRelease != nil {
-					unfinishedTarget = protected.target.version
+					replaced.target = protected.target.version
+					replaced.source, _ = runtime.releaseVersion(ctx, parsed.root, protected.journal.Releases.From)
 				}
 			}
 			if newerRelease == nil {
@@ -929,7 +930,12 @@ func (runtime *Runtime) prepareTransitionStep(
 		if err != nil {
 			return Prepared{}, err
 		}
-		if updatePathRedirect(path, newerRelease != nil, unfinishedTarget) {
+		if path = updatePathSelection(path, newerRelease != nil, replaced); path != nil {
+			if parsed.offline {
+				if err := offlineUpdatePathRefusals(parsed.cache, path, replaced.target); err != nil {
+					return Prepared{}, err
+				}
+			}
 			// The first hop is an ordinary update; its own launcher continues.
 			if err := closeDraft(); err != nil {
 				return Prepared{}, err

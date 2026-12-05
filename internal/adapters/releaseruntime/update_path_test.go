@@ -175,7 +175,11 @@ func TestOfflineUpdatePathRefusesEveryMissingHop(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, filepath.Join(cache, "0.41.0", name), []byte("partial"), 0o600)
-	err = offlineUpdatePathRefusals(cache, path)
+	// A resumed hop is already published.
+	if err := offlineUpdatePathRefusals(cache, path, "0.40.1"); err == nil || strings.Contains(err.Error(), "v0.40.1;") || !strings.Contains(err.Error(), "needs release v0.41.0") {
+		t.Fatalf("resumed hop refusals = %v", err)
+	}
+	err = offlineUpdatePathRefusals(cache, path, "")
 	text := fmt.Sprint(err)
 	first, second := strings.Index(text, "needs release v0.40.1"), strings.Index(text, "needs release v0.41.0")
 	if first < 0 || second < first || strings.Contains(text, filepath.Join(cache, "0.41.0", name)+",") || !strings.Contains(text, name+".sha256") {
@@ -254,22 +258,27 @@ func TestUpdatePathExclusions(t *testing.T) {
 		}
 	}
 	path := []string{"0.29.0", "0.40.1", "0.45.0"}
+	fromHop := []string{"0.40.1", "0.44.0", "0.45.0"}
 	for _, test := range []struct {
-		name             string
-		path             []string
-		replacing        bool
-		unfinishedTarget string
-		want             bool
+		name       string
+		path       []string
+		replacing  bool
+		unfinished unfinishedHop
+		want       []string
 	}{
 		{name: "direct", path: nil},
-		{name: "fresh walk", path: path, want: true},
+		{name: "fresh walk", path: path, want: path},
 		// The walk resumes the hop its unfinished journal already targets.
-		{name: "unfinished first hop", path: path, replacing: true, unfinishedTarget: "0.40.1", want: true},
-		{name: "replacement of another journal", path: path, replacing: true, unfinishedTarget: "0.33.0"},
+		{name: "unfinished first hop", path: path, replacing: true, unfinished: unfinishedHop{"0.29.0", "0.40.1"}, want: path},
+		// A reconciling hop is already active: resume it, then walk on.
+		{name: "unfinished active hop", path: fromHop, replacing: true, unfinished: unfinishedHop{"0.29.0", "0.40.1"},
+			want: []string{"0.29.0", "0.40.1", "0.44.0", "0.45.0"}},
+		{name: "unfinished active hop without a source", path: fromHop, replacing: true, unfinished: unfinishedHop{target: "0.40.1"}},
+		{name: "replacement of another journal", path: path, replacing: true, unfinished: unfinishedHop{"0.20.0", "0.33.0"}},
 		{name: "replacement without a readable owner", path: path, replacing: true},
 	} {
-		if got := updatePathRedirect(test.path, test.replacing, test.unfinishedTarget); got != test.want {
-			t.Errorf("%s: redirect=%t", test.name, got)
+		if got := updatePathSelection(test.path, test.replacing, test.unfinished); !slices.Equal(got, test.want) {
+			t.Errorf("%s: selected %q, want %q", test.name, got, test.want)
 		}
 	}
 }

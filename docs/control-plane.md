@@ -1747,7 +1747,9 @@ and reports all missing ones before any change; an invalid sealed table refuses 
 
 The walk keeps no state. A hop that is not ready ends the command with a failure and
 `next: yard update --version T`. Every hop is a resumable transition: rerunning the update to T
-while the hop's journal is unfinished resumes that hop rather than replacing it, then continues.
+while the hop's journal is unfinished resumes that exact journal rather than replacing it, also
+when the hop is already active and still reconciling, then continues; offline, the resumed hop
+needs no cached assets, and a replacement of another journal gets the target's own decision.
 A plain `yard update` resumes only the unfinished hop and then suggests another `yard update`,
 which selects the latest release. Rollback reverses one hop; the continuing update's plan states
 which earlier release is no longer a rollback target. A pinned release tag, a bootstrap draft,

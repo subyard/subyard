@@ -47,7 +47,7 @@ func runUpdateFollowupOwnerProcess() {
 		allLocal = journal.Checkpoint == releasetransition.JournalComplete || journal.Releases.From == journal.Releases.Target
 	}
 	names := []string{"default"}
-	if allLocal && os.Getenv("UPDATE_FOLLOWUP_SCENARIO") != "single" {
+	if scenario := os.Getenv("UPDATE_FOLLOWUP_SCENARIO"); allLocal && scenario != "single" && scenario != "interrupt" {
 		names = append(names, "secondary")
 	}
 	var actors []releasetransition.V2ActivationReconciler
@@ -96,6 +96,13 @@ func (yard *updateFollowupYard) Observe(context.Context, releasetransition.Relea
 		Consequences: []string{"yard " + yard.name + ": reconcile materialized configuration"}}, nil
 }
 func (yard *updateFollowupYard) Reconcile(context.Context, releasetransition.ReleaseLinks) error {
+	// The interrupt scenario fails its first reconciliation, leaving the journal unfinished.
+	if marker := filepath.Join(yard.home, "interrupted"); os.Getenv("UPDATE_FOLLOWUP_SCENARIO") == "interrupt" {
+		if _, err := os.Stat(marker); errors.Is(err, os.ErrNotExist) {
+			_ = os.WriteFile(marker, nil, 0o600) //nolint:forbidigo // fake without testing.TB
+			return errors.New("interrupted reconciliation")
+		}
+	}
 	return os.WriteFile(filepath.Join(yard.home, "converged-"+yard.name), []byte("ready"), 0o600) //nolint:forbidigo // fake without testing.TB
 }
 
