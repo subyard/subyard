@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialmeta"
@@ -125,6 +126,7 @@ type CLI struct {
 	operatorTerminal             func() bool
 	openTerminal                 func() (*os.File, error)
 	effectiveUID                 func() int
+	detachedRoot                 func(context.Context) bool // can a command without a terminal run as root
 	retainedAdapterCompatibility bool
 	updateProgress               io.Writer
 	releaseTransitionChild       bool
@@ -469,6 +471,7 @@ func New(options Options) (*CLI, error) {
 		return os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	}
 	cli.effectiveUID = os.Geteuid
+	cli.detachedRoot = cli.rootWithoutTerminal
 	return cli, nil
 }
 
@@ -3586,6 +3589,19 @@ func (cli *CLI) sudoAvailableWithoutPrompt(ctx context.Context) bool {
 	command.Stdin = nil
 	command.Stdout = io.Discard
 	command.Stderr = io.Discard
+	return command.Run() == nil
+}
+
+// rootWithoutTerminal probes sudo as a handler in its own session uses it:
+// without a controlling terminal, so a terminal-bound credential does not count.
+func (cli *CLI) rootWithoutTerminal(ctx context.Context) bool {
+	if cli.effectiveUID() == 0 {
+		return true
+	}
+	command := exec.CommandContext(ctx, "sudo", "-n", "true")
+	command.Env = environmentList(cli.env, nil)
+	command.Stdin, command.Stdout, command.Stderr = nil, io.Discard, io.Discard
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	return command.Run() == nil
 }
 

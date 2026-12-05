@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,6 +32,51 @@ type profileRuntimeActivationReconciler struct {
 	recovery map[string]ports.RuntimeObservation
 	// releases are those of the latest observation, for the deferral decision.
 	releases releasetransition.ReleasePair
+	// rootCommands are the host commands the latest observation's stale yards
+	// apply through sudo, for the activation preflight.
+	rootCommands map[string]string
+}
+
+// profileRootCommandRefusal is a stale apply that would run a host command
+// through sudo where sudo cannot run without a terminal.
+type profileRootCommandRefusal struct {
+	yard, owner, command string
+}
+
+func (refusal profileRootCommandRefusal) fix() string {
+	return "sudo " + refusal.command
+}
+
+func (refusal profileRootCommandRefusal) Error() string {
+	return fmt.Sprintf("yard %s: %s activation needs root to run %s; sudo cannot run it without a terminal", refusal.yard, refusal.owner, refusal.command)
+}
+
+func (refusal profileRootCommandRefusal) ActivationDiagnostic() (string, string) {
+	return refusal.Error(), "run " + refusal.fix() + " in a terminal, then rerun yard update"
+}
+
+// refuseRootCommands refuses each yard whose stale apply needs root that a
+// handler without a terminal cannot obtain. It probes sudo only when needed.
+func (reconciler *profileRuntimeActivationReconciler) refuseRootCommands(ctx context.Context, commands map[string]string) error {
+	if len(commands) == 0 || reconciler.cli.detachedRoot == nil || reconciler.cli.detachedRoot(ctx) {
+		return nil
+	}
+	owner := "profile " + reconciler.id + " runtime"
+	if coreInstalledRuntimeID(reconciler.id) {
+		owner = reconciler.id
+	}
+	yards := slices.Sorted(maps.Keys(commands))
+	findings := make([]error, 0, len(yards))
+	for _, yard := range yards {
+		findings = append(findings, reconciler.failure(yard, "apply", profileRootCommandRefusal{yard, owner, commands[yard]}))
+	}
+	return domain.CollectRefusals(findings...)
+}
+
+// PreflightActivation refuses, after consent and before any change, stale
+// yards whose apply needs root that sudo cannot grant without a terminal.
+func (reconciler *profileRuntimeActivationReconciler) PreflightActivation(ctx context.Context) error {
+	return reconciler.refuseRootCommands(ctx, reconciler.rootCommands)
 }
 
 func (reconciler *profileRuntimeActivationReconciler) observeTarget(ctx context.Context, operation *CLI, target configTarget) (ports.RuntimeObservation, error) {
@@ -165,6 +211,7 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 	ctx context.Context, releases releasetransition.ReleasePair, _ releasetransition.ReleaseLinks,
 ) (releasetransition.V2ActivationObservation, error) {
 	reconciler.releases = releases
+	reconciler.rootCommands = nil
 	desiredDigest, err := reconciler.desired(releases)
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, err
@@ -245,6 +292,12 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 		converged = converged && state.State != "stale"
 		if state.State == "stale" {
 			yards = append(yards, releasetransition.V2YardAttribution{Yard: target.Name, Kind: releasetransition.YardFindingDrift})
+		}
+		if state.State == "stale" && state.RootCommand != "" {
+			if reconciler.rootCommands == nil {
+				reconciler.rootCommands = map[string]string{}
+			}
+			reconciler.rootCommands[target.Name] = state.RootCommand
 		}
 		if state.State == "stale" && state.Consequence != "" {
 			if _, seen := disclosed[state.Consequence]; !seen {
@@ -390,6 +443,11 @@ func (reconciler *profileRuntimeActivationReconciler) reconcileTarget(ctx contex
 		}
 		if pending != nil {
 			continue
+		}
+		if state.RootCommand != "" {
+			if err := reconciler.refuseRootCommands(ctx, map[string]string{target.Name: state.RootCommand}); err != nil {
+				return err
+			}
 		}
 		// A record that no longer matches describes an earlier state; this apply
 		// replaces it with its own result.

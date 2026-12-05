@@ -3048,6 +3048,11 @@ A `stale` observation may add one `consequence`: a short sentence of at most 200
 plain-text alphabet, such as a service restart that apply performs. Update, migrate and `yard init`
 plans disclose it before their single confirmation; release plans name the yards once per distinct
 consequence. The text must not depend on live session state, because the plan binds it.
+A `stale` observation may also name one `root_command`: at most eight plain words separated by
+single spaces, the host command its apply runs through sudo. Release activation probes sudo
+without a terminal only then. When it cannot run, the activation preflight refuses the yard after
+consent and before any change, naming `sudo ROOT_COMMAND` as the fix, and apply refuses again
+before it runs the hook.
 Core bounds execution and output, checks the assessment before apply, and verifies the resulting
 state separately. Hook paths retain the updater's pinned directory descriptor; symbolic links
 below that anchor are rejected. Missing/stopped yards are absent/deferred without starting them.

@@ -398,6 +398,11 @@ func TestObserveProfileRuntimeValidatesBoundedStrictJSON(t *testing.T) {
 		{name: "trailing space consequence", output: `{"state":"stale","actual":"` + testRuntimeOldDigest + `","desired":"` + testRuntimeNewDigest + `","consequence":"service restarts "}`},
 		{name: "long consequence", output: `{"state":"stale","actual":"` + testRuntimeOldDigest + `","desired":"` + testRuntimeNewDigest + `","consequence":"` + strings.Repeat("a", profileRuntimeConsequenceBytes+1) + `"}`},
 		{name: "list consequence", output: `{"state":"stale","actual":"` + testRuntimeOldDigest + `","desired":"` + testRuntimeNewDigest + `","consequence":["service restarts"]}`},
+		{name: "current root command", output: `{"state":"current","actual":"` + testRuntimeNewDigest + `","desired":"` + testRuntimeNewDigest + `","root_command":"loginctl enable-linger dev"}`},
+		{name: "shell root command", output: `{"state":"stale","actual":"` + testRuntimeOldDigest + `","desired":"` + testRuntimeNewDigest + `","root_command":"loginctl enable-linger $(id -un)"}`},
+		{name: "double space root command", output: `{"state":"stale","actual":"` + testRuntimeOldDigest + `","desired":"` + testRuntimeNewDigest + `","root_command":"loginctl  enable-linger dev"}`},
+		{name: "option root command", output: `{"state":"stale","actual":"` + testRuntimeOldDigest + `","desired":"` + testRuntimeNewDigest + `","root_command":"-u root sh"}`},
+		{name: "long root command", output: `{"state":"stale","actual":"` + testRuntimeOldDigest + `","desired":"` + testRuntimeNewDigest + `","root_command":"a b c d e f g h i"}`},
 		{name: "private diagnostic value", output: `{"state":"stale","desired":"` + testRuntimeNewDigest + `","diagnostics":[{"parameter":"sample.state","installed":"private-value","desired":"ready"}]}`},
 		{name: "duplicate diagnostic", output: `{"state":"stale","desired":"` + testRuntimeNewDigest + `","diagnostics":[{"parameter":"sample.state","installed":"unknown","desired":"ready"},{"parameter":"sample.state","installed":"unknown","desired":"ready"}]}`},
 		{name: "current diagnostic", output: `{"state":"current","actual":"` + testRuntimeNewDigest + `","desired":"` + testRuntimeNewDigest + `","diagnostics":[{"parameter":"sample.state","installed":"unknown","desired":"ready"}]}`},
@@ -415,6 +420,14 @@ func TestObserveProfileRuntimeAcceptsStaleConsequence(t *testing.T) {
 	consequence := "service restarts to apply its new unit; clients reconnect"
 	observation, err := decodeProfileRuntimeObservation([]byte(`{"state":"stale","actual":"` + testRuntimeOldDigest + `","desired":"` + testRuntimeNewDigest + `","consequence":"` + consequence + `"}`))
 	if err != nil || observation.Consequence != consequence {
+		t.Fatalf("observation = %#v, err = %v", observation, err)
+	}
+}
+
+func TestObserveProfileRuntimeAcceptsStaleRootCommand(t *testing.T) {
+	command := "systemctl start user@1000.service"
+	observation, err := decodeProfileRuntimeObservation([]byte(`{"state":"stale","actual":"` + testRuntimeOldDigest + `","desired":"` + testRuntimeNewDigest + `","root_command":"` + command + `"}`))
+	if err != nil || observation.RootCommand != command {
 		t.Fatalf("observation = %#v, err = %v", observation, err)
 	}
 }

@@ -132,6 +132,11 @@ const profileRuntimeConsequenceBytes = 200
 
 var profileRuntimeConsequence = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ,;:._()'/-]*$`)
 
+// A runtime hook may name one short host command its stale apply runs through sudo.
+const profileRuntimeRootCommandWords = 8
+
+var profileRuntimeRootCommandWord = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@%+=:,._/-]{0,127}$`)
+
 func (runtime Runtime) profileObservationFailure(owner, reason string, cause error) error {
 	if reason == "" {
 		reason = "unclassified"
@@ -642,6 +647,11 @@ func decodeProfileRuntimeObservation(payload []byte) (ports.RuntimeObservation, 
 		len(observation.Consequence) > profileRuntimeConsequenceBytes || !profileRuntimeConsequence.MatchString(observation.Consequence) ||
 		strings.HasSuffix(observation.Consequence, " ")) {
 		return ports.RuntimeObservation{}, errors.New("runtime observation has an invalid consequence")
+	}
+	if words := strings.Split(observation.RootCommand, " "); observation.RootCommand != "" && (observation.State != ports.RuntimeStateStale ||
+		len(words) > profileRuntimeRootCommandWords ||
+		slices.ContainsFunc(words, func(word string) bool { return !profileRuntimeRootCommandWord.MatchString(word) })) {
+		return ports.RuntimeObservation{}, errors.New("runtime observation has an invalid root command")
 	}
 	if observation.Diagnostics != nil && (len(*observation.Diagnostics) > 128 || observation.State != ports.RuntimeStateStale) {
 		return ports.RuntimeObservation{}, errors.New("runtime observation has invalid diagnostics")
