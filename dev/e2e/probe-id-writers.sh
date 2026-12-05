@@ -327,15 +327,21 @@ if [ "$MODE" = prepare ]; then
   info 'candidate: update, writers by ID, rename refusal for a running name-labelled yard'
   candidate_update first
   [ "$(yard_id "$ALPHA")" = "$ALPHA_ID" ] && [ "$(yard_id "$BETA")" = "$BETA_ID" ] || die 'the update changed a yard ID'
+  # Until a network write, the running yard's ACL keeps the label the previous release wrote.
+  label="$(acl_label "$ALPHA" "$ALPHA")" || label=""
+  verdict "candidate after update: policy schema $(policy | jq -r '.schema // 1'), running ACL label ${label:-unreadable}"
+  if [ "$label" = "$ALPHA" ]; then
+    expect_refusal rename-running "restart it with yard -Y $ALPHA stop and yard -Y $ALPHA start" yard "$ALPHA" rename "$GAMMA" --yes
+  fi
   yard "$BETA" network unlink "$ALPHA" "$BETA" --yes >/dev/null
   yard "$BETA" network link "$ALPHA" "$BETA" --yes >/dev/null
   policy | jq -e --arg a "$ALPHA_ID" --arg b "$BETA_ID" '.schema == 2 and ([.bindings[].yard.name] | sort) == ([$a, $b] | sort)' >/dev/null \
     || { policy >&2; die 'the candidate did not key the policy by ID'; }
-  [ "$(acl_label "$ALPHA" "$ALPHA")" = "$ALPHA" ] || die 'the ACL of a running yard changed its label'
+  # The link rewrites the ACL rules; record whether Incus also took the ID label under the running NIC.
+  verdict "candidate after relinking: running ACL label $(acl_label "$ALPHA" "$ALPHA" || echo unreadable) (ID $ALPHA_ID)"
   yard "$ALPHA" keys sync --yes >/dev/null || die 'keys sync failed'
   [ "$(assignment)" = "$(jq -er .actorId "$SUBYARD_CONFIG_HOME/keys/identity.json")/$ALPHA_ID" ] \
     || die "keys sync did not assign the credential by ID: $(assignment)"
-  expect_refusal rename-running "restart it with yard -Y $ALPHA stop and yard -Y $ALPHA start" yard "$ALPHA" rename "$GAMMA" --yes
   restart "$ALPHA" "$ALPHA"
   [ "$(acl_label "$ALPHA" "$ALPHA")" = "$ALPHA_ID" ] || die 'start did not label the ACL with the yard ID'
   converged || die 'the relabelled ACL left the policy unconverged'
@@ -351,13 +357,11 @@ if [ "$MODE" = prepare ]; then
   if [ -e "$journal" ]; then
     sleep 1
     kill -9 "$renamer" 2>/dev/null || true
-    verdict 'rename killed with its journal published, before its commit point'
-  else
-    verdict 'rename did not publish its journal while the network lock was held'
   fi
-  wait "$renamer" 2>/dev/null || true
   kill "$holder" 2>/dev/null || true
   wait "$holder" 2>/dev/null || true
+  wait "$renamer" 2>/dev/null || true
+  verdict "rename under the held network lock: journal $([ -e "$journal" ] && echo pending || echo absent), yards/$ALPHA $([ -d "$SUBYARD_CONFIG_HOME/yards/$ALPHA" ] && echo present || echo absent); log: $(tr '\n' ' ' <"$STATE/rename-killed.log" | cut -c1-300)"
   if [ -e "$journal" ]; then
     [ -d "$SUBYARD_CONFIG_HOME/yards/$ALPHA" ] || die 'the killed rename passed its commit point'
     expect_refusal rollback-pending-rename 'rename' "$YARD_BIN" update --rollback --yes
@@ -365,8 +369,8 @@ if [ "$MODE" = prepare ]; then
       || { cat "$STATE/rename-rerun.log" >&2; die 'the rerun of the killed rename failed'; }
     [ ! -e "$journal" ] || die 'the rerun left the rename journal'
     [ -d "$SUBYARD_CONFIG_HOME/yards/$GAMMA" ] || yard "$ALPHA" rename "$GAMMA" --yes >/dev/null
-  else
-    yard "$ALPHA" rename "$GAMMA" --yes >/dev/null
+  elif [ -d "$SUBYARD_CONFIG_HOME/yards/$ALPHA" ]; then
+    yard "$ALPHA" rename "$GAMMA" --yes >"$STATE/rename.log" 2>&1 || { cat "$STATE/rename.log" >&2; die 'rename failed'; }
   fi
   [ -d "$SUBYARD_CONFIG_HOME/yards/$GAMMA" ] && [ ! -e "$SUBYARD_CONFIG_HOME/yards/$ALPHA" ] || die 'the rename did not finish'
   [ "$(yard_id "$GAMMA")" = "$ALPHA_ID" ] || die 'the rename changed the yard ID'

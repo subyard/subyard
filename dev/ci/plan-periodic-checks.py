@@ -177,8 +177,8 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
     include += [{"id": check_id, "manual": True, "tier": "vm", "needs": ["reboot"],
                  "command": ["timeout", "--signal=TERM", "--kill-after=600s", "150m",
                              "bash", "dev/e2e/probe-id-writers.sh", "--base", base, *SLOT]}
-                for check_id, base in (("probe:r2/r3-writers", "710fd5d637c8d242490daeeb53cb688b2dfaec75"),
-                                       ("probe:r2/r3-writers/negative", "92dbfbe4440590c3e2fb1f01de0ffa5afd77a893"))]
+                for check_id, base in (("probe:r2/r3-writers", "04af42fc87d2f7804a98590af429c4dcb1e1357a"),
+                                       ("probe:r2/r3-writers/negative", "da5fcc74d50a8ad8986cdc0af729f931f0880aa0"))]
     include.extend(check.copy() for check in PERIODIC_ONLY)
     missing = sorted(SPLIT - set(declared))
     if missing:
