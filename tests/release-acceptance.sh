@@ -222,7 +222,7 @@ class TestAcceptance(unittest.TestCase):
             # Replace only the opaque VM boundary; execute the real dispatch and
             # package helper with unavailable tools until the mocked install.
             script, count = re.subn(r"(?ms)^check_probes\(\) \{.*?^\}",
-                'check_probes() { printf "probes\\\\n" >> "$TRACE"; }', script, count=1)
+                'check_probes() { printf "probes %s\\\\n" "${SUBYARD_E2E_TIER:-vm}" >> "$TRACE"; }', script, count=1)
             self.assertEqual(count, 1)
             runner = directory / "runner.sh"
             runner.write_text(script)
@@ -257,26 +257,28 @@ printf '%s:\\n  Candidate: 1.0-1\\n' "$3"
 ''')
             (tools / "python3").write_text('''#!/bin/bash
 [ -f "$READY" ] || exit 127
-if [ "$1" = -B ] && [ "$3" = hosted-tier ]; then printf 'vm\\n'; exit 0; fi
+if [ "$1" = -B ] && [ "$3" = hosted-tier ]; then printf '%s\\n' "$HOSTED_TIER"; exit 0; fi
 [ "$1" = -B ] && [ "$3" = prepare ] && [ "$4" = --prepared ] || exit 97
 printf 'collector\\n' >> "$TRACE"
 exit "$COLLECTOR_EXIT"
 ''')
             for tool in tools.iterdir():
                 tool.chmod(0o700)
-            for update, install, collector, expected, trace in (
-                (0, 0, 0, 0, ["update", "install", "collector", "probes"]),
-                (23, 0, 0, 23, ["update"]),
-                (0, 24, 0, 24, ["update", "install"]),
-                (0, 0, 25, 25, ["update", "install", "collector"]),
+            # A CI_HOSTED_RUNNER check runs its probes on this runner at the runner tier.
+            for update, install, collector, expected, trace, hosted in (
+                (0, 0, 0, 0, ["update", "install", "collector", "probes vm"], "vm"),
+                (0, 0, 0, 0, ["update", "install", "collector", "probes runner"], "runner"),
+                (23, 0, 0, 23, ["update"], "vm"),
+                (0, 24, 0, 24, ["update", "install"], "vm"),
+                (0, 0, 25, 25, ["update", "install", "collector"], "vm"),
             ):
-                with self.subTest(update=update, install=install, collector=collector):
+                with self.subTest(update=update, install=install, collector=collector, hosted=hosted):
                     ready, log = directory / "ready", directory / "trace"
                     ready.unlink(missing_ok=True)
                     log.unlink(missing_ok=True)
                     env = dict(os.environ, PATH=str(tools) + ":" + os.environ["PATH"],
                         GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted", READY=str(ready), TRACE=str(log),
-                        RUNNER_TEMP=str(directory), UPDATE_EXIT=str(update), INSTALL_EXIT=str(install), COLLECTOR_EXIT=str(collector),
+                        RUNNER_TEMP=str(directory), HOSTED_TIER=hosted, UPDATE_EXIT=str(update), INSTALL_EXIT=str(install), COLLECTOR_EXIT=str(collector),
                         SUBYARD_CI_APT_SOURCES=str(directory / "sources"),
                         SUBYARD_CI_APT_CONF=str(directory / "apt.conf.d"))
                     result = subprocess.run(["bash", str(runner), "acceptance", "fixture", "prepared", "output", "test"],
@@ -3910,7 +3912,8 @@ class HostedInventory(unittest.TestCase):
             os.environ["SUBYARD_E2E_TIER"] = "runner"
             self.assertEqual(m.local_lease_tier("runner"), "runner")
             self.assertEqual(m.local_lease_tier("vm"), "vm")
-        self.assertEqual(m.broker_slots({"SUBYARD_E2E_TIER": "runner"}), {1: "available"})
+            # Child environments never carry the hosted tier; the collector's own environment does.
+            self.assertEqual(m.broker_slots(m.clean_environment()), {1: "available"})
         # The full release level requires a VM for every physical check except CI_HOSTED_RUNNER.
         runner = {"tier": "runner", "needs": ["kvm"]}
         self.assertEqual(m.resolve_tier(runner, "full"), "vm")
@@ -3926,6 +3929,41 @@ class HostedInventory(unittest.TestCase):
                  redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(m.main(), 0)
             self.assertEqual(printed.getvalue(), tier + "\n")
+
+    def test_runner_tier_hosted_run_needs_no_broker(self):
+        # The hosted share job has no test-VM service: a broker status call fails there.
+        name = "profile:android/share"
+        self.enterContext(patch.object(m, "completed_attempt", return_value={"id": "a" * 32, "sha256": "b" * 64}))
+        check_output = m.subprocess.check_output
+        status_calls = []
+        def broker_unavailable(command, **kwargs):
+            if "--status" in command:
+                status_calls.append(command)
+                raise subprocess.CalledProcessError(1, command)
+            return check_output(command, **kwargs)
+        started = []
+        def execute(check, command, root, output, env, slot=None):
+            started.append((check, slot, env.get("SUBYARD_E2E_TIER")))
+            grant = m.grant_environments([("runner", 1, "b" * 64, "ubuntu-24.04", "amd64")])
+            return {"status": "passed", "exit_code": 0, "environments": grant}
+        declaration = {"tier": "runner", "needs": ["kvm"]}
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            receipt = {"version": "test", "profiles": {}, "source_fingerprint": "a" * 64,
+                       "candidate_bundle_sha256": "b" * 64, "external_obligations": {},
+                       "release_level": {"level": "full"}, "checks": {name: {"status": "pending"}}}
+            environment = {key: value for key, value in os.environ.items() if key not in ("SUBYARD_E2E_TIER", "SUBYARD_CI_VM_TIER")}
+            # A regression waits for broker capacity; a zero wait fails at once instead of hanging.
+            with patch.dict(os.environ, dict(environment, SUBYARD_E2E_TIER="runner", SUBYARD_E2E_CAPACITY_WAIT="0s"), clear=True), \
+                 patch.object(m, "load_bound", return_value=(output / "source", receipt)), \
+                 patch.object(m, "commands", return_value={name: ["true"]}), \
+                 patch.object(m, "receipt_tiers", return_value={name: m.resolve_tier(declaration, "full", name)}), \
+                 patch.object(m, "source_fingerprint", return_value="a" * 64), \
+                 patch.object(m.subprocess, "check_output", side_effect=broker_unavailable), \
+                 patch.object(m, "execute", side_effect=execute):
+                self.assertEqual(m.run_checks(output, [1], [name], False), 0)
+        self.assertEqual(status_calls, [])
+        self.assertEqual(started, [(name, 1, "runner")])
 
     def test_hosted_inventory_uses_exact_commands_reviewed_for_controller_and_candidate(self):
         added = {

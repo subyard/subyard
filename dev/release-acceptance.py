@@ -345,9 +345,15 @@ def resolve_tier(entry, level="ordinary", name=None):
     return "vm" if level == "full" and not (tier == "runner" and name in CI_HOSTED_RUNNER) else tier
 
 
+def hosted_runner():
+    # A hosted job for a CI_HOSTED_RUNNER check sets SUBYARD_E2E_TIER=runner and leases its own
+    # runner. It is read from the collector's own environment: clean_environment() strips it from
+    # every child command, which receives the tier of its own check instead.
+    return os.environ.get("SUBYARD_E2E_TIER") == "runner"
+
+
 def local_lease_tier(tier):
-    # A hosted job for a CI_HOSTED_RUNNER check sets SUBYARD_E2E_TIER=runner and leases its own runner.
-    if tier == "runner" and os.environ.get("SUBYARD_E2E_TIER") == "runner":
+    if tier == "runner" and hosted_runner():
         return "runner"
     return "vm" if tier == "runner" or os.environ.get("SUBYARD_CI_VM_TIER") == "1" else tier
 
@@ -1824,7 +1830,7 @@ def print_acceptance_summary(output, receipt):
 
 
 def broker_slots(env):
-    if env.get("SUBYARD_E2E_TIER") == "runner":
+    if hosted_runner():
         # A runner-tier hosted job has no broker; its single slot is the job's own runner.
         return {1: "available"}
     try:
@@ -3578,7 +3584,9 @@ def main():
     deferred.add_argument("--authorization-reference", required=True, help="public reference to explicit operator authorization")
     args = parser.parse_args()
     if args.action == "hosted-tier":
-        print("runner" if args.check in CI_HOSTED_RUNNER else "vm")
+        # A hosted job places its check at the full-level tier, the one source of the runner exception.
+        declaration = check_declarations(ROOT, profile_inventory(ROOT)).get(args.check, {})
+        print("runner" if resolve_tier(declaration, "full", args.check) == "runner" else "vm")
         return 0
     if args.action == "placement":
         declarations = check_declarations(ROOT, {})
