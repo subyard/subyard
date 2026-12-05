@@ -74,8 +74,7 @@ Read by task; links are relative to this skill.
   in one line and run the smallest owning VM diagnostic.
 - Locally run the focused tests and `make lint`. Run `./tests/run.sh` or `make verify` locally
   only when the change's scope or scale reaches beyond them (shared behavior, wide coupling, the
-  test harness) or on explicit request, not merely because a CLI or shell file changed. The merge
-  gate is the PR's CI `verify`, which runs the same suites; do not repeat it locally to wait for it.
+  test harness) or on explicit request. The merge gate runs the same suites.
 - Run full P0 only on explicit request or for cross-domain lifecycle/recovery coupling that
   targeted lanes cannot cover; state the reason first. Free VMs alone do not justify it.
 - Select owning lanes, including profile-owned lanes and transitive validators, from
