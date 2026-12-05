@@ -116,7 +116,9 @@ the mod on each desktop; in a terminal inside Herdr, ask your coding agent:
 Read ~/.config/herdr-app/AGENTS.md, then add this layout: https://github.com/Dmitry-Borodin/herdr-grouped-spaces
 ```
 
-The mod's README also describes `install.sh` and how to update. Subyard writes
+The mod's README also describes `install.sh` and how to update. You install and
+update Herdr Desktop and the mod on each desktop; Subyard maintains the yard's Herdr
+Core and the groups file, schema 1. Subyard writes
 its groups into the mod's groups file, `~/.config/herdr-grouped-spaces/groups.json`
 of the development user, whenever it reconciles spaces: `up`, `sync`, project
 hooks and the discovery timer. Each registered project gets a group with its

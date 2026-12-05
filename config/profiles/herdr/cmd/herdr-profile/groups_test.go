@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -532,8 +531,9 @@ func TestGroupsStatusOfMissingAndUnreadableFiles(t *testing.T) {
 	}
 }
 
-// validateGroups checks data against the mod's own schema and parser, copied in
-// testdata/grouped-spaces with their source commit.
+// validateGroups checks data against the mod's schema, pinned in
+// testdata/grouped-spaces with its source commit, and the rule the schema
+// cannot express: group IDs are unique in the file.
 func validateGroups(t *testing.T, data []byte) {
 	t.Helper()
 	if len(data) > groupsBytes {
@@ -550,32 +550,31 @@ func validateGroups(t *testing.T, data []byte) {
 	if err := schema.Validate(value); err != nil {
 		t.Fatalf("schema: %v", err)
 	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Log("node is not installed; the mod parser check is skipped")
-		return
+	seen := make(map[string]bool)
+	for _, raw := range groupsIn(t, data) {
+		var group struct{ ID string }
+		if err := json.Unmarshal(raw, &group); err != nil {
+			t.Fatal(err)
+		}
+		if seen[group.ID] {
+			t.Fatalf("group ID %q repeats in %s", group.ID, data)
+		}
+		seen[group.ID] = true
 	}
-	module, err := filepath.Abs("testdata/grouped-spaces/grouping.mjs")
-	if err != nil {
+}
+
+// A typical file Subyard writes stays byte-identical to the golden file the
+// mod's tests read; see testdata/grouped-spaces/SOURCE.md to change it.
+func TestGroupsGoldenFile(t *testing.T) {
+	_, path := groupsHome(t)
+	testkit.WriteFile(t, path, []byte(`{"schema":1,"groups":[{"id":"alpha","title":"Mine","folders":["/home/dev/alpha"]}]}`), 0o600)
+	if err := publish(path, projects("alpha", "beta")); err != nil {
 		t.Fatal(err)
 	}
-	program := `import { readFileSync } from "node:fs";
-const { parseGroups } = await import(process.argv[1]);
-const result = parseGroups(readFileSync(0, "utf8"));
-process.stdout.write(JSON.stringify(result));`
-	command := exec.Command(node, "--input-type=module", "-e", program, "file://"+module)
-	command.Stdin = bytes.NewReader(data)
-	output, err := command.Output()
-	var result struct {
-		Status   string
-		Problems []string
-		Groups   []struct{ ID string }
-	}
-	if err != nil || json.Unmarshal(output, &result) != nil || result.Status != "ok" || len(result.Problems) != 0 {
-		t.Fatalf("mod parser: %s, %v", output, err)
-	}
-	if groups := groupsIn(t, data); len(result.Groups) != len(groups) {
-		t.Fatalf("mod parser groups: %+v, file %d", result.Groups, len(groups))
+	data := read(t, path)
+	expected, err := os.ReadFile(filepath.Join("testdata", "grouped-spaces", "subyard.golden.json"))
+	if err != nil || !bytes.Equal(data, expected) {
+		t.Fatalf("written groups file differs from subyard.golden.json (%v); follow testdata/grouped-spaces/SOURCE.md to change the written format:\n%s", err, data)
 	}
 }
 
