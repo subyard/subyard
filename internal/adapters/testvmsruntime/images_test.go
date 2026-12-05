@@ -620,18 +620,28 @@ func TestCachedBaseMissingOrChangedIsExcludedWithoutDeletion(t *testing.T) {
 func TestWarmAcquireRechecksUpstreamFingerprint(t *testing.T) {
 	for _, image := range []string{"", "ubuntu-24.04", "ubuntu-26.04"} {
 		for _, environment := range []string{EnvironmentPair, EnvironmentContainer} {
-			t.Run(environment+"/"+normalizedImage(image), func(t *testing.T) { testWarmAcquireImage(t, image, environment) })
+			t.Run(environment+"/"+normalizedImage(image), func(t *testing.T) {
+				testWarmAcquireImage(t, image, environment, "warm", "changed", "offline")
+			})
 		}
 	}
 }
 
-func testWarmAcquireImage(t *testing.T, image, environment string) {
-	for _, mode := range []string{"warm", "changed", "offline"} {
+func TestWarmAcquireDefersUpstreamRefresh(t *testing.T) {
+	testWarmAcquireImage(t, "ubuntu-26.04", EnvironmentPair, "disk", "memory", "recipe", "expired")
+}
+
+func testWarmAcquireImage(t *testing.T, image, environment string, modes ...string) {
+	t.Helper()
+	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
-			changed := mode == "changed"
+			changed := mode != "warm" && mode != "offline"
+			limitedDisk := mode == "disk" || mode == "recipe" || mode == "expired"
+			deferred := mode == "disk" || mode == "memory"
 			cfg := fixtureConfig(t)
 			cfg.RecipeRoot = testkit.TempDir(t)
-			testkit.WriteFile(t, filepath.Join(cfg.RecipeRoot, "manifest.sha256"), []byte("pinned recipe"), 0600)
+			manifest := filepath.Join(cfg.RecipeRoot, "manifest.sha256")
+			testkit.WriteFile(t, manifest, []byte("pinned recipe"), 0600)
 			if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -641,13 +651,27 @@ func testWarmAcquireImage(t *testing.T, image, environment string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			runtime := Runtime{Config: selected, diskUsageProbe: func(context.Context) (uint64, error) { return 10 << 30, nil }, Now: func() time.Time { return now }, memoryProbe: func() (MemoryCapacity, error) { return MemoryCapacity{Available: 256 << 30}, nil }, cacheProbe: func(context.Context) (CacheUsage, error) { return CacheUsage{}, nil }}
+			upstreamCalls := 0
+			runtime := Runtime{Config: selected, diskUsageProbe: func(context.Context) (uint64, error) { return 10 << 30, nil }, Now: func() time.Time { return now },
+				brokerMemoryProbe: syntheticBrokerMemory, cacheProbe: func(context.Context) (CacheUsage, error) { return CacheUsage{}, nil },
+				memoryProbe: func() (MemoryCapacity, error) {
+					if mode == "memory" && upstreamCalls == 2 {
+						return MemoryCapacity{Available: 4 << 30}, nil
+					}
+					return MemoryCapacity{Available: 256 << 30}, nil
+				}}
 			recipe, err := runtime.recipeDigest(environment)
 			if err != nil {
 				t.Fatal(err)
 			}
 			base := BaseImage{Key: strings.Repeat("c", 64), Fingerprint: strings.Repeat("d", 64), Environment: environment, Recipe: recipe, Architecture: imageArchitecture(), Upstream: oldUpstream, CreatedAt: now.Add(-time.Hour)}
 			base.Image = image
+			if mode == "recipe" {
+				testkit.WriteFile(t, manifest, []byte("new pinned recipe"), 0600)
+			}
+			if mode == "expired" {
+				base.CreatedAt = now.Add(-baseMaxAge - time.Hour)
+			}
 			runtime.Config = cfg // Acquire must select the requested OS itself.
 			registry := ImageRegistry{SchemaVersion: 1, Owner: strings.Repeat("e", 32), Bases: []BaseImage{base}}
 			if err := writeJSONAtomic(runtime.imageRegistryPath(), registry); err != nil {
@@ -670,20 +694,25 @@ func testWarmAcquireImage(t *testing.T, image, environment string) {
 			case "ubuntu-26.04":
 				alias = "ubuntu/26.04/cloud"
 			}
-			upstreamCalls := 0
 			buildRequired := errors.New("new base build reached")
 			metadata := incusImage{Fingerprint: base.Fingerprint, Type: environmentImageType(environment), Architecture: base.Architecture, Properties: map[string]string{"user.subyard.base_owner": registry.Owner, "user.subyard.base_key": base.Key, "user.subyard.base_recipe": base.Recipe}}
 			runtime.Runner = &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
 				command := strings.Join(args, " ")
 				switch command {
 				case "query /1.0/storage-pools/default/resources":
+					if limitedDisk {
+						// 40 GiB fits the lease and reserve, but not the builder peak and reserve.
+						return []byte(`{"space":{"total":42949672960,"used":10737418240}}`), nil, nil
+					}
 					return []byte(`{"space":{"total":171798691840,"used":10737418240}}`), nil, nil
+				case "query /1.0/storage-pools/default":
+					return []byte(`{"driver":"dir"}`), nil, nil
 				case "image list images: " + alias + " type=" + environmentImageType(environment) + " --format json":
 					upstreamCalls++
 					if mode == "offline" {
 						return nil, nil, errors.New("upstream temporarily unavailable")
 					}
-					if upstreamCalls > 1 {
+					if mode == "changed" && upstreamCalls > 1 {
 						return nil, nil, buildRequired
 					}
 					fingerprint := oldUpstream
@@ -702,12 +731,41 @@ func testWarmAcquireImage(t *testing.T, image, environment string) {
 			}}
 			child := runtime.slotRuntime(1, "")
 			acquired, err := runtime.prepareEnvironment(context.Background(), store, grant, child)
+			wantCalls := 1
 			if changed {
-				if !errors.Is(err, buildRequired) || upstreamCalls != 2 {
-					t.Fatalf("changed alias reused stale base: calls=%d err=%v", upstreamCalls, err)
+				wantCalls = 2
+			}
+			if upstreamCalls != wantCalls {
+				t.Fatalf("upstream calls=%d, want %d (err=%v)", upstreamCalls, wantCalls, err)
+			}
+			stored, slotErr := storeSlot(store, grant.SlotID)
+			if slotErr != nil {
+				t.Fatal(slotErr)
+			}
+			if changed && !deferred {
+				if mode == "changed" {
+					if !errors.Is(err, buildRequired) {
+						t.Fatalf("expected non-capacity build error, got %v", err)
+					}
+				} else {
+					var capacity *CapacityError
+					if !errors.As(err, &capacity) || capacity.Resource != "disk" {
+						t.Fatalf("expected builder disk refusal, got %v", err)
+					}
 				}
-			} else if err != nil || upstreamCalls != 1 || acquired.BaseFingerprint != base.Fingerprint || child.Config.Image != base.Fingerprint {
-				t.Fatalf("warm base failed: calls=%d err=%v grant=%#v", upstreamCalls, err, acquired)
+				if stored.BaseFingerprint != "" || acquired.BaseFingerprint != "" || child.Config.Image == base.Fingerprint {
+					t.Fatal("refused acquire used a stale base")
+				}
+				return
+			}
+			if err != nil || acquired.BaseFingerprint != base.Fingerprint || stored.BaseFingerprint != base.Fingerprint || child.Config.Image != base.Fingerprint {
+				t.Fatalf("warm base failed: fingerprint=%q pin=%q err=%v", acquired.BaseFingerprint, stored.BaseFingerprint, err)
+			}
+			if deferred {
+				status := runtime.ResourceStatus(context.Background(), LeasePool{})
+				if status.LastBuildError != "upstream_refresh_deferred" || !status.RetryAfter.IsZero() {
+					t.Fatalf("deferred refresh missing or delayed: last_build_error=%q retry_after=%v", status.LastBuildError, status.RetryAfter)
+				}
 			}
 		})
 	}

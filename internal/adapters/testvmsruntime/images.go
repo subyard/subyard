@@ -229,12 +229,19 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 			registry.LastError = ""
 		}
 		var base *BaseImage
+		var staleBases []*BaseImage
+		now := rt.Now()
+		// pruneImages orders the registry from newest to oldest.
 		for i := range registry.Bases {
 			candidate := &registry.Bases[i]
-			if !candidate.Unusable && candidate.Environment == grant.Environment.Name && normalizedImage(candidate.Image) == normalizedImage(grant.Environment.Image) && candidate.Recipe == recipe &&
-				(upstreamErr != nil || candidate.Upstream == upstream.Fingerprint) &&
-				candidate.Architecture == imageArchitecture() && !rt.Now().Before(candidate.CreatedAt) &&
-				rt.Now().Sub(candidate.CreatedAt) < baseMaxAge && (base == nil || candidate.CreatedAt.After(base.CreatedAt)) {
+			age := now.Sub(candidate.CreatedAt)
+			if candidate.Unusable || candidate.Environment != grant.Environment.Name || normalizedImage(candidate.Image) != normalizedImage(grant.Environment.Image) ||
+				candidate.Recipe != recipe || candidate.Architecture != imageArchitecture() || age < 0 || age >= baseMaxAge {
+				continue
+			}
+			if upstreamErr == nil && candidate.Upstream != upstream.Fingerprint {
+				staleBases = append(staleBases, candidate)
+			} else if base == nil {
 				base = candidate
 			}
 		}
@@ -264,17 +271,28 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 				var capacity *CapacityError
 				if errors.As(err, &capacity) {
 					registry.LastError = "capacity_" + capacity.Resource
+					if capacity.Resource == "disk" || capacity.Resource == "memory" {
+						var verifyErr error
+						base, verifyErr = rt.usableStaleBase(ctx, registry.Owner, staleBases)
+						if verifyErr != nil {
+							err = errors.Join(err, verifyErr)
+						}
+					}
 				} else {
 					registry.RetryAttempt++
 					registry.RetryAfter = rt.Now().Add(recoveryDelay(registry.RetryAttempt))
 				}
-				_ = writeJSONAtomic(rt.imageRegistryPath(), registry)
-				return err
+				if base == nil {
+					_ = writeJSONAtomic(rt.imageRegistryPath(), registry)
+					return err
+				}
+				registry.LastError = "upstream_refresh_deferred"
+			} else {
+				registry.LastError = ""
+				registry.RetryAttempt = 0
+				registry.Bases = append(registry.Bases, built)
+				base = &registry.Bases[len(registry.Bases)-1]
 			}
-			registry.LastError = ""
-			registry.RetryAttempt = 0
-			registry.Bases = append(registry.Bases, built)
-			base = &registry.Bases[len(registry.Bases)-1]
 		}
 		base.LastUsedAt = rt.Now()
 		if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
@@ -372,6 +390,24 @@ func (rt *Runtime) cachedBaseUsable(ctx context.Context, owner string, base Base
 		return false, nil
 	}
 	return err == nil, err
+}
+
+func (rt *Runtime) usableStaleBase(ctx context.Context, owner string, candidates []*BaseImage) (*BaseImage, error) {
+	for _, candidate := range candidates {
+		// Upstream lookup and admission may have taken the base past its cutoff.
+		if age := rt.Now().Sub(candidate.CreatedAt); age < 0 || age >= baseMaxAge {
+			continue
+		}
+		usable, err := rt.cachedBaseUsable(ctx, owner, *candidate)
+		if err != nil {
+			return nil, err
+		}
+		if usable {
+			return candidate, nil
+		}
+		candidate.Unusable = true
+	}
+	return nil, nil
 }
 
 func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseGrant, registry *ImageRegistry, recipe string) (result BaseImage, buildErr error) {

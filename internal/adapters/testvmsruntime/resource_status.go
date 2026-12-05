@@ -194,7 +194,7 @@ func (rt *Runtime) ResourceStatus(ctx context.Context, pool LeasePool) ResourceS
 	}
 	result.RetryAfter = registry.RetryAfter
 	switch registry.LastError {
-	case "", "base_build_failed", "capacity_memory", "capacity_disk", "upstream_lookup_failed":
+	case "", "base_build_failed", "capacity_memory", "capacity_disk", "upstream_lookup_failed", "upstream_refresh_deferred":
 		result.LastBuildError = registry.LastError
 	default:
 		result.LastBuildError = "base_build_failed"

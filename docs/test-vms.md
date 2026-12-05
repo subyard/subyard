@@ -107,9 +107,14 @@ guest's framebuffer console cannot stall its power-off. Other architectures do n
 the broker's low-level override, keep their emulated display and keep freed guest RAM
 resident until the VM stops.
 
-Bases refresh on recipe changes, explicit request or after seven days. They take distro updates
-only then. The builder attempts to stop and mask both apt-daily timers and the
-unattended-upgrades service, when installed, before toolchain installation. Base validation
+Bases refresh on upstream fingerprint or recipe changes, explicit request, or after seven days.
+If disk or memory capacity blocks an upstream refresh, acquire can use the newest verified base
+with the current recipe that is younger than seven days. Resource status reports
+`last_build_error: upstream_refresh_deferred`, and the next lease for that environment and image
+tries the refresh again. Recipe changes and expired bases still require a rebuild.
+
+Bases take distro updates during a build. Before toolchain installation, the builder attempts to
+stop and mask both apt-daily timers and the unattended-upgrades service when installed. Base validation
 requires the timers to remain masked, so timer-started updates cannot change a leased guest
 or delay its release stop. Bases use the guest's default route for APT and persist
 `Acquire::Retries "5"`. Validation must pass before publication;
