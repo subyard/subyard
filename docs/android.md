@@ -552,7 +552,8 @@ that runs it. While waiting it presses Wait on up to five System UI "isn't respo
 and lists when in `anr_waits`. Click latency and scroll frame rates are logged only. Host-free
 tests run the printed commands verbatim through an unprivileged local sshd. Release acceptance
 runs `share` on the GitHub-hosted ubuntu-24.04 runner itself, as Periodic E2E does, because an
-emulator in a VM inside the runner VM does not accept UI input in time.
+emulator in a VM inside the runner VM does not accept UI input in time. This applies at the full
+release level too, where the other Android lanes require a VM.
 
 ## Agent guidance
 

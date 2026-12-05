@@ -322,7 +322,7 @@ TIER_REASONS = {
 }
 
 
-def resolve_tier(entry, level="ordinary"):
+def resolve_tier(entry, level="ordinary", name=None):
     tier, needs = entry.get("tier", "vm"), entry.get("needs", [])
     if tier not in TIERS:
         raise ValueError(f"unknown acceptance tier {tier!r}")
@@ -340,7 +340,9 @@ def resolve_tier(entry, level="ordinary"):
         raise ValueError("system-container cannot provide an android-test lease")
     if level not in ("ordinary", "full"):
         raise ValueError("unknown release level")
-    return "vm" if level == "full" else tier
+    # The full level requires a VM for every physical check except a declared runner-tier
+    # CI_HOSTED_RUNNER check, whose emulator UI needs a single nesting level.
+    return "vm" if level == "full" and not (tier == "runner" and name in CI_HOSTED_RUNNER) else tier
 
 
 def local_lease_tier(tier):
@@ -544,7 +546,7 @@ CI_HOSTED_NESTED = CI_HOSTED_CHECKS & frozenset({
 # Runner-tier hosted checks that keep their declared tier, as in Periodic E2E: the job's own
 # ubuntu-24.04 runner is the lease, so the emulator is not nested inside a leased VM. The share
 # lane needs an emulator UI that accepts input, which a VM inside the runner VM is too slow for.
-# At the full release level every physical check still resolves to the vm tier.
+# This holds at the full release level too, where every other physical check resolves to the vm tier.
 CI_HOSTED_RUNNER = CI_HOSTED_CHECKS & frozenset({"profile:android/share"})
 # release-vm.yml Git blobs reviewed to execute one exact collector selection per job.
 CI_HOSTED_POLICIES = frozenset({
@@ -1309,7 +1311,7 @@ def placement_tiers(root, inventory, level):
     if not tiered_catalog(root):
         return {}
     declarations = dict.fromkeys(SMOKE_IMAGES, {}) | check_declarations(root, inventory)
-    return {name: resolve_tier(entry, level) for name, entry in declarations.items()}
+    return {name: resolve_tier(entry, level, name) for name, entry in declarations.items()}
 
 
 def receipt_tiers(root, receipt):
@@ -1659,7 +1661,7 @@ def preflight(output=None, only=(), exclude=(), broker_status=None, external_rea
               "checks": [{"id": name, "status": entry["status"], "required": entry["status"] != "not-applicable" and (name in required or not optional_vm_not_run(name, entry)),
                           "selected": name in selected and name not in excluded,
                           "excluded": name in excluded, "physical": is_live(name),
-                          **({"tier": resolve_tier(declarations.get(name, {}), receipt.get("release_level", {}).get("level", "ordinary"))} if is_live(name) else {})}
+                          **({"tier": resolve_tier(declarations.get(name, {}), receipt.get("release_level", {}).get("level", "ordinary"), name)} if is_live(name) else {})}
                          for name, entry in checks.items()],
               "pending": [name for name, entry in checks.items() if entry["status"] not in ("passed", "not-applicable")],
               "external_prerequisites": [{"id": name, "status": entry["status"], "required": entry.get("required", True),

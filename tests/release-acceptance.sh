@@ -3911,8 +3911,16 @@ class HostedInventory(unittest.TestCase):
             self.assertEqual(m.local_lease_tier("runner"), "runner")
             self.assertEqual(m.local_lease_tier("vm"), "vm")
         self.assertEqual(m.broker_slots({"SUBYARD_E2E_TIER": "runner"}), {1: "available"})
-        # The full release level still requires a VM for every physical check.
-        self.assertEqual(m.resolve_tier({"tier": "runner", "needs": ["kvm"]}, "full"), "vm")
+        # The full release level requires a VM for every physical check except CI_HOSTED_RUNNER.
+        runner = {"tier": "runner", "needs": ["kvm"]}
+        self.assertEqual(m.resolve_tier(runner, "full"), "vm")
+        self.assertEqual(m.resolve_tier(runner, "full", "profile:android/full"), "vm")
+        self.assertEqual(m.resolve_tier(runner, "full", "profile:android/share"), "runner")
+        self.assertEqual(m.resolve_tier({}, "full", "profile:android/share"), "vm")
+        inventory = m.profile_inventory(m.ROOT)
+        full = m.placement_tiers(m.ROOT, inventory, "full")
+        self.assertEqual({name for name, tier in full.items() if tier != "vm"}, {"profile:android/share"})
+        self.assertEqual(m.placement_tiers(m.ROOT, inventory, "ordinary")["profile:android/share"], "runner")
         for check, tier in (("profile:android/share", "runner"), ("profile:android/full", "vm")):
             with patch.object(sys, "argv", ["release-acceptance.py", "hosted-tier", check]), \
                  redirect_stdout(io.StringIO()) as printed:

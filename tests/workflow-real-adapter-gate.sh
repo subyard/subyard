@@ -1161,7 +1161,7 @@ assert init_settings["tier"] == "vm" and init_settings["tier_reason"] == a.TIER_
 for name, entry in declared.items():
     if name in actual_tiers:
         assert actual_tiers[name] == a.resolve_tier(entry)
-        assert a.resolve_tier(entry, "full") == "vm"
+        assert a.resolve_tier(entry, "full", name) == ("runner" if name in a.CI_HOSTED_RUNNER else "vm")
 assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
     name for name, entry in declared.items() if name in actual_tiers and a.resolve_tier(entry) != "vm"
 } | {container_pool["id"], incus_group["id"], config_sync["id"],
@@ -1176,7 +1176,8 @@ runner_checks = {
 assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks
 assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
            for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks)
-assert all(a.resolve_tier(declared[name], "full") == "vm" for name in runner_checks)
+# At the full level only the CI_HOSTED_RUNNER checks keep the runner tier.
+assert {name for name in runner_checks if a.resolve_tier(declared[name], "full", name) != "vm"} == {"profile:android/share"}
 declared["vm:p0-legacy-continuation"] = {"tier": "runner", "needs": ["kvm"]}
 declared["vm:p0-yard-maintenance"] = declared["vm:p0-yard-maintenance"] | {"tier": "vm"}
 with patch.object(p, "collector", return_value=a), patch.object(a, "check_declarations", return_value=declared):

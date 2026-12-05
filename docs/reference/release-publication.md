@@ -74,7 +74,9 @@ rest pending for a later `accept`. Collection prints `CI-HOSTED CHECK run=RUN jo
 Hosted jobs lease a VM for every check except those in `CI_HOSTED_RUNNER`, currently
 `profile:android/share`: its job runs `periodic-e2e.sh acceptance` with `SUBYARD_E2E_TIER=runner`
 and leases the ubuntu-24.04 runner itself at the check's declared runner tier, as Periodic E2E
-does. At the full release level every physical check still requires a VM.
+does. This holds at the full release level too: the share lane drives emulator UI, which
+needs a single nesting level, so `profile:android/share` keeps its runner tier there while every
+other physical check requires a VM.
 
 The 10 checks in `CI_HOSTED_NESTED` boot a VM inside the leased VM, so they need an Intel runner:
 the hosted Periodic E2E `NESTED` and `SPLIT` checks, `vm:p0-full` included. They go in the `nested`
@@ -136,7 +138,7 @@ Periodic E2E artifact names and interruption caveats.
 | --- | --- | --- |
 | Continuous | Pull requests, pushes to `master` and `release/**`, and scheduled lanes | `verify` and the GitHub-hosted matrix and lanes |
 | Ordinary release or hotfix | No product migration or update-contract change since the previous release | CI preparation, released-caller compatibility, every core and shipped-profile release check at its declared tier or stronger, and release smoke on all three VM images |
-| Full release | Product migration or update-contract changes, or an operator request | The same inventory, with every physical check required on a VM |
+| Full release | Product migration or update-contract changes, or an operator request | The same inventory, with every physical check required on a VM except the `CI_HOSTED_RUNNER` checks, which keep their declared runner tier |
 
 The frozen candidate's core catalog selects this policy starting with schema version 2.
 Older candidates keep their original inventory and optional-VM policy. A physical
