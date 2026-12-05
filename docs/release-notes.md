@@ -29,8 +29,9 @@
   the record and the marker after a rollback.
 - After a rollback from the next release, which keys yard network policy, endpoints, network ACL
   labels, exclusive credential assignments and service history by yard ID, this release keeps
-  reading them, starts isolated yards and moves those credentials. It refuses an explicit update
-  to an older release that the next release declares unable to read that state.
+  reading them, starts isolated yards and moves those credentials. While the next release stays
+  the retained previous release, this release refuses an explicit update to an older release that
+  the next release declares unable to read that state; `yard update --rollback` returns to it.
 
 ### Profile services
 

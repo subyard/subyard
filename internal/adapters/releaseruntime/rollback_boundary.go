@@ -159,10 +159,13 @@ func (runtime *Runtime) retainedRollbackBoundary(root string, links runtimeLinkS
 		!previousVersion.GT(activeVersion) || !targetVersion.LT(activeVersion) {
 		return "", "", nil
 	}
-	retry := fmt.Sprintf("keep the current release active and inspect config/release-rollback.json of release %s for manual recovery", previous)
+	// An unverifiable retained release refuses every older target: the state
+	// it wrote is unknown. Reinstalling it restores its declaration.
+	unverified := fmt.Sprintf("keep the current release active, or reinstall the retained release with yard update --version %s and roll back again", previousVersion)
+	retry := fmt.Sprintf("keep the current release active, or return to the retained release %s with yard update --rollback; its config/release-rollback.json names the manual recovery for older releases", previous)
 	verified, err := runtime.verifyPublishedCandidateFiles(publishedCandidate{release: previous, root: filepath.Join(root, "releases", string(previous))}, root, nil, false)
 	if err != nil {
-		return "the retained newer release's rollback boundaries cannot be verified", retry, err
+		return "the retained newer release's rollback boundaries cannot be verified", unverified, err
 	}
 	defer verified.Close()
 	var boundaries []releasetransition.RollbackBoundary
@@ -171,7 +174,7 @@ func (runtime *Runtime) retainedRollbackBoundary(root string, links runtimeLinkS
 		boundaries, parseErr = releasetransition.ParseRetainedRollbackBoundaries(payload)
 		return "", parseErr
 	}); err != nil {
-		return "the retained newer release's rollback boundaries cannot be verified", retry, err
+		return "the retained newer release's rollback boundaries cannot be verified", unverified, err
 	}
 	var findings []error
 	for _, boundary := range boundaries {

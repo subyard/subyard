@@ -88,7 +88,9 @@ func (host IDKeyedHost) InspectNetwork(ctx context.Context, yards []Yard) (Snaps
 	for index := range snapshot.Yards {
 		observed := &snapshot.Yards[index]
 		label := observed.ACL.Config[aclYardLabel]
-		if !observed.ACL.Exists || !domain.YardIDShape(label) {
+		// A label equal to the yard name needs no identity record, also for
+		// a yard whose name has the ID form.
+		if !observed.ACL.Exists || label == observed.Name || !domain.YardIDShape(label) {
 			continue
 		}
 		if ids == nil {

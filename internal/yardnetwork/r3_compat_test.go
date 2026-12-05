@@ -207,3 +207,34 @@ func TestIDKeyedPolicyWritesIDsOnlyForYardsStoredByID(t *testing.T) {
 		t.Fatalf("stored = %s", host.stored.Content)
 	}
 }
+
+// A yard whose name has the ID form, and whose ACL carries that name, needs
+// no identity record to plan or start.
+func TestYardNamedLikeAnIDNeedsNoIdentityRecords(t *testing.T) {
+	ctx := context.Background()
+	const name = "5a3b2c1d-6e7f-4a81-9c2d-4e5f60718293"
+	host := newMemoryHost()
+	host.snapshot.Yards[0].Name = name
+	service := memoryService(host)
+	on := true
+	plan, err := service.Prepare(ctx, fixtureYards(host), Change{Isolation: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Apply(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if label := host.snapshot.Yards[0].ACL.Config[aclYardLabel]; label != name {
+		t.Fatalf("label = %q", label)
+	}
+	service.Host = IDKeyedHost{Host: host, IDs: func() (map[string]string, error) {
+		return nil, errors.New("identity records must not be read")
+	}}
+	if plan, err := service.Prepare(ctx, fixtureYards(host), Change{}); err != nil || plan.Changed {
+		t.Fatalf("plan = %+v, %v", plan.Updates, err)
+	}
+	host.snapshot.Yards[0].InstanceInfo.Status = "Stopped"
+	if err := service.WithStart(ctx, host.snapshot.Yards[0].Yard, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+}

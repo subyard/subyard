@@ -43,7 +43,8 @@ func TestIDKeyedEndpointStateIsReadByIDAndKeepsItsSchema(t *testing.T) {
 		return manager.Commit(context.Background(), request, plan)
 	}
 	// An override moves the ID-keyed allocation in place; another resource
-	// of the same yard is added under the yard's ID.
+	// of the same yard is added under the yard's name: only the release that
+	// keys the state by ID adds ID keys.
 	if err := commit(Request{Directory: directory, Yard: "work", YardID: workID, Resource: "sample.relay", Host: "10.0.0.3", PreferredPort: 17000}); err != nil {
 		t.Fatal(err)
 	}
@@ -58,8 +59,8 @@ func TestIDKeyedEndpointStateIsReadByIDAndKeepsItsSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(content), `"schema":2`) || strings.Contains(string(content), `"yard":"work"`) ||
-		strings.Count(string(content), workID) != 2 || !strings.Contains(string(content), `"yard":"legacy"`) || !strings.Contains(string(content), `"yard":"fresh"`) {
+	if !strings.Contains(string(content), `"schema":2`) || !strings.Contains(string(content), `"yard":"work","resource":"sample.other"`) ||
+		strings.Count(string(content), workID) != 1 || !strings.Contains(string(content), `"yard":"legacy"`) || !strings.Contains(string(content), `"yard":"fresh"`) {
 		t.Fatalf("state = %s", content)
 	}
 	testkit.WriteFile(t, state, []byte(`{"schema":3,"allocations":[]}`), 0o600)

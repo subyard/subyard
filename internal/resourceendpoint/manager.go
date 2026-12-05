@@ -230,11 +230,9 @@ func (manager Manager) CommitWith(
 		}
 	}
 	if !updated {
-		// A yard without a stable ID keeps its name in a state keyed by ID.
+		// A new allocation keeps the yard name, also in a state keyed by ID:
+		// the release that keys the state by ID decides which yards it keys.
 		key := request.Yard
-		if current.Schema == stateSchemaIDKeyed && request.YardID != "" {
-			key = request.YardID
-		}
 		current.Allocations = append(current.Allocations, allocation{
 			Yard: key, Resource: request.Resource, Host: approved.Host, Port: approved.Port,
 		})

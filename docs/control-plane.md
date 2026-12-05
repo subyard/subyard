@@ -1320,7 +1320,11 @@ release binaries is insufficient; restore the corresponding settings, history an
 Newer targets and same-release repair are unaffected.
 After a rollback, the newer release stays as the retained previous release and its state stays
 in place. Its blocking boundaries, including components the active release does not know, also
-refuse targets older than the active release; its `agents` notices do not.
+refuse targets older than the active release; its `agents` notices do not. This protection lasts
+while that release is the `previous` link: `yard update --rollback` returns to it. If it cannot be
+verified, every target older than the active release is refused until `yard update --version`
+reinstalls it. Once an update or rollback replaces `previous`, only the active release's own
+boundaries apply.
 
 An `agents` entry is a **non-blocking accepted limitation**. Rollback and profile preparation
 proceed through their existing compatibility checks. The operator-facing plan output and result
@@ -2436,8 +2440,9 @@ links, bindings and pending lists replaced by IDs), endpoint state schema 2 (all
 ID) and exclusive credential assignments to `HostID/<id>`. Endpoint reads open the identity record
 only for a schema 2 state, and the boot reconciler maps a schema 2 policy to names through the
 instance markers. A network ACL labelled with its yard's ID is that yard's ACL. A policy or
-endpoint state is written back in the schema it was read in, with an ID only for a yard it already
-named by ID; new records, a yard without an ID and ACLs keep names.
+endpoint state is written back in the schema it was read in, with an ID only for an entry it already
+keyed by ID; new entries, also for a yard keyed by ID elsewhere, a yard without an ID and ACLs keep
+names.
 
 ### Credential ledger
 
