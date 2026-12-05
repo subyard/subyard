@@ -14,6 +14,8 @@ Each physical owner host has one store under `$SUBYARD_CONFIG_HOME/keys/`:
 - `local/` is a physically separate versioned ledger that is never exported;
 - `identity/` contains the host's dedicated age and Ed25519 signing identities with mode `0600`;
 - `peers/`, `state/`, and `quarantine/` contain trust, sync telemetry, and rejected ciphertext.
+- `pq/` and `retired/` hold [post-quantum recipient statements](#post-quantum-recipient-contract)
+  and retired actors kept to verify history.
 
 Yard names are consumer and assignment contexts, not cryptographic identities. Several local yards
 share the host ledger while materializing only files authorized for their selected context. The store
@@ -94,3 +96,61 @@ abort before publishing a new assignment.
 Supported `yard staging start` fails closed without a fresh authority grant. This is cooperative control-
 plane fencing; a manually kept-alive process on a compromised or partitioned host requires an external
 epoch-checking proxy or distinct pool identity.
+
+## Post-quantum recipient contract
+
+This release reads post-quantum (PQ) age records and exchanges PQ recipient statements; it never
+generates a PQ key, writes its own statement, or starts a PQ history. The formats below are fixed:
+a later release may add new names, but does not change these.
+
+- **Recipient type.** An `age1pq1…` recipient (ML-KEM-768 + X25519) is post-quantum; any other
+  `age1…` recipient is classic. A PQ recipient is lowercase bech32 with a valid checksum and exactly
+  1959 characters (1216 data bytes); a test checks this against the pinned `age-keygen -pq` where it is installed.
+- **Own PQ identity.** `identity/age-pq.txt`, mode `0600`, one `age-keygen -pq` identity. Readiness
+  derives its recipient with `age-keygen -y` and compares it with the own statement; an own statement
+  without the key, or with a different key, is blocked. `yard init` refuses an `age-pq.txt` left in an
+  uninitialized store, as it refuses an orphan `age.txt`. Losing `age-pq.txt` loses access to PQ
+  records like losing `age.txt` loses classic ones.
+- **Statement.** `pq/<actor>/statement.json` binds an actor's set-once PQ recipient to its unchanged
+  classic recipient and signing key. Its only accepted bytes are one compact JSON line in this field
+  order, without HTML escaping, ending in a newline:
+  `{"schemaVersion":1,"kind":"age-pq-recipient","actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …","pqRecipient":"age1pq1…"}`.
+  `ageRecipient` is classic and `signingPublic` is byte-equal to the actor's `identity.json` value.
+  There is no time field. `statement.json.sig` is `ssh-keygen -Y sign -n subyard-keys-pq-recipient-v1`
+  over those bytes by the actor's signing key. Directories are `0700`, files `0600`; statements are
+  not part of the Git ledger.
+- **Store.** A statement is accepted only for a known actor (this host, an enrolled peer, or a
+  retired actor), with matching `ageRecipient` and `signingPublic` and a verifying signature. The
+  store writes `.sig` first, then creates `statement.json` exclusively. A byte-identical statement
+  is a no-op without signature verification. A different valid statement for the same actor is a
+  conflict: the stored one is kept, one evidence copy per actor goes to `quarantine/pq/<actor>/`,
+  and `yard keys status` shows `pq-conflict` while the evidence differs from the stored statement.
+  Resolve it by removing `pq/<actor>/` (both files) on the hosts that hold the losing statement;
+  the next import there stores the winning statement and clears evidence that equals it or has no
+  stored statement left. On hosts that keep the winning statement, then remove
+  `quarantine/pq/<actor>/`. Untrust keeps statements.
+- **Exchange.** `_keys-exchange pq-statements` prints
+  `{"schemaVersion":1,"statements":[{"statement":"<base64>","signature":"<base64>"}]}` with padded
+  standard base64, at most 256 entries sorted by actor and 1 MiB in total;
+  `_keys-exchange pq-statements-import` stores such a bundle from stdin.
+  Reciprocal trust sends `_keys-exchange trust-import-pq <name>` with
+  `{"identity":{…identity.json…},"statements":<bundle>}`; the receiver verifies the initiator's own
+  statement against that identity before it applies the trust refusal below and rekeys, and stores
+  it after enrollment. A receiver without that action gets the plain `trust-import` identity. A sync pulls the peer's
+  bundle before it verifies fetched history; a peer that answers
+  `unknown keys exchange action "pq-statements"` has none. Only envelope violations (size, count,
+  JSON shape, unknown envelope fields) fail an import. Each invalid entry is skipped with a named
+  diagnostic; an entry of an unknown `schemaVersion` or `kind` is counted and skipped.
+- **Records.** A record's ciphertext recipients equal either the classic recipients of its
+  `recipientActors` or, when every actor has one, their PQ recipients; a mixed or unknown set is
+  rejected. Decryption uses `age-pq.txt` when the record names this host's stated PQ recipient. A
+  successor is PQ only when every parent is PQ and every recipient has a PQ recipient; a root stays
+  classic, and a successor of PQ parents is refused rather than downgraded, as is trust of a host
+  without a PQ recipient while a shared head is PQ. Record envelopes are unchanged.
+- **Retired actors.** `retired/<actor>.json`, mode `0600`, unsigned and local:
+  `{"schemaVersion":1,"actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …","revisions":{"<revisionId>":"<digest>"}}`,
+  where each digest is the lowercase hex SHA-256 of the exact `records/<credentialId>/<revisionId>.json`
+  bytes (without `.sig`). The file is at most 16 MiB (about 130,000 revisions).
+  It is consulted after this host and enrolled peers, only to verify history: a retired actor's
+  signature is accepted only for a listed revision whose record bytes match the listed digest, and
+  it is never a recipient of new revisions. This release reads the file; no command writes it yet.
