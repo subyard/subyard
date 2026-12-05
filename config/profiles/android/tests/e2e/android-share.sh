@@ -186,7 +186,7 @@ as_laptop Xvfb "$display" -screen 0 1600x1200x24 -fbdir "$work/fb" -nolisten tcp
 for _ in $(seq 50); do [ -s "$work/fb/Xvfb_screen0" ] && break; sleep 0.1; done
 [ -s "$work/fb/Xvfb_screen0" ] || fail 'Xvfb framebuffer missing'
 viewer_status=0
-as_laptop env DISPLAY="$display" timeout --kill-after=10 420 python3 "$work/viewer.py" \
+as_laptop env DISPLAY="$display" timeout --kill-after=10 1500 python3 "$work/viewer.py" \
   --adb "$tools/adb" --scrcpy "$tools/scrcpy" --fb "$work/fb/Xvfb_screen0" --log "$work/fb/viewer.log" "$viewer" \
   > "$work/result.json" || viewer_status=$?
 # The laptop account owns its log; the runner's stderr is not reopenable by it.

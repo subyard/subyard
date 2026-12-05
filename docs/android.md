@@ -541,8 +541,12 @@ The `share` lane runs the commands printed by `android-broker share --control` v
 local account that has only `ssh`, `adb` and pinned portable `scrcpy`, through the owner's SSH and
 yard alias. It requires root-owned `/etc/subyard/ssh.json`, an owner sshd that forwards and listens
 on the published port, an unchanged repeated `share`, a refused `host:kill`, a first frame within
-60 seconds, at least 4 of 8 clicks that change the device's focused window, no emulator OOM kill, and that `unshare` ends the laptop command while the agent's lease
-keeps its device. Click latency and scroll frame rates are logged only. Host-free tests run the
+60 seconds, at least 4 of 8 clicks that change the device's focused window, no emulator OOM kill,
+and that `unshare` ends the laptop command while the agent's lease keeps its device. Each click
+waits up to 180 seconds for Settings to be focused with a clickable entry in its UI dump, targets
+that entry, and waits up to 30 seconds for the focus to change; the result lists the focus before
+and after each click, and a failure adds the UI dump and a screenshot. Click latency and scroll
+frame rates are logged only. Host-free tests run the
 printed commands verbatim through an unprivileged local sshd.
 
 ## Agent guidance
