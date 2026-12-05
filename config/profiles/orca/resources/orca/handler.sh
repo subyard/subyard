@@ -360,8 +360,7 @@ install_release() {
   release_ready && { ok "Orca $ORCA_VERSION release already verified"; return 0; }
   download_release
   local guest_artifact="/tmp/subyard-orca-$ORCA_VERSION.deb"
-  incus file push "$ORCA_ARTIFACT" "$YARD_INSTANCE_NAME$guest_artifact" \
-    "${PROJ[@]}" --mode 0644 >/dev/null
+  svc_install_file "$ORCA_ARTIFACT" "$guest_artifact" 0644 >/dev/null
   yexec env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$guest_artifact" >/dev/null
   yexec rm -f -- "$guest_artifact"
   release_ready || die "verified Orca release did not install correctly"
@@ -402,18 +401,16 @@ stage_registration_contract() {
   yard_local_end
   valid_guest_tmp_dir "$ORCA_GUEST_TMP_DIR" \
     || die "Orca guest staging returned an unsafe temporary path"
-  incus file push "$sync" "$YARD_INSTANCE_NAME$ORCA_GUEST_TMP_DIR/orca-sync" \
-    "${PROJ[@]}" --mode 0755 >/dev/null
+  svc_install_file "$sync" "$ORCA_GUEST_TMP_DIR/orca-sync" 0755 >/dev/null
   local -a sources=()
   registration_sources_complete || return 1
   mapfile -t sources < <(registration_sources)
   for source in "${sources[@]}"; do
-    incus file push "$source" "$YARD_INSTANCE_NAME$ORCA_GUEST_TMP_DIR/${source##*/}" \
-      "${PROJ[@]}" --mode 0644 >/dev/null
+    svc_install_file "$source" "$ORCA_GUEST_TMP_DIR/${source##*/}" 0644 >/dev/null
   done
   for source in "$ORCA_TMP_DIR/discover" "$ORCA_TMP_DIR/$ORCA_DISCOVERY_UNIT" "$ORCA_TMP_DIR/$ORCA_DISCOVERY_TIMER" \
     "$ORCA_TMP_DIR/orca-codex-profile" "$ORCA_TMP_DIR/orca-codex-bin"; do
-    incus file push "$source" "$YARD_INSTANCE_NAME$ORCA_GUEST_TMP_DIR/${source##*/}" "${PROJ[@]}" --mode 0644 >/dev/null
+    svc_install_file "$source" "$ORCA_GUEST_TMP_DIR/${source##*/}" 0644 >/dev/null
   done
   yard_local_begin
   yexec bash -se -- "$ORCA_GUEST_TMP_DIR" "$ORCA_SYNC" "$ORCA_REGISTRATION" \
@@ -563,12 +560,9 @@ CAPTURE
   render_registration_hook >"$sync"
   render_runtime_service "$guest_uid" >"$unit"
   chmod 0755 "$ingress" "$capture" "$sync"
-  incus file push "$ingress" "$YARD_INSTANCE_NAME$guest_ingress" \
-    "${PROJ[@]}" --mode 0755 >/dev/null
-  incus file push "$capture" "$YARD_INSTANCE_NAME$guest_capture" \
-    "${PROJ[@]}" --mode 0755 >/dev/null
-  incus file push "$unit" "$YARD_INSTANCE_NAME$guest_unit" \
-    "${PROJ[@]}" --mode 0644 >/dev/null
+  svc_install_file "$ingress" "$guest_ingress" 0755 >/dev/null
+  svc_install_file "$capture" "$guest_capture" 0755 >/dev/null
+  svc_install_file "$unit" "$guest_unit" 0644 >/dev/null
   stage_registration_contract
   yard_local_begin
   if ! yexec cmp -s "$guest_ingress" "$ORCA_INGRESS" ||

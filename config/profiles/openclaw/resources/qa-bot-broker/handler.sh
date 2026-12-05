@@ -93,8 +93,7 @@ require_secrets() {
 stage_secrets() {
   openclaw_recheck_inputs "$sub"
   yexec install -d -m 0700 -o "$DEV_UID" -g "$DEV_UID" "$(dirname "$YSECRETS")"
-  incus file push "$SECRETS" "$YARD_INSTANCE_NAME$YSECRETS" "${PROJ[@]}" \
-    --mode 0600 --uid "$DEV_UID" --gid "$DEV_UID" >/dev/null \
+  svc_install_file "$SECRETS" "$YSECRETS" 0600 "$DEV_UID:$DEV_UID" >/dev/null \
     || die "could not stage secrets.env into the yard"
 }
 
@@ -249,8 +248,7 @@ cmd_seed() {
   box_running || die "broker is not running — ${PROG:-yard} qa-pool up"
   require_secrets
   stage_secrets
-  incus file push "$POOL" "$YARD_INSTANCE_NAME$YPOOL" "${PROJ[@]}" \
-    --mode 0600 --uid "$DEV_UID" --gid "$DEV_UID" >/dev/null \
+  svc_install_file "$POOL" "$YPOOL" 0600 "$DEV_UID:$DEV_UID" >/dev/null \
     || die "could not stage pool.jsonl into the yard"
   info "seeding the pool from pool.jsonl (deduped by note) …"
   local out

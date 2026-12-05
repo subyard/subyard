@@ -85,8 +85,7 @@ stage_prod_fingerprints() { # <validated normalized fingerprints>
   snapshot="$(umask 077; mktemp "${TMPDIR:-/tmp}/subyard-prod-fingerprints.XXXXXX")" \
     || die "could not create a production fingerprint snapshot"
   printf '%s\n' "$fingerprints" > "$snapshot"
-  if ! incus file push "$snapshot" "$YARD_INSTANCE_NAME$dataRoot/prod-fingerprints" "${PROJ[@]}" \
-    --mode 0644 >/dev/null
+  if ! svc_install_file "$snapshot" "$dataRoot/prod-fingerprints" 0644 >/dev/null
   then
     rm -f -- "$snapshot"
     die "could not stage the validated production fingerprint file into the yard"
@@ -580,8 +579,8 @@ case "$sub" in
       stage_prod_fingerprints "$prod_fps"
       ydocker start "$cname" >/dev/null
       # keep the in-yard CLI fresh (zone.env/run-args were written on first up)
-      incus file push "$RESOURCE_DIR/staging-lease.sh" "$YARD_INSTANCE_NAME/usr/local/bin/staging-lease.sh" "${PROJ[@]}" --mode 0644 --uid 0 --gid 0 >/dev/null
-      incus file push "$RESOURCE_DIR/sy-stage.sh" "$YARD_INSTANCE_NAME/usr/local/bin/sy-stage" "${PROJ[@]}" --mode 0755 --uid 0 --gid 0 >/dev/null 2>&1 || true
+      svc_install_file "$RESOURCE_DIR/staging-lease.sh" /usr/local/bin/staging-lease.sh 0644 0:0 >/dev/null
+      svc_install_file "$RESOURCE_DIR/sy-stage.sh" /usr/local/bin/sy-stage 0755 0:0 >/dev/null 2>&1 || true
       ok "staging-runner zone '$zone' already exists — started (gateway down; '${PROG:-yard} staging start $zone' or in-yard 'sy-stage restart --zone $zone')"
       exit 0
     fi
@@ -609,8 +608,7 @@ case "$sub" in
 
     if [ "$have_secrets" = 1 ]; then
       yexec install -d -m 0700 -o "$DEV_UID" -g "$DEV_UID" "$(dirname "$ysecret")"
-      incus file push "$sf" "$YARD_INSTANCE_NAME$ysecret" "${PROJ[@]}" \
-        --mode 0600 --uid "$DEV_UID" --gid "$DEV_UID" >/dev/null \
+      svc_install_file "$sf" "$ysecret" 0600 "$DEV_UID:$DEV_UID" >/dev/null \
         || die "could not stage staging/$zone.env into the yard"
     fi
 
@@ -670,8 +668,8 @@ ZENV
     # run-args — the reusable mid spec for 'sy-stage rebind' (one arg per line, preserves spaces).
     printf '%s\n' "${mid[@]}" | yexec sh -c 'cat > "$1"' _ "$dataRoot/run-args"
     # install the in-yard CLI on the agent's PATH.
-    incus file push "$RESOURCE_DIR/staging-lease.sh" "$YARD_INSTANCE_NAME/usr/local/bin/staging-lease.sh" "${PROJ[@]}" --mode 0644 --uid 0 --gid 0 >/dev/null
-    if incus file push "$RESOURCE_DIR/sy-stage.sh" "$YARD_INSTANCE_NAME/usr/local/bin/sy-stage" "${PROJ[@]}" --mode 0755 --uid 0 --gid 0 >/dev/null 2>&1; then
+    svc_install_file "$RESOURCE_DIR/staging-lease.sh" /usr/local/bin/staging-lease.sh 0644 0:0 >/dev/null
+    if svc_install_file "$RESOURCE_DIR/sy-stage.sh" /usr/local/bin/sy-stage 0755 0:0 >/dev/null 2>&1; then
       ok "in-yard self-serve ready: in the yard the agent runs 'sy-stage restart --zone $zone' (reserve/restart/rebind/stop/status/logs)"
     else
       warn "could not install sy-stage into the yard — in-yard self-serve unavailable (operator-only via 'yard staging')"

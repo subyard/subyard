@@ -8,6 +8,36 @@ YARD_INSTANCE_NAME="${YARD_INSTANCE_NAME:-yard}"
 PROJ=(--project "$INCUS_PROJECT")
 yexec() { incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" -- "$@"; }
 
+# Stream a regular file and publish it only after the complete payload arrives.
+# With no explicit owner, keep the destination owner or inherit the source owner.
+svc_install_file() ( # <source> <guest destination> <mode> [uid:gid]
+  local source="$1" destination="$2" mode="$3" owner="${4:-}" size uid gid
+  exec 3< "$source" || return
+  [ -f /proc/self/fd/3 ] || return 1
+  read -r size uid gid < <(stat -Lc '%s %u %g' /proc/self/fd/3) || return
+  incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" --mode=non-interactive -- sh -eu -c '
+    destination=$1
+    size=$2
+    mode=$3
+    owner=$4
+    source_owner=$5
+    temporary=$(mktemp -- "$destination.new.XXXXXXXX")
+    trap '\''rm -f -- "$temporary"'\'' EXIT
+    cat > "$temporary"
+    if [ "$(stat -c %s -- "$temporary")" != "$size" ]; then
+      printf "incomplete guest file transfer: %s\n" "$destination" >&2
+      exit 1
+    fi
+    if [ -z "$owner" ] && [ -f "$destination" ]; then
+      chown --reference="$destination" -- "$temporary"
+    else
+      chown -- "${owner:-$source_owner}" "$temporary"
+    fi
+    chmod -- "$mode" "$temporary"
+    mv -fT -- "$temporary" "$destination"
+  ' subyard-install-file "$destination" "$size" "$mode" "$owner" "$uid:$gid" <&3 3<&-
+)
+
 # Resource prepare reserves status 2 for command-line usage errors.
 svc_usage_error() {
   printf '  %s[fail]%s %s\n' "$C_BAD" "$C_OFF" "$*" >&2

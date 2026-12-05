@@ -22,6 +22,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	cfg := fixtureConfig(t)
 	cfg.RecipeRoot = testkit.TempDir(t)
 	testkit.WriteFile(t, filepath.Join(cfg.RecipeRoot, "manifest.sha256"), []byte("fixture recipe"), 0600)
+	const recipe = "\x1f\x8b\x00fixture archive"
+	testkit.WriteFile(t, filepath.Join(cfg.RecipeRoot, "recipe.tar.gz"), []byte(recipe), 0640)
 	// Only a guard against a hung request; every wait below ends on completed work.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	building, finishBuild := make(chan struct{}, 2), make(chan struct{})
@@ -36,6 +38,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	upstream, fingerprint := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	var mu sync.Mutex
 	var projectExists, vmExists, builderRunning bool
+	var recipeStaged bool
 	var recipeCompleted, stoppedAfterRecipe, restartedAfterRecipe, agentAfterRestart, cloudAfterRestart, toolsAfterRestart, sanitized bool
 	var validationFault string
 	var guestLogAttempts int
@@ -54,7 +57,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 	refreshedFingerprint := strings.Repeat("d", 64)
 	// Each request has its own fakeRunner call log; only the simulated Incus
 	// state is shared. No fixture lock serializes the blocked recipe execution.
-	handler := func(callCtx context.Context, _ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
+	handler := func(callCtx context.Context, _ string, args, _ []string, stdin io.Reader) ([]byte, []byte, error) {
 		command := strings.Join(args, " ")
 		if strings.HasSuffix(command, "bash /opt/subyard-base-recipe/scripts/e2e-lab/base.sh") {
 			select {
@@ -166,6 +169,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			}
 			builds++
 			metadataAttached = false
+			recipeStaged = false
 			builderMetadata = `{ "architecture":"x86_64", "creation_date":1, "properties":{}, "templates":{ "/var/lib/cloud/seed/nocloud-net/meta-data":{"template":"meta.tpl", "when":["create"]}}}`
 			recipeCompleted, stoppedAfterRecipe, restartedAfterRecipe, agentAfterRestart, cloudAfterRestart, toolsAfterRestart, sanitized = false, false, false, false, false, false, false
 			vmExists, buildKey = true, properties()["user.subyard.base_key"]
@@ -200,6 +204,19 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			deletedImages = append(deletedImages, args[2])
 			delete(images, args[2])
 		case strings.HasPrefix(command, "exec e2e-base-1 "):
+			if len(args) > 10 && args[10] == "subyard-install-file" {
+				expectedOwner := fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+				archive, err := io.ReadAll(stdin)
+				if args[4] != "--mode=non-interactive" ||
+					!slices.Equal(args[11:], []string{"/tmp/subyard-base-recipe.tar.gz", fmt.Sprint(len(recipe)), expectedOwner, "0640", "no"}) ||
+					err != nil || string(archive) != recipe {
+					return nil, nil, fmt.Errorf("wrong archive transfer: %s (%v)", command, err)
+				}
+				recipeStaged = true
+			}
+			if strings.Contains(command, "tar -xzf /tmp/subyard-base-recipe.tar.gz") && !recipeStaged {
+				return nil, nil, errors.New("builder extracted recipe before transfer")
+			}
 			if strings.Contains(command, "Configured APT mirrors:") {
 				aptNetworkProbes++
 				if validationFault != "toolchain-reset" {
@@ -282,8 +299,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				stoppedAfterRecipe = true
 			}
 		case strings.HasPrefix(command, "project set "+project+" "),
-			strings.HasPrefix(command, "profile device set default root "),
-			strings.HasPrefix(command, "file push "):
+			strings.HasPrefix(command, "profile device set default root "):
 		default:
 			return nil, nil, fmt.Errorf("unexpected command %s", command)
 		}

@@ -84,33 +84,7 @@ chat_reset_state() {
 case "${1:-}" in
   info) [ ! -e "$state_root/missing-yard" ] ;;
   list) printf '%s,RUNNING\n' "$2" ;;
-  file)
-    if [ "${2:-}" = push ]; then
-      push_counter="$(cat "$push_counter_file" 2>/dev/null || printf 0)"
-      push_counter=$((push_counter + 1))
-      printf '%s\n' "$push_counter" >"$push_counter_file"
-      guest_path="/${4#*/}"
-      target="$guest$guest_path"
-      if [ -e "$state_root/fail-push" ]; then
-        printf 'injected push failure for %s\n' "$guest_path" >&2
-        exit 1
-      fi
-      if [ -e "$target" ]; then
-        printf 'Failed to open target file "%s": permission denied\n' "$guest_path" >&2
-        exit 1
-      fi
-      mkdir -p "${target%/*}"
-      cp "$3" "$target"
-      case "$guest_path" in
-        */orca-ingress|*/subyard-orca-ingress) cp "$3" "$capture/orca-ingress" ;;
-        */orca-capture-ready|*/subyard-orca-capture-ready)
-          cp "$3" "$capture/orca-capture-ready"
-          ;;
-        */orca-sync|*/subyard-orca-sync) cp "$3" "$capture/orca-sync" ;;
-        */subyard-orca.service) cp "$3" "$capture/subyard-orca.service" ;;
-      esac
-    fi
-    ;;
+  file) exit 1 ;;
   config)
     if [ "${2:-}" = get ]; then
       # Chosen reads of one key fail with Incus's own transport status.
@@ -174,6 +148,30 @@ case "${1:-}" in
     # to 200 as the guest wrapper does. An injected transport error never runs it.
     args=("$@")
     for separator in "${!args[@]}"; do [ "${args[$separator]}" = -- ] && break; done
+    command=("${args[@]:$((separator + 1))}")
+    if [ "${command[4]:-}" = subyard-install-file ]; then
+      [ "${args[$((separator - 1))]}" = --mode=non-interactive ]
+      [ "${command[*]:0:3}" = 'sh -eu -c' ]
+      push_counter="$(cat "$push_counter_file" 2>/dev/null || printf 0)"
+      printf '%s\n' "$((push_counter + 1))" >"$push_counter_file"
+      guest_path="${command[5]}"
+      target="$guest$guest_path"
+      if [ -e "$state_root/fail-push" ]; then
+        printf 'injected push failure for %s\n' "$guest_path" >&2
+        exit 1
+      fi
+      command[5]="$target"
+      (umask 077; "${command[@]}")
+      case "$guest_path" in
+        */orca-ingress|*/subyard-orca-ingress) cp -p "$target" "$capture/orca-ingress" ;;
+        */orca-capture-ready|*/subyard-orca-capture-ready)
+          cp -p "$target" "$capture/orca-capture-ready"
+          ;;
+        */orca-sync|*/subyard-orca-sync) cp -p "$target" "$capture/orca-sync" ;;
+        */subyard-orca.service) cp -p "$target" "$capture/subyard-orca.service" ;;
+      esac
+      exit 0
+    fi
     if [ "${args[$((separator + 1))]:-}" = sh ] && [ "${args[$((separator + 4))]:-}" = subyard-orca-guest-step ]; then
       if [ -e "$state_root/fail-guest-transport" ]; then
         printf 'Error: injected Incus transport failure\n' >&2

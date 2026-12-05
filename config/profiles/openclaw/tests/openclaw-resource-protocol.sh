@@ -58,19 +58,7 @@ printf '%s\n' "$*" >>"$log"
 case "${1:-}" in
   info) exit 0 ;;
   list) printf '%s,RUNNING\n' "$2"; exit 0 ;;
-  file)
-    if [ "${2:-}" = push ]; then
-      case "${4:-}" in
-        *prod-fingerprints)
-          [ ! -e "$state_root/fail-fingerprint-push" ] || exit 1
-          cp "$3" "$state_root/staged-prod-fingerprints"
-          touch "$state_root/fingerprint-staged"
-          ;;
-        *) touch "$state_root/secret-staged" ;;
-      esac
-    fi
-    exit 0
-    ;;
+  file) exit 1 ;;
   exec) ;;
   *) exit 0 ;;
 esac
@@ -82,6 +70,40 @@ for index in "${!arguments[@]}"; do
 done
 [ "$separator" -ge 0 ] || exit 2
 command=("${arguments[@]:separator+1}")
+
+if [ "${command[4]:-}" = subyard-install-file ]; then
+  [ "${arguments[separator-1]}" = --mode=non-interactive ]
+  [ "${command[*]:0:3}" = 'sh -eu -c' ]
+  case "${command[5]}" in
+    */prod-fingerprints)
+      [ "${command[7]}" = 0644 ]
+      [ -z "${command[8]}" ]
+      command[5]="$state_root/staged-prod-fingerprints"
+      if [ -e "$state_root/fail-fingerprint-push" ]; then
+        head -c 1 | "${command[@]}"
+        exit
+      fi
+      "${command[@]}"
+      touch "$state_root/fingerprint-staged"
+      ;;
+    /usr/local/bin/staging-lease.sh|/usr/local/bin/sy-stage)
+      [ "${command[8]}" = 0:0 ]
+      mkdir -p "$state_root/guest-bin"
+      command[5]="$state_root/guest-bin/${command[5]##*/}"
+      command[8]="$(id -u):$(id -g)"
+      "${command[@]}"
+      ;;
+    *)
+      [ "${command[7]}" = 0600 ]
+      [ "${command[8]}" = "$DEV_UID:$DEV_UID" ]
+      command[5]="$state_root/staged-secret"
+      command[8]="$(id -u):$(id -g)"
+      "${command[@]}"
+      touch "$state_root/secret-staged"
+      ;;
+  esac
+  exit 0
+fi
 
 case "${command[0]:-}" in
   docker)
@@ -367,6 +389,8 @@ jq -e '.holder == "canonical" and .kind == "canonical"' "$lease" >/dev/null \
 rm -f "$TMP/box-exists"
 rm -f "$TMP/fingerprint-staged"
 printf '# copy normalizes validated values\n%s\n' "${other_fp^^}" >"$prod_fingerprints"
+printf 'previous fingerprints\n' >"$TMP/staged-prod-fingerprints"
+exec {previous_fingerprints}<"$TMP/staged-prod-fingerprints"
 touch "$TMP/fail-fingerprint-push"
 : >"$TMP/incus.log"
 if SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=up \
@@ -377,6 +401,10 @@ then
 fi
 [ ! -e "$TMP/fingerprint-staged" ] \
   || fail 'failed production fingerprint copy was reported as staged'
+grep -Fxq 'previous fingerprints' "$TMP/staged-prod-fingerprints" \
+  || fail 'incomplete copy changed the installed fingerprints'
+grep -Fq 'could not stage the validated production fingerprint file into the yard' "$TMP/up-fingerprint-fail.out" \
+  || fail 'truncated copy lost the staging error'
 if grep -Eq -- '-- docker (start|run) ' "$TMP/incus.log"; then
   fail 'staging up started a runner after the production fingerprint copy failed'
 fi
@@ -387,6 +415,12 @@ SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=up SUBYARD_OPERATION_ID=op-u
   || fail 'staging up did not copy the validated production fingerprints'
 printf '%s\n' "$other_fp" | cmp -s - "$TMP/staged-prod-fingerprints" \
   || fail 'staging up did not copy the normalized validated fingerprint snapshot'
+[ "$(cat <&"$previous_fingerprints")" = 'previous fingerprints' ] \
+  || fail 'staging overwrote the old production fingerprint inode'
+exec {previous_fingerprints}<&-
+[ "$(stat -c '%a' "$TMP/staged-prod-fingerprints")" = 644 ] &&
+  [ "$(stat -c '%a' "$TMP/guest-bin/staging-lease.sh")" = 644 ] &&
+  [ "$(stat -c '%a' "$TMP/guest-bin/sy-stage")" = 755 ] || fail 'staging file modes changed'
 for cache in pnpm pip npm; do
   grep -Fq -- "-- install -d -o $DEV_UID -g $OPENCLAW_TEST_GID /srv/cache/$cache" "$TMP/incus.log" \
     || fail "staging did not preserve the primary group of the $cache cache"

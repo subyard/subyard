@@ -27,19 +27,17 @@ root="${QA_EXACT_FIXTURE:?}"
 case "$1" in
   info) exit 0 ;;
   list) printf '%s,RUNNING\n' "$2"; exit 0 ;;
-  file)
-    [ "$2" = push ] || exit 1
-    target="${4#*\/srv\/}"
-    target="$root/guest/srv/$target"
-    mkdir -p "$(dirname "$target")"
-    cp "$3" "$target"
-    chmod 0600 "$target"
-    exit 0
-    ;;
   exec)
+    incus_arguments="$*"
     shift
     while [ "$1" != -- ]; do shift; done
     shift
+    if [ "${5:-}" = subyard-install-file ]; then
+      [[ "$incus_arguments" = *' --mode=non-interactive -- sh -eu -c '* ]]
+      [ "$8" = 0600 ]
+      [ "$9" = "$DEV_UID:$DEV_UID" ]
+      set -- "${@:1:8}" "$(id -u):$(id -g)" "${10}"
+    fi
     if [ "$1" = docker ]; then
       shift
       case "$1" in
@@ -107,6 +105,8 @@ prepare expose
 apply expose
 [ "$(stat -c '%u:%g:%a' "$TMP/guest/srv/env-secrets/qa-pool")" = "$(id -u):$(id -g):700" ] \
   || { printf 'FAIL: guest directory did not retain private controller ownership\n' >&2; exit 1; }
+[ "$(stat -c '%u:%g:%a' "$TMP/guest/srv/env-secrets/qa-pool/secrets.env")" = "$(id -u):$(id -g):600" ] \
+  || { printf 'FAIL: guest credentials lost private ownership or mode\n' >&2; exit 1; }
 verify expose
 printf 'export OPENCLAW_QA_CONVEX_SECRET_CI=tampered-fixture\n' > "$TMP/guest/srv/qa-pool/client.env"
 if SUBYARD_RESOURCE_MODE=verify "$HANDLER" expose > "$TMP/bad-verify" 2>&1; then printf 'FAIL: tampered worker credential environment verified\n' >&2; exit 1; fi
