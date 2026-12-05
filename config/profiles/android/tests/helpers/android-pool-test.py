@@ -3078,6 +3078,35 @@ class FakePool:
         self.server.server_close()
 
 
+class ShareViewerFixture(unittest.TestCase):
+    """The share lane clicks a Settings row the device reports as clickable, never a fixed point."""
+
+    def test_clickable_entries_are_settings_list_rows(self):
+        viewer = load('tests/e2e/android-share-viewer')
+        dump = (
+            '<hierarchy><node package="com.android.settings" clickable="true" enabled="true" '
+            'resource-id="com.android.settings:id/search_action_bar" bounds="[0,200][1080,330]"/>'
+            '<node package="com.android.settings" clickable="true" enabled="false" bounds="[0,700][1080,900]"/>'
+            '<node package="com.android.settings" clickable="true" enabled="true" bounds="[900,700][1000,800]"/>'
+            '<node package="com.android.systemui" clickable="true" enabled="true" bounds="[0,900][1080,1100]"/>'
+            '<node package="com.android.settings" clickable="true" enabled="true" bounds="[0,900][1080,1100]">'
+            '<node package="com.android.settings" text="Network &amp; internet" bounds="[200,950][900,1000]"/></node>'
+            '<node package="com.android.settings" clickable="true" enabled="true" bounds="[0,2200][1080,2400]"/>'
+            '</hierarchy>')
+        self.assertEqual(viewer.clickable_entries(dump, 1080, 2400), [('Network & internet', 540, 1000)])
+        self.assertEqual(viewer.clickable_entries('<hierarchy/>', 1080, 2400), [])
+
+    def test_anr_dialog_wait_button(self):
+        viewer = load('tests/e2e/android-share-viewer')
+        dialog = ('<hierarchy><node package="android" text="System UI isn\'t responding" bounds="[60,900][1020,1000]"/>'
+                  '<node package="android" resource-id="android:id/aerr_close" clickable="true" text="Close app" '
+                  'bounds="[60,1100][1020,1200]"/>'
+                  '<node package="android" resource-id="android:id/aerr_wait" clickable="true" text="Wait" '
+                  'bounds="[60,1200][1020,1300]"/></hierarchy>')
+        self.assertEqual(viewer.anr_wait_button(dialog), (540, 1250))
+        self.assertIsNone(viewer.anr_wait_button('<hierarchy><node text="Network" clickable="true" bounds="[0,0][9,9]"/></hierarchy>'))
+
+
 class Share(unittest.TestCase):
     def setUp(self):
         sockets = tempfile.TemporaryDirectory(prefix='android-share-', dir='/tmp')

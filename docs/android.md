@@ -541,9 +541,19 @@ The `share` lane runs the commands printed by `android-broker share --control` v
 local account that has only `ssh`, `adb` and pinned portable `scrcpy`, through the owner's SSH and
 yard alias. It requires root-owned `/etc/subyard/ssh.json`, an owner sshd that forwards and listens
 on the published port, an unchanged repeated `share`, a refused `host:kill`, a first frame within
-60 seconds, at least 4 of 8 clicks that change the device's focused window, no emulator OOM kill, and that `unshare` ends the laptop command while the agent's lease
-keeps its device. Click latency and scroll frame rates are logged only. Host-free tests run the
-printed commands verbatim through an unprivileged local sshd.
+60 seconds, at least 4 of 8 clicks that change the device's focused window, no emulator OOM kill,
+and that `unshare` ends the laptop command while the agent's lease keeps its device. Each click
+waits up to 180 seconds for the Settings homepage to be focused with a clickable entry in its UI
+dump, targets that entry, and waits up to 30 seconds for another component to take focus; all
+viewer waits share a 1100-second budget. The result in the lane log lists the focus before and
+after each click; a failure adds the focused window and the clickable entries with their bounds,
+and the lane keeps the UI dump and a screenshot in `~/.subyard/e2e/android-share/` of the account
+that runs it. While waiting it presses Wait on up to five System UI "isn't responding" dialogs
+and lists when in `anr_waits`. Click latency and scroll frame rates are logged only. Host-free
+tests run the printed commands verbatim through an unprivileged local sshd. Release acceptance
+runs `share` on the GitHub-hosted ubuntu-24.04 runner itself, as Periodic E2E does, because an
+emulator in a VM inside the runner VM does not accept UI input in time. This applies at the full
+release level too, where the other Android lanes require a VM.
 
 ## Agent guidance
 

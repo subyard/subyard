@@ -4,8 +4,11 @@
 Runs the scrcpy command printed by `android-broker share --control` verbatim (plus window
 placement and fps output) and observes its window on an Xvfb framebuffer (-fbdir). It gates on
 a first frame within 60 s and on input delivery: at least 4 of 8 clicks in the window must change
-the device's focused window. Click-to-frame latency and scroll frame rates are logged only; a nested,
-software-rendered guest cannot sustain them on CI hardware.
+the device's focused window. Each click waits until Settings is focused and a UI dump shows a
+clickable entry, targets that entry, and then waits for the focus to change; a guest that never
+becomes ready fails as not ready rather than as undelivered clicks. Click-to-frame latency and
+scroll frame rates are logged only; a nested, software-rendered guest cannot sustain them on CI
+hardware.
 """
 import argparse
 import json
@@ -20,10 +23,52 @@ import subprocess
 import sys
 import threading
 import time
+import xml.etree.ElementTree as ElementTree
 import zlib
 
 FIRST_FRAME_SECONDS = 60
 TAPS, TAPS_DELIVERED, TAP_WINDOW_SECONDS = 8, 4, 5
+# A slow nested guest can take minutes before Settings accepts input. All waits share one deadline
+# that leaves room for the failure capture below the lane's 1500 s limit.
+READY_SECONDS, FOCUS_CHANGE_SECONDS, MEASURE_SECONDS = 180, 30, 1100
+SETTINGS = 'com.android.settings'
+# A slow guest can show "Application Not Responding" for System UI; the lane presses Wait a few times.
+ANR_WAITS = 5
+BOUNDS = re.compile(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]')
+
+
+class Terminated(Exception):
+    """The lane's timeout stopped the viewer; the partial result is still printed."""
+
+
+def anr_wait_button(dump):
+    """Centre of the Wait button of an "isn't responding" dialog, or None."""
+    for node in ElementTree.fromstring(dump).iter('node'):
+        if node.get('resource-id') == 'android:id/aerr_wait' or (node.get('clickable') == 'true'
+                                                                  and (node.get('text') or '').lower() == 'wait'):
+            if match := BOUNDS.fullmatch(node.get('bounds') or ''):
+                left, top, right, bottom = (int(value) for value in match.groups())
+                return (left + right) // 2, (top + bottom) // 2
+    return None
+
+
+def clickable_entries(dump, width, height):
+    """Settings list rows that accept a click, as (label, centre_x, centre_y) in device pixels."""
+    entries = []
+    for node in ElementTree.fromstring(dump).iter('node'):
+        if (node.get('package') != SETTINGS or node.get('clickable') != 'true' or node.get('enabled') != 'true'
+                or 'search' in (node.get('resource-id') or '').lower()):
+            continue
+        match = BOUNDS.fullmatch(node.get('bounds') or '')
+        if not match:
+            continue
+        left, top, right, bottom = (int(value) for value in match.groups())
+        # A list row spans most of the width below the header and above the navigation bar.
+        if right - left < width // 2 or not height * 0.25 <= (top + bottom) / 2 <= height * 0.85:
+            continue
+        label = next((child.get('text') for child in node.iter('node') if child.get('text')), '')
+        entries.append((label, (left + right) // 2, (top + bottom) // 2))
+    return entries
 
 
 def run(args, timeout=60, check=True, env=None):
@@ -116,11 +161,78 @@ def measure(args, result):
 
     def shell(command, timeout=60, check=True):
         return run([*adb, 'shell', command], timeout=timeout, check=check, env=env)
+    shell.adb, shell.env = adb, env
+
+    finish = time.monotonic() + MEASURE_SECONDS
+
+    def focus_lines():
+        return re.findall(r'mCurrentFocus=.*', shell('dumpsys window', check=False))
+
+    def focus():
+        """The focused component, or '' for none; the window token changes when Settings is relaunched."""
+        return ' '.join(match.group(0) for line in focus_lines() if (match := re.search(r'[\w.]+/[\w.$]+', line)))
+
+    anr_waits = []
+
+    def wait_on_anr():
+        """Press Wait on a focused "Application Not Responding" dialog; True when one was pressed."""
+        if len(anr_waits) >= ANR_WAITS or 'Application Not Responding' not in ' '.join(focus_lines()):
+            return False
+        try:
+            button = anr_wait_button(ui_dump())
+        except ElementTree.ParseError:
+            button = None
+        if button is None:
+            return False
+        shell(f'input tap {button[0]} {button[1]}', check=False)
+        anr_waits.append(round(time.monotonic() - finish + MEASURE_SECONDS, 1))
+        result['anr_waits'] = anr_waits
+        return True
+
+    def ui_dump():
+        return shell('uiautomator dump /data/local/tmp/share-ui.xml >/dev/null && cat /data/local/tmp/share-ui.xml',
+                     timeout=90, check=False)
+
+    def settings_ready(home=None):
+        """Wait until the Settings homepage is focused and lists a clickable entry.
+
+        The first call launches the homepage itself and records it; later calls return to it."""
+        deadline = min(time.monotonic() + READY_SECONDS, finish)
+        launched, current = time.monotonic(), ''
+        if home is None:
+            shell('am start -S -W -a android.settings.SETTINGS', check=False, timeout=120)
+        while time.monotonic() < deadline:
+            try:
+                if shell('getprop sys.boot_completed', check=False).strip() == '1':
+                    if wait_on_anr():
+                        time.sleep(1)
+                        continue
+                    current = focus()
+                    if home is None:
+                        wanted = SETTINGS in current and not re.search(r'SubSettings|FallbackHome', current)
+                    else:
+                        wanted = current == home
+                    if wanted:
+                        try:
+                            entries = clickable_entries(ui_dump(), width, height)
+                        except ElementTree.ParseError:
+                            entries = []
+                        if entries and focus() == current:
+                            return current, entries[0]
+                    elif SETTINGS in current:
+                        shell('input keyevent BACK', check=False)
+                    elif time.monotonic() - launched > 20:
+                        shell('am start -W -a android.settings.SETTINGS', check=False, timeout=120)
+                        launched = time.monotonic()
+            except subprocess.TimeoutExpired:
+                pass
+            time.sleep(1)
+        raise RuntimeError(f'Settings was not ready for input within {READY_SECONDS}s; focus: {current[:120]}')
 
     shell('svc power stayon true; settings put system screen_off_timeout 1800000; input keyevent WAKEUP; '
           'wm dismiss-keyguard; settings put global hide_error_dialogs 1', check=False)
-    shell('am start -S -W -a android.settings.SETTINGS')
-    width, height = (int(value) for value in re.search(r'(\d+)x(\d+)', shell('wm size')).groups())
+    # An override size, printed last, is what UI dumps and input use.
+    width, height = (int(value) for value in re.findall(r'(\d+)x(\d+)', shell('wm size'))[-1])
     command = ['stdbuf', '-oL', '-eL', args.scrcpy, *words[2:], '--print-fps', '--window-x=0', '--window-y=0']
     log = open(args.log, 'a')
     started = time.monotonic()
@@ -147,7 +259,8 @@ def measure(args, result):
         framebuffer.region(x, y, w, h)
         poller = Poller(framebuffer)
         poller.start()
-        poller.wait_stable(1.0, 20)
+        # Boot completed and Settings ready for input before any measured input.
+        home, _entry = settings_ready()
 
         # Logged only: alternating drags in the Settings list.
         scroll_start = time.monotonic()
@@ -163,25 +276,33 @@ def measure(args, result):
         result['scrcpy_fps_max'] = max(printed) if printed else None
 
         # A click opens a Settings entry: the device's focused window proves input arrived.
-        target = (x + w // 2, y + int(h * 0.42))
-        latencies, delivered = [], 0
-
-        def focus():
-            return re.findall(r'mCurrentFocus=.*', shell('dumpsys window', check=False))
-
-        for attempt in range(TAPS):
-            shell('am start -S -W -a android.settings.SETTINGS')
+        latencies, delivered, attempts = [], 0, []
+        result['attempts'] = attempts
+        for _attempt in range(TAPS):
+            if time.monotonic() > finish - READY_SECONDS:
+                raise RuntimeError(f'the viewer used its {MEASURE_SECONDS}s before finishing {TAPS} clicks')
+            before, (label, device_x, device_y) = settings_ready(home)
+            target = (x + device_x * w // width, y + device_y * h // height)
             run(['xdotool', 'mousemove', str(target[0]), str(target[1])], env=env)
-            poller.wait_stable(1.0, 15)
-            before = focus()
             moment = time.monotonic()
             run(['xdotool', 'click', '1'], env=env)
             changed = poller.first_after(moment, TAP_WINDOW_SECONDS)
             if changed is not None:
                 latencies.append(changed - moment)
-            poller.wait_stable(0.8, 10)
-            if focus() != before:
-                delivered += 1
+            # Only another focused component counts; no focus while a window opens is not delivery.
+            after, deadline, reached = before, moment + FOCUS_CHANGE_SECONDS, False
+            while not reached and time.monotonic() < deadline:
+                time.sleep(0.5)
+                try:
+                    after = focus()
+                except subprocess.TimeoutExpired:
+                    continue
+                reached = bool(after) and after != before
+            delivered += reached
+            attempts.append(dict(entry=label, focus_before=before[:120], focus_after=after[:120],
+                                 delivered=reached, seconds=round(time.monotonic() - moment, 1)))
+            # Back to the homepage for the next attempt; settings_ready relaunches it when needed.
+            shell('input keyevent BACK', check=False)
         poller.stopped = True
         result['clicks_delivered'] = delivered
         result['tap_latency_ms'] = [round(value * 1000) for value in latencies]
@@ -190,6 +311,11 @@ def measure(args, result):
         if delivered < TAPS_DELIVERED:
             raise RuntimeError(f'only {delivered} of {TAPS} clicks changed the focused device window')
         return True
+    except Terminated:
+        raise
+    except Exception:
+        capture(args, shell, result)
+        raise
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGTERM)
@@ -203,6 +329,30 @@ def measure(args, result):
         log.close()
 
 
+def capture(args, shell, result):
+    """What the device showed when the lane failed: the focus and clickable entries in the result,
+    and the UI dump and a screenshot next to the viewer log."""
+    directory = os.path.dirname(os.path.abspath(args.log))
+    try:
+        result['failure_focus'] = ' '.join(re.findall(r'mCurrentFocus=.*', shell('dumpsys window', check=False)))[:200]
+        dump = shell('uiautomator dump /data/local/tmp/share-ui.xml >/dev/null && cat /data/local/tmp/share-ui.xml',
+                     timeout=60, check=False)
+        with open(os.path.join(directory, 'share-ui.xml'), 'w') as output:
+            output.write(dump)
+        try:
+            result['failure_clickable'] = [
+                f"{node.get('text') or node.get('content-desc') or node.get('resource-id')} {node.get('bounds')}"
+                for node in ElementTree.fromstring(dump).iter('node') if node.get('clickable') == 'true'][:20]
+        except ElementTree.ParseError:
+            result['failure_clickable'] = ['unparsable UI dump: ' + dump[:120]]
+        screenshot = subprocess.run([*shell.adb, 'exec-out', 'screencap', '-p'], capture_output=True, timeout=60,
+                                    env=shell.env)
+        with open(os.path.join(directory, 'share-screen.png'), 'wb') as output:
+            output.write(screenshot.stdout)
+    except Exception as exc:  # The original failure stays the reported one.
+        result['failure_capture_error'] = repr(exc)[:200]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--adb', required=True)
@@ -212,6 +362,10 @@ def main():
     parser.add_argument('viewer', help='the viewer command printed by android-broker share')
     args = parser.parse_args()
     result = dict(errors=[])
+
+    def terminated(_signum, _frame):
+        raise Terminated('terminated by the lane timeout')
+    signal.signal(signal.SIGTERM, terminated)
     try:
         passed = measure(args, result)
     except Exception as exc:  # Report the partial numbers with the reason.
