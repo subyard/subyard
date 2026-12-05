@@ -38,7 +38,7 @@ printf '%s\n' subyard-android-pool-runtime-v1 > "$state/.marker"
 token="$(printf '%s' "${state##*.}" | tr '[:upper:]' '[:lower:]')"; YARD_NAME="android-e2e-$token"
 # The share lane's laptop logs in as the setup account, whose own ~/.ssh must hold the yard alias.
 operator_home="$state/operator-home"
-[ "$lane" = share ] && operator_home="$HOME"
+[ "${lane:-}" = share ] && operator_home="$HOME"
 export SUBYARD_OPERATOR_HOME="$operator_home" SUBYARD_CONFIG_HOME="$state/config" SUBYARD_HOME="$state/data"
 export STORAGE_PATH="$HOME/.cache/subyard-e2e-platform/incus/incus/storage" SUBYARD_NO_AUDIT=1 SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1 MIN_DISK_GIB=1
 # Migration reloads settings, so isolate their defaults through the operator home.
