@@ -2465,10 +2465,16 @@ yards record. Readers also accept stores keyed by ID: network policy schema 2 (y
 links, bindings and pending lists replaced by IDs), endpoint state schema 2 (allocations keyed by
 ID) and exclusive credential assignments to `HostID/<id>`. Endpoint reads open the identity record
 only for a schema 2 state, and the boot reconciler maps a schema 2 policy to names through the
-instance markers. A network ACL labelled with its yard's ID is that yard's ACL. A policy or
-endpoint state is written back in the schema it was read in, with an ID only for an entry it already
-keyed by ID; new entries, also for a yard keyed by ID elsewhere, a yard without an ID and ACLs keep
-names.
+instance markers. A network ACL labelled with its yard's ID is that yard's ACL. Writers key a
+yard by ID when it has one: every policy write keys a yard whose identity record and instance marker
+name the same ID, and labels its network ACL with the ID when the ACL is written; starting a stopped
+isolated yard relabels an ACL that still carries the name. Incus keeps the ACL of a running
+restricted yard unchanged, so a running yard keeps its name label until it next starts. An endpoint
+commit keys the yard's endpoints by ID. Exclusive credentials are assigned to `HostID/<id>`;
+`yard keys sync` republishes this host's assignments of the selected yard by name with the next
+epoch, and a move asks the target through `_keys-exchange yard-id` and assigns by name when the
+target does not report an ID. A yard without an ID, and an entry of a yard whose marker differs,
+keep names. Rollback to 0.35.0 or older is refused by the `core:yard-stores` boundary.
 
 ### Credential ledger
 

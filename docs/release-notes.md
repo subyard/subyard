@@ -45,6 +45,11 @@
   the retained previous release, this release refuses an explicit update to an older release that
   the next release declares unable to read that state; `yard update --rollback` returns to it.
 
+- The network policy, network ACL labels, saved resource endpoints and exclusive credential
+  assignments name yards by stable ID as they are written: a policy or endpoint change, the next
+  start of a stopped isolated yard and `yard keys sync` convert them. Rollback to 0.35.0 or older
+  is refused; the previous release reads them.
+
 ### Profile services
 
 - When a release update recreates a profile service runtime that has live work at that moment,

@@ -1289,13 +1289,13 @@ type movePlan struct {
 	credentialID, targetName, targetActor, targetContext, targetAssignment string
 	// assignTo is the target yard's stable ID, which the assignment names
 	// when the target reports one.
-	assignTo string
-	target                                                                 *Target
-	expectedPeer                                                           *domain.CredentialPeer
-	expectedHead                                                           domain.CredentialMetadata
-	current, zone, expectedRevision                                        string
-	expectedEpoch, nextEpoch                                               int64
-	resume                                                                 bool
+	assignTo                        string
+	target                          *Target
+	expectedPeer                    *domain.CredentialPeer
+	expectedHead                    domain.CredentialMetadata
+	current, zone, expectedRevision string
+	expectedEpoch, nextEpoch        int64
+	resume                          bool
 }
 
 func (runtime *Runtime) prepareMove(ctx context.Context, arguments []string) (Prepared, error) {
