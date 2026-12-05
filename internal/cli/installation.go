@@ -13,15 +13,20 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/uninstall"
+	"github.com/blang/semver/v4"
 )
 
 // runInstallation is a private installer leaf. Its caller owns package
 // verification and consent; this boundary only publishes exact scoped metadata.
 func (cli *CLI) runInstallation(ctx context.Context, arguments []string) int {
+	if len(arguments) == 2 && arguments[0] == "history-owner" {
+		return cli.runInstallationHistoryOwner(releasetransition.ReleaseID(arguments[1]))
+	}
 	if len(arguments) != 1 || (arguments[0] != "runtime" && arguments[0] != "full" && arguments[0] != "inspect") {
 		return 2
 	}
@@ -271,4 +276,65 @@ func (r *installationActivationReconciler) Reconcile(ctx context.Context, _ rele
 		defer release()
 	}
 	return r.before.Publish(r.before.Installation)
+}
+
+// runInstallationHistoryOwner prints the installed release's command that must
+// finish its own migration history before this candidate release can act. It is
+// read-only; the installer runs only a printed migrate step.
+func (cli *CLI) runInstallationHistoryOwner(candidate releasetransition.ReleaseID) int {
+	identity, err := cli.installationIdentity("", "", true)
+	if err != nil {
+		cli.errorf("installation: %v", err)
+		return 1
+	}
+	link := func(name string) (releasetransition.ReleaseID, bool, error) {
+		target, err := os.Readlink(filepath.Join(identity.RuntimeRoot, name))
+		if errors.Is(err, os.ErrNotExist) {
+			return "", false, nil
+		}
+		release, ok := strings.CutPrefix(target, "releases/")
+		if err != nil || !ok || release == "" || strings.Contains(release, "/") {
+			return "", false, fmt.Errorf("runtime link %s is not a release link", name)
+		}
+		return releasetransition.ReleaseID(release), true, nil
+	}
+	active, present, err := link("current")
+	if err == nil && !present {
+		return 0
+	}
+	var links releasetransition.ReleaseLinks
+	if err == nil {
+		links.Active = active
+		var previous releasetransition.ReleaseID
+		var exists bool
+		if previous, exists, err = link("previous"); exists {
+			links.Previous = &previous
+		}
+	}
+	if err != nil {
+		cli.errorf("installation: %v", err)
+		return 1
+	}
+	// Releases before the update anchor keep the source-anchor refusal; an
+	// unversioned build follows the same rules as a supported release.
+	if len(active) > 13 {
+		if version, err := semver.Parse(string(active[:len(active)-13])); err == nil &&
+			version.LT(semver.MustParse(releaseruntime.UpdateAnchorVersion)) {
+			return 0
+		}
+	}
+	payload, err := os.ReadFile(filepath.Join(cli.options.RepositoryRoot, "config", "release-transition.json"))
+	if err != nil {
+		cli.errorf("installation: %v", err)
+		return 1
+	}
+	step, err := releasetransition.InspectRetiredHistoryOwner(identity.ConfigHome, payload, links, candidate)
+	if err != nil {
+		cli.errorf("installation: %v", err)
+		return 1
+	}
+	if step != "" {
+		fmt.Fprintln(cli.options.Stdout, step)
+	}
+	return 0
 }

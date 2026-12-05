@@ -744,46 +744,15 @@ installation() {
   env YARD_RUNTIME_ROOT="$RUNTIME_ROOT" YARD_RELEASE_CACHE="$CACHE_ROOT" \
     SUBYARD_REPOSITORY_ROOT="$candidate" "$candidate/bin/yard-engine" _installation "$@"
 }
-# A first install interrupted before it completed leaves current without ledger
-# and checkpoint, or with an unfinished initial journal whose ledger may stop
-# below a newer release's retired floor. A retry with another version first runs
-# that supported release's own migrate: it resumes its unfinished initial journal
-# and refuses a journal whose history was lost. With no journal, ledger,
-# checkpoint or previous link at all, the installation is fresh and is initialized.
-uninitialized_current=0
-if [ "$run_transition" = 1 ] && [ -z "$SOURCE_INGRESS_ROOT" ] &&
-   [ ! -e "$RUNTIME_ROOT/previous" ] && [ ! -L "$RUNTIME_ROOT/previous" ]; then
-  current_release="$(readlink -- "$RUNTIME_ROOT/current")" || current_release=''
-  # The publisher names each release <version>-<first 12 hex digits of its digest>.
-  # A prerelease identifier is numeric without leading zeros or contains a non-digit.
-  # Numbers are limited to nine digits so shell arithmetic cannot overflow; longer
-  # versions skip this step and keep the engine's own refusal.
-  number='(0|[1-9][0-9]{0,8})'
-  prerelease_identifier="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
-  release_pattern="^releases/($number\\.$number\\.$number(-$prerelease_identifier(\\.$prerelease_identifier)*)?)-[0-9a-f]{12}\$"
-  if [[ "$current_release" =~ $release_pattern ]]; then
-    current_version="${BASH_REMATCH[1]}" current_major="${BASH_REMATCH[2]}"
-    current_minor="${BASH_REMATCH[3]}" current_patch="${BASH_REMATCH[4]}" current_prerelease="${BASH_REMATCH[5]}"
-    # Supported installations start at v0.28.0; its prereleases precede it.
-    if [ "$current_version" != "$VERSION" ] &&
-       { [ "$current_major" -gt 0 ] || [ "$current_minor" -gt 28 ] ||
-         { [ "$current_minor" -eq 28 ] && { [ "$current_patch" -gt 0 ] || [ -z "$current_prerelease" ]; }; }; }; then
-      uninitialized_current=1
-      for protected_record in ledger.json history-checkpoint.json; do
-        if [ -e "$CONFIG_HOME/release-transition/v2/$protected_record" ] ||
-           [ -L "$CONFIG_HOME/release-transition/v2/$protected_record" ]; then
-          uninitialized_current=0
-        fi
-      done
-      initial_journal="$CONFIG_HOME/release-transition/v2/journal.json"
-      if [ -f "$initial_journal" ] && [ ! -L "$initial_journal" ] &&
-         jq -e '.checkpoint != "complete"' "$initial_journal" >/dev/null 2>&1; then
-        uninitialized_current=1
-      fi
-    fi
-  fi
+# An installed release may still own history the candidate cannot read, such as
+# its own interrupted first installation. The candidate classifies it; the
+# installer runs only the installed release's migrate it names, and otherwise
+# the candidate's transition reports its own refusal.
+history_owner=''
+if [ "$run_transition" = 1 ] && [ -z "$SOURCE_INGRESS_ROOT" ]; then
+  history_owner="$(installation history-owner "${published_release#releases/}" </dev/null)"
 fi
-if [ "$uninitialized_current" = 1 ]; then
+if [ "$history_owner" = migrate ]; then
   initial_arguments=(migrate)
   if [ "$ASSUME_YES" = 1 ]; then
     initial_arguments+=(--yes)

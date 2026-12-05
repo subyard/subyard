@@ -131,10 +131,12 @@ func TestRetiredRegistryRefusesAbsentHistoryOutsideInitialActivation(t *testing.
 		name     string
 		links    ReleaseLinks
 		releases ReleasePair
+		retry    string
 	}{
-		{"update", ReleaseLinks{Active: "0.32.0-cccccccccccc"}, ReleasePair{From: "0.32.0-cccccccccccc", Target: "1.0.0-aaaaaaaaaaaa"}},
-		{"retained previous", ReleaseLinks{Active: "1.0.0-aaaaaaaaaaaa", Previous: &previous}, ReleasePair{From: "1.0.0-aaaaaaaaaaaa", Target: "1.0.0-aaaaaaaaaaaa"}},
-		{"predecessor pair", ReleaseLinks{Active: "1.0.0-aaaaaaaaaaaa"}, ReleasePair{From: "1.0.0-aaaaaaaaaaaa", Previous: &previous, Target: "1.0.0-aaaaaaaaaaaa"}},
+		// An installed release that never activated itself owns its first history.
+		{"update", ReleaseLinks{Active: "0.32.0-cccccccccccc"}, ReleasePair{From: "0.32.0-cccccccccccc", Target: "1.0.0-aaaaaaaaaaaa"}, "run yard migrate of the installed release"},
+		{"retained previous", ReleaseLinks{Active: "1.0.0-aaaaaaaaaaaa", Previous: &previous}, ReleasePair{From: "1.0.0-aaaaaaaaaaaa", Target: "1.0.0-aaaaaaaaaaaa"}, "restore the missing protected files"},
+		{"predecessor pair", ReleaseLinks{Active: "1.0.0-aaaaaaaaaaaa"}, ReleasePair{From: "1.0.0-aaaaaaaaaaaa", Previous: &previous, Target: "1.0.0-aaaaaaaaaaaa"}, "restore the missing protected files"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			links := test.links
@@ -142,7 +144,7 @@ func TestRetiredRegistryRefusesAbsentHistoryOutsideInitialActivation(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertAbsentHistoryRefused(t, transition, test.releases.Target, "restore the missing protected files")
+			assertAbsentHistoryRefused(t, transition, test.releases.Target, test.retry)
 		})
 	}
 	t.Run("lost after install", func(t *testing.T) {
@@ -246,11 +248,64 @@ func TestRetiredRegistryRefusesHistoryBelowTheFloor(t *testing.T) {
 	if _, err := ParseMigrationLedger(protectedSnapshotFromPayload(payload), absent, registry, digest); !errors.Is(err, ErrMigrationLedgerBelowFloor) {
 		t.Fatalf("history below the floor was not refused for manual repair: %v", err)
 	}
+	// The same interrupted transaction at the floor still uses the retired
+	// vocabulary: only a release that ships those migrations can finish it.
+	atFloor := BaselineLedgerV2(frozenV030Registry)
+	for _, migration := range frozenV030Registry.Migrations[:6] {
+		if atFloor, err = atFloor.Advance(frozenV030Registry, migration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload, _, err = MarshalLedgerV2(atFloor, frozenV030Registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseMigrationLedger(protectedSnapshotFromPayload(payload), absent, registry, digest); !errors.Is(err, ErrMigrationLedgerBelowFloor) {
+		t.Fatalf("retired-vocabulary history at the floor was read by this release: %v", err)
+	}
 	floor, _, err := MarshalLedgerV2(BaselineLedgerV2(registry), registry)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if state, err := ParseMigrationLedger(protectedSnapshotFromPayload(floor), absent, registry, digest); err != nil || state.Ledger.Domains["power-metadata"].Epoch != 3 {
 		t.Fatalf("floor history refused: %v", err)
+	}
+}
+
+// The installer runs only the migrate step this classification names; every
+// other state is the candidate's own refusal.
+func TestRetiredHistoryOwnerTable(t *testing.T) {
+	const candidate, installed, other = ReleaseID("1.1.0-bbbbbbbbbbbb"), ReleaseID("0.33.0-aaaaaaaaaaaa"), ReleaseID("0.34.0-cccccccccccc")
+	previous := installed
+	journal := func(from, target ReleaseID, checkpoint JournalCheckpoint) *JournalRecord {
+		return &JournalRecord{Goal: Goal{Target: target, Direction: DirectionActivateTarget},
+			Releases: ReleasePair{From: from, Target: target}, Checkpoint: checkpoint}
+	}
+	for _, test := range []struct {
+		name    string
+		cause   error
+		journal *JournalRecord
+		links   ReleaseLinks
+		ingress bool
+		step    HistoryOwnerStep
+		retry   string
+	}{
+		{name: "installed release never activated", cause: ErrMigrationLedgerAbsent, links: ReleaseLinks{Active: installed}, step: HistoryOwnerMigrate, retry: "yard migrate"},
+		{name: "installed initial journal without history", cause: ErrMigrationLedgerAbsent, journal: journal(installed, installed, JournalAuthorized), links: ReleaseLinks{Active: installed}, step: HistoryOwnerMigrate, retry: "yard migrate"},
+		{name: "installed initial journal below floor", cause: ErrMigrationLedgerBelowFloor, journal: journal(installed, installed, JournalAuthorized), links: ReleaseLinks{Active: installed}, step: HistoryOwnerMigrate, retry: "yard migrate"},
+		{name: "interrupted update below floor", cause: ErrMigrationLedgerBelowFloor, journal: journal(installed, other, JournalAuthorized), links: ReleaseLinks{Active: installed}, retry: "yard update of the installed release", step: HistoryOwnerUpdate},
+		{name: "below floor without journal", cause: ErrMigrationLedgerBelowFloor, links: ReleaseLinks{Active: installed}, retry: "complete the migration with a release"},
+		{name: "completed journal lost its history", cause: ErrMigrationLedgerAbsent, journal: journal(installed, installed, JournalComplete), links: ReleaseLinks{Active: installed}, retry: "restore the missing protected files"},
+		{name: "update activated before the crash", cause: ErrMigrationLedgerBelowFloor, journal: journal(other, installed, JournalAuthorized), links: ReleaseLinks{Active: installed}, retry: "complete the migration with a release"},
+		{name: "retained previous", cause: ErrMigrationLedgerAbsent, links: ReleaseLinks{Active: installed, Previous: &previous}, retry: "restore the missing protected files"},
+		{name: "candidate's own initial journal", cause: ErrMigrationLedgerAbsent, journal: journal(candidate, candidate, JournalAuthorized), links: ReleaseLinks{Active: candidate}, retry: "restore the missing protected files"},
+		{name: "source ingress", cause: ErrMigrationLedgerAbsent, links: ReleaseLinks{Active: installed}, ingress: true, retry: "restore the missing protected files"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			step, blocker := RetiredHistoryOwner(test.cause, test.journal, test.links, candidate, test.ingress)
+			if step != test.step || blocker.Code != CodeRecoveryAmbiguous || !strings.Contains(blocker.Retry, test.retry) {
+				t.Fatalf("step %q, blocker %+v", step, blocker)
+			}
+		})
 	}
 }

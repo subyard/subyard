@@ -1141,6 +1141,40 @@ pre_retirement_release="$TMP/pre-retirement-release"
     && [ -x "$YARD_BIN_DIR/yard" ] \
     || { cat "$TMP/bootstrap-partial-ledger-retry.log" >&2; fail 'partial pre-retirement install retry omitted readiness, history or previous'; }
 )
+# A completed pre-retirement install whose own update to another pre-retirement
+# release stopped before activation keeps readable history: the retiring
+# installer replaces that unfinished update without running any older engine.
+pre_retirement_next="$TMP/pre-retirement-next"
+"$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_next" --version 0.34.1-test \
+  --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" \
+  --release-transition-registry "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" >/dev/null
+(
+  retry_environment "$TMP/bootstrap-stopped-update-home"
+  protected="$SUBYARD_CONFIG_HOME/release-transition/v2"
+  YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.34.0-test \
+    "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/bootstrap-stopped-update-base.log" 2>&1 \
+    || { cat "$TMP/bootstrap-stopped-update-base.log" >&2; fail 'pre-retirement release did not install'; }
+  first_target="$(readlink "$YARD_RUNTIME_ROOT/current")"
+  # A read-only runtime root stops the update at its link switch, after the journal.
+  runtime_mode="$(stat -c '%a' "$YARD_RUNTIME_ROOT")"
+  chmod 0500 "$YARD_RUNTIME_ROOT"
+  stopped=0
+  YARD_RELEASE_BASE_URL="file://$pre_retirement_next" "$YARD_RUNTIME_ROOT/current/bin/yard" update --yes \
+    --runtime-root "$YARD_RUNTIME_ROOT" --version 0.34.1-test > "$TMP/bootstrap-stopped-update.log" 2>&1 || stopped=1
+  chmod "$runtime_mode" "$YARD_RUNTIME_ROOT"
+  [ "$stopped" = 1 ] || fail 'interrupted pre-retirement update unexpectedly completed'
+  [ "$(readlink "$YARD_RUNTIME_ROOT/current")" = "$first_target" ] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
+    && jq -e '.checkpoint != "complete" and (.goal.target | startswith("0.34.1-test-"))' "$protected/journal.json" >/dev/null \
+    || { cat "$TMP/bootstrap-stopped-update.log" >&2; fail 'interrupted pre-retirement update precondition was not established'; }
+  YARD_RELEASE_BASE_URL="file://$release" YARD_RELEASE_VERSION=1.1.0-test \
+    "$release/subyard-install.sh" --yes > "$TMP/bootstrap-stopped-update-retry.log" 2>&1 \
+    || { cat "$TMP/bootstrap-stopped-update-retry.log" >&2; fail 'retiring installer did not replace the stopped update'; }
+  grep -Fq 'Status: ready' "$TMP/bootstrap-stopped-update-retry.log" \
+    && [[ "$(readlink "$YARD_RUNTIME_ROOT/current")" == releases/1.1.0-test-* ]] \
+    && [ "$(readlink "$YARD_RUNTIME_ROOT/previous")" = "$first_target" ] \
+    && jq -e '.checkpoint == "complete" and (.goal.target | startswith("1.1.0-test-"))' "$protected/journal.json" >/dev/null \
+    || { cat "$TMP/bootstrap-stopped-update-retry.log" >&2; fail 'stopped-update replacement omitted readiness or previous'; }
+)
 # The retiring release rolls back to its declared full-registry predecessor,
 # which reads retired-prefix registries, and forward again without rewriting history.
 (
