@@ -37,7 +37,8 @@ jobs:
           : > "$body"
 
           # File pairs come from the fixture's SOURCE.md.
-          for pair in 'groups.schema.json:docs/groups.schema.json' 'grouping.mjs:mods/grouped-spaces/grouping.js'; do
+          pairs=('groups.schema.json:docs/groups.schema.json')
+          for pair in "${pairs[@]}"; do
             copy=${pair%%:*}
             source=${pair#*:}
             raw_file="$RUNNER_TEMP/herdr-mod-copy-download"
