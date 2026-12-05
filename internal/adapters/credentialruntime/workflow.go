@@ -1821,7 +1821,8 @@ func (runtime *Runtime) status(ctx context.Context) error {
 	pqConflicts, conflictErr := runtime.pqConflicts()
 	problems, identityErr := runtime.InspectPQIdentity(ctx)
 	for _, actor := range pqConflicts {
-		fmt.Fprintf(runtime.config.Stdout, "  pq-conflict actor=%s evidence=%s\n", actor, filepath.Join(runtime.quarantine, "pq", actor))
+		fmt.Fprintf(runtime.config.Stdout, "  pq-conflict actor=%s evidence=%s (once the losing hosts removed pq/%s/, remove this evidence directory on hosts that keep the stored statement)\n",
+			actor, filepath.Join(runtime.quarantine, "pq", actor), actor)
 	}
 	for _, problem := range problems {
 		fmt.Fprintf(runtime.config.Stdout, "  pq-identity blocked: %s\n", problem)

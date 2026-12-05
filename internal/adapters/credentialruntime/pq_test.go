@@ -3,7 +3,9 @@ package credentialruntime
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -194,11 +196,19 @@ func TestPQStatementImportIsSetOnceAndSkipsInvalidEntries(t *testing.T) {
 	if conflicts, err := runtime.pqConflicts(); err != nil || len(conflicts) != 0 {
 		t.Fatalf("stale evidence reported as a conflict: %v %v", conflicts, err)
 	}
+	notes := filepath.Join(runtime.quarantine, "pq", peer.identity.ActorID, "operator-notes")
+	writeCredentialFile(t, notes, "kept\n", 0o600)
 	if summary := importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, peer, testkit.SyntheticPQRecipient("conflict-1"), peer.key))); summary.Imported != 1 {
 		t.Fatalf("winning statement = %#v", summary)
 	}
-	if _, err := os.Lstat(filepath.Join(runtime.quarantine, "pq", peer.identity.ActorID)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(runtime.pqEvidencePath(peer.identity.ActorID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("resolved conflict evidence kept: %v", err)
+	}
+	if _, err := os.Lstat(notes); err != nil {
+		t.Fatalf("unknown file in the evidence directory was removed: %v", err)
+	}
+	if conflicts, err := runtime.pqConflicts(); err != nil || len(conflicts) != 0 {
+		t.Fatalf("cleared evidence reported: %v %v", conflicts, err)
 	}
 
 	// One unreadable statement is skipped, not fatal for every peer's sync.
@@ -387,24 +397,51 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err == nil {
 		t.Fatal("record of an unknown actor verified")
 	}
+	digest := sha256.Sum256(mustRead(t, oldPath))
 	payload, _ := json.Marshal(retiredActor{SchemaVersion: 1, ActorID: retired.identity.ActorID,
-		AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic})
+		AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic,
+		Revisions: map[string]string{old.RevisionID: hex.EncodeToString(digest[:])}})
 	writeCredentialFile(t, filepath.Join(runtime.config.Root, "retired", retired.identity.ActorID+".json"), string(payload), 0o600)
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err != nil {
-		t.Fatalf("retired history rejected: %v", err)
+		t.Fatalf("listed retired history rejected: %v", err)
 	}
-	newTree := testkit.TempDir(t)
-	newPath := filepath.Join(newTree, "records", old.CredentialID, old.RevisionID+".json")
-	writeCredentialFile(t, newPath, string(mustRead(t, oldPath)), 0o600)
-	writeCredentialFile(t, newPath+".sig", string(mustRead(t, oldPath+".sig")), 0o600)
-	if err := runtime.verifyRecord(ctx, newTree, newPath); err != nil {
-		t.Fatalf("fetched copy of local retired history rejected: %v", err)
+	fetchedTree := testkit.TempDir(t)
+	fetchedPath := filepath.Join(fetchedTree, "records", old.CredentialID, old.RevisionID+".json")
+	writeCredentialFile(t, fetchedPath, string(mustRead(t, oldPath)), 0o600)
+	writeCredentialFile(t, fetchedPath+".sig", string(mustRead(t, oldPath+".sig")), 0o600)
+	if err := runtime.verifyRecord(ctx, fetchedTree, fetchedPath); err != nil {
+		t.Fatalf("fetched copy of listed retired history rejected: %v", err)
 	}
-	if err := os.Remove(oldPath); err != nil {
+
+	// A peer that still trusts the retired actor pushes its new revision; the
+	// fast-forward lands it in the local ledger, where it is still refused.
+	pushed := pqRevision(retired.identity.ActorID, 2, []string{self.identity.ActorID, retired.identity.ActorID}, old.RevisionID)
+	pushed.CredentialID = old.CredentialID
+	clone := filepath.Join(testkit.TempDir(t), "clone")
+	git := func(arguments ...string) {
+		t.Helper()
+		command := exec.Command("git", append([]string{"-c", "user.name=peer", "-c", "user.email=peer@subyard.invalid"}, arguments...)...)
+		command.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", arguments, err, output)
+		}
+	}
+	git("clone", "-q", runtime.sharedBare, clone)
+	relative := filepath.Join("records", pushed.CredentialID, pushed.RevisionID+".json")
+	writePQRecordAt(t, filepath.Join(clone, relative), pushed, compactSorted([]string{self.identity.AgeRecipient, retired.identity.AgeRecipient}), retired.key)
+	git("-C", clone, "add", "--", relative, relative+".sig")
+	git("-C", clone, "commit", "-q", "-m", "pushed by a peer")
+	git("-C", clone, "push", "-q", "origin", "main")
+	if err := runtime.refreshShared(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := runtime.verifyRecord(ctx, newTree, newPath); err == nil || !strings.Contains(err.Error(), "retired actor") {
-		t.Fatalf("new revision of a retired actor = %v", err)
+	pushedPath := runtime.recordPath(sharedLedger, pushed.CredentialID, pushed.RevisionID)
+	if err := runtime.verifyRecord(ctx, runtime.shared, pushedPath); err == nil || !strings.Contains(err.Error(), "retired actor") {
+		t.Fatalf("pushed revision of a retired actor = %v", err)
+	}
+	writeCredentialFile(t, oldPath, strings.Replace(string(mustRead(t, oldPath)), "fixture", "fixturf", 1), 0o600)
+	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err == nil {
+		t.Fatal("altered listed revision of a retired actor verified")
 	}
 	if _, _, _, err := runtime.recipientSets(old.RecipientActors, false); err == nil {
 		t.Fatal("retired actor became a recipient of new revisions")
@@ -496,4 +533,31 @@ func mustRead(t *testing.T, path string) []byte {
 		t.Fatal(err)
 	}
 	return payload
+}
+
+func TestReciprocalTrustFallsBackForAnOlderReceiver(t *testing.T) {
+	runtime, self := pqLedgerFixture(t)
+	log := filepath.Join(testkit.TempDir(t), "calls")
+	dispatcher := filepath.Join(testkit.TempDir(t), "yard")
+	writeCredentialFile(t, dispatcher, `#!/bin/sh
+printf '%s\n' "$*" >> "`+log+`"
+case "$*" in
+*trust-import-pq*) echo 'yard: unknown keys exchange action "trust-import-pq"' >&2; exit 2 ;;
+esac
+cat >> "`+log+`"
+`, 0o700)
+	runtime.config.Dispatcher = dispatcher
+	if err := runtime.sendReciprocalTrust(context.Background(), Target{Name: "default", Transport: "local"}, self.identity); err != nil {
+		t.Fatalf("fallback to trust-import failed: %v", err)
+	}
+	identity, _ := json.Marshal(self.identity)
+	expected := "_keys-exchange trust-import-pq default\n_keys-exchange trust-import default\n" + string(identity)
+	if calls := string(mustRead(t, log)); calls != expected {
+		t.Fatalf("receiver calls = %q, want %q", calls, expected)
+	}
+
+	writeCredentialFile(t, dispatcher, "#!/bin/sh\necho 'connection refused' >&2\nexit 255\n", 0o700)
+	if err := runtime.sendReciprocalTrust(context.Background(), Target{Name: "default", Transport: "local"}, self.identity); err == nil {
+		t.Fatal("an unreachable receiver was treated as an older one")
+	}
 }

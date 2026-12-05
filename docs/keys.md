@@ -127,7 +127,8 @@ a later release may add new names, but does not change these.
   and `yard keys status` shows `pq-conflict` while the evidence differs from the stored statement.
   Resolve it by removing `pq/<actor>/` (both files) on the hosts that hold the losing statement;
   the next import there stores the winning statement and clears evidence that equals it or has no
-  stored statement left. Untrust keeps statements.
+  stored statement left. On hosts that keep the winning statement, then remove
+  `quarantine/pq/<actor>/`. Untrust keeps statements.
 - **Exchange.** `_keys-exchange pq-statements` prints
   `{"schemaVersion":1,"statements":[{"statement":"<base64>","signature":"<base64>"}]}` with padded
   standard base64, at most 256 entries sorted by actor and 1 MiB in total;
@@ -147,7 +148,7 @@ a later release may add new names, but does not change these.
   classic, and a successor of PQ parents is refused rather than downgraded, as is trust of a host
   without a PQ recipient while a shared head is PQ. Record envelopes are unchanged.
 - **Retired actors.** `retired/<actor>.json`, mode `0600`, unsigned and local:
-  `{"schemaVersion":1,"actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …"}`. It is
-  consulted after this host and enrolled peers, only to verify history: a retired actor's
-  signature is accepted only for a revision already byte-identical in the local ledger, and it is
-  never a recipient of new revisions. This release reads the file; no command writes it yet.
+  `{"schemaVersion":1,"actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …","revisions":{"<revisionId>":"<sha256 of the record file>"}}`.
+  It is consulted after this host and enrolled peers, only to verify history: a retired actor's
+  signature is accepted only for a listed revision whose record bytes match the listed digest, and
+  it is never a recipient of new revisions. This release reads the file; no command writes it yet.

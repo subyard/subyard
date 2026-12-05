@@ -32,13 +32,17 @@ const (
 type actorKeys struct {
 	AgeRecipient, SigningPublic string
 	live                        bool
+	revisions                   map[string]string // Retired only: revision ID → record SHA-256.
 }
 
+// retiredActor lists the exact revisions a retired actor signed before
+// retirement; its signature verifies those records and nothing else.
 type retiredActor struct {
-	SchemaVersion int    `json:"schemaVersion"`
-	ActorID       string `json:"actorId"`
-	AgeRecipient  string `json:"ageRecipient"`
-	SigningPublic string `json:"signingPublic"`
+	SchemaVersion int               `json:"schemaVersion"`
+	ActorID       string            `json:"actorId"`
+	AgeRecipient  string            `json:"ageRecipient"`
+	SigningPublic string            `json:"signingPublic"`
+	Revisions     map[string]string `json:"revisions"`
 }
 
 type pqBundleEntry struct {
@@ -61,11 +65,11 @@ func (runtime *Runtime) resolveActor(actor string, history bool) (actorKeys, boo
 		return actorKeys{}, false, err
 	}
 	if actor == identity.ActorID {
-		return actorKeys{identity.AgeRecipient, identity.SigningPublic, true}, true, nil
+		return actorKeys{AgeRecipient: identity.AgeRecipient, SigningPublic: identity.SigningPublic, live: true}, true, nil
 	}
 	peer, found, err := runtime.peerByActor(actor)
 	if err != nil || found {
-		return actorKeys{peer.AgeRecipient, peer.SigningPublic, true}, found, err
+		return actorKeys{AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic, live: true}, found, err
 	}
 	if !history || !domain.SafeID(actor) {
 		return actorKeys{}, false, nil
@@ -82,7 +86,12 @@ func (runtime *Runtime) resolveActor(actor string, history bool) (actorKeys, boo
 			AgeRecipient: retired.AgeRecipient, SigningPublic: retired.SigningPublic}) != nil {
 		return actorKeys{}, false, fmt.Errorf("retired actor %q is invalid", actor)
 	}
-	return actorKeys{retired.AgeRecipient, retired.SigningPublic, false}, true, nil
+	for revision, digest := range retired.Revisions {
+		if !domain.SafeID(revision) || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
+			return actorKeys{}, false, fmt.Errorf("retired actor %q lists an invalid revision", actor)
+		}
+	}
+	return actorKeys{retired.AgeRecipient, retired.SigningPublic, false, retired.Revisions}, true, nil
 }
 
 func (runtime *Runtime) pqStatementPath(actor string) string {
@@ -315,7 +324,8 @@ func (runtime *Runtime) importPQBundle(ctx context.Context, payload []byte) (pqI
 		}
 		summary.Imported++
 	}
-	return summary, runtime.clearPQConflicts()
+	runtime.clearPQConflicts()
+	return summary, nil
 }
 
 // pqBundlePayload serves every stored statement; ReadDir sorts them by actor.
@@ -476,14 +486,12 @@ func (runtime *Runtime) pqEvidenceStale(actor string) (bool, error) {
 	return err == nil && bytes.Equal(stored, evidence), err
 }
 
-// clearPQConflicts removes stale evidence; the caller holds the ledger lock.
-func (runtime *Runtime) clearPQConflicts() error {
+// clearPQConflicts removes stale evidence files by their known names; the
+// caller holds the ledger lock. It only warns, so import and sync never fail.
+func (runtime *Runtime) clearPQConflicts() {
 	entries, err := os.ReadDir(filepath.Join(runtime.quarantine, "pq"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
 	if err != nil {
-		return err
+		return
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() || !domain.SafeID(entry.Name()) {
@@ -495,11 +503,11 @@ func (runtime *Runtime) clearPQConflicts() error {
 		evidence := runtime.pqEvidencePath(entry.Name())
 		for _, path := range []string{evidence, evidence + ".sig", filepath.Dir(evidence)} {
 			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
+				fmt.Fprintf(runtime.config.Stderr, "  [warn] could not clear resolved post-quantum conflict evidence: %v\n", err)
+				break
 			}
 		}
 	}
-	return nil
 }
 
 // InspectPQIdentity compares this host's PQ identity with its own statement
