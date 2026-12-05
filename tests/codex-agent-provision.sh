@@ -146,7 +146,8 @@ case "$url" in
           exit "${status#curl-}" ;;
       esac
       case "$status" in secondary|plain-403) status=403 ;; esac
-      printf 'HTTP/2 %s\r\n' "$status" >> "$headers"
+      printf 'HTTP/2 %s\r\nServer: GitHub.com\r\nX-GitHub-Request-Id: FIXTURE:REQ\r\nSet-Cookie: fixture-secret\r\n' \
+        "$status" >> "$headers"
       if [ "${CODEX_TEST_METADATA_STATUS:-}" = secondary ]; then
         printf 'Retry-After: 60\r\n' >> "$headers"
       fi
@@ -154,9 +155,9 @@ case "$url" in
         printf 'Retry-After: %s\r\n' "$CODEX_TEST_RETRY_AFTER" >> "$headers"
       fi
       if [ "${CODEX_TEST_METADATA_STATUS:-}" = 403 ]; then
-        printf 'X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1800000000\r\n' >> "$headers"
+        printf 'X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: %s\r\n' "${CODEX_TEST_RATELIMIT_RESET:-4000000000}" >> "$headers"
       fi
-      printf '%s\n%s' "$status" "$url"
+      printf '%s\n%s' "$status" "${CODEX_TEST_REFUSED_URL:-$url}"
       exit 22
     fi ;;
 esac
@@ -502,7 +503,7 @@ for manifest in '' "$zeros  other.tar.gz" "invalid  $artifact" "sha256:$valid_su
 done
 
 # Fresh installs recover from transient failures at each metadata endpoint.
-for status in 500 503 618 429 redirect-reset curl-16 curl-35; do
+for status in 500 503 618 429 plain-403 secondary redirect-reset curl-16 curl-35; do
   once="$tmp/transient-$status"
   mkdir -p "$once"
   count="$(fetch_count)"
@@ -517,7 +518,7 @@ for status in 500 503 618 429 redirect-reset curl-16 curl-35; do
 done
 
 # Archive downloads retry transient HTTP responses and keep the existing attempt limit.
-for status in 500 618; do
+for status in 403 500 618; do
   count="$(fetch_count)"
   : > "$CODEX_TEST_SLEEP_LOG"
   run_hook amd64 "$tmp/asset-recovered-$status" CODEX_TEST_ASSET_STATUS="$status" \
@@ -533,7 +534,7 @@ for status in 403 404 500 618; do
   if run_hook amd64 "$tmp/asset-unavailable-$status" CODEX_TEST_ASSET_STATUS="$status" \
     >/dev/null 2>"$tmp/asset.err"; then fail "unavailable asset HTTP $status was accepted"; fi
   case "$status" in
-    500|618) requests=6; pauses=$'2\n2\n2' ;;
+    403|500|618) requests=6; pauses=$'2\n2\n2' ;;
     *) requests=3; pauses= ;;
   esac
   [ "$(fetch_count)" -eq "$((count + requests))" ] || fail "wrong asset retry count for HTTP $status"
@@ -560,13 +561,14 @@ for retry_after in 120 999999999999999999999999; do
 done
 
 # Unavailable discovery retains only a working managed runtime and still repairs policy.
-# Permanent refusals stop immediately; transient failures exhaust the bounded retry budget.
+# Permanent refusals and exhausted quotas stop immediately; transient failures, including
+# GitHub's bare anti-abuse 403, exhaust the bounded retry budget.
 set_latest 0.149.0 "$sha_149_amd64" "$sha_148_arm64"
 for failure in all codex-package_SHA256SUMS; do
   for status in 403 secondary 429 plain-403 404 503 618 redirect-reset; do
     count="$(fetch_count)"
     requests=1
-    case "$status" in 429|503|618|redirect-reset) requests=6 ;; esac
+    case "$status" in 429|plain-403|503|618|redirect-reset) requests=6 ;; secondary) requests=2 ;; esac
     [ "$failure" = all ] || requests=$((requests + 1))
     rm "$requirements"
     run_hook amd64 "$root" CODEX_TEST_METADATA_FAILURE="$failure" CODEX_TEST_METADATA_STATUS="$status" \
@@ -581,12 +583,14 @@ for failure in all codex-package_SHA256SUMS; do
       >/dev/null 2>"$tmp/unavailable.err"; then fail "fresh install accepted unavailable metadata"; fi
     [ "$(fetch_count)" -eq "$((count + requests))" ] || fail "wrong fresh metadata retry count: $failure $status"
     case "$status" in
-      429|503|618|redirect-reset)
-        [ "$(cat "$CODEX_TEST_SLEEP_LOG")" = $'2\n4\n8\n16\n32' ] || fail 'metadata backoff did not grow within its attempt bound' ;;
+      429|plain-403|503|618|redirect-reset)
+        [ "$(cat "$CODEX_TEST_SLEEP_LOG")" = $'2\n4\n8\n16\n32' ] || fail 'metadata backoff did not grow within its attempt bound'
+        grep -Fq 'after 6 attempt(s)' "$tmp/unavailable.err" || fail "exhausted metadata retries did not say so: $status" ;;
+      secondary) [ "$(cat "$CODEX_TEST_SLEEP_LOG")" = 60 ] || fail 'metadata 403 ignored Retry-After within its budget' ;;
       *) [ ! -s "$CODEX_TEST_SLEEP_LOG" ] || fail 'permanent metadata refusal slept before failing' ;;
     esac
     case "$status" in
-      403) grep -Fq 'GitHub rate limit' "$tmp/unavailable.err" && grep -Fq 'reset at Unix time 1800000000' "$tmp/unavailable.err" || fail "missing rate-limit/reset diagnostic" ;;
+      403) grep -Fq 'GitHub rate limit' "$tmp/unavailable.err" && grep -Fq 'reset at Unix time 4000000000' "$tmp/unavailable.err" || fail "missing rate-limit/reset diagnostic" ;;
       secondary) grep -Fq 'GitHub rate limit' "$tmp/unavailable.err" && grep -Fq 'retry after 60 seconds' "$tmp/unavailable.err" || fail "missing rate-limit/retry-after diagnostic" ;;
       429) grep -Fq 'GitHub rate limit' "$tmp/unavailable.err" || fail "missing rate-limit diagnostic" ;;
       plain-403|404) grep -Fq "HTTP ${status#plain-}" "$tmp/unavailable.err" || fail "missing HTTP refusal diagnostic"
@@ -598,21 +602,48 @@ for failure in all codex-package_SHA256SUMS; do
   done
 done
 # A request cannot start after the total budget, even with retry attempts left.
-count="$(fetch_count)"
+for status in 503 plain-403; do
+  count="$(fetch_count)"
+  : > "$CODEX_TEST_SLEEP_LOG"
+  if run_hook amd64 "$tmp/deadline-fresh" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS="$status" \
+    CODEX_TEST_SLEEP_ELAPSED=120 >/dev/null 2>"$tmp/deadline.err"; then
+    fail "fresh install accepted metadata after its deadline: $status"
+  fi
+  [ "$(fetch_count)" -eq "$((count + 1))" ] || fail "metadata request started after the total deadline: $status"
+  count="$(fetch_count)"
+  : > "$CODEX_TEST_SLEEP_LOG"
+  if run_hook amd64 "$tmp/deadline-fresh" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS="$status" \
+    CODEX_TEST_SLEEP_ELAPSED=116 >/dev/null 2>"$tmp/deadline.err"; then
+    fail "fresh install accepted metadata without time for another attempt: $status"
+  fi
+  [ "$(fetch_count)" -eq "$((count + 2))" ] || fail "metadata request started without time after backoff: $status"
+  [ "$(cat "$CODEX_TEST_SLEEP_LOG")" = 2 ] || fail "metadata slept when no attempt could follow: $status"
+  grep -Fq "Codex provision: release metadata download failed (HTTP ${status#plain-})" "$tmp/deadline.err" \
+    && grep -Fq 'after 2 attempt(s)' "$tmp/deadline.err" || fail "missing budget exhaustion diagnostic: $status"
+done
+# Refusals name the refusing hop without its signed query and the response's diagnostic headers only.
 : > "$CODEX_TEST_SLEEP_LOG"
-if run_hook amd64 "$tmp/deadline-fresh" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS=503 \
-  CODEX_TEST_SLEEP_ELAPSED=120 >/dev/null 2>"$tmp/deadline.err"; then
-  fail 'fresh install accepted metadata after its deadline'
+if run_hook amd64 "$tmp/refusal-diagnostics" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS=plain-403 \
+  CODEX_TEST_REFUSED_URL='https://release-assets.example/asset?sig=fixture-token#part' \
+  >/dev/null 2>"$tmp/refusal.err"; then fail 'fresh install accepted refused metadata'; fi
+grep -Fq 'Codex: release metadata download failed (HTTP 403) from https://release-assets.example/asset [Server: GitHub.com; X-GitHub-Request-Id: FIXTURE:REQ] (attempt 1/6); retrying in 2s' \
+  "$tmp/refusal.err" || fail 'retry did not name the refused URL and response headers'
+grep -Fq 'Codex provision: release metadata download failed (HTTP 403) from https://release-assets.example/asset [Server: GitHub.com; X-GitHub-Request-Id: FIXTURE:REQ] after 6 attempt(s)' \
+  "$tmp/refusal.err" || fail 'final refusal did not name the refused URL and response headers'
+if grep -Eq 'fixture-token|fixture-secret|Location|fixture$' "$tmp/refusal.err"; then
+  fail 'refusal diagnostics leaked a query, an unrelated header or a redirect hop'
 fi
-[ "$(fetch_count)" -eq "$((count + 1))" ] || fail 'metadata request started after the total deadline'
-count="$(fetch_count)"
+# An exhausted quota that resets within the budget waits for the reset instead of failing.
+once="$tmp/quota-reset-once"
+mkdir -p "$once"
 : > "$CODEX_TEST_SLEEP_LOG"
-if run_hook amd64 "$tmp/deadline-fresh" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS=503 \
-  CODEX_TEST_SLEEP_ELAPSED=116 >/dev/null 2>"$tmp/deadline.err"; then
-  fail 'fresh install accepted metadata without time for another attempt'
-fi
-[ "$(fetch_count)" -eq "$((count + 2))" ] || fail 'metadata request started without time after backoff'
-[ "$(cat "$CODEX_TEST_SLEEP_LOG")" = 2 ] || fail 'metadata slept when no attempt could follow'
+run_hook amd64 "$tmp/quota-reset-install" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS=403 \
+  CODEX_TEST_METADATA_ONCE_DIR="$once" CODEX_TEST_RATELIMIT_RESET="$(($(date +%s) + 60))" >/dev/null
+# The reset is wall-clock time; a slow runner may shorten the wait, never lengthen it.
+awk 'NR > 2 || $0 !~ /^[0-9]+$/ || $0 < 31 || $0 > 61 {bad=1} END {exit bad || NR != 2}' "$CODEX_TEST_SLEEP_LOG" \
+  || fail 'metadata did not wait for a near quota reset'
+[ "$("$tmp/quota-reset-install/usr/local/bin/codex" --version)" = 'codex-cli 0.149.0' ] \
+  || fail 'quota reset wait prevented a fresh install'
 # A present but unhealthy/writable runtime cannot qualify for the availability fallback.
 for broken in permissions readiness; do
   cp "$runtime" "$tmp/saved-runtime"

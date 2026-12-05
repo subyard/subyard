@@ -775,10 +775,11 @@ cleanup() {
 trap cleanup EXIT
 
 artifact="codex-package-${TARGET}.tar.gz"
-# The release download can return nonstandard server errors such as 618.
+# The release download can return nonstandard server errors such as 618. GitHub
+# also throttles anonymous release traffic from shared addresses with a bare 403.
 release_http_retryable() {
   case "$1" in
-    429|[5-9][0-9][0-9]) return 0 ;;
+    403|429|[5-9][0-9][0-9]) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -786,7 +787,7 @@ release_http_retryable() {
 # Public release URLs avoid GitHub's shared anonymous REST quota. Keep the retry
 # budget local: provision hooks are delivered on stdin, without repo helpers.
 download_metadata() {
-  local attempt result response status reset retry_after reason
+  local attempt result response status reset retry_after reason refused_url diagnostics now
   local started=$SECONDS remaining request_timeout delay=2 pause retry_after_seconds
   # Mirror the shared download helper's deadline and doubling backoff. Six attempts
   # survive a short outage; all transfers and pauses share a two-minute budget.
@@ -807,18 +808,37 @@ download_metadata() {
     # Only curl's HTTP refusal exit identifies a failing HTTP response. A transport
     # failure can leave http_code pointing to a successful redirect or partial 200.
     [ "$result" != 22 ] || status="${response%%$'\n'*}"
+    # Name the refusing hop without its query: signed asset redirects carry tokens there.
+    refused_url="${response#*$'\n'}"
+    [ "$refused_url" != "$response" ] && [ -n "$refused_url" ] || refused_url="${!#}"
+    refused_url="${refused_url%%[?#]*}"
+    # A redirect chain can carry unrelated quota headers; classify the final response.
+    awk '/^HTTP\// {block=""} {block=block $0 ORS} END {printf "%s", block}' "$tmp/headers" > "$tmp/final-headers"
+    diagnostics="$(awk '{
+      line=$0; sub(/\r$/, "", line); name=tolower(line); sub(/:.*/, "", name)
+      if (name ~ /^(x-ratelimit-[a-z-]+|retry-after|server|x-github-request-id)$/) {
+        gsub(/[^[:print:]]/, "", line); out=out (out == "" ? "" : "; ") substr(line, 1, 120)
+      }
+    } END {printf "%s", out}' "$tmp/final-headers")"
     reason="release metadata download failed${status:+ (HTTP $status)}"
     if [ "$status" = 429 ] || { [ "$status" = 403 ] && \
-      grep -Eiq $'^x-ratelimit-remaining: *0\r?$|^retry-after:' "$tmp/headers"; }; then
-      reset="$(awk 'tolower($1) == "x-ratelimit-reset:" {gsub(/\r/, "", $2); print $2}' "$tmp/headers")"
-      retry_after="$(awk 'tolower($1) == "retry-after:" {sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); print}' "$tmp/headers")"
+      grep -Eiq $'^x-ratelimit-remaining: *0\r?$|^retry-after:' "$tmp/final-headers"; }; then
+      reset="$(awk 'tolower($1) == "x-ratelimit-reset:" {gsub(/\r/, "", $2); print $2}' "$tmp/final-headers")"
+      retry_after="$(awk 'tolower($1) == "retry-after:" {sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); print}' "$tmp/final-headers")"
       if [[ "$retry_after" =~ ^[0-9]+$ ]]; then
         retry_after_seconds="$(awk -v seconds="$retry_after" 'BEGIN { print (seconds + 0 < 120 ? seconds + 0 : 120) }')"
         retry_after="$retry_after seconds"
+      elif [[ "$reset" =~ ^[0-9]{1,12}$ ]] && \
+        grep -Eiq $'^x-ratelimit-remaining: *0\r?$' "$tmp/final-headers"; then
+        # An exhausted quota cannot recover before its reset; wait for it or stop.
+        printf -v now '%(%s)T' -1
+        retry_after_seconds=$((10#$reset - now + 1))
+        [ "$retry_after_seconds" -le 120 ] || retry_after_seconds=120
+        [ "$retry_after_seconds" -ge 0 ] || retry_after_seconds=0
       fi
       reason="GitHub rate limit refused release metadata${reset:+ (reset at Unix time $reset)}${retry_after:+ (retry after $retry_after)}"
-      [ "$status" = 429 ] || break
     fi
+    reason+=" from $refused_url${diagnostics:+ [$diagnostics]}"
     case "$result:$status" in
       22:*) release_http_retryable "$status" || break ;;
       5:|6:|7:|16:|18:|28:|35:|52:|55:|56:|92:) ;;
@@ -833,6 +853,7 @@ download_metadata() {
     sleep "$pause"
     delay=$((delay * 2))
   done
+  reason+=" after $attempt attempt(s)"
   if is_release_target "$current_target" && is_working_binary "$INSTALL_ROOT/$current_target"; then
     install_check
     release_standalone_shadow
