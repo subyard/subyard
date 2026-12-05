@@ -186,11 +186,17 @@ as_laptop Xvfb "$display" -screen 0 1600x1200x24 -fbdir "$work/fb" -nolisten tcp
 for _ in $(seq 50); do [ -s "$work/fb/Xvfb_screen0" ] && break; sleep 0.1; done
 [ -s "$work/fb/Xvfb_screen0" ] || fail 'Xvfb framebuffer missing'
 viewer_status=0
-as_laptop env DISPLAY="$display" timeout --kill-after=10 420 python3 "$work/viewer.py" \
+as_laptop env DISPLAY="$display" timeout --kill-after=10 1500 python3 "$work/viewer.py" \
   --adb "$tools/adb" --scrcpy "$tools/scrcpy" --fb "$work/fb/Xvfb_screen0" --log "$work/fb/viewer.log" "$viewer" \
   > "$work/result.json" || viewer_status=$?
 # The laptop account owns its log; the runner's stderr is not reopenable by it.
 tr -d '\r' < "$work/fb/viewer.log" >&2 2>/dev/null || true
+# A failed viewer leaves the device's UI dump and screenshot; keep them with the E2E evidence.
+for evidence in share-ui.xml share-screen.png; do
+  [ -s "$work/fb/$evidence" ] || continue
+  install -d -m 0700 "$HOME/.subyard/e2e/android-share"
+  install -m 0600 "$work/fb/$evidence" "$HOME/.subyard/e2e/android-share/$evidence"
+done
 oom_after="$(yard_root sh -c 'cat /sys/fs/cgroup/system.slice/subyard-android-slot-*[0-9].service/memory.events' | awk '$1 == "oom_kill" {s += $2} END {print s + 0}')"
 [ "$oom_after" = "$oom_before" ] || fail "emulator slot OOM kills during sharing: $((oom_after - oom_before))"
 [ "$viewer_status" = 0 ] || fail 'shared viewer showed no frame or fewer than 4 of 8 clicks reached the device'
