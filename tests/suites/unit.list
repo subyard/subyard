@@ -8,6 +8,7 @@ lib-power-network.sh
 native-install-custody.sh
 p0-capacity.sh
 p0-release-smoke.sh
+published-baseline-init.sh
 runtime-privilege-reexec.sh
 ssh-config.sh
 ssh-transport-identity.sh
