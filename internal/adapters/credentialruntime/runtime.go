@@ -38,12 +38,15 @@ type Target struct {
 type Resolver func(context.Context, string) (Target, error)
 
 type Config struct {
-	RepositoryRoot    string
-	Root              string
-	ConsumerRoot      string
-	ToolsDirectory    string
-	HostBase          string
-	Context           string
+	RepositoryRoot string
+	Root           string
+	ConsumerRoot   string
+	ToolsDirectory string
+	HostBase       string
+	Context        string
+	// ContextID is the yard's stable ID. Consumers also accept an exclusive
+	// assignment to HostID/ContextID; writers still assign by name.
+	ContextID         string
 	Dispatcher        string
 	Environment       []string
 	TargetEnvironment []string

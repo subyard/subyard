@@ -22,7 +22,7 @@ import (
 // engine without this rule observes the yard and fails closed.
 func instanceUninitialized(target configTarget, instance ports.InstanceInfo) bool {
 	return instance.Config["user.subyard.managed"] == "true" &&
-		instance.Config["user.subyard.name"] == target.Name &&
+		domain.YardMarkerOwned(instance.Config, "user.subyard.name", target.Name, localYardID(target.Loaded.Context)) &&
 		instance.Config["user.subyard.initialized"] == "false"
 }
 

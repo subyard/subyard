@@ -9,6 +9,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
@@ -54,8 +55,8 @@ func validateLegacyFullYard(loaded config.Loaded, installation uninstall.Install
 	if loaded.Context.IncusProject == "default" || !state.ProjectFound || !state.InstanceFound {
 		return errors.New("legacy workload has no exact dedicated project and instance")
 	}
-	for name := range state.ProjectConfig {
-		if strings.HasPrefix(name, "user.subyard.") {
+	for name, value := range state.ProjectConfig {
+		if strings.HasPrefix(name, "user.subyard.") && !(name == domain.YardIDKey && domain.YardIDShape(value)) {
 			return errors.New("legacy project has conflicting or partial installation ownership")
 		}
 	}

@@ -1906,7 +1906,7 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 				lastSuccess = state.LastSuccess
 			}
 		}
-		decision, err := credential.CheckExclusiveAccess(head, identity.ActorID, runtime.currentYardID(),
+		decision, err := credential.CheckExclusiveAccess(head, identity.ActorID, runtime.currentAssignment(head),
 			trusted, lastSuccess, time.Now().Unix(),
 			time.Duration(positiveInt(runtime.env["SUBYARD_KEYS_AUTHORITY_MAX_AGE"], 3600))*time.Second)
 		if err != nil {
@@ -2044,7 +2044,7 @@ func (runtime *Runtime) checkExclusive(ctx context.Context, zone string) error {
 				last = state.LastSuccess
 			}
 		}
-		decision, err := credential.CheckExclusiveAccess(head, identity.ActorID, runtime.currentYardID(),
+		decision, err := credential.CheckExclusiveAccess(head, identity.ActorID, runtime.currentAssignment(head),
 			trusted, last, time.Now().Unix(),
 			time.Duration(positiveInt(runtime.env["SUBYARD_KEYS_AUTHORITY_MAX_AGE"], 3600))*time.Second)
 		if err != nil {
@@ -2067,6 +2067,15 @@ func (runtime *Runtime) checkExclusive(ctx context.Context, zone string) error {
 
 func (runtime *Runtime) currentYardID() string {
 	return runtime.actorID() + "/" + runtime.config.Context
+}
+
+// currentAssignment is the assignment of this yard that head names: by stable
+// yard ID when head uses it, otherwise by name.
+func (runtime *Runtime) currentAssignment(head domain.CredentialMetadata) string {
+	if id := runtime.config.ContextID; id != "" && head.AssignedYard == runtime.actorID()+"/"+id {
+		return head.AssignedYard
+	}
+	return runtime.currentYardID()
 }
 
 func (runtime *Runtime) actorID() string {

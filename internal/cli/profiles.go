@@ -103,7 +103,7 @@ func (cli *CLI) observeProfileYard(ctx context.Context, loaded config.Loaded) (p
 	if metadata == nil {
 		metadata = instance.Config
 	}
-	if metadata["user.subyard.managed"] != "true" || metadata["user.subyard.initialized"] != "true" || metadata["user.subyard.name"] != loaded.Context.YardName {
+	if metadata["user.subyard.managed"] != "true" || metadata["user.subyard.initialized"] != "true" || !domain.YardMarkerOwned(metadata, "user.subyard.name", loaded.Context.YardName, localYardID(loaded.Context)) {
 		return instance, errors.New("profile changes require an initialized managed instance belonging to the selected yard")
 	}
 	return instance, nil

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -218,6 +219,7 @@ type Incus struct {
 	GuestTokens       map[string]string
 	TokenObservations []IncusExecCall
 	ConfigUpdates     []InstanceConfigUpdate
+	ProjectUpdates    []InstanceConfigUpdate
 	PowerUpdates      []InstancePowerUpdate
 }
 
@@ -342,6 +344,22 @@ func (fake *Incus) SetInstanceConfig(
 	if fake.Reconcile.Instance.Name == name && fake.Reconcile.Instance.Project == project {
 		fake.Reconcile.Instance = instance
 	}
+	return nil
+}
+
+// SetProjectConfig merges values into the reconcile state's project.
+func (fake *Incus) SetProjectConfig(_ context.Context, project string, values map[string]string) error {
+	if fake.Err != nil {
+		return fake.Err
+	}
+	if !fake.Reconcile.ProjectFound {
+		return errors.New("project not found")
+	}
+	if fake.Reconcile.ProjectConfig == nil {
+		fake.Reconcile.ProjectConfig = make(map[string]string)
+	}
+	maps.Copy(fake.Reconcile.ProjectConfig, values)
+	fake.ProjectUpdates = append(fake.ProjectUpdates, InstanceConfigUpdate{Project: project, Values: maps.Clone(values)})
 	return nil
 }
 

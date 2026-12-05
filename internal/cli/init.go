@@ -228,6 +228,9 @@ func parseInitArguments(arguments []string) (initArguments, error) {
 	return request, nil
 }
 
+// errYardNameIDShape keeps yard names apart from stable yard IDs.
+var errYardNameIDShape = errors.New("a new yard name cannot have the form of a stable yard ID (a UUID); choose another name")
+
 func (cli *CLI) loadInitContext(
 	yard string,
 	explicit bool,
@@ -240,6 +243,9 @@ func (cli *CLI) loadInitContext(
 	if request.profile == "" {
 		loaded, err := cli.loadContext(yard)
 		if errors.Is(err, config.ErrUnknownYard) && explicit && yard != "" && yard != "default" && request.mode == initReconcile && !request.continueLegacy && !request.adopt {
+			if domain.YardIDShape(yard) {
+				return config.Loaded{}, nil, errYardNameIDShape
+			}
 			return cli.loadEmptyNamedYard(yard)
 		}
 		if err == nil && (request.continueLegacy || request.adopt) && loaded.Context.AccessKind != domain.AccessLocal {
@@ -315,6 +321,8 @@ func (cli *CLI) loadInitContext(
 		return existing, nil, nil
 	} else if !errors.Is(existingErr, config.ErrUnknownYard) {
 		return config.Loaded{}, nil, fmt.Errorf("inspect named-yard definition: %w", existingErr)
+	} else if domain.YardIDShape(yard) {
+		return config.Loaded{}, nil, errYardNameIDShape
 	}
 	loaded, err := cli.loadContextWithYardSettings(yard, source)
 	if err != nil {
@@ -1151,6 +1159,9 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 	if hostID != execution.hostID {
 		return fmt.Errorf("%w: owner HostID changed during initialization", domain.ErrPlanStale)
 	}
+	if err := cli.initYardID(ctx, execution.loaded, false); err != nil {
+		return fmt.Errorf("initialize stable yard ID: %w", err)
+	}
 	if err := execution.profileSetup.apply(ctx, execution, output); err != nil {
 		return err
 	}
@@ -1194,6 +1205,11 @@ func (execution *initExecution) run(ctx context.Context, cli *CLI, output io.Wri
 	}
 	if err := reconciler.Apply(ctx, approved); err != nil {
 		return err
+	}
+	if cli.options.InitPlatform == nil {
+		if err := cli.initYardID(ctx, execution.loaded, true); err != nil {
+			return fmt.Errorf("mark yard with its stable ID: %w", err)
+		}
 	}
 	execution.refreshProfiles(ctx, output)
 	// A retirement that cannot observe its owner keeps the record but never skips

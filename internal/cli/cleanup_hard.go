@@ -446,10 +446,8 @@ func (prepared *preparedCommand) prepareHardCleanup(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		for key, want := range map[string]string{"user.subyard.managed": "true", "user.subyard.name": loaded.Context.YardName, "user.subyard.bridge": loaded.Context.IncusBridge} {
-			if instance.Config[key] != want || instance.LocalConfig[key] != want {
-				return errors.New("selected yard native ownership differs from registration")
-			}
+		if err := hardCleanupOwnsInstance(loaded.Context, localYardID(loaded.Context), instance); err != nil {
+			return err
 		}
 		for _, project := range projects {
 			if project.Mode == domain.ProjectBind && instance.Devices[state.WorkspaceDeviceFor(project)]["path"] != project.YardPath {
@@ -1010,6 +1008,21 @@ func (cli *CLI) hardProvisionProfiles(ctx context.Context, loaded config.Loaded,
 				writeAdapterDiagnostics(diagnostics, output)
 			}
 		}
+	}
+	return nil
+}
+
+// hardCleanupOwnsInstance requires the instance's own markers, never only
+// inherited ones, to name the selected yard and to carry any known stable ID.
+func hardCleanupOwnsInstance(yard domain.Context, id string, instance ports.InstanceInfo) error {
+	for key, want := range map[string]string{"user.subyard.managed": "true", "user.subyard.name": yard.YardName, "user.subyard.bridge": yard.IncusBridge} {
+		if instance.Config[key] != want || instance.LocalConfig[key] != want {
+			return errors.New("selected yard native ownership differs from registration")
+		}
+	}
+	if !domain.YardMarkerOwned(instance.Config, "user.subyard.name", yard.YardName, id) ||
+		!domain.YardMarkerOwned(instance.LocalConfig, "user.subyard.name", yard.YardName, id) {
+		return errors.New("selected yard native ownership differs from registration")
 	}
 	return nil
 }

@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/rpc"
@@ -107,7 +110,7 @@ esac
 	request, _ := repairRequest(t, fixture)
 	request.SchemaVersion, request.Mode, request.Yard = releasetransition.ProcessProtocolSchemaV1, releasetransition.ProcessInspect, "default"
 	request.InheritedSettingIDs = fixture.cli.releaseTransitionInheritedSettingIDs()
-	owner := fixture.cli.activationReconcilers(request)[len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
+	owner := fixture.cli.activationReconcilers(request)[1+len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
 	if !owner.cli.activation.repair {
 		t.Fatal("fixture does not inspect completed history in the installed view")
 	}
@@ -174,7 +177,7 @@ func (fixture pendingDriftFixture) execute(t *testing.T, execution *releasetrans
 
 // owner returns a fresh materialized-config owner, as a new engine process has.
 func (fixture pendingDriftFixture) owner() *materializedConfigActivationReconciler {
-	return fixture.cli.activationReconcilers(fixture.request)[len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
+	return fixture.cli.activationReconcilers(fixture.request)[1+len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
 }
 
 // The next step of drift beside a pending yard is release repair. After it, the
@@ -506,5 +509,42 @@ func TestConfigApplyRepairLeavesOtherYardsPendingConfiguration(t *testing.T) {
 	reportStillPending(&output, pending)
 	if !strings.HasPrefix(output.String(), "Still pending: yard default: ") || !strings.HasSuffix(output.String(), "; next: 'yard' '-Y' 'default' 'init'\n") {
 		t.Fatalf("report=%q", output.String())
+	}
+}
+
+// yard-ids marks the instance before the materialized configuration applies:
+// the integration plan approved before the marker stays current after it.
+func TestReleaseRepairIntegrationPlanSurvivesTheYardIDMarker(t *testing.T) {
+	fixture := newPendingDriftFixture(t, nil, []string{"named"})
+	repaired := fixture.instanceName(t, "default")
+	fixture.executor.stale[repaired] = true
+	loaded, err := fixture.cli.resolveReleaseTransitionContext(context.Background(), "default", fixture.cli.env["SUBYARD_CONFIG_HOME"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	yard := loaded.Context
+	fake := fixture.cli.options.Incus.(*testkit.Incus)
+	key := yard.IncusProject + "/" + yard.YardInstanceName
+	instance := fake.Instances[key]
+	instance.Config = map[string]string{"user.subyard.managed": "true", "user.subyard.name": "default"}
+	instance.LocalConfig = maps.Clone(instance.Config)
+	fake.Instances[key] = instance
+	fake.Reconcile = ports.ReconcileState{InstanceFound: true, Instance: instance, ProjectFound: true, ProjectConfig: map[string]string{
+		"user.subyard.installation": "1", "user.subyard.yard_name": "default", "user.subyard.instance_name": yard.YardInstanceName,
+		"user.subyard.operator_uid": strconv.Itoa(os.Getuid()), "user.subyard.data_home": yard.Paths.DataHome, "user.subyard.config_home": yard.Paths.ConfigHome}}
+	fixture.refresh(t, nil)
+	inspection := fixture.execute(t, nil, nil).Inspection
+	if inspection == nil || len(inspection.Blockers) != 0 || !strings.Contains(fmt.Sprint(inspection.Assessment.Consequences), "record its stable yard ID") {
+		t.Fatalf("inspection = %+v", inspection)
+	}
+	result := fixture.execute(t, &releasetransition.Execution{Plan: inspection.Plan, Authorization: "fixture-grant"}, nil)
+	// The fixture refuses the first guest write, the integration apply, which
+	// runs only once the approved integration plan matched the marked instance.
+	if result.Outcome == nil || !strings.HasPrefix(result.Outcome.Message, "integration apply inventory update failed in yard default") {
+		t.Fatalf("outcome = %+v", result.Outcome)
+	}
+	id, err := config.ReadYardID(yard.Paths.ConfigHome, "default")
+	if err != nil || id == "" || fake.Instances[key].Config[domain.YardIDKey] != id {
+		t.Fatalf("marker = %q, record %q, %v", fake.Instances[key].Config[domain.YardIDKey], id, err)
 	}
 }

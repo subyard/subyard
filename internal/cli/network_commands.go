@@ -62,6 +62,16 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 				bridges = append(bridges, y.IncusBridge)
 			}
 		}
+		configHome := ""
+		if len(yards) != 0 {
+			configHome = yards[0].Paths.ConfigHome
+		}
+		host = yardnetwork.IDKeyedHost{Host: host, IDs: func() (map[string]string, error) {
+			if configHome == "" {
+				return nil, errors.New("the configuration root is unavailable")
+			}
+			return config.LocalYardIDs(configHome)
+		}}
 		service = &yardnetwork.Service{Host: host, Lock: networkruntime.HostLock{}, Guard: func(ctx context.Context) error {
 			return (hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState}).Check(ctx, bridges)
 		}}

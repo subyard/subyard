@@ -151,7 +151,7 @@ func TestActiveReleaseRepairResumeKeepsInstalledView(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, fixture.journalPath, payload, 0o600)
-	materialized := fixture.cli.activationReconcilers(request)[len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
+	materialized := fixture.cli.activationReconcilers(request)[1+len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
 	if !materialized.cli.activation.repair {
 		t.Fatal("forward materialized repair after rollback selected desired configuration")
 	}
@@ -184,7 +184,7 @@ printf '%%s\n' '{"state":"current","actual":"%s","desired":"%s"}'
 		t.Fatal(err)
 	}
 	second := (fresh.profileActivationReconciler(request, "sample-runtime").(*profileRuntimeActivationReconciler))
-	if !fresh.activationReconcilers(request)[len(fresh.profileRuntimeIDs())].(*materializedConfigActivationReconciler).cli.activation.repair {
+	if !fresh.activationReconcilers(request)[1+len(fresh.profileRuntimeIDs())].(*materializedConfigActivationReconciler).cli.activation.repair {
 		t.Fatal("resumed forward materialized repair selected desired configuration")
 	}
 	observed, err := second.Observe(context.Background(), journal.Releases, releasetransition.ReleaseLinks{})
@@ -282,7 +282,7 @@ func TestMaterializedRepairResumeConvergesInstalledConfiguration(t *testing.T) {
 			platform.executor = executor
 			fixture.cli.options.Executor = executor
 			newOwner := func(program *CLI) *materializedConfigActivationReconciler {
-				return program.activationReconcilers(request)[len(program.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
+				return program.activationReconcilers(request)[1+len(program.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
 			}
 			first := newOwner(fixture.cli)
 			approved, err := first.Observe(context.Background(), journal.Releases, releasetransition.ReleaseLinks{})
@@ -394,7 +394,7 @@ func TestRollbackRepairConfigurationView(t *testing.T) {
 			if err != nil || !observed.Converged {
 				t.Fatalf("rollback/update view: %#v %v", observed, err)
 			}
-			materialized := fixture.cli.activationReconcilers(request)[len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
+			materialized := fixture.cli.activationReconcilers(request)[1+len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
 			if materialized.cli.activation.repair != scenario.installed {
 				t.Fatal("materialized view differs from profile view")
 			}
@@ -495,7 +495,7 @@ func TestRepairRefusesToRewriteStateThatPendingInitCannotRetire(t *testing.T) {
 			}
 			fixture.cli.options.Executor = executor
 			fixture.cli.options.InitPlatform = nil
-			owner := fixture.cli.activationReconcilers(request)[len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
+			owner := fixture.cli.activationReconcilers(request)[1+len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
 			if !owner.cli.activation.repair {
 				t.Fatal("fixture does not repair the active release")
 			}
@@ -677,7 +677,7 @@ func TestFailedDeselectingInitKeepsInstalledReleaseReady(t *testing.T) {
 			}
 			fixture.cli.options.Executor = executor
 			fixture.cli.options.InitPlatform = nil
-			owner := fixture.cli.activationReconcilers(request)[len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
+			owner := fixture.cli.activationReconcilers(request)[1+len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
 			if !owner.cli.activation.repair {
 				t.Fatal("fixture does not repair the active release")
 			}
@@ -796,7 +796,7 @@ func TestProspectiveRepairGuardsPendingInitRetirement(t *testing.T) {
 	executor := &pendingRetirementExecutor{installedSettingsExecutor: installed, desiredByInstance: map[string]string{defaultInstance: "conflict", namedInstance: ""}}
 	fixture.cli.options.Executor = executor
 	fixture.cli.options.InitPlatform = nil
-	owner := fixture.cli.activationReconcilers(request)[len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
+	owner := fixture.cli.activationReconcilers(request)[1+len(fixture.cli.profileRuntimeIDs())].(*materializedConfigActivationReconciler)
 	if !owner.cli.activation.repair {
 		t.Fatal("fixture does not repair the active release")
 	}

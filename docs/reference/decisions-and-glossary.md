@@ -89,6 +89,12 @@ ledger, resource endpoints, profile state, guest facts, controller routes) are r
 their schema changes for another reason. Native Incus, volume and SSH names stay pinned at
 creation. A yard rename can then be a directory move plus pointers.
 
+A yard's stable ID is a lowercase UUID in `yards/<name>/identity.json`; yard names of that form
+are refused. Stores move to ID keys over two releases so that each release can roll back to the
+previous one without a reverse step. The first release records IDs, adds the
+`user.subyard.yard_id` marker and teaches every reader both forms while writers keep names; the
+next one rewrites the stores by ID.
+
 <a id="host-identity-and-trust"></a>
 
 ## Host identity and controller trust
