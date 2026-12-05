@@ -275,6 +275,18 @@ func TestUpdatePathExclusions(t *testing.T) {
 			want: []string{"0.29.0", "0.40.1", "0.44.0", "0.45.0"}},
 		{name: "unfinished active hop without a source", path: fromHop, replacing: true, unfinished: unfinishedHop{target: "0.40.1"}},
 		{name: "replacement of another journal", path: path, replacing: true, unfinished: unfinishedHop{"0.20.0", "0.33.0"}},
+		// An interrupted rollback to a release below an anchor is never resumed as a hop.
+		{name: "reconciling rollback journal", path: fromHop, replacing: true,
+			unfinished: forwardHop(releasetransition.DirectionActivatePrevious, "0.45.0", "0.40.1")},
+		{name: "rollback journal targeting the first hop", path: path, replacing: true,
+			unfinished: forwardHop(releasetransition.DirectionActivatePrevious, "0.45.0", "0.40.1")},
+		{name: "downgrade journal", path: fromHop, replacing: true,
+			unfinished: forwardHop(releasetransition.DirectionActivateTarget, "0.45.0", "0.40.1")},
+		{name: "forward journal from an unknown source", path: path, replacing: true,
+			unfinished: forwardHop(releasetransition.DirectionActivateTarget, "", "0.40.1")},
+		{name: "forward hop journal", path: fromHop, replacing: true,
+			unfinished: forwardHop(releasetransition.DirectionActivateTarget, "0.29.0", "0.40.1"),
+			want:       []string{"0.29.0", "0.40.1", "0.44.0", "0.45.0"}},
 		{name: "replacement without a readable owner", path: path, replacing: true},
 	} {
 		if got := updatePathSelection(test.path, test.replacing, test.unfinished); !slices.Equal(got, test.want) {

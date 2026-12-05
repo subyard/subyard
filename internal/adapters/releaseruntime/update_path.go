@@ -114,6 +114,18 @@ func updatePathEligible(walking, tagPinned, bootstrapDraft, completedAdmission b
 // target would replace.
 type unfinishedHop struct{ source, target string }
 
+// forwardHop names a replaced journal that a walk may resume: only a forward
+// update from a known older source. A rollback or an unknown source is never a
+// hop, so the target makes its own decision.
+func forwardHop(direction releasetransition.Direction, source, target string) unfinishedHop {
+	from, sourceErr := semver.Parse(source)
+	to, targetErr := semver.Parse(target)
+	if direction != releasetransition.DirectionActivateTarget || sourceErr != nil || targetErr != nil || !from.LT(to) {
+		return unfinishedHop{}
+	}
+	return unfinishedHop{source: source, target: target}
+}
+
 // updatePathSelection returns the path whose first hop this preparation
 // selects, or nil for the target's own decision. A newer target that would
 // replace an unfinished journal walks only when that journal is a hop of the
@@ -123,7 +135,11 @@ func updatePathSelection(path []string, replacing bool, unfinished unfinishedHop
 	switch {
 	case len(path) < 3:
 		return nil
-	case !replacing || path[1] == unfinished.target:
+	case !replacing:
+		return path
+	case unfinished.target == "":
+		return nil
+	case path[1] == unfinished.target:
 		return path
 	case path[0] == unfinished.target && unfinished.source != "":
 		return append([]string{unfinished.source}, path...)

@@ -781,8 +781,8 @@ func (runtime *Runtime) prepareTransitionStep(
 			if unfinished {
 				newerRelease = newerReleaseReplacement(parsed, configHome)
 				if newerRelease != nil {
-					replaced.target = protected.target.version
-					replaced.source, _ = runtime.releaseVersion(ctx, parsed.root, protected.journal.Releases.From)
+					source, _ := runtime.releaseVersion(ctx, parsed.root, protected.journal.Releases.From)
+					replaced = forwardHop(protected.journal.Goal.Direction, source, protected.target.version)
 				}
 			}
 			if newerRelease == nil {
