@@ -1499,7 +1499,8 @@ If the v0.31.0 updater refuses a staged retiring release because a dependency on
 `complete-registered-guest-disk-tmp-v3` is unknown, rerun the verified standalone installer
 from the target release with `bash subyard-install.sh --version TARGET_VERSION`. The retiring
 engine reads the installed history, verifies the staged publication against the bundle, and
-assesses the same forward update for confirmation.
+assesses the same forward update for confirmation. A `--publish-only` staging over a release
+through the candidate's registry rollback boundary prints this step.
 If a prior attempt left a published, incompatible candidate without a matching authorized
 transition, keep the active release and select a different verified forward release.
 The superseded runtime is never allowed to call mutating `_migrate` verbs against the candidate.

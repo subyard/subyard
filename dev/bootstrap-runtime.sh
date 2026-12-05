@@ -709,6 +709,17 @@ if [ "$PUBLISH_ONLY" = 1 ]; then
   [ -x "$candidate/bin/yard" ] \
     || { printf 'bootstrap-runtime: published candidate launcher is unavailable\n' >&2; exit 1; }
   printf 'staged release=%s candidate=%s\n' "$published_release" "$candidate"
+  # Updaters through the candidate's registry boundary cannot read its registry.
+  active_release="$(readlink -- "$RUNTIME_ROOT/current" 2>/dev/null || true)"
+  active_version="${active_release#releases/}"
+  active_version="${active_version%-*}"
+  registry_boundary="$(jq -r 'first(.boundaries[]? | select(.component == "registry") | .throughVersion) // empty' \
+    "$candidate/config/release-rollback.json" 2>/dev/null || true)"
+  if [ -n "$active_version" ] && [ -n "$registry_boundary" ] \
+    && [ "$(printf '%s\n%s\n' "$active_version" "$registry_boundary" | sort -V | tail -n 1)" = "$registry_boundary" ]; then
+    printf 'bootstrap-runtime: the active release %s cannot select this staged release with yard update; finish the update with subyard-install.sh --version %s\n' \
+      "$active_version" "$VERSION" >&2
+  fi
   exit 0
 fi
 run_transition=0

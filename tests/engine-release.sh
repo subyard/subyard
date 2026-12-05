@@ -1206,6 +1206,8 @@ pre_retirement_next="$TMP/pre-retirement-next"
     && [ "$(readlink "$YARD_RUNTIME_ROOT/current")" = "$predecessor" ] \
     && [ "$(sha256sum "$journal")" = "$source_journal" ] \
     || fail 'staging did not preserve the source links and journal'
+  ! grep -Fq 'cannot select this staged release' "$TMP/retired-round-trip-stage.log" \
+    || fail 'staging over a release past the registry boundary printed the installer hint'
   staged_inode="$(stat -c '%d:%i' "$YARD_RUNTIME_ROOT/$staged")"
   YARD_RELEASE_BASE_URL="file://$release" "$release/subyard-install.sh" --version 1.1.0-test --yes \
     > "$TMP/retired-round-trip-bootstrap.log" 2>&1 \
