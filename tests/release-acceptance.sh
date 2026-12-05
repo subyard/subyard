@@ -3439,6 +3439,7 @@ while True: time.sleep(1)
             "published-upgrade/0.32.0": ["0.32.0", "all"],
             "published-upgrade/0.33.0": ["0.33.0", "all"],
             "published-upgrade/0.34.0": ["0.34.0", "all"],
+            "published-upgrade/0.35.0": ["0.35.0", "all"],
         })
         for role in ("anchor", "hop"):
             pin = getattr(upgrade_verifier, "published_" + role)(root)
@@ -3511,9 +3512,9 @@ while True: time.sleep(1)
             "previous release 99.0.0: missing catalog check with all agents"])
         for previous in ("0.28.0", "0.28.1"):
             self.assertEqual(published_baseline_refusals(root, catalog, previous), [])
-        catalog["checks"] = [entry for entry in catalog["checks"] if entry["id"] != "published-upgrade/0.34.0"]
-        self.assertEqual(published_baseline_refusals(root, catalog, "0.34.0"), [
-            "previous release 0.34.0: missing catalog check with all agents"])
+        catalog["checks"] = [entry for entry in catalog["checks"] if entry["id"] != "published-upgrade/0.35.0"]
+        self.assertEqual(published_baseline_refusals(root, catalog, "0.35.0"), [
+            "previous release 0.35.0: missing catalog check with all agents"])
 
     def test_core_vm_check_wrapper_runs_the_declared_command_on_its_slot(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
@@ -3984,13 +3985,13 @@ class HostedInventory(unittest.TestCase):
     def test_hosted_inventory_uses_exact_commands_reviewed_for_controller_and_candidate(self):
         added = {
             "vm:integration-selection/default", "profile:user-dotfiles", "profile:user-skills",
-            "vm:published-upgrade/0.34.0", "profile:android/full", "profile:herdr/lifecycle",
-            "profile:test-vms-client", *m.CI_HOSTED_NESTED,
+            "vm:published-upgrade/0.34.0", "vm:published-upgrade/0.35.0", "profile:android/full",
+            "profile:herdr/lifecycle", "profile:test-vms-client", *m.CI_HOSTED_NESTED,
         }
         inventory = m.profile_inventory(root)
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
-        self.assertEqual(len(current), 43)
+        self.assertEqual(len(current), 44)
         self.assertEqual(len(m.CI_HOSTED_NESTED), 10)
         self.assertTrue(added <= current)
 
