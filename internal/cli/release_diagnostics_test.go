@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -262,5 +263,16 @@ func TestConfigurationInspectionNamesTheFailedInstalledRead(t *testing.T) {
 		"yard facts: cannot inspect configuration for release activation (read=installed-integrations)"}
 	if !slices.Equal(messages, want) {
 		t.Fatalf("messages = %q", messages)
+	}
+}
+
+// A guest facts read names its cause by fixed text, such as facts that hold
+// no successful refresh of the yard's instance.
+func TestConfigurationInspectionNamesTheGuestFactsCause(t *testing.T) {
+	cause := &reconcileruntime.GuestFactsReadError{Reason: "the guest facts hold no successful refresh of this yard's instance; run yard init"}
+	err := materializedConfigActivationError{cause: installedReadError{read: "installed-profiles", cause: cause}, yard: "renamed", phase: "configuration", action: "inspect", command: "config status"}
+	message, _ := err.ActivationDiagnostic()
+	if message != "yard renamed: cannot inspect configuration for release activation (read=installed-profiles): "+cause.Reason {
+		t.Fatalf("diagnostic %q", message)
 	}
 }

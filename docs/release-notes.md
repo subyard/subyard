@@ -104,6 +104,12 @@
   more memory: a phone or tablet slot goes from 3.5 to 4.5 GiB. Running emulators keep their
   previous limit until their lease ends.
 
+### Yard rename
+
+- `yard -Y OLD rename NEW` renames an owner-local yard and keeps its projects, running instance and
+  native addresses. Controllers follow the new name on their next inventory refresh. A running
+  isolated yard whose network ACL still carries its name is refused until it restarts.
+
 ## 0.34.0
 
 ### Yard provisioning

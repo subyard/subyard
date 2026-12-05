@@ -106,7 +106,7 @@ func applyLocked(plan Plan) (returnErr error) {
 			continue
 		}
 		target := filepath.Join(plan.options.ConfigHome, filepath.FromSlash(change.Path))
-		live, exists, err := inspectLiveFile(plan.options.ConfigHome, target, change.Action == "localize-ssh-port")
+		live, exists, err := inspectLiveFile(plan.options.ConfigHome, target, localAction(change.Action))
 		if err != nil {
 			return err
 		}
@@ -115,7 +115,7 @@ func applyLocked(plan Plan) (returnErr error) {
 			AfterDigest: change.AfterDigest, AfterMode: change.Mode,
 		}
 		if exists {
-			content, mode, err := readLiveContent(plan.options.ConfigHome, target, change.Action == "localize-ssh-port")
+			content, mode, err := readLiveContent(plan.options.ConfigHome, target, localAction(change.Action))
 			if err != nil {
 				return err
 			}
@@ -276,7 +276,7 @@ func transactionEntryApplied(
 	journalApplied bool,
 ) (bool, error) {
 	target := filepath.Join(configHome, filepath.FromSlash(entry.Path))
-	live, exists, err := inspectLiveFile(configHome, target, entry.Action == "localize-ssh-port")
+	live, exists, err := inspectLiveFile(configHome, target, localAction(entry.Action))
 	if err != nil {
 		return false, fmt.Errorf("inspect recovery target %s: %w", entry.Path, err)
 	}
@@ -418,7 +418,7 @@ func readTransaction(configHome string) (transaction, bool, error) {
 
 func transactionAction(action string) bool {
 	switch action {
-	case "add", "adopt-update", "update", "restore-missing", "restore-drift", "localize-ssh-port", "delete":
+	case "add", "adopt-update", "update", "restore-missing", "restore-drift", "localize-ssh-port", keepRegistrationAction, "delete":
 		return true
 	default:
 		return false

@@ -1945,11 +1945,7 @@ func (runtime Runtime) sshConverged(ctx context.Context) (bool, error) {
 		home = runtime.environmentValue("HOME")
 	}
 	yardName := runtime.Yard.YardName
-	suffix := ""
-	if yardName != "" && yardName != "default" {
-		suffix = "-" + yardName
-	}
-	snippet := filepath.Join(home, ".ssh", "subyard"+suffix+".config")
+	snippet := domain.NameArtifacts(home, "", yardName).SSHSnippet
 	snippetContents, err := os.ReadFile(snippet)
 	sshHost := runtime.Yard.SSHHost
 	if sshHost == "" {

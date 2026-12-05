@@ -95,6 +95,11 @@ def load(path, limit):
     return json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
 
 
+def same_yard(a, b):
+    # A rename keeps the native project and instance; only the name changes.
+    return a['project'] == b['project'] and a['instance'] == b['instance']
+
+
 def read(path=FACTS, machine=MACHINE):
     value = load(path, 16384)
     if not isinstance(value, dict) or set(value) != {'schema', 'machine_id', 'status', 'target', 'last_success', 'capabilities', 'readiness'} or type(value['schema']) is not int or value['schema'] != 1:
@@ -145,7 +150,9 @@ def apply(operation, target, path=FACTS, machine=MACHINE):
     except (OSError, ValueError, TypeError, KeyError):
         old = None
     if operation == 'begin':
-        previous = old['last_success'] if old and old['target']['yard'] == target['yard'] else None
+        previous = None
+        if old and old['last_success'] is not None and same_yard(old['target']['yard'], target['yard']):
+            previous = dict(old['last_success'], yard=target['yard'])
         value = dict(schema=1, machine_id=identity(machine), status='incomplete', target=target,
                      last_success=previous, capabilities='unknown', readiness='unknown')
     elif operation == 'commit':
@@ -249,7 +256,7 @@ def main():
         if value['target'] == target:
             return 0
         if (value['target']['version'] == target['version'] and
-                value['target']['yard'] == target['yard']):
+                same_yard(value['target']['yard'], target['yard'])):
             return PROFILES_PENDING
         return 10
     if sys.argv[1:] == ['host-errors']:

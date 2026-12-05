@@ -498,7 +498,7 @@ func (cli *CLI) writeConfigSyncFollowups(
 	plan configsync.Plan,
 	materialized bool,
 ) {
-	needsApply, needsInit, nextCommand := false, false, false
+	nextCommand := false
 	initAll, applyAll := false, false
 	initYards, applyYards := map[string]struct{}{}, map[string]struct{}{}
 	for _, change := range plan.Changes {
@@ -508,14 +508,12 @@ func (cli *CLI) writeConfigSyncFollowups(
 			case config.SettingNextCommand:
 				nextCommand = true
 			case config.SettingConfigApply:
-				needsApply = true
 				if scoped {
 					applyYards[yard] = struct{}{}
 				} else {
 					applyAll = true
 				}
 			case config.SettingYardInit:
-				needsInit = true
 				if scoped {
 					initYards[yard] = struct{}{}
 				} else {
@@ -524,10 +522,25 @@ func (cli *CLI) writeConfigSyncFollowups(
 			}
 		}
 	}
-	if !nextCommand && !needsApply && !needsInit {
+	// A yard the source renamed stays under its old name until yard rename;
+	// init under the new name would create a second yard.
+	renames, _ := configsync.PendingYardSourceRenames(loaded.Context.Paths.ConfigHome)
+	pendingNew := map[string]bool{}
+	for _, rename := range renames {
+		pendingNew[rename.New] = true
+		delete(initYards, rename.New)
+		delete(applyYards, rename.New)
+	}
+	needsInit := initAll || len(initYards) != 0
+	needsApply := applyAll || len(applyYards) != 0
+	if !nextCommand && !needsApply && !needsInit && len(renames) == 0 {
 		return
 	}
 	fmt.Fprintln(cli.options.Stdout, "Next actions")
+	for _, rename := range renames {
+		fmt.Fprintf(cli.options.Stdout, "  yard rename: %s -Y %s rename %s (the source renamed the yard's settings)\n",
+			cli.options.Program, rename.Old, rename.New)
+	}
 	if nextCommand {
 		fmt.Fprintln(cli.options.Stdout, "  next command: effective automatically")
 	}
@@ -548,6 +561,9 @@ func (cli *CLI) writeConfigSyncFollowups(
 			names = cli.configSyncLocalYards(loaded)
 		}
 		for _, name := range names {
+			if pendingNew[name] {
+				continue
+			}
 			if name == "default" {
 				fmt.Fprintf(cli.options.Stdout, "  yard init: %s init\n", cli.options.Program)
 			} else {

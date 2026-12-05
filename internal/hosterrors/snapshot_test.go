@@ -51,7 +51,7 @@ func TestSnapshotCarriesOnlyFactsOfTheYard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	snapshot := Build(home, "work", at.Add(time.Minute))
+	snapshot := Build(home, "work", "", at.Add(time.Minute))
 	payload, err := json.Marshal(snapshot)
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestSnapshotBoundsSectionsAndNamesUnreadableSources(t *testing.T) {
 	}
 	testkit.WriteFile(t, filepath.Join(home, "logs", "updates", "attempt-broken.json"), []byte("{"), 0o600)
 
-	snapshot := Build(home, "default", at)
+	snapshot := Build(home, "default", "", at)
 	if len(snapshot.RPC) != SectionEntries || snapshot.Omitted.RPC != 5 || snapshot.RPC[0].Method != "operation.plan" ||
 		len(snapshot.Setup) != SectionEntries || snapshot.Omitted.Setup != 2 ||
 		len(snapshot.Setup[0].Refusals) != SnapshotRefusals || snapshot.Setup[0].OmittedRefusals != 12 ||
@@ -114,7 +114,7 @@ func TestSnapshotBoundsSectionsAndNamesUnreadableSources(t *testing.T) {
 	if err != nil || len(payload) > MaxBytes {
 		t.Fatalf("payload=%d err=%v", len(payload), err)
 	}
-	empty := Build(testkit.TempDir(t), "default", at)
+	empty := Build(testkit.TempDir(t), "default", "", at)
 	if empty.RPC == nil || empty.Updates == nil || empty.Setup == nil || empty.Unavailable == nil || len(empty.Unavailable) != 0 {
 		t.Fatalf("empty=%#v", empty)
 	}
@@ -157,7 +157,7 @@ func TestSnapshotShowsServiceEventsWithOnlyThisYardsLiveWork(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	snapshot := Build(home, "work", at.Add(time.Minute))
+	snapshot := Build(home, "work", "", at.Add(time.Minute))
 	payload, err := json.Marshal(snapshot)
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +173,31 @@ func TestSnapshotShowsServiceEventsWithOnlyThisYardsLiveWork(t *testing.T) {
 	if len(snapshot.Services) != 1 || fmt.Sprint(snapshot.Services[0]) != fmt.Sprint(want) || snapshot.Schema != 2 {
 		t.Fatalf("services=%#v", snapshot.Services)
 	}
-	if other := Build(home, "neighbour", at); len(other.Services[0].LiveWork) != 1 || other.Services[0].LiveWork[0].ID != "slot-002" {
+	if other := Build(home, "neighbour", "", at); len(other.Services[0].LiveWork) != 1 || other.Services[0].LiveWork[0].ID != "slot-002" {
 		t.Fatalf("neighbour services=%#v", other.Services)
+	}
+	// An item recorded with a yard ID follows its yard across a rename; one
+	// recorded without it keeps matching by name.
+	const workID, otherID = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b", "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+	history.Now = func() time.Time { return at.Add(time.Second) }
+	if err := history.Record(audit.ServiceEvent{
+		OperationID: "op-2", Service: "test-vms", Yard: "broker", Action: "recreate", Reason: "release-update", Status: "success",
+		LiveWork: []audit.ServiceLiveWork{
+			{Kind: "lease", ID: "slot-003", State: "held", Yard: "work", YardID: workID},
+			{Kind: "lease", ID: "slot-004", State: "held", Yard: "lab"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ yard, id, want string }{
+		{"renamed", workID, "slot-003"}, {"work", otherID, ""}, {"lab", otherID, "slot-004"},
+	} {
+		var got []string
+		for _, item := range Build(home, test.yard, test.id, at).Services[0].LiveWork {
+			got = append(got, item.ID)
+		}
+		if strings.Join(got, ",") != test.want {
+			t.Errorf("yard %s (%s) live work = %v, want %q", test.yard, test.id, got, test.want)
+		}
 	}
 }
