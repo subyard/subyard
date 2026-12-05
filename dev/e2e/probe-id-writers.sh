@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2015,SC2317 # Guarded A && B || die checks; the trap handler runs indirectly.
+# shellcheck disable=SC2015,SC2031,SC2317 # Guarded A && B || die checks; the trap handler runs indirectly.
 # Probe (not for merge): stores written by stable yard ID across update, rename, interrupted
 # rename and rollback, rollback back to a stand-in of the previous release built from a pinned
 # commit, and two host reboots (one on the previous release, one on the candidate).
@@ -13,11 +13,12 @@ BASE_VERSION=0.36.0
 REFUSED_VERSION=0.35.0
 
 controller_main() {
-  local -a lane_args=()
+  # The lane run-temp re-exec passes these arguments to the script again.
+  local -a lane_args=("$@")
   slot='' target_alias=e2e-vm-1 bundle='' bundle_hash='' token='' prepared=0 cleanup_failed=0 rc=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --slot) slot="$2"; lane_args+=("$1" "$2"); shift 2 ;;
+      --slot) slot="$2"; shift 2 ;;
       --base) BASE_COMMIT="$2"; shift 2 ;;
       *) printf 'usage: probe-id-writers.sh --slot N [--base COMMIT]\n' >&2; return 2 ;;
     esac
@@ -135,6 +136,65 @@ YARD_BIN="$STATE/bin/yard"
 incus() {
   if [ -S /var/lib/incus/unix.socket ] && [ ! -w /var/lib/incus/unix.socket ]; then sudo -n /usr/bin/incus "$@"; else /usr/bin/incus "$@"; fi
 }
+# The real Incus platform, reconciled like the network policy lane does.
+wait_incus_ready() {
+  if [ -S /var/lib/incus/unix.socket ] && [ ! -w /var/lib/incus/unix.socket ]; then
+    timeout --foreground 180 sudo -n /usr/bin/incus admin waitready >/dev/null
+  else
+    timeout --foreground 180 /usr/bin/incus admin waitready >/dev/null
+  fi
+}
+
+ensure_incus_platform() {
+  local platform_root="$HOME/.cache/subyard-e2e-platform" marker temporary
+  marker="$platform_root/.subyard-e2e-platform-marker"
+  if ! command -v incus >/dev/null 2>&1 \
+    || ! wait_incus_ready \
+    || ! incus info >/dev/null 2>&1 \
+    || ! incus storage show default --project default >/dev/null 2>&1 \
+    || ! incus network show incusbr0 --project default >/dev/null 2>&1; then
+    info 'reconciling the real Incus platform with the product installer'
+    (
+      # shellcheck source=tests/helpers/test-context.sh
+      . "$ROOT/tests/helpers/test-context.sh"
+      setup_test_context "$PLATFORM_STATE/platform-bootstrap"
+      export SUBYARD_USER
+      SUBYARD_USER="$(id -un)"
+      export SUBYARD_OPERATOR_HOME="$HOME"
+      export SUBYARD_CONFIG_DIR="$ROOT/config"
+      export SUBYARD_CONFIG_HOME="$PLATFORM_STATE/platform-bootstrap-config"
+      export SUBYARD_HOME="$platform_root"
+      export STORAGE_PATH="$platform_root/incus/incus/storage"
+      export HOST_BASE="$PLATFORM_STATE/platform-host-data"
+      export RESTRICTED_DISK_PATHS="$HOST_BASE"
+      set -a
+      # shellcheck source=config/host.env
+      . "$ROOT/config/host.env"
+      set +a
+      prepare_test_incus_dispatcher "$ROOT" || exit
+      bash "$ROOT/scripts/01-install-incus.sh" --yes --zabbly
+    )
+  fi
+  wait_incus_ready || die 'Incus did not become ready after platform reconciliation'
+  incus info >/dev/null 2>&1 || die 'Incus owner API is unavailable'
+  incus storage show default --project default >/dev/null 2>&1 \
+    || die 'Incus default storage pool is unavailable'
+  incus network show incusbr0 --project default >/dev/null 2>&1 \
+    || die 'Incus managed bridge is unavailable'
+  if [ -e "$marker" ]; then
+    [ "$(<"$marker")" = subyard-e2e-platform-v1 ] \
+      || die "unexpected shared E2E platform marker: $marker"
+  else
+    install -d -m 0711 "$platform_root"
+    temporary="$(mktemp "$platform_root/.platform-marker.XXXXXX")"
+    printf '%s\n' subyard-e2e-platform-v1 > "$temporary"
+    chmod 0600 "$temporary"
+    mv -f -- "$temporary" "$marker"
+  fi
+}
+
+PLATFORM_STATE="/var/tmp/subyard-probe-id-writers-platform.$token"
+if [ "$MODE" = prepare ]; then install -d -m 0700 "$PLATFORM_STATE"; ensure_incus_platform; fi
 if [[ " $(id -nG) " != *" incus-admin "* ]] && [[ " $(id -nG "$(id -un)") " = *" incus-admin "* ]]; then
   printf -v command 'exec env SUBYARD_E2E_VM=1 SUBYARD_E2E_PROBE_TOKEN=%q SUBYARD_PROBE_BASE_COMMIT=%q bash %q %q' \
     "$token" "$BASE_COMMIT" "$ROOT/dev/e2e/probe-id-writers.sh" "$MODE"
