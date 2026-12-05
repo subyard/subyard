@@ -14,6 +14,8 @@ import (
 func cloneIntegrationConfig(config map[string]string, devices []string, virtualMachine bool) map[string]string {
 	copy := maps.Clone(config)
 	delete(copy, "user.subyard.ccusage_version")
+	// Release activation adds the stable yard ID marker before this plan applies.
+	delete(copy, domain.YardIDKey)
 	// Apply publishes this proof after approval; it is never desired integration state.
 	maps.DeleteFunc(copy, func(key, _ string) bool { return strings.HasPrefix(key, retiredIntegrationMarkerPrefix) })
 	ports.NormalizeInstanceLifecycleConfig(copy, devices, virtualMachine)

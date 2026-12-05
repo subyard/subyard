@@ -20,7 +20,7 @@ func (bootstrap *profileBootstrap) operationSteps() []domain.OperationStep {
 	}
 	if bootstrap.endpoint != nil {
 		observed, decision := "unreserved", domain.StepApply
-		host, port, exists, err := resourceendpoint.ReadSaved(bootstrap.request.Directory, bootstrap.request.Yard, bootstrap.request.Resource)
+		host, port, exists, err := resourceendpoint.ReadSaved(bootstrap.request.Directory, bootstrap.request.Yard, func() (string, error) { return bootstrap.request.YardID, nil }, bootstrap.request.Resource)
 		if err == nil && exists {
 			observed = fmt.Sprintf("%s:%d", host, port)
 			if host == bootstrap.endpoint.Host && port == bootstrap.endpoint.Port {

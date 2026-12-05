@@ -62,6 +62,11 @@ type InstanceConfigWriter interface {
 	SetInstanceConfig(context.Context, string, string, map[string]string) error
 }
 
+// ProjectConfigWriter merges values into a project's config under its ETag.
+type ProjectConfigWriter interface {
+	SetProjectConfig(context.Context, string, map[string]string) error
+}
+
 // ProjectAdopter publishes assessed ownership without changing native policy.
 type ProjectAdopter interface {
 	AdoptProject(context.Context, string, map[string]string, map[string]string) error

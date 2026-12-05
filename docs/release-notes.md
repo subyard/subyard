@@ -20,6 +20,13 @@
   more memory: a phone or tablet slot goes from 3.5 to 4.5 GiB. Running emulators keep their
   previous limit until their lease ends.
 
+### Yard identity
+
+- Each local yard gets a stable ID in `yards/<name>/identity.json`, and its instance and owned
+  project get the `user.subyard.yard_id` marker. `yard update` adds them to existing yards. `yard init`
+  and `yard remote add` refuse new yard names in the form of a UUID. The previous release ignores
+  the record and the marker after a rollback.
+
 ### Profile services
 
 - When a release update recreates a profile service runtime that has live work at that moment,
