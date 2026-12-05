@@ -3098,6 +3098,8 @@ SHA-256 and protocol; `subyard-github status --runtime` returns the loaded broke
 client identities. Ordinary status retains its configured-only JSON. Readiness requires the
 installed owner and guest files and both loaded identities to match the shipped executable.
 No GitHub API call or key import is required for runtime activation.
+When the owner needs systemd lingering or a started user manager, a stale observation names
+`loginctl enable-linger USER` or `systemctl start user@UID.service` as its `root_command`.
 
 Git-fetch declares `git-fetch-runtime`, reusing its owned guest lifecycle and
 installation lock. Release refresh checks exact worker/unit assets and loaded

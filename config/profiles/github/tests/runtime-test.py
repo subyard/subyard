@@ -121,6 +121,8 @@ class RuntimeTest(unittest.TestCase):
         self.loaded = {'protocol': 1, 'broker_sha256': 'a'*64, 'client_sha256': 'b'*64}
         self.manager = b'ActiveState=active\nMainPID=22\nLoadState=loaded\n'
         self.probe_code = 0
+        self.linger = b'yes\n'
+        self.user_manager_code = 0
         self.applies = 0
         self.commands = []
         self.remove_on_apply = False
@@ -152,7 +154,37 @@ class RuntimeTest(unittest.TestCase):
             if 'status' in argv:
                 return subprocess.CompletedProcess(argv, 0, json.dumps(self.loaded).encode())
             return subprocess.CompletedProcess(argv, self.probe_code, self.guest.encode())
+        if argv[0] == 'loginctl':
+            return subprocess.CompletedProcess(argv, 0, self.linger)
+        if argv[-1] == 'show-environment':
+            return subprocess.CompletedProcess(argv, self.user_manager_code, b'')
         return subprocess.CompletedProcess(argv, 0, self.manager)
+
+    def test_stale_owner_names_the_host_command_apply_runs_with_root(self):
+        operator = runtime.pwd.getpwuid(os.getuid()).pw_name
+        with patch.object(runtime.os, 'geteuid', return_value=1000):
+            self.assertNotIn('root_command', runtime.observe()[0])
+            self.user_manager_code = 1
+            self.assertEqual(runtime.observe()[0]['root_command'], f'systemctl start user@{os.getuid()}.service')
+            # Lingering comes first: enabling it also starts the user manager.
+            self.linger = b'no\n'
+            observed, _ = runtime.observe()
+            self.assertEqual(observed['state'], 'stale')
+            self.assertEqual(observed['root_command'], f'loginctl enable-linger {operator}')
+            self.assertIn(['loginctl', 'show-user', operator, '-p', 'Linger', '--value'], self.commands)
+            # Probe output never changes the assessment the plan binds.
+            self.linger = b'yes\n'
+            self.user_manager_code = 0
+            self.assertEqual(runtime.observe()[0]['actual'], observed['actual'])
+            # A ready owner applies nothing, and an unsafe operator name is never echoed.
+            self.linger = b'no\n'
+            self.ready = True
+            self.assertNotIn('root_command', runtime.observe()[0])
+            self.ready = False
+            with patch.dict(os.environ, {'SUBYARD_USER': 'bad name;'}):
+                self.assertNotIn('root_command', runtime.observe()[0])
+        with patch.object(runtime.os, 'geteuid', return_value=0):
+            self.assertNotIn('root_command', runtime.observe()[0])
 
     def test_selected_ready_uses_only_the_complete_owner_check(self):
         self.ready = True

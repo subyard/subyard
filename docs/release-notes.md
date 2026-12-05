@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Update and rollback
+
+- When the GitHub runtime needs root to enable systemd lingering or start the operator's user
+  manager, and sudo cannot run without a terminal, `yard update` refuses before any change and
+  names the command to run, such as `sudo loginctl enable-linger USER`, then `yard update` again.
+
 ## 0.35.0
 
 ### Yard provisioning
