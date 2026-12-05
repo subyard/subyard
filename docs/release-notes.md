@@ -39,8 +39,8 @@
 - Teardown resumes only the paused profile services that are still installed when a later step
   fails or is interrupted; each owner resumes independently, so one refusal leaves no later
   owner paused.
-- A managed Codex run that cannot register with telemetry prints
-  `Managed telemetry registration failed; native command was not started; reason=run_registration`
+- A managed Codex run with `--scope-mode require` that cannot register with telemetry prints
+  `Managed telemetry registration failed; native command was not started; reason=run_registration category=<refusal>`
   and exits with status 2.
 
 ### Remote controllers
