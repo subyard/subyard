@@ -232,6 +232,51 @@ full_grant='{"schema_version":1,"status":"ok","grant":{"environment":{"type":"su
   ! grep -Eq '/fixture/private|fixture-secret|ccdd' "$TMP/client-diagnostics.log" \
   || fail 'child diagnostics lost native exit or disclosed untrusted detail'
 
+# A failed reacquire keeps its typed refusal and the fixture broker's state,
+# events and resource figures; owner summaries and untyped text stay private.
+(
+  eval "$(sed -n '/^pregrant_child_failure() {/,/^}/p; /^holder_failure() {/,/^}/p; /^holder_broker_snapshot() {/,/^}/p' "$ROOT/config/profiles/test-vms/tests/e2e/broker-memory-boundary.sh")"
+  STATE_PARENT="$TMP/reuse-diagnostics"
+  SUBYARD_HOME=/fixture
+  # shellcheck disable=SC2034 # Consumed by the extracted snapshot.
+  RUNNER=/fixture/runner
+  install -d -m 0700 "$STATE_PARENT"
+  printf '%s\n' 'private provisioning output fixture-secret' \
+    'agent-e2e: requested E2E slot slot-001 is unavailable: state=draining reason=cleanup pending; owner=fixture-secret/project run=1' \
+    'agent-e2e: lease acquire failed (quarantined: slot provisioning failed)' \
+    'agent-e2e: lease acquire failed (invalid_request: open /fixture/private/key: fixture-secret)' \
+    'agent-e2e: memory admission={"headroom_bytes":1,"required_bytes":2}' > "$STATE_PARENT/reuse.log"
+  timeout() {
+    case "$*" in
+      *'/fixture/runtime/current/bin/yard -Y test-yard test-vms status --json')
+        printf '%s\n' '{"pool":{"slots":[{"slot_id":"slot-001","state":"quarantined","lease_epoch":3,"resource_generation":2,"failure_reason":"incus create failed: \"fixture-secret\""}]},"resources":{"memory_admission":{"headroom_bytes":7,"reserve_bytes":"fixture-secret"},"storage":{"driver":"dir","physical_free_bytes":9},"last_build_error":"capacity_disk","bases":[{"type":"subyard-pair","image":"ubuntu-26.04","current":true,"age_seconds":5}]},"private":"fixture-secret"}' ;;
+      *'/fixture/runner --yard test-yard --logs --slot 1 -n 12 --json')
+        [ "$SUBYARD_E2E_STATE_DIR" = "$STATE_PARENT/reuse" ] || return 92
+        printf '%s\n' '[{"timestamp":"2026-12-05T07:32:25Z","kind":"lease.admission_rejected","slot_id":"slot-001","lease_epoch":3,"from_state":"provisioning","to_state":"available","error":"disk: insufficient storage headroom","context":{"project":"fixture-secret"}}]' ;;
+      *'/fixture/runtime/current/bin/yard -Y test-yard test-vms logs -n 12 --slot 1')
+        printf '%s\n' '{"timestamp":"2026-12-05T07:32:26Z","kind":"lease.quarantined","slot_id":"slot-001","error":"fixture-secret\u0001"}' ;;
+      *) return 91 ;;
+    esac
+  }
+  (exit 4) &
+  # shellcheck disable=SC2034 # Consumed by the extracted child failure handler.
+  HOLDER_PID=$!
+  pregrant_child_failure reuse 'fresh lease failed after orphan cleanup'
+) > "$TMP/reuse-diagnostics.log" 2>&1 && fail 'reuse failure lost fixture status' || diagnostics_rc=$?
+[ "$diagnostics_rc" = 2 ] &&
+  grep -Fq 'pregrant child outcome: client=reuse exit_code=4' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx 'agent-e2e: requested E2E slot slot-001 is unavailable: state=draining reason=cleanup pending' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx 'agent-e2e: lease acquire failed (quarantined: slot provisioning failed)' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx 'agent-e2e: lease acquire failed (invalid_request: withheld)' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx 'agent-e2e: memory admission={"headroom_bytes":1,"required_bytes":2}' "$TMP/reuse-diagnostics.log" &&
+  grep -Eq '^holder-failure-meminfo MemTotal_kib=[0-9]+ MemAvailable_kib=[0-9]+$' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx '{"check":"holder-failure-broker","client":"reuse","admission_closed":false,"slots":[{"slot_id":"slot-001","state":"quarantined","lease_epoch":3,"resource_generation":2,"failure_reason":"withheld"}],"memory_admission":{"effective_available_bytes":null,"reserve_bytes":null,"pending_vm_bytes":null,"pending_builder_bytes":null,"headroom_bytes":7},"storage":{"driver":"dir","physical_total_bytes":null,"physical_used_bytes":null,"physical_free_bytes":9},"last_build_error":"capacity_disk","bases":[{"type":"subyard-pair","image":"ubuntu-26.04","current":true,"expired":false,"unusable":false,"age_seconds":5}]}' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx '{"check":"holder-failure-event","view":"client","timestamp":"2026-12-05T07:32:25Z","kind":"lease.admission_rejected","slot_id":"slot-001","lease_epoch":3,"from_state":"provisioning","to_state":"available","step":null,"outcome":null,"error":"disk: insufficient storage headroom"}' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx '{"check":"holder-failure-event","view":"operator","timestamp":"2026-12-05T07:32:26Z","kind":"lease.quarantined","slot_id":"slot-001","lease_epoch":null,"from_state":null,"to_state":null,"step":null,"outcome":null,"error":"withheld"}' "$TMP/reuse-diagnostics.log" &&
+  tail -n 1 "$TMP/reuse-diagnostics.log" | grep -Eqx '([a-z0-9-]+: )?fresh lease failed after orphan cleanup' &&
+  ! grep -Eq '/fixture/private|fixture-secret|owner=' "$TMP/reuse-diagnostics.log" \
+  || { cat "$TMP/reuse-diagnostics.log" >&2; fail 'reuse diagnostics lost typed broker evidence or disclosed untrusted detail'; }
+
 # SIGKILL cannot run the wrapper EXIT trap. Its existing process watcher must
 # end the owned SSH group and attempt cleanup with the early capability.
 cat > "$TMP/owner.sh" <<'EOF'
