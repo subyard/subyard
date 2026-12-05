@@ -1222,7 +1222,7 @@ reported with a rollback-compatibility blocker when both apply. One engine class
 the installed release's command that owns the history:
 
 - its `yard migrate`, when it has no previous release and never finished its own first
-  installation;
+  installation, or when its completed history was never compacted into a checkpoint;
 - its `yard update`, when its update stopped before activation;
 - otherwise none, and lost completed history is restored from a backup.
 

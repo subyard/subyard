@@ -747,10 +747,14 @@ installation() {
 # An installed release may still own history the candidate cannot read, such as
 # its own interrupted first installation. The candidate classifies it; the
 # installer runs only the installed release's migrate it names, and otherwise
-# the candidate's transition reports its own refusal.
+# the candidate's transition reports its own refusal. A failed query names no
+# step: the candidate's transition then reports every refusal it can determine.
 history_owner=''
 if [ "$run_transition" = 1 ] && [ -z "$SOURCE_INGRESS_ROOT" ]; then
-  history_owner="$(installation history-owner "${published_release#releases/}" </dev/null)"
+  history_owner="$(installation history-owner "${published_release#releases/}" </dev/null)" || {
+    printf 'bootstrap-runtime: the candidate could not classify the installed migration history; continuing with its release transition\n' >&2
+    history_owner=''
+  }
 fi
 if [ "$history_owner" = migrate ]; then
   initial_arguments=(migrate)

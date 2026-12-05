@@ -3,6 +3,7 @@ package releasetransition
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -217,6 +218,10 @@ func assertAbsentHistoryRefused(t *testing.T, transition *V2Transition, target R
 	if err != nil {
 		t.Fatalf("absent history is not a collected finding: %v", err)
 	}
+	// Released callers read the refusal over process protocol v1.
+	if _, err := json.Marshal(ProcessResponse{SchemaVersion: ProcessProtocolSchemaV1, Inspection: &inspection}); err != nil {
+		t.Fatalf("absent-history refusal is not a valid process response: %v", err)
+	}
 	for _, blocker := range inspection.Blockers {
 		if blocker.Resource == "migration-history" && blocker.Code == CodeRecoveryAmbiguous && strings.Contains(blocker.Retry, retry) {
 			return
@@ -276,7 +281,7 @@ func TestRetiredRegistryRefusesHistoryBelowTheFloor(t *testing.T) {
 // other state is the candidate's own refusal.
 func TestRetiredHistoryOwnerTable(t *testing.T) {
 	const candidate, installed, other = ReleaseID("1.1.0-bbbbbbbbbbbb"), ReleaseID("0.33.0-aaaaaaaaaaaa"), ReleaseID("0.34.0-cccccccccccc")
-	previous := installed
+	previous, retained := installed, other
 	journal := func(from, target ReleaseID, checkpoint JournalCheckpoint) *JournalRecord {
 		return &JournalRecord{Goal: Goal{Target: target, Direction: DirectionActivateTarget},
 			Releases: ReleasePair{From: from, Target: target}, Checkpoint: checkpoint}
@@ -295,6 +300,9 @@ func TestRetiredHistoryOwnerTable(t *testing.T) {
 		{name: "installed initial journal below floor", cause: ErrMigrationLedgerBelowFloor, journal: journal(installed, installed, JournalAuthorized), links: ReleaseLinks{Active: installed}, step: HistoryOwnerMigrate, retry: "yard migrate"},
 		{name: "interrupted update below floor", cause: ErrMigrationLedgerBelowFloor, journal: journal(installed, other, JournalAuthorized), links: ReleaseLinks{Active: installed}, retry: "yard update of the installed release", step: HistoryOwnerUpdate},
 		{name: "below floor without journal", cause: ErrMigrationLedgerBelowFloor, links: ReleaseLinks{Active: installed}, retry: "complete the migration with a release"},
+		{name: "completed install never checkpointed", cause: ErrMigrationLedgerBelowFloor, journal: journal(installed, installed, JournalComplete), links: ReleaseLinks{Active: installed}, step: HistoryOwnerMigrate, retry: "yard migrate"},
+		{name: "completed update never checkpointed", cause: ErrMigrationLedgerBelowFloor, journal: journal(other, installed, JournalComplete), links: ReleaseLinks{Active: installed, Previous: &retained}, step: HistoryOwnerMigrate, retry: "yard migrate"},
+		{name: "completed journal of another release", cause: ErrMigrationLedgerBelowFloor, journal: journal(installed, other, JournalComplete), links: ReleaseLinks{Active: installed}, retry: "complete the migration with a release"},
 		{name: "completed journal lost its history", cause: ErrMigrationLedgerAbsent, journal: journal(installed, installed, JournalComplete), links: ReleaseLinks{Active: installed}, retry: "restore the missing protected files"},
 		{name: "update activated before the crash", cause: ErrMigrationLedgerBelowFloor, journal: journal(other, installed, JournalAuthorized), links: ReleaseLinks{Active: installed}, retry: "complete the migration with a release"},
 		{name: "retained previous", cause: ErrMigrationLedgerAbsent, links: ReleaseLinks{Active: installed, Previous: &previous}, retry: "restore the missing protected files"},

@@ -60,6 +60,11 @@ func RetiredHistoryOwner(cause error, journal *JournalRecord, links ReleaseLinks
 	blocker := refusal.Blocker
 	installed := links.Active != candidate && links.Previous == nil && !ingress
 	switch {
+	case links.Active != candidate && !ingress && journal != nil && journal.Checkpoint == JournalComplete &&
+		journal.SourceIngress == nil && journal.Goal.Target == links.Active && errors.Is(cause, ErrMigrationLedgerBelowFloor):
+		// Completed history the active release never compacted into a checkpoint
+		// is still that release's to convert.
+		return HistoryOwnerMigrate, ownerBlocker(blocker, links.Active, HistoryOwnerMigrate)
 	case !installed:
 		return "", blocker
 	case journal == nil:

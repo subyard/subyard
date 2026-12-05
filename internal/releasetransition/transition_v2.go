@@ -22,7 +22,6 @@ import (
 
 const v2ActionID domain.ActionID = "release.transition.v2"
 const v2RollbackBlockedActionID domain.ActionID = "release.transition.v2.rollback-compatibility"
-const v2HistoryBlockedActionID domain.ActionID = "release.transition.v2.migration-history"
 
 const v2ChangedConsequence = "apply the exact typed migration and release activation plan"
 const v2RollbackNoOpConsequence = "preserve applied migrations as backward-compatible no-ops"
@@ -41,10 +40,6 @@ func newV2ActionPolicy() (*domain.ActionRegistry, error) {
 		},
 		{
 			Action: v2RollbackBlockedActionID, Summary: "inspect rollback compatibility",
-			Effect: domain.ActionRead, Recovery: domain.RecoveryNotNeeded,
-		},
-		{
-			Action: v2HistoryBlockedActionID, Summary: "inspect protected migration history",
 			Effect: domain.ActionRead, Recovery: domain.RecoveryNotNeeded,
 		},
 	})
@@ -1602,10 +1597,12 @@ func (transition *V2Transition) observe(ctx context.Context, goal Goal) (v2Obser
 		if err != nil {
 			return v2Observation{}, err
 		}
-		if rollbackBlocker != nil {
-			observation.assessment, err = assessV2BlockedRollback(transition.policy)
+		if historyBlocker != nil {
+			// Process protocol v1 accepts only the transition's own assessment;
+			// its blocker keeps the refused mutation from being applied.
+			observation.assessment, err = assessV2Action(transition.policy, true, false, nil)
 		} else {
-			observation.assessment, err = transition.policy.Assess(v2HistoryBlockedActionID, domain.ActionDelta{})
+			observation.assessment, err = assessV2BlockedRollback(transition.policy)
 		}
 		return observation, err
 	}

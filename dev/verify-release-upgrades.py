@@ -471,6 +471,9 @@ class Fixture:
         self.old_launcher = self.runtime / self.initial / "bin/yard"
         require(self.run([str(self.old_launcher), "--version"]).strip() == f"yard {baseline_version}",
                 "baseline is not the released updater")
+        # A real installation completes the baseline's own first activation; a
+        # retiring candidate does not read absent history as its floor.
+        self.run([str(self.old_launcher), "migrate", "--yes"])
         self.retained = self.config / "settings.env"
         self.retained.write_text("# Operator settings must survive the release transition.\n")
         self.retained_hash = digest(self.retained)
