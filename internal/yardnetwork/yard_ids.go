@@ -3,6 +3,7 @@ package yardnetwork
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -30,8 +31,12 @@ func (host IDKeyedHost) ReadPolicy(ctx context.Context) (StoredPolicy, error) {
 	return stored, err
 }
 
+// WritePolicy writes an ID-keyed policy back with an ID only for the yards
+// the stored policy already names by ID; a yard it names by name, and a new
+// entry, keep the name. The release that keys the policy by ID decides which
+// yards its readers can map, so this release never adds an ID key.
 func (host IDKeyedHost) WritePolicy(ctx context.Context, observed StoredPolicy, desired Policy) (StoredPolicy, error) {
-	desired, err := host.rekey(desired, false)
+	desired, err := host.rekeyStored(desired, observed.Content)
 	if err != nil {
 		return StoredPolicy{}, err
 	}
@@ -70,10 +75,71 @@ func InstanceYardIDs(ctx context.Context, inventory ports.InstanceInventory) fun
 	}
 }
 
+// InspectNetwork reads a yard's network ACL labelled with that yard's stable
+// ID as labelled with its name: the release that keys the policy by ID labels
+// ACLs by ID. It reads the IDs only when an observed label has the ID form.
+func (host IDKeyedHost) InspectNetwork(ctx context.Context, yards []Yard) (Snapshot, error) {
+	snapshot, err := host.Host.InspectNetwork(ctx, yards)
+	if err != nil {
+		return snapshot, err
+	}
+	var ids map[string]string
+	snapshot.Yards = slices.Clone(snapshot.Yards)
+	for index := range snapshot.Yards {
+		observed := &snapshot.Yards[index]
+		label := observed.ACL.Config[aclYardLabel]
+		if !observed.ACL.Exists || !domain.YardIDShape(label) {
+			continue
+		}
+		if ids == nil {
+			if ids, err = host.IDs(); err != nil {
+				return Snapshot{}, fmt.Errorf("read stable yard IDs for network ACL labels: %w", err)
+			}
+		}
+		if ids[observed.Name] == label {
+			observed.ACL.Config = maps.Clone(observed.ACL.Config)
+			observed.ACL.Config[aclYardLabel] = observed.Name
+		}
+	}
+	return snapshot, nil
+}
+
+// rekeyStored maps policy back to IDs for the yards whose IDs the stored
+// content already holds.
+func (host IDKeyedHost) rekeyStored(policy Policy, content string) (Policy, error) {
+	if policy.Schema != SchemaIDKeyed {
+		return policy, nil
+	}
+	stored, err := Decode([]byte(content))
+	if err != nil {
+		return Policy{}, err
+	}
+	present := map[string]bool{}
+	for _, key := range policyKeys(stored) {
+		present[key] = true
+	}
+	return host.rekeyWith(policy, func(name, id string) bool { return present[id] })
+}
+
+// policyKeys lists every yard key of a policy.
+func policyKeys(policy Policy) []string {
+	keys := slices.Concat(policy.PendingStart, policy.Removing)
+	for _, link := range policy.Links {
+		keys = append(keys, link.A, link.B)
+	}
+	for _, binding := range policy.Bindings {
+		keys = append(keys, binding.Yard.Name)
+	}
+	return keys
+}
+
 // rekey maps an ID-keyed policy to names, or back to IDs. A key that names no
 // known yard stays as it is: yard names are refused in the ID form, so such a
 // key cannot be mistaken for a name.
 func (host IDKeyedHost) rekey(policy Policy, toNames bool) (Policy, error) {
+	if !toNames {
+		return host.rekeyWith(policy, func(string, string) bool { return true })
+	}
 	if policy.Schema != SchemaIDKeyed {
 		return policy, nil
 	}
@@ -83,12 +149,30 @@ func (host IDKeyedHost) rekey(policy Policy, toNames bool) (Policy, error) {
 	}
 	keys := make(map[string]string, len(ids))
 	for name, id := range ids {
-		if toNames {
-			keys[id] = name
-		} else {
+		keys[id] = name
+	}
+	return rekeyPolicy(policy, keys)
+}
+
+// rekeyWith maps names to IDs for the yards that keep selects.
+func (host IDKeyedHost) rekeyWith(policy Policy, keep func(name, id string) bool) (Policy, error) {
+	if policy.Schema != SchemaIDKeyed {
+		return policy, nil
+	}
+	ids, err := host.IDs()
+	if err != nil {
+		return Policy{}, fmt.Errorf("read stable yard IDs for the network policy: %w", err)
+	}
+	keys := make(map[string]string, len(ids))
+	for name, id := range ids {
+		if keep(name, id) {
 			keys[name] = id
 		}
 	}
+	return rekeyPolicy(policy, keys)
+}
+
+func rekeyPolicy(policy Policy, keys map[string]string) (Policy, error) {
 	key := func(value string) string {
 		if mapped, found := keys[value]; found {
 			return mapped

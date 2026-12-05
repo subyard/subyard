@@ -429,3 +429,66 @@ func TestProtectedRollbackContinuesWhenCleanupCannotBeRead(t *testing.T) {
 		}
 	}
 }
+
+// After a rollback from a newer release, that release is the retained
+// previous one and the state it wrote stays. Its blocking boundaries, also of
+// components this release does not know, refuse the older targets it names;
+// its agent notices do not.
+func TestRetainedNewerReleaseBoundariesRefuseOlderTargets(t *testing.T) {
+	for _, test := range []struct {
+		name, through string
+		linked        bool
+		tamper        bool
+		want          string
+	}{
+		{name: "older target refused", through: "0.31.0", linked: true, want: "core:yard-stores through 0.31.0 of retained release 0.32.0-newer"},
+		{name: "target beyond the boundaries", through: "0.27.0", linked: true},
+		{name: "older retained previous release", through: "0.31.0"},
+		{name: "unverified declaration", through: "0.31.0", linked: true, tamper: true, want: "cannot be verified"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{})
+			newer := filepath.Join(fixture.runtimeRoot, "releases", "0.32.0-newer")
+			if err := os.CopyFS(newer, os.DirFS(filepath.Join(fixture.runtimeRoot, "releases", fixture.activeID))); err != nil {
+				t.Fatal(err)
+			}
+			declaration := fmt.Sprintf(`{"schemaVersion":1,"predecessorRegistryDigest":%q,"migrations":[],"profileFormats":[],"futureField":true,"boundaries":[`+
+				`{"component":"agents","throughVersion":"0.31.0","reason":"surviving files","recovery":"remove them","sourceDigest":%q,"files":["/etc/sample"]},`+
+				`{"component":"core:yard-stores","throughVersion":%q,"reason":"stores are keyed by stable yard ID","recovery":"restore a complete backup"},`+
+				`{"component":"future-store","throughVersion":%q,"reason":"a future store","recovery":"restore a complete backup"}]}`,
+				strings.Repeat("a", 64), strings.Repeat("b", 64), test.through, test.through)
+			testkit.WriteFile(t, filepath.Join(newer, "config/release-rollback.json"), []byte(declaration), 0o600)
+			sealPrepRelease(t, newer)
+			if test.tamper {
+				testkit.WriteFile(t, filepath.Join(newer, "config/release-rollback.json"), []byte(`{"schemaVersion":1}`), 0o600)
+			}
+			if test.linked {
+				previous := filepath.Join(fixture.runtimeRoot, "previous")
+				if err := os.Remove(previous); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("releases/0.32.0-newer", previous); err != nil {
+					t.Fatal(err)
+				}
+			}
+			links, err := fixture.runtime.inspectRuntimeLinks(fixture.runtimeRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			active, target := fixture.verified(t)
+			message, retry, err := fixture.runtime.retainedRollbackBoundary(fixture.runtimeRoot, links, active, target)
+			if test.want == "" {
+				if message != "" || err != nil {
+					t.Fatalf("refused: %s, %v", message, err)
+				}
+				return
+			}
+			if !strings.Contains(message, test.want) || err == nil || !strings.Contains(retry, "0.32.0-newer") {
+				t.Fatalf("message=%q retry=%q err=%v", message, retry, err)
+			}
+			if !test.tamper && (!strings.Contains(message, "future-store") || strings.Contains(message, "surviving files")) {
+				t.Fatalf("message = %q", message)
+			}
+		})
+	}
+}

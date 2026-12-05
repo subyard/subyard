@@ -91,7 +91,8 @@ func parseServiceLiveWork(payload []byte) ([]audit.ServiceLiveWork, error) {
 		return nil, errors.New("invalid service live work")
 	}
 	for _, item := range document.Items {
-		if !audit.ValidLiveWork(item) {
+		// Handlers name yards only; the owner records stable IDs.
+		if !audit.ValidLiveWork(item) || item.YardID != "" {
 			return nil, errors.New("invalid service live work item")
 		}
 	}

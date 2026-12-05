@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
 )
@@ -189,4 +190,35 @@ func LocalYardIDs(configHome string) (map[string]string, error) {
 		owners[ids[name]] = name
 	}
 	return ids, domain.CollectRefusals(refusals...)
+}
+
+// ResolveYardSelector maps a yard selector of the stable ID form to the one
+// local yard whose identity record holds that ID. A registered yard with that
+// exact name wins, and any other selector is returned unchanged. Callers that
+// assign credentials by ID address yards this way.
+func ResolveYardSelector(configHome, selector string) (string, error) {
+	if !domain.YardIDShape(selector) {
+		return selector, nil
+	}
+	if _, err := FindYardRegistrationFile(configHome, selector); !errors.Is(err, ErrUnknownYard) {
+		return selector, nil
+	}
+	records := YardIDRecords(configHome)
+	var owners []string
+	for name, id := range records {
+		if id != selector {
+			continue
+		}
+		if registered, err := LocalYardRegistered(configHome, name); name == "default" || err == nil && registered {
+			owners = append(owners, name)
+		}
+	}
+	switch len(owners) {
+	case 0:
+		return selector, nil
+	case 1:
+		return owners[0], nil
+	}
+	slices.Sort(owners)
+	return "", fmt.Errorf("yards %s share the stable yard ID %s; run yard migrate to give each its own", strings.Join(owners, " and "), selector)
 }

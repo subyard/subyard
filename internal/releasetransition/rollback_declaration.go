@@ -60,8 +60,10 @@ type RollbackBoundary struct {
 }
 
 func (boundary RollbackBoundary) validate() error {
+	// core:STORE names a core state store, such as one rewritten by stable yard ID.
 	if boundary.Component != "registry" && boundary.Component != "agents" &&
-		!(strings.HasPrefix(boundary.Component, "profile:") && validateSafeID(strings.TrimPrefix(boundary.Component, "profile:"), "profile runtime ID") == nil) {
+		!(strings.HasPrefix(boundary.Component, "profile:") && validateSafeID(strings.TrimPrefix(boundary.Component, "profile:"), "profile runtime ID") == nil) &&
+		!(strings.HasPrefix(boundary.Component, "core:") && validateSafeID(strings.TrimPrefix(boundary.Component, "core:"), "core store ID") == nil) {
 		return invalid("unknown rollback boundary component %q", boundary.Component)
 	}
 	if _, err := semver.Parse(boundary.ThroughVersion); err != nil {
@@ -146,6 +148,45 @@ func ParseRollbackRegistryFeatures(payload []byte) ([]string, error) {
 		}
 	}
 	return features, nil
+}
+
+// ParseRetainedRollbackBoundaries reads the blocking boundaries from a newer
+// release's declaration. That release may name components, fields and
+// entries this release does not know; every boundary other than an agents
+// notice blocks, so only its version and explanations are checked.
+func ParseRetainedRollbackBoundaries(payload []byte) ([]RollbackBoundary, error) {
+	var declaration struct {
+		SchemaVersion *int `json:"schemaVersion"`
+		Boundaries    []struct {
+			Component      string `json:"component"`
+			ThroughVersion string `json:"throughVersion"`
+			Reason         string `json:"reason"`
+			Recovery       string `json:"recovery"`
+		} `json:"boundaries"`
+	}
+	if err := decodeBounded(payload, MaxRollbackDeclarationBytes, &declaration, false); err != nil {
+		return nil, invalid("decode rollback declaration: %v", err)
+	}
+	if declaration.SchemaVersion == nil || *declaration.SchemaVersion < RollbackDeclarationSchemaV1 {
+		return nil, invalid("rollback declaration has no supported schema version")
+	}
+	var blocking []RollbackBoundary
+	for _, entry := range declaration.Boundaries {
+		if entry.Component == "agents" {
+			continue
+		}
+		boundary := RollbackBoundary{Component: entry.Component, ThroughVersion: entry.ThroughVersion, Reason: entry.Reason, Recovery: entry.Recovery}
+		if _, err := semver.Parse(boundary.ThroughVersion); err != nil {
+			return nil, invalid("rollback boundary requires a semantic throughVersion")
+		}
+		for _, text := range []string{boundary.Component, boundary.Reason, boundary.Recovery} {
+			if validateText(text, "rollback boundary explanation", maxDiagnosticText, true) != nil {
+				return nil, invalid("rollback boundary requires a single-line component, reason and manual recovery instruction")
+			}
+		}
+		blocking = append(blocking, boundary)
+	}
+	return blocking, nil
 }
 
 // ParseRollbackPredecessor reads only the predecessor registry digest from

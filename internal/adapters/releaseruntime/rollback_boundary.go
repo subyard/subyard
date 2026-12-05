@@ -140,3 +140,48 @@ func (prepared Prepared) AgentCleanupConsequences() []string {
 	}
 	return notes
 }
+
+// retainedRollbackBoundary refuses an older target that a newer retained
+// previous release declares unable to read its state. A rollback from that
+// release leaves it as previous and its state in place, so its blocking
+// boundaries still bind targets older than the active release. Its
+// declaration may use components this release does not know; each blocks.
+func (runtime *Runtime) retainedRollbackBoundary(root string, links runtimeLinkSnapshot, active, target *verifiedPublishedCandidate) (string, string, error) {
+	if !links.previous.present {
+		return "", "", nil
+	}
+	previous := releasetransition.ReleaseID(strings.TrimPrefix(links.previous.target, "releases/"))
+	activeVersion, activeErr := candidateVersion(active)
+	targetVersion, targetErr := candidateVersion(target)
+	previousVersion, previousErr := releasetransition.ReleaseIDVersion(previous)
+	if previous == active.candidate.release || previous == target.candidate.release ||
+		activeErr != nil || targetErr != nil || previousErr != nil ||
+		!previousVersion.GT(activeVersion) || !targetVersion.LT(activeVersion) {
+		return "", "", nil
+	}
+	retry := fmt.Sprintf("keep the current release active and inspect config/release-rollback.json of release %s for manual recovery", previous)
+	verified, err := runtime.verifyPublishedCandidateFiles(publishedCandidate{release: previous, root: filepath.Join(root, "releases", string(previous))}, root, nil, false)
+	if err != nil {
+		return "the retained newer release's rollback boundaries cannot be verified", retry, err
+	}
+	defer verified.Close()
+	var boundaries []releasetransition.RollbackBoundary
+	if _, err := declaredPredecessor(verified, func(payload []byte) (releasetransition.Fingerprint, error) {
+		var parseErr error
+		boundaries, parseErr = releasetransition.ParseRetainedRollbackBoundaries(payload)
+		return "", parseErr
+	}); err != nil {
+		return "the retained newer release's rollback boundaries cannot be verified", retry, err
+	}
+	var findings []error
+	for _, boundary := range boundaries {
+		if !targetVersion.GT(semver.MustParse(boundary.ThroughVersion)) {
+			findings = append(findings, fmt.Errorf("declared rollback boundary for %s through %s of retained release %s: %s; next step: %s",
+				boundary.Component, boundary.ThroughVersion, previous, boundary.Reason, boundary.Recovery))
+		}
+	}
+	if refusal := domain.CollectRefusals(findings...); refusal != nil {
+		return refusal.Error(), retry, refusal
+	}
+	return "", "", nil
+}

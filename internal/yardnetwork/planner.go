@@ -166,7 +166,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 				u.NIC["security.acls.default.ingress.action"] = "drop"
 				u.NIC["security.acls.default.egress.action"] = "allow"
 				u.Access = y.Network
-				u.ACL = ACL{Name: ACLName(y.Yard), Exists: y.ACL.Exists, ETag: y.ACL.ETag, Config: map[string]string{"user.subyard.managed": "true", "user.subyard.yard": y.Name}, Egress: []Rule{{Action: "allow", State: "enabled"}}}
+				u.ACL = ACL{Name: ACLName(y.Yard), Exists: y.ACL.Exists, ETag: y.ACL.ETag, Config: map[string]string{"user.subyard.managed": "true", aclYardLabel: y.Name}, Egress: []Rule{{Action: "allow", State: "enabled"}}}
 				for _, peer := range p.Peers(y.Name) {
 					if other, ok := bindings[peer]; ok {
 						u.ACL.Ingress = append(u.ACL.Ingress, Rule{Action: "allow", State: "enabled", Source: other.IPv4 + "/32"})
@@ -467,8 +467,11 @@ func bridgePrefix(n Network) (netip.Prefix, error) {
 	return prefix, nil
 }
 
+// aclYardLabel names the yard that owns a network ACL.
+const aclYardLabel = "user.subyard.yard"
+
 func validateACLOwner(y ObservedYard) error {
-	if y.ACL.Exists && (y.ACL.Config["user.subyard.managed"] != "true" || y.ACL.Config["user.subyard.yard"] != y.Name) {
+	if y.ACL.Exists && (y.ACL.Config["user.subyard.managed"] != "true" || y.ACL.Config[aclYardLabel] != y.Name) {
 		return fmt.Errorf("yard %s ACL name is owned by another policy", y.Name)
 	}
 	return nil

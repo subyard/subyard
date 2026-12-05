@@ -230,11 +230,9 @@ func (manager Manager) CommitWith(
 		}
 	}
 	if !updated {
+		// A yard without a stable ID keeps its name in a state keyed by ID.
 		key := request.Yard
-		if current.Schema == stateSchemaIDKeyed {
-			if request.YardID == "" {
-				return errors.New("endpoint state is keyed by yard ID, and this yard has none")
-			}
+		if current.Schema == stateSchemaIDKeyed && request.YardID != "" {
 			key = request.YardID
 		}
 		current.Allocations = append(current.Allocations, allocation{
