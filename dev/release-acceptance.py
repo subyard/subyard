@@ -348,8 +348,10 @@ def resolve_tier(entry, level="ordinary", name=None):
 def hosted_runner():
     # A hosted job for a CI_HOSTED_RUNNER check sets SUBYARD_E2E_TIER=runner and leases its own
     # runner. It is read from the collector's own environment: clean_environment() strips it from
-    # every child command, which receives the tier of its own check instead.
-    return os.environ.get("SUBYARD_E2E_TIER") == "runner"
+    # every child command, which receives the tier of its own check instead. Only a GitHub-hosted
+    # job qualifies, so a stray variable in a local shell never replaces the broker.
+    return (os.environ.get("SUBYARD_E2E_TIER") == "runner" and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
 
 
 def local_lease_tier(tier):

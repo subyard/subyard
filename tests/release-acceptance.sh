@@ -3906,10 +3906,25 @@ class HostedInventory(unittest.TestCase):
         # The share lane needs a responsive emulator UI; a VM inside the hosted runner VM is too slow.
         self.assertEqual(m.CI_HOSTED_RUNNER, {"profile:android/share"})
         self.assertFalse(m.CI_HOSTED_RUNNER & m.CI_HOSTED_NESTED)
-        environment = {key: value for key, value in os.environ.items() if key != "SUBYARD_E2E_TIER"}
-        with patch.dict(os.environ, dict(environment, SUBYARD_CI_VM_TIER="1"), clear=True):
+        hosted = ("SUBYARD_E2E_TIER", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT")
+        environment = {key: value for key, value in os.environ.items() if key not in hosted}
+        broker = []
+        def status(command, **kwargs):
+            broker.append(command)
+            raise subprocess.CalledProcessError(1, command)
+        with patch.dict(os.environ, dict(environment, SUBYARD_CI_VM_TIER="1"), clear=True), \
+             patch.object(m.subprocess, "check_output", side_effect=status):
             self.assertEqual(m.local_lease_tier("runner"), "vm")
-            os.environ["SUBYARD_E2E_TIER"] = "runner"
+            # Outside a GitHub-hosted job the runner tier variable grants nothing; the broker decides.
+            for local in ({"SUBYARD_E2E_TIER": "runner"},
+                          {"SUBYARD_E2E_TIER": "runner", "GITHUB_ACTIONS": "true"},
+                          {"SUBYARD_E2E_TIER": "runner", "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}):
+                with self.subTest(local=local), patch.dict(os.environ, local):
+                    self.assertEqual(m.local_lease_tier("runner"), "vm")
+                    broker.clear()
+                    self.assertEqual(m.broker_slots(m.clean_environment()), {})
+                    self.assertEqual(len(broker), 1)
+            os.environ.update(SUBYARD_E2E_TIER="runner", GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted")
             self.assertEqual(m.local_lease_tier("runner"), "runner")
             self.assertEqual(m.local_lease_tier("vm"), "vm")
             # Child environments never carry the hosted tier; the collector's own environment does.
@@ -3953,6 +3968,7 @@ class HostedInventory(unittest.TestCase):
                        "candidate_bundle_sha256": "b" * 64, "external_obligations": {},
                        "release_level": {"level": "full"}, "checks": {name: {"status": "pending"}}}
             environment = {key: value for key, value in os.environ.items() if key not in ("SUBYARD_E2E_TIER", "SUBYARD_CI_VM_TIER")}
+            environment.update(GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted")
             # A regression waits for broker capacity; a zero wait fails at once instead of hanging.
             with patch.dict(os.environ, dict(environment, SUBYARD_E2E_TIER="runner", SUBYARD_E2E_CAPACITY_WAIT="0s"), clear=True), \
                  patch.object(m, "load_bound", return_value=(output / "source", receipt)), \
