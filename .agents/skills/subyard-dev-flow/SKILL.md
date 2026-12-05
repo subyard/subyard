@@ -72,8 +72,9 @@ Read by task; links are relative to this skill.
   [fixture preflight](../../../docs/test-vms.md#fixture-preflight), then the affected lane. Reuse a
   current applicable PASS. If no local check can prove the physical contract, record that limit
   in one line and run the smallest owning VM diagnostic.
-- Run `./tests/run.sh` for shared behavior or actual coupling, an explicit request, or a
-  merge/release gate, not merely because a CLI or shell file changed.
+- Locally run the focused tests and `make lint`. Run `./tests/run.sh` or `make verify` locally
+  only when the change's scope or scale reaches beyond them (shared behavior, wide coupling, the
+  test harness) or on explicit request. The merge gate runs the same suites.
 - Run full P0 only on explicit request or for cross-domain lifecycle/recovery coupling that
   targeted lanes cannot cover; state the reason first. Free VMs alone do not justify it.
 - Select owning lanes, including profile-owned lanes and transitive validators, from
