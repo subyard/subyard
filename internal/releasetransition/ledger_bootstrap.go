@@ -1,5 +1,7 @@
 package releasetransition
 
+import "errors"
+
 // initialLedgerAdmitted admits absent migration history under a retired floor
 // only for the initial self-activation of a fresh installation: the active
 // release activates itself with no predecessor, source ingress or replacement.
@@ -36,15 +38,81 @@ func initialReleasePair(pair ReleasePair) bool {
 	return pair.From == pair.Target && pair.Previous == nil
 }
 
-// absentHistoryBlocker refuses absent history outside initial self-activation.
-// An unfinished initial journal names the step that completes it.
-func absentHistoryBlocker(journal *JournalRecord) *Blocker {
-	blocker := ErrMigrationLedgerAbsent.(migrationBlockerError).Blocker
-	if journal != nil && journal.Checkpoint != JournalComplete && journal.SourceIngress == nil &&
-		initialReleasePair(journal.Releases) {
-		blocker.Message = "the first installation of release " + string(journal.Releases.Target) +
-			" was interrupted before it published its migration history"
-		blocker.Retry = "rerun the installer, or run yard migrate of the installed release, then retry"
+// HistoryOwnerStep names the installed release's command that owns history a
+// retiring candidate cannot read: migrate finishes that release's own first
+// installation; update finishes its interrupted update. Empty names none.
+type HistoryOwnerStep string
+
+const (
+	HistoryOwnerMigrate HistoryOwnerStep = "migrate"
+	HistoryOwnerUpdate  HistoryOwnerStep = "update"
+)
+
+// RetiredHistoryOwner classifies history that is absent or below the retired
+// floor (cause) for a forward goal of candidate. The installer runs only the
+// migrate step it names; every other state is the returned blocker. Callers
+// first admit the candidate's own initial self-activation.
+func RetiredHistoryOwner(cause error, journal *JournalRecord, links ReleaseLinks, candidate ReleaseID, ingress bool) (HistoryOwnerStep, Blocker) {
+	var refusal migrationBlockerError
+	if !errors.As(cause, &refusal) {
+		refusal = ErrMigrationLedgerAbsent.(migrationBlockerError)
 	}
-	return &blocker
+	blocker := refusal.Blocker
+	installed := links.Active != candidate && links.Previous == nil && !ingress
+	switch {
+	case !installed:
+		return "", blocker
+	case journal == nil:
+		// A published release that never activated itself owns its first history.
+		if errors.Is(cause, ErrMigrationLedgerAbsent) {
+			return HistoryOwnerMigrate, ownerBlocker(blocker, links.Active, HistoryOwnerMigrate)
+		}
+	case journal.Checkpoint == JournalComplete || journal.SourceIngress != nil:
+		// Completed history that was lost is restored, never rebuilt.
+	case initialReleasePair(journal.Releases) && journal.Releases.Target == links.Active:
+		return HistoryOwnerMigrate, ownerBlocker(blocker, links.Active, HistoryOwnerMigrate)
+	case journal.Goal.Direction == DirectionActivateTarget && journal.Releases.From == links.Active:
+		return HistoryOwnerUpdate, ownerBlocker(blocker, links.Active, HistoryOwnerUpdate)
+	}
+	return "", blocker
+}
+
+func ownerBlocker(blocker Blocker, installed ReleaseID, step HistoryOwnerStep) Blocker {
+	blocker.Message = "release " + string(installed) + " has not finished its own migration history, which this release cannot read"
+	blocker.Retry = "rerun the installer, or run yard migrate of the installed release, then retry"
+	if step == HistoryOwnerUpdate {
+		blocker.Retry = "finish the interrupted update with yard update of the installed release, then retry"
+	}
+	return blocker
+}
+
+// InspectRetiredHistoryOwner is the read-only installer query: the owner step
+// of the protected history under configHome for candidate's registry.
+func InspectRetiredHistoryOwner(configHome string, registryPayload []byte, links ReleaseLinks, candidate ReleaseID) (HistoryOwnerStep, error) {
+	registry, digest, err := ParseRegistryV2(registryPayload, BuiltinCapabilityCatalog())
+	if err != nil {
+		return "", err
+	}
+	store, err := NewPOSIXV2Store(configHome)
+	if err != nil {
+		return "", err
+	}
+	_, cause := store.ReadMigrationLedger(registry, digest)
+	if !errors.Is(cause, ErrMigrationLedgerAbsent) && !errors.Is(cause, ErrMigrationLedgerBelowFloor) {
+		return "", nil
+	}
+	snapshot, err := store.ReadCurrentJournal()
+	if err != nil {
+		return "", err
+	}
+	var journal *JournalRecord
+	if snapshot.Exists {
+		parsed, err := ParseJournal(snapshot.Payload)
+		if err != nil {
+			return "", nil
+		}
+		journal = &parsed
+	}
+	step, _ := RetiredHistoryOwner(cause, journal, links, candidate, false)
+	return step, nil
 }

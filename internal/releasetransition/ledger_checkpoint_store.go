@@ -16,8 +16,9 @@ var ErrMigrationLedgerAbsent error = migrationBlockerError{Blocker{
 	Retry:   "restore the missing protected files from a pre-upgrade backup, or repair the installation manually",
 }}
 
-// ErrMigrationLedgerBelowFloor reports retained history that stops below the
-// retired floor, such as an interrupted first 0.28-era transaction.
+// ErrMigrationLedgerBelowFloor reports retained history written with the
+// retired migrations and never compacted into a checkpoint this release reads,
+// such as an interrupted first 0.28-era transaction at or below the floor.
 var ErrMigrationLedgerBelowFloor error = migrationBlockerError{Blocker{
 	Code: CodeRecoveryAmbiguous, Resource: "migration-history",
 	Message: "protected migration history predates the retired migration floor of this release",
@@ -25,7 +26,8 @@ var ErrMigrationLedgerBelowFloor error = migrationBlockerError{Blocker{
 }}
 
 // retiredLedgerFloorError classifies a ledger that this registry cannot read
-// but the frozen predecessor registry reads below the retired floor.
+// but the frozen predecessor registry reads: only a release that still ships
+// the retired migrations can finish or compact it.
 func retiredLedgerFloorError(payload []byte, registry RegistryV2, cause error) error {
 	if len(registry.RetiredPrefixes) == 0 {
 		return cause
@@ -33,16 +35,10 @@ func retiredLedgerFloorError(payload []byte, registry RegistryV2, cause error) e
 	if _, err := registry.closedRetiredMigrationIDs(); err != nil {
 		return cause
 	}
-	ledger, _, err := ParseLedgerV2(payload, frozenV030Registry)
-	if err != nil {
+	if _, _, err := ParseLedgerV2(payload, frozenV030Registry); err != nil {
 		return cause
 	}
-	for domain, minimum := range registry.MinimumEpochs {
-		if ledger.Domains[domain].Epoch < minimum {
-			return ErrMigrationLedgerBelowFloor
-		}
-	}
-	return cause
+	return ErrMigrationLedgerBelowFloor
 }
 
 func (store *POSIXV2Store) ReadMigrationLedger(

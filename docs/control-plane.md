@@ -1216,15 +1216,20 @@ after verified readiness, the assessed transition compacts that completed suffix
 Once a registry retires a prefix, absent history is not its floor. Only the initial self-activation
 of a fresh installation (no previous release, source ingress or replacement) starts at the floor
 and publishes the ledger with its first live migration; a retry of that unfinished journal resumes
-it. Any other absent ledger and checkpoint is a `recovery-ambiguous` inspection blocker, reported
-with a rollback-compatibility blocker when both apply. When an unfinished first installation owns
-the journal, the blocker says to rerun the installer or run the installed release's `yard migrate`;
-otherwise it asks for manual repair. Retained history that stops below the floor, such as an
-interrupted first 0.28-era transaction, also refuses for manual repair. Source admission still
-proves retained transactions written before the retirement with the frozen v0.30.0 registry. When
-an interrupted first install is retried with another version, the installer first runs the
-installed release's own `yard migrate`: with no previous release, it does so while ledger and
-checkpoint are absent or an unfinished journal remains, so that release finishes its own history.
+it. For a forward goal, any other absent history, and history below the floor such as an
+interrupted first 0.28-era transaction, is a `recovery-ambiguous` inspection blocker. It is
+reported with a rollback-compatibility blocker when both apply. One engine classification names
+the installed release's command that owns the history:
+
+- its `yard migrate`, when it has no previous release and never finished its own first
+  installation;
+- its `yard update`, when its update stopped before activation;
+- otherwise none, and lost completed history is restored from a backup.
+
+The installer asks the candidate for this step through a read-only `_installation history-owner`
+query and runs only a named `migrate` before its update; readable unfinished history is replaced by
+the candidate as before. Releases before 0.28.0 keep the source-anchor refusal. Source admission
+still proves retained transactions written before the retirement with the frozen v0.30.0 registry.
 
 The separately sealed optional [`config/release-checkpoint.json`](../config/release-checkpoint.json)
 marker selects `migration-history-checkpoint-v1` writer support from the verified owner assets.
