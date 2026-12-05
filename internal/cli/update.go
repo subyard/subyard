@@ -223,6 +223,10 @@ func (cli *CLI) printUpdatePreview(execution *releaseExecution) {
 		firstNonempty(execution.prepared.SourceVersion, execution.prepared.SourceRelease, "unknown"),
 		firstNonempty(execution.prepared.TargetVersion, execution.prepared.TargetRelease, "unknown"),
 	)
+	if path := execution.prepared.UpdatePath; len(path) > 2 {
+		fmt.Fprintf(cli.options.Stdout, "Update path: %s (this run updates to v%s, then continues)\n",
+			releasetransition.RenderUpdatePath(path), path[1])
+	}
 }
 
 func (cli *CLI) executeRelease(ctx context.Context, orchestrator *application.Orchestrator,
@@ -368,8 +372,14 @@ func (cli *CLI) printUpdateResult(execution *releaseExecution, success bool) {
 		fmt.Fprintln(output, "  Next: run yard update to assess and authorize the remaining repair")
 	} else if outcome.Retry != "" {
 		fmt.Fprintf(output, "  Next: %s\n", outcome.Retry)
-	} else if success && execution.prepared.RepairCurrent && !execution.followup {
-		fmt.Fprintln(output, "  Next: run yard update again to check for and install a newer release")
+	} else if resumed := execution.prepared.ResumedUnfinished() && execution.updatePathHop() == nil; success && !execution.followup &&
+		(execution.prepared.RepairCurrent || resumed) {
+		next := "  Next: run yard update again to check for and install a newer release"
+		if resumed {
+			// The resumed transition may be one hop of an interrupted update path.
+			next += "; an interrupted update path continues from here"
+		}
+		fmt.Fprintln(output, next)
 	}
 	// A migrated guard waits for its reboot even when a later update stage failed.
 	if hostruntime.LocalNetworkManagerGuardRelevant() && hostruntime.LocalNetworkManagerRebootPending() {

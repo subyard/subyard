@@ -186,7 +186,12 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 			cli.errorf("close completed update: %v", closeErr)
 			return 1
 		}
-		return cli.runActivationRepair(ctx, prepared.release, assumeYes)
+		code := cli.runActivationRepair(ctx, prepared.release, assumeYes)
+		if prepared.release.updatePathHop() != nil {
+			// A repair that exits successfully verified the hop's readiness.
+			return cli.finishUpdatePathHop(prepared.release, prepared.Arguments, assumeYes, code == 0, code)
+		}
+		return code
 	}
 	if prepared.release != nil {
 		// A separate history/admission failure is not the eligible repair-only
@@ -207,10 +212,12 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		} else {
 			cli.errorf("%s: %v", prepared.Definition.Name, err)
 		}
+		cli.reportUpdatePathStop(prepared.release)
 		return 1
 	}
 	if result.Status != "ok" {
 		cli.errorf("%s adapter returned %s (%s)", prepared.Definition.Name, result.Status, result.ErrorCode)
+		cli.reportUpdatePathStop(prepared.release)
 		return 1
 	}
 	if prepared.printResult != nil {
@@ -224,6 +231,15 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		if code := cli.runPostRepairInit(ctx, *prepared.pendingInit, assumeYes); code != 0 {
 			return code
 		}
+	}
+	if prepared.release.updatePathHop() != nil {
+		// The last hop's update offers pending profile provisioning.
+		if closeErr := prepared.Close(); closeErr != nil {
+			cli.errorf("close completed %s: %v", prepared.Definition.Name, closeErr)
+			cli.reportUpdatePathStop(prepared.release)
+			return 1
+		}
+		return cli.finishUpdatePathHop(prepared.release, prepared.Arguments, assumeYes, prepared.release.hopReady(), 0)
 	}
 	if followup := prepared.profileFollowup; followup != nil &&
 		(followup.prepared.Action == "update.activate" || followup.prepared.Action == "migrate.apply") {

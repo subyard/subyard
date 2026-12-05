@@ -1664,7 +1664,8 @@ older sources must first take the hop below. Direct updates, the installer over 
 **v0.28.0 or newer**. Sources from v0.11.0 to below v0.28.0 refuse before any change and print
 `yard update --version 0.28.1 && yard update`: the hop is the v0.28.1 fix release, because the
 anchor itself can stop with a running VM yard (see below). After later boundary moves the refusal
-prints every hop from the installed version. Rollback targets must be at the current
+prints every hop from the installed version; a launcher with the [update path](#update-path)
+walker performs the hops itself. Rollback targets must be at the current
 migration epochs: since the NetworkManager device guard (`power-metadata` epoch 4) that excludes
 v0.29.0 and every older release. The
 [approved support boundary](reference/legacy-migration-support.md#approved-support-boundary)
@@ -1726,6 +1727,35 @@ journals. If interrupted, follow its printed recovery command and review the ret
 confirming continuation. After verified cleanup, stop. Install the desired version separately;
 cleanup does not preserve data or automatically reinstall. See [full removal](configuration.md#full-uninstall)
 and the [support inventory](reference/legacy-migration-support.md).
+
+#### Update path
+
+Each release seals [`config/release-update-path.json`](../config/release-update-path.json) in its
+runtime manifest: the minimum source version and the ascending, append-only anchor/hop boundaries,
+equal to the engine's own source policy. After verifying a downloaded or cached target, a plain or
+`--version` update from a launcher that has this walker reads the target's table; older launchers
+print the target's refusal chain instead. When the active release is below an anchor, the update
+is redirected to the first hop: the plan names the path (`vA -> vH -> vT, N steps`), confirms and
+performs an ordinary transition to the hop, including any activation repair follow-up, and, once
+that release is ready, starts the hop's own launcher with `yard update --version T`. That launcher
+recomputes the rest of the path from the same target table. The continuing launcher reloads
+persisted settings, like the activation repair follow-up: one-off setting overrides in the
+environment apply to the first hop only. `--check` reports the first hop's inspection with an
+`updatePath` field and keeps standard output one JSON document; without `--json`, an
+`Update path:` line goes to standard error. `--offline` requires the cached assets of every hop
+and reports all missing ones before any change; an invalid sealed table refuses the update.
+
+The walk keeps no state. A hop that is not ready ends the command with a failure and
+`next: yard update --version T`. Every hop is a resumable transition: rerunning the update to T
+while the hop's journal is unfinished resumes that exact journal rather than replacing it, also
+when the hop is already active and still reconciling, then continues; offline, the resumed hop
+needs no cached assets, and a replacement of another journal gets the target's own decision.
+A plain `yard update` resumes only the unfinished hop and then suggests another `yard update`,
+which selects the latest release. Rollback reverses one hop; the continuing update's plan states
+which earlier release is no longer a rollback target. A pinned release tag, a bootstrap draft,
+replacement of a journal for another target and a completed-metadata admission keep the target's
+own source refusal: each already binds one exact release, and a completed-metadata proof binds the
+candidate the operator selected.
 
 ### Yard-scoped runtime failures
 

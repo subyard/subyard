@@ -79,6 +79,11 @@ type Prepared struct {
 	Close               func() error `json:"-"`
 	// RepairCurrent identifies protected recovery of the active release before release selection.
 	RepairCurrent bool
+	// UpdatePath lists the versions of a multi-hop update; this update
+	// activates its second entry, whose launcher continues the walk.
+	UpdatePath []string `json:",omitempty"`
+	// UpdatePathNotices are plan notices for the hop and the retired rollback target.
+	UpdatePathNotices []string `json:",omitempty"`
 	// BootstrapRepositoryRoot is the canonical repository to use for a fresh
 	// post-activation repair after the bootstrap's own repository was moved.
 	BootstrapRepositoryRoot string `json:"-"`
@@ -597,15 +602,35 @@ func (runtime *Runtime) PrepareTransition(
 	configHome string,
 	yard string,
 ) (Prepared, error) {
-	return runtime.prepareTransition(ctx, arguments, configHome, yard, false)
+	return runtime.prepareTransition(ctx, arguments, configHome, yard, false, nil)
 }
 
+// prepareTransition prepares one update. walk is the update path whose first
+// hop this preparation selects; nil otherwise.
 func (runtime *Runtime) prepareTransition(
 	ctx context.Context,
 	arguments []string,
 	configHome string,
 	yard string,
 	rerun bool,
+	walk []string,
+) (Prepared, error) {
+	prepared, err := runtime.prepareTransitionStep(ctx, arguments, configHome, yard, rerun, walk)
+	if err == nil && prepared.Action == "update.activate" && prepared.UpdatePath == nil {
+		prepared.UpdatePath = slices.Clone(walk)
+		prepared.UpdatePathNotices = updatePathNotices(walk, runtime.config.Inputs.value(UpdatePathInput, runtime.config.Context), prepared.TargetVersion)
+		prepared.Consequences = append(prepared.Consequences, prepared.UpdatePathNotices...)
+	}
+	return prepared, err
+}
+
+func (runtime *Runtime) prepareTransitionStep(
+	ctx context.Context,
+	arguments []string,
+	configHome string,
+	yard string,
+	rerun bool,
+	walk []string,
 ) (Prepared, error) {
 	inheritedSettingIDs := runtime.config.Inputs.InheritedSettingIDs()
 	parsed, help, err := runtime.parse(arguments)
@@ -614,8 +639,9 @@ func (runtime *Runtime) prepareTransition(
 	}
 	// A rerun repeats the admission without its progress.
 	parsed.quiet = rerun
+	parsed.updatePath = walk
 	parsed.rerun = func(ctx context.Context) (Prepared, error) {
-		return runtime.prepareTransition(ctx, arguments, configHome, yard, true)
+		return runtime.prepareTransition(ctx, arguments, configHome, yard, true, walk)
 	}
 	if help {
 		return runtime.prepareHelp(), nil
@@ -692,17 +718,10 @@ func (runtime *Runtime) prepareTransition(
 		}
 		draftOwned = false
 	}
-	if !parsed.check && runtime.config.Progress != nil {
-		version := "unknown"
-		if current, err := inspectRuntimeLink(parsed.root, "current"); err == nil && current.present {
-			candidate := publishedCandidate{
-				release: releasetransition.ReleaseID(strings.TrimPrefix(current.target, "releases/")),
-				root:    filepath.Join(parsed.root, current.target),
-			}
-			if verified, err := runtime.verifyPublishedCandidate(ctx, candidate, parsed.root, nil); err == nil {
-				version = verified.version
-				verified.Close()
-			}
+	if !parsed.check && runtime.config.Progress != nil && walk == nil {
+		version, ok := runtime.activeVersion(ctx, parsed.root)
+		if !ok {
+			version = "unknown"
 		}
 		runtime.progress(parsed, "Installed version: %s", version)
 	}
@@ -739,6 +758,9 @@ func (runtime *Runtime) prepareTransition(
 		}
 	}
 	var newerRelease *releasetransition.JournalReplacement
+	// replaced is the unfinished journal a newer release would replace, by its source
+	// and target versions.
+	var replaced unfinishedHop
 	if err != nil {
 		if newerRelease = newerReleaseAfterInspectionError(parsed, configHome, err); newerRelease != nil {
 			err, protected = nil, nil
@@ -758,6 +780,10 @@ func (runtime *Runtime) prepareTransition(
 		if (unfinished || exactCompletedTarget) && !(parsed.rollback && runtime.preparedDriftOnly(ctx, parsed.root, protected)) {
 			if unfinished {
 				newerRelease = newerReleaseReplacement(parsed, configHome)
+				if newerRelease != nil {
+					source, _ := runtime.releaseVersion(ctx, parsed.root, protected.journal.Releases.From)
+					replaced = forwardHop(protected.journal.Goal.Direction, source, protected.target.version)
+				}
 			}
 			if newerRelease == nil {
 				runtime.setV0111StandaloneRetry(ctx, parsed.root, protected)
@@ -828,6 +854,7 @@ func (runtime *Runtime) prepareTransition(
 		}
 	}
 	discovered := parsed.version == ""
+	walkable := updatePathEligible(walk != nil, parsed.tag != "", bootstrapDraft != "", completedAdmission != nil)
 	if discovered {
 		if parsed.offline {
 			return Prepared{}, errors.New("offline mode requires --version")
@@ -897,6 +924,26 @@ func (runtime *Runtime) prepareTransition(
 	}
 	if !strings.HasPrefix(string(candidate.release), verified.version+"-") {
 		return Prepared{}, errors.New("published release name does not match the verified engine version")
+	}
+	if walkable {
+		path, err := runtime.updatePath(ctx, parsed, verified)
+		if err != nil {
+			return Prepared{}, err
+		}
+		if path = updatePathSelection(path, newerRelease != nil, replaced); path != nil {
+			if parsed.offline {
+				if err := offlineUpdatePathRefusals(parsed.cache, path, replaced.target); err != nil {
+					return Prepared{}, err
+				}
+			}
+			// The first hop is an ordinary update; its own launcher continues.
+			if err := closeDraft(); err != nil {
+				return Prepared{}, err
+			}
+			verified, draftRoot = nil, ""
+			runtime.progress(parsed, "Update path: %s; updating to v%s first", releasetransition.RenderUpdatePath(path), path[1])
+			return runtime.prepareTransition(ctx, withVersion(arguments, path[1]), configHome, yard, rerun, path)
+		}
 	}
 	canonicalCandidate := publishedCandidate{release: candidate.release, root: filepath.Join(parsed.root, "releases", string(candidate.release))}
 	retainedTarget := linksBefore.previous.target == "releases/"+string(candidate.release)
@@ -1900,6 +1947,25 @@ func sameProtectedSnapshot(
 }
 
 func (runtime *Runtime) writeInspection(parsed options, value any) error {
+	if len(parsed.updatePath) != 0 {
+		// The report describes the first hop; name the whole path with it.
+		// Standard output stays one JSON document.
+		if !parsed.json && runtime.config.Stderr != nil {
+			fmt.Fprintf(runtime.config.Stderr, "Update path: %s\n", releasetransition.RenderUpdatePath(parsed.updatePath))
+		}
+		payload, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			return err
+		}
+		if fields["updatePath"], err = json.Marshal(parsed.updatePath); err != nil {
+			return err
+		}
+		value = fields
+	}
 	encoder := json.NewEncoder(runtime.config.Stdout)
 	if !parsed.json {
 		encoder.SetIndent("", "  ")
@@ -2062,6 +2128,8 @@ type options struct {
 	channel, version, root, cache, repository, baseURL, tag string
 	offline, check, rollback, force, versionExplicit, json  bool
 	rootExplicit, quiet                                     bool
+	// updatePath is the walk whose first hop this preparation selects.
+	updatePath []string
 	// rerun plans this same command again.
 	rerun func(context.Context) (Prepared, error)
 }

@@ -172,7 +172,9 @@ Move the boundary when the supported matrix's cost or age justifies retiring a s
    every source of the previous epoch and its own release acceptance covers the update from the
    previous anchor and hop.
 3. Append the current pair to `priorUpdateBoundaries` (rows are never removed), then change
-   `UpdateAnchorVersion` and `UpdateHopVersion`. Mark their verified TSV rows `anchor` and `hop`
+   `UpdateAnchorVersion` and `UpdateHopVersion`, and append the same pair to
+   [`config/release-update-path.json`](../../config/release-update-path.json); a repository test
+   keeps the table equal to the constants. Mark their verified TSV rows `anchor` and `hop`
    (exactly one each, hop at or above the anchor); re-mark the previous anchor and hop rows
    `refusal` or `pin`. The anchor also supplies the direct baseline; retain a `direct` row for the
    previous release when it is neither the anchor nor the hop, and choose representative

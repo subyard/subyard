@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "minimumSourceVersion": "0.11.0",
+  "boundaries": [
+    {
+      "anchor": "0.28.0",
+      "hop": "0.28.1"
+    }
+  ]
+}
