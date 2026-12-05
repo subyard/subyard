@@ -466,6 +466,30 @@ func TestCancelledUpdateConfirmationRecordsInterrupted(t *testing.T) {
 	}
 }
 
+func TestUpdateCancelledAfterApprovalRecordsInterrupted(t *testing.T) {
+	fixture, root, environment, runtimeRoot := newUpdateReleaseFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var stderr bytes.Buffer
+	program := fixture.New(Options{RepositoryRoot: root, Program: "yard",
+		Arguments:   []string{"update", "--version", "1.2.3", "--runtime-root", runtimeRoot},
+		Environment: environment, WorkingDir: root,
+		Prompt: confirmingPrompt{during: cancel}, Stderr: &stderr,
+	})
+	if code := program.Run(ctx); code != 1 || !strings.Contains(stderr.String(), "update: context canceled") {
+		t.Fatalf("cancelled after approval: code=%d stderr=%q", code, stderr.String())
+	}
+	records, err := program.updateHistory().Read(10)
+	if err != nil || len(records) != 1 || records[0].Status != "interrupted" ||
+		records[0].ErrorCode != "context_cancelled" || len(records[0].Events) != 3 ||
+		records[0].Events[1].Phase != "confirmation" || records[0].TargetVersion != "1.2.3" {
+		t.Fatalf("cancelled after approval: records=%#v err=%v", records, err)
+	}
+	if target, err := os.Readlink(filepath.Join(runtimeRoot, "current")); err != nil || target != "releases/release-old" {
+		t.Fatalf("cancellation changed active runtime: target=%q err=%v", target, err)
+	}
+}
+
 func TestUpdateCheckAndHelpDoNotCreateHistory(t *testing.T) {
 	fixture, root, environment, runtimeRoot := newUpdateReleaseFixture(t)
 	for _, arguments := range [][]string{

@@ -610,6 +610,11 @@ func (prepared *preparedCommand) consume(ctx context.Context) (func(), error) {
 	// Consume before admission: a refused attempt requires fresh preparation.
 	state.phase = commandConsumed
 	if err := ctx.Err(); err != nil {
+		if prepared.release != nil {
+			if _, tracked := updateDirection(prepared.release.prepared.Action); tracked {
+				prepared.CLI.recordInterruptedUpdateConfirmation(prepared)
+			}
+		}
 		return fail(err)
 	}
 	return state.mu.Unlock, nil

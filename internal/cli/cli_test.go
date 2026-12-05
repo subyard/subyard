@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"golang.org/x/sys/unix"
 )
 
 func TestRepositoryQueriesUseGoManifest(t *testing.T) {
@@ -149,6 +151,89 @@ func TestStreamPromptRejectsEOF(t *testing.T) {
 			if accepted || !errors.Is(err, domain.ErrConfirmationRequired) ||
 				domain.ConfirmationErrorClass(err) != domain.ConfirmationRequiredCode {
 				t.Fatalf("EOF accepted=%v err=%v class=%q", accepted, err, domain.ConfirmationErrorClass(err))
+			}
+		})
+	}
+}
+
+func TestStreamPromptUsesOriginalDescriptor(t *testing.T) {
+	for _, name := range []string{"stdin", "migration descriptor"} {
+		t.Run(name, func(t *testing.T) {
+			// Linux cannot reopen a socket through procfs, even with full permissions.
+			fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := os.NewFile(uintptr(fds[0]), "operator input")
+			defer input.Close()
+			keys := os.NewFile(uintptr(fds[1]), "operator keys")
+			defer keys.Close()
+			if reopened, err := os.Open(fmt.Sprintf("/proc/self/fd/%d", fds[0])); err == nil {
+				reopened.Close()
+				t.Fatal("fixture unexpectedly permits reopening the descriptor")
+			}
+			flags, err := unix.FcntlInt(uintptr(fds[0]), unix.F_GETFL, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prompt := streamPrompt{input: input, output: io.Discard, interactive: func() bool { return true }}
+			if name == "migration descriptor" {
+				prompt.input = descriptorReader(fds[0])
+			}
+			request := domain.ConfirmationRequest{Summary: "Confirm update", Default: domain.ConfirmationDefaultYes}
+			if _, err := keys.WriteString("y\nn\ny"); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			if accepted, err := prompt.Confirm(ctx, request); err != nil || !accepted {
+				t.Fatalf("confirmation: accepted=%v err=%v", accepted, err)
+			}
+			if accepted, err := prompt.Confirm(ctx, request); !errors.Is(err, domain.ErrOperationDeclined) || accepted {
+				t.Fatalf("next confirmation: accepted=%v err=%v", accepted, err)
+			}
+
+			done := make(chan struct{})
+			var accepted bool
+			var promptErr error
+			go func() {
+				defer close(done)
+				accepted, promptErr = prompt.Confirm(ctx, request)
+			}()
+			defer func() {
+				cancel()
+				keys.Close()
+				<-done
+			}()
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+			for {
+				queued, err := unix.IoctlGetInt(fds[0], unix.TIOCINQ)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if queued == 0 {
+					break
+				}
+				select {
+				case <-ticker.C:
+				case <-done:
+					t.Fatalf("confirmation exited with an incomplete answer: accepted=%v err=%v", accepted, promptErr)
+				case <-ctx.Done():
+					t.Fatal("confirmation did not read input")
+				}
+			}
+			cancel()
+			select {
+			case <-done:
+				if accepted || !errors.Is(promptErr, context.Canceled) {
+					t.Fatalf("interrupted confirmation: accepted=%v err=%v", accepted, promptErr)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("confirmation waited for input after cancellation")
+			}
+			if got, err := unix.FcntlInt(uintptr(fds[0]), unix.F_GETFL, 0); err != nil || got != flags {
+				t.Fatalf("confirmation changed input flags: got=%#x want=%#x err=%v", got, flags, err)
 			}
 		})
 	}
