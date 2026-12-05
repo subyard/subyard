@@ -318,7 +318,7 @@ esac
 	}
 	trace := &crashTrace{store: store, cuts: map[string]bool{}}
 	owner := &crashOwner{home: home, root: root, state: state, trace: trace}
-	payload, err := os.ReadFile("../../config/release-transition.json")
+	payload, err := os.ReadFile("testdata/v0.30.0-release-transition.json")
 	if err != nil {
 		t.Fatal(err)
 	}

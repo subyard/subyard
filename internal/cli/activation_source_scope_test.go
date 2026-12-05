@@ -92,7 +92,7 @@ func newSourceScopeFixture(t *testing.T) *sourceScopeFixture {
 	// Fresh migration operations load shipped defaults instead of inherited
 	// native-fixture settings; keep the synthetic paths in that supported layer.
 	writeCLIFile(t, filepath.Join(root, "config", "subyard.env"), strings.Join(environment, "\n")+"\n", 0o600)
-	registry, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "release-transition.json"))
+	registry, err := os.ReadFile(frozenRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}

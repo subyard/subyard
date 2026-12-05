@@ -54,7 +54,7 @@ func TestSourceMetadataAcceptsAuthenticatedHistoricalDomainPrefix(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			payload, err = os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+			payload, err = os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 			if err != nil {
 				t.Fatal(err)
 			}

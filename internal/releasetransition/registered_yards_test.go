@@ -716,7 +716,7 @@ func TestRealRegistryOwnerVerdictBlocksWithoutMutation(t *testing.T) {
 	for _, state := range []string{"absent", "ledger", "journal"} {
 		t.Run(state, func(t *testing.T) {
 			transition, home, path := v2TransitionFixture(t, nil)
-			payload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+			payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -841,7 +841,7 @@ func TestRegisteredMixedPublicDependenciesRetainEveryYard(t *testing.T) {
 
 func TestRealRegistryRetainsOwnerRefusalBesideLaterReadFailure(t *testing.T) {
 	transition, home, path := v2TransitionFixture(t, nil)
-	payload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

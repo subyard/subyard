@@ -380,6 +380,10 @@ func (runtime *Runtime) currentDomains(ctx context.Context, root string, owner c
 		return nil, err
 	}
 	state, err := releasetransition.ParseMigrationLedger(snapshot.ledger, snapshot.checkpoint, registry, digest)
+	if errors.Is(err, releasetransition.ErrMigrationLedgerAbsent) {
+		// Absent history has no domain rows; the transition owner reports it.
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

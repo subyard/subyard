@@ -37,7 +37,7 @@ func TestLocalSSHMigrationPinsAllPersistentYardsAndResumesCAS(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			registry, err := os.ReadFile(filepath.Join(root, "config/release-transition.json"))
+			registry, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 			registry = localSSHHistoricalRegistry(t, registry)
 			if err != nil {
 				t.Fatal(err)
@@ -122,7 +122,7 @@ func TestLocalSSHCheckpointResumeRetainsWideAndHistoricalNarrowGrants(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			registryPayload, err := os.ReadFile(filepath.Join(root, "config/release-transition.json"))
+			registryPayload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 			registryPayload = localSSHHistoricalRegistry(t, registryPayload)
 			if err != nil {
 				t.Fatal(err)
@@ -265,7 +265,7 @@ func TestLocalSSHMigrationCatalogPreservesKnownRetainedHistoryAndBlocksUnknown(t
 }
 
 func TestLocalSSHMigrationHasNoLegacyRollbackCompatibility(t *testing.T) {
-	registryPayload, err := os.ReadFile(filepath.Join("..", "..", "config/release-transition.json"))
+	registryPayload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 	registryPayload = localSSHHistoricalRegistry(t, registryPayload)
 	if err != nil {
 		t.Fatal(err)
@@ -332,7 +332,7 @@ func TestLocalSSHMigrationOverlappingSettingsResumeAndRejectDrift(t *testing.T) 
 						if err != nil {
 							t.Fatal(err)
 						}
-						registry, err := os.ReadFile(filepath.Join(root, "config/release-transition.json"))
+						registry, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 						registry = localSSHHistoricalRegistry(t, registry)
 						if err != nil {
 							t.Fatal(err)
@@ -513,7 +513,7 @@ func TestLocalSSHMigrationPinsDefaultYardWhereTheLoaderReadsIt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			registry, err := os.ReadFile(filepath.Join(root, "config/release-transition.json"))
+			registry, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -612,7 +612,7 @@ func TestLocalSSHMigrationSharedPortRefusalExemptsOnlyOwnerMigrationPair(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			registry, err := os.ReadFile(filepath.Join(root, "config/release-transition.json"))
+			registry, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 			if err != nil {
 				t.Fatal(err)
 			}

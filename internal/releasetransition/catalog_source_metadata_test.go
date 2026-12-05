@@ -52,7 +52,7 @@ func TestSourceMetadataCatalogPreservesPublishedSemantics(t *testing.T) {
 	if changed.SupportsSourceMetadata(historical.Digest(), registry) {
 		t.Fatal("changed compiled semantics admitted an earlier catalog")
 	}
-	payload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

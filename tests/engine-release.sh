@@ -441,7 +441,7 @@ HOME="$standalone_home" SUBYARD_HOME="$standalone_home/.subyard" \
   && [ -L "$standalone_bin/sy" ] && [ ! -e "$TMP/standalone-go-invoked" ] \
   || fail 'standalone installer did not publish a usable runtime without a checkout'
 standalone_ledger="$standalone_home/.config/subyard/release-transition/v2/ledger.json"
-jq -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-owner-publication-state-v1", "complete-registered-guest-disk-tmp-v3", "introduce-nm-device-guard-v4"]}' \
+jq -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}' \
   "$standalone_ledger" >/dev/null \
   || fail 'fresh bootstrap published entrypoints before the optional publication reader boundary'
 standalone_ledger_before="$(sha256sum "$standalone_ledger")"
@@ -768,7 +768,7 @@ cp "$TMP/full-inventory.before" "$full_inventory"
     || fail 'failed first transition published entrypoints or discarded its owner'
   : > "$SUBYARD_CONFIG_HOME/config.env"
   "$release/subyard-install.sh" --yes > "$TMP/bootstrap-retry.log" 2>&1
-  jq -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-owner-publication-state-v1", "complete-registered-guest-disk-tmp-v3", "introduce-nm-device-guard-v4"]}' \
+  jq -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}' \
     "$SUBYARD_CONFIG_HOME/release-transition/v2/ledger.json" >/dev/null
   [ -x "$YARD_BIN_DIR/yard" ] || fail 'supported bootstrap retry did not publish entrypoints'
 )
@@ -787,7 +787,7 @@ cp "$TMP/full-inventory.before" "$full_inventory"
   done
   export PATH="$native_tools"
   "$release/subyard-install.sh" --yes > "$TMP/bootstrap-cold.log" 2>&1
-  jq -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-owner-publication-state-v1", "complete-registered-guest-disk-tmp-v3", "introduce-nm-device-guard-v4"]}' \
+  jq -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}' \
     "$SUBYARD_CONFIG_HOME/release-transition/v2/ledger.json" >/dev/null
   [ -x "$YARD_BIN_DIR/yard" ] || fail 'cold bootstrap did not publish entrypoints'
   # The sealed engine answers the read-only history verdict without a repository.
@@ -1020,7 +1020,7 @@ publish_first() { # <bundle>
     --bundle "$1" --checksum "$1.sha256" --manifest "$1.manifest.json" \
     --provenance "$1.provenance.json" >/dev/null
 }
-fresh_power_ledger='{"epoch": 4, "applied": ["introduce-owner-publication-state-v1", "complete-registered-guest-disk-tmp-v3", "introduce-nm-device-guard-v4"]}'
+fresh_power_ledger='{"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}'
 # A first install stopped before any protected record, retried with another
 # version: the newer release initializes the installation and activates itself.
 (
@@ -1055,14 +1055,15 @@ fresh_power_ledger='{"epoch": 4, "applied": ["introduce-owner-publication-state-
     fail 'interrupted initial activation fixture unexpectedly completed'
   fi
   rm -f -- "$protected/transactions"
-  # The unfinished journal is the newer release's own, with every historical step.
+  # The unfinished journal is the installed release's own initial activation,
+  # which owes the first ledger publication from absent history.
   [ "$(find "$SUBYARD_CONFIG_HOME" -mindepth 1 -not -type d -printf '%P\n' | sort)" = $'migrations/update.lock\nrelease-transition/v2/journal.json' ] \
-    && jq -e '.checkpoint == "authorized" and (.goal.target | startswith("1.1.0-test-")) and
-      ([.steps[] | .id + ":" + .checkpoint] | length == 7 and all(endswith(".ledger:intent")))' "$protected/journal.json" >/dev/null \
+    && jq -e '.checkpoint == "authorized" and (.goal.target | startswith("1.0.0-test-")) and
+      ([.steps[] | .id + ":" + .checkpoint] == ["introduce-nm-device-guard-v4.ledger:intent"])' "$protected/journal.json" >/dev/null \
     && [[ "$(readlink "$YARD_RUNTIME_ROOT/current")" == releases/1.0.0-test-* ]] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
     || { cat "$TMP/bootstrap-killed.log" >&2; fail 'interrupted initial activation precondition was not established'; }
   "$release/subyard-install.sh" --yes > "$TMP/bootstrap-killed-retry.log" 2>&1 \
-    || { cat "$TMP/bootstrap-killed-retry.log" >&2; fail 'interrupted initial activation did not resume'; }
+    || { cat "$TMP/bootstrap-killed-retry.log" >&2; fail 'interrupted initial activation did not resume through its installed owner'; }
   grep -Fq 'Status: ready' "$TMP/bootstrap-killed-retry.log" \
     && [[ "$(readlink "$YARD_RUNTIME_ROOT/current")" == releases/1.1.0-test-* ]] \
     && jq -e --argjson power "$fresh_power_ledger" '.domains["power-metadata"] == $power' "$protected/ledger.json" >/dev/null \
@@ -1099,6 +1100,121 @@ fresh_power_ledger='{"epoch": 4, "applied": ["introduce-owner-publication-state-
     && jq -e --argjson power "$fresh_power_ledger" '.domains["power-metadata"] == $power' "$protected/ledger.json" >/dev/null \
     && [ -f "$protected/history-checkpoint.json" ] && [ -x "$YARD_BIN_DIR/yard" ] \
     || { cat "$TMP/bootstrap-cross-owner-retry.log" >&2; fail 'cross-owner first-install retry omitted readiness, history or previous'; }
+)
+# A supported pre-retirement first install interrupted after its first ledger
+# step published history below the retired floor. A retry with the retiring
+# installer first lets that release finish its own initial journal.
+pre_retirement_release="$TMP/pre-retirement-release"
+"$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_release" --version 0.34.0-test \
+  --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" \
+  --release-transition-registry "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" >/dev/null
+(
+  retry_environment "$TMP/bootstrap-partial-ledger-home"
+  protected="$SUBYARD_CONFIG_HOME/release-transition/v2"
+  install -d -m 0700 "$SUBYARD_CONFIG_HOME" "$SUBYARD_CONFIG_HOME/release-transition" "$protected"
+  : > "$protected/transactions"
+  if YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.34.0-test \
+    "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/bootstrap-partial-ledger.log" 2>&1; then
+    fail 'interrupted pre-retirement first install unexpectedly completed'
+  fi
+  rm -f -- "$protected/transactions"
+  first_target="$(readlink "$YARD_RUNTIME_ROOT/current")"
+  # The crash follows the first ledger publication: settings reached epoch 2.
+  partial='{"schemaVersion":2,"domains":{"owner-registration":{"epoch":1,"applied":[]},"power-metadata":{"epoch":1,"applied":[]},"project-state":{"epoch":1,"applied":[]},"settings":{"epoch":2,"applied":["canonicalize-test-vms-settings-v2"]}}}'
+  printf '%s\n' "$partial" > "$protected/ledger.json"
+  chmod 0600 "$protected/ledger.json"
+  read -r partial_digest _ < <(sha256sum "$protected/ledger.json")
+  [[ "$first_target" == releases/0.34.0-test-* ]] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
+    && [ ! -e "$protected/history-checkpoint.json" ] \
+    && jq -e --arg target "${first_target#releases/}" --arg digest "$partial_digest" '.checkpoint == "authorized" and .goal.target == $target and
+      ([.steps[] | select(.id == "canonicalize-test-vms-settings-v2.ledger") | .desiredFingerprint] == [$digest])' \
+      "$protected/journal.json" >/dev/null \
+    || { cat "$TMP/bootstrap-partial-ledger.log" >&2; fail 'partial-ledger first install precondition was not established'; }
+  YARD_RELEASE_BASE_URL="file://$release" YARD_RELEASE_VERSION=1.1.0-test \
+    "$release/subyard-install.sh" --yes > "$TMP/bootstrap-partial-ledger-retry.log" 2>&1 \
+    || { cat "$TMP/bootstrap-partial-ledger-retry.log" >&2; fail 'retiring installer did not finish the partial pre-retirement install'; }
+  grep -Fq 'Status: ready' "$TMP/bootstrap-partial-ledger-retry.log" \
+    && [[ "$(readlink "$YARD_RUNTIME_ROOT/current")" == releases/1.1.0-test-* ]] \
+    && [ "$(readlink "$YARD_RUNTIME_ROOT/previous")" = "$first_target" ] \
+    && jq -e '.checkpoint == "complete"' "$protected/journal.json" >/dev/null \
+    && jq -e '.domains["power-metadata"].epoch == 4 and .domains.settings.epoch == 3' "$protected/history-checkpoint.json" >/dev/null \
+    && [ -x "$YARD_BIN_DIR/yard" ] \
+    || { cat "$TMP/bootstrap-partial-ledger-retry.log" >&2; fail 'partial pre-retirement install retry omitted readiness, history or previous'; }
+)
+# A completed pre-retirement install whose own update to another pre-retirement
+# release stopped before activation keeps readable history: the retiring
+# installer replaces that unfinished update without running any older engine.
+pre_retirement_next="$TMP/pre-retirement-next"
+"$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_next" --version 0.34.1-test \
+  --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" \
+  --release-transition-registry "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" >/dev/null
+(
+  retry_environment "$TMP/bootstrap-stopped-update-home"
+  protected="$SUBYARD_CONFIG_HOME/release-transition/v2"
+  YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.34.0-test \
+    "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/bootstrap-stopped-update-base.log" 2>&1 \
+    || { cat "$TMP/bootstrap-stopped-update-base.log" >&2; fail 'pre-retirement release did not install'; }
+  first_target="$(readlink "$YARD_RUNTIME_ROOT/current")"
+  # A read-only runtime root stops the update at its link switch, after the journal.
+  runtime_mode="$(stat -c '%a' "$YARD_RUNTIME_ROOT")"
+  chmod 0500 "$YARD_RUNTIME_ROOT"
+  stopped=0
+  YARD_RELEASE_BASE_URL="file://$pre_retirement_next" "$YARD_RUNTIME_ROOT/current/bin/yard" update --yes \
+    --runtime-root "$YARD_RUNTIME_ROOT" --version 0.34.1-test > "$TMP/bootstrap-stopped-update.log" 2>&1 || stopped=1
+  chmod "$runtime_mode" "$YARD_RUNTIME_ROOT"
+  [ "$stopped" = 1 ] || fail 'interrupted pre-retirement update unexpectedly completed'
+  [ "$(readlink "$YARD_RUNTIME_ROOT/current")" = "$first_target" ] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
+    && jq -e '.checkpoint != "complete" and (.goal.target | startswith("0.34.1-test-"))' "$protected/journal.json" >/dev/null \
+    || { cat "$TMP/bootstrap-stopped-update.log" >&2; fail 'interrupted pre-retirement update precondition was not established'; }
+  YARD_RELEASE_BASE_URL="file://$release" YARD_RELEASE_VERSION=1.1.0-test \
+    "$release/subyard-install.sh" --yes > "$TMP/bootstrap-stopped-update-retry.log" 2>&1 \
+    || { cat "$TMP/bootstrap-stopped-update-retry.log" >&2; fail 'retiring installer did not replace the stopped update'; }
+  grep -Fq 'Status: ready' "$TMP/bootstrap-stopped-update-retry.log" \
+    && [[ "$(readlink "$YARD_RUNTIME_ROOT/current")" == releases/1.1.0-test-* ]] \
+    && [ "$(readlink "$YARD_RUNTIME_ROOT/previous")" = "$first_target" ] \
+    && jq -e '.checkpoint == "complete" and (.goal.target | startswith("1.1.0-test-"))' "$protected/journal.json" >/dev/null \
+    || { cat "$TMP/bootstrap-stopped-update-retry.log" >&2; fail 'stopped-update replacement omitted readiness or previous'; }
+)
+# The retiring release rolls back to its declared full-registry predecessor,
+# which reads retired-prefix registries, and forward again without rewriting history.
+(
+  retry_environment "$TMP/retired-round-trip-home"
+  export YARD_SHELL_RC="$HOME/.bashrc" YARD_LOGIN_RC="$HOME/.profile"
+  YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.34.0-test \
+    "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/retired-round-trip-base.log" 2>&1 \
+    || { cat "$TMP/retired-round-trip-base.log" >&2; fail 'full-registry predecessor did not install'; }
+  predecessor="$(readlink "$YARD_RUNTIME_ROOT/current")"
+  retiring_update() {
+    YARD_RELEASE_BASE_URL="file://$release" "$YARD_RUNTIME_ROOT/current/bin/yard" update --yes \
+      --runtime-root "$YARD_RUNTIME_ROOT" --version 1.1.0-test > "$TMP/retired-round-trip-update.log" 2>&1 \
+      || { cat "$TMP/retired-round-trip-update.log" >&2; fail 'update to the retiring release failed'; }
+  }
+  history_verdict() {
+    "$YARD_RUNTIME_ROOT/current/bin/yard-engine" _history-compatibility "$YARD_RUNTIME_ROOT" "$SUBYARD_CONFIG_HOME" "${1#releases/}" || true
+  }
+  history_files() {
+    sha256sum "$SUBYARD_CONFIG_HOME"/release-transition/v2/{ledger,history-checkpoint}.json 2>/dev/null || true
+  }
+  retiring_update
+  retiring="$(readlink "$YARD_RUNTIME_ROOT/current")"
+  [[ "$retiring" == releases/1.1.0-test-* ]] && [ "$(readlink "$YARD_RUNTIME_ROOT/previous")" = "$predecessor" ] \
+    || fail 'retiring release did not activate over its full-registry predecessor'
+  history_before="$(history_files)"
+  verdict="$(history_verdict "$predecessor")"
+  jq -e '.admitted and .kind == "equivalent" and .registry == "differs" and .declaredPredecessor and (.successor | not)' \
+    <<<"$verdict" >/dev/null || fail "retiring release does not admit its declared predecessor: $verdict"
+  "$YARD_RUNTIME_ROOT/current/bin/yard" update --rollback --yes --runtime-root "$YARD_RUNTIME_ROOT" \
+    > "$TMP/retired-round-trip-rollback.log" 2>&1 \
+    || { cat "$TMP/retired-round-trip-rollback.log" >&2; fail 'retiring release did not roll back to its declared predecessor'; }
+  [ "$(readlink "$YARD_RUNTIME_ROOT/current")" = "$predecessor" ] && [ "$(readlink "$YARD_RUNTIME_ROOT/previous")" = "$retiring" ] \
+    || fail 'rollback to the full-registry predecessor changed the wrong links'
+  verdict="$(history_verdict "$retiring")"
+  jq -e '.admitted and .kind == "equivalent" and .successor and .declaredSuccessor' <<<"$verdict" >/dev/null \
+    || fail "the predecessor does not admit its retiring successor: $verdict"
+  retiring_update
+  [ "$(readlink "$YARD_RUNTIME_ROOT/current")" = "$retiring" ] && [ "$(readlink "$YARD_RUNTIME_ROOT/previous")" = "$predecessor" ] \
+    || fail 'the predecessor did not roll forward to the retiring release'
+  [ "$(history_files)" = "$history_before" ] || fail 'equivalent rollback cycle rewrote the migration history'
 )
 
 # A verified standalone bootstrap is the one-time bridge for an active runtime
@@ -1187,13 +1303,14 @@ grep -Fq 'published release identity conflicts' "$TMP/damaged-reuse.err" \
 assert_publication_cleanup
 
 # Exercise the real standalone bridge on a forward-only registry boundary.
-# Package a supported predecessor with the same registry up to power epoch 3.
+# Package a supported pre-retirement predecessor: the published v0.30.0
+# registry up to power epoch 3, whose retained history the candidate admits.
 forward_predecessor="$TMP/forward-predecessor"
 registry="$ROOT/config/release-transition.json"
 cp "$registry" "$TMP/forward-registry.json"
 jq '.currentEpochs["power-metadata"] = 3 |
     .migrations |= map(select(.id != "introduce-nm-device-guard-v4"))' \
-  "$TMP/forward-registry.json" > "$registry"
+  "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" > "$registry"
 "$ROOT/dev/package-engine.sh" --output-dir "$forward_predecessor" --version 0.28.1-bridge.test >/dev/null
 cp "$TMP/forward-registry.json" "$registry"
 (
@@ -1344,12 +1461,12 @@ PY
   assert_no_draft
 )
 
-# Installed release ingress: bootstrap creates only the first link; every
-# subsequent activation, same-version retry, and explicit rollback is owned by
-# the candidate ReleaseTransition module.
+# Complete the fresh publisher's bootstrap before updating its installed state.
+# Later activation, same-version retry and rollback preserve this top-epoch
+# authority and run no historical settings handlers.
 runtime_root="$TMP/update-runtime"
 install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/hermes"
-printf '%s\n' '# retained' 'YARD_TEMPLATE=e2e-vms' 'NESTED_E2E_VMS=0' 'SSH_PORT=2224' \
+printf '%s\n' '# retained' 'SSH_PORT=2224' \
   > "$SUBYARD_CONFIG_HOME/yards/hermes/config.env"
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/hermes/config.env"
 "$ROOT/scripts/install-runtime-release.sh" \
@@ -1360,6 +1477,12 @@ initial_target="$(readlink "$runtime_root/current")"
 [ "$("$runtime_root/current/bin/yard" version | awk '{print $2}')" = 1.0.0-test ] \
   && [ ! -e "$runtime_root/previous" ] && [ ! -L "$runtime_root/previous" ] \
   || fail 'verified bootstrap did not create the initial runtime boundary'
+"$runtime_root/current/bin/yard" migrate --yes >/dev/null
+ledger="$SUBYARD_CONFIG_HOME/release-transition/v2/ledger.json"
+settings_before="$(sha256sum "$SUBYARD_CONFIG_HOME/yards/hermes/config.env")"
+ledger_before="$(sha256sum "$ledger")"
+jq -e '.schemaVersion == 2 and .domains.settings == {"epoch": 3, "applied": []}' "$ledger" >/dev/null \
+  || fail 'fresh publisher did not initialize top-epoch settings authority'
 
 YARD_RELEASE_BASE_URL="file://$release" YARD_RELEASE_CACHE="$TMP/cache" \
   installed_update --runtime-root "$runtime_root" --version 1.1.0-test >/dev/null
@@ -1368,16 +1491,13 @@ candidate_target="$(readlink "$runtime_root/current")"
   && [ "$(readlink "$runtime_root/previous")" = "$initial_target" ] \
   && [ "$candidate_target" != "$initial_target" ] \
   || fail 'release transition did not activate and retain the exact release pair'
-grep -Fxq '# retained' "$SUBYARD_CONFIG_HOME/yards/hermes/config.env" \
-  && grep -Fxq "YARD_TEMPLATE='test-vms'" "$SUBYARD_CONFIG_HOME/yards/hermes/config.env" \
-  && grep -Fxq 'SSH_PORT=2224' "$SUBYARD_CONFIG_HOME/yards/hermes/config.env" \
-  && ! grep -Fq 'NESTED_E2E_VMS' "$SUBYARD_CONFIG_HOME/yards/hermes/config.env" \
-  || fail 'planned v2 canonicalize/reset did not reach its declared result'
-ledger="$SUBYARD_CONFIG_HOME/release-transition/v2/ledger.json"
+[ "$(sha256sum "$SUBYARD_CONFIG_HOME/yards/hermes/config.env")" = "$settings_before" ] \
+  && [ "$(sha256sum "$ledger")" = "$ledger_before" ] \
+  || fail 'zero-step update rewrote existing settings or ledger authority'
 journal="$SUBYARD_CONFIG_HOME/release-transition/v2/journal.json"
 jq -e '.schemaVersion == 2 and .domains.settings.epoch == 3 and
-  .domains.settings.applied == ["canonicalize-test-vms-settings-v2", "localize-ssh-port-settings-v3"]' "$ledger" >/dev/null \
-  && jq -e '.schemaVersion == 2 and .checkpoint == "complete"' "$journal" >/dev/null \
+  .domains.settings.applied == []' "$ledger" >/dev/null \
+  && jq -e '.schemaVersion == 2 and .checkpoint == "complete" and (.steps | length) == 0' "$journal" >/dev/null \
   || fail 'v2 transition did not record a completed per-domain fixed point'
 [ ! -e "$SUBYARD_CONFIG_HOME/migrations/state.json" ] \
   || fail 'production release transition wrote the superseded global layout'
@@ -1411,6 +1531,9 @@ YARD_RELEASE_BASE_URL="file://$release" YARD_RELEASE_CACHE="$TMP/cache" \
 [ "$(readlink "$runtime_root/current")" = "$candidate_target" ] \
   && [ "$(readlink "$runtime_root/previous")" = "$initial_target" ] \
   || fail 'forward retry after rollback did not converge to the exact pair'
+[ "$(sha256sum "$SUBYARD_CONFIG_HOME/yards/hermes/config.env")" = "$settings_before" ] \
+  && [ "$(sha256sum "$ledger")" = "$ledger_before" ] \
+  || fail 'rollback or roll-forward rewrote fresh settings or ledger authority'
 
 YARD_RELEASE_CACHE="$TMP/cache" installed_update \
   --runtime-root "$runtime_root" --version 1.1.0-test --offline --check >/dev/null \
@@ -1424,49 +1547,5 @@ fi
 [ "$(readlink "$runtime_root/current")" = "$candidate_target" ] \
   && [ "$(readlink "$runtime_root/previous")" = "$initial_target" ] \
   || fail 'failed inspection changed stable runtime links'
-
-# A release whose registry retires all six historical definitions while the
-# surviving NM guard step depends on retired history rolls back to its declared predecessor and forward again without
-# rewriting history. The engine's registry code derives its inputs.
-retired_release="$TMP/release-retired"
-go build -buildvcs=false -o "$TMP/registry-fixture" "$ROOT/tests/helpers/registry-fixture"
-"$TMP/registry-fixture" retire "$ROOT/config/release-transition.json" owner-registration=3 power-metadata=3 settings=3 > "$TMP/retired-release-transition.json"
-"$TMP/registry-fixture" declare "$ROOT/config/release-transition.json" > "$TMP/retired-release-rollback.json"
-"$ROOT/dev/package-engine.sh" --output-dir "$retired_release" --version 1.2.0-test \
-  --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" \
-  --release-transition-registry "$TMP/retired-release-transition.json" \
-  --release-rollback-declaration "$TMP/retired-release-rollback.json" >/dev/null
-retired_update() {
-  YARD_RELEASE_BASE_URL="file://$retired_release" YARD_RELEASE_CACHE="$TMP/cache" \
-    "$runtime_root/current/bin/yard" update --yes --runtime-root "$runtime_root" --version 1.2.0-test >/dev/null
-}
-history_verdict() {
-  "$runtime_root/current/bin/yard-engine" _history-compatibility "$runtime_root" "$SUBYARD_CONFIG_HOME" "${1#releases/}" || true
-}
-history_files() {
-  sha256sum "$SUBYARD_CONFIG_HOME"/release-transition/v2/{ledger,history-checkpoint}.json 2>/dev/null || true
-}
-retired_update
-retired_target="$(readlink "$runtime_root/current")"
-[ "$("$runtime_root/current/bin/yard" version | awk '{print $2}')" = 1.2.0-test ] \
-  && [ "$(readlink "$runtime_root/previous")" = "$candidate_target" ] \
-  || fail 'retired-prefix release did not activate over the candidate'
-history_before="$(history_files)"
-verdict="$(history_verdict "$candidate_target")"
-jq -e '.admitted and .kind == "equivalent" and .registry == "differs" and .declaredPredecessor and (.successor | not)' \
-  <<<"$verdict" >/dev/null || fail "retired-prefix release does not admit its declared predecessor: $verdict"
-installed_update --runtime-root "$runtime_root" --rollback >/dev/null
-[ "$(readlink "$runtime_root/current")" = "$candidate_target" ] \
-  && [ "$(readlink "$runtime_root/previous")" = "$retired_target" ] \
-  && [ "$("$runtime_root/current/bin/yard" version | awk '{print $2}')" = 1.1.0-test ] \
-  || fail 'retired-prefix release did not roll back to its declared predecessor'
-verdict="$(history_verdict "$retired_target")"
-jq -e '.admitted and .kind == "equivalent" and .successor and .declaredSuccessor' <<<"$verdict" >/dev/null \
-  || fail "the predecessor does not admit its retired successor: $verdict"
-retired_update
-[ "$(readlink "$runtime_root/current")" = "$retired_target" ] \
-  && [ "$(readlink "$runtime_root/previous")" = "$candidate_target" ] \
-  || fail 'the predecessor did not roll forward to its retired successor'
-[ "$(history_files)" = "$history_before" ] || fail 'equivalent rollback cycle rewrote the migration history'
 
 printf 'ok: release publication and resumable v2 activation ingress are verified\n'

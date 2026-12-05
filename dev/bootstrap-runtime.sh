@@ -744,6 +744,23 @@ installation() {
   env YARD_RUNTIME_ROOT="$RUNTIME_ROOT" YARD_RELEASE_CACHE="$CACHE_ROOT" \
     SUBYARD_REPOSITORY_ROOT="$candidate" "$candidate/bin/yard-engine" _installation "$@"
 }
+# An installed release may still own history the candidate cannot read, such as
+# its own interrupted first installation. The candidate classifies it; the
+# installer runs only the installed release's migrate it names, and otherwise
+# the candidate's transition reports its own refusal.
+history_owner=''
+if [ "$run_transition" = 1 ] && [ -z "$SOURCE_INGRESS_ROOT" ]; then
+  history_owner="$(installation history-owner "${published_release#releases/}" </dev/null)"
+fi
+if [ "$history_owner" = migrate ]; then
+  initial_arguments=(migrate)
+  if [ "$ASSUME_YES" = 1 ]; then
+    initial_arguments+=(--yes)
+  fi
+  # The installed release gets no installer entrypoint request of the candidate.
+  env -u SUBYARD_INSTALL_ENTRYPOINTS -u SUBYARD_INSTALL_VERIFIED_HELPER "YARD_RUNTIME_ROOT=$RUNTIME_ROOT" \
+    "$RUNTIME_ROOT/current/bin/yard" "${initial_arguments[@]}"
+fi
 if [ "$run_transition" = 1 ]; then
   transition_arguments=(update --runtime-root "$RUNTIME_ROOT" --version "$VERSION" --offline)
   transition_environment=(
