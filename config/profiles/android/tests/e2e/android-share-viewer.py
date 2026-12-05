@@ -32,11 +32,24 @@ TAPS, TAPS_DELIVERED, TAP_WINDOW_SECONDS = 8, 4, 5
 # that leaves room for the failure capture below the lane's 1500 s limit.
 READY_SECONDS, FOCUS_CHANGE_SECONDS, MEASURE_SECONDS = 180, 30, 1100
 SETTINGS = 'com.android.settings'
+# A slow guest can show "Application Not Responding" for System UI; the lane presses Wait a few times.
+ANR_WAITS = 5
 BOUNDS = re.compile(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]')
 
 
 class Terminated(Exception):
     """The lane's timeout stopped the viewer; the partial result is still printed."""
+
+
+def anr_wait_button(dump):
+    """Centre of the Wait button of an "isn't responding" dialog, or None."""
+    for node in ElementTree.fromstring(dump).iter('node'):
+        if node.get('resource-id') == 'android:id/aerr_wait' or (node.get('clickable') == 'true'
+                                                                  and (node.get('text') or '').lower() == 'wait'):
+            if match := BOUNDS.fullmatch(node.get('bounds') or ''):
+                left, top, right, bottom = (int(value) for value in match.groups())
+                return (left + right) // 2, (top + bottom) // 2
+    return None
 
 
 def clickable_entries(dump, width, height):
@@ -152,10 +165,29 @@ def measure(args, result):
 
     finish = time.monotonic() + MEASURE_SECONDS
 
+    def focus_lines():
+        return re.findall(r'mCurrentFocus=.*', shell('dumpsys window', check=False))
+
     def focus():
         """The focused component, or '' for none; the window token changes when Settings is relaunched."""
-        lines = re.findall(r'mCurrentFocus=.*', shell('dumpsys window', check=False))
-        return ' '.join(match.group(0) for line in lines if (match := re.search(r'[\w.]+/[\w.$]+', line)))
+        return ' '.join(match.group(0) for line in focus_lines() if (match := re.search(r'[\w.]+/[\w.$]+', line)))
+
+    anr_waits = []
+
+    def wait_on_anr():
+        """Press Wait on a focused "Application Not Responding" dialog; True when one was pressed."""
+        if len(anr_waits) >= ANR_WAITS or 'Application Not Responding' not in ' '.join(focus_lines()):
+            return False
+        try:
+            button = anr_wait_button(ui_dump())
+        except ElementTree.ParseError:
+            button = None
+        if button is None:
+            return False
+        shell(f'input tap {button[0]} {button[1]}', check=False)
+        anr_waits.append(round(time.monotonic() - finish + MEASURE_SECONDS, 1))
+        result['anr_waits'] = anr_waits
+        return True
 
     def ui_dump():
         return shell('uiautomator dump /data/local/tmp/share-ui.xml >/dev/null && cat /data/local/tmp/share-ui.xml',
@@ -172,6 +204,9 @@ def measure(args, result):
         while time.monotonic() < deadline:
             try:
                 if shell('getprop sys.boot_completed', check=False).strip() == '1':
+                    if wait_on_anr():
+                        time.sleep(1)
+                        continue
                     current = focus()
                     if home is None:
                         wanted = SETTINGS in current and not re.search(r'SubSettings|FallbackHome', current)

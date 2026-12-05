@@ -402,6 +402,9 @@ case "${1:-}" in
     # Source verification and profile inventory need tools before any VM setup.
     prepare_packages || exit $?
     python3 -B "$collector" prepare --prepared "$prepared" --output "$output" --version "$version" || exit $?
+    # A CI_HOSTED_RUNNER check leases this runner itself, as in Periodic E2E; the others lease a VM.
+    tier="$(python3 -B "$collector" hosted-tier "$check_id")" || exit $?
+    [ "$tier" != runner ] || export SUBYARD_E2E_TIER=runner
     # The collector is executed from the managed workspace so its lease attribution is ordinary.
     # Its aggregate exit remains incomplete while other checks are unrequested.
     check_probes "$check_id" "$output/candidate-bundle.tar.gz" \
