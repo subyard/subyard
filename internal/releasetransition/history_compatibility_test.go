@@ -14,7 +14,7 @@ import (
 
 func shippedHistoryRegistry(t *testing.T) (RegistryV2, Fingerprint, Fingerprint) {
 	t.Helper()
-	payload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

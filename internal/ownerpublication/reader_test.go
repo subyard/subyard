@@ -12,17 +12,27 @@ import (
 )
 
 func TestPublicationWritesRequireCommittedProtectedReaderEpoch(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
+	repository, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
 	home := testkit.TempDir(t)
-	if err := RequireReader(root, home); err == nil {
+	// Absent history under the current registry's retired floor is not a reader epoch.
+	if err := RequireReader(repository, home); err == nil {
 		t.Fatal("absent reader boundary admitted publication writes")
 	}
-	payload, err := os.ReadFile(filepath.Join(root, "config", "release-transition.json"))
+	// The epoch walk needs the frozen v0.30 registry, which still declares epochs 1 to 4.
+	payload, err := os.ReadFile(filepath.Join(repository, "internal", "releasetransition", "testdata", "v0.30.0-release-transition.json"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	root := testkit.TempDir(t)
+	if err := os.Mkdir(filepath.Join(root, "config"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(root, "config", "release-transition.json"), payload, 0600)
+	if err := RequireReader(root, home); err == nil {
+		t.Fatal("absent reader boundary admitted publication writes")
 	}
 	registry, _, err := releasetransition.ParseRegistryV2(payload, releasetransition.BuiltinCapabilityCatalog())
 	if err != nil {

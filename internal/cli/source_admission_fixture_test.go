@@ -249,6 +249,10 @@ func completedRuntimeSourceAuthoringFixture(t *testing.T, migrateSSH bool, extra
 	for path, value := range extraAssets {
 		assets[path] = value
 	}
+	if migrateSSH {
+		// The pending SSH localization belongs to the frozen v0.30.0 registry.
+		assets["config/release-transition.json"] = string(mustReadConfigFixture(t, frozenRegistryPath(t)))
+	}
 	for relative, value := range assets {
 		mode := os.FileMode(0600)
 		if strings.HasSuffix(relative, ".sh") {

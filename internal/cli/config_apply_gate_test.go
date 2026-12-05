@@ -257,7 +257,7 @@ func TestConfigApplyRepairRejectsMissingCorruptAndPendingLedgers(t *testing.T) {
 			testkit.WriteFile(t, path, []byte("{broken\n"), 0o600)
 		}},
 		{name: "pending", mutate: func(t *testing.T, path string) {
-			registryPayload, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "release-transition.json"))
+			registryPayload, err := os.ReadFile(frozenRegistryPath(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -388,7 +388,7 @@ func newConfigApplyRepairFixture(t *testing.T, named bool) configApplyRepairFixt
 		"SUBYARD_POWER_UNIT_PATH="+filepath.Join(root, "absent-power-unit"),
 	)
 	journalPath, _ := installUnfinishedV2MutationGateFixture(t, root, environment, runtimeRoot)
-	registryPayload, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "release-transition.json"))
+	registryPayload, err := os.ReadFile(frozenRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}

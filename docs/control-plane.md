@@ -1213,6 +1213,15 @@ Prefix proof is validated against the trusted registry, including an explicit re
 when a future registry raises its floor. Suffix completion updates only the checkpoint through CAS;
 after verified readiness, the assessed transition compacts that completed suffix into its prefix proof.
 
+Once a registry retires a prefix, absent history is not its floor. Only the initial self-activation
+of a fresh installation (no previous release, source ingress or replacement) starts at the floor
+and publishes the ledger with its first live migration; a retry of that unfinished journal resumes
+it. Any other absent ledger and checkpoint refuses with `recovery-ambiguous` for manual repair, as
+does retained history that stops below the floor, such as an interrupted first 0.28-era
+transaction. Source admission still proves retained transactions written before the retirement
+with the frozen v0.30.0 registry. When an interrupted first install is retried with another
+version, the installer first runs the installed release's own `yard migrate`.
+
 The separately sealed optional [`config/release-checkpoint.json`](../config/release-checkpoint.json)
 marker selects `migration-history-checkpoint-v1` writer support from the verified owner assets.
 Retained assets without that marker do not enable initial conversion; a new engine always reads an
@@ -1317,7 +1326,9 @@ declaration is not bypassed by selecting an older version or running bootstrap.
 Keep the newer release active until a repair release supplies a supported down path, or restore
 a complete pre-upgrade backup into a clean installation of the older release. Restoring only
 release binaries is insufficient; restore the corresponding settings, history and yard state.
-Newer targets and same-release repair are unaffected.
+Newer targets and same-release repair are unaffected. The target's verified version decides:
+a release declares boundaries only below itself, so an unversioned active build applies them too,
+and only a target whose version cannot be read refuses for every blocking boundary.
 After a rollback, the newer release stays as the retained previous release and its state stays
 in place. Its blocking boundaries, including components the active release does not know, also
 refuse targets older than the active release; its `agents` notices do not. This protection lasts

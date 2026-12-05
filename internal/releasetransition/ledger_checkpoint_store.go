@@ -7,6 +7,44 @@ import (
 
 const migrationLedgerCheckpointName = "history-checkpoint.json"
 
+// ErrMigrationLedgerAbsent reports a registry with retired history and neither
+// ledger.json nor history-checkpoint.json. Absence is not the retired floor:
+// only the initial self-activation of a fresh installation may start there.
+var ErrMigrationLedgerAbsent error = migrationBlockerError{Blocker{
+	Code: CodeRecoveryAmbiguous, Resource: "migration-history",
+	Message: "protected migration history is absent: ledger.json and history-checkpoint.json are missing",
+	Retry:   "restore the missing protected files from a pre-upgrade backup, or repair the installation manually",
+}}
+
+// ErrMigrationLedgerBelowFloor reports retained history that stops below the
+// retired floor, such as an interrupted first 0.28-era transaction.
+var ErrMigrationLedgerBelowFloor error = migrationBlockerError{Blocker{
+	Code: CodeRecoveryAmbiguous, Resource: "migration-history",
+	Message: "protected migration history predates the retired migration floor of this release",
+	Retry:   "complete the migration with a release that still ships the retired migrations, or repair the installation manually",
+}}
+
+// retiredLedgerFloorError classifies a ledger that this registry cannot read
+// but the frozen predecessor registry reads below the retired floor.
+func retiredLedgerFloorError(payload []byte, registry RegistryV2, cause error) error {
+	if len(registry.RetiredPrefixes) == 0 {
+		return cause
+	}
+	if _, err := registry.closedRetiredMigrationIDs(); err != nil {
+		return cause
+	}
+	ledger, _, err := ParseLedgerV2(payload, frozenV030Registry)
+	if err != nil {
+		return cause
+	}
+	for domain, minimum := range registry.MinimumEpochs {
+		if ledger.Domains[domain].Epoch < minimum {
+			return ErrMigrationLedgerBelowFloor
+		}
+	}
+	return cause
+}
+
 func (store *POSIXV2Store) ReadMigrationLedger(
 	registry RegistryV2,
 	registryDigest Fingerprint,
@@ -23,6 +61,25 @@ func (store *POSIXV2Store) ReadMigrationLedger(
 		return MigrationLedgerSnapshot{}, err
 	}
 	return ParseMigrationLedger(projection, checkpointSnapshot, registry, registryDigest)
+}
+
+// readAdmittedMigrationLedger serves transition steps after observe admitted
+// an absent ledger for initial self-activation: absence starts at the floor.
+// Every snapshot comparison still binds the absent authority exactly.
+func (store *POSIXV2Store) readAdmittedMigrationLedger(
+	registry RegistryV2,
+	registryDigest Fingerprint,
+) (MigrationLedgerSnapshot, error) {
+	state, err := store.ReadMigrationLedger(registry, registryDigest)
+	if errors.Is(err, ErrMigrationLedgerAbsent) {
+		return admittedAbsentLedger(registry), nil
+	}
+	return state, err
+}
+
+func admittedAbsentLedger(registry RegistryV2) MigrationLedgerSnapshot {
+	absent := absentProtectedSnapshot()
+	return MigrationLedgerSnapshot{Ledger: BaselineLedgerV2(registry), AuthoritySnapshot: absent, ProjectionSnapshot: absent}
 }
 
 func (store *POSIXV2Store) ReadMigrationCheckpoint() (ProtectedSnapshot, error) {
@@ -66,8 +123,10 @@ func ParseMigrationLedger(
 		var err error
 		ledger, _, err = ParseLedgerV2(projection.Payload, registry)
 		if err != nil {
-			return MigrationLedgerSnapshot{}, err
+			return MigrationLedgerSnapshot{}, retiredLedgerFloorError(projection.Payload, registry, err)
 		}
+	} else if len(registry.RetiredPrefixes) != 0 {
+		return MigrationLedgerSnapshot{}, ErrMigrationLedgerAbsent
 	}
 	return MigrationLedgerSnapshot{
 		Ledger: ledger, AuthoritySnapshot: projection,
@@ -90,7 +149,7 @@ func (store *POSIXV2Store) CompareAndSwapMigrationLedger(
 	if err := registry.ValidateLedger(next); err != nil {
 		return err
 	}
-	current, err := store.ReadMigrationLedger(registry, registryDigest)
+	current, err := store.readAdmittedMigrationLedger(registry, registryDigest)
 	if err != nil {
 		return err
 	}

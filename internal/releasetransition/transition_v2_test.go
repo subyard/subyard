@@ -3605,7 +3605,7 @@ func v2TestAuthorization(plan PlanToken) Authorization {
 
 func v2RegistryPayload(t *testing.T) []byte {
 	t.Helper()
-	payload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -59,7 +59,7 @@ func TestSourcePolicyUsesSealedVersionAndV2Provenance(t *testing.T) {
 			write(filepath.Join(candidate, "bin", "yard-engine"), engine, 0o700)
 			manifest := fmt.Sprintf("%x  ./bin/yard-engine\n", sha256.Sum256(engine))
 			if scenario.registry {
-				registry, err := os.ReadFile(filepath.Join("..", "..", "..", "config", "release-transition.json"))
+				registry, err := os.ReadFile(filepath.Join("..", "..", "releasetransition", "testdata", "v0.30.0-release-transition.json"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -618,7 +618,7 @@ func TestActivatedTakeoverRequiresCompleteOriginalAuthority(t *testing.T) {
 			}
 			engine := []byte("#!/bin/sh\nprintf 'yard-engine " + UpdateAnchorVersion + "\\n'\n")
 			testkit.WriteFile(t, filepath.Join(root, "bin/yard-engine"), engine, 0700)
-			registryBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "config/release-transition.json"))
+			registryBytes, err := os.ReadFile(filepath.Join("..", "..", "releasetransition", "testdata", "v0.30.0-release-transition.json"))
 			if err != nil {
 				t.Fatal(err)
 			}

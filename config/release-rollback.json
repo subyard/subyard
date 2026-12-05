@@ -48,6 +48,12 @@
       ]
     },
     {
+      "component": "registry",
+      "throughVersion": "0.31.0",
+      "reason": "The migration registry retires the six 0.28-era migrations; releases through 0.31.0 cannot read registries with dependencies on retired history.",
+      "recovery": "Keep the current release active. To return to 0.31.0 or older, restore a complete pre-upgrade backup into a clean installation of that release."
+    },
+    {
       "component": "agents",
       "throughVersion": "0.32.0",
       "reason": "Releases through 0.32.0 copy host instruction files to the agent instruction paths; 0.31.0 and 0.32.0 refuse a file or link there, such as a link from a user-dotfiles install script, and 0.30.0 replaces it. Managed Claude instructions added after 0.32.0 remain active after rollback.",

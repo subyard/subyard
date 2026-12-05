@@ -174,11 +174,11 @@ INSTALLER="$STATE_ROOT/subyard-install-v$OLD_VERSION.sh"
 GUEST_MARKER=/var/tmp/subyard-published-upgrade-data
 HOST_RULES_OVERRIDE="$OPERATOR_HOME/.config/subyard/overrides/host/agents/codex/rules/repo.rules"
 HOST_RULES_DIGEST=''
-# The 0.31.0 Codex lane also owns retained local configuration, offline activation
-# repair and the retired host instruction copy across update and rollback; older releases
-# lack its symlink refusal.
+# The 0.32.0 Codex lane also owns retained local configuration, offline activation
+# repair and the retired host instruction copy across update and rollback: it is the
+# oldest rollback target above the registry boundary, and 0.30.0 lacks the symlink refusal.
 LOCAL_CONFIG_CHECKS=0
-if [ "$OLD_VERSION" = 0.31.0 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then LOCAL_CONFIG_CHECKS=1; fi
+if [ "$OLD_VERSION" = 0.32.0 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then LOCAL_CONFIG_CHECKS=1; fi
 CACHED_IMAGE="${P0_REAL_INCUS_CONTAINER_CACHE_ALIAS:-subyard-e2e-debian-13-container}"
 
 die() {
@@ -617,30 +617,31 @@ if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
 fi
 ok 'update reached Ready with the same instance and guest data'
 
-# A published release that ships the candidate's exact registry stays its rollback target.
+# The published release stays the candidate's rollback target unless the candidate
+# declares a registry rollback boundary through its version: 0.32.0 and later make the
+# full round trip, while the boundary refuses older releases without changing the links.
 runtime="$OPERATOR_HOME/.subyard/runtime"
-registry_relation=0
-operator_env cmp -s "$runtime/$OLD_RELEASE_TARGET/config/release-transition.json" \
-  "$runtime/$CANDIDATE_RELEASE_TARGET/config/release-transition.json" || registry_relation=$?
-# cmp exits 1 for different registries and 2 when either cannot be read.
-[ "$registry_relation" -le 1 ] || die 'cannot compare the published and candidate registries'
-[ -z "$ROLLBACK_SCENARIO" ] || [ "$registry_relation" = 0 ] || die 'the rollback scenario needs a rollback target'
-if [ "$registry_relation" = 0 ]; then
-  # Disabling user-dotfiles saves the rest of the selection explicitly.
-  # These targets predate user-skills and cannot read that selection.
-  case "$OLD_VERSION" in
-    0.30.*|0.31.*)
-      configuration_refusal="$STATE_ROOT/rollback-configuration-refusal.log"
-      if operator_yard update --rollback --yes >"$configuration_refusal" 2>&1 ||
-        ! grep -Fq 'yard -Y default profile disable user-skills' "$configuration_refusal" ||
-        [ "$(operator_env readlink "$runtime/current")" != "$CANDIDATE_RELEASE_TARGET" ]; then
-        cat "$configuration_refusal" >&2
-        die 'rollback preflight did not refuse the unsupported user-skills selection'
-      fi
-      operator_yard -Y default profile disable user-skills --yes ||
-        die 'profile disable user-skills failed'
-      ;;
-  esac
+# shellcheck disable=SC2016 # jq binds $version itself.
+registry_boundary="$(operator_env jq -er --arg version "$OLD_VERSION" '
+  def semver: split(".") | map(tonumber);
+  [.boundaries[]? | select(.component == "registry" and (.throughVersion | semver) >= ($version | semver)) | .throughVersion]
+  | first // ""' "$runtime/$CANDIDATE_RELEASE_TARGET/config/release-rollback.json")" \
+  || die 'cannot read the candidate rollback boundaries'
+[ -z "$ROLLBACK_SCENARIO" ] || [ -z "$registry_boundary" ] || die 'the rollback scenario needs a rollback target'
+if [ -n "$registry_boundary" ]; then
+  info "expecting the candidate registry boundary through v$registry_boundary to refuse rollback to v$OLD_VERSION"
+  status=0
+  operator_yard update --rollback --yes > "$STATE_ROOT/published-rollback.log" 2>&1 || status=$?
+  [ "$status" != 0 ] && { grep -Fq "declared rollback boundary for registry through $registry_boundary" "$STATE_ROOT/published-rollback.log" \
+      || grep -Fq 'rollback is blocked by a declared release boundary' "$STATE_ROOT/published-rollback.log"; } \
+    && grep -Fq 'code=rollback-incompatible' "$STATE_ROOT/published-rollback.log" \
+    && [ "$(operator_env readlink "$runtime/current")" = "$CANDIDATE_RELEASE_TARGET" ] \
+    && [ "$(operator_env readlink "$runtime/previous")" = "$OLD_RELEASE_TARGET" ] \
+    || { cat "$STATE_ROOT/published-rollback.log" >&2; die "registry boundary did not refuse rollback to v$OLD_VERSION (exit=$status)"; }
+  cat "$STATE_ROOT/published-rollback.log"
+  assert_ready
+  ok "registry boundary refused rollback to v$OLD_VERSION without changing the runtime links"
+else
   if [ -n "$ROLLBACK_SCENARIO" ]; then
     info "running rollback scenario $ROLLBACK_SCENARIO"
     # shellcheck disable=SC1090
