@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.35.0
+
 ### Yard provisioning
 
 - Core installs Docker Engine with the Compose and Buildx plugins. The `subyard-dev` profile installs `pipx`, and the OpenClaw profile installs `python3-venv`. OpenClaw also installs `uidmap` and Docker rootless extras with `sandbox_tests`. Existing yards retain their installed packages.

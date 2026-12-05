@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
   "revisions": {
-    "3": {"releases": ["0.34.0"], "sha256": "d788d7c572e3a4daef1e9d8b107650c1dd7c83811cd757a057adafd4293baedf"}
+    "3": {"releases": ["0.34.0", "0.35.0"], "sha256": "d788d7c572e3a4daef1e9d8b107650c1dd7c83811cd757a057adafd4293baedf"}
   }
 }

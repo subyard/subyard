@@ -35,7 +35,8 @@ PY
 while read -r version revision; do
   rm -rf "$contract"
   cp -r "$ROOT/api/yard-rpc/revisions/r$revision" "$contract"
-  commit "release $version"
+  # Releases that share a revision ship the same contract, so their commit may be empty.
+  git -C "$repo" add -A && git -C "$repo" commit -q --allow-empty -m "release $version"
   git -C "$repo" tag "v$version"
 done < "$TMP/releases"
 rm -rf "$contract"
