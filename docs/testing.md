@@ -892,8 +892,8 @@ as root on the runner and hold no secrets, so the workflow never runs pull reque
 Published upgrade lanes use only v0.28.0 or newer. The retired schema-1 source-upgrade
 and below-anchor published-refusal lanes are absent from the planner. Host-free
 `compatibility` exercises the actual v0.28.0 updater against the packaged candidate,
-including read-only inspection and retained settings/data. Config apply/status with a
-guest file hash belongs to the manual `p0:init-settings` Periodic check.
+including read-only inspection and retained settings/data. The `p0:init-settings` check
+runs by default in Periodic E2E and covers config apply/status with a guest file hash.
 The `published:0.28.1` lane seeds an
 explicitly synthetic retained schema-1 Git settings manifest on the supported hop,
 checks that candidate update preserves it, then migrates it with `config sync`.
@@ -947,7 +947,7 @@ therefore runs as a nested check on Intel.
 A manual dispatch can name the check ids to run in `checks`. The planner refuses the dispatch if
 any requested check is unavailable for its image, or if `checks` is not empty but names no check
 id; leave it empty for the default checks. A check the planner marks `manual`, such as
-`p0:init-settings` or `p0:dependencies`, runs only when named there. Checks whose contract does not depend on the
+`p0:dependencies`, runs only when named there. Checks whose contract does not depend on the
 lease image run by default only on some images and are `manual` on the others: the
 `published:*` upgrades, `vm:published-upgrade/anchor` and `periodic:zabbly-download-smoke` only
 on `debian-13` (the Zabbly repository suite follows the guest OS, so checking an Ubuntu suite
