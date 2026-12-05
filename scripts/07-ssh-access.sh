@@ -169,6 +169,17 @@ incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" -- sh -eu -s -- ensure "$DEV_USER"
   < "$SCRIPT_DIR/ssh-agent-environment.sh" \
   || die "could not configure the yard SSH agent environment"
 
+# Owner route for in-yard tools that print operator commands (no new access).
+if [ -n "${SUBYARD_OWNER_SSH_ENDPOINT:-}" ]; then
+  printf '%s' "$SUBYARD_OWNER_SSH_ENDPOINT" |
+    incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" -- sh -eu -c '
+    f=/etc/subyard/ssh.json
+    install -d -m 755 /etc/subyard
+    tmp="$(mktemp /etc/subyard/.ssh.json.XXXXXX)"
+    cat > "$tmp"; chmod 644 "$tmp"; chown 0:0 "$tmp"; mv -f "$tmp" "$f"
+  ' || die "could not publish the owner SSH route in the yard"
+fi
+
 # Profile handlers repair service-specific environment for every shipped profile,
 # including deselected profiles whose services may already be installed.
 PROFILE_HOOKS="${SUBYARD_PROFILE_GUEST_ENVIRONMENT_HOOKS:-}"

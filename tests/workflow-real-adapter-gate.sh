@@ -1170,7 +1170,8 @@ assert {item["id"] for item in default_plan["nested"]["include"]} == {
     name for name in p.NESTED if actual_tiers[name] == "vm"} | {maintenance}
 runner_checks = {
     "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
-    "profile:android/full", "profile:android/memory-lease", "vm:p0-yard-maintenance",
+    "profile:android/full", "profile:android/memory-lease", "profile:android/share",
+    "vm:p0-yard-maintenance",
 }
 assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks
 assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]

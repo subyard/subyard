@@ -1010,6 +1010,9 @@ func TestFinalizeMapsDesiredPowerToLifecycleAction(t *testing.T) {
 }
 
 func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
+	// The owner route in the probe uses no live network or owner sshd configuration.
+	previewLoopbackFixture(t)
+	hermeticOwnerSSHD(t, "")
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	subyardHome := filepath.Join(root, "subyard")
@@ -1154,17 +1157,30 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 	if converged, err := runtime.CheckStage(context.Background(), ports.ReconcileStageSSH); converged || !errors.Is(err, transport) {
 		t.Fatalf("keepalive transport failure: converged=%v err=%v", converged, err)
 	}
-	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}}
+	endpoint, err := runtime.ownerSSHEndpoint(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := testkit.IncusExecStep{Result: ports.InstanceExecResult{Stdout: endpoint}}
+	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {Result: ports.InstanceExecResult{Stdout: []byte("{}\n")}}}
+	assertStage(t, runtime, "ssh", false, "drifted owner SSH route")
+	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {Result: ports.InstanceExecResult{ExitCode: 1}}}
+	assertStage(t, runtime, "ssh", false, "missing owner SSH route")
+	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, published}
 	assertStage(t, runtime, "ssh", true, "guest authorizes canonical public key")
-	keepaliveProbe := incus.ExecCalls[len(incus.ExecCalls)-1].Request
+	routeProbe := incus.ExecCalls[len(incus.ExecCalls)-1].Request
+	if strings.Join(routeProbe.Command[:3], " ") != "sh -eu -c" || !strings.Contains(routeProbe.Command[3], "/etc/subyard/ssh.json") {
+		t.Fatalf("owner SSH route probe = %q", routeProbe.Command)
+	}
+	keepaliveProbe := incus.ExecCalls[len(incus.ExecCalls)-2].Request
 	if strings.Join(keepaliveProbe.Command, " ") != "sh -eu -s -- check" || !strings.Contains(string(keepaliveProbe.Stdin), "ClientAliveInterval 30") {
 		t.Fatal("guest ClientAlive policy was not checked using the shared helper")
 	}
-	environmentProbe := incus.ExecCalls[len(incus.ExecCalls)-2].Request
+	environmentProbe := incus.ExecCalls[len(incus.ExecCalls)-3].Request
 	if strings.Join(environmentProbe.Command, " ") != "sh -eu -s -- check dev" || len(environmentProbe.Stdin) == 0 {
 		t.Fatal("guest environment was not checked using the shared helper")
 	}
-	last := incus.ExecCalls[len(incus.ExecCalls)-3].Request.Command
+	last := incus.ExecCalls[len(incus.ExecCalls)-4].Request.Command
 	if len(last) < 4 || last[0] != "grep" || last[1] != "-qxF" {
 		t.Fatalf("guest authorization probe does not match the canonical public key: %q", last)
 	}
@@ -1184,13 +1200,13 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 		t.Fatalf("profile guest environment probe = %#v", profileProbe)
 	}
 	testkit.WriteFile(t, guestHook, []byte("exit 0\n"), 0o700)
-	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {}}
+	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {}, published}
 	assertStage(t, runtime, "ssh", true, "converged profile guest environment")
 	runtime.Profiles = []profile.Definition{}
 	runtime.Yard.NestedE2EVMs = true
-	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}}
+	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, published}
 	assertStage(t, runtime, "ssh", true, "nested guest authorizes restricted canonical key")
-	last = incus.ExecCalls[len(incus.ExecCalls)-3].Request.Command
+	last = incus.ExecCalls[len(incus.ExecCalls)-4].Request.Command
 	if len(last) < 4 || !strings.HasPrefix(last[3], `from="127.0.0.1,::1" ssh-ed25519 `) {
 		t.Fatalf("nested authorization probe is not exact and restricted: %q", last)
 	}

@@ -86,7 +86,9 @@ loopback SSH/crypto and engine-release contracts have already passed, so it does
 the VMs. The disposable VMs exercise real KVM and kernel behavior. See
 [test VM capacity and scope](test-vms.md#capacity-and-test-scope) for the owning broker checks.
 
-Android acceptance needs only one `--type android-test` VM (8 GiB / 40 GiB). A pair is used for
+Android acceptance needs only one `--type android-test` VM (8 GiB / 40 GiB). With the default
+software graphics each emulator slot reserves 4.5 GiB (3.5 GiB before this release), so the VM
+holds one active emulator and refuses a second for memory. A pair is used for
 scenarios with two independent hosts; `--vm 1` alone still allocates the default pair.
 
 Exercise a synthetic project through `sync`, ordinary TTL-refreshed `list`, forced `list --live`,

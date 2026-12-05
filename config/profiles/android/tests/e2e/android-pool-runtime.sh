@@ -6,10 +6,10 @@ lane=full
 if [ "$#" -eq 2 ] && [ "$1" = --lane ]; then
   lane="$2"
 elif [ "$#" -ne 0 ]; then
-  printf 'usage: android-pool-runtime.sh [--lane full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle]\n' >&2
+  printf 'usage: android-pool-runtime.sh [--lane full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share]\n' >&2
   exit 2
 fi
-case "$lane" in full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle) ;; *) printf 'invalid Android test lane\n' >&2; exit 2 ;; esac
+case "$lane" in full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share) ;; *) printf 'invalid Android test lane\n' >&2; exit 2 ;; esac
 
 [ "${SUBYARD_E2E_VM:-}" = 1 ] || { printf 'android-pool-runtime: requires VM1\n' >&2; exit 1; }
 [ -r /run/subyard-e2e-lease.json ] || { printf 'android-pool-runtime: missing E2E lease guard\n' >&2; exit 1; }
@@ -36,11 +36,14 @@ hold_seconds=$((10#$hold_seconds))
 state="$(mktemp -d /var/tmp/subyard-android-pool-runtime.XXXXXX)"
 printf '%s\n' subyard-android-pool-runtime-v1 > "$state/.marker"
 token="$(printf '%s' "${state##*.}" | tr '[:upper:]' '[:lower:]')"; YARD_NAME="android-e2e-$token"
-export SUBYARD_OPERATOR_HOME="$state/operator-home" SUBYARD_CONFIG_HOME="$state/config" SUBYARD_HOME="$state/data"
+# The share lane's laptop logs in as the setup account, whose own ~/.ssh must hold the yard alias.
+operator_home="$state/operator-home"
+[ "${lane:-}" = share ] && operator_home="$HOME"
+export SUBYARD_OPERATOR_HOME="$operator_home" SUBYARD_CONFIG_HOME="$state/config" SUBYARD_HOME="$state/data"
 export STORAGE_PATH="$HOME/.cache/subyard-e2e-platform/incus/incus/storage" SUBYARD_NO_AUDIT=1 SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1 MIN_DISK_GIB=1
 # Migration reloads settings, so isolate their defaults through the operator home.
 unset SUBYARD_KEYS_SYSTEMD_DIR
-install -d -m 0700 "$SUBYARD_OPERATOR_HOME"
+[ "$operator_home" = "$HOME" ] || install -d -m 0700 "$SUBYARD_OPERATOR_HOME"
 incus() {
   if [ -S /var/lib/incus/unix.socket ] && [ ! -w /var/lib/incus/unix.socket ]; then
     sudo -n /usr/bin/incus "$@"
@@ -639,6 +642,17 @@ if [ "$catalog_failed" -ne 0 ]; then
   exit 1
 fi
 android_phase_end 0
+if [ "$lane" = share ]; then
+  android_phase_begin images
+  sdk_api=36
+  yard emu cache prepare --api 36
+  android_phase_end 0
+  android_phase_begin share
+  timeout --foreground --kill-after=60 3600 bash "$root/config/profiles/android/tests/e2e/android-share.sh" \
+    "$root" "$state" "$project" "$instance"
+  android_phase_end 0
+  exit 0
+fi
 if [ "$lane" != viewer ] && [ "$lane" != viewer-native-debug ] && [ "$lane" != sdk-images ]; then
 android_phase_begin remote-owner-route
 printf 'android phase=remote-owner-route\n'
