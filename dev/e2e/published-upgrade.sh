@@ -560,7 +560,7 @@ operator_env env YARD_RELEASE_VERSION="$OLD_VERSION" "$INSTALLER" --version "$OL
   | awk '{print $1}')" = "$OLD_BUNDLE_SHA256" ] || die 'published runtime archive checksum changed'
 
 printf '%s\n' "$MARKER" > "$PROJECT_MUTATION_ARMED"
-operator_yard init --yes
+published_baseline_init "$STATE_ROOT/baseline-init.log"
 incus project set "$PROJECT" user.p0-power-systemd="$MARKER"
 operator_yard start --yes
 [ "$(operator_yard --version)" = "yard $OLD_VERSION" ] || die 'published runtime is not active'
