@@ -296,7 +296,7 @@ for scenario in ok failing timeout no-home; do
     grep -Fqx 'test-vms: withheld' "$log" &&
     grep -Fqx 'test-vms: allocation operation still in progress: id="op1" description="Stopping instance"' "$log" &&
     grep -Eq '^holder-failure-meminfo MemTotal_kib=[0-9]+ MemAvailable_kib=[0-9]+$' "$log" &&
-    tail -n 1 "$log" | grep -Eqx '([a-z0-9-]+: )?fresh lease failed after orphan cleanup' &&
+    [[ "$(tail -n 1 "$log")" =~ ^([a-z0-9-]+:\ )?fresh\ lease\ failed\ after\ orphan\ cleanup$ ]] &&
     ! grep -Eq '/fixture/private|fixture-secret|owner=' "$log" \
     || { cat "$log" >&2; fail "reuse $scenario diagnostics lost typed evidence or disclosed untrusted detail"; }
   case "$scenario" in
