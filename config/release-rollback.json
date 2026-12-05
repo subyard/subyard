@@ -76,7 +76,7 @@
       "throughVersion": "0.34.0",
       "reason": "Codex packages installed after retrying transient release download failures, including GitHub HTTP 403 throttling, survive rollback.",
       "recovery": "Run yard init in each affected yard to reconcile retained Codex packages before restarting Codex sessions. Preserve operator-owned content.",
-      "sourceDigest": "4217a44d6c609c7b4101c39e5690596ae83bebcd15258e9caaa395bfb5b1eaa7",
+      "sourceDigest": "83823414779629216c3d4f939886aeab82932fe459fffbbede319887329de6f6",
       "files": [
         "/opt/subyard/codex/releases"
       ]

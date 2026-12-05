@@ -173,7 +173,9 @@ case "$url" in
     if [ -n "${CODEX_TEST_ASSET_STATUS:-}" ]; then
       if [ -z "${CODEX_TEST_ASSET_ONCE:-}" ] || [ ! -e "$CODEX_TEST_ASSET_ONCE" ]; then
         [ -z "${CODEX_TEST_ASSET_ONCE:-}" ] || : > "$CODEX_TEST_ASSET_ONCE"
-        [ -z "$write_out" ] || printf '%s' "$CODEX_TEST_ASSET_STATUS"
+        [ "$write_out" = $'%{http_code}\n%{url_effective}' ] && [ -n "$headers" ]
+        printf 'HTTP/2 %s\r\nServer: GitHub.com\r\nX-GitHub-Request-Id: FIXTURE:ASSET\r\n' "$CODEX_TEST_ASSET_STATUS" > "$headers"
+        printf '%s\n%s?sig=fixture-token' "$CODEX_TEST_ASSET_STATUS" "$url"
         exit 22
       fi
     fi
@@ -539,7 +541,9 @@ for status in 403 404 500 618; do
   esac
   [ "$(fetch_count)" -eq "$((count + requests))" ] || fail "wrong asset retry count for HTTP $status"
   [ "$(cat "$CODEX_TEST_SLEEP_LOG")" = "$pauses" ] || fail "wrong asset backoff for HTTP $status"
-  grep -Fq 'release artifact download failed' "$tmp/asset.err" || fail "missing asset failure diagnostic"
+  grep -Fq "release artifact download failed (HTTP $status) from https://github.com/openai/codex/releases/download/rust-v0.149.0/$artifact [Server: GitHub.com; X-GitHub-Request-Id: FIXTURE:ASSET] after $((requests - 2)) attempt(s)" \
+    "$tmp/asset.err" || fail "missing asset failure diagnostic for HTTP $status"
+  if grep -Fq 'fixture-token' "$tmp/asset.err"; then fail 'asset failure leaked the signed query'; fi
 done
 
 # Retry-After seconds override a shorter backoff without consuming a futile pause.
@@ -610,6 +614,7 @@ for status in 503 plain-403; do
     fail "fresh install accepted metadata after its deadline: $status"
   fi
   [ "$(fetch_count)" -eq "$((count + 1))" ] || fail "metadata request started after the total deadline: $status"
+  grep -Fq 'after 1 attempt(s)' "$tmp/deadline.err" || fail "deadline diagnostic miscounted requests: $status"
   count="$(fetch_count)"
   : > "$CODEX_TEST_SLEEP_LOG"
   if run_hook amd64 "$tmp/deadline-fresh" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS="$status" \
@@ -633,6 +638,14 @@ grep -Fq 'Codex provision: release metadata download failed (HTTP 403) from http
 if grep -Eq 'fixture-token|fixture-secret|Location|fixture$' "$tmp/refusal.err"; then
   fail 'refusal diagnostics leaked a query, an unrelated header or a redirect hop'
 fi
+# Server-supplied rate-limit values reach the log printable and bounded.
+if run_hook amd64 "$tmp/refusal-sanitized" CODEX_TEST_METADATA_FAILURE=all CODEX_TEST_METADATA_STATUS=403 \
+  CODEX_TEST_RETRY_AFTER="$(printf 'soon\033[31m%0200d' 0)" CODEX_TEST_RATELIMIT_RESET="$(printf '7\033x')" \
+  >/dev/null 2>"$tmp/refusal.err"; then fail 'fresh install accepted rate-limited metadata'; fi
+if grep -q $'\033' "$tmp/refusal.err" || grep -Eq '0{121}' "$tmp/refusal.err"; then
+  fail 'rate-limit diagnostics printed raw or unbounded server values'
+fi
+grep -Fq "(reset at Unix time 7x) (retry after soon[31m" "$tmp/refusal.err" || fail 'missing sanitized rate-limit values'
 # An exhausted quota that resets within the budget waits for the reset instead of failing.
 once="$tmp/quota-reset-once"
 mkdir -p "$once"

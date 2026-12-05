@@ -784,10 +784,28 @@ release_http_retryable() {
   esac
 }
 
+# Server-supplied text reaches the log printable and bounded.
+printable() { local value="${1//[^[:print:]]/}"; printf '%s' "${value:0:120}"; }
+# describe_refusal RESPONSE URL names the refusing hop without its query (signed asset
+# redirects carry tokens there) and keeps the final response in $tmp/final-headers:
+# a redirect chain can carry unrelated quota headers. It sets refused_url and diagnostics.
+describe_refusal() {
+  refused_url="${1#*$'\n'}"
+  [ "$refused_url" != "$1" ] && [ -n "$refused_url" ] || refused_url="$2"
+  refused_url="$(printable "${refused_url%%[?#]*}")"
+  awk '/^HTTP\// {block=""} {block=block $0 ORS} END {printf "%s", block}' "$tmp/headers" > "$tmp/final-headers"
+  diagnostics="$(awk '{
+    line=$0; sub(/\r$/, "", line); name=tolower(line); sub(/:.*/, "", name)
+    if (name ~ /^(x-ratelimit-[a-z-]+|retry-after|server|x-github-request-id)$/) {
+      gsub(/[^[:print:]]/, "", line); out=out (out == "" ? "" : "; ") substr(line, 1, 120)
+    }
+  } END {printf "%s", out}' "$tmp/final-headers")"
+}
+
 # Public release URLs avoid GitHub's shared anonymous REST quota. Keep the retry
 # budget local: provision hooks are delivered on stdin, without repo helpers.
 download_metadata() {
-  local attempt result response status reset retry_after reason refused_url diagnostics now
+  local attempt result response status reset retry_after reason refused_url diagnostics now requests=0
   local started=$SECONDS remaining request_timeout delay=2 pause retry_after_seconds
   # Mirror the shared download helper's deadline and doubling backoff. Six attempts
   # survive a short outage; all transfers and pauses share a two-minute budget.
@@ -797,6 +815,7 @@ download_metadata() {
     request_timeout=20
     [ "$request_timeout" -le "$remaining" ] || request_timeout=$remaining
     : > "$tmp/headers"
+    requests=$((requests + 1))
     if response="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --retry 0 --connect-timeout 20 --max-time "$request_timeout" --dump-header "$tmp/headers" \
       --write-out $'%{http_code}\n%{url_effective}' --output "$1" "${@:2}")"; then
@@ -808,23 +827,12 @@ download_metadata() {
     # Only curl's HTTP refusal exit identifies a failing HTTP response. A transport
     # failure can leave http_code pointing to a successful redirect or partial 200.
     [ "$result" != 22 ] || status="${response%%$'\n'*}"
-    # Name the refusing hop without its query: signed asset redirects carry tokens there.
-    refused_url="${response#*$'\n'}"
-    [ "$refused_url" != "$response" ] && [ -n "$refused_url" ] || refused_url="${!#}"
-    refused_url="${refused_url%%[?#]*}"
-    # A redirect chain can carry unrelated quota headers; classify the final response.
-    awk '/^HTTP\// {block=""} {block=block $0 ORS} END {printf "%s", block}' "$tmp/headers" > "$tmp/final-headers"
-    diagnostics="$(awk '{
-      line=$0; sub(/\r$/, "", line); name=tolower(line); sub(/:.*/, "", name)
-      if (name ~ /^(x-ratelimit-[a-z-]+|retry-after|server|x-github-request-id)$/) {
-        gsub(/[^[:print:]]/, "", line); out=out (out == "" ? "" : "; ") substr(line, 1, 120)
-      }
-    } END {printf "%s", out}' "$tmp/final-headers")"
+    describe_refusal "$response" "${!#}"
     reason="release metadata download failed${status:+ (HTTP $status)}"
     if [ "$status" = 429 ] || { [ "$status" = 403 ] && \
       grep -Eiq $'^x-ratelimit-remaining: *0\r?$|^retry-after:' "$tmp/final-headers"; }; then
-      reset="$(awk 'tolower($1) == "x-ratelimit-reset:" {gsub(/\r/, "", $2); print $2}' "$tmp/final-headers")"
-      retry_after="$(awk 'tolower($1) == "retry-after:" {sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); print}' "$tmp/final-headers")"
+      reset="$(printable "$(awk 'tolower($1) == "x-ratelimit-reset:" {gsub(/\r/, "", $2); print $2}' "$tmp/final-headers")")"
+      retry_after="$(printable "$(awk 'tolower($1) == "retry-after:" {sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); print}' "$tmp/final-headers")")"
       if [[ "$retry_after" =~ ^[0-9]+$ ]]; then
         retry_after_seconds="$(awk -v seconds="$retry_after" 'BEGIN { print (seconds + 0 < 120 ? seconds + 0 : 120) }')"
         retry_after="$retry_after seconds"
@@ -853,7 +861,7 @@ download_metadata() {
     sleep "$pause"
     delay=$((delay * 2))
   done
-  reason+=" after $attempt attempt(s)"
+  reason+=" after $requests attempt(s)"
   if is_release_target "$current_target" && is_working_binary "$INSTALL_ROOT/$current_target"; then
     install_check
     release_standalone_shadow
@@ -894,23 +902,25 @@ EXPECTED_SHA256="$(jq -Rers --arg artifact "$artifact" '
 
 # Keep this function local: provision hooks are delivered on stdin, without repo helpers.
 download_artifact() {
-  local attempt status result
+  local attempt response status result refused_url diagnostics
   for attempt in 1 2 3 4; do
+    : > "$tmp/headers"
     # Allow slow links indefinitely; below 1 KiB/s for two minutes indicates a stall.
-    if status="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-      --connect-timeout 20 --speed-limit 1024 --speed-time 120 --continue-at - \
-      --write-out '%{http_code}' --output "$2" "$1")"; then
+    if response="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --connect-timeout 20 --speed-limit 1024 --speed-time 120 --continue-at - --dump-header "$tmp/headers" \
+      --write-out $'%{http_code}\n%{url_effective}' --output "$2" "$1")"; then
       return 0
     else result=$?; fi
-    if [ "$result" = 22 ]; then
-      release_http_retryable "$status" || return 1
-    fi
+    status=''
+    [ "$result" != 22 ] || status="${response%%$'\n'*}"
+    if [ "$result" = 22 ] && ! release_http_retryable "$status"; then break; fi
     [ "$attempt" = 4 ] || sleep 2
   done
-  return 1
+  describe_refusal "$response" "$1"
+  die "release artifact download failed${status:+ (HTTP $status)} from $refused_url${diagnostics:+ [$diagnostics]} after $attempt attempt(s)"
 }
 archive="$tmp/$artifact"
-download_artifact "$url" "$archive" || die "release artifact download failed"
+download_artifact "$url" "$archive"
 
 # Fail closed on a corrupt partial; cleanup discards it before the next invocation.
 actual_sha256="$(sha256sum "$archive" | cut -d' ' -f1)"
