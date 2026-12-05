@@ -148,7 +148,9 @@ a later release may add new names, but does not change these.
   classic, and a successor of PQ parents is refused rather than downgraded, as is trust of a host
   without a PQ recipient while a shared head is PQ. Record envelopes are unchanged.
 - **Retired actors.** `retired/<actor>.json`, mode `0600`, unsigned and local:
-  `{"schemaVersion":1,"actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …","revisions":{"<revisionId>":"<sha256 of the record file>"}}`.
+  `{"schemaVersion":1,"actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …","revisions":{"<revisionId>":"<digest>"}}`,
+  where each digest is the lowercase hex SHA-256 of the exact `records/<credentialId>/<revisionId>.json`
+  bytes (without `.sig`). The file is at most 16 MiB (about 130,000 revisions).
   It is consulted after this host and enrolled peers, only to verify history: a retired actor's
   signature is accepted only for a listed revision whose record bytes match the listed digest, and
   it is never a recipient of new revisions. This release reads the file; no command writes it yet.

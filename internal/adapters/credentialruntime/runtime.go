@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -80,6 +81,9 @@ type Runtime struct {
 	sshKeygen  string
 	git        string
 	sshTimeout int
+
+	retiredMutex sync.Mutex
+	retiredCache map[string]retiredCacheEntry
 }
 
 type Identity struct {
@@ -547,6 +551,10 @@ func validateIdentity(identity Identity) error {
 }
 
 func readProtectedJSON(path string, target any) error {
+	return readProtectedJSONLimit(path, target, maximumOutput)
+}
+
+func readProtectedJSONLimit(path string, target any, limit int64) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -554,7 +562,7 @@ func readProtectedJSON(path string, target any) error {
 	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o077 != 0 {
 		return errors.New("protected JSON is not a private regular file")
 	}
-	if info.Size() > maximumOutput {
+	if info.Size() > limit {
 		return errors.New("protected JSON exceeds size limit")
 	}
 	file, err := os.Open(path)
@@ -562,7 +570,7 @@ func readProtectedJSON(path string, target any) error {
 		return err
 	}
 	defer file.Close()
-	decoder := json.NewDecoder(io.LimitReader(file, maximumOutput+1))
+	decoder := json.NewDecoder(io.LimitReader(file, limit+1))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		return err

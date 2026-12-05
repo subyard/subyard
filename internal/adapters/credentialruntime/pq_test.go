@@ -561,3 +561,36 @@ cat >> "`+log+`"
 		t.Fatal("an unreachable receiver was treated as an older one")
 	}
 }
+
+func TestRetiredActorFileNearItsSizeLimit(t *testing.T) {
+	runtime, _ := pqLedgerFixture(t)
+	retired := pqPeer(t, runtime, "host-retired", false)
+	path := filepath.Join(runtime.config.Root, "retired", retired.identity.ActorID+".json")
+	write := func(size int) {
+		t.Helper()
+		revisions := map[string]string{}
+		digest := strings.Repeat("a", 64)
+		document := retiredActor{SchemaVersion: 1, ActorID: retired.identity.ActorID,
+			AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic, Revisions: revisions}
+		base, _ := json.Marshal(document)
+		entry := len(fmt.Sprintf(`"%s-%012d-00000000":"%s",`, retired.identity.ActorID, 0, digest))
+		for index := 0; len(base)+len(revisions)*entry < size-entry; index++ {
+			revisions[fmt.Sprintf("%s-%012d-00000000", retired.identity.ActorID, index)] = digest
+		}
+		payload, _ := json.Marshal(document)
+		payload = append(payload, bytes.Repeat([]byte(" "), size-len(payload))...)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		writeCredentialFile(t, path, string(payload), 0o600)
+	}
+	write(retiredFileLimit)
+	keys, found, err := runtime.resolveActor(retired.identity.ActorID, true)
+	if err != nil || !found || len(keys.revisions) < 100000 {
+		t.Fatalf("retired file at the limit = %d revisions, %v %v", len(keys.revisions), found, err)
+	}
+	write(retiredFileLimit + 1)
+	if _, _, err := runtime.resolveActor(retired.identity.ActorID, true); err == nil {
+		t.Fatal("retired file over the limit accepted")
+	}
+}

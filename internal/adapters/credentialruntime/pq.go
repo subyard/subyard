@@ -37,6 +37,14 @@ type actorKeys struct {
 
 // retiredActor lists the exact revisions a retired actor signed before
 // retirement; its signature verifies those records and nothing else.
+// retiredFileLimit bounds retired/<actor>.json: about 130,000 listed revisions.
+const retiredFileLimit = 16 << 20
+
+type retiredCacheEntry struct {
+	info fs.FileInfo
+	keys actorKeys
+}
+
 type retiredActor struct {
 	SchemaVersion int               `json:"schemaVersion"`
 	ActorID       string            `json:"actorId"`
@@ -74,11 +82,28 @@ func (runtime *Runtime) resolveActor(actor string, history bool) (actorKeys, boo
 	if !history || !domain.SafeID(actor) {
 		return actorKeys{}, false, nil
 	}
+	return runtime.retiredKeys(actor)
+}
+
+// retiredKeys reads retired/<actor>.json once per file version: a history
+// verification pass resolves it for every record the actor signed.
+func (runtime *Runtime) retiredKeys(actor string) (actorKeys, bool, error) {
+	path := filepath.Join(runtime.config.Root, "retired", actor+".json")
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return actorKeys{}, false, nil
+	}
+	if err != nil {
+		return actorKeys{}, false, fmt.Errorf("read retired actor %q: %w", actor, err)
+	}
+	runtime.retiredMutex.Lock()
+	defer runtime.retiredMutex.Unlock()
+	if cached, found := runtime.retiredCache[actor]; found && os.SameFile(cached.info, info) &&
+		cached.info.ModTime().Equal(info.ModTime()) && cached.info.Size() == info.Size() {
+		return cached.keys, true, nil
+	}
 	var retired retiredActor
-	if err := readProtectedJSON(filepath.Join(runtime.config.Root, "retired", actor+".json"), &retired); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return actorKeys{}, false, nil
-		}
+	if err := readProtectedJSONLimit(path, &retired, retiredFileLimit); err != nil {
 		return actorKeys{}, false, fmt.Errorf("read retired actor %q: %w", actor, err)
 	}
 	if retired.SchemaVersion != 1 || retired.ActorID != actor ||
@@ -91,7 +116,12 @@ func (runtime *Runtime) resolveActor(actor string, history bool) (actorKeys, boo
 			return actorKeys{}, false, fmt.Errorf("retired actor %q lists an invalid revision", actor)
 		}
 	}
-	return actorKeys{retired.AgeRecipient, retired.SigningPublic, false, retired.Revisions}, true, nil
+	keys := actorKeys{retired.AgeRecipient, retired.SigningPublic, false, retired.Revisions}
+	if runtime.retiredCache == nil {
+		runtime.retiredCache = map[string]retiredCacheEntry{}
+	}
+	runtime.retiredCache[actor] = retiredCacheEntry{info: info, keys: keys}
+	return keys, true, nil
 }
 
 func (runtime *Runtime) pqStatementPath(actor string) string {
