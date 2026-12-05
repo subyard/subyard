@@ -168,14 +168,6 @@ func rollbackIncompatible(response releasetransition.ProcessResponse) bool {
 // undeclared v0.30 reader still refuses rollback when dependencies are retired.
 
 func TestRollbackEntryPointUsesSealedTargetReader(t *testing.T) {
-	repositoryRoot, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	shipped, err := os.ReadFile(filepath.Join(repositoryRoot, "config", "release-transition.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	candidate, err := os.ReadFile(filepath.Join("..", "releasetransition", "testdata", "retiring-candidate-registry.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -189,9 +181,9 @@ func TestRollbackEntryPointUsesSealedTargetReader(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := newEquivalentRollbackFixture(t, test.registry, v030CanonicalDigest(t))
-			if string(shipped) != string(fixture.v030) {
-				t.Fatal("this engine no longer stands in for the v0.30.0 registry")
-			}
+			// This engine stands in for the v0.30.0 release with that release's registry.
+			repositoryRoot := testkit.TempDir(t)
+			writeReleaseTransitionTestFile(t, filepath.Join(repositoryRoot, "config", "release-transition.json"), fixture.v030, 0o600)
 			for _, mode := range []releasetransition.ProcessMode{releasetransition.ProcessInspect, releasetransition.ProcessConverge} {
 				request := fixture.request
 				request.Mode = mode

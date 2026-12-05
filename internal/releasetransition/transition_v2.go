@@ -604,7 +604,7 @@ func (transition *V2Transition) preflightConverge(
 		current.RegistryDigest == transition.registryDigest && current.CatalogDigest == transition.catalog.Digest() &&
 		current.SourceIngress == nil && transition.options.SourceIngress == nil &&
 		transition.options.Replacement == nil && transition.options.MigrationOwnerReplacement == nil {
-		state, err := transition.store.ReadMigrationLedger(transition.registry, transition.registryDigest)
+		state, err := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 		if err != nil {
 			return "", nil, err
 		}
@@ -1206,7 +1206,7 @@ func (transition *V2Transition) checkpointConversionPending(ctx context.Context,
 	if !transition.options.MigrationCheckpoint {
 		return false, nil
 	}
-	state, err := transition.store.ReadMigrationLedger(transition.registry, transition.registryDigest)
+	state, err := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 	if err != nil {
 		return false, err
 	}
@@ -1247,7 +1247,7 @@ func (transition *V2Transition) publishCheckpointAfterReady(ctx context.Context,
 	if err := transition.inject("before-checkpoint-publication"); err != nil {
 		return false, err
 	}
-	state, err := transition.store.ReadMigrationLedger(transition.registry, transition.registryDigest)
+	state, err := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 	if err != nil {
 		return false, err
 	}
@@ -1492,7 +1492,10 @@ func (transition *V2Transition) observe(ctx context.Context, goal Goal) (v2Obser
 		return v2Observation{}, err
 	}
 	checkpointAuthority := checkpointSnapshot.Exists
-	if transition.options.MigrationCheckpoint || checkpointAuthority {
+	// Absent history with a retired floor is admitted only below, for the
+	// initial self-activation of a fresh installation.
+	ledgerAbsent := !ledgerSnapshot.Exists && !checkpointSnapshot.Exists && len(transition.registry.RetiredPrefixes) != 0
+	if (transition.options.MigrationCheckpoint || checkpointAuthority) && !ledgerAbsent {
 		migrationLedgerSnapshot, err = ParseMigrationLedger(
 			ledgerSnapshot, checkpointSnapshot, transition.registry, transition.registryDigest,
 		)
@@ -1518,7 +1521,7 @@ func (transition *V2Transition) observe(ctx context.Context, goal Goal) (v2Obser
 			if transition.options.Direction != DirectionActivatePrevious ||
 				transition.options.RollbackTarget == nil ||
 				transition.options.RollbackTarget.RegistryDigest == "" {
-				return v2Observation{}, err
+				return v2Observation{}, retiredLedgerFloorError(ledgerSnapshot.Payload, transition.registry, err)
 			}
 			rollbackBlocker = rollbackIncompatibleBlocker()
 		}
@@ -1552,6 +1555,9 @@ func (transition *V2Transition) observe(ctx context.Context, goal Goal) (v2Obser
 	}
 	if rollbackBlocker == nil {
 		rollbackBlocker = transition.rollbackCompatibilityBlocker(journal == nil || journal.Goal != goal)
+	}
+	if ledgerAbsent && rollbackBlocker == nil && !transition.initialLedgerAdmitted(observation) {
+		return v2Observation{}, ErrMigrationLedgerAbsent
 	}
 	if rollbackBlocker != nil {
 		observation.blockers = []Blocker{*rollbackBlocker}
@@ -2755,7 +2761,7 @@ func (transition *V2Transition) convergeStep(
 					return Outcome{}, checkpointErr
 				}
 				if transition.options.MigrationCheckpoint || checkpointSnapshot.Exists {
-					actual, readErr := transition.store.ReadMigrationLedger(transition.registry, transition.registryDigest)
+					actual, readErr := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 					if readErr != nil {
 						return Outcome{}, readErr
 					}
@@ -4238,7 +4244,7 @@ func (transition *V2Transition) readLedgerSemanticSnapshot() (ProtectedSnapshot,
 		}
 		return snapshot, ledger, nil
 	}
-	actual, err := transition.store.ReadMigrationLedger(transition.registry, transition.registryDigest)
+	actual, err := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 	if err != nil {
 		return ProtectedSnapshot{}, LedgerV2{}, err
 	}

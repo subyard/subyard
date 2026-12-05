@@ -668,7 +668,7 @@ func seedCurrentReleaseLedger(t *testing.T, root, configHome string) {
 	if err := os.MkdirAll(configHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	payload, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "release-transition.json"))
+	payload, err := os.ReadFile(frozenRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -849,7 +849,7 @@ func TestReleaseTransitionIngressSkipsUnboundLegacyLeaf(t *testing.T) {
 
 func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 	repositoryRoot := testkit.TempDir(t)
-	registry, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	registry, err := os.ReadFile(frozenRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1054,7 +1054,7 @@ func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 
 func TestCandidateProcessBlocksLegacyRollbackBelowCompiledHorizon(t *testing.T) {
 	repositoryRoot := testkit.TempDir(t)
-	registryPayload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	registryPayload, err := os.ReadFile(frozenRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1275,7 +1275,7 @@ func (reconciler *processDriftReconciler) Reconcile(
 
 func TestCandidateProcessRepairsCompletedJournalActivationDrift(t *testing.T) {
 	repositoryRoot := testkit.TempDir(t)
-	registry, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	registry, err := os.ReadFile(frozenRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2065,7 +2065,7 @@ func TestCompletedMaterializedConfigReadinessDoesNotDependOnSelectedYard(t *test
 	writeCLIFile(t, filepath.Join(root, "config", "projects-changed.sh"), "#!/bin/sh\nexit 0\n", 0755)
 	// This fixture authors its selection in subyard.env below.
 	writeCLIFile(t, filepath.Join(root, "config", "agents.env"), "", 0600)
-	registry, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	registry, err := os.ReadFile(frozenRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}

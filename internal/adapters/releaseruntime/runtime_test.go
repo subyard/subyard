@@ -489,7 +489,7 @@ esac
 	registryPath := filepath.Join(
 		fixture.runtimeRoot, "releases", ownerRelease, "config", "release-transition.json",
 	)
-	registry, err := os.ReadFile(filepath.Join("..", "..", "..", "config", "release-transition.json"))
+	registry, err := os.ReadFile(filepath.Join("..", "..", "releasetransition", "testdata", "v0.30.0-release-transition.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +637,7 @@ func TestFrozenRollbackRequiresMatchingCheckpointProjection(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			fixture := newProtectedRuntimeTransitionFixture(t, releasetransition.JournalComplete)
 			root := filepath.Dir(filepath.Dir(fixture.engine))
-			payload, err := os.ReadFile(filepath.Join("..", "..", "..", "config", "release-transition.json"))
+			payload, err := os.ReadFile(filepath.Join("..", "..", "releasetransition", "testdata", "v0.30.0-release-transition.json"))
 			if err != nil {
 				t.Fatal(err)
 			}

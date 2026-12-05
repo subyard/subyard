@@ -200,7 +200,7 @@ func TestReleaseTransitionIngressBindsServiceRecreation(t *testing.T) {
 	home := environmentValue(fixture.options.Environment, "SUBYARD_CONFIG_HOME")
 	// The ingress verifies the active release's sealed files before composing.
 	runtimeRoot := testkit.TempDir(t)
-	registry, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "release-transition.json"))
+	registry, err := os.ReadFile(frozenRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func brokerUpdate(t *testing.T, program *CLI, broker *activationStageReconciler,
 	t.Helper()
 	root := program.options.RepositoryRoot
 	home := environmentValue(program.options.Environment, "SUBYARD_CONFIG_HOME")
-	payload, err := os.ReadFile(filepath.Join(repositoryRoot(t), "config", "release-transition.json"))
+	payload, err := os.ReadFile(frozenRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}

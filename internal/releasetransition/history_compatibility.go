@@ -2,6 +2,7 @@ package releasetransition
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -246,6 +247,9 @@ func (verdict HistoryCompatibilityVerdict) sealed() HistoryCompatibilityVerdict 
 
 func verifyHistoryEvidence(history HistoryEvidence) *HistoryRefusal {
 	state, err := ParseMigrationLedger(history.Ledger, history.Checkpoint, history.Registry, history.RegistryDigest)
+	if errors.Is(err, ErrMigrationLedgerAbsent) {
+		return &HistoryRefusal{HistoryMissing, "the authoritative active migration history is missing", nil}
+	}
 	if err != nil {
 		return &HistoryRefusal{HistoryUnverifiable, "the selected release cannot verify the authoritative active migration history", err}
 	}

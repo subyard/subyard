@@ -211,11 +211,7 @@ func TestSSHPinSourceStabilityRequiresCompiledTypedWork(t *testing.T) {
 	for _, scenario := range []string{"pin", "non-pin", "invalid-file", "unknown-migration", "wrong-epoch", "unsupported-catalog", "resource-spelling", "fresh-without-file", "mixed-settings", "mixed-owner", "mixed-ingress", "source-ingress"} {
 		t.Run(scenario, func(t *testing.T) {
 			transition := sourceScopeTransitionFixture(t, &sourceScopeReconciler{})
-			root, err := filepath.Abs(filepath.Join("..", ".."))
-			if err != nil {
-				t.Fatal(err)
-			}
-			payload, err := os.ReadFile(filepath.Join(root, "config/release-transition.json"))
+			payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 			if err != nil {
 				t.Fatal(err)
 			}

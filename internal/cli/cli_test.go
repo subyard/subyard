@@ -508,6 +508,14 @@ func repositoryRoot(t *testing.T) string {
 	return filepath.Clean(filepath.Join(filepath.Dir(source), "..", ".."))
 }
 
+// frozenRegistryPath is the published v0.30.0 migration registry. Fixtures that
+// exercise the 0.28-era migrations or absent-as-floor history use it in place of
+// the shipped registry, which retires those migrations.
+func frozenRegistryPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(repositoryRoot(t), "internal", "releasetransition", "testdata", "v0.30.0-release-transition.json")
+}
+
 func writeCLIFile(t *testing.T, path, contents string, mode os.FileMode) {
 	t.Helper()
 	testkit.WriteFile(t, path, []byte(contents), mode)
