@@ -172,6 +172,13 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
     include += [{"id": "p0:" + lane, **P0_PLACEMENT[lane],
                  "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
                 for lane in ("init-settings", "dependencies")]
+    # Probe (not for merge): stable-ID writers against a build of the previous release, and the
+    # same run against that release without its yard-ID reader fixes as a negative control.
+    include += [{"id": check_id, "manual": True, "tier": "vm", "needs": ["reboot"],
+                 "command": ["timeout", "--signal=TERM", "--kill-after=600s", "150m",
+                             "bash", "dev/e2e/probe-id-writers.sh", "--base", base, *SLOT]}
+                for check_id, base in (("probe:r2/r3-writers", "710fd5d637c8d242490daeeb53cb688b2dfaec75"),
+                                       ("probe:r2/r3-writers/negative", "92dbfbe4440590c3e2fb1f01de0ffa5afd77a893"))]
     include.extend(check.copy() for check in PERIODIC_ONLY)
     missing = sorted(SPLIT - set(declared))
     if missing:
