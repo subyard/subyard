@@ -42,6 +42,32 @@ REPLACED = 'replaced'
 # without Authorization, which the receiver rejects.
 CODEX_LINK = Path('/opt/subyard/codex/codex')
 CODEX_HELPER_VERSION = (0, 170, 0)
+# systemd's process for a unit before it execs ExecStart: its executor, or a fork of PID 1 before v255.
+STARTING_EXECUTABLES = ('systemd-executor', 'systemd')
+# Fixed source-owned diagnostic names and installed values that cross the owner transport.
+DIAGNOSTIC_PARAMETER = re.compile('telemetry\\.[A-Za-z0-9_.-]{1,96}')
+DIAGNOSTIC_INSTALLED = re.compile('[a-z][a-z -]{0,39}')
+
+
+class Unconverged(ValueError):
+    """Verification after apply found settings that are neither current nor absent."""
+
+    def __init__(self, diagnostics):
+        super().__init__('telemetry did not converge')
+        self.diagnostics = diagnostics
+
+    def public(self):
+        """Closed parameter names with their installed state, never paths or values."""
+        names = []
+        for item in self.diagnostics[:32] if isinstance(self.diagnostics, list) else []:
+            parameter = item.get('parameter', '') if isinstance(item, dict) else ''
+            installed = item.get('installed', '') if isinstance(item, dict) else ''
+            if not isinstance(parameter, str) or not DIAGNOSTIC_PARAMETER.fullmatch(parameter):
+                parameter = 'telemetry.runtime'
+            if not isinstance(installed, str) or not DIAGNOSTIC_INSTALLED.fullmatch(installed):
+                installed = 'unknown'
+            names.append([parameter, installed])
+        return names or [['telemetry.runtime', 'unknown']]
 
 
 def headers_helper(auth):
@@ -454,6 +480,11 @@ class Runtime:
                 and fields.get('NoNewPrivileges') in (('yes', 'no') if fields.get('DropInPaths', '').split() else ('yes',)))
 
     def running_no_new_privs(self, fields):
+        """Whether the kernel shows the active main process as the developer with no_new_privs.
+
+        A main process that already exited runs nothing: the systemd and /proc
+        reads are separate, and a drain manager may exit between them.
+        """
         if fields.get('ActiveState') != 'active':
             return True
         try:
@@ -462,8 +493,39 @@ class Runtime:
                 return False
             status = dict(line.split(':', 1) for line in (Path('/proc')/str(pid)/'status').read_text().splitlines() if ':' in line)
             return status.get('NoNewPrivs', '').strip() == '1' and all(int(uid) == self.uid for uid in status.get('Uid', '').split()) and bool(status.get('Uid'))
+        except (FileNotFoundError, ProcessLookupError):
+            return True
         except (OSError, ValueError):
             return False
+
+    def unprivileged(self, unit, fields, rollback=False):
+        """Whether an active unit's main process runs, or is being started, unprivileged.
+
+        systemctl start returns once a simple unit forked, before systemd's executor
+        applied User= (and no_new_privs with NoNewPrivileges=yes) and exec'd setpriv;
+        under the LXC NoNewPrivileges=no drop-in, setpriv itself sets no_new_privs just
+        before its exec. A main process still in that start path of the unit loaded
+        exactly as ours gets the developer account and no_new_privs from those loaded
+        properties before its target runs. Any other process, including one that
+        predates the loaded definition, is judged by the kernel.
+        """
+        if self.running_no_new_privs(fields):
+            return True
+        starts = self.rollback_starts if rollback else self.starts
+        if fields.get('NeedDaemonReload') != 'no' or not self.loaded_as(unit, fields, starts[unit]):
+            return False
+        try:
+            executable = os.readlink(f'/proc/{int(fields.get("MainPID", "0"))}/exe')
+        except (OSError, ValueError):
+            return False
+        # An upgraded systemd leaves its running executable unlinked until re-exec.
+        executable = executable.removesuffix(' (deleted)')
+        return Path(executable).name in STARTING_EXECUTABLES or executable == starts[unit].split()[0]
+
+    def unit_states(self, rollback=False):
+        """Loaded unit fields and whether each active main process is unprivileged."""
+        states = {unit: self.manager(unit) for unit in (COLLECTOR, MANAGER)}
+        return states, {unit: self.unprivileged(unit, fields, rollback) for unit, fields in states.items()}
 
     def startup(self):
         if not self.selected or not self.owned():
@@ -531,11 +593,11 @@ class Runtime:
         policy_status = self.policy_status() if self.selected else 'present'
         policy_current = policy_status == 'present'
         ready = ready and not cutover_pending and not (self.data/'auth.token').exists() and inventory_current and all(files[str(path)][1] in (None, mode) for path, mode in self.retained.items())
-        states = {unit: self.manager(unit) for unit in (COLLECTOR, MANAGER)}
+        states, privileges = self.unit_states()
         active = states[COLLECTOR].get('ActiveState') == 'active'
         enabled = states[COLLECTOR].get('UnitFileState') == 'enabled'
         converged = ready and active == self.selected and enabled == self.selected
-        converged = converged and all(self.running_no_new_privs(state) for state in states.values())
+        converged = converged and all(privileges.values())
         if self.selected:
             converged = converged and states[MANAGER].get('ActiveState') == 'active' and states[MANAGER].get('UnitFileState') == 'enabled'
         try:
@@ -580,6 +642,8 @@ class Runtime:
             if self.selected and 'codex' in self.agents and not codex_helper_supported():
                 diagnostics.append({'parameter': 'telemetry.codex-headers-helper', 'installed': 'missing', 'desired': 'present'})
             for unit in (COLLECTOR, MANAGER):
+                if not privileges[unit]:
+                    diagnostics.append({'parameter': 'telemetry.' + unit + '.NoNewPrivs', 'installed': 'unverified', 'desired': 'developer'})
                 expected = self.selected if unit == COLLECTOR else True if self.selected else None
                 if expected is None:
                     continue
@@ -935,7 +999,7 @@ class Runtime:
         self.publish_asset(self.helper, saved)
         self.reconcile_native(check=False, token=token)
         stop = [unit for unit, fields in before_states.items() if fields.get('LoadState') == 'loaded'
-                and (retiring or changed or not self.running_no_new_privs(fields)
+                and (retiring or changed or not self.unprivileged(unit, fields)
                      or (unit == MANAGER and not support.current)
                      or (unit == COLLECTOR and (old_auth.exists() or (self.selected and not prepared))))]
         if retiring:
@@ -1035,14 +1099,15 @@ class Runtime:
         facts['inventory'] = saved == on_disk
         if saved != on_disk:
             pending.append({'parameter': 'telemetry.rollback.inventory', 'installed': 'changed', 'desired': 'current'})
+        states, privileges = self.unit_states(rollback=True)
         for unit in (COLLECTOR, MANAGER):
-            fields = self.manager(unit)
+            fields = states[unit]
             loaded = (fields.get('LoadState') == 'loaded' and fields.get('NeedDaemonReload') == 'no'
                       and self.loaded_as(unit, fields, self.rollback_starts[unit]))
             facts[unit] = dict(loaded=loaded, **{key: fields.get(key, '') for key in ('LoadState', 'UnitFileState')})
             if not loaded:
                 pending.append({'parameter': 'telemetry.rollback.loaded.'+unit, 'installed': 'changed', 'desired': 'current'})
-            if not self.running_no_new_privs(fields) or unit == COLLECTOR and (
+            if not privileges[unit] or unit == COLLECTOR and (
                     fields.get('ActiveState') == 'active' or fields.get('UnitFileState') == 'enabled'):
                 raise unconverged
         tokens = {}
@@ -1171,7 +1236,7 @@ def main():
             runtime.rollback_apply()
             observation = runtime.rollback_observe()
             if observation['state'] != 'current':
-                raise ValueError('telemetry did not converge')
+                raise Unconverged(observation.get('diagnostics', []))
         print(json.dumps(observation))
         return
     observation = runtime.observe()
@@ -1191,7 +1256,7 @@ def main():
     runtime.apply()
     verified = runtime.observe()
     if verified['state'] not in ('current', 'absent'):
-        raise ValueError('telemetry did not converge')
+        raise Unconverged(verified.get('diagnostics', []))
     if mode == 'refresh':
         print(json.dumps(verified))
 
@@ -1204,7 +1269,7 @@ def failure_diagnostic(error):
         if filename in ('guest.py', 'native.py'):
             location = filename+':'+str(trace.tb_lineno)
         trace = trace.tb_next
-    kind = 'ValueError' if isinstance(error, (native.Refusal, safefs.Unsafe)) else type(error).__name__
+    kind = 'ValueError' if isinstance(error, (native.Refusal, safefs.Unsafe, Unconverged)) else type(error).__name__
     return 'telemetry: local reconciliation failed ('+kind+' at '+location+')'
 
 
@@ -1214,6 +1279,8 @@ if __name__ == '__main__':
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         if isinstance(error, native.Refusal):
             print('telemetry-native-refusal-v2 '+json.dumps(error.reasons), file=sys.stderr)
+        if isinstance(error, Unconverged):
+            print('telemetry-unconverged-v1 '+json.dumps(error.public()), file=sys.stderr)
         if sys.argv[1:2] in (['identity-observe'], ['identity-apply']):
             import authority
             print(authority.refusal('Telemetry', error), file=sys.stderr)

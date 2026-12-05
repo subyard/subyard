@@ -19,6 +19,27 @@ GUEST_SCRIPT = 'stage="$(mktemp -d /tmp/subyard-telemetry.XXXXXX)"; trap \'rm -r
 SAFE_GUEST_FAILURE = re.compile(r'telemetry: local reconciliation failed \((?P<kind>OSError|PermissionError|FileNotFoundError|FileExistsError|NotADirectoryError|IsADirectoryError|BlockingIOError|TimeoutError|ValueError|KeyError|TimeoutExpired|CalledProcessError|SubprocessError|UnicodeDecodeError|JSONDecodeError) at (?P<location>(?:guest|native)\.py:[1-9][0-9]{0,4})\)\Z')
 
 
+UNCONVERGED_PARAMETER = re.compile(r'telemetry\.[A-Za-z0-9_.-]{1,96}')
+UNCONVERGED_INSTALLED = re.compile(r'[a-z][a-z -]{0,39}')
+
+
+def unconverged_settings(payload):
+    """Closed `parameter (installed)` names from the guest, or none for anything else."""
+    try:
+        items = json.loads(payload)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(items, list) or not 0 < len(items) <= 32:
+        return []
+    settings = []
+    for item in items:
+        if (not isinstance(item, list) or len(item) != 2 or not all(isinstance(value, str) for value in item)
+                or not UNCONVERGED_PARAMETER.fullmatch(item[0]) or not UNCONVERGED_INSTALLED.fullmatch(item[1])):
+            return []
+        settings.append(item[0]+' ('+item[1]+')')
+    return settings
+
+
 def run(arguments, **kwargs):
     result = subprocess.run(arguments, stdin=subprocess.DEVNULL if 'input' not in kwargs else None,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90, **kwargs)
@@ -31,6 +52,11 @@ def run(arguments, **kwargs):
                 except (ValueError, TypeError, RecursionError):
                     continue
                 raise Refusal(messages, rollback_retry(reasons))
+            if line.startswith('telemetry-unconverged-v1 '):
+                settings = unconverged_settings(line.removeprefix('telemetry-unconverged-v1 '))
+                if settings:
+                    print('telemetry: unconverged settings: '+', '.join(settings), file=sys.stderr)
+                continue
             match = SAFE_GUEST_FAILURE.fullmatch(line)
             if match:
                 print(f'telemetry: local reconciliation failed ({match["kind"]} at {match["location"]})', file=sys.stderr)

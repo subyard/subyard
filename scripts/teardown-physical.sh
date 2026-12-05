@@ -108,7 +108,7 @@ fi
 if [ "$have_incus" = 1 ] && power_guest_never_provisioned "$INCUS_PROJECT" "$YARD_INSTANCE_NAME"; then
   export SUBYARD_GUEST_NEVER_PROVISIONED=1
 fi
-bash "$SCRIPT_DIR/profile-services.sh" --remove
+teardown_remove_profiles
 
 echo "Instance:"
 if [ "$have_incus" = 1 ] && incus project show "$INCUS_PROJECT" >/dev/null 2>&1; then

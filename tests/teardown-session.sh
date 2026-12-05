@@ -40,6 +40,18 @@ cat > "$TMP/scripts/profile-services.sh" <<'SH'
 [ "${MOCK_OWNER_GUEST_ONLY:-0}" = 1 ] && [ "${SUBYARD_GUEST_NEVER_PROVISIONED:-0}" = 1 ] && exit 0
 printf 'profile %s\n' "$1" >> "$MOCK_LOG"
 [ "$1" != --pause ] || exit "${MOCK_PAUSE_RC:-0}"
+if [ "$1" = --remove ]; then
+  if [ -n "${MOCK_INTERRUPT_SHELL:-}" ]; then
+    # Teardown is interrupted after its first owner was removed and reported.
+    printf '%s\n' "${MOCK_REMOVED%% *}"
+    until [ -e "$MOCK_FORGOTTEN" ]; do sleep 0.05; done
+    kill -TERM "$MOCK_INTERRUPT_SHELL"
+    while kill -0 "$MOCK_INTERRUPT_SHELL" 2>/dev/null; do sleep 0.05; done
+    exit 0
+  fi
+  [ -z "${MOCK_REMOVED:-}" ] || printf '%s\n' $MOCK_REMOVED
+  exit "${MOCK_REMOVE_RC:-0}"
+fi
 SH
 chmod +x "$TMP/bin/incus" "$TMP/scripts/profile-services.sh"
 export PATH="$TMP/bin:$PATH"
@@ -88,5 +100,42 @@ export MOCK_INCUS_CONFIG="true false -" MOCK_PROVISIONED=unprovisioned MOCK_PROB
 if run_guard; then fail "teardown accepted the answer of a killed probe"; fi
 grep -Fq 'could not pause profile owner services before teardown' "$TMP/out" || fail "killed-probe refusal is unclear"
 unset MOCK_PROBE_RC
+
+# Removal reports each removed owner: a failure resumes only paused owners still installed.
+remove_profiles() {
+  (
+    SCRIPT_DIR="$ROOT/scripts"
+    # shellcheck source=scripts/lib/teardown-session.sh
+    . "$ROOT/scripts/lib/teardown-session.sh"
+    SCRIPT_DIR="$TMP/scripts"
+    TEARDOWN_SESSION_PROFILES="$1"
+    rc=0
+    teardown_remove_profiles || rc=$?
+    printf '%s|%s\n' "$rc" "$TEARDOWN_SESSION_PROFILES"
+  )
+}
+[ "$(MOCK_REMOVED='github git-fetch' MOCK_REMOVE_RC=2 remove_profiles $'git-fetch\ntelemetry\nuser-skills')" = '2|telemetry user-skills' ] \
+  || fail "a failed removal keeps resuming an owner it removed"
+[ "$(MOCK_REMOVED='github git-fetch telemetry' MOCK_REMOVE_RC=0 remove_profiles $'git-fetch\ntelemetry')" = '0|' ] \
+  || fail "a later teardown failure would resume removed owners"
+[ "$(MOCK_REMOVED='' MOCK_REMOVE_RC=1 remove_profiles $'git-fetch\ntelemetry')" = $'1|git-fetch\ntelemetry' ] \
+  || fail "a removal that removed nothing drops paused owners"
+
+# An interrupted removal resumes neither the owner it already removed nor stops early.
+rm -f "$TMP/forgotten" "$TMP/resumed"
+{ (
+  SCRIPT_DIR="$ROOT/scripts"
+  # shellcheck source=scripts/lib/teardown-session.sh
+  . "$ROOT/scripts/lib/teardown-session.sh"
+  SCRIPT_DIR="$TMP/scripts"
+  TEARDOWN_SESSION_PROFILES=$'git-fetch\ntelemetry'
+  eval "original_$(declare -f teardown_forget_profile)"
+  teardown_forget_profile() { original_teardown_forget_profile "$@"; : > "$TMP/forgotten"; }
+  trap 'printf "%s\n" "$TEARDOWN_SESSION_PROFILES" > "$TMP/resumed"' EXIT
+  MOCK_INTERRUPT_SHELL=$BASHPID MOCK_FORGOTTEN="$TMP/forgotten" MOCK_REMOVED='git-fetch telemetry'
+  export MOCK_INTERRUPT_SHELL MOCK_FORGOTTEN MOCK_REMOVED
+  teardown_remove_profiles
+) } 2>/dev/null && fail "interrupted removal completed"
+[ "$(cat "$TMP/resumed")" = telemetry ] || fail "an interrupted removal resumes an owner it removed: $(cat "$TMP/resumed" 2>/dev/null)"
 
 printf 'ok: teardown pauses installed owner services, also after a failed first init\n'

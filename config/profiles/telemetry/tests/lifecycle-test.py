@@ -1719,6 +1719,49 @@ print('\\n'.join(key+'='+value for key,value in fields.items()))
                 with self.assertRaisesRegex(ValueError, 'unmanaged collector assets'):
                     source_run.observe()
 
+    def test_exited_main_process_runs_nothing_privileged(self):
+        exited = subprocess.Popen([sys.executable, '-c', 'pass'])
+        exited.wait(timeout=10)
+        runtime = types.SimpleNamespace(uid=os.getuid()+1)
+        # The drain manager exited between the systemd and /proc reads.
+        self.assertTrue(guest.Runtime.running_no_new_privs(runtime, dict(ActiveState='active', MainPID=str(exited.pid))))
+
+    def test_main_process_in_systemd_start_path_follows_loaded_unit(self):
+        runtime = types.SimpleNamespace(uid=os.getuid()+1, loaded=True,
+                                        starts={guest.MANAGER: '/usr/bin/setpriv --no-new-privs /usr/bin/python3 -B launcher.py manager'})
+        runtime.running_no_new_privs = lambda fields: guest.Runtime.running_no_new_privs(runtime, fields)
+        runtime.loaded_as = lambda _unit, _fields, _command: runtime.loaded
+        # This process runs as another account without no_new_privs: as if systemd's executor
+        # had not yet applied User= or setpriv had not yet called prctl.
+        fields = dict(ActiveState='active', MainPID=str(os.getpid()), NeedDaemonReload='no')
+        check = lambda: guest.Runtime.unprivileged(runtime, guest.MANAGER, fields)
+        self.assertFalse(check(), 'an exec\'d process is judged by the kernel')
+        for executable in ('/usr/lib/systemd/systemd-executor', '/usr/lib/systemd/systemd-executor (deleted)',
+                           '/usr/lib/systemd/systemd (deleted)', '/usr/bin/setpriv'):
+            with self.subTest(executable=executable), patch.object(guest.os, 'readlink', return_value=executable):
+                self.assertTrue(check())
+                runtime.loaded = False
+                self.assertFalse(check(), 'a unit loaded from another definition')
+                runtime.loaded = True
+                fields['NeedDaemonReload'] = 'yes'
+                self.assertFalse(check(), 'a unit whose file changed after loading')
+                fields['NeedDaemonReload'] = 'no'
+
+    def test_unconverged_failure_names_only_closed_settings(self):
+        error = guest.Unconverged([
+            {'parameter': 'telemetry.subyard-telemetry-runs.service.NoNewPrivs', 'installed': 'unverified', 'desired': 'developer'},
+            {'parameter': 'telemetry.subyard-telemetry.service.ActiveState', 'installed': 'active', 'desired': 'inactive'},
+            {'parameter': 'telemetry.asset./private/PRIVATE', 'installed': 'PRIVATE_VALUE\n', 'desired': 'current'},
+            'PRIVATE'])
+        self.assertEqual(error.public(), [['telemetry.subyard-telemetry-runs.service.NoNewPrivs', 'unverified'],
+                                          ['telemetry.subyard-telemetry.service.ActiveState', 'active'],
+                                          ['telemetry.runtime', 'unknown'], ['telemetry.runtime', 'unknown']])
+        self.assertEqual(guest.Unconverged([]).public(), [['telemetry.runtime', 'unknown']])
+        try:
+            raise error
+        except ValueError as raised:
+            self.assertEqual(guest.failure_diagnostic(raised).split(' at ')[0], 'telemetry: local reconciliation failed (ValueError')
+
     def test_failure_diagnostic_omits_private_exception_payload(self):
         try:
             raise ValueError('Authorization=Bearer PRIVATE /private/config.json\nPRIVATE_ARGV')
