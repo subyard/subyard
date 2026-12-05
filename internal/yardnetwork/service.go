@@ -436,6 +436,13 @@ func (s Service) WithStart(ctx context.Context, y Yard, start func() error) erro
 		return err
 	}
 	defer release()
+	if relabel, ok := s.Host.(interface {
+		RelabelStopped(context.Context, Yard) error
+	}); ok {
+		if err := relabel.RelabelStopped(ctx, y); err != nil {
+			return fmt.Errorf("label the network ACL of yard %s with its stable ID: %w", y.Name, err)
+		}
+	}
 	if err = s.Check(ctx, y); err != nil {
 		return err
 	}

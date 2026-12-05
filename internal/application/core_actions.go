@@ -365,6 +365,7 @@ func credentialActionDefinitions() []domain.ActionDefinition {
 		read("keys.auto-sync-status", "Show automatic credential synchronization status"),
 		read("keys.exchange.identity", "Show credential exchange identity"),
 		read("keys.exchange.bare-path", "Show shared credential ledger path"),
+		read("keys.exchange.yard-id", "Show the stable yard ID for credential assignment"),
 		read("keys.exchange.pq-statements", "Show post-quantum recipient statements"),
 		mutation("keys.add", "Add encrypted credential", ledger, domain.RecoveryReversible),
 		mutation("keys.import", "Import encrypted credential", ledger, domain.RecoveryReversible),

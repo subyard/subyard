@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 )
 
 // SchemaIDKeyed is a policy that names yards by stable yard ID instead of
-// name. This release reads it as names and writes it back keyed by ID, so a
-// later release can move the policy to IDs and still roll back here.
+// name, so a yard keeps its links, binding and network ACL across a rename.
 const SchemaIDKeyed = 2
 
 // IDKeyedHost translates a policy keyed by yard ID at the host boundary.
@@ -20,6 +20,33 @@ type IDKeyedHost struct {
 	Host
 	// IDs maps each local yard name to its stable yard ID.
 	IDs func() (map[string]string, error)
+	// Writable, when set, maps the yards this host keys by ID on write: a
+	// policy write keys them by ID and a network ACL write labels their ACL
+	// with the ID. Without it a write keeps the keys the stored policy has.
+	Writable func(context.Context) (map[string]string, error)
+}
+
+// LocalWritableIDs keys by ID only the yards whose identity record and
+// instance markers name the same ID, so the boot reconciler, which reads
+// only the markers, maps every ID key back to its yard.
+func LocalWritableIDs(local func() (map[string]string, error), inventory ports.InstanceInventory) func(context.Context) (map[string]string, error) {
+	return func(ctx context.Context) (map[string]string, error) {
+		ids, err := local()
+		if err != nil {
+			return nil, err
+		}
+		marked, err := InstanceYardIDs(ctx, inventory)()
+		if err != nil {
+			return nil, err
+		}
+		writable := map[string]string{}
+		for name, id := range ids {
+			if marked[name] == id {
+				writable[name] = id
+			}
+		}
+		return writable, nil
+	}
 }
 
 func (host IDKeyedHost) ReadPolicy(ctx context.Context) (StoredPolicy, error) {
@@ -31,12 +58,21 @@ func (host IDKeyedHost) ReadPolicy(ctx context.Context) (StoredPolicy, error) {
 	return stored, err
 }
 
-// WritePolicy writes an ID-keyed policy back with an ID only for the yards
-// the stored policy already names by ID; a yard it names by name, and a new
-// entry, keep the name. The release that keys the policy by ID decides which
-// yards its readers can map, so this release never adds an ID key.
+// WritePolicy writes the policy keyed by ID for the yards the stored policy
+// already names by ID and for the writable yards; any other yard keeps its
+// name.
 func (host IDKeyedHost) WritePolicy(ctx context.Context, observed StoredPolicy, desired Policy) (StoredPolicy, error) {
-	desired, err := host.rekeyStored(desired, observed.Content)
+	writable := map[string]string{}
+	if host.Writable != nil {
+		var err error
+		if writable, err = host.Writable(ctx); err != nil {
+			return StoredPolicy{}, fmt.Errorf("read stable yard IDs for the network policy: %w", err)
+		}
+	}
+	if desired.Schema != SchemaIDKeyed && slices.ContainsFunc(policyKeys(desired), func(name string) bool { return writable[name] != "" }) {
+		desired.Schema = SchemaIDKeyed
+	}
+	desired, err := host.rekeyStored(desired, observed.Content, writable)
 	if err != nil {
 		return StoredPolicy{}, err
 	}
@@ -76,8 +112,8 @@ func InstanceYardIDs(ctx context.Context, inventory ports.InstanceInventory) fun
 }
 
 // InspectNetwork reads a yard's network ACL labelled with that yard's stable
-// ID as labelled with its name: the release that keys the policy by ID labels
-// ACLs by ID. It reads the IDs only when an observed label has the ID form.
+// ID as labelled with its name. It reads the IDs only when an observed label
+// has the ID form.
 func (host IDKeyedHost) InspectNetwork(ctx context.Context, yards []Yard) (Snapshot, error) {
 	snapshot, err := host.Host.InspectNetwork(ctx, yards)
 	if err != nil {
@@ -107,20 +143,37 @@ func (host IDKeyedHost) InspectNetwork(ctx context.Context, yards []Yard) (Snaps
 }
 
 // rekeyStored maps policy back to IDs for the yards whose IDs the stored
-// content already holds.
-func (host IDKeyedHost) rekeyStored(policy Policy, content string) (Policy, error) {
+// content already holds and for the writable ones.
+func (host IDKeyedHost) rekeyStored(policy Policy, content string, writable map[string]string) (Policy, error) {
 	if policy.Schema != SchemaIDKeyed {
 		return policy, nil
 	}
-	stored, err := Decode([]byte(content))
-	if err != nil {
-		return Policy{}, err
-	}
 	present := map[string]bool{}
-	for _, key := range policyKeys(stored) {
-		present[key] = true
+	if content != "" {
+		stored, err := Decode([]byte(content))
+		if err != nil {
+			return Policy{}, err
+		}
+		for _, key := range policyKeys(stored) {
+			present[key] = true
+		}
 	}
-	return host.rekeyWith(policy, func(name, id string) bool { return present[id] })
+	return host.rekeyWith(policy, func(name, id string) bool { return present[id] || writable[name] == id })
+}
+
+// WriteNetworkACL labels a writable yard's network ACL with its stable ID.
+func (host IDKeyedHost) WriteNetworkACL(ctx context.Context, acl ACL) error {
+	if name := acl.Config[aclYardLabel]; host.Writable != nil && name != "" {
+		writable, err := host.Writable(ctx)
+		if err != nil {
+			return fmt.Errorf("read stable yard IDs for network ACL labels: %w", err)
+		}
+		if id := writable[name]; id != "" {
+			acl.Config = maps.Clone(acl.Config)
+			acl.Config[aclYardLabel] = id
+		}
+	}
+	return host.Host.WriteNetworkACL(ctx, acl)
 }
 
 // policyKeys lists every yard key of a policy.
@@ -196,4 +249,82 @@ func rekeyPolicy(policy Policy, keys map[string]string) (Policy, error) {
 		}
 	}
 	return policy, policy.normalize()
+}
+
+// ACLLabel reports the owner label of a yard's network ACL: its ID, its name,
+// or "" without an ACL, and whether the yard runs.
+func (host IDKeyedHost) ACLLabel(ctx context.Context, yard Yard) (label string, running bool, err error) {
+	snapshot, err := host.Host.InspectNetwork(ctx, []Yard{yard})
+	if err != nil {
+		return "", false, err
+	}
+	for _, observed := range snapshot.Yards {
+		if observed.Name == yard.Name && observed.ACL.Exists {
+			return observed.ACL.Config[aclYardLabel], observed.InstanceFound && strings.EqualFold(observed.InstanceInfo.Status, "running"), nil
+		}
+	}
+	return "", false, nil
+}
+
+// RelabelStopped labels a stopped writable yard's network ACL that still
+// carries the yard name with the yard's stable ID. Incus updates no ACL that
+// a NIC of a restricted project references, running or not, so the yard's
+// NIC drops its ACL reference for the write and gets it back afterwards. A
+// running yard keeps its label until it next starts. An interrupted relabel
+// leaves the stopped yard without its ACL reference, which blocks its start
+// until the next relabel restores it. The caller holds the host network lock.
+func (host IDKeyedHost) RelabelStopped(ctx context.Context, yard Yard) error {
+	if host.Writable == nil {
+		return nil
+	}
+	observed, found, err := host.observeManagedACL(ctx, yard)
+	if err != nil || !found || observed.InstanceFound && !strings.EqualFold(observed.InstanceInfo.Status, "stopped") {
+		return err
+	}
+	writable, err := host.Writable(ctx)
+	if err != nil {
+		return fmt.Errorf("read stable yard IDs for the network policy: %w", err)
+	}
+	id, label := writable[yard.Name], observed.ACL.Config[aclYardLabel]
+	if id == "" || label != yard.Name && label != id {
+		return nil
+	}
+	if label == yard.Name {
+		if nic := observed.ProfileDevices["eth0"]; nic["security.acls"] != "" {
+			detached := maps.Clone(nic)
+			delete(detached, "security.acls")
+			if err := host.Host.WriteProfileNIC(ctx, observed, detached); err != nil {
+				return err
+			}
+			if observed, _, err = host.observeManagedACL(ctx, yard); err != nil {
+				return err
+			}
+		}
+		if err := host.WriteNetworkACL(ctx, observed.ACL); err != nil {
+			return err
+		}
+		if observed, _, err = host.observeManagedACL(ctx, yard); err != nil {
+			return err
+		}
+	}
+	nic, attached := observed.ProfileDevices["eth0"]
+	if !attached || nic["security.acls"] != "" || observed.ACL.Config[aclYardLabel] != id {
+		return nil
+	}
+	nic = maps.Clone(nic)
+	nic["security.acls"] = observed.ACL.Name
+	return host.Host.WriteProfileNIC(ctx, observed, nic)
+}
+
+func (host IDKeyedHost) observeManagedACL(ctx context.Context, yard Yard) (ObservedYard, bool, error) {
+	snapshot, err := host.Host.InspectNetwork(ctx, []Yard{yard})
+	if err != nil {
+		return ObservedYard{}, false, err
+	}
+	for _, observed := range snapshot.Yards {
+		if observed.Name == yard.Name && observed.ACL.Exists && observed.ACL.Config["user.subyard.managed"] == "true" {
+			return observed, true, nil
+		}
+	}
+	return ObservedYard{}, false, nil
 }

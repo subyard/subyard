@@ -17,6 +17,7 @@ import (
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
@@ -66,12 +67,17 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 		if len(yards) != 0 {
 			configHome = yards[0].Paths.ConfigHome
 		}
-		host = yardnetwork.IDKeyedHost{Host: host, IDs: func() (map[string]string, error) {
+		localIDs := func() (map[string]string, error) {
 			if configHome == "" {
 				return nil, errors.New("the configuration root is unavailable")
 			}
 			return config.LocalYardIDs(configHome)
-		}}
+		}
+		keyed := yardnetwork.IDKeyedHost{Host: host, IDs: localIDs}
+		if inventory, ok := incus.(ports.InstanceInventory); ok {
+			keyed.Writable = yardnetwork.LocalWritableIDs(localIDs, inventory)
+		}
+		host = keyed
 		service = &yardnetwork.Service{Host: host, Lock: networkruntime.HostLock{}, Guard: func(ctx context.Context) error {
 			return (hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState}).Check(ctx, bridges)
 		}}

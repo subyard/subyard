@@ -205,7 +205,7 @@ func TestCredentialPreparedActionsReachCoreRegistry(t *testing.T) {
 	for _, action := range []domain.ActionID{
 		"keys.help", "keys.list", "keys.status", "keys.history", "keys.check-exclusive",
 		"keys.import-dry-run", "keys.auto-sync-status", "keys.exchange.identity",
-		"keys.exchange.bare-path", "keys.add", "keys.import", "keys.rotate", "keys.rollback",
+		"keys.exchange.bare-path", "keys.exchange.yard-id", "keys.add", "keys.import", "keys.rotate", "keys.rollback",
 		"keys.resolve-choose", "keys.resolve-rotate", "keys.materialize", "keys.sync",
 		"keys.auto-sync-pause", "keys.auto-sync-resume", "keys.trust", "keys.untrust", "keys.move",
 		"keys.revoke", "keys.delete-tombstone", "keys.exchange.trust-import",
@@ -217,7 +217,7 @@ func TestCredentialPreparedActionsReachCoreRegistry(t *testing.T) {
 			!strings.Contains(string(action), ".status") &&
 			!strings.Contains(string(action), ".history") &&
 			action != "keys.check-exclusive" && action != "keys.import-dry-run" &&
-			action != "keys.exchange.identity" && action != "keys.exchange.bare-path" &&
+			action != "keys.exchange.identity" && action != "keys.exchange.bare-path" && action != "keys.exchange.yard-id" &&
 			action != "keys.exchange.pq-statements"
 		delta := domain.ActionDelta{Changed: changed}
 		if changed {
