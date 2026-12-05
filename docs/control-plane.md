@@ -1736,16 +1736,24 @@ equal to the engine's own source policy. After verifying a downloaded or cached 
 `--version` update from a launcher that has this walker reads the target's table; older launchers
 print the target's refusal chain instead. When the active release is below an anchor, the update
 is redirected to the first hop: the plan names the path (`vA -> vH -> vT, N steps`), confirms and
-performs an ordinary transition to the hop, and, once that release is ready, starts the hop's own
-launcher with `yard update --version T`. That launcher recomputes the rest of the path from the
-same target table. `--check` reports the first hop's inspection with an `updatePath` field and,
-without `--json`, an `Update path:` line. `--offline` requires the cached assets of every hop and
-reports all missing ones before any change; an invalid sealed table refuses the update. The walk
-keeps no state: every hop is a resumable transition, and after an interruption between hops a
-`yard update` on the hop recomputes the remaining path from its selected target. Rollback reverses one hop; the
-continuing update's plan states which earlier release it retires as a rollback target. A target
-without a table, an environment-pinned release tag, a bootstrap draft and journal replacement keep
-the target's own source refusal.
+performs an ordinary transition to the hop, including any activation repair follow-up, and, once
+that release is ready, starts the hop's own launcher with `yard update --version T`. That launcher
+recomputes the rest of the path from the same target table. The continuing launcher reloads
+persisted settings, like the activation repair follow-up: one-off setting overrides in the
+environment apply to the first hop only. `--check` reports the first hop's inspection with an
+`updatePath` field and keeps standard output one JSON document; without `--json`, an
+`Update path:` line goes to standard error. `--offline` requires the cached assets of every hop
+and reports all missing ones before any change; an invalid sealed table refuses the update.
+
+The walk keeps no state. A hop that is not ready ends the command with a failure and
+`next: yard update --version T`. Every hop is a resumable transition: rerunning the update to T
+while the hop's journal is unfinished resumes that hop rather than replacing it, then continues.
+A plain `yard update` resumes only the unfinished hop and then suggests another `yard update`,
+which selects the latest release. Rollback reverses one hop; the continuing update's plan states
+which earlier release is no longer a rollback target. A pinned release tag, a bootstrap draft,
+replacement of a journal for another target and a completed-metadata admission keep the target's
+own source refusal: each already binds one exact release, and a completed-metadata proof binds the
+candidate the operator selected.
 
 ### Yard-scoped runtime failures
 

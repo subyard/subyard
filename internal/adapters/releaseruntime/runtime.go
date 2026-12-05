@@ -758,6 +758,9 @@ func (runtime *Runtime) prepareTransitionStep(
 		}
 	}
 	var newerRelease *releasetransition.JournalReplacement
+	// unfinishedTarget is the version an unfinished journal that a newer
+	// release would replace still targets.
+	var unfinishedTarget string
 	if err != nil {
 		if newerRelease = newerReleaseAfterInspectionError(parsed, configHome, err); newerRelease != nil {
 			err, protected = nil, nil
@@ -777,6 +780,9 @@ func (runtime *Runtime) prepareTransitionStep(
 		if (unfinished || exactCompletedTarget) && !(parsed.rollback && runtime.preparedDriftOnly(ctx, parsed.root, protected)) {
 			if unfinished {
 				newerRelease = newerReleaseReplacement(parsed, configHome)
+				if newerRelease != nil {
+					unfinishedTarget = protected.target.version
+				}
 			}
 			if newerRelease == nil {
 				runtime.setV0111StandaloneRetry(ctx, parsed.root, protected)
@@ -847,8 +853,7 @@ func (runtime *Runtime) prepareTransitionStep(
 		}
 	}
 	discovered := parsed.version == ""
-	// A release tag fixed by the environment names one exact release, never a hop.
-	walkable := walk == nil && parsed.tag == "" && bootstrapDraft == "" && newerRelease == nil && completedAdmission == nil
+	walkable := updatePathEligible(walk != nil, parsed.tag != "", bootstrapDraft != "", completedAdmission != nil)
 	if discovered {
 		if parsed.offline {
 			return Prepared{}, errors.New("offline mode requires --version")
@@ -924,7 +929,7 @@ func (runtime *Runtime) prepareTransitionStep(
 		if err != nil {
 			return Prepared{}, err
 		}
-		if path != nil {
+		if updatePathRedirect(path, newerRelease != nil, unfinishedTarget) {
 			// The first hop is an ordinary update; its own launcher continues.
 			if err := closeDraft(); err != nil {
 				return Prepared{}, err
@@ -1938,8 +1943,9 @@ func sameProtectedSnapshot(
 func (runtime *Runtime) writeInspection(parsed options, value any) error {
 	if len(parsed.updatePath) != 0 {
 		// The report describes the first hop; name the whole path with it.
-		if !parsed.json {
-			fmt.Fprintf(runtime.config.Stdout, "Update path: %s\n", releasetransition.RenderUpdatePath(parsed.updatePath))
+		// Standard output stays one JSON document.
+		if !parsed.json && runtime.config.Stderr != nil {
+			fmt.Fprintf(runtime.config.Stderr, "Update path: %s\n", releasetransition.RenderUpdatePath(parsed.updatePath))
 		}
 		payload, err := json.Marshal(value)
 		if err != nil {

@@ -374,6 +374,9 @@ func (cli *CLI) printUpdateResult(execution *releaseExecution, success bool) {
 		fmt.Fprintf(output, "  Next: %s\n", outcome.Retry)
 	} else if success && execution.prepared.RepairCurrent && !execution.followup {
 		fmt.Fprintln(output, "  Next: run yard update again to check for and install a newer release")
+	} else if success && execution.prepared.ResumedUnfinished() && execution.updatePathHop() == nil {
+		// The resumed transition may be one hop of an interrupted update path.
+		fmt.Fprintln(output, "  Next: run yard update again to check for and install a newer release; an interrupted update path continues from here")
 	}
 	// A migrated guard waits for its reboot even when a later update stage failed.
 	if hostruntime.LocalNetworkManagerGuardRelevant() && hostruntime.LocalNetworkManagerRebootPending() {

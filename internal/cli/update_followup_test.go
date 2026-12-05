@@ -47,7 +47,7 @@ func runUpdateFollowupOwnerProcess() {
 		allLocal = journal.Checkpoint == releasetransition.JournalComplete || journal.Releases.From == journal.Releases.Target
 	}
 	names := []string{"default"}
-	if allLocal {
+	if allLocal && os.Getenv("UPDATE_FOLLOWUP_SCENARIO") != "single" {
 		names = append(names, "secondary")
 	}
 	var actors []releasetransition.V2ActivationReconciler

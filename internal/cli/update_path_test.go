@@ -2,8 +2,11 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -49,11 +52,22 @@ func TestUpdatePathContinuesOnlyAfterAReadyHop(t *testing.T) {
 	if got := execution.updatePathContinuation(nil, false); slices.Contains(got, "--offline") || slices.Contains(got, "--yes") {
 		t.Fatalf("online interactive continuation = %q", got)
 	}
+	if !execution.hopReady() {
+		t.Fatal("a ready hop is not ready")
+	}
 	for name, change := range map[string]func(*releaseExecution){
 		"not ready": func(execution *releaseExecution) {
 			execution.inspection.Outcome.Status = releasetransition.StatusMigrationRequired
 		},
-		"unverified":  func(execution *releaseExecution) { execution.inspection = nil },
+		"unverified": func(execution *releaseExecution) { execution.inspection = nil },
+	} {
+		execution, _ := updatePathExecution(t, releasetransition.StatusReady)
+		change(execution)
+		if execution.hopReady() {
+			t.Errorf("%s: hop is ready", name)
+		}
+	}
+	for name, change := range map[string]func(*releaseExecution){
 		"direct":      func(execution *releaseExecution) { execution.prepared.UpdatePath = nil },
 		"other hop":   func(execution *releaseExecution) { execution.prepared.TargetVersion = "0.45.0" },
 		"rollback":    func(execution *releaseExecution) { execution.prepared.Action = "update.rollback" },
@@ -96,5 +110,110 @@ func TestUpdatePathContinuationRunsTheHopLauncher(t *testing.T) {
 		if exit == "3" && (code != 3 || !strings.Contains(text, "stopped after v0.40.1; next: yard update --version 0.45.0")) {
 			t.Fatalf("failed hop returned %d:\n%s", code, text)
 		}
+	}
+}
+
+// The hop release's launcher records the continuation it is asked to run.
+const walkHopLauncher = `#!/bin/sh
+case " $* " in *" update "*) ;; *) exit 0 ;; esac
+printf '%s\n%s\n' "$*" "$SUBYARD_UPDATE_PATH" >"$WALK_LOG"
+exit "${WALK_EXIT:-0}"
+`
+
+const walkTargetEngine = `#!/bin/sh
+[ "$1" = --version ] || exit 64
+printf 'yard-engine 1.3.0\n'
+`
+
+const walkInstaller = `#!/bin/sh
+set -eu
+bundle=
+while [ "$#" -gt 0 ]; do
+  case "$1" in --runtime-root) root=$2; shift 2 ;; --bundle) bundle=$2; shift 2 ;; --publish-only) shift ;; *) shift ;; esac
+done
+case "$bundle" in
+*/1.3.0/*)
+  destination="$root/releases/1.3.0-f16d05ec6b29"
+  install -d -m 0700 "$destination/bin" "$destination/config"
+  install -m 0700 "$UPDATE_FOLLOWUP_REPOSITORY/target-engine" "$destination/bin/yard-engine"
+  install -m 0600 "$UPDATE_FOLLOWUP_REPOSITORY/config/release-update-path.json" "$destination/config/release-update-path.json"
+  (cd "$destination"; sha256sum ./bin/yard-engine ./config/release-update-path.json > runtime-files.sha256)
+  printf 'releases/1.3.0-f16d05ec6b29\n' ;;
+*)
+  destination="$root/releases/1.2.3-f16d05ec6b29"
+  install -d -m 0700 "$destination/bin" "$destination/config"
+  install -m 0700 "$UPDATE_FOLLOWUP_REPOSITORY/followup-engine" "$destination/bin/yard-engine"
+  install -m 0700 "$UPDATE_FOLLOWUP_REPOSITORY/hop-launcher" "$destination/bin/yard"
+  install -m 0600 "$UPDATE_FOLLOWUP_REPOSITORY/config/release-transition.json" "$destination/config/release-transition.json"
+  (cd "$destination"; sha256sum ./bin/yard ./bin/yard-engine ./config/release-transition.json > runtime-files.sha256)
+  printf 'releases/1.2.3-f16d05ec6b29\n' ;;
+esac
+`
+
+// newUpdatePathWalkFixture serves target v1.3.0, whose sealed table routes the
+// installed v1.2.2 through the v1.2.3 hop of the update follow-up fixture.
+func newUpdatePathWalkFixture(t *testing.T, scenario, exit string) (*cliFixture, string, []string, string, string) {
+	t.Helper()
+	cliFixture, root, environment, runtimeRoot := newUpdateFollowupFixture(t)
+	name := "subyard-1.3.0-linux-" + runtime.GOARCH + ".tar.gz"
+	for _, suffix := range []string{"", ".sha256", ".manifest.json", ".provenance.json"} {
+		writeCLIFile(t, filepath.Join(root, "release", name+suffix), "fixture", 0o600)
+	}
+	writeCLIFile(t, filepath.Join(root, "target-engine"), walkTargetEngine, 0o700)
+	writeCLIFile(t, filepath.Join(root, "config", "release-update-path.json"),
+		`{"schemaVersion":1,"minimumSourceVersion":"0.1.0","boundaries":[{"anchor":"1.2.3","hop":"1.2.3"}]}`, 0o600)
+	writeCLIFile(t, filepath.Join(root, "hop-launcher"), walkHopLauncher, 0o700)
+	writeCLIFile(t, filepath.Join(root, "scripts", "install-runtime-release.sh"), walkInstaller, 0o700)
+	log := filepath.Join(root, "walk.log")
+	environment = append(environment, "UPDATE_FOLLOWUP_SCENARIO="+scenario, "WALK_LOG="+log, "WALK_EXIT="+exit)
+	return cliFixture, root, environment, runtimeRoot, log
+}
+
+func TestUpdateCommandWalksThroughTheHop(t *testing.T) {
+	for _, test := range []struct {
+		name, scenario, exit string
+		code                 int
+		continued            bool
+	}{
+		{name: "ready hop", scenario: "single", exit: "0", continued: true},
+		{name: "continuation fails", scenario: "single", exit: "3", code: 3, continued: true},
+		{name: "after activation repair", scenario: "automation", exit: "0", continued: true},
+		{name: "activation repair fails", scenario: "drift", exit: "0", code: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cliFixture, root, environment, runtimeRoot, log := newUpdatePathWalkFixture(t, test.scenario, test.exit)
+			arguments := []string{"update", "--version", "1.3.0", "--runtime-root", runtimeRoot, "--yes"}
+			var stdout, stderr bytes.Buffer
+			program := cliFixture.New(Options{RepositoryRoot: root, Environment: environment, Arguments: arguments,
+				WorkingDir: root, Stdin: strings.NewReader(""), Prompt: &testkit.Prompt{}, Stdout: &stdout, Stderr: &stderr})
+			code := program.Run(context.Background())
+			output := stdout.String() + stderr.String()
+			if code != test.code {
+				t.Fatalf("code=%d want=%d\n%s", code, test.code, output)
+			}
+			if !strings.Contains(output, "Update path: v1.2.2 -> v1.2.3 -> v1.3.0, 2 steps") {
+				t.Fatalf("plan did not name the path:\n%s", output)
+			}
+			if current, err := os.Readlink(filepath.Join(runtimeRoot, "current")); err != nil || current != "releases/1.2.3-f16d05ec6b29" {
+				t.Fatalf("hop not active: %q, %v", current, err)
+			}
+			if repaired := strings.Contains(output, "Current release repair"); repaired != (test.scenario != "single") {
+				t.Fatalf("activation repair ran=%t:\n%s", repaired, output)
+			}
+			recorded, err := os.ReadFile(log)
+			if !test.continued {
+				if err == nil {
+					t.Fatalf("not-ready hop continued: %q", recorded)
+				}
+				if !strings.Contains(output, "update path v1.2.2 -> v1.2.3 -> v1.3.0, 2 steps is incomplete: v1.2.3 is not ready; next: yard update --version 1.3.0") {
+					t.Fatalf("remaining path not reported:\n%s", output)
+				}
+				return
+			}
+			want := fmt.Sprintf("-Y default update --version 1.3.0 --runtime-root %s --yes\n1.2.2,1.2.3,1.3.0\n", runtimeRoot)
+			if err != nil || string(recorded) != want {
+				t.Fatalf("continuation = %q, %v; want %q\n%s", recorded, err, want, output)
+			}
+		})
 	}
 }

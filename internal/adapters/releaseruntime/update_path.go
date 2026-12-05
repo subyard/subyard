@@ -96,6 +96,27 @@ func offlineUpdatePathRefusals(cache string, path []string) error {
 	return domain.CollectOrderedRefusals(refusals...)
 }
 
+// ResumedUnfinished reports an ordinary resume of an unfinished journal,
+// which may be an interrupted hop of an update path.
+func (prepared Prepared) ResumedUnfinished() bool { return prepared.newerRelease != nil }
+
+// updatePathEligible excludes preparations that already name one exact
+// release: a hop of a walk, a release tag pinned by the environment and a
+// bootstrap draft. A completed-metadata admission binds its proof to the
+// candidate the operator selected, after the installed release could not
+// inspect itself; an automatic hop would rebind it to a release that may not
+// support that admission, so the target's own source refusal stands.
+func updatePathEligible(walking, tagPinned, bootstrapDraft, completedAdmission bool) bool {
+	return !walking && !tagPinned && !bootstrapDraft && !completedAdmission
+}
+
+// updatePathRedirect selects the first hop of path. A newer target that would
+// replace an unfinished journal redirects only when that journal targets the
+// first hop: the walk resumes it, rather than replacing it, then continues.
+func updatePathRedirect(path []string, replacing bool, unfinishedTarget string) bool {
+	return len(path) > 2 && (!replacing || path[1] == unfinishedTarget)
+}
+
 // withVersion replaces any requested version with version.
 func withVersion(arguments []string, version string) []string {
 	result := make([]string, 0, len(arguments)+2)
@@ -123,9 +144,7 @@ func updatePathNotices(path []string, inherited string, target string) []string 
 	}
 	if parent := strings.Split(inherited, ","); len(parent) > 2 && parent[len(parent)-1] == target &&
 		!slices.ContainsFunc(parent, func(version string) bool { _, err := semver.Parse(version); return err != nil }) {
-		notices = append(notices, fmt.Sprintf(
-			"rollback to v%s will no longer be available; yard update --rollback returns to v%s",
-			parent[0], parent[1]))
+		notices = append(notices, fmt.Sprintf("rollback to v%s will no longer be available", parent[0]))
 	}
 	return notices
 }

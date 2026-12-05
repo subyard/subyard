@@ -116,7 +116,7 @@ func TestUpdatePathPreparesTheFirstHopOfTheTargetsTable(t *testing.T) {
 	}
 	notices := []string{
 		"update path v0.29.0 -> v0.40.1 -> v0.45.0, 2 steps: this update activates v0.40.1; once it is ready, the yard update of v0.40.1 continues to v0.45.0",
-		"rollback to v0.20.0 will no longer be available; yard update --rollback returns to v0.29.0",
+		"rollback to v0.20.0 will no longer be available",
 	}
 	if !slices.Equal(prepared.UpdatePathNotices, notices) || !slices.Equal(prepared.Consequences[len(prepared.Consequences)-2:], notices) {
 		t.Fatalf("notices = %q, consequences = %q", prepared.UpdatePathNotices, prepared.Consequences)
@@ -134,8 +134,8 @@ func TestUpdatePathCheckReportsTheWholePath(t *testing.T) {
 		if jsonOutput {
 			args = append(args, "--json")
 		}
-		stdout := &bytes.Buffer{}
-		runtime.config.Stdout = stdout
+		stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
+		runtime.config.Stdout, runtime.config.Stderr = stdout, stderr
 		prepared, err := runtime.PrepareTransition(context.Background(), args, request.ConfigHome, request.Yard)
 		if err != nil {
 			t.Fatal(err)
@@ -146,17 +146,18 @@ func TestUpdatePathCheckReportsTheWholePath(t *testing.T) {
 		if prepared.Close != nil {
 			_ = prepared.Close()
 		}
-		output := stdout.String()
 		line := "Update path: v0.29.0 -> v0.40.1 -> v0.45.0, 2 steps\n"
-		if jsonOutput == strings.HasPrefix(output, line) {
-			t.Fatalf("json=%t output:\n%s", jsonOutput, output)
+		if jsonOutput == strings.Contains(stderr.String(), line) {
+			t.Fatalf("json=%t stderr:\n%s", jsonOutput, stderr)
 		}
+		// Standard output is exactly one JSON document in both modes.
 		var report struct {
 			UpdatePath []string `json:"updatePath"`
 		}
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(output, line)), &report); err != nil ||
+		decoder := json.NewDecoder(stdout)
+		if err := decoder.Decode(&report); err != nil || decoder.More() ||
 			!slices.Equal(report.UpdatePath, []string{"0.29.0", "0.40.1", "0.45.0"}) {
-			t.Fatalf("json=%t report path %q, %v:\n%s", jsonOutput, report.UpdatePath, err, output)
+			t.Fatalf("json=%t report path %q, %v:\n%s", jsonOutput, report.UpdatePath, err, stdout)
 		}
 	}
 }
@@ -212,8 +213,8 @@ func TestUpdatePathNoticesNeedAMatchingInheritedPath(t *testing.T) {
 		"0.29.0,0.45.0":               nil,
 		"0.20.0,0.29.0,0.50.0":        nil,
 		"0.20.0,bad\tvalue,0.45.0":    nil,
-		"0.20.0,0.29.0,0.45.0":        {"rollback to v0.20.0 will no longer be available; yard update --rollback returns to v0.29.0"},
-		"0.20.0,0.29.0,0.40.0,0.45.0": {"rollback to v0.20.0 will no longer be available; yard update --rollback returns to v0.29.0"},
+		"0.20.0,0.29.0,0.45.0":        {"rollback to v0.20.0 will no longer be available"},
+		"0.20.0,0.29.0,0.40.0,0.45.0": {"rollback to v0.20.0 will no longer be available"},
 		"0.20.0,0.29.0,0.45.0,0.50.0": nil,
 	} {
 		if got := updatePathNotices(nil, inherited, "0.45.0"); !slices.Equal(got, want) {
@@ -222,5 +223,53 @@ func TestUpdatePathNoticesNeedAMatchingInheritedPath(t *testing.T) {
 	}
 	if got := withVersion([]string{"--offline", "--version", "0.45.0", "--yes"}, "0.40.1"); !slices.Equal(got, []string{"--offline", "--yes", "--version", "0.40.1"}) {
 		t.Fatalf("hop arguments = %q", got)
+	}
+}
+
+func TestUpdatePathPinnedTagKeepsTheExactTarget(t *testing.T) {
+	runtime, request, args, _ := updatePathFixture(t, walkTable, true)
+	runtime.config.Inputs.values["YARD_RELEASE_TAG"] = "v0.45.0"
+	prepared, err := runtime.PrepareTransition(context.Background(), args, request.ConfigHome, request.Yard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = prepared.Close()
+	if prepared.TargetVersion != "0.45.0" || prepared.UpdatePath != nil {
+		t.Fatalf("pinned tag prepared %s with path %q", prepared.TargetVersion, prepared.UpdatePath)
+	}
+}
+
+func TestUpdatePathExclusions(t *testing.T) {
+	if !updatePathEligible(false, false, false, false) {
+		t.Fatal("an ordinary update cannot walk")
+	}
+	for name, eligible := range map[string]bool{
+		"hop of a walk":                updatePathEligible(true, false, false, false),
+		"pinned release tag":           updatePathEligible(false, true, false, false),
+		"bootstrap draft":              updatePathEligible(false, false, true, false),
+		"completed-metadata admission": updatePathEligible(false, false, false, true),
+	} {
+		if eligible {
+			t.Errorf("%s walks", name)
+		}
+	}
+	path := []string{"0.29.0", "0.40.1", "0.45.0"}
+	for _, test := range []struct {
+		name             string
+		path             []string
+		replacing        bool
+		unfinishedTarget string
+		want             bool
+	}{
+		{name: "direct", path: nil},
+		{name: "fresh walk", path: path, want: true},
+		// The walk resumes the hop its unfinished journal already targets.
+		{name: "unfinished first hop", path: path, replacing: true, unfinishedTarget: "0.40.1", want: true},
+		{name: "replacement of another journal", path: path, replacing: true, unfinishedTarget: "0.33.0"},
+		{name: "replacement without a readable owner", path: path, replacing: true},
+	} {
+		if got := updatePathRedirect(test.path, test.replacing, test.unfinishedTarget); got != test.want {
+			t.Errorf("%s: redirect=%t", test.name, got)
+		}
 	}
 }
