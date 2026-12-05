@@ -591,7 +591,7 @@ func (prepared *preparedCommand) Close() error {
 }
 
 // consume holds lifecycle ownership until the caller finishes its execution path.
-func (prepared *preparedCommand) consume() (func(), error) {
+func (prepared *preparedCommand) consume(ctx context.Context) (func(), error) {
 	if prepared == nil || prepared.lifecycle == nil {
 		return nil, errors.New("prepared command is not executable")
 	}
@@ -609,6 +609,14 @@ func (prepared *preparedCommand) consume() (func(), error) {
 	}
 	// Consume before admission: a refused attempt requires fresh preparation.
 	state.phase = commandConsumed
+	if err := ctx.Err(); err != nil {
+		if prepared.release != nil {
+			if _, tracked := updateDirection(prepared.release.prepared.Action); tracked {
+				prepared.CLI.recordInterruptedUpdateConfirmation(prepared)
+			}
+		}
+		return fail(err)
+	}
 	return state.mu.Unlock, nil
 }
 
@@ -616,7 +624,7 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 	if prepared == nil || prepared.lifecycle == nil || prepared.execute == nil {
 		return domain.AdapterResult{}, errors.New("prepared command is not executable")
 	}
-	finish, err := prepared.consume()
+	finish, err := prepared.consume(ctx)
 	if err != nil {
 		return domain.AdapterResult{}, err
 	}

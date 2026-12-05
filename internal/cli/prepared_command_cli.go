@@ -133,12 +133,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 			cli.errorf("operation declined")
 		case prepared.Definition.Handler == "@update" &&
 			(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
-			if historyErr := cli.recordUpdateTerminal(
-				prepared.Arguments, prepared.Plan.OperationID,
-				"confirmation", "interrupted", "context_cancelled", prepared.release,
-			); historyErr != nil {
-				cli.errorf("update history: %v", historyErr)
-			}
+			cli.recordInterruptedUpdateConfirmation(prepared)
 			cli.errorf("plan %s: %v", prepared.Definition.Name, err)
 		case prepared.Definition.Handler == "@update" && cli.releaseRepairTarget != "" && errors.Is(err, domain.ErrConfirmationRequired):
 			if historyErr := cli.recordUpdateTerminal(
@@ -154,7 +149,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		return 1
 	}
 	if plan.Target == domain.TargetRemoteOwner {
-		finish, err := prepared.consume()
+		finish, err := prepared.consume(ctx)
 		if err != nil {
 			cli.errorf("%s: %v", prepared.Definition.Name, err)
 			return 1
@@ -252,6 +247,15 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		cli.offerPendingProfileProvision(ctx, followup, assumeYes)
 	}
 	return 0
+}
+
+func (cli *CLI) recordInterruptedUpdateConfirmation(prepared *preparedCommand) {
+	if historyErr := cli.recordUpdateTerminal(
+		prepared.Arguments, prepared.Plan.OperationID,
+		"confirmation", "interrupted", "context_cancelled", prepared.release,
+	); historyErr != nil {
+		cli.errorf("update history: %v", historyErr)
+	}
 }
 
 func (cli *CLI) printOperationSteps(plan domain.OperationPlan) {

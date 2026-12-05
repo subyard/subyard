@@ -58,6 +58,7 @@ import (
 	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
@@ -3231,7 +3232,10 @@ type streamPrompt struct {
 	interactive func() bool
 }
 
-func (prompt streamPrompt) Confirm(_ context.Context, request domain.ConfirmationRequest) (bool, error) {
+func (prompt streamPrompt) Confirm(ctx context.Context, request domain.ConfirmationRequest) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	label, ok := confirmationPromptLabel(request.Default)
 	if !ok {
 		return false, fmt.Errorf("%w: invalid confirmation default %q", domain.ErrConfirmationRequired, request.Default)
@@ -3239,7 +3243,80 @@ func (prompt streamPrompt) Confirm(_ context.Context, request domain.Confirmatio
 	if prompt.interactive == nil || !prompt.interactive() {
 		return false, fmt.Errorf("%w: interactive terminal required", domain.ErrConfirmationRequired)
 	}
-	reader := bufio.NewReader(promptLineInput{prompt.input})
+	if ctx.Done() != nil {
+		switch input := prompt.input.(type) {
+		case *os.File:
+			raw, err := input.SyscallConn()
+			if err != nil {
+				return false, err
+			}
+			var accepted bool
+			var promptErr error
+			// Control keeps the borrowed descriptor valid without changing its flags.
+			if err := raw.Control(func(fd uintptr) {
+				accepted, promptErr = prompt.confirmDescriptor(ctx, request, label, int(fd))
+			}); err != nil {
+				return false, err
+			}
+			return accepted, promptErr
+		case descriptorReader:
+			return prompt.confirmDescriptor(ctx, request, label, int(input))
+		}
+	}
+	return prompt.confirmInput(ctx, request, label, prompt.input)
+}
+
+func (prompt streamPrompt) confirmDescriptor(ctx context.Context, request domain.ConfirmationRequest, label string, fd int) (bool, error) {
+	wake, writer, err := os.Pipe()
+	if err != nil {
+		return false, err
+	}
+	defer wake.Close()
+	defer writer.Close()
+	// Closing the pipe writer wakes poll with POLLHUP. The prompt owns the
+	// pipe, and all reads of the borrowed terminal stay in the prompt itself.
+	stop := context.AfterFunc(ctx, func() { _ = writer.Close() })
+	defer stop()
+	input := promptDescriptorInput{ctx: ctx, descriptors: [2]unix.PollFd{
+		{Fd: int32(fd), Events: unix.POLLIN},
+		{Fd: int32(wake.Fd()), Events: unix.POLLIN},
+	}}
+	return prompt.confirmInput(ctx, request, label, &input)
+}
+
+type promptDescriptorInput struct {
+	ctx         context.Context
+	descriptors [2]unix.PollFd
+}
+
+func (input *promptDescriptorInput) Read(buffer []byte) (int, error) {
+	for {
+		if err := input.ctx.Err(); err != nil {
+			return 0, err
+		}
+		_, err := unix.Poll(input.descriptors[:], -1)
+		if cancelled := input.ctx.Err(); cancelled != nil {
+			return 0, cancelled
+		}
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		count, err := unix.Read(int(input.descriptors[0].Fd), buffer)
+		if err == unix.EINTR || err == unix.EAGAIN {
+			continue
+		}
+		if count == 0 && err == nil {
+			return 0, io.EOF
+		}
+		return max(count, 0), err
+	}
+}
+
+func (prompt streamPrompt) confirmInput(ctx context.Context, request domain.ConfirmationRequest, label string, input io.Reader) (bool, error) {
+	reader := bufio.NewReader(promptLineInput{input})
 	for {
 		fmt.Fprintf(prompt.output, "\n%s\nThis will:\n", request.Summary)
 		for _, consequence := range request.Consequences {
@@ -3247,6 +3324,9 @@ func (prompt streamPrompt) Confirm(_ context.Context, request domain.Confirmatio
 		}
 		fmt.Fprintf(prompt.output, "\nProceed? %s ", label)
 		answer, err := reader.ReadString('\n')
+		if cancelled := ctx.Err(); cancelled != nil {
+			return false, cancelled
+		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return false, fmt.Errorf("%w: interactive input ended", domain.ErrConfirmationRequired)
@@ -3628,7 +3708,16 @@ func (cli *CLI) prepareNetworkManagerPrivileges(
 
 func terminalStream(stream any) bool {
 	file, ok := stream.(*os.File)
-	return ok && term.IsTerminal(int(file.Fd()))
+	if !ok {
+		return false
+	}
+	raw, err := file.SyscallConn()
+	if err != nil {
+		return false
+	}
+	var terminal bool
+	err = raw.Control(func(fd uintptr) { terminal = term.IsTerminal(int(fd)) })
+	return err == nil && terminal
 }
 
 func (cli *CLI) globalQuery(arguments []string) (int, bool) {
