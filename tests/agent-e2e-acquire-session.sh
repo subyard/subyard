@@ -245,7 +245,11 @@ full_grant='{"schema_version":1,"status":"ok","grant":{"environment":{"type":"su
     'agent-e2e: requested E2E slot slot-001 is unavailable: state=draining reason=cleanup pending; owner=fixture-secret/project run=1' \
     'agent-e2e: lease acquire failed (quarantined: slot provisioning failed)' \
     'agent-e2e: lease acquire failed (invalid_request: open /fixture/private/key: fixture-secret)' \
-    'agent-e2e: memory admission={"headroom_bytes":1,"required_bytes":2}' > "$STATE_PARENT/reuse.log"
+    'agent-e2e: memory admission={"headroom_bytes":1,"required_bytes":2}' \
+    '  [ .. ] creating e2e-vm-1 from 0123abcd' \
+    'test-vms: failure diagnostics saved to /fixture/private/failure.log' \
+    "worker_error=Failed creating instance \"e2e-vm-1\": fixture-secret's key" \
+    'test-vms: allocation operation still in progress: id="op1" description="Stopping instance"' > "$STATE_PARENT/reuse.log"
   timeout() {
     case "$*" in
       *'/fixture/runtime/current/bin/yard -Y test-yard test-vms status --json')
@@ -269,6 +273,10 @@ full_grant='{"schema_version":1,"status":"ok","grant":{"environment":{"type":"su
   grep -Fqx 'agent-e2e: lease acquire failed (quarantined: slot provisioning failed)' "$TMP/reuse-diagnostics.log" &&
   grep -Fqx 'agent-e2e: lease acquire failed (invalid_request: withheld)' "$TMP/reuse-diagnostics.log" &&
   grep -Fqx 'agent-e2e: memory admission={"headroom_bytes":1,"required_bytes":2}' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx '  [ .. ] creating e2e-vm-1 from 0123abcd' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx 'test-vms: failure diagnostics saved' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx 'worker_error: withheld' "$TMP/reuse-diagnostics.log" &&
+  grep -Fqx 'test-vms: allocation operation still in progress: id="op1" description="Stopping instance"' "$TMP/reuse-diagnostics.log" &&
   grep -Eq '^holder-failure-meminfo MemTotal_kib=[0-9]+ MemAvailable_kib=[0-9]+$' "$TMP/reuse-diagnostics.log" &&
   grep -Fqx '{"check":"holder-failure-broker","client":"reuse","admission_closed":false,"slots":[{"slot_id":"slot-001","state":"quarantined","lease_epoch":3,"resource_generation":2,"failure_reason":"withheld"}],"memory_admission":{"effective_available_bytes":null,"reserve_bytes":null,"pending_vm_bytes":null,"pending_builder_bytes":null,"headroom_bytes":7},"storage":{"driver":"dir","physical_total_bytes":null,"physical_used_bytes":null,"physical_free_bytes":9},"last_build_error":"capacity_disk","bases":[{"type":"subyard-pair","image":"ubuntu-26.04","current":true,"expired":false,"unusable":false,"age_seconds":5}]}' "$TMP/reuse-diagnostics.log" &&
   grep -Fqx '{"check":"holder-failure-event","view":"client","timestamp":"2026-12-05T07:32:25Z","kind":"lease.admission_rejected","slot_id":"slot-001","lease_epoch":3,"from_state":"provisioning","to_state":"available","step":null,"outcome":null,"error":"disk: insufficient storage headroom"}' "$TMP/reuse-diagnostics.log" &&

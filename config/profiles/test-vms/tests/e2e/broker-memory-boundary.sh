@@ -1156,6 +1156,9 @@ holder_failure() {
       /^agent-e2e: memory admission=[{][a-z_":,0-9]*[}]$/ { print; next }
       /^agent-e2e: (deadline elapsed before the lease grant arrived|broker returned a slot other than the exact requested slot|late lease grant could not be released safely|lease acquire handoff is unknown; cleanup required|broker does not support required)/ { print; next }
       /^agent-e2e: (cannot resolve SSH route|resolved bastion|test environment route|test environment unavailable: service_unavailable)/ { print "holder bastion route resolution failed"; next }
+      /^  \[ (ok|[.][.]) \] [A-Za-z0-9 _.,;:=()"\/+-]+$/ && length($0) <= 200 { print; next }
+      /^test-vms: failure diagnostics saved to / { print "test-vms: failure diagnostics saved"; next }
+      /^(test-vms: |worker_error=)/ { if ($0 ~ /^[A-Za-z0-9 _.,;:=()"\/+-]+$/ && length($0) <= 300) print; else { sub(/[:=].*/, ""); print $0 ": withheld" }; next }
       /^agent-e2e: test environment unavailable: no pinned host key for / { print "holder has no pinned SSH host key"; next }
       /^agent-e2e: (cannot canonicalize|E2E runner must execute|managed workspace|project metadata)/ { print "holder workspace attribution failed"; next }
       /Permission denied \(publickey\)/ { print "holder SSH authentication failed"; next }
