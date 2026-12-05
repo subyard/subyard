@@ -290,7 +290,7 @@ func (runtime *Runtime) importPQBundle(ctx context.Context, payload []byte) (pqI
 		}
 		if exists {
 			summary.Conflicts++
-			evidence := filepath.Join(runtime.quarantine, "pq", statement.ActorID, pqStatementName)
+			evidence := runtime.pqEvidencePath(statement.ActorID)
 			if _, err := os.Lstat(evidence); errors.Is(err, fs.ErrNotExist) {
 				if err := atomicWrite(evidence+".sig", signature, 0o600); err != nil {
 					return summary, err
@@ -315,7 +315,7 @@ func (runtime *Runtime) importPQBundle(ctx context.Context, payload []byte) (pqI
 		}
 		summary.Imported++
 	}
-	return summary, nil
+	return summary, runtime.clearPQConflicts()
 }
 
 // pqBundlePayload serves every stored statement; ReadDir sorts them by actor.
@@ -331,7 +331,8 @@ func (runtime *Runtime) pqBundlePayload() ([]byte, error) {
 		}
 		statement, signature, found, err := runtime.storedPQStatement(entry.Name())
 		if err != nil {
-			return nil, err
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] post-quantum statement for %q not served: %v\n", entry.Name(), err)
+			continue
 		}
 		if found {
 			bundle.Statements = append(bundle.Statements, pqBundleEntry{
@@ -432,7 +433,9 @@ func (runtime *Runtime) refuseNonPQPeer(ctx context.Context, identity Identity, 
 	return nil
 }
 
-// pqConflicts lists actors with a quarantined conflicting statement.
+// pqConflicts lists actors whose quarantined statement still differs from
+// the stored one. Evidence is stale once the stored statement is removed or
+// equals it; clearPQConflicts removes stale evidence.
 func (runtime *Runtime) pqConflicts() ([]string, error) {
 	entries, err := os.ReadDir(filepath.Join(runtime.quarantine, "pq"))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -442,16 +445,65 @@ func (runtime *Runtime) pqConflicts() ([]string, error) {
 		return nil, err
 	}
 	var actors []string
+	var failures []error
 	for _, entry := range entries {
-		if entry.IsDir() && domain.SafeID(entry.Name()) {
+		if !entry.IsDir() || !domain.SafeID(entry.Name()) {
+			continue
+		}
+		stale, err := runtime.pqEvidenceStale(entry.Name())
+		if err != nil {
+			failures = append(failures, err)
+		} else if !stale {
 			actors = append(actors, entry.Name())
 		}
 	}
-	return actors, nil
+	return actors, domain.CollectRefusals(failures...)
+}
+
+func (runtime *Runtime) pqEvidencePath(actor string) string {
+	return filepath.Join(runtime.quarantine, "pq", actor, pqStatementName)
+}
+
+func (runtime *Runtime) pqEvidenceStale(actor string) (bool, error) {
+	stored, _, found, err := runtime.storedPQStatement(actor)
+	if err != nil || !found {
+		return !found && err == nil, err
+	}
+	evidence, err := safefs.ReadRegular(runtime.pqEvidencePath(actor), safefs.ReadOptions{MaxBytes: pqStatementLimit, DenyPerm: 0o077})
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	return err == nil && bytes.Equal(stored, evidence), err
+}
+
+// clearPQConflicts removes stale evidence; the caller holds the ledger lock.
+func (runtime *Runtime) clearPQConflicts() error {
+	entries, err := os.ReadDir(filepath.Join(runtime.quarantine, "pq"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !domain.SafeID(entry.Name()) {
+			continue
+		}
+		if stale, err := runtime.pqEvidenceStale(entry.Name()); err != nil || !stale {
+			continue
+		}
+		evidence := runtime.pqEvidencePath(entry.Name())
+		for _, path := range []string{evidence, evidence + ".sig", filepath.Dir(evidence)} {
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // InspectPQIdentity compares this host's PQ identity with its own statement
-// and returns every problem; R2 never creates either of them.
+// and returns every independent problem; R2 never creates either of them.
 func (runtime *Runtime) InspectPQIdentity(ctx context.Context) ([]string, error) {
 	identity, err := runtime.rawIdentity()
 	if err != nil {
@@ -459,29 +511,89 @@ func (runtime *Runtime) InspectPQIdentity(ctx context.Context) ([]string, error)
 	}
 	payload, _, statementFound, statementErr := runtime.storedPQStatement(identity.ActorID)
 	info, keyErr := os.Lstat(runtime.agePQIdentity)
-	if keyErr != nil && !errors.Is(keyErr, fs.ErrNotExist) {
-		return nil, domain.CollectRefusals(statementErr, keyErr)
+	keyMissing := errors.Is(keyErr, fs.ErrNotExist)
+	if keyMissing {
+		keyErr = nil
 	}
-	if statementErr != nil || !statementFound {
-		return nil, statementErr
+	failures := []error{statementErr, keyErr}
+	var problems []string
+	if !statementFound {
+		return nil, domain.CollectRefusals(failures...)
 	}
-	if keyErr != nil {
-		return []string{"own post-quantum statement exists without " + runtime.agePQIdentity + "; restore the key from a backup"}, nil
+	statement, parseErr := credential.ParsePQStatement(payload)
+	if parseErr != nil {
+		problems = append(problems, "own post-quantum statement is invalid: "+parseErr.Error())
+	} else if statement.ActorID != identity.ActorID || statement.AgeRecipient != identity.AgeRecipient ||
+		statement.SigningPublic != identity.SigningPublic {
+		problems = append(problems, "own post-quantum statement does not match identity.json")
 	}
-	if !info.Mode().IsRegular() {
-		return []string{runtime.agePQIdentity + " is not a regular file"}, nil
+	switch {
+	case keyMissing:
+		problems = append(problems, "own post-quantum statement exists without "+runtime.agePQIdentity+"; restore the key from a backup")
+	case keyErr != nil:
+	case !info.Mode().IsRegular():
+		problems = append(problems, runtime.agePQIdentity+" is not a regular file")
+	case parseErr == nil:
+		derived, err := runtime.run(ctx, runtime.ageKeygen, []string{"-y", runtime.agePQIdentity}, nil, nil)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("derive post-quantum recipient: %w", err))
+		} else if strings.TrimSpace(string(derived)) != statement.PQRecipient {
+			problems = append(problems, runtime.agePQIdentity+" does not match the own post-quantum statement")
+		}
 	}
-	statement, err := credential.ParsePQStatement(payload)
+	return problems, domain.CollectRefusals(failures...)
+}
+
+// trustImportPQ is the stdin of trust-import-pq: the initiator's identity and
+// its statement bundle, so the receiver can verify the initiator's own
+// statement before it refuses or rekeys post-quantum heads.
+type trustImportPQ struct {
+	Identity   Identity        `json:"identity"`
+	Statements json.RawMessage `json:"statements"`
+}
+
+func decodeTrustImport(action string, payload []byte) (Identity, []byte, error) {
+	if action == "trust-import" {
+		identity, err := decodeIdentity(payload)
+		return identity, nil, err
+	}
+	var message trustImportPQ
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&message); err != nil {
+		return Identity{}, nil, fmt.Errorf("trust message is malformed: %w", err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return Identity{}, nil, errors.New("trust message has trailing data")
+	}
+	if err := validateIdentity(message.Identity); err != nil {
+		return Identity{}, nil, err
+	}
+	if _, err := decodePQBundle(message.Statements); err != nil {
+		return Identity{}, nil, err
+	}
+	return message.Identity, message.Statements, nil
+}
+
+// sendReciprocalTrust sends this host's identity and statements; a receiver
+// without trust-import-pq gets the identity alone.
+func (runtime *Runtime) sendReciprocalTrust(ctx context.Context, target Target, local Identity) error {
+	statements, err := runtime.pqBundlePayload()
 	if err != nil {
-		return []string{"own post-quantum statement is invalid: " + err.Error()}, nil
+		return err
 	}
-	derived, err := runtime.run(ctx, runtime.ageKeygen, []string{"-y", runtime.agePQIdentity}, nil, nil)
+	payload, err := json.Marshal(trustImportPQ{Identity: local, Statements: statements})
 	if err != nil {
-		return nil, fmt.Errorf("derive post-quantum recipient: %w", err)
+		return err
 	}
-	if strings.TrimSpace(string(derived)) != statement.PQRecipient || statement.ActorID != identity.ActorID ||
-		statement.AgeRecipient != identity.AgeRecipient || statement.SigningPublic != identity.SigningPublic {
-		return []string{runtime.agePQIdentity + " does not match the own post-quantum statement"}, nil
+	_, err = runtime.callTarget(ctx, target, []string{"_keys-exchange", "trust-import-pq", runtime.config.Context}, bytes.NewReader(payload))
+	if err == nil || !strings.Contains(err.Error(), `unknown keys exchange action "trust-import-pq"`) {
+		return err
 	}
-	return nil, nil
+	payload, err = json.Marshal(local)
+	if err != nil {
+		return err
+	}
+	_, err = runtime.callTarget(ctx, target, []string{"_keys-exchange", "trust-import", runtime.config.Context}, bytes.NewReader(payload))
+	return err
 }

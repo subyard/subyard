@@ -404,6 +404,7 @@ func credentialActionDefinitions() []domain.ActionDefinition {
 			}, Recovery: domain.RecoveryIrreversible,
 		},
 		mutation("keys.exchange.trust-import", "Accept reciprocal credential trust", peers, domain.RecoveryReversible),
+		mutation("keys.exchange.trust-import-pq", "Accept reciprocal credential trust with post-quantum statements", peers, domain.RecoveryReversible),
 		mutation("keys.exchange.untrust-import", "Remove reciprocal credential trust", peers, domain.RecoveryReversible),
 		mutation("keys.exchange.pq-statements-import", "Import post-quantum recipient statements", []domain.ActionImpact{
 			domain.ImpactLocalMetadata, domain.ImpactSecurity, domain.ImpactTrust,

@@ -1105,6 +1105,9 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 	if err != nil {
 		return Prepared{}, fmt.Errorf("peer %q: %w", name, err)
 	}
+	if _, err := decodePQBundle(pqBundle); err != nil {
+		return Prepared{}, fmt.Errorf("peer %q: %w", name, err)
+	}
 	if err := runtime.refuseNonPQPeer(ctx, identity, pqBundle); err != nil {
 		return Prepared{}, err
 	}
@@ -1142,12 +1145,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			if _, err := runtime.importPQBundle(ctx, pqBundle); err != nil {
 				return err
 			}
-			localPayload, err := json.Marshal(local)
-			if err != nil {
-				return err
-			}
-			if _, err := runtime.callTarget(ctx, target,
-				[]string{"_keys-exchange", "trust-import", runtime.config.Context}, bytes.NewReader(localPayload)); err != nil {
+			if err := runtime.sendReciprocalTrust(ctx, target, local); err != nil {
 				return fmt.Errorf("peer %q did not accept reciprocal trust; local enrollment is kept", name)
 			}
 			if err := runtime.rekeyShared(ctx, identity.ActorID, true); err != nil {
@@ -1502,28 +1500,31 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				return nil
 			})
 		}), nil
-	case "trust-import":
+	case "trust-import", "trust-import-pq":
 		if len(arguments) != 1 || !domain.SafeName(arguments[0]) {
-			return Prepared{}, errors.New("trust-import needs a peer name")
+			return Prepared{}, fmt.Errorf("%s needs a peer name", action)
 		}
 		name := arguments[0]
 		if err := runtime.requireInitialized(); err != nil {
 			return Prepared{}, err
 		}
-		return runtime.mutation("keys.exchange.trust-import", true, []string{"accept reciprocal credential trust"}, func(ctx context.Context) error {
-			identityBytes, err := io.ReadAll(io.LimitReader(runtime.config.Stdin, maximumOutput+1))
-			if err != nil || len(identityBytes) > maximumOutput {
+		return runtime.mutation(domain.ActionID("keys.exchange."+action), true, []string{"accept reciprocal credential trust"}, func(ctx context.Context) error {
+			payload, err := io.ReadAll(io.LimitReader(runtime.config.Stdin, maximumOutput+1))
+			if err != nil || len(payload) > maximumOutput {
 				return errors.New("missing or oversized peer identity")
 			}
-			identity, err := decodeIdentity(identityBytes)
+			identity, bundle, err := decodeTrustImport(action, payload)
 			if err != nil {
 				return err
 			}
 			return runtime.withLock(ctx, func() error {
-				if err := runtime.refuseNonPQPeer(ctx, identity, nil); err != nil {
+				if err := runtime.refuseNonPQPeer(ctx, identity, bundle); err != nil {
 					return err
 				}
 				if _, err := runtime.storePeer(name, identity, "inbound", "", "", true); err != nil {
+					return err
+				}
+				if _, err := runtime.importPQBundle(ctx, bundle); err != nil {
 					return err
 				}
 				if err := runtime.rekeyShared(ctx, identity.ActorID, true); err != nil {

@@ -124,12 +124,18 @@ a later release may add new names, but does not change these.
   store writes `.sig` first, then creates `statement.json` exclusively. A byte-identical statement
   is a no-op without signature verification. A different valid statement for the same actor is a
   conflict: the stored one is kept, one evidence copy per actor goes to `quarantine/pq/<actor>/`,
-  and `yard keys status` shows `pq-conflict`. Resolve it by retiring that actor and removing
-  `pq/<actor>/` on the hosts that hold the losing statement. Untrust keeps statements.
+  and `yard keys status` shows `pq-conflict` while the evidence differs from the stored statement.
+  Resolve it by removing `pq/<actor>/` (both files) on the hosts that hold the losing statement;
+  the next import there stores the winning statement and clears evidence that equals it or has no
+  stored statement left. Untrust keeps statements.
 - **Exchange.** `_keys-exchange pq-statements` prints
   `{"schemaVersion":1,"statements":[{"statement":"<base64>","signature":"<base64>"}]}` with padded
   standard base64, at most 256 entries sorted by actor and 1 MiB in total;
-  `_keys-exchange pq-statements-import` stores such a bundle from stdin. A sync pulls the peer's
+  `_keys-exchange pq-statements-import` stores such a bundle from stdin.
+  Reciprocal trust sends `_keys-exchange trust-import-pq <name>` with
+  `{"identity":{…identity.json…},"statements":<bundle>}`; the receiver verifies the initiator's own
+  statement against that identity before it applies the trust refusal below and rekeys, and stores
+  it after enrollment. A receiver without that action gets the plain `trust-import` identity. A sync pulls the peer's
   bundle before it verifies fetched history; a peer that answers
   `unknown keys exchange action "pq-statements"` has none. Only envelope violations (size, count,
   JSON shape, unknown envelope fields) fail an import. Each invalid entry is skipped with a named
@@ -142,5 +148,6 @@ a later release may add new names, but does not change these.
   without a PQ recipient while a shared head is PQ. Record envelopes are unchanged.
 - **Retired actors.** `retired/<actor>.json`, mode `0600`, unsigned and local:
   `{"schemaVersion":1,"actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …"}`. It is
-  consulted after this host and enrolled peers, only to verify existing history, never for new
-  revisions.
+  consulted after this host and enrolled peers, only to verify history: a retired actor's
+  signature is accepted only for a revision already byte-identical in the local ledger, and it is
+  never a recipient of new revisions. This release reads the file; no command writes it yet.

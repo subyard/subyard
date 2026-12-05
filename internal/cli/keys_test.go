@@ -210,7 +210,7 @@ func TestCredentialPreparedActionsReachCoreRegistry(t *testing.T) {
 		"keys.auto-sync-pause", "keys.auto-sync-resume", "keys.trust", "keys.untrust", "keys.move",
 		"keys.revoke", "keys.delete-tombstone", "keys.exchange.trust-import",
 		"keys.exchange.untrust-import", "keys.exchange.stop-consumer", "keys.exchange.refresh", "keys.auto-worker", "keys.init-store",
-		"keys.exchange.pq-statements", "keys.exchange.pq-statements-import",
+		"keys.exchange.pq-statements", "keys.exchange.pq-statements-import", "keys.exchange.trust-import-pq",
 	} {
 		changed := !strings.Contains(string(action), ".help") &&
 			!strings.Contains(string(action), ".list") &&

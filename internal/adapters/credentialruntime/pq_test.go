@@ -184,6 +184,31 @@ func TestPQStatementImportIsSetOnceAndSkipsInvalidEntries(t *testing.T) {
 	if first, _, _, _, err := parsePQEntry(entries[0]); err != nil || first.ActorID != self.identity.ActorID {
 		t.Fatalf("served order = %#v %v", first, err)
 	}
+
+	// The losing host removes its statement; the next import stores the winner and clears the evidence.
+	for _, suffix := range []string{".sig", ""} {
+		if err := os.Remove(runtime.pqStatementPath(peer.identity.ActorID) + suffix); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if conflicts, err := runtime.pqConflicts(); err != nil || len(conflicts) != 0 {
+		t.Fatalf("stale evidence reported as a conflict: %v %v", conflicts, err)
+	}
+	if summary := importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, peer, testkit.SyntheticPQRecipient("conflict-1"), peer.key))); summary.Imported != 1 {
+		t.Fatalf("winning statement = %#v", summary)
+	}
+	if _, err := os.Lstat(filepath.Join(runtime.quarantine, "pq", peer.identity.ActorID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("resolved conflict evidence kept: %v", err)
+	}
+
+	// One unreadable statement is skipped, not fatal for every peer's sync.
+	if err := os.Chmod(runtime.pqStatementPath(self.identity.ActorID), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	served, err = runtime.pqBundlePayload()
+	if entries, decodeErr := decodePQBundle(served); err != nil || decodeErr != nil || len(entries) != 1 {
+		t.Fatalf("bundle with an unreadable statement = %d %v %v", len(entries), err, decodeErr)
+	}
 }
 
 func TestPQBundleEnvelopeViolationsAreFatal(t *testing.T) {
@@ -208,7 +233,11 @@ func TestPQBundleEnvelopeViolationsAreFatal(t *testing.T) {
 // writePQRecord writes a signed record encrypted (by the fake SOPS format) to recipients.
 func writePQRecord(t *testing.T, runtime *Runtime, metadata domain.CredentialMetadata, recipients []string, signer string) string {
 	t.Helper()
-	path := runtime.recordPath(sharedLedger, metadata.CredentialID, metadata.RevisionID)
+	return writePQRecordAt(t, runtime.recordPath(sharedLedger, metadata.CredentialID, metadata.RevisionID), metadata, recipients, signer)
+}
+
+func writePQRecordAt(t *testing.T, path string, metadata domain.CredentialMetadata, recipients []string, signer string) string {
+	t.Helper()
 	age := make([]map[string]string, 0, len(recipients))
 	for _, recipient := range recipients {
 		age = append(age, map[string]string{"recipient": recipient, "enc": "fixture"})
@@ -290,6 +319,57 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 		t.Fatalf("PQ successor for a classic-only peer = %v", err)
 	}
 
+	// A fetched PQ revision of a peer verifies and decrypts through the tree check.
+	tree := testkit.TempDir(t)
+	writeCredentialFile(t, filepath.Join(tree, ".ledger"), "", 0o600)
+	fetched := pqRevision(peer.identity.ActorID, 1, actors)
+	fetched.CredentialID = "cred-33333333333333333333333333333333"
+	writePQRecordAt(t, filepath.Join(tree, "records", fetched.CredentialID, fetched.RevisionID+".json"), fetched, pq, peer.key)
+	if err := runtime.verifyTree(ctx, tree); err != nil {
+		t.Fatalf("fetched PQ revision rejected: %v", err)
+	}
+	writePQRecordAt(t, filepath.Join(tree, "records", fetched.CredentialID, fetched.RevisionID+".json"), fetched, classic[:1], peer.key)
+	if err := runtime.verifyTree(ctx, tree); err == nil {
+		t.Fatal("fetched revision with a partial recipient set accepted")
+	}
+
+	// The receiving side learns an upgraded initiator's own statement in the trust exchange.
+	delta := pqPeer(t, runtime, "host-delta", false)
+	identityJSON, _ := json.Marshal(delta.identity)
+	runtime.config.Stdin = bytes.NewReader(identityJSON)
+	prepared, err := runtime.Prepare(ctx, "_exchange", []string{"trust-import", "delta"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Execute(ctx); err == nil || !strings.Contains(err.Error(), "post-quantum") {
+		t.Fatalf("classic trust-import onto PQ heads = %v", err)
+	}
+	if _, found, _ := runtime.peerByActor(delta.identity.ActorID); found {
+		t.Fatal("refused trust enrolled the peer")
+	}
+	message, _ := json.Marshal(trustImportPQ{Identity: delta.identity,
+		Statements: pqBundleBytes(t, pqEntry(t, delta, delta.pq, delta.key))})
+	runtime.config.Stdin = bytes.NewReader(message)
+	prepared, err = runtime.Prepare(ctx, "_exchange", []string{"trust-import-pq", "delta"})
+	if err != nil || prepared.Action != "keys.exchange.trust-import-pq" {
+		t.Fatalf("trust-import-pq prepared = %#v %v", prepared, err)
+	}
+	if err := prepared.Execute(ctx); err != nil {
+		t.Fatalf("trust-import-pq = %v", err)
+	}
+	if _, _, found, err := runtime.storedPQStatement(delta.identity.ActorID); err != nil || !found {
+		t.Fatalf("initiator statement not stored: %v", err)
+	}
+	revisions, err := runtime.records(ctx, sharedLedger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads := credential.Heads(revisions, root.CredentialID)
+	rekeyed, _ := recordRecipients(runtime.recordPath(sharedLedger, root.CredentialID, heads[0].RevisionID))
+	if len(heads) != 1 || !slices.Equal(rekeyed, compactSorted([]string{self.pq, peer.pq, delta.pq})) {
+		t.Fatalf("rekeyed PQ head recipients = %v (%d heads)", rekeyed, len(heads))
+	}
+
 	// Trust of a classic-only actor is refused while a shared head is PQ, unless its bundle states a PQ recipient.
 	candidate := pqPeer(t, runtime, "host-candidate", false)
 	if err := runtime.refuseNonPQPeer(ctx, candidate.identity, nil); err == nil || !strings.Contains(err.Error(), "post-quantum") {
@@ -313,6 +393,19 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err != nil {
 		t.Fatalf("retired history rejected: %v", err)
 	}
+	newTree := testkit.TempDir(t)
+	newPath := filepath.Join(newTree, "records", old.CredentialID, old.RevisionID+".json")
+	writeCredentialFile(t, newPath, string(mustRead(t, oldPath)), 0o600)
+	writeCredentialFile(t, newPath+".sig", string(mustRead(t, oldPath+".sig")), 0o600)
+	if err := runtime.verifyRecord(ctx, newTree, newPath); err != nil {
+		t.Fatalf("fetched copy of local retired history rejected: %v", err)
+	}
+	if err := os.Remove(oldPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.verifyRecord(ctx, newTree, newPath); err == nil || !strings.Contains(err.Error(), "retired actor") {
+		t.Fatalf("new revision of a retired actor = %v", err)
+	}
 	if _, _, _, err := runtime.recipientSets(old.RecipientActors, false); err == nil {
 		t.Fatal("retired actor became a recipient of new revisions")
 	}
@@ -335,6 +428,17 @@ func TestPQIdentityInspectionAndOrphanKey(t *testing.T) {
 	writeCredentialFile(t, runtime.agePQIdentity, "FAKE:"+testkit.SyntheticPQRecipient("other")+"\n", 0o600)
 	if problems, err := runtime.InspectPQIdentity(ctx); err != nil || len(problems) != 1 || !strings.Contains(problems[0], "does not match") {
 		t.Fatalf("mismatched key = %v %v", problems, err)
+	}
+
+	// Independent findings are all reported.
+	wrong, _ := credential.CanonicalPQStatement(credential.PQStatement{SchemaVersion: 1, Kind: credential.PQStatementKind,
+		ActorID: self.identity.ActorID, AgeRecipient: "age1other", SigningPublic: self.identity.SigningPublic, PQRecipient: self.pq})
+	writeCredentialFile(t, runtime.pqStatementPath(self.identity.ActorID), string(wrong), 0o600)
+	if err := os.Remove(runtime.agePQIdentity); err != nil {
+		t.Fatal(err)
+	}
+	if problems, err := runtime.InspectPQIdentity(ctx); err != nil || len(problems) != 2 {
+		t.Fatalf("independent findings = %v %v", problems, err)
 	}
 
 	orphan := credentialFixture(t)
@@ -383,4 +487,13 @@ func TestPQStatementExchangeActionsAndOlderPeer(t *testing.T) {
 	if _, err := fetchPQBundle(broken); err == nil {
 		t.Fatal("unreachable peer treated as older")
 	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
 }

@@ -382,12 +382,31 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 	if !found {
 		return nil, fmt.Errorf("no signing key enrolled for actor %q", metadata.ActorID)
 	}
+	if !signer.live && !runtime.inLocalHistory(metadata, path) {
+		return nil, fmt.Errorf("retired actor %q cannot sign a new revision", metadata.ActorID)
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
 	return actual, runtime.verifySignature(ctx, metadata.ActorID, signer, "subyard-keys", signature, file)
+}
+
+// inLocalHistory reports whether a byte-identical record is already in this
+// host's shared or local ledger; retired signers verify only such history.
+func (runtime *Runtime) inLocalHistory(metadata domain.CredentialMetadata, path string) bool {
+	candidate, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for _, scope := range []ledgerScope{sharedLedger, localLedger} {
+		local, err := os.ReadFile(runtime.recordPath(scope, metadata.CredentialID, metadata.RevisionID))
+		if err == nil && bytes.Equal(local, candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 // successorRecipients keeps the record class: the post-quantum set only when
