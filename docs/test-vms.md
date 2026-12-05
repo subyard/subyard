@@ -110,8 +110,9 @@ resident until the VM stops.
 Bases refresh on upstream fingerprint or recipe changes, explicit request, or after seven days.
 If disk or memory capacity blocks an upstream refresh, acquire can use the newest verified base
 with the current recipe that is younger than seven days. Resource status reports
-`last_build_error: upstream_refresh_deferred`, and the next lease for that environment and image
-tries the refresh again. Recipe changes and expired bases still require a rebuild.
+`upstream_refresh_deferred` with the limiting resource (`disk` or `memory`). The next lease for
+that environment and image tries the refresh again. Recipe changes and expired bases still require
+a rebuild.
 
 Bases take distro updates during a build. Before toolchain installation, the builder attempts to
 stop and mask both apt-daily timers and the unattended-upgrades service when installed. Base validation

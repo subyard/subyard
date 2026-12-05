@@ -14,6 +14,7 @@ stop_keepers() {
 trap 'stop_keepers; rm -rf "$TMP"' EXIT
 
 mkdir -p "$TMP/bin" "$TMP/routes/test-yard/current" "$TMP/vm"
+: > "$TMP/resources.json"
 ssh-keygen -q -t ed25519 -N '' -f "$TMP/bastion-key"
 read -r key_type key_blob _ < "$TMP/bastion-key.pub"
 printf 'subyard-e2e-route-v1\nhostname\t127.0.0.1\nport\t22\nhost_key_alias\tsubyard-e2e-bastion\n' \
@@ -62,8 +63,10 @@ case "$command" in
     [ ! -e "$FAKE/v4" ] || capabilities='["attribution-v2","environment-acquire-v3","disposable-v1","vm-count-v1","disk-size-v1","process-acquire-v4"]'
     [ ! -e "$FAKE/lease-logs" ] || capabilities="$(jq -c '. + ["lease-logs-v1"]' <<<"$capabilities")"
     [ ! -e "$FAKE/error-journal" ] || capabilities="$(jq -c '. + ["error-journal-v1"]' <<<"$capabilities")"
-    jq -cn --argjson capabilities "$capabilities" '{schema_version:1,status:"ok",capabilities:$capabilities,
-      pool:{schema_version:2,slots:[{slot_id:"slot-002",state:"available",resource_generation:1,lease_epoch:1}]}}' |
+    jq -cn --argjson capabilities "$capabilities" --slurpfile resources "$FAKE/resources.json" '
+      {schema_version:1,status:"ok",capabilities:$capabilities,
+       pool:{schema_version:2,slots:[{slot_id:"slot-002",state:"available",resource_generation:1,lease_epoch:1}]}} |
+      if $resources[0] then .resources = $resources[0] else . end' |
       if [ -f "$FAKE/held" ]; then
         jq -c '.pool.slots[0] |= (.state = "quarantined" | .hold_level = 2 | .hold_until = "2999-01-01T00:00:00Z")'
       else cat; fi
@@ -507,6 +510,18 @@ grep -Fq 'broker does not support the error journal (error-journal-v1); operator
   || fail "missing journal capability: $(cat "$TMP/err")"
 client status --yard test-yard > "$TMP/out" || fail 'status failed on an older broker'
 ! grep -q '^broker errors' "$TMP/out" || fail 'status printed a journal line for an older broker'
+
+# Deferred refresh reports the limiting resource without labeling the cached base a failure.
+for resource in disk memory; do
+  jq -cn --arg resource "$resource" '{bases:[],upstream_refresh_deferred:$resource}' > "$TMP/resources.json"
+  client status --yard test-yard > "$TMP/out" || fail 'status failed for a deferred refresh'
+  grep -Fxq "Base refresh deferred ($resource), serving cached base" "$TMP/out" \
+    && ! grep -Fq 'Base failure:' "$TMP/out" || fail "deferred refresh status: $(cat "$TMP/out")"
+done
+printf '%s\n' '{"bases":[],"last_build_error":"capacity_disk"}' > "$TMP/resources.json"
+client status --yard test-yard > "$TMP/out" || fail 'status failed for a capacity refusal'
+grep -Fxq 'Base failure: capacity_disk' "$TMP/out" || fail "builder capacity refusal: $(cat "$TMP/out")"
+: > "$TMP/resources.json"
 
 # Refusals leave no handle and keep the typed outcome and holder.
 for scenario in busy busy-wait capacity; do

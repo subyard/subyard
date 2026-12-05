@@ -628,7 +628,9 @@ func TestWarmAcquireRechecksUpstreamFingerprint(t *testing.T) {
 }
 
 func TestWarmAcquireDefersUpstreamRefresh(t *testing.T) {
-	testWarmAcquireImage(t, "ubuntu-26.04", EnvironmentPair, "disk", "memory", "recipe", "expired")
+	testWarmAcquireImage(t, "ubuntu-26.04", EnvironmentPair,
+		"disk", "memory", "recipe", "expired", "different-environment", "different-architecture",
+		"invalid-cache", "invalid-newest", "cache-unavailable")
 }
 
 func testWarmAcquireImage(t *testing.T, image, environment string, modes ...string) {
@@ -636,8 +638,8 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
 			changed := mode != "warm" && mode != "offline"
-			limitedDisk := mode == "disk" || mode == "recipe" || mode == "expired"
-			deferred := mode == "disk" || mode == "memory"
+			limitedDisk := changed && mode != "changed" && mode != "memory"
+			deferred := mode == "disk" || mode == "memory" || mode == "invalid-newest"
 			cfg := fixtureConfig(t)
 			cfg.RecipeRoot = testkit.TempDir(t)
 			manifest := filepath.Join(cfg.RecipeRoot, "manifest.sha256")
@@ -664,16 +666,28 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 			if err != nil {
 				t.Fatal(err)
 			}
-			base := BaseImage{Key: strings.Repeat("c", 64), Fingerprint: strings.Repeat("d", 64), Environment: environment, Recipe: recipe, Architecture: imageArchitecture(), Upstream: oldUpstream, CreatedAt: now.Add(-time.Hour)}
-			base.Image = image
-			if mode == "recipe" {
+			base := BaseImage{Key: strings.Repeat("c", 64), Fingerprint: strings.Repeat("d", 64), Environment: environment, Image: image, Recipe: recipe, Architecture: imageArchitecture(), Upstream: oldUpstream, CreatedAt: now.Add(-time.Hour)}
+			switch mode {
+			case "recipe":
 				testkit.WriteFile(t, manifest, []byte("new pinned recipe"), 0600)
-			}
-			if mode == "expired" {
+			case "expired":
 				base.CreatedAt = now.Add(-baseMaxAge - time.Hour)
+			case "different-environment":
+				base.Environment = EnvironmentContainer
+			case "different-architecture":
+				base.Architecture = "aarch64"
+				if base.Architecture == imageArchitecture() {
+					base.Architecture = "x86_64"
+				}
 			}
 			runtime.Config = cfg // Acquire must select the requested OS itself.
 			registry := ImageRegistry{SchemaVersion: 1, Owner: strings.Repeat("e", 32), Bases: []BaseImage{base}}
+			newest := base
+			newest.Key, newest.Fingerprint = strings.Repeat("f", 64), strings.Repeat("1", 64)
+			newest.CreatedAt = now.Add(-time.Minute)
+			if mode == "invalid-newest" {
+				registry.Bases = append(registry.Bases, newest)
+			}
 			if err := writeJSONAtomic(runtime.imageRegistryPath(), registry); err != nil {
 				t.Fatal(err)
 			}
@@ -695,7 +709,11 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 				alias = "ubuntu/26.04/cloud"
 			}
 			buildRequired := errors.New("new base build reached")
-			metadata := incusImage{Fingerprint: base.Fingerprint, Type: environmentImageType(environment), Architecture: base.Architecture, Properties: map[string]string{"user.subyard.base_owner": registry.Owner, "user.subyard.base_key": base.Key, "user.subyard.base_recipe": base.Recipe}}
+			inventoryErr := errors.New("Incus image query unavailable")
+			metadata := func(candidate BaseImage, owner string) incusImage {
+				return incusImage{Fingerprint: candidate.Fingerprint, Type: environmentImageType(candidate.Environment), Architecture: candidate.Architecture,
+					Properties: map[string]string{"user.subyard.base_owner": owner, "user.subyard.base_key": candidate.Key, "user.subyard.base_recipe": candidate.Recipe}}
+			}
 			runtime.Runner = &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
 				command := strings.Join(args, " ")
 				switch command {
@@ -721,10 +739,27 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 					}
 					return []byte(`[{"fingerprint":"` + fingerprint + `","architecture":"` + imageArchitecture() + `","type":"` + environmentImageType(environment) + `","aliases":[{"name":"` + alias + `"}]}]`), nil, nil
 				case "image list local: " + base.Fingerprint + " --project default --format json":
-					payload, _ := json.Marshal([]incusImage{metadata})
+					if mode == "invalid-newest" {
+						// An existing Incus alias keeps the older generation through pruning.
+						return []byte(`[{"fingerprint":"` + base.Fingerprint + `","aliases":[{"name":"retained"}]}]`), nil, nil
+					}
+					payload, _ := json.Marshal([]incusImage{metadata(base, registry.Owner)})
 					return payload, nil, nil
 				case "query /1.0/images/" + base.Fingerprint + "?project=default":
-					payload, _ := json.Marshal(metadata)
+					if mode == "cache-unavailable" {
+						return nil, nil, inventoryErr
+					}
+					owner := registry.Owner
+					if mode == "invalid-cache" {
+						owner = "foreign"
+					}
+					payload, _ := json.Marshal(metadata(base, owner))
+					return payload, nil, nil
+				case "image list local: " + newest.Fingerprint + " --project default --format json":
+					payload, _ := json.Marshal([]incusImage{metadata(newest, "foreign")})
+					return payload, nil, nil
+				case "query /1.0/images/" + newest.Fingerprint + "?project=default":
+					payload, _ := json.Marshal(metadata(newest, "foreign"))
 					return payload, nil, nil
 				}
 				return nil, nil, fmt.Errorf("unexpected command %s", command)
@@ -742,13 +777,28 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 			if slotErr != nil {
 				t.Fatal(slotErr)
 			}
+			if mode == "invalid-cache" || mode == "invalid-newest" {
+				persisted, readErr := runtime.imageRegistry()
+				if readErr != nil || len(persisted.Bases) == 0 || !persisted.Bases[0].Unusable {
+					t.Fatalf("failed verification did not mark the newest base unusable: %+v, %v", persisted.Bases, readErr)
+				}
+			}
 			if changed && !deferred {
-				if mode == "changed" {
+				var capacity *CapacityError
+				switch mode {
+				case "changed":
 					if !errors.Is(err, buildRequired) {
 						t.Fatalf("expected non-capacity build error, got %v", err)
 					}
-				} else {
-					var capacity *CapacityError
+				case "cache-unavailable":
+					if !errors.Is(err, inventoryErr) || errors.As(err, &capacity) {
+						t.Fatalf("expected an ordinary verification error, got %v", err)
+					}
+					status := runtime.ResourceStatus(context.Background(), LeasePool{})
+					if status.LastBuildError != "cached_base_check_failed" || status.BaseRefreshDeferred != "" || len(status.Bases) != 1 || status.Bases[0].Unusable {
+						t.Fatalf("transient error should leave the base eligible: %+v", status)
+					}
+				default:
 					if !errors.As(err, &capacity) || capacity.Resource != "disk" {
 						t.Fatalf("expected builder disk refusal, got %v", err)
 					}
@@ -762,9 +812,13 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 				t.Fatalf("warm base failed: fingerprint=%q pin=%q err=%v", acquired.BaseFingerprint, stored.BaseFingerprint, err)
 			}
 			if deferred {
+				resource := "disk"
+				if mode == "memory" {
+					resource = "memory"
+				}
 				status := runtime.ResourceStatus(context.Background(), LeasePool{})
-				if status.LastBuildError != "upstream_refresh_deferred" || !status.RetryAfter.IsZero() {
-					t.Fatalf("deferred refresh missing or delayed: last_build_error=%q retry_after=%v", status.LastBuildError, status.RetryAfter)
+				if status.BaseRefreshDeferred != resource || status.LastBuildError != "" || !status.RetryAfter.IsZero() {
+					t.Fatalf("deferred refresh missing or delayed: resource=%q last_build_error=%q retry_after=%v", status.BaseRefreshDeferred, status.LastBuildError, status.RetryAfter)
 				}
 			}
 		})

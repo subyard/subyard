@@ -25,6 +25,8 @@ var imageFingerprint = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 const baseValidationRevision = "cidata-seed-clean-v2"
 
+const upstreamRefreshDeferredPrefix = "upstream_refresh_deferred_"
+
 var errBaseMismatch = errors.New("image ownership or immutable recipe mismatch")
 
 type BaseImage struct {
@@ -275,7 +277,11 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 						var verifyErr error
 						base, verifyErr = rt.usableStaleBase(ctx, registry.Owner, staleBases)
 						if verifyErr != nil {
-							err = errors.Join(err, verifyErr)
+							registry.LastError = "cached_base_check_failed"
+							return errors.Join(fmt.Errorf("verify stale base: %w", verifyErr), writeJSONAtomic(rt.imageRegistryPath(), registry))
+						}
+						if base != nil {
+							registry.LastError = upstreamRefreshDeferredPrefix + capacity.Resource
 						}
 					}
 				} else {
@@ -286,7 +292,6 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 					_ = writeJSONAtomic(rt.imageRegistryPath(), registry)
 					return err
 				}
-				registry.LastError = "upstream_refresh_deferred"
 			} else {
 				registry.LastError = ""
 				registry.RetryAttempt = 0
