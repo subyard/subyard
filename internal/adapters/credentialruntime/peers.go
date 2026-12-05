@@ -91,24 +91,6 @@ func (runtime *Runtime) peerByActor(actor string) (domain.CredentialPeer, bool, 
 	return domain.CredentialPeer{}, false, nil
 }
 
-func (runtime *Runtime) recipientForActor(actor string) (string, error) {
-	identity, err := runtime.Identity()
-	if err != nil {
-		return "", err
-	}
-	if actor == identity.ActorID {
-		return identity.AgeRecipient, nil
-	}
-	peer, found, err := runtime.peerByActor(actor)
-	if err != nil {
-		return "", err
-	}
-	if !found {
-		return "", fmt.Errorf("no age recipient enrolled for actor %q", actor)
-	}
-	return peer.AgeRecipient, nil
-}
-
 func (runtime *Runtime) recipientActors() ([]string, error) {
 	identity, err := runtime.Identity()
 	if err != nil {
@@ -439,6 +421,9 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 	}
 	ref := "refs/remotes/keys/" + peer.Name
 	if err := runtime.refreshShared(ctx); err != nil {
+		return "", err
+	}
+	if err := runtime.pullPQStatements(ctx, peer); err != nil {
 		return "", err
 	}
 	for attempt := 1; attempt <= 3; attempt++ {

@@ -62,6 +62,7 @@ type Runtime struct {
 
 	idDirectory    string
 	ageIdentity    string
+	agePQIdentity  string
 	signingKey     string
 	signingPublic  string
 	identityFile   string
@@ -162,6 +163,7 @@ func New(config Config) (*Runtime, error) {
 	}
 	runtime.idDirectory = filepath.Join(config.Root, "identity")
 	runtime.ageIdentity = filepath.Join(runtime.idDirectory, "age.txt")
+	runtime.agePQIdentity = filepath.Join(runtime.idDirectory, "age-pq.txt")
 	runtime.signingKey = filepath.Join(runtime.idDirectory, "signing_ed25519")
 	runtime.signingPublic = runtime.signingKey + ".pub"
 	runtime.identityFile = filepath.Join(config.Root, "identity.json")
@@ -210,12 +212,15 @@ func (runtime *Runtime) InspectInitialization() ([]string, error) {
 }
 
 // PartialIdentity is the existing age identity of an uninitialized ledger,
-// which Initialize refuses to replace, or empty when Initialize may create it.
+// classic or post-quantum, which Initialize refuses to replace, or empty when
+// Initialize may create it.
 func (runtime *Runtime) PartialIdentity() (string, error) {
-	if _, err := os.Lstat(runtime.ageIdentity); err == nil {
-		return runtime.ageIdentity, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+	for _, path := range []string{runtime.ageIdentity, runtime.agePQIdentity} {
+		if _, err := os.Lstat(path); err == nil {
+			return path, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
 	}
 	return "", nil
 }

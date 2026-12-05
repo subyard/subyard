@@ -1099,6 +1099,15 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 	if err != nil {
 		return Prepared{}, err
 	}
+	pqBundle, err := fetchPQBundle(func(arguments []string, stdin io.Reader) ([]byte, error) {
+		return runtime.callTarget(ctx, target, arguments, stdin)
+	})
+	if err != nil {
+		return Prepared{}, fmt.Errorf("peer %q: %w", name, err)
+	}
+	if err := runtime.refuseNonPQPeer(ctx, identity, pqBundle); err != nil {
+		return Prepared{}, err
+	}
 	return runtime.mutation("keys.trust", true, []string{
 		fmt.Sprintf("trust credential peer %q", name),
 		fmt.Sprintf("actor=%s age=%s signing=%s", identity.ActorID, identity.AgeRecipient, fingerprint),
@@ -1130,6 +1139,9 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			if err != nil {
 				return fmt.Errorf("peer trust metadata was rejected: %w", err)
 			}
+			if _, err := runtime.importPQBundle(ctx, pqBundle); err != nil {
+				return err
+			}
 			localPayload, err := json.Marshal(local)
 			if err != nil {
 				return err
@@ -1147,7 +1159,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] trusted credential peer %q\n", name)
 			return nil
 		})
-	}).withPlan("credential-peer/"+name, "actor "+identity.ActorID, "enroll actor "+identity.ActorID+"; reciprocal trust and shared-head rekey; manual-only="+strconv.FormatBool(manual), "captured peer identity enrolled and native reciprocal exchange and ledger verification succeed", []any{target, identity, expectedPeers, expectedHeads, manual}), nil
+	}).withPlan("credential-peer/"+name, "actor "+identity.ActorID, "enroll actor "+identity.ActorID+"; reciprocal trust and shared-head rekey; manual-only="+strconv.FormatBool(manual), "captured peer identity enrolled and native reciprocal exchange and ledger verification succeed", []any{target, identity, expectedPeers, expectedHeads, manual, pqBundle}), nil
 }
 
 func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) (Prepared, error) {
@@ -1453,6 +1465,43 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 			fmt.Fprintln(runtime.config.Stdout, runtime.sharedBare)
 			return nil
 		}), nil
+	case "pq-statements":
+		if len(arguments) != 0 {
+			return Prepared{}, errors.New("pq-statements takes no arguments")
+		}
+		if err := runtime.requireInitialized(); err != nil {
+			return Prepared{}, err
+		}
+		return runtime.readOperation("keys.exchange.pq-statements", func(context.Context) error {
+			payload, err := runtime.pqBundlePayload()
+			if err != nil {
+				return err
+			}
+			_, err = runtime.config.Stdout.Write(append(payload, '\n'))
+			return err
+		}), nil
+	case "pq-statements-import":
+		if len(arguments) != 0 {
+			return Prepared{}, errors.New("pq-statements-import takes no arguments")
+		}
+		if err := runtime.requireInitialized(); err != nil {
+			return Prepared{}, err
+		}
+		return runtime.mutation("keys.exchange.pq-statements-import", true, []string{"store verified post-quantum recipient statements of enrolled actors"}, func(ctx context.Context) error {
+			payload, err := io.ReadAll(io.LimitReader(runtime.config.Stdin, pqBundleLimit+1))
+			if err != nil {
+				return err
+			}
+			return runtime.withLock(ctx, func() error {
+				summary, err := runtime.importPQBundle(ctx, payload)
+				if err != nil {
+					return err
+				}
+				fmt.Fprintf(runtime.config.Stderr, "  [ ok ] post-quantum statements: imported=%d unchanged=%d skipped=%d unknown=%d conflicts=%d\n",
+					summary.Imported, summary.Unchanged, summary.Skipped, summary.Unknown, summary.Conflicts)
+				return nil
+			})
+		}), nil
 	case "trust-import":
 		if len(arguments) != 1 || !domain.SafeName(arguments[0]) {
 			return Prepared{}, errors.New("trust-import needs a peer name")
@@ -1471,6 +1520,9 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				return err
 			}
 			return runtime.withLock(ctx, func() error {
+				if err := runtime.refuseNonPQPeer(ctx, identity, nil); err != nil {
+					return err
+				}
 				if _, err := runtime.storePeer(name, identity, "inbound", "", "", true); err != nil {
 					return err
 				}
@@ -1765,7 +1817,15 @@ func (runtime *Runtime) status(ctx context.Context) error {
 	if conflicts != 0 {
 		fmt.Fprintf(runtime.config.Stderr, "  [warn] %d credential(s) need explicit resolve before materialization\n", conflicts)
 	}
-	return nil
+	pqConflicts, conflictErr := runtime.pqConflicts()
+	problems, identityErr := runtime.InspectPQIdentity(ctx)
+	for _, actor := range pqConflicts {
+		fmt.Fprintf(runtime.config.Stdout, "  pq-conflict actor=%s evidence=%s\n", actor, filepath.Join(runtime.quarantine, "pq", actor))
+	}
+	for _, problem := range problems {
+		fmt.Fprintf(runtime.config.Stdout, "  pq-identity blocked: %s\n", problem)
+	}
+	return domain.CollectRefusals(conflictErr, identityErr)
 }
 
 func (runtime *Runtime) history(ctx context.Context, wanted string) error {

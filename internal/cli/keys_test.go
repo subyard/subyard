@@ -210,13 +210,15 @@ func TestCredentialPreparedActionsReachCoreRegistry(t *testing.T) {
 		"keys.auto-sync-pause", "keys.auto-sync-resume", "keys.trust", "keys.untrust", "keys.move",
 		"keys.revoke", "keys.delete-tombstone", "keys.exchange.trust-import",
 		"keys.exchange.untrust-import", "keys.exchange.stop-consumer", "keys.exchange.refresh", "keys.auto-worker", "keys.init-store",
+		"keys.exchange.pq-statements", "keys.exchange.pq-statements-import",
 	} {
 		changed := !strings.Contains(string(action), ".help") &&
 			!strings.Contains(string(action), ".list") &&
 			!strings.Contains(string(action), ".status") &&
 			!strings.Contains(string(action), ".history") &&
 			action != "keys.check-exclusive" && action != "keys.import-dry-run" &&
-			action != "keys.exchange.identity" && action != "keys.exchange.bare-path"
+			action != "keys.exchange.identity" && action != "keys.exchange.bare-path" &&
+			action != "keys.exchange.pq-statements"
 		delta := domain.ActionDelta{Changed: changed}
 		if changed {
 			delta.Consequences = []string{"apply credential action"}

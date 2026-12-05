@@ -298,6 +298,49 @@ yard_one keys sync @two --now --yes >/dev/null
 jq -e '.error == "" and .consecutiveFailures == 0 and .lastSuccess == .lastAttempt' \
   "$SUBYARD_KEYS_ROOT/one/state/two.json" >/dev/null || fail 'reconnect did not clear failure telemetry'
 
+# A sync pulls the peer's signed post-quantum statements before it verifies fetched history.
+two_actor="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/two/identity.json")"
+pq_recipient="$(python3 -I -c '
+import hashlib
+data = b"".join(hashlib.sha256(b"yard-keys" + bytes([i])).digest() for i in range(38))[:1216]
+charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+values, acc, bits = [], 0, 0
+for byte in data:
+    acc, bits = acc << 8 | byte, bits + 8
+    while bits >= 5:
+        bits -= 5
+        values.append(acc >> bits & 31)
+if bits:
+    values.append(acc << (5 - bits) & 31)
+def polymod(items):
+    check = 1
+    for item in items:
+        top, check = check >> 25, (check & 0x1ffffff) << 5 ^ item
+        for i, g in enumerate((0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3)):
+            check ^= g if top >> i & 1 else 0
+    return check
+hrp = "age1pq"
+mod = polymod([ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + values + [0] * 6) ^ 1
+print(hrp + "1" + "".join(charset[v] for v in values + [mod >> 5 * (5 - i) & 31 for i in range(6)]))
+')"
+[ "${#pq_recipient}" = 1959 ] || fail 'synthetic post-quantum recipient has the wrong length'
+two_statement="$SUBYARD_KEYS_ROOT/two/pq/$two_actor/statement.json"
+install -d -m 0700 "$SUBYARD_KEYS_ROOT/two/pq" "$SUBYARD_KEYS_ROOT/two/pq/$two_actor"
+jq -c --arg pq "$pq_recipient" \
+  '{schemaVersion: 1, kind: "age-pq-recipient", actorId, ageRecipient, signingPublic, pqRecipient: $pq}' \
+  "$SUBYARD_KEYS_ROOT/two/identity.json" > "$two_statement"
+ssh-keygen -Y sign -q -f "$SUBYARD_KEYS_ROOT/two/identity/signing_ed25519" \
+  -n subyard-keys-pq-recipient-v1 "$two_statement"
+chmod 0600 "$two_statement" "$two_statement.sig"
+yard_one keys sync @two --now --yes >/dev/null
+cmp -s "$two_statement" "$SUBYARD_KEYS_ROOT/one/pq/$two_actor/statement.json" \
+  || fail 'sync did not import the peer post-quantum statement'
+[ "$(stat -c '%a' "$SUBYARD_KEYS_ROOT/one/pq/$two_actor/statement.json")" = 600 ] \
+  || fail 'imported post-quantum statement is not private'
+yard_one keys status > "$TMP/pq-status.out"
+if grep -Fq 'pq-' "$TMP/pq-status.out"; then fail 'a consistent post-quantum statement was reported as a problem'; fi
+yard_one keys sync @two --now --yes >/dev/null || fail 'repeated post-quantum statement import failed'
+
 # The SSH/OWNER_YARD_NAME path is exercised host-free with a protocol-preserving ssh shim. Git still
 # invokes upload-pack/receive-pack, while owner-host helpers compose `yard -Y four` over control SSH.
 cat > "$SUBYARD_CONFIG_HOME/yards/three.env" <<EOF

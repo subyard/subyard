@@ -365,6 +365,7 @@ func credentialActionDefinitions() []domain.ActionDefinition {
 		read("keys.auto-sync-status", "Show automatic credential synchronization status"),
 		read("keys.exchange.identity", "Show credential exchange identity"),
 		read("keys.exchange.bare-path", "Show shared credential ledger path"),
+		read("keys.exchange.pq-statements", "Show post-quantum recipient statements"),
 		mutation("keys.add", "Add encrypted credential", ledger, domain.RecoveryReversible),
 		mutation("keys.import", "Import encrypted credential", ledger, domain.RecoveryReversible),
 		mutation("keys.rotate", "Rotate encrypted credential", ledger, domain.RecoveryReversible),
@@ -404,6 +405,9 @@ func credentialActionDefinitions() []domain.ActionDefinition {
 		},
 		mutation("keys.exchange.trust-import", "Accept reciprocal credential trust", peers, domain.RecoveryReversible),
 		mutation("keys.exchange.untrust-import", "Remove reciprocal credential trust", peers, domain.RecoveryReversible),
+		mutation("keys.exchange.pq-statements-import", "Import post-quantum recipient statements", []domain.ActionImpact{
+			domain.ImpactLocalMetadata, domain.ImpactSecurity, domain.ImpactTrust,
+		}, domain.RecoveryReversible),
 		mutation("keys.exchange.stop-consumer", "Stop assigned credential consumer", []domain.ActionImpact{
 			domain.ImpactSecurity, domain.ImpactYardRuntime,
 		}, domain.RecoveryReversible),
