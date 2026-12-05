@@ -3096,6 +3096,16 @@ class ShareViewerFixture(unittest.TestCase):
         self.assertEqual(viewer.clickable_entries(dump, 1080, 2400), [('Network & internet', 540, 1000)])
         self.assertEqual(viewer.clickable_entries('<hierarchy/>', 1080, 2400), [])
 
+    def test_anr_dialog_wait_button(self):
+        viewer = load('tests/e2e/android-share-viewer')
+        dialog = ('<hierarchy><node package="android" text="System UI isn\'t responding" bounds="[60,900][1020,1000]"/>'
+                  '<node package="android" resource-id="android:id/aerr_close" clickable="true" text="Close app" '
+                  'bounds="[60,1100][1020,1200]"/>'
+                  '<node package="android" resource-id="android:id/aerr_wait" clickable="true" text="Wait" '
+                  'bounds="[60,1200][1020,1300]"/></hierarchy>')
+        self.assertEqual(viewer.anr_wait_button(dialog), (540, 1250))
+        self.assertIsNone(viewer.anr_wait_button('<hierarchy><node text="Network" clickable="true" bounds="[0,0][9,9]"/></hierarchy>'))
+
 
 class Share(unittest.TestCase):
     def setUp(self):
