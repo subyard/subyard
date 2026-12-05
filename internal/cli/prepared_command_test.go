@@ -208,6 +208,32 @@ func TestPreparedCommandExecutesItsCapturedStopPlan(t *testing.T) {
 	}
 }
 
+func TestPreparedCommandRejectsCancellationAfterConfirmation(t *testing.T) {
+	prepared := preparedCommand{
+		CLI: &CLI{gateAdmitted: &gateAdmission{kind: admissionExempt}},
+		Plan: domain.OperationPlan{
+			OperationID: "test-cancelled-command", Command: "stop", Effect: domain.CommandMutate,
+			Confirmation: domain.ConfirmationPromptDefaultYes,
+		},
+		execute: func(context.Context, *application.Orchestrator, io.Writer) (domain.AdapterResult, error) {
+			t.Error("cancelled command reached its effect")
+			return domain.AdapterResult{Status: "ok"}, nil
+		},
+	}
+	prepared.seal()
+	defer prepared.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	orchestrator := &application.Orchestrator{}
+	if _, err := prepared.Confirm(ctx, orchestrator, true); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if _, err := prepared.Execute(ctx, orchestrator, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Fatalf("execute after cancellation: %v", err)
+	}
+}
+
 func TestPreparedCommandClassifiesProjectCommitFailure(t *testing.T) {
 	fixture := newFixture(t, withEnv("SUBYARD_OPERATION_ID=prepared-commit"))
 	incus := lifecycleIncus()

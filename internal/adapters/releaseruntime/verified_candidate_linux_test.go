@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +84,21 @@ func TestVerifiedCandidateRequiresExactManifestInventory(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestVerifiedCandidateSelfCheckPreservesCancellation(t *testing.T) {
+	root := testkit.TempDir(t)
+	candidate := writeRuntimeCandidatePayload(t, root, "#!/bin/sh\nexit 7\n")
+	runtime := New(Config{Stderr: io.Discard})
+	defer runtime.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := runtime.verifyPublishedCandidate(ctx, candidate, root, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled self-check: %v", err)
+	}
+	if _, err := runtime.verifyPublishedCandidate(t.Context(), candidate, root, nil); err == nil || err.Error() != "published runtime self-check failed" {
+		t.Fatalf("failed self-check: %v", err)
 	}
 }
 

@@ -182,6 +182,8 @@ func (cli *CLI) migrationLiveWorkConsent() liveWorkConsent {
 // *os.File, whose finalizer would close a descriptor it does not own.
 type descriptorReader int
 
+func (fd descriptorReader) Fd() uintptr { return uintptr(fd) }
+
 func (fd descriptorReader) Read(buffer []byte) (int, error) {
 	count, err := syscall.Read(int(fd), buffer)
 	for errors.Is(err, syscall.EINTR) {

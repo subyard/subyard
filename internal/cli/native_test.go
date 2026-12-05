@@ -35,6 +35,7 @@ import (
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"golang.org/x/sys/unix"
 )
 
 type statusFactsStub struct{ value domain.StatusFacts }
@@ -747,6 +748,86 @@ func TestUpdateTypedConfirmationSeparatesCheckActivationAndRollbackPreflight(t *
 				t.Fatalf("code=%d prompt=%#v stderr=%q", code, prompt.Requests, stderr.String())
 			}
 		})
+	}
+}
+
+func TestUpdateCancelsWhileWaitingForConfirmation(t *testing.T) {
+	fixture, root, environment, runtimeRoot := newUpdateReleaseFixture(t)
+	input, keyboard, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	defer keyboard.Close()
+	inputFD := int(input.Fd())
+	if _, err := io.WriteString(keyboard, "y"); err != nil {
+		t.Fatal(err)
+	}
+	configs := &recordingConfigApplier{}
+	var stderr bytes.Buffer
+	program := fixture.New(Options{
+		RepositoryRoot: root, Program: "yard",
+		Arguments:   []string{"update", "--version", "1.2.3", "--runtime-root", runtimeRoot},
+		Environment: environment, WorkingDir: root, Config: configs,
+		Stdin: input, Stdout: io.Discard, Stderr: &stderr,
+	})
+	program.promptInputTerminal = func() bool { return true }
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	var code int
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		code = program.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		keyboard.Close()
+		<-done
+	}()
+	// An incomplete answer proves the reader has started and still needs input.
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+	for {
+		queued, err := unix.IoctlGetInt(inputFD, unix.TIOCINQ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if queued == 0 {
+			break
+		}
+		select {
+		case <-ticker.C:
+		case <-done:
+			t.Fatalf("update exited before reading the answer: code=%d stderr=%q", code, stderr.String())
+		case <-ctx.Done():
+			t.Fatal("confirmation did not read input")
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+		if code != 1 || !strings.Contains(stderr.String(), "plan update: context canceled") {
+			t.Fatalf("interrupted confirmation: code=%d stderr=%q", code, stderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("confirmation waited for input after cancellation")
+	}
+	if target, err := os.Readlink(filepath.Join(runtimeRoot, "current")); err != nil || target != "releases/release-old" {
+		t.Fatalf("cancellation changed active runtime: target=%q err=%v", target, err)
+	}
+	if _, err := os.Stat(filepath.Join(runtimeRoot, "releases", "1.2.3-f16d05ec6b29")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cancellation published a candidate: %v", err)
+	}
+	if len(configs.yards) != 0 {
+		t.Fatalf("cancellation refreshed configs: %#v", configs.yards)
+	}
+	if _, err := io.WriteString(keyboard, "\n"); err != nil {
+		t.Fatal(err)
+	}
+	keyboard.Close()
+	answer, err := io.ReadAll(input)
+	if err != nil || string(answer) != "\n" {
+		t.Fatalf("cancelled reader consumed later input: %q, %v", answer, err)
 	}
 }
 

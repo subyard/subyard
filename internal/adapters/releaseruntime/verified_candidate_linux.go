@@ -498,6 +498,9 @@ func (runtime *Runtime) runVerifiedCandidateVersion(
 	if err := runtime.runVerifiedCandidate(
 		ctx, candidate, runtimeRoot, []string{"--version"}, nil, &output, "",
 	); err != nil {
+		if cancelled := ctx.Err(); cancelled != nil {
+			return "", cancelled
+		}
 		return "", errors.New("published runtime self-check failed")
 	}
 	fields := strings.Fields(output.String())

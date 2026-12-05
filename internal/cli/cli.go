@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialmeta"
@@ -3222,7 +3223,10 @@ type streamPrompt struct {
 	interactive func() bool
 }
 
-func (prompt streamPrompt) Confirm(_ context.Context, request domain.ConfirmationRequest) (bool, error) {
+func (prompt streamPrompt) Confirm(ctx context.Context, request domain.ConfirmationRequest) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	label, ok := confirmationPromptLabel(request.Default)
 	if !ok {
 		return false, fmt.Errorf("%w: invalid confirmation default %q", domain.ErrConfirmationRequired, request.Default)
@@ -3230,7 +3234,20 @@ func (prompt streamPrompt) Confirm(_ context.Context, request domain.Confirmatio
 	if prompt.interactive == nil || !prompt.interactive() {
 		return false, fmt.Errorf("%w: interactive terminal required", domain.ErrConfirmationRequired)
 	}
-	reader := bufio.NewReader(promptLineInput{prompt.input})
+	input := prompt.input
+	if stream, ok := input.(interface{ Fd() uintptr }); ok && ctx.Done() != nil {
+		// Reopen the terminal with its own nonblocking descriptor so Close can
+		// wake the read without changing the flags or lifetime of operator input.
+		file, err := os.OpenFile(fmt.Sprintf("/proc/self/fd/%d", stream.Fd()), os.O_RDONLY|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return false, err
+		}
+		defer file.Close()
+		stop := context.AfterFunc(ctx, func() { _ = file.Close() })
+		defer stop()
+		input = file
+	}
+	reader := bufio.NewReader(promptLineInput{input})
 	for {
 		fmt.Fprintf(prompt.output, "\n%s\nThis will:\n", request.Summary)
 		for _, consequence := range request.Consequences {
@@ -3238,6 +3255,9 @@ func (prompt streamPrompt) Confirm(_ context.Context, request domain.Confirmatio
 		}
 		fmt.Fprintf(prompt.output, "\nProceed? %s ", label)
 		answer, err := reader.ReadString('\n')
+		if cancelled := ctx.Err(); cancelled != nil {
+			return false, cancelled
+		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return false, fmt.Errorf("%w: interactive input ended", domain.ErrConfirmationRequired)

@@ -154,7 +154,7 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		return 1
 	}
 	if plan.Target == domain.TargetRemoteOwner {
-		finish, err := prepared.consume()
+		finish, err := prepared.consume(ctx)
 		if err != nil {
 			cli.errorf("%s: %v", prepared.Definition.Name, err)
 			return 1

@@ -699,7 +699,7 @@ func TestResourceExactTerminalConsentAndRetainedData(t *testing.T) {
 	run := func(arguments ...string) int {
 		t.Helper()
 		program := fixture.New(Options{Arguments: append([]string{"demo"}, arguments...), Stdin: os.Stdin, Stdout: &output, Stderr: &output})
-		return program.Run(context.Background())
+		return program.Run(t.Context())
 	}
 	for _, unit := range []string{"first", "second"} {
 		if os.Getenv("SUBYARD_RESOURCE_TEST_ACTION") == "purge" {
