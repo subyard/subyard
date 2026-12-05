@@ -13,17 +13,21 @@ published_anchor() { published_role anchor; }
 published_hop() { published_role hop; }
 
 # Old releases can hit the Incus file server's idle shutdown during a file push.
-published_baseline_init() {
-  local output status=0
-  output="$(operator_yard init --yes 2>&1)" || status=$?
-  printf '%s\n' "$output"
-  if [ "$status" -ne 0 ] && [[ "$output" == *'error receiving version packet from server: server unexpectedly closed connection'* ]]; then
-    printf '  [warn] retrying published baseline init after the Incus file server disconnected\n' >&2
-    operator_yard init --yes
-    return
+published_baseline_init() (
+  set -o pipefail
+  local log="$1"
+  local -a statuses
+  if operator_yard init --yes 2>&1 | tee "$log"; then
+    return 0
+  else
+    statuses=("${PIPESTATUS[@]}")
   fi
-  return "$status"
-}
+  [ "${statuses[1]}" = 0 ] || return "${statuses[1]}"
+  grep -Fq 'error receiving version packet from server: server unexpectedly closed connection' "$log" \
+    || return "${statuses[0]}"
+  printf '  [warn] retrying published baseline init after the Incus file server disconnected\n' >&2
+  operator_yard init --yes
+)
 
 operator_env() {
   local uid

@@ -203,12 +203,12 @@ prepare_smoke() {
   chmod 0755 "$INSTALLER"
   operator_env "$INSTALLER" --version "$OLD_VERSION" --yes
   printf '%s\n' "$MARKER" > "$PROJECT_MUTATION_ARMED"
-  if ! published_baseline_init > "$STATE_ROOT/baseline-init.log" 2>&1; then
+  if ! published_baseline_init "$STATE_ROOT/baseline-init.log"; then
     incus project show "$PROJECT" >/dev/null 2>&1 \
       && [ -z "$(incus list --project "$PROJECT" --format csv -c n)" ] \
-      || { cat "$STATE_ROOT/baseline-init.log" >&2; die 'baseline init failed'; }
+      || die 'baseline init failed'
     incus project set "$PROJECT" features.images=false
-    published_baseline_init
+    published_baseline_init "$STATE_ROOT/baseline-init-shared-images.log"
   fi
   incus project set "$PROJECT" user.p0-power-systemd="$MARKER"
   operator_yard start --yes
