@@ -202,7 +202,7 @@ def write_observation_incus(shims, control, unexpected, package_roots=(), activa
                         "package stdin observation fixture is invalid")
                 stdin_probes.append((arguments, payload, response, code, digest_command))
             for program, arguments, response, code in provider.get("read_only_host_commands", lambda _: [])(package):
-                require(program in ("sudo", "systemctl") and type(code) is int and 0 <= code <= 255,
+                require(program in ("sudo", "systemctl", "loginctl") and type(code) is int and 0 <= code <= 255,
                         "package host observation fixture is invalid")
                 key = (program, tuple(arguments))
                 require(key not in host_probes or host_probes[key] == (response, code),
@@ -278,7 +278,7 @@ def write_observation_incus(shims, control, unexpected, package_roots=(), activa
                      f"pathlib.Path({str(unexpected) + '.argv.json'!r}).write_text(json.dumps(['incus', *arguments]))\n"
                      "sys.exit(99)\n")
     incus.chmod(0o700)
-    for name in ("sudo", "systemctl"):
+    for name in ("sudo", "systemctl", "loginctl"):
         commands = {arguments: result for (program, arguments), result in host_probes.items() if program == name}
         shim = shims / name
         shim.write_text("#!/usr/bin/python3\nimport json, pathlib, sys\n"

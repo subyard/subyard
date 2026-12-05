@@ -318,6 +318,11 @@ type RuntimeObservation struct {
 	// Consequence is an optional owner-stated effect of applying a stale contract,
 	// such as a service restart. The approving plan discloses it.
 	Consequence string `json:"consequence,omitempty"`
+	// RootCommand is an optional owner-stated host command, words separated by
+	// single spaces, that applying a stale contract runs through sudo. Release
+	// activation refuses before any change when sudo cannot run without a
+	// terminal, and names this command as the fix.
+	RootCommand string `json:"root_command,omitempty"`
 	// Diagnostics are source-owned public facts, independent of digest authority.
 	Diagnostics *RuntimeDiagnostics `json:"diagnostics,omitempty"`
 }

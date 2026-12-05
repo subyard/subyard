@@ -1,5 +1,7 @@
 """Exact absent GitHub runtime observations for released-updater fixtures."""
 import ast
+import os
+import pwd
 import shlex
 
 
@@ -39,8 +41,13 @@ def read_only_host_commands(package, *, yard="default"):
     manager = next(node.args[0] for node in ast.walk(tree) if isinstance(node, ast.Call)
                    and node.args and isinstance(node.args[0], ast.List)
                    and isinstance(node.args[0].elts[0], ast.Constant)
-                   and node.args[0].elts[0].value == 'systemctl')
+                   and node.args[0].elts[0].value == 'systemctl'
+                   and ast.literal_eval(node.args[0].elts[2]) == 'show')
     arguments = [name if isinstance(value, ast.Attribute) else ast.literal_eval(value)
                  for value in manager.elts[1:]]
+    # A stale selected owner probes the host steps its apply runs with root.
+    operator = pwd.getpwuid(os.getuid()).pw_name
     return [('systemctl', arguments,
-             'ActiveState=inactive\nUnitFileState=\nMainPID=0\nLoadState=not-found\n', 4)]
+             'ActiveState=inactive\nUnitFileState=\nMainPID=0\nLoadState=not-found\n', 4),
+            ('loginctl', ['show-user', operator, '-p', 'Linger', '--value'], 'yes\n', 0),
+            ('systemctl', ['--user', 'show-environment'], '', 0)]

@@ -121,6 +121,8 @@ class RuntimeTest(unittest.TestCase):
         self.loaded = {'protocol': 1, 'broker_sha256': 'a'*64, 'client_sha256': 'b'*64}
         self.manager = b'ActiveState=active\nMainPID=22\nLoadState=loaded\n'
         self.probe_code = 0
+        self.linger = b'yes\n'
+        self.user_manager_code = 0
         self.applies = 0
         self.commands = []
         self.remove_on_apply = False
@@ -152,7 +154,46 @@ class RuntimeTest(unittest.TestCase):
             if 'status' in argv:
                 return subprocess.CompletedProcess(argv, 0, json.dumps(self.loaded).encode())
             return subprocess.CompletedProcess(argv, self.probe_code, self.guest.encode())
+        if argv[0] == 'loginctl':
+            if isinstance(self.linger, BaseException):
+                raise self.linger
+            return subprocess.CompletedProcess(argv, 0, self.linger)
+        if argv[-1] == 'show-environment':
+            return subprocess.CompletedProcess(argv, self.user_manager_code, b'')
         return subprocess.CompletedProcess(argv, 0, self.manager)
+
+    def test_stale_owner_names_the_host_command_apply_runs_with_root(self):
+        operator = runtime.pwd.getpwuid(os.getuid()).pw_name
+        with patch.object(runtime.os, 'geteuid', return_value=1000):
+            self.assertNotIn('root_command', runtime.observe()[0])
+            self.user_manager_code = 1
+            self.assertEqual(runtime.observe()[0]['root_command'], f'systemctl start user@{os.getuid()}.service')
+            # Lingering comes first: enabling it also starts the user manager.
+            self.linger = b'no\n'
+            observed, _ = runtime.observe()
+            self.assertEqual(observed['state'], 'stale')
+            self.assertEqual(observed['root_command'], f'loginctl enable-linger {operator}')
+            self.assertIn(['loginctl', 'show-user', operator, '-p', 'Linger', '--value'], self.commands)
+            # Probe output never changes the assessment the plan binds.
+            self.linger = b'yes\n'
+            self.user_manager_code = 0
+            self.assertEqual(runtime.observe()[0]['actual'], observed['actual'])
+            # A ready owner applies nothing, and an unsafe operator name is never echoed.
+            self.linger = b'no\n'
+            self.ready = True
+            self.assertNotIn('root_command', runtime.observe()[0])
+            self.ready = False
+            with patch.dict(os.environ, {'SUBYARD_USER': 'bad name;'}):
+                self.assertNotIn('root_command', runtime.observe()[0])
+        with patch.object(runtime.os, 'geteuid', return_value=0):
+            self.assertNotIn('root_command', runtime.observe()[0])
+        # A missing or slow probe names no root step and never fails observation.
+        with patch.object(runtime.os, 'geteuid', return_value=1000):
+            for failure in (FileNotFoundError('loginctl'), subprocess.TimeoutExpired('loginctl', 3)):
+                self.linger = failure
+                observed, _ = runtime.observe()
+                self.assertEqual(observed['state'], 'stale')
+                self.assertNotIn('root_command', observed)
 
     def test_selected_ready_uses_only_the_complete_owner_check(self):
         self.ready = True
@@ -608,6 +649,7 @@ class OwnerProcessTest(unittest.TestCase):
                               'python3 -c '+shlex.quote('import os,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
                               'open('+repr(str(self.pids))+', "w").write(str(os.getpid())); time.sleep(30)')+' &\n'
                               'wait\ntouch '+str(self.published)+'\n')
+        self.owner_script = self.owner.read_text()
         self.owner.chmod(0o700)
         self.libc = ctypes.CDLL(None, use_errno=True)
         self.previous = ctypes.c_int()
@@ -642,6 +684,24 @@ class OwnerProcessTest(unittest.TestCase):
             runtime.apply_owner(os.environ.copy())
         self.assertTrue(self.pids.exists())
         self.assertFalse(self.published.exists())
+        self.reap_child()
+
+    def test_preauthorized_owner_keeps_the_session_its_sudo_credential_needs(self):
+        ids = self.root/'ids'
+        self.owner.write_text('#!/bin/bash\npython3 -c "import os; print(os.getsid(0), os.getpgid(0), os.getpid())" > '
+                              + shlex.quote(str(ids))+'\n')
+        for preauthorized, same_session in (('1', True), ('0', False)):
+            with self.subTest(preauthorized=preauthorized):
+                runtime.apply_owner(dict(os.environ, SUBYARD_SUDO_PREAUTHORIZED=preauthorized))
+                sid, pgid, pid = map(int, ids.read_text().split())
+                self.assertEqual(sid == os.getsid(0), same_session)
+                # Either way the owner leads its own group, which cancellation drains.
+                self.assertNotEqual(pgid, os.getpgid(0))
+        # A preauthorized owner is still drained on timeout.
+        self.owner.write_text(self.owner_script)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            runtime.apply_owner(dict(os.environ, SUBYARD_SUDO_PREAUTHORIZED='1'))
+        self.assertTrue(self.pids.exists())
         self.reap_child()
 
     def test_exited_owner_cannot_hide_a_surviving_child(self):

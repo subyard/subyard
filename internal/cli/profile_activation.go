@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,6 +32,65 @@ type profileRuntimeActivationReconciler struct {
 	recovery map[string]ports.RuntimeObservation
 	// releases are those of the latest observation, for the deferral decision.
 	releases releasetransition.ReleasePair
+	// rootCommands are the host commands the latest observation's stale yards
+	// apply through sudo, for the activation preflight. Source migrations that
+	// are still pending hide them; apply then authorizes before its hook.
+	rootCommands map[string]string
+	// authorize prepares sudo for the handlers' root steps, as init does.
+	authorize func(context.Context) error
+}
+
+// profileRootCommandRefusal is a stale apply that needs a host command run
+// through sudo where sudo could not be authorized.
+type profileRootCommandRefusal struct {
+	yard, owner, command string
+	cause                error
+}
+
+func (refusal profileRootCommandRefusal) Error() string {
+	return fmt.Sprintf("yard %s: %s activation needs root to run %s: %v", refusal.yard, refusal.owner, refusal.command, refusal.cause)
+}
+
+func (refusal profileRootCommandRefusal) Unwrap() error { return refusal.cause }
+
+func (refusal profileRootCommandRefusal) ActivationDiagnostic() (string, string) {
+	return fmt.Sprintf("yard %s: %s activation needs root to run %s, and sudo could not be authorized", refusal.yard, refusal.owner, refusal.command),
+		"run sudo " + refusal.command + " in a terminal, then rerun yard update"
+}
+
+// authorizeRootCommands prepares sudo once for the yards whose stale apply
+// runs a root step. Without it, each such yard is refused with its command.
+func (reconciler *profileRuntimeActivationReconciler) authorizeRootCommands(ctx context.Context, commands map[string]string) error {
+	if len(commands) == 0 || reconciler.authorize == nil {
+		return nil
+	}
+	cause := reconciler.authorize(ctx)
+	if cause == nil {
+		return nil
+	}
+	owner := "profile " + reconciler.id + " runtime"
+	if coreInstalledRuntimeID(reconciler.id) {
+		owner = reconciler.id
+	}
+	yards := slices.Sorted(maps.Keys(commands))
+	findings := make([]error, 0, len(yards))
+	for _, yard := range yards {
+		findings = append(findings, reconciler.failure(yard, "apply", profileRootCommandRefusal{yard, owner, commands[yard], cause}))
+	}
+	return domain.CollectRefusals(findings...)
+}
+
+// PreflightActivation authorizes sudo after consent and before any change when
+// a stale yard's apply runs a root step, and otherwise refuses that yard.
+func (reconciler *profileRuntimeActivationReconciler) PreflightActivation(ctx context.Context) error {
+	return reconciler.authorizeRootCommands(ctx, reconciler.rootCommands)
+}
+
+// recoveryState leaves out the root step: it reports host session facts, not
+// the runtime contract a recovery plan binds.
+func recoveryState(state ports.RuntimeObservation) ports.RuntimeObservation {
+	state.RootCommand = ""
+	return state
 }
 
 func (reconciler *profileRuntimeActivationReconciler) observeTarget(ctx context.Context, operation *CLI, target configTarget) (ports.RuntimeObservation, error) {
@@ -43,7 +103,8 @@ func (reconciler *profileRuntimeActivationReconciler) observeTarget(ctx context.
 }
 
 func (cli *CLI) profileActivationReconciler(request releasetransition.ProcessRequest, id string) releasetransition.V2ActivationReconciler {
-	return &profileRuntimeActivationReconciler{cli: cli.releaseActivationOperation(request), request: request, id: id}
+	return &profileRuntimeActivationReconciler{cli: cli.releaseActivationOperation(request), request: request, id: id,
+		authorize: cli.releaseTransitionPrivilegeAuthorization}
 }
 
 func (reconciler *profileRuntimeActivationReconciler) ID() string { return reconciler.id }
@@ -165,6 +226,7 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 	ctx context.Context, releases releasetransition.ReleasePair, _ releasetransition.ReleaseLinks,
 ) (releasetransition.V2ActivationObservation, error) {
 	reconciler.releases = releases
+	reconciler.rootCommands = nil
 	desiredDigest, err := reconciler.desired(releases)
 	if err != nil {
 		return releasetransition.V2ActivationObservation{}, err
@@ -245,6 +307,12 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 		converged = converged && state.State != "stale"
 		if state.State == "stale" {
 			yards = append(yards, releasetransition.V2YardAttribution{Yard: target.Name, Kind: releasetransition.YardFindingDrift})
+		}
+		if state.State == "stale" && state.RootCommand != "" {
+			if reconciler.rootCommands == nil {
+				reconciler.rootCommands = map[string]string{}
+			}
+			reconciler.rootCommands[target.Name] = state.RootCommand
 		}
 		if state.State == "stale" && state.Consequence != "" {
 			if _, seen := disclosed[state.Consequence]; !seen {
@@ -365,7 +433,7 @@ func (reconciler *profileRuntimeActivationReconciler) reconcileTarget(ctx contex
 				return domain.ErrPlanStale
 			}
 		}
-		if approved, exists := reconciler.recovery[target.Name]; exists && !reflect.DeepEqual(state, approved) &&
+		if approved, exists := reconciler.recovery[target.Name]; exists && !reflect.DeepEqual(recoveryState(state), approved) &&
 			!(state.State == ports.RuntimeStateCurrent && state.Desired == approved.Desired) {
 			return reconciler.failure(target.Name, "apply", domain.ErrPlanStale)
 		}
@@ -390,6 +458,21 @@ func (reconciler *profileRuntimeActivationReconciler) reconcileTarget(ctx contex
 		}
 		if pending != nil {
 			continue
+		}
+		if state.RootCommand != "" {
+			if err := reconciler.authorizeRootCommands(ctx, map[string]string{target.Name: state.RootCommand}); err != nil {
+				return err
+			}
+			// The fresh activation environment drops inherited flags; pass only this
+			// process's verified authorization to the handler.
+			if reconciler.cli.env["SUBYARD_SUDO_PREAUTHORIZED"] == "1" && operation.env["SUBYARD_SUDO_PREAUTHORIZED"] != "1" {
+				operation.env["SUBYARD_SUDO_PREAUTHORIZED"] = "1"
+				platform = profileActivationPlatform(operation, target)
+				apply = platform.ApplyProfileRuntime
+				if coreInstalledRuntimeID(reconciler.id) {
+					apply = platform.ApplyInstalledRuntime
+				}
+			}
 		}
 		// A record that no longer matches describes an earlier state; this apply
 		// replaces it with its own result.
@@ -650,6 +733,7 @@ func coreInstalledRuntimeID(id string) bool {
 // a fresh native plan to each yard's current CAS contract before new consent.
 func (reconciler *profileRuntimeActivationReconciler) PrepareActivationRecovery(ctx context.Context, releases releasetransition.ReleasePair, links releasetransition.ReleaseLinks) (releasetransition.Fingerprint, error) {
 	reconciler.releases = releases
+	reconciler.rootCommands = nil
 	complete, err := reconciler.sourceMigrationsComplete()
 	if err != nil {
 		return "", err
@@ -676,6 +760,13 @@ func (reconciler *profileRuntimeActivationReconciler) PrepareActivationRecovery(
 		if err != nil {
 			return "", reconciler.failure(target.Name, "inspect", err)
 		}
+		if state.State == ports.RuntimeStateStale && state.RootCommand != "" {
+			if reconciler.rootCommands == nil {
+				reconciler.rootCommands = map[string]string{}
+			}
+			reconciler.rootCommands[target.Name] = state.RootCommand
+		}
+		state = recoveryState(state)
 		entries = append(entries, entry{target.Name, target.Loaded.Context.IncusProject, target.Loaded.Context.YardInstanceName, state})
 		reconciler.recovery[target.Name] = state
 	}

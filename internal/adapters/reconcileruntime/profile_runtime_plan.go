@@ -183,12 +183,18 @@ func (plan *ProfileRuntimePlan) Binding() string {
 	if plan == nil {
 		return ""
 	}
+	// A root step reports host session facts, not the approved runtime contract.
+	approved := make(map[string]ports.RuntimeObservation, len(plan.approved))
+	for id, observation := range plan.approved {
+		observation.RootCommand = ""
+		approved[id] = observation
+	}
 	payload, _ := json.Marshal(struct {
 		Inputs      string
 		Approved    map[string]ports.RuntimeObservation
 		Conditional map[string]bool
 		Unavailable bool
-	}{plan.inputs, plan.approved, plan.conditional, plan.unavailable})
+	}{plan.inputs, approved, plan.conditional, plan.unavailable})
 	return fmt.Sprintf("%x", sha256.Sum256(payload))
 }
 
@@ -234,6 +240,8 @@ func (plan *ProfileRuntimePlan) checkObservations(observations map[string]ports.
 		if resolved, ok := plan.resolved[id]; ok {
 			approved = resolved
 		}
+		// A root step reports host session facts, not the approved runtime contract.
+		approved.RootCommand, current.RootCommand = "", ""
 		_, resolved := plan.resolved[id]
 		if (!plan.conditional[id] || resolved) && current != approved && !(approved.State == ports.RuntimeStateStale && current.State == ports.RuntimeStateCurrent && current.Actual == approved.Desired && current.Desired == approved.Desired) {
 			return fmt.Errorf("%w: profile runtime %s assessment changed", domain.ErrPlanStale, id)

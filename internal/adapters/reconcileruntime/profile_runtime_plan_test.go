@@ -90,6 +90,28 @@ func TestPreparedProfileRuntimeAllowsConvergenceAndRejectsDesiredDrift(t *testin
 	}
 }
 
+// A root step reports host session facts: neither the plan token nor the
+// execution recheck binds it, while the runtime contract stays bound.
+func TestPreparedProfileRuntimeDoesNotBindRootCommand(t *testing.T) {
+	definitions := []profile.Definition{{Runtime: &profile.RuntimeHook{ActivationID: "synthetic-runtime"}}}
+	approved := ports.RuntimeObservation{State: ports.RuntimeStateStale, Actual: testRuntimeOldDigest, Desired: testRuntimeNewDigest, RootCommand: "loginctl enable-linger dev"}
+	plan := &ProfileRuntimePlan{definitions: definitions, approved: map[string]ports.RuntimeObservation{"synthetic-runtime": approved}}
+	changed := approved
+	changed.RootCommand = ""
+	other := &ProfileRuntimePlan{definitions: definitions, approved: map[string]ports.RuntimeObservation{"synthetic-runtime": changed}}
+	if plan.Binding() != other.Binding() {
+		t.Fatal("plan token bound the root step")
+	}
+	if err := plan.checkObservations(map[string]ports.RuntimeObservation{"synthetic-runtime": changed}); err != nil {
+		t.Fatalf("root step change made the plan stale: %v", err)
+	}
+	changed.Actual = testRuntimeNewDigest
+	other.approved["synthetic-runtime"] = changed
+	if plan.Binding() == other.Binding() {
+		t.Fatal("plan token lost the runtime contract")
+	}
+}
+
 func TestPreparedConditionalProfileRuntimeBindsSourcesAndResolvedObservation(t *testing.T) {
 	root := testkit.TempDir(t)
 	state := filepath.Join(root, "observation")

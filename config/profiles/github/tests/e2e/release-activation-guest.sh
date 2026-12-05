@@ -923,7 +923,31 @@ printf 'release_activation_preview_drift current=%s installed=%s\n' "$current_pr
 printf '\n# Fixture template drift.\n' >> "$UNIT_DIR/subyard-keys-sync.service"
 claim_units
 systemctl_user daemon-reload
+# Disabled lingering makes the GitHub owner stale with a root step. Without a
+# terminal or sudo, update refuses before any change and names the fix.
+# Without a login session the user manager then stops, as on an operator host.
+linger() { loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true; }
+sudo -n loginctl disable-linger "$(id -un)"
+[ "$(linger)" != yes ] || die 'fixture could not disable lingering'
+install -d -m 0700 "$STATE/no-sudo"
+printf '#!/bin/sh\nexit 1\n' > "$STATE/no-sudo/sudo"
+chmod 0700 "$STATE/no-sudo/sudo"
+journal="$SUBYARD_CONFIG_HOME/release-transition/v2/journal.json"
+journal_before="$(sha256sum "$journal" 2>/dev/null || true)"
+if PATH="$STATE/no-sudo:$PATH" fresh setsid -w env YARD_RELEASE_BASE_URL="file://$FINAL_RELEASE" \
+  "$YARD_BIN" update --version "$CANDIDATE" --offline --yes < /dev/null > "$STATE/root-step-refusal.log" 2>&1; then
+  die 'update without sudo applied a root step'
+fi
+grep -Fq "run sudo loginctl enable-linger $(id -un) in a terminal" "$STATE/root-step-refusal.log" \
+  || die 'root step refusal did not name the fix'
+[ "$journal_before" = "$(sha256sum "$journal" 2>/dev/null || true)" ] || die 'root step refusal changed the release journal'
+[ "$(linger)" != yes ] || die 'root step refusal changed lingering'
+printf 'release_activation_root_step=refused fix=named journal=unchanged\n'
+# With sudo available, the same update authorizes and runs the root step.
 update "$CANDIDATE" "$FINAL_RELEASE" --yes > "$STATE/current-repair.log" 2>&1
+! grep -Fq 'could not be authorized' "$STATE/current-repair.log" || die 'authorized update reported a root step refusal'
+[ "$(linger)" = yes ] || die 'update did not restore lingering'
+printf 'release_activation_root_step=authorized linger=yes\n'
 claim_units
 verify_runtime "$FINAL_SOURCE"
 ready

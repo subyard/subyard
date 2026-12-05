@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import runpy
 import signal
@@ -21,9 +22,15 @@ CHECK_REASONS = {'boot-link-missing', 'boot-link-target-mismatch', 'unit-fragmen
 
 
 def apply_owner(environment):
-    """Keep the ordinary owner and its foreground children inside one lifetime."""
+    """Keep the ordinary owner and its foreground children inside one lifetime.
+
+    Pre-authorized sudo may be bound to the operator's terminal, so its own
+    process group keeps that session; otherwise a new session has no terminal
+    a sudo prompt could wait on."""
+    session = ({'process_group': 0} if environment.get('SUBYARD_SUDO_PREAUTHORIZED') == '1'
+               else {'start_new_session': True})
     child = subprocess.Popen([str(SOURCE/'owner.sh'), '--yes'], env=environment,
-                             stdout=sys.stderr, start_new_session=True,
+                             stdout=sys.stderr, **session,
                              pass_fds=runpy.run_path(str(OWNER_BARRIER))['inherited_owner_descriptors']())
     previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
     def cancel(signum, frame):
@@ -108,6 +115,33 @@ def native_engine(selected):
             return candidate
     raise Refusal('native GitHub broker engine is missing: selected profile github needs '
                   f'{packaged} or {built}; build it with make build')
+
+
+def root_command(manager_environment):
+    """The host command owner.sh apply runs through host_sudo, or None.
+
+    Mirrors owner.sh: lingering first, then a stopped user manager."""
+    if os.geteuid() == 0:
+        return None
+    operator = os.environ.get('SUBYARD_USER') or pwd.getpwuid(os.getuid()).pw_name
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,31}', operator):
+        return None
+    # A probe that is missing or slow names no root step; apply keeps its own.
+    try:
+        linger = run_probe(['loginctl', 'show-user', operator, '-p', 'Linger', '--value'], timeout=3)
+        if linger.returncode == 124:
+            return None
+        if linger.stdout.strip() != b'yes':
+            return f'loginctl enable-linger {operator}'
+        uid = pwd.getpwnam(operator).pw_uid
+        if uid != os.getuid():
+            return None
+        manager = run_probe(['systemctl', '--user', 'show-environment'], env=manager_environment, timeout=3)
+    except (OSError, KeyError):
+        return None
+    if manager.returncode not in (0, 124):
+        return f'systemctl start user@{uid}.service'
+    return None
 
 
 def observe():
@@ -227,6 +261,10 @@ runuser -u "$1" -- /usr/bin/python3 -I -B - "$home" "$2" observe || printf '%s\n
             pass
     observation = {'state': 'current' if ready else 'stale',
                    'actual': desired if ready else digest(facts), 'desired': desired}
+    if selected and not ready:
+        command = root_command(manager_environment)
+        if command:
+            observation['root_command'] = command
     if not ready and os.environ.get('SUBYARD_PROFILE_DIAGNOSTICS') == '1':
         diagnostics = [{'parameter': 'github.' + (reason if reason in CHECK_REASONS else 'readiness'),
                         'installed': 'not-ready' if reason in CHECK_REASONS else 'unknown', 'desired': 'ready'}]
