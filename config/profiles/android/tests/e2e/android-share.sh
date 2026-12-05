@@ -202,7 +202,9 @@ for _ in $(seq 60); do laptop_running || break; sleep 0.5; done
 ! ss -H -ltn "sport = :$adb_port" | grep >/dev/null . || fail 'the laptop still forwards after unshare'
 [ -z "$(ls -A "$HOME/.cache/subyard-emu" 2>/dev/null)" ] || fail 'the owner kept share sockets after unshare'
 yard_dev test ! -e "$lease.share" || fail 'the yard kept the share directory after unshare'
-yard_dev sh -euc '. /dev/stdin; [ "$(adb -s "$ANDROID_SERIAL" get-state)" = device ]' < <(
-  python3 -c 'import json,shlex,sys; [print(f"export {k}={shlex.quote(v)}") for k, v in json.load(open(sys.argv[1]))["environment"].items()]' "$work/acquire.json") \
+# The agent's lease environment as env arguments: the yard account cannot reopen root's stdin.
+mapfile -t agent_environment < <(
+  python3 -c 'import json,sys; [print(f"{k}={v}") for k, v in json.load(open(sys.argv[1]))["environment"].items()]' "$work/acquire.json")
+yard_dev env "${agent_environment[@]}" sh -euc '[ "$(adb -s "$ANDROID_SERIAL" get-state)" = device ]' \
   || fail 'the agent lost its device after unshare'
 printf 'android_share=PASS\n'
