@@ -42,6 +42,7 @@ type verifiedPublishedCandidate struct {
 	version               string
 	inventory             map[string]bool // true for directories
 	published             bool
+	updatePathRaw         []byte // manifest-bound update path table; nil when absent
 }
 
 func (candidate *verifiedPublishedCandidate) Close() error {
@@ -197,6 +198,12 @@ func verifyOpenCandidateFiles(verified *verifiedPublishedCandidate, expectedDige
 					err = errors.New("published runtime rollback declaration changed")
 				}
 				verified.rollbackDigest, verified.rollbackBound = entry.digest, true
+			}
+			if err == nil && entry.path == "config/release-update-path.json" {
+				verified.updatePathRaw, err = io.ReadAll(io.NewSectionReader(file, 0, releasetransition.MaxUpdatePathBytes+1))
+				if err == nil && (len(verified.updatePathRaw) > releasetransition.MaxUpdatePathBytes || sha256.Sum256(verified.updatePathRaw) != entry.digest) {
+					err = errors.New("published runtime update path table changed")
+				}
 			}
 		}
 		file.Close()

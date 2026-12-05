@@ -223,6 +223,10 @@ func (cli *CLI) printUpdatePreview(execution *releaseExecution) {
 		firstNonempty(execution.prepared.SourceVersion, execution.prepared.SourceRelease, "unknown"),
 		firstNonempty(execution.prepared.TargetVersion, execution.prepared.TargetRelease, "unknown"),
 	)
+	if path := execution.prepared.UpdatePath; len(path) > 2 {
+		fmt.Fprintf(cli.options.Stdout, "Update path: %s (this run updates to v%s, then continues)\n",
+			releasetransition.RenderUpdatePath(path), path[1])
+	}
 }
 
 func (cli *CLI) executeRelease(ctx context.Context, orchestrator *application.Orchestrator,

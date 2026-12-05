@@ -206,6 +206,7 @@ for required in config/installation-capabilities.json \
   config/migrations.json \
   config/release-transition.json \
   config/release-rollback.json \
+  config/release-update-path.json \
   config/preview/subyard-preview \
   completions/yard.bash; do
   [ -f "$bundle_stage/$required" ] \

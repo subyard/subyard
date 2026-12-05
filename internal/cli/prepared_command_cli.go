@@ -225,6 +225,16 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 			return code
 		}
 	}
+	if prepared.release != nil {
+		if continuation := prepared.release.updatePathContinuation(prepared.Arguments, assumeYes); continuation != nil {
+			// The last hop's update offers pending profile provisioning.
+			if closeErr := prepared.Close(); closeErr != nil {
+				cli.errorf("close completed %s: %v", prepared.Definition.Name, closeErr)
+				return 1
+			}
+			return cli.continueUpdatePath(prepared.release, continuation)
+		}
+	}
 	if followup := prepared.profileFollowup; followup != nil &&
 		(followup.prepared.Action == "update.activate" || followup.prepared.Action == "migrate.apply") {
 		// Release locks belong to the completed operation; a follow-up
