@@ -130,7 +130,7 @@ token="${SUBYARD_E2E_PROBE_TOKEN:-}"
 [[ "$BASE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die 'invalid base commit'
 STATE="/var/tmp/subyard-probe-id-writers.$token"
 MARKER="subyard-probe-id-writers-$token"
-ALPHA="pa-$token" BETA="pb-$token" GAMMA="pg-$token"
+ALPHA="pa-$token" BETA="pb-$token" GAMMA="pg-$token" DELTA="pd-$token"
 YARD_BIN="$STATE/bin/yard"
 
 incus() {
@@ -222,6 +222,15 @@ acl_label() { # <registered name> <native name>: the label on the yard's managed
   incus network acl get "$acl" user.subyard.yard --project default
 }
 status_json() { yard "$BETA" network status --json; }
+instance_state() { incus query "/1.0/instances/$(instance "$1")/state?project=$(project "$1")"; }
+instance_status() { instance_state "$1" | jq -r '.status'; }
+# The init process and host-side interface of eth0: both change on a restart or a NIC reattach.
+live_nic() { instance_state "$1" | jq -r '"\(.pid) \(.network.eth0.host_name // "")"'; }
+acl_name() { incus query "/1.0/instances/$(instance "$1")?project=$(project "$1")" | jq -r '.expanded_devices.eth0["security.acls"] // ""'; }
+blocked() { # <from native> <to native>: no TCP connection to the other yard's address
+  start_server "$2"
+  ! guest "$1" timeout 4 bash -c "exec 3<>/dev/tcp/$(address "$2")/18080" >/dev/null 2>&1
+}
 converged() { status_json | jq -e '.converged == true and .isolation == true and ((.diagnostic // "") == "")' >/dev/null; }
 wait_guest() {
   for _ in $(seq 1 120); do
@@ -271,11 +280,11 @@ clean() {
   set +e
   if [ -x "$YARD_BIN" ]; then
     yard "$BETA" network isolation off --yes >/dev/null 2>&1
-    for name in "$GAMMA" "$ALPHA" "$BETA"; do
+    for name in "$GAMMA" "$ALPHA" "$BETA" "$DELTA"; do
       [ -d "$SUBYARD_CONFIG_HOME/yards/$name" ] && yard "$name" teardown --full --yes >/dev/null 2>&1
     done
   fi
-  for native in "$ALPHA" "$BETA"; do
+  for native in "$ALPHA" "$BETA" "$DELTA"; do
     if [ "$(incus project get "$(project "$native")" user.subyard.e2e 2>/dev/null)" = "$MARKER" ]; then
       incus delete --force "$(instance "$native")" --project "$(project "$native")" >/dev/null 2>&1
       incus project delete "$(project "$native")" >/dev/null 2>&1
@@ -307,7 +316,9 @@ if [ "$MODE" = prepare ]; then
   info 'previous release: two linked isolated yards and an exclusive credential'
   create_yard_config "$ALPHA" $((37000 + RANDOM % 2000))
   create_yard_config "$BETA" $((39000 + RANDOM % 2000))
-  for name in "$ALPHA" "$BETA"; do
+  # Delta stays unlinked: isolation must keep blocking it from both linked yards.
+  create_yard_config "$DELTA" $((43000 + RANDOM % 2000))
+  for name in "$ALPHA" "$BETA" "$DELTA"; do
     yard "$name" init --yes >"$STATE/init-$name.log" 2>&1 || { cat "$STATE/init-$name.log" >&2; die "init $name failed"; }
     incus project set "$(project "$name")" user.subyard.e2e="$MARKER"
     yard "$name" start --yes >/dev/null
@@ -324,29 +335,34 @@ if [ "$MODE" = prepare ]; then
   [ -s "$STATE/credential" ] || die 'the credential is not listed'
   verdict "previous release: assignment $(assignment), policy schema $(policy | jq -r '.schema // 1'), ACL label $(acl_label "$ALPHA" "$ALPHA")"
 
-  info 'candidate: update, writers by ID, rename refusal for a running name-labelled yard'
+  info 'candidate: update, then a running name-labelled yard is refused until restarted'
   candidate_update first
   [ "$(yard_id "$ALPHA")" = "$ALPHA_ID" ] && [ "$(yard_id "$BETA")" = "$BETA_ID" ] || die 'the update changed a yard ID'
-  # Until a network write, the running yard's ACL keeps the label the previous release wrote.
-  label="$(acl_label "$ALPHA" "$ALPHA")" || label=""
-  verdict "candidate after update: policy schema $(policy | jq -r '.schema // 1'), running ACL label ${label:-unreadable}"
-  if [ "$label" = "$ALPHA" ]; then
-    expect_refusal rename-running "restart it with yard -Y $ALPHA stop and yard -Y $ALPHA start" yard "$ALPHA" rename "$GAMMA" --yes
-  fi
-  yard "$BETA" network unlink "$ALPHA" "$BETA" --yes >/dev/null
-  yard "$BETA" network link "$ALPHA" "$BETA" --yes >/dev/null
-  policy | jq -e --arg a "$ALPHA_ID" --arg b "$BETA_ID" '.schema == 2 and ([.bindings[].yard.name] | sort) == ([$a, $b] | sort)' >/dev/null \
-    || { policy >&2; die 'the candidate did not key the policy by ID'; }
-  # The link rewrites the ACL rules; record whether Incus also took the ID label under the running NIC.
-  verdict "candidate after relinking: running ACL label $(acl_label "$ALPHA" "$ALPHA" || echo unreadable) (ID $ALPHA_ID)"
-  yard "$ALPHA" keys sync --yes >/dev/null || die 'keys sync failed'
-  [ "$(assignment)" = "$(jq -er .actorId "$SUBYARD_CONFIG_HOME/keys/identity.json")/$ALPHA_ID" ] \
-    || die "keys sync did not assign the credential by ID: $(assignment)"
-  restart "$ALPHA" "$ALPHA"
-  [ "$(acl_label "$ALPHA" "$ALPHA")" = "$ALPHA_ID" ] || die 'start did not label the ACL with the yard ID'
-  converged || die 'the relabelled ACL left the policy unconverged'
+  # The running yard's ACL keeps the name label the previous release wrote until a network write.
+  label="$(acl_label "$ALPHA" "$ALPHA")" || label=''
+  [ "$label" = "$ALPHA" ] || die "precondition: the running yard's ACL label after the update is '${label}', not its name"
+  [ "$(instance_status "$ALPHA")" = Running ] || die 'precondition: the yard is not running before the rename'
+  live_before="$(live_nic "$ALPHA")"
+  acl_before="$(acl_name "$ALPHA")"
+  [ -n "$acl_before" ] && [[ "$live_before" =~ ^[0-9]+\ [^\ ]+$ ]] || die "precondition: live NIC state '$live_before', ACL '$acl_before'"
+  linked_reach "$BETA" "$BETA" "$ALPHA" "$ALPHA" || die 'precondition: the link does not carry traffic before the rename'
+  blocked "$ALPHA" "$DELTA" || die 'precondition: isolation does not block the unlinked yard'
 
-  info 'candidate: a rename killed inside its pre-commit conversion blocks rollback until rerun'
+  # Incus cannot update the ACL of a running NIC in another project, so the rename refuses
+  # before its journal and leaves the yard, its NIC and its ACL untouched.
+  expect_refusal rename-running "restart it with yard -Y $ALPHA stop and yard -Y $ALPHA start" yard "$ALPHA" rename "$GAMMA" --yes
+  [ ! -e "$SUBYARD_CONFIG_HOME/.sync/yard-rename.json" ] || die 'the refused rename left a journal'
+  [ "$(acl_label "$ALPHA" "$ALPHA")" = "$ALPHA" ] && [ "$(live_nic "$ALPHA")" = "$live_before" ] \
+    || die 'the refused rename changed the running yard or its ACL'
+  # The named restart labels the ACL with the ID while the yard is stopped.
+  restart "$ALPHA" "$ALPHA"
+  [ "$(acl_label "$ALPHA" "$ALPHA")" = "$ALPHA_ID" ] || die "the restart did not label the ACL with the ID: $(acl_label "$ALPHA" "$ALPHA")"
+  [ "$(acl_name "$ALPHA")" = "$acl_before" ] || die 'the restart changed the ACL name'
+  live_before="$(live_nic "$ALPHA")"
+  linked_reach "$BETA" "$BETA" "$ALPHA" "$ALPHA" || die 'the link does not carry traffic after the restart'
+  blocked "$ALPHA" "$DELTA" || die 'isolation does not block the unlinked yard after the restart'
+
+  info 'candidate: a running isolated yard renamed while a kill interrupts its pre-commit conversion'
   # The rename waits for the host network lock after publishing its journal.
   flock -x /run/lock/subyard-network/policy.lock sleep 120 &
   holder=$!
@@ -368,13 +384,25 @@ if [ "$MODE" = prepare ]; then
     yard "$ALPHA" rename "$GAMMA" --yes >"$STATE/rename-rerun.log" 2>&1 \
       || { cat "$STATE/rename-rerun.log" >&2; die 'the rerun of the killed rename failed'; }
     [ ! -e "$journal" ] || die 'the rerun left the rename journal'
-    [ -d "$SUBYARD_CONFIG_HOME/yards/$GAMMA" ] || yard "$ALPHA" rename "$GAMMA" --yes >/dev/null
   elif [ -d "$SUBYARD_CONFIG_HOME/yards/$ALPHA" ]; then
-    yard "$ALPHA" rename "$GAMMA" --yes >"$STATE/rename.log" 2>&1 || { cat "$STATE/rename.log" >&2; die 'rename failed'; }
+    yard "$ALPHA" rename "$GAMMA" --yes >"$STATE/rename.log" 2>&1 || { cat "$STATE/rename.log" >&2; die 'rename of the running yard failed'; }
   fi
   [ -d "$SUBYARD_CONFIG_HOME/yards/$GAMMA" ] && [ ! -e "$SUBYARD_CONFIG_HOME/yards/$ALPHA" ] || die 'the rename did not finish'
   [ "$(yard_id "$GAMMA")" = "$ALPHA_ID" ] || die 'the rename changed the yard ID'
   converged || die 'the rename left the policy unconverged'
+  # The running ID-labelled yard is renamed without a restart: same ACL, NIC and process, traffic and isolation kept.
+  [ "$(acl_label "$GAMMA" "$ALPHA")" = "$ALPHA_ID" ] || die "the rename changed the ACL label: $(acl_label "$GAMMA" "$ALPHA")"
+  [ "$(acl_name "$ALPHA")" = "$acl_before" ] || die "the rename changed the ACL name: $acl_before -> $(acl_name "$ALPHA")"
+  [ "$(instance_status "$ALPHA")" = Running ] || die 'the rename stopped the yard'
+  [ "$(live_nic "$ALPHA")" = "$live_before" ] || die "the rename restarted the yard or reattached its NIC: $live_before -> $(live_nic "$ALPHA")"
+  policy | jq -e '.schema == 2 and all(.bindings[]; .yard.name | test("^[0-9a-f]{8}-"))' >/dev/null \
+    || { policy >&2; die 'the rename did not key the policy by ID'; }
+  blocked "$ALPHA" "$DELTA" || die 'isolation no longer blocks the unlinked yard from the renamed yard'
+  blocked "$BETA" "$DELTA" || die 'isolation no longer blocks the unlinked yard from its peer'
+  verdict "running ID-labelled yard renamed: ACL $acl_before, NIC and process $live_before kept"
+  yard "$GAMMA" keys sync --yes >/dev/null || die 'keys sync failed'
+  [ "$(assignment)" = "$(jq -er .actorId "$SUBYARD_CONFIG_HOME/keys/identity.json")/$ALPHA_ID" ] \
+    || die "keys sync did not assign the credential by ID: $(assignment)"
   status_json | jq -e --arg g "$GAMMA" --arg b "$BETA" '.links == [{"a": ([$g, $b] | min), "b": ([$g, $b] | max)}]' >/dev/null \
     || { status_json >&2; die 'the renamed yard lost its link'; }
   linked_reach "$BETA" "$BETA" "$GAMMA" "$ALPHA" || die 'the renamed yard is unreachable over its link'
