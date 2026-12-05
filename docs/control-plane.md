@@ -1300,7 +1300,7 @@ The newer active release performs rollback. Its sealed `config/release-rollback.
 `boundaries` to declare blocking state changes or accepted agent integration cleanup limitations.
 Each entry has:
 
-- `component`: `registry`, `profile:ACTIVATION_ID`, or `agents`.
+- `component`: `registry`, `profile:ACTIVATION_ID`, `core:STORE` (a core state store), or `agents`.
 - `throughVersion`: the last affected published version, without `v`.
 - `reason` and `recovery`: single-line explanations, at most 512 bytes each. Recovery describes
   the manual next step; it grants no automatic cleanup authority.
@@ -1318,6 +1318,13 @@ Keep the newer release active until a repair release supplies a supported down p
 a complete pre-upgrade backup into a clean installation of the older release. Restoring only
 release binaries is insufficient; restore the corresponding settings, history and yard state.
 Newer targets and same-release repair are unaffected.
+After a rollback, the newer release stays as the retained previous release and its state stays
+in place. Its blocking boundaries, including components the active release does not know, also
+refuse targets older than the active release; its `agents` notices do not. This protection lasts
+while that release is the `previous` link: `yard update --rollback` returns to it. If it cannot be
+verified, every target older than the active release is refused until `yard update --version`
+reinstalls it. Once an update or rollback replaces `previous`, only the active release's own
+boundaries apply.
 
 An `agents` entry is a **non-blocking accepted limitation**. Rollback and profile preparation
 proceed through their existing compatibility checks. The operator-facing plan output and result
@@ -2432,8 +2439,10 @@ yards record. Readers also accept stores keyed by ID: network policy schema 2 (y
 links, bindings and pending lists replaced by IDs), endpoint state schema 2 (allocations keyed by
 ID) and exclusive credential assignments to `HostID/<id>`. Endpoint reads open the identity record
 only for a schema 2 state, and the boot reconciler maps a schema 2 policy to names through the
-instance markers. A policy or endpoint state is written back in the schema it was read in; new
-records and ACLs keep names.
+instance markers. A network ACL labelled with its yard's ID is that yard's ACL. A policy or
+endpoint state is written back in the schema it was read in, with an ID only for an entry it already
+keyed by ID; new entries, also for a yard keyed by ID elsewhere, a yard without an ID and ACLs keep
+names.
 
 ### Credential ledger
 

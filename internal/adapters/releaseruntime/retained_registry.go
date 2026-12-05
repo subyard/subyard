@@ -150,10 +150,20 @@ func (runtime *Runtime) captureTransitionSelection(ctx context.Context, target *
 	// Keep this independent of profile and history reads, including failed reads.
 	boundaryMessage, boundaryRetry, cleanup, boundaryErr := declaredRollbackBoundary(active, target)
 	selection.agentCleanup = cleanup
+	// A newer release that a rollback left as previous keeps binding the
+	// older targets it declares unable to read the state it wrote.
+	retainedMessage, retainedRetry, retainedErr := runtime.retainedRollbackBoundary(request.RuntimeRoot, links, active, target)
 	defer func() {
 		if selection != nil && boundaryMessage != "" {
 			selection.appendRefusal(boundaryMessage, boundaryRetry, boundaryErr)
 			selection.retry = boundaryRetry
+			selection.rollbackBoundary = true
+		}
+		if selection != nil && retainedMessage != "" {
+			selection.appendRefusal(retainedMessage, retainedRetry, retainedErr)
+			if boundaryMessage == "" {
+				selection.retry = retainedRetry
+			}
 			selection.rollbackBoundary = true
 		}
 	}()

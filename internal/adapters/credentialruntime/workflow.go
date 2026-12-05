@@ -1338,7 +1338,9 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 		}
 		plan.expectedPeer = &peer
 	}
-	plan.resume = plan.current == plan.targetAssignment
+	// An assignment to this yard by its stable ID is the same assignment.
+	plan.resume = plan.current == plan.targetAssignment ||
+		plan.targetAssignment == runtime.currentYardID() && runtime.ownAssignment(plan.current)
 	if !plan.resume {
 		moved, err := credential.MoveAssignment(head, identity.ActorID, plan.targetAssignment, head.AssignmentEpoch)
 		if err != nil {
@@ -1417,7 +1419,7 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 			return errors.New("handoff was published, but the target host did not synchronize")
 		}
 	}
-	if plan.current != runtime.currentYardID() {
+	if !runtime.ownAssignment(plan.current) {
 		if err := runtime.refreshAssignment(ctx, plan.current); err != nil {
 			return errors.New("handoff was published, but the old assigned yard did not refresh")
 		}
@@ -2140,6 +2142,13 @@ func (runtime *Runtime) currentAssignment(head domain.CredentialMetadata) string
 	return runtime.currentYardID()
 }
 
+// ownAssignment reports whether assignment names this yard, by name or by
+// its stable ID.
+func (runtime *Runtime) ownAssignment(assignment string) bool {
+	id := runtime.config.ContextID
+	return assignment == runtime.currentYardID() || id != "" && assignment == runtime.actorID()+"/"+id
+}
+
 func (runtime *Runtime) actorID() string {
 	identity, _ := runtime.Identity()
 	return identity.ActorID
@@ -2155,6 +2164,9 @@ func (runtime *Runtime) assignmentExec(ctx context.Context, assignment string, a
 		return nil, err
 	}
 	if actor == identity.ActorID {
+		if id := runtime.config.ContextID; id != "" && contextName == id {
+			contextName = runtime.config.Context
+		}
 		return runtime.callTarget(ctx, Target{Name: contextName, Transport: "local"}, arguments, nil)
 	}
 	peer, found, err := runtime.peerByActor(actor)
