@@ -1153,12 +1153,13 @@ holder_failure() {
       /^agent-e2e: requested E2E slot slot-[0-9][0-9][0-9] is unavailable: state=[a-z_]+ reason=[a-z_ -]+($|;)/ { sub(/;.*/, ""); print; next }
       /^agent-e2e: timed out waiting for slot-[0-9][0-9][0-9]: state=[a-z_]* reason=[a-z_ -]*$/ { print; next }
       /^agent-e2e: waiting for (memory|disk) capacity for slot-[0-9][0-9][0-9]; waited [0-9a-z ]+, deadline in [0-9a-z ]+$/ { print; next }
-      /^agent-e2e: memory admission=[{][a-z_":,0-9]*[}]$/ { print; next }
+      /^agent-e2e: memory admission=[{]"[a-z_]+":[a-z0-9_",:-]*[}]$/ && length($0) <= 600 { print; next }
+      /^E2E_QUARANTINE slot=slot-[0-9][0-9][0-9] run=([0-9a-f]+|-) incident_id=[0-9]+-[0-9a-f]+( hold_until=[0-9TZ:.+-]+)?$/ { print; next }
       /^agent-e2e: (deadline elapsed before the lease grant arrived|broker returned a slot other than the exact requested slot|late lease grant could not be released safely|lease acquire handoff is unknown; cleanup required|broker does not support required)/ { print; next }
       /^agent-e2e: (cannot resolve SSH route|resolved bastion|test environment route|test environment unavailable: service_unavailable)/ { print "holder bastion route resolution failed"; next }
-      /^  \[ (ok|[.][.]) \] [A-Za-z0-9 _.,;:=()"\/+-]+$/ && length($0) <= 200 { print; next }
+      /^  \[ (ok|[.][.]) \] [A-Za-z0-9 _.,;:=()"+-]+$/ && length($0) <= 200 { print; next }
       /^test-vms: failure diagnostics saved to / { print "test-vms: failure diagnostics saved"; next }
-      /^(test-vms: |worker_error=)/ { if ($0 ~ /^[A-Za-z0-9 _.,;:=()"\/+-]+$/ && length($0) <= 300) print; else { sub(/[:=].*/, ""); print $0 ": withheld" }; next }
+      /^(test-vms: |worker_error=)/ { if ($0 ~ /^[A-Za-z0-9 _.,;:=()"+-]+$/ && length($0) <= 300) print; else { sub(/[:=].*/, ""); print $0 ": withheld" }; next }
       /^agent-e2e: test environment unavailable: no pinned host key for / { print "holder has no pinned SSH host key"; next }
       /^agent-e2e: (cannot canonicalize|E2E runner must execute|managed workspace|project metadata)/ { print "holder workspace attribution failed"; next }
       /Permission denied \(publickey\)/ { print "holder SSH authentication failed"; next }
@@ -1194,7 +1195,7 @@ holder_broker_snapshot() {
     jq -c --arg client "$client" '
       def num: if type == "number" and . >= 0 then . else null end;
       def word: if type == "string" and test("^[a-z0-9_.-]{1,64}$") then . else null end;
-      def text: if type != "string" then null elif test("^[A-Za-z0-9 _.,;:=()/+-]{0,240}$") then . else "withheld" end;
+      def text: if type != "string" then null elif test("^[A-Za-z0-9 _.,;:=()+-]{0,240}$") then . else "withheld" end;
       {check: "holder-failure-broker", client: $client,
        admission_closed: (.pool.admission_closed == true),
        slots: [.pool.slots[]? | {slot_id: (.slot_id | word), state: (.state | word),
@@ -1221,12 +1222,15 @@ holder_broker_snapshot() {
       | jq -c '. + {source_view: "operator"}' 2>/dev/null
   } | jq -c '
       def word: if type == "string" and test("^[a-z0-9_.-]{1,64}$") then . else null end;
-      def text: if type != "string" then null elif test("^[A-Za-z0-9 _.,;:=()/+-]{0,240}$") then . else "withheld" end;
+      def text: if type != "string" then null elif test("^[A-Za-z0-9 _.,;:=()+-]{0,240}$") then . else "withheld" end;
       select(type == "object") | {check: "holder-failure-event", view: .source_view,
         timestamp: (.timestamp | if type == "string" and test("^[0-9T:.Z+-]{1,40}$") then . else null end),
         kind: (.kind | word), slot_id: (.slot_id | word), lease_epoch: (.lease_epoch | if type == "number" then . else null end),
         from_state: (.from_state | word), to_state: (.to_state | word),
-        step: (.step | word), outcome: (.outcome | word), error: (.error | text)}' 2>/dev/null || true
+        step: (.step | word), outcome: (.outcome | word), error: (.error | text),
+        incident_id: (.incident_id | if type == "string" and test("^[0-9]{20}-[0-9a-f]{16}$") then . else null end),
+        hold_until: (.hold_until | if type == "string" and test("^[0-9T:.Z+-]{1,40}$") then . else null end),
+        hold_reason: (.hold_reason | text)}' 2>/dev/null || true
 }
 
 printf '  [ .. ] preparing marker-owned broker on disposable VM1\n'
