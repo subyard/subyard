@@ -663,9 +663,11 @@ root-owned `/opt/subyard/codex/releases/<version>` without using GitHub's anonym
 If release discovery or checksum download is unavailable, provisioning retains a working managed
 release after checking its ownership, permissions, native CLI version, app-server and managed policy.
 It reports that the latest release could not be verified; the next provision attempts discovery again.
-Fresh or unhealthy installations still fail after bounded retries for transient metadata failures
-(at most four 60-second attempts with two-second pauses per request). Rate-limit refusals are not
-retried; diagnostics identify rate limits and their reset time or retry delay when supplied.
+Fresh or unhealthy installations still fail after bounded retries for transient metadata failures,
+including GitHub's HTTP 403 throttling of shared addresses: at most six attempts with doubling pauses
+within two minutes per request. A retry delay or a quota reset inside that budget sets the pause; one
+beyond it stops at once. Diagnostics name the refused URL without its query, the status, rate-limit
+reset or retry delay, and the response's `Server`, `X-GitHub-Request-Id` and `X-RateLimit-*` headers.
 `/usr/local/bin/codex` points to `/opt/subyard/codex/codex`, a link to that release's `bin/codex`, which keeps
 the path a retained release's hook replaces on rollback. A newer working installation is preserved.
 Provisioning keeps the published release, the one it replaced and any release a running process uses, and
