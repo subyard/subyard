@@ -22,9 +22,15 @@ CHECK_REASONS = {'boot-link-missing', 'boot-link-target-mismatch', 'unit-fragmen
 
 
 def apply_owner(environment):
-    """Keep the ordinary owner and its foreground children inside one lifetime."""
+    """Keep the ordinary owner and its foreground children inside one lifetime.
+
+    Pre-authorized sudo may be bound to the operator's terminal, so its own
+    process group keeps that session; otherwise a new session has no terminal
+    a sudo prompt could wait on."""
+    session = ({'process_group': 0} if environment.get('SUBYARD_SUDO_PREAUTHORIZED') == '1'
+               else {'start_new_session': True})
     child = subprocess.Popen([str(SOURCE/'owner.sh'), '--yes'], env=environment,
-                             stdout=sys.stderr, start_new_session=True,
+                             stdout=sys.stderr, **session,
                              pass_fds=runpy.run_path(str(OWNER_BARRIER))['inherited_owner_descriptors']())
     previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
     def cancel(signum, frame):
@@ -120,17 +126,20 @@ def root_command(manager_environment):
     operator = os.environ.get('SUBYARD_USER') or pwd.getpwuid(os.getuid()).pw_name
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,31}', operator):
         return None
-    linger = run_probe(['loginctl', 'show-user', operator, '-p', 'Linger', '--value'], timeout=3)
-    if linger.stdout.strip() != b'yes':
-        return f'loginctl enable-linger {operator}'
+    # A probe that is missing or slow names no root step; apply keeps its own.
     try:
+        linger = run_probe(['loginctl', 'show-user', operator, '-p', 'Linger', '--value'], timeout=3)
+        if linger.returncode == 124:
+            return None
+        if linger.stdout.strip() != b'yes':
+            return f'loginctl enable-linger {operator}'
         uid = pwd.getpwnam(operator).pw_uid
-    except KeyError:
+        if uid != os.getuid():
+            return None
+        manager = run_probe(['systemctl', '--user', 'show-environment'], env=manager_environment, timeout=3)
+    except (OSError, KeyError):
         return None
-    if uid != os.getuid():
-        return None
-    manager = run_probe(['systemctl', '--user', 'show-environment'], env=manager_environment, timeout=3)
-    if manager.returncode:
+    if manager.returncode not in (0, 124):
         return f'systemctl start user@{uid}.service'
     return None
 

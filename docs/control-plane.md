@@ -3049,10 +3049,12 @@ plain-text alphabet, such as a service restart that apply performs. Update, migr
 plans disclose it before their single confirmation; release plans name the yards once per distinct
 consequence. The text must not depend on live session state, because the plan binds it.
 A `stale` observation may also name one `root_command`: at most eight plain words separated by
-single spaces, the host command its apply runs through sudo. Release activation probes sudo
-without a terminal only then. When it cannot run, the activation preflight refuses the yard after
-consent and before any change, naming `sudo ROOT_COMMAND` as the fix, and apply refuses again
-before it runs the hook.
+single spaces, the host command its apply runs through sudo. It reports host facts, so plans and
+recovery do not bind it. Only then does release activation authorize sudo, after consent and before
+any change, as `yard init` does: it prompts in the operator terminal and passes
+`SUBYARD_SUDO_PREAUTHORIZED=1` to the hook. Without a terminal or authorization it refuses each
+such yard, naming `sudo ROOT_COMMAND` as the fix; apply authorizes again before it runs the hook.
+Pending source migrations hide the step from the preflight, so apply then asks or refuses.
 Core bounds execution and output, checks the assessment before apply, and verifies the resulting
 state separately. Hook paths retain the updater's pinned directory descriptor; symbolic links
 below that anchor are rejected. Missing/stopped yards are absent/deferred without starting them.
@@ -3100,6 +3102,8 @@ installed owner and guest files and both loaded identities to match the shipped 
 No GitHub API call or key import is required for runtime activation.
 When the owner needs systemd lingering or a started user manager, a stale observation names
 `loginctl enable-linger USER` or `systemctl start user@UID.service` as its `root_command`.
+With pre-authorized sudo the owner keeps the operator's session, since sudo may bind its
+credential to that terminal; otherwise it runs in a new session without one.
 
 Git-fetch declares `git-fetch-runtime`, reusing its owned guest lifecycle and
 installation lock. Release refresh checks exact worker/unit assets and loaded

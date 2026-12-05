@@ -155,6 +155,8 @@ class RuntimeTest(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, json.dumps(self.loaded).encode())
             return subprocess.CompletedProcess(argv, self.probe_code, self.guest.encode())
         if argv[0] == 'loginctl':
+            if isinstance(self.linger, BaseException):
+                raise self.linger
             return subprocess.CompletedProcess(argv, 0, self.linger)
         if argv[-1] == 'show-environment':
             return subprocess.CompletedProcess(argv, self.user_manager_code, b'')
@@ -185,6 +187,13 @@ class RuntimeTest(unittest.TestCase):
                 self.assertNotIn('root_command', runtime.observe()[0])
         with patch.object(runtime.os, 'geteuid', return_value=0):
             self.assertNotIn('root_command', runtime.observe()[0])
+        # A missing or slow probe names no root step and never fails observation.
+        with patch.object(runtime.os, 'geteuid', return_value=1000):
+            for failure in (FileNotFoundError('loginctl'), subprocess.TimeoutExpired('loginctl', 3)):
+                self.linger = failure
+                observed, _ = runtime.observe()
+                self.assertEqual(observed['state'], 'stale')
+                self.assertNotIn('root_command', observed)
 
     def test_selected_ready_uses_only_the_complete_owner_check(self):
         self.ready = True
@@ -640,6 +649,7 @@ class OwnerProcessTest(unittest.TestCase):
                               'python3 -c '+shlex.quote('import os,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
                               'open('+repr(str(self.pids))+', "w").write(str(os.getpid())); time.sleep(30)')+' &\n'
                               'wait\ntouch '+str(self.published)+'\n')
+        self.owner_script = self.owner.read_text()
         self.owner.chmod(0o700)
         self.libc = ctypes.CDLL(None, use_errno=True)
         self.previous = ctypes.c_int()
@@ -674,6 +684,24 @@ class OwnerProcessTest(unittest.TestCase):
             runtime.apply_owner(os.environ.copy())
         self.assertTrue(self.pids.exists())
         self.assertFalse(self.published.exists())
+        self.reap_child()
+
+    def test_preauthorized_owner_keeps_the_session_its_sudo_credential_needs(self):
+        ids = self.root/'ids'
+        self.owner.write_text('#!/bin/bash\npython3 -c "import os; print(os.getsid(0), os.getpgid(0), os.getpid())" > '
+                              + shlex.quote(str(ids))+'\n')
+        for preauthorized, same_session in (('1', True), ('0', False)):
+            with self.subTest(preauthorized=preauthorized):
+                runtime.apply_owner(dict(os.environ, SUBYARD_SUDO_PREAUTHORIZED=preauthorized))
+                sid, pgid, pid = map(int, ids.read_text().split())
+                self.assertEqual(sid == os.getsid(0), same_session)
+                # Either way the owner leads its own group, which cancellation drains.
+                self.assertNotEqual(pgid, os.getpgid(0))
+        # A preauthorized owner is still drained on timeout.
+        self.owner.write_text(self.owner_script)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            runtime.apply_owner(dict(os.environ, SUBYARD_SUDO_PREAUTHORIZED='1'))
+        self.assertTrue(self.pids.exists())
         self.reap_child()
 
     def test_exited_owner_cannot_hide_a_surviving_child(self):

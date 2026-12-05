@@ -193,6 +193,7 @@ func (runtime Runtime) prepareMetadataHookBindings(ctx context.Context) error {
 		current := runtime.RuntimePlan.current[id]
 		binding := observed.HookBinding
 		observed.HookBinding = current.HookBinding
+		observed.RootCommand = current.RootCommand
 		if observed != current {
 			return fmt.Errorf("%w: metadata projection changed native runtime contract", domain.ErrPlanStale)
 		}
@@ -221,6 +222,7 @@ func (runtime Runtime) verifyMetadataHookBindings(ctx context.Context) error {
 		observed := observations[id]
 		baseline := runtime.RuntimePlan.current[id]
 		observed.HookBinding = baseline.HookBinding
+		observed.RootCommand = baseline.RootCommand
 		if observations[id].HookBinding != expected || observed != baseline {
 			return fmt.Errorf("%w: native metadata repair projection did not match; native projection support and unchanged catalog are required", domain.ErrPlanStale)
 		}

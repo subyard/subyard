@@ -234,6 +234,8 @@ func (plan *ProfileRuntimePlan) checkObservations(observations map[string]ports.
 		if resolved, ok := plan.resolved[id]; ok {
 			approved = resolved
 		}
+		// A root step reports host session facts, not the approved runtime contract.
+		approved.RootCommand, current.RootCommand = "", ""
 		_, resolved := plan.resolved[id]
 		if (!plan.conditional[id] || resolved) && current != approved && !(approved.State == ports.RuntimeStateStale && current.State == ports.RuntimeStateCurrent && current.Actual == approved.Desired && current.Desired == approved.Desired) {
 			return fmt.Errorf("%w: profile runtime %s assessment changed", domain.ErrPlanStale, id)
