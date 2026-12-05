@@ -838,10 +838,10 @@ print(int(stamp(slot["expires_at"])))
   HOLDER_PID="$HOLDER_STARTED_PID"
   for ((attempt=0; attempt<600; attempt++)); do
     [ ! -s "$STATE_PARENT/reuse.ready" ] || break
-    kill -0 "$HOLDER_PID" || die 'fresh lease failed after orphan cleanup'
+    kill -0 "$HOLDER_PID" 2>/dev/null || pregrant_child_failure reuse 'fresh lease failed after orphan cleanup'
     sleep 1
   done
-  [ -s "$STATE_PARENT/reuse.ready" ] || die 'fresh lease did not become ready'
+  [ -s "$STATE_PARENT/reuse.ready" ] || holder_failure 'fresh lease did not become ready' reuse
   IFS=$'\t' read -r _ fresh_config _ _ _ generation _ < "$STATE_PARENT/reuse.ready"
   runtime_yard -Y test-yard test-vms status --json | jq -e --argjson previous "$prior_epoch" --argjson prior_generation "$prior_generation" --argjson generation "$generation" '
     .pool.slots[] | select(.slot_id == "slot-001") |
@@ -1137,7 +1137,7 @@ PYLOCALBIND
 
 holder_failure() {
   local client="${2:-holder}"
-  case "$client" in holder|pregrant-TERM|pregrant-KILL|pregrant-working-init|pregrant-reuse|pregrant-final) ;; *) die 'invalid fixture client diagnostic selection' ;; esac
+  case "$client" in holder|pregrant-TERM|pregrant-KILL|pregrant-working-init|pregrant-reuse|pregrant-final|reuse) ;; *) die 'invalid fixture client diagnostic selection' ;; esac
   # Preserve bounded controller diagnostics before marker-owned cleanup. Never
   # print the private lease/config store or arbitrary provisioning output.
   if [ -f "$STATE_PARENT/$client.log" ]; then
@@ -1148,10 +1148,23 @@ holder_failure() {
       /^agent-e2e: (incomplete agent identity|cannot read the agent private identity|agent identity public and private halves do not match)/ { print "controller identity preparation failed"; next }
       /^agent-e2e: lease acquire unknown-outcome cause=(identity-unreadable|oversized-frame|invalid-reservation|reservation-slot-mismatch|stream-failed|invalid-envelope|invalid-capacity-refusal|invalid-busy-(refusal|owner-acquired|owner-expires|owner-window)|(transport|refusal-guard)-rc=[0-9]+|stream-ended-no-frame guard-rc=[0-9]+( owner-or-requester-lost)?)$/ { print; next }
       /^agent-e2e: lease acquire outcome is unknown; refusing a second allocation$/ { print "pregrant acquire transport outcome unknown"; next }
+      /^agent-e2e: lease acquire failed \([a-z_]+: [A-Za-z0-9 _.,;:=-]+\)$/ && length($0) <= 240 { print; next }
+      /^agent-e2e: lease acquire failed \([a-z_]+: / { line = $0; sub(/^agent-e2e: lease acquire failed [(]/, "", line); sub(/:.*/, "", line); print "agent-e2e: lease acquire failed (" line ": withheld)"; next }
+      /^agent-e2e: requested E2E slot slot-[0-9][0-9][0-9] is unavailable: state=[a-z_]+ reason=[a-z_ -]+($|;)/ { sub(/;.*/, ""); print; next }
+      /^agent-e2e: timed out waiting for slot-[0-9][0-9][0-9]: state=[a-z_]* reason=[a-z_ -]*$/ { print; next }
+      /^agent-e2e: waiting for (memory|disk) capacity for slot-[0-9][0-9][0-9]; waited [0-9a-z ]+, deadline in [0-9a-z ]+$/ { print; next }
+      /^agent-e2e: memory admission=[{]"[a-z_]+":[a-z0-9_",:-]*[}]$/ && length($0) <= 600 { print; next }
+      /^E2E_QUARANTINE slot=slot-[0-9][0-9][0-9] run=([0-9a-f]+|-) incident_id=[0-9]+-[0-9a-f]+( hold_until=[0-9TZ:.+-]+)?$/ { print; next }
+      /^agent-e2e: (deadline elapsed before the lease grant arrived|broker returned a slot other than the exact requested slot|late lease grant could not be released safely|lease acquire handoff is unknown; cleanup required|broker does not support required)/ { print; next }
+      /^agent-e2e: (cannot resolve SSH route|resolved bastion|test environment route|test environment unavailable: service_unavailable)/ { print "holder bastion route resolution failed"; next }
+      /^  \[ (ok|[.][.]) \] [A-Za-z0-9 _.,;:=()"+-]+$/ && length($0) <= 200 { print; next }
+      /^test-vms: failure diagnostics saved to / { print "test-vms: failure diagnostics saved"; next }
+      /^(test-vms: |worker_error=)/ { if ($0 ~ /^[A-Za-z0-9 _.,;:=()"+-]+$/ && length($0) <= 300) print; else { sub(/[:=].*/, ""); print $0 ": withheld" }; next }
       /^agent-e2e: test environment unavailable: no pinned host key for / { print "holder has no pinned SSH host key"; next }
       /^agent-e2e: (cannot canonicalize|E2E runner must execute|managed workspace|project metadata)/ { print "holder workspace attribution failed"; next }
       /Permission denied \(publickey\)/ { print "holder SSH authentication failed"; next }
       /^ssh:/ { print "holder SSH transport failed"; next }
+      /^(kex_exchange_identification: |Connection (closed|reset) by )/ { print "holder SSH connection closed before authentication"; next }
       /: unbound variable$/ { print "holder shell variable was unset" }
     ' >&2
     if tail -n 240 "$STATE_PARENT/$client.log" | grep -E '^agent-e2e: retryable capacity refusal for slot-[0-9][0-9][0-9]: resource=memory; retry after resources become available$' >/dev/null; then
@@ -1165,7 +1178,59 @@ holder_failure() {
       } >&2 || true
     fi
   fi
+  ! declare -F holder_broker_snapshot >/dev/null || holder_broker_snapshot "$client" >&2 || true
   die "$1"
+}
+
+# Bounded fixture broker evidence for a failed client, printed before cleanup
+# removes the nested broker. Typed words and numbers only; free text is
+# limited to a fixed character set and length or withheld.
+holder_broker_snapshot() {
+  local client="$1" status
+  awk '/^Mem(Total|Available):[[:space:]]+[0-9]+[[:space:]]+kB$/ {
+    printf "%s%s_kib=%s", sep, substr($1,1,length($1)-1), $2; sep=" "
+  } END {print ""}' /proc/meminfo | sed 's/^/holder-failure-meminfo /'
+  [ -n "${SUBYARD_HOME:-}" ] || return 0
+  if status="$(timeout --kill-after=1s 10s "$SUBYARD_HOME/runtime/current/bin/yard" -Y test-yard test-vms status --json 2>/dev/null)"; then
+    jq -c --arg client "$client" '
+      def num: if type == "number" and . >= 0 then . else null end;
+      def word: if type == "string" and test("^[a-z0-9_.-]{1,64}$") then . else null end;
+      def text: if type != "string" then null elif test("^[A-Za-z0-9 _.,;:=()+-]{0,240}$") then . else "withheld" end;
+      {check: "holder-failure-broker", client: $client,
+       admission_closed: (.pool.admission_closed == true),
+       slots: [.pool.slots[]? | {slot_id: (.slot_id | word), state: (.state | word),
+         lease_epoch: (.lease_epoch | num), resource_generation: (.resource_generation | num),
+         failure_reason: (.failure_reason | text)}],
+       memory_admission: ((.resources.memory_admission // {}) | {effective_available_bytes: (.effective_available_bytes | num),
+         reserve_bytes: (.reserve_bytes | num), pending_vm_bytes: (.pending_vm_bytes | num),
+         pending_builder_bytes: (.pending_builder_bytes | num), headroom_bytes: (.headroom_bytes | num)}),
+       storage: ((.resources.storage // {}) | {driver: (.driver | word), physical_total_bytes: (.physical_total_bytes | num),
+         physical_used_bytes: (.physical_used_bytes | num), physical_free_bytes: (.physical_free_bytes | num)}),
+       last_build_error: (.resources.last_build_error | word),
+       bases: [.resources.bases[]? | {type: (.type | word), image: (.image | word), current: (.current == true),
+         expired: (.expired == true), unusable: (.unusable == true), age_seconds: (.age_seconds | num)}]}' <<<"$status" || true
+  else
+    printf 'holder-failure-broker unavailable\n'
+  fi
+  # The broker's events keep the outcome of the failed request: the client's own
+  # lease log is read live, the operator log after the host sink copied it.
+  {
+    [ -z "${RUNNER:-}" ] || SUBYARD_E2E_STATE_DIR="$STATE_PARENT/$client" \
+      timeout --kill-after=1s 30s "$RUNNER" --yard test-yard --logs --slot 1 -n 12 --json 2>/dev/null \
+      | jq -c '.[]? | . + {source_view: "client"}' 2>/dev/null
+    timeout --kill-after=1s 10s "$SUBYARD_HOME/runtime/current/bin/yard" -Y test-yard test-vms logs -n 12 --slot 1 2>/dev/null \
+      | jq -c '. + {source_view: "operator"}' 2>/dev/null
+  } | jq -c '
+      def word: if type == "string" and test("^[a-z0-9_.-]{1,64}$") then . else null end;
+      def text: if type != "string" then null elif test("^[A-Za-z0-9 _.,;:=()+-]{0,240}$") then . else "withheld" end;
+      select(type == "object") | {check: "holder-failure-event", view: .source_view,
+        timestamp: (.timestamp | if type == "string" and test("^[0-9T:.Z+-]{1,40}$") then . else null end),
+        kind: (.kind | word), slot_id: (.slot_id | word), lease_epoch: (.lease_epoch | if type == "number" then . else null end),
+        from_state: (.from_state | word), to_state: (.to_state | word),
+        step: (.step | word), outcome: (.outcome | word), error: (.error | text),
+        incident_id: (.incident_id | if type == "string" and test("^[0-9]{20}-[0-9a-f]{16}$") then . else null end),
+        hold_until: (.hold_until | if type == "string" and test("^[0-9T:.Z+-]{1,40}$") then . else null end),
+        hold_reason: (.hold_reason | text)}' 2>/dev/null || true
 }
 
 printf '  [ .. ] preparing marker-owned broker on disposable VM1\n'
