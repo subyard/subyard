@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -126,6 +128,28 @@ func TestYardIDsActivationResumesAfterInterruption(t *testing.T) {
 	final, err := owner.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
 	if err != nil || !final.Converged {
 		t.Fatalf("final = %+v, %v", final, err)
+	}
+}
+
+func TestYardIDsActivationNamesEachYardWithoutIncusAccess(t *testing.T) {
+	owner, incus, home, _ := yardIDsFixture(t, "1")
+	writeConfigCommandFile(t, filepath.Join(home, "yards", "alpha", "config.env"), "SSH_PORT=2225\n")
+	incus.Err = fmt.Errorf("get instance: %w: %w", domain.ErrIncusAccessDenied, os.ErrPermission)
+	_, err := owner.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	var diagnostic interface{ ActivationDiagnostic() (string, string) }
+	if !errors.Is(err, domain.ErrIncusAccessDenied) || !errors.As(err, &diagnostic) {
+		t.Fatalf("denied Incus access = %v", err)
+	}
+	// Default first, then by name: each yard gets its own public diagnostic.
+	if message, next := diagnostic.ActivationDiagnostic(); !strings.HasPrefix(message, "yard default: native state cannot be inspected") ||
+		next != domain.IncusAccessNextStep {
+		t.Fatalf("diagnostic = %q, %q", message, next)
+	}
+	text := err.Error()
+	positions := []int{strings.Index(text, "yard default: native state"), strings.Index(text, "yard alpha: native state"),
+		strings.Index(text, "yard work: native state")}
+	if positions[0] < 0 || !slices.IsSorted(positions) {
+		t.Fatalf("denied Incus access does not name each yard in target order: %v", err)
 	}
 }
 
