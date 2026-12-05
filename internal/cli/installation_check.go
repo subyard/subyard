@@ -315,6 +315,14 @@ func (cli *CLI) inspectHost(ctx context.Context, loaded []config.Loaded) []domai
 		}
 		result = append(result, finding)
 	}
+	if err == nil && len(missing) == 0 {
+		problems, pqErr := credentials.InspectPQIdentity(bounded)
+		result = append(result, domain.InspectionRead("credentials.pq-identity.read", "credentials", pqErr)...)
+		for index, problem := range problems {
+			result = append(result, domain.Inspected{Key: fmt.Sprintf("credentials.pq-identity.%d", index), State: domain.InspectedBlocked,
+				Resource: "credentials", Message: problem})
+		}
+	}
 	return result
 }
 

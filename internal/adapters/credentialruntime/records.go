@@ -241,7 +241,7 @@ func (runtime *Runtime) publish(ctx context.Context, scope ledgerScope, spec rev
 	if err := credential.ValidateRevisions(append(existing, metadata)); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
-	recipients, err := runtime.ageRecipients(spec.RecipientActors)
+	recipients, err := runtime.successorRecipients(scope, spec)
 	if err != nil {
 		return domain.CredentialMetadata{}, err
 	}
@@ -345,54 +345,89 @@ func (runtime *Runtime) signRecord(ctx context.Context, path string) error {
 }
 
 func (runtime *Runtime) verifyRecord(ctx context.Context, root, path string) error {
+	_, err := runtime.verifyRecordRecipients(ctx, root, path)
+	return err
+}
+
+// verifyRecordRecipients verifies a record against the classic or complete
+// post-quantum recipient set of its actors and returns its recipients.
+func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path string) ([]string, error) {
 	metadata, err := runtime.readRecordMetadata(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	relative, err := filepath.Rel(root, path)
 	if err != nil || relative != filepath.Join("records", metadata.CredentialID, metadata.RevisionID+".json") {
-		return errors.New("credential record path is invalid")
+		return nil, errors.New("credential record path is invalid")
 	}
-	expected, err := runtime.ageRecipients(metadata.RecipientActors)
+	classic, pq, pqComplete, err := runtime.recipientSets(metadata.RecipientActors, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	envelope, err := readRecord(path)
+	actual, err := recordRecipients(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var sops struct {
-		Age []struct {
-			Recipient string `json:"recipient"`
-		} `json:"age"`
-	}
-	if err := json.Unmarshal(envelope.SOPS, &sops); err != nil {
-		return err
-	}
-	actual := make([]string, 0, len(sops.Age))
-	for _, item := range sops.Age {
-		actual = append(actual, item.Recipient)
-	}
-	slices.Sort(actual)
-	actual = slices.Compact(actual)
-	slices.Sort(expected)
-	expected = slices.Compact(expected)
-	if !slices.Equal(actual, expected) {
-		return errors.New("encrypted record recipients do not match signed metadata")
+	if !slices.Equal(actual, classic) && (!pqComplete || !slices.Equal(actual, pq)) {
+		return nil, errors.New("encrypted record recipients do not match signed metadata")
 	}
 	signature := path + ".sig"
 	if info, err := os.Stat(signature); err != nil || info.Size() == 0 {
-		return errors.New("credential record signature is missing")
+		return nil, errors.New("credential record signature is missing")
+	}
+	signer, found, err := runtime.resolveActor(metadata.ActorID, true)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("no signing key enrolled for actor %q", metadata.ActorID)
+	}
+	if !signer.live && !retiredHistory(signer, metadata, path) {
+		return nil, fmt.Errorf("retired actor %q cannot sign a new revision", metadata.ActorID)
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer file.Close()
-	_, err = runtime.run(ctx, runtime.sshKeygen,
-		[]string{"-Y", "verify", "-q", "-f", runtime.allowedSigners, "-I", metadata.ActorID,
-			"-n", "subyard-keys", "-s", signature}, file, nil)
-	return err
+	return actual, runtime.verifySignature(ctx, metadata.ActorID, signer, "subyard-keys", signature, file)
+}
+
+// retiredHistory reports whether a retired actor listed this exact record
+// at retirement; nothing pushed later can join that list.
+func retiredHistory(signer actorKeys, metadata domain.CredentialMetadata, path string) bool {
+	expected, listed := signer.revisions[metadata.RevisionID]
+	if !listed {
+		return false
+	}
+	payload, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	digest := sha256.Sum256(payload)
+	return hex.EncodeToString(digest[:]) == expected
+}
+
+// successorRecipients keeps the record class: the post-quantum set only when
+// every parent is post-quantum; roots and classic histories stay classic.
+func (runtime *Runtime) successorRecipients(scope ledgerScope, spec revisionSpec) ([]string, error) {
+	classic, pq, pqComplete, err := runtime.recipientSets(spec.RecipientActors, false)
+	if err != nil {
+		return nil, err
+	}
+	parentsPQ := make([]bool, 0, len(spec.Parents))
+	for _, parent := range spec.Parents {
+		recipients, err := recordRecipients(runtime.recordPath(scope, spec.CredentialID, parent))
+		if err != nil {
+			return nil, fmt.Errorf("read parent revision %s: %w", parent, err)
+		}
+		parentsPQ = append(parentsPQ, credential.IsPQRecordSet(recipients))
+	}
+	usePQ, err := credential.SuccessorUsesPQ(parentsPQ, pqComplete)
+	if err != nil || !usePQ {
+		return classic, err
+	}
+	return pq, nil
 }
 
 func (runtime *Runtime) decrypt(ctx context.Context, scope ledgerScope, metadata domain.CredentialMetadata) ([]byte, error) {
@@ -401,12 +436,17 @@ func (runtime *Runtime) decrypt(ctx context.Context, scope ledgerScope, metadata
 }
 
 func (runtime *Runtime) decryptPath(ctx context.Context, root, path string) ([]byte, error) {
-	if err := runtime.verifyRecord(ctx, root, path); err != nil {
+	recipients, err := runtime.verifyRecordRecipients(ctx, root, path)
+	if err != nil {
+		return nil, err
+	}
+	keyFile, err := runtime.decryptionIdentity(recipients)
+	if err != nil {
 		return nil, err
 	}
 	output, err := runtime.run(ctx, runtime.sops,
 		[]string{"decrypt", "--input-type", "json", "--output-type", "json", path}, nil,
-		map[string]string{"SOPS_AGE_KEY_FILE": runtime.ageIdentity})
+		map[string]string{"SOPS_AGE_KEY_FILE": keyFile})
 	if err != nil {
 		return nil, err
 	}
@@ -428,20 +468,21 @@ func (runtime *Runtime) decryptPath(ctx context.Context, root, path string) ([]b
 	return payload, nil
 }
 
-func (runtime *Runtime) ageRecipients(actors []string) ([]string, error) {
-	result := make([]string, 0, len(actors))
-	for _, actor := range actors {
-		recipient, err := runtime.recipientForActor(actor)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, recipient)
+// decryptionIdentity selects age-pq.txt when the record names this host's
+// stated post-quantum recipient, and the classic age.txt otherwise.
+func (runtime *Runtime) decryptionIdentity(recipients []string) (string, error) {
+	identity, err := runtime.Identity()
+	if err != nil {
+		return "", err
 	}
-	result = compactSorted(result)
-	if len(result) == 0 {
-		return nil, errors.New("a revision must have at least one age recipient")
+	own, err := runtime.pqRecipient(identity.ActorID, actorKeys{AgeRecipient: identity.AgeRecipient, SigningPublic: identity.SigningPublic})
+	if err != nil {
+		return "", err
 	}
-	return result, nil
+	if own != "" && slices.Contains(recipients, own) {
+		return runtime.agePQIdentity, nil
+	}
+	return runtime.ageIdentity, nil
 }
 
 func (runtime *Runtime) capturePayload(source string) ([]byte, error) {

@@ -584,18 +584,22 @@ func TestSecurityRuntimeReportsForwardedSSHAgentBoundaryOnlyWhenEnabled(t *testi
 }
 
 func TestSecurityRuntimeRequiresPrivateIdentityMode(t *testing.T) {
-	runtime := testRuntime(t)
-	root := filepath.Join(testkit.TempDir(t), "keys")
-	if err := os.MkdirAll(filepath.Join(root, "identity"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	testkit.WriteFile(t, filepath.Join(root, "identity", "age.txt"), []byte("x"), 0o644)
-	runtime.Environment["SUBYARD_KEYS_ROOT"] = root
-	var diagnostics bytes.Buffer
-	runtime.Stderr = &diagnostics
-	_, err := runtime.CheckSecurity(context.Background(), false, true)
-	if !errors.Is(err, ErrContract) || !strings.Contains(diagnostics.String(), "must not be accessible by group or others") {
-		t.Fatalf("expected identity-mode failure, err=%v output=%q", err, diagnostics.String())
+	for _, name := range []string{"age.txt", "age-pq.txt"} {
+		t.Run(name, func(t *testing.T) {
+			runtime := testRuntime(t)
+			root := filepath.Join(testkit.TempDir(t), "keys")
+			if err := os.MkdirAll(filepath.Join(root, "identity"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, filepath.Join(root, "identity", name), []byte("x"), 0o644)
+			runtime.Environment["SUBYARD_KEYS_ROOT"] = root
+			var diagnostics bytes.Buffer
+			runtime.Stderr = &diagnostics
+			_, err := runtime.CheckSecurity(context.Background(), false, true)
+			if !errors.Is(err, ErrContract) || !strings.Contains(diagnostics.String(), "must not be accessible by group or others: "+filepath.Join(root, "identity", name)) {
+				t.Fatalf("expected identity-mode failure, err=%v output=%q", err, diagnostics.String())
+			}
+		})
 	}
 }
 

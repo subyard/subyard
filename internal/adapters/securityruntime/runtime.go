@@ -161,7 +161,7 @@ func (runtime Runtime) keyFindings() []finding {
 			fmt.Sprintf("credential ledger root must not be accessible by group or others: %s (mode %04o)",
 				root, info.Mode().Perm())})
 	}
-	for _, name := range []string{"age.txt", "signing_ed25519"} {
+	for _, name := range []string{"age.txt", "age-pq.txt", "signing_ed25519"} {
 		path := filepath.Join(root, "identity", name)
 		identity, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
