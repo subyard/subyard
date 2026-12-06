@@ -1282,8 +1282,9 @@ and satisfy surviving dependencies. Foreign definitions, reused IDs and foreign 
 cannot expand this closed language.
 The feature's meaning is frozen while any release declaring it can be a rollback target.
 Of the 71 nonempty v0.30.0 retirements, the golden enumerates
-25 accepted forms: 5 strict forms and 20 additional dependency-closed forms. This release keeps
-all historical definitions and handlers; their removal belongs to a later release.
+25 accepted forms: 5 strict forms and 20 additional dependency-closed forms. The engine runs only
+the migrations above its registry's retired floors; the catalog keeps descriptors of retired kinds
+so that retained history and rollback targets stay readable.
 Any other relation is `refuse`; `steps` is not produced
 yet. For an admitted relation it then reads the authoritative ledger or checkpoint through the
 target registry and its checkpoint-reader marker. Checkpoint reading checks prefix digests and
