@@ -633,11 +633,14 @@ func redactBrokerText(value string, maximum int) string {
 	return value
 }
 
+// consoleTailOmitted starts a log tail that redactBrokerLogTail cut.
+const consoleTailOmitted = "[earlier log omitted]\n"
+
 func redactBrokerLogTail(value string) string {
 	// Redact complete input before slicing: a private key can cross the tail boundary.
 	value = sanitizeBrokerText(value)
 	const maximum = 64 << 10
-	const omitted = "[earlier log omitted]\n"
+	const omitted = consoleTailOmitted
 	if len(value) <= maximum {
 		return value
 	}

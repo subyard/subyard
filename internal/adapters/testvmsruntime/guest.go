@@ -62,12 +62,25 @@ func (err *vmStoppedError) Error() string {
 }
 
 // consoleWatch keeps the newest console log of one VM. Incus copies the console ring buffer
-// to its log file only when it is read, and drops both when QEMU exits or Incus restarts the VM.
-// A read shorter than the one before starts a new log: the watch then keeps the previous one too.
+// to its log file only when it is read, and rotates that file when it starts the VM again.
+// A rotated log is kept as the earlier one.
 type consoleWatch struct {
 	mu              sync.Mutex
 	earlier, latest string
-	stop            func() string
+	paused          bool
+	// reading is held during a read, so pause can wait for one in flight.
+	reading sync.Mutex
+	stop    func() string
+}
+
+// consoleLogRotated says whether a console read starts a new log rather than continuing the
+// previous read. An uncut log only grows, so it keeps the previous uncut read as its prefix;
+// a log past the tail limit is never new, and a new log is uncut.
+func consoleLogRotated(previous, value string) bool {
+	if previous == "" || strings.HasPrefix(value, consoleTailOmitted) {
+		return false
+	}
+	return strings.HasPrefix(previous, consoleTailOmitted) || !strings.HasPrefix(value, previous)
 }
 
 // Poll independently of the serial agent waits. QEMU may discard the console
@@ -81,14 +94,7 @@ func (runtime *Runtime) watchConsole(ctx context.Context, vm string, interval ti
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for ctx.Err() == nil {
-			if value, err := runtime.readBootLog(ctx, "console", vm, "--show-log", "--project", runtime.Config.Project); err == nil && value != "" {
-				watch.mu.Lock()
-				if len(value) < len(watch.latest) {
-					watch.earlier = watch.latest
-				}
-				watch.latest = value
-				watch.mu.Unlock()
-			}
+			watch.read(ctx, runtime, vm)
 			select {
 			case <-ctx.Done():
 			case <-ticker.C:
@@ -101,6 +107,49 @@ func (runtime *Runtime) watchConsole(ctx context.Context, vm string, interval ti
 		return watch.peek()
 	})
 	return watch
+}
+
+func (watch *consoleWatch) read(ctx context.Context, runtime *Runtime, vm string) {
+	watch.reading.Lock()
+	defer watch.reading.Unlock()
+	watch.mu.Lock()
+	paused := watch.paused
+	watch.mu.Unlock()
+	if paused {
+		return
+	}
+	value, err := runtime.readBootLog(ctx, "console", vm, "--show-log", "--project", runtime.Config.Project)
+	if err != nil || value == "" {
+		return
+	}
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+	if consoleLogRotated(watch.latest, value) {
+		watch.earlier = watch.latest
+	}
+	watch.latest = value
+}
+
+// pause stops the reads until resume and waits for a read in flight. A console read holds
+// Incus's instance operation lock, which makes a concurrent start or stop fail as busy.
+func (watch *consoleWatch) pause() {
+	if watch == nil {
+		return
+	}
+	watch.mu.Lock()
+	watch.paused = true
+	watch.mu.Unlock()
+	watch.reading.Lock()
+	watch.reading.Unlock() //nolint:staticcheck // Waits for the read in flight.
+}
+
+func (watch *consoleWatch) resume() {
+	if watch == nil {
+		return
+	}
+	watch.mu.Lock()
+	watch.paused = false
+	watch.mu.Unlock()
 }
 
 // peek returns the newest console log read so far without ending the watch.

@@ -25,7 +25,10 @@ const (
 	guestResetProbe     = 10 * time.Second
 	guestResetRepair    = 10 * time.Minute
 	guestResetSummary   = 1 << 10
-	builderConsolePoll  = 2 * time.Second
+	// Each section keeps its newest 16 KiB: two resets' seven sections stay far below the
+	// incident size limit next to the other evidence.
+	guestResetSection  = 16 << 10
+	builderConsolePoll = 2 * time.Second
 )
 
 // guestResetEvidence is the native evidence of one guest reset, read before any restart.
@@ -45,20 +48,24 @@ func (evidence *guestResetEvidence) Error() string {
 		evidence.vm, evidence.step, evidence.prefix())
 }
 
+// tailText keeps the newest maximum bytes of value, starting at a whole character.
+func tailText(value string, maximum int) string {
+	if len(value) <= maximum {
+		return value
+	}
+	start := len(value) - maximum
+	for start < len(value) && !utf8.RuneStart(value[start]) {
+		start++
+	}
+	return "[earlier log omitted]\n" + value[start:]
+}
+
 // summary keeps the newest part of each section within a broker event's error budget.
 func (evidence *guestResetEvidence) summary() string {
 	var text strings.Builder
 	text.WriteString(evidence.Error())
 	for _, name := range slices.Sorted(maps.Keys(evidence.sections)) {
-		value := evidence.sections[name]
-		if len(value) > guestResetSummary {
-			start := len(value) - guestResetSummary
-			for start < len(value) && !utf8.RuneStart(value[start]) {
-				start++
-			}
-			value = "[earlier log omitted]\n" + value[start:]
-		}
-		text.WriteString("\n== " + name + "\n" + value)
+		text.WriteString("\n== " + name + "\n" + tailText(evidence.sections[name], guestResetSummary))
 	}
 	return redactBrokerText(text.String(), 8<<10)
 }
@@ -73,7 +80,7 @@ func guestResetSections(err error) map[string]string {
 			return
 		case *guestResetEvidence:
 			for name, section := range value.sections {
-				sections[name] = redactBrokerLogTail(section)
+				sections[name] = tailText(sanitizeBrokerText(section), guestResetSection)
 			}
 		case interface{ Unwrap() []error }:
 			for _, inner := range value.Unwrap() {
@@ -162,12 +169,17 @@ func (guard *guestResetGuard) capture(ctx context.Context, step string) *guestRe
 	}
 	readCtx := context.WithoutCancel(ctx)
 	stateCtx, cancel := context.WithTimeout(readCtx, time.Second)
-	evidence.sections[prefix+"state"] = native(instanceColumn(stateCtx, rt.incus, project, vm, "s"))
+	state := native(instanceColumn(stateCtx, rt.incus, project, vm, "s"))
 	cancel()
+	evidence.sections[prefix+"state"] = state
+	// Incus rotates these logs when it starts the VM again, so they cover the reset boot only
+	// while its restart has not begun; the header times the read against the reset.
+	header := fmt.Sprintf("[read %s with the VM %s; Incus starts a new log when it starts the VM again]\n",
+		rt.Now().UTC().Format(time.RFC3339Nano), strings.TrimSpace(state))
 	logPath := "/1.0/instances/" + url.PathEscape(vm) + "/logs/"
 	query := "?project=" + url.QueryEscape(project)
-	evidence.sections[prefix+"qmp_log"] = native(rt.readBootLog(readCtx, "query", logPath+"qemu.qmp.log"+query))
-	evidence.sections[prefix+"qemu_log"] = native(rt.readBootLog(readCtx, "query", logPath+"qemu.log"+query))
+	evidence.sections[prefix+"qmp_log"] = header + native(rt.readBootLog(readCtx, "query", logPath+"qemu.qmp.log"+query))
+	evidence.sections[prefix+"qemu_log"] = header + native(rt.readBootLog(readCtx, "query", logPath+"qemu.log"+query))
 	console, err := rt.readBootLog(readCtx, "console", vm, "--show-log", "--project", project)
 	evidence.sections[prefix+"console_log"] = native(console, err)
 	// Incus rotates the console log when it starts the VM again; the watch keeps the last read.
@@ -182,6 +194,8 @@ func (guard *guestResetGuard) capture(ctx context.Context, step string) *guestRe
 func (guard *guestResetGuard) recover(ctx context.Context, evidence *guestResetEvidence) error {
 	rt, vm := guard.runtime, guard.vm
 	prefix := evidence.prefix()
+	guard.console.pause()
+	defer guard.console.resume()
 	err := rt.waitAgentReachable(ctx, vm, "waiting for "+vm+" Incus agent after its guest reset", nil, false)
 	var stopped *readinessFailure
 	switch {

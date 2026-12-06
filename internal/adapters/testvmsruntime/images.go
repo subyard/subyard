@@ -553,7 +553,7 @@ ssh_pwauth: false
 		// Keep the console of the whole build: a guest reset loses the ring buffer and Incus's copy.
 		guard.console = builder.watchConsole(ctx, vm, builderConsolePoll)
 	}
-	defer guard.console.end()
+	defer func() { guard.console.end() }()
 	if err := builder.startVM(ctx, vm); err != nil {
 		return result, err
 	}
@@ -1222,6 +1222,10 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 			evidence := builder.builderAPTNetworkEvidence(ctx, build.Failure.VM)
 			diagnostics["builder_toolchain_output"] = redactBrokerLogTail(diagnostics["builder_toolchain_output"] + "\n\n" + evidence)
 		}
+	}
+	// The builder incident is the only one a manual refresh writes; keep each guest reset's evidence.
+	for name, value := range guestResetSections(buildErr) {
+		diagnostics[name] = value
 	}
 	diagnostics["readiness"] = readinessEvidence(build.Failure)
 	diagnostics["resource"] = incidentJSON(map[string]string{

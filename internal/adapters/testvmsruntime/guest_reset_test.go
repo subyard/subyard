@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +20,13 @@ const guestResetQMPLog = `[2026-12-06T11:49:26Z] Event: {"timestamp": {"seconds"
 
 // guestResetRecord is Incus 6.0.7's record of a guest reset it serves with a new QEMU process.
 var guestResetRecord = builderLogRecord("11:49:26.15", "Instance stopped", `,"reason":"guest-reset","target":"reboot"`)
+
+// labelledQMPLog says the section is the fixture QMP log under its read header.
+func labelledQMPLog(section string) bool {
+	header, log, found := strings.Cut(section, "]\n")
+	return found && log == guestResetQMPLog && strings.HasPrefix(header, "[read ") &&
+		strings.Contains(header, " with the VM STOPPED; Incus starts a new log when it starts the VM again")
+}
 
 // A builder step cut off by a guest reset runs once more on the restarted VM. The evidence is
 // read before the restart; a second reset, or an exit 255 without a reset, is a normal failure.
@@ -185,9 +194,9 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 			}
 			for reset := 1; reset <= tc.wantResets && tc.wantErr; reset++ {
 				prefix := "guest_reset_" + string(rune('0'+reset)) + "_"
-				if sections[prefix+"qmp_log"] != guestResetQMPLog || sections[prefix+"console_log"] != "[    1.284808] RETBleed: WARNING\n" ||
+				if !labelledQMPLog(sections[prefix+"qmp_log"]) || sections[prefix+"console_log"] != "[    1.284808] RETBleed: WARNING\n" ||
 					!strings.HasPrefix(sections[prefix+"console_watch"], "[    1.284808] RETBleed: WARNING\nwatched kernel line\n") ||
-					!strings.HasPrefix(sections[prefix+"qemu_log"], "unavailable: error_kind=command_error exit_code=1") {
+					!strings.Contains(sections[prefix+"qemu_log"], "]\nunavailable: error_kind=command_error exit_code=1") {
 					t.Fatalf("reset %d evidence = %q", reset, sections)
 				}
 			}
@@ -202,7 +211,8 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 					t.Fatalf("recovered reset evidence = %q", evidence)
 				}
 				batch, exportErr := recorder.Export()
-				if exportErr != nil || len(batch.Events) != 1 || !strings.Contains(batch.Events[0].Error, "== guest_reset_1_qmp_log\n"+guestResetQMPLog) {
+				if exportErr != nil || len(batch.Events) != 1 || !strings.Contains(batch.Events[0].Error, "== guest_reset_1_qmp_log\n[read ") ||
+					!strings.Contains(batch.Events[0].Error, guestResetQMPLog) {
 					t.Fatalf("recovered reset event = %+v %v", batch.Events, exportErr)
 				}
 				if !strings.Contains(stdout.String(), vm+" was reset by its guest during guest toolchain installation; restarting it") {
@@ -211,7 +221,7 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 			}
 			if tc.wantErr && tc.wantResets > 0 {
 				artifact, saveErr := recorder.SaveIncident(LeaseSlot{SlotID: "slot-000"}, err, nil)
-				if saveErr != nil || artifact.Diagnostics["guest_reset_1_qmp_log"] != guestResetQMPLog ||
+				if saveErr != nil || !labelledQMPLog(artifact.Diagnostics["guest_reset_1_qmp_log"]) ||
 					!strings.Contains(artifact.FailureReason, "evidence in incident sections guest_reset_") {
 					t.Fatalf("incident lost the guest reset evidence: %+v %v", artifact, saveErr)
 				}
@@ -236,5 +246,146 @@ func TestVMEventLogCountsGuestResets(t *testing.T) {
 		"11:49:26.150 debug Instance stopped reason=guest-reset target=reboot"}
 	if log.guestResetCount() != 1 || !slices.Equal(log.lines, want) {
 		t.Fatalf("guest resets = %d, records %q", log.guestResetCount(), log.lines)
+	}
+}
+
+// Only an uncut read that does not continue the previous one starts a new console log. A tail
+// cut inside a multi-byte character is a few bytes shorter, not a new log.
+func TestConsoleLogRotated(t *testing.T) {
+	long := strings.Repeat("é", 40<<10)
+	cut := redactBrokerLogTail(long + "boot line\n")
+	cutShorter := redactBrokerLogTail("x" + long + "boot\n")
+	if len(cutShorter) >= len(cut) {
+		t.Fatalf("fixture: later tail is not shorter (%d >= %d)", len(cutShorter), len(cut))
+	}
+	for _, tc := range []struct {
+		name, previous, value string
+		want                  bool
+	}{
+		{"first read", "", "boot\n", false},
+		{"log grows", "boot\n", "boot\nkernel line\n", false},
+		{"same read", "boot\n", "boot\n", false},
+		{"Incus starts a new log", "boot\nkernel line\n", "new boot\n", true},
+		{"new log after a long one", cut, "new boot\n", true},
+		{"cut tail moves", cut, cutShorter, false},
+		{"log reaches the cut", "boot\n", cut, false},
+	} {
+		if got := consoleLogRotated(tc.previous, tc.value); got != tc.want {
+			t.Errorf("%s: consoleLogRotated = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A builder incident, the only one a manual refresh writes, keeps each guest reset's evidence.
+func TestBuilderIncidentKeepsGuestResetEvidence(t *testing.T) {
+	cfg := fixtureConfig(t)
+	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	project := cfg.Project + "-builder"
+	owner, key := strings.Repeat("a", 32), strings.Repeat("b", 64)
+	registry := ImageRegistry{SchemaVersion: 1, Owner: owner, Build: &BaseBuild{Key: key, Environment: EnvironmentPair, Project: project,
+		IncidentSlot: LeaseSlot{SlotID: "slot-000"},
+		Failure: &readinessFailure{Project: project, VM: "e2e-base-1", Phase: "guest-toolchain", Budget: time.Second,
+			StartedAt: time.Now(), ObservedAt: time.Now(), LastProbe: "error_kind=command_error exit_code=255"}}}
+	runner := &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
+		command := strings.Join(args, " ")
+		switch command {
+		case "project get " + project + " user.subyard.managed":
+			return []byte(managedMarker), nil, nil
+		case "project get " + project + " user.subyard.base_owner":
+			return []byte(owner), nil, nil
+		case "list --project " + project + " -f csv -c n":
+			return []byte("e2e-base-1"), nil, nil
+		case "config get e2e-base-1 user.subyard.managed --project " + project:
+			return []byte(managedMarker), nil, nil
+		case "config get e2e-base-1 user.subyard.base_owner --project " + project:
+			return []byte(owner), nil, nil
+		case "config get e2e-base-1 user.subyard.base_key --project " + project:
+			return []byte(key), nil, nil
+		}
+		if strings.HasPrefix(command, "exec e2e-base-1 --project "+project+" -- sh -c ") {
+			return []byte(builderGuestLogFixture), nil, nil
+		}
+		return nil, nil, &CommandError{Name: "incus", ExitCode: 1, Message: "not in fixture"}
+	}}
+	recorder := EventRecorder{StateDir: cfg.StateDir, Source: "yard-source"}
+	rt := Runtime{Config: cfg, Runner: runner, Events: &recorder}
+	if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
+		t.Fatal(err)
+	}
+	resets := []error{
+		&guestResetEvidence{vm: "e2e-base-1", step: "base recipe", reset: 1, sections: map[string]string{
+			"guest_reset_1_qmp_log": guestResetQMPLog, "guest_reset_1_console_watch": strings.Repeat("c", 3*guestResetSection)}},
+		&guestResetEvidence{vm: "e2e-base-1", step: "base recipe", reset: 2, sections: map[string]string{
+			"guest_reset_2_state": "STOPPED"}},
+	}
+	buildErr := errors.Join(&guestToolchainError{cause: &CommandError{Name: "incus", ExitCode: 255}},
+		errors.Join(resets[0], errors.New("recovery")), resets[1])
+	if err := rt.captureBuilderFailure(context.Background(), &registry, buildErr); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := recorder.Export()
+	if err != nil || len(batch.Incidents) != 1 {
+		t.Fatalf("builder incident = %+v %v", batch.Incidents, err)
+	}
+	diagnostics := batch.Incidents[0].Diagnostics
+	watch := diagnostics["guest_reset_1_console_watch"]
+	if diagnostics["guest_reset_1_qmp_log"] != guestResetQMPLog || diagnostics["guest_reset_2_state"] != "STOPPED" ||
+		len(watch) > guestResetSection+len(consoleTailOmitted) || !strings.HasPrefix(watch, consoleTailOmitted) {
+		t.Fatalf("builder incident lost or did not bound the guest reset evidence: %d bytes of watch, sections %v",
+			len(watch), slices.Sorted(maps.Keys(diagnostics)))
+	}
+}
+
+// A paused watch makes no console reads, so Incus's start and stop never meet its operation lock.
+func TestConsoleWatchPauseWaitsForReadInFlight(t *testing.T) {
+	cfg := fixtureConfig(t)
+	var mu sync.Mutex
+	paused, reads := false, 0
+	release := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	runner := &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
+		mu.Lock()
+		reads++
+		if paused {
+			t.Error("console read while paused")
+		}
+		mu.Unlock()
+		select {
+		case entered <- struct{}{}:
+			<-release
+		default:
+		}
+		return []byte("boot\n"), nil, nil
+	}}
+	rt := &Runtime{Config: cfg, Runner: runner}
+	watch := rt.watchConsole(context.Background(), "e2e-vm-1", time.Millisecond)
+	defer watch.end()
+	<-entered
+	done := make(chan struct{})
+	go func() {
+		watch.pause()
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("pause returned before the read in flight ended")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+	<-done
+	mu.Lock()
+	paused, before := true, reads
+	mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	mu.Lock()
+	paused, after := false, reads
+	mu.Unlock()
+	if watch.resume(); after != before {
+		t.Fatalf("reads while paused: %d -> %d", before, after)
+	}
+	for watch.peek() == "" {
+		time.Sleep(time.Millisecond)
 	}
 }
