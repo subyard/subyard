@@ -735,10 +735,10 @@ def exercise_reschedule(jobs, api_exit="", shell=("bash", "-euo", "pipefail", "-
                                          GITHUB_STEP_SUMMARY=str(summary)))
         return result.returncode, trace.read_text().splitlines(), summary.read_text()
 
-# Copy 1 skipped on a Xeon Platinum 8573C and copy 2 on AMD; p0:release ran on one copy.
-code, dispatched, _ = exercise_reschedule([nested_job("p0-release-smoke #1", False), nested_job("p0-release-smoke #2", False),
+# The selected real-Incus lane skipped on two excluded CPUs; p0:release ran on one copy.
+code, dispatched, _ = exercise_reschedule([nested_job("p0:real-incus #1", False), nested_job("p0:real-incus #2", False),
                                            nested_job("p0:release #1", True), nested_job("p0:release #2", False)])
-assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0-release-smoke -f origin=10 -f attempt=1 -f image={debian}"])
+assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0:real-incus -f origin=10 -f attempt=1 -f image={debian}"])
 code, dispatched, summary = exercise_reschedule([nested_job("p0:release #1", True)])
 assert (code, dispatched) == (0, []) and summary == "Every nested VM check ran on a supported Intel runner.\n"
 # A failed jobs read fails the step without dispatching, also under GitHub's default shell, which
@@ -1011,10 +1011,29 @@ assert plan["checks"]["include"].count(container_pool) == 1
 assert container_pool["id"] not in commands
 assert plan["checks"]["include"].count(incus_group) == 1
 assert incus_group["id"] not in commands
+manual_nested = {"p0:real-incus", "periodic:yard-adoption", "periodic:broker-storage-contract",
+                 "profile:test-vms/service-container"}
+manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "periodic:preview-acceptance",
+                  "periodic:preview-acceptance/canonical", "periodic:preview-acceptance/codex-export",
+                  "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
+                  "periodic:operator-extras-upgrade", "profile:github/installed-worker", "profile:github/release-activation"}
+manual_lanes = manual_regular | manual_nested
+assert not manual_lanes & set(commands)
+for kind, expected in (("checks", manual_regular), ("nested", manual_nested)):
+    assert {entry["id"] for entry in plan[kind]["include"] if entry["id"] in manual_lanes
+            and entry.get("manual") and entry["tier"] == "vm"} == expected
+assert entries["p0:real-incus"] == [
+    "timeout", "--signal=TERM", "--kill-after=600s", "90m",
+    "bash", "dev/e2e/p0-acceptance.sh", "--lane", "real-incus", "--slot", "1",
+]
+assert entries["periodic:entity-naming-acceptance"] == [
+    "timeout", "--signal=TERM", "--kill-after=600s", "60m",
+    "bash", "dev/e2e/entity-naming-acceptance.sh", "--slot", "1",
+]
 # Adding periodic-only checks must preserve every existing matrix entry.
 periodic_only_checks, p.PERIODIC_ONLY = p.PERIODIC_ONLY, []
 added_ids = {config_sync["id"], apparmor_id, container_pool["id"], incus_group["id"], *guest_vms, *controllers,
-             *(entry["id"] for entry in nm_checks)}
+             *(entry["id"] for entry in nm_checks)} | manual_lanes
 nested_ids = p.NESTED
 p.NESTED = nested_ids - added_ids
 assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in added_ids]}
@@ -1031,7 +1050,7 @@ assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:d
     "command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "dependencies", "--slot", "1"],
 }
 assert {entry["id"] for group in plan.values() for entry in group["include"] if entry.get("manual")} == {
-    "p0:dependencies", incus_group["id"]}
+    "p0:dependencies", incus_group["id"]} | manual_lanes
 # A checks input that names no IDs is refused: the title, concurrency group and supersede job
 # already treat any non-empty input as a run of selected checks.
 for blank in (" ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0\u202f "):
@@ -1048,7 +1067,7 @@ for blank in (" ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0\u202f "):
         raise AssertionError(f"planner accepted a checks input without IDs: {blank!r}")
 for only in ("", "\u00a0p0:init-settings\u202f", "p0:init-settings",
              "p0:dependencies", config_sync["id"], container_pool["id"], incus_group["id"],
-             *guest_vms, *controllers, *(entry["id"] for entry in nm_checks)):
+             *guest_vms, *controllers, *(entry["id"] for entry in nm_checks), *sorted(manual_lanes)):
     selected = json.loads(subprocess.check_output(
         ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
         env=dict(os.environ, ONLY=only, LEASE_IMAGE=debian, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null")))
@@ -1088,18 +1107,19 @@ first_only = {"vm:published-upgrade/anchor", "periodic:zabbly-download-smoke",
               *(entry["id"] for group in plan.values() for entry in group["include"] if entry["id"].startswith("published:"))}
 assert len(first_only) == 5
 # Profile service lanes skip the newest image; test-VM pool and nested profile lanes keep it.
-lts_only = {entry["id"] for entry in plan["checks"]["include"]
-            if entry["id"].startswith("profile:") and not entry["id"].startswith("profile:test-vms")}
+lts_only = {entry["id"] for entry in plan["checks"]["include"] if not entry.get("manual")
+            and entry["id"].startswith("profile:") and not entry["id"].startswith("profile:test-vms")}
 # Runner-tier lanes such as profile:android/full exist only in the ubuntu-24.04 plan.
 assert {"profile:orca/bootstrap", "profile:hermes", "profile:openclaw"} <= lts_only and len(lts_only) >= 15
 assert {entry["id"] for entry in plan["nested"]["include"] if entry["id"].startswith("profile:")}.isdisjoint(lts_only)
-always_manual = {"p0:dependencies", incus_group["id"]}
+always_manual = {"p0:dependencies", incus_group["id"]} | manual_lanes
 for other, expected in ((images[1], first_only), (images[2], first_only | lts_only)):
     other_plan = json.loads(subprocess.check_output(planner + ["--image", other], cwd=root, text=True))
     assert {entry["id"] for group in other_plan.values() for entry in group["include"]
             if entry.get("manual")} == expected | always_manual
     expected |= always_manual
-    for only in ("", "published:0.29.0 periodic:zabbly-download-smoke profile:hermes"):
+    for only in ("", "published:0.29.0 periodic:zabbly-download-smoke profile:hermes",
+                 " ".join(sorted(manual_lanes))):
         selected = json.loads(subprocess.check_output(
             ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
             env=dict(os.environ, ONLY=only, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null", LEASE_IMAGE=other)))
