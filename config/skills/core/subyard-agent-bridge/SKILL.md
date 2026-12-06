@@ -50,7 +50,10 @@ and medium for observer. Explicit `--model` and `--effort` override these defaul
 Developer and observer inherit native permissions; observer receives a no-source-edit
 instruction. Reviewer uses a native Codex read-only profile with writable `/tmp`
 and `$TMPDIR`, or Claude's required Bash sandbox plus an Edit deny rule covering
-all repository file tools. Reviewer TMPDIR must be outside the repository. Use
+all repository file tools. The Codex reviewer can read the repository and write
+temporary files. Its base profile restricts network access, so a network operation
+can prompt even when a developer with full access runs the same command directly.
+Reviewer TMPDIR must be outside the repository. Use
 `--env TMPDIR=/tmp/SCRATCH` if necessary. Reviewer presets require native sandbox support.
 
 Repeat `--env K=V` to override child environment values; other values, including
@@ -69,10 +72,11 @@ resume. An explicit sandbox mode conflicts with the Codex reviewer preset.
 
 `state` is JSON with `status` (`launching`, `running`, `done`, `failed`, `interrupted`),
 launcher or bridge PID, session/turn IDs, scope, generation and pending approval IDs.
-`status` lists queued message filenames. For a finished or stopped worker,
+`status` lists queued message filenames. `status` and `wait` include full pending
+requests in `approval_requests`. For a finished or stopped worker,
 `status`, `wait`, and `list` report cleanup as `verified` once its scope is empty or
 gone, or `unverified` otherwise. `events.jsonl` contains messages, tool summaries,
-approval IDs and terminal outcomes. Terminal state
+approval requests and decisions, and terminal outcomes. Terminal state
 publishes `result_file`, the path to the run's
 `result.json` with state, exit code, session ID, model, duration and token usage.
 If Codex falls back to its default model, state and results include a
@@ -86,7 +90,8 @@ Use the paths from the current state. `events.jsonl`, `tail` output, and
 redaction when writing events. `tail` displays the stored summaries.
 Keep native stderr in `bridge.log` and protocol bodies private as well.
 
-Use `tail --dir /tmp/WORKER -n 20` for recent messages, tool summaries, and errors.
+Use `tail --dir /tmp/WORKER -n 20` for recent messages, tool summaries, approvals,
+and errors. Approval events remain visible after the request is answered or canceled.
 New events have a UTC timestamp and include the vendor's stage on tool events when available.
 `start --name NAME` names a worker. `list --root /tmp/PRIVATE-WORKER-ROOT` prints a
 table of workers under that root. Add `--json` for the full records.
@@ -104,26 +109,37 @@ with its existing model. The bridge records the model Codex reports.
 
 ## Operator approvals
 
-1. Run `approvals --dir /tmp/WORKER` and show the operator the action, reason
-   and relevant details. For proposed file changes, read the associated item in
-   the request file.
-2. Wait for the operator's explicit decision. Never decide on the operator's behalf.
+1. When `wait` returns 2, read `approval_requests` in its output. You can also use
+   `status --dir /tmp/WORKER` or `approvals --dir /tmp/WORKER` while the worker is
+   waiting.
+2. Use the coordinator's interactive question tool, when available, to ask the
+   operator to approve or deny. Show the worker and request ID, the action and
+   reason, and all relevant details such as the command and working directory,
+   network host and protocol, or paths and proposed changes. Find Codex-specific
+   details in `request.params` and the associated `item`. If an interactive
+   question tool is unavailable, ask in chat. Wait for an explicit decision.
 3. Run `approve NNNNNN --dir /tmp/WORKER` or `deny NNNNNN --dir /tmp/WORKER`.
    Each ID can be answered only once. `interrupt` remains available while the
-   request is pending.
+   request is pending. A request with `can_approve: false` can only be denied.
+   Then run `wait` again.
 
 Integrations can read `turns/GENERATION/approvals/NNNNNN.json` using the ID in
-`state.pending_approvals`. It contains the vendor, tool, command, reason, native
-request, and available Codex item. Publish a sibling `.reply` containing exactly
+`state.pending_approvals`. It contains the vendor, method, tool, command, working
+directory, reason, native request, and available Codex item. The working directory
+defaults to the configured `--cwd` when absent from the native request and item.
+The bridge applies best-effort credential redaction to the displayed and stored
+request. Keep approval details private. Publish a sibling `.reply` containing exactly
 `allow` or `deny` by atomic rename.
 
-The bridge sends a single-use response and removes both files. It sends no session
-allow, rule amendment or permission-mode change. Interruption/failure cancels pending
-requests and removes their files. Old approval IDs are not reused on resume.
-Invalid, unsolicited or duplicate replies/requests fail the worker closed.
+The bridge answers the native request and removes both files. Codex command and
+file approvals use the single-operation decision. Codex permission grants can
+apply to subsequent commands in the current turn. Show that scope to the
+operator before requesting approval. Denying a grant returns an empty permission
+set. Interruption or failure cancels pending requests and removes their files.
+Old approval IDs are not reused on resume.
 
-Supported approvals are Codex command execution and file changes, and Claude
-`can_use_tool`. Other server requests fail closed, including Codex permission-profile
-grants (which grant turn/session access rather than single-operation approval).
-This is an explicit coordinator-to-operator flow; it does not inject prompts into
-the coordinator's native subagent approval UI.
+Supported requests are Codex command execution (including managed network
+access), file changes, permission grants, legacy `execCommandApproval` and
+`applyPatchApproval`, and Claude `can_use_tool`. The bridge never sends a session
+approval or rule amendment. Unsupported requests and invalid, unsolicited, or
+duplicate replies fail closed.

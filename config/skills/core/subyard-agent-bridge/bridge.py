@@ -33,6 +33,13 @@ CODEX_SANDBOXES = {'read-only': 'readOnly', 'workspace-write': 'workspaceWrite',
                    'danger-full-access': 'dangerFullAccess'}
 CODEX_FAMILIES = {'developer': 'sol', 'reviewer': 'astra', 'observer': 'luna'}
 CLAUDE_MODELS = {'developer': 'opus', 'reviewer': 'opus', 'observer': 'haiku'}
+CODEX_APPROVAL_TOOLS = {
+    'item/commandExecution/requestApproval': 'commandExecution',
+    'item/fileChange/requestApproval': 'fileChange',
+    'item/permissions/requestApproval': 'permissions',
+    'execCommandApproval': 'commandExecution',
+    'applyPatchApproval': 'fileChange',
+}
 SECRET_NAME = r'token|secret|password|passwd|passphrase|credentials?|cookie|api[_-]?key|private[_-]?key|access[_-]?key|signing[_-]?key'
 SECRET_ENV = re.compile(rf'(?:^|_)(?:{SECRET_NAME})(?:_|$)', re.IGNORECASE)
 SECRET_HEADER = re.compile(r'(?i)(\b(?:(?:proxy-)?authorization[ \t]*[:=]|(?:set-)?cookie[ \t]*:))[^\r\n]*')
@@ -61,7 +68,17 @@ def event_redactor(env):
             text = exact.sub('[redacted]', text)
         return SECRET_TEXT.sub(lambda match: (match[1] or '') + '[redacted]', text)
 
-    return redact
+    def redact_fields(value):
+        if isinstance(value, str):
+            return redact(value)
+        if isinstance(value, list):
+            return [redact_fields(item) for item in value]
+        if isinstance(value, dict):
+            return {redact(key): '[redacted]' if SECRET_ENV.fullmatch(key) else redact_fields(item)
+                    for key, item in value.items()}
+        return value
+
+    return redact_fields
 
 
 def codex_sandbox(mode):
@@ -422,6 +439,36 @@ class Codex:
             return 'Codex rejected the request as invalid (badRequest).'
         return None
 
+    def approval(self, event):
+        method, params = event['method'], event['params']
+        item = self.items.get(params.get('itemId') or params.get('callId'), {})
+        if method == 'item/permissions/requestApproval':
+            # The native API has turn and session grants. Use the shorter scope.
+            accept = {'permissions': params['permissions'], 'scope': 'turn'}
+            decline = {'permissions': {}, 'scope': 'turn'}
+        elif method in ('execCommandApproval', 'applyPatchApproval'):
+            accept = {'decision': 'approved'}
+            decline = {'decision': {'denied': {'rejection': 'Operator denied this request.'}}}
+        else:
+            offered = params.get('availableDecisions')
+            if offered is None:
+                offered = ['accept', 'decline', 'cancel']
+            deny = next((decision for decision in ('decline', 'cancel') if decision in offered), None)
+            if deny is None:
+                raise BridgeError('Codex approval did not offer a denial')
+            accept = {'decision': 'accept'} if 'accept' in offered else None
+            decline = {'decision': deny}
+
+        def reply(allow, sent):
+            if allow and accept is None:
+                raise BridgeError('single-use approval unavailable')
+            self.w.send({'id': event['id'], 'result': accept if allow else decline}, sent)
+
+        self.w.approval(event, params.get('command') or item.get('command', ''),
+                        params.get('reason') or '', CODEX_APPROVAL_TOOLS[method], reply,
+                        item=item or None, method=method, cwd=params.get('cwd') or item.get('cwd'),
+                        can_approve=accept is not None)
+
     def event(self, event):
         method = event.get('method')
         if method is None and 'id' in event:
@@ -436,16 +483,8 @@ class Codex:
                     return
                 raise BridgeError(self.error_message(event['error']) or 'Codex request failed')
             callback(event['result'])
-        elif method in ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval'):
-            params = event['params']
-            offered = params.get('availableDecisions', ['accept', 'decline', 'cancel'])
-            if 'accept' not in offered or not any(d in offered for d in ('decline', 'cancel')):
-                raise BridgeError('single-use approval unavailable')
-            deny = 'decline' if 'decline' in offered else 'cancel'
-            item = self.items.get(params.get('itemId'), {})
-            self.w.approval(event, params.get('command') or item.get('command', ''), params.get('reason', ''),
-                            method.split('/')[1], lambda allow, sent: self.w.send({
-                                'id': event['id'], 'result': {'decision': 'accept' if allow else deny}}, sent), item)
+        elif method in CODEX_APPROVAL_TOOLS:
+            self.approval(event)
         elif method in ('item/started', 'item/completed'):
             item = event['params']['item']
             if item['type'] == 'agentMessage' and method == 'item/completed':
@@ -515,7 +554,8 @@ class Claude:
                                 'type': 'control_response', 'response': {
                                     'subtype': 'success', 'request_id': event['request_id'],
                                     'response': ({'behavior': 'allow', 'updatedInput': inputs} if allow else
-                                                 {'behavior': 'deny', 'message': 'Operator denied this request.'})}}, sent))
+                                                 {'behavior': 'deny', 'message': 'Operator denied this request.'})}}, sent),
+                            method='can_use_tool', cwd=inputs.get('cwd'))
         elif kind == 'system' and event.get('subtype') == 'init':
             self.w.model = event.get('model', self.w.model)
             session = event['session_id']
@@ -601,7 +641,7 @@ class Worker:
         if sent:
             sent()
 
-    def approval(self, request, command, reason, tool, reply, item=None):
+    def approval(self, request, command, reason, tool, reply, *, method, cwd=None, item=None, can_approve=True):
         request_id = request.get('request_id', request.get('id'))
         if not isinstance(request_id, (str, int)) or request_id in self.approval_ids:
             raise BridgeError('invalid or duplicate approval id')
@@ -614,11 +654,12 @@ class Worker:
         # A reply must follow publication of this request, never preauthorize a future one.
         if os.path.lexists(path.with_suffix('.reply')):
             raise BridgeError('unsolicited approval reply')
-        write(path, json.dumps({'vendor': self.config['vendor'], 'tool': tool,
-                               'command': command, 'reason': reason, 'request': request,
-                               'item': item}) + '\n')
+        details = self.redact({'vendor': self.config['vendor'], 'tool': tool, 'method': method,
+                               'command': command, 'cwd': cwd or self.config['cwd'], 'reason': reason,
+                               'request': request, 'item': item, 'can_approve': can_approve})
+        write(path, json.dumps(details) + '\n')
         self.pending[name] = reply
-        self.record('approval', id=name)
+        record_event(self.root, 'approval', id=name, **details)
         self.save()
 
     def reply_sent(self, path, decision):
@@ -760,12 +801,29 @@ def snapshot(root):
 
 
 def unanswered_approvals(root, state):
-    if state['pending_approvals']:
-        approvals = turn_dir(root, state) / 'approvals'
-        for name in state['pending_approvals']:
-            request = approvals / (name + '.json')
-            if not os.path.lexists(request.with_suffix('.reply')) and request.exists():
-                yield request
+    requests = []
+    for name in state['pending_approvals']:
+        path = turn_dir(root, state) / 'approvals' / (name + '.json')
+        reply = path.with_suffix('.reply')
+        if os.path.lexists(reply):
+            continue
+        try:
+            request = json.loads(read(path))
+        except FileNotFoundError:
+            continue
+        if 'method' not in request:
+            # An already-running worker may still write the old, unredacted record.
+            env = json.loads(read(root / 'config.json')).get('env', {})
+            request = event_redactor({**os.environ, **env})(request)
+        if not os.path.lexists(reply):
+            requests.append({**request, 'id': name, 'file': str(path)})
+    return requests
+
+
+def approval_view(root, state):
+    requests = unanswered_approvals(root, state)
+    state['pending_approvals'] = [request['id'] for request in requests]
+    state['approval_requests'] = requests
 
 
 def scope_command(*args, timeout=10):
@@ -892,12 +950,12 @@ def launch(root, state, config, task, deadline):
 def wait(root, deadline, stopping=False):
     while True:
         state = snapshot(root)
+        if not stopping:
+            approval_view(root, state)
         if state['status'] not in ACTIVE_STATES:
             return state, EXIT_CODES[state['status']]
-        if not stopping:
-            state['pending_approvals'] = [path.stem for path in unanswered_approvals(root, state)]
-            if state['pending_approvals']:
-                return state, 2
+        if not stopping and state['pending_approvals']:
+            return state, 2
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return state, 124
@@ -958,7 +1016,7 @@ def parse_args():
         'stop': 'Interrupt the worker and verify scope cleanup.',
         'status': 'Show the current worker state.',
         'wait': 'Wait for completion or a pending approval.',
-        'tail': 'Show recent messages, tool events, and errors.',
+        'tail': 'Show recent messages, tool events, approvals, and errors.',
         'approvals': 'List pending approval requests.',
         'approve': 'Allow a pending request once.',
         'deny': 'Deny a pending request.',
@@ -1168,7 +1226,9 @@ def main():
         print(json.dumps(worker_view(root, state, deadline)))
         return code
     if args.command == 'status':
-        print(json.dumps(worker_view(root, snapshot(root))))
+        state = snapshot(root)
+        approval_view(root, state)
+        print(json.dumps(worker_view(root, state)))
         return 0
     if args.command == 'tail':
         if args.n < 0:
@@ -1178,21 +1238,13 @@ def main():
         lines = deque(maxlen=args.n)
         with private_open(root / 'events.jsonl', os.O_RDONLY, 'r', require_private=False) as stream:
             for line in stream:
-                if json.loads(line)['type'] in ('message', 'tool', 'error'):
+                if line.endswith('\n') and json.loads(line)['type'] in (
+                        'message', 'tool', 'approval', 'approval_decision', 'error'):
                     lines.append(line.rstrip('\n'))
         print('\n'.join(lines), end='\n' if lines else '')
         return 0
     if args.command == 'approvals':
-        requests = []
-        state = snapshot(root)
-        for path in unanswered_approvals(root, state):
-            try:
-                request = json.loads(read(path))
-            except FileNotFoundError:
-                continue
-            requests.append({'id': path.stem, **{key: request[key] for key in ('vendor', 'tool', 'command', 'reason')},
-                             'file': str(path)})
-        print(json.dumps(requests))
+        print(json.dumps(unanswered_approvals(root, snapshot(root))))
         return 0
     if args.command == 'send':
         original = snapshot(root)
@@ -1229,7 +1281,9 @@ def main():
             reply = turn_dir(root, state) / 'approvals' / (name + '.reply')
             if os.path.lexists(reply):
                 raise BridgeError('approval already answered')
-            read(reply.with_suffix('.json'))
+            request = json.loads(read(reply.with_suffix('.json')))
+            if args.command == 'approve' and not request.get('can_approve', True):
+                raise BridgeError('single-use approval unavailable')
             write(reply, 'allow\n' if args.command == 'approve' else 'deny\n')
             return 0
         if args.command in ('start', 'resume'):
