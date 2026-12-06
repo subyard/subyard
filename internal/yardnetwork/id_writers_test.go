@@ -1,4 +1,4 @@
-package yardnetwork
+package yardnetwork_test
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	. "github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 // r3WritableHost keys yards a and b by ID: both have identity records and
@@ -38,12 +40,12 @@ func TestPolicyWriterKeysMarkedYardsByIDAndLabelsTheirACLs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(host.stored.Content) != strings.TrimSpace(string(fixture)) {
-		t.Fatalf("written policy differs from the frozen fixture:\n%s\n%s", host.stored.Content, fixture)
+	if strings.TrimSpace(host.Stored.Content) != strings.TrimSpace(string(fixture)) {
+		t.Fatalf("written policy differs from the frozen fixture:\n%s\n%s", host.Stored.Content, fixture)
 	}
 	for index, want := range []string{r3YardA, r3YardB, "c"} {
-		if label := host.snapshot.Yards[index].ACL.Config[aclYardLabel]; label != want {
-			t.Fatalf("yard %s ACL label = %q, want %q", host.snapshot.Yards[index].Name, label, want)
+		if label := host.Snapshot.Yards[index].ACL.Config[aclYardLabel]; label != want {
+			t.Fatalf("yard %s ACL label = %q, want %q", host.Snapshot.Yards[index].Name, label, want)
 		}
 	}
 	// The ID-keyed policy and ID labels read back as converged.
@@ -68,8 +70,8 @@ func TestPolicyWriterWithoutWritableIDsKeepsNames(t *testing.T) {
 	if err := service.Apply(ctx, plan); err != nil {
 		t.Fatal(err)
 	}
-	if host.stored.Policy.Schema != SchemaVersion || host.snapshot.Yards[0].ACL.Config[aclYardLabel] != "a" {
-		t.Fatalf("unmarked yard was keyed by ID: %s", host.stored.Content)
+	if host.Stored.Policy.Schema != SchemaVersion || host.Snapshot.Yards[0].ACL.Config[aclYardLabel] != "a" {
+		t.Fatalf("unmarked yard was keyed by ID: %s", host.Stored.Content)
 	}
 }
 
@@ -93,16 +95,16 @@ func TestStartLabelsAStoppedYardsACLWithItsID(t *testing.T) {
 	keyed := r3WritableHost(host)
 	service := memoryService(host)
 	service.Host = keyed
-	if label, running, err := keyed.ACLLabel(ctx, host.snapshot.Yards[1].Yard); err != nil || label != "b" || !running {
+	if label, running, err := keyed.ACLLabel(ctx, host.Snapshot.Yards[1].Yard); err != nil || label != "b" || !running {
 		t.Fatalf("running yard b label = %q running=%t: %v", label, running, err)
 	}
-	if err := keyed.RelabelStopped(ctx, host.snapshot.Yards[1].Yard); err != nil || host.snapshot.Yards[1].ACL.Config[aclYardLabel] != "b" {
+	if err := keyed.RelabelStopped(ctx, host.Snapshot.Yards[1].Yard); err != nil || host.Snapshot.Yards[1].ACL.Config[aclYardLabel] != "b" {
 		t.Fatalf("running yard ACL relabelled: %v", err)
 	}
 
-	stopped := host.snapshot.Yards[0]
-	host.snapshot.Yards[0].InstanceInfo.Status = "Stopped"
-	host.events = nil
+	stopped := host.Snapshot.Yards[0]
+	host.Snapshot.Yards[0].InstanceInfo.Status = "Stopped"
+	host.Events = nil
 	started := false
 	if err := service.WithStart(ctx, stopped.Yard, func() error {
 		started = true
@@ -110,27 +112,27 @@ func TestStartLabelsAStoppedYardsACLWithItsID(t *testing.T) {
 	}); err != nil || !started {
 		t.Fatalf("start refused: %v", err)
 	}
-	relabelled := host.snapshot.Yards[0]
+	relabelled := host.Snapshot.Yards[0]
 	if relabelled.ACL.Config[aclYardLabel] != r3YardA || !reflect.DeepEqual(relabelled.ProfileDevices["eth0"], stopped.ProfileDevices["eth0"]) ||
-		!reflect.DeepEqual(host.events, []string{"nic", "acl", "nic"}) {
-		t.Fatalf("stopped yard ACL label = %q, NIC %v, events %v", relabelled.ACL.Config[aclYardLabel], relabelled.ProfileDevices["eth0"], host.events)
+		!reflect.DeepEqual(host.Events, []string{"nic", "acl", "nic"}) {
+		t.Fatalf("stopped yard ACL label = %q, NIC %v, events %v", relabelled.ACL.Config[aclYardLabel], relabelled.ProfileDevices["eth0"], host.Events)
 	}
 
 	// A relabel killed after the ACL write leaves the NIC detached; start
 	// refuses until the next relabel restores the reference.
-	host.snapshot.Yards[0].InstanceInfo.Status = "Stopped"
-	delete(host.snapshot.Yards[0].ProfileDevices["eth0"], "security.acls")
+	host.Snapshot.Yards[0].InstanceInfo.Status = "Stopped"
+	delete(host.Snapshot.Yards[0].ProfileDevices["eth0"], "security.acls")
 	if err := plain.WithStart(ctx, stopped.Yard, func() error { return nil }); err == nil {
 		t.Fatal("a yard with a detached ACL reference started")
 	}
 	if err := service.WithStart(ctx, stopped.Yard, func() error { return nil }); err != nil ||
-		host.snapshot.Yards[0].ProfileDevices["eth0"]["security.acls"] != stopped.ACL.Name {
-		t.Fatalf("relabel did not restore the ACL reference: %v, NIC %v", err, host.snapshot.Yards[0].ProfileDevices["eth0"])
+		host.Snapshot.Yards[0].ProfileDevices["eth0"]["security.acls"] != stopped.ACL.Name {
+		t.Fatalf("relabel did not restore the ACL reference: %v, NIC %v", err, host.Snapshot.Yards[0].ProfileDevices["eth0"])
 	}
 
 	// Yard c has no instance marker; its label stays the name.
-	host.snapshot.Yards[2].InstanceInfo.Status = "Stopped"
-	if err := keyed.RelabelStopped(ctx, host.snapshot.Yards[2].Yard); err != nil || host.snapshot.Yards[2].ACL.Config[aclYardLabel] != "c" {
+	host.Snapshot.Yards[2].InstanceInfo.Status = "Stopped"
+	if err := keyed.RelabelStopped(ctx, host.Snapshot.Yards[2].Yard); err != nil || host.Snapshot.Yards[2].ACL.Config[aclYardLabel] != "c" {
 		t.Fatalf("unmarked yard ACL relabelled: %v", err)
 	}
 }

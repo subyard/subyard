@@ -1,4 +1,4 @@
-package yardnetwork
+package yardnetwork_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	. "github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 type storedPolicyHost struct {
@@ -103,18 +104,18 @@ func TestBootReadsAnIDKeyedPolicyThroughInstanceMarkers(t *testing.T) {
 	}
 	var inventory markedInventory
 	ids := map[string]string{}
-	for index, observed := range host.snapshot.Yards {
+	for index, observed := range host.Snapshot.Yards {
 		id := fmt.Sprintf("0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a%02x", index)
 		ids[observed.Yard.Name] = id
 		inventory = append(inventory, ports.InstanceInfo{Project: observed.Yard.Project, Name: observed.Yard.Instance,
 			Config: map[string]string{"user.subyard.managed": "true", "user.subyard.name": observed.Yard.Name, domain.YardIDKey: id}})
 	}
-	keyed, err := (IDKeyedHost{IDs: func() (map[string]string, error) { return ids, nil }}).rekey(withSchema(host.stored.Policy, SchemaIDKeyed), false)
+	keyed, err := (IDKeyedHost{IDs: func() (map[string]string, error) { return ids, nil }}).Rekey(withSchema(host.Stored.Policy, SchemaIDKeyed), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	host.stored.Policy = keyed
-	target := host.snapshot.Yards[0].Yard
+	host.Stored.Policy = keyed
+	target := host.Snapshot.Yards[0].Yard
 	start := func() error { return nil }
 	unwrapped := memoryService(host)
 	unwrapped.UseApprovedIngress = true

@@ -1,4 +1,4 @@
-package yardnetwork
+package yardnetwork_test
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/previewroute"
 	"github.com/Subyard/Subyard/internal/resource"
+	. "github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 func TestRemovalRetiresDeletedVMIngressAndProtectsSurvivingIngress(t *testing.T) {
@@ -18,7 +19,7 @@ func TestRemovalRetiresDeletedVMIngressAndProtectsSurvivingIngress(t *testing.T)
 			ctx := context.Background()
 			host := newMemoryHost()
 			service := memoryService(host)
-			target, survivor := &host.snapshot.Yards[0], &host.snapshot.Yards[1]
+			target, survivor := &host.Snapshot.Yards[0], &host.Snapshot.Yards[1]
 			setPreview := func(yard *ObservedYard, port string) {
 				device := previewroute.Device("192.168.1.20", port, yard.IPv4)
 				yard.InstanceInfo.Type = domain.YardVM
@@ -38,8 +39,8 @@ func TestRemovalRetiresDeletedVMIngressAndProtectsSurvivingIngress(t *testing.T)
 			if err := service.Apply(ctx, plan); err != nil {
 				t.Fatal(err)
 			}
-			approved := slices.Clone(host.stored.Policy.Bindings[1].ApprovedIngress)
-			if len(host.stored.Policy.Bindings[0].ApprovedIngress) != 1 || len(approved) != 1 {
+			approved := slices.Clone(host.Stored.Policy.Bindings[1].ApprovedIngress)
+			if len(host.Stored.Policy.Bindings[0].ApprovedIngress) != 1 || len(approved) != 1 {
 				t.Fatal("fixture did not apply both preview ingress approvals")
 			}
 			survivorRules := slices.Clone(survivor.ACL.Ingress)
@@ -59,7 +60,7 @@ func TestRemovalRetiresDeletedVMIngressAndProtectsSurvivingIngress(t *testing.T)
 			if target.InstanceFound {
 				t.Fatal("physical deletion was not reached")
 			}
-			bindings := host.stored.Policy.Bindings
+			bindings := host.Stored.Policy.Bindings
 			if scenario == "surviving ingress changed" {
 				if !errors.Is(err, domain.ErrPlanStale) {
 					t.Fatalf("surviving ingress drift was accepted: %v", err)
@@ -70,8 +71,8 @@ func TestRemovalRetiresDeletedVMIngressAndProtectsSurvivingIngress(t *testing.T)
 				}
 				if len(bindings) != 2 || slices.ContainsFunc(bindings, func(binding Binding) bool {
 					return binding.Yard.Name == target.Name
-				}) || target.ACL.Exists || len(host.stored.Policy.Removing) != 0 {
-					t.Fatalf("deleted VM still has network policy: %+v", host.stored.Policy)
+				}) || target.ACL.Exists || len(host.Stored.Policy.Removing) != 0 {
+					t.Fatalf("deleted VM still has network policy: %+v", host.Stored.Policy)
 				}
 			}
 			if survivor.InstanceInfo.Status != "Running" || !slices.Equal(survivor.ACL.Ingress, survivorRules) {
@@ -101,7 +102,7 @@ func TestBootUsesOnlyAppliedSelectedIngressApproval(t *testing.T) {
 		}
 		return nil, nil
 	}
-	target := &host.snapshot.Yards[0]
+	target := &host.Snapshot.Yards[0]
 	target.InstanceInfo.Type = domain.YardVM
 	device := map[string]string{"type": "proxy", "listen": "udp:10.20.30.40:42000",
 		"connect": "udp:10.80.0.10:41999", "bind": "host", "nat": "true"}
@@ -117,8 +118,8 @@ func TestBootUsesOnlyAppliedSelectedIngressApproval(t *testing.T) {
 	if err := normal.Apply(ctx, initial); err != nil {
 		t.Fatal(err)
 	}
-	if approved := host.stored.Policy.Bindings[0].ApprovedIngress; len(approved) != 1 ||
-		approved[0].Device != contract.Device || !maps.Equal(approved[0].proxy(host.stored.Policy.Bindings[0]), device) {
+	if approved := host.Stored.Policy.Bindings[0].ApprovedIngress; len(approved) != 1 ||
+		approved[0].Device != contract.Device || !maps.Equal(approved[0].Proxy(host.Stored.Policy.Bindings[0]), device) {
 		t.Fatalf("isolation apply did not persist selected exact route: %+v", approved)
 	}
 	boot := memoryService(host)
@@ -139,20 +140,20 @@ func TestBootUsesOnlyAppliedSelectedIngressApproval(t *testing.T) {
 				policy.Bindings[0].ApprovedIngress[0])
 		},
 	} {
-		policy := cloneValue(host.stored.Policy)
+		policy := cloneValue(host.Stored.Policy)
 		malformed(&policy)
 		if _, err := Encode(policy); err == nil {
 			t.Fatal("malformed or duplicate boot approval was encoded")
 		}
 	}
 
-	approvedPolicy := cloneValue(host.stored)
-	host.stored.Policy.Bindings[0].ApprovedIngress = nil
+	approvedPolicy := cloneValue(host.Stored)
+	host.Stored.Policy.Bindings[0].ApprovedIngress = nil
 	called = false
 	if err := boot.WithStart(ctx, target.Yard, start); !errors.Is(err, ErrNotConverged) || called {
 		t.Fatalf("boot inferred ingress authorization from a proxy without saved approval: called=%v err=%v", called, err)
 	}
-	host.stored = approvedPolicy
+	host.Stored = approvedPolicy
 	target.InstanceInfo.Devices["unapproved"] = map[string]string{"type": "proxy", "bind": "host",
 		"listen": "udp:0.0.0.0:42002-42003", "connect": "udp:10.80.0.10:41999"}
 	called = false
@@ -197,7 +198,7 @@ func TestBootPreservesOnlyAppliedOwnedPreviewIngress(t *testing.T) {
 	ctx := context.Background()
 	host := newMemoryHost()
 	normal := memoryService(host)
-	target := &host.snapshot.Yards[0]
+	target := &host.Snapshot.Yards[0]
 	target.InstanceInfo.Type = domain.YardVM
 	device := previewroute.Device("192.168.1.20", "32222", "10.80.0.10")
 	marker := "v2:192.168.1.20:32222:10.80.0.10"
@@ -212,7 +213,7 @@ func TestBootPreservesOnlyAppliedOwnedPreviewIngress(t *testing.T) {
 	if err := normal.Apply(ctx, initial); err != nil {
 		t.Fatal(err)
 	}
-	approved := host.stored.Policy.Bindings[0].ApprovedIngress
+	approved := host.Stored.Policy.Bindings[0].ApprovedIngress
 	if len(approved) != 1 || approved[0].Device != previewroute.DeviceName || approved[0].GuestPort != 8765 || approved[0].Transport() != "tcp" {
 		t.Fatalf("preview approval missing: %+v", approved)
 	}
@@ -232,13 +233,13 @@ func TestBootPreservesOnlyAppliedOwnedPreviewIngress(t *testing.T) {
 	if err := boot.WithStart(ctx, target.Yard, start); err != nil || !called {
 		t.Fatalf("approved preview could not boot: %v", err)
 	}
-	saved := cloneValue(host.stored)
-	host.stored.Policy.Bindings[0].ApprovedIngress = nil
+	saved := cloneValue(host.Stored)
+	host.Stored.Policy.Bindings[0].ApprovedIngress = nil
 	called = false
 	if err := boot.WithStart(ctx, target.Yard, start); !errors.Is(err, ErrNotConverged) || called {
 		t.Fatalf("unapproved preview booted: %v", err)
 	}
-	host.stored = saved
+	host.Stored = saved
 	for _, fault := range []string{"receipt", "target", "pending", "NIC pin"} {
 		t.Run(fault, func(t *testing.T) {
 			target.InstanceInfo.LocalConfig[previewroute.Key] = marker
