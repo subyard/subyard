@@ -1117,6 +1117,52 @@ pre_retirement_release="$TMP/pre-retirement-release"
 "$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_release" --version 0.34.0-test \
   --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" \
   --release-transition-registry "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" >/dev/null
+# A pre-retirement first install that stopped before its history completed is
+# finished by that release's own migrate, which the retiring installer runs
+# before its update. This engine runs no retired migration, so the stub migrate
+# first publishes the history its published counterpart completes.
+(
+  retry_environment "$TMP/bootstrap-partial-ledger-home"
+  protected="$SUBYARD_CONFIG_HOME/release-transition/v2"
+  if YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.34.0-test \
+    "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/bootstrap-partial-ledger.log" 2>&1; then
+    fail 'pre-retirement first install unexpectedly completed with this engine'
+  fi
+  first_target="$(readlink "$YARD_RUNTIME_ROOT/current")"
+  [[ "$first_target" == releases/0.34.0-test-* ]] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
+    && [ ! -e "$protected/ledger.json" ] && [ ! -e "$protected/history-checkpoint.json" ] \
+    || { cat "$TMP/bootstrap-partial-ledger.log" >&2; fail 'unfinished pre-retirement first install precondition was not established'; }
+  launcher="$YARD_RUNTIME_ROOT/$first_target/bin/yard"
+  launcher_mode="$(stat -c '%a' "$launcher")" bin_mode="$(stat -c '%a' "${launcher%/yard}")"
+  chmod u+w "${launcher%/yard}"
+  mv -- "$launcher" "$launcher.published"
+  cat > "$launcher" <<STUB
+#!/usr/bin/env bash
+set -euo pipefail
+[ "\${1:-}" = migrate ] || { echo "stub launcher: unexpected \$*" >&2; exit 64; }
+protected="\$SUBYARD_CONFIG_HOME/release-transition/v2"
+install -d -m 0700 "\$SUBYARD_CONFIG_HOME/release-transition" "\$protected"
+jq -c '. as \$registry | {schemaVersion: 2, domains: (\$registry.currentEpochs | with_entries(.key as \$domain |
+  .value = {epoch: .value, applied: [\$registry.migrations[] | select(.domain == \$domain) | .id]}))}' \
+  "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" > "\$protected/ledger.json"
+chmod 0600 "\$protected/ledger.json"
+touch "$TMP/bootstrap-partial-ledger-migrated"
+mv -f -- "$launcher.published" "$launcher"
+chmod $bin_mode "${launcher%/yard}"
+exec "$launcher" "\$@"
+STUB
+  chmod "$launcher_mode" "$launcher"
+  YARD_RELEASE_BASE_URL="file://$release" YARD_RELEASE_VERSION=1.1.0-test \
+    "$release/subyard-install.sh" --yes > "$TMP/bootstrap-partial-ledger-retry.log" 2>&1 \
+    || { cat "$TMP/bootstrap-partial-ledger-retry.log" >&2; fail 'retiring installer did not finish the unfinished pre-retirement install'; }
+  [ -e "$TMP/bootstrap-partial-ledger-migrated" ] && grep -Fq 'Status: ready' "$TMP/bootstrap-partial-ledger-retry.log" \
+    && [[ "$(readlink "$YARD_RUNTIME_ROOT/current")" == releases/1.1.0-test-* ]] \
+    && [ "$(readlink "$YARD_RUNTIME_ROOT/previous")" = "$first_target" ] \
+    && jq -e '.checkpoint == "complete"' "$protected/journal.json" >/dev/null \
+    && jq -e '.domains["power-metadata"].epoch == 4 and .domains.settings.epoch == 3' "$protected/history-checkpoint.json" >/dev/null \
+    && [ -x "$YARD_BIN_DIR/yard" ] \
+    || { cat "$TMP/bootstrap-partial-ledger-retry.log" >&2; fail 'unfinished pre-retirement install retry omitted its migrate, readiness, history or previous'; }
+)
 # A completed pre-retirement install whose own update to another pre-retirement
 # release stopped before activation keeps readable history: the retiring
 # installer replaces that unfinished update without running any older engine.
