@@ -689,10 +689,11 @@ EOF
 
 # The next release keys the policy and ACL labels by stable yard ID. These
 # helpers write its records with raw Incus in the shape of the frozen fixtures
-# internal/yardnetwork/testdata/r3-policy-*.json: A and B by ID, C by name.
+# internal/yardnetwork/testdata/r3-policy-*.json. This release's own policy
+# writes key every yard by ID, C included, once it has one.
 yard_ids() {
   local name id ids='{}'
-  for name in "${YARDS[@]:0:2}"; do
+  for name in "${YARDS[@]}"; do
     id="$(jq -er '.id' "$SUBYARD_CONFIG_HOME/yards/$name/identity.json")" \
       || die "yard $name has no stable ID record"
     [ "$(incus config get "$(instance "$name")" user.subyard.yard_id \
@@ -724,10 +725,10 @@ relabel_acl() {
 assert_id_keyed() {
   local ids="$1" name
   incus project get default user.subyard.network_policy \
-    | jq -e --argjson ids "$ids" --arg c "${YARDS[2]}" '
+    | jq -e --argjson ids "$ids" --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" '
       .schema == 2 and
-      ([.bindings[].yard.name] | sort) == ([$ids[], $c] | sort) and
-      .links == [[$ids[]] | sort | {a: .[0], b: .[1]}]
+      ([.bindings[].yard.name] | sort) == ([$ids[]] | sort) and
+      .links == [[$ids[$a], $ids[$b]] | sort | {a: .[0], b: .[1]}]
     ' >/dev/null || die 'the schema-2 policy was not kept keyed by yard ID'
   for name in "${YARDS[@]:0:2}"; do
     [ "$(nic_acl "$name")" = "$(acl_of "$name")" ] \
