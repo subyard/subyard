@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PROJECT=subyard-p0-real-incus
+# A restricted project with its own profile, like a yard's, for the network ACL contract.
+ACL_PROJECT=subyard-p0-acl
 MARKER=agent-e2e-p0
 CONTAINER_IMAGE="${P0_REAL_INCUS_CONTAINER_IMAGE:-images:debian/13}"
 VM_IMAGE="${P0_REAL_INCUS_VM_IMAGE:-images:debian/13/cloud}"
@@ -218,6 +220,34 @@ cleanup() {
     find "$TMP" -depth -delete
   fi
 }
+
+# The ACL contract project, its instance and the marked ACLs it leaves in the default project.
+cleanup_acl_contract() {
+  local acl
+  if real_incus project show "$ACL_PROJECT" >/dev/null 2>&1; then
+    [ "$(real_incus project get "$ACL_PROJECT" user.subyard.p0 2>/dev/null)" = "$MARKER" ] \
+      || die "refusing to clean unmarked project $ACL_PROJECT"
+    real_incus delete p0-acl --project "$ACL_PROJECT" --force >/dev/null 2>&1 || true
+    [ -z "$(real_incus list --project "$ACL_PROJECT" -f csv -c n)" ] \
+      || die "unexpected instance remains in $ACL_PROJECT"
+  fi
+  for acl in $(real_incus network acl list --project default -f json \
+    | jq -r --arg m "$MARKER" '.[] | select(.config["user.subyard.p0"] == $m) | .name'); do
+    real_incus network acl delete "$acl" --project default >/dev/null
+  done
+  if real_incus project show "$ACL_PROJECT" >/dev/null 2>&1; then
+    real_incus project delete "$ACL_PROJECT" >/dev/null
+  fi
+}
+
+prepare_acl_contract() {
+  real_incus project create "$ACL_PROJECT" -c features.images=false -c features.profiles=true \
+    -c features.storage.volumes=false -c restricted=true -c restricted.networks.access=incusbr0 \
+    -c user.subyard.p0="$MARKER" >/dev/null
+  real_incus profile device add default root disk path=/ pool=default --project "$ACL_PROJECT" >/dev/null
+  real_incus profile device add default eth0 nic network=incusbr0 name=eth0 --project "$ACL_PROJECT" >/dev/null
+  real_incus_quiet launch "$CONTAINER_IMAGE" p0-acl --project "$ACL_PROJECT" -c user.subyard.p0="$MARKER"
+}
 [ -n "${SUBYARD_E2E_VM:-}" ] || die 'run through dev/agent-e2e.sh'
 for command in incus jq sudo; do command -v "$command" >/dev/null || die "$command is required"; done
 sudo -n true || die 'passwordless sudo is required in a disposable test VM'
@@ -228,15 +258,17 @@ if [ "$PREPARE_ONLY" = 1 ]; then
   exit 0
 fi
 if [ "$CLEANUP_ONLY" = 1 ]; then
+  cleanup_acl_contract
   cleanup
   exit 0
 fi
 command -v go >/dev/null || die 'go is required'
-trap 'trap - EXIT; trap "" INT TERM HUP; cleanup' EXIT
+trap 'trap - EXIT; trap "" INT TERM HUP; cleanup_acl_contract; cleanup' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 project_exists && cleanup
+cleanup_acl_contract
 if cache_info="$(real_incus image info "$CONTAINER_CACHE_ALIAS" --project default 2>/dev/null)"; then
   grep -Fqx 'Type: container' <<<"$cache_info" \
     || die "provisioned image alias $CONTAINER_CACHE_ALIAS is not a container image"
@@ -513,6 +545,14 @@ sudo -n env \
   SUBYARD_REAL_INCUS_VM_INSTANCE=p0-vm \
   SUBYARD_REAL_INCUS_TEST_BINARY="$TMP/incusclient-real.test" \
   bash "$ROOT/tests/real-host/incus-contract.sh"
+run_with_progress 'preparing the network ACL contract yard' prepare_acl_contract
+sudo -n env \
+  SUBYARD_REAL_INCUS_SOCKET=/var/lib/incus/unix.socket \
+  SUBYARD_REAL_INCUS_ACL_PROJECT="$ACL_PROJECT" \
+  SUBYARD_REAL_INCUS_ACL_INSTANCE=p0-acl \
+  SUBYARD_REAL_INCUS_ACL_MARKER="$MARKER" \
+  "$TMP/incusclient-real.test" -test.run '^TestRealIncusNetworkACLContract$' -test.count=1 -test.v
+cleanup_acl_contract
 cleanup
 trap - EXIT
 project_exists && die "$PROJECT remains after cleanup"

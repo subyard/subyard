@@ -45,8 +45,9 @@ type Config struct {
 	ToolsDirectory string
 	HostBase       string
 	Context        string
-	// ContextID is the yard's stable ID. Consumers also accept an exclusive
-	// assignment to HostID/ContextID; writers still assign by name.
+	// ContextID is the yard's stable ID. Exclusive credentials are assigned
+	// to HostID/ContextID when the yard has one, so they stay assigned to it
+	// across a rename; consumers also accept HostID/Context.
 	ContextID         string
 	Dispatcher        string
 	Environment       []string

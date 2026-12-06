@@ -436,6 +436,13 @@ func (s Service) WithStart(ctx context.Context, y Yard, start func() error) erro
 		return err
 	}
 	defer release()
+	keyed, ok := s.Host.(IDKeyedHost)
+	if !ok {
+		return errors.New("starting a yard requires the stable-ID network policy host")
+	}
+	if err := keyed.RelabelStopped(ctx, y); err != nil {
+		return fmt.Errorf("label the network ACL of yard %s with its stable ID: %w", y.Name, err)
+	}
 	err = s.Check(ctx, y)
 	// Only a planned change can be a detached ACL reference; a planning
 	// error that wraps ErrNotConverged stays as it is.

@@ -16,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
@@ -45,13 +46,16 @@ func networkYard(y domain.Context) yardnetwork.Yard {
 	return yardnetwork.Yard{Name: y.YardName, Project: y.IncusProject, Instance: y.YardInstanceName, Network: y.IncusBridge}
 }
 
+// networkService is the host network policy of yards, always through the
+// stable-ID host: it reads a policy keyed by yard ID and keys the yards whose
+// instances carry their ID.
 func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 	var service *yardnetwork.Service
+	incus, _ := cli.statusPorts()
 	if cli.options.NetworkPolicy != nil {
 		copy := *cli.options.NetworkPolicy
 		service = &copy
 	} else {
-		incus, _ := cli.statusPorts()
 		host, ok := incus.(yardnetwork.Host)
 		if !ok {
 			return nil
@@ -62,19 +66,26 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 				bridges = append(bridges, y.IncusBridge)
 			}
 		}
+		service = &yardnetwork.Service{Host: host, Lock: networkruntime.HostLock{}, Guard: func(ctx context.Context) error {
+			return (hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState}).Check(ctx, bridges)
+		}}
+	}
+	if _, keyed := service.Host.(yardnetwork.IDKeyedHost); !keyed {
 		configHome := ""
 		if len(yards) != 0 {
 			configHome = yards[0].Paths.ConfigHome
 		}
-		host = yardnetwork.IDKeyedHost{Host: host, IDs: func() (map[string]string, error) {
+		localIDs := func() (map[string]string, error) {
 			if configHome == "" {
 				return nil, errors.New("the configuration root is unavailable")
 			}
 			return config.LocalYardIDs(configHome)
-		}}
-		service = &yardnetwork.Service{Host: host, Lock: networkruntime.HostLock{}, Guard: func(ctx context.Context) error {
-			return (hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState}).Check(ctx, bridges)
-		}}
+		}
+		keyed := yardnetwork.IDKeyedHost{Host: service.Host, IDs: localIDs}
+		if inventory, ok := incus.(ports.InstanceInventory); ok {
+			keyed.Writable = yardnetwork.LocalWritableIDs(localIDs, inventory)
+		}
+		service.Host = keyed
 	}
 	if service.ContractSource != nil {
 		return service

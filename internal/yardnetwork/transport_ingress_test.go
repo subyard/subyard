@@ -1,4 +1,4 @@
-package yardnetwork
+package yardnetwork_test
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
+	. "github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 func TestPublicIngressTransportLifecycleAndBoot(t *testing.T) {
@@ -40,7 +41,7 @@ func TestPublicIngressTransportLifecycleAndBoot(t *testing.T) {
 				}
 				return contracts, nil
 			}
-			target := &host.snapshot.Yards[0]
+			target := &host.Snapshot.Yards[0]
 			instance := &target.InstanceInfo
 			instance.Type = domain.YardVM
 			instance.Devices = map[string]map[string]string{"eth0": {"type": "nic", "ipv4.address": "10.80.0.10"}}
@@ -142,7 +143,7 @@ func TestPublicIngressTransportLifecycleAndBoot(t *testing.T) {
 			if err := service.Apply(ctx, actual); err != nil {
 				t.Fatal(err)
 			}
-			approvals := host.stored.Policy.Bindings[0].ApprovedIngress
+			approvals := host.Stored.Policy.Bindings[0].ApprovedIngress
 			wantApprovals := 1
 			if test.shared {
 				wantApprovals = 2

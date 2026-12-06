@@ -4,11 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/credential"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -50,7 +52,7 @@ func TestMoveTreatsAnAssignmentByThisYardsIDAsThisYard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !plan.resume || plan.targetAssignment != runtime.currentYardID() {
+	if !plan.resume || plan.targetAssignment != head.AssignedYard {
 		t.Fatalf("a move to the assigned yard is a handoff: %+v", plan)
 	}
 
@@ -64,5 +66,127 @@ func TestMoveTreatsAnAssignmentByThisYardsIDAsThisYard(t *testing.T) {
 	calls, err := os.ReadFile(log)
 	if err != nil || !strings.HasPrefix(string(calls), "-Y work _keys-exchange stop-consumer ") {
 		t.Fatalf("calls = %q, %v", calls, err)
+	}
+}
+
+// A yard with a stable ID gets exclusive credentials by ID, and keys sync
+// republishes this host's assignments of the yard by name by ID, so they
+// stay the yard's across a rename.
+func TestExclusiveAssignmentsNameThisYardByStableID(t *testing.T) {
+	const yardID = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+	ctx := context.Background()
+	runtime, self := pqLedgerFixture(t)
+	identity := self.identity
+	runtime.config.Context, runtime.config.ContextID = "work", yardID
+	path := filepath.Join(testkit.TempDir(t), "value")
+	writeCredentialFile(t, path, "TOKEN=fixture\n", 0o600)
+	prepared, err := runtime.Prepare(ctx, "", []string{"add", "added", "--file", path, "--consumer", "fixture-env", "--zone", "demo", "--exclusive"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.Execute(ctx); err != nil {
+		t.Fatal(err)
+	}
+	named, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: "named", Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
+		RecipientActors: []string{identity.ActorID}, Exclusive: true, Syncable: true, AuthorityHost: identity.ActorID,
+		AssignedYard: identity.ActorID + "/work", AssignmentEpoch: 3}, []byte("TOKEN=named\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: "other", Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
+		RecipientActors: []string{identity.ActorID}, Exclusive: true, Syncable: true, AuthorityHost: identity.ActorID,
+		AssignedYard: identity.ActorID + "/other", AssignmentEpoch: 1}, []byte("TOKEN=other\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sync, err := runtime.Prepare(ctx, "", []string{"sync"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The operation plan takes its consequences from the steps; without active
+	// peers the re-keyed assignment is the only step.
+	if steps := domain.OperationStepConsequences(sync.Steps); !sync.Changed || len(sync.Steps) != 1 || sync.Binding == "" ||
+		!strings.Contains(strings.Join(sync.Consequences, "\n"), named.CredentialID) || !strings.Contains(strings.Join(steps, "\n"), named.CredentialID) {
+		t.Fatalf("sync plan = %+v", sync)
+	}
+	if err := domain.ValidateOperationSteps(sync.Steps); err != nil {
+		t.Fatal(err)
+	}
+	if err := sync.Execute(ctx); err != nil {
+		t.Fatal(err)
+	}
+	all, err := runtime.allRecords(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{named.CredentialID: identity.ActorID + "/" + yardID + "@4", other.CredentialID: identity.ActorID + "/other@1"}
+	for _, id := range credentialIDs(all[sharedLedger]) {
+		heads := credential.Heads(all[sharedLedger], id)
+		if len(heads) != 1 {
+			t.Fatalf("%s heads = %d", id, len(heads))
+		}
+		got := heads[0].AssignedYard + "@" + strconv.FormatInt(heads[0].AssignmentEpoch, 10)
+		if expected, found := want[id]; found && got != expected || !found && got != identity.ActorID+"/"+yardID+"@1" {
+			t.Errorf("%s (%s) = %s", id, heads[0].Label, got)
+		}
+	}
+	again, err := runtime.Prepare(ctx, "", []string{"sync"})
+	if err != nil || again.Changed {
+		t.Fatalf("repeated sync = %+v, %v", again, err)
+	}
+}
+
+// A move target reports its stable ID through the exchange; a target whose
+// release does not know the action, or that has no ID, is assigned by name.
+func TestMoveTargetsReportTheirStableYardID(t *testing.T) {
+	const targetID = "1c9d8e7f-2a3b-4c5d-8e9f-0a1b2c3d4e5f"
+	runtime := credentialFixture(t)
+	dispatcher := filepath.Join(runtime.config.RepositoryRoot, "dispatcher")
+	writeCredentialFile(t, dispatcher, "#!/bin/sh\ncase \"$*\" in\n'-Y beta _keys-exchange yard-id') echo "+targetID+" ;;\n'-Y plain _keys-exchange yard-id') echo ;;\n'-Y junk _keys-exchange yard-id') echo junk ;;\n*) echo unknown action >&2; exit 2 ;;\nesac\n", 0o700)
+	runtime.config.Dispatcher = dispatcher
+	for name, want := range map[string]string{"beta": targetID, "plain": "", "junk": "", "older": ""} {
+		if got := runtime.targetYardID(context.Background(), Target{Name: name, Transport: "local"}); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// A yard rename keys this host's exclusive assignments of the yard by name by
+// its stable ID before its commit point; a repeated call publishes nothing.
+func TestKeyYardByIDAssignsTheYardsCredentialsByItsStableID(t *testing.T) {
+	const yardID = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+	ctx := context.Background()
+	runtime, self := pqLedgerFixture(t)
+	actor := self.identity.ActorID
+	runtime.config.Context = "work"
+	publish := func(label, assignment string) domain.CredentialMetadata {
+		t.Helper()
+		head, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: label, Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
+			RecipientActors: []string{actor}, Exclusive: true, Syncable: true, AuthorityHost: actor,
+			AssignedYard: assignment, AssignmentEpoch: 3}, []byte("TOKEN="+label+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return head
+	}
+	named, other := publish("named", actor+"/work"), publish("other", actor+"/other")
+	want := map[string]string{named.CredentialID: actor + "/" + yardID + "@4", other.CredentialID: actor + "/other@3"}
+	for range 2 {
+		if err := runtime.KeyYardByID(ctx, "work", yardID); err != nil {
+			t.Fatal(err)
+		}
+		all, err := runtime.allRecords(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, expected := range want {
+			heads := credential.Heads(all[sharedLedger], id)
+			if len(heads) != 1 || heads[0].AssignedYard+"@"+strconv.FormatInt(heads[0].AssignmentEpoch, 10) != expected {
+				t.Fatalf("%s heads = %+v, want %s", id, heads, expected)
+			}
+		}
+	}
+	if err := runtime.KeyYardByID(ctx, "work", "a/b"); err == nil {
+		t.Fatal("an invalid yard ID was accepted")
 	}
 }

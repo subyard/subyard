@@ -1,4 +1,4 @@
-package yardnetwork
+package yardnetwork_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
+	. "github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 func TestResourceIngressPredictsVMResetMarkerOnlyForNativeMutation(t *testing.T) {
@@ -32,7 +33,7 @@ func TestResourceIngressPredictsVMResetMarkerOnlyForNativeMutation(t *testing.T)
 				Connect: "udp:guest:41999", OwnerInterfaceSetting: "SAMPLE_INTERFACE",
 				AddressPolicy: resource.ProxyAddressOwnerIPv4UDP, OwnershipMetadata: true}
 			service.ContractSource = func(Yard) ([]resource.ProxyContract, error) { return []resource.ProxyContract{contract}, nil }
-			observed := &host.snapshot.Yards[0]
+			observed := &host.Snapshot.Yards[0]
 			instance := &observed.InstanceInfo
 			instance.Type = domain.YardVM
 			instance.Status = test.status
@@ -104,14 +105,14 @@ func TestResourceIngressPreviewScopesOneACLAndVerifiesActualRoute(t *testing.T) 
 	if err := service.Apply(ctx, initial); err != nil {
 		t.Fatal(err)
 	}
-	target := host.snapshot.Yards[0].Yard
-	host.snapshot.Yards[0].InstanceInfo.Type = domain.YardVM
-	host.snapshot.Yards[0].InstanceInfo.Devices = map[string]map[string]string{
+	target := host.Snapshot.Yards[0].Yard
+	host.Snapshot.Yards[0].InstanceInfo.Type = domain.YardVM
+	host.Snapshot.Yards[0].InstanceInfo.Devices = map[string]map[string]string{
 		"eth0": {"type": "nic", "ipv4.address": "10.80.0.10"},
 	}
-	host.snapshot.Yards[0].InstanceInfo.LocalDevices = map[string]map[string]string{}
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig = map[string]string{"volatile.vm.needs_reset": "true"}
-	host.snapshot.Yards[0].InstanceInfo.Config = map[string]string{"volatile.vm.needs_reset": "true"}
+	host.Snapshot.Yards[0].InstanceInfo.LocalDevices = map[string]map[string]string{}
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig = map[string]string{"volatile.vm.needs_reset": "true"}
+	host.Snapshot.Yards[0].InstanceInfo.Config = map[string]string{"volatile.vm.needs_reset": "true"}
 	yards := fixtureYards(host)
 	selected = false
 	if _, err := service.PreviewResourceIngress(ctx, yards, target, contract, "10.20.30.40", 42000, true); err == nil {
@@ -126,10 +127,10 @@ func TestResourceIngressPreviewScopesOneACLAndVerifiesActualRoute(t *testing.T) 
 		t.Fatalf("unscoped update: %+v", preview.After.Updates)
 	}
 	device := map[string]string{"type": "proxy", "listen": "udp:10.20.30.40:42000", "connect": "udp:10.80.0.10:41999", "bind": "host", "nat": "true"}
-	host.snapshot.Yards[0].InstanceInfo.LocalDevices["sample-relay"] = device
-	host.snapshot.Yards[0].InstanceInfo.Devices["sample-relay"] = device
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
-	host.snapshot.Yards[0].InstanceInfo.Config = map[string]string{contract.OwnershipKey(): contract.OwnershipValue(device), "volatile.vm.needs_reset": "true"}
+	host.Snapshot.Yards[0].InstanceInfo.LocalDevices["sample-relay"] = device
+	host.Snapshot.Yards[0].InstanceInfo.Devices["sample-relay"] = device
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
+	host.Snapshot.Yards[0].InstanceInfo.Config = map[string]string{contract.OwnershipKey(): contract.OwnershipValue(device), "volatile.vm.needs_reset": "true"}
 	actual, err := service.Prepare(ctx, yards, Change{})
 	if err != nil {
 		t.Fatal(err)
@@ -153,28 +154,28 @@ func TestResourceIngressPreviewScopesOneACLAndVerifiesActualRoute(t *testing.T) 
 	if err != nil || replacement.After.Fingerprint == preview.After.Fingerprint {
 		t.Fatalf("owned endpoint replacement was not previewed: %v", err)
 	}
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] =
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] =
 		"v1:pending:" + strings.TrimPrefix(contract.OwnershipValue(device), "v1:")
 	if _, err := service.PreviewResourceIngress(ctx, yards, target, contract, "", 0, false); err != nil {
 		t.Fatalf("owned pending endpoint could not finish shutdown: %v", err)
 	}
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
-	delete(host.snapshot.Yards[0].InstanceInfo.LocalDevices, "sample-relay")
-	delete(host.snapshot.Yards[0].InstanceInfo.Devices, "sample-relay")
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = "v1:pending:" + strings.Repeat("a", 64)
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
+	delete(host.Snapshot.Yards[0].InstanceInfo.LocalDevices, "sample-relay")
+	delete(host.Snapshot.Yards[0].InstanceInfo.Devices, "sample-relay")
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = "v1:pending:" + strings.Repeat("a", 64)
 	if _, err := service.PreviewResourceIngress(ctx, yards, target, contract, "", 0, false); err != nil {
 		t.Fatalf("orphaned pending marker could not finish shutdown: %v", err)
 	}
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = "untrusted"
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = "untrusted"
 	if _, err := service.PreviewResourceIngress(ctx, yards, target, contract, "10.20.30.41", 42000, true); err == nil {
 		t.Fatal("untrusted orphaned marker was accepted")
 	}
-	host.snapshot.Yards[0].InstanceInfo.LocalDevices["sample-relay"] = device
-	host.snapshot.Yards[0].InstanceInfo.Devices["sample-relay"] = device
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
+	host.Snapshot.Yards[0].InstanceInfo.LocalDevices["sample-relay"] = device
+	host.Snapshot.Yards[0].InstanceInfo.Devices["sample-relay"] = device
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
 	device["listen"] = "udp:10.20.30.41:42000"
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
-	host.snapshot.Yards[0].InstanceInfo.Config[contract.OwnershipKey()] = contract.OwnershipValue(device)
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
+	host.Snapshot.Yards[0].InstanceInfo.Config[contract.OwnershipKey()] = contract.OwnershipValue(device)
 	wrongRoute, err := service.Prepare(ctx, yards, Change{})
 	if err != nil {
 		t.Fatal(err)
@@ -183,9 +184,9 @@ func TestResourceIngressPreviewScopesOneACLAndVerifiesActualRoute(t *testing.T) 
 		t.Fatalf("changed owner route accepted: %v", err)
 	}
 	device["listen"] = "udp:10.20.30.40:42000"
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
-	host.snapshot.Yards[0].InstanceInfo.Config[contract.OwnershipKey()] = contract.OwnershipValue(device)
-	host.snapshot.Yards[1].ACL.Ingress = append(host.snapshot.Yards[1].ACL.Ingress, Rule{Action: "allow", State: "enabled", Source: "192.0.2.1/32"})
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
+	host.Snapshot.Yards[0].InstanceInfo.Config[contract.OwnershipKey()] = contract.OwnershipValue(device)
+	host.Snapshot.Yards[1].ACL.Ingress = append(host.Snapshot.Yards[1].ACL.Ingress, Rule{Action: "allow", State: "enabled", Source: "192.0.2.1/32"})
 	drift, err := service.Prepare(ctx, yards, Change{})
 	if err != nil {
 		t.Fatal(err)
@@ -211,23 +212,23 @@ func TestResourceIngressRollbackClosesOnlyApprovedTargetACLAllowance(t *testing.
 	if err := service.Apply(ctx, initial); err != nil {
 		t.Fatal(err)
 	}
-	target := host.snapshot.Yards[0].Yard
-	host.snapshot.Yards[0].InstanceInfo.Type = domain.YardVM
-	host.snapshot.Yards[0].InstanceInfo.Devices = map[string]map[string]string{
+	target := host.Snapshot.Yards[0].Yard
+	host.Snapshot.Yards[0].InstanceInfo.Type = domain.YardVM
+	host.Snapshot.Yards[0].InstanceInfo.Devices = map[string]map[string]string{
 		"eth0": {"type": "nic", "ipv4.address": "10.80.0.10"},
 	}
-	host.snapshot.Yards[0].InstanceInfo.LocalDevices = map[string]map[string]string{}
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig = map[string]string{"volatile.vm.needs_reset": "true"}
+	host.Snapshot.Yards[0].InstanceInfo.LocalDevices = map[string]map[string]string{}
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig = map[string]string{"volatile.vm.needs_reset": "true"}
 	yards := fixtureYards(host)
 	preview, err := service.PreviewResourceIngress(ctx, yards, target, contract, "10.20.30.40", 42000, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	device := map[string]string{"type": "proxy", "listen": "udp:10.20.30.40:42000", "connect": "udp:10.80.0.10:41999", "bind": "host", "nat": "true"}
-	host.snapshot.Yards[0].InstanceInfo.LocalDevices[contract.Device] = maps.Clone(device)
-	host.snapshot.Yards[0].InstanceInfo.Devices[contract.Device] = maps.Clone(device)
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
-	host.snapshot.Yards[0].InstanceInfo.Config = map[string]string{contract.OwnershipKey(): contract.OwnershipValue(device), "volatile.vm.needs_reset": "true"}
+	host.Snapshot.Yards[0].InstanceInfo.LocalDevices[contract.Device] = maps.Clone(device)
+	host.Snapshot.Yards[0].InstanceInfo.Devices[contract.Device] = maps.Clone(device)
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
+	host.Snapshot.Yards[0].InstanceInfo.Config = map[string]string{contract.OwnershipKey(): contract.OwnershipValue(device), "volatile.vm.needs_reset": "true"}
 	opened, err := service.Prepare(ctx, yards, Change{})
 	if err != nil {
 		t.Fatal(err)
@@ -239,16 +240,16 @@ func TestResourceIngressRollbackClosesOnlyApprovedTargetACLAllowance(t *testing.
 		t.Fatal(err)
 	}
 	allowance := Rule{Action: "allow", State: "enabled", Protocol: "udp", DestinationPort: "41999"}
-	if !slices.Contains(host.snapshot.Yards[0].ACL.Ingress, allowance) {
+	if !slices.Contains(host.Snapshot.Yards[0].ACL.Ingress, allowance) {
 		t.Fatal("published route did not open its target ACL allowance")
 	}
 
 	// A later readiness failure triggers handler rollback, removing only its
 	// owned route. The rollback coordinator must then close the ACL allowance.
-	delete(host.snapshot.Yards[0].InstanceInfo.LocalDevices, contract.Device)
-	delete(host.snapshot.Yards[0].InstanceInfo.Devices, contract.Device)
-	delete(host.snapshot.Yards[0].InstanceInfo.LocalConfig, contract.OwnershipKey())
-	delete(host.snapshot.Yards[0].InstanceInfo.Config, contract.OwnershipKey())
+	delete(host.Snapshot.Yards[0].InstanceInfo.LocalDevices, contract.Device)
+	delete(host.Snapshot.Yards[0].InstanceInfo.Devices, contract.Device)
+	delete(host.Snapshot.Yards[0].InstanceInfo.LocalConfig, contract.OwnershipKey())
+	delete(host.Snapshot.Yards[0].InstanceInfo.Config, contract.OwnershipKey())
 	closure, err := service.PreviewResourceIngress(ctx, yards, target, contract, "", 0, false)
 	if err != nil {
 		t.Fatal(err)
@@ -259,10 +260,10 @@ func TestResourceIngressRollbackClosesOnlyApprovedTargetACLAllowance(t *testing.
 	if err := service.Apply(ctx, closure.Before); err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(host.snapshot.Yards[0].ACL.Ingress, allowance) {
+	if slices.Contains(host.Snapshot.Yards[0].ACL.Ingress, allowance) {
 		t.Fatal("rollback left the guest UDP allowance open")
 	}
-	if len(host.stored.Policy.Bindings[0].ApprovedIngress) != 0 {
+	if len(host.Stored.Policy.Bindings[0].ApprovedIngress) != 0 {
 		t.Fatal("rollback left durable boot ingress approval")
 	}
 	if after, err := service.Prepare(ctx, yards, Change{}); err != nil || after.Changed {
@@ -270,7 +271,7 @@ func TestResourceIngressRollbackClosesOnlyApprovedTargetACLAllowance(t *testing.
 	}
 
 	// A drifted target NIC must never be repaired under rollback authority.
-	host.snapshot.Yards[0].ProfileDevices["eth0"]["security.mac_filtering"] = "false"
+	host.Snapshot.Yards[0].ProfileDevices["eth0"]["security.mac_filtering"] = "false"
 	if _, err := service.PreviewResourceIngress(ctx, yards, target, contract, "", 0, false); err == nil {
 		t.Fatal("unrelated target NIC drift passed closure preview")
 	}
@@ -284,10 +285,10 @@ func TestResourceIngressRejectsTargetDriftButAllowsInterruptedShutdown(t *testin
 		Connect: "udp:guest:41999", OwnerInterfaceSetting: "SAMPLE_INTERFACE",
 		AddressPolicy: resource.ProxyAddressOwnerIPv4UDP, OwnershipMetadata: true}
 	service.ContractSource = func(Yard) ([]resource.ProxyContract, error) { return []resource.ProxyContract{contract}, nil }
-	target := host.snapshot.Yards[0].Yard
+	target := host.Snapshot.Yards[0].Yard
 	device := map[string]string{"type": "proxy", "listen": "udp:10.20.30.40:42000",
 		"connect": "udp:10.80.0.10:41999", "bind": "host", "nat": "true"}
-	instance := &host.snapshot.Yards[0].InstanceInfo
+	instance := &host.Snapshot.Yards[0].InstanceInfo
 	instance.Type = domain.YardVM
 	instance.LocalDevices = map[string]map[string]string{contract.Device: maps.Clone(device)}
 	instance.Devices = map[string]map[string]string{contract.Device: maps.Clone(device),
@@ -303,11 +304,11 @@ func TestResourceIngressRejectsTargetDriftButAllowsInterruptedShutdown(t *testin
 	if err := service.Apply(ctx, initial); err != nil {
 		t.Fatal(err)
 	}
-	published, stored := cloneValue(host.snapshot), cloneValue(host.stored)
+	published, stored := cloneValue(host.Snapshot), cloneValue(host.Stored)
 	for _, drift := range []string{"extra ACL rule", "missing ACL rule", "NIC", "project"} {
 		t.Run(drift, func(t *testing.T) {
-			host.snapshot = cloneValue(published)
-			observed := &host.snapshot.Yards[0]
+			host.Snapshot = cloneValue(published)
+			observed := &host.Snapshot.Yards[0]
 			switch drift {
 			case "extra ACL rule":
 				observed.ACL.Ingress = append(observed.ACL.Ingress, Rule{Action: "allow", State: "enabled", Source: "192.0.2.1/32"})
@@ -326,8 +327,8 @@ func TestResourceIngressRejectsTargetDriftButAllowsInterruptedShutdown(t *testin
 		})
 	}
 	for _, routePresent := range []bool{false, true} {
-		host.snapshot, host.stored = cloneValue(published), cloneValue(stored)
-		instance := &host.snapshot.Yards[0].InstanceInfo
+		host.Snapshot, host.Stored = cloneValue(published), cloneValue(stored)
+		instance := &host.Snapshot.Yards[0].InstanceInfo
 		if !routePresent {
 			delete(instance.LocalDevices, contract.Device)
 			delete(instance.Devices, contract.Device)
@@ -353,7 +354,7 @@ func TestResourceIngressRejectsTargetDriftButAllowsInterruptedShutdown(t *testin
 			t.Fatal(err)
 		}
 		verified, err := service.Prepare(ctx, yards, Change{})
-		if err != nil || verified.Changed || len(host.stored.Policy.Bindings[0].ApprovedIngress) != 0 {
+		if err != nil || verified.Changed || len(host.Stored.Policy.Bindings[0].ApprovedIngress) != 0 {
 			t.Fatalf("shutdown retry did not converge: changed=%v err=%v", verified.Changed, err)
 		}
 	}
@@ -373,8 +374,8 @@ func TestResourceIngressRollbackRequiresAbsentRouteAndMarker(t *testing.T) {
 				Connect: "udp:guest:41999", OwnerInterfaceSetting: "SAMPLE_INTERFACE",
 				AddressPolicy: resource.ProxyAddressOwnerIPv4UDP, OwnershipMetadata: true}
 			service.ContractSource = func(Yard) ([]resource.ProxyContract, error) { return []resource.ProxyContract{contract}, nil }
-			target := host.snapshot.Yards[0].Yard
-			instance := &host.snapshot.Yards[0].InstanceInfo
+			target := host.Snapshot.Yards[0].Yard
+			instance := &host.Snapshot.Yards[0].InstanceInfo
 			instance.Type = domain.YardVM
 			device := map[string]string{"type": "proxy", "listen": "udp:10.20.30.40:42000",
 				"connect": "udp:10.80.0.10:41999", "bind": "host", "nat": "true"}
@@ -395,11 +396,11 @@ func TestResourceIngressRollbackRequiresAbsentRouteAndMarker(t *testing.T) {
 			if err != nil || preview.Before.Changed {
 				t.Fatalf("expected converged published route: changed=%v err=%v", preview.Before.Changed, err)
 			}
-			published := cloneValue(host.snapshot)
+			published := cloneValue(host.Snapshot)
 			for _, state := range []string{"published", "pending-marker", "final-marker", "effective-proxy", "effective-marker", "closed", "closed-nil-maps"} {
 				t.Run(state, func(t *testing.T) {
-					host.snapshot = cloneValue(published)
-					instance := &host.snapshot.Yards[0].InstanceInfo
+					host.Snapshot = cloneValue(published)
+					instance := &host.Snapshot.Yards[0].InstanceInfo
 					if state != "published" {
 						delete(instance.LocalDevices, contract.Device)
 						if state != "effective-proxy" {
@@ -440,12 +441,12 @@ func TestResourceIngressEndpointReplacementUpdatesApprovalWithoutACLRestart(t *t
 		Connect: "udp:guest:41999", OwnerInterfaceSetting: "SAMPLE_INTERFACE",
 		AddressPolicy: resource.ProxyAddressOwnerIPv4UDP, OwnershipMetadata: true}
 	service.ContractSource = func(Yard) ([]resource.ProxyContract, error) { return []resource.ProxyContract{contract}, nil }
-	target := host.snapshot.Yards[0].Yard
-	host.snapshot.Yards[0].InstanceInfo.Type = domain.YardVM
-	host.snapshot.Yards[0].InstanceInfo.Devices = map[string]map[string]string{"eth0": {"type": "nic", "ipv4.address": "10.80.0.10"}}
-	host.snapshot.Yards[0].InstanceInfo.LocalDevices = map[string]map[string]string{}
-	host.snapshot.Yards[0].InstanceInfo.LocalConfig = map[string]string{"volatile.vm.needs_reset": "true"}
-	host.snapshot.Yards[0].InstanceInfo.Config = map[string]string{"volatile.vm.needs_reset": "true"}
+	target := host.Snapshot.Yards[0].Yard
+	host.Snapshot.Yards[0].InstanceInfo.Type = domain.YardVM
+	host.Snapshot.Yards[0].InstanceInfo.Devices = map[string]map[string]string{"eth0": {"type": "nic", "ipv4.address": "10.80.0.10"}}
+	host.Snapshot.Yards[0].InstanceInfo.LocalDevices = map[string]map[string]string{}
+	host.Snapshot.Yards[0].InstanceInfo.LocalConfig = map[string]string{"volatile.vm.needs_reset": "true"}
+	host.Snapshot.Yards[0].InstanceInfo.Config = map[string]string{"volatile.vm.needs_reset": "true"}
 	on := true
 	initial, err := service.Prepare(ctx, fixtureYards(host), Change{Isolation: &on})
 	if err != nil {
@@ -466,10 +467,10 @@ func TestResourceIngressEndpointReplacementUpdatesApprovalWithoutACLRestart(t *t
 		}
 		device := map[string]string{"type": "proxy", "listen": endpoint,
 			"connect": "udp:10.80.0.10:41999", "bind": "host", "nat": "true"}
-		host.snapshot.Yards[0].InstanceInfo.LocalDevices[contract.Device] = maps.Clone(device)
-		host.snapshot.Yards[0].InstanceInfo.Devices[contract.Device] = maps.Clone(device)
-		host.snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
-		host.snapshot.Yards[0].InstanceInfo.Config[contract.OwnershipKey()] = contract.OwnershipValue(device)
+		host.Snapshot.Yards[0].InstanceInfo.LocalDevices[contract.Device] = maps.Clone(device)
+		host.Snapshot.Yards[0].InstanceInfo.Devices[contract.Device] = maps.Clone(device)
+		host.Snapshot.Yards[0].InstanceInfo.LocalConfig[contract.OwnershipKey()] = contract.OwnershipValue(device)
+		host.Snapshot.Yards[0].InstanceInfo.Config[contract.OwnershipKey()] = contract.OwnershipValue(device)
 		actual, err := service.Prepare(ctx, yards, Change{})
 		if err != nil {
 			t.Fatal(err)
@@ -483,7 +484,7 @@ func TestResourceIngressEndpointReplacementUpdatesApprovalWithoutACLRestart(t *t
 		if err := service.Apply(ctx, actual); err != nil {
 			t.Fatal(err)
 		}
-		approved := host.stored.Policy.Bindings[0].ApprovedIngress
+		approved := host.Stored.Policy.Bindings[0].ApprovedIngress
 		if len(approved) != 1 || approved[0].Listen != endpoint {
 			t.Fatalf("approved endpoint was not persisted: %+v", approved)
 		}

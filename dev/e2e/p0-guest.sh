@@ -1659,7 +1659,7 @@ recover_stale_real_incus_fixture() {
   command -v incus >/dev/null 2>&1 || return 0
   inventory="$(timeout --foreground 30 incus project list --format csv -c n)" \
     || die 'cannot inspect real-Incus fixture inventory'
-  grep -Fxq subyard-p0-real-incus <<<"$inventory" || return 0
+  grep -Fxq -e subyard-p0-real-incus -e subyard-p0-acl <<<"$inventory" || return 0
   if timeout --foreground 10 pgrep -f -- '(^|/)p0-real-incus[.]sh([[:space:]]|$)' \
     >/dev/null 2>&1; then
     die 'real-Incus fixture still has an active process'
@@ -1672,7 +1672,7 @@ recover_stale_real_incus_fixture() {
     bash "$ROOT/dev/e2e/p0-real-incus.sh" --cleanup-only
   inventory="$(timeout --foreground 30 incus project list --format csv -c n)" \
     || die 'cannot verify real-Incus fixture recovery'
-  ! grep -Fxq subyard-p0-real-incus <<<"$inventory" \
+  ! grep -Fxq -e subyard-p0-real-incus -e subyard-p0-acl <<<"$inventory" \
     || die 'real-Incus fixture remains after recovery'
 }
 
@@ -1826,7 +1826,7 @@ capacity_verify_cleanup() {
     [ -z "$leftover" ] || die "nested-teardown network remains after cleanup: $leftover"
     ! incus storage show "$PEER_INCUS_POOL" --project default >/dev/null 2>&1 \
       || die "P0 Incus pool remains after cleanup: $PEER_INCUS_POOL"
-    for project in subyard-p0-real-incus subyard-e2e-yard subyard-test-yard subyard; do
+    for project in subyard-p0-real-incus subyard-p0-acl subyard-e2e-yard subyard-test-yard subyard; do
       ! incus project show "$project" >/dev/null 2>&1 \
         || die "P0 Incus project remains after cleanup: $project"
     done
