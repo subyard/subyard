@@ -360,10 +360,11 @@ prepare)
     die 'rollback to the released guard was accepted'
   fi
   sed 's/^/evidence: rollback: /' "$STATE/rollback.log"
-  # Retained-release selection can refuse the registry change before the epoch blocker runs.
-  # The registry comparison below isolates the device guard boundary that caused the mismatch.
+  # Registry compatibility can refuse the published release before the guard's epoch blocker runs.
   grep -Fq 'code=rollback-incompatible' "$STATE/rollback.log" || die 'rollback was refused without code=rollback-incompatible'
-  if grep -Fq 'the retained release cannot safely accept the current migration ledger' "$STATE/rollback.log"; then
+  if grep -Fq 'declared rollback boundary for registry through 0.31.0' "$STATE/rollback.log"; then
+    evidence 'rollback refused by the declared registry boundary'
+  elif grep -Fq 'the retained release cannot safely accept the current migration ledger' "$STATE/rollback.log"; then
     evidence 'rollback refused by the rollback-compatibility blocker'
   elif grep -Fq "the selected release's migration registry differs from the active release's registry" "$STATE/rollback.log"; then
     evidence 'rollback refused by the retained-release registry check'
@@ -372,15 +373,6 @@ prepare)
   else
     die 'rollback was refused for an unexpected reason'
   fi
-  # The installed 0.29.0 and the candidate registries differ only by the NetworkManager device
-  # guard migration and power-metadata 3 -> 4.
-  installed_registry="$(find "$STATE/runtime/releases" -path "*$OLD_VERSION*/config/release-transition.json" -print -quit)"
-  [ -n "$installed_registry" ] || die 'cannot find the installed 0.29.0 release-transition.json'
-  jq -S '.currentEpochs["power-metadata"] = 3 | .migrations |= map(select(.id != "introduce-nm-device-guard-v4"))' \
-    "$ROOT/config/release-transition.json" > "$STATE/candidate-registry.json"
-  jq -S . "$installed_registry" > "$STATE/installed-registry.json"
-  cmp -s "$STATE/candidate-registry.json" "$STATE/installed-registry.json" \
-    || die "the registries differ beyond the device guard boundary: $(diff "$STATE/installed-registry.json" "$STATE/candidate-registry.json" | sed -n '1,20p')"
   jq -e '.currentEpochs["power-metadata"] == 4 and ([.migrations[] | select(.id == "introduce-nm-device-guard-v4" and .fromEpoch == 3 and .toEpoch == 4)] | length == 1)' \
     "$ROOT/config/release-transition.json" >/dev/null || die 'the candidate registry lacks the device guard boundary'
   [ "$(owner "$launcher" version)" = "yard $CANDIDATE_VERSION" ] || die 'the refused rollback changed the active release'

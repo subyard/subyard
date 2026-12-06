@@ -37,8 +37,9 @@ OWNER_TEST_VMS_SINK_SERVICE="/etc/systemd/system/$OWNER_TEST_VMS_SINK_SERVICE_NA
 OWNER_TEST_VMS_SINK_TIMER_NAME="subyard-p0-$TOKEN-test-vms-host-sink.timer"
 OWNER_TEST_VMS_SINK_TIMER="/etc/systemd/system/$OWNER_TEST_VMS_SINK_TIMER_NAME"
 OWNER_TEST_VMS_SINK_TIMER_TEMPLATE="$ROOT/config/systemd/subyard-test-vms-host-sink.timer.in"
-P0_CURRENT_BASE_VERSION=0.29.0-p0.current-base
-P0_OWNER_VERSION=0.29.0-p0.owner
+P0_CURRENT_BASE_VERSION=0.32.0-p0.current-base
+P0_OWNER_VERSION=0.32.0-p0.owner
+P0_BROKER_UPDATE_VERSION=0.32.1-p0.broker-update
 PEER_SSH_DIR="$PEER_ROOT/ssh"
 PEER_YARD_ENTRY="$HOME/.local/bin/yard"
 PEER_YARD_BACKUP="$PEER_ROOT/user-yard-entry.backup"
@@ -301,10 +302,10 @@ prepare_broker_update_artifact() {
   local arch release artifact
   arch="$(go env GOARCH)"
   release="$ROOT/.build/p0-broker-update"
-  artifact="$release/subyard-0.29.1-p0.broker-update-linux-$arch"
+  artifact="$release/subyard-$P0_BROKER_UPDATE_VERSION-linux-$arch"
   dev/package-engine.sh \
     --output-dir "$release" \
-    --version 0.29.1-p0.broker-update \
+    --version "$P0_BROKER_UPDATE_VERSION" \
     --arch "$arch" >/dev/null
   P0_BROKER_UPDATE_ARTIFACT="$artifact"
   export P0_BROKER_UPDATE_ARTIFACT
