@@ -1626,7 +1626,7 @@ handle_keeper_running() {
 # Exit 0 while an exec holds the handle's shared activity lock.
 handle_in_use() {
   local fd rc=1
-  exec {fd}>>"$1/active.lock" || return 1
+  exec {fd}<"$1/active.lock" || return 1
   flock -x -n "$fd" || rc=0
   exec {fd}>&-
   return "$rc"
@@ -1692,21 +1692,45 @@ load_handle() {
   CLIENT_CONFIG="$dir/ssh_config"
 }
 
-remove_handle_directory() {
-  local dir="$1"
+remove_handle_directory() (
+  local dir="$1" reason="${2:-}" fd
   [ "$dir" = "$HANDLE_BASE/${dir##*/}" ] && [[ "${dir##*/}" =~ ^[0-9a-f]{8}$ ]] && [ ! -L "$dir" ] || return 1
   # Retire the credentials first: a keeper treats a missing lease file as the end of its lease.
-  rm -f -- "$dir/lease.json"
-  find "$dir" -depth -delete 2>/dev/null
-}
+  rm -f -- "$dir/lease.json" || return 1
+  [ -e "$dir" ] || return 0
+  # Idle release is run by the keeper itself and already holds this lock.
+  if [ "$reason" != idle ] && [ -e "$dir/keeper.lock" ]; then
+    exec {fd}<"$dir/keeper.lock" || return 1
+    flock -x -w 30 "$fd" || {
+      printf '%s: could not wait for the keeper of handle %s to exit (30s lock deadline)\n' \
+        "$E2E_PROGRAM" "${dir##*/}" >&2
+      return 1
+    }
+  fi
+  if ! find "$dir" -depth -ignore_readdir_race -delete || [ -e "$dir" ] || [ -L "$dir" ]; then
+    printf '%s: could not remove the directory for lease handle %s\n' "$E2E_PROGRAM" "${dir##*/}" >&2
+    return 1
+  fi
+)
 
 # Release the loaded handle's lease once. Returns 0 when the broker released it or it
 # had already ended; the handle is then removed. A failed release keeps the handle.
 release_handle() {
   local dir="$HANDLE_DIRECTORY" reason="$1" fd rc=0
-  exec {fd}>>"$dir/release.lock" || return 1
-  flock -x "$fd"
-  if [ -f "$dir/lease.json" ]; then
+  local -a lock_options=(-x)
+  if ! { exec {fd}<"$dir/release.lock"; } 2>/dev/null; then
+    # A previous cleanup may already have removed the lock from a retired handle.
+    if [ "$reason" = explicit ] && [ ! -e "$dir/lease.json" ]; then
+      remove_handle_directory "$dir"
+      return
+    fi
+    printf '%s: cannot open the release lock for handle %s\n' "$E2E_PROGRAM" "${dir##*/}" >&2
+    return 1
+  fi
+  # Foreground release waits for the keeper while holding the release lock.
+  [ "$reason" != idle ] || lock_options+=(-n -E 75)
+  flock "${lock_options[@]}" "$fd" || rc=$?
+  if [ "$rc" = 0 ] && [ -f "$dir/lease.json" ]; then
     lease_release_request
     case "$RELEASE_STATE:$RELEASE_CODE" in
       released:*) printf 'E2E lease released: handle=%s slot=%s reason=%s\n' "$LEASE_RUN" "$LEASE_SLOT" "$reason" >&2 ;;
@@ -1720,7 +1744,9 @@ release_handle() {
           "$E2E_PROGRAM" "$LEASE_RUN" "$LEASE_SLOT" "$RELEASE_CODE" >&2
         rc=1 ;;
     esac
-    [ "$rc" != 0 ] || remove_handle_directory "$dir" || true
+  fi
+  if [ "$rc" = 0 ]; then
+    remove_handle_directory "$dir" "$reason" || rc=1
   fi
   exec {fd}>&-
   return "$rc"
@@ -1781,24 +1807,30 @@ handle_keeper_renew() {
 
 # Release the lease once no exec has used the handle for its idle limit.
 handle_keeper_idle() {
-  local fd now last
+  local fd now last rc=0
   [ "$SECONDS" -ge "$next_idle_release" ] || return 0
-  exec {fd}>>"$dir/active.lock" || exit 1
+  exec {fd}<"$dir/active.lock" || exit 1
   # A running exec holds this lock shared and counts as activity.
   if flock -x -n "$fd"; then
     now="$(date +%s)"
     last="$(stat -c %Y "$dir/activity" 2>/dev/null || printf 0)"
     if [ $((now - last)) -ge "$HANDLE_IDLE_SECONDS" ]; then
       printf '%s\tidle-release\n' "$now" >> "$dir/keeper.log"
-      release_handle idle && exit 0
-      idle_failures=$((idle_failures + 1))
-      if [ "$idle_failures" -ge "$HANDLE_IDLE_RELEASE_ATTEMPTS" ]; then
-        # Stop renewing; the broker's expiry then reclaims the slot.
-        handle_mark_lost idle-release-abandoned
-        exit 1
-      fi
-      # Renewal continues; retry the release after a pause.
-      next_idle_release=$((SECONDS + retry_seconds))
+      release_handle idle || rc=$?
+      case "$rc" in
+        0) exit 0 ;;
+        75) ;; # Foreground release is in progress.
+        *)
+          [ -f "$dir/lease.json" ] || exit "$rc"
+          idle_failures=$((idle_failures + 1))
+          if [ "$idle_failures" -ge "$HANDLE_IDLE_RELEASE_ATTEMPTS" ]; then
+            # Stop renewing; the broker's expiry then reclaims the slot.
+            handle_mark_lost idle-release-abandoned
+            exit 1
+          fi
+          # Renewal continues; retry the release after a pause.
+          next_idle_release=$((SECONDS + retry_seconds)) ;;
+      esac
     fi
   fi
   exec {fd}>&-
@@ -1817,7 +1849,7 @@ handle_keeper_main() {
   # Job control gives each renewal its own process group.
   set -m
   trap 'exit 0' INT TERM
-  exec 9>>"$dir/keeper.lock" || exit 1
+  exec 9<"$dir/keeper.lock" || exit 1
   flock -n 9 || exit 0
   load_handle "$dir" || exit 0
   lease_identity="$(handle_lease_identity "$dir")" || exit 0
@@ -1938,7 +1970,7 @@ client_exec() {
     [ "$#" -eq 0 ] || die 'ssh opens an interactive root session and takes no command; use exec'
   fi
   # Held shared for the whole command: the keeper's idle release waits for it.
-  exec {fd}>>"$dir/active.lock" || die 'cannot open the lease handle'
+  exec {fd}<"$dir/active.lock" || die 'cannot open the lease handle'
   flock -s -w 30 "$fd" || die "lease $handle is being released"
   [ -f "$dir/lease.json" ] || die "lease $handle was released"
   # Refuse a handle whose lease cannot be current.
@@ -1946,7 +1978,7 @@ client_exec() {
     || die "lease $handle was lost (expired or fenced); run release $handle, then acquire again"
   handle_keeper_running "$dir" \
     || die "lease keeper for $handle is not running; the broker expires the lease within 20 minutes of its last renewal; run release $handle"
-  touch -- "$dir/activity"
+  touch -c -- "$dir/activity"
   if [ "$interactive" = 1 ]; then
     ssh -F "$CLIENT_CONFIG" -tt "e2e-vm-$vm" || rc=$?
   elif [ "$stdin" = 1 ]; then
@@ -1954,7 +1986,7 @@ client_exec() {
   else
     ssh -F "$CLIENT_CONFIG" -T "e2e-vm-$vm" -- "$(quote_ssh_command "$@")" </dev/null || rc=$?
   fi
-  touch -- "$dir/activity" 2>/dev/null || true
+  touch -c -- "$dir/activity" 2>/dev/null || true
   return "$rc"
 }
 
@@ -1963,8 +1995,11 @@ client_release() {
   [ "$#" -eq 1 ] || die 'release needs exactly one handle'
   dir="$(handle_directory "$1")"
   if ! load_handle "$dir"; then
-    printf 'E2E lease handle %s is not active; nothing to release\n' "$1" >&2
-    return 0
+    if [ ! -d "$dir" ] || [ -L "$dir" ] || [ -e "$dir/lease.json" ] || [ -L "$dir/lease.json" ]; then
+      printf 'E2E lease handle %s is not active; nothing to release\n' "$1" >&2
+      return 0
+    fi
+    HANDLE_DIRECTORY="$dir"
   fi
   release_handle explicit || {
     release_refusal_events || true
