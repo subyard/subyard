@@ -495,11 +495,13 @@ locally, and updates identity/cache provenance without changing runtime resource
 `--source-host-id` recovery validates preserved settings before loading broken effective configuration.
 `yard -Y OLD rename NEW` renames an owner-local yard under its stable yard ID and keeps its native
 addresses pinned (see [configuration](configuration.md#yard-identity-and-rename)). Owner inventory
-reports each yard's `id` under capability `yard-identity-v1`. A controller refresh follows a
-rename when the old name is gone and the ID its previous snapshot saw under that name belongs to
-exactly one served yard: it moves the route, routing state and alias `OWNER_YARD_NAME` with
-idempotent writes and fails the refresh on an I/O error, so the next refresh repeats it. A new
-name already taken keeps the existing state and prints a warning.
+reports each yard's `id` under capability `yard-identity-v1`; a controller uses the IDs only from
+an owner that negotiates it. A controller refresh follows a rename when the old name is gone and the
+ID its previous snapshot saw under that name belongs to exactly one served yard: it moves the
+route, routing state, local alias `OWNER_YARD_NAME` and the owner yard of its SSH credential peers
+at that destination with idempotent writes and fails the refresh on an I/O error, so the next
+refresh repeats it. An alias in the Git settings source is not written; the refresh warns with the
+edit to make in the source. A new name already taken keeps the existing state and prints a warning.
 `yard host add <owner-endpoint>` first lets OpenSSH resolve the endpoint (including ordinary aliases
 and proxy configuration), shows the concrete SSH server-key SHA256 fingerprint, HostID and discovered
 yards, then atomically stores the connection, strict host-key pin and initial inventory cache after

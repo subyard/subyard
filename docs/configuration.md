@@ -233,8 +233,11 @@ isolation binding and network ACL label and its saved resource endpoints by the 
 enforced rules and open connections stay); these then need no move. It relabels the Incus
 ownership markers and locks the yard's SSH-agent grant. Running project
 environments keep the old `SUBYARD_YARD_NAME` until they restart. Controllers follow the rename
-on their next inventory refresh: the route, routing state and alias `OWNER_YARD_NAME` move to the
-new name. When the new name is already taken there, they keep the old state and print a warning.
+on their next inventory refresh: the route, routing state, a local alias's `OWNER_YARD_NAME` and
+the yard of each SSH credential peer at that owner move to the new name. An alias from the Git
+settings source stays as the source has it, and the refresh prints the `OWNER_YARD_NAME` edit to
+make there before the next `yard config sync`. When the new name is already taken, controllers
+keep the old state and print a warning.
 A refresh interrupted during the move fails and keeps its previous snapshot, so the next refresh
 finishes it. The SSH client config gets the `Include` of the new snippet before the
 yard moves; afterwards the snippet moves and the old `Include` goes. A symlinked
