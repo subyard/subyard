@@ -326,9 +326,25 @@ finally:
 YARD
 }
 
+# Releases with periodic discovery register new nested checkouts through it, not through sync.
+predecessor_discovers() {
+  guest_root systemctl cat subyard-orca-discovery.service >/dev/null 2>&1
+}
+
+await_predecessor_repo() {
+  local path="$1" attempt
+  for attempt in $(seq 1 120); do
+    orca_repo_id "$path" >/dev/null 2>&1 && return 0
+    predecessor_discovers || return 1
+    [ "$attempt" != 1 ] || guest_root systemctl start --no-block subyard-orca-discovery.service
+    sleep 2
+  done
+  return 1
+}
+
 run_candidate_handler_acceptance() {
   local mode="$1" target_version="$release_version"
-  local upgrade_source gone keep_session keep_id keep_tab keep_tab_id
+  local upgrade_source gone gone_before keep_session keep_id keep_tab keep_tab_id
   local legacy_helper target_root target_helper target_hook rolled_back_version
   local rollback_root rollback_helper rollback_helpers restored_helper restored_hook
   local primary_project="$PROJECT" primary_instance="$INSTANCE" primary_pid
@@ -347,15 +363,23 @@ run_candidate_handler_acceptance() {
   guest_dev git init -q "$gone"
   guest_dev git init -q "$keep_session"
   yard orca sync --yes >/dev/null
-  orca_repo_id "$gone" >/dev/null || die 'gone checkout was not registered by the predecessor'
+  await_predecessor_repo "$gone" || die 'gone checkout was not registered by the predecessor'
+  await_predecessor_repo "$keep_session" || die 'keep-session checkout was not registered'
   keep_id="$(orca_repo_id "$keep_session")" || die 'keep-session checkout was not registered'
   keep_tab="$(orca_rpc session.tabs.createTerminal \
     "$(jq -cn --arg selector "id:$keep_id::$keep_session" \
       '{worktree:$selector,activate:false,clientMutationId:"orca-handler-candidate-keep"}')")"
   keep_tab_id="$(jq -er '.tab.id' <<<"$keep_tab")" || die 'saved session tab was not created'
-  # Leave registered missing paths for the candidate to reconcile.
+  # Leave registered missing paths for the candidate to reconcile. A predecessor with
+  # periodic discovery may already prune the empty one; the anchor must not.
   guest_dev rm -rf -- "$gone" "$keep_session"
-  orca_catalog_has "$gone" || die 'predecessor unexpectedly pruned the gone checkout'
+  if orca_catalog_has "$gone"; then
+    gone_before=retained
+  elif predecessor_discovers; then
+    gone_before=pruned-by-predecessor
+  else
+    die 'predecessor unexpectedly pruned the gone checkout'
+  fi
 
   stage 'installing Orca in a named yard and stopping only its service'
   secondary_ssh_port="$(free_port)"
@@ -485,8 +509,8 @@ EOF_SECONDARY_HANDLER
     || die 'stopped-yard repair changed the keep-session repository identity'
   assert_orca_runtime_json_preserved
   client_status "$pairing" upgrade-client
-  printf 'orca-handler-candidate-evidence: mode=%s from=%s rollback=%s rollback-helpers=%s target=%s legacy-helper=%s target-helper=%s keep-session=retained gone=pruned stopped-repair=converged\n' \
-    "$mode" "$UPGRADE_FROM" "$rolled_back_version" "$rollback_helpers" "$target_version" "$legacy_helper" "$target_helper"
+  printf 'orca-handler-candidate-evidence: mode=%s from=%s rollback=%s rollback-helpers=%s target=%s legacy-helper=%s target-helper=%s keep-session=retained gone-before=%s gone=pruned stopped-repair=converged\n' \
+    "$mode" "$UPGRADE_FROM" "$rolled_back_version" "$rollback_helpers" "$target_version" "$legacy_helper" "$target_helper" "$gone_before"
   assert_package_rollback
 }
 
