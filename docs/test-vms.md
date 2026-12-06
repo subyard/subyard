@@ -1297,7 +1297,8 @@ version and `SUBYARD_E2E_ORCA_UPGRADE_INSTALLER_SHA256` to that release's instal
 Use the `0.28.0` direct TSV pin for supported predecessor checks. Handler acceptance rolls back
 to its predecessor, so it defaults to the newest TSV release and needs `0.32.0` or later; it supports
 only the direct path, and configured pre-anchor sources receive the product's update refusal.
-After the first rollback it updates to the candidate again, runs its `orca up`, rolls back and runs `yard init`: the predecessor's own
+After the first rollback it updates to the candidate again and runs its `orca up`, whose new package may change
+only Orca's own Claude hooks and status line; it then rolls back and runs `yard init`: the predecessor's own
 helpers must sync against the newer Orca package, its status must warn about the package and its
 `orca up` must fail without downgrading the package or changing the running service.
 Its retained missing checkout keeps a saved Codex chat, because an empty terminal tab of a deleted

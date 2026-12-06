@@ -585,9 +585,11 @@ orca_package_version() {
 # breaks the running service. The yard is left on the predecessor with the newer package.
 assert_package_rollback() {
   local predecessor_package candidate_pid rollback_version rollback_root rollback_helper
-  local predecessor_pid up_status=0
+  local predecessor_pid up_status=0 claude_before claude_changes
   stage 'checking Subyard rollback after the candidate installed its pinned Orca package'
   predecessor_package="$(orca_package_version)" || die 'predecessor Orca package version is unreadable'
+  claude_before="$(guest_root jq -cS . /home/dev/.claude/settings.json)" \
+    || die 'Claude settings are unreadable before the candidate package'
   YARD_RELEASE_BASE_URL="file://$STATE/release" \
     yard update --version "$release_version" --yes >"$STATE/package-candidate-update.out" 2>&1 \
     || { tail -n 40 "$STATE/package-candidate-update.out" >&2; die 'update to the candidate before its package failed'; }
@@ -601,6 +603,30 @@ assert_package_rollback() {
   fi
   assert_orca_readiness
   client_status "$pairing" upgrade-client
+  # The new package may replace only its own Claude hooks and status line; the other
+  # preserved projections keep their baselines.
+  claude_changes="$(guest_root jq -c --argjson before "$claude_before" '
+    def commands: [.[]?[]?.hooks[]?.command] | unique;
+    . as $after
+    | {keys: ([($after | keys_unsorted[]), ($before | keys_unsorted[])] | unique
+         | map(select($after[.] != $before[.]))),
+       hooks: ((($after.hooks | commands) - ($before.hooks | commands))
+         + (($before.hooks | commands) - ($after.hooks | commands))),
+       statusLine: (if $after.statusLine == $before.statusLine then null else $after.statusLine end)}
+    ' /home/dev/.claude/settings.json)" \
+    || die 'Claude settings are unreadable after the candidate package'
+  jq -e 'all(.hooks[]; test("orca"; "i"))
+    and (.statusLine == null or (.statusLine | tostring | test("orca"; "i")))' <<<"$claude_changes" >/dev/null \
+    || die "the candidate Orca package changed non-Orca Claude settings: $(cut -c1-2000 <<<"$claude_changes")"
+  printf 'orca-package-claude-settings: keys=%s statusLine=%s hooks=%s\n' \
+    "$(jq -c .keys <<<"$claude_changes")" "$(jq -c .statusLine <<<"$claude_changes" | cut -c1-300)" \
+    "$(jq -c '.hooks | length' <<<"$claude_changes")"
+  CLAUDE_HOOKS_COUNT="$(guest_root jq -er '.hooks | length | select(. > 0)' /home/dev/.claude/settings.json)" \
+    || die 'the candidate Orca package left no Claude hooks'
+  CLAUDE_HOOKS_HASH="$(guest_json_projection_hash '.hooks' /home/dev/.claude/settings.json)" \
+    || die 'Claude hooks could not be fingerprinted after the candidate package'
+  CLAUDE_STATUS_HASH="$(guest_json_projection_hash '.statusLine | select(. != null)' /home/dev/.claude/settings.json)" \
+    || die 'the candidate Orca package left no Claude status line'
   candidate_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
   yard update --rollback --yes >"$STATE/package-rollback.out" 2>&1 \
     || { tail -n 40 "$STATE/package-rollback.out" >&2; die 'rollback after the candidate package failed'; }
