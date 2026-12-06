@@ -28,3 +28,11 @@ files are excluded. The gate reads tracked filesystem contents, including uncomm
 and ignores untracked scratch files. Profile runtimes come from `profile.Load` on the same tracked mirror, including package
 validation and native discovery rules. The baseline also pins the target predecessor declaration
 needed for directional registry admission.
+
+`historical-prefix-{current,retained,replaced}.json`, `retained-resource-history.json` and
+`v0.{30,32,34}.0-retained-install.json` are configuration trees, serialized as relative path to
+file content, that the engine at `e2e9c16410a7ef23a2b219036584563146d843eb` wrote while running
+retired migrations of their registries. A `#first-journal` entry keeps the first transaction's
+journal for assertions; it is not a file of the tree. The current engine has no handlers for
+these kinds, so reader, retention and registry-retirement tests seed these bytes instead of
+producing the history.

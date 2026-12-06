@@ -154,15 +154,8 @@ func TestMigrationHistoryCleanupDoesNotRetainIntermediateProjectionPin(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	baseline := BaselineLedgerV2(transition.registry)
-	path, err := transition.registry.PendingPath(baseline)
-	if err != nil {
-		t.Fatal(err)
-	}
-	intermediate, err := baseline.Advance(transition.registry, path[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The vehicle has one migration, so its baseline is the only earlier pin.
+	intermediate := BaselineLedgerV2(transition.registry)
 	payload, _, err := MarshalLedgerV2(intermediate, transition.registry)
 	if err != nil {
 		t.Fatal(err)

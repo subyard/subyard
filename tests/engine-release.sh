@@ -1016,6 +1016,16 @@ retry_environment() { # <home>
   export YARD_RUNTIME_ROOT="$SUBYARD_HOME/runtime" YARD_BIN_DIR="$HOME/.local/bin"
   mkdir -m 0700 "$HOME"
 }
+# This engine runs no retired migration, so a pre-retirement release packaged
+# from it starts from the history its published counterpart completed.
+seed_completed_history() { # <registry>
+  local protected="$SUBYARD_CONFIG_HOME/release-transition/v2"
+  install -d -m 0700 "$SUBYARD_CONFIG_HOME" "$SUBYARD_CONFIG_HOME/release-transition" "$protected"
+  jq -c '. as $registry | {schemaVersion: 2, domains: ($registry.currentEpochs | with_entries(.key as $domain |
+    .value = {epoch: .value, applied: [$registry.migrations[] | select(.domain == $domain) | .id]}))}' \
+    "$1" > "$protected/ledger.json"
+  chmod 0600 "$protected/ledger.json"
+}
 publish_first() { # <bundle>
   "$release/subyard-install-runtime-release.sh" --runtime-root "$YARD_RUNTIME_ROOT" \
     --bundle "$1" --checksum "$1.sha256" --manifest "$1.manifest.json" \
@@ -1102,46 +1112,11 @@ fresh_power_ledger='{"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}'
     && [ -f "$protected/history-checkpoint.json" ] && [ -x "$YARD_BIN_DIR/yard" ] \
     || { cat "$TMP/bootstrap-cross-owner-retry.log" >&2; fail 'cross-owner first-install retry omitted readiness, history or previous'; }
 )
-# A supported pre-retirement first install interrupted after its first ledger
-# step published history below the retired floor. A retry with the retiring
-# installer first lets that release finish its own initial journal.
+# Pre-retirement releases run the full published v0.30.0 registry.
 pre_retirement_release="$TMP/pre-retirement-release"
 "$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_release" --version 0.34.0-test \
   --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" \
   --release-transition-registry "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" >/dev/null
-(
-  retry_environment "$TMP/bootstrap-partial-ledger-home"
-  protected="$SUBYARD_CONFIG_HOME/release-transition/v2"
-  install -d -m 0700 "$SUBYARD_CONFIG_HOME" "$SUBYARD_CONFIG_HOME/release-transition" "$protected"
-  : > "$protected/transactions"
-  if YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.34.0-test \
-    "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/bootstrap-partial-ledger.log" 2>&1; then
-    fail 'interrupted pre-retirement first install unexpectedly completed'
-  fi
-  rm -f -- "$protected/transactions"
-  first_target="$(readlink "$YARD_RUNTIME_ROOT/current")"
-  # The crash follows the first ledger publication: settings reached epoch 2.
-  partial='{"schemaVersion":2,"domains":{"owner-registration":{"epoch":1,"applied":[]},"power-metadata":{"epoch":1,"applied":[]},"project-state":{"epoch":1,"applied":[]},"settings":{"epoch":2,"applied":["canonicalize-test-vms-settings-v2"]}}}'
-  printf '%s\n' "$partial" > "$protected/ledger.json"
-  chmod 0600 "$protected/ledger.json"
-  read -r partial_digest _ < <(sha256sum "$protected/ledger.json")
-  [[ "$first_target" == releases/0.34.0-test-* ]] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
-    && [ ! -e "$protected/history-checkpoint.json" ] \
-    && jq -e --arg target "${first_target#releases/}" --arg digest "$partial_digest" '.checkpoint == "authorized" and .goal.target == $target and
-      ([.steps[] | select(.id == "canonicalize-test-vms-settings-v2.ledger") | .desiredFingerprint] == [$digest])' \
-      "$protected/journal.json" >/dev/null \
-    || { cat "$TMP/bootstrap-partial-ledger.log" >&2; fail 'partial-ledger first install precondition was not established'; }
-  YARD_RELEASE_BASE_URL="file://$release" YARD_RELEASE_VERSION=1.1.0-test \
-    "$release/subyard-install.sh" --yes > "$TMP/bootstrap-partial-ledger-retry.log" 2>&1 \
-    || { cat "$TMP/bootstrap-partial-ledger-retry.log" >&2; fail 'retiring installer did not finish the partial pre-retirement install'; }
-  grep -Fq 'Status: ready' "$TMP/bootstrap-partial-ledger-retry.log" \
-    && [[ "$(readlink "$YARD_RUNTIME_ROOT/current")" == releases/1.1.0-test-* ]] \
-    && [ "$(readlink "$YARD_RUNTIME_ROOT/previous")" = "$first_target" ] \
-    && jq -e '.checkpoint == "complete"' "$protected/journal.json" >/dev/null \
-    && jq -e '.domains["power-metadata"].epoch == 4 and .domains.settings.epoch == 3' "$protected/history-checkpoint.json" >/dev/null \
-    && [ -x "$YARD_BIN_DIR/yard" ] \
-    || { cat "$TMP/bootstrap-partial-ledger-retry.log" >&2; fail 'partial pre-retirement install retry omitted readiness, history or previous'; }
-)
 # A completed pre-retirement install whose own update to another pre-retirement
 # release stopped before activation keeps readable history: the retiring
 # installer replaces that unfinished update without running any older engine.
@@ -1152,6 +1127,7 @@ pre_retirement_next="$TMP/pre-retirement-next"
 (
   retry_environment "$TMP/bootstrap-stopped-update-home"
   protected="$SUBYARD_CONFIG_HOME/release-transition/v2"
+  seed_completed_history "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json"
   YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.34.0-test \
     "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/bootstrap-stopped-update-base.log" 2>&1 \
     || { cat "$TMP/bootstrap-stopped-update-base.log" >&2; fail 'pre-retirement release did not install'; }
@@ -1182,6 +1158,7 @@ pre_retirement_next="$TMP/pre-retirement-next"
 (
   retry_environment "$TMP/retired-round-trip-home"
   export YARD_SHELL_RC="$HOME/.bashrc" YARD_LOGIN_RC="$HOME/.profile"
+  seed_completed_history "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json"
   YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.34.0-test \
     "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/retired-round-trip-base.log" 2>&1 \
     || { cat "$TMP/retired-round-trip-base.log" >&2; fail 'full-registry predecessor did not install'; }
@@ -1330,6 +1307,7 @@ jq '.currentEpochs["power-metadata"] = 3 |
     .migrations |= map(select(.id != "introduce-nm-device-guard-v4"))' \
   "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" > "$registry"
 "$ROOT/dev/package-engine.sh" --output-dir "$forward_predecessor" --version 0.28.1-bridge.test >/dev/null
+cp "$registry" "$TMP/forward-predecessor-registry.json"
 cp "$TMP/forward-registry.json" "$registry"
 (
   export HOME="$TMP/forward-bridge-home" SUBYARD_OPERATOR_HOME="$TMP/forward-bridge-home"
@@ -1338,6 +1316,7 @@ cp "$TMP/forward-registry.json" "$registry"
   export YARD_SHELL_RC="$HOME/.bashrc" YARD_LOGIN_RC="$HOME/.profile" SHELL=/bin/bash
   mkdir -m 0700 "$HOME" "$HOME/runtime-parent"
   chmod 02700 "$HOME/runtime-parent"
+  seed_completed_history "$TMP/forward-predecessor-registry.json"
   YARD_ENGINE_PATH=/does-not-exist YARD_RELEASE_BASE_URL="file://$forward_predecessor" "$forward_predecessor/subyard-install.sh" \
     --version 0.28.1-bridge.test --yes > "$TMP/forward-bridge-base.log"
   predecessor="$(readlink "$YARD_RUNTIME_ROOT/current")"
