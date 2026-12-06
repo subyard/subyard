@@ -667,6 +667,57 @@ EOF
   next_port=$((next_port + 1))
 }
 
+# The next release keys the policy and ACL labels by stable yard ID. These
+# helpers write its records with raw Incus in the shape of the frozen fixtures
+# internal/yardnetwork/testdata/r3-policy-*.json: A and B by ID, C by name.
+yard_ids() {
+  local name id ids='{}'
+  for name in "${YARDS[@]:0:2}"; do
+    id="$(jq -er '.id' "$SUBYARD_CONFIG_HOME/yards/$name/identity.json")" \
+      || die "yard $name has no stable ID record"
+    [ "$(incus config get "$(instance "$name")" user.subyard.yard_id \
+      --project "$(project "$name")")" = "$id" ] \
+      || die "yard $name instance marker differs from its ID record"
+    ids="$(jq -c --arg name "$name" --arg id "$id" '. + {($name): $id}' <<<"$ids")"
+  done
+  printf '%s\n' "$ids"
+}
+acl_of() {
+  printf 'subyard-yard-%s\n' \
+    "$(printf '%s/%s' "$(project "$1")" "$(instance "$1")" | sha256sum | cut -c1-20)"
+}
+nic_acl() {
+  incus profile device get default eth0 security.acls --project "$(project "$1")"
+}
+# Incus refuses an ACL write while a NIC references the ACL, so the next
+# release detaches the stopped yard's NIC, labels the ACL and reattaches it.
+# "interrupted" stops after the label, as a killed relabel does.
+relabel_acl() {
+  local acl
+  acl="$(acl_of "$1")"
+  [ "$(nic_acl "$1")" = "$acl" ] || die "yard $1 NIC does not reference its ACL"
+  incus profile device unset default eth0 security.acls --project "$(project "$1")"
+  incus network acl set "$acl" user.subyard.yard="$2" --project default
+  [ "${3:-}" = interrupted ] \
+    || incus profile device set default eth0 security.acls="$acl" --project "$(project "$1")"
+}
+assert_id_keyed() {
+  local ids="$1" name
+  incus project get default user.subyard.network_policy \
+    | jq -e --argjson ids "$ids" --arg c "${YARDS[2]}" '
+      .schema == 2 and
+      ([.bindings[].yard.name] | sort) == ([$ids[], $c] | sort) and
+      .links == [[$ids[]] | sort | {a: .[0], b: .[1]}]
+    ' >/dev/null || die 'the schema-2 policy was not kept keyed by yard ID'
+  for name in "${YARDS[@]:0:2}"; do
+    [ "$(nic_acl "$name")" = "$(acl_of "$name")" ] \
+      || die "yard $name runs without its ACL reference"
+    [ "$(incus network acl get "$(acl_of "$name")" user.subyard.yard --project default)" \
+      = "$(jq -r --arg name "$name" '.[$name]' <<<"$ids")" ] \
+      || die "yard $name ACL label is no longer its yard ID"
+  done
+}
+
 if [ "$MODE" = resume ]; then
   current_boot="$(cat /proc/sys/kernel/random/boot_id)"
   [ -n "${SUBYARD_E2E_NETWORK_PREBOOT_ID:-}" ] \
@@ -684,6 +735,7 @@ if [ "$MODE" = resume ]; then
     status_diagnostic "$resume_status"
     die 'enabled network policy did not converge across reboot'
   fi
+  assert_id_keyed "$(yard_ids)"
   for name in "${YARDS[@]}"; do wait_guest "$name"; done
   a_ip="$(address "${YARDS[0]}")"
   b_ip="$(address "${YARDS[1]}")"
@@ -960,6 +1012,56 @@ if ! jq -e --argjson baseline "$baseline_bindings" '
   status_diagnostic "$reset_status"
   die 'reset/recreate left the network policy unconverged'
 fi
+
+info 'injecting the next release'"'"'s schema-2 policy and yard-ID ACL labels'
+ids="$(yard_ids)"
+schema2="$(incus project get default user.subyard.network_policy | jq -ce --argjson ids "$ids" '
+  def key: $ids[.] // .;
+  if .schema != 1 then error("unexpected policy schema") else . end |
+  .schema = 2 |
+  .links = ([(.links // [])[] | [(.a | key), (.b | key)] | sort | {a: .[0], b: .[1]}] | sort_by(.a, .b)) |
+  .bindings = [.bindings[] | .yard.name |= key] |
+  if .pendingStart then .pendingStart |= map(key) else . end |
+  if .removing then .removing |= map(key) else . end
+')" || die 'cannot key the applied policy by yard ID'
+incus project set default user.subyard.network_policy "$schema2"
+yard "${YARDS[0]}" stop --yes
+yard "${YARDS[1]}" stop --yes
+relabel_acl "${YARDS[0]}" "$(jq -r --arg n "${YARDS[0]}" '.[$n]' <<<"$ids")"
+relabel_acl "${YARDS[1]}" "$(jq -r --arg n "${YARDS[1]}" '.[$n]' <<<"$ids")" interrupted
+injected_status="$(status_json)"
+if ! jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" \
+  --argjson baseline "$baseline_bindings" '
+    .isolation == true and .converged == false and (.diagnostic // "") == "" and
+    (.links == [{"a":$a,"b":$b}]) and ([.bindings[].yard.name] | sort) == $baseline
+  ' <<<"$injected_status" >/dev/null; then
+  status_diagnostic "$injected_status"
+  die 'this release did not read the ID-keyed policy with a detached ACL reference as drift'
+fi
+yard "${YARDS[1]}" start --yes
+yard "${YARDS[0]}" start --yes
+assert_id_keyed "$ids"
+injected_status="$(status_json)"
+if ! jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" \
+  --argjson baseline "$baseline_bindings" '
+    .isolation == true and .appliedIsolation == true and .converged == true and
+    (.links == [{"a":$a,"b":$b}]) and ([.bindings[].yard.name] | sort) == $baseline and
+    ((.pendingStart // []) | length == 0)
+  ' <<<"$injected_status" >/dev/null; then
+  status_diagnostic "$injected_status"
+  die 'the ID-keyed policy is not planned as converged'
+fi
+for name in "${YARDS[@]}"; do wait_guest "$name"; start_tcp_server "$name"; done
+c_ip="$(address "${YARDS[2]}")"
+can_connect "${YARDS[0]}" "$b_ip" || die 'the ID-keyed policy lost the A-B link'
+can_connect "${YARDS[1]}" "$a_ip" || die 'the ID-keyed policy lost the B-A link'
+assert_blocked "${YARDS[0]}" "$c_ip"
+assert_blocked "${YARDS[2]}" "$a_ip"
+ok 'start restores an interrupted relabel and enforces the ID-keyed policy'
+
+info 'interrupting a relabel of B again so the boot reconciler must restore it'
+incus stop "$(instance "${YARDS[1]}")" --project "$(project "${YARDS[1]}")"
+incus profile device unset default eth0 security.acls --project "$(project "${YARDS[1]}")"
 
 WORK_COMPLETE=1
 printf 'ok: explicit links, opt-in isolation, late yard creation, and reset are ready for reboot\n'

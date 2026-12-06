@@ -2465,7 +2465,9 @@ yards record. Readers also accept stores keyed by ID: network policy schema 2 (y
 links, bindings and pending lists replaced by IDs), endpoint state schema 2 (allocations keyed by
 ID) and exclusive credential assignments to `HostID/<id>`. Endpoint reads open the identity record
 only for a schema 2 state, and the boot reconciler maps a schema 2 policy to names through the
-instance markers. A network ACL labelled with its yard's ID is that yard's ACL. A policy or
+instance markers. A network ACL labelled with its yard's ID is that yard's ACL. A start, also by
+the boot reconciler, reattaches a stopped isolated yard's NIC to its own current ACL when that is
+the only drift left by the newer release's interrupted relabel. A policy or
 endpoint state is written back in the schema it was read in, with an ID only for an entry it already
 keyed by ID; new entries, also for a yard keyed by ID elsewhere, a yard without an ID and ACLs keep
 names.
