@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
+# shellcheck source=dev/e2e/lib-incus-file.sh
+. "$ROOT/dev/e2e/lib-incus-file.sh"
 YARD_BIN="$ROOT/.build/yard"
 RUNTIME_ROOT="$ROOT"
 STATE=''
@@ -315,8 +317,8 @@ yard start --yes >/dev/null
 yard orca up --yes >/dev/null
 guest_root systemctl is-active --quiet subyard-orca.service \
   || die 'Orca did not start through the production resource handler'
-incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
-  "$INSTANCE/tmp/orca-projects-helper.py" --mode 0755
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
+  /tmp/orca-projects-helper.py --mode 0755
 # shellcheck source=config/profiles/orca/release.env
 . "$RUNTIME_ROOT/config/profiles/orca/release.env"
 stage 'probing pinned stock operations in a disposable profile'

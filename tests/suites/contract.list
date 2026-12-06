@@ -9,6 +9,7 @@ create-subyard-docker-apparmor.sh
 create-subyard-limits.sh
 incus-agent-wait.sh
 incus-exact-instance.sh
+incus-guest-file.sh
 incus-seed-remote.sh
 init-extras-convergence.sh
 init-network-convergence.sh

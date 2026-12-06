@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
+# shellcheck source=dev/e2e/lib-incus-file.sh
+. "$ROOT/dev/e2e/lib-incus-file.sh"
 RUNTIME_ROOT="$ROOT"
 if [ -e "$ROOT/.subyard-acceptance/candidate.json" ]; then
   # shellcheck source=tests/helpers/release-candidate.sh
@@ -115,8 +117,8 @@ install -d -m 0755 /etc/subyard /usr/local/libexec/subyard/projects-changed.d
 printf 'subyard-orca-resource-fixture-v1\n' > /etc/subyard/.orca-resource-fixture
 chmod 0644 /etc/subyard/.orca-resource-fixture
 YARD
-"${incus[@]}" file push "$RUNTIME_ROOT/config/projects-changed.sh" \
-  "$instance/usr/local/libexec/subyard/projects-changed" --mode 0755
+e2e_install_guest_file "$project" "$instance" "$RUNTIME_ROOT/config/projects-changed.sh" \
+  /usr/local/libexec/subyard/projects-changed --mode 0755 -- sudo incus
 if "${incus[@]}" exec "$instance" -- command -v tailscale >/dev/null 2>&1; then
   die 'Tailscale unexpectedly exists inside the yard'
 fi
@@ -604,7 +606,8 @@ install -o dev -g dev -m 0600 /dev/null /home/dev/.ssh/authorized_keys
 usermod -p '*' dev
 systemctl start ssh
 YARD
-  "${incus[@]}" file push "$work/login-key.pub" "$instance/home/dev/.ssh/authorized_keys" --mode 0600
+  e2e_install_guest_file "$project" "$instance" "$work/login-key.pub" \
+    /home/dev/.ssh/authorized_keys --mode 0600 -- sudo incus
   "${incus[@]}" exec "$instance" -- chown dev:dev /home/dev/.ssh/authorized_keys
   local guest_ip handle selector deadline delay_usec wait_seconds
   guest_ip="$("${incus[@]}" exec "$instance" -- hostname -I | awk '{print $1}')"
@@ -626,8 +629,8 @@ YARD
     --command 'printf "%s\n" "$$" >/tmp/orca-lifetime-pty.pid; while IFS= read -r value; do printf "lifetime-echo:%s\n" "$value"; done' \
     --json >"$work/lifetime-terminal.json"
   handle="$(jq -er 'select(.ok == true) | .result.terminal.handle' "$work/lifetime-terminal.json")"
-  "${incus[@]}" file push "$ROOT/config/profiles/orca/tests/e2e/orca-daemon-lifetime.py" \
-    "$instance/tmp/orca-daemon-lifetime.py" --mode 0755
+  e2e_install_guest_file "$project" "$instance" "$ROOT/config/profiles/orca/tests/e2e/orca-daemon-lifetime.py" \
+    /tmp/orca-daemon-lifetime.py --mode 0755 -- sudo incus
   "${incus[@]}" exec "$instance" -- python3 -B /tmp/orca-daemon-lifetime.py capture
   assert_survival_status() {
     run_orca status >"$work/survival-status.out" || die 'Orca status failed'
@@ -745,8 +748,8 @@ YARD
     sleep 1
   done
   # Guest /tmp does not survive the reboot.
-  "${incus[@]}" file push "$ROOT/config/profiles/orca/tests/e2e/orca-daemon-lifetime.py" \
-    "$instance/tmp/orca-daemon-lifetime.py" --mode 0755
+  e2e_install_guest_file "$project" "$instance" "$ROOT/config/profiles/orca/tests/e2e/orca-daemon-lifetime.py" \
+    /tmp/orca-daemon-lifetime.py --mode 0755 -- sudo incus
   "${incus[@]}" exec "$instance" -- python3 -B /tmp/orca-daemon-lifetime.py boot
   run_orca up
   stage 'last-login, restart, scope stop, boot placement, lingering retention and subsequent up verified'
@@ -759,8 +762,8 @@ run_orca up
 [ "$("${incus[@]}" exec "$instance" -- dpkg-query -W -f='${Version}' orca-ide)" = \
   "$ORCA_VERSION" ] || die 'nested yard did not install the pinned deb'
 stage 'probing pinned stock operations in a disposable profile'
-"${incus[@]}" file push "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
-  "$instance/tmp/orca-projects-helper.py" --mode 0755
+e2e_install_guest_file "$project" "$instance" "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
+  /tmp/orca-projects-helper.py --mode 0755 -- sudo incus
 "${incus[@]}" exec "$instance" -- runuser -u dev -- python3 -B \
   /tmp/orca-projects-helper.py stock-probe --version "$ORCA_VERSION" --resource-settings
 "${incus[@]}" exec "$instance" -- nft list chain inet subyard_orca input |

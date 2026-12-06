@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
+# shellcheck source=dev/e2e/lib-incus-file.sh
+. "$ROOT/dev/e2e/lib-incus-file.sh"
 # shellcheck source=dev/e2e/lib-power-upgrade-contracts.sh
 . "$ROOT/dev/e2e/lib-power-upgrade-contracts.sh"
 # shellcheck source=config/profiles/orca/release.env
@@ -404,8 +406,8 @@ run_candidate_handler_acceptance() {
   local secondary_active secondary_enabled secondary_ssh_port secondary_orca_port
 
   stage "seeding missing-checkout records for $mode candidate handler acceptance"
-  incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
-    "$INSTANCE/tmp/orca-projects-helper.py" --mode 0755
+  e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
+    /tmp/orca-projects-helper.py --mode 0755
   upgrade_source="$STATE/host/handler-upgrade-source"
   mkdir -p "$upgrade_source"
   printf 'handler upgrade fixture\n' >"$upgrade_source/README"
@@ -559,8 +561,8 @@ EOF_SECONDARY_HANDLER
   [ "$(orca_registration_hash)" = "$target_helper" ] \
     && [ "$(orca_hook_hash)" = "$target_hook" ] \
     || die 'first init after start did not converge the target helper contract'
-  incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
-    "$INSTANCE/tmp/orca-projects-helper.py" --mode 0755
+  e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
+    /tmp/orca-projects-helper.py --mode 0755
   # The restarted yard's Orca may still be starting; wait for its catalog before comparing.
   for _ in $(seq 1 60); do
     orca_rpc repo.list >/dev/null 2>&1 && break
@@ -1200,7 +1202,7 @@ prepare_cached_orca_guest() {
   [ -f "$STATE/.marker" ] && [ "$(<"$STATE/.marker")" = subyard-orca-bootstrap-e2e-v1 ] \
     && [[ "$INSTANCE" = yard-orca-bootstrap-* ]] || die 'guest package target is not fixture-owned'
   guest_artifact="/tmp/subyard-orca-bootstrap-$token.deb"
-  incus --project "$PROJECT" file push "$cache" "$INSTANCE$guest_artifact" --mode 0644
+  e2e_install_guest_file "$PROJECT" "$INSTANCE" "$cache" "$guest_artifact" --mode 0644
   printf '%s  %s\n' "$digest" "$guest_artifact" | guest_root sha256sum -c --status \
     || die 'copied Orca package failed guest checksum verification'
   guest_root timeout 900 env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
@@ -1495,8 +1497,8 @@ if [ -n "$UPGRADE_FROM" ]; then
   fi
   if [ -n "$UPGRADE_TARGET" ]; then
     stage 'seeding missing-checkout records before the exact published upgrade'
-    incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
-      "$INSTANCE/tmp/orca-projects-helper.py" --mode 0755
+    e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
+      /tmp/orca-projects-helper.py --mode 0755
     upgrade_source="$STATE/host/handler-upgrade-source"
     mkdir -p "$upgrade_source"
     printf 'handler upgrade fixture\n' >"$upgrade_source/README"

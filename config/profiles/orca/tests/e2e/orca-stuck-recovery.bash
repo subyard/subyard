@@ -62,8 +62,8 @@ run_stuck_recovery() {
   local removed_wt neighbour_wt saved_tab agent_tab live_tab live_pty neighbour_agent
   local neighbour_live neighbour_pty orca_before hint started elapsed helper_target status_warnings
   stage 'seeding a removed project with saved, agent-session and live sessions on the predecessor'
-  incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
-    "$INSTANCE/tmp/orca-projects-helper.py" --mode 0755
+  e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
+    /tmp/orca-projects-helper.py --mode 0755
   guest_root sh -c 'printf "#!/bin/sh\nexec sleep 3600\n" >/usr/local/bin/codex && chmod 0755 /usr/local/bin/codex'
   removed_source="$STATE/host/stuck-removed" neighbour_source="$STATE/host/stuck-neighbour"
   mkdir -p "$removed_source" "$neighbour_source"

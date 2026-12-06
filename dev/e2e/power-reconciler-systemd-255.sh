@@ -3,6 +3,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=dev/e2e/lib-incus-file.sh
+. "$ROOT/dev/e2e/lib-incus-file.sh"
+exec </dev/null
 RUN_ID="${SUBYARD_E2E_RUN_ID:-}"
 PROJECT="subyard-systemd255-$RUN_ID"
 INSTANCE="systemd255-$RUN_ID"
@@ -57,10 +60,10 @@ run_incus() {
   local binary="$INCUS_BINARY" socket=/var/lib/incus/unix.socket
   if [ -S "$socket" ] && [ ! -w "$socket" ]; then
     timeout --signal=TERM --kill-after="$INCUS_KILL_AFTER_SECONDS" "$deadline" \
-      sudo -n "$binary" "$@" </dev/null
+      sudo -n "$binary" "$@"
   else
     timeout --signal=TERM --kill-after="$INCUS_KILL_AFTER_SECONDS" "$deadline" \
-      "$binary" "$@" </dev/null
+      "$binary" "$@"
   fi
 }
 
@@ -275,15 +278,14 @@ case "\$#:\${1-}:\${2-}" in
   *) exit 2 ;;
 esac
 FIXTURE_ENGINE
-bounded_incus file push "$TEMPORARY/$INCOMPATIBLE_UNIT" \
-  "$INSTANCE/run/systemd/system/$INCOMPATIBLE_UNIT" --project "$PROJECT" >/dev/null
-bounded_incus file push "$TEMPORARY/$CANDIDATE_UNIT" \
-  "$INSTANCE/run/systemd/system/$CANDIDATE_UNIT" --project "$PROJECT" >/dev/null
-bounded_incus file push "$TEMPORARY/$INSTALL_UNIT" \
-  "$INSTANCE$INSTALL_UNIT_PATH" --project "$PROJECT" >/dev/null
-bounded_incus file push "$TEMPORARY/product.tar.gz" \
-  "$INSTANCE$INSTALL_ARCHIVE" \
-  --project "$PROJECT" >/dev/null
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$TEMPORARY/$INCOMPATIBLE_UNIT" \
+  "/run/systemd/system/$INCOMPATIBLE_UNIT" -- bounded_incus >/dev/null
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$TEMPORARY/$CANDIDATE_UNIT" \
+  "/run/systemd/system/$CANDIDATE_UNIT" -- bounded_incus >/dev/null
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$TEMPORARY/$INSTALL_UNIT" \
+  "$INSTALL_UNIT_PATH" -- bounded_incus >/dev/null
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$TEMPORARY/product.tar.gz" \
+  "$INSTALL_ARCHIVE" -- bounded_incus >/dev/null
 bounded_incus exec "$INSTANCE" --project "$PROJECT" -- \
   install -d -m 0755 "$INSTALL_ROOT/release"
 bounded_incus exec "$INSTANCE" --project "$PROJECT" -- \
@@ -301,8 +303,8 @@ bounded_incus exec "$INSTANCE" --project "$PROJECT" -- env \
   YARD_RELEASE_BASE_URL="file://$INSTALL_ROOT/release" YARD_BIN_DIR="$INSTALL_ROOT/cli" \
   YARD_SHELL_RC="$INSTALL_ROOT/fixture.rc" YARD_LOGIN_RC="$INSTALL_ROOT/fixture.login" \
   bash "$INSTALL_ROOT/release/subyard-install.sh" --version "$candidate_version" --yes
-bounded_incus file push "$TEMPORARY/fixture-engine" \
-  "$INSTANCE$INSTALL_ROOT/fixture-engine" --project "$PROJECT" >/dev/null
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$TEMPORARY/fixture-engine" \
+  "$INSTALL_ROOT/fixture-engine" -- bounded_incus >/dev/null
 bounded_incus exec "$INSTANCE" --project "$PROJECT" -- \
   chmod 0755 "$INSTALL_ROOT/fixture-engine"
 bounded_incus exec "$INSTANCE" --project "$PROJECT" -- \

@@ -3,6 +3,8 @@
 set -Eeuo pipefail
 umask 022
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd -P)"
+# shellcheck source=dev/e2e/lib-incus-file.sh
+. "$root/dev/e2e/lib-incus-file.sh"
 fixture="$root/config/profiles/herdr/tests/e2e"
 run_id="${SUBYARD_E2E_RUN_ID:-}"
 stage() { printf 'herdr-lifecycle: %s\n' "$*"; }
@@ -339,7 +341,7 @@ tar -xzf "$state/older.tar.gz" -C "$state/older" herdr-core
 downgrade() {
   # protected_regular forbids reopening another user's file in sticky /tmp.
   guest rm -f /tmp/herdr-core-older
-  incus --project "$project" file push "$state/older/herdr-core" "$instance/tmp/herdr-core-older" \
+  e2e_install_guest_file "$project" "$instance" "$state/older/herdr-core" /tmp/herdr-core-older \
     --uid 1000 --gid 1000 --mode 0755
   guest_dev /usr/local/libexec/subyard/herdr-login update --from /tmp/herdr-core-older --force \
     > "$state/downgrade.log" 2>&1
