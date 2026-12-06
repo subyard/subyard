@@ -3,6 +3,7 @@ package testvmsruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -24,22 +25,30 @@ const bootResetQMPLog = `[2026-12-06T07:00:13Z] QUERY: {"execute":"system_reset"
 `
 
 func TestIncusBootResetStop(t *testing.T) {
-	event := func(name, data string) string {
-		return `[2026-12-06T07:00:14Z] Event: {"timestamp": {"seconds": 1, "microseconds": 2}, "event": "` + name + `"` + data + "}\n"
+	// event stamps a QMP event the given milliseconds after the reset.
+	event := func(milliseconds int64, name, data string) string {
+		return fmt.Sprintf(`[2026-12-06T07:00:14Z] Event: {"timestamp": {"seconds": %d, "microseconds": %d}, "event": "%s"%s}`+"\n",
+			1_796_540_413+milliseconds/1000, milliseconds%1000*1000, name, data)
 	}
-	reset := event("RESET", `, "data": {"guest": false, "reason": "host-qmp-system-reset"}`)
-	resume := event("RESUME", "")
-	quit := event("SHUTDOWN", `, "data": {"guest": false, "reason": "host-qmp-quit"}`)
+	reset := event(0, "RESET", `, "data": {"guest": false, "reason": "host-qmp-system-reset"}`)
+	resume := event(1, "RESUME", "")
+	quitAt := func(milliseconds int64) string {
+		return event(milliseconds, "SHUTDOWN", `, "data": {"guest": false, "reason": "host-qmp-quit"}`)
+	}
+	quit := quitAt(20)
 	for _, tc := range []struct {
 		name, log string
 		want      bool
 	}{
 		{"incus quits at its boot reset", bootResetQMPLog, true},
-		{"quit without resume", reset + quit, true},
-		{"guest poweroff", reset + resume + event("SHUTDOWN", `, "data": {"guest": true, "reason": "guest-shutdown"}`), false},
-		{"guest ran before the quit", reset + resume + event("NIC_RX_FILTER_CHANGED", `, "data": {"path": "/x"}`) + quit, false},
-		{"guest reboot", reset + resume + event("RESET", `, "data": {"guest": true, "reason": "guest-reset"}`) + quit, false},
-		{"guest panic", reset + resume + event("GUEST_PANICKED", `, "data": {"action": "pause"}`) + quit, false},
+		{"quit at the window edge", reset + resume + quitAt(1000), true},
+		{"slow quit is an early forced stop", reset + resume + quitAt(1500), false},
+		{"quit without resume", reset + quit, false},
+		{"quit before the reset", reset + resume + quitAt(-5), false},
+		{"guest poweroff", reset + resume + event(10, "SHUTDOWN", `, "data": {"guest": true, "reason": "guest-shutdown"}`), false},
+		{"guest ran before the quit", reset + resume + event(10, "NIC_RX_FILTER_CHANGED", `, "data": {"path": "/x"}`) + quit, false},
+		{"guest reboot", reset + resume + event(10, "RESET", `, "data": {"guest": true, "reason": "guest-reset"}`) + quit, false},
+		{"guest panic", reset + resume + event(10, "GUEST_PANICKED", `, "data": {"action": "pause"}`) + quit, false},
 		{"quit without a boot reset", resume + quit, false},
 		{"still running", reset + resume, false},
 		{"unparsable event", reset + resume + "[x] Event: {\n" + quit, false},
@@ -59,11 +68,13 @@ func TestWaitAgentRestartsVMStoppedAtIncusBootReset(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// stopsAfterStart counts the restarts Incus also stops at the boot reset.
-		stopsAfterStart int
-		qmpLog          string
-		restartProbe    bool
-		wantStarts      int
-		wantReady       bool
+		stopsAfterStart    int
+		qmpLog             string
+		restartProbe       bool
+		failSet, failStart bool
+		wantSets           int
+		wantStarts         int
+		wantReady          bool
 	}{
 		{name: "one race", stopsAfterStart: 0, qmpLog: bootResetQMPLog, restartProbe: true, wantStarts: 1, wantReady: true},
 		{name: "repeated race", stopsAfterStart: 1, qmpLog: bootResetQMPLog, restartProbe: true, wantStarts: 2, wantReady: true},
@@ -71,6 +82,8 @@ func TestWaitAgentRestartsVMStoppedAtIncusBootReset(t *testing.T) {
 		{name: "guest poweroff is not restarted", qmpLog: strings.Replace(bootResetQMPLog,
 			`"guest": false, "reason": "host-qmp-quit"`, `"guest": true, "reason": "guest-shutdown"`, 1), restartProbe: true},
 		{name: "log collection does not restart", qmpLog: bootResetQMPLog},
+		{name: "failed template restore counts", qmpLog: bootResetQMPLog, restartProbe: true, failSet: true, wantSets: bootResetRestarts},
+		{name: "failed start counts", qmpLog: bootResetQMPLog, restartProbe: true, failStart: true, wantStarts: bootResetRestarts},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := fixtureConfig(t)
@@ -101,9 +114,15 @@ func TestWaitAgentRestartsVMStoppedAtIncusBootReset(t *testing.T) {
 						`"expanded_devices":{"` + cloudInitDevice + `":{"type":"disk","source":"cloud-init:config"}}}`), nil, nil
 				case strings.HasPrefix(command, "config set "+vm+" volatile.apply_template="):
 					commands = append(commands, command)
+					if tc.failSet {
+						return nil, nil, &CommandError{Name: "incus", ExitCode: 1, Message: "config refused"}
+					}
 				case strings.HasPrefix(command, "start "+vm):
 					commands = append(commands, command)
 					starts++
+					if tc.failStart {
+						return nil, nil, &CommandError{Name: "incus", ExitCode: 1, Message: "start failed"}
+					}
 					running = starts > tc.stopsAfterStart
 				}
 				return nil, nil, nil
@@ -119,9 +138,11 @@ func TestWaitAgentRestartsVMStoppedAtIncusBootReset(t *testing.T) {
 				t.Fatalf("starts = %d, want %d; commands %q", starts, tc.wantStarts, commands)
 			}
 			var want []string
-			for range tc.wantStarts {
-				want = append(want, "config set "+vm+" volatile.apply_template=create --project "+cfg.Project,
-					"start "+vm+" --project "+cfg.Project)
+			for range max(tc.wantStarts, tc.wantSets) {
+				want = append(want, "config set "+vm+" volatile.apply_template=create --project "+cfg.Project)
+				if !tc.failSet {
+					want = append(want, "start "+vm+" --project "+cfg.Project)
+				}
 			}
 			if !slices.Equal(commands, want) {
 				t.Fatalf("restart commands = %q, want %q", commands, want)

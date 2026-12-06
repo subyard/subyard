@@ -538,7 +538,7 @@ ssh_pwauth: false
 	if err := builder.startVM(ctx, vm); err != nil {
 		return result, err
 	}
-	if err := builder.waitAgent(ctx, vm, nil); err != nil {
+	if err := builder.waitAgent(ctx, vm, nil, true); err != nil {
 		return result, err
 	}
 	if err := builder.ensureGuestTools(ctx, vm); err != nil {
@@ -572,7 +572,7 @@ sha256sum -c manifest.sha256 >/dev/null`); err != nil {
 	if err := builder.startVM(ctx, vm); err != nil {
 		return result, err
 	}
-	if err := builder.waitAgent(ctx, vm, nil); err != nil {
+	if err := builder.waitAgent(ctx, vm, nil, false); err != nil {
 		return result, err
 	}
 	validationStarted := builder.Now()

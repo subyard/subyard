@@ -20,36 +20,45 @@ const (
 	bootResetRestarts = 2
 	bootResetTemplate = "create"
 	bootResetQMPRead  = 5 * time.Second
+	// The observed race quits QEMU about 20 ms after the reset; a forced stop during
+	// firmware or early kernel comes later and leaves the same events.
+	bootResetQuitWindow = time.Second
 )
 
 // incusBootResetStop says the QMP log ends in a stop of Incus's own boot reset: the host
-// reset, then only RESUME, then the host quit. Any other event means the guest ran.
+// reset, then only RESUME, then the host quit within bootResetQuitWindow of the reset.
+// Any other event means the guest ran; a later quit is an ordinary early stop.
 func incusBootResetStop(qmpLog string) bool {
-	afterReset := false
+	var resetAt time.Time
+	resumed := false
 	for line := range strings.SplitSeq(qmpLog, "\n") {
 		_, payload, found := strings.Cut(line, "] Event: ")
 		if !found {
 			continue
 		}
 		var event struct {
-			Event string
-			Data  struct {
+			Timestamp struct{ Seconds, Microseconds int64 }
+			Event     string
+			Data      struct {
 				Guest  bool
 				Reason string
 			}
 		}
 		if json.Unmarshal([]byte(payload), &event) != nil {
-			afterReset = false
+			resetAt = time.Time{}
 			continue
 		}
+		at := time.Unix(event.Timestamp.Seconds, event.Timestamp.Microseconds*int64(time.Microsecond))
 		switch {
 		case event.Event == "RESET" && !event.Data.Guest && event.Data.Reason == "host-qmp-system-reset":
-			afterReset = true
-		case afterReset && event.Event == "RESUME":
-		case afterReset && event.Event == "SHUTDOWN":
-			return !event.Data.Guest && event.Data.Reason == "host-qmp-quit"
+			resetAt, resumed = at, false
+		case !resetAt.IsZero() && event.Event == "RESUME":
+			resumed = true
+		case !resetAt.IsZero() && event.Event == "SHUTDOWN":
+			return resumed && !event.Data.Guest && event.Data.Reason == "host-qmp-quit" &&
+				!at.Before(resetAt) && at.Sub(resetAt) <= bootResetQuitWindow
 		default:
-			afterReset = false
+			resetAt = time.Time{}
 		}
 	}
 	return false

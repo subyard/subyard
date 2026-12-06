@@ -143,8 +143,9 @@ func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string
 	return nil
 }
 
-func (runtime *Runtime) waitAgent(ctx context.Context, vm string, stopConsole func() string) error {
-	if err := runtime.waitAgentReachable(ctx, vm, "waiting for "+vm+" Incus agent", stopConsole, true); err != nil {
+// restartBootReset allows restarts after Incus's boot reset race, which only a first boot hits.
+func (runtime *Runtime) waitAgent(ctx context.Context, vm string, stopConsole func() string, restartBootReset bool) error {
+	if err := runtime.waitAgentReachable(ctx, vm, "waiting for "+vm+" Incus agent", stopConsole, restartBootReset); err != nil {
 		return err
 	}
 	fmt.Fprintf(runtime.Stdout, "  [ ok ] %s Incus agent is ready\n", vm)

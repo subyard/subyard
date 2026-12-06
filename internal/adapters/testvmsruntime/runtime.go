@@ -425,7 +425,7 @@ func (runtime *Runtime) provisionPair(ctx context.Context) (err error) {
 	}
 	for index := 1; index <= cfg.guestCount(); index++ {
 		vm := cfg.vm(index)
-		if err = runtime.waitAgent(ctx, vm, consoles[vm]); err != nil {
+		if err = runtime.waitAgent(ctx, vm, consoles[vm], true); err != nil {
 			return err
 		}
 		if err = runtime.ensureGuestTools(ctx, vm); err != nil {
