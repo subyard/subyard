@@ -928,7 +928,7 @@ func (runtime *Runtime) prepareSync(ctx context.Context, arguments []string) (Pr
 	for _, head := range byName {
 		consequences = append(consequences, fmt.Sprintf("assign exclusive credential %q to yard %s by its stable ID %s", head.CredentialID, runtime.config.Context, runtime.config.ContextID))
 	}
-	return runtime.mutation("keys.sync", len(selected) != 0 || len(byName) != 0, consequences, func(ctx context.Context) error {
+	prepared := runtime.mutation("keys.sync", len(selected) != 0 || len(byName) != 0, consequences, func(ctx context.Context) error {
 		if len(selected) == 0 && len(byName) == 0 {
 			return nil
 		}
@@ -958,7 +958,19 @@ func (runtime *Runtime) prepareSync(ctx context.Context, arguments []string) (Pr
 			}
 			return errors.Join(failures...)
 		})
-	}).withPeerPlan(selected, "synchronize signed ledger with this captured active peer", "native signature, recipient and DAG verification succeeds", expectedHeads), nil
+	})
+	// Each re-keyed assignment is its own step, so a plan without active peers
+	// still names what the sync changes.
+	for index, head := range byName {
+		prepared.Steps = append(prepared.Steps, domain.OperationStep{
+			ID: fmt.Sprintf("assignment-%d", index), Target: "credential/" + head.CredentialID,
+			Observed: "assigned to yard " + head.AssignedYard, Desired: "assigned to yard ID " + runtime.config.ContextID,
+			Decision: domain.StepApply, Preconditions: []string{"captured credential head remains unchanged"},
+			Verify:      "the credential has one head assigned to the yard ID",
+			Consequence: fmt.Sprintf("assign exclusive credential %q to yard %s by its stable ID %s", head.CredentialID, runtime.config.Context, runtime.config.ContextID),
+		})
+	}
+	return prepared.withPeerPlan(selected, "synchronize signed ledger with this captured active peer", "native signature, recipient and DAG verification succeeds", expectedHeads), nil
 }
 
 // nameAssignments lists the exclusive credentials this host's authority

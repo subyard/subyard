@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/credential"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -102,8 +103,14 @@ func TestExclusiveAssignmentsNameThisYardByStableID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sync.Changed || !strings.Contains(strings.Join(sync.Consequences, "\n"), named.CredentialID) {
+	// The operation plan takes its consequences from the steps; without active
+	// peers the re-keyed assignment is the only step.
+	if steps := domain.OperationStepConsequences(sync.Steps); !sync.Changed || len(sync.Steps) != 1 || sync.Binding == "" ||
+		!strings.Contains(strings.Join(sync.Consequences, "\n"), named.CredentialID) || !strings.Contains(strings.Join(steps, "\n"), named.CredentialID) {
 		t.Fatalf("sync plan = %+v", sync)
+	}
+	if err := domain.ValidateOperationSteps(sync.Steps); err != nil {
+		t.Fatal(err)
 	}
 	if err := sync.Execute(ctx); err != nil {
 		t.Fatal(err)
