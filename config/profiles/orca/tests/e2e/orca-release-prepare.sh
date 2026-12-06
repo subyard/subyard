@@ -30,7 +30,11 @@ path.write_text(json.dumps(value) + "\n")
 PY_UPGRADE_DEFAULT
   fi
   release_version=0.29.0-orca-bootstrap-e2e
-  [ -z "$HANDLER_ACCEPTANCE" ] || release_version=0.29.0-orca-handler-e2e
+  # Handler acceptance updates from its predecessor and rolls back to it: sort just above it.
+  if [ -n "$HANDLER_ACCEPTANCE" ]; then
+    IFS=. read -r handler_major handler_minor _ <<<"$UPGRADE_FROM"
+    release_version="$handler_major.$((handler_minor + 1)).0-orca-handler-e2e"
+  fi
   # Replacing a stuck 0.29.0 journal requires a strictly newer candidate.
   [ "${STUCK_RECOVERY:-0}" != 1 ] || release_version=0.29.1-orca-recovery-e2e
   if [ -e "$ROOT/.subyard-acceptance/candidate.json" ]; then

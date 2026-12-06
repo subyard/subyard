@@ -326,6 +326,18 @@ finally:
 YARD
 }
 
+# Bounded facts for a lost saved checkout: its catalog records, its tab and the Orca service.
+keep_session_diagnostics() {
+  local path="$1" tab="$2"
+  guest_root systemctl show -p ActiveState -p MainPID subyard-orca.service >&2 || :
+  orca_rpc repo.list | jq -c --arg path "$path" '[.repos[] | select(.path == $path)
+    | {id, kind, executionHostId, connectionId}]' >&2 || printf 'repo.list failed\n' >&2
+  orca_rpc session.tabs.listAll | jq -c --arg id "$tab" \
+    '{tab: (.snapshots | any(.tabs | any(.id == $id)))}' >&2 || printf 'session.tabs.listAll failed\n' >&2
+  guest_root journalctl -u subyard-orca.service -u subyard-orca-discovery.service --no-pager -n 40 -o cat \
+    | grep -Ei 'handler-upgrade|keep-session|prun|remov|error' | grep -Fv 'orca://' | tail -n 20 >&2 || :
+}
+
 # Releases with periodic discovery register new nested checkouts through it, not through sync.
 predecessor_discovers() {
   guest_root systemctl cat subyard-orca-discovery.service >/dev/null 2>&1
@@ -505,8 +517,14 @@ EOF_SECONDARY_HANDLER
     || die 'first init after start did not converge the target helper contract'
   incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
     "$INSTANCE/tmp/orca-projects-helper.py" --mode 0755
+  # The restarted yard's Orca may still be starting; wait for its catalog before comparing.
+  for _ in $(seq 1 60); do
+    orca_rpc repo.list >/dev/null 2>&1 && break
+    sleep 2
+  done
   [ "$(orca_repo_id "$keep_session")" = "$keep_id" ] \
-    || die 'stopped-yard repair changed the keep-session repository identity'
+    || { keep_session_diagnostics "$keep_session" "$keep_tab_id"
+         die 'stopped-yard repair changed the keep-session repository identity'; }
   assert_orca_runtime_json_preserved
   client_status "$pairing" upgrade-client
   printf 'orca-handler-candidate-evidence: mode=%s from=%s rollback=%s rollback-helpers=%s target=%s legacy-helper=%s target-helper=%s keep-session=retained gone-before=%s gone=pruned stopped-repair=converged\n' \
@@ -559,7 +577,8 @@ assert_package_rollback() {
     || { tail -n 40 "$STATE/package-rollback-sync.out" >&2; die 'predecessor helpers failed to sync against the newer Orca package'; }
   # Called from the handler acceptance, whose keep_id names the retained checkout.
   [ "$(orca_repo_id /srv/workspaces/handler-upgrade/src/keep-session)" = "$keep_id" ] \
-    || die 'predecessor helpers lost the saved checkout against the newer Orca package'
+    || { keep_session_diagnostics /srv/workspaces/handler-upgrade/src/keep-session "$keep_tab_id"
+         die 'predecessor helpers lost the saved checkout against the newer Orca package'; }
   client_status "$pairing" upgrade-client
   predecessor_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
   yard orca up --yes >"$STATE/package-rollback-up.out" 2>&1 || up_status=$?
