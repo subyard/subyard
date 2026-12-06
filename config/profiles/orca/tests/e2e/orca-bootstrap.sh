@@ -486,6 +486,8 @@ EOF_SECONDARY_HANDLER
   else
     die 'rollback left neither the candidate nor the predecessor helper contract'
   fi
+  printf 'orca-handler-rollback-evidence: from=%s rollback=%s rollback-helpers=%s\n' \
+    "$UPGRADE_FROM" "$rolled_back_version" "$rollback_helpers"
   yard orca sync --yes >/dev/null
   [ "$(orca_repo_id "$keep_session")" = "$keep_id" ] \
     || die 'rollback with the candidate helper lost the saved checkout'
@@ -499,6 +501,8 @@ EOF_SECONDARY_HANDLER
   # Published old installers overwrite their files without deleting new modules.
   [ "$(orca_registration_hash "$rollback_root")" = "$rollback_helper" ] \
     || die 'anchor Orca up did not restore its helper contract'
+
+  assert_package_rollback
 
   stage 'checking stopped-yard deferred repair with simultaneous candidate config drift'
   seed_handler_cache
@@ -529,21 +533,25 @@ EOF_SECONDARY_HANDLER
   client_status "$pairing" upgrade-client
   printf 'orca-handler-candidate-evidence: mode=%s from=%s rollback=%s rollback-helpers=%s target=%s legacy-helper=%s target-helper=%s keep-session=retained gone-before=%s gone=pruned stopped-repair=converged\n' \
     "$mode" "$UPGRADE_FROM" "$rolled_back_version" "$rollback_helpers" "$target_version" "$legacy_helper" "$target_helper" "$gone_before"
-  assert_package_rollback
 }
 
 orca_package_version() {
   guest_root dpkg-query -W -f='${Version}' orca-ide
 }
 
-# The candidate's orca up moves the package forward; a later Subyard rollback keeps it. The
-# predecessor's own helpers, which yard init installs, run against the newer package; its status
-# names the mismatch and its orca up never breaks the running service.
+# From the restored predecessor, update to the candidate, whose orca up moves the package
+# forward; a later Subyard rollback keeps it. The predecessor's own helpers, which yard init
+# installs, run against the newer package; its status names the mismatch and its orca up never
+# breaks the running service. The yard is left on the predecessor with the newer package.
 assert_package_rollback() {
   local predecessor_package candidate_pid rollback_version rollback_root rollback_helper
   local predecessor_pid up_status=0
   stage 'checking Subyard rollback after the candidate installed its pinned Orca package'
   predecessor_package="$(orca_package_version)" || die 'predecessor Orca package version is unreadable'
+  YARD_RELEASE_BASE_URL="file://$STATE/release" \
+    yard update --version "$release_version" --yes >"$STATE/package-candidate-update.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-candidate-update.out" >&2; die 'update to the candidate before its package failed'; }
+  [ "$(yard version)" = "yard $release_version" ] || die 'candidate release is not active before its package'
   yard orca up --yes >"$STATE/package-candidate-up.out" 2>&1 \
     || { tail -n 40 "$STATE/package-candidate-up.out" >&2; die 'candidate Orca up failed'; }
   [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'candidate Orca up did not install the pinned package'
