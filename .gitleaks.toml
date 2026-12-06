@@ -1,3 +1,3 @@
-# Project exceptions are exact historical fingerprints in .gitleaksignore.
+# Project exceptions are documented in .gitleaksignore.
 [extend]
 useDefault = true

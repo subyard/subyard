@@ -3,6 +3,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+if ! command -v jq >/dev/null; then
+  printf 'Secret scanning requires jq on PATH\n' >&2
+  exit 1
+fi
+
 if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
   printf 'Secret scanning requires a full Git checkout\n' >&2
   exit 1

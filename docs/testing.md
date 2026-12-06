@@ -43,11 +43,15 @@ Each job builds its own runtime. The Go and shell jobs use `./tests/run.sh --go`
 checks before its build and runs the full profile suites including the installer prerequisite.
 Local and Release verification use the full `make verify` entrypoint.
 
-The Security workflow runs Gitleaks over the checked-out `master` history on pushes and over
-the base-to-head commit range on pull requests. `bash dev/check-secrets.sh` scans the history
-reachable from the current commit in a full local checkout. Pass a revision range to scope
-the scan. Output includes finding fingerprints with secret values redacted. Add exceptions
-to `.gitleaksignore` only for confirmed false positives, with a reason and the exact fingerprint.
+The Security workflow runs Gitleaks over the checked-out branch history on pushes to `master`
+and `release/**` and over the base-to-head commit range on pull requests.
+`bash dev/check-secrets.sh` needs `jq` and scans the history reachable from the current commit in
+a full local checkout. Pass a revision range to scope the scan. The script prints fingerprints
+with secret values redacted.
+
+Add exceptions to `.gitleaksignore` only for confirmed false positives, with a reason. Drop the
+commit SHA from the reported fingerprint to use `path:rule:line`. This form survives squash
+merges and also suppresses a different finding at the same path, rule and line in a later commit.
 
 ## Dependency audits
 
