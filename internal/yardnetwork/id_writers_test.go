@@ -2,6 +2,7 @@ package yardnetwork_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -77,8 +78,8 @@ func TestPolicyWriterWithoutWritableIDsKeepsNames(t *testing.T) {
 
 // Starting a stopped yard labels its ACL with its ID: Incus updates no ACL a
 // restricted-project NIC references, so the NIC drops the reference for the
-// write and gets it back. A running yard keeps the name label. An interrupted
-// relabel that left the NIC detached is finished by the next one.
+// write and gets it back. A running yard keeps the name label. The start
+// restores a reference an interrupted relabel left detached.
 func TestStartLabelsAStoppedYardsACLWithItsID(t *testing.T) {
 	ctx := context.Background()
 	host := newMemoryHost()
@@ -98,7 +99,7 @@ func TestStartLabelsAStoppedYardsACLWithItsID(t *testing.T) {
 	if label, running, err := keyed.ACLLabel(ctx, host.Snapshot.Yards[1].Yard); err != nil || label != "b" || !running {
 		t.Fatalf("running yard b label = %q running=%t: %v", label, running, err)
 	}
-	if err := keyed.RelabelStopped(ctx, host.Snapshot.Yards[1].Yard); err != nil || host.Snapshot.Yards[1].ACL.Config[aclYardLabel] != "b" {
+	if err := keyed.RelabelStopped(ctx, host.Snapshot.Yards[1].Yard, nil); err != nil || host.Snapshot.Yards[1].ACL.Config[aclYardLabel] != "b" {
 		t.Fatalf("running yard ACL relabelled: %v", err)
 	}
 
@@ -119,8 +120,8 @@ func TestStartLabelsAStoppedYardsACLWithItsID(t *testing.T) {
 	}
 
 	// A relabel killed after the ACL write leaves the NIC detached. The next
-	// start restores the reference: through the relabel, or, without writable
-	// IDs, as the only drift of an applied policy.
+	// start restores the reference as the only drift of an applied policy,
+	// with or without writable IDs.
 	unlabelled := memoryService(IDKeyedHost{Host: host, IDs: keyed.IDs})
 	host.Snapshot.Yards[0].InstanceInfo.Status = "Stopped"
 	delete(host.Snapshot.Yards[0].ProfileDevices["eth0"], "security.acls")
@@ -132,12 +133,27 @@ func TestStartLabelsAStoppedYardsACLWithItsID(t *testing.T) {
 	delete(host.Snapshot.Yards[0].ProfileDevices["eth0"], "security.acls")
 	if err := service.WithStart(ctx, stopped.Yard, func() error { return nil }); err != nil ||
 		host.Snapshot.Yards[0].ProfileDevices["eth0"]["security.acls"] != stopped.ACL.Name {
-		t.Fatalf("relabel did not restore the ACL reference: %v, NIC %v", err, host.Snapshot.Yards[0].ProfileDevices["eth0"])
+		t.Fatalf("start did not restore the ACL reference: %v, NIC %v", err, host.Snapshot.Yards[0].ProfileDevices["eth0"])
+	}
+
+	// A NIC without an ACL reference stays without one: the relabel writes
+	// only the ACL, after the host network guard allows it.
+	host.Snapshot.Yards[1].InstanceInfo.Status = "Stopped"
+	delete(host.Snapshot.Yards[1].ProfileDevices["eth0"], "security.acls")
+	host.Events = nil
+	refused := errors.New("host network guard refused")
+	if err := keyed.RelabelStopped(ctx, host.Snapshot.Yards[1].Yard, func(context.Context) error { return refused }); !errors.Is(err, refused) || len(host.Events) != 0 {
+		t.Fatalf("guarded relabel = %v, events %v", err, host.Events)
+	}
+	if err := keyed.RelabelStopped(ctx, host.Snapshot.Yards[1].Yard, nil); err != nil ||
+		host.Snapshot.Yards[1].ACL.Config[aclYardLabel] != r3YardB || host.Snapshot.Yards[1].ProfileDevices["eth0"]["security.acls"] != "" ||
+		!reflect.DeepEqual(host.Events, []string{"acl"}) {
+		t.Fatalf("relabel of an unreferenced ACL = %v, NIC %v, events %v", err, host.Snapshot.Yards[1].ProfileDevices["eth0"], host.Events)
 	}
 
 	// Yard c has no instance marker; its label stays the name.
 	host.Snapshot.Yards[2].InstanceInfo.Status = "Stopped"
-	if err := keyed.RelabelStopped(ctx, host.Snapshot.Yards[2].Yard); err != nil || host.Snapshot.Yards[2].ACL.Config[aclYardLabel] != "c" {
+	if err := keyed.RelabelStopped(ctx, host.Snapshot.Yards[2].Yard, nil); err != nil || host.Snapshot.Yards[2].ACL.Config[aclYardLabel] != "c" {
 		t.Fatalf("unmarked yard ACL relabelled: %v", err)
 	}
 }

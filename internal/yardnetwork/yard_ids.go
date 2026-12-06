@@ -269,12 +269,13 @@ func (host IDKeyedHost) ACLLabel(ctx context.Context, yard Yard) (label string, 
 // RelabelStopped labels a stopped writable yard's network ACL that still
 // carries the yard name with the yard's stable ID. Incus updates no ACL that
 // a NIC of a restricted project references, running or not, so the yard's
-// NIC drops its ACL reference for the write and gets it back afterwards. A
-// running yard keeps its label until it next starts. An interrupted relabel
-// leaves the stopped yard without its ACL reference; the next relabel, or the
-// start's restore of an applied policy, gives it back. The caller holds the
+// NIC drops its ACL reference for the write and gets it back afterwards; a
+// NIC without a reference stays without one. guard, when set, runs before the
+// first host write. A running yard keeps its label until it next starts. An
+// interrupted relabel leaves the stopped yard without its ACL reference; the
+// start's restore of an applied policy gives it back. The caller holds the
 // host network lock.
-func (host IDKeyedHost) RelabelStopped(ctx context.Context, yard Yard) error {
+func (host IDKeyedHost) RelabelStopped(ctx context.Context, yard Yard, guard func(context.Context) error) error {
 	if host.Writable == nil {
 		return nil
 	}
@@ -286,35 +287,46 @@ func (host IDKeyedHost) RelabelStopped(ctx context.Context, yard Yard) error {
 	if err != nil {
 		return fmt.Errorf("read stable yard IDs for the network policy: %w", err)
 	}
-	id, label := writable[yard.Name], observed.ACL.Config[aclYardLabel]
-	if id == "" || label != yard.Name && label != id {
+	if id := writable[yard.Name]; id == "" || observed.ACL.Config[aclYardLabel] != yard.Name {
 		return nil
 	}
-	if label == yard.Name {
-		if nic := observed.ProfileDevices["eth0"]; nic["security.acls"] != "" {
-			detached := maps.Clone(nic)
-			delete(detached, "security.acls")
-			if err := host.Host.WriteProfileNIC(ctx, observed, detached); err != nil {
-				return err
-			}
-			if observed, _, err = host.observeManagedACL(ctx, yard); err != nil {
-				return err
-			}
-		}
-		if err := host.WriteNetworkACL(ctx, observed.ACL); err != nil {
+	if guard != nil {
+		if err := guard(ctx); err != nil {
 			return err
 		}
+	}
+	attached := observed.ProfileDevices["eth0"]
+	detached, err := detachACLReference(ctx, host.Host, observed)
+	if err != nil {
+		return err
+	}
+	if detached {
 		if observed, _, err = host.observeManagedACL(ctx, yard); err != nil {
 			return err
 		}
 	}
-	nic, attached := observed.ProfileDevices["eth0"]
-	if !attached || nic["security.acls"] != "" || observed.ACL.Config[aclYardLabel] != id {
+	if err := host.WriteNetworkACL(ctx, observed.ACL); err != nil {
+		return err
+	}
+	if !detached {
 		return nil
 	}
+	if observed, _, err = host.observeManagedACL(ctx, yard); err != nil {
+		return err
+	}
+	return host.Host.WriteProfileNIC(ctx, observed, attached)
+}
+
+// detachACLReference drops a stopped yard NIC's reference to its ACL, which
+// Incus requires before it updates the ACL, and reports whether it did.
+func detachACLReference(ctx context.Context, host Host, observed ObservedYard) (bool, error) {
+	nic := observed.ProfileDevices["eth0"]
+	if nic["security.acls"] == "" {
+		return false, nil
+	}
 	nic = maps.Clone(nic)
-	nic["security.acls"] = observed.ACL.Name
-	return host.Host.WriteProfileNIC(ctx, observed, nic)
+	delete(nic, "security.acls")
+	return true, host.WriteProfileNIC(ctx, observed, nic)
 }
 
 func (host IDKeyedHost) observeManagedACL(ctx context.Context, yard Yard) (ObservedYard, bool, error) {

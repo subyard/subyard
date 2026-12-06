@@ -164,6 +164,24 @@ func TestRenamePinsNativeAddressesAndMovesTheYard(t *testing.T) {
 	}
 }
 
+// The rename rewrites the registration in place: its mode stays.
+func TestRenameKeepsTheRegistrationMode(t *testing.T) {
+	f := newFixture(t)
+	if err := os.Chmod(filepath.Join(f.home, "yards", "vpn", "config.env"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Prepare(f.facts("work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.engine().Apply(context.Background(), plan); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(f.home, "yards", "work", "config.env")); err != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("registration mode = %v, %v", info, err)
+	}
+}
+
 func assertRenamed(t *testing.T, f *fixture, id string) {
 	t.Helper()
 	registration, err := os.ReadFile(filepath.Join(f.home, "yards", "work", "config.env"))

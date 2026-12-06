@@ -457,10 +457,10 @@ func (engine Engine) publishJournal(plan Plan) error {
 	if err := safefs.WriteFile(JournalPath(plan.ConfigHome), append(payload, '\n'), safefs.Options{Mode: 0o600, ExactMode: true}); err != nil {
 		return err
 	}
-	if err := engine.writeExpected(filepath.Join(plan.yardDir(plan.Old), "config.env"), plan.RegistrationBefore, plan.RegistrationAfter, "registration-write"); err != nil {
+	if err := engine.writeExpected(plan.ConfigHome, filepath.Join(plan.yardDir(plan.Old), "config.env"), plan.RegistrationBefore, plan.RegistrationAfter, "registration-write"); err != nil {
 		return err
 	}
-	if err := engine.writeExpected(filepath.Join(plan.yardDir(plan.Old), "identity.json"), plan.IdentityBefore, plan.IdentityAfter, "identity-write"); err != nil {
+	if err := engine.writeExpected(plan.ConfigHome, filepath.Join(plan.yardDir(plan.Old), "identity.json"), plan.IdentityBefore, plan.IdentityAfter, "identity-write"); err != nil {
 		return err
 	}
 	if plan.SSHInclude {
@@ -503,7 +503,7 @@ func (engine Engine) prepareCommit(ctx context.Context, plan Plan) error {
 }
 
 // writeExpected publishes after over before; after already present is done.
-func (engine Engine) writeExpected(path string, before, after []byte, point string) error {
+func (engine Engine) writeExpected(configHome, path string, before, after []byte, point string) error {
 	if before == nil && after == nil {
 		return nil
 	}
@@ -520,7 +520,27 @@ func (engine Engine) writeExpected(path string, before, after []byte, point stri
 	if err := engine.hit(point); err != nil {
 		return err
 	}
-	return safefs.WriteFile(path, after, safefs.Options{Mode: 0o600, ExactMode: true})
+	return replaceSettingsFile(configHome, path, after)
+}
+
+// replaceSettingsFile publishes content at a settings file below configHome
+// and keeps an existing file's mode, owner and access ACL; a new file is
+// private. The caller holds the configuration root lock.
+func replaceSettingsFile(configHome, path string, content []byte) error {
+	relative, err := filepath.Rel(configHome, path)
+	if err != nil {
+		return err
+	}
+	root, err := os.Open(configHome)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	current, err := config.ReadPersistentSnapshotAt(root, relative)
+	if err != nil {
+		return err
+	}
+	return config.CompareAndSwapLocalSettingsAt(root, relative, config.BindPersistentSnapshot(current), content, nil, nil, nil)
 }
 
 func (engine Engine) forward(ctx context.Context, plan Plan) error {
@@ -668,7 +688,7 @@ func restoreFiles(plan Plan) error {
 				if err := os.Remove(path); err != nil {
 					return err
 				}
-			} else if err := safefs.WriteFile(path, file.before, safefs.Options{Mode: 0o600, ExactMode: true}); err != nil {
+			} else if err := replaceSettingsFile(plan.ConfigHome, path, file.before); err != nil {
 				return err
 			}
 		}

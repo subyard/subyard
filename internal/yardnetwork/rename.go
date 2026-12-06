@@ -81,5 +81,5 @@ func (s Service) KeyYardByID(ctx context.Context, y Yard) error {
 			return err
 		}
 	}
-	return keyed.RelabelStopped(ctx, y)
+	return keyed.RelabelStopped(ctx, y, s.Guard)
 }
