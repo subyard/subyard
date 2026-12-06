@@ -172,13 +172,16 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
     include += [{"id": "p0:" + lane, **P0_PLACEMENT[lane],
                  "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
                 for lane in ("init-settings", "dependencies")]
-    # Probe (not for merge): stable-ID writers against a build of the previous release, and the
-    # same run against that release without its yard-ID reader fixes as a negative control.
+    # Probe (not for merge): lane a gates the previous release (R2) against the stable-ID
+    # writers; its negative control runs it against R2 without the yard-ID reader fixes, only
+    # after lane a has reached the R2 checks. Lane b probes R3 rename readiness.
     include += [{"id": check_id, "manual": True, "tier": "vm", "needs": ["reboot"],
-                 "command": ["timeout", "--signal=TERM", "--kill-after=600s", "150m",
-                             "bash", "dev/e2e/probe-id-writers.sh", "--base", base, *SLOT]}
-                for check_id, base in (("probe:r2/r3-writers", "04af42fc87d2f7804a98590af429c4dcb1e1357a"),
-                                       ("probe:r2/r3-writers/negative", "da5fcc74d50a8ad8986cdc0af729f931f0880aa0"))]
+                 "command": ["timeout", "--signal=TERM", "--kill-after=600s", "120m",
+                             "bash", "dev/e2e/probe-id-writers.sh", "--lane", lane, "--base", base, *SLOT]}
+                for check_id, lane, base in (
+                    ("probe:r2/lane-a", "a", "04af42fc87d2f7804a98590af429c4dcb1e1357a"),
+                    ("probe:r2/lane-a/negative", "a", "da5fcc74d50a8ad8986cdc0af729f931f0880aa0"),
+                    ("probe:r3/lane-b", "b", "04af42fc87d2f7804a98590af429c4dcb1e1357a"))]
     include.extend(check.copy() for check in PERIODIC_ONLY)
     missing = sorted(SPLIT - set(declared))
     if missing:
