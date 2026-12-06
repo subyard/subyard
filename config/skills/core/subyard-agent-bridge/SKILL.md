@@ -13,6 +13,7 @@ runs in a new transient scope.
 The bridge inherits credentials,
 configuration and permissions. Claude uses the native stdio permission host without
 overriding its configured permission mode. No SDK package or Orca is required.
+A Claude worker inherits user settings, so a `bypassPermissions` default suppresses prompts (`-- --setting-sources project` restores them).
 
 Create a private worker directory **outside the repository** (for example with
 `mktemp -d /tmp/subyard-worker.XXXXXX`), mode `0700`, and put the assignment in
@@ -32,6 +33,7 @@ omitted. The detached bridge owns the worker's stdio; commands return promptly.
 `wait` blocks until terminal state, a pending approval or its timeout. Exit codes:
 done `0`, failed `1`, pending approval `2`, interrupted `130`, timeout `124`.
 Always check `wait`'s exit code and, on `2`, show the blocked request to the operator without interrupting or stopping the worker (see [Operator approvals](#operator-approvals)).
+The `PENDING APPROVAL` summary goes to stderr and stdout stays JSON.
 Use one background/event wait call for long waits; no coordinator polling loop is
 needed. `--timeout` also bounds lock waits for commands. `stop` waits for
 interruption and is idempotent. If waiting for the turn or worker lock times out,

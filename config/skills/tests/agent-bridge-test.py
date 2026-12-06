@@ -193,6 +193,9 @@ def approval():
             method = 'item/permissions/requestApproval'
             params.update(cwd=os.getcwd(), environmentId=None, permissions={
                 'network': {'enabled': True}, 'fileSystem': {'read': None, 'write': ['/tmp/fixture.txt']}})
+            if os.environ.get('BRIDGE_TEST_PARTIAL_APPROVAL'):
+                params['permissions']['fileSystem']['entries'] = [
+                    {'access': 'read'}, {'access': 'read', 'path': None}]
         elif scenario in ('unsupported', 'mcp-elicitation'):
             marker = os.environ.get('BRIDGE_TEST_TOKEN', '')
             method = 'item/tool/requestUserInput'
@@ -206,11 +209,13 @@ def approval():
                           'requestedSchema': {'type': 'object', 'properties': {}}}
         else:
             params.update(kind='command', command='fixture-command', cwd=os.getcwd(), environmentId=None,
-                          availableDecisions=['accept', 'acceptForSession', 'decline'])
+                          availableDecisions=['accept', 'acceptForSession', 'cancel'])
             if scenario == 'network-approval':
                 params.update(command=None, cwd=None, availableDecisions=None,
                               networkApprovalContext={'host': 'example.test', 'protocol': 'https'},
                               reason='fixture-reason ' + os.environ['BRIDGE_TEST_TOKEN'])
+                if field := os.environ.get('BRIDGE_TEST_OMIT_NETWORK_FIELD'):
+                    params['networkApprovalContext'].pop(field)
             elif scenario == 'restricted-approval':
                 params['availableDecisions'] = ['acceptForSession', 'cancel']
         request = {'id': 'approval-1', 'method': method, 'params': params}
@@ -386,11 +391,15 @@ for line in sys.stdin:
             else:
                 decisions = (('approved', {'denied': {'rejection': 'Operator denied this request.'}})
                              if scenario.startswith('legacy-') else ('accept', 'decline'))
-                if scenario == 'restricted-approval':
-                    assert result == {'decision': 'cancel'}
-                else:
-                    assert result['decision'] in decisions, 'invalid or persistent permission response'
-                finish('allow' if result['decision'] == decisions[0] else 'deny')
+                if result['decision'] == 'cancel':
+                    emit({'method': 'turn/completed', 'params': {'turn': {'status': 'interrupted'}}})
+                    continue
+                assert result['decision'] in decisions, 'invalid or persistent permission response'
+                allowed = result['decision'] == decisions[0]
+                if scenario == 'approval' and not allowed:
+                    emit({'method': 'item/completed', 'params': {'item': {
+                        'id': 'tool-call', 'type': 'commandExecution', 'status': 'declined'}}})
+                finish('allow' if allowed else 'deny')
     else:
         if message.get('type') == 'user':
             text = message['message']['content'][0]['text']
@@ -813,8 +822,32 @@ runpy.run_path(bridge, run_name='__main__')
                         continue
                     self.cli(decision, root, request['id'])
                     self.assertEqual(self.done(root), 'allow' if decision == 'approve' else 'deny')
+                    if scenario == 'approval' and decision == 'deny':
+                        self.cli('wait', root)
+                        events = map(json.loads, self.cli('tail', root).stdout.splitlines())
+                        self.assertTrue(any(event.get('tool') == 'commandExecution'
+                                            and event.get('status') == 'declined' for event in events))
                     self.assertFalse(stored.exists())
                     self.assertIn(method, self.cli('tail', root).stdout)
+
+    def test_codex_partial_approval_details_remain_visible(self):
+        for scenario, override, visible in (
+            ('permissions-approval', 'BRIDGE_TEST_PARTIAL_APPROVAL=1', '/tmp/fixture.txt'),
+            ('network-approval', 'BRIDGE_TEST_OMIT_NETWORK_FIELD=protocol', 'example.test'),
+            ('network-approval', 'BRIDGE_TEST_OMIT_NETWORK_FIELD=host', 'https'),
+        ):
+            with self.subTest(scenario=scenario, override=override):
+                root = self.start('codex', scenario, '--env', override,
+                                  '--env', 'BRIDGE_TEST_TOKEN=network-fixture-marker')
+                waited = self.cli('wait', root, '--timeout', '3', success=False)
+                self.assertEqual(waited.returncode, 2, waited.stderr)
+                self.assertIn(visible, waited.stderr)
+                request, = json.loads(waited.stdout)['approval_requests']
+                summary = json.loads(self.cli('tail', root, '-n', '1').stdout)
+                self.assertEqual(summary['id'], request['id'])
+                self.assertIn(visible, json.dumps(summary))
+                self.cli('deny', root, request['id'])
+                self.assertEqual(self.done(root), 'deny')
 
     def test_existing_approval_file_is_redacted_in_views(self):
         root = self.start('codex', 'approval', '--env', 'BRIDGE_TEST_TOKEN=legacy-fixture-marker')
@@ -840,7 +873,11 @@ runpy.run_path(bridge, run_name='__main__')
                 self.done(root, 'failed')
                 reason = f'unsupported Codex server request: {method}'
                 self.assertEqual(self.result(root)['error'], reason)
-                self.assertEqual(json.loads(self.cli('tail', root, '-n', '1').stdout)['message'], reason)
+                summary, error = map(json.loads, self.cli('tail', root, '-n', '2').stdout.splitlines())
+                self.assertEqual(error['message'], reason)
+                self.assertEqual(summary.pop('type'), 'unsupported_request')
+                summary.pop('timestamp')
+                self.assertEqual(summary, {'method': method})
                 raw = (root / 'events.jsonl').read_text()
                 self.assertNotIn('elicitation-fixture-marker', raw)
                 events = list(map(json.loads, raw.splitlines()))

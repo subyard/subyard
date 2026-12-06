@@ -461,13 +461,10 @@ class Codex:
             decline = {'decision': {'denied': {'rejection': 'Operator denied this request.'}}}
         else:
             offered = params.get('availableDecisions')
-            if offered is None:
-                offered = ['accept', 'decline', 'cancel']
-            deny = next((decision for decision in ('decline', 'cancel') if decision in offered), None)
-            if deny is None:
-                raise BridgeError('Codex approval did not offer a denial')
-            accept = {'decision': 'accept'} if 'accept' in offered else None
-            decline = {'decision': deny}
+            accept = {'decision': 'accept'} if offered is None or 'accept' in offered else None
+            # Codex accepts a decline even when the advertised options only include cancel.
+            # Cancel aborts the turn, while decline rejects the action.
+            decline = {'decision': 'decline'}
 
         def reply(allow, sent):
             if allow and accept is None:
@@ -854,7 +851,7 @@ def approval_summary(approval):
              *(filesystem.get('read') or []), *(filesystem.get('write') or []), params.get('grantRoot'),
              inputs.get('file_path') or inputs.get('path')]
     for entry in filesystem.get('entries') or []:
-        path = entry['path']
+        path = entry.get('path') or {}
         paths.append(path.get('path') or path.get('pattern'))
     paths = list(dict.fromkeys(path for path in paths if isinstance(path, str) and path))
     if paths:
@@ -862,7 +859,8 @@ def approval_summary(approval):
         if len(paths) > 3:
             summary['paths'].append(f'+{len(paths) - 3} more')
     if network := params.get('networkApprovalContext'):
-        summary['network'] = shorten(f'{network["protocol"]} {network["host"]}')
+        if endpoint := ' '.join(filter(None, (network.get('protocol'), network.get('host')))):
+            summary['network'] = shorten(endpoint)
     if reason := approval.get('reason'):
         summary['reason'] = shorten(reason)
     return summary
@@ -1291,9 +1289,10 @@ def main():
                 if not line.endswith('\n'):
                     continue
                 event = json.loads(line)
-                if event['type'] == 'approval':
+                if event['type'] in ('approval', 'unsupported_request'):
                     fields = {key: event[key] for key in ('type', 'timestamp', 'id') if key in event}
-                    lines.append(json.dumps({**fields, **approval_summary(event)}))
+                    request = event if event['type'] == 'approval' else {'method': event['request'].get('method')}
+                    lines.append(json.dumps({**fields, **approval_summary(request)}))
                 elif event['type'] in ('message', 'tool', 'approval_decision', 'error'):
                     lines.append(line.rstrip('\n'))
         print('\n'.join(lines), end='\n' if lines else '')
