@@ -318,7 +318,7 @@ func TestBrokerScheduledRecoveryDeletesOnlyTheQuarantinedAllocation(t *testing.T
 		t.Error("recovery did not preserve incident and epoch while advancing generation")
 	}
 	f.assertEmptyProject(1)
-	f.assertDeletedPair(1, victim)
+	f.assertDeletedPair(1, victim, "--timeout", "60")
 	f.assertNoCallsToSlot(2)
 	project := f.incus.projects[cfg.Project]
 	if !reflect.DeepEqual(neighbor, f.slot(2)) || len(project.instances) != 2 ||
@@ -428,7 +428,7 @@ func TestBrokerReleaseDeletesDisposablePairAndNextGrantIsFresh(t *testing.T) {
 	if result := f.leaseAction("release", old); result.Status != "ok" || result.Message != "released" {
 		t.Fatalf("release: status=%s message=%s", result.Status, result.Message)
 	}
-	f.assertDeletedPair(2, old)
+	f.assertDeletedPair(2, old, "--force")
 	f.assertEmptyProject(2)
 	if state := f.slot(2); state.State != SlotAvailable || state.ResourceGeneration != old.ResourceGeneration {
 		t.Error("release did not return the same generation to available")
@@ -475,7 +475,96 @@ func (f *brokerPoolFixture) facadeBusyRequest(index int) facadeResponse {
 	return result
 }
 
-func (f *brokerPoolFixture) assertDeletedPair(index int, grant LeaseGrant) {
+func TestBrokerDisposableDrainForcesStopAfterFencing(t *testing.T) {
+	for _, scenario := range []struct {
+		name, changedMarker, wantError string
+		expire                         bool
+	}{
+		{name: "release"},
+		{name: "expiry", expire: true},
+		{name: "still running", wantError: "stop could not be verified after force"},
+		{name: "generation changed", changedMarker: "user.subyard.generation", wantError: "allocation marker mismatch"},
+		{name: "epoch changed", changedMarker: "user.subyard.lease-epoch", wantError: "allocation marker mismatch"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			f := newBrokerPoolFixture(t, 1)
+			grant := f.acquire(1, "disposable-drain")
+			cfg := f.rt.slotRuntime(1, "").Config
+			project := f.incus.projects[cfg.Project]
+			for _, vm := range project.instances {
+				vm.ignoreACPI = true
+			}
+			handler := f.incus.handler
+			cleaned, forced := 0, 0
+			f.incus.handler = func(name string, args, env []string, input io.Reader) ([]byte, []byte, error) {
+				if name == cfg.Incus && args[0] == "stop" {
+					if !slices.Contains(args, "--force") {
+						t.Error("attempted ACPI shutdown of a disposable guest")
+						return handler(name, args, env, input)
+					}
+					forced++
+					if cleaned != forced || len(f.keys(1)) != 0 {
+						t.Error("attempted force stop before fencing and guest cleanup")
+					}
+					if scenario.name == "still running" {
+						return nil, nil, nil // Successful command, but state stays RUNNING.
+					}
+				}
+				stdout, stderr, err := handler(name, args, env, input)
+				if name == cfg.Incus && args[0] == "exec" && slices.Contains(args, "/run/subyard-e2e-lease.json") {
+					cleaned++
+					// Change ownership after the drain's initial marker checks.
+					if scenario.changedMarker != "" {
+						project.instances[args[1]].config[scenario.changedMarker] = "999"
+					}
+				}
+				return stdout, stderr, err
+			}
+
+			f.incus.calls = nil
+			trigger := "lease.release"
+			if scenario.expire {
+				trigger = "lease.expired"
+				f.now = grant.ExpiresAt.Add(time.Second)
+				brokerMust(t, f.rt.ReapExpired(f.ctx, f.store))
+			} else if result := f.leaseAction("release", grant); (result.Status == "ok") != (scenario.wantError == "") {
+				t.Fatalf("release returned %s (%s), want error %q", result.Status, result.Code, scenario.wantError)
+			}
+			slot := f.slot(1)
+			batch, err := f.rt.Events.Export()
+			brokerMust(t, err)
+			records, _ := f.journal("errors-v1 - - 50")
+			if scenario.wantError == "" {
+				if slot.State != SlotAvailable || slot.IncidentID != "" || forced != 2 || len(batch.Incidents) != 0 || len(records) != 0 {
+					t.Fatalf("drain left state %s, %d forced stops, %d incidents and %d error records", slot.State, forced, len(batch.Incidents), len(records))
+				}
+				f.assertDeletedPair(1, grant, "--force")
+				f.assertEmptyProject(1)
+				for _, kind := range []string{trigger, "lease.stop_succeeded", "lease.available"} {
+					if !slices.ContainsFunc(batch.Events, func(event BrokerEvent) bool { return event.Kind == kind }) {
+						t.Errorf("missing event %q", kind)
+					}
+				}
+				return
+			}
+			wantForced := 1
+			if scenario.changedMarker != "" {
+				wantForced = 0
+			}
+			if slot.State != SlotQuarantined || !strings.Contains(slot.FailureReason, scenario.wantError) ||
+				forced != wantForced || cleaned < 1 || len(project.instances) != 2 || len(f.keys(1)) != 0 {
+				t.Fatalf("failed drain left state %s (%s), %d forced stops, %d cleanups and %d instances",
+					slot.State, slot.FailureReason, forced, cleaned, len(project.instances))
+			}
+			if kinds := journalKinds(records); !slices.Equal(kinds, []string{"lease.stop_failed", "slot.quarantined"}) ||
+				records[0].Step != "fence-and-stop" {
+				t.Fatalf("failed drain journal: %v", records)
+			}
+		})
+	}
+}
+
+func (f *brokerPoolFixture) assertDeletedPair(index int, grant LeaseGrant, stopFlags ...string) {
 	f.t.Helper()
 	cfg := f.rt.slotRuntime(index, "").Config.withEnvironment(*grant.Environment)
 	project := cfg.Project
@@ -491,7 +580,7 @@ func (f *brokerPoolFixture) assertDeletedPair(index int, grant LeaseGrant) {
 				return slices.Equal(call, append([]string{"incus"}, args...))
 			})
 		}
-		stop := match("stop", name, "--project", project, "--timeout", "60")
+		stop := match(append([]string{"stop", name, "--project", project}, stopFlags...)...)
 		state := []string{"incus", "list", name, "--project", project, "-f", "csv", "-c", "ns"}
 		deleted := match("delete", name, "--project", project)
 		generation := match("config", "get", name, "user.subyard.generation", "--project", project)
@@ -663,18 +752,17 @@ func TestBrokerStatusAfterQuarantineIsRedactedAndAttributed(t *testing.T) {
 	}
 }
 
-// A failed drain must name its failing step, keep the native stop error and say how
-// long cleanup ran, so a lane's 65-second refusal is attributable from its own events.
+// A drain records its cleanup duration and preserves the native error on failure.
 func TestBrokerReleaseStopEventsNameStepAndTiming(t *testing.T) {
 	for _, scenario := range []struct {
 		name, faultVerb, wantKind, wantStep string
 		wantText                            []string
 	}{
-		{"graceful stop timeout", "stop", "lease.stop_failed", "drain step fence-and-stop: ",
-			[]string{fakeIncusUnavailable, `remained in state "RUNNING" after stop`, "graceful stop (timeout 60s) returned after 1m1s"}},
+		{"force stop failure", "stop", "lease.stop_failed", "drain step fence-and-stop: ",
+			[]string{fakeIncusUnavailable, `stop could not be verified after force; state="RUNNING"`}},
 		{"delete failure", "delete", "lease.stop_failed", "drain step delete-allocation: ",
 			[]string{fakeIncusUnavailable}},
-		{"slow successful stop", "", "lease.stop_succeeded", "", nil},
+		{"successful stop", "", "lease.stop_succeeded", "", nil},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			f := newBrokerPoolFixture(t, 1)
@@ -691,13 +779,13 @@ func TestBrokerReleaseStopEventsNameStepAndTiming(t *testing.T) {
 			handler := f.incus.handler
 			f.incus.handler = func(name string, args, env []string, input io.Reader) ([]byte, []byte, error) {
 				if name == "incus" && len(args) > 0 && args[0] == "stop" {
-					f.now = f.now.Add(61 * time.Second) // the graceful stop consumed its budget
+					f.now = f.now.Add(time.Second)
 				}
 				return handler(name, args, env, input)
 			}
 			switch scenario.faultVerb {
 			case "stop":
-				f.incus.fault = []string{"stop", vm, "--project", project, "--timeout", "60"}
+				f.incus.fault = []string{"stop", vm, "--project", project, "--force"}
 			case "delete":
 				f.incus.fault = []string{"delete", vm, "--project", project}
 			}
@@ -713,7 +801,7 @@ func TestBrokerReleaseStopEventsNameStepAndTiming(t *testing.T) {
 					event = &batch.Events[index]
 				}
 			}
-			if event == nil || event.LeaseEpoch != grant.LeaseEpoch || event.DurationMS < 61000 {
+			if event == nil || event.LeaseEpoch != grant.LeaseEpoch || event.DurationMS < 1000 {
 				t.Fatalf("%s event lacks lease identity or cleanup duration: %+v", scenario.wantKind, event)
 			}
 			if !strings.HasPrefix(event.Error, scenario.wantStep) {

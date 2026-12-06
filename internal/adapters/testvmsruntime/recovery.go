@@ -397,8 +397,7 @@ func (runtime *Runtime) rebuildSlotPair(ctx context.Context, slot LeaseSlot) err
 	return child.deleteAllocation(ctx)
 }
 
-// Only recovery of an already fenced disposable allocation may escalate a
-// failed graceful stop. Builders and retained legacy disks keep their semantics.
+// Recovery may escalate a failed graceful stop only after saving durable evidence.
 func (runtime *Runtime) forceStopRecoveryVM(ctx context.Context, vm string, gracefulErr error) error {
 	slot := runtime.recoverySlot
 	if slot == nil || slot.LegacyRetained || slot.Environment == nil || runtime.allocation == nil ||
@@ -440,49 +439,19 @@ func (runtime *Runtime) forceStopRecoveryVM(ctx context.Context, vm string, grac
 	if _, err := runtime.eventRecorder().Record(event); err != nil {
 		return errors.Join(gracefulErr, fmt.Errorf("persist force stop event: %w", err))
 	}
-	// Diagnostics may take time: refresh ownership and state immediately before
-	// the destructive operation rather than trusting the earlier inventory.
-	guardCtx, cancelGuard := context.WithTimeout(ctx, 10*time.Second)
-	defer cancelGuard()
-	if err := runtime.requireProjectMarker(guardCtx); err != nil {
-		return errors.Join(gracefulErr, err)
-	}
-	if err := runtime.Config.validateManagedNames([]string{vm}); err != nil {
-		return errors.Join(gracefulErr, err)
-	}
-	if err := runtime.requireAllocationMarker(guardCtx, vm); err != nil {
-		return errors.Join(gracefulErr, err)
-	}
-	state, stateErr = instanceColumn(guardCtx, runtime.incus, runtime.Config.Project, vm, "s")
-	if stateErr != nil {
-		return errors.Join(gracefulErr, stateErr)
-	}
-	if strings.TrimSpace(state) == "STOPPED" {
-		return nil
-	}
-	if strings.TrimSpace(state) != "RUNNING" {
-		return errors.Join(gracefulErr, fmt.Errorf("%s changed state before force stop: %q", vm, strings.TrimSpace(state)))
-	}
-	if err := ctx.Err(); err != nil {
-		return errors.Join(gracefulErr, err)
-	}
-	started := time.Now()
-	forceCtx, cancelForce := context.WithTimeout(ctx, 30*time.Second)
-	_, forceErr := runtime.incus(forceCtx, "stop", vm, "--project", runtime.Config.Project, "--force")
-	cancelForce()
-	verifyCtx, cancelVerify := context.WithTimeout(ctx, 5*time.Second)
-	state, stateErr = instanceColumn(verifyCtx, runtime.incus, runtime.Config.Project, vm, "s")
-	cancelVerify()
-	var result error
-	if stateErr != nil || strings.TrimSpace(state) != "STOPPED" {
-		result = errors.Join(forceErr, stateErr, fmt.Errorf("%s stop could not be verified after force; state=%q", vm, strings.TrimSpace(state)))
+	attempted, duration, result := runtime.forceStopDisposableVM(ctx, vm)
+	if !attempted {
+		if result == nil {
+			return nil
+		}
+		return errors.Join(gracefulErr, result)
 	}
 	event.Kind = "vm.force_stop_succeeded"
 	if result != nil {
 		event.Kind = "vm.force_stop_failed"
 		event.Outcome = failureOutcome(result)
 	}
-	event.DurationMS = time.Since(started).Milliseconds()
+	event.DurationMS = duration.Milliseconds()
 	event.Error = errorStringOrEmpty(result)
 	_, eventErr := runtime.eventRecorder().Record(event)
 	return errors.Join(result, eventErr)

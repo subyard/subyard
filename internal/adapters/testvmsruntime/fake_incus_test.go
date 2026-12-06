@@ -33,6 +33,7 @@ type fakeIncusProject struct {
 type fakeIncusVM struct {
 	kind           string
 	status         string
+	ignoreACPI     bool
 	config         map[string]string
 	ip             string
 	agentKeyWrites []guestKeyWrite
@@ -214,6 +215,13 @@ func (fake *fakeIncus) instance(project *fakeIncusProject, args []string) (strin
 		return "", nil
 	case "stop":
 		if incusArg(args, "--timeout") == "60" {
+			if vm.ignoreACPI {
+				return "", fmt.Errorf("instance %s ignored ACPI shutdown", name)
+			}
+			vm.status = "STOPPED"
+			return "", nil
+		}
+		if slices.Contains(args, "--force") {
 			vm.status = "STOPPED"
 			return "", nil
 		}

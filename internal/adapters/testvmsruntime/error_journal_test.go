@@ -262,22 +262,15 @@ func TestErrorJournalClassifiesReleaseFailures(t *testing.T) {
 	for _, scenario := range []struct {
 		name, fault, step, outcome string
 	}{
-		{"graceful stop timeout", "stop", "fence-and-stop", "timeout"},
+		{"force stop failure", "stop", "fence-and-stop", "error"},
 		{"delete failure", "delete", "delete-allocation", "error"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			f := newBrokerPoolFixture(t, 1)
 			grant := f.acquire(1, "classified")
 			project := f.rt.slotRuntime(1, "").Config.Project
-			handler := f.incus.handler
-			f.incus.handler = func(name string, args, env []string, input io.Reader) ([]byte, []byte, error) {
-				if name == "incus" && len(args) > 0 && args[0] == "stop" {
-					f.now = f.now.Add(61 * time.Second)
-				}
-				return handler(name, args, env, input)
-			}
 			if scenario.fault == "stop" {
-				f.incus.fault = []string{"stop", "e2e-vm-1", "--project", project, "--timeout", "60"}
+				f.incus.fault = []string{"stop", "e2e-vm-1", "--project", project, "--force"}
 			} else {
 				f.incus.fault = []string{"delete", "e2e-vm-1", "--project", project}
 			}
