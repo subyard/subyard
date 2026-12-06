@@ -13,11 +13,19 @@ import (
 )
 
 func TestHungGuestCleanupLeavesContextForNativeStop(t *testing.T) {
-	for _, scenario := range []string{"release keys", "recovery lease context", "cancelled recovery"} {
-		t.Run(scenario, func(t *testing.T) {
+	for _, scenario := range []struct {
+		name                           string
+		recovery, leaseContext, cancel bool
+	}{
+		{name: "release keys"},
+		{name: "recovery lease context", recovery: true, leaseContext: true},
+		{name: "cancelled release", cancel: true},
+		{name: "cancelled recovery", recovery: true, cancel: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
 			rt, runner := cleanupDeadlineFixture(t)
-			if scenario != "release keys" {
+			if scenario.recovery {
 				rt.recoverySlot = &LeaseSlot{SlotID: "slot-001", ResourceGeneration: 7, LeaseEpoch: 3,
 					State: SlotRecovering, Environment: rt.Config.Environment}
 			}
@@ -28,14 +36,14 @@ func TestHungGuestCleanupLeavesContextForNativeStop(t *testing.T) {
 				callCtx := runner.contexts[len(runner.contexts)-1]
 				joined := strings.Join(args, " ")
 				if args[0] == "exec" {
-					stall := scenario != "recovery lease context" || strings.Contains(joined, "/run/subyard-e2e-lease.json")
+					stall := !scenario.leaseContext || strings.Contains(joined, "/run/subyard-e2e-lease.json")
 					if stall && !hung {
 						hung = true
 						deadline, ok := callCtx.Deadline()
 						if !ok || time.Until(deadline) > 5*time.Second {
 							t.Fatal("guest cleanup lacks its local five-second deadline")
 						}
-						if scenario == "cancelled recovery" {
+						if scenario.cancel {
 							cancel()
 						}
 						<-callCtx.Done()
@@ -52,7 +60,7 @@ func TestHungGuestCleanupLeavesContextForNativeStop(t *testing.T) {
 						return nil, nil, nil
 					}
 					graceful = true
-					if scenario == "recovery lease context" {
+					if scenario.recovery {
 						return nil, nil, errors.New("graceful stop timed out")
 					}
 					stopped = true
@@ -70,13 +78,13 @@ func TestHungGuestCleanupLeavesContextForNativeStop(t *testing.T) {
 			if !hung {
 				t.Fatal("fixture did not stall guest cleanup")
 			}
-			if scenario == "cancelled recovery" {
+			if scenario.cancel {
 				if err == nil || forced || graceful || stopped {
 					t.Fatalf("parent cancellation was bypassed: error=%v graceful=%v forced=%v stopped=%v", err, graceful, forced, stopped)
 				}
 				return
 			}
-			if err != nil || ctx.Err() != nil || !graceful || !stopped || forced != (scenario == "recovery lease context") {
+			if err != nil || ctx.Err() != nil || graceful != scenario.recovery || !stopped || !forced {
 				t.Fatalf("hung cleanup blocked native stop: error=%v parent=%v graceful=%v forced=%v stopped=%v", err, ctx.Err(), graceful, forced, stopped)
 			}
 			if evidence.guestKeyCleanupAttempts != 1 || evidence.guestKeyCleanupDeferred != 1 {

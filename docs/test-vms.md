@@ -1503,7 +1503,8 @@ Release, heartbeat expiry, operator drain or outer stop:
 
 1. removes the data-account forwarding key and kills that account's sessions;
 2. removes guest lease keys when agents are reachable;
-3. verifies marker ownership, stops and deletes the disposable VM disks;
+3. verifies marker ownership, force stops the disposable VMs and deletes their disks after
+   confirming `STOPPED`;
 4. publishes `available` only after cleanup is verified.
 
 Both standard and Android VM allocations use this expiry policy. The server reaper cadence is
@@ -1529,13 +1530,19 @@ Quarantine key cleanup has one five-second phase budget. A cleanup timeout retai
 diagnostic evidence and leaves the parent context available for native stop and recovery;
 cancellation of the parent still prevents force stop.
 
+Disposable VM release and expiry use native force stop directly after fencing and guest
+lease-key cleanup. The broker rechecks the managed name and project, generation and lease-epoch
+markers before stopping a running guest. The force-stop command has a 30-second budget and
+the `STOPPED` check has a five-second budget. Ownership or stop verification failures
+quarantine the slot at `fence-and-stop`.
+
 If a disposable guest remains `RUNNING` after recovery's 60-second graceful stop, recovery saves
 a fresh durable incident and force-stop event before refreshing the exact project, generation and
 lease-epoch markers. It then attempts a native force stop with a 30-second command budget and
 verifies `STOPPED` within five seconds before deletion. Cancellation, unavailable state, changed
-ownership or evidence-write failure prevents escalation. Initial release still uses graceful stop;
-this fallback belongs only to quarantined disposable recovery, never retained legacy guests or
-base-image builders. Incus or kernel failures can still delay recovery through its normal retry schedule.
+ownership or evidence-write failure prevents escalation. Retained legacy guests and base-image
+builders use graceful stop. Incus or kernel failures can still delay recovery through its normal
+retry schedule.
 
 The root reaper starts recovery immediately after the incident is durable. Failed rebuilds retry
 after 1, 5 and 15 minutes, then hourly without an attempt limit. A temporary Incus, image, network
@@ -1608,8 +1615,8 @@ After a refused foreground release, the runner and `client.sh release` print
 `E2E_RELEASE_REFUSAL code=... message=...` and the same lease epoch's own events as
 `E2E_RELEASE_EVENT` lines; the outcome is unchanged. For every drain (release, expiry, revoke,
 drain-all or resize), `lease.stop_failed` names the drain step (`fence-and-stop` or
-`delete-allocation`), keeps the native error with the elapsed graceful stop time, and both stop
-outcome events carry the cleanup `duration_ms`.
+`delete-allocation`) and keeps the native error. Both stop outcome events carry the cleanup
+`duration_ms`.
 The broker stamps each archived record with its captured private controller identity when writing
 the record, starting before provisioning. Slot, resource generation and lease epoch remain
 diagnostic metadata; reused counters do not transfer access to another controller.

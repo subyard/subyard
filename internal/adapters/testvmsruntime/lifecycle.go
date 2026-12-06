@@ -698,15 +698,20 @@ func (runtime *Runtime) stopRetainedWithEvidence(ctx context.Context) (stopEvide
 			if runtime.allocation == nil {
 				runtime.trimRetainedGuest(trimCtx, vm)
 			}
-			stopCtx := ctx
-			cancelStop := func() {}
-			if runtime.recoverySlot != nil {
-				stopCtx, cancelStop = context.WithTimeout(ctx, 65*time.Second)
-			}
-			stopErr := runtime.stopRunningVM(stopCtx, vm)
-			cancelStop()
-			if stopErr != nil && runtime.recoverySlot != nil {
-				stopErr = runtime.forceStopRecoveryVM(ctx, vm, stopErr)
+			var stopErr error
+			switch {
+			case runtime.recoverySlot != nil:
+				stopCtx, cancelStop := context.WithTimeout(ctx, 65*time.Second)
+				stopErr = runtime.stopRunningVM(stopCtx, vm)
+				cancelStop()
+				if stopErr != nil {
+					stopErr = runtime.forceStopRecoveryVM(ctx, vm, stopErr)
+				}
+			case runtime.allocation != nil:
+				// Forwarding is fenced and the disposable disk will be deleted.
+				_, _, stopErr = runtime.forceStopDisposableVM(ctx, vm)
+			default:
+				stopErr = runtime.stopRunningVM(ctx, vm)
 			}
 			if stopErr != nil {
 				return evidence, errors.Join(keyCleanupErr, stopErr)
@@ -838,6 +843,51 @@ func (runtime *Runtime) stopRunningVM(ctx context.Context, vm string) error {
 		return &stopTimeoutError{err: stopErr}
 	}
 	return stopErr
+}
+
+// forceStopDisposableVM refreshes ownership and state after guest cleanup or
+// recovery diagnostics. Verification determines success even if Incus returns
+// an error from the stop command.
+func (runtime *Runtime) forceStopDisposableVM(ctx context.Context, vm string) (attempted bool, duration time.Duration, err error) {
+	if runtime.allocation == nil {
+		return false, 0, errors.New("force stop requires disposable allocation identity")
+	}
+	guardCtx, cancelGuard := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelGuard()
+	if err := runtime.requireProjectMarker(guardCtx); err != nil {
+		return false, 0, err
+	}
+	if err := runtime.Config.validateManagedNames([]string{vm}); err != nil {
+		return false, 0, err
+	}
+	if err := runtime.requireAllocationMarker(guardCtx, vm); err != nil {
+		return false, 0, err
+	}
+	state, err := instanceColumn(guardCtx, runtime.incus, runtime.Config.Project, vm, "s")
+	if err != nil {
+		return false, 0, err
+	}
+	state = strings.TrimSpace(state)
+	if state == "STOPPED" {
+		return false, 0, nil
+	}
+	if state != "RUNNING" {
+		return false, 0, fmt.Errorf("%s changed state before force stop: %q", vm, state)
+	}
+	if err := ctx.Err(); err != nil {
+		return false, 0, err
+	}
+	started := time.Now()
+	forceCtx, cancelForce := context.WithTimeout(ctx, 30*time.Second)
+	_, forceErr := runtime.incus(forceCtx, "stop", vm, "--project", runtime.Config.Project, "--force")
+	cancelForce()
+	verifyCtx, cancelVerify := context.WithTimeout(ctx, 5*time.Second)
+	state, stateErr := instanceColumn(verifyCtx, runtime.incus, runtime.Config.Project, vm, "s")
+	cancelVerify()
+	if stateErr != nil || strings.TrimSpace(state) != "STOPPED" {
+		err = errors.Join(forceErr, stateErr, fmt.Errorf("%s stop could not be verified after force; state=%q", vm, strings.TrimSpace(state)))
+	}
+	return true, time.Since(started), err
 }
 
 // The graceful stop budget passed to Incus.
