@@ -6,6 +6,8 @@ if [ "${1:-}" = --help ]; then
   exit 0
 fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
+# shellcheck source=dev/e2e/lib-incus-file.sh
+. "$ROOT/dev/e2e/lib-incus-file.sh"
 [[ "${2:-}" =~ ^[0-9]{1,10}$ ]] || { printf 'expected fresh numeric token\n' >&2; exit 2; }
 case "${1:-}" in prepare|resume|clean|evidence) ;; *) printf 'expected prepare, resume, clean or evidence\n' >&2; exit 2 ;; esac
 cd "$ROOT"
@@ -293,7 +295,8 @@ chmod 0600 /var/tmp/subyard-disabled-components-hook
 exit 75
 FAULT
   chmod 0755 "$STATE_ROOT/native-curl.sh"
-  incus file push "$STATE_ROOT/native-curl.sh" yard-hermes/usr/local/bin/curl --project subyard-hermes
+  e2e_install_guest_file subyard-hermes yard-hermes "$STATE_ROOT/native-curl.sh" \
+    /usr/local/bin/curl -- incus_with_stdin
   guest_yard hermes sh -euc 'chown root:root /usr/local/bin/curl; chmod 0755 /usr/local/bin/curl; test "$(command -v curl)" = /usr/local/bin/curl'
   operator_yard migrate --check --json > "$STATE_ROOT/failure-plan.json"
   jq -e '.outcome.status == "ready" and (.blockers | length) == 0' "$STATE_ROOT/failure-plan.json" >/dev/null \
@@ -380,7 +383,8 @@ exit 75
 FAULT
   chmod 0755 "$STATE_ROOT/deselect-curl.sh"
   guest_yard hermes sh -euc 'test ! -e /usr/local/bin/curl; test ! -e /var/tmp/subyard-disabled-components-hook'
-  incus file push "$STATE_ROOT/deselect-curl.sh" yard-hermes/usr/local/bin/curl --project subyard-hermes
+  e2e_install_guest_file subyard-hermes yard-hermes "$STATE_ROOT/deselect-curl.sh" \
+    /usr/local/bin/curl -- incus_with_stdin
   guest_yard hermes sh -euc 'chown root:root /usr/local/bin/curl; chmod 0755 /usr/local/bin/curl; test "$(command -v curl)" = /usr/local/bin/curl'
   operator_yard migrate --check --json > "$STATE_ROOT/deselect-plan.json"
   jq -e '.outcome.status == "ready" and (.blockers | length) == 0' "$STATE_ROOT/deselect-plan.json" >/dev/null \

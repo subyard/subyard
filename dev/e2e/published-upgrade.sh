@@ -4,6 +4,8 @@ set -Eeuo pipefail
 umask 022
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=dev/e2e/lib-incus-file.sh
+. "$ROOT/dev/e2e/lib-incus-file.sh"
 RUN_ID="${SUBYARD_E2E_RUN_ID:-}"
 [[ "$RUN_ID" =~ ^[0-9a-f]{8}$ ]] \
   || { printf 'published-upgrade: run through dev/agent-e2e.sh\n' >&2; exit 2; }
@@ -351,8 +353,8 @@ type = "command"
 command = "/etc/codex/subyard-git-approval-hook --plain git sudo"
 timeout = 3
 REQUIREMENTS
-  # The bounded Incus wrapper closes stdin, so transfer the seed as a file.
-  incus file push "$combined_policy" "$INSTANCE/etc/codex/requirements.toml" --project "$PROJECT"
+  e2e_install_guest_file "$PROJECT" "$INSTANCE" "$combined_policy" \
+    /etc/codex/requirements.toml -- incus_with_stdin
   guest chmod 0644 /etc/codex/requirements.toml
   guest rm -f -- /etc/codex/49-subyard-approval-hook.toml \
     /etc/codex/50-subyard-git-approval.rules.inc /etc/codex/51-subyard-sudo-approval.rules.inc

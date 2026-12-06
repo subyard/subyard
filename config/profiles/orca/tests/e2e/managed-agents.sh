@@ -19,12 +19,12 @@ workspace=/srv/workspaces/managed-agents/src
 claude_policy=/etc/claude-code/managed-settings.d/50-subyard-git-approval.json
 claude_sudo_policy=/etc/claude-code/managed-settings.d/51-subyard-sudo-approval.json
 claude_update_lock=/etc/claude-code/managed-settings.d/48-subyard-update-lock.json
-incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/managed-agents.py" \
-  "$INSTANCE$helper" --mode 0644
-incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/codex-permissions.py" \
-  "$INSTANCE$codex_provider" --mode 0644
-incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/orca-lane-output.bash" \
-  "$INSTANCE$lane_output" --mode 0644
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/managed-agents.py" \
+  "$helper" --mode 0644
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/codex-permissions.py" \
+  "$codex_provider" --mode 0644
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/orca-lane-output.bash" \
+  "$lane_output" --mode 0644
 as_dev() { guest_root runuser -u dev -- env HOME=/home/dev PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
 login_dev() { guest_root runuser -l dev -c "$1"; }
 

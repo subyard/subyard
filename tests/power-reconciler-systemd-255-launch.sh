@@ -67,7 +67,7 @@ case "$verb" in
       *) exit 64 ;;
     esac
     ;;
-  profile|file)
+  profile)
     ;;
   launch)
     if [ "$FAKE_INCUS_MODE" = launch-timeout ]; then
@@ -122,6 +122,10 @@ case "$verb" in
     esac
     ;;
   exec)
+    if [ "${4:-}" = --mode=non-interactive ] && [ "${10:-}" = subyard-e2e-install-file ]; then
+      [ "$(wc -c)" = "${12}" ] || exit 65
+      exit 0
+    fi
     args=" $* "
     case "$args" in
       *' systemd-analyze --version '*)
