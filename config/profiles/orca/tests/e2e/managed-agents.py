@@ -488,7 +488,7 @@ def codex_routing(arguments):
     killed_at = exited_at = None
     threading.Thread(target=provider.serve_forever, daemon=True).start()
     command = 'git commit --allow-empty -m routing-fixture'
-    plain = ['--no-alt-screen', PROMPT]
+    plain = ['--no-alt-screen']
 
     def repository(name):
         path = root / name
@@ -524,15 +524,18 @@ def codex_routing(arguments):
         assert command in text, 'the prompt names another command'
         assert commits(path) == before, 'Git ran before approval'
 
-    def turn(name, client_arguments, expected, prompts, cold=False):
+    def turn(name, client_arguments, expected, prompts, *, starts_daemon=False):
         nonlocal killed_at, exited_at
         killed_at = exited_at = None
         path = workspaces[name]
         provider.peers.clear()
         provider.workspace, provider.command = path, 'readlink /proc/$PPID/exe > executor.txt; command -v rg > helper.txt'
+        # Leave off the positional prompt when this client has to start the daemon.
+        if not starts_daemon:
+            client_arguments = [*client_arguments, PROMPT]
         client = Client(client_arguments, path)
         try:
-            if cold:
+            if starts_daemon:
                 wait_for_codex_daemon(home, package, client.read, daemon_answers)
                 client.submit()
             turn_body(name, client, path, expected, prompts)
@@ -579,6 +582,7 @@ def codex_routing(arguments):
         killed_at = exited_at = None
         path = workspaces[name]
         provider.workspace, provider.command, provider.command_timeout_ms = path, 'touch started.txt; sleep 15; touch done.txt', 60000
+        client_arguments = [*client_arguments, PROMPT]
         client = Client(client_arguments, path)
         try:
             deadline = time.monotonic() + module.TIMEOUT
@@ -627,8 +631,7 @@ def codex_routing(arguments):
         managed = ['--no-daemon', *plain]
         if arguments.package == 'absent':
             assert not package.exists(), 'the fresh yard already has a home package'
-            # Start the unmodified plain route without an initial prompt so the client owns the cold launch.
-            turn('plain', plain[:-1], None, True, cold=True)
+            turn('plain', plain, None, True, starts_daemon=True)
             binary = os.path.realpath(package)
             assert binary.startswith(str(home / 'packages/app-server-daemon/releases') + '/'), 'the home copy moved: ' + binary
             assert daemon_executable() == binary, 'a plain client started another daemon binary'
@@ -645,7 +648,7 @@ def codex_routing(arguments):
             turn('managed', managed, CODEX_RUNTIME, True)
             assert daemon('stop') == 0, 'the package daemon did not stop'
             assert not daemon_pid.exists(), 'the stopped daemon left its record'
-            turn('stopped', plain, binary, False)
+            turn('stopped', plain, binary, False, starts_daemon=True)
             assert daemon_executable() == binary, 'a plain client started another daemon binary'
             print('codex-routing: a plain client started the stopped daemon, which outlives it: %s' % binary, flush=True)
     finally:
