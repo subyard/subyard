@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.36.0
+
 ### Update and rollback
 
 - When the GitHub runtime needs root to enable systemd lingering or start the operator's user
