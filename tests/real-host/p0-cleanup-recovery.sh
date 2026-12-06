@@ -2,6 +2,8 @@
 # Run interrupt and recover on successive leases of the same slot and VM.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=dev/e2e/lib-incus-file.sh
+. "$ROOT/dev/e2e/lib-incus-file.sh"
 cd "$ROOT"
 [ -n "${SUBYARD_E2E_VM:-}" ] || exit 2
 mode="${1:?interrupt, recover or early-init required}"
@@ -58,7 +60,7 @@ sink_lifecycle() (
   timeout --foreground 300 incus launch "$OWNER_BASE_IMAGE" yard-test-yard --project "$producer" \
     -c user.subyard.p0="$MARKER" -c user.subyard.test_vms_spool_schema=1 </dev/null >/dev/null
   incus exec yard-test-yard --project "$producer" -- install -d /usr/local/libexec/subyard /etc/subyard
-  incus file push .build/yard yard-test-yard/usr/local/libexec/subyard/test-vms-inner --project "$producer" >/dev/null
+  e2e_install_guest_file "$producer" yard-test-yard .build/yard /usr/local/libexec/subyard/test-vms-inner >/dev/null
   incus exec yard-test-yard --project "$producer" -- chmod 0755 /usr/local/libexec/subyard/test-vms-inner
   incus exec yard-test-yard --project "$producer" -- sh -c ': > /etc/subyard/test-vms.env'
   seed_sink_record() {

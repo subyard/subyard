@@ -74,15 +74,17 @@ case "${SUBYARD_E2E_VM:-}" in
 esac
 p0_capacity_init "$TOKEN"
 
-incus() {
+incus() { incus_with_stdin "$@" </dev/null; }
+
+incus_with_stdin() {
   local binary=/usr/bin/incus socket=/var/lib/incus/unix.socket
   [ -x "$binary" ] || return 127
   if [ -S "$socket" ] && [ ! -w "$socket" ]; then
     timeout --signal=TERM --kill-after="$INCUS_KILL_AFTER_SECONDS" \
-      "$INCUS_COMMAND_TIMEOUT" sudo -n "$binary" "$@" </dev/null
+      "$INCUS_COMMAND_TIMEOUT" sudo -n "$binary" "$@"
   else
     timeout --signal=TERM --kill-after="$INCUS_KILL_AFTER_SECONDS" \
-      "$INCUS_COMMAND_TIMEOUT" "$binary" "$@" </dev/null
+      "$INCUS_COMMAND_TIMEOUT" "$binary" "$@"
   fi
 }
 

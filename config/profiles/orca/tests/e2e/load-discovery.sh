@@ -6,8 +6,8 @@ case "$load_roots" in 1000|1400) ;; *) die 'load roots must be 1000 or 1400' ;; 
 load_lane="${SUBYARD_E2E_ORCA_LOAD_LANE:-load}"
 case "$load_lane" in load|cleanup) ;; *) die 'load lane must be load or cleanup' ;; esac
 # All probes and generated fixtures live in the nested disposable guest.
-incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/load-probe.py" \
-  "$INSTANCE/tmp/load-probe.py" --mode 0755
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/load-probe.py" \
+  /tmp/load-probe.py --mode 0755
 # Native diagnostics are enabled only in this marker-owned disposable yard.
 guest_root bash -se <<'YARD'
 install -d -m 0755 /etc/systemd/system/subyard-orca.service.d

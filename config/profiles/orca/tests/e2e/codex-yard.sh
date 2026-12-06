@@ -69,8 +69,16 @@ yard init --yes >/dev/null || die 'Claude policy restore did not reconcile'
 
 stage 'running native Claude approval with installed root-managed policy'
 guest_root install -d -m 0755 /tmp/subyard-claude-policy/config/agents
-incus --project "$PROJECT" file push -r "$ROOT/config/agents/claude" \
-  "$INSTANCE/tmp/subyard-claude-policy/config/agents/"
+claude_source="$ROOT/config/agents/claude"
+find "$claude_source" -print0 | while IFS= read -r -d '' path; do
+  target="/tmp/subyard-claude-policy/config/agents/claude${path#"$claude_source"}"
+  read -r mode uid gid < <(stat -c '%a %u %g' -- "$path")
+  if [ -d "$path" ]; then
+    guest_root install -d -m "$mode" -o "$uid" -g "$gid" -- "$target" </dev/null
+  else
+    e2e_install_guest_file "$PROJECT" "$INSTANCE" "$path" "$target" --mode "$mode" --uid "$uid" --gid "$gid"
+  fi
+done
 guest_root runuser -u dev -- env HOME=/home/dev SUBYARD_E2E_VM=1 \
   bash /tmp/subyard-claude-policy/config/agents/claude/tests/e2e/acceptance.sh --installed-policy \
   || die 'native Claude installed policy acceptance failed'
@@ -100,7 +108,7 @@ stage 'running native Codex sudo approval with installed DEV_SUDO=prompt'
 sudo_fixture=/home/dev/codex-sudo-fixture
 guest_root runuser -u dev -- mkdir -p "$sudo_fixture/one" "$sudo_fixture/two" \
   "$sudo_fixture/probe-one" "$sudo_fixture/probe-two"
-incus --project "$PROJECT" file push "$helper" "$INSTANCE$guest_helper" --mode 0644
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$helper" "$guest_helper" --mode 0644
 codex_sudo() {
   guest_root runuser -u dev -- env \
     HOME=/home/dev CODEX_HOME=/home/dev/.codex \
@@ -137,7 +145,7 @@ for name in codex-policy-one codex-policy-two; do
 done
 yard orca sync --yes >/dev/null
 
-incus --project "$PROJECT" file push "$helper" "$INSTANCE$guest_helper" --mode 0644
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$helper" "$guest_helper" --mode 0644
 if [ "${CODEX_APPROVALS_ONLY:-0}" = 0 ]; then
 stage 'repairing a legacy Codex chat launch environment through yard init'
 codex_orca_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
@@ -164,7 +172,7 @@ fi
 
 stage 'running stock Orca native Codex chat start and resume'
 chat_helper="$ROOT/config/profiles/orca/tests/e2e/codex-chat.py"
-incus --project "$PROJECT" file push "$chat_helper" "$INSTANCE/tmp/subyard-codex-chat.py" --mode 0644
+e2e_install_guest_file "$PROJECT" "$INSTANCE" "$chat_helper" /tmp/subyard-codex-chat.py --mode 0644
 guest_root runuser -u dev -- env HOME=/home/dev \
   python3 -B /tmp/subyard-codex-chat.py "$guest_helper" "$workspace_two" \
   || die 'stock Orca native Codex chat permissions failed'
