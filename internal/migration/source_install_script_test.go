@@ -95,6 +95,7 @@ set -eu
 case "$2" in
   runtime) jq -e 'select(keys == ["VerifiedCacheInputs"] and (.VerifiedCacheInputs | length == 6))' > "$TEST_INSTALLER_LOG.cache" ;;
   full|inspect) cat >/dev/null ;;
+  history-owner) [ "$#" = 3 ] || exit 2 ;;
   *) exit 2 ;;
 esac
 `)

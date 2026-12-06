@@ -8,6 +8,11 @@
   manager, `yard update` asks for the sudo password after confirmation and before any change.
   Without a terminal it refuses and names the command to run, such as
   `sudo loginctl enable-linger USER`, then `yard update` again.
+- Subyard retires the 0.28-era migrations and blocks rollback to v0.31.0 and earlier.
+  When upgrading from v0.31.0, a staged candidate can make `yard update` refuse with an
+  unknown migration dependency. Run the verified standalone installer from the target release
+  to finish the update.
+  See [staged release recovery](control-plane.md#release-migrations).
 
 ## 0.35.0
 

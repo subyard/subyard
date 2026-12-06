@@ -709,6 +709,17 @@ if [ "$PUBLISH_ONLY" = 1 ]; then
   [ -x "$candidate/bin/yard" ] \
     || { printf 'bootstrap-runtime: published candidate launcher is unavailable\n' >&2; exit 1; }
   printf 'staged release=%s candidate=%s\n' "$published_release" "$candidate"
+  # Updaters through the candidate's registry boundary cannot read its registry.
+  active_release="$(readlink -- "$RUNTIME_ROOT/current" 2>/dev/null || true)"
+  active_version="${active_release#releases/}"
+  active_version="${active_version%-*}"
+  registry_boundary="$(jq -r 'first(.boundaries[]? | select(.component == "registry") | .throughVersion) // empty' \
+    "$candidate/config/release-rollback.json" 2>/dev/null || true)"
+  if [ -n "$active_version" ] && [ -n "$registry_boundary" ] \
+    && [ "$(printf '%s\n%s\n' "$active_version" "$registry_boundary" | sort -V | tail -n 1)" = "$registry_boundary" ]; then
+    printf 'bootstrap-runtime: the active release %s cannot select this staged release with yard update; finish the update with subyard-install.sh --version %s\n' \
+      "$active_version" "$VERSION" >&2
+  fi
   exit 0
 fi
 run_transition=0
@@ -744,6 +755,27 @@ installation() {
   env YARD_RUNTIME_ROOT="$RUNTIME_ROOT" YARD_RELEASE_CACHE="$CACHE_ROOT" \
     SUBYARD_REPOSITORY_ROOT="$candidate" "$candidate/bin/yard-engine" _installation "$@"
 }
+# An installed release may still own history the candidate cannot read, such as
+# its own interrupted first installation. The candidate classifies it; the
+# installer runs only the installed release's migrate it names, and otherwise
+# the candidate's transition reports its own refusal. A failed query names no
+# step: the candidate's transition then reports every refusal it can determine.
+history_owner=''
+if [ "$run_transition" = 1 ] && [ -z "$SOURCE_INGRESS_ROOT" ]; then
+  history_owner="$(installation history-owner "${published_release#releases/}" </dev/null)" || {
+    printf 'bootstrap-runtime: the candidate could not classify the installed migration history; continuing with its release transition\n' >&2
+    history_owner=''
+  }
+fi
+if [ "$history_owner" = migrate ]; then
+  initial_arguments=(migrate)
+  if [ "$ASSUME_YES" = 1 ]; then
+    initial_arguments+=(--yes)
+  fi
+  # The installed release gets no installer entrypoint request of the candidate.
+  env -u SUBYARD_INSTALL_ENTRYPOINTS -u SUBYARD_INSTALL_VERIFIED_HELPER "YARD_RUNTIME_ROOT=$RUNTIME_ROOT" \
+    "$RUNTIME_ROOT/current/bin/yard" "${initial_arguments[@]}"
+fi
 if [ "$run_transition" = 1 ]; then
   transition_arguments=(update --runtime-root "$RUNTIME_ROOT" --version "$VERSION" --offline)
   transition_environment=(

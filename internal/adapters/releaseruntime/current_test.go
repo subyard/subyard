@@ -192,7 +192,7 @@ func newCurrentProcessFixture(t *testing.T) v0111ProcessFixture {
 	t.Helper()
 	fixture, _ := newV0111ProcessFixture(t)
 	fixture.previous = fixture.candidate.release
-	fixture.registry = mustReadFile(t, filepath.Join("..", "..", "..", "config", "release-transition.json"))
+	fixture.registry = mustReadFile(t, filepath.Join("..", "..", "releasetransition", "testdata", "v0.30.0-release-transition.json"))
 	fixture.candidate = writeV0111ProcessRuntime(t, fixture, string(fixture.candidate.release), "0.11.2", fixture.candidateTx, fixture.registry)
 	if err := os.Remove(filepath.Join(fixture.runtimeRoot, "current")); err != nil {
 		t.Fatal(err)

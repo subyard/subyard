@@ -14,7 +14,7 @@ import (
 func TestOwnerPublicationBoundaryCommitsBeforeActivationAndResumes(t *testing.T) {
 	transition, _, settingsPath := v2TransitionFixtureWithReleases(t, nil,
 		ReleasePair{From: "release-a", Target: "release-b"}, ReleaseLinks{Active: "release-a"})
-	payload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 	payload = localSSHHistoricalRegistry(t, payload)
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func (owner *powerReaderOwnerRegistration) Commit(ctx context.Context, before Ow
 }
 
 func TestOwnerPublicationOrderPreservesCompletedHistoricalOwnerPrefix(t *testing.T) {
-	payload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 	payload = localSSHHistoricalRegistry(t, payload)
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +185,7 @@ func TestOwnerPublicationRecoveryFromCompletedIndependentDomains(t *testing.T) {
 					links := ReleaseLinks{Active: "release-a"}
 					transition, _, _ := v2TransitionFixtureWithReleases(t, nil,
 						ReleasePair{From: "release-a", Target: "release-b"}, links)
-					payload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+					payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 					payload = localSSHHistoricalRegistry(t, payload)
 					if err != nil {
 						t.Fatal(err)
@@ -299,7 +299,7 @@ func TestOwnerPublicationRecoveryFromCompletedIndependentDomains(t *testing.T) {
 }
 
 func TestOwnerPublicationBoundaryRefusesEpochOneRollbackBeforeMutation(t *testing.T) {
-	payload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 	payload = localSSHHistoricalRegistry(t, payload)
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +323,7 @@ func TestOwnerPublicationOrderRefusesChangedAuthorizedRegistryWithoutMutation(t 
 		}
 		return nil
 	})
-	payload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 	payload = localSSHHistoricalRegistry(t, payload)
 	if err != nil {
 		t.Fatal(err)
@@ -397,7 +397,7 @@ func TestOwnerPublicationOrderRefusesChangedAuthorizedRegistryWithoutMutation(t 
 // refuse before assessment (TestV2RollbackCompatibilityBlocksBeforeAssessmentAuthorizationOrMutation,
 // "v2 target registry rejects current ledger prefix"); a ledger before the boundary still parses.
 func TestNetworkManagerDeviceGuardLedgerIsUnreadableBelowTheBoundary(t *testing.T) {
-	current, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	current, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

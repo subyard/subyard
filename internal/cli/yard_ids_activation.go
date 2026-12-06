@@ -171,13 +171,16 @@ func (owner *yardIDsActivation) observeTargets(ctx context.Context) ([]yardIDTar
 			continue
 		}
 		target, eligible, err := observeYardIDTarget(ctx, incus, loaded)
-		if err != nil {
+		if errors.Is(err, domain.ErrIncusAccessDenied) {
+			refusals = append(refusals, domain.IncusAccessRefusal(name, err))
+		} else if err != nil {
 			refusals = append(refusals, fmt.Errorf("yard %s: %w", name, err))
 		} else if eligible {
 			targets = append(targets, target)
 		}
 	}
-	return targets, domain.CollectRefusals(refusals...)
+	// Target order, like the other registered-yard readers: default first, then by name.
+	return targets, domain.CollectOrderedRefusals(refusals...)
 }
 
 func (owner *yardIDsActivation) Observe(ctx context.Context, _ releasetransition.ReleasePair, _ releasetransition.ReleaseLinks) (releasetransition.V2ActivationObservation, error) {

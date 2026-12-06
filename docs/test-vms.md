@@ -824,7 +824,7 @@ retain host-free contracts.
 | `dependencies` | system-container lease with immutable image baseline and a 20-minute cold Go download deadline | marker-owned cold caches only | manual Periodic check `p0:dependencies` |
 | `real-incus` | VM1 when targeted/smoke and in the full owner chain; KVM, persistent Incus pool and 15-minute mutation deadlines | marked project, container, VM and image aliases | required in smoke and full |
 | `profile-resource` | VM1 and current candidate | marked bound-resource profile | `yard bind` needs idmapped `shift=true` devices, unavailable in system-container leases |
-| `newer-release` | VM1; published v0.31.0 direct pin with the staged candidate's migration registry, Go toolchain and prepared base image | marked fixture project and isolated runtime under `/var/tmp` | required in smoke and full |
+| `newer-release` | VM1; published v0.32.0 direct pin with the staged candidate's migration registry, Go toolchain and prepared base image | marked fixture project and isolated runtime under `/var/tmp` | required in smoke and full |
 | `release` | VM1 fixture with two-VM allocation/preflight; bounded nested install/boot deadlines | fresh candidate yards, current and legacy convergence | targeted diagnostic; covered by the full owner chain |
 | `power-systemd` | VM1 when targeted; VM2 worker in full; real Incus, Ubuntu 24.04/systemd 255; 900-second image-cache fill, 600-second local launch, 300-second restart and bounded TERM-to-KILL Incus commands | test-owned image alias, marker-owned synthetic incompatible-unit parser project plus snapshotted/restored host power runtime | targeted diagnostic; required in full; release acceptance runs it as `vm:p0-power-systemd` |
 | `reboot-verify` | VM1, real Incus and cached image preparation; published-anchor upgrade, refused anchor rollback and a candidate-built compatible rollback/roll-forward fixture; two boot checks with bounded power reconciliation: the desired-running yard is restored after the first and the desired-stopped yard stays stopped after the second | marked upgrade fixture, two guest reboots, snapshotted/restored host power runtime | targeted transport/recovery diagnostic |
@@ -903,9 +903,11 @@ check of its own. Upgrade chains pass through it, and Periodic E2E runs it agent
 That hop lane also seeds explicitly synthetic retained schema-1 Git settings, verifies
 that candidate update preserves them, then migrates them with `config sync` without
 changing the running yard identity, power intent or retained data. A later
-previous release distinct from both remains a direct baseline. When the baseline ships the
-candidate's exact registry bytes, the lane also rolls back to it, checks Ready and unchanged
-migration history, and updates to the candidate again. An owning profile lane can pass a
+previous release distinct from both remains a direct baseline. Unless the candidate declares a
+`registry` rollback boundary through the baseline's version, the lane also rolls back to it,
+checks Ready and unchanged migration history, and updates to the candidate again; inside that
+boundary it checks that the rollback refuses with `rollback-incompatible` and leaves the runtime
+links unchanged. An owning profile lane can pass a
 `config/profiles/PROFILE/tests/e2e/*.sh` scenario as the third argument; the lane sources it on
 the candidate before the rollback, and requires the rollback target.
 Host-free `dev/verify-release-upgrades.py` checks the actual v0.28.0 caller's read-only

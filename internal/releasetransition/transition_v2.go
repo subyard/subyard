@@ -604,7 +604,7 @@ func (transition *V2Transition) preflightConverge(
 		current.RegistryDigest == transition.registryDigest && current.CatalogDigest == transition.catalog.Digest() &&
 		current.SourceIngress == nil && transition.options.SourceIngress == nil &&
 		transition.options.Replacement == nil && transition.options.MigrationOwnerReplacement == nil {
-		state, err := transition.store.ReadMigrationLedger(transition.registry, transition.registryDigest)
+		state, err := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 		if err != nil {
 			return "", nil, err
 		}
@@ -1206,7 +1206,7 @@ func (transition *V2Transition) checkpointConversionPending(ctx context.Context,
 	if !transition.options.MigrationCheckpoint {
 		return false, nil
 	}
-	state, err := transition.store.ReadMigrationLedger(transition.registry, transition.registryDigest)
+	state, err := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 	if err != nil {
 		return false, err
 	}
@@ -1247,7 +1247,7 @@ func (transition *V2Transition) publishCheckpointAfterReady(ctx context.Context,
 	if err := transition.inject("before-checkpoint-publication"); err != nil {
 		return false, err
 	}
-	state, err := transition.store.ReadMigrationLedger(transition.registry, transition.registryDigest)
+	state, err := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 	if err != nil {
 		return false, err
 	}
@@ -1492,13 +1492,26 @@ func (transition *V2Transition) observe(ctx context.Context, goal Goal) (v2Obser
 		return v2Observation{}, err
 	}
 	checkpointAuthority := checkpointSnapshot.Exists
-	if transition.options.MigrationCheckpoint || checkpointAuthority {
-		migrationLedgerSnapshot, err = ParseMigrationLedger(
+	// Absent history with a retired floor is admitted only below, for the
+	// initial self-activation of a fresh installation.
+	ledgerAbsent := !ledgerSnapshot.Exists && !checkpointSnapshot.Exists && len(transition.registry.RetiredPrefixes) != 0
+	// History below the retired floor is a finding of a forward goal, like absence.
+	var historyCause error
+	if ledgerAbsent {
+		historyCause = ErrMigrationLedgerAbsent
+	}
+	forward := transition.options.Direction == DirectionActivateTarget
+	if (transition.options.MigrationCheckpoint || checkpointAuthority) && !ledgerAbsent {
+		parsed, parseErr := ParseMigrationLedger(
 			ledgerSnapshot, checkpointSnapshot, transition.registry, transition.registryDigest,
 		)
-		if err != nil {
-			return v2Observation{}, err
+		if forward && errors.Is(parseErr, ErrMigrationLedgerBelowFloor) {
+			historyCause, parsed, parseErr = parseErr, migrationLedgerSnapshot, nil
 		}
+		if parseErr != nil {
+			return v2Observation{}, parseErr
+		}
+		migrationLedgerSnapshot = parsed
 		ledger = migrationLedgerSnapshot.Ledger
 		if migrationLedgerSnapshot.Checkpointed {
 			payload, _, marshalErr := MarshalLedgerV2(ledger, transition.registry)
@@ -1515,12 +1528,16 @@ func (transition *V2Transition) observe(ctx context.Context, goal Goal) (v2Obser
 	if !checkpointAuthority && !transition.options.MigrationCheckpoint && ledgerSnapshot.Exists && rollbackBlocker == nil {
 		ledger, _, err = ParseLedgerV2(ledgerSnapshot.Payload, transition.registry)
 		if err != nil {
-			if transition.options.Direction != DirectionActivatePrevious ||
+			floorErr := retiredLedgerFloorError(ledgerSnapshot.Payload, transition.registry, err)
+			if forward && errors.Is(floorErr, ErrMigrationLedgerBelowFloor) {
+				historyCause, ledger = floorErr, BaselineLedgerV2(transition.registry)
+			} else if transition.options.Direction != DirectionActivatePrevious ||
 				transition.options.RollbackTarget == nil ||
 				transition.options.RollbackTarget.RegistryDigest == "" {
-				return v2Observation{}, err
+				return v2Observation{}, floorErr
+			} else {
+				rollbackBlocker = rollbackIncompatibleBlocker()
 			}
-			rollbackBlocker = rollbackIncompatibleBlocker()
 		}
 	}
 	journalSnapshot, err := transition.store.ReadCurrentJournal()
@@ -1553,17 +1570,40 @@ func (transition *V2Transition) observe(ctx context.Context, goal Goal) (v2Obser
 	if rollbackBlocker == nil {
 		rollbackBlocker = transition.rollbackCompatibilityBlocker(journal == nil || journal.Goal != goal)
 	}
-	if rollbackBlocker != nil {
-		observation.blockers = []Blocker{*rollbackBlocker}
-		observation.observations = []ResourceObservation{{
-			Resource: "transition.rollback-compatibility", Class: "rollback-compatibility-v1",
-			Fingerprint: ledgerSnapshot.Fingerprint,
-		}}
+	// Rollback compatibility and absent history are independent findings; every
+	// later finding needs the history that one of them refuses.
+	var historyBlocker *Blocker
+	if historyCause != nil && !(ledgerAbsent && transition.initialLedgerAdmitted(observation)) {
+		_, blocker := RetiredHistoryOwner(historyCause, journal, links, transition.options.Releases.Target,
+			transition.options.SourceIngress != nil)
+		historyBlocker = &blocker
+	}
+	if rollbackBlocker != nil || historyBlocker != nil {
+		if rollbackBlocker != nil {
+			observation.blockers = append(observation.blockers, *rollbackBlocker)
+			observation.observations = append(observation.observations, ResourceObservation{
+				Resource: "transition.rollback-compatibility", Class: "rollback-compatibility-v1",
+				Fingerprint: ledgerSnapshot.Fingerprint,
+			})
+		}
+		if historyBlocker != nil {
+			observation.blockers = append(observation.blockers, *historyBlocker)
+			observation.observations = append(observation.observations, ResourceObservation{
+				Resource: historyBlocker.Resource, Class: "migration-history-v1",
+				Fingerprint: ledgerSnapshot.Fingerprint,
+			})
+		}
 		observation.observationScope, err = transition.bindObservationScope(nil)
 		if err != nil {
 			return v2Observation{}, err
 		}
-		observation.assessment, err = assessV2BlockedRollback(transition.policy)
+		if historyBlocker != nil {
+			// Process protocol v1 accepts only the transition's own assessment;
+			// its blocker keeps the refused mutation from being applied.
+			observation.assessment, err = assessV2Action(transition.policy, true, false, nil)
+		} else {
+			observation.assessment, err = assessV2BlockedRollback(transition.policy)
+		}
 		return observation, err
 	}
 	checkpointSourceBlocked := false
@@ -2755,7 +2795,7 @@ func (transition *V2Transition) convergeStep(
 					return Outcome{}, checkpointErr
 				}
 				if transition.options.MigrationCheckpoint || checkpointSnapshot.Exists {
-					actual, readErr := transition.store.ReadMigrationLedger(transition.registry, transition.registryDigest)
+					actual, readErr := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 					if readErr != nil {
 						return Outcome{}, readErr
 					}
@@ -4010,7 +4050,8 @@ func publicActivationDiagnostic(err error, message, retry string) (string, strin
 			}
 		}
 		if len(messages) > 0 {
-			slices.Sort(messages)
+			// Target order: the default yard first, then by text.
+			slices.SortFunc(messages, domain.CompareYardMessages)
 			messages = slices.Compact(messages)
 			slices.Sort(actions)
 			actions = slices.Compact(actions)
@@ -4238,7 +4279,7 @@ func (transition *V2Transition) readLedgerSemanticSnapshot() (ProtectedSnapshot,
 		}
 		return snapshot, ledger, nil
 	}
-	actual, err := transition.store.ReadMigrationLedger(transition.registry, transition.registryDigest)
+	actual, err := transition.store.readAdmittedMigrationLedger(transition.registry, transition.registryDigest)
 	if err != nil {
 		return ProtectedSnapshot{}, LedgerV2{}, err
 	}

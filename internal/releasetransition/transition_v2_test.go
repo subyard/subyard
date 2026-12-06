@@ -2405,6 +2405,19 @@ func TestPublicActivationDiagnosticCollectsIndependentFailures(t *testing.T) {
 	}
 }
 
+func TestPublicActivationDiagnosticKeepsTargetOrder(t *testing.T) {
+	cause := domain.CollectRefusals(
+		fmt.Errorf("first: %w", v2PublicActivationError{"yard alpha: native state cannot be inspected", "retry alpha"}),
+		fmt.Errorf("second: %w", v2PublicActivationError{"installation: ownership cannot be inspected", "retry installation"}),
+		fmt.Errorf("third: %w", v2PublicActivationError{"yard default: native state cannot be inspected", "retry default"}),
+	)
+	message, _ := publicActivationDiagnostic(cause, "fallback", "run yard update --check")
+	want := "yard default: native state cannot be inspected; installation: ownership cannot be inspected; yard alpha: native state cannot be inspected"
+	if message != want {
+		t.Fatalf("diagnostic order %q, want %q", message, want)
+	}
+}
+
 func TestV2TransitionPreservesPublicReconcileDiagnostic(t *testing.T) {
 	for _, test := range []struct {
 		name           string
@@ -3605,7 +3618,7 @@ func v2TestAuthorization(plan PlanToken) Authorization {
 
 func v2RegistryPayload(t *testing.T) []byte {
 	t.Helper()
-	payload, err := os.ReadFile(filepath.Join("..", "..", "config", "release-transition.json"))
+	payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

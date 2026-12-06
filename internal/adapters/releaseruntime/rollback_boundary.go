@@ -42,20 +42,23 @@ func declaredRollbackChanges(active, target *verifiedPublishedCandidate) ([]rele
 	}
 	activeVersion, activeErr := candidateVersion(active)
 	targetVersion, targetErr := candidateVersion(target)
-	if err := domain.CollectRefusals(activeErr, targetErr); err != nil {
+	if targetErr != nil {
 		for _, boundary := range declaration.Boundaries {
 			if boundary.Component != "agents" {
-				return nil, err
+				return nil, domain.CollectRefusals(activeErr, targetErr)
 			}
 		}
 		return declaration.Boundaries, nil // Legacy identities cannot turn notices into refusals.
 	}
-	if !targetVersion.LT(activeVersion) {
+	if activeErr == nil && !targetVersion.LT(activeVersion) {
 		return nil, nil
 	}
 	var applicable []releasetransition.RollbackBoundary
 	for _, boundary := range declaration.Boundaries {
-		if !targetVersion.GT(semver.MustParse(boundary.ThroughVersion)) {
+		// A release declares boundaries only below itself, so a versioned target
+		// at or below one is older than an unversioned active build too. Legacy
+		// identities keep every agent notice, which never refuses.
+		if !targetVersion.GT(semver.MustParse(boundary.ThroughVersion)) || activeErr != nil && boundary.Component == "agents" {
 			applicable = append(applicable, boundary)
 		}
 	}

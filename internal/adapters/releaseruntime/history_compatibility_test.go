@@ -43,7 +43,7 @@ func newHistoryFixture(t *testing.T) historyFixture {
 		}
 	}
 	var err error
-	fixture.registry, err = os.ReadFile(filepath.Join("..", "..", "..", "config", "release-transition.json"))
+	fixture.registry, err = os.ReadFile(filepath.Join("..", "..", "releasetransition", "testdata", "v0.30.0-release-transition.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

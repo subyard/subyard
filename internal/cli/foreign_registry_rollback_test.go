@@ -25,9 +25,8 @@ func TestRollbackEntryAcceptsAForeignSourceRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if shipped, err := os.ReadFile(filepath.Join(cliFixture.Root, "config", "release-transition.json")); err != nil || !bytes.Equal(shipped, v030) {
-		t.Fatal("this engine no longer stands in for the v0.30.0 registry")
-	}
+	// This engine stands in for the v0.30.0 release with that release's registry.
+	writeReleaseTransitionTestFile(t, filepath.Join(cliFixture.Root, "config", "release-transition.json"), v030, 0o600)
 	var successor map[string]any
 	if err := json.Unmarshal(v030, &successor); err != nil {
 		t.Fatal(err)

@@ -219,6 +219,8 @@ func TestIntegrationActivationExplainsOnlyVerifiedNativeMigrations(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			cliFixture := newFixture(t, withCheckoutConfig(), withWorkingDir(""))
 			root, environment := cliFixture.Root, cliFixture.Environment
+			// The native migration steps belong to the frozen v0.30.0 registry.
+			writeReleaseTransitionTestFile(t, filepath.Join(root, "config", "release-transition.json"), mustReadConfigFixture(t, frozenRegistryPath(t)), 0o600)
 			loaded := loadConfigCommandContext(t, root, environment, "default")
 			loaded.Integrations = config.IntegrationSelection{Present: true}
 			incus := &testkit.Incus{Reconcile: ports.ReconcileState{InstanceFound: true, Instance: ports.InstanceInfo{

@@ -32,7 +32,7 @@ func TestFreshRollbackOpaqueWorkRequiresSourceCapability(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(home, "release-transition/v2"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			registryPayload := mustReadFile(t, filepath.Join("..", "..", "..", "config/release-transition.json"))
+			registryPayload := mustReadFile(t, filepath.Join("..", "..", "releasetransition", "testdata", "v0.30.0-release-transition.json"))
 			registry, digest, err := releasetransition.ParseRegistryV2(registryPayload, releasetransition.BuiltinCapabilityCatalog())
 			if err != nil {
 				t.Fatal(err)
@@ -250,7 +250,7 @@ func TestRollbackSourceCapabilityPreservesCompatibleAndPinnedPaths(t *testing.T)
 			candidate := writeRuntimeCandidatePayload(t, root, engine)
 			registryPayload := []byte(sourceAdmissionRegistry)
 			if scenario.name == "aware-opaque-owner" {
-				registryPayload = mustReadFile(t, filepath.Join("..", "..", "..", "config/release-transition.json"))
+				registryPayload = mustReadFile(t, filepath.Join("..", "..", "releasetransition", "testdata", "v0.30.0-release-transition.json"))
 			}
 			bindRollbackFixtureRegistry(t, candidate, registryPayload)
 			request := releasetransition.ProcessRequest{SchemaVersion: 1, Mode: releasetransition.ProcessInspect, RuntimeRoot: root, ConfigHome: root, Target: "release-b", Direction: releasetransition.DirectionActivatePrevious}
