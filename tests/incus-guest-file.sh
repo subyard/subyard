@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=dev/e2e/lib-incus-file.sh
 . "$ROOT/dev/e2e/lib-incus-file.sh"
 
-work="$(mktemp -d /tmp/subyard-incus-guest-file.XXXXXXXX)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/subyard-incus-guest-file.XXXXXXXX")"
 trap 'find "$work" -depth -delete' EXIT
 input="$work/source"
 target="$work/missing/nested/fixture with ' and \$"
