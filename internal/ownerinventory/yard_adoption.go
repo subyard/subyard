@@ -109,7 +109,13 @@ func (store Connections) AdoptYardRenames(connection Connection, snapshot Snapsh
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if aliases != nil {
+	// Registrations are read only when the owner renamed a yard it served,
+	// so an unreadable alias or credential peer fails only that adoption.
+	served := make([]string, 0, len(previous.Inventory.Yards))
+	for _, yard := range previous.Inventory.Yards {
+		served = append(served, yard.Name)
+	}
+	if aliases != nil && len(PlanYardAdoption(served, previous.Inventory, snapshot.Inventory)) > 0 {
 		names, err := aliases.Yards(connection.Destination)
 		if err != nil {
 			return nil, fmt.Errorf("read alias registrations: %w", err)

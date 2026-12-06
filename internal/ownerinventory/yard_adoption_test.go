@@ -159,3 +159,27 @@ func TestYardRenameAdoptionLetsExistingStateWin(t *testing.T) {
 		t.Fatalf("conflict moved routing state: %v", err)
 	}
 }
+
+type brokenAliases struct{}
+
+func (brokenAliases) Yards(string) ([]string, error) { return nil, errors.New("malformed peer") }
+func (brokenAliases) Move(string, string, string) ([]string, error) {
+	return nil, errors.New("malformed peer")
+}
+
+// Registrations are read only for a rename: an unreadable one fails no
+// refresh of an owner that renamed nothing, and fails the adoption of one
+// that did, so the next refresh repeats it.
+func TestYardRenameAdoptionReadsRegistrationsOnlyForARename(t *testing.T) {
+	now := time.Now()
+	store, _ := yardAdoptionFixture(t, now)
+	connection, _ := store.ListReadOnly()
+	unchanged := Snapshot{FetchedAt: now, Inventory: renamedInventory("owner-a", now, domain.OwnerYard{Name: "vpn", ID: yardIDWork})}
+	if conflicts, err := store.AdoptYardRenames(connection[0], unchanged, brokenAliases{}); err != nil || len(conflicts) != 0 {
+		t.Fatalf("refresh without a rename = %v, %v", conflicts, err)
+	}
+	renamed := Snapshot{FetchedAt: now, Inventory: renamedInventory("owner-a", now, domain.OwnerYard{Name: "work", ID: yardIDWork})}
+	if _, err := store.AdoptYardRenames(connection[0], renamed, brokenAliases{}); err == nil {
+		t.Fatal("an unreadable registration did not fail the adoption")
+	}
+}

@@ -731,10 +731,10 @@ retire_isolated_yards() {
     && operator_yard -Y "$ISO_B" teardown --full --yes >"$STATE_ROOT/teardown-$ISO_B.log" 2>&1 || die 'teardown of the isolated yards failed'
 }
 
-# Cleanup after a failure: the isolated yards go through their own teardown, then any marked
-# project left behind is deleted.
+# Cleanup after a failure on the disposable VM: the isolated yards go through their own teardown,
+# any marked project left behind is deleted, and the host network policy and managed ACLs go.
 published_extra_cleanup() {
-  local name native failed=0
+  local name native acl failed=0
   operator_yard -Y "$ISO_B" network isolation off --yes >/dev/null 2>&1 || true
   for name in "$ISO_RENAMED" "$ISO_A" "$ISO_B"; do
     if operator_env test -d "$SETTINGS/yards/$name"; then
@@ -747,6 +747,12 @@ published_extra_cleanup() {
       delete_owned_project
     ) || failed=1
   done
+  incus profile device unset default eth0 security.acls --project "$PROJECT" >/dev/null 2>&1 || true
+  incus project unset default user.subyard.network_policy >/dev/null 2>&1 || true
+  while IFS= read -r acl; do
+    [[ "$acl" = subyard-yard-* ]] || continue
+    incus network acl delete "$acl" --project default >/dev/null 2>&1 || failed=1
+  done < <(incus network acl list --project default --format json 2>/dev/null | jq -r '.[].name' 2>/dev/null || true)
   return "$failed"
 }
 

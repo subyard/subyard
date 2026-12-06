@@ -73,8 +73,9 @@ func (aliases aliasRegistrations) Move(destination, old, renamed string) ([]stri
 			continue
 		}
 		if strings.HasPrefix(record.Path, gitSettings) {
-			notices = append(notices, fmt.Sprintf("alias %s addresses yard %s, which its owner renamed to %s; set OWNER_YARD_NAME=%s in %s in the Git settings source, then run yard config sync",
-				filepath.Base(filepath.Dir(record.Path)), old, renamed, renamed, strings.TrimPrefix(record.Path, configHome+string(filepath.Separator))))
+			alias := filepath.Base(filepath.Dir(record.Path))
+			notices = append(notices, fmt.Sprintf("alias %s addresses yard %s, which its owner renamed to %s; set OWNER_YARD_NAME=%s in yards/%s/config.env in the Git settings source, then run yard config sync",
+				alias, old, renamed, renamed, alias))
 			continue
 		}
 		if err := ownerinventory.MoveAliasYard(configHome, record.Path, old, renamed); err != nil {

@@ -13,8 +13,8 @@
 
 - `yard -Y OLD rename NEW` renames an owner-local yard and keeps its projects, running instance and
   native addresses. Controllers follow the new name, including their credential peers, on their
-  next inventory refresh; an alias from the Git settings source needs the edit the refresh prints.
-  A running isolated yard whose network ACL still carries its name is refused until it restarts.
+  next inventory refresh. A running isolated yard whose network ACL still carries its name is
+  refused until it restarts.
 
 ## 0.36.0
 
