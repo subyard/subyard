@@ -3,6 +3,8 @@ package testvmsruntime
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,7 +15,7 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func TestStreamGuestFilePreservesDestinationOnShortInput(t *testing.T) {
+func TestStreamGuestFilePublishesOnlyCompleteInput(t *testing.T) {
 	root := testkit.TempDir(t)
 	fakeIncus := filepath.Join(root, "incus")
 	testkit.WriteFile(t, fakeIncus, []byte(`#!/bin/bash
@@ -22,11 +24,20 @@ set -eu
 [[ "${11}" = subyard-install-file ]]
 shift 6
 umask 077
+export PATH="${0%/*}:$PATH"
 if [[ "${SHORT_INPUT:-}" = 1 ]]; then
   head -c 1 | "$@"
 else
   exec "$@"
 fi
+`), 0700)
+	testkit.WriteFile(t, filepath.Join(root, "cat"), []byte(`#!/bin/bash
+set -eu
+if [[ -n "${TRANSFER_SIGNAL:-}" ]]; then
+  kill -s "$TRANSFER_SIGNAL" "$PPID"
+  exit 0
+fi
+exec /bin/cat "$@"
 `), 0700)
 	source := filepath.Join(root, "source")
 	payload := bytes.Repeat([]byte{0, '\n', '\r', 0xff}, 1<<20)
@@ -41,17 +52,39 @@ fi
 		t.Fatal(err)
 	}
 	defer old.Close()
-	transfer := func(short string) error {
+	transfer := func(short, signal string) error {
 		return streamGuestFile(context.Background(), ProcessRunner{}, fakeIncus, "project", "guest",
-			[]string{"SHORT_INPUT=" + short}, source, destination, "", "", "no")
+			[]string{"SHORT_INPUT=" + short, "TRANSFER_SIGNAL=" + signal}, source, destination, "", "", "no")
 	}
-	if err := transfer("1"); err == nil || !strings.Contains(err.Error(), "incomplete guest file transfer") {
-		t.Fatalf("short input error = %v", err)
+	err = transfer("1", "")
+	if message := fmt.Sprint(err); !strings.HasPrefix(message, "staging "+destination+" into guest: ") ||
+		!strings.Contains(message, "incomplete guest file transfer") || strings.Contains(message, "\n") {
+		t.Errorf("short input error = %v", err)
+	}
+	for _, interrupted := range []struct {
+		signal string
+		status int
+	}{
+		{"HUP", 129},
+		{"INT", 130},
+		{"TERM", 143},
+	} {
+		t.Run(interrupted.signal, func(t *testing.T) {
+			err := transfer("0", interrupted.signal)
+			var command *CommandError
+			if !errors.As(err, &command) || command.ExitCode != interrupted.status {
+				t.Errorf("want exit %d, got %v", interrupted.status, err)
+			}
+			entries, err := os.ReadDir(filepath.Dir(destination))
+			if err != nil || len(entries) != 1 {
+				t.Errorf("guest staging files remain: %v, %v", entries, err)
+			}
+		})
 	}
 	if body, err := os.ReadFile(destination); err != nil || string(body) != "old engine" {
 		t.Fatalf("short input changed installed bytes: %q, %v", body, err)
 	}
-	if err := transfer("0"); err != nil {
+	if err := transfer("0", ""); err != nil {
 		t.Fatal(err)
 	}
 	if body, err := os.ReadFile(destination); err != nil || !bytes.Equal(body, payload) {

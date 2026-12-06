@@ -2,6 +2,7 @@ package testvmsruntime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -18,8 +19,12 @@ if [ "$5" = yes ]; then
   umask 022
   mkdir -p -- "${destination%/*}"
 fi
+temporary=
+trap 'if [ -n "$temporary" ]; then rm -f -- "$temporary" || :; fi' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 temporary=$(mktemp -- "$destination.new.XXXXXXXX")
-trap 'rm -f -- "$temporary"' EXIT
 cat > "$temporary"
 if [ "$(stat -c %s -- "$temporary")" != "$size" ]; then
   printf 'incomplete guest file transfer: %s\n' "$destination" >&2
@@ -45,6 +50,8 @@ func streamGuestFile(ctx context.Context, runner CommandRunner, incus, project, 
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("source file %q is not a regular file", source)
 	}
+	// The recipe goes into a fresh builder, so an unspecified owner comes
+	// from the source. Profile uploads can retain an existing guest owner.
 	if owner == "" {
 		stat := info.Sys().(*syscall.Stat_t)
 		owner = fmt.Sprintf("%d:%d", stat.Uid, stat.Gid)
@@ -57,5 +64,15 @@ func streamGuestFile(ctx context.Context, runner CommandRunner, incus, project, 
 		"sh", "-eu", "-c", guestFileScript, "subyard-install-file",
 		destination, strconv.FormatInt(info.Size(), 10), owner, mode, createParents,
 	}, environment, input)
-	return err
+	if err != nil {
+		var command *CommandError
+		if errors.As(err, &command) {
+			// Keep the native diagnostic and status without rendering the script.
+			failure := *command
+			failure.Args = nil
+			err = &failure
+		}
+		return fmt.Errorf("staging %s into %s: %w", destination, instance, err)
+	}
+	return nil
 }

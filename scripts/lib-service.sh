@@ -21,8 +21,12 @@ svc_install_file() ( # <source> <guest destination> <mode> [uid:gid]
     mode=$3
     owner=$4
     source_owner=$5
+    temporary=
+    trap '\''if [ -n "$temporary" ]; then rm -f -- "$temporary" || :; fi'\'' EXIT
+    trap '\''exit 129'\'' HUP
+    trap '\''exit 130'\'' INT
+    trap '\''exit 143'\'' TERM
     temporary=$(mktemp -- "$destination.new.XXXXXXXX")
-    trap '\''rm -f -- "$temporary"'\'' EXIT
     cat > "$temporary"
     if [ "$(stat -c %s -- "$temporary")" != "$size" ]; then
       printf "incomplete guest file transfer: %s\n" "$destination" >&2
