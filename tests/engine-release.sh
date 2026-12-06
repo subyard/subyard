@@ -1105,8 +1105,10 @@ fresh_power_ledger='{"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}'
 # A supported pre-retirement first install interrupted after its first ledger
 # step published history below the retired floor. A retry with the retiring
 # installer first lets that release finish its own initial journal.
+# Its version is above every rollback boundary the retiring release declares, so the round trip
+# below may roll back to it.
 pre_retirement_release="$TMP/pre-retirement-release"
-"$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_release" --version 0.34.0-test \
+"$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_release" --version 0.36.0-test \
   --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" \
   --release-transition-registry "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" >/dev/null
 (
@@ -1114,7 +1116,7 @@ pre_retirement_release="$TMP/pre-retirement-release"
   protected="$SUBYARD_CONFIG_HOME/release-transition/v2"
   install -d -m 0700 "$SUBYARD_CONFIG_HOME" "$SUBYARD_CONFIG_HOME/release-transition" "$protected"
   : > "$protected/transactions"
-  if YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.34.0-test \
+  if YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.36.0-test \
     "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/bootstrap-partial-ledger.log" 2>&1; then
     fail 'interrupted pre-retirement first install unexpectedly completed'
   fi
@@ -1125,7 +1127,7 @@ pre_retirement_release="$TMP/pre-retirement-release"
   printf '%s\n' "$partial" > "$protected/ledger.json"
   chmod 0600 "$protected/ledger.json"
   read -r partial_digest _ < <(sha256sum "$protected/ledger.json")
-  [[ "$first_target" == releases/0.34.0-test-* ]] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
+  [[ "$first_target" == releases/0.36.0-test-* ]] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
     && [ ! -e "$protected/history-checkpoint.json" ] \
     && jq -e --arg target "${first_target#releases/}" --arg digest "$partial_digest" '.checkpoint == "authorized" and .goal.target == $target and
       ([.steps[] | select(.id == "canonicalize-test-vms-settings-v2.ledger") | .desiredFingerprint] == [$digest])' \
@@ -1146,13 +1148,13 @@ pre_retirement_release="$TMP/pre-retirement-release"
 # release stopped before activation keeps readable history: the retiring
 # installer replaces that unfinished update without running any older engine.
 pre_retirement_next="$TMP/pre-retirement-next"
-"$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_next" --version 0.34.1-test \
+"$ROOT/dev/package-engine.sh" --output-dir "$pre_retirement_next" --version 0.36.1-test \
   --migration-registry "$ROOT/tests/fixtures/migrations/layout-1.json" \
   --release-transition-registry "$ROOT/internal/releasetransition/testdata/v0.30.0-release-transition.json" >/dev/null
 (
   retry_environment "$TMP/bootstrap-stopped-update-home"
   protected="$SUBYARD_CONFIG_HOME/release-transition/v2"
-  YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.34.0-test \
+  YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.36.0-test \
     "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/bootstrap-stopped-update-base.log" 2>&1 \
     || { cat "$TMP/bootstrap-stopped-update-base.log" >&2; fail 'pre-retirement release did not install'; }
   first_target="$(readlink "$YARD_RUNTIME_ROOT/current")"
@@ -1161,11 +1163,11 @@ pre_retirement_next="$TMP/pre-retirement-next"
   chmod 0500 "$YARD_RUNTIME_ROOT"
   stopped=0
   YARD_RELEASE_BASE_URL="file://$pre_retirement_next" "$YARD_RUNTIME_ROOT/current/bin/yard" update --yes \
-    --runtime-root "$YARD_RUNTIME_ROOT" --version 0.34.1-test > "$TMP/bootstrap-stopped-update.log" 2>&1 || stopped=1
+    --runtime-root "$YARD_RUNTIME_ROOT" --version 0.36.1-test > "$TMP/bootstrap-stopped-update.log" 2>&1 || stopped=1
   chmod "$runtime_mode" "$YARD_RUNTIME_ROOT"
   [ "$stopped" = 1 ] || fail 'interrupted pre-retirement update unexpectedly completed'
   [ "$(readlink "$YARD_RUNTIME_ROOT/current")" = "$first_target" ] && [ ! -e "$YARD_RUNTIME_ROOT/previous" ] \
-    && jq -e '.checkpoint != "complete" and (.goal.target | startswith("0.34.1-test-"))' "$protected/journal.json" >/dev/null \
+    && jq -e '.checkpoint != "complete" and (.goal.target | startswith("0.36.1-test-"))' "$protected/journal.json" >/dev/null \
     || { cat "$TMP/bootstrap-stopped-update.log" >&2; fail 'interrupted pre-retirement update precondition was not established'; }
   YARD_RELEASE_BASE_URL="file://$release" YARD_RELEASE_VERSION=1.1.0-test \
     "$release/subyard-install.sh" --yes > "$TMP/bootstrap-stopped-update-retry.log" 2>&1 \
@@ -1182,7 +1184,7 @@ pre_retirement_next="$TMP/pre-retirement-next"
 (
   retry_environment "$TMP/retired-round-trip-home"
   export YARD_SHELL_RC="$HOME/.bashrc" YARD_LOGIN_RC="$HOME/.profile"
-  YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.34.0-test \
+  YARD_RELEASE_BASE_URL="file://$pre_retirement_release" YARD_RELEASE_VERSION=0.36.0-test \
     "$pre_retirement_release/subyard-install.sh" --yes > "$TMP/retired-round-trip-base.log" 2>&1 \
     || { cat "$TMP/retired-round-trip-base.log" >&2; fail 'full-registry predecessor did not install'; }
   predecessor="$(readlink "$YARD_RUNTIME_ROOT/current")"
