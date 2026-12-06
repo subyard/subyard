@@ -10,17 +10,48 @@ actions="repos/$repo/actions"
 run=$1
 result=0
 
-api() { subyard-github run -- gh api "$@"; }
+api() {
+  local attempt output
+  for attempt in 1 2 3; do
+    if output="$(timeout 60s subyard-github run -- gh api "$@")"; then
+      printf '%s\n' "$output"
+      return 0
+    fi
+    if (( attempt < 3 )); then sleep 30; fi
+  done
+  printf 'await-run: could not read %s after 3 attempts\n' "$1" >&2
+  return 2
+}
 
 watch() {
-  local status
+  local id=$1 status details state conclusion failures=0
   while :; do
-    status=0
     # Renew the GitHub App authorization during runs longer than an installation token's lifetime.
-    timeout 50m subyard-github run -- gh run watch "$1" -i 60 --exit-status -R "$repo" || status=$?
-    (( status == 124 )) && continue
-    if (( result == 0 )); then result=$status; fi
-    return
+    if timeout 50m subyard-github run -- gh run watch "$id" -i 60 --exit-status -R "$repo"; then
+      return 0
+    else
+      status=$?
+    fi
+    details="$(api "$actions/runs/$id")"
+    state="$(jq -er '.status | strings | select(length > 0)' <<<"$details")" || return 2
+    if [[ $state == completed ]]; then
+      conclusion="$(jq -er '.conclusion | strings | select(length > 0)' <<<"$details")" || return 2
+      if [[ $conclusion != success ]]; then
+        printf 'await-run: run %s completed with %s\n' "$id" "$conclusion" >&2
+        result=1
+      fi
+      return 0
+    fi
+    if (( status == 124 )); then
+      failures=0
+    else
+      failures=$((failures + 1))
+      if (( failures >= 3 )); then
+        printf 'await-run: lost watch for run %s after 3 attempts; last status: %s\n' "$id" "$state" >&2
+        return 2
+      fi
+      sleep 30
+    fi
   done
 }
 
