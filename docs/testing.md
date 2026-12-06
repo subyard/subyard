@@ -964,8 +964,10 @@ any requested check is unavailable for its image, or if `checks` is not empty bu
 id; leave it empty for the default checks. A check the planner marks `manual`, such as
 `p0:dependencies`, runs only when named there. The standalone leased-VM checks below are also
 dispatch-only on all three images. They use the normal candidate bundle and do not add release
-acceptance gates. Their controller budgets include lease setup and fixture execution, followed
-by up to 10 minutes for TERM cleanup. Intel retries use the same check ID and image.
+acceptance gates. For `periodic:integration-remote`, the controller rebundles the candidate's
+source so the fixture can build a runtime with a synthetic profile. Controller budgets include
+lease setup and fixture execution, followed by up to 10 minutes for TERM cleanup. Intel retries
+use the same check ID and image.
 
 | Check ID | Controller budget | Fixture |
 | --- | ---: | --- |

@@ -1030,6 +1030,12 @@ assert entries["periodic:entity-naming-acceptance"] == [
     "timeout", "--signal=TERM", "--kill-after=600s", "60m",
     "bash", "dev/e2e/entity-naming-acceptance.sh", "--slot", "1",
 ]
+assert entries["periodic:integration-remote"] == [
+    "timeout", "--signal=TERM", "--kill-after=600s", "60m",
+    "env", "-u", "SUBYARD_E2E_CANDIDATE_BUNDLE", "-u", "SUBYARD_E2E_CANDIDATE_SHA256",
+    "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
+    "--purpose", "integration-remote", "--", "bash", "dev/e2e/integration-remote.sh",
+]
 # Adding periodic-only checks must preserve every existing matrix entry.
 periodic_only_checks, p.PERIODIC_ONLY = p.PERIODIC_ONLY, []
 added_ids = {config_sync["id"], apparmor_id, container_pool["id"], incus_group["id"], *guest_vms, *controllers,
