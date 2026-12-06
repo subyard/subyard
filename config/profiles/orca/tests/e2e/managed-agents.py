@@ -428,6 +428,29 @@ class RoutingRequests:
                                  for entry in self.entries[-40:]]}
 
 
+def wait_for_codex_daemon(home, package, read_terminal, probe, timeout=120):
+    pid_file = home / 'app-server-daemon/daemon.pid'
+    control_socket = home / 'app-server-control/app-server-control.sock'
+    deadline = time.monotonic() + timeout
+    waiting_for = f'the daemon PID record at {pid_file}'
+    while time.monotonic() < deadline:
+        waiting_for = f'a running daemon from {package} in {pid_file}'
+        try:
+            pid = json.loads(pid_file.read_text())['pid']
+        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            pid = None  # The upstream launcher can reserve an empty file before publishing the PID.
+        if type(pid) is int and pid > 0 and resolved_exe(pid) == os.path.realpath(package):
+            waiting_for = f'the control socket at {control_socket}'
+            if control_socket.is_socket():
+                waiting_for = f'an initialize reply on {control_socket}'
+                remaining = deadline - time.monotonic()
+                if remaining > 0 and probe(min(3, remaining)):
+                    return
+        # Drain the startup UI and answer terminal queries while the plain client launches the daemon.
+        read_terminal(min(0.1, max(0, deadline - time.monotonic())))
+    raise TimeoutError(f'Codex daemon startup exceeded {timeout:g}s while waiting for {waiting_for}')
+
+
 def codex_routing(arguments):
     """Assert where a Codex client from a login shell, as over SSH, runs its turns and tools."""
     spec = importlib.util.spec_from_file_location('provider', arguments.provider)
@@ -478,10 +501,17 @@ def codex_routing(arguments):
         result = subprocess.run(['git', '-C', str(path), 'rev-list', '--count', 'HEAD'], capture_output=True, text=True, timeout=20)
         return int(result.stdout) if result.returncode == 0 else 0
 
-    def daemon(action):
+    def daemon(action, timeout=120):
         result = subprocess.run(['/usr/local/bin/codex', 'app-server', 'daemon', action], cwd=Path.home(), capture_output=True,
-                                text=True, timeout=120, stdin=subprocess.DEVNULL, check=False)
+                                text=True, timeout=timeout, stdin=subprocess.DEVNULL, check=False)
         return result.returncode
+
+    def daemon_answers(timeout):
+        # The read-only version command performs the native initialize handshake.
+        try:
+            return daemon('version', timeout=timeout) == 0
+        except subprocess.TimeoutExpired:
+            return False
 
     def report(name, client_arguments, client, error):
         print('codex-routing: %s failed: command: codex %s; %s: %s; provider failure: %s; requests: %s; terminal output tail:\n%s' % (
@@ -494,7 +524,7 @@ def codex_routing(arguments):
         assert command in text, 'the prompt names another command'
         assert commits(path) == before, 'Git ran before approval'
 
-    def turn(name, client_arguments, expected, prompts):
+    def turn(name, client_arguments, expected, prompts, cold=False):
         nonlocal killed_at, exited_at
         killed_at = exited_at = None
         path = workspaces[name]
@@ -502,6 +532,9 @@ def codex_routing(arguments):
         provider.workspace, provider.command = path, 'readlink /proc/$PPID/exe > executor.txt; command -v rg > helper.txt'
         client = Client(client_arguments, path)
         try:
+            if cold:
+                wait_for_codex_daemon(home, package, client.read, daemon_answers)
+                client.submit()
             turn_body(name, client, path, expected, prompts)
         except Exception as error:
             report(name, client_arguments, client, error)
@@ -594,7 +627,8 @@ def codex_routing(arguments):
         managed = ['--no-daemon', *plain]
         if arguments.package == 'absent':
             assert not package.exists(), 'the fresh yard already has a home package'
-            turn('plain', plain, None, True)
+            # Start the unmodified plain route without an initial prompt so the client owns the cold launch.
+            turn('plain', plain[:-1], None, True, cold=True)
             binary = os.path.realpath(package)
             assert binary.startswith(str(home / 'packages/app-server-daemon/releases') + '/'), 'the home copy moved: ' + binary
             assert daemon_executable() == binary, 'a plain client started another daemon binary'
