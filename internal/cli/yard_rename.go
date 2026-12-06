@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
 	"github.com/Subyard/Subyard/internal/adapters/networkruntime"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/config"
@@ -23,14 +24,13 @@ import (
 	"github.com/Subyard/Subyard/internal/yardrename"
 )
 
-type yardMarkerRenamer interface {
-	RenameYardMarkers(ctx context.Context, project, instance, old, renamed string) error
-}
-
-// yardMarkerInspector checks, before the commit point, every condition the
-// marker relabel enforces after it, so a committed rename converges.
-type yardMarkerInspector interface {
+// yardMarkers is the Incus capability a rename of an owner-local yard
+// requires. InspectYardMarkers checks, before the commit point, every
+// condition RenameYardMarkers enforces after it, so a committed rename
+// converges.
+type yardMarkers interface {
 	InspectYardMarkers(ctx context.Context, project, instance, old, renamed string) (bool, error)
+	RenameYardMarkers(ctx context.Context, project, instance, old, renamed string) error
 }
 
 type yardRenameInvocation struct {
@@ -125,35 +125,102 @@ func (cli *CLI) yardRenameEngine(data, operatorHome, old string) yardrename.Engi
 			}
 			return nil
 		},
-		MoveCredentials: func(ctx context.Context, old, renamed, id string) error {
-			// After the commit point only the renamed yard is registered.
-			loaded, err := cli.loadRenamedYard(operatorHome, renamed)
-			if err != nil {
-				return err
+		Stores:    cli.yardRenameStores(data, operatorHome),
+		Interrupt: cli.options.yardRenameInterrupt,
+	}
+	// Without the capability the engine refuses a plan that relabels markers.
+	if markers, ok := incusPort.(yardMarkers); ok {
+		engine.Markers = markers.RenameYardMarkers
+	}
+	return engine
+}
+
+// yardRenameStores are the stores that name yards. A rename keys each by the
+// yard's stable ID before its commit point, while only the old name is
+// registered.
+func (cli *CLI) yardRenameStores(data, operatorHome string) []yardrename.IDKeyedStore {
+	return []yardrename.IDKeyedStore{cli.yardRenameNetworkStore(operatorHome), yardrename.EndpointStore(data), cli.yardRenameCredentialStore(operatorHome)}
+}
+
+// yardRenameNetworkStore is the host network policy and the yard's network
+// ACL label of an owner-local yard.
+func (cli *CLI) yardRenameNetworkStore(operatorHome string) yardrename.IDKeyedStore {
+	service := func(yard yardrename.YardRef) (*yardnetwork.Service, config.Loaded, error) {
+		loaded, err := cli.loadRenamedYard(operatorHome, yard.Name)
+		if err != nil || loaded.Context.AccessKind != domain.AccessLocal || yard.Name == "default" {
+			return nil, loaded, err
+		}
+		service := cli.yardRenameNetwork(loaded.Context)
+		if service == nil {
+			return nil, loaded, errors.New("the host network policy is unavailable")
+		}
+		return service, loaded, nil
+	}
+	return yardrename.IDKeyedStore{
+		Name: "network policy",
+		Readiness: func(ctx context.Context, yard yardrename.YardRef) (yardrename.StoreReadiness, error) {
+			service, loaded, err := service(yard)
+			if err != nil || service == nil {
+				return yardrename.StoreReadiness{}, err
 			}
-			runtime, err := cli.credentialRuntime(loaded)
-			if err != nil {
-				return err
-			}
-			_, err = runtime.RenameYardAssignments(ctx, old, id)
-			return err
+			network, err := service.RenameReadiness(ctx, networkYard(loaded.Context))
+			return yardrename.StoreReadiness{Keyed: network.Keyed, Refusals: network.Refusals,
+				Consequence: fmt.Sprintf("key the network links, isolation binding and network ACL label of %s by its stable ID; the enforced rules stay", yard.Name)}, err
 		},
-		Network: func(ctx context.Context, old string) error {
-			loaded, err := cli.loadRenamedYard(operatorHome, old)
-			if err != nil {
+		KeyByID: func(ctx context.Context, yard yardrename.YardRef) error {
+			service, loaded, err := service(yard)
+			if err != nil || service == nil {
 				return err
-			}
-			service := cli.yardRenameNetwork(loaded.Context)
-			if service == nil {
-				return errors.New("the host network policy is unavailable")
 			}
 			return service.KeyYardByID(ctx, networkYard(loaded.Context))
 		},
 	}
-	if renamer, ok := incusPort.(yardMarkerRenamer); ok {
-		engine.Markers = renamer.RenameYardMarkers
+}
+
+// yardRenameCredentialStore is this host's exclusive credential assignments.
+func (cli *CLI) yardRenameCredentialStore(operatorHome string) yardrename.IDKeyedStore {
+	runtime := func(yard yardrename.YardRef) (*credentialruntime.Runtime, error) {
+		loaded, err := cli.loadRenamedYard(operatorHome, yard.Name)
+		if err != nil {
+			return nil, err
+		}
+		return cli.credentialRuntime(loaded)
 	}
-	return engine
+	return yardrename.IDKeyedStore{
+		Name: "exclusive credentials",
+		Readiness: func(ctx context.Context, yard yardrename.YardRef) (yardrename.StoreReadiness, error) {
+			runtime, err := runtime(yard)
+			if err != nil {
+				return yardrename.StoreReadiness{}, err
+			}
+			assigned, err := runtime.AssignedToYard(ctx, yard.Name)
+			if err != nil {
+				return yardrename.StoreReadiness{}, err
+			}
+			var readiness yardrename.StoreReadiness
+			var keyed []string
+			for _, assignment := range assigned {
+				if assignment.Refusal != "" {
+					readiness.Refusals = append(readiness.Refusals, fmt.Errorf("exclusive credential %s %s", assignment.CredentialID, assignment.Refusal))
+				} else {
+					keyed = append(keyed, assignment.CredentialID)
+				}
+			}
+			if len(keyed) != 0 {
+				readiness.Keyed = true
+				readiness.Consequence = fmt.Sprintf("assign exclusive credentials %s to yard %s by its stable ID with their next assignment epoch; peers follow on their next sync",
+					strings.Join(keyed, ", "), yard.Name)
+			}
+			return readiness, nil
+		},
+		KeyByID: func(ctx context.Context, yard yardrename.YardRef) error {
+			runtime, err := runtime(yard)
+			if err != nil {
+				return err
+			}
+			return runtime.KeyYardByID(ctx, yard.Name, yard.ID)
+		},
+	}
 }
 
 // yardRenameNetwork is the host network policy of the yard a rename keys by
@@ -165,15 +232,6 @@ func (cli *CLI) yardRenameNetwork(yard domain.Context) *yardnetwork.Service {
 	}
 	if service.Lock == nil {
 		service.Lock = networkruntime.HostLock{}
-	}
-	if _, keyed := service.Host.(yardnetwork.IDKeyedHost); !keyed {
-		incusPort, _ := cli.statusPorts()
-		inventory, ok := incusPort.(ports.InstanceInventory)
-		if !ok {
-			return nil
-		}
-		ids := func() (map[string]string, error) { return config.LocalYardIDs(yard.Paths.ConfigHome) }
-		service.Host = yardnetwork.IDKeyedHost{Host: service.Host, IDs: ids, Writable: yardnetwork.LocalWritableIDs(ids, inventory)}
 	}
 	return service
 }
@@ -208,35 +266,20 @@ func (cli *CLI) yardRenameFacts(ctx context.Context, home, data, operatorHome, y
 	}
 	facts := yardrename.Facts{ConfigHome: home, DataHome: data, OperatorHome: operatorHome, Old: yard, New: target,
 		Environment: loaded.Environment, Project: loaded.Context.IncusProject, Instance: loaded.Context.YardInstanceName}
-	cli.observeYardRenameOwners(ctx, loaded, home, data, target, &facts)
+	cli.observeYardRenameOwners(ctx, loaded, home, data, operatorHome, target, &facts)
 	if loaded.Context.AccessKind == domain.AccessLocal && yard != "default" {
 		incusPort, _ := cli.statusPorts()
-		if inspector, ok := incusPort.(yardMarkerInspector); ok {
+		if markers, ok := incusPort.(yardMarkers); !ok {
+			facts.Refusals = append(facts.Refusals, errors.New("yard rename requires the Incus yard marker runtime"))
+		} else {
 			// The project markers move even when the instance is absent.
-			found, err := inspector.InspectYardMarkers(ctx, facts.Project, facts.Instance, yard, target)
+			found, err := markers.InspectYardMarkers(ctx, facts.Project, facts.Instance, yard, target)
 			facts.InstanceFound = found
 			if err != nil {
 				facts.Refusals = append(facts.Refusals, err)
 			}
-			facts.Refusals = append(facts.Refusals, cli.yardRenamePersistRefusals(ctx, loaded, incusPort)...)
-			if service := cli.yardRenameNetwork(loaded.Context); service != nil {
-				network, err := service.RenameReadiness(ctx, networkYard(loaded.Context))
-				facts.Network = network.Keyed
-				facts.Refusals = append(facts.Refusals, network.Refusals...)
-				if err != nil {
-					facts.Refusals = append(facts.Refusals, err)
-				}
-			}
-			return facts, loaded, nil
 		}
-		instance, err := incusPort.Instance(ctx, facts.Project, facts.Instance)
-		switch {
-		case errors.Is(err, ports.ErrInstanceNotFound):
-		case err != nil:
-			facts.Refusals = append(facts.Refusals, fmt.Errorf("read instance %s/%s: %w", facts.Project, facts.Instance, err))
-		default:
-			facts.InstanceFound, facts.InstanceMarker = true, instance.Config["user.subyard.name"]
-		}
+		facts.Refusals = append(facts.Refusals, cli.yardRenamePersistRefusals(ctx, loaded, incusPort)...)
 	}
 	return facts, loaded, nil
 }
@@ -259,7 +302,7 @@ func (cli *CLI) yardRenamePersistRefusals(ctx context.Context, loaded config.Loa
 	}
 	reader, ok := cli.initPlatform(loaded, nil).(pendingPersistReader)
 	if !ok {
-		return nil
+		return []error{errors.New("yard rename requires the persist transfer runtime of a running yard")}
 	}
 	pending, err := reader.PendingPersistTransfers(ctx)
 	if err != nil {
@@ -402,7 +445,7 @@ func (cli *CLI) lockYardRename(ctx context.Context, loaded config.Loaded) (func(
 // observeYardRenameOwners records the facts only the command can observe:
 // profile services and credentials that follow the rename, and refusals. Each
 // check is independent; a failed read is its own refusal.
-func (cli *CLI) observeYardRenameOwners(ctx context.Context, loaded config.Loaded, home, data, target string, facts *yardrename.Facts) {
+func (cli *CLI) observeYardRenameOwners(ctx context.Context, loaded config.Loaded, home, data, operatorHome, target string, facts *yardrename.Facts) {
 	var refusals []error
 	defer func() { facts.Refusals = append(facts.Refusals, refusals...) }()
 	yard := loaded.Context.YardName
@@ -443,19 +486,11 @@ func (cli *CLI) observeYardRenameOwners(ctx context.Context, loaded config.Loade
 			}
 		}
 	}
-	if runtime, err := cli.credentialRuntime(loaded); err != nil {
-		refusals = append(refusals, err)
-	} else if assigned, err := runtime.AssignedToYard(ctx, yard); err != nil {
-		refusals = append(refusals, err)
-	} else {
-		for _, assignment := range assigned {
-			if assignment.Refusal != "" {
-				refusals = append(refusals, fmt.Errorf("exclusive credential %s %s", assignment.CredentialID, assignment.Refusal))
-			} else {
-				facts.Credentials = append(facts.Credentials, assignment.CredentialID)
-			}
-		}
-	}
+	// Prepare refuses an identity record it cannot read.
+	id, _, _ := config.ReadYardIdentity(home, yard)
+	keyed, storeRefusals := yardrename.ObserveStores(ctx, cli.yardRenameStores(data, operatorHome), yardrename.YardRef{Name: yard, ID: id})
+	facts.Keyed = keyed
+	refusals = append(refusals, storeRefusals...)
 	store, err := releasetransition.NewPOSIXV2Store(home)
 	if err == nil {
 		snapshot, readErr := store.ReadCurrentJournal()

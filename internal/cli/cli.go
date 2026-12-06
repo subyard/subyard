@@ -99,6 +99,8 @@ type Options struct {
 	Audit                ports.AuditSink
 	ClientProjects       func(context.Context, string, clientprojects.Export, string) (clientprojects.Plan, error)
 	ClientYardProbe      func(context.Context, domain.Context, domain.OwnerYard) error
+	// yardRenameInterrupt cuts a yard rename at a named step in tests.
+	yardRenameInterrupt func(string) error
 }
 
 type CLI struct {

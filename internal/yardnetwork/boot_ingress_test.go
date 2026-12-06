@@ -122,7 +122,7 @@ func TestBootUsesOnlyAppliedSelectedIngressApproval(t *testing.T) {
 		approved[0].Device != contract.Device || !maps.Equal(approved[0].Proxy(host.Stored.Policy.Bindings[0]), device) {
 		t.Fatalf("isolation apply did not persist selected exact route: %+v", approved)
 	}
-	boot := memoryService(host)
+	boot := bootService(host)
 	boot.UseApprovedIngress = true
 	boot.ContractSource = nil
 	called := false
@@ -226,7 +226,7 @@ func TestBootPreservesOnlyAppliedOwnedPreviewIngress(t *testing.T) {
 	if !found {
 		t.Fatal("preview ingress is blocked")
 	}
-	boot := memoryService(host)
+	boot := bootService(host)
 	boot.UseApprovedIngress = true
 	called := false
 	start := func() error { called = true; return nil }

@@ -150,3 +150,43 @@ func TestMoveTargetsReportTheirStableYardID(t *testing.T) {
 		}
 	}
 }
+
+// A yard rename keys this host's exclusive assignments of the yard by name by
+// its stable ID before its commit point; a repeated call publishes nothing.
+func TestKeyYardByIDAssignsTheYardsCredentialsByItsStableID(t *testing.T) {
+	const yardID = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+	ctx := context.Background()
+	runtime, self := pqLedgerFixture(t)
+	actor := self.identity.ActorID
+	runtime.config.Context = "work"
+	publish := func(label, assignment string) domain.CredentialMetadata {
+		t.Helper()
+		head, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: label, Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
+			RecipientActors: []string{actor}, Exclusive: true, Syncable: true, AuthorityHost: actor,
+			AssignedYard: assignment, AssignmentEpoch: 3}, []byte("TOKEN="+label+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return head
+	}
+	named, other := publish("named", actor+"/work"), publish("other", actor+"/other")
+	want := map[string]string{named.CredentialID: actor + "/" + yardID + "@4", other.CredentialID: actor + "/other@3"}
+	for range 2 {
+		if err := runtime.KeyYardByID(ctx, "work", yardID); err != nil {
+			t.Fatal(err)
+		}
+		all, err := runtime.allRecords(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, expected := range want {
+			heads := credential.Heads(all[sharedLedger], id)
+			if len(heads) != 1 || heads[0].AssignedYard+"@"+strconv.FormatInt(heads[0].AssignmentEpoch, 10) != expected {
+				t.Fatalf("%s heads = %+v, want %s", id, heads, expected)
+			}
+		}
+	}
+	if err := runtime.KeyYardByID(ctx, "work", "a/b"); err == nil {
+		t.Fatal("an invalid yard ID was accepted")
+	}
+}

@@ -119,7 +119,12 @@ func TestBootReadsAnIDKeyedPolicyThroughInstanceMarkers(t *testing.T) {
 	start := func() error { return nil }
 	unwrapped := memoryService(host)
 	unwrapped.UseApprovedIngress = true
-	if err := unwrapped.WithStart(ctx, target, start); err == nil {
+	if err := unwrapped.WithStart(ctx, target, start); err == nil || !strings.Contains(err.Error(), "requires the stable-ID network policy host") {
+		t.Fatalf("boot started a yard without the stable-ID host: %v", err)
+	}
+	unknown := bootService(host)
+	unknown.UseApprovedIngress = true
+	if err := unknown.WithStart(ctx, target, start); err == nil {
 		t.Fatal("boot started a yard against a policy it could not read by name")
 	}
 	boot := memoryService(host)

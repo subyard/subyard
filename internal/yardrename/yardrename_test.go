@@ -63,7 +63,8 @@ func (f *fixture) facts(renamed string) Facts {
 			"HOST_BASE": "/srv/custom", "RESTRICTED_DISK_PATHS": "/srv/subyard-vpn", "SSH_HOST": "yard-vpn",
 		},
 		Project: "subyard-vpn", Instance: "yard-vpn", InstanceFound: true, InstanceMarker: f.markers["subyard-vpn/yard-vpn"],
-		Profiles: []string{"github"}, Credentials: []string{"cred-1"}, Network: true}
+		Profiles: []string{"github"}, Keyed: []KeyedStore{{Store: "network policy", Consequence: "key the network policy"},
+			{Store: "exclusive credentials", Consequence: "assign cred-1 by ID"}}}
 }
 
 func (f *fixture) engine() Engine {
@@ -76,16 +77,6 @@ func (f *fixture) engine() Engine {
 				f.markers[key] = renamed
 			default:
 				return errors.New("foreign marker")
-			}
-			return nil
-		},
-		Network: func(_ context.Context, old string) error {
-			switch f.network {
-			case fixtureYardID:
-			case old:
-				f.network = fixtureYardID
-			default:
-				return errors.New("foreign network policy entry")
 			}
 			return nil
 		},
@@ -104,22 +95,54 @@ func (f *fixture) engine() Engine {
 			}
 			return nil
 		},
-		// Credentials move after the commit point: only the renamed yard is registered.
-		MoveCredentials: func(_ context.Context, old, renamed, yardID string) error {
-			if _, err := os.Stat(filepath.Join(f.home, "yards", renamed)); err != nil {
+		Stores: []IDKeyedStore{f.networkStore(), f.credentialStore()},
+	}
+}
+
+// Stores are keyed before the commit point, while only the old yard is
+// registered, so a rollback keeps them valid.
+func (f *fixture) beforeCommit(yard YardRef) error {
+	if _, err := os.Stat(filepath.Join(f.home, "yards", yard.Name)); err != nil {
+		return fmt.Errorf("store keyed after the commit point: %w", err)
+	}
+	if yard.ID != fixtureYardID {
+		return fmt.Errorf("store keyed by %q", yard.ID)
+	}
+	return nil
+}
+
+func (f *fixture) networkStore() IDKeyedStore {
+	return IDKeyedStore{Name: "network policy",
+		Readiness: func(context.Context, YardRef) (StoreReadiness, error) { return StoreReadiness{}, nil },
+		KeyByID: func(_ context.Context, yard YardRef) error {
+			if err := f.beforeCommit(yard); err != nil {
 				return err
 			}
-			if _, err := os.Stat(filepath.Join(f.home, "yards", old)); err == nil {
-				return errors.New("credentials moved before the commit point")
+			switch f.network {
+			case fixtureYardID:
+			case yard.Name:
+				f.network = fixtureYardID
+			default:
+				return errors.New("foreign network policy entry")
 			}
-			for id, yard := range f.credentials {
-				if yard == old {
-					f.credentials[id] = yardID
+			return nil
+		}}
+}
+
+func (f *fixture) credentialStore() IDKeyedStore {
+	return IDKeyedStore{Name: "exclusive credentials",
+		Readiness: func(context.Context, YardRef) (StoreReadiness, error) { return StoreReadiness{}, nil },
+		KeyByID: func(_ context.Context, yard YardRef) error {
+			if err := f.beforeCommit(yard); err != nil {
+				return err
+			}
+			for id, assigned := range f.credentials {
+				if assigned == yard.Name {
+					f.credentials[id] = yard.ID
 				}
 			}
 			return nil
-		},
-	}
+		}}
 }
 
 func TestRenamePinsNativeAddressesAndMovesTheYard(t *testing.T) {
@@ -295,7 +318,7 @@ func TestRenameAdoptsARenameAlreadyDoneInTheGitSource(t *testing.T) {
 			}
 			engine := f.engine()
 			if test.interrupt != 0 {
-				engine.failIO, _ = failAt(test.interrupt)
+				engine.Interrupt, _ = failAt(test.interrupt)
 				if err := engine.Apply(context.Background(), plan); err == nil {
 					t.Fatal("the interrupted rename finished")
 				}
@@ -363,7 +386,7 @@ func TestRenameRequiresEveryHookBeforeTheJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = Engine{LockAgent: func(context.Context) error { return nil }}.Apply(context.Background(), plan)
-	for _, want := range []string{"Incus marker writer", "network policy runtime", "profile service runtime", "credential runtime"} {
+	for _, want := range []string{"Incus marker writer", "network policy runtime", "profile service runtime", "exclusive credentials runtime"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("missing hooks error %v does not name %q", err, want)
 		}

@@ -1004,20 +1004,7 @@ func (runtime *Runtime) keyAssignmentsByID(ctx context.Context, heads []domain.C
 		if err != nil || scope != sharedLedger || !sameCredentialMetadata(head, expected) {
 			return fmt.Errorf("%w: exclusive assignment of %q changed while awaiting confirmation", domain.ErrPlanStale, expected.CredentialID)
 		}
-		moved, err := credential.MoveAssignment(head, head.AuthorityHost, runtime.ownKey(), head.AssignmentEpoch)
-		if err != nil {
-			return err
-		}
-		payload, err := runtime.decrypt(ctx, sharedLedger, head)
-		if err != nil {
-			return fmt.Errorf("credential %q payload cannot be decrypted", head.CredentialID)
-		}
-		spec := specFromMetadata(head)
-		spec.State, spec.Parents = "active", []string{head.RevisionID}
-		spec.AssignedYard, spec.AssignmentEpoch = moved.AssignedYard, moved.AssignmentEpoch
-		_, err = runtime.publish(ctx, sharedLedger, spec, payload)
-		clear(payload)
-		if err != nil {
+		if err := runtime.reassign(ctx, sharedLedger, head, runtime.ownKey()); err != nil {
 			return err
 		}
 		if err := runtime.materializeCredential(ctx, sharedLedger, head.CredentialID, true); err != nil {
@@ -1026,6 +1013,25 @@ func (runtime *Runtime) keyAssignmentsByID(ctx context.Context, heads []domain.C
 		fmt.Fprintf(runtime.config.Stderr, "  [ ok ] exclusive credential %q is assigned to this yard by its stable ID\n", head.CredentialID)
 	}
 	return nil
+}
+
+// reassign publishes the next revision of head, assigned to assignment with
+// the next epoch. The caller holds the lock.
+func (runtime *Runtime) reassign(ctx context.Context, scope ledgerScope, head domain.CredentialMetadata, assignment string) error {
+	moved, err := credential.MoveAssignment(head, head.AuthorityHost, assignment, head.AssignmentEpoch)
+	if err != nil {
+		return err
+	}
+	payload, err := runtime.decrypt(ctx, scope, head)
+	if err != nil {
+		return fmt.Errorf("credential %q payload cannot be decrypted", head.CredentialID)
+	}
+	defer clear(payload)
+	spec := specFromMetadata(head)
+	spec.State, spec.Parents = "active", []string{head.RevisionID}
+	spec.AssignedYard, spec.AssignmentEpoch = moved.AssignedYard, moved.AssignmentEpoch
+	_, err = runtime.publish(ctx, scope, spec, payload)
+	return err
 }
 
 func (runtime *Runtime) prepareAutoSync(arguments []string) (Prepared, error) {

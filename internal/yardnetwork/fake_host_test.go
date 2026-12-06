@@ -20,6 +20,12 @@ func newMemoryHost() *memoryHost {
 
 func memoryService(h Host) Service { return yardnetworktest.Service(h) }
 
+// bootService starts yards over h through the stable-ID host, which knows
+// no yard IDs and relabels no ACL.
+func bootService(h Host) Service {
+	return memoryService(IDKeyedHost{Host: h, IDs: func() (map[string]string, error) { return map[string]string{}, nil }})
+}
+
 func cloneValue[T any](v T) T { return yardnetworktest.Clone(v) }
 
 type memoryLock = yardnetworktest.Lock

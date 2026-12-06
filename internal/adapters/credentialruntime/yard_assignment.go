@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -53,7 +54,7 @@ func (runtime *Runtime) AssignedToYard(ctx context.Context, yard string) ([]Yard
 			case heads[0].AuthorityHost != identity.ActorID:
 				entry.Refusal = "is governed by another authority host; move it there first"
 			default:
-				// The rename publishes the next revision after its commit
+				// The rename publishes the next revision before its commit
 				// point; everything that could refuse it is checked now.
 				entry.Refusal = runtime.moveRefusal(ctx, scope, heads[0], identity.ActorID)
 			}
@@ -72,68 +73,46 @@ func (runtime *Runtime) AssignedToYard(ctx context.Context, yard string) ([]Yard
 	return assigned, nil
 }
 
-// RenameYardAssignments moves every exclusive credential assigned to yard old
-// on this host to yard renamed, each with the next assignment epoch. The yard
-// instance and its consumers stay, so no consumer stops. A credential already
-// assigned to renamed is kept, so a resumed rename converges. Peers learn the
-// new revision on their next sync.
-func (runtime *Runtime) RenameYardAssignments(ctx context.Context, old, renamed string) ([]string, error) {
-	if !domain.SafeName(old) || !domain.SafeName(renamed) || old == renamed {
-		return nil, errors.New("invalid credential yard rename")
+// KeyYardByID assigns every exclusive credential this host assigned to yard
+// by name to the yard's stable ID, each with the next assignment epoch. The
+// yard keeps each credential under its old name and after a rename, so a
+// rename runs it before its commit point and no consumer stops. A credential
+// already assigned by ID is kept, so a repeated call converges. Peers learn
+// the new revision on their next sync.
+func (runtime *Runtime) KeyYardByID(ctx context.Context, yard, id string) error {
+	if !domain.SafeName(yard) || id == "" || strings.ContainsAny(id, "/\x00") {
+		return errors.New("invalid credential yard key")
 	}
 	if !runtime.Initialized() {
-		return nil, nil
+		return nil
 	}
 	identity, err := runtime.Identity()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	from, to := identity.ActorID+"/"+old, identity.ActorID+"/"+renamed
-	var moved []string
-	err = runtime.withLock(ctx, func() error {
+	named, keyed := identity.ActorID+"/"+yard, identity.ActorID+"/"+id
+	return runtime.withLock(ctx, func() error {
 		scopes, err := runtime.allRecords(ctx)
 		if err != nil {
 			return err
 		}
 		for _, scope := range []ledgerScope{sharedLedger, localLedger} {
 			records := scopes[scope]
-			seen := map[string]bool{}
-			for _, record := range records {
-				if seen[record.CredentialID] {
-					continue
-				}
-				seen[record.CredentialID] = true
-				heads := credential.Heads(records, record.CredentialID)
-				if !slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool { return head.Exclusive && head.AssignedYard == from }) {
+			for _, credentialID := range credentialIDs(records) {
+				heads := credential.Heads(records, credentialID)
+				if !slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool { return head.Exclusive && head.AssignedYard == named }) {
 					continue
 				}
 				if len(heads) != 1 || heads[0].AuthorityHost != identity.ActorID {
-					return fmt.Errorf("exclusive credential %q cannot follow the yard rename", record.CredentialID)
+					return fmt.Errorf("exclusive credential %q cannot be keyed by the yard's stable ID", credentialID)
 				}
-				head := heads[0]
-				next, err := credential.MoveAssignment(head, identity.ActorID, to, head.AssignmentEpoch)
-				if err != nil {
+				if err := runtime.reassign(ctx, scope, heads[0], keyed); err != nil {
 					return err
 				}
-				payload, err := runtime.decrypt(ctx, scope, head)
-				if err != nil {
-					return fmt.Errorf("credential %q payload cannot be decrypted", record.CredentialID)
-				}
-				spec := specFromMetadata(head)
-				spec.State, spec.Parents = "active", []string{head.RevisionID}
-				spec.AssignedYard, spec.AssignmentEpoch = to, next.AssignmentEpoch
-				_, err = runtime.publish(ctx, scope, spec, payload)
-				clear(payload)
-				if err != nil {
-					return err
-				}
-				moved = append(moved, record.CredentialID)
 			}
 		}
 		return nil
 	})
-	slices.Sort(moved)
-	return moved, err
 }
 
 // moveRefusal is why the assignment revision of a yard rename could not be

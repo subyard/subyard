@@ -53,7 +53,7 @@ func TestRenameConvergesAcrossInterruptionsAndAnOutOfBandEdit(t *testing.T) {
 	}
 	engine := f.engine()
 	count, seen := failAt(-1)
-	engine.failIO = count
+	engine.Interrupt = count
 	if err := engine.Apply(context.Background(), plan); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestRenameConvergesAcrossInterruptionsAndAnOutOfBandEdit(t *testing.T) {
 				t.Fatal(err)
 			}
 			engine := f.engine()
-			engine.failIO, _ = failAt(step)
+			engine.Interrupt, _ = failAt(step)
 			if err := engine.Apply(context.Background(), plan); err == nil {
 				t.Fatal("the interruption did not stop the rename")
 			}
@@ -119,7 +119,7 @@ func TestRenameWarnsForAProfileAndStopsBeforeCommitForThePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine = g.engine()
-	engine.Network = func(context.Context, string) error { return errors.New("policy write conflict") }
+	engine.Stores[0].KeyByID = func(context.Context, YardRef) error { return errors.New("policy write conflict") }
 	if err := engine.Apply(context.Background(), plan); err == nil {
 		t.Fatal("a network failure before the commit point finished the rename")
 	}

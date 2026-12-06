@@ -129,7 +129,7 @@ func TestApplyStopsDetachesVerifiesAndRestarts(t *testing.T) {
 func TestPartialApplyPreventsStartAndReconcileRecovers(t *testing.T) {
 	h := newMemoryHost()
 	h.FailACL = true
-	s := memoryService(h)
+	s := bootService(h)
 	on := true
 	plan, err := s.Prepare(context.Background(), fixtureYards(h), Change{Isolation: &on})
 	if err != nil {
@@ -359,7 +359,7 @@ func TestDisableReleasesBindingsAndReenableCapturesCurrentSettings(t *testing.T)
 func TestWithStartHoldsLockForEmptyPolicy(t *testing.T) {
 	h := newMemoryHost()
 	lock := &memoryLock{}
-	s := Service{Host: h, Lock: lock}
+	s := Service{Host: IDKeyedHost{Host: h}, Lock: lock}
 	called := false
 	err := s.WithStart(context.Background(), h.Snapshot.Yards[0].Yard, func() error {
 		called = true

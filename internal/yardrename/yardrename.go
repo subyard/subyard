@@ -66,10 +66,8 @@ type Facts struct {
 	InstanceMarker    string
 	// Profiles have owner services with per-yard state under the old name.
 	Profiles []string
-	// Credentials are exclusive credentials assigned to the old yard.
-	Credentials []string
-	// Network reports that the host network policy names the old yard.
-	Network  bool
+	// Keyed are the stores that still name the old yard; see ObserveStores.
+	Keyed    []KeyedStore
 	Refusals []error
 }
 
@@ -98,11 +96,9 @@ type Plan struct {
 	IdentityAfter      []byte   `json:"identityAfter"`
 	Removals           []string `json:"removals,omitempty"`
 	Profiles           []string `json:"profiles,omitempty"`
-	Credentials        []string `json:"credentials,omitempty"`
-	// Network keys the yard's links and binding in the host network policy,
-	// and the owner label of its network ACL, by the yard's stable ID before
-	// the commit point.
-	Network bool `json:"network,omitempty"`
+	// Keyed are the stores keyed by the yard's stable ID before the commit
+	// point, in order.
+	Keyed []KeyedStore `json:"keyed,omitempty"`
 	// SourceRenamed reports that the synced Git source already holds the
 	// yard's settings under the new name; the rename adopts them.
 	SourceRenamed bool `json:"sourceRenamed,omitempty"`
@@ -133,8 +129,8 @@ func (plan Plan) Consequences() []string {
 	if plan.Markers {
 		result = append(result, fmt.Sprintf("relabel the Incus ownership markers of %s/%s", plan.Project, plan.Instance))
 	}
-	if plan.Network {
-		result = append(result, fmt.Sprintf("key the network links, isolation binding and network ACL label of %s by its stable ID; the enforced rules stay", plan.Old))
+	for _, keyed := range plan.Keyed {
+		result = append(result, keyed.Consequence)
 	}
 	if plan.SSHSnippet {
 		result = append(result, fmt.Sprintf("move the SSH client snippet ~/.ssh/%s and its Include to ~/.ssh/%s; the SSH host alias stays",
@@ -147,10 +143,6 @@ func (plan Plan) Consequences() []string {
 	if len(plan.Profiles) != 0 {
 		result = append(result, fmt.Sprintf("stop and remove the owner services of profiles %s under %s and apply them again under %s; they are unavailable for a few seconds",
 			strings.Join(plan.Profiles, ", "), plan.Old, plan.New))
-	}
-	if len(plan.Credentials) != 0 {
-		result = append(result, fmt.Sprintf("assign exclusive credentials %s to yard %s with their next assignment epoch; peers follow on their next sync",
-			strings.Join(plan.Credentials, ", "), plan.New))
 	}
 	return result
 }
@@ -346,38 +338,36 @@ func Prepare(facts Facts) (Plan, error) {
 			plan.Removals = append(plan.Removals, path)
 		}
 	}
-	plan.Profiles, plan.Credentials = slices.Clone(facts.Profiles), slices.Clone(facts.Credentials)
-	plan.Network = facts.Network
+	plan.Profiles, plan.Keyed = slices.Clone(facts.Profiles), slices.Clone(facts.Keyed)
 	plan.SourceRenamed = synced(facts.New)
 	slices.Sort(plan.Profiles)
-	slices.Sort(plan.Credentials)
 	return plan, nil
 }
 
 // Engine applies and recovers renames. Markers relabels the Incus ownership
 // markers; LockAgent revokes the yard's SSH-agent grant before the commit.
 // RemoveProfiles and ApplyProfiles run the profiles' owner service contract
-// (--remove, --yes) for one yard name; MoveCredentials reassigns exclusive
-// credentials of yard old to its stable ID after the commit point, when the
-// yard is registered as renamed; Network moves the yard in the host network policy. Each is
-// idempotent, so recovery can repeat it. Warn prints what a rename finished
+// (--remove, --yes) for one yard name; Stores are the stores that name yards,
+// keyed by the yard's stable ID before the commit point. Each is idempotent,
+// so recovery can repeat it. Warn prints what a rename finished
 // without, with the command that repairs it.
 type Engine struct {
-	Warn            func(string)
-	Markers         func(ctx context.Context, project, instance, old, renamed string) error
-	Network         func(ctx context.Context, old string) error
-	LockAgent       func(ctx context.Context) error
-	RemoveProfiles  func(ctx context.Context, yard string, profiles []string) error
-	ApplyProfiles   func(ctx context.Context, yard string, profiles []string) error
-	MoveCredentials func(ctx context.Context, old, renamed, id string) error
-	failIO          func(string) error
+	Warn           func(string)
+	Markers        func(ctx context.Context, project, instance, old, renamed string) error
+	LockAgent      func(ctx context.Context) error
+	RemoveProfiles func(ctx context.Context, yard string, profiles []string) error
+	ApplyProfiles  func(ctx context.Context, yard string, profiles []string) error
+	Stores         []IDKeyedStore
+	// Interrupt, when set, cuts the rename at a named step; tests sweep
+	// every step through it.
+	Interrupt func(string) error
 }
 
 func (engine Engine) hit(point string) error {
-	if engine.failIO == nil {
+	if engine.Interrupt == nil {
 		return nil
 	}
-	return engine.failIO(point)
+	return engine.Interrupt(point)
 }
 
 // ErrPending reports an unfinished rename journal.
@@ -417,11 +407,10 @@ func (engine Engine) requires(plan Plan) error {
 	if len(plan.Profiles) != 0 && (engine.RemoveProfiles == nil || engine.ApplyProfiles == nil) {
 		missing = append(missing, errors.New("yard rename requires the profile service runtime"))
 	}
-	if plan.Network && engine.Network == nil {
-		missing = append(missing, errors.New("yard rename requires the network policy runtime"))
-	}
-	if len(plan.Credentials) != 0 && engine.MoveCredentials == nil {
-		missing = append(missing, errors.New("yard rename requires the credential runtime"))
+	for _, keyed := range plan.Keyed {
+		if _, ok := engine.store(keyed.Store); !ok {
+			missing = append(missing, fmt.Errorf("yard rename requires the %s runtime", keyed.Store))
+		}
 	}
 	return domain.CollectRefusals(missing...)
 }
@@ -491,21 +480,8 @@ func (engine Engine) commit(plan Plan) error {
 }
 
 func (engine Engine) prepareCommit(ctx context.Context, plan Plan) error {
-	// Key the stores that still name the yard by its ID; a store keyed by ID
-	// stays the yard's across the commit, and stays valid after a rollback.
-	if plan.Network {
-		if err := engine.hit("network"); err != nil {
-			return err
-		}
-		if err := engine.Network(ctx, plan.Old); err != nil {
-			return fmt.Errorf("key the network policy and ACL of yard %s by its stable ID: %w", plan.Old, err)
-		}
-	}
-	if err := engine.hit("endpoints"); err != nil {
+	if err := engine.keyStores(ctx, plan); err != nil {
 		return err
-	}
-	if _, err := resourceendpoint.KeyYardByID(ctx, filepath.Join(plan.DataHome, "resource-endpoints"), plan.Old, plan.ID); err != nil {
-		return fmt.Errorf("key the saved resource endpoints of yard %s by its stable ID: %w", plan.Old, err)
 	}
 	if err := engine.hit("agent-lock"); err != nil {
 		return err
@@ -564,14 +540,6 @@ func (engine Engine) forward(ctx context.Context, plan Plan) error {
 	if plan.SSHInclude {
 		if err := engine.removeSSHInclude(plan.OperatorHome, plan.Old, "ssh-include"); err != nil {
 			return fmt.Errorf("remove the old SSH Include: %w", err)
-		}
-	}
-	if len(plan.Credentials) != 0 {
-		if err := engine.hit("credentials"); err != nil {
-			return err
-		}
-		if err := engine.MoveCredentials(ctx, plan.Old, plan.New, plan.ID); err != nil {
-			return fmt.Errorf("assign exclusive credentials to yard %s by its stable ID: %w", plan.New, err)
 		}
 	}
 	if len(plan.Profiles) != 0 {
@@ -725,10 +693,8 @@ func validatePlan(plan Plan) error {
 			return errors.New("invalid yard rename profile")
 		}
 	}
-	for _, id := range plan.Credentials {
-		if id == "" || strings.ContainsAny(id, "/\x00") {
-			return errors.New("invalid yard rename credential")
-		}
+	if err := validKeyed(plan.Keyed); err != nil {
+		return err
 	}
 	for _, path := range plan.Removals {
 		if !filepath.IsAbs(path) || !(strings.HasPrefix(path, plan.ConfigHome+"/") || strings.HasPrefix(path, plan.DataHome+"/")) {

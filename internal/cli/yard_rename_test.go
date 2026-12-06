@@ -17,18 +17,26 @@ import (
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/uninstall"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
+	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
 	"github.com/Subyard/Subyard/internal/yardrename"
 )
 
-// renameIncus records the marker relabel on top of the shared Incus fake.
+// renameIncus records the marker relabel on top of the shared Incus fake;
+// its host network has no policy and no ACL.
 type renameIncus struct {
 	*testkit.Incus
+	renameNetwork
 	relabeled []string
 	// projects names the yard each project's markers belong to.
 	projects map[string]string
 	// persistPending marks every persist mapping as an interrupted transfer.
 	persistPending bool
 }
+
+// renameNetwork promotes the host network methods one level below the
+// shared Incus fake, whose fields of the same name win.
+type renameNetwork struct{ *yardnetworktest.Host }
 
 // Exec answers the persist program's read-only observation in the guest.
 func (incus *renameIncus) Exec(ctx context.Context, project, name string, request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
@@ -84,7 +92,7 @@ func yardRenameFixture(t *testing.T) (*cliFixture, *renameIncus, string) {
 	fixture := newFixture(t, withCheckoutConfig(), withYards("vpn"))
 	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "vpn", "config.env"), "SSH_PORT=2224\n")
 	id := writeTestYardID(t, fixture.ConfigHome, "vpn")
-	incus := &renameIncus{Incus: &testkit.Incus{Instances: map[string]ports.InstanceInfo{"subyard-vpn/yard-vpn": {
+	incus := &renameIncus{renameNetwork: renameNetwork{yardnetworktest.NewHost(yardnetwork.Snapshot{})}, Incus: &testkit.Incus{Instances: map[string]ports.InstanceInfo{"subyard-vpn/yard-vpn": {
 		Name: "yard-vpn", Project: "subyard-vpn", Status: "Running", Config: map[string]string{"user.subyard.managed": "true", "user.subyard.name": "vpn", domain.YardIDKey: id},
 	}}}}
 	return fixture, incus, id

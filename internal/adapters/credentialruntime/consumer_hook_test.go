@@ -94,7 +94,7 @@ func TestConsumerStopHandlerIgnoresAmbientShellStartupCode(t *testing.T) {
 	}
 }
 
-// A yard rename publishes the next assignment revision after its commit
+// A yard rename publishes the next assignment revision before its commit
 // point, so a payload that cannot be decrypted refuses before it.
 func TestAssignedToYardPreflightsTheRenameRevision(t *testing.T) {
 	runtime := credentialFixture(t)

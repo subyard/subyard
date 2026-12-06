@@ -2,6 +2,7 @@ package yardnetwork_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -122,8 +123,9 @@ func TestStartLabelsAStoppedYardsACLWithItsID(t *testing.T) {
 	// refuses until the next relabel restores the reference.
 	host.Snapshot.Yards[0].InstanceInfo.Status = "Stopped"
 	delete(host.Snapshot.Yards[0].ProfileDevices["eth0"], "security.acls")
-	if err := plain.WithStart(ctx, stopped.Yard, func() error { return nil }); err == nil {
-		t.Fatal("a yard with a detached ACL reference started")
+	unlabelled := memoryService(IDKeyedHost{Host: host, IDs: keyed.IDs})
+	if err := unlabelled.WithStart(ctx, stopped.Yard, func() error { return nil }); !errors.Is(err, ErrNotConverged) {
+		t.Fatalf("a yard with a detached ACL reference started: %v", err)
 	}
 	if err := service.WithStart(ctx, stopped.Yard, func() error { return nil }); err != nil ||
 		host.Snapshot.Yards[0].ProfileDevices["eth0"]["security.acls"] != stopped.ACL.Name {
