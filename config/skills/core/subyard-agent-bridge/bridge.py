@@ -277,6 +277,16 @@ def record_event(root, kind, **fields):
         stream.write(json.dumps({'type': kind, 'timestamp': timestamp, **fields}) + '\n')
 
 
+def cancel_approval(root, path):
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+    else:
+        record_event(root, 'approval_decision', id=path.stem, decision='canceled')
+    path.with_suffix('.reply').unlink(missing_ok=True)
+
+
 def turn_dir(root, state):
     generation = state['generation']
     if not re.fullmatch(r'[0-9a-f]{32}', generation):
@@ -513,8 +523,8 @@ class Codex:
         elif method == 'thread/tokenUsage/updated':
             self.w.tokens = event['params']['tokenUsage']
         elif 'id' in event and method:
-            # Unknown approval/user-input protocols must never be silently approved.
-            raise BridgeError('unsupported Codex server request')
+            self.w.record('unsupported_request', request=event)
+            raise BridgeError('unsupported Codex server request: ' + self.w.redact(method))
 
 
 class Claude:
@@ -614,8 +624,7 @@ class Worker:
         save_state(self.root, self.state)
 
     def record(self, kind, **fields):
-        fields = {key: self.redact(value) if isinstance(value, str) else value for key, value in fields.items()}
-        record_event(self.root, kind, **fields)
+        record_event(self.root, kind, **self.redact(fields))
 
     def message(self, text):
         self.answers.append(text)
@@ -654,9 +663,11 @@ class Worker:
         # A reply must follow publication of this request, never preauthorize a future one.
         if os.path.lexists(path.with_suffix('.reply')):
             raise BridgeError('unsolicited approval reply')
-        details = self.redact({'vendor': self.config['vendor'], 'tool': tool, 'method': method,
-                               'command': command, 'cwd': cwd or self.config['cwd'], 'reason': reason,
-                               'request': request, 'item': item, 'can_approve': can_approve})
+        details = {'vendor': self.config['vendor'], 'tool': tool, 'method': method,
+                   'command': command, 'reason': reason, 'request': request, 'item': item, 'can_approve': can_approve}
+        if cwd or self.config['vendor'] == 'codex':
+            details['cwd'] = cwd or self.config['cwd']
+        details = self.redact(details)
         write(path, json.dumps(details) + '\n')
         self.pending[name] = reply
         record_event(self.root, 'approval', id=name, **details)
@@ -766,8 +777,7 @@ class Worker:
 
     def finish(self):
         for name in self.pending:
-            for suffix in ('.json', '.reply'):
-                (self.approvals / (name + suffix)).unlink(missing_ok=True)
+            cancel_approval(self.root, self.approvals / (name + '.json'))
         self.state.update(status=self.outcome or 'failed', pending_approvals=[])
         publish_result(self.root, self.state, self.model, self.tokens,
                        round(time.time() - self.state['started_at'], 3), self.answers)
@@ -826,6 +836,38 @@ def approval_view(root, state):
     state['approval_requests'] = requests
 
 
+def approval_summary(approval):
+    def shorten(value):
+        value = str(value)
+        return value if len(value) <= 160 else value[:157] + '...'
+
+    native = approval.get('request') or {}
+    params = native.get('params') or {}
+    item = approval.get('item') or {}
+    inputs = (native.get('request') or {}).get('input') or {}
+    permissions = params.get('permissions') or params.get('additionalPermissions') or {}
+    filesystem = permissions.get('fileSystem') or {}
+    summary = {'method': shorten(approval.get('method') or native.get('method') or approval.get('tool') or 'approval')}
+    if command := approval.get('command'):
+        summary['command'] = shorten(shlex.join(map(str, command)) if isinstance(command, list) else command)
+    paths = [*(params.get('fileChanges') or {}), *(change.get('path') for change in item.get('changes', [])),
+             *(filesystem.get('read') or []), *(filesystem.get('write') or []), params.get('grantRoot'),
+             inputs.get('file_path') or inputs.get('path')]
+    for entry in filesystem.get('entries') or []:
+        path = entry['path']
+        paths.append(path.get('path') or path.get('pattern'))
+    paths = list(dict.fromkeys(path for path in paths if isinstance(path, str) and path))
+    if paths:
+        summary['paths'] = [shorten(path) for path in paths[:3]]
+        if len(paths) > 3:
+            summary['paths'].append(f'+{len(paths) - 3} more')
+    if network := params.get('networkApprovalContext'):
+        summary['network'] = shorten(f'{network["protocol"]} {network["host"]}')
+    if reason := approval.get('reason'):
+        summary['reason'] = shorten(reason)
+    return summary
+
+
 def scope_command(*args, timeout=10):
     return subprocess.run(['systemctl', '--user', *args], stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, timeout=timeout)
@@ -879,8 +921,10 @@ def recover(root, state, deadline, stopped=False):
             print('Timed out waiting for the bridge inbox lock.', file=sys.stderr)
             return False
         if stopped or scope_stopped(root, state, terminate=True):
-            for path in (turn_dir(root, state) / 'approvals').iterdir():
-                if path.suffix in ('.json', '.reply'):
+            for path in sorted((turn_dir(root, state) / 'approvals').iterdir()):
+                if path.suffix == '.json':
+                    cancel_approval(root, path)
+                elif path.suffix == '.reply':
                     path.unlink(missing_ok=True)
             state['cleanup'] = 'verified'
             save_state(root, state)
@@ -1223,6 +1267,12 @@ def main():
     if args.command == 'wait':
         deadline = time.monotonic() + args.timeout
         state, code = wait(root, deadline)
+        if code == 2:
+            for request in state['approval_requests']:
+                summary = approval_summary(request)
+                method = json.dumps(summary.pop('method'))[1:-1]
+                details = ' '.join(json.dumps(value) for value in summary.values())
+                print(f'PENDING APPROVAL {request["id"]}: {method} {details}'.rstrip(), file=sys.stderr)
         print(json.dumps(worker_view(root, state, deadline)))
         return code
     if args.command == 'status':
@@ -1238,8 +1288,13 @@ def main():
         lines = deque(maxlen=args.n)
         with private_open(root / 'events.jsonl', os.O_RDONLY, 'r', require_private=False) as stream:
             for line in stream:
-                if line.endswith('\n') and json.loads(line)['type'] in (
-                        'message', 'tool', 'approval', 'approval_decision', 'error'):
+                if not line.endswith('\n'):
+                    continue
+                event = json.loads(line)
+                if event['type'] == 'approval':
+                    fields = {key: event[key] for key in ('type', 'timestamp', 'id') if key in event}
+                    lines.append(json.dumps({**fields, **approval_summary(event)}))
+                elif event['type'] in ('message', 'tool', 'approval_decision', 'error'):
                     lines.append(line.rstrip('\n'))
         print('\n'.join(lines), end='\n' if lines else '')
         return 0

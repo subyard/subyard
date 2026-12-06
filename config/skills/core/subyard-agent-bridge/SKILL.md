@@ -31,6 +31,7 @@ Use `--vendor claude` for Claude. `send` also reads stdin when `--message` is
 omitted. The detached bridge owns the worker's stdio; commands return promptly.
 `wait` blocks until terminal state, a pending approval or its timeout. Exit codes:
 done `0`, failed `1`, pending approval `2`, interrupted `130`, timeout `124`.
+Always check `wait`'s exit code and, on `2`, show the blocked request to the operator without interrupting or stopping the worker (see [Operator approvals](#operator-approvals)).
 Use one background/event wait call for long waits; no coordinator polling loop is
 needed. `--timeout` also bounds lock waits for commands. `stop` waits for
 interruption and is idempotent. If waiting for the turn or worker lock times out,
@@ -119,14 +120,13 @@ with its existing model. The bridge records the model Codex reports.
    details in `request.params` and the associated `item`. If an interactive
    question tool is unavailable, ask in chat. Wait for an explicit decision.
 3. Run `approve NNNNNN --dir /tmp/WORKER` or `deny NNNNNN --dir /tmp/WORKER`.
-   Each ID can be answered only once. `interrupt` remains available while the
-   request is pending. A request with `can_approve: false` can only be denied.
+   Each ID can be answered only once. A request with `can_approve: false` can only be denied.
    Then run `wait` again.
 
 Integrations can read `turns/GENERATION/approvals/NNNNNN.json` using the ID in
 `state.pending_approvals`. It contains the vendor, method, tool, command, working
-directory, reason, native request, and available Codex item. The working directory
-defaults to the configured `--cwd` when absent from the native request and item.
+directory, reason, native request, and available Codex item. For Codex, the working
+directory defaults to the configured `--cwd` when absent from the native request and item.
 The bridge applies best-effort credential redaction to the displayed and stored
 request. Keep approval details private. Publish a sibling `.reply` containing exactly
 `allow` or `deny` by atomic rename.
