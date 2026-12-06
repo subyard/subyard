@@ -300,7 +300,10 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 				// just staged, account for its remaining promise alongside the lease.
 				if build := registry.Build; !retryScheduled && build != nil && (build.Memory != 0 || build.Disk != 0) {
 					if err := rt.reserveEnvironment(ctx, store, grant, build); err != nil {
-						return errors.Join(err, writeJSONAtomic(rt.imageRegistryPath(), registry))
+						// Physical build work already happened. Keep the builder
+						// failure for quarantine and report capacity as diagnostic text.
+						return errors.Join(refreshErr, fmt.Errorf("reserve working environment after failed build: %v", err),
+							writeJSONAtomic(rt.imageRegistryPath(), registry))
 					}
 				}
 				registry.LastError = upstreamRefreshDeferredPrefix + reason
@@ -310,8 +313,6 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 				registry.Bases = append(registry.Bases, built)
 				base = &registry.Bases[len(registry.Bases)-1]
 			}
-		} else if retryScheduled {
-			registry.LastError = upstreamRefreshDeferredPrefix + "build_failed"
 		}
 		if retryScheduled {
 			if err := rt.reserveEnvironment(ctx, store, grant, registry.Build); err != nil {

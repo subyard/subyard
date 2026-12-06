@@ -257,15 +257,16 @@ func brokerRead(t *testing.T, path string) []byte {
 	return payload
 }
 
-func TestBrokerAcquireAfterPreCreationBuildFailure(t *testing.T) {
-	for _, mode := range []string{"cached", "missing", "expired", "different-recipe"} {
+func TestBrokerAcquireAfterBuilderInitFailure(t *testing.T) {
+	for _, mode := range []string{"cached", "missing", "expired", "different-recipe", "builder-present", "post-build-memory"} {
 		t.Run(mode, func(t *testing.T) {
-			f := newBrokerPoolFixture(t, 2)
+			f := newBrokerPoolFixture(t, 3)
 			rt := f.rt
 			brokerMust(t, os.MkdirAll(rt.Config.StateDir, 0700))
 			rt.Config.RecipeRoot = testkit.TempDir(t)
 			testkit.WriteFile(t, filepath.Join(rt.Config.RecipeRoot, "manifest.sha256"), []byte("fixture recipe"), 0600)
-			rt.memoryProbe = func() (MemoryCapacity, error) { return MemoryCapacity{Available: 64 << 30}, nil }
+			memoryAvailable := uint64(64 << 30)
+			rt.memoryProbe = func() (MemoryCapacity, error) { return MemoryCapacity{Available: memoryAvailable}, nil }
 			rt.brokerMemoryProbe = syntheticBrokerMemory
 			recipe, err := rt.recipeDigest(EnvironmentPair)
 			brokerMust(t, err)
@@ -285,10 +286,15 @@ func TestBrokerAcquireAfterPreCreationBuildFailure(t *testing.T) {
 			brokerMust(t, writeJSONAtomic(rt.imageRegistryPath(), ImageRegistry{SchemaVersion: 1, Owner: owner, Bases: []BaseImage{base}}))
 			cached := incusImage{Fingerprint: base.Fingerprint, Type: upstream.Type, Architecture: base.Architecture,
 				Properties: map[string]string{"user.subyard.base_owner": owner, "user.subyard.base_key": base.Key, "user.subyard.base_recipe": base.Recipe}}
+			builderPresent := mode == "builder-present" || mode == "post-build-memory"
+			// A working pair needs 3 GiB plus the 4 GiB reserve. A pending
+			// builder adds 1.5 GiB, so 8 GiB only fits the working pair.
+			const roomForPairOnly = 8 << 30
 			builds := 0
 			f.incus.handler = func(name string, args, env []string, input io.Reader) ([]byte, []byte, error) {
 				if name == "incus" {
-					switch strings.Join(args, " ") {
+					command := strings.Join(args, " ")
+					switch command {
 					case "image list images: debian/13/cloud type=virtual-machine --format json":
 						return []byte(fakeJSON([]incusImage{upstream})), nil, nil
 					case "image list local: " + base.Fingerprint + " --project default --format json":
@@ -300,12 +306,27 @@ func TestBrokerAcquireAfterPreCreationBuildFailure(t *testing.T) {
 						return []byte(fakeJSON(cached)), nil, nil
 					case "info e2e-base-1 --project " + rt.Config.Project + "-builder":
 						return nil, nil, errors.New("instance absent before init")
+					case "list --all-projects --format json":
+						return []byte("[]"), nil, nil
+					}
+					if strings.HasPrefix(command, "image list local: user.subyard.build_key=") {
+						return []byte("[]"), nil, nil
+					}
+					if args[0] == "exec" && args[1] == "e2e-base-1" {
+						return []byte(builderGuestLogFixture), nil, nil
 					}
 					if args[0] == "init" && args[2] == "e2e-base-1" {
 						if args[1] != "images:"+upstream.Fingerprint {
 							t.Fatalf("builder init used %q, want current upstream fingerprint", args[1])
 						}
 						builds++
+						if builderPresent {
+							_, _, err := f.incus.run(name, args, env, input)
+							brokerMust(t, err)
+						}
+						if mode == "post-build-memory" {
+							memoryAvailable = roomForPairOnly
+						}
 						return nil, nil, &CommandError{Name: "incus", ExitCode: 1, Message: "image not found"}
 					}
 				}
@@ -328,11 +349,13 @@ func TestBrokerAcquireAfterPreCreationBuildFailure(t *testing.T) {
 				}
 				return provision(ctx, grant, key)
 			}
+			servesCached := mode == "cached" || mode == "builder-present"
 			wantStatus, wantCode := "ok", ""
-			if mode != "cached" {
+			if !servesCached {
 				wantStatus, wantCode = "error", "quarantined"
 			}
 			var retryAfter time.Time
+			var builderIncident string
 			for index := 1; index <= 2; index++ {
 				response := f.requestAcquire(index, "refresh-failure", fixturePublicKey(t))
 				if response.Status != wantStatus || response.Code != wantCode || builds != 1 {
@@ -344,26 +367,69 @@ func TestBrokerAcquireAfterPreCreationBuildFailure(t *testing.T) {
 					t.Fatalf("slot %d changed the build backoff: %v attempt=%d", index, registry.RetryAfter, registry.RetryAttempt)
 				}
 				retryAfter = registry.RetryAfter
-				if mode == "cached" {
+				if registry.Build == nil || registry.Build.IncidentID == "" || (index == 2 && registry.Build.IncidentID != builderIncident) {
+					t.Fatalf("slot %d lost the pending builder receipt during backoff: %+v", index, registry.Build)
+				}
+				builderIncident = registry.Build.IncidentID
+				if servesCached {
 					status := rt.ResourceStatus(f.ctx, LeasePool{})
 					if response.Grant == nil || response.Grant.BaseFingerprint != base.Fingerprint ||
 						status.BaseRefreshDeferred != "build_failed" || status.LastBuildError != "" {
 						t.Fatalf("cache or neutral deferral missing: %+v %+v", response.Grant, status)
 					}
 				}
+				if mode == "post-build-memory" {
+					slot := f.slot(1)
+					if slot.State != SlotQuarantined || slot.IncidentID == "" || slot.BaseFingerprint != "" {
+						t.Fatalf("post-build failure: state=%s incident=%q pin=%q", slot.State, slot.IncidentID, slot.BaseFingerprint)
+					}
+					break
+				}
 			}
 			batch, err := rt.Events.Export()
 			brokerMust(t, err)
 			index := slices.IndexFunc(batch.Incidents, func(incident IncidentArtifact) bool {
-				return incident.Diagnostics["builder_inventory"] == "verified_absent"
+				return incident.IncidentID == builderIncident
 			})
-			if index < 0 {
-				t.Fatal("verified absence was not saved as a builder incident")
+			if index < 0 || (batch.Incidents[index].Diagnostics["builder_inventory"] == "verified_absent") == builderPresent {
+				t.Fatal("builder inventory was not saved with the correct presence")
 			}
 			if slices.ContainsFunc(batch.Events, func(event BrokerEvent) bool { return event.Kind == "slot.quarantine_incomplete" }) {
 				t.Fatal("verified absence prevented quarantine handling")
 			}
-			if mode != "cached" {
+			switch mode {
+			case "cached":
+				f.now = retryAfter.Add(time.Second)
+				f.acquire(3, "retry-upstream")
+				registry, err := rt.imageRegistry()
+				brokerMust(t, err)
+				if builds != 2 || registry.RetryAttempt != 2 || !registry.RetryAfter.After(f.now) ||
+					registry.Build == nil || registry.Build.IncidentID == builderIncident {
+					t.Fatalf("expired backoff did not trigger a fresh attempt: builds=%d registry=%+v", builds, registry)
+				}
+			case "builder-present":
+				memoryAvailable = roomForPairOnly
+				response := f.requestAcquire(3, "pending-builder-capacity", fixturePublicKey(t))
+				if response.Code != "capacity" || response.Reason != "memory" || builds != 1 || f.slot(3).State != SlotAvailable {
+					t.Fatalf("pending builder memory: code=%q reason=%q state=%s builds=%d",
+						response.Code, response.Reason, f.slot(3).State, builds)
+				}
+			case "post-build-memory":
+				if slices.ContainsFunc(batch.Events, func(event BrokerEvent) bool { return event.Kind == "lease.admission_rejected" }) {
+					t.Fatal("post-build capacity failure was treated as a preflight refusal")
+				}
+				if !slices.ContainsFunc(batch.Events, func(event BrokerEvent) bool {
+					return event.Kind == "slot.quarantined" && event.SlotID == "slot-001" &&
+						strings.Contains(event.Error, "insufficient confirmed memory reserve")
+				}) {
+					t.Fatal("quarantine event lost the post-build capacity reason")
+				}
+				if !slices.ContainsFunc(batch.Incidents, func(incident IncidentArtifact) bool {
+					return incident.IncidentID == f.slot(1).IncidentID && incident.Diagnostics["builder_incident"] == builderIncident
+				}) {
+					t.Fatal("slot quarantine lost the builder incident")
+				}
+			default:
 				slot := f.slot(1)
 				if slot.IncidentID == "" || slot.NextRecoveryAt.IsZero() {
 					t.Fatalf("refused slot has no recovery receipt: %+v", slot)

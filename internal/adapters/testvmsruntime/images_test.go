@@ -633,11 +633,18 @@ func TestWarmAcquireDefersUpstreamRefresh(t *testing.T) {
 		"invalid-cache", "invalid-newest", "cache-unavailable")
 }
 
+func TestWarmAcquirePreservesRefreshDiagnosticsDuringBackoff(t *testing.T) {
+	testWarmAcquireImage(t, "ubuntu-26.04", EnvironmentContainer,
+		"retry-current", "retry-offline", "retry-cleanup-failed")
+}
+
 func testWarmAcquireImage(t *testing.T, image, environment string, modes ...string) {
 	t.Helper()
 	for _, mode := range modes {
 		t.Run(mode, func(t *testing.T) {
-			changed := mode != "warm" && mode != "offline"
+			retry := strings.HasPrefix(mode, "retry-")
+			offline := mode == "offline" || mode == "retry-offline"
+			changed := mode != "warm" && !offline && !retry
 			limitedDisk := changed && mode != "changed" && mode != "memory"
 			deferred := mode == "disk" || mode == "memory" || mode == "invalid-newest" || mode == "changed"
 			cfg := fixtureConfig(t)
@@ -682,6 +689,22 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 			}
 			runtime.Config = cfg // Acquire must select the requested OS itself.
 			registry := ImageRegistry{SchemaVersion: 1, Owner: strings.Repeat("e", 32), Bases: []BaseImage{base}}
+			wantBuildError := ""
+			if retry {
+				// Debian VM refresh state is shared with this current Ubuntu container base.
+				registry.RetryAfter = now.Add(time.Minute)
+				registry.RetryAttempt = 1
+				registry.LastError = "base_build_failed"
+				wantBuildError = registry.LastError
+				if mode == "retry-cleanup-failed" {
+					registry.Build = &BaseBuild{Key: strings.Repeat("2", 64), Environment: EnvironmentPair,
+						Project: cfg.Project + "-builder", Memory: 1 << 30}
+					registry.LastError = "base_cleanup_failed"
+					wantBuildError = registry.LastError
+				} else if offline {
+					wantBuildError = "upstream_lookup_failed"
+				}
+			}
 			newest := base
 			newest.Key, newest.Fingerprint = strings.Repeat("f", 64), strings.Repeat("1", 64)
 			newest.CreatedAt = now.Add(-time.Minute)
@@ -727,7 +750,7 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 					return []byte(`{"driver":"dir"}`), nil, nil
 				case "image list images: " + alias + " type=" + environmentImageType(environment) + " --format json":
 					upstreamCalls++
-					if mode == "offline" {
+					if offline {
 						return nil, nil, errors.New("upstream temporarily unavailable")
 					}
 					if mode == "changed" && upstreamCalls > 1 {
@@ -806,6 +829,18 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 			}
 			if err != nil || acquired.BaseFingerprint != base.Fingerprint || stored.BaseFingerprint != base.Fingerprint || child.Config.Image != base.Fingerprint {
 				t.Fatalf("warm base failed: fingerprint=%q pin=%q err=%v", acquired.BaseFingerprint, stored.BaseFingerprint, err)
+			}
+			if retry {
+				persisted, err := runtime.imageRegistry()
+				if err != nil {
+					t.Fatal(err)
+				}
+				status := runtime.ResourceStatus(context.Background(), LeasePool{})
+				if persisted.LastError != wantBuildError || status.BaseRefreshDeferred != "" ||
+					status.LastBuildError != wantBuildError || !status.RetryAfter.Equal(registry.RetryAfter) {
+					t.Fatalf("warm acquire changed backoff diagnostics: persisted=%q status=%q deferred=%q retry_after=%v",
+						persisted.LastError, status.LastBuildError, status.BaseRefreshDeferred, status.RetryAfter)
+				}
 			}
 			if deferred {
 				resource := "disk"
