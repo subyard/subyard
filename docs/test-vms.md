@@ -1301,8 +1301,8 @@ After the first rollback it updates to the candidate again and runs its `orca up
 only Orca's own Claude hooks and status line; it then rolls back and runs `yard init`: the predecessor's own
 helpers must sync against the newer Orca package, its status must warn about the package and its
 `orca up` must fail without downgrading the package or changing the running service.
-Its retained missing checkout keeps a saved Codex chat, because an empty terminal tab of a deleted
-checkout is not preserved across a yard restart.
+Its retained missing checkout keeps a saved Codex chat, because terminal tabs of a deleted checkout,
+empty or with output, are not kept across a yard restart.
 This mode starts Orca on a converged published release with two local yards, changes the candidate's
 managed Claude defaults, then runs the public update command. It checks all-local config convergence, release
 readiness, lingering enabled without an Orca restart, Orca restart, a service restart on the next `up`,
