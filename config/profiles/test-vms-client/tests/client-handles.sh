@@ -511,11 +511,11 @@ grep -Fq 'broker does not support the error journal (error-journal-v1); operator
 client status --yard test-yard > "$TMP/out" || fail 'status failed on an older broker'
 ! grep -q '^broker errors' "$TMP/out" || fail 'status printed a journal line for an older broker'
 
-# Deferred refresh reports the limiting resource without labeling the cached base a failure.
-for resource in disk memory; do
-  jq -cn --arg resource "$resource" '{bases:[],upstream_refresh_deferred:$resource}' > "$TMP/resources.json"
+# Deferred refresh reports the reason while serving the cached base.
+for reason in disk memory build_failed; do
+  jq -cn --arg reason "$reason" '{bases:[],upstream_refresh_deferred:$reason}' > "$TMP/resources.json"
   client status --yard test-yard > "$TMP/out" || fail 'status failed for a deferred refresh'
-  grep -Fxq "Base refresh deferred ($resource), serving cached base" "$TMP/out" \
+  grep -Fxq "Base refresh deferred ($reason), serving cached base" "$TMP/out" \
     && ! grep -Fq 'Base failure:' "$TMP/out" || fail "deferred refresh status: $(cat "$TMP/out")"
 done
 printf '%s\n' '{"bases":[],"last_build_error":"capacity_disk"}' > "$TMP/resources.json"

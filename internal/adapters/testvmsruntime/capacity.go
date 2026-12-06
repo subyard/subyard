@@ -304,7 +304,7 @@ func checkCapacity(memory MemoryCapacity, storage StorageCapacity, ram, disk, ra
 	return nil
 }
 
-func (runtime *Runtime) reserveEnvironment(ctx context.Context, store LeaseStore, grant LeaseGrant) error {
+func (runtime *Runtime) reserveEnvironment(ctx context.Context, store LeaseStore, grant LeaseGrant, build *BaseBuild) error {
 	return store.withLock(true, func(pool *LeasePool) error {
 		slot, err := findSlot(pool, grant.SlotID)
 		if err != nil {
@@ -360,13 +360,17 @@ func (runtime *Runtime) reserveEnvironment(ctx context.Context, store LeaseStore
 		storage.Total = min(storageBefore.Total, storage.Total)
 		storage.Used = max(storageBefore.Used, storage.Used)
 		storage.BudgetUsed = max(storageBefore.BudgetUsed, storage.BudgetUsed)
-		if err := checkCapacity(memory, storage, ram, disk,
+		var builderRAM, builderDisk uint64
+		if build != nil {
+			builderRAM, builderDisk = build.Memory, build.Disk
+		}
+		if err := checkCapacity(memory, storage, ram+builderRAM, disk+builderDisk,
 			budgetBytes(runtime.Config.MemoryReserve, config.DefaultTestVMMemoryReserve), budgetBytes(runtime.Config.DiskReserve, config.DefaultTestVMDiskReserve),
 			budgetBytes(runtime.Config.DiskBudget, config.DefaultTestVMDiskBudget)); err != nil {
 			var capacity *CapacityError
 			if errors.As(err, &capacity) && capacity.Resource == "memory" {
 				required, _ := environmentCommitment(*slot.Environment, overhead)
-				evidence := memoryAdmission(memory, budgetBytes(runtime.Config.MemoryReserve, config.DefaultTestVMMemoryReserve), ram-min(ram, required), 0, required)
+				evidence := memoryAdmission(memory, budgetBytes(runtime.Config.MemoryReserve, config.DefaultTestVMMemoryReserve), ram-min(ram, required), builderRAM, required)
 				evidence.Environment, evidence.Count = slot.Environment.Name, slot.Environment.Count
 				evidence.SlotState = slot.State
 				capacity.Admission = &evidence

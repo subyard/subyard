@@ -340,8 +340,7 @@ func (facade Facade) Run(originalCommand string) (runErr error) {
 	}
 }
 
-// quarantineReporting keeps the cause when acquire-time quarantine handling fails, for example
-// when a base build failed before its builder VM existed and no slot.quarantined event follows.
+// quarantineReporting keeps the cause when acquire-time quarantine handling fails.
 // The reply stays quarantined; the owner's event says why and what handling refused.
 func (facade Facade) quarantineReporting(grant LeaseGrant, cause error) {
 	err := facade.quarantine(grant, cause)

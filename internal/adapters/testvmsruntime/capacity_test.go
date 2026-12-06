@@ -149,8 +149,8 @@ func TestSizeRejectsOverflow(t *testing.T) {
 	}
 }
 
-func TestMemoryReserveAppliesToWorkingVMsAndSequentialBuilder(t *testing.T) {
-	for _, builder := range []bool{false, true} {
+func TestMemoryReserveAppliesToWorkingVMsAndBuilder(t *testing.T) {
+	for _, builder := range []string{"none", "sequential", "pending"} {
 		for _, test := range []struct {
 			name, reserve string
 			count         int
@@ -168,7 +168,7 @@ func TestMemoryReserveAppliesToWorkingVMsAndSequentialBuilder(t *testing.T) {
 			{"single below default reserve", "", 1, (17 << 29) - 1, true},
 			{"pair refused at single headroom", "", 2, 17 << 29, true},
 		} {
-			t.Run(fmt.Sprintf("builder=%t/%s", builder, test.name), func(t *testing.T) {
+			t.Run(fmt.Sprintf("builder=%s/%s", builder, test.name), func(t *testing.T) {
 				cfg := fixtureConfig(t)
 				cfg.Memory, cfg.Disk, cfg.MemoryReserve = "4GiB", "20GiB", test.reserve
 				store := LeaseStore{Path: filepath.Join(testkit.TempDir(t), "leases.json"), SlotCount: 1}
@@ -181,10 +181,16 @@ func TestMemoryReserveAppliesToWorkingVMsAndSequentialBuilder(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				available := test.available
+				var pending *BaseBuild
+				if builder == "pending" {
+					pending = &BaseBuild{Memory: 9 << 29}
+					available += pending.Memory
+				}
 				rt := &Runtime{
 					Config: cfg,
 					memoryProbe: func() (MemoryCapacity, error) {
-						return capPhysicalMemory(MemoryCapacity{Available: 32 << 30, scope: "synthetic-boundary"}, test.available), nil
+						return capPhysicalMemory(MemoryCapacity{Available: 32 << 30, scope: "synthetic-boundary"}, available), nil
 					},
 					diskUsageProbe: func(context.Context) (uint64, error) { return 10 << 30, nil },
 					cacheProbe:     func(context.Context) (CacheUsage, error) { return CacheUsage{}, nil },
@@ -195,7 +201,7 @@ func TestMemoryReserveAppliesToWorkingVMsAndSequentialBuilder(t *testing.T) {
 						return nil, nil, fmt.Errorf("unexpected mutation: %v", args)
 					}},
 				}
-				if builder {
+				if builder == "sequential" {
 					if err := store.mutateOwned(grant, func(slot *LeaseSlot, _ time.Time) error { slot.Reserved = true; return nil }); err != nil {
 						t.Fatal(err)
 					}
@@ -203,17 +209,20 @@ func TestMemoryReserveAppliesToWorkingVMsAndSequentialBuilder(t *testing.T) {
 					// larger of the sequential builder and working environment.
 					err = rt.admitBuild(context.Background(), store, grant, 9<<29, 20<<30, &ImageRegistry{})
 				} else {
-					err = rt.reserveEnvironment(context.Background(), store, grant)
+					err = rt.reserveEnvironment(context.Background(), store, grant, pending)
 				}
 				if test.refused {
 					var capacity *CapacityError
 					if !errors.As(err, &capacity) || capacity.Resource != "memory" {
 						t.Fatalf("memory reserve was not protected: %v", err)
 					}
+					if pending != nil && (capacity.Admission == nil || capacity.Admission.PendingBuilder != pending.Memory) {
+						t.Fatalf("refusal omitted pending builder memory: %+v", capacity.Admission)
+					}
 				} else if err != nil {
 					t.Fatalf("confirmed headroom was not usable: %v", err)
 				}
-				if !builder {
+				if builder != "sequential" {
 					slot, slotErr := storeSlot(store, grant.SlotID)
 					if slotErr != nil || slot.Reserved == test.refused {
 						t.Fatalf("reservation after admission: %+v, %v", slot, slotErr)
@@ -252,7 +261,7 @@ func TestConcurrentMixedAdmissionAndRetryAfterReady(t *testing.T) {
 		group.Add(1)
 		go func(i int) {
 			defer group.Done()
-			results[i] = rt.reserveEnvironment(context.Background(), store, grants[i])
+			results[i] = rt.reserveEnvironment(context.Background(), store, grants[i], nil)
 		}(i)
 	}
 	group.Wait()
@@ -285,7 +294,7 @@ func TestConcurrentMixedAdmissionAndRetryAfterReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	var refusal *CapacityError
-	if err := rt.reserveEnvironment(context.Background(), store, betweenBootAndHeld); !errors.As(err, &refusal) || refusal.Admission == nil {
+	if err := rt.reserveEnvironment(context.Background(), store, betweenBootAndHeld, nil); !errors.As(err, &refusal) || refusal.Admission == nil {
 		t.Fatalf("unpersisted boot completion released a RAM promise: %v", err)
 	}
 	winnerRAM, _ := environmentCommitment(*grants[winner].Environment, 512<<20)
@@ -304,10 +313,10 @@ func TestConcurrentMixedAdmissionAndRetryAfterReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.reserveEnvironment(context.Background(), store, retried); err != nil {
+	if err := rt.reserveEnvironment(context.Background(), store, retried, nil); err != nil {
 		t.Fatalf("ready allocation retained its startup RAM promise: %v", err)
 	}
-	if err := rt.reserveEnvironment(context.Background(), store, grants[loser]); !errors.Is(err, ErrLeaseLost) {
+	if err := rt.reserveEnvironment(context.Background(), store, grants[loser], nil); !errors.Is(err, ErrLeaseLost) {
 		t.Fatalf("stale grant accepted: %v", err)
 	}
 }
@@ -335,7 +344,7 @@ func TestCanceledProvisioningRetainsMemoryUntilCleanup(t *testing.T) {
 					return nil, nil, fmt.Errorf("unexpected command: %v", args)
 				}},
 			}
-			if err := rt.reserveEnvironment(context.Background(), store, first); err != nil {
+			if err := rt.reserveEnvironment(context.Background(), store, first, nil); err != nil {
 				t.Fatal(err)
 			}
 			if expire {
@@ -356,7 +365,7 @@ func TestCanceledProvisioningRetainsMemoryUntilCleanup(t *testing.T) {
 					t.Fatalf("expected %s: %+v %v", state, slot, err)
 				}
 				var capacity *CapacityError
-				if err := rt.reserveEnvironment(context.Background(), store, next); !errors.As(err, &capacity) || capacity.Resource != "memory" {
+				if err := rt.reserveEnvironment(context.Background(), store, next, nil); !errors.As(err, &capacity) || capacity.Resource != "memory" {
 					t.Fatalf("%s released an unfinished startup promise: %v", state, err)
 				}
 				if state == SlotDraining {
@@ -370,7 +379,7 @@ func TestCanceledProvisioningRetainsMemoryUntilCleanup(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := rt.reserveEnvironment(context.Background(), store, next); err != nil {
+			if err := rt.reserveEnvironment(context.Background(), store, next, nil); err != nil {
 				t.Fatalf("confirmed cleanup retained startup RAM: %v", err)
 			}
 		})
@@ -409,7 +418,7 @@ func TestAdmissionReservesRequestedPairDisk(t *testing.T) {
 			if err != nil || disk != 100<<30 {
 				t.Fatalf("pair commitment = %d, err = %v", disk, err)
 			}
-			err = rt.reserveEnvironment(context.Background(), store, grant)
+			err = rt.reserveEnvironment(context.Background(), store, grant, nil)
 			var capacity *CapacityError
 			if tc.refused {
 				if !errors.As(err, &capacity) || capacity.Resource != "disk" {
@@ -460,7 +469,7 @@ func TestAdmissionCreditsOnlyConfirmedExistingDisk(t *testing.T) {
 				return MemoryCapacity{Available: 20 << 30}, nil
 			}}
 			var capacity *CapacityError
-			if err := rt.reserveEnvironment(context.Background(), store, grant); !errors.As(err, &capacity) || capacity.Resource != "disk" {
+			if err := rt.reserveEnvironment(context.Background(), store, grant, nil); !errors.As(err, &capacity) || capacity.Resource != "disk" {
 				t.Fatalf("missing disk usage credit did not reject conservatively: %v", err)
 			}
 			rt.usageProbe = func(_ context.Context, slot LeaseSlot) allocationUsage {
@@ -469,7 +478,7 @@ func TestAdmissionCreditsOnlyConfirmedExistingDisk(t *testing.T) {
 				}
 				return allocationUsage{}
 			}
-			if err := rt.reserveEnvironment(context.Background(), store, grant); err != nil {
+			if err := rt.reserveEnvironment(context.Background(), store, grant, nil); err != nil {
 				t.Fatalf("confirmed usage was counted twice: %v", err)
 			}
 		}
@@ -548,7 +557,7 @@ func TestAdmissionBoundsChangingHostCapacityAndDiskCredit(t *testing.T) {
 			if test.builder {
 				err = rt.admitBuild(context.Background(), store, LeaseGrant{}, 9<<30, 40<<30, &ImageRegistry{})
 			} else {
-				err = rt.reserveEnvironment(context.Background(), store, next)
+				err = rt.reserveEnvironment(context.Background(), store, next, nil)
 			}
 			var capacity *CapacityError
 			if !errors.As(err, &capacity) || capacity.Resource != test.resource {

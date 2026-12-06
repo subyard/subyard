@@ -200,10 +200,14 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 		if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
 			return err
 		}
-		if registry.Build != nil {
-			if rt.Now().Before(registry.RetryAfter) {
-				return errors.New("builder cleanup retry is scheduled")
-			}
+		retryScheduled := rt.Now().Before(registry.RetryAfter)
+		var refreshErr error
+		switch {
+		case retryScheduled && registry.Build != nil:
+			refreshErr = errors.New("builder cleanup retry is scheduled")
+		case retryScheduled:
+			refreshErr = errors.New("base build retry is scheduled; retry after backoff")
+		case registry.Build != nil:
 			if err := rt.cleanupImageBuild(ctx, store, &registry); err != nil {
 				return err
 			}
@@ -214,8 +218,10 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 		if err := rt.checkCacheBudget(ctx); err != nil {
 			return err
 		}
-		if err := rt.reserveEnvironment(ctx, store, grant); err != nil {
-			return err
+		if !retryScheduled {
+			if err := rt.reserveEnvironment(ctx, store, grant, nil); err != nil {
+				return err
+			}
 		}
 		recipe, err := rt.recipeDigest(grant.Environment.Name)
 		if err != nil {
@@ -264,39 +270,53 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 			if upstreamErr != nil {
 				return upstreamErr
 			}
-			if rt.Now().Before(registry.RetryAfter) {
-				return errors.New("base build retry is scheduled; retry after backoff")
+			var built BaseImage
+			if !retryScheduled {
+				built, refreshErr = rt.buildBase(ctx, store, grant, &registry, recipe)
 			}
-			built, err := rt.buildBase(ctx, store, grant, &registry, recipe)
-			if err != nil {
+			if refreshErr != nil {
+				reason := "build_failed"
 				registry.LastError = "base_build_failed"
-				var capacity *CapacityError
-				if errors.As(err, &capacity) {
-					registry.LastError = "capacity_" + capacity.Resource
-					if capacity.Resource == "disk" || capacity.Resource == "memory" {
-						var verifyErr error
-						base, verifyErr = rt.usableStaleBase(ctx, registry.Owner, staleBases)
-						if verifyErr != nil {
-							registry.LastError = "cached_base_check_failed"
-							return errors.Join(fmt.Errorf("verify stale base: %w", verifyErr), writeJSONAtomic(rt.imageRegistryPath(), registry))
-						}
-						if base != nil {
-							registry.LastError = upstreamRefreshDeferredPrefix + capacity.Resource
-						}
+				if !retryScheduled {
+					var capacity *CapacityError
+					if errors.As(refreshErr, &capacity) {
+						reason = capacity.Resource
+						registry.LastError = "capacity_" + reason
+					} else {
+						registry.RetryAttempt++
+						registry.RetryAfter = rt.Now().Add(recoveryDelay(registry.RetryAttempt))
 					}
-				} else {
-					registry.RetryAttempt++
-					registry.RetryAfter = rt.Now().Add(recoveryDelay(registry.RetryAttempt))
+				}
+				var verifyErr error
+				base, verifyErr = rt.usableStaleBase(ctx, registry.Owner, staleBases)
+				if verifyErr != nil {
+					registry.LastError = "cached_base_check_failed"
+					return errors.Join(fmt.Errorf("verify stale base: %w", verifyErr), writeJSONAtomic(rt.imageRegistryPath(), registry))
 				}
 				if base == nil {
-					_ = writeJSONAtomic(rt.imageRegistryPath(), registry)
-					return err
+					return errors.Join(refreshErr, writeJSONAtomic(rt.imageRegistryPath(), registry))
 				}
+				// A failed init can leave native work in flight. If a builder was
+				// just staged, account for its remaining promise alongside the lease.
+				if build := registry.Build; !retryScheduled && build != nil && (build.Memory != 0 || build.Disk != 0) {
+					if err := rt.reserveEnvironment(ctx, store, grant, build); err != nil {
+						// Physical build work already happened. Keep the builder
+						// failure for quarantine and report capacity as diagnostic text.
+						return errors.Join(refreshErr, fmt.Errorf("reserve working environment after failed build: %v", err),
+							writeJSONAtomic(rt.imageRegistryPath(), registry))
+					}
+				}
+				registry.LastError = upstreamRefreshDeferredPrefix + reason
 			} else {
 				registry.LastError = ""
 				registry.RetryAttempt = 0
 				registry.Bases = append(registry.Bases, built)
 				base = &registry.Bases[len(registry.Bases)-1]
+			}
+		}
+		if retryScheduled {
+			if err := rt.reserveEnvironment(ctx, store, grant, registry.Build); err != nil {
+				return err
 			}
 		}
 		base.LastUsedAt = rt.Now()
@@ -786,13 +806,9 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		// Incus publish creates a server-side task that can outlive a killed
 		// client. The task has no source resource until publication completes,
 		// so only the dedicated, marker-owned builder project scopes it safely.
-		body, err := builder.incus(ctx, "operation", "list", "--project", build.Project, "--format", "json")
+		operations, err := builder.builderOperations(ctx)
 		if err != nil {
 			return err
-		}
-		var operations []incusOperation
-		if err := json.Unmarshal([]byte(body), &operations); err != nil || operations == nil {
-			return errors.New("builder operation inventory unavailable")
 		}
 		for _, operation := range operations {
 			if operation.Class == "task" && operation.Description == "Downloading image" && operation.StatusCode < 200 {
@@ -1130,6 +1146,18 @@ func verifyBuilderInstances(ctx context.Context, builder *Runtime, registry *Ima
 	return nil
 }
 
+func (rt *Runtime) builderOperations(ctx context.Context) ([]incusOperation, error) {
+	body, err := rt.incus(ctx, "operation", "list", "--project", rt.Config.Project, "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	var operations []incusOperation
+	if err := json.Unmarshal([]byte(body), &operations); err != nil || operations == nil {
+		return nil, errors.New("builder operation inventory unavailable")
+	}
+	return operations, nil
+}
+
 func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageRegistry, buildErr error) error {
 	build := registry.Build
 	if build == nil || build.Failure == nil || build.IncidentID != "" {
@@ -1141,6 +1169,13 @@ func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageReg
 	}
 	captureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
+	exists, err := builder.projectPresence(captureCtx)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return rt.saveBuilderIncident(ctx, captureCtx, builder, registry, true, false, buildErr)
+	}
 	if err := builder.requireProjectMarker(captureCtx); err != nil {
 		return err
 	}
@@ -1155,8 +1190,25 @@ func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageReg
 	if err != nil {
 		return err
 	}
-	if len(names) != 1 {
-		return errors.New("failed builder evidence target missing")
+	if len(names) == 0 {
+		operations, err := builder.builderOperations(captureCtx)
+		if err != nil {
+			return err
+		}
+		for _, operation := range operations {
+			if operation.StatusCode < 200 {
+				return errors.New("builder operation still in progress")
+			}
+		}
+		// A native init can finish between the first inventory and the operation
+		// read. Confirm absence again after observing that no task is pending.
+		names, err = builder.projectInstances(captureCtx)
+		if err != nil {
+			return err
+		}
+		if len(names) == 0 {
+			return rt.saveBuilderIncident(ctx, captureCtx, builder, registry, true, false, buildErr)
+		}
 	}
 	if err := verifyBuilderInstances(captureCtx, builder, registry, names); err != nil {
 		return err
@@ -1164,7 +1216,7 @@ func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageReg
 	return rt.saveBuilderIncident(ctx, captureCtx, builder, registry, false, true, buildErr)
 }
 
-// A manual refresh has no slot incident to carry live build evidence.
+// Save the private builder's evidence separately from any working allocation.
 func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *Runtime, registry *ImageRegistry, instanceAbsent, waitForAgent bool, buildErr error) error {
 	build := registry.Build
 	if build.Failure.Project != build.Project || build.Failure.VM != builder.Config.vm(1) || !brokerSlotID.MatchString(build.IncidentSlot.SlotID) {
@@ -1206,13 +1258,19 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 	if err != nil {
 		return fmt.Errorf("persist builder incident before cleanup: %w", err)
 	}
+	memory, disk := build.Memory, build.Disk
+	if instanceAbsent {
+		build.Memory, build.Disk = 0, 0
+	}
 	build.IncidentID = artifact.IncidentID
 	if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
 		// The immutable artifact remains; a retry may make another incident,
 		// but must not treat this in-memory receipt as a durable cleanup permit.
 		build.IncidentID = ""
+		build.Memory, build.Disk = memory, disk
 		return fmt.Errorf("persist builder incident receipt: %w", err)
 	}
+	build.Failure.builderIncidentID = artifact.IncidentID
 	return nil
 }
 

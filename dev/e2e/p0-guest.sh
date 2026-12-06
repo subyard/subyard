@@ -111,6 +111,12 @@ clean_peer_data() {
 # shellcheck source=dev/e2e/lib-owner-project-contract.sh
 . "$ROOT/dev/e2e/lib-owner-project-contract.sh"
 
+capture_nested_broker_state() {
+  local yard="$1"
+  timeout --kill-after=1s 10s incus exec "yard-$yard" --project "subyard-$yard" -- python3 -I - \
+    < "$ROOT/dev/e2e/nested-broker-diagnostics.py" 2>/dev/null || printf 'nested broker state unavailable\n'
+}
+
 owner_cleanup() {
   local rc=$? source="/tmp/subyard-p0-project-$TOKEN" patch fingerprint yard registration vm
   local cleanup_failed=0 teardown=./bin/yard teardown_exit
@@ -137,6 +143,11 @@ owner_cleanup() {
         || cleanup_failed=1
     fi
     if incus project show "subyard-$yard" >/dev/null 2>&1; then
+      if [ "$rc" -ne 0 ] && [ "$yard" = test-yard ] && [ -n "${ROOT:-}" ]; then
+        capture_nested_broker_state "$yard" >&2
+        timeout --kill-after=1s 10s "$teardown" -Y "$yard" test-vms logs -n 12 2>/dev/null \
+          | python3 -I "$ROOT/dev/e2e/nested-broker-diagnostics.py" --operator-events >&2 || true
+      fi
       if [ "$rc" -ne 0 ] && [ "$yard" = test-yard ] && [ "${OWNER_DIAGNOSTIC_CONSOLE_CAPTURED:-0}" != 1 ]; then
         for vm in e2e-vm-1 e2e-vm-2; do
           timeout 15 incus exec "yard-$yard" --project "subyard-$yard" -- \

@@ -1191,6 +1191,7 @@ holder_broker_snapshot() {
     printf "%s%s_kib=%s", sep, substr($1,1,length($1)-1), $2; sep=" "
   } END {print ""}' /proc/meminfo | sed 's/^/holder-failure-meminfo /'
   [ -n "${SUBYARD_HOME:-}" ] || return 0
+  capture_nested_broker_state test-yard
   if status="$(timeout --kill-after=1s 10s "$SUBYARD_HOME/runtime/current/bin/yard" -Y test-yard test-vms status --json 2>/dev/null)"; then
     jq -c --arg client "$client" '
       def num: if type == "number" and . >= 0 then . else null end;

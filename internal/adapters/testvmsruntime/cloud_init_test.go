@@ -244,6 +244,8 @@ func TestBuildBaseRejectsDisabledCloudInitBeforeAPT(t *testing.T) {
 			}
 			spec.Disk = "50GiB" // A larger working lease must not enlarge the shared base.
 			attached, started, statusChecked, updated := false, false, false, false
+			builderProject := cfg.Project + "-builder"
+			projectCreated := false
 			var buildKey string
 			metadata := `{"architecture":"x86_64","creation_date":1,"expiry_date":0,"properties":{"unrelated":"preserved"},"templates":{"/etc/hostname":{"when":["start"],"template":"hostname.tpl"},"/var/lib/cloud/seed/nocloud-net/meta-data":{"when":["create"],"template":"meta.tpl"},"/var/lib/cloud/seed/nocloud-net/user-data":{"when":["create"],"template":"user.tpl"},"/var/lib/cloud/seed/nocloud-net/vendor-data":{"when":["create"],"template":"vendor.tpl"},"/var/lib/cloud/seed/nocloud-net/network-config":{"when":["create"],"template":"network.tpl"}}}`
 			if failure == "unsupported seed" {
@@ -259,6 +261,12 @@ func TestBuildBaseRejectsDisabledCloudInitBeforeAPT(t *testing.T) {
 					return []byte(`[{"fingerprint":"` + strings.Repeat("a", 64) + `","type":"virtual-machine","architecture":"` + imageArchitecture() + `","aliases":[{"name":"debian/13/cloud"}]}]`), nil, nil
 				case strings.HasPrefix(command, "query /1.0/storage-pools/"):
 					return []byte(`{"space":{"total":171798691840,"used":10737418240}}`), nil, nil
+				case command == "project list --format csv -c n":
+					if projectCreated {
+						return []byte(builderProject), nil, nil
+					}
+				case strings.HasPrefix(command, "project create "+builderProject+" "):
+					projectCreated = true
 				case strings.HasPrefix(command, "project get ") && strings.HasSuffix(command, "user.subyard.managed"):
 					return []byte(managedMarker), nil, nil
 				case args[0] == "info":

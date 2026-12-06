@@ -1164,8 +1164,9 @@ type readinessFailure struct {
 	ObservedAt time.Time
 	LastProbe  string
 	// Expired says the readiness budget ran out.
-	Expired         bool
-	bootDiagnostics map[string]string
+	Expired           bool
+	bootDiagnostics   map[string]string
+	builderIncidentID string
 }
 
 func (failure *readinessFailure) stoppedDuringBoot() bool {
