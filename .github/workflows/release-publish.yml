@@ -23,13 +23,14 @@ concurrency:
   cancel-in-progress: false
   queue: max
 
-permissions:
-  actions: read
-  contents: write
+permissions: {}
 
 jobs:
   publish:
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read # Fetch verified preparation artifacts.
+      contents: write # Publish the verified release and tag.
     # Deployment branches of this environment limit publication to master and release/**.
     environment: release
     timeout-minutes: 30

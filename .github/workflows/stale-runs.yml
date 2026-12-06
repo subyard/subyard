@@ -16,8 +16,7 @@ on:
     paths:
       - .github/workflows/stale-runs.yml
 
-permissions:
-  actions: write
+permissions: {}
 
 concurrency:
   group: stale-runs
@@ -26,6 +25,8 @@ concurrency:
 jobs:
   cancel:
     runs-on: ubuntu-24.04
+    permissions:
+      actions: write # Cancel expired workflow runs.
     timeout-minutes: 10
     steps:
       - name: Cancel runs older than a day
