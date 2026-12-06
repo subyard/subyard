@@ -52,6 +52,8 @@ type vmEventLog struct {
 	stderr      []byte
 	closing     bool
 	ended       error
+	// guestResets counts Incus's "Instance stopped" records with reason guest-reset.
+	guestResets int
 }
 
 type vmEventStderr struct{ log *vmEventLog }
@@ -130,6 +132,13 @@ func (log *vmEventLog) record(line []byte) {
 			record.Context["instance"] != log.vm || record.Context["project"] != log.project {
 			return
 		}
+		// The broker's own console reads would push the stop records out of the kept window.
+		if record.Context["action"] == "console_retrieve" {
+			return
+		}
+		if record.Message == "Instance stopped" && record.Context["reason"] == "guest-reset" {
+			log.guestResets++
+		}
 		text = record.Level + " " + record.Message
 		for _, key := range slices.Sorted(maps.Keys(record.Context)) {
 			if key != "instance" && key != "instanceType" && key != "project" && key != "ephemeral" {
@@ -165,6 +174,16 @@ func (log *vmEventLog) record(line []byte) {
 		log.lines = log.lines[1:]
 	}
 }
+
+// guestResetCount reports how many guest resets Incus has logged for the VM so far.
+func (log *vmEventLog) guestResetCount() int {
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	return log.guestResets
+}
+
+// streaming says whether the log receives records; without them no guest reset is observable.
+func (log *vmEventLog) streaming() bool { return log.cancel != nil }
 
 // attach ends the stream and joins the newest records to a failure.
 func (log *vmEventLog) attach(err error) error {
