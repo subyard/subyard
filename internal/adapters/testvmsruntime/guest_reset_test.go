@@ -291,6 +291,8 @@ func TestBuilderIncidentKeepsGuestResetEvidence(t *testing.T) {
 	runner := &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
 		command := strings.Join(args, " ")
 		switch command {
+		case "project list --format csv -c n":
+			return []byte(project), nil, nil
 		case "project get " + project + " user.subyard.managed":
 			return []byte(managedMarker), nil, nil
 		case "project get " + project + " user.subyard.base_owner":
