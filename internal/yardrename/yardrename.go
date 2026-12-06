@@ -240,7 +240,8 @@ func Prepare(facts Facts) (Plan, error) {
 			refusals = append(refusals, err)
 		}
 		// The stores keyed by the yard's ID follow it without a move, so the
-		// yard needs its own ID; yard update and init record it.
+		// yard needs its own ID. Init records it; yard update records it only
+		// for a yard with an instance.
 		if registration != "" {
 			records := config.YardIDRecords(home)
 			if id, _, err := config.ReadYardIdentity(home, facts.Old); err != nil {

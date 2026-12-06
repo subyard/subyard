@@ -1044,7 +1044,7 @@ acl_label_of() {
     '[.[] | select(.name == $n) | .config["user.subyard.yard"]] | if length == 1 then .[0] else error("acl") end'
 }
 yard_id_of() {
-  jq -er '.id' "$SUBYARD_OPERATOR_HOME/.config/subyard/yards/$1/identity.json"
+  jq -er '.id' "$SUBYARD_CONFIG_HOME/yards/$1/identity.json"
 }
 b_id="$(yard_id_of "${YARDS[1]}")"
 # A running yard whose ACL still carries its name is refused: Incus keeps that ACL until it restarts.

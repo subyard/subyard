@@ -544,40 +544,30 @@ seed_historical_named_yard() {
 
 yard_id() { operator_env jq -er '.id | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$SETTINGS/yards/$1/identity.json"; }
 
-# The candidate renames a yard the published release created; the yard keeps the ID the update
-# recorded, its registration values and native addresses.
-verify_yard_identity_and_rename() {
-  local before
-  before="$(yard_id pu-old)" || die 'the update did not record the yard ID'
-  operator_yard -Y pu-old rename pu-new --check >"$STATE_ROOT/rename-check.log" 2>&1 \
-    || { cat "$STATE_ROOT/rename-check.log" >&2; die 'rename --check of the historical yard failed'; }
-  operator_yard -Y pu-old rename pu-new --yes >"$STATE_ROOT/rename.log" 2>&1 \
-    || { cat "$STATE_ROOT/rename.log" >&2; die 'rename of the historical yard failed'; }
-  RENAMED_YARD_ID="$(yard_id pu-new)" || die 'the renamed yard has no ID'
-  [ "$RENAMED_YARD_ID" = "$before" ] || die 'the rename changed the yard ID'
-  grep -Fq "yard ID $RENAMED_YARD_ID" "$STATE_ROOT/rename.log" || die 'the rename did not report the yard ID'
-  operator_env test ! -e "$SETTINGS/yards/pu-old" || die 'the old yard directory survived the rename'
-  operator_env grep -Fxq "INCUS_PROJECT='subyard-pu-old'" "$SETTINGS/yards/pu-new/config.env" \
-    || die 'the rename did not pin the native project'
-  assert_ready
-  ok 'the candidate renamed a yard of the published release under its ID'
+# The update leaves a registered yard without an instance to its init for an ID, so the
+# candidate refuses to rename it and changes nothing; the running isolated yard below covers the
+# rename under an ID.
+verify_historical_yard_rename_refused() {
+  operator_env test ! -e "$SETTINGS/yards/pu-old/identity.json" \
+    || die 'the update recorded an ID for a yard without an instance'
+  if operator_yard -Y pu-old rename pu-new --check >"$STATE_ROOT/rename-check.log" 2>&1; then
+    die 'rename --check accepted a yard without a stable ID'
+  fi
+  grep -Fq 'yard pu-old has no stable yard ID yet; run yard -Y pu-old init, then retry' "$STATE_ROOT/rename-check.log" \
+    || { cat "$STATE_ROOT/rename-check.log" >&2; die 'the rename refusal did not name init'; }
+  verify_historical_yard_on 'candidate'
 }
 
-# The rollback target reads the renamed registration with its pinned native addresses, and
-# the update after it keeps the yard ID.
-verify_renamed_yard_on() { # <label>
-  operator_yard yards >"$STATE_ROOT/yards-renamed.log" 2>&1 \
-    || { cat "$STATE_ROOT/yards-renamed.log" >&2; die "$1: yards failed with the renamed yard"; }
-  # Only the NAME column counts: the pinned instance keeps yard-pu-old.
+# The published registration stays readable under its own name.
+verify_historical_yard_on() { # <label>
+  operator_yard yards >"$STATE_ROOT/yards-historical.log" 2>&1 \
+    || { cat "$STATE_ROOT/yards-historical.log" >&2; die "$1: yards failed with the historical yard"; }
   local names
-  names="$(awk 'NR > 1 {sub(/^.*\//, "", $1); print $1}' "$STATE_ROOT/yards-renamed.log")"
-  grep -Fxq pu-new <<<"$names" || die "$1: the renamed yard is not listed under its new name"
-  if grep -Fxq pu-old <<<"$names"; then die "$1: the old yard name is still listed"; fi
-  operator_yard -Y pu-new config show INCUS_PROJECT >"$STATE_ROOT/renamed-config.log" 2>&1 \
-    && grep -Fq subyard-pu-old "$STATE_ROOT/renamed-config.log" \
-    || die "$1: the renamed yard does not resolve its pinned native project"
-  [ "$(yard_id pu-new)" = "$RENAMED_YARD_ID" ] || die "$1: the yard ID changed"
-  ok "$1: the renamed yard keeps its name, native addresses and ID"
+  names="$(awk 'NR > 1 {sub(/^.*\//, "", $1); print $1}' "$STATE_ROOT/yards-historical.log")"
+  grep -Fxq pu-old <<<"$names" || die "$1: the historical yard is not listed"
+  if grep -Fxq pu-new <<<"$names"; then die "$1: the refused rename left a yard"; fi
+  operator_env test ! -e "$SETTINGS/yards/pu-new" || die "$1: the refused rename left a registration"
+  ok "$1: the historical yard keeps its registration"
 }
 
 # Two isolated, linked yards of the published release with an exclusive credential. The candidate
@@ -848,7 +838,7 @@ if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
   verify_offline_activation_repair
 fi
 ok 'update reached Ready with the same instance and guest data'
-[ "$RENAME_CHECKS" = 0 ] || { verify_yard_identity_and_rename; verify_isolated_yards_on_candidate; }
+[ "$RENAME_CHECKS" = 0 ] || { verify_historical_yard_rename_refused; verify_isolated_yards_on_candidate; }
 
 # The published release stays the candidate's rollback target unless the candidate
 # declares a registry rollback boundary through its version: 0.32.0 and later make the
@@ -899,7 +889,7 @@ else
     || die 'published release does not report Ready after rollback'
   ok 'rollback to the published release kept migration history'
   [ "$RENAME_CHECKS" = 0 ] || {
-    verify_renamed_yard_on 'rollback'
+    verify_historical_yard_on 'rollback'
     verify_isolated_yards_on 'rollback'
     verify_isolated_boot_reconcile
   }
@@ -915,7 +905,7 @@ else
     verify_config_workflow 'update after rollback'
   fi
   [ "$RENAME_CHECKS" = 0 ] || {
-    verify_renamed_yard_on 'update after rollback'
+    verify_historical_yard_on 'update after rollback'
     verify_isolated_yards_on 'update after rollback'
     retire_isolated_yards
   }
