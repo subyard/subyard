@@ -1313,6 +1313,8 @@ if [ "$SUPPORTED_UPGRADE" = 1 ]; then
   prepare_supported_upgrade_owner
 else
   prepare_minimal_owner
+  # Manual provisioning skips init, so migrate to record the yard's stable ID.
+  runtime_yard migrate --yes
   # Manual backend setup has no service install step; adopt its proved runtime.
   runtime_yard service register test-vms --yard "$YARD" --yes
 fi
