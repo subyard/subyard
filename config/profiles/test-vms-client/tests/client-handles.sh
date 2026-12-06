@@ -11,7 +11,11 @@ stop_keepers() {
     [ -f "$ready" ] && kill -KILL "$(cut -d' ' -f1 "$ready")" >/dev/null 2>&1 || true
   done
 }
-trap 'stop_keepers; rm -rf "$TMP"' EXIT
+trap '
+  if [ "$?" -ne 0 ]; then ls -AR "$TMP/client/handles" >&2 || true; fi
+  stop_keepers
+  rm -rf "$TMP"
+' EXIT
 
 mkdir -p "$TMP/bin" "$TMP/routes/test-yard/current" "$TMP/vm"
 : > "$TMP/resources.json"
@@ -279,6 +283,25 @@ for protocol in v3 v4; do
   client release "$handle" 2>/dev/null || fail "$protocol repeated release is not idempotent"
 done
 rm -f "$TMP/v4"
+
+# A successful broker release still fails if local cleanup fails. A retry only cleans up.
+: > "$TMP/facade.log"
+handle="$(client acquire --yard test-yard --slot 2 2>/dev/null)"
+dir="$TMP/client/handles/$handle"
+mkdir "$TMP/fail-delete"
+cat > "$TMP/fail-delete/find" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "$TMP/fail-delete/find"
+if PATH="$TMP/fail-delete:$PATH" client release "$handle" 2>"$TMP/err"; then
+  fail 'release succeeded when handle deletion failed'
+fi
+grep -Fq "could not remove the directory for lease handle $handle" "$TMP/err" \
+  || fail "failed deletion did not report the handle: $(cat "$TMP/err")"
+[ -d "$dir" ] && [ ! -e "$dir/lease.json" ] || fail 'failed deletion did not retire the handle'
+client release "$handle" 2>"$TMP/err" || fail "retry did not clean up the retired handle: $(cat "$TMP/err")"
+[ ! -e "$dir" ] && [ "$(count release)" = 1 ] || fail 'retry kept the directory or repeated broker release'
 
 # Keeper death: exec refuses and nothing renews; the broker's expiry ends the lease.
 : > "$TMP/facade.log"
