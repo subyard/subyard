@@ -32,9 +32,16 @@ UPGRADE_INSTALLER_SHA256="${SUBYARD_E2E_ORCA_UPGRADE_INSTALLER_SHA256:-}"
 UPGRADE_TARGET="${SUBYARD_E2E_ORCA_UPGRADE_TARGET:-}"
 HANDLER_ACCEPTANCE="${SUBYARD_E2E_ORCA_HANDLER_ACCEPTANCE:-}"
 STUCK_RECOVERY="${SUBYARD_E2E_ORCA_STUCK_RECOVERY:-0}"
-if { [ -n "$HANDLER_ACCEPTANCE" ] || [ "$STUCK_RECOVERY" = 1 ]; } && [ -z "$UPGRADE_FROM" ]; then
+if [ "$STUCK_RECOVERY" = 1 ] && [ -z "$UPGRADE_FROM" ]; then
   IFS=$'\t' read -r UPGRADE_FROM UPGRADE_INSTALLER_SHA256 _ _ < <(
     published_anchor
+  )
+fi
+# Handler acceptance rolls back to its predecessor, so it defaults to the newest published release:
+# the anchor is below the declared rollback boundaries, and the newest one pins the previous Orca.
+if [ -n "$HANDLER_ACCEPTANCE" ] && [ -z "$UPGRADE_FROM" ]; then
+  IFS=$'\t' read -r UPGRADE_FROM UPGRADE_INSTALLER_SHA256 _ _ < <(
+    sort -t $'\t' -k1,1V "$ROOT/dev/e2e/published-upgrade-baselines.tsv" | tail -n 1
   )
 fi
 
@@ -113,6 +120,9 @@ case "$HANDLER_ACCEPTANCE" in
 esac
 [ -z "$HANDLER_ACCEPTANCE" ] || [ -n "$UPGRADE_FROM" ] \
   || die 'Orca handler acceptance requires a published predecessor'
+# Rollback to a release at or below the declared registry boundary (0.31.0) is refused.
+[ -z "$HANDLER_ACCEPTANCE" ] || printf '%s\n' 0.32.0 "$UPGRADE_FROM" | sort -V -C \
+  || die 'Orca handler acceptance rolls back and needs a predecessor of 0.32.0 or later'
 for command in git go incus jq python3 rg script sg sudo timeout; do
   command -v "$command" >/dev/null 2>&1 || die "$command is required"
 done
@@ -316,11 +326,79 @@ finally:
 YARD
 }
 
+# Bounded facts for a lost saved checkout: its catalog records, its tab and the Orca service.
+keep_session_diagnostics() {
+  local path="$1" tab="$2"
+  guest_root systemctl show -p ActiveState -p MainPID subyard-orca.service >&2 || :
+  orca_rpc repo.list | jq -c --arg path "$path" '[.repos[] | select(.path == $path)
+    | {id, kind, executionHostId, connectionId}]' >&2 || printf 'repo.list failed\n' >&2
+  orca_rpc session.tabs.listAll | jq -c --arg id "$tab" \
+    '{tab: (.snapshots | any(.tabs | any(.id == $id)))}' >&2 || printf 'session.tabs.listAll failed\n' >&2
+  guest_root journalctl -u subyard-orca.service -u subyard-orca-discovery.service --no-pager -n 40 -o cat \
+    | grep -Ei 'handler-upgrade|keep-session|prun|remov|error' | grep -Fv 'orca://' | tail -n 20 >&2 || :
+}
+
+# Releases with periodic discovery register new nested checkouts through it, not through sync.
+predecessor_discovers() {
+  guest_root systemctl cat subyard-orca-discovery.service >/dev/null 2>&1
+}
+
+await_predecessor_repo() {
+  local path="$1" attempt
+  for attempt in $(seq 1 120); do
+    orca_repo_id "$path" >/dev/null 2>&1 && return 0
+    predecessor_discovers || return 1
+    [ "$attempt" != 1 ] || guest_root systemctl start --no-block subyard-orca-discovery.service
+    sleep 2
+  done
+  return 1
+}
+
+worktree_tab_ids() {
+  local snapshots
+  snapshots="$(orca_rpc session.tabs.listAll)" || return 1
+  jq -e '.snapshots | type == "array"' <<<"$snapshots" >/dev/null || return 1
+  jq -r --arg worktree "$1" '.snapshots[] | select(.worktree == $worktree) | .tabs[] | .id' <<<"$snapshots"
+}
+
+# Create a saved Codex chat in one exact worktree and print its tab ID. Stock Orca saves no
+# terminal output without a GUI client, so a chat is the saved user session a cleanup retains.
+seed_saved_chat_tab() {
+  local worktree="$1" before after tab
+  before="$(worktree_tab_ids "$worktree")" || return 1
+  guest_dev python3 -B - "id:$worktree" <<'YARD' >/dev/null || return 1
+import hashlib, json, sys, time, uuid
+sys.path.insert(0, "/usr/local/libexec/subyard/orca-registration")
+from transport import RuntimeRPC
+rpc = RuntimeRPC("/srv/agents/orca/config/orca/orca-runtime.json", timeout=30)
+session = str(uuid.uuid4())
+fields = {"worktree": sys.argv[1], "agent": "codex"}
+payload = {"method": "agentSession.create", "sessionId": session, "fields": fields}
+digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+# Stock Orca's durable ledger requires a timestamp and 32 hex entropy digits.
+envelope = {"sessionId": session, "clientOperationId": str(time.time_ns() // 1_000_000) + "-" + uuid.uuid4().hex,
+            "expectedRuntimeFence": None, "payloadFingerprint": digest}
+assert rpc.call("agentSession.create", {**fields, "envelope": envelope}).get("ok") is True
+YARD
+  for _ in $(seq 1 30); do
+    after="$(worktree_tab_ids "$worktree")" || return 1
+    tab="$(comm -13 <(sort <<<"$before") <(sort <<<"$after") | sed -n '1p')"
+    if [ -n "$tab" ] && orca_rpc session.tabs.listAll | jq -e --arg id "$tab" \
+        '.snapshots | any(.tabs[] | .id == $id and .type == "agent-session" and (.sessionId | type) == "string")' \
+        >/dev/null; then
+      printf '%s\n' "$tab"
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 run_candidate_handler_acceptance() {
   local mode="$1" target_version="$release_version"
-  local upgrade_source gone keep_session keep_id keep_tab keep_tab_id
+  local upgrade_source gone gone_before keep_session keep_id keep_tab_id
   local legacy_helper target_root target_helper target_hook rolled_back_version
-  local rollback_root rollback_helper restored_helper restored_hook
+  local rollback_root rollback_helper rollback_helpers restored_helper restored_hook
   local primary_project="$PROJECT" primary_instance="$INSTANCE" primary_pid
   local secondary_helper_after secondary_hook_after
   local secondary_active secondary_enabled secondary_ssh_port secondary_orca_port
@@ -337,15 +415,23 @@ run_candidate_handler_acceptance() {
   guest_dev git init -q "$gone"
   guest_dev git init -q "$keep_session"
   yard orca sync --yes >/dev/null
-  orca_repo_id "$gone" >/dev/null || die 'gone checkout was not registered by the predecessor'
+  await_predecessor_repo "$gone" || die 'gone checkout was not registered by the predecessor'
+  await_predecessor_repo "$keep_session" || die 'keep-session checkout was not registered'
   keep_id="$(orca_repo_id "$keep_session")" || die 'keep-session checkout was not registered'
-  keep_tab="$(orca_rpc session.tabs.createTerminal \
-    "$(jq -cn --arg selector "id:$keep_id::$keep_session" \
-      '{worktree:$selector,activate:false,clientMutationId:"orca-handler-candidate-keep"}')")"
-  keep_tab_id="$(jq -er '.tab.id' <<<"$keep_tab")" || die 'saved session tab was not created'
-  # Leave registered missing paths for the candidate to reconcile.
+  # A user session: an empty terminal tab of a deleted checkout is a stale layout that the
+  # first cleanup after a yard restart may drop; a saved chat is retained.
+  keep_tab_id="$(seed_saved_chat_tab "$keep_id::$keep_session")" \
+    || die 'saved chat tab was not created'
+  # Leave registered missing paths for the candidate to reconcile. A predecessor with
+  # periodic discovery may already prune the empty one; the anchor must not.
   guest_dev rm -rf -- "$gone" "$keep_session"
-  orca_catalog_has "$gone" || die 'predecessor unexpectedly pruned the gone checkout'
+  if orca_catalog_has "$gone"; then
+    gone_before=retained
+  elif predecessor_discovers; then
+    gone_before=pruned-by-predecessor
+  else
+    die 'predecessor unexpectedly pruned the gone checkout'
+  fi
 
   stage 'installing Orca in a named yard and stopping only its service'
   secondary_ssh_port="$(free_port)"
@@ -427,14 +513,21 @@ EOF_SECONDARY_HANDLER
   assert_orca_runtime_json_preserved
   client_status "$pairing" upgrade-client
 
-  stage 'checking anchor rollback retention and explicit Orca restoration'
-  yard update --rollback --yes >/dev/null || die 'legacy rollback failed'
+  stage 'checking rollback helper state and explicit Orca restoration'
+  yard update --rollback --yes >/dev/null || die 'rollback failed'
   rolled_back_version="$(yard --version)"
   rollback_root="$SUBYARD_HOME/runtime/$(readlink "$SUBYARD_HOME/runtime/current")"
   rollback_helper="$(release_orca_helper_hash "$rollback_root")"
-  [ "$(orca_registration_hash)" = "$target_helper" ] \
-    && [ "$(orca_hook_hash)" = "$target_hook" ] \
-    || die 'legacy rollback did not retain the candidate helper contract'
+  # An anchor updater retains the candidate helpers; a newer predecessor may refresh its own.
+  if [ "$(orca_registration_hash)" = "$target_helper" ] && [ "$(orca_hook_hash)" = "$target_hook" ]; then
+    rollback_helpers=candidate
+  elif [ "$(orca_registration_hash "$rollback_root")" = "$rollback_helper" ]; then
+    rollback_helpers=predecessor
+  else
+    die 'rollback left neither the candidate nor the predecessor helper contract'
+  fi
+  printf 'orca-handler-rollback-evidence: from=%s rollback=%s rollback-helpers=%s\n' \
+    "$UPGRADE_FROM" "$rolled_back_version" "$rollback_helpers"
   yard orca sync --yes >/dev/null
   [ "$(orca_repo_id "$keep_session")" = "$keep_id" ] \
     || die 'rollback with the candidate helper lost the saved checkout'
@@ -448,6 +541,8 @@ EOF_SECONDARY_HANDLER
   # Published old installers overwrite their files without deleting new modules.
   [ "$(orca_registration_hash "$rollback_root")" = "$rollback_helper" ] \
     || die 'anchor Orca up did not restore its helper contract'
+
+  assert_package_rollback
 
   stage 'checking stopped-yard deferred repair with simultaneous candidate config drift'
   seed_handler_cache
@@ -466,12 +561,110 @@ EOF_SECONDARY_HANDLER
     || die 'first init after start did not converge the target helper contract'
   incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/orca-projects-helper.py" \
     "$INSTANCE/tmp/orca-projects-helper.py" --mode 0755
+  # The restarted yard's Orca may still be starting; wait for its catalog before comparing.
+  for _ in $(seq 1 60); do
+    orca_rpc repo.list >/dev/null 2>&1 && break
+    sleep 2
+  done
   [ "$(orca_repo_id "$keep_session")" = "$keep_id" ] \
-    || die 'stopped-yard repair changed the keep-session repository identity'
+    || { keep_session_diagnostics "$keep_session" "$keep_tab_id"
+         die 'stopped-yard repair changed the keep-session repository identity'; }
   assert_orca_runtime_json_preserved
   client_status "$pairing" upgrade-client
-  printf 'orca-handler-candidate-evidence: mode=%s from=%s rollback=%s target=%s legacy-helper=%s target-helper=%s keep-session=retained gone=pruned stopped-repair=converged\n' \
-    "$mode" "$UPGRADE_FROM" "$rolled_back_version" "$target_version" "$legacy_helper" "$target_helper"
+  printf 'orca-handler-candidate-evidence: mode=%s from=%s rollback=%s rollback-helpers=%s target=%s legacy-helper=%s target-helper=%s keep-session=retained gone-before=%s gone=pruned stopped-repair=converged\n' \
+    "$mode" "$UPGRADE_FROM" "$rolled_back_version" "$rollback_helpers" "$target_version" "$legacy_helper" "$target_helper" "$gone_before"
+}
+
+orca_package_version() {
+  guest_root dpkg-query -W -f='${Version}' orca-ide
+}
+
+# From the restored predecessor, update to the candidate, whose orca up moves the package
+# forward; a later Subyard rollback keeps it. The predecessor's own helpers, which yard init
+# installs, run against the newer package; its status names the mismatch and its orca up never
+# breaks the running service. The yard is left on the predecessor with the newer package.
+assert_package_rollback() {
+  local predecessor_package candidate_pid rollback_version rollback_root rollback_helper
+  local predecessor_pid up_status=0 claude_before claude_changes
+  stage 'checking Subyard rollback after the candidate installed its pinned Orca package'
+  predecessor_package="$(orca_package_version)" || die 'predecessor Orca package version is unreadable'
+  claude_before="$(guest_root jq -cS . /home/dev/.claude/settings.json)" \
+    || die 'Claude settings are unreadable before the candidate package'
+  YARD_RELEASE_BASE_URL="file://$STATE/release" \
+    yard update --version "$release_version" --yes >"$STATE/package-candidate-update.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-candidate-update.out" >&2; die 'update to the candidate before its package failed'; }
+  [ "$(yard version)" = "yard $release_version" ] || die 'candidate release is not active before its package'
+  yard orca up --yes >"$STATE/package-candidate-up.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-candidate-up.out" >&2; die 'candidate Orca up failed'; }
+  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'candidate Orca up did not install the pinned package'
+  if [ "$predecessor_package" = "$ORCA_VERSION" ]; then
+    printf 'orca-package-rollback-evidence: package=%s unchanged; rollback package checks not applicable\n' "$ORCA_VERSION"
+    return 0
+  fi
+  assert_orca_readiness
+  client_status "$pairing" upgrade-client
+  # The new package may replace only its own Claude hooks and status line; the other
+  # preserved projections keep their baselines.
+  claude_changes="$(guest_root jq -c --argjson before "$claude_before" '
+    def commands: [.[]?[]?.hooks[]?.command] | unique;
+    . as $after
+    | {keys: ([($after | keys_unsorted[]), ($before | keys_unsorted[])] | unique
+         | map(select($after[.] != $before[.]))),
+       hooks: ((($after.hooks | commands) - ($before.hooks | commands))
+         + (($before.hooks | commands) - ($after.hooks | commands))),
+       statusLine: (if $after.statusLine == $before.statusLine then null else $after.statusLine end)}
+    ' /home/dev/.claude/settings.json)" \
+    || die 'Claude settings are unreadable after the candidate package'
+  jq -e 'all(.hooks[]; test("orca"; "i"))
+    and (.statusLine == null or (.statusLine | tostring | test("orca"; "i")))' <<<"$claude_changes" >/dev/null \
+    || die "the candidate Orca package changed non-Orca Claude settings: $(cut -c1-2000 <<<"$claude_changes")"
+  printf 'orca-package-claude-settings: keys=%s statusLine=%s hooks=%s\n' \
+    "$(jq -c .keys <<<"$claude_changes")" "$(jq -c .statusLine <<<"$claude_changes" | cut -c1-300)" \
+    "$(jq -c '.hooks | length' <<<"$claude_changes")"
+  CLAUDE_HOOKS_COUNT="$(guest_root jq -er '.hooks | length | select(. > 0)' /home/dev/.claude/settings.json)" \
+    || die 'the candidate Orca package left no Claude hooks'
+  CLAUDE_HOOKS_HASH="$(guest_json_projection_hash '.hooks' /home/dev/.claude/settings.json)" \
+    || die 'Claude hooks could not be fingerprinted after the candidate package'
+  CLAUDE_STATUS_HASH="$(guest_json_projection_hash '.statusLine | select(. != null)' /home/dev/.claude/settings.json)" \
+    || die 'the candidate Orca package left no Claude status line'
+  candidate_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
+  yard update --rollback --yes >"$STATE/package-rollback.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-rollback.out" >&2; die 'rollback after the candidate package failed'; }
+  rollback_version="$(yard --version)"
+  [ "$rollback_version" != "yard $release_version" ] || die 'rollback did not activate the predecessor'
+  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'Subyard rollback changed the Orca package'
+  # The recovery path for a rolled-back yard: init installs the predecessor's own helpers.
+  yard init --yes >"$STATE/package-rollback-init.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-rollback-init.out" >&2; die 'predecessor init failed against the newer Orca package'; }
+  rollback_root="$SUBYARD_HOME/runtime/$(readlink "$SUBYARD_HOME/runtime/current")"
+  rollback_helper="$(release_orca_helper_hash "$rollback_root")"
+  # Published old installers overwrite their files without deleting new modules.
+  [ "$(orca_registration_hash "$rollback_root")" = "$rollback_helper" ] \
+    || die 'predecessor init did not install its own helper contract'
+  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'predecessor init changed the Orca package'
+  guest_root systemctl is-active --quiet subyard-orca.service || die 'Orca stopped after the rollback'
+  assert_orca_readiness
+  yard orca status >"$STATE/package-rollback-status.out" 2>&1 || :
+  grep -Fq 'pinned release missing or corrupt' "$STATE/package-rollback-status.out" \
+    || { cat "$STATE/package-rollback-status.out" >&2; die 'predecessor status did not name the newer Orca package'; }
+  yard orca sync --yes >"$STATE/package-rollback-sync.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-rollback-sync.out" >&2; die 'predecessor helpers failed to sync against the newer Orca package'; }
+  # Called from the handler acceptance, whose keep_id names the retained checkout.
+  [ "$(orca_repo_id /srv/workspaces/handler-upgrade/src/keep-session)" = "$keep_id" ] \
+    || { keep_session_diagnostics /srv/workspaces/handler-upgrade/src/keep-session "$keep_tab_id"
+         die 'predecessor helpers lost the saved checkout against the newer Orca package'; }
+  client_status "$pairing" upgrade-client
+  predecessor_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
+  yard orca up --yes >"$STATE/package-rollback-up.out" 2>&1 || up_status=$?
+  [ "$up_status" != 0 ] || die 'predecessor Orca up converged although it cannot downgrade the package'
+  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'predecessor Orca up downgraded the Orca package'
+  [ "$(guest_root systemctl show -p MainPID --value subyard-orca.service)" = "$predecessor_pid" ] \
+    || { tail -n 40 "$STATE/package-rollback-up.out" >&2; die 'predecessor Orca up changed the running Orca service'; }
+  guest_root systemctl is-active --quiet subyard-orca.service || die 'predecessor Orca up stopped the newer Orca'
+  assert_orca_readiness
+  client_status "$pairing" upgrade-client
+  printf 'orca-package-rollback-evidence: from-package=%s package=%s rollback=%s predecessor-helper=%s candidate-pid=%s predecessor-pid=%s predecessor-up-status=%s\n' \
+    "$predecessor_package" "$ORCA_VERSION" "$rollback_version" "$rollback_helper" "$candidate_pid" "$predecessor_pid" "$up_status"
 }
 
 # An installed main unit that differs from the rendered one (for example from an

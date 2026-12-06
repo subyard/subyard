@@ -766,7 +766,7 @@ chat_reset_complete() {
 
 CHAT_RESET_UP_DESIRED='no-saved-claude-chat-awaits-orca-restart'
 CHAT_RESET_SYNC_DESIRED='saved-claude-chat-reset-retried-or-awaits-orca-restart'
-CHAT_RESET_CONSEQUENCE='reset saved Claude chats from Full access to the default permission mode once, before and after restarting Orca once; the restart ends agents and terminals in the service'
+CHAT_RESET_CONSEQUENCE='reset saved Claude chats from Full access to the default permission mode once, before and after restarting Orca once; the restart ends agents and terminals in the service, and a reset chat that keeps running leaves Full access with its next message'
 CHAT_RESET_SYNC_CONSEQUENCE='retry resetting saved Claude chats from Full access to the default permission mode once; a needed Orca restart is left to orca restart or orca up'
 
 # Add the chat-permissions step. Up and restart converge "no reset awaits a restart"; sync only
@@ -1107,11 +1107,12 @@ cmd_up() {
   if chat_reset_requested; then chat_restart=true; run_claude_chat_reset; fi
   if claude_chat_restart_pending; then
     if [ "$chat_restart" = true ] || [ -z "${SUBYARD_RESOURCE_STEPS:-}" ]; then
-      # Agent processes are children of the service and end with it. Restart once: the pass
+      # Restart once. An Orca whose agents are children of the service ends them; one whose
+      # chats outlive the restart replaces a reset chat's agent with its next message. The pass
       # in the new runtime completes the reset or warns, and never triggers another restart.
       yexec systemctl restart "$ORCA_UNIT"
       wait_service_ready || die "Orca did not become ready after restarting for saved Claude chats"
-      ok "Orca restarted so no Claude chat keeps Full access from before the reset"
+      ok "Orca restarted; reset Claude chats leave Full access with their next message"
       run_claude_chat_reset
     else
       # The approved plan has no chat restart: leave it pending; verify reports the new work.
@@ -1516,6 +1517,8 @@ emit_up_assessment() {
       fi
     fi
     consequence="converge the declared Orca $id target"
+    # A new package takes effect through the one restart of a running service.
+    [ "$id" != package ] || consequence="$consequence; installing a new package restarts a running Orca once, which ends agents and chats the previous Orca runs inside its service"
     # The launch-default repair also resets saved Claude chats from Full access once.
     [ "$id" != codex-defaults ] || consequence="$consequence, then reset saved Claude chats from Full access once"
     orca_step_add "$id" "$target" "$observed" "$desired" "$decision" "native $id postcondition equals the approved desired fact" "$consequence" "$dependencies"

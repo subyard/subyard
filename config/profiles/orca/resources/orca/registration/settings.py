@@ -23,8 +23,10 @@ STOCK = {"codex": YOLO, "claude": "--dangerously-skip-permissions"}
 # Orca saves a chat's permission mode when the chat is created, so chats created under
 # the stock Claude flag keep Full access after the repair. Each such chat is reset to
 # Orca's default mode at most once. A process that started with Full access keeps it
-# until Orca restarts, so every attempted reset first records its runtime as dirty, and
-# only a later runtime's clean pass without any attempt completes the reset.
+# until Orca replaces it: a restart ends chats that run inside the service, and an Orca
+# whose chats outlive the restart replaces a reset chat's agent with its next message.
+# Every attempted reset therefore first records its runtime as dirty, and only a later
+# runtime's clean pass without any attempt completes the reset.
 CHAT_STATE = "subyard-claude-chat-permissions.json"
 CHAT_LOCK = ".subyard-claude-chat-permissions.lock"
 CHAT_STATE_LIMIT = 1024 * 1024
