@@ -1073,7 +1073,7 @@ if ! jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" --arg r "$renamed" '
   die 'the renamed yard lost its link or binding'
 fi
 [ "$(instance_pid "${YARDS[1]}")" = "$b_pid" ] || die 'the rename restarted the linked yard'
-[ "$(acl_label_of "$renamed")" = "$b_id" ] || die 'the rename changed the ACL label'
+[ "$(acl_label_of "${YARDS[1]}")" = "$b_id" ] || die 'the rename changed the ACL label'
 start_tcp_server "${YARDS[0]}"
 start_tcp_server "${YARDS[1]}"
 can_connect "${YARDS[0]}" "$b_ip" || die 'the rename lost the isolated A-B link'

@@ -715,10 +715,15 @@ verify_isolated_boot_reconcile() {
   verify_isolated_yards_on 'boot reconcile after rollback'
 }
 
+# Plain teardown deletes one yard; --full would remove the whole installation.
 retire_isolated_yards() {
-  operator_yard -Y "$ISO_B" network isolation off --yes >"$STATE_ROOT/isolation-off.log" 2>&1 || die 'isolation off failed'
-  operator_yard -Y "$ISO_RENAMED" teardown --full --yes >"$STATE_ROOT/teardown-$ISO_RENAMED.log" 2>&1 \
-    && operator_yard -Y "$ISO_B" teardown --full --yes >"$STATE_ROOT/teardown-$ISO_B.log" 2>&1 || die 'teardown of the isolated yards failed'
+  local name
+  operator_yard -Y "$ISO_B" network isolation off --yes >"$STATE_ROOT/isolation-off.log" 2>&1 \
+    || { cat "$STATE_ROOT/isolation-off.log" >&2; die 'isolation off failed'; }
+  for name in "$ISO_RENAMED" "$ISO_B"; do
+    operator_yard -Y "$name" teardown --yes >"$STATE_ROOT/teardown-$name.log" 2>&1 \
+      || { cat "$STATE_ROOT/teardown-$name.log" >&2; die "teardown of isolated yard $name failed"; }
+  done
 }
 
 # Cleanup after a failure on the disposable VM: the isolated yards go through their own teardown,
@@ -728,7 +733,7 @@ published_extra_cleanup() {
   operator_yard -Y "$ISO_B" network isolation off --yes >/dev/null 2>&1 || true
   for name in "$ISO_RENAMED" "$ISO_A" "$ISO_B"; do
     if operator_env test -d "$SETTINGS/yards/$name"; then
-      operator_yard -Y "$name" teardown --full --yes >/dev/null 2>&1 || true
+      operator_yard -Y "$name" teardown --yes >/dev/null 2>&1 || true
     fi
   done
   for native in "$ISO_A" "$ISO_B"; do
