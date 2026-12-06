@@ -158,7 +158,7 @@ jq -e '.action == "sync" and .changed == true' "$TMP/orca-sync-plan.json" >/dev/
 jq -e '.action == "down" and .changed == true' "$TMP/orca-down-plan.json" >/dev/null || fail 'Orca down action is unreachable'
 grep -Fq '"action":"is-up","changed":false' "$TMP/orca-is-up-plan.json" || fail 'Orca is-up read is unreachable'
 grep -Fq '"action":"logs","changed":false' "$TMP/orca-logs-plan.json" || fail 'Orca logs action is unreachable'
-if grep -Eq 'file push|docker (run|start|stop|rm|build)|systemctl (enable|start|restart|disable)|config device (add|remove)' \
+if grep -Eq 'file push|subyard-install-file|docker (run|start|stop|rm|build)|systemctl (enable|start|restart|disable)|config device (add|remove)' \
   "$RESOURCE_TEST_LOG"; then
   fail 'read-only prepare mutated profile resource state'
 fi

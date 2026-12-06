@@ -545,7 +545,8 @@ ssh_pwauth: false
 		return result, err
 	}
 	archive := filepath.Join(rt.Config.RecipeRoot, "recipe.tar.gz")
-	if _, err := builder.incus(ctx, "file", "push", archive, vm+"/tmp/subyard-base-recipe.tar.gz", "--project", cfg.Project); err != nil {
+	if err := streamGuestFile(ctx, builder.Runner, cfg.Incus, cfg.Project, vm,
+		nil, archive, "/tmp/subyard-base-recipe.tar.gz", "", "", "no"); err != nil {
 		return result, err
 	}
 	if _, err := builder.guest(ctx, vm, nil, "sh", "-eu", "-c", `install -d -m 0700 /opt/subyard-base-recipe

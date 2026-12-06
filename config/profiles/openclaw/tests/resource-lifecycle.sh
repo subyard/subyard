@@ -152,7 +152,7 @@ jq -e '.action == "list" and .changed == false' "$TMP/staging-list-plan.json" >/
 [ ! -e "$TMP/staging-secret-sourced" ] || fail 'staging prepare sourced generated credentials'
 [ -e "$TMP/lease-owned" ] && [ -e "$TMP/gateway-running" ] \
   || fail 'read-only prepare changed the staging gateway or lease'
-if grep -Eq 'file push|docker (run|start|stop|rm|build)|systemctl (enable|start|restart|disable)|config device (add|remove)' \
+if grep -Eq 'file push|subyard-install-file|docker (run|start|stop|rm|build)|systemctl (enable|start|restart|disable)|config device (add|remove)' \
   "$RESOURCE_TEST_LOG"; then
   fail 'read-only prepare mutated profile resource state'
 fi
@@ -178,7 +178,7 @@ if "$ROOT/bin/yard" qa-pool destroy --purge \
   </dev/null >"$TMP/qa-purge-decline.out" 2>&1; then
   fail 'non-interactive QA purge bypassed central confirmation'
 fi
-if grep -Eq 'docker rm|file push|rm -rf /srv/env-secrets/qa-pool|rm -rf /srv/qa-pool' "$RESOURCE_TEST_LOG"; then
+if grep -Eq 'docker rm|file push|subyard-install-file|rm -rf /srv/env-secrets/qa-pool|rm -rf /srv/qa-pool' "$RESOURCE_TEST_LOG"; then
   fail 'declined QA purge mutated runtime, credentials or persistent data'
 fi
 
@@ -186,7 +186,7 @@ fi
 : > "$RESOURCE_TEST_LOG"
 "$ROOT/bin/yard" qa-pool status >"$TMP/qa-status.out"
 "$ROOT/bin/yard" qa-pool logs >"$TMP/qa-logs.out"
-if grep -Eq '/srv/env-secrets/qa-pool|qa-credentials/v1|authorization: Bearer|file push' \
+if grep -Eq '/srv/env-secrets/qa-pool|qa-credentials/v1|authorization: Bearer|file push|subyard-install-file' \
   "$RESOURCE_TEST_LOG" "$TMP/qa-status.out" "$TMP/qa-logs.out"; then
   fail 'owner-dispatched QA status/logs touched staged credentials or the bearer endpoint'
 fi

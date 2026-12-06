@@ -219,13 +219,11 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 			return err
 		}
 	}
-	// Replacing an executing binary through SFTP fails with ETXTBSY. Publish a
-	// sibling candidate and rename it into place so active lease workers keep
-	// their old inode while the next invocation sees the new engine.
+	// Publish a sibling candidate and rename it into place so active lease
+	// workers keep their old inode while the next invocation sees the new engine.
 	installCandidate := DefaultInstalledPath + ".new"
-	if _, err := backend.incus(ctx, "file", "push", backend.Dispatcher,
-		backend.Instance+installCandidate, "--project", backend.Project,
-		"--create-dirs", "--uid", "0", "--gid", "0", "--mode", "0755"); err != nil {
+	if err := streamGuestFile(ctx, backend.Runner, "incus", backend.Project, backend.Instance,
+		backend.incusEnvironment(), backend.Dispatcher, installCandidate, "0:0", "0755", "yes"); err != nil {
 		return err
 	}
 	if state.enabled == "1" || backend.HostMemory {
@@ -238,7 +236,7 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 		}
 	}
 	if _, err := backend.incus(ctx, "exec", backend.Instance, "--project", backend.Project,
-		"--", "mv", "-f", "--", installCandidate, DefaultInstalledPath); err != nil {
+		"--", "mv", "-fT", "--", installCandidate, DefaultInstalledPath); err != nil {
 		return err
 	}
 	if err := backend.installRecipes(ctx); err != nil {
@@ -500,10 +498,14 @@ func (backend *Backend) outerState(ctx context.Context) (string, error) {
 }
 
 func (backend *Backend) incus(ctx context.Context, arguments ...string) (string, error) {
+	stdout, _, err := backend.Runner.Run(ctx, "incus", arguments, backend.incusEnvironment(), nil)
+	return string(stdout), err
+}
+
+func (backend *Backend) incusEnvironment() []string {
 	environment := make([]string, 0, len(backend.Environment))
 	for name, value := range backend.Environment {
 		environment = append(environment, name+"="+value)
 	}
-	stdout, _, err := backend.Runner.Run(ctx, "incus", arguments, environment, nil)
-	return string(stdout), err
+	return environment
 }

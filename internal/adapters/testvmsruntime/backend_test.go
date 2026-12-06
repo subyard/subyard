@@ -92,19 +92,24 @@ func TestBackendApplyInstallsCurrentEngineAndPublishesRoute(t *testing.T) {
 		switch {
 		case joined == "list yard-test --project subyard-test -f csv -c ns":
 			return []byte("yard-test,STOPPED\n"), nil, nil
-		case strings.HasPrefix(joined, "file push "):
+		case len(arguments) > 10 && arguments[10] == "subyard-install-file":
 			if memory.Devices[hostMemoryDevice] == nil {
 				return nil, nil, errors.New("engine staged before physical source installation")
 			}
-			if !strings.Contains(joined,
-				backend.Dispatcher+" yard-test"+DefaultInstalledPath+".new") {
-				return nil, nil, fmt.Errorf("wrong engine push: %s", joined)
+			if !slices.Equal(arguments[:9], []string{"exec", "yard-test", "--project", "subyard-test",
+				"--mode=non-interactive", "--", "sh", "-eu", "-c"}) ||
+				!slices.Equal(arguments[11:], []string{DefaultInstalledPath + ".new", "14", "0:0", "0755", "yes"}) {
+				return nil, nil, fmt.Errorf("wrong engine transfer: %s", joined)
+			}
+			engine, err := io.ReadAll(stdin)
+			if err != nil || string(engine) != "fixture-engine" {
+				return nil, nil, fmt.Errorf("wrong engine payload: %v", err)
 			}
 			return nil, nil, nil
 		case joined == "exec yard-test --project subyard-test -- "+DefaultInstalledPath+".new _test-vms-host-memory-check":
 			memoryValidated = true
 			return nil, nil, nil
-		case joined == "exec yard-test --project subyard-test -- mv -f -- "+
+		case joined == "exec yard-test --project subyard-test -- mv -fT -- "+
 			DefaultInstalledPath+".new "+DefaultInstalledPath:
 			if !memoryValidated {
 				return nil, nil, errors.New("engine published before physical source validation")
@@ -336,9 +341,9 @@ func TestDisabledBackendRemovesPublishedRoute(t *testing.T) {
 					return []byte("yard-test,RUNNING\n"), nil, nil
 				case strings.HasSuffix(joined, "_test-vms-host-memory-check"):
 					return nil, nil, nil
-				case strings.HasPrefix(joined, "file push "):
+				case strings.Contains(joined, " subyard-install-file "):
 					return nil, nil, nil
-				case joined == "exec yard-test --project subyard-test -- mv -f -- "+
+				case joined == "exec yard-test --project subyard-test -- mv -fT -- "+
 					DefaultInstalledPath+".new "+DefaultInstalledPath:
 					return nil, nil, nil
 				case strings.Contains(joined, " install-recipes "):
@@ -426,7 +431,7 @@ func TestBackendRejectsUnsafePhysicalSourceBeforeEnginePublication(t *testing.T)
 				switch {
 				case joined == "list yard-test --project subyard-test -f csv -c ns":
 					return []byte("yard-test,RUNNING\n"), nil, nil
-				case strings.HasPrefix(joined, "file push "):
+				case strings.Contains(joined, " subyard-install-file "):
 					return nil, nil, nil
 				case strings.HasSuffix(joined, "_test-vms-host-memory-check"):
 					return nil, nil, errors.New("unverified memory source")
