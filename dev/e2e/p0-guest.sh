@@ -119,7 +119,7 @@ capture_nested_broker_state() {
 
 owner_cleanup() {
   local rc=$? source="/tmp/subyard-p0-project-$TOKEN" patch fingerprint yard registration vm
-  local cleanup_failed=0 teardown=./bin/yard teardown_exit broker_diagnostics="$ROOT/dev/e2e/nested-broker-diagnostics.py"
+  local cleanup_failed=0 teardown=./bin/yard teardown_exit
   trap - EXIT
   set +e
   if [ -x "${SUBYARD_HOME:-$HOME/.subyard}/runtime/current/bin/yard" ]; then
@@ -143,10 +143,10 @@ owner_cleanup() {
         || cleanup_failed=1
     fi
     if incus project show "subyard-$yard" >/dev/null 2>&1; then
-      if [ "$rc" -ne 0 ] && [ "$yard" = test-yard ]; then
+      if [ "$rc" -ne 0 ] && [ "$yard" = test-yard ] && [ -n "${ROOT:-}" ]; then
         capture_nested_broker_state "$yard" >&2
         timeout --kill-after=1s 10s "$teardown" -Y "$yard" test-vms logs -n 12 2>/dev/null \
-          | python3 -I "$broker_diagnostics" --operator-events >&2 || true
+          | python3 -I "$ROOT/dev/e2e/nested-broker-diagnostics.py" --operator-events >&2 || true
       fi
       if [ "$rc" -ne 0 ] && [ "$yard" = test-yard ] && [ "${OWNER_DIAGNOSTIC_CONSOLE_CAPTURED:-0}" != 1 ]; then
         for vm in e2e-vm-1 e2e-vm-2; do
