@@ -3,6 +3,8 @@
 import json
 import hashlib
 import copy
+import contextlib
+import io
 import pathlib
 import re
 import runpy
@@ -600,6 +602,8 @@ print('minimal owner cleanup requires ownership and native drain before disposal
 # Exercise the actual EXIT trap and shared cleanup, which can also reclaim owners.
 shared_fixture = pathlib.Path(__file__).with_name('p0-guest.sh').read_text()
 shared_cleanup = re.search(r'^owner_cleanup\(\) \{\n.*?^\}', shared_fixture, re.MULTILINE | re.DOTALL)[0]
+nested_capture = re.search(r'^capture_nested_broker_state\(\) \{\n.*?^\}', shared_fixture, re.MULTILINE | re.DOTALL)[0]
+shared_cleanup = f'ROOT={shlex.quote(str(REPO))}\n{nested_capture}\n{shared_cleanup}'
 residue = re.search(r'^reclaim_owner_project_residue\(\) \{\n.*?^\}', shared_fixture, re.MULTILINE | re.DOTALL)[0]
 for failed in ['instances', 'volumes', 'instance-delete', 'volume-delete', 'project-delete', '']:
     script = f'''set +e
@@ -657,7 +661,14 @@ unset YARD_ENGINE_PATH
 ./bin/yard -Y test-yard teardown --yes
 [ "$?" = 42 ] || exit 99
 clean_tree() {{ :; }}
-incus() {{ [ "$*" = 'project show subyard-test-yard' ] && test -f "$PROJECT_STATE"; }}
+timeout() {{ [ "$1" != --kill-after=1s ] || shift; shift; "$@"; }}
+incus() {{
+  case "$*" in
+    'project show subyard-test-yard') test -f "$PROJECT_STATE";;
+    'exec yard-test-yard --project subyard-test-yard -- python3 -I -') echo 'fixture nested broker state';;
+    *) return 1;;
+  esac
+}}
 reclaim_owner_project_if_present() {{ :; }}
 cleanup_owner_capacity_state() {{ :; }}
 ''' + shared_cleanup + f'\n(exit {original})\nowner_cleanup\n'
@@ -666,7 +677,40 @@ cleanup_owner_capacity_state() {{ :; }}
             assert log.read_text().splitlines() == ['source-refused', 'installed-teardown'], result
             assert project.exists() == registration.exists() == bool(failed), result
             assert ('owner teardown failed (exit=17)' in result.stderr) == bool(failed), result
+            assert ('fixture nested broker state' in result.stderr) == bool(original), result
 print('actual source and installed launchers select current owner teardown and preserve primary failure plus native diagnostics')
+
+diagnostic = runpy.run_path(str(REPO/'dev/e2e/nested-broker-diagnostics.py'))
+with tempfile.TemporaryDirectory(prefix='subyard-nested-broker-diagnostics-', dir='/tmp') as directory:
+    state = pathlib.Path(directory)
+    events = state/'spool/events'
+    events.mkdir(parents=True)
+    old_upstream = 'a' * 64
+    (state/'images.json').write_text(json.dumps({
+        'owner': 'private-owner', 'last_error': 'base_build_failed',
+        'bases': [{'upstream': old_upstream, 'image': 'debian-13', 'key': 'private-base-key'}],
+        'build': {'readiness_failure': {'Phase': 'builder-preparation',
+                   'LastProbe': 'error_kind=command_error exit_code=1 duration=188ms', 'Label': 'private-label'},
+                  'incident_slot': {'capability_hash': 'private-hash'}},
+    }))
+    record = {'source': 'test-yard', 'kind': 'slot.quarantined', 'slot_id': 'slot-001', 'error': 'private-error'}
+    for index in range(13):
+        event_id = f'{index:020d}-' + '1' * 16
+        (events/f'{event_id}.json').write_text(json.dumps({**record, 'event_id': event_id}))
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        diagnostic['snapshot'](state)
+        diagnostic['operator_events'](io.BytesIO((
+            json.dumps(record) + '\n' + json.dumps({**record, 'source': 'other-yard'}) + '\n'
+        ).encode()))
+        (state/'images.json').write_bytes(b'x' * (1 << 20))
+        diagnostic['snapshot'](state)
+    summary = output.getvalue()
+    assert old_upstream in summary and 'base_build_failed' in summary and 'exit_code=1 duration=188ms' in summary, summary
+    assert 'private-' not in summary and 'other-yard' not in summary, summary
+    assert summary.count('nested broker event (spool)') == 24 and summary.count('nested broker event (operator)') == 1, summary
+    assert 'nested broker images.json: unavailable' in summary and f'{0:020d}-' not in summary, summary
+print('nested broker diagnostics keep the upstream fingerprint and builder outcome with bounded redacted events')
 
 with tempfile.TemporaryDirectory(prefix='subyard-owner-cleanup-', dir='/tmp') as directory:
     root = pathlib.Path(directory)

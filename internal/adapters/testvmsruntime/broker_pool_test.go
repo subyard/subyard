@@ -257,6 +257,127 @@ func brokerRead(t *testing.T, path string) []byte {
 	return payload
 }
 
+func TestBrokerAcquireAfterPreCreationBuildFailure(t *testing.T) {
+	for _, mode := range []string{"cached", "missing", "expired", "different-recipe"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newBrokerPoolFixture(t, 2)
+			rt := f.rt
+			brokerMust(t, os.MkdirAll(rt.Config.StateDir, 0700))
+			rt.Config.RecipeRoot = testkit.TempDir(t)
+			testkit.WriteFile(t, filepath.Join(rt.Config.RecipeRoot, "manifest.sha256"), []byte("fixture recipe"), 0600)
+			rt.memoryProbe = func() (MemoryCapacity, error) { return MemoryCapacity{Available: 64 << 30}, nil }
+			rt.brokerMemoryProbe = syntheticBrokerMemory
+			recipe, err := rt.recipeDigest(EnvironmentPair)
+			brokerMust(t, err)
+			owner := strings.Repeat("b", 32)
+			upstream := incusImage{Fingerprint: strings.Repeat("c", 64), Type: "virtual-machine", Architecture: imageArchitecture()}
+			upstream.Aliases = append(upstream.Aliases, struct {
+				Name string `json:"name"`
+			}{Name: "debian/13/cloud"})
+			base := BaseImage{Key: strings.Repeat("d", 64), Fingerprint: brokerFixtureBase, Environment: EnvironmentPair,
+				Recipe: recipe, Architecture: upstream.Architecture, Upstream: strings.Repeat("e", 64), CreatedAt: f.now.Add(-time.Hour)}
+			switch mode {
+			case "expired":
+				base.CreatedAt = f.now.Add(-baseMaxAge)
+			case "different-recipe":
+				base.Recipe = strings.Repeat("f", 64)
+			}
+			brokerMust(t, writeJSONAtomic(rt.imageRegistryPath(), ImageRegistry{SchemaVersion: 1, Owner: owner, Bases: []BaseImage{base}}))
+			cached := incusImage{Fingerprint: base.Fingerprint, Type: upstream.Type, Architecture: base.Architecture,
+				Properties: map[string]string{"user.subyard.base_owner": owner, "user.subyard.base_key": base.Key, "user.subyard.base_recipe": base.Recipe}}
+			builds := 0
+			f.incus.handler = func(name string, args, env []string, input io.Reader) ([]byte, []byte, error) {
+				if name == "incus" {
+					switch strings.Join(args, " ") {
+					case "image list images: debian/13/cloud type=virtual-machine --format json":
+						return []byte(fakeJSON([]incusImage{upstream})), nil, nil
+					case "image list local: " + base.Fingerprint + " --project default --format json":
+						if mode == "missing" {
+							return []byte("[]"), nil, nil
+						}
+						return []byte(fakeJSON([]incusImage{cached})), nil, nil
+					case "query /1.0/images/" + base.Fingerprint + "?project=default":
+						return []byte(fakeJSON(cached)), nil, nil
+					case "info e2e-base-1 --project " + rt.Config.Project + "-builder":
+						return nil, nil, errors.New("instance absent before init")
+					}
+					if args[0] == "init" && args[2] == "e2e-base-1" {
+						if args[1] != "images:"+upstream.Fingerprint {
+							t.Fatalf("builder init used %q, want current upstream fingerprint", args[1])
+						}
+						builds++
+						return nil, nil, &CommandError{Name: "incus", ExitCode: 1, Message: "image not found"}
+					}
+				}
+				return f.incus.run(name, args, env, input)
+			}
+			provision := f.facade.OnAcquire
+			f.facade.OnAcquire = func(ctx context.Context, grant LeaseGrant, key string) (LeaseGrant, error) {
+				index, err := slotNumber(grant.SlotID, rt.Config.SlotCount)
+				if err != nil {
+					return grant, err
+				}
+				child := f.prepareSlot(index, key)
+				f.incus.accounts[child.Config.AgentUser] = child.Config.AgentHome
+				grant, err = rt.prepareEnvironment(ctx, f.store, grant, child)
+				if err != nil {
+					return grant, err
+				}
+				if grant.BaseFingerprint != base.Fingerprint || f.slot(index).BaseFingerprint != base.Fingerprint {
+					t.Fatal("acquire did not pin the verified cached base")
+				}
+				return provision(ctx, grant, key)
+			}
+			wantStatus, wantCode := "ok", ""
+			if mode != "cached" {
+				wantStatus, wantCode = "error", "quarantined"
+			}
+			var retryAfter time.Time
+			for index := 1; index <= 2; index++ {
+				response := f.requestAcquire(index, "refresh-failure", fixturePublicKey(t))
+				if response.Status != wantStatus || response.Code != wantCode || builds != 1 {
+					t.Fatalf("slot %d acquire: status=%q code=%q builder attempts=%d", index, response.Status, response.Code, builds)
+				}
+				registry, err := rt.imageRegistry()
+				brokerMust(t, err)
+				if !registry.RetryAfter.After(f.now) || registry.RetryAttempt != 1 || (index == 2 && !registry.RetryAfter.Equal(retryAfter)) {
+					t.Fatalf("slot %d changed the build backoff: %v attempt=%d", index, registry.RetryAfter, registry.RetryAttempt)
+				}
+				retryAfter = registry.RetryAfter
+				if mode == "cached" {
+					status := rt.ResourceStatus(f.ctx, LeasePool{})
+					if response.Grant == nil || response.Grant.BaseFingerprint != base.Fingerprint ||
+						status.BaseRefreshDeferred != "build_failed" || status.LastBuildError != "" {
+						t.Fatalf("cache or neutral deferral missing: %+v %+v", response.Grant, status)
+					}
+				}
+			}
+			batch, err := rt.Events.Export()
+			brokerMust(t, err)
+			index := slices.IndexFunc(batch.Incidents, func(incident IncidentArtifact) bool {
+				return incident.Diagnostics["builder_inventory"] == "verified_absent"
+			})
+			if index < 0 {
+				t.Fatal("verified absence was not saved as a builder incident")
+			}
+			if slices.ContainsFunc(batch.Events, func(event BrokerEvent) bool { return event.Kind == "slot.quarantine_incomplete" }) {
+				t.Fatal("verified absence prevented quarantine handling")
+			}
+			if mode != "cached" {
+				slot := f.slot(1)
+				if slot.IncidentID == "" || slot.NextRecoveryAt.IsZero() {
+					t.Fatalf("refused slot has no recovery receipt: %+v", slot)
+				}
+				f.now = slot.NextRecoveryAt.Add(time.Second)
+				brokerMust(t, rt.RecoverScheduled(f.ctx, f.store, slot.SlotID, false))
+				if slot = f.slot(1); slot.State != SlotAvailable {
+					t.Fatalf("refused slot did not recover: %s", slot.State)
+				}
+			}
+		})
+	}
+}
+
 func TestBrokerFailedReleaseQuarantinesOnlyItsSlot(t *testing.T) {
 	f := newBrokerPoolFixture(t, 2)
 	victim := f.acquire(1, "failed-release")

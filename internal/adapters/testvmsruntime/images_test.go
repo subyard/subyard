@@ -639,7 +639,7 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 		t.Run(mode, func(t *testing.T) {
 			changed := mode != "warm" && mode != "offline"
 			limitedDisk := changed && mode != "changed" && mode != "memory"
-			deferred := mode == "disk" || mode == "memory" || mode == "invalid-newest"
+			deferred := mode == "disk" || mode == "memory" || mode == "invalid-newest" || mode == "changed"
 			cfg := fixtureConfig(t)
 			cfg.RecipeRoot = testkit.TempDir(t)
 			manifest := filepath.Join(cfg.RecipeRoot, "manifest.sha256")
@@ -786,10 +786,6 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 			if changed && !deferred {
 				var capacity *CapacityError
 				switch mode {
-				case "changed":
-					if !errors.Is(err, buildRequired) {
-						t.Fatalf("expected non-capacity build error, got %v", err)
-					}
 				case "cache-unavailable":
 					if !errors.Is(err, inventoryErr) || errors.As(err, &capacity) {
 						t.Fatalf("expected an ordinary verification error, got %v", err)
@@ -816,8 +812,11 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 				if mode == "memory" {
 					resource = "memory"
 				}
+				if mode == "changed" {
+					resource = "build_failed"
+				}
 				status := runtime.ResourceStatus(context.Background(), LeasePool{})
-				if status.BaseRefreshDeferred != resource || status.LastBuildError != "" || !status.RetryAfter.IsZero() {
+				if status.BaseRefreshDeferred != resource || status.LastBuildError != "" || status.RetryAfter.IsZero() == (mode == "changed") {
 					t.Fatalf("deferred refresh missing or delayed: resource=%q last_build_error=%q retry_after=%v", status.BaseRefreshDeferred, status.LastBuildError, status.RetryAfter)
 				}
 			}

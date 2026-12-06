@@ -197,7 +197,7 @@ func (rt *Runtime) ResourceStatus(ctx context.Context, pool LeasePool) ResourceS
 	switch registry.LastError {
 	case "", "base_build_failed", "capacity_memory", "capacity_disk", "upstream_lookup_failed", "cached_base_check_failed":
 		result.LastBuildError = registry.LastError
-	case upstreamRefreshDeferredPrefix + "disk", upstreamRefreshDeferredPrefix + "memory":
+	case upstreamRefreshDeferredPrefix + "disk", upstreamRefreshDeferredPrefix + "memory", upstreamRefreshDeferredPrefix + "build_failed":
 		result.BaseRefreshDeferred = registry.LastError[len(upstreamRefreshDeferredPrefix):]
 	default:
 		result.LastBuildError = "base_build_failed"
@@ -205,9 +205,7 @@ func (rt *Runtime) ResourceStatus(ctx context.Context, pool LeasePool) ResourceS
 	if registry.Build != nil {
 		result.Builder = &BuilderResourceStatus{Environment: registry.Build.Environment, Image: normalizedImage(registry.Build.Image), Memory: registry.Build.Memory, DiskPeak: registry.Build.Disk, PeakMeasurement: "unavailable"}
 		if result.MemoryAdmission != nil {
-			// New admission waits for the image lock and confirmed builder cleanup.
-			// Until then report its separate promise and a conservative lower bound;
-			// the persisted build has no safe association with a requesting slot.
+			// Report the builder's separate promise until confirmed absent or cleaned.
 			admission := memoryAdmission(memory, result.Budgets["memory_reserve_bytes"], result.ReservedMemory, registry.Build.Memory, 0)
 			result.MemoryAdmission = &admission
 		}

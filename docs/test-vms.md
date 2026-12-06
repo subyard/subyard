@@ -108,11 +108,12 @@ the broker's low-level override, keep their emulated display and keep freed gues
 resident until the VM stops.
 
 Bases refresh on upstream fingerprint or recipe changes, explicit request, or after seven days.
-If disk or memory capacity blocks an upstream refresh, acquire can use the newest verified base
-with the current recipe that is younger than seven days. Resource status reports
-`upstream_refresh_deferred` with the limiting resource (`disk` or `memory`). The next lease for
-that environment and image tries the refresh again. Recipe changes and expired bases still require
-a rebuild.
+If an upstream refresh fails, acquire can use the newest verified base for the requested
+environment and image with the current recipe and architecture, provided it is younger than
+seven days. Resource status reports `upstream_refresh_deferred` with the reason (`disk`, `memory`
+or `build_failed`). The next lease for that environment and image retries a capacity refusal.
+Other build failures retain their scheduled retry time and eligible leases can use the cached
+base during that backoff. Recipe changes and expired bases still require a rebuild.
 
 Bases take distro updates during a build. Before toolchain installation, the builder attempts to
 stop and mask both apt-daily timers and the unattended-upgrades service when installed. Base validation

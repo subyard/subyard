@@ -91,15 +91,23 @@ func (runtime *Runtime) handleQuarantineLocked(
 	if readiness != nil {
 		diagnostics["readiness"] = readinessEvidence(readiness)
 		if readiness.Project != "" && readiness.Project != child.Config.Project {
-			registry, err := runtime.imageRegistry()
-			if err != nil || registry.Build == nil || registry.Build.Project != readiness.Project || registry.Build.IncidentID == "" {
+			incidentID := readiness.builderIncidentID
+			if incidentID == "" {
+				registry, err := runtime.imageRegistry()
+				if err == nil && registry.Build != nil && registry.Build.Project == readiness.Project &&
+					registry.Build.IncidentSlot.SlotID == slot.SlotID && registry.Build.IncidentSlot.LeaseEpoch == slot.LeaseEpoch &&
+					registry.Build.IncidentSlot.ResourceGeneration == slot.ResourceGeneration {
+					incidentID = registry.Build.IncidentID
+				}
+			}
+			if incidentID == "" {
 				builderEvidenceErr = errors.New("failed builder incident unavailable before slot recovery")
 				if len(readiness.bootDiagnostics) == 0 {
 					return builderEvidenceErr
 				}
 				diagnostics["builder_incident"] = "unavailable"
 			} else {
-				diagnostics["builder_incident"] = registry.Build.IncidentID
+				diagnostics["builder_incident"] = incidentID
 			}
 		}
 	}

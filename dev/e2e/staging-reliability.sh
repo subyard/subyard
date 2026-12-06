@@ -205,6 +205,9 @@ collect_evidence() {
     return 0
   fi
   verify_broker_installation || return 1
+  if [ "${1:-0}" != 0 ]; then
+    capture_nested_broker_state "$YARD" >&2
+  fi
   # Export durable emergency spool before reaper restoration or owner deletion.
   outer_exec /usr/local/libexec/subyard/test-vms-inner _test-vms-worker spool-export > "$STATE_PARENT/spool.json" || return 1
   printf 'STAGING_SPOOL='
@@ -250,7 +253,7 @@ cleanup() {
   fi
   stop_sampler || cleanup_rc=3
   restore_inventory_fault || { cleanup_rc=3; owner_cleanup_allowed=0; }
-  collect_evidence || cleanup_rc=3
+  collect_evidence "$rc" || cleanup_rc=3
   if [ "$REAPER_PAUSED" = 1 ] && [ "$owner_cleanup_allowed" = 1 ]; then
     reaper_pause outer_exec restore "$MARKER" || { cleanup_rc=3; owner_cleanup_allowed=0; }
   fi
