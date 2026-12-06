@@ -1760,8 +1760,8 @@ kernel journal, runs `dpkg --configure -a`, and runs the step once more. It prin
 records a `base_builder.guest_reset` event whose error holds the newest part of that evidence.
 A second reset in the same step, or an exit 255 without Incus's reset record, fails the build as
 before. The failed build's builder and slot incidents keep each reset's evidence in
-`guest_reset_N_*` sections, each its newest 16 KiB; the QMP and QEMU logs carry a header with
-the read time and VM state, since Incus starts new logs when it starts the VM again.
+`guest_reset_N_*` sections, each its newest 16 KiB; `guest_reset_N_log_read` gives the time and
+VM state of the QMP and QEMU log reads, since Incus starts new logs when it starts the VM again.
 The builder sets the guest's console log level to warnings (`kernel.printk = 5 4 1 5`, kept in
 the published base) and the broker reads its console every two seconds until `base.sh` ends,
 because QEMU's console ring buffer and Incus's copy of it are lost when Incus restarts the VM;

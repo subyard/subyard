@@ -57,7 +57,7 @@ func tailText(value string, maximum int) string {
 	for start < len(value) && !utf8.RuneStart(value[start]) {
 		start++
 	}
-	return "[earlier log omitted]\n" + value[start:]
+	return consoleTailOmitted + value[start:]
 }
 
 // summary keeps the newest part of each section within a broker event's error budget.
@@ -173,13 +173,14 @@ func (guard *guestResetGuard) capture(ctx context.Context, step string) *guestRe
 	cancel()
 	evidence.sections[prefix+"state"] = state
 	// Incus rotates these logs when it starts the VM again, so they cover the reset boot only
-	// while its restart has not begun; the header times the read against the reset.
-	header := fmt.Sprintf("[read %s with the VM %s; Incus starts a new log when it starts the VM again]\n",
+	// while its restart has not begun. A section of its own times the read: a tail cut keeps it.
+	evidence.sections[prefix+"log_read"] = fmt.Sprintf(
+		"QMP and QEMU logs read %s with the VM %s; Incus starts new logs when it starts the VM again",
 		rt.Now().UTC().Format(time.RFC3339Nano), strings.TrimSpace(state))
 	logPath := "/1.0/instances/" + url.PathEscape(vm) + "/logs/"
 	query := "?project=" + url.QueryEscape(project)
-	evidence.sections[prefix+"qmp_log"] = header + native(rt.readBootLog(readCtx, "query", logPath+"qemu.qmp.log"+query))
-	evidence.sections[prefix+"qemu_log"] = header + native(rt.readBootLog(readCtx, "query", logPath+"qemu.log"+query))
+	evidence.sections[prefix+"qmp_log"] = native(rt.readBootLog(readCtx, "query", logPath+"qemu.qmp.log"+query))
+	evidence.sections[prefix+"qemu_log"] = native(rt.readBootLog(readCtx, "query", logPath+"qemu.log"+query))
 	console, err := rt.readBootLog(readCtx, "console", vm, "--show-log", "--project", project)
 	evidence.sections[prefix+"console_log"] = native(console, err)
 	// Incus rotates the console log when it starts the VM again; the watch keeps the last read.

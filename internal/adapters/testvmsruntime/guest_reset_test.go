@@ -21,11 +21,10 @@ const guestResetQMPLog = `[2026-12-06T11:49:26Z] Event: {"timestamp": {"seconds"
 // guestResetRecord is Incus 6.0.7's record of a guest reset it serves with a new QEMU process.
 var guestResetRecord = builderLogRecord("11:49:26.15", "Instance stopped", `,"reason":"guest-reset","target":"reboot"`)
 
-// labelledQMPLog says the section is the fixture QMP log under its read header.
-func labelledQMPLog(section string) bool {
-	header, log, found := strings.Cut(section, "]\n")
-	return found && log == guestResetQMPLog && strings.HasPrefix(header, "[read ") &&
-		strings.Contains(header, " with the VM STOPPED; Incus starts a new log when it starts the VM again")
+// timedLogRead says the section times a QMP and QEMU log read with the VM STOPPED.
+func timedLogRead(section string) bool {
+	return strings.HasPrefix(section, "QMP and QEMU logs read ") &&
+		strings.HasSuffix(section, " with the VM STOPPED; Incus starts new logs when it starts the VM again")
 }
 
 // A builder step cut off by a guest reset runs once more on the restarted VM. The evidence is
@@ -194,9 +193,10 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 			}
 			for reset := 1; reset <= tc.wantResets && tc.wantErr; reset++ {
 				prefix := "guest_reset_" + string(rune('0'+reset)) + "_"
-				if !labelledQMPLog(sections[prefix+"qmp_log"]) || sections[prefix+"console_log"] != "[    1.284808] RETBleed: WARNING\n" ||
+				if sections[prefix+"qmp_log"] != guestResetQMPLog || !timedLogRead(sections[prefix+"log_read"]) ||
+					sections[prefix+"console_log"] != "[    1.284808] RETBleed: WARNING\n" ||
 					!strings.HasPrefix(sections[prefix+"console_watch"], "[    1.284808] RETBleed: WARNING\nwatched kernel line\n") ||
-					!strings.Contains(sections[prefix+"qemu_log"], "]\nunavailable: error_kind=command_error exit_code=1") {
+					!strings.HasPrefix(sections[prefix+"qemu_log"], "unavailable: error_kind=command_error exit_code=1") {
 					t.Fatalf("reset %d evidence = %q", reset, sections)
 				}
 			}
@@ -211,7 +211,7 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 					t.Fatalf("recovered reset evidence = %q", evidence)
 				}
 				batch, exportErr := recorder.Export()
-				if exportErr != nil || len(batch.Events) != 1 || !strings.Contains(batch.Events[0].Error, "== guest_reset_1_qmp_log\n[read ") ||
+				if exportErr != nil || len(batch.Events) != 1 || !strings.Contains(batch.Events[0].Error, "== guest_reset_1_log_read\nQMP and QEMU logs read ") ||
 					!strings.Contains(batch.Events[0].Error, guestResetQMPLog) {
 					t.Fatalf("recovered reset event = %+v %v", batch.Events, exportErr)
 				}
@@ -221,7 +221,7 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 			}
 			if tc.wantErr && tc.wantResets > 0 {
 				artifact, saveErr := recorder.SaveIncident(LeaseSlot{SlotID: "slot-000"}, err, nil)
-				if saveErr != nil || !labelledQMPLog(artifact.Diagnostics["guest_reset_1_qmp_log"]) ||
+				if saveErr != nil || artifact.Diagnostics["guest_reset_1_qmp_log"] != guestResetQMPLog || !timedLogRead(artifact.Diagnostics["guest_reset_1_log_read"]) ||
 					!strings.Contains(artifact.FailureReason, "evidence in incident sections guest_reset_") {
 					t.Fatalf("incident lost the guest reset evidence: %+v %v", artifact, saveErr)
 				}
@@ -387,5 +387,36 @@ func TestConsoleWatchPauseWaitsForReadInFlight(t *testing.T) {
 	}
 	for watch.peek() == "" {
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// A QMP log longer than the section and event budgets keeps its newest part, and the read time
+// and VM state survive both cuts.
+func TestGuestResetLogReadSurvivesTailCuts(t *testing.T) {
+	cfg := fixtureConfig(t)
+	vm := cfg.vm(1)
+	long := strings.Repeat("[2026-12-06T11:49:20Z] Event: {\"event\": \"RTC_CHANGE\"}\n", 2*guestResetSection/48) + guestResetQMPLog
+	runner := &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
+		command := strings.Join(args, " ")
+		switch {
+		case strings.HasPrefix(command, "list "+vm):
+			return []byte(vm + ",STOPPED\n"), nil, nil
+		case strings.Contains(command, "/logs/qemu.qmp.log?project="):
+			return []byte(long), nil, nil
+		}
+		return nil, nil, &CommandError{Name: "incus", ExitCode: 1, Message: "not in fixture"}
+	}}
+	rt := &Runtime{Config: cfg, Runner: runner, Now: func() time.Time { return time.Unix(1_796_557_766, 0) }}
+	guard := &guestResetGuard{runtime: rt, vm: vm, resets: 1}
+	evidence := guard.capture(context.Background(), "base recipe")
+	sections := guestResetSections(evidence)
+	summary := evidence.summary()
+	want := "QMP and QEMU logs read 2026-12-06T11:49:26Z with the VM STOPPED; Incus starts new logs when it starts the VM again"
+	qmp := sections["guest_reset_1_qmp_log"]
+	if len(long) <= guestResetSection || sections["guest_reset_1_log_read"] != want ||
+		!strings.HasPrefix(qmp, consoleTailOmitted) || !strings.HasSuffix(qmp, guestResetQMPLog) ||
+		!strings.Contains(summary, "== guest_reset_1_log_read\n"+want+"\n") ||
+		!strings.Contains(summary, "== guest_reset_1_qmp_log\n"+consoleTailOmitted) {
+		t.Fatalf("log read time lost or QMP log not tailed: sections %q\nsummary %q", sections["guest_reset_1_log_read"], summary)
 	}
 }
