@@ -976,7 +976,7 @@ by up to 10 minutes for TERM cleanup. Intel retries use the same check ID and im
 | `periodic:preview-acceptance/canonical` | 90 min | Two VMs, canonical remote project routing |
 | `periodic:preview-acceptance/codex-export` | 90 min | Two VMs, Codex export over real SSH with a synthetic desktop handler |
 | `periodic:status-fast-acceptance` | 45 min | One VM, real Incus container space/cache and bind-mount accounting |
-| `periodic:producer-lifecycle` | 100 min | One VM, real container and synthetic profile producer lifecycle |
+| `periodic:producer-lifecycle` | 120 min | One VM, real container and synthetic profile producer lifecycle |
 | `periodic:yard-adoption` | 60 min | One VM, container and nested VM adoption, Intel retry |
 | `periodic:integration-remote` | 60 min | One VM, real loopback SSH and exact remote plans |
 | `periodic:operator-extras-upgrade` | 60 min | One VM, KVM device attachment on the published baseline and detach on the candidate |
@@ -984,9 +984,6 @@ by up to 10 minutes for TERM cleanup. Intel retries use the same check ID and im
 | `profile:github/installed-worker` | 120 min | Two VMs, installed worker with synthetic credentials and real SSH/SOPS sync |
 | `profile:github/release-activation` | 120 min | One VM, published predecessor, candidate and synthetic successor |
 | `profile:test-vms/service-container` | 120 min | One larger VM, service registration with a held nested lease, Intel retry |
-
-For example, set `checks` to `p0:real-incus periodic:entity-naming-acceptance` in the
-**Run workflow** form or use the command below with those IDs in place of `ID ...`.
 
 Checks whose contract does not depend on the
 lease image run by default only on some images and are `manual` on the others: the
@@ -1002,6 +999,9 @@ selected by the risk policy on the pushed branch (ids as printed by `dev/ci/plan
 and watch the run; its candidate identity is the branch head commit at dispatch. Intel retries
 test the branch head at their start, so watch them too: a required check counts only when green on
 the current branch head. A parent run that finished before a later push does not cover the new head.
+
+For example, set `checks` to `p0:real-incus periodic:entity-naming-acceptance` in the
+**Run workflow** form or use the command below with those IDs in place of `ID ...`.
 
 ```sh
 subyard-github run -- gh workflow run periodic-e2e.yml --ref BRANCH -f image=ubuntu-24.04 -f checks='ID ...'

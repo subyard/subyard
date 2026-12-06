@@ -6,6 +6,7 @@ import json
 import pathlib
 import subprocess
 import sys
+from collections import Counter
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SLOT = ["--slot", "1"]
@@ -123,7 +124,8 @@ PERIODIC_ONLY += [
                  "bash dev/build-engine.sh && "
                  "exec sudo -n --preserve-env=SUBYARD_E2E_RUN_ID,SUBYARD_E2E_VM bash dev/e2e/status-fast-acceptance.sh",
                  manual=True),
-    leased_guest("producer-lifecycle", "100m", manual=True),
+    # Allow 30m for lease and base setup beyond the documented 90m guest budget.
+    leased_guest("producer-lifecycle", "120m", manual=True),
     leased_guest("yard-adoption", "60m", manual=True, needs=["kvm", "idmap-shift"]),
     leased_guest("integration-remote", "60m", manual=True, tier_reason="needs-agent-session-store"),
     leased_guest("operator-extras-upgrade", "60m", manual=True, needs=["kvm"],
@@ -207,10 +209,14 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
                  "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
                 for lane in ("init-settings", "dependencies")]
     include.extend(check.copy() for check in PERIODIC_ONLY)
+    check_ids = Counter(check["id"] for check in include)
+    duplicates = sorted(name for name, count in check_ids.items() if count > 1)
+    if duplicates:
+        raise SystemExit("plan-periodic-checks: duplicate check IDs: " + " ".join(duplicates))
     missing = sorted(SPLIT - set(declared))
     if missing:
         raise SystemExit("plan-periodic-checks: split checks left the collector: " + " ".join(missing))
-    unknown = sorted(NESTED - {check["id"] for check in include})
+    unknown = sorted(NESTED - check_ids.keys())
     if unknown:
         raise SystemExit("plan-periodic-checks: unknown nested checks: " + " ".join(unknown))
     # Every planned command leases through the hosted controller. Its image flag
@@ -238,8 +244,7 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
         raise SystemExit("Periodic checks: the checks input names no check IDs; "
                          "leave it empty to run the default checks")
     if unavailable := requested - available.keys():
-        known = {check["id"] for check in include}
-        reasons = [f"{name} runs on {RUNNER_IMAGE}" if name in known else f"unknown check {name}"
+        reasons = [f"{name} runs on {RUNNER_IMAGE}" if name in check_ids else f"unknown check {name}"
                    for name in sorted(unavailable)]
         raise SystemExit(f"Periodic checks unavailable for {image}: " + "; ".join(reasons))
     include = list(available.values())

@@ -1153,6 +1153,18 @@ for lane in ("power-systemd", "legacy-continuation"):
     assert entries["p0:" + lane] == ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, "--slot", "1"]
 import subprocess
 from unittest.mock import patch
+# Moving a dispatch-only P0 lane into the full inventory must expose the collision
+# even when the dispatch selects unrelated checks.
+p0_lanes = subprocess.check_output(["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"], cwd=root, text=True)
+with patch.object(p, "subprocess") as inventory_runner:
+    inventory_runner.check_output.return_value = re.sub(r"(?m)^full\t.+$", r"\g<0> reboot-verify real-incus", p0_lanes)
+    for selected in (None, "", "p0:peer"):
+        try:
+            p.plan(root, debian, selected)
+        except SystemExit as error:
+            assert str(error) == "plan-periodic-checks: duplicate check IDs: p0:real-incus p0:reboot-verify"
+        else:
+            raise AssertionError("planner accepted duplicate P0 checks")
 declared = a.check_declarations(root, a.profile_inventory(root))
 assert declared["profile:openclaw"]["tier_reason"] == "needs-idmap-shift"
 openclaw = next(item for item in ubuntu_plan["checks"]["include"] if item["id"] == "profile:openclaw")
