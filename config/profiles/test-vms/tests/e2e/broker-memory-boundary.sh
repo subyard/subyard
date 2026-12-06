@@ -1464,9 +1464,9 @@ runtime_root="$SUBYARD_HOME/runtime"
 old_hash="$(outer_exec sha256sum "$ENGINE" | awk '{print $1}')"
 remove_owned_device
 YARD_RELEASE_BASE_URL="file://$release" runtime_yard update \
-  --runtime-root "$runtime_root" --version 0.29.1-p0.broker-update --check >/dev/null
+  --runtime-root "$runtime_root" --version "$P0_BROKER_UPDATE_VERSION" --check >/dev/null
 YARD_RELEASE_BASE_URL="file://$release" runtime_yard update \
-  --runtime-root "$runtime_root" --version 0.29.1-p0.broker-update --yes >/dev/null
+  --runtime-root "$runtime_root" --version "$P0_BROKER_UPDATE_VERSION" --yes >/dev/null
 assert_owned_device
 assert_held_unchanged
 assert_memory_accounting
