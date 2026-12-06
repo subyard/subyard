@@ -39,6 +39,8 @@ A crashed run reports `failed`. If scope cleanup cannot be verified, `stop` and
 `resume` fail with a cleanup diagnostic. If `resume` times out waiting for a
 lock, run `stop` to recover the scope before retrying.
 
+For Subyard work, workers start CI runs and push or update PR branches only through `dev/ci/ci-pace.sh`, and wait for CI runs with `dev/ci/await-run.sh` or for other long checks with one blocking background command, without an agent polling loop.
+
 `start --role developer|reviewer|observer` supplies model and effort defaults.
 Codex selects the newest available Sol for developer, Astra for reviewer, and
 Luna for observer. The bridge looks up models on the worker's app-server

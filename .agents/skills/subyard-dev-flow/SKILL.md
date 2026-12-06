@@ -112,6 +112,7 @@ Read by task; links are relative to this skill.
 
 ## Pull requests
 
+- Start CI runs and push or update PR branches only through `dev/ci/ci-pace.sh`, and wait for CI runs with `dev/ci/await-run.sh` or for other long checks with one blocking background command, without an agent polling loop.
 - By default a change ships as one PR: the first commit adds the mechanism without changing
   behavior, the second changes behavior, and the first review round goes commit by commit.
   A task ships as one PR; moving existing code onto shared primitives is a separate task.

@@ -57,8 +57,10 @@ ci_triggers="$(awk '/^on:$/ {inside=1; next} inside && /^[^[:space:]]/ {exit} in
       - 'release/**'
   pull_request:
   merge_group:
+  schedule:
+    - cron: '13 2,10 * * *' # UTC, on the default branch
 YAML
-)" ]] || fail 'core CI must run on master and release branch pushes, unfiltered pull requests and the merge queue'
+)" ]] || fail 'core CI must run on master and release branch pushes, unfiltered pull requests, merge groups and the master schedule'
 
 grep -Fxq '  workflow_dispatch:' "$DEEP_WORKFLOW" \
   && grep -Fxq '  schedule:' "$DEEP_WORKFLOW" \
