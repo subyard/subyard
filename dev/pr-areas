@@ -20,6 +20,7 @@ api/yard-rpc/revisions/*  fixtures and tools
 dev/*  fixtures and tools
 internal/testkit/*  fixtures and tools
 .github/*  fixtures and tools
+.gitleaks*  fixtures and tools
 Makefile  fixtures and tools
 .golangci.yml  fixtures and tools
 .gitignore  fixtures and tools

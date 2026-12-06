@@ -1,0 +1,52 @@
+# Gitleaks fingerprints for verified false positives.
+# Use path:rule:line so exceptions survive squash merges.
+# A later finding at the same path, rule and line also matches.
+
+# Fake JWTs and private-key blocks exercise diagnostic and broker log redaction.
+internal/adapters/testvmsruntime/events_test.go:private-key:607
+tests/ci-broker-state.sh:private-key:47
+tests/helpers/hosted-diagnostics-test.py:jwt:74
+tests/helpers/hosted-diagnostics-test.py:private-key:121
+tests/helpers/hosted-diagnostics-test.py:private-key:122
+tests/helpers/hosted-diagnostics-test.py:private-key:97
+
+# Synthetic bearer headers test telemetry capture privacy, and fake header values test parsing.
+config/profiles/telemetry/collector/testdata/claude-code-2.1.327-logs.json:curl-auth-header:4
+config/profiles/telemetry/tests/headers-helper-test.py:generic-api-key:50
+config/profiles/telemetry/tests/headers-helper-test.py:generic-api-key:85
+config/profiles/telemetry/tests/privacy-canary-test.py:generic-api-key:33
+
+# Synthetic bearer values, cookie values and redaction inputs in isolated tests.
+config/profiles/github/broker/git_diagnostics_test.go:generic-api-key:10
+config/profiles/openlit/tests/e2e/ui-origin.py:generic-api-key:62
+
+# Environment variable names in assertions that the observer receives no credentials.
+config/agents/aiobserver/tests/e2e/acceptance.sh:generic-api-key:63
+dev/e2e/aiobserver-acceptance.sh:generic-api-key:63
+
+# Synthetic local operation IDs in recovery and adoption fixtures.
+internal/cli/cleanup_hard_test.go:generic-api-key:167
+internal/cli/cleanup_hard_test.go:generic-api-key:325
+internal/cli/config_file_publish_test.go:generic-api-key:121
+internal/cli/config_file_publish_test.go:generic-api-key:151
+internal/cli/config_file_publish_test.go:generic-api-key:179
+internal/cli/config_file_publish_test.go:generic-api-key:193
+internal/cli/init_adoption_test.go:generic-api-key:425
+internal/testyardmigration/migration_test.go:generic-api-key:20
+release-owner/src/custody.rs:generic-api-key:1248
+
+# Hex alphabets in operation ID and fingerprint validation or assertions.
+dev/e2e/veranda-memory-evidence-test.py:generic-api-key:3270
+internal/domain/owner_inventory.go:generic-api-key:85
+internal/releaseowner/creation_linux.go:generic-api-key:57
+internal/releaseowner/owner_cleanup_linux.go:generic-api-key:22
+internal/releaseowner/restoration_linux.go:generic-api-key:34
+internal/releaseowner/session_linux.go:generic-api-key:346
+internal/releaseowner/session_linux.go:generic-api-key:409
+internal/state/migration.go:generic-api-key:382
+internal/state/service.go:generic-api-key:177
+internal/testyardmigration/registration_publication.go:generic-api-key:18
+release-owner/tests/fixtures/operation_peer.go:generic-api-key:222
+
+# Shell variable names for temporary files and host key fingerprints.
+scripts/reconcile-test-vms.sh:generic-api-key:57

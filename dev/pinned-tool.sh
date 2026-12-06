@@ -2,7 +2,7 @@
 # Official release binaries only; keep tool dependencies out of go.mod.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-name="${1:?usage: pinned-tool.sh actionlint|zizmor|ruff}"
+name="${1:?usage: pinned-tool.sh actionlint|gitleaks|zizmor|ruff}"
 case "$(uname -sm)" in
   'Linux x86_64') arch=amd64; triple=x86_64-unknown-linux-gnu ;;
   'Linux aarch64') arch=arm64; triple=aarch64-unknown-linux-gnu ;;
@@ -18,6 +18,16 @@ case "$name" in
     esac
     url="https://github.com/rhysd/actionlint/releases/download/v$version/actionlint_${version}_linux_$arch.tar.gz"
     member=actionlint
+    ;;
+  gitleaks)
+    version=8.30.1
+    # https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_checksums.txt
+    case "$arch" in
+      amd64) asset_arch=x64; checksum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+      arm64) asset_arch=arm64; checksum=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
+    esac
+    url="https://github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_linux_$asset_arch.tar.gz"
+    member=gitleaks
     ;;
   zizmor)
     version=1.31.1
@@ -58,6 +68,7 @@ if [ ! -x "$tool" ]; then
 fi
 case "$name" in
   actionlint) actual="$("$tool" -version)"; expected="$version" ;;
+  gitleaks) actual="$("$tool" version)"; expected="$version" ;;
   zizmor) actual="$("$tool" --version)"; expected="zizmor $version" ;;
   ruff) actual="$("$tool" --version)"; expected="ruff $version" ;;
 esac

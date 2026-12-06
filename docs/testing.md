@@ -22,6 +22,8 @@ Test selection still follows the skill's risk-based policy.
 `make lint` runs golangci-lint with a curated gosec rule set over the Go code in `cmd`, `internal`
 and `config`, actionlint (including ShellCheck on workflow `run:` blocks),
 offline zizmor over `.github/workflows`, and Ruff's `F` rules over every tracked Python file.
+Zizmor runs its regular audit plus medium and high severity auditor findings, including
+references to secrets from jobs without an environment.
 `make verify` and CI's `verify-go` job include this gate. The pinned official Linux amd64/arm64
 tools are downloaded with SHA-256 verification and cached in `.build/tools`.
 Run `bash dev/lint-workflows.sh` or `bash dev/lint-python.sh` for a focused check;
@@ -41,7 +43,20 @@ Each job builds its own runtime. The Go and shell jobs use `./tests/run.sh --go`
 checks before its build and runs the full profile suites including the installer prerequisite.
 Local and Release verification use the full `make verify` entrypoint.
 
+The Security workflow runs Gitleaks over the checked-out branch history on pushes to `master`
+and `release/**` and over the base-to-head commit range on pull requests.
+`bash dev/check-secrets.sh` needs `jq` and scans the history reachable from the current commit in
+a full local checkout. Pass a revision range to scope the scan. The script prints fingerprints
+with secret values redacted.
+
+Add exceptions to `.gitleaksignore` only for confirmed false positives, with a reason. Drop the
+commit SHA from the reported fingerprint to use `path:rule:line`. This form survives squash
+merges and also suppresses a different finding at the same path, rule and line in a later commit.
+
 ## Dependency audits
+
+The Security workflow also runs GitHub's dependency review on pull requests. It fails on new
+dependencies with known vulnerabilities reported by GitHub's dependency graph.
 
 `herdr-mod-copy-check.yml` compares the Herdr Grouped Spaces schema pinned on Subyard's
 default branch with the mod's `master` every Monday at 05:37 UTC and on manual dispatch.

@@ -12,4 +12,7 @@ status=0
 "$actionlint" -color "${workflows[@]}" || status=$?
 "$zizmor" --offline --strict-collection --no-progress \
   --config "$ROOT/.github/zizmor.yml" .github/workflows || status=$?
+# The auditor persona reports secrets outside environments at medium severity.
+"$zizmor" --offline --strict-collection --no-progress --persona auditor --min-severity medium \
+  --config "$ROOT/.github/zizmor.yml" .github/workflows || status=$?
 exit "$status"
