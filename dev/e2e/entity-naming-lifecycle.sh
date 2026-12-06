@@ -613,8 +613,8 @@ yard_env "$FIXTURE" host remove owner-d --yes >/dev/null || fail 'guard-free hos
   || fail 'host removal left controller state'
 
 # Owner-local yard rename: a source-managed yard refuses, a live yard with an open SSH session and
-# an exclusive credential renames, and a controller updated from 0.34.0 follows the rename,
-# repeats an interrupted adoption and keeps state 0.34.0 reads after a rollback.
+# an exclusive credential renames, and a controller updated from 0.36.0 follows the rename,
+# repeats an interrupted adoption and keeps state 0.36.0 reads after a rollback.
 phase yard-rename-prerequisites
 owner_yard config sync --yes >/dev/null
 owner_yard config validate --all-local >/dev/null
@@ -678,13 +678,13 @@ live_id="$(remote_dev jq -er .id "$REMOTE/config-home/yards/live-a/identity.json
 phase yard-rename-legacy-controller
 LEGACY="$LOCAL/legacy"
 IFS=$'\t' read -r legacy_version legacy_installer_sha legacy_bundle_sha _ \
-  < <(awk -F '\t' '$1 == "0.34.0"' "$ROOT/dev/e2e/published-upgrade-baselines.tsv")
-[ "$legacy_version" = 0.34.0 ] || fail 'the 0.34.0 baseline is not pinned'
+  < <(awk -F '\t' '$1 == "0.36.0"' "$ROOT/dev/e2e/published-upgrade-baselines.tsv")
+[ "$legacy_version" = 0.36.0 ] || fail 'the 0.36.0 baseline is not pinned'
 install -d -m 0700 "$LEGACY" "$LEGACY/home" "$LEGACY/config/yards/default" "$LEGACY/data" "$LEGACY/bin"
 curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 300 \
   "https://github.com/Subyard/Subyard/releases/download/v$legacy_version/subyard-install.sh" -o "$LEGACY/subyard-install.sh"
 [ "$(sha256sum "$LEGACY/subyard-install.sh" | awk '{print $1}')" = "$legacy_installer_sha" ] \
-  || fail 'published 0.34.0 installer checksum changed'
+  || fail 'published 0.36.0 installer checksum changed'
 chmod 0700 "$LEGACY/subyard-install.sh"
 printf 'controller-legacy\n' > "$LEGACY/config/host-id"
 printf 'SSH_PORT=3227\n' > "$LEGACY/config/yards/default/config.env"
@@ -696,12 +696,12 @@ legacy_env() {
 }
 legacy_yard() { legacy_env "$LEGACY/bin/yard" "$@"; }
 legacy_env env YARD_RELEASE_VERSION="$legacy_version" "$LEGACY/subyard-install.sh" --version "$legacy_version" --yes \
-  >"$LOCAL/legacy-install.out" 2>&1 || { tail -n 40 "$LOCAL/legacy-install.out" >&2; fail 'published 0.34.0 controller install failed'; }
+  >"$LOCAL/legacy-install.out" 2>&1 || { tail -n 40 "$LOCAL/legacy-install.out" >&2; fail 'published 0.36.0 controller install failed'; }
 [ "$(sha256sum "$LEGACY/data/releases/$legacy_version/subyard-$legacy_version-linux-amd64.tar.gz" | awk '{print $1}')" = "$legacy_bundle_sha" ] \
-  || fail 'published 0.34.0 runtime archive checksum changed'
-[ "$(legacy_yard version)" = "yard $legacy_version" ] || fail 'the controller does not run 0.34.0'
+  || fail 'published 0.36.0 runtime archive checksum changed'
+[ "$(legacy_yard version)" = "yard $legacy_version" ] || fail 'the controller does not run 0.36.0'
 legacy_yard host add owner-alias --yes >"$LOCAL/legacy-host-add.out" 2>&1 \
-  || { cat "$LOCAL/legacy-host-add.out" >&2; fail '0.34.0 controller host add failed'; }
+  || { cat "$LOCAL/legacy-host-add.out" >&2; fail '0.36.0 controller host add failed'; }
 # A controller alias names the owner yard; routing state is the routed project's record.
 install -d -m 0700 "$LEGACY/config/yards/la" "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-a/projects"
 cat > "$LEGACY/config/yards/la/config.env" <<EOF
@@ -715,11 +715,11 @@ EOF
 chmod 0600 "$LEGACY/config/yards/la/config.env"
 printf 'routed\n' > "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-a/projects/rename-routed"
 chmod 0600 "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-a/projects/rename-routed"
-legacy_yard yards >"$LOCAL/legacy-before.out" 2>&1 || { cat "$LOCAL/legacy-before.out" >&2; fail '0.34.0 controller did not list the owner yards'; }
-grep -Fq "$HOST_ID/live-a" "$LOCAL/legacy-before.out" || fail '0.34.0 controller does not route live-a'
+legacy_yard yards >"$LOCAL/legacy-before.out" 2>&1 || { cat "$LOCAL/legacy-before.out" >&2; fail '0.36.0 controller did not list the owner yards'; }
+grep -Fq "$HOST_ID/live-a" "$LOCAL/legacy-before.out" || fail '0.36.0 controller does not route live-a'
 # The updated controller learns the yard IDs with its next refresh, before the rename.
 legacy_env env YARD_RELEASE_BASE_URL="file://$RELEASE" YARD_RELEASE_VERSION="$VERSION" "$LEGACY/bin/yard" update --yes \
-  >"$LOCAL/legacy-update.out" 2>&1 || { tail -n 60 "$LOCAL/legacy-update.out" >&2; fail 'controller update from 0.34.0 failed'; }
+  >"$LOCAL/legacy-update.out" 2>&1 || { tail -n 60 "$LOCAL/legacy-update.out" >&2; fail 'controller update from 0.36.0 failed'; }
 [ "$(legacy_yard version)" = "yard $VERSION" ] || fail 'controller update did not activate the candidate'
 expire_owner_inventory "$LEGACY/data/owner-inventory/owners/$HOST_ID.json" "$HOST_ID"
 legacy_yard yards >"$LOCAL/legacy-learn.out" 2>&1 || { cat "$LOCAL/legacy-learn.out" >&2; fail 'the updated controller did not list the owner yards'; }
@@ -821,13 +821,13 @@ grep -Fxq "OWNER_YARD_NAME='live-b'" "$LEGACY/config/yards/la/config.env" \
 grep -Fxq 'SSH_HOST=legacy-live' "$LEGACY/config/yards/la/config.env" \
   || fail 'the adoption changed another alias setting'
 legacy_yard update --rollback --yes >"$LOCAL/legacy-rollback.out" 2>&1 \
-  || { tail -n 60 "$LOCAL/legacy-rollback.out" >&2; fail 'rollback to 0.34.0 failed after the adoption finished'; }
-[ "$(legacy_yard version)" = "yard $legacy_version" ] || fail 'rollback did not activate 0.34.0'
+  || { tail -n 60 "$LOCAL/legacy-rollback.out" >&2; fail 'rollback to 0.36.0 failed after the adoption finished'; }
+[ "$(legacy_yard version)" = "yard $legacy_version" ] || fail 'rollback did not activate 0.36.0'
 expire_owner_inventory "$LEGACY/data/owner-inventory/owners/$HOST_ID.json" "$HOST_ID"
 legacy_yard yards >"$LOCAL/legacy-rolled-back.out" 2>&1 \
-  || { cat "$LOCAL/legacy-rolled-back.out" >&2; fail '0.34.0 did not read the adopted controller state'; }
-grep -Fq "$HOST_ID/live-b" "$LOCAL/legacy-rolled-back.out" || fail '0.34.0 does not route the renamed yard'
+  || { cat "$LOCAL/legacy-rolled-back.out" >&2; fail '0.36.0 did not read the adopted controller state'; }
+grep -Fq "$HOST_ID/live-b" "$LOCAL/legacy-rolled-back.out" || fail '0.36.0 does not route the renamed yard'
 owner_yard -Y live-b teardown --yes >/dev/null || { live_ssh_diagnostics; fail 'renamed live yard teardown failed'; }
-printf 'evidence: updated controller adopted the rename after an interruption; 0.34.0 reads the adopted state\n'
+printf 'evidence: updated controller adopted the rename after an interruption; 0.36.0 reads the adopted state\n'
 
 printf 'ok: real OpenSSH direct, alias, proxy, full HostID lifecycle and yard rename verified\n'
