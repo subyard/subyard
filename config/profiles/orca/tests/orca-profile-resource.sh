@@ -910,6 +910,12 @@ jq -e '.state == "absent" and .actual == "" and .desired == ""' <<<"$observation
 rm -f "$ORCA_TEST_GUEST/usr/bin/orca-ide"
 run_orca up --yes >"$TMP/up.out"
 [ -e "$TMP/linger" ] || fail 'up did not enable lingering'
+# A package change restarts the running service; the plan names what that restart ends.
+ORCA_TEST_VERSION=1.4.1 ORCA_ADVERTISE_HOST=owner.example-tailnet.ts.net ORCA_HOST_PORT=17678 \
+  SUBYARD_RESOURCE_MODE=prepare "$ROOT/config/profiles/orca/resources/orca/handler.sh" up >"$TMP/package-plan.json"
+jq -e --arg version "pinned-$ORCA_VERSION" 'any(.steps[]; .id == "package" and .decision == "apply"
+  and .desired == $version and (.consequence | test("restarts a running Orca once, which ends agents and chats the previous Orca runs inside its service")))' \
+  "$TMP/package-plan.json" >/dev/null || fail "up plan hid the Orca restart of a package change: $(cat "$TMP/package-plan.json")"
 linger_count="$(count_log 'loginctl enable-linger dev')"
 run_orca up --yes >/dev/null
 [ "$(count_log 'loginctl enable-linger dev')" -eq "$linger_count" ] || fail 'converged up enabled lingering again'
@@ -1468,7 +1474,8 @@ chat_status_has 'saved Claude chats may still run Git without approval until Orc
 ORCA_ADVERTISE_HOST=owner.example-tailnet.ts.net ORCA_HOST_PORT=17678 SUBYARD_RESOURCE_MODE=prepare \
   "$ROOT/config/profiles/orca/resources/orca/handler.sh" up >"$TMP/chat-plan.json"
 jq -e '.changed == true and any(.steps[]; .id == "chat-permissions" and .decision == "apply"
-  and .observed == "saved-claude-chats-await-orca-restart" and (.consequence | test("restarting Orca once")))
+  and .observed == "saved-claude-chats-await-orca-restart" and (.consequence | test("restarting Orca once"))
+  and (.consequence | test("a reset chat that keeps running leaves Full access with its next message")))
   and any(.steps[]; .id == "codex-defaults" and .decision == "skip")' "$TMP/chat-plan.json" >/dev/null \
   || fail "up plan hid the pending saved Claude chat restart: $(cat "$TMP/chat-plan.json")"
 SUBYARD_RESOURCE_MODE=prepare "$ROOT/config/profiles/orca/resources/orca/handler.sh" sync >"$TMP/chat-sync-plan.json"
@@ -1491,7 +1498,8 @@ restart_count="$(count_log 'systemctl restart subyard-orca.service')"
 run_orca up --yes >"$TMP/chat-up.out" || fail 'up did not finish the saved Claude chat reset'
 [ "$(count_log 'systemctl restart subyard-orca.service')" -eq $((restart_count + 1)) ] \
   || fail 'up did not restart Orca exactly once for saved Claude chats'
-grep -Fq 'Orca restarted so no Claude chat keeps Full access' "$TMP/chat-up.out" || fail 'up hid the chat restart'
+grep -Fq 'Orca restarted; reset Claude chats leave Full access with their next message' "$TMP/chat-up.out" \
+  || fail 'up hid the chat restart'
 [ ! -e "$TMP/chat-dirty" ] || fail 'the pass after the restart did not complete the saved Claude chat reset'
 chat_status
 chat_status_lacks 'saved Claude chat' 'a completed saved Claude chat reset still warned'

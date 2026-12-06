@@ -472,6 +472,52 @@ EOF_SECONDARY_HANDLER
   client_status "$pairing" upgrade-client
   printf 'orca-handler-candidate-evidence: mode=%s from=%s rollback=%s target=%s legacy-helper=%s target-helper=%s keep-session=retained gone=pruned stopped-repair=converged\n' \
     "$mode" "$UPGRADE_FROM" "$rolled_back_version" "$target_version" "$legacy_helper" "$target_helper"
+  assert_package_rollback
+}
+
+orca_package_version() {
+  guest_root dpkg-query -W -f='${Version}' orca-ide
+}
+
+# The candidate's orca up moves the package forward; a later Subyard rollback keeps it. The
+# predecessor runs against the newer package, names the mismatch and never breaks the service.
+assert_package_rollback() {
+  local predecessor_package candidate_pid rollback_version up_status=0
+  stage 'checking Subyard rollback after the candidate installed its pinned Orca package'
+  predecessor_package="$(orca_package_version)" || die 'predecessor Orca package version is unreadable'
+  yard orca up --yes >"$STATE/package-candidate-up.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-candidate-up.out" >&2; die 'candidate Orca up failed'; }
+  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'candidate Orca up did not install the pinned package'
+  if [ "$predecessor_package" = "$ORCA_VERSION" ]; then
+    printf 'orca-package-rollback-evidence: package=%s unchanged; rollback package checks not applicable\n' "$ORCA_VERSION"
+    return 0
+  fi
+  assert_orca_readiness
+  client_status "$pairing" upgrade-client
+  candidate_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
+  yard update --rollback --yes >"$STATE/package-rollback.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-rollback.out" >&2; die 'rollback after the candidate package failed'; }
+  rollback_version="$(yard --version)"
+  [ "$rollback_version" != "yard $release_version" ] || die 'rollback did not activate the predecessor'
+  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'Subyard rollback changed the Orca package'
+  guest_root systemctl is-active --quiet subyard-orca.service || die 'Orca stopped after the rollback'
+  yard orca status >"$STATE/package-rollback-status.out" 2>&1 || :
+  grep -Fq 'pinned release missing or corrupt' "$STATE/package-rollback-status.out" \
+    || { cat "$STATE/package-rollback-status.out" >&2; die 'predecessor status did not name the newer Orca package'; }
+  yard orca sync --yes >"$STATE/package-rollback-sync.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-rollback-sync.out" >&2; die 'predecessor sync failed against the newer Orca package'; }
+  # Called from the handler acceptance, whose keep_id names the retained checkout.
+  [ "$(orca_repo_id /srv/workspaces/handler-upgrade/src/keep-session)" = "$keep_id" ] \
+    || die 'predecessor sync lost the saved checkout against the newer Orca package'
+  yard orca up --yes >"$STATE/package-rollback-up.out" 2>&1 || up_status=$?
+  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'predecessor Orca up downgraded the Orca package'
+  guest_root systemctl is-active --quiet subyard-orca.service \
+    || { tail -n 40 "$STATE/package-rollback-up.out" >&2; die 'predecessor Orca up stopped the newer Orca'; }
+  assert_orca_readiness
+  client_status "$pairing" upgrade-client
+  printf 'orca-package-rollback-evidence: from-package=%s package=%s candidate-pid=%s rollback=%s pid-after=%s predecessor-up-status=%s\n' \
+    "$predecessor_package" "$ORCA_VERSION" "$candidate_pid" "$rollback_version" \
+    "$(guest_root systemctl show -p MainPID --value subyard-orca.service)" "$up_status"
 }
 
 # An installed main unit that differs from the rendered one (for example from an
