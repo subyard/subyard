@@ -1331,7 +1331,7 @@ func (rt *Runtime) captureBuilderGuestLogs(ctx context.Context, vm string, wait 
 	// while the agent is coming back. Start a bounded wait at this point.
 	probe := *rt
 	probe.Config.BootTimeout = min(probe.Config.BootTimeout, 2*time.Minute)
-	if err := probe.waitAgentReachable(ctx, vm, "collecting builder failure logs: waiting for "+vm+" Incus agent", nil); err != nil {
+	if err := probe.waitAgentReachable(ctx, vm, "collecting builder failure logs: waiting for "+vm+" Incus agent", nil, false); err != nil {
 		var failure *readinessFailure
 		if errors.As(err, &failure) {
 			diagnostics[status] = "unavailable: " + failure.Error()

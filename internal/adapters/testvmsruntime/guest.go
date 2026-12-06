@@ -87,10 +87,11 @@ func (runtime *Runtime) watchBootConsole(ctx context.Context, vm string) func() 
 	})
 }
 
-func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string, stopConsole func() string) error {
+func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string, stopConsole func() string, restartBootReset bool) error {
 	var stoppedSince time.Time
 	var lastConsole string
 	isVM := !runtime.Config.systemContainer()
+	restarts := 0
 	err := runtime.waitFor(ctx, label, func(ctx context.Context) error {
 		_, err := runtime.guest(ctx, vm, nil, "true")
 		if err == nil {
@@ -107,6 +108,18 @@ func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string
 			}
 			stoppedSince = time.Time{}
 			return err
+		}
+		// The QMP log is complete once Incus reports STOPPED; read it once per stop.
+		if isVM && restartBootReset && restarts < bootResetRestarts && stoppedSince.IsZero() {
+			attempted, restartErr := runtime.restartAfterBootReset(ctx, vm, restarts+1)
+			if attempted {
+				restarts++
+				stoppedSince = time.Time{}
+				if restartErr != nil {
+					return restartErr
+				}
+				return err
+			}
 		}
 		now := runtime.Now()
 		if stoppedSince.IsZero() {
@@ -131,7 +144,7 @@ func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string
 }
 
 func (runtime *Runtime) waitAgent(ctx context.Context, vm string, stopConsole func() string) error {
-	if err := runtime.waitAgentReachable(ctx, vm, "waiting for "+vm+" Incus agent", stopConsole); err != nil {
+	if err := runtime.waitAgentReachable(ctx, vm, "waiting for "+vm+" Incus agent", stopConsole, true); err != nil {
 		return err
 	}
 	fmt.Fprintf(runtime.Stdout, "  [ ok ] %s Incus agent is ready\n", vm)
