@@ -14,6 +14,7 @@ trap 'printf "managed-agents: command failed at line %s\n" "$LINENO" >&2' ERR
 
 helper=/tmp/subyard-managed-agents.py
 codex_provider=/tmp/subyard-managed-codex-provider.py
+lane_output=/tmp/subyard-orca-lane-output.bash
 workspace=/srv/workspaces/managed-agents/src
 claude_policy=/etc/claude-code/managed-settings.d/50-subyard-git-approval.json
 claude_sudo_policy=/etc/claude-code/managed-settings.d/51-subyard-sudo-approval.json
@@ -22,6 +23,8 @@ incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/manag
   "$INSTANCE$helper" --mode 0644
 incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/codex-permissions.py" \
   "$INSTANCE$codex_provider" --mode 0644
+incus --project "$PROJECT" file push "$ROOT/config/profiles/orca/tests/e2e/orca-lane-output.bash" \
+  "$INSTANCE$lane_output" --mode 0644
 as_dev() { guest_root runuser -u dev -- env HOME=/home/dev PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
 login_dev() { guest_root runuser -l dev -c "$1"; }
 
@@ -102,10 +105,23 @@ assert_managed_resolution after-update-commands
 daemon_home=/home/dev/.codex/app-server-daemon
 daemon_package=/home/dev/.codex/packages/app-server-daemon
 daemon_control=/home/dev/.codex/app-server-control
+codex_routing_fail() {
+  # Redact inside the guest before writing the bounded tail to the lane diagnostics.
+  # shellcheck disable=SC2016
+  as_dev timeout 10 bash -c '
+    . "$1"
+    if [ -s "$2" ]; then
+      show_output "$2"
+    else
+      printf "codex-routing: daemon stderr log unavailable at %s\n" "$2" >&2
+    fi
+  ' bash "$lane_output" "$daemon_home/daemon.stderr.log" || true
+  die "$1"
+}
 stage 'routing plain and --no-daemon Codex clients from a login shell on a fresh yard'
 as_dev python3 -B "$helper" codex-routing --provider "$codex_provider" --package absent \
-  || die 'Codex client routing on a fresh yard changed'
-guest_root test ! -e "$daemon_home/daemon.pid" || die 'the routing check left a daemon running'
+  || codex_routing_fail 'Codex client routing on a fresh yard changed'
+guest_root test ! -e "$daemon_home/daemon.pid" || codex_routing_fail 'the routing check left a daemon running'
 
 guest_root rm -rf "$daemon_package" "$daemon_home" "$daemon_control"
 
@@ -249,8 +265,8 @@ assert_managed_resolution real-codex-daemon
 [ "$(guest_root readlink "/proc/$daemon_pid/exe")" = "$daemon_exe" ] || die 'convergence stopped the running Codex daemon'
 stage 'routing Codex clients through a kept daemon package'
 as_dev python3 -B "$helper" codex-routing --provider "$codex_provider" --package present \
-  || die 'Codex client routing through a kept daemon package changed'
-guest_root test ! -e "$daemon_home/daemon.pid" || die 'the routing check left a daemon running'
+  || codex_routing_fail 'Codex client routing through a kept daemon package changed'
+guest_root test ! -e "$daemon_home/daemon.pid" || codex_routing_fail 'the routing check left a daemon running'
 guest_root rm -f /tmp/subyard-codex-bootstrap.out /tmp/subyard-codex-install.sh /tmp/subyard-codex-install.out
 
 stage 'installing sudo approval prompts before Claude sessions start'

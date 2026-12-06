@@ -179,6 +179,56 @@ finally:
     thread.join(timeout=5)
 print('ok: synthetic native-chat responses keep distinct response/tool/call identities')
 PYTEST
+python3 -B - "$ROOT/config/profiles/orca/tests/e2e/managed-agents.py" <<'PYTEST'
+import importlib.util
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import tempfile
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location('managed_agents', sys.argv[1])
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+with tempfile.TemporaryDirectory() as temporary, socket.socket(socket.AF_UNIX) as listener:
+    home = Path(temporary)
+    pid_file = home / 'app-server-daemon/daemon.pid'
+    control_socket = home / 'app-server-control/app-server-control.sock'
+    pid_file.parent.mkdir()
+    control_socket.parent.mkdir()
+    package = Path(sys.executable)
+    steps = iter((lambda: pid_file.touch(),
+                  lambda: listener.bind(str(control_socket)),
+                  lambda: pid_file.write_text(json.dumps({'pid': os.getpid()})),
+                  listener.listen))
+    probes = []
+
+    def drain(_seconds):
+        next(steps)()
+
+    def probe(seconds):
+        probes.append(seconds)
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(seconds)
+            return client.connect_ex(str(control_socket)) == 0
+
+    helper.wait_for_codex_daemon(home, package, drain, probe)
+    assert probes == [3, 3], probes
+
+    # A listening socket still needs to answer initialize within the startup budget.
+    with patch.object(helper.time, 'monotonic', side_effect=[10, 10, 10.25, 10.75, 11]):
+        try:
+            helper.wait_for_codex_daemon(home, package, probes.append,
+                                       lambda seconds: probes.append(seconds) or False, timeout=1)
+        except TimeoutError as error:
+            assert f'waiting for an initialize reply on {control_socket}' in str(error), error
+        else:
+            raise AssertionError('daemon startup succeeded without an initialize reply')
+    assert probes[-2:] == [0.75, 0.1], probes
+print('ok: cold Codex routing waits for a live daemon and an answering control socket')
+PYTEST
 diagnostic=config/profiles/orca/tests/e2e/load-diagnostic.sh
 cp "$ROOT/$diagnostic" "$tmp/$diagnostic"
 : > "$PROFILE_CONTROLLER_CALLS"
