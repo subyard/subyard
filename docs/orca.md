@@ -524,6 +524,7 @@ explicitly lack a terminal handle, and a fresh, complete local terminal inventor
 worktree or saved PTY. This also checks orphan terminals. Saved tabs are read again before removal;
 unavailable or incomplete terminal evidence stops cleanup. Subyard closes the exact stale parent
 tabs through Orca's API before removing the repository, so cached layouts are also cleared.
+An empty terminal tab of a deleted checkout is therefore not preserved across a yard restart.
 It repeats the snapshot, terminal, runtime and missing-path checks immediately before each close.
 These reads and native close are separate operations: stock Orca does not provide atomic protection
 against concurrent revival of the same null-handle tab. Orca's removal API then discards the record's

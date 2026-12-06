@@ -354,9 +354,49 @@ await_predecessor_repo() {
   return 1
 }
 
+worktree_tab_ids() {
+  local snapshots
+  snapshots="$(orca_rpc session.tabs.listAll)" || return 1
+  jq -e '.snapshots | type == "array"' <<<"$snapshots" >/dev/null || return 1
+  jq -r --arg worktree "$1" '.snapshots[] | select(.worktree == $worktree) | .tabs[] | .id' <<<"$snapshots"
+}
+
+# Create a saved Codex chat in one exact worktree and print its tab ID. Stock Orca saves no
+# terminal output without a GUI client, so a chat is the saved user session a cleanup retains.
+seed_saved_chat_tab() {
+  local worktree="$1" before after tab
+  before="$(worktree_tab_ids "$worktree")" || return 1
+  guest_dev python3 -B - "id:$worktree" <<'YARD' >/dev/null || return 1
+import hashlib, json, sys, time, uuid
+sys.path.insert(0, "/usr/local/libexec/subyard/orca-registration")
+from transport import RuntimeRPC
+rpc = RuntimeRPC("/srv/agents/orca/config/orca/orca-runtime.json", timeout=30)
+session = str(uuid.uuid4())
+fields = {"worktree": sys.argv[1], "agent": "codex"}
+payload = {"method": "agentSession.create", "sessionId": session, "fields": fields}
+digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+# Stock Orca's durable ledger requires a timestamp and 32 hex entropy digits.
+envelope = {"sessionId": session, "clientOperationId": str(time.time_ns() // 1_000_000) + "-" + uuid.uuid4().hex,
+            "expectedRuntimeFence": None, "payloadFingerprint": digest}
+assert rpc.call("agentSession.create", {**fields, "envelope": envelope}).get("ok") is True
+YARD
+  for _ in $(seq 1 30); do
+    after="$(worktree_tab_ids "$worktree")" || return 1
+    tab="$(comm -13 <(sort <<<"$before") <(sort <<<"$after") | sed -n '1p')"
+    if [ -n "$tab" ] && orca_rpc session.tabs.listAll | jq -e --arg id "$tab" \
+        '.snapshots | any(.tabs[] | .id == $id and .type == "agent-session" and (.sessionId | type) == "string")' \
+        >/dev/null; then
+      printf '%s\n' "$tab"
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 run_candidate_handler_acceptance() {
   local mode="$1" target_version="$release_version"
-  local upgrade_source gone gone_before keep_session keep_id keep_tab keep_tab_id
+  local upgrade_source gone gone_before keep_session keep_id keep_tab_id
   local legacy_helper target_root target_helper target_hook rolled_back_version
   local rollback_root rollback_helper rollback_helpers restored_helper restored_hook
   local primary_project="$PROJECT" primary_instance="$INSTANCE" primary_pid
@@ -378,10 +418,10 @@ run_candidate_handler_acceptance() {
   await_predecessor_repo "$gone" || die 'gone checkout was not registered by the predecessor'
   await_predecessor_repo "$keep_session" || die 'keep-session checkout was not registered'
   keep_id="$(orca_repo_id "$keep_session")" || die 'keep-session checkout was not registered'
-  keep_tab="$(orca_rpc session.tabs.createTerminal \
-    "$(jq -cn --arg selector "id:$keep_id::$keep_session" \
-      '{worktree:$selector,activate:false,clientMutationId:"orca-handler-candidate-keep"}')")"
-  keep_tab_id="$(jq -er '.tab.id' <<<"$keep_tab")" || die 'saved session tab was not created'
+  # A user session: an empty terminal tab of a deleted checkout is a stale layout that the
+  # first cleanup after a yard restart may drop; a saved chat is retained.
+  keep_tab_id="$(seed_saved_chat_tab "$keep_id::$keep_session")" \
+    || die 'saved chat tab was not created'
   # Leave registered missing paths for the candidate to reconcile. A predecessor with
   # periodic discovery may already prune the empty one; the anchor must not.
   guest_dev rm -rf -- "$gone" "$keep_session"
