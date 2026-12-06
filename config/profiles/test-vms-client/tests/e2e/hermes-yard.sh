@@ -185,6 +185,30 @@ set -e
   || die "client status without a registered broker: rc=$status_rc $status_output"
 printf '  [ ok ] client and skill delivered into the Hermes yard without a checkout\n'
 
+# A client yard keeps its state in the guest: a rename keeps the instance, its delivered
+# client and the route registry, and init under the new name converges without changes to them.
+printf 'test-vms-client_e2e_stage=rename\n'
+uuid="$(incus config get "$instance" volatile.uuid --project "$project")"
+skill_digest="$(as_dev sha256sum "$SKILL/client.sh")"
+yard rename "tvr-e2e-$token" --yes
+YARD_NAME="tvr-e2e-$token"
+[ "$(incus config get "$instance" volatile.uuid --project "$project")" = "$uuid" ] \
+  && [ "$(incus config get "$instance" user.subyard.name --project "$project")" = "$YARD_NAME" ] \
+  || die 'the rename replaced or did not relabel the client yard instance'
+profiles="$(yard config show ENVIRONMENT_PROFILES | sed -n 's/^effective: //p')"
+case " $profiles " in *' test-vms-client '*) ;; *) die "the rename lost the profile selection: $profiles" ;; esac
+yard init --yes
+yard start --yes
+[ "$(as_dev sha256sum "$SKILL/client.sh")" = "$skill_digest" ] || die 'the renamed yard lost its delivered client'
+as_dev test -d /var/lib/subyard/e2e-routes || die 'the renamed yard lost the route registry mount'
+set +e
+renamed_status="$(as_dev bash "$SKILL/client.sh" status 2>&1)"
+renamed_rc=$?
+set -e
+[ "$renamed_rc" = "$status_rc" ] && [ "$renamed_status" = "$status_output" ] \
+  || die "client status changed with the yard rename: rc=$renamed_rc $renamed_status"
+printf '  [ ok ] the client yard renamed in place and init under the new name kept its client\n'
+
 printf 'test-vms-client_e2e_stage=deselect\n'
 yard config set ENVIRONMENT_PROFILES 'hermes github' --scope yard --yes
 yard init --yes

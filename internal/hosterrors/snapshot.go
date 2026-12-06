@@ -137,9 +137,10 @@ func optionalToken(value string) string {
 func stamp(at time.Time) string { return at.UTC().Format(timeLayout) }
 
 // Build reads the owner's histories under home and returns the snapshot for
-// yard: its own RPC and setup records, RPC records without a yard, and every
-// update attempt. A source that cannot be read is named in Unavailable.
-func Build(home, yard string, now time.Time) Snapshot {
+// yard, whose stable ID is yardID when it has one: its own RPC and setup
+// records, RPC records without a yard, and every update attempt. A source that
+// cannot be read is named in Unavailable.
+func Build(home, yard, yardID string, now time.Time) Snapshot {
 	snapshot := Snapshot{
 		Schema: Schema, Yard: yard, GeneratedAt: now.UTC().Format(GeneratedLayout),
 		RPC: []RPCEntry{}, Updates: []UpdateEntry{}, Setup: []SetupEntry{}, Services: []ServiceEntry{}, Unavailable: []string{},
@@ -172,7 +173,7 @@ func Build(home, yard string, now time.Time) Snapshot {
 		snapshot.Unavailable = append(snapshot.Unavailable, "services")
 	} else {
 		for _, event := range events {
-			snapshot.Services = append(snapshot.Services, serviceEntry(event, yard))
+			snapshot.Services = append(snapshot.Services, serviceEntry(event, yard, yardID))
 		}
 		snapshot.Services, snapshot.Omitted.Services = newest(snapshot.Services)
 	}
@@ -249,7 +250,7 @@ func setupEntry(record audit.SetupRecord) SetupEntry {
 	return entry
 }
 
-func serviceEntry(event audit.ServiceEvent, yard string) ServiceEntry {
+func serviceEntry(event audit.ServiceEvent, yard, yardID string) ServiceEntry {
 	entry := ServiceEntry{
 		At: stamp(event.At), Service: safeToken(event.Service), ServiceYard: safeToken(event.Yard),
 		Action: safeToken(event.Action), Reason: safeToken(event.Reason), Status: safeToken(event.Status),
@@ -257,7 +258,12 @@ func serviceEntry(event audit.ServiceEvent, yard string) ServiceEntry {
 		LiveWork: []LiveEntry{}, OtherLiveWork: event.OmittedLiveWork,
 	}
 	for _, item := range event.LiveWork {
-		if item.Yard != yard {
+		// An item recorded before IDs, or for a yard without one, matches by name.
+		mine := item.Yard == yard
+		if item.YardID != "" && yardID != "" {
+			mine = item.YardID == yardID
+		}
+		if !mine {
 			entry.OtherLiveWork++
 			continue
 		}

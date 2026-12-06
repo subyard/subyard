@@ -99,6 +99,8 @@ type Options struct {
 	Audit                ports.AuditSink
 	ClientProjects       func(context.Context, string, clientprojects.Export, string) (clientprojects.Plan, error)
 	ClientYardProbe      func(context.Context, domain.Context, domain.OwnerYard) error
+	// yardRenameInterrupt cuts a yard rename at a named step in tests.
+	yardRenameInterrupt func(string) error
 }
 
 type CLI struct {
@@ -474,6 +476,10 @@ func New(options Options) (*CLI, error) {
 }
 
 func (cli *CLI) Run(ctx context.Context) int {
+	return cli.run(ctx)
+}
+
+func (cli *CLI) run(ctx context.Context) int {
 	cli.localMetadataDiagnostics = !cli.releaseTransitionChild
 	cli.configResources, cli.configResourcesRoot = nil, ""
 	// No admission until a path decides one: each path before the release
@@ -563,6 +569,9 @@ func (cli *CLI) Run(ctx context.Context) int {
 			return 1
 		}
 	}
+	if code, refused := cli.refusePendingYardRename(definition.Handler, readOnlyInvocation || commandHelpRequested(commandArguments)); refused {
+		return code
+	}
 	if admission.early != earlyNone {
 		// Early dispatch owns its release admission.
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt}
@@ -597,6 +606,8 @@ func (cli *CLI) Run(ctx context.Context) int {
 		if code, handled := cli.runRegisteredHostRename(ctx, yard, commandArguments, yes); handled {
 			return code
 		}
+	case earlyYardRename:
+		return cli.runYardRename(ctx, yard, commandArguments, yes)
 	case earlyConfigRepairAlias:
 		return cli.runConfigAliasRepair(ctx, yard, admission.earlyArguments, yes)
 	case earlyConfigReduceSelection:
@@ -4813,7 +4824,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if err := decodeRPCParams(call.Params, &struct{}{}); err != nil {
 			return nil, err
 		}
-		inventory, err := handler.cli.rpcOperation(call.OperationID).ownerInventoryReadOnly(ctx, handler.loaded)
+		inventory, err := handler.cli.rpcOperation(call.OperationID).ownerInventoryServed(ctx, handler.loaded)
 		if err != nil {
 			return nil, &rpc.Error{Code: rpc.CodeOwnerInventoryFailed, Message: err.Error()}
 		}

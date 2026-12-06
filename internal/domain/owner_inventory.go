@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -20,6 +21,9 @@ type OwnerProject struct {
 }
 
 type OwnerYard struct {
+	// ID is the optional stable yard identity; it survives a rename, so a
+	// controller can follow the yard to its new name.
+	ID                   string            `json:"id,omitempty"`
 	Role                 string            `json:"role,omitempty"`
 	Service              string            `json:"service,omitempty"`
 	Pool                 string            `json:"pool,omitempty"`
@@ -81,6 +85,9 @@ func (inventory OwnerInventory) Validate() error {
 			return fmt.Errorf("duplicate owner yard %q", yard.Name)
 		}
 		yards[yard.Name] = struct{}{}
+		if yard.ID != "" && !OwnerYardIDShape(yard.ID) {
+			return fmt.Errorf("invalid ID for owner yard %q", yard.Name)
+		}
 		if yard.Kind != string(YardContainer) && yard.Kind != string(YardVM) {
 			return fmt.Errorf("invalid kind for owner yard %q", yard.Name)
 		}
@@ -142,3 +149,8 @@ func (inventory OwnerInventory) Validate() error {
 	}
 	return nil
 }
+
+var ownerYardIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// OwnerYardIDShape reports whether a value has the stable yard ID form.
+func OwnerYardIDShape(value string) bool { return ownerYardIDPattern.MatchString(value) }

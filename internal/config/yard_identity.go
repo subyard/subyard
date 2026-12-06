@@ -222,3 +222,40 @@ func ResolveYardSelector(configHome, selector string) (string, error) {
 	slices.Sort(owners)
 	return "", fmt.Errorf("yards %s share the stable yard ID %s; run yard migrate to give each its own", strings.Join(owners, " and "), selector)
 }
+
+// RegisteredRemoteAlias reports whether a yard registration is a controller
+// alias of a remote owner yard rather than an owner-local yard.
+func RegisteredRemoteAlias(configHome, name string) (bool, error) {
+	path, err := FindYardRegistrationFile(configHome, name)
+	if err != nil {
+		return false, err
+	}
+	snapshot, err := ReadPersistentFileSnapshot(configHome, path)
+	if err != nil || !snapshot.Exists {
+		return false, err
+	}
+	assignments, err := ParsePersistentAssignments(path, snapshot.Content)
+	if err != nil {
+		return false, err
+	}
+	for _, assignment := range assignments {
+		switch assignment.Name {
+		case "ACCESS_KIND":
+			if assignment.Value == string(domain.AccessRemote) {
+				return true, nil
+			}
+		case "OWNER_ENDPOINT", "REMOTE_DEST":
+			if assignment.Value != "" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// PendingYardSourceRenamePath records that config sync kept yard old
+// registered after the Git source renamed its settings; it holds the new name
+// until yard rename adopts them.
+func PendingYardSourceRenamePath(configHome, old string) string {
+	return filepath.Join(configHome, ".sync", "pending-yard-renames", old)
+}

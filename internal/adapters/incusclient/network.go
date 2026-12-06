@@ -58,10 +58,21 @@ func (client *Client) WritePolicy(
 	return readPolicy(server)
 }
 
+// policyStoreAbsent keeps the native error text and also matches
+// yardnetwork.ErrPolicyStoreAbsent.
+type policyStoreAbsent struct{ error }
+
+func (err policyStoreAbsent) Unwrap() error    { return err.error }
+func (policyStoreAbsent) Is(target error) bool { return target == yardnetwork.ErrPolicyStoreAbsent }
+
 func readPolicy(server incus.InstanceServer) (yardnetwork.StoredPolicy, error) {
 	project, etag, err := server.GetProject(defaultProject)
 	if err != nil {
-		return yardnetwork.StoredPolicy{}, normalizeError("get default project network policy", err)
+		err = normalizeError("get default project network policy", err)
+		if api.StatusErrorCheck(err, http.StatusNotFound) {
+			err = policyStoreAbsent{err}
+		}
+		return yardnetwork.StoredPolicy{}, err
 	}
 	content := project.Config[yardnetwork.PolicyKey]
 	policy, err := yardnetwork.Decode([]byte(content))

@@ -82,16 +82,36 @@ func (client Client) FetchForConnection(ctx context.Context, connection Connecti
 func RefreshConnection(
 	ctx context.Context, client Client, store Connections, connection Connection, fetchedAt time.Time,
 ) (domain.OwnerInventory, error) {
+	return RefreshConnectionWithAliases(ctx, client, store, connection, fetchedAt, nil, nil)
+}
+
+// RefreshConnectionWithAliases also follows owner-side yard renames, including
+// the controller alias registrations that address a renamed yard. A failed
+// adoption fails the refresh, so the previous snapshot stays and the next
+// refresh repeats it; warn receives each conflict the name won.
+func RefreshConnectionWithAliases(
+	ctx context.Context, client Client, store Connections, connection Connection, fetchedAt time.Time,
+	aliases AliasRegistrations, warn func(string),
+) (domain.OwnerInventory, error) {
 	fetched, err := client.FetchForConnection(ctx, connection)
 	if err != nil {
 		return domain.OwnerInventory{}, err
 	}
+	snapshot := Snapshot{FetchedAt: fetchedAt.UTC(), Inventory: fetched.Inventory}
 	if fetched.Rename != nil {
-		if err := store.AdoptHostID(*fetched.Rename, Snapshot{
-			FetchedAt: fetchedAt.UTC(), Inventory: fetched.Inventory,
-		}); err != nil {
+		if err := store.AdoptHostID(*fetched.Rename, snapshot); err != nil {
 			return domain.OwnerInventory{}, fmt.Errorf("adopt owner HostID rename: %w", err)
 		}
+		connection.HostID = fetched.Inventory.HostID
+	}
+	conflicts, err := store.AdoptYardRenames(connection, snapshot, aliases)
+	if warn != nil {
+		for _, conflict := range conflicts {
+			warn(conflict)
+		}
+	}
+	if err != nil {
+		return domain.OwnerInventory{}, fmt.Errorf("adopt owner yard rename: %w", err)
 	}
 	return fetched.Inventory, nil
 }

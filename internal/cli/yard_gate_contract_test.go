@@ -158,6 +158,7 @@ var goldenCommands = map[string]goldenCommand{
 	"stop":        {prepared: true, verbs: map[string]string{"": "stop"}, options: flags("--force")},
 	"cleanup":     {prepared: true, verbs: map[string]string{"": "write"}, options: flags("--soft", "--hard")},
 	"keys":        {prepared: true, verbs: map[string]string{"trust": "write", "untrust": "write", "add": "write", "import": "write", "list": "write", "status": "write", "history": "write", "sync": "write", "auto-sync": "write", "materialize": "write", "rotate": "write", "rollback": "write", "revoke": "write", "delete": "write", "resolve": "write", "move": "write"}, options: flags("value:--kind", "value:--zone", "value:--consumer", "value:--file", "--local-only", "--exclusive", "--dry-run", "--manual-only", "--all", "--now")},
+	"rename":      {prepared: false, verbs: map[string]string{"": "early"}, options: flags("read:--check")},
 	"ssh-agent":   {prepared: false, verbs: map[string]string{"unlock": "write", "status": "read", "lock": "read"}, options: flags("value:--key", "value:--ttl", "--json")},
 	"shell":       {prepared: false, verbs: map[string]string{"": "shell"}, options: flags("--root")},
 	"provision":   {prepared: true, verbs: map[string]string{"": "write"}, options: flags("-l", "--list")},
@@ -322,7 +323,7 @@ func TestAdmissionIsReadOnlyByTheGate(t *testing.T) {
 		"gateRecord":   {"yard_gate_verdict.go:gateAdmission", "yard_gate_verdict.go:gateSkipped", "cli.go:Handle"},
 		"gateDeclared": {"yard_gate_verdict.go:setGateSubject", "yard_gate_verdict.go:gateSubject"},
 		"gatePlanned":  {"yard_gate_verdict.go:bindGate", "cli.go:Handle"},
-		"gateAdmitted": {"admission.go:admitReleaseGate", "admission.go:admitTeardownGate", "admission.go:admitTeardownInvocation", "admission.go:admitRPCOperation", "cli.go:Run", "cli.go:Handle", "cli.go:runReleaseTransitionYardCommandIO", "registered_yard_migration.go:finishRegisteredInitMigrations", "yard_gate_verdict.go:gateAdmission", "yard_scoped_gate.go:guardEffects", "resource_commands.go:runResourceCommand"},
+		"gateAdmitted": {"admission.go:admitReleaseGate", "admission.go:admitTeardownGate", "admission.go:admitTeardownInvocation", "admission.go:admitRPCOperation", "cli.go:run", "cli.go:Handle", "cli.go:runReleaseTransitionYardCommandIO", "registered_yard_migration.go:finishRegisteredInitMigrations", "yard_gate_verdict.go:gateAdmission", "yard_scoped_gate.go:guardEffects", "resource_commands.go:runResourceCommand"},
 	}
 	files, err := filepath.Glob(filepath.Join(repositoryRoot(t), "internal/cli/*.go"))
 	if err != nil {

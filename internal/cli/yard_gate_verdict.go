@@ -358,6 +358,7 @@ var nonPreparedMutators = map[string]gateSubject{
 // that this gate does not decide; each names who does.
 var gateDispatchedElsewhere = map[string]string{
 	"@rpc":                "every operation passes its own operation admission",
+	"@yard-rename":        "the rename runs before configuration load and refuses a pending release transition itself",
 	"@migrate":            "the release migration owns its release admission",
 	"@release-transition": "the release transition engine owns its release admission",
 	"@resource":           "svc resolves to its resource invocation, which is admitted as that resource",
