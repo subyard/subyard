@@ -1,0 +1,54 @@
+# Gitleaks fingerprints for verified false positives in master history.
+# Use commit:path:rule:line so future changes are still scanned.
+
+# Fake JWTs and private-key blocks exercise diagnostic and broker log redaction.
+451f110cd251167e663b7de629ef01e55d556b02:internal/adapters/testvmsruntime/events_test.go:private-key:607
+e6837e059eba6ef9bc32a256ebf69b3f2c45aeb6:tests/ci-broker-state.sh:private-key:47
+ff68165a4ceb7bbb1b939d27282a2e207f099bf7:tests/helpers/hosted-diagnostics-test.py:jwt:74
+ff68165a4ceb7bbb1b939d27282a2e207f099bf7:tests/helpers/hosted-diagnostics-test.py:private-key:121
+ff68165a4ceb7bbb1b939d27282a2e207f099bf7:tests/helpers/hosted-diagnostics-test.py:private-key:122
+ff68165a4ceb7bbb1b939d27282a2e207f099bf7:tests/helpers/hosted-diagnostics-test.py:private-key:97
+
+# Synthetic bearer headers test telemetry capture privacy, and fake header values test parsing.
+f4a01fa4ec8ac3d31ec1d4ad978bad680e6e520c:config/profiles/telemetry/collector/testdata/claude-code-2.1.327-logs.json:curl-auth-header:4
+9b8c5ce012b273732c3e6367a0d0f332938deb36:config/profiles/telemetry/collector/testdata/claude-code-2.1.327-logs.json:curl-auth-header:4
+b33ff485c0c6d69f9bdafc47389ea54ab1779fa1:config/profiles/telemetry/tests/headers-helper-test.py:generic-api-key:50
+b33ff485c0c6d69f9bdafc47389ea54ab1779fa1:config/profiles/telemetry/tests/headers-helper-test.py:generic-api-key:85
+9b8c5ce012b273732c3e6367a0d0f332938deb36:config/profiles/telemetry/tests/privacy-canary-test.py:generic-api-key:33
+
+# Synthetic bearer values, cookie values and redaction inputs in isolated tests.
+ca5333af0c2601e93344b7d626e5d25443474839:config/profiles/github/broker/git_diagnostics_test.go:generic-api-key:10
+e0b116f40591b84f729ef9f95ba7050fabbecdbe:config/profiles/github/broker/git_diagnostics_test.go:generic-api-key:10
+67910cc9d8f08867820c9d925d5b7ba7090dc5b0:config/profiles/openlit/tests/e2e/ui-origin.py:generic-api-key:62
+
+# Environment variable names in assertions that the observer receives no credentials.
+424d240ef56da7240d02380e6d24b31ce2a2605c:config/agents/aiobserver/tests/e2e/acceptance.sh:generic-api-key:63
+a1611f8b8da631c1ab7f2aaba793ee4674f640ae:dev/e2e/aiobserver-acceptance.sh:generic-api-key:63
+
+# Synthetic local operation IDs in recovery and adoption fixtures.
+f9abe05c11014450116457b2dca4b1d8f90ba74b:internal/cli/cleanup_hard_test.go:generic-api-key:167
+f9abe05c11014450116457b2dca4b1d8f90ba74b:internal/cli/cleanup_hard_test.go:generic-api-key:325
+5fa2b52d3ee67a69a868a646d0678a89e5ae0070:internal/cli/config_file_publish_test.go:generic-api-key:121
+5fa2b52d3ee67a69a868a646d0678a89e5ae0070:internal/cli/config_file_publish_test.go:generic-api-key:151
+5fa2b52d3ee67a69a868a646d0678a89e5ae0070:internal/cli/config_file_publish_test.go:generic-api-key:179
+5fa2b52d3ee67a69a868a646d0678a89e5ae0070:internal/cli/config_file_publish_test.go:generic-api-key:193
+32c289799db69d052104e73ed88738db4df9e43a:internal/cli/init_adoption_test.go:generic-api-key:425
+40227cf0097fd9e2e4181729859bbae3fbb5e415:internal/testyardmigration/migration_test.go:generic-api-key:20
+c98b6bf874a51f5e587bf955887da04ac5936c0a:release-owner/src/custody.rs:generic-api-key:1248
+
+# Hex alphabets in operation ID and fingerprint validation or assertions.
+8d428f50b3251b3d4de0d2b801da147fc6af25d1:dev/e2e/veranda-memory-evidence-test.py:generic-api-key:3270
+c06a8330940930724c63e56513a84eab98ad04be:dev/e2e/veranda-memory-evidence-test.py:generic-api-key:3270
+fa13c44ff16b3983b516b2d5585ad3a257a62244:internal/domain/owner_inventory.go:generic-api-key:85
+c98b6bf874a51f5e587bf955887da04ac5936c0a:internal/releaseowner/creation_linux.go:generic-api-key:57
+001e3a74c726b943d0970adce28ec34a77e8be10:internal/releaseowner/owner_cleanup_linux.go:generic-api-key:22
+c98b6bf874a51f5e587bf955887da04ac5936c0a:internal/releaseowner/restoration_linux.go:generic-api-key:34
+001e3a74c726b943d0970adce28ec34a77e8be10:internal/releaseowner/session_linux.go:generic-api-key:346
+001e3a74c726b943d0970adce28ec34a77e8be10:internal/releaseowner/session_linux.go:generic-api-key:409
+fa13c44ff16b3983b516b2d5585ad3a257a62244:internal/state/migration.go:generic-api-key:382
+fa13c44ff16b3983b516b2d5585ad3a257a62244:internal/state/service.go:generic-api-key:177
+40227cf0097fd9e2e4181729859bbae3fbb5e415:internal/testyardmigration/registration_publication.go:generic-api-key:18
+001e3a74c726b943d0970adce28ec34a77e8be10:release-owner/tests/fixtures/operation_peer.go:generic-api-key:222
+
+# Shell variable names for temporary files and host key fingerprints.
+d9dfd37dc5067072620b87901a7b7a220cdd4a0a:scripts/reconcile-test-vms.sh:generic-api-key:57
