@@ -1041,7 +1041,7 @@ change that produced identical records and bytes, or an older writer changing a 
 that was never recorded in applied settings or artifact entries. Such activity cannot establish
 reliable source or sensitive-value history without separate writer provenance. Status and pending-init share normalized comparisons,
 consumer selection and guest receipts; unknown evidence alone never schedules an init.
-Registered-migration summaries drop names before reason classes when the frozen message bound is reached. Full filtered verdict details are available on the stderr of `yard update --check --json`; `yard status` and resource-shutdown probes discard this diagnostic stream. Mixed dependency failures retain their original stderr detail and yard identity; raw dependency text does not enter the JSON report.
+Filtered migration diagnostics are available on the stderr of `yard update --check --json`; `yard status` and resource-shutdown probes discard this diagnostic stream. Mixed dependency failures retain their original stderr detail and yard identity; raw dependency text does not enter the JSON report.
 Mutation refusals retain the verified inspection’s public decisions and blockers;
 a later readiness observation does not replace the refused resource or reason.
 
