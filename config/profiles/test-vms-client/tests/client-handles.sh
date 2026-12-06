@@ -300,6 +300,9 @@ fi
 grep -Fq "could not remove the directory for lease handle $handle" "$TMP/err" \
   || fail "failed deletion did not report the handle: $(cat "$TMP/err")"
 [ -d "$dir" ] && [ ! -e "$dir/lease.json" ] || fail 'failed deletion did not retire the handle'
+# A partial deletion can remove both locks before it fails to remove the directory.
+unlink "$dir/release.lock"
+unlink "$dir/keeper.lock"
 client release "$handle" 2>"$TMP/err" || fail "retry did not clean up the retired handle: $(cat "$TMP/err")"
 [ ! -e "$dir" ] && [ "$(count release)" = 1 ] || fail 'retry kept the directory or repeated broker release'
 
@@ -317,7 +320,25 @@ client leases | grep -E "^$handle .* no-keeper " >/dev/null || fail 'leases hide
 sleep 2
 [ "$(count renew)" = "$renewals" ] || fail 'a lease renewed after its keeper died'
 grep -F 'guest-start' "$TMP/facade.log" >/dev/null && fail 'exec reached the guest without a keeper'
-client release "$handle" 2>/dev/null || fail 'release after keeper death failed'
+
+# Hold the keeper lock until two seconds after release retires the lease.
+dir="$TMP/client/handles/$handle"
+(
+  flock -x 9
+  : > "$TMP/keeper-lock-held"
+  wait_for '[ ! -e "$dir/lease.json" ]' || fail 'release did not retire the lease while waiting for the keeper lock'
+  sleep 2
+  [ -d "$dir" ] || fail 'release removed the handle while the keeper lock was still held'
+) 9<"$dir/keeper.lock" &
+lock_holder=$!
+wait_for '[ -f "$TMP/keeper-lock-held" ]' || fail 'helper did not acquire the keeper lock'
+started=$SECONDS rc=0
+client release "$handle" 2>"$TMP/err" || rc=$?
+elapsed=$((SECONDS - started))
+wait "$lock_holder" || fail 'keeper lock helper failed'
+[ "$rc" = 0 ] || fail "release after keeper death failed: $(cat "$TMP/err")"
+[ "$elapsed" -ge 2 ] || fail "release waited only ${elapsed}s for the keeper lock"
+[ ! -e "$dir" ] || fail 'release kept the handle after waiting for the keeper lock'
 
 # An orphaned keeper never renews: replacing or removing the handle stops it.
 : > "$TMP/facade.log"
