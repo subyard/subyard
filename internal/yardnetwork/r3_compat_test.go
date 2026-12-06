@@ -255,16 +255,21 @@ func interruptRelabel(host *memoryHost, ids map[string]string, names ...string) 
 	}
 }
 
+// A relabel can be killed after the detach, before or after the label write.
 func TestStartRestoresTheACLReferenceAnInterruptedRelabelDetached(t *testing.T) {
 	ctx := context.Background()
-	ids := map[string]string{"a": r3YardA, "b": r3YardB}
-	for _, path := range []string{"cli", "boot"} {
+	labels := map[string]map[string]string{
+		"ID label":   {"a": r3YardA, "b": r3YardB},
+		"name label": {"a": "a", "b": "b"},
+	}
+	for _, path := range []string{"cli/ID label", "boot/ID label", "cli/name label", "boot/name label"} {
 		t.Run(path, func(t *testing.T) {
+			ids := labels[strings.SplitN(path, "/", 2)[1]]
 			host := r3IsolatedHost(t)
 			interruptRelabel(host, ids, "a", "b")
 			service := memoryService(host)
 			service.Host = IDKeyedHost{Host: host, IDs: r3CLIIDs}
-			if path == "boot" {
+			if strings.HasPrefix(path, "boot/") {
 				service.Guard = nil
 				service.UseApprovedIngress = true
 				service.Host = IDKeyedHost{Host: host, IDs: InstanceYardIDs(ctx, r3BootInventory())}
@@ -316,6 +321,36 @@ func TestStartRestoresNoACLReferenceBesideOtherDrift(t *testing.T) {
 				return nil
 			}); err == nil {
 				t.Fatal("start accepted drift beside a detached ACL reference")
+			}
+			if len(host.events) != events {
+				t.Fatalf("start wrote %v", host.events[events:])
+			}
+		})
+	}
+}
+
+func TestStartRestoresNoACLReferenceOutsideAnAppliedPolicy(t *testing.T) {
+	ctx := context.Background()
+	for name, setup := range map[string]func(*memoryHost, *Service){
+		// This release's own apply stopped after it detached the NIC.
+		"unapplied revision": func(host *memoryHost, _ *Service) { host.stored.Policy.Revision++ },
+		"removal pending":    func(host *memoryHost, _ *Service) { host.stored.Policy.Removing = []string{r3YardGone} },
+		"guard fails": func(_ *memoryHost, service *Service) {
+			service.Guard = func(context.Context) error { return errors.New("host network guard failed") }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			host := r3IsolatedHost(t)
+			interruptRelabel(host, map[string]string{"a": r3YardA}, "a")
+			service := memoryService(host)
+			service.Host = IDKeyedHost{Host: host, IDs: r3CLIIDs}
+			setup(host, &service)
+			events := len(host.events)
+			if err := service.WithStart(ctx, host.snapshot.Yards[0].Yard, func() error {
+				t.Fatal("started a yard without its ACL")
+				return nil
+			}); err == nil {
+				t.Fatal("start restored an ACL reference outside an applied policy")
 			}
 			if len(host.events) != events {
 				t.Fatalf("start wrote %v", host.events[events:])

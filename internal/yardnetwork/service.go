@@ -437,10 +437,12 @@ func (s Service) WithStart(ctx context.Context, y Yard, start func() error) erro
 	}
 	defer release()
 	err = s.Check(ctx, y)
-	if errors.Is(err, ErrNotConverged) {
+	// Only a planned change can be a detached ACL reference; a planning
+	// error that wraps ErrNotConverged stays as it is.
+	if err == ErrNotConverged {
 		restored, restoreErr := s.restoreACLReferences(ctx, y)
 		if restoreErr != nil {
-			return errors.Join(err, restoreErr)
+			return restoreErr
 		}
 		if restored {
 			err = s.Check(ctx, y)
