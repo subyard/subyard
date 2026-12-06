@@ -159,38 +159,3 @@ func TestFlatLayoutYardsAreRegisteredAndCopiedIDsAreShared(t *testing.T) {
 		t.Fatalf("records = %v", records)
 	}
 }
-
-func TestYardSelectorOfTheIDFormResolvesToItsLocalYard(t *testing.T) {
-	const unused = "2d0e9f8a-3b4c-4d5e-9f0a-1b2c3d4e5f60"
-	home := identityHome(t, "work", "spare", otherTestYardID)
-	record := func(name, id string) {
-		t.Helper()
-		_, absent, err := ReadYardIdentity(home, name)
-		if err == nil {
-			err = WriteYardIdentity(home, name, id, absent)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	record("work", testYardID)
-	// A record left beside no registration addresses nothing.
-	if err := os.MkdirAll(filepath.Join(home, "yards", "gone"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	record("gone", unused)
-	for selector, want := range map[string]string{
-		testYardID:      "work",
-		otherTestYardID: otherTestYardID, // a registered yard with that exact name wins
-		unused:          unused,
-		"work":          "work",
-	} {
-		if got, err := ResolveYardSelector(home, selector); err != nil || got != want {
-			t.Errorf("%s = %q, %v", selector, got, err)
-		}
-	}
-	record("spare", testYardID)
-	if _, err := ResolveYardSelector(home, testYardID); err == nil || !strings.Contains(err.Error(), "yards spare and work share") {
-		t.Fatalf("a shared ID resolved: %v", err)
-	}
-}

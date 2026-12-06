@@ -230,9 +230,13 @@ func (manager Manager) CommitWith(
 		}
 	}
 	if !updated {
-		// A new allocation keeps the yard name, also in a state keyed by ID:
-		// the release that keys the state by ID decides which yards it keys.
 		key := request.Yard
+		if current.Schema == stateSchemaIDKeyed {
+			if request.YardID == "" {
+				return errors.New("endpoint state is keyed by yard ID, and this yard has none")
+			}
+			key = request.YardID
+		}
 		current.Allocations = append(current.Allocations, allocation{
 			Yard: key, Resource: request.Resource, Host: approved.Host, Port: approved.Port,
 		})

@@ -1213,24 +1213,6 @@ Prefix proof is validated against the trusted registry, including an explicit re
 when a future registry raises its floor. Suffix completion updates only the checkpoint through CAS;
 after verified readiness, the assessed transition compacts that completed suffix into its prefix proof.
 
-Once a registry retires a prefix, absent history is not its floor. Only the initial self-activation
-of a fresh installation (no previous release, source ingress or replacement) starts at the floor
-and publishes the ledger with its first live migration; a retry of that unfinished journal resumes
-it. For a forward goal, any other absent history, and history below the floor such as an
-interrupted first 0.28-era transaction, is a `recovery-ambiguous` inspection blocker. It is
-reported with a rollback-compatibility blocker when both apply. One engine classification names
-the installed release's command that owns the history:
-
-- its `yard migrate`, when it has no previous release and never finished its own first
-  installation, or when its completed history was never compacted into a checkpoint;
-- its `yard update`, when its update stopped before activation;
-- otherwise none, and lost completed history is restored from a backup.
-
-The installer asks the candidate for this step through a read-only `_installation history-owner`
-query and runs only a named `migrate` before its update; readable unfinished history is replaced by
-the candidate as before. Releases before 0.28.0 keep the source-anchor refusal. Source admission
-still proves retained transactions written before the retirement with the frozen v0.30.0 registry.
-
 The separately sealed optional [`config/release-checkpoint.json`](../config/release-checkpoint.json)
 marker selects `migration-history-checkpoint-v1` writer support from the verified owner assets.
 Retained assets without that marker do not enable initial conversion; a new engine always reads an
@@ -1318,7 +1300,7 @@ The newer active release performs rollback. Its sealed `config/release-rollback.
 `boundaries` to declare blocking state changes or accepted agent integration cleanup limitations.
 Each entry has:
 
-- `component`: `registry`, `profile:ACTIVATION_ID`, `core:STORE` (a core state store), or `agents`.
+- `component`: `registry`, `profile:ACTIVATION_ID`, or `agents`.
 - `throughVersion`: the last affected published version, without `v`.
 - `reason` and `recovery`: single-line explanations, at most 512 bytes each. Recovery describes
   the manual next step; it grants no automatic cleanup authority.
@@ -1335,16 +1317,7 @@ declaration is not bypassed by selecting an older version or running bootstrap.
 Keep the newer release active until a repair release supplies a supported down path, or restore
 a complete pre-upgrade backup into a clean installation of the older release. Restoring only
 release binaries is insufficient; restore the corresponding settings, history and yard state.
-Newer targets and same-release repair are unaffected. The target's verified version decides:
-a release declares boundaries only below itself, so an unversioned active build applies them too,
-and only a target whose version cannot be read refuses for every blocking boundary.
-After a rollback, the newer release stays as the retained previous release and its state stays
-in place. Its blocking boundaries, including components the active release does not know, also
-refuse targets older than the active release; its `agents` notices do not. This protection lasts
-while that release is the `previous` link: `yard update --rollback` returns to it. If it cannot be
-verified, every target older than the active release is refused until `yard update --version`
-reinstalls it. Once an update or rollback replaces `previous`, only the active release's own
-boundaries apply.
+Newer targets and same-release repair are unaffected.
 
 An `agents` entry is a **non-blocking accepted limitation**. Rollback and profile preparation
 proceed through their existing compatibility checks. The operator-facing plan output and result
@@ -1495,12 +1468,6 @@ Publication-only staging first appeared in the v0.18.9 installer.
 [v0.18.9 bootstrap options](https://github.com/Subyard/Subyard/blob/v0.18.9/dev/bootstrap-runtime.sh#L17-L29)
 
 A candidate already in the live release store still has to meet retained-release compatibility.
-If the v0.31.0 updater refuses a staged retiring release because a dependency on
-`complete-registered-guest-disk-tmp-v3` is unknown, rerun the verified standalone installer
-from the target release with `bash subyard-install.sh --version TARGET_VERSION`. The retiring
-engine reads the installed history, verifies the staged publication against the bundle, and
-assesses the same forward update for confirmation. A `--publish-only` staging over a release
-through the candidate's registry rollback boundary prints this step.
 If a prior attempt left a published, incompatible candidate without a matching authorized
 transition, keep the active release and select a different verified forward release.
 The superseded runtime is never allowed to call mutating `_migrate` verbs against the candidate.
@@ -2465,10 +2432,8 @@ yards record. Readers also accept stores keyed by ID: network policy schema 2 (y
 links, bindings and pending lists replaced by IDs), endpoint state schema 2 (allocations keyed by
 ID) and exclusive credential assignments to `HostID/<id>`. Endpoint reads open the identity record
 only for a schema 2 state, and the boot reconciler maps a schema 2 policy to names through the
-instance markers. A network ACL labelled with its yard's ID is that yard's ACL. A policy or
-endpoint state is written back in the schema it was read in, with an ID only for an entry it already
-keyed by ID; new entries, also for a yard keyed by ID elsewhere, a yard without an ID and ACLs keep
-names.
+instance markers. A policy or endpoint state is written back in the schema it was read in; new
+records and ACLs keep names.
 
 ### Credential ledger
 
@@ -3083,13 +3048,6 @@ A `stale` observation may add one `consequence`: a short sentence of at most 200
 plain-text alphabet, such as a service restart that apply performs. Update, migrate and `yard init`
 plans disclose it before their single confirmation; release plans name the yards once per distinct
 consequence. The text must not depend on live session state, because the plan binds it.
-A `stale` observation may also name one `root_command`: at most eight plain words separated by
-single spaces, the host command its apply runs through sudo. It reports host facts, so plans and
-recovery do not bind it. Only then does release activation authorize sudo, after consent and before
-any change, as `yard init` does: it prompts in the operator terminal and passes
-`SUBYARD_SUDO_PREAUTHORIZED=1` to the hook. Without a terminal or authorization it refuses each
-such yard, naming `sudo ROOT_COMMAND` as the fix; apply authorizes again before it runs the hook.
-Pending source migrations hide the step from the preflight, so apply then asks or refuses.
 Core bounds execution and output, checks the assessment before apply, and verifies the resulting
 state separately. Hook paths retain the updater's pinned directory descriptor; symbolic links
 below that anchor are rejected. Missing/stopped yards are absent/deferred without starting them.
@@ -3135,10 +3093,6 @@ SHA-256 and protocol; `subyard-github status --runtime` returns the loaded broke
 client identities. Ordinary status retains its configured-only JSON. Readiness requires the
 installed owner and guest files and both loaded identities to match the shipped executable.
 No GitHub API call or key import is required for runtime activation.
-When the owner needs systemd lingering or a started user manager, a stale observation names
-`loginctl enable-linger USER` or `systemctl start user@UID.service` as its `root_command`.
-With pre-authorized sudo the owner keeps the operator's session, since sudo may bind its
-credential to that terminal; otherwise it runs in a new session without one.
 
 Git-fetch declares `git-fetch-runtime`, reusing its owned guest lifecycle and
 installation lock. Release refresh checks exact worker/unit assets and loaded

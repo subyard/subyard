@@ -58,30 +58,3 @@ func TestServiceHistoryKeepsTheNewestValidEventsPrivately(t *testing.T) {
 		t.Fatalf("missing history: %v %v", empty, err)
 	}
 }
-
-// The frozen fixture is an event in the form the next release records, with
-// the stable IDs of the service yard and of a live work item's yard. One such
-// record must not make the history unreadable after a rollback.
-func TestServiceHistoryReadsEventsWithStableYardIDs(t *testing.T) {
-	home := testkit.TempDir(t)
-	history := ServiceHistory{Home: home, Now: func() time.Time { return time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC) }}
-	if err := history.Record(ServiceEvent{OperationID: "op-2", Service: "test-vms", Yard: "test-yard", Action: "recreate",
-		Reason: "release-update", Status: "success"}); err != nil {
-		t.Fatal(err)
-	}
-	fixture, err := os.ReadFile("testdata/r3-service-event.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	testkit.WriteFile(t, filepath.Join(home, "logs", "services", "event-20261205T120000Z-0f2b6c1e.json"), fixture, 0o600)
-	events, err := history.Read(10)
-	if err != nil || len(events) != 2 || events[1].YardID != "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b" ||
-		events[1].LiveWork[0].Yard != "client" || events[1].LiveWork[0].YardID != "1c9d8e7f-2a3b-4c5d-8e9f-0a1b2c3d4e5f" {
-		t.Fatalf("events = %#v, %v", events, err)
-	}
-	invalid := events[1]
-	invalid.EventID, invalid.YardID = "", "work"
-	if err := history.Record(invalid); err == nil {
-		t.Fatal("an event with a malformed stable yard ID was recorded")
-	}
-}

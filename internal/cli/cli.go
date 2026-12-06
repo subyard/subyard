@@ -486,15 +486,6 @@ func (cli *CLI) Run(ctx context.Context) int {
 		cli.errorf("%v", err)
 		return 2
 	}
-	// Credential assignments may address a local yard by its stable ID.
-	if domain.YardIDShape(yard) {
-		if configHome, homeErr := config.ResolveConfigHome(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), cli.env); homeErr == nil {
-			if yard, err = config.ResolveYardSelector(configHome, yard); err != nil {
-				cli.errorf("%v", err)
-				return 1
-			}
-		}
-	}
 	if len(remaining) == 0 {
 		cli.usage()
 		return 0
