@@ -49,7 +49,7 @@ func TestPlanYardAdoptionFollowsOnlyAGoneNameWhoseIDMoved(t *testing.T) {
 	}
 }
 
-type fakeAliases struct{ path string }
+type fakeAliases struct{ home, path string }
 
 func (aliases fakeAliases) Yards(string) ([]string, error) {
 	content, err := os.ReadFile(aliases.path)
@@ -64,8 +64,8 @@ func (aliases fakeAliases) Yards(string) ([]string, error) {
 	return nil, nil
 }
 
-func (aliases fakeAliases) Move(_, old, renamed string) error {
-	return MoveAliasYard(aliases.path, old, renamed)
+func (aliases fakeAliases) Move(_, old, renamed string) ([]string, error) {
+	return nil, MoveAliasYard(aliases.home, aliases.path, old, renamed)
 }
 
 func yardAdoptionFixture(t *testing.T, now time.Time) (Connections, fakeAliases) {
@@ -84,9 +84,13 @@ func yardAdoptionFixture(t *testing.T, now time.Time) (Connections, fakeAliases)
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, filepath.Join(routing, "state"), []byte("kept\n"), 0o600)
-	alias := filepath.Join(testkit.TempDir(t), "config.env")
-	testkit.WriteFile(t, alias, []byte("# note\nACCESS_KIND=remote\nOWNER_ENDPOINT=owner-alias\nOWNER_YARD_NAME=vpn\n"), 0o600)
-	return store, fakeAliases{path: alias}
+	home := testkit.TempDir(t)
+	alias := filepath.Join(home, "yards", "vpn-alias", "config.env")
+	if err := os.MkdirAll(filepath.Dir(alias), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, alias, []byte("# note\nACCESS_KIND=remote\nOWNER_ENDPOINT=owner-alias\nOWNER_YARD_NAME=vpn\n"), 0o640)
+	return store, fakeAliases{home: home, path: alias}
 }
 
 func assertYardAdopted(t *testing.T, store Connections, aliases fakeAliases) {
@@ -104,6 +108,9 @@ func assertYardAdopted(t *testing.T, store Connections, aliases fakeAliases) {
 	alias, err := os.ReadFile(aliases.path)
 	if err != nil || string(alias) != "# note\nACCESS_KIND=remote\nOWNER_ENDPOINT=owner-alias\nOWNER_YARD_NAME='work'\n" {
 		t.Fatalf("alias = %q, %v", alias, err)
+	}
+	if info, err := os.Stat(aliases.path); err != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("alias mode changed: %v, %v", info, err)
 	}
 }
 

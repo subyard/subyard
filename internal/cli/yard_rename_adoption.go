@@ -3,16 +3,22 @@ package cli
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"sync"
 
+	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ownerinventory"
 )
 
-// aliasRegistrations exposes controller alias registrations to owner yard
-// rename adoption. An alias names its owner yard by OWNER_YARD_NAME; adoption
-// rewrites that one assignment and keeps every other line of the file.
+// aliasRegistrations exposes the controller registrations that name owner
+// yards to owner yard rename adoption: alias registrations and SSH credential
+// peers. An alias names its owner yard by OWNER_YARD_NAME; adoption rewrites
+// that one assignment and keeps every other line of the file. An alias from
+// the Git settings source stays as the source has it: Subyard never writes
+// that source, so adoption reports the edit it needs.
 type aliasRegistrations struct {
 	cli    *CLI
 	loaded config.Loaded
@@ -46,20 +52,49 @@ func (aliases aliasRegistrations) Yards(destination string) ([]string, error) {
 	for _, record := range records {
 		names = append(names, firstNonempty(record.Spec.OwnerYardName, "default"))
 	}
-	return names, nil
+	peers, err := aliases.peers()
+	if err != nil || peers == nil {
+		return names, err
+	}
+	yards, err := peers.SSHPeerYards(destination)
+	return append(names, yards...), err
 }
 
-func (aliases aliasRegistrations) Move(destination, old, renamed string) error {
+func (aliases aliasRegistrations) Move(destination, old, renamed string) ([]string, error) {
 	records, err := aliases.records(destination)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	configHome := aliases.loaded.Context.Paths.ConfigHome
+	gitSettings := filepath.Join(configHome, config.GitSettingsRelativePath) + string(filepath.Separator)
+	var notices []string
 	for _, record := range records {
-		if err := ownerinventory.MoveAliasYard(record.Path, old, renamed); err != nil {
-			return err
+		if firstNonempty(record.Spec.OwnerYardName, "default") != old {
+			continue
+		}
+		if strings.HasPrefix(record.Path, gitSettings) {
+			notices = append(notices, fmt.Sprintf("alias %s addresses yard %s, which its owner renamed to %s; set OWNER_YARD_NAME=%s in %s in the Git settings source, then run yard config sync",
+				filepath.Base(filepath.Dir(record.Path)), old, renamed, renamed, strings.TrimPrefix(record.Path, configHome+string(filepath.Separator))))
+			continue
+		}
+		if err := ownerinventory.MoveAliasYard(configHome, record.Path, old, renamed); err != nil {
+			return notices, err
 		}
 	}
-	return nil
+	peers, err := aliases.peers()
+	if err != nil || peers == nil {
+		return notices, err
+	}
+	return notices, peers.MoveSSHPeerYard(aliases.ctx, destination, old, renamed)
+}
+
+// peers is this host's credential runtime, or nil when it has no peers.
+func (aliases aliasRegistrations) peers() (*credentialruntime.Runtime, error) {
+	runtime, err := aliases.cli.credentialRuntime(aliases.loaded)
+	if err != nil {
+		return nil, fmt.Errorf("read credential peers: %w", err)
+	}
+	return runtime, nil
 }
 
 var adoptionWarningMu sync.Mutex

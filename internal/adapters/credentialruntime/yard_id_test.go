@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -188,5 +189,34 @@ func TestKeyYardByIDAssignsTheYardsCredentialsByItsStableID(t *testing.T) {
 	}
 	if err := runtime.KeyYardByID(ctx, "work", "a/b"); err == nil {
 		t.Fatal("an invalid yard ID was accepted")
+	}
+}
+
+// A controller's SSH credential peers follow an owner yard rename: only the
+// peers at that destination that address the old yard move, and a repeated
+// move changes nothing.
+func TestMoveSSHPeerYardFollowsAnOwnerYardRename(t *testing.T) {
+	runtime := credentialFixture(t)
+	for _, peer := range []struct{ name, actor, destination, yard string }{
+		{"vpn", "actor-vpn", "owner.example", "vpn"},
+		{"other", "actor-other", "owner.example", "other"},
+		{"elsewhere", "actor-elsewhere", "other.example", "vpn"},
+	} {
+		if _, err := runtime.storePeer(peer.name, credentialPeerIdentity(peer.actor), "ssh", peer.destination, peer.yard, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if yards, err := runtime.SSHPeerYards("owner.example"); err != nil || !slices.Equal(yards, []string{"other", "vpn"}) {
+		t.Fatalf("peer yards = %v, %v", yards, err)
+	}
+	for range 2 {
+		if err := runtime.MoveSSHPeerYard(context.Background(), "owner.example", "vpn", "work"); err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]string{"vpn": "work", "other": "other", "elsewhere": "vpn"} {
+			if peer, err := runtime.peer(name); err != nil || peer.OwnerYardName != want {
+				t.Fatalf("peer %s yard = %q, want %q: %v", name, peer.OwnerYardName, want, err)
+			}
+		}
 	}
 }

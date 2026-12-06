@@ -11,16 +11,17 @@ import (
 
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
-	"github.com/Subyard/Subyard/internal/safefs"
 )
 
-// AliasRegistrations are the controller alias registrations of owner yards.
-// Yards names the owner yards addressed at one destination. Move points every
-// alias there that addresses old at renamed; an alias already moved is left
-// alone, so a repeated adoption changes nothing.
+// AliasRegistrations are the controller registrations that name owner yards:
+// alias registrations and credential peers. Yards names the owner yards
+// addressed at one destination. Move points every registration there that
+// addresses old at renamed and returns a notice for each one it leaves for
+// the operator; one already moved is left alone, so a repeated adoption
+// changes nothing.
 type AliasRegistrations interface {
 	Yards(destination string) ([]string, error)
-	Move(destination, old, renamed string) error
+	Move(destination, old, renamed string) ([]string, error)
 }
 
 // YardRename is one owner-side yard rename a controller follows.
@@ -163,7 +164,9 @@ func (store Connections) AdoptYardRenames(connection Connection, snapshot Snapsh
 	}
 	if aliases != nil {
 		for _, rename := range renames {
-			if err := aliases.Move(connection.Destination, rename.Old, rename.New); err != nil {
+			notices, err := aliases.Move(connection.Destination, rename.Old, rename.New)
+			conflicts = append(conflicts, notices...)
+			if err != nil {
 				return conflicts, fmt.Errorf("move the aliases of yard %s: %w", rename.Old, err)
 			}
 		}
@@ -173,9 +176,10 @@ func (store Connections) AdoptYardRenames(connection Connection, snapshot Snapsh
 
 // MoveAliasYard points one controller alias registration from owner yard old
 // to renamed by rewriting only its OWNER_YARD_NAME assignment; every other
-// line stays as written. An alias that is gone, no longer a regular file or
-// addresses another yard is left alone.
-func MoveAliasYard(path, old, renamed string) error {
+// line, the file mode, owner and access ACL stay. The write holds the
+// configuration root lock and replaces only the file it read. An alias that
+// is gone, no longer a regular file or addresses another yard is left alone.
+func MoveAliasYard(configHome, path, old, renamed string) error {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
 		return nil
@@ -183,11 +187,11 @@ func MoveAliasYard(path, old, renamed string) error {
 	if err != nil {
 		return err
 	}
-	current, err := os.ReadFile(path)
-	if err != nil {
+	before, err := config.ReadPersistentFileSnapshot(configHome, path)
+	if err != nil || !before.Exists {
 		return err
 	}
-	assignments, err := config.ParsePersistentAssignments(path, current)
+	assignments, err := config.ParsePersistentAssignments(path, before.Content)
 	if err != nil {
 		return err
 	}
@@ -200,9 +204,9 @@ func MoveAliasYard(path, old, renamed string) error {
 	if value != old {
 		return nil
 	}
-	after, err := config.Catalog{}.EditPersistentAssignmentsContent(path, current, []config.PersistentAssignment{{Name: "OWNER_YARD_NAME", Value: renamed}})
+	after, err := config.Catalog{}.EditPersistentAssignmentsContent(path, before.Content, []config.PersistentAssignment{{Name: "OWNER_YARD_NAME", Value: renamed}})
 	if err != nil {
 		return err
 	}
-	return safefs.WriteFile(path, after, safefs.Options{Mode: info.Mode().Perm(), ExactMode: true, TempPattern: ".alias-*"})
+	return config.CompareAndSwapLocalSettingsFile(configHome, path, before, after)
 }

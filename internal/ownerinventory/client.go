@@ -117,13 +117,20 @@ func RefreshConnectionWithAliases(
 }
 
 func (client Client) fetch(ctx context.Context) (domain.OwnerInventory, error) {
-	raw, err := client.call(ctx, "inventory", rpc.MethodOwnerInventory, Capability)
+	raw, capabilities, err := client.callNegotiated(ctx, "inventory", rpc.MethodOwnerInventory, Capability)
 	if err != nil {
 		return domain.OwnerInventory{}, err
 	}
 	var inventory domain.OwnerInventory
 	if err := json.Unmarshal(raw, &inventory); err != nil {
 		return inventory, fmt.Errorf("%w: invalid inventory JSON", ErrIntegrity)
+	}
+	// A yard ID counts only from an owner that negotiates yard-identity-v1;
+	// a controller follows no rename by an ID the owner does not declare.
+	if !slices.Contains(capabilities, rpc.CapabilityYardIdentityV1) {
+		for index := range inventory.Yards {
+			inventory.Yards[index].ID = ""
+		}
 	}
 	if err := inventory.Validate(); err != nil {
 		return inventory, fmt.Errorf("%w: %v", ErrIntegrity, err)
@@ -162,8 +169,14 @@ func (client Client) ReleaseReadiness(ctx context.Context) (*domain.ReleaseReadi
 }
 
 func (client Client) call(ctx context.Context, id, method, capability string) (json.RawMessage, error) {
+	raw, _, err := client.callNegotiated(ctx, id, method, capability)
+	return raw, err
+}
+
+// callNegotiated also returns the capabilities the owner negotiated.
+func (client Client) callNegotiated(ctx context.Context, id, method, capability string) (json.RawMessage, []string, error) {
 	if client.Transport == nil {
-		return nil, errors.New("owner RPC transport is required")
+		return nil, nil, errors.New("owner RPC transport is required")
 	}
 	deadline, hasDeadline := ctx.Deadline()
 	var request bytes.Buffer
@@ -171,7 +184,7 @@ func (client Client) call(ctx context.Context, id, method, capability string) (j
 	if err := codec.Write(rpc.Request{
 		Version: rpc.ProtocolVersion, Type: "request", ID: "negotiate", Method: rpc.MethodRpcNegotiate,
 	}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	call := rpc.Request{
 		Version: rpc.ProtocolVersion, Type: "request", ID: id, Method: method,
@@ -181,62 +194,63 @@ func (client Client) call(ctx context.Context, id, method, capability string) (j
 		call.Deadline = &deadline
 	}
 	if err := codec.Write(call); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	response, err := client.Transport.Call(ctx, client.Target, request.Bytes())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return decodeResponse(response, id, capability)
 }
 
-func decodeResponse(payload []byte, responseID, capability string) (json.RawMessage, error) {
+func decodeResponse(payload []byte, responseID, capability string) (json.RawMessage, []string, error) {
 	codec := rpc.NewCodec(bytes.NewReader(payload), io.Discard)
 	var negotiated bool
+	var capabilities []string
 	for {
 		response, err := codec.ReadResponse()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("decode owner RPC: %w", err)
+			return nil, nil, fmt.Errorf("decode owner RPC: %w", err)
 		}
 		if response.Error != nil {
-			return nil, response.Error
+			return nil, nil, response.Error
 		}
 		switch response.ID {
 		case "negotiate":
 			payload, err := json.Marshal(response.Result)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			var result struct {
 				Capabilities []string `json:"capabilities"`
 			}
 			if err := json.Unmarshal(payload, &result); err != nil {
-				return nil, errors.New("owner returned invalid negotiation result")
+				return nil, nil, errors.New("owner returned invalid negotiation result")
 			}
 			if !slices.Contains(result.Capabilities, capability) {
-				return nil, fmt.Errorf(
+				return nil, nil, fmt.Errorf(
 					"%w: owner does not support %s; update Subyard on the owner host", errCapabilityUnsupported, capability,
 				)
 			}
-			negotiated = true
+			negotiated, capabilities = true, result.Capabilities
 		case responseID:
 			if !negotiated {
-				return nil, errors.New("owner response arrived before negotiation")
+				return nil, nil, errors.New("owner response arrived before negotiation")
 			}
 			encoded, err := json.Marshal(response.Result)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if len(encoded) > rpc.MaxFrameSize {
-				return nil, errors.New("owner response exceeds the RPC response limit")
+				return nil, nil, errors.New("owner response exceeds the RPC response limit")
 			}
-			return encoded, nil
+			return encoded, capabilities, nil
 		}
 	}
-	return nil, errors.New("owner returned no RPC response")
+	return nil, nil, errors.New("owner returned no RPC response")
 }
 
 type FetchFunc func(context.Context, string) (domain.OwnerInventory, error)
