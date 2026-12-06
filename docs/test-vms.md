@@ -1738,6 +1738,11 @@ or registry-receipt write failure preserves staging for retry.
 An agent wait for a builder or slot VM ends with `VM stopped during boot` once Incus reports the
 VM `STOPPED` for 30 seconds, the window a guest reboot served by a new QEMU process stays inside,
 instead of spending the whole boot budget; the incident keeps the VM's native evidence as usual.
+Incus 6.0 can stop a VM's first boot at its own pre-boot reset before the guest runs
+([lxc/incus#3166](https://github.com/lxc/incus/issues/3166), fixed in Incus 7 only). When the
+VM's QMP log shows that host reset followed only by `RESUME` and a host quit within one second,
+the wait restores the instance's `create` templates and starts it again, at most twice, and prints
+each restart. Only a first boot gets this restart, not the builder's post-upgrade boot.
 While the builder VM exists, the broker reads the native `incus monitor` lifecycle and debug log
 records of the builder project for it. A failed build stores the newest 200 records (at most 64 KiB,
 repeats collapsed as `first..last (xN)`, lifecycle requestors included, and a bounded monitor stderr

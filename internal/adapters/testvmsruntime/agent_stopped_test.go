@@ -83,7 +83,7 @@ func TestWaitAgentStopsOnHeldStoppedState(t *testing.T) {
 					return nil
 				}}
 			started := now
-			err := rt.waitAgent(context.Background(), "e2e-vm-1", nil)
+			err := rt.waitAgent(context.Background(), "e2e-vm-1", nil, true)
 			if tc.ready {
 				if err != nil {
 					t.Fatalf("reboot was treated as a stop: %v", err)
@@ -195,10 +195,10 @@ func TestPairPreservesSecondVMBootConsoleWhileFirstVMPrepares(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := rt.waitAgent(ctx, vm1, first); err != nil {
+	if err := rt.waitAgent(ctx, vm1, first, true); err != nil {
 		t.Fatalf("first VM could not prepare while the second VM console was open: %v", err)
 	}
-	err = rt.waitAgent(ctx, vm2, second)
+	err = rt.waitAgent(ctx, vm2, second, true)
 	var failure *readinessFailure
 	if !errors.As(err, &failure) || !failure.stoppedDuringBoot() ||
 		failure.bootDiagnostics["boot_console_log"] != "second console token=[redacted]" ||

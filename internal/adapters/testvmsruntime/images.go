@@ -538,7 +538,7 @@ ssh_pwauth: false
 	if err := builder.startVM(ctx, vm); err != nil {
 		return result, err
 	}
-	if err := builder.waitAgent(ctx, vm, nil); err != nil {
+	if err := builder.waitAgent(ctx, vm, nil, true); err != nil {
 		return result, err
 	}
 	if err := builder.ensureGuestTools(ctx, vm); err != nil {
@@ -572,7 +572,7 @@ sha256sum -c manifest.sha256 >/dev/null`); err != nil {
 	if err := builder.startVM(ctx, vm); err != nil {
 		return result, err
 	}
-	if err := builder.waitAgent(ctx, vm, nil); err != nil {
+	if err := builder.waitAgent(ctx, vm, nil, false); err != nil {
 		return result, err
 	}
 	validationStarted := builder.Now()
@@ -1331,7 +1331,7 @@ func (rt *Runtime) captureBuilderGuestLogs(ctx context.Context, vm string, wait 
 	// while the agent is coming back. Start a bounded wait at this point.
 	probe := *rt
 	probe.Config.BootTimeout = min(probe.Config.BootTimeout, 2*time.Minute)
-	if err := probe.waitAgentReachable(ctx, vm, "collecting builder failure logs: waiting for "+vm+" Incus agent", nil); err != nil {
+	if err := probe.waitAgentReachable(ctx, vm, "collecting builder failure logs: waiting for "+vm+" Incus agent", nil, false); err != nil {
 		var failure *readinessFailure
 		if errors.As(err, &failure) {
 			diagnostics[status] = "unavailable: " + failure.Error()

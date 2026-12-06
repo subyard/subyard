@@ -33,7 +33,7 @@ func TestAgentReadinessBoundsBlockedProbe(t *testing.T) {
 	defer cancel()
 	rt := &Runtime{Config: Config{BootTimeout: 20 * time.Millisecond}, Runner: blockedReadinessRunner{}, Stdout: io.Discard, Now: time.Now, Sleep: sleepContext}
 	started := time.Now()
-	err := rt.waitAgent(ctx, "diagnostic-vm", nil)
+	err := rt.waitAgent(ctx, "diagnostic-vm", nil, true)
 	elapsed := time.Since(started)
 	if err == nil {
 		t.Fatal("blocked agent probe unexpectedly succeeded")
