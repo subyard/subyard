@@ -1750,6 +1750,24 @@ Incus 6.0 can stop a VM's first boot at its own pre-boot reset before the guest 
 VM's QMP log shows that host reset followed only by `RESUME` and a host quit within one second,
 the wait restores the instance's `create` templates and starts it again, at most twice, and prints
 each restart. Only a first boot gets this restart, not the builder's post-upgrade boot.
+A builder's first boot also keeps Incus's full-restart flag, so Incus serves a reset by the guest
+(`Instance stopped reason=guest-reset`; QEMU reports a triple fault and a requested reboot alike)
+by quitting QEMU and starting the VM again, which can end with the VM `STOPPED`. The guest's
+running command then fails with exit 255. When that happens during the toolchain installation,
+the recipe staging or `base.sh`, the broker reads the VM's state, QMP and QEMU logs and console
+before any restart, waits for Incus's restart or starts the VM itself, reads the reset boot's
+kernel journal, runs `dpkg --configure -a`, and runs the step once more. It prints the restart and
+records a `base_builder.guest_reset` event whose error holds the newest part of that evidence.
+A second reset in the same step, or an exit 255 without Incus's reset record, fails the build as
+before. The failed build's builder and slot incidents keep each reset's evidence in
+`guest_reset_N_*` sections, each its newest 16 KiB; `guest_reset_N_log_read` gives the time and
+VM state of the QMP and QEMU log reads, since Incus starts new logs when it starts the VM again.
+The builder sets the guest's console log level to warnings (`kernel.printk = 5 4 1 5`, kept in
+the published base) and the broker reads its console every two seconds until `base.sh` ends,
+because QEMU's console ring buffer and Incus's copy of it are lost when Incus restarts the VM;
+an earlier log that Incus rotated is kept beside the new one. A console read holds the instance's
+operation lock, which makes a concurrent start or stop fail as busy, so the reads pause while the
+broker waits for or starts the VM after a reset. They are left out of `builder_incus_events`.
 While the builder VM exists, the broker reads the native `incus monitor` lifecycle and debug log
 records of the builder project for it. A failed build stores the newest 200 records (at most 64 KiB,
 repeats collapsed as `first..last (xN)`, lifecycle requestors included, and a bounded monitor stderr

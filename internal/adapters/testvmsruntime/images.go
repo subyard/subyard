@@ -498,6 +498,13 @@ bootcmd:
     if [ "$(systemctl show -p LoadState --value unattended-upgrades.service)" = loaded ]; then
       systemctl mask --now unattended-upgrades.service || echo "Could not mask builder unattended-upgrades service" >&2
     fi
+    # Kernel warnings and errors reach the serial console, which the broker reads during the build.
+    # The published base keeps the setting.
+    if printf '%s\n' 'kernel.printk = 5 4 1 5' > /etc/sysctl.d/90-subyard-serial-console.conf; then
+      sysctl -q -p /etc/sysctl.d/90-subyard-serial-console.conf || echo "Could not raise builder console log level" >&2
+    else
+      echo "Could not persist builder console log level" >&2
+    fi
     if [ ! -d /var/log/journal ]; then
       if mkdir -p /var/log/journal; then
         systemd-tmpfiles --create --prefix /var/log/journal || echo "Could not set builder journal permissions" >&2
@@ -535,31 +542,53 @@ ssh_pwauth: false
 			return result, err
 		}
 	}
+	guard := &guestResetGuard{runtime: builder, vm: vm, events: events, record: func(evidence *guestResetEvidence) error {
+		slot := registry.Build.IncidentSlot
+		_, err := rt.eventRecorder().Record(BrokerEvent{Kind: "base_builder.guest_reset", SlotID: slot.SlotID,
+			ResourceGeneration: slot.ResourceGeneration, LeaseEpoch: slot.LeaseEpoch, Operation: "restart",
+			Error: evidence.summary()})
+		return err
+	}}
+	if !cfg.systemContainer() {
+		// Keep the console of the whole build: a guest reset loses the ring buffer and Incus's copy.
+		guard.console = builder.watchConsole(ctx, vm, builderConsolePoll)
+	}
+	defer func() { guard.console.end() }()
 	if err := builder.startVM(ctx, vm); err != nil {
 		return result, err
 	}
 	if err := builder.waitAgent(ctx, vm, nil, true); err != nil {
 		return result, err
 	}
-	if err := builder.ensureGuestTools(ctx, vm); err != nil {
+	// Each step is safe to run again on the restarted builder.
+	if err := guard.run(ctx, "guest toolchain installation", func() error {
+		return builder.ensureGuestTools(ctx, vm)
+	}); err != nil {
 		return result, err
 	}
 	archive := filepath.Join(rt.Config.RecipeRoot, "recipe.tar.gz")
-	if err := streamGuestFile(ctx, builder.Runner, cfg.Incus, cfg.Project, vm,
-		nil, archive, "/tmp/subyard-base-recipe.tar.gz", "", "", "no"); err != nil {
-		return result, err
-	}
-	if _, err := builder.guest(ctx, vm, nil, "sh", "-eu", "-c", `install -d -m 0700 /opt/subyard-base-recipe
+	if err := guard.run(ctx, "base recipe staging", func() error {
+		if err := streamGuestFile(ctx, builder.Runner, cfg.Incus, cfg.Project, vm,
+			nil, archive, "/tmp/subyard-base-recipe.tar.gz", "", "", "no"); err != nil {
+			return err
+		}
+		_, err := builder.guest(ctx, vm, nil, "sh", "-eu", "-c", `install -d -m 0700 /opt/subyard-base-recipe
 tar -xzf /tmp/subyard-base-recipe.tar.gz -C /opt/subyard-base-recipe
 rm -f /tmp/subyard-base-recipe.tar.gz
 cd /opt/subyard-base-recipe
-sha256sum -c manifest.sha256 >/dev/null`); err != nil {
+sha256sum -c manifest.sha256 >/dev/null`)
+		return err
+	}); err != nil {
 		return result, err
 	}
-	if _, err := builder.guest(ctx, vm, []string{"SUBYARD_BASE_ENVIRONMENT=" + spec.Name},
-		"timeout", "--kill-after=10", "1800", "bash", "/opt/subyard-base-recipe/scripts/e2e-lab/base.sh"); err != nil {
+	if err := guard.run(ctx, "base recipe", func() error {
+		_, err := builder.guest(ctx, vm, []string{"SUBYARD_BASE_ENVIRONMENT=" + spec.Name},
+			"timeout", "--kill-after=10", "1800", "bash", "/opt/subyard-base-recipe/scripts/e2e-lab/base.sh")
+		return err
+	}); err != nil {
 		return result, err
 	}
+	guard.console.end()
 	// Validate a fresh boot of the upgraded OS before publishing it. A failure
 	// leaves the previous selection and existing allocation pins untouched.
 	registry.Build.Failure.Phase = "post-upgrade-boot"
@@ -1193,6 +1222,10 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 			evidence := builder.builderAPTNetworkEvidence(ctx, build.Failure.VM)
 			diagnostics["builder_toolchain_output"] = redactBrokerLogTail(diagnostics["builder_toolchain_output"] + "\n\n" + evidence)
 		}
+	}
+	// The builder incident is the only one a manual refresh writes; keep each guest reset's evidence.
+	for name, value := range guestResetSections(buildErr) {
+		diagnostics[name] = value
 	}
 	diagnostics["readiness"] = readinessEvidence(build.Failure)
 	diagnostics["resource"] = incidentJSON(map[string]string{
