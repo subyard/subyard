@@ -514,12 +514,14 @@ runtime_metadata=/srv/agents/orca/config/orca/orca-runtime.json
 guest_root jq -e '.complete == true and .reset == []' "$chat_state" >/dev/null \
   || die 'fresh Orca setup did not complete the saved-chat permission reset'
 guest_root rm -f /tmp/subyard-managed-command
+# Only the saved chats may add stock-flag processes from here until their next message.
+flagged_before="$(flagged_claude_processes)" || die 'cannot inspect the Orca unit processes'
 as_dev python3 -B "$helper" saved-chat create "$workspace" \
   || die 'could not save Claude chats under the stock Claude flag'
 # Remove the state to reproduce an installation from before the reset existed.
 guest_root rm -- "$chat_state"
 flagged="$(flagged_claude_processes)" || die 'cannot inspect the Orca unit processes'
-[ "$flagged" -ge 1 ] || die 'the open saved chat is not running with the stock Claude flag'
+[ "$flagged" -gt "$flagged_before" ] || die 'the open saved chat is not running with the stock Claude flag'
 yard orca sync --yes >"$STATE/saved-chat-sync.out" 2>&1 || die 'Orca sync failed to reset saved Claude chats'
 restart_warning='saved Claude chats may still run Git without approval until Orca restarts'
 if ! grep -Fq 'Orca reset 2 saved Claude chat(s) from Full access to the default permission mode' \
@@ -570,6 +572,8 @@ as_dev python3 -B "$helper" saved-chat verify "$workspace" \
   || die 'reopened saved Claude chat did not keep Git approval'
 flagged="$(flagged_claude_processes)" || die 'cannot inspect the Orca unit processes'
 printf 'managed-agents-status: stock-flag Claude processes after the next chat message: %s\n' "$flagged"
+[ "$flagged" = "$flagged_before" ] \
+  || die 'a saved Claude chat process started with Full access outlived its next message'
 guest_root rm -f /tmp/subyard-managed-command
 
 claude_terminal_ready() { # title, accept|decline (default: decline)

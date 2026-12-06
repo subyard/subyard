@@ -32,9 +32,16 @@ UPGRADE_INSTALLER_SHA256="${SUBYARD_E2E_ORCA_UPGRADE_INSTALLER_SHA256:-}"
 UPGRADE_TARGET="${SUBYARD_E2E_ORCA_UPGRADE_TARGET:-}"
 HANDLER_ACCEPTANCE="${SUBYARD_E2E_ORCA_HANDLER_ACCEPTANCE:-}"
 STUCK_RECOVERY="${SUBYARD_E2E_ORCA_STUCK_RECOVERY:-0}"
-if { [ -n "$HANDLER_ACCEPTANCE" ] || [ "$STUCK_RECOVERY" = 1 ]; } && [ -z "$UPGRADE_FROM" ]; then
+if [ "$STUCK_RECOVERY" = 1 ] && [ -z "$UPGRADE_FROM" ]; then
   IFS=$'\t' read -r UPGRADE_FROM UPGRADE_INSTALLER_SHA256 _ _ < <(
     published_anchor
+  )
+fi
+# Handler acceptance rolls back to its predecessor, so it defaults to the newest published release:
+# the anchor is below the declared rollback boundaries, and the newest one pins the previous Orca.
+if [ -n "$HANDLER_ACCEPTANCE" ] && [ -z "$UPGRADE_FROM" ]; then
+  IFS=$'\t' read -r UPGRADE_FROM UPGRADE_INSTALLER_SHA256 _ _ < <(
+    sort -t $'\t' -k1,1V "$ROOT/dev/e2e/published-upgrade-baselines.tsv" | tail -n 1
   )
 fi
 
@@ -113,6 +120,9 @@ case "$HANDLER_ACCEPTANCE" in
 esac
 [ -z "$HANDLER_ACCEPTANCE" ] || [ -n "$UPGRADE_FROM" ] \
   || die 'Orca handler acceptance requires a published predecessor'
+# Rollback to a release at or below the declared registry boundary (0.31.0) is refused.
+[ -z "$HANDLER_ACCEPTANCE" ] || printf '%s\n' 0.32.0 "$UPGRADE_FROM" | sort -V -C \
+  || die 'Orca handler acceptance rolls back and needs a predecessor of 0.32.0 or later'
 for command in git go incus jq python3 rg script sg sudo timeout; do
   command -v "$command" >/dev/null 2>&1 || die "$command is required"
 done
@@ -320,7 +330,7 @@ run_candidate_handler_acceptance() {
   local mode="$1" target_version="$release_version"
   local upgrade_source gone keep_session keep_id keep_tab keep_tab_id
   local legacy_helper target_root target_helper target_hook rolled_back_version
-  local rollback_root rollback_helper restored_helper restored_hook
+  local rollback_root rollback_helper rollback_helpers restored_helper restored_hook
   local primary_project="$PROJECT" primary_instance="$INSTANCE" primary_pid
   local secondary_helper_after secondary_hook_after
   local secondary_active secondary_enabled secondary_ssh_port secondary_orca_port
@@ -427,14 +437,19 @@ EOF_SECONDARY_HANDLER
   assert_orca_runtime_json_preserved
   client_status "$pairing" upgrade-client
 
-  stage 'checking anchor rollback retention and explicit Orca restoration'
-  yard update --rollback --yes >/dev/null || die 'legacy rollback failed'
+  stage 'checking rollback helper state and explicit Orca restoration'
+  yard update --rollback --yes >/dev/null || die 'rollback failed'
   rolled_back_version="$(yard --version)"
   rollback_root="$SUBYARD_HOME/runtime/$(readlink "$SUBYARD_HOME/runtime/current")"
   rollback_helper="$(release_orca_helper_hash "$rollback_root")"
-  [ "$(orca_registration_hash)" = "$target_helper" ] \
-    && [ "$(orca_hook_hash)" = "$target_hook" ] \
-    || die 'legacy rollback did not retain the candidate helper contract'
+  # An anchor updater retains the candidate helpers; a newer predecessor may refresh its own.
+  if [ "$(orca_registration_hash)" = "$target_helper" ] && [ "$(orca_hook_hash)" = "$target_hook" ]; then
+    rollback_helpers=candidate
+  elif [ "$(orca_registration_hash "$rollback_root")" = "$rollback_helper" ]; then
+    rollback_helpers=predecessor
+  else
+    die 'rollback left neither the candidate nor the predecessor helper contract'
+  fi
   yard orca sync --yes >/dev/null
   [ "$(orca_repo_id "$keep_session")" = "$keep_id" ] \
     || die 'rollback with the candidate helper lost the saved checkout'
@@ -470,8 +485,8 @@ EOF_SECONDARY_HANDLER
     || die 'stopped-yard repair changed the keep-session repository identity'
   assert_orca_runtime_json_preserved
   client_status "$pairing" upgrade-client
-  printf 'orca-handler-candidate-evidence: mode=%s from=%s rollback=%s target=%s legacy-helper=%s target-helper=%s keep-session=retained gone=pruned stopped-repair=converged\n' \
-    "$mode" "$UPGRADE_FROM" "$rolled_back_version" "$target_version" "$legacy_helper" "$target_helper"
+  printf 'orca-handler-candidate-evidence: mode=%s from=%s rollback=%s rollback-helpers=%s target=%s legacy-helper=%s target-helper=%s keep-session=retained gone=pruned stopped-repair=converged\n' \
+    "$mode" "$UPGRADE_FROM" "$rolled_back_version" "$rollback_helpers" "$target_version" "$legacy_helper" "$target_helper"
   assert_package_rollback
 }
 
@@ -480,9 +495,11 @@ orca_package_version() {
 }
 
 # The candidate's orca up moves the package forward; a later Subyard rollback keeps it. The
-# predecessor runs against the newer package, names the mismatch and never breaks the service.
+# predecessor's own helpers, which yard init installs, run against the newer package; its status
+# names the mismatch and its orca up never breaks the running service.
 assert_package_rollback() {
-  local predecessor_package candidate_pid rollback_version up_status=0
+  local predecessor_package candidate_pid rollback_version rollback_root rollback_helper
+  local predecessor_pid up_status=0
   stage 'checking Subyard rollback after the candidate installed its pinned Orca package'
   predecessor_package="$(orca_package_version)" || die 'predecessor Orca package version is unreadable'
   yard orca up --yes >"$STATE/package-candidate-up.out" 2>&1 \
@@ -500,24 +517,37 @@ assert_package_rollback() {
   rollback_version="$(yard --version)"
   [ "$rollback_version" != "yard $release_version" ] || die 'rollback did not activate the predecessor'
   [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'Subyard rollback changed the Orca package'
+  # The recovery path for a rolled-back yard: init installs the predecessor's own helpers.
+  yard init --yes >"$STATE/package-rollback-init.out" 2>&1 \
+    || { tail -n 40 "$STATE/package-rollback-init.out" >&2; die 'predecessor init failed against the newer Orca package'; }
+  rollback_root="$SUBYARD_HOME/runtime/$(readlink "$SUBYARD_HOME/runtime/current")"
+  rollback_helper="$(release_orca_helper_hash "$rollback_root")"
+  # Published old installers overwrite their files without deleting new modules.
+  [ "$(orca_registration_hash "$rollback_root")" = "$rollback_helper" ] \
+    || die 'predecessor init did not install its own helper contract'
+  [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'predecessor init changed the Orca package'
   guest_root systemctl is-active --quiet subyard-orca.service || die 'Orca stopped after the rollback'
+  assert_orca_readiness
   yard orca status >"$STATE/package-rollback-status.out" 2>&1 || :
   grep -Fq 'pinned release missing or corrupt' "$STATE/package-rollback-status.out" \
     || { cat "$STATE/package-rollback-status.out" >&2; die 'predecessor status did not name the newer Orca package'; }
   yard orca sync --yes >"$STATE/package-rollback-sync.out" 2>&1 \
-    || { tail -n 40 "$STATE/package-rollback-sync.out" >&2; die 'predecessor sync failed against the newer Orca package'; }
+    || { tail -n 40 "$STATE/package-rollback-sync.out" >&2; die 'predecessor helpers failed to sync against the newer Orca package'; }
   # Called from the handler acceptance, whose keep_id names the retained checkout.
   [ "$(orca_repo_id /srv/workspaces/handler-upgrade/src/keep-session)" = "$keep_id" ] \
-    || die 'predecessor sync lost the saved checkout against the newer Orca package'
+    || die 'predecessor helpers lost the saved checkout against the newer Orca package'
+  client_status "$pairing" upgrade-client
+  predecessor_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
   yard orca up --yes >"$STATE/package-rollback-up.out" 2>&1 || up_status=$?
+  [ "$up_status" != 0 ] || die 'predecessor Orca up converged although it cannot downgrade the package'
   [ "$(orca_package_version)" = "$ORCA_VERSION" ] || die 'predecessor Orca up downgraded the Orca package'
-  guest_root systemctl is-active --quiet subyard-orca.service \
-    || { tail -n 40 "$STATE/package-rollback-up.out" >&2; die 'predecessor Orca up stopped the newer Orca'; }
+  [ "$(guest_root systemctl show -p MainPID --value subyard-orca.service)" = "$predecessor_pid" ] \
+    || { tail -n 40 "$STATE/package-rollback-up.out" >&2; die 'predecessor Orca up changed the running Orca service'; }
+  guest_root systemctl is-active --quiet subyard-orca.service || die 'predecessor Orca up stopped the newer Orca'
   assert_orca_readiness
   client_status "$pairing" upgrade-client
-  printf 'orca-package-rollback-evidence: from-package=%s package=%s candidate-pid=%s rollback=%s pid-after=%s predecessor-up-status=%s\n' \
-    "$predecessor_package" "$ORCA_VERSION" "$candidate_pid" "$rollback_version" \
-    "$(guest_root systemctl show -p MainPID --value subyard-orca.service)" "$up_status"
+  printf 'orca-package-rollback-evidence: from-package=%s package=%s rollback=%s predecessor-helper=%s candidate-pid=%s predecessor-pid=%s predecessor-up-status=%s\n' \
+    "$predecessor_package" "$ORCA_VERSION" "$rollback_version" "$rollback_helper" "$candidate_pid" "$predecessor_pid" "$up_status"
 }
 
 # An installed main unit that differs from the rendered one (for example from an

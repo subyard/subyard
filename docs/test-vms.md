@@ -1235,8 +1235,9 @@ paired Orca terminal running `claude --dangerously-skip-permissions`. Its saved-
 under the stock Full access flag, removes the reset state to look like an installation from before the reset,
 and requires `yard orca sync` to reset both chats, record the running Orca as dirty and warn until a restart. It
 then drops the reset record, as a lost response, failed state write or crash would, and requires status to keep
-warning, `yard orca up` to restart Orca once with a new runtime id and no process left with the skip flag, the
-reset to complete with mode 0600, and the reopened chat to ask for Git approval. It needs the upstream Claude and
+warning, `yard orca up` to restart Orca once with a new runtime id, the reset to complete with mode 0600, and the
+reopened chat's next message to ask for Git approval. It counts skip-flag processes in the Orca service and Orca's
+daemon scopes: the saved chats must add one, and none of theirs may remain after that next message. It needs the upstream Claude and
 Codex downloads; it uses no agent account.
 
 For a focused recheck of stock native-chat approval/reconnect, the managed relay and
@@ -1293,9 +1294,12 @@ line.
 
 For a narrow predecessor upgrade check, set `SUBYARD_E2E_ORCA_UPGRADE_FROM` to an exact published
 version and `SUBYARD_E2E_ORCA_UPGRADE_INSTALLER_SHA256` to that release's installer asset digest.
-Use the `0.28.0` direct TSV pin for supported predecessor checks. Handler acceptance defaults
-to that pin and supports only the direct path; configured pre-anchor sources receive the
-product's update refusal.
+Use the `0.28.0` direct TSV pin for supported predecessor checks. Handler acceptance rolls back
+to its predecessor, so it defaults to the newest TSV release and needs `0.32.0` or later; it supports
+only the direct path, and configured pre-anchor sources receive the product's update refusal.
+Its last stage runs the candidate's `orca up`, rolls back and runs `yard init`: the predecessor's own
+helpers must sync against the newer Orca package, its status must warn about the package and its
+`orca up` must fail without downgrading the package or changing the running service.
 This mode starts Orca on a converged published release with two local yards, changes the candidate's
 managed Claude defaults, then runs the public update command. It checks all-local config convergence, release
 readiness, lingering enabled without an Orca restart, Orca restart, a service restart on the next `up`,
