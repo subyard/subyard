@@ -256,6 +256,9 @@ func (recorder EventRecorder) SaveIncident(
 			artifact.Diagnostics[name] = value
 		}
 	}
+	for name, value := range guestResetSections(cause) {
+		artifact.Diagnostics[name] = value
+	}
 	if err := validateIncidentArtifact(artifact); err != nil {
 		return IncidentArtifact{}, err
 	}

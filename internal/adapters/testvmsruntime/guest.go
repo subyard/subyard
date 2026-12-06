@@ -61,30 +61,70 @@ func (err *vmStoppedError) Error() string {
 	return fmt.Sprintf("error_kind=vm_stopped status=STOPPED held=%s", err.held)
 }
 
+// consoleWatch keeps the newest console log of one VM. Incus copies the console ring buffer
+// to its log file only when it is read, and drops both when QEMU exits or Incus restarts the VM.
+// A read shorter than the one before starts a new log: the watch then keeps the previous one too.
+type consoleWatch struct {
+	mu              sync.Mutex
+	earlier, latest string
+	stop            func() string
+}
+
 // Poll independently of the serial agent waits. QEMU may discard the console
 // ring of one VM while the broker is preparing another.
-func (runtime *Runtime) watchBootConsole(ctx context.Context, vm string) func() string {
+func (runtime *Runtime) watchConsole(ctx context.Context, vm string, interval time.Duration) *consoleWatch {
+	watch := &consoleWatch{}
 	ctx, cancel := context.WithCancel(ctx)
-	result := make(chan string, 1)
+	done := make(chan struct{})
 	go func() {
-		ticker := time.NewTicker(time.Second)
+		defer close(done)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
-		var latest string
 		for ctx.Err() == nil {
 			if value, err := runtime.readBootLog(ctx, "console", vm, "--show-log", "--project", runtime.Config.Project); err == nil && value != "" {
-				latest = value
+				watch.mu.Lock()
+				if len(value) < len(watch.latest) {
+					watch.earlier = watch.latest
+				}
+				watch.latest = value
+				watch.mu.Unlock()
 			}
 			select {
 			case <-ctx.Done():
 			case <-ticker.C:
 			}
 		}
-		result <- latest
 	}()
-	return sync.OnceValue(func() string {
+	watch.stop = sync.OnceValue(func() string {
 		cancel()
-		return <-result
+		<-done
+		return watch.peek()
 	})
+	return watch
+}
+
+// peek returns the newest console log read so far without ending the watch.
+func (watch *consoleWatch) peek() string {
+	if watch == nil {
+		return ""
+	}
+	watch.mu.Lock()
+	defer watch.mu.Unlock()
+	if watch.earlier != "" {
+		return watch.earlier + "\n[console log restarted]\n" + watch.latest
+	}
+	return watch.latest
+}
+
+// end stops the watch; a nil watch has nothing to stop.
+func (watch *consoleWatch) end() {
+	if watch != nil {
+		watch.stop()
+	}
+}
+
+func (runtime *Runtime) watchBootConsole(ctx context.Context, vm string) func() string {
+	return runtime.watchConsole(ctx, vm, time.Second).stop
 }
 
 func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string, stopConsole func() string, restartBootReset bool) error {
