@@ -436,10 +436,60 @@ func (s Service) WithStart(ctx context.Context, y Yard, start func() error) erro
 		return err
 	}
 	defer release()
-	if err = s.Check(ctx, y); err != nil {
+	err = s.Check(ctx, y)
+	if errors.Is(err, ErrNotConverged) {
+		restored, restoreErr := s.restoreACLReferences(ctx, y)
+		if restoreErr != nil {
+			return errors.Join(err, restoreErr)
+		}
+		if restored {
+			err = s.Check(ctx, y)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	return start()
+}
+
+// restoreACLReferences completes an ACL relabel by the next release that
+// stopped after it detached a stopped isolated yard's NIC from the yard's own
+// ACL: Incus refuses ACL writes while a NIC references the ACL. It reattaches
+// each such NIC whose ACL and other settings are current, so the start check
+// can pass; a yard never starts without its ACL. Any other drift stays for
+// yard network reconcile. The caller holds the host network lock.
+func (s Service) restoreACLReferences(ctx context.Context, y Yard) (bool, error) {
+	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
+	if err != nil {
+		return false, err
+	}
+	if p := plan.Before.Policy; !p.Isolation || !p.AppliedIsolation || p.AppliedRevision != p.Revision || len(p.Removing) > 0 {
+		return false, nil
+	}
+	restored := false
+	for _, update := range plan.Updates {
+		observed := update.Yard
+		nic := maps.Clone(observed.ProfileDevices["eth0"])
+		if update.RemoveACL || !observed.InstanceFound || !strings.EqualFold(observed.InstanceInfo.Status, "stopped") ||
+			nic == nil || nic["security.acls"] != "" || !sameACL(observed.ACL, update.ACL) ||
+			observed.ProjectConfig["restricted.networks.access"] != update.Access {
+			continue
+		}
+		nic["security.acls"] = ACLName(observed.Yard)
+		if !maps.Equal(nic, update.NIC) {
+			continue
+		}
+		if s.Guard != nil {
+			if err := s.Guard(ctx); err != nil {
+				return restored, err
+			}
+		}
+		if err := s.Host.WriteProfileNIC(ctx, observed, nic); err != nil {
+			return restored, fmt.Errorf("restore the network ACL reference of yard %s: %w", observed.Name, err)
+		}
+		restored = true
+	}
+	return restored, nil
 }
 
 // Keep cleanup intent pending on failure so reconcile can remove stale allow
