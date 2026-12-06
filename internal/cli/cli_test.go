@@ -17,6 +17,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"golang.org/x/sys/unix"
 )
@@ -599,6 +600,28 @@ func repositoryRoot(t *testing.T) string {
 func frozenRegistryPath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(repositoryRoot(t), "internal", "releasetransition", "testdata", "v0.30.0-release-transition.json")
+}
+
+// shippedRegistryPath is this engine's registry. Above its retired prefixes
+// it has one ledger migration.
+func shippedRegistryPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(repositoryRoot(t), "config", "release-transition.json")
+}
+
+// seedRetiredFloorLedger writes the ledger a retained installation keeps at the
+// registry's retired prefixes, so its ledger migration is pending.
+func seedRetiredFloorLedger(t *testing.T, configHome string, payload []byte) {
+	t.Helper()
+	registry, _, err := releasetransition.ParseRegistryV2(payload, releasetransition.BuiltinCapabilityCatalog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, _, err := releasetransition.MarshalLedgerV2(releasetransition.BaselineLedgerV2(registry), registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeReleaseTransitionTestFile(t, filepath.Join(configHome, "release-transition", "v2", "ledger.json"), encoded, 0o600)
 }
 
 func writeCLIFile(t *testing.T, path, contents string, mode os.FileMode) {

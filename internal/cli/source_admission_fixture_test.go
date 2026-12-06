@@ -17,7 +17,6 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
-	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
@@ -177,16 +176,16 @@ func sourceFixtureManifest(t *testing.T, root string) []byte {
 }
 
 // Form history through the normal runtime and preserve its actual source-compatible version.
-func completedRuntimeSourceFixture(t *testing.T, migrateSSH bool, extraAssets map[string]string) (*CLI, string, string) {
+func completedRuntimeSourceFixture(t *testing.T, migrateLedger bool, extraAssets map[string]string) (*CLI, string, string) {
 	t.Helper()
-	program, ready, home, _ := completedRuntimeSourceAuthoringFixture(t, migrateSSH, extraAssets)
+	program, ready, home, _ := completedRuntimeSourceAuthoringFixture(t, migrateLedger, extraAssets)
 	return program, ready, home
 }
 
 // keepFailedFixturesEnv=1 keeps a failed test's detached fixture for diagnosis.
 const keepFailedFixturesEnv = "SUBYARD_KEEP_FAILED"
 
-func completedRuntimeSourceAuthoringFixture(t *testing.T, migrateSSH bool, extraAssets map[string]string, directions ...releasetransition.Direction) (*CLI, string, string, *testkit.IncusServer) {
+func completedRuntimeSourceAuthoringFixture(t *testing.T, migrateLedger bool, extraAssets map[string]string, directions ...releasetransition.Direction) (*CLI, string, string, *testkit.IncusServer) {
 	t.Helper()
 	toolingVersion := sourceAuthoringToolingVersion(t)
 	cliFixture := newFixture(t)
@@ -249,9 +248,9 @@ func completedRuntimeSourceAuthoringFixture(t *testing.T, migrateSSH bool, extra
 	for path, value := range extraAssets {
 		assets[path] = value
 	}
-	if migrateSSH {
-		// The pending SSH localization belongs to the frozen v0.30.0 registry.
-		assets["config/release-transition.json"] = string(mustReadConfigFixture(t, frozenRegistryPath(t)))
+	if migrateLedger {
+		// This engine's registry keeps one ledger migration above its retired floor.
+		assets["config/release-transition.json"] = string(mustReadConfigFixture(t, shippedRegistryPath(t)))
 	}
 	for relative, value := range assets {
 		mode := os.FileMode(0600)
@@ -306,7 +305,7 @@ func completedRuntimeSourceAuthoringFixture(t *testing.T, migrateSSH bool, extra
 	}
 	ledger := releasetransition.BaselineLedgerV2(registry)
 	for _, migration := range registry.Migrations {
-		if migrateSSH && migration.Kind == "local-ssh-port-settings-v2-to-v3" {
+		if migrateLedger && migration.Kind == "nm-device-guard-v1" {
 			break
 		}
 		ledger, err = ledger.Advance(registry, migration)
@@ -329,10 +328,6 @@ func completedRuntimeSourceAuthoringFixture(t *testing.T, migrateSSH bool, extra
 	}
 	if err := store.ConvertMigrationLedger(state, registry, registryDigest, registry, registryDigest); err != nil {
 		t.Fatal("canonical seed checkpoint", err)
-	}
-	if migrateSSH {
-		writeProfileTestFile(t, filepath.Join(home, config.GitSettingsRelativePath, "config.env"), []byte("SSH_PORT=2240\n"), 0600)
-		writeProfileTestFile(t, filepath.Join(home, config.GitSettingsRelativePath, "yards/named/config.env"), []byte("SSH_PORT=2241\n"), 0600)
 	}
 	server, err := testkit.NewIncusServer(testkit.SocketDir(t))
 	if err != nil {
@@ -455,9 +450,9 @@ func TestSupportedSourceAdmissionRefusesMissingOrContradictoryCheckpoint(t *test
 			if err := json.Unmarshal(mustReadConfigFixture(t, path), &checkpoint); err != nil {
 				t.Fatal(err)
 			}
-			// The compatibility projection predates the completed SSH migration.
+			// The compatibility projection predates the completed ledger migration.
 			// Losing this checkpoint must not silently restore its older authority.
-			if checkpoint.Domains["settings"].Epoch <= checkpoint.LegacyProjection.Epochs["settings"] {
+			if checkpoint.Domains["power-metadata"].Epoch <= checkpoint.LegacyProjection.Epochs["power-metadata"] {
 				t.Fatal("fixture did not advance checkpoint authority beyond its projection")
 			}
 			if damage == "missing" {

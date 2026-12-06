@@ -849,7 +849,7 @@ func TestReleaseTransitionIngressSkipsUnboundLegacyLeaf(t *testing.T) {
 
 func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 	repositoryRoot := testkit.TempDir(t)
-	registry, err := os.ReadFile(frozenRegistryPath(t))
+	registry, err := os.ReadFile(shippedRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -857,19 +857,16 @@ func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 		filepath.Join(repositoryRoot, "config", "release-transition.json"), registry, 0o600,
 	)
 	runtimeRoot := filepath.Join(testkit.TempDir(t), "runtime")
-	for _, release := range []string{"0.11.0-aaaaaaaaaaaa", "release-b"} {
+	for _, release := range []string{"0.36.0-aaaaaaaaaaaa", "release-b"} {
 		if err := os.MkdirAll(filepath.Join(runtimeRoot, "releases", release), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink("releases/0.11.0-aaaaaaaaaaaa", filepath.Join(runtimeRoot, "current")); err != nil {
+	if err := os.Symlink("releases/0.36.0-aaaaaaaaaaaa", filepath.Join(runtimeRoot, "current")); err != nil {
 		t.Fatal(err)
 	}
 	configHome := filepath.Join(testkit.TempDir(t), "config")
-	settingsPath := filepath.Join(configHome, "yards", "hermes", "config.env")
-	writeReleaseTransitionTestFile(t, settingsPath,
-		[]byte("YARD_TEMPLATE=e2e-vms\nNESTED_E2E_VMS=0\nSSH_PORT=2224\n"), 0o600,
-	)
+	seedRetiredFloorLedger(t, configHome, registry)
 	request := releasetransition.ProcessRequest{
 		SchemaVersion: releasetransition.ProcessProtocolSchemaV1,
 		Mode:          releasetransition.ProcessInspect,
@@ -881,18 +878,14 @@ func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 	verify := func(_ releasetransition.PlanToken, authorization releasetransition.Authorization) bool {
 		return authorization == grant
 	}
-	owner := releaseTransitionOwnerFixture{}
 	inspected, err := executeReleaseTransitionRequest(
-		context.Background(), repositoryRoot, request, verify, nil, owner, nil,
+		context.Background(), repositoryRoot, request, verify, nil, nil, nil,
 	)
 	if err != nil || inspected.Inspection == nil || !inspected.Inspection.Assessment.Changed ||
-		len(inspected.Inspection.Decisions) != 4 {
+		len(inspected.Inspection.Decisions) != 1 {
 		t.Fatalf("inspection = %#v, err=%v", inspected, err)
 	}
-	if inspected.ActivationReconciliationOwned || inspected.Inspection.Decisions[2] != (releasetransition.RedactedDecision{
-		Resource: "power-metadata", Scope: "power-metadata", Decision: releasetransition.DecisionTransform,
-		Result: "optional-publication-reader-v1",
-	}) || inspected.Inspection.Decisions[3] != (releasetransition.RedactedDecision{
+	if inspected.ActivationReconciliationOwned || inspected.Inspection.Decisions[0] != (releasetransition.RedactedDecision{
 		Resource: "power-metadata", Scope: "power-metadata", Decision: releasetransition.DecisionTransform,
 		Result: "nm-device-guard-reader-v1",
 	}) {
@@ -903,7 +896,7 @@ func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 		Plan: inspected.Inspection.Plan, Authorization: grant,
 	}
 	converged, err := executeReleaseTransitionRequest(
-		context.Background(), repositoryRoot, request, verify, nil, owner, nil,
+		context.Background(), repositoryRoot, request, verify, nil, nil, nil,
 	)
 	if err != nil || converged.Outcome == nil ||
 		converged.Outcome.Status != releasetransition.StatusReady {
@@ -915,13 +908,13 @@ func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 	}
 	observed, err := links.Observe()
 	if err != nil || observed.Active != "release-b" || observed.Previous == nil ||
-		*observed.Previous != "0.11.0-aaaaaaaaaaaa" {
+		*observed.Previous != "0.36.0-aaaaaaaaaaaa" {
 		t.Fatalf("links = %#v, err=%v", observed, err)
 	}
 	request.Mode = releasetransition.ProcessInspect
 	request.Execution = nil
 	repeated, err := executeReleaseTransitionRequest(
-		context.Background(), repositoryRoot, request, verify, nil, owner, nil,
+		context.Background(), repositoryRoot, request, verify, nil, nil, nil,
 	)
 	if err != nil || repeated.Inspection == nil || repeated.Inspection.Outcome == nil ||
 		repeated.Inspection.Outcome.Status != releasetransition.StatusReady ||
@@ -941,16 +934,10 @@ func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 		t.Fatalf("completed transition transactions: inspected=%s converged=%s err=%v",
 			repeatedTransaction, convergedTransaction, err)
 	}
-	settings, err := os.ReadFile(settingsPath)
-	if err != nil || !strings.Contains(string(settings), "YARD_TEMPLATE='test-vms'") ||
-		strings.Contains(string(settings), "NESTED_E2E_VMS") {
-		t.Fatalf("settings = %q, err=%v", settings, err)
-	}
-
 	request.Mode = releasetransition.ProcessInspect
-	request.Target = "0.11.0-aaaaaaaaaaaa"
+	request.Target = "0.36.0-aaaaaaaaaaaa"
 	request.Direction = releasetransition.DirectionActivatePrevious
-	request.ArtifactDigest = writeSealedRollbackTarget(t, runtimeRoot, string(request.Target), "0.11.0", registry)
+	request.ArtifactDigest = writeSealedShippedRollbackTarget(t, runtimeRoot, string(request.Target), "0.36.0")
 	request.Yard = "default"
 	wire, err := json.Marshal(request)
 	if err != nil || bytes.Contains(wire, []byte("rollbackTarget")) {
@@ -963,7 +950,7 @@ func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 	reconciler := &processDriftReconciler{failOnce: true}
 	reconcilers := []releasetransition.V2ActivationReconciler{reconciler}
 	inspected, err = executeReleaseTransitionRequest(
-		context.Background(), repositoryRoot, request, verify, reconcilers, owner, nil,
+		context.Background(), repositoryRoot, request, verify, reconcilers, nil, nil,
 	)
 	if err != nil || inspected.Inspection == nil || !inspected.Inspection.Assessment.Changed {
 		t.Fatalf("rollback inspection = %#v, err=%v", inspected, err)
@@ -973,7 +960,7 @@ func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 		Plan: inspected.Inspection.Plan, Authorization: grant,
 	}
 	converged, err = executeReleaseTransitionRequest(
-		context.Background(), repositoryRoot, request, verify, reconcilers, owner, nil,
+		context.Background(), repositoryRoot, request, verify, reconcilers, nil, nil,
 	)
 	if err != nil || converged.Outcome == nil || converged.Outcome.Status != releasetransition.StatusRecovering {
 		t.Fatalf("interrupted rollback outcome = %#v, err=%v", converged, err)
@@ -1008,7 +995,7 @@ func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := executeReleaseTransitionRequest(context.Background(), repositoryRoot, request,
-			verify, reconcilers, owner, nil); err == nil {
+			verify, reconcilers, nil, nil); err == nil {
 			t.Fatalf("pending rollback accepted %s sealed target", mutation)
 		}
 		afterJournal, journalErr := store.ReadCurrentJournal()
@@ -1022,7 +1009,7 @@ func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 		}
 		testkit.WriteFile(t, enginePath, engine, 0o700)
 	}
-	resume, err := executeReleaseTransitionRequest(context.Background(), repositoryRoot, request, verify, reconcilers, owner, nil)
+	resume, err := executeReleaseTransitionRequest(context.Background(), repositoryRoot, request, verify, reconcilers, nil, nil)
 	if err != nil || resume.Inspection == nil || resume.Inspection.Resume == nil ||
 		transaction == nil || *resume.Inspection.Resume != *transaction {
 		t.Fatalf("rollback resume = %#v, err=%v", resume, err)
@@ -1040,13 +1027,13 @@ func TestCandidateReleaseTransitionProtocolInspectsThenConverges(t *testing.T) {
 		func(releasetransition.PlanToken, releasetransition.Authorization) bool {
 			t.Fatal("rollback resume requested fresh authorization")
 			return false
-		}, reconcilers, owner, nil)
+		}, reconcilers, nil, nil)
 	if err != nil || converged.Outcome == nil || converged.Outcome.Status != releasetransition.StatusReady ||
 		converged.Outcome.Transaction == nil || *converged.Outcome.Transaction != *transaction {
 		t.Fatalf("rollback outcome = %#v, err=%v", converged, err)
 	}
 	observed, err = links.Observe()
-	if err != nil || observed.Active != "0.11.0-aaaaaaaaaaaa" || observed.Previous == nil ||
+	if err != nil || observed.Active != "0.36.0-aaaaaaaaaaaa" || observed.Previous == nil ||
 		*observed.Previous != "release-b" {
 		t.Fatalf("rollback links = %#v, err=%v", observed, err)
 	}
@@ -1122,7 +1109,7 @@ func TestCandidateProcessBlocksLegacyRollbackBelowCompiledHorizon(t *testing.T) 
 			return true
 		},
 		[]releasetransition.V2ActivationReconciler{reconciler},
-		releaseTransitionOwnerFixture{}, nil,
+		nil, nil,
 	)
 	if err != nil || response.Inspection != nil || response.Outcome == nil ||
 		response.Outcome.Status != releasetransition.StatusOperatorActionRequired ||
@@ -1178,6 +1165,20 @@ func TestCandidateProcessCannotRollbackWithoutSealedTarget(t *testing.T) {
 
 func writeSealedRollbackTarget(t *testing.T, runtimeRoot, target, version string, registry []byte) releasetransition.Fingerprint {
 	t.Helper()
+	return writeSealedRollbackTargetWithDeclaration(t, runtimeRoot, target, version, registry, nil)
+}
+
+// writeSealedShippedRollbackTarget seals this release's registry and rollback
+// declaration, whose reader flags admit its retired prefixes.
+func writeSealedShippedRollbackTarget(t *testing.T, runtimeRoot, target, version string) releasetransition.Fingerprint {
+	t.Helper()
+	return writeSealedRollbackTargetWithDeclaration(t, runtimeRoot, target, version,
+		mustReadConfigFixture(t, shippedRegistryPath(t)),
+		mustReadConfigFixture(t, filepath.Join(repositoryRoot(t), "config", "release-rollback.json")))
+}
+
+func writeSealedRollbackTargetWithDeclaration(t *testing.T, runtimeRoot, target, version string, registry, declaration []byte) releasetransition.Fingerprint {
+	t.Helper()
 	root := filepath.Join(runtimeRoot, "releases", target)
 	engine := []byte("#!/bin/sh\nprintf 'yard-engine " + version + "\\n'\n")
 	writeReleaseTransitionTestFile(t, filepath.Join(root, "bin", "yard-engine"), engine, 0o700)
@@ -1185,6 +1186,10 @@ func writeSealedRollbackTarget(t *testing.T, runtimeRoot, target, version string
 	if registry != nil {
 		writeReleaseTransitionTestFile(t, filepath.Join(root, "config", "release-transition.json"), registry, 0o600)
 		manifest += fmt.Sprintf("%x  ./config/release-transition.json\n", sha256.Sum256(registry))
+	}
+	if declaration != nil {
+		writeReleaseTransitionTestFile(t, filepath.Join(root, "config", "release-rollback.json"), declaration, 0o600)
+		manifest += fmt.Sprintf("%x  ./config/release-rollback.json\n", sha256.Sum256(declaration))
 	}
 	writeReleaseTransitionTestFile(t, filepath.Join(root, "runtime-files.sha256"), []byte(manifest), 0o600)
 	return releasetransition.Fingerprint(fmt.Sprintf("%x", sha256.Sum256([]byte(manifest))))
@@ -1275,7 +1280,7 @@ func (reconciler *processDriftReconciler) Reconcile(
 
 func TestCandidateProcessRepairsCompletedJournalActivationDrift(t *testing.T) {
 	repositoryRoot := testkit.TempDir(t)
-	registry, err := os.ReadFile(frozenRegistryPath(t))
+	registry, err := os.ReadFile(shippedRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1292,10 +1297,7 @@ func TestCandidateProcessRepairsCompletedJournalActivationDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	configHome := filepath.Join(testkit.TempDir(t), "config")
-	writeReleaseTransitionTestFile(t,
-		filepath.Join(configHome, "yards", "hermes", "config.env"),
-		[]byte("YARD_TEMPLATE=e2e-vms\nNESTED_E2E_VMS=0\nSSH_PORT=2224\n"), 0o600,
-	)
+	seedRetiredFloorLedger(t, configHome, registry)
 	request := releasetransition.ProcessRequest{
 		SchemaVersion: releasetransition.ProcessProtocolSchemaV1,
 		Mode:          releasetransition.ProcessInspect, RuntimeRoot: runtimeRoot, ConfigHome: configHome,
@@ -1315,7 +1317,7 @@ func TestCandidateProcessRepairsCompletedJournalActivationDrift(t *testing.T) {
 	reconcilers := []releasetransition.V2ActivationReconciler{reconciler}
 	inspected, err := executeReleaseTransitionRequest(
 		context.Background(), repositoryRoot, request, verify, reconcilers,
-		releaseTransitionOwnerFixture{}, nil,
+		nil, nil,
 	)
 	if err != nil || inspected.Inspection == nil {
 		t.Fatalf("initial inspection=%#v err=%v", inspected, err)
@@ -1326,7 +1328,7 @@ func TestCandidateProcessRepairsCompletedJournalActivationDrift(t *testing.T) {
 	}
 	completed, err := executeReleaseTransitionRequest(
 		context.Background(), repositoryRoot, request, verify, reconcilers,
-		releaseTransitionOwnerFixture{}, nil,
+		nil, nil,
 	)
 	if err != nil || completed.Outcome == nil ||
 		completed.Outcome.Status != releasetransition.StatusReady ||
@@ -1340,7 +1342,7 @@ func TestCandidateProcessRepairsCompletedJournalActivationDrift(t *testing.T) {
 	request.Execution = nil
 	noDrift, err := executeReleaseTransitionRequest(
 		context.Background(), repositoryRoot, request, verify, reconcilers,
-		releaseTransitionOwnerFixture{}, nil,
+		nil, nil,
 	)
 	if err != nil || noDrift.Inspection == nil || noDrift.Inspection.Outcome == nil ||
 		noDrift.Inspection.Outcome.Status != releasetransition.StatusReady ||
@@ -1355,7 +1357,7 @@ func TestCandidateProcessRepairsCompletedJournalActivationDrift(t *testing.T) {
 	reconciler.failOnce = true
 	repeat, err := executeReleaseTransitionRequest(
 		context.Background(), repositoryRoot, request, verify, reconcilers,
-		releaseTransitionOwnerFixture{}, nil,
+		nil, nil,
 	)
 	goal := releasetransition.Goal{
 		Target: request.Target, Direction: releasetransition.DirectionActivateTarget,
@@ -1379,7 +1381,7 @@ func TestCandidateProcessRepairsCompletedJournalActivationDrift(t *testing.T) {
 	request.Execution = &releasetransition.Execution{Plan: repeat.Inspection.Plan}
 	unconfirmed, err := executeReleaseTransitionRequest(
 		context.Background(), repositoryRoot, request, verify, reconcilers,
-		releaseTransitionOwnerFixture{}, nil,
+		nil, nil,
 	)
 	if err != nil || unconfirmed.Outcome == nil ||
 		unconfirmed.Outcome.Code != releasetransition.CodeConfirmationRequired ||
@@ -1391,7 +1393,7 @@ func TestCandidateProcessRepairsCompletedJournalActivationDrift(t *testing.T) {
 	}
 	interrupted, err := executeReleaseTransitionRequest(
 		context.Background(), repositoryRoot, request, verify, reconcilers,
-		releaseTransitionOwnerFixture{}, nil,
+		nil, nil,
 	)
 	if err != nil || interrupted.Outcome == nil ||
 		interrupted.Outcome.Status != releasetransition.StatusRecovering ||
@@ -1405,7 +1407,7 @@ func TestCandidateProcessRepairsCompletedJournalActivationDrift(t *testing.T) {
 	request.Execution = nil
 	resume, err := executeReleaseTransitionRequest(
 		context.Background(), repositoryRoot, request, verify, reconcilers,
-		releaseTransitionOwnerFixture{}, nil,
+		nil, nil,
 	)
 	if err != nil || resume.Inspection == nil || resume.Inspection.Resume == nil ||
 		*resume.Inspection.Resume != *interrupted.Outcome.Transaction ||
@@ -1418,7 +1420,7 @@ func TestCandidateProcessRepairsCompletedJournalActivationDrift(t *testing.T) {
 	request.Execution = &releasetransition.Execution{Plan: resume.Inspection.Plan}
 	settled, err := executeReleaseTransitionRequest(
 		context.Background(), repositoryRoot, request, verify, reconcilers,
-		releaseTransitionOwnerFixture{}, nil,
+		nil, nil,
 	)
 	if err != nil || settled.Outcome == nil ||
 		settled.Outcome.Status != releasetransition.StatusReady ||
@@ -1763,14 +1765,6 @@ func TestReleaseTransitionRejectsTrailingRequestJSON(t *testing.T) {
 	}
 }
 
-type releaseTransitionOwnerFixture struct{}
-
-// These release/config fixtures model no registered native migration targets.
-// Actual native ownership and guest-policy effects have concrete owner tests.
-func (releaseTransitionOwnerFixture) registeredMigrationOwners() ([]releasetransition.V2ActivationReconciler, []releasetransition.V2ActivationReconciler, []string) {
-	return []releasetransition.V2ActivationReconciler{}, []releasetransition.V2ActivationReconciler{}, nil
-}
-
 type prospectiveOwnerSettingsView struct {
 	yards     []string
 	snapshots map[string]config.PersistentFileSnapshot
@@ -1784,32 +1778,6 @@ func (view prospectiveOwnerSettingsView) ReadSnapshot(
 	path string,
 ) (config.PersistentFileSnapshot, error) {
 	return view.snapshots[path], nil
-}
-
-func (releaseTransitionOwnerFixture) Prepare(
-	context.Context,
-	releasetransition.V2SettingsSnapshotView,
-) (
-	releasetransition.OwnerRegistrationObservation,
-	error,
-) {
-	return releasetransition.OwnerRegistrationObservation{
-		State: releasetransition.OwnerRegistrationAbsent,
-	}, nil
-}
-
-func (releaseTransitionOwnerFixture) Observe(
-	context.Context,
-	releasetransition.OwnerRegistrationObservation,
-) (releasetransition.OwnerRegistrationProgress, error) {
-	return releasetransition.OwnerRegistrationExpected, nil
-}
-
-func (releaseTransitionOwnerFixture) Commit(
-	context.Context,
-	releasetransition.OwnerRegistrationObservation,
-) error {
-	return nil
 }
 
 func TestActivationStageReconcilerPreservesInapplicableRuntime(t *testing.T) {
@@ -2065,7 +2033,7 @@ func TestCompletedMaterializedConfigReadinessDoesNotDependOnSelectedYard(t *test
 	writeCLIFile(t, filepath.Join(root, "config", "projects-changed.sh"), "#!/bin/sh\nexit 0\n", 0755)
 	// This fixture authors its selection in subyard.env below.
 	writeCLIFile(t, filepath.Join(root, "config", "agents.env"), "", 0600)
-	registry, err := os.ReadFile(frozenRegistryPath(t))
+	registry, err := os.ReadFile(shippedRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2105,7 +2073,8 @@ func TestCompletedMaterializedConfigReadinessDoesNotDependOnSelectedYard(t *test
 		t.Fatal(err)
 	}
 	writeCLIFile(t, filepath.Join(configHome, "yards", "hermes", "config.env"),
-		"YARD_TEMPLATE=e2e-vms\nNESTED_E2E_VMS=0\nSSH_PORT=2224\n", 0o600)
+		"YARD_TEMPLATE=test-vms\nSSH_PORT=2224\n", 0o600)
+	seedRetiredFloorLedger(t, configHome, registry)
 	runtimeRoot := filepath.Join(root, "runtime")
 	for _, release := range []string{"release-a", "release-b"} {
 		if err := os.MkdirAll(filepath.Join(runtimeRoot, "releases", release), 0o700); err != nil {
@@ -2130,7 +2099,7 @@ func TestCompletedMaterializedConfigReadinessDoesNotDependOnSelectedYard(t *test
 		context.Background(), root, request,
 		func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true },
 		[]releasetransition.V2ActivationReconciler{completedReconciler},
-		releaseTransitionOwnerFixture{}, nil,
+		nil, nil,
 	)
 	if err != nil || inspected.Inspection == nil {
 		t.Fatalf("inspect complete fixture transition = %#v, err=%v", inspected, err)
@@ -2143,7 +2112,7 @@ func TestCompletedMaterializedConfigReadinessDoesNotDependOnSelectedYard(t *test
 		context.Background(), root, request,
 		func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true },
 		[]releasetransition.V2ActivationReconciler{completedReconciler},
-		releaseTransitionOwnerFixture{}, nil,
+		nil, nil,
 	)
 	if err != nil || completed.Outcome == nil ||
 		completed.Outcome.Status != releasetransition.StatusReady {
@@ -2303,7 +2272,7 @@ func TestCompletedMaterializedConfigReadinessDoesNotDependOnSelectedYard(t *test
 	activationInspection, err := executeReleaseTransitionRequest(
 		context.Background(), root, activationRequest,
 		func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true },
-		[]releasetransition.V2ActivationReconciler{drift}, releaseTransitionOwnerFixture{}, nil,
+		[]releasetransition.V2ActivationReconciler{drift}, nil, nil,
 	)
 	if err != nil || activationInspection.Inspection == nil {
 		t.Fatalf("inspect activation-only transition: %#v err=%v", activationInspection, err)
@@ -2315,7 +2284,7 @@ func TestCompletedMaterializedConfigReadinessDoesNotDependOnSelectedYard(t *test
 	interrupted, err := executeReleaseTransitionRequest(
 		context.Background(), root, activationRequest,
 		func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true },
-		[]releasetransition.V2ActivationReconciler{drift}, releaseTransitionOwnerFixture{}, nil,
+		[]releasetransition.V2ActivationReconciler{drift}, nil, nil,
 	)
 	if err != nil || interrupted.Outcome == nil ||
 		interrupted.Outcome.Status != releasetransition.StatusRecovering {
