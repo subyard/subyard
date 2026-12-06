@@ -182,6 +182,9 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
                     ("probe:r2/lane-a", "a", "04af42fc87d2f7804a98590af429c4dcb1e1357a"),
                     ("probe:r2/lane-a/negative", "a", "da5fcc74d50a8ad8986cdc0af729f931f0880aa0"),
                     ("probe:r3/lane-b", "b", "04af42fc87d2f7804a98590af429c4dcb1e1357a"))]
+    # Probe (not for merge): the real-Incus lane with the network ACL contract.
+    include += [{"id": "probe:r3/real-incus", "manual": True, "tier": "vm",
+                 "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "real-incus", *SLOT]}]
     include.extend(check.copy() for check in PERIODIC_ONLY)
     missing = sorted(SPLIT - set(declared))
     if missing:
