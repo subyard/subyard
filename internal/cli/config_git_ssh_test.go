@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/testkit"
+	"golang.org/x/sys/unix"
 )
 
 // configFakeSSH is a synthetic OpenSSH client. A connection that cannot use
@@ -736,6 +737,7 @@ func TestConfigGitSSHClosesOnlyItsMasterWhenOwnerIsKilled(t *testing.T) {
 			if err := helper.Start(); err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() { _ = helper.Process.Kill(); _ = helper.Wait() })
 			directory := ""
 			var transcript strings.Builder
 			scanner := bufio.NewScanner(stdout)
@@ -749,9 +751,16 @@ func TestConfigGitSSHClosesOnlyItsMasterWhenOwnerIsKilled(t *testing.T) {
 				_ = helper.Process.Kill()
 				t.Fatalf("helper did not start a session: %v: %s%s", helper.Wait(), transcript.String(), helperErr.String())
 			}
-			if live := configSSHMasters(t, log); len(live) != 1 {
+			live := configSSHMasters(t, log)
+			if len(live) != 1 {
 				t.Fatalf("masters %v, want one", live)
 			}
+			masterFD, err := unix.PidfdOpen(live[0], 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(masterFD)
+			master := []unix.PollFd{{Fd: int32(masterFD), Events: unix.POLLIN}}
 			decoys := startConfigSSHDecoys(t, directory)
 			if err := helper.Process.Signal(syscall.SIGKILL); err != nil {
 				t.Fatal(err)
@@ -760,16 +769,21 @@ func TestConfigGitSSHClosesOnlyItsMasterWhenOwnerIsKilled(t *testing.T) {
 			deadline := time.Now().Add(10 * time.Second)
 			for {
 				_, statErr := os.Lstat(directory)
-				if errors.Is(statErr, os.ErrNotExist) {
+				// Check the exact master's exit and directory removal against the
+				// same deadline. A /proc sample can race exit and PID reaping.
+				_, pollErr := unix.Poll(master, 0)
+				if pollErr != nil && !errors.Is(pollErr, unix.EINTR) {
+					t.Fatalf("poll master exit: %v", pollErr)
+				}
+				if errors.Is(statErr, os.ErrNotExist) && pollErr == nil &&
+					master[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0 {
 					break
 				}
 				if time.Now().After(deadline) {
-					t.Fatalf("private control directory remains after SIGKILL: %v", statErr)
+					t.Fatalf("watchdog cleanup after SIGKILL: directory error=%v, master PID=%d events=%#x",
+						statErr, live[0], master[0].Revents)
 				}
 				time.Sleep(20 * time.Millisecond)
-			}
-			if live := configSSHMasters(t, log); len(live) != 0 {
-				t.Fatalf("master survived its owner: %v", live)
 			}
 			assertConfigSSHDecoysRunning(t, decoys)
 		})
