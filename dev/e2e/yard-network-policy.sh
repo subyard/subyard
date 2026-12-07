@@ -831,7 +831,7 @@ ipv6_diagnostics() {
 wait_plain_ipv6() {
   for _ in $(seq 1 90); do
     plain ip -6 -o address show dev eth0 scope global 2>/dev/null | grep -F ' fd42:77:77:' >/dev/null \
-      && plain ip -6 route show default 2>/dev/null | grep -F 'default via' >/dev/null && return 0
+      && plain ip -6 route show default 2>/dev/null | grep -E '^default .*via ' >/dev/null && return 0
     sleep 2
   done
   ipv6_diagnostics
