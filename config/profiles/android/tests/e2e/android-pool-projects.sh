@@ -6,7 +6,8 @@ fail() { printf 'android-pool-projects: %s\n' "$*" >&2; exit 1; }
 [ "$#" -eq 5 ] || fail 'usage: script ROOT STATE YARD PROJECT INSTANCE'
 root="$1" state="$2" yard_name="$3" project="$4" instance="$5"
 . "$root/tests/helpers/release-candidate.sh"
-if YARD_BIN="$(release_candidate_prepare "$root")"; then unset YARD_ENGINE_PATH; else candidate_rc=$?; [ "$candidate_rc" = 1 ] || exit "$candidate_rc"; YARD_BIN="$root/.build/yard"; fi
+# Without a frozen candidate, android_candidate_install installed this checkout's runtime here.
+if YARD_BIN="$(release_candidate_prepare "$root")"; then unset YARD_ENGINE_PATH; else candidate_rc=$?; [ "$candidate_rc" = 1 ] || exit "$candidate_rc"; YARD_BIN="$state/runtime/current/bin/yard"; unset YARD_ENGINE_PATH; fi
 [[ "$root" = /* && "$state" = /* ]] || fail 'root and state must be absolute paths'
 [[ "$yard_name" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*$ ]] || fail 'invalid yard name'
 [[ "$project" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*$ ]] || fail 'invalid Incus project'

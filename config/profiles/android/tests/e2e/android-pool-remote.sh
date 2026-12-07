@@ -16,7 +16,8 @@ fail() { printf 'android-pool-remote: %s\n' "$*" >&2; exit 1; }
 root="$1" state="$2" yard_name="$3" project="$4" instance="$5"
 . "$root/tests/helpers/release-candidate.sh"
 . "$root/config/profiles/android/tests/e2e/android-candidate.sh"
-if YARD_BIN="$(release_candidate_prepare "$root")"; then unset YARD_ENGINE_PATH; else candidate_rc=$?; [ "$candidate_rc" = 1 ] || exit "$candidate_rc"; YARD_BIN="$root/.build/yard"; fi
+# Without a frozen candidate, android_candidate_install installed this checkout's runtime here.
+if YARD_BIN="$(release_candidate_prepare "$root")"; then unset YARD_ENGINE_PATH; else candidate_rc=$?; [ "$candidate_rc" = 1 ] || exit "$candidate_rc"; YARD_BIN="$state/runtime/current/bin/yard"; unset YARD_ENGINE_PATH; fi
 owner_adb="${6:-}"
 viewer_tools="${8:-}" viewer_lease="${9:-}"
 if [ -n "$viewer_tools" ]; then
