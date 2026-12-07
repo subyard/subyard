@@ -38,11 +38,15 @@ func TestAgentReadinessBoundsBlockedProbe(t *testing.T) {
 	if err == nil {
 		t.Fatal("blocked agent probe unexpectedly succeeded")
 	}
-	if elapsed >= 150*time.Millisecond {
-		t.Fatalf("agent probe used outer deadline: elapsed=%s boot_timeout=20ms", elapsed)
+	if elapsed < 150*time.Millisecond || elapsed > 400*time.Millisecond {
+		t.Fatalf("blocked agent and diagnostics returned after %s, want near the 200ms parent deadline", elapsed)
 	}
 	if errors.Is(err, context.Canceled) {
 		t.Fatal("unexpected cancellation")
+	}
+	var failure *readinessFailure
+	if !errors.As(err, &failure) || !strings.Contains(failure.bootDiagnostics["boot_qemu_process"], "error_kind=context_deadline_exceeded") {
+		t.Fatalf("no diagnostic after blocked agent probe: %v", err)
 	}
 }
 
