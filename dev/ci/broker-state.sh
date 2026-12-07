@@ -97,7 +97,7 @@ for line in sys.stdin:
         budget = BUILDER_INCIDENT if any(name in diagnostics for name in BUILDER_GUEST) else INCIDENT
         remaining, omitted = budget - min(len(header), FIELD), []
         failed = failed_vm(diagnostics)
-        boot_capture = any(section in diagnostics for section in BOOT[:2])
+        boot_capture = any(section in diagnostics for section in BOOT[:3])
         for name in sorted(diagnostics, key=lambda item: rank(item, failed, boot_capture)):
             value = diagnostics[name]
             text = "%s:\n%s" % (name, tail(value if isinstance(value, str) else json.dumps(value)))

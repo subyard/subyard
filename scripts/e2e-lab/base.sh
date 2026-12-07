@@ -27,11 +27,12 @@ base_prepare_boot_console() {
 Type=oneshot
 TimeoutStartSec=5s
 StandardOutput=journal+console
-ExecStart=/bin/sh -c 'printf "subyard boot target: "; systemctl get-default; systemctl show -p Id -p LoadState -p ActiveState -p SubState -p Result incus-agent.service'
+ExecStart=/bin/sh -c 'printf "subyard system state: "; systemctl is-system-running; systemctl show -p Id -p LoadState -p ActiveState -p SubState incus-agent.service'
 EOF
   install -m 0644 /dev/stdin /etc/systemd/system/subyard-boot-console.timer <<'EOF' || return
 [Timer]
 OnBootSec=30s
+OnUnitActiveSec=60s
 [Install]
 WantedBy=timers.target
 EOF
@@ -44,7 +45,7 @@ base_finalize_image() {
   usermod -aG kvm dev
   base_prepare_platform
   if [ "$SUBYARD_BASE_ENVIRONMENT" != system-container ]; then
-    base_prepare_boot_console || echo 'Could not enable base boot console status' >&2
+    base_prepare_boot_console
   fi
   # Leased guests must not update themselves: a timer-started unattended upgrade changes the
   # system under test and holds guest shutdown past the broker's release stop. A mask also

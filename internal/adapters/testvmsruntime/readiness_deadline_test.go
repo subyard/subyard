@@ -24,10 +24,7 @@ func TestWaitForRejectsLateProbeSuccess(t *testing.T) {
 type blockedReadinessRunner struct{}
 
 func (blockedReadinessRunner) LookPath(name string) (string, error) { return name, nil }
-func (blockedReadinessRunner) Run(ctx context.Context, _ string, args []string, _ []string, _ io.Reader) ([]byte, []byte, error) {
-	if args[0] == "query" {
-		return []byte(`{"status":"Running","pid":0}`), nil, nil
-	}
+func (blockedReadinessRunner) Run(ctx context.Context, _ string, _ []string, _ []string, _ io.Reader) ([]byte, []byte, error) {
 	<-ctx.Done()
 	return nil, nil, context.Cause(ctx)
 }
@@ -41,14 +38,14 @@ func TestAgentReadinessBoundsBlockedProbe(t *testing.T) {
 	if err == nil {
 		t.Fatal("blocked agent probe unexpectedly succeeded")
 	}
-	if elapsed >= 150*time.Millisecond {
-		t.Fatalf("agent probe used outer deadline: elapsed=%s boot_timeout=20ms", elapsed)
+	if elapsed < 150*time.Millisecond || elapsed > 400*time.Millisecond {
+		t.Fatalf("blocked agent and diagnostics returned after %s, want near the 200ms parent deadline", elapsed)
 	}
 	if errors.Is(err, context.Canceled) {
 		t.Fatal("unexpected cancellation")
 	}
 	var failure *readinessFailure
-	if !errors.As(err, &failure) || !strings.HasPrefix(failure.bootDiagnostics["boot_qemu_process"], "unreadable: ") {
+	if !errors.As(err, &failure) || !strings.Contains(failure.bootDiagnostics["boot_qemu_process"], "error_kind=context_deadline_exceeded") {
 		t.Fatalf("no diagnostic after blocked agent probe: %v", err)
 	}
 }

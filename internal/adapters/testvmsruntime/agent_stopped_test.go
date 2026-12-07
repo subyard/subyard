@@ -18,11 +18,10 @@ func TestWaitAgentStopsOnHeldStoppedState(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// states maps each probe tick to the Incus status column, or "" for a failed read.
-		states         func(tick int) string
-		ready          bool
-		stopped        bool
-		losesConsole   bool
-		runningTimeout bool
+		states       func(tick int) string
+		ready        bool
+		stopped      bool
+		losesConsole bool
 	}{
 		{name: "stopped during boot", states: func(int) string { return "STOPPED" }, stopped: true},
 		{name: "stop discards console ring", stopped: true, losesConsole: true, states: func(tick int) string {
@@ -44,7 +43,6 @@ func TestWaitAgentStopsOnHeldStoppedState(t *testing.T) {
 			return "STOPPED"
 		}},
 		{name: "unreadable state", states: func(int) string { return "" }},
-		{name: "running at timeout", states: func(int) string { return "RUNNING" }, runningTimeout: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := fixtureConfig(t)
@@ -54,8 +52,6 @@ func TestWaitAgentStopsOnHeldStoppedState(t *testing.T) {
 			runner := &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
 				command := strings.Join(args, " ")
 				switch {
-				case strings.Contains(command, "/state?project="):
-					return []byte(`{"status":"Running","pid":0}`), nil, nil
 				case strings.HasPrefix(command, "console e2e-vm-1 --show-log "):
 					if tc.losesConsole && tc.states(tick) == "STOPPED" {
 						return nil, nil, errors.New("console ring discarded")
@@ -126,17 +122,6 @@ func TestWaitAgentStopsOnHeldStoppedState(t *testing.T) {
 			}
 			if !failure.Expired || now.Sub(started) < cfg.BootTimeout {
 				t.Fatalf("wait ended before the agent budget: %+v after %s", failure, now.Sub(started))
-			}
-			if tc.runningTimeout {
-				recorder := EventRecorder{StateDir: testkit.TempDir(t)}
-				incident, saveErr := recorder.SaveIncident(LeaseSlot{SlotID: "slot-001"}, err, nil)
-				if saveErr != nil {
-					t.Fatal(saveErr)
-				}
-				console, qemu := incident.Diagnostics["boot_console_log"], incident.Diagnostics["boot_qemu_process"]
-				if len(console) > 64<<10 || !strings.Contains(console, "console tail token=[redacted]") || !strings.HasPrefix(qemu, "unreadable: ") {
-					t.Fatalf("missing timeout evidence: console bytes=%d; QEMU=%q", len(console), qemu)
-				}
 			}
 		})
 	}

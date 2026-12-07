@@ -188,10 +188,9 @@ func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string
 		}
 		// An unreadable state is not evidence of a stop; keep waiting on the agent.
 		state, stateErr := instanceColumn(ctx, runtime.incus, runtime.Config.Project, vm, "s")
-		state = strings.TrimSpace(state)
-		if stateErr != nil || state != "STOPPED" {
+		if stateErr != nil || strings.TrimSpace(state) != "STOPPED" {
 			// Incus can discard a VM's console ring when QEMU exits.
-			if isVM && stopConsole == nil && stateErr == nil && state == "RUNNING" {
+			if isVM && stopConsole == nil && stateErr == nil && strings.TrimSpace(state) == "RUNNING" {
 				if value, err := runtime.readBootLog(ctx, "console", vm, "--show-log", "--project", runtime.Config.Project); err == nil && value != "" {
 					lastConsole = value
 				}
@@ -225,13 +224,8 @@ func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string
 	}
 	if err != nil {
 		var failure *readinessFailure
-		if isVM && errors.As(err, &failure) {
-			switch {
-			case failure.stoppedDuringBoot():
-				failure.bootDiagnostics = runtime.stoppedVMLogs(ctx, vm, lastConsole)
-			case failure.Expired:
-				failure.bootDiagnostics = runtime.runningVMDiagnostics(ctx, vm, lastConsole)
-			}
+		if isVM && errors.As(err, &failure) && failure.stoppedDuringBoot() {
+			failure.bootDiagnostics = runtime.stoppedVMLogs(ctx, vm, lastConsole)
 		}
 		return guestReadinessFailure(err, vm, "incus-agent")
 	}
@@ -241,6 +235,10 @@ func (runtime *Runtime) waitAgentReachable(ctx context.Context, vm, label string
 // restartBootReset allows restarts after Incus's boot reset race, which only a first boot hits.
 func (runtime *Runtime) waitAgent(ctx context.Context, vm string, stopConsole func() string, restartBootReset bool) error {
 	if err := runtime.waitAgentReachable(ctx, vm, "waiting for "+vm+" Incus agent", stopConsole, restartBootReset); err != nil {
+		var failure *readinessFailure
+		if !runtime.Config.systemContainer() && errors.As(err, &failure) && failure.Expired {
+			failure.bootDiagnostics = map[string]string{"boot_qemu_process": runtime.bootQEMUProcess(ctx, vm)}
+		}
 		return err
 	}
 	fmt.Fprintf(runtime.Stdout, "  [ ok ] %s Incus agent is ready\n", vm)
