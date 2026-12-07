@@ -15,6 +15,8 @@ DEEP_WORKFLOW="$ROOT/.github/workflows/deep-ci.yml"
 
 fail() { die "workflow real-adapter gate: $*"; }
 
+python3 -B "$ROOT/tests/test-lane-matrices.py"
+
 [ -x "$ROOT/$RUNNER" ] || fail "shared runner is missing or not executable: $RUNNER"
 
 # Guard the two small host-free workflows, not the publishing workflow.
