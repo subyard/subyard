@@ -441,6 +441,7 @@ cleanup() {
     cleanup_failed=1
     mutation_armed=0
   fi
+  bridge_ipv6_restore >/dev/null 2>&1 || cleanup_failed=1
   if [ "$mutation_armed" = 1 ] && [ "${#YARDS[@]}" -gt 0 ] \
     && [ -x "$YARD_BIN" ]; then
     network isolation off --yes >/dev/null 2>&1 || cleanup_failed=1
@@ -668,10 +669,13 @@ assert_blocked() {
 # unique-local IPv6 addresses. Every negative egress check has this positive control.
 EGRESS_NETNS=subyard-e2e-lan
 EGRESS_TARGETS=(192.168.77.2 100.100.100.1 169.254.169.254)
-EGRESS_TARGETS6=(fd00:77::2)
 EGRESS_TARGET_LIST=()
 PLAIN_INSTANCE=''
 PLAIN_IMAGE=''
+EGRESS_UFW=0
+# The bridge's original IPv6 settings as "address|nat" while the lane gives it IPv6.
+IPV6_RESTORE=''
+IPV6_TARGET_LIST=()
 PLAIN_EXPORT=''
 egress_fixture_up() {
   egress_fixture_down
@@ -699,13 +703,23 @@ egress_fixture_up() {
   for _ in $(seq 1 30); do
     timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18090' >/dev/null 2>&1 \
       && sudo -n ip netns exec "$EGRESS_NETNS" timeout 1 bash -c \
-        'exec 3<>/dev/tcp/192.168.77.2/18090' >/dev/null 2>&1 && return 0
+        'exec 3<>/dev/tcp/192.168.77.2/18090' >/dev/null 2>&1 && { egress_fixture_ufw; return 0; }
     sleep 1
   done
   die 'host egress fixture listeners did not start'
 }
+egress_fixture_ufw() {
+  if sudo -n ufw status 2>/dev/null | grep -Fx 'Status: active' >/dev/null; then
+    sudo -n ufw allow in on incusbr0 to any port 18090 proto tcp >/dev/null \
+      || die 'could not open the egress fixture port in ufw'
+    EGRESS_UFW=1
+  fi
+}
 egress_fixture_down() {
   local pid
+  [ "$EGRESS_UFW" != 1 ] \
+    || sudo -n ufw delete allow in on incusbr0 to any port 18090 proto tcp >/dev/null 2>&1 || true
+  EGRESS_UFW=0
   pid="$(sudo -n cat /run/subyard-e2e-egress-host.pid 2>/dev/null || true)"
   [ -z "$pid" ] || sudo -n kill "$pid" 2>/dev/null || true
   sudo -n rm -f /run/subyard-e2e-egress-host.pid
@@ -715,10 +729,12 @@ egress_fixture_down() {
   sudo -n ip route del 100.100.100.1/32 2>/dev/null || true
   sudo -n ip route del 169.254.169.254/32 2>/dev/null || true
 }
-# Each target is an address or an address:port; a bare address means port 18090.
+# Each target is an address, an IPv4 address:port or [IPv6 address]:port; a bare
+# address means port 18090.
 can_reach_egress() {
   local address="${2%:*}" port="${2##*:}"
   case "$2" in
+    \[*\]:*) address="${address#[}" address="${address%]}" ;;
     *.*:*) ;;
     *) address="$2" port=18090 ;;
   esac
@@ -727,24 +743,15 @@ can_reach_egress() {
     "import socket;socket.create_connection(('$address',$port),4)" >/dev/null 2>&1
 }
 # Sets the host targets every egress check covers: the gateway (DNS-free port and
-# SSH), the host's uplink address and the routed LAN-like addresses. The IPv6
-# targets, the bridge link-local address and fd00:77::2, count only when the
-# bridge gives yards IPv6. It runs in the main shell, so a missing address stops the lane.
+# SSH), the host's uplink address and the routed LAN-like addresses. It runs in the
+# main shell, so a missing address stops the lane. The IPv6 segment has its own targets.
 egress_targets() {
-  local uplink link_local
+  local uplink
   gateway="$(incus network get incusbr0 ipv4.address --project default)"
   gateway="${gateway%/*}"
   uplink="$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')"
   [ -n "$gateway" ] && [ -n "$uplink" ] || die 'bridge gateway or host uplink address is missing'
   EGRESS_TARGET_LIST=("$gateway" "$gateway:22" "$uplink" "${EGRESS_TARGETS[@]}")
-  case "$(incus network get incusbr0 ipv6.address --project default)" in
-    '' | none) ;;
-    *)
-      link_local="$(ip -6 -o address show dev incusbr0 scope link | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')"
-      [ -n "$link_local" ] || die 'bridge link-local address is missing'
-      EGRESS_TARGET_LIST+=("$link_local" "${EGRESS_TARGETS6[@]}")
-      ;;
-  esac
 }
 # Prints each egress target the yard reaches.
 reached_egress_targets() {
@@ -783,6 +790,40 @@ plain_up() {
     sleep 1
   done
   die 'plain container did not become network-ready'
+}
+# Gives the bridge IPv6 with NAT, or restores its original IPv6 settings.
+bridge_ipv6_enable() {
+  IPV6_RESTORE="$(incus network get incusbr0 ipv6.address --project default)|$(incus network get incusbr0 ipv6.nat --project default)"
+  incus network set incusbr0 ipv6.address=fd42:77:77::1/64 ipv6.nat=true --project default
+}
+bridge_ipv6_restore() {
+  local key value
+  [ -n "$IPV6_RESTORE" ] || return 0
+  for key in ipv6.address ipv6.nat; do
+    if [ "$key" = ipv6.address ]; then value="${IPV6_RESTORE%|*}"; else value="${IPV6_RESTORE#*|}"; fi
+    if [ -n "$value" ]; then
+      incus network set incusbr0 "$key=$value" --project default || return 1
+    else
+      incus network unset incusbr0 "$key" --project default || return 1
+    fi
+  done
+  IPV6_RESTORE=''
+}
+wait_yard_ipv6() {
+  for _ in $(seq 1 90); do
+    guest "$1" ip -6 -o address show dev eth0 scope global 2>/dev/null | grep -F ' fd42:77:77:' >/dev/null \
+      && guest "$1" ip -6 route show default 2>/dev/null | grep -F 'default via' >/dev/null && return 0
+    sleep 2
+  done
+  die "yard $1 got no global IPv6 address and route from router advertisements"
+}
+# The IPv6 targets: a routed unique-local address (forward) and the host's bridge
+# gateway and link-local addresses (input).
+ipv6_targets() {
+  local link_local
+  link_local="$(ip -6 -o address show dev incusbr0 scope link | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')"
+  [ -n "$link_local" ] || die 'bridge link-local address is missing'
+  IPV6_TARGET_LIST=(fd00:77::2 '[fd42:77:77::1]:18090' "$link_local")
 }
 plain_down() {
   [ -z "$PLAIN_INSTANCE" ] || incus delete --force "$PLAIN_INSTANCE" --project default >/dev/null 2>&1
@@ -1165,6 +1206,44 @@ assert_blocked "${YARDS[0]}" "$c_ip"
 [ -z "$(reached_egress_targets "${YARDS[0]}")" ] \
   || die 're-enabled isolation did not restore the host egress deny'
 ok 'isolation off/on preserves explicit links and restores their enforcement'
+
+info 'giving the bridge IPv6 while isolation is enabled'
+yard "${YARDS[2]}" stop --yes
+bridge_ipv6_enable
+status_json | jq -e '.converged == false and (.diagnostic | test("egress"))' >/dev/null \
+  || die 'status did not report host egress drift after the bridge gained IPv6'
+if yard "${YARDS[2]}" start --yes >"$STATE/ipv6-start.log" 2>&1; then
+  die 'a stopped yard started with stale host egress rules'
+fi
+grep -F 'egress' "$STATE/ipv6-start.log" >/dev/null \
+  || die "the stale egress start refusal did not name the egress rules: $(tail -n 5 "$STATE/ipv6-start.log")"
+network reconcile --yes
+status_json | jq -e '.converged == true' >/dev/null || die 'reconcile did not converge the IPv6 egress rules'
+yard "${YARDS[2]}" start --yes
+wait_guest "${YARDS[2]}"
+wait_yard_ipv6 "${YARDS[0]}"
+ipv6_targets
+for target in "${IPV6_TARGET_LIST[@]}"; do
+  ! can_reach_egress "${YARDS[0]}" "$target" || die "isolated yard reached IPv6 target $target"
+done
+can_reach_egress "${YARDS[0]}" '[fd42:77:77::1]:53' || die 'isolated yard lost IPv6 DNS to the gateway'
+network isolation off --yes
+for name in "${YARDS[@]}"; do wait_guest "$name"; done
+wait_yard_ipv6 "${YARDS[0]}"
+for target in "${IPV6_TARGET_LIST[@]}"; do
+  can_reach_egress "${YARDS[0]}" "$target" \
+    || die "positive control: yard could not reach IPv6 target $target without isolation"
+done
+network isolation on --yes
+bridge_ipv6_restore || die 'could not restore the bridge IPv6 settings'
+network reconcile --yes
+status_json | jq -e '.isolation == true and .converged == true' >/dev/null \
+  || die 'reconcile did not converge after the bridge IPv6 restore'
+for name in "${YARDS[@]}"; do wait_guest "$name"; start_tcp_server "$name"; done
+b_ip="$(address "${YARDS[1]}")"
+c_ip="$(address "${YARDS[2]}")"
+can_connect "${YARDS[0]}" "$b_ip" || die 'the IPv6 round trip lost saved A-B'
+ok 'isolated yards reach no IPv6 host, link-local or unique-local target and keep IPv6 DNS'
 
 info 'reconciling, stopping, and starting a normal yard while isolation is enabled'
 yard "${YARDS[0]}" init --yes
