@@ -62,6 +62,18 @@ func TestLateRetiredRevisionsVerifyButStayUnresolvedUntilResolved(t *testing.T) 
 		t.Fatalf("reconcile moved a late credential: %v %v %v", head.RevisionID, base, err)
 	}
 
+	rollback, err := runtime.Prepare(ctx, "", []string{"rollback", root.CredentialID, written.RevisionID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = fmt.Sprintf("target %s was written by retired actor host-late after its retirement; rolling back makes it trusted", written.RevisionID)
+	if !slices.Contains(rollback.Consequences, want) {
+		t.Fatalf("rollback to a held revision = %v", rollback.Consequences)
+	}
+	if rollback, err = runtime.Prepare(ctx, "", []string{"rollback", root.CredentialID, root.RevisionID}); err != nil ||
+		strings.Contains(strings.Join(rollback.Consequences, "\n"), "rolling back makes it trusted") {
+		t.Fatalf("rollback to a trusted revision = %v %v", rollback.Consequences, err)
+	}
 	if count, credentials, err := runtime.heldRevisions(ctx, retired.identity.ActorID); err != nil || count != 1 ||
 		!slices.Equal(credentials, []string{root.CredentialID}) {
 		t.Fatalf("held revisions named by a new trust = %d %v %v", count, credentials, err)
@@ -280,10 +292,22 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 
 	// A forged entry names an actor with another actor's key.
 	forged := entry(other, retired.identity.ActorID)
-	if _, err := runtime.retiredImports("alpha", export(forged)); err == nil || !strings.Contains(err.Error(), "keys do not match its ID") {
+	malformed := entry(retired, retired.identity.ActorID)
+	malformed.Revisions = map[string]string{old.RevisionID: "not-a-digest"}
+	if _, _, err := runtime.retiredImports("alpha", export(forged)); err == nil || !strings.Contains(err.Error(), "keys do not match its ID") {
 		t.Fatalf("forged retired actor = %v", err)
 	}
-	// A peer trusted here and a retired actor with other keys here both conflict; both are reported.
+	if _, _, err := runtime.retiredImports("alpha", export(malformed)); err == nil || !strings.Contains(err.Error(), "malformed revision list") {
+		t.Fatalf("malformed revision list = %v", err)
+	}
+	duplicate := entry(retired, retired.identity.ActorID)
+	if _, _, err := runtime.retiredImports("alpha", export(duplicate, duplicate)); err == nil || !strings.Contains(err.Error(), "more than once") {
+		t.Fatalf("duplicate retired actor = %v", err)
+	}
+	if _, _, err := runtime.retiredImports("alpha", append(export(duplicate), []byte(" []")...)); err == nil || !strings.Contains(err.Error(), "trailing data") {
+		t.Fatalf("retired actors with trailing data = %v", err)
+	}
+	// An actor trusted here keeps its live keys; one retired here with other keys conflicts.
 	live := derivedHost(t)
 	if _, err := runtime.storePeer("live", live.identity, "local", "", "", false); err != nil {
 		t.Fatal(err)
@@ -295,9 +319,12 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeCredentialFile(t, runtime.retiredPath(retired.identity.ActorID), string(payload), 0o600)
-	_, err = runtime.retiredImports("alpha", export(conflict, retiredActor{1, live.identity.ActorID, live.identity.AgeRecipient, live.identity.SigningPublic, nil}))
-	if err == nil || !strings.Contains(err.Error(), "retired here with other keys") || !strings.Contains(err.Error(), "but trusted here; untrust it here") {
+	liveEntry := retiredActor{1, live.identity.ActorID, live.identity.AgeRecipient, live.identity.SigningPublic, nil}
+	if _, _, err = runtime.retiredImports("alpha", export(conflict, liveEntry)); err == nil || !strings.Contains(err.Error(), "retired here with other keys") {
 		t.Fatalf("conflicting retired actor = %v", err)
+	}
+	if imports, kept, err := runtime.retiredImports("alpha", export(liveEntry)); err != nil || len(imports) != 0 || !slices.Equal(kept, []string{live.identity.ActorID}) {
+		t.Fatalf("retired actor trusted here = %v %v %v", imports, kept, err)
 	}
 	if err := os.Remove(runtime.retiredPath(retired.identity.ActorID)); err != nil {
 		t.Fatal(err)
@@ -306,7 +333,7 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 		t.Fatal("record of an unknown actor verified")
 	}
 
-	imports, err := runtime.retiredImports("alpha", export(entry(retired, retired.identity.ActorID)))
+	imports, _, err := runtime.retiredImports("alpha", export(entry(retired, retired.identity.ActorID)))
 	if err != nil || len(imports) != 1 {
 		t.Fatalf("retired imports = %v %v", imports, err)
 	}
@@ -316,7 +343,7 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 	if err := runtime.verifyRecord(ctx, runtime.shared, path); err != nil {
 		t.Fatalf("imported retired history does not verify: %v", err)
 	}
-	if again, err := runtime.retiredImports("alpha", export(entry(retired, retired.identity.ActorID))); err != nil || len(again) != 0 {
+	if again, _, err := runtime.retiredImports("alpha", export(entry(retired, retired.identity.ActorID))); err != nil || len(again) != 0 {
 		t.Fatalf("retired actor known here imported again: %v %v", again, err)
 	}
 }

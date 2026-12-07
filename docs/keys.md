@@ -168,7 +168,9 @@ a later release may add new names, but does not change these.
   key verifies its records and commits, a listed revision must match its digest, and the actor is
   never a recipient of new revisions. `untrust` and the peer side of it write the file from the
   local peer entry and ledger. `yard keys trust @peer` imports the peer's retired actors that are
-  unknown here and never exchanges them again on sync, so a host that enrolls later verifies their history; an entry whose actor ID does
-  not derive from its signing key, that names a peer trusted here, or that conflicts with a local
-  retired file is refused. A credential whose head reaches an unlisted
+  unknown here and never exchanges them again on sync, so a host that enrolls later verifies their
+  history. The first enrolled peer that exports an actor decides its listed revisions on the new host.
+  An actor still trusted here keeps its live keys, and the trust plan warns about it. An entry whose
+  actor ID does not derive from its signing key, with a malformed revision list, repeated, or
+  conflicting with the keys of a local retired file is refused. A credential whose head reaches an unlisted
   revision of a retired actor, without passing a revision this host signed, stays unresolved.

@@ -542,10 +542,24 @@ func (runtime *Runtime) prepareRollback(ctx context.Context, arguments []string)
 	if err != nil || expectedTarget.CredentialID != credentialID {
 		return Prepared{}, fmt.Errorf("unknown revision %q", revisionID)
 	}
-	return runtime.mutation("keys.rollback", true, []string{
+	consequences := []string{
 		fmt.Sprintf("roll back credential %q to revision %s", credentialID, revisionID),
 		"decrypt the historical value and publish it as a new immutable successor",
-	}, func(ctx context.Context) error {
+	}
+	if expectedScope == sharedLedger {
+		revisions, err := runtime.records(ctx, sharedLedger)
+		if err != nil {
+			return Prepared{}, err
+		}
+		held, err := runtime.loadHolds(revisions)
+		if err != nil {
+			return Prepared{}, err
+		}
+		if held.unlisted(expectedTarget) {
+			consequences = append(consequences, fmt.Sprintf("target %s was written by retired actor %s after its retirement; rolling back makes it trusted", revisionID, expectedTarget.ActorID))
+		}
+	}
+	return runtime.mutation("keys.rollback", true, consequences, func(ctx context.Context) error {
 		return runtime.withLock(ctx, func() error {
 			scope, head, base, err := runtime.heldHead(ctx, credentialID)
 			if err != nil {
@@ -1215,7 +1229,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 	if err != nil && !strings.Contains(err.Error(), retiredUnknownExchange) {
 		return Prepared{}, fmt.Errorf("peer %q: read retired actors: %w", name, err)
 	}
-	retiredImports, err := runtime.retiredImports(name, retiredPayload)
+	retiredImports, retiredKept, err := runtime.retiredImports(name, retiredPayload)
 	if err != nil {
 		return Prepared{}, err
 	}
@@ -1234,6 +1248,9 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 	var extra []string
 	if len(retiredImports) != 0 {
 		extra = append(extra, fmt.Sprintf("import %d retired actor(s) from @%s to verify their history", len(retiredImports), name))
+	}
+	for _, actor := range retiredKept {
+		extra = append(extra, fmt.Sprintf("warning: actor %s is retired on @%s but trusted here; keep its live trust", actor, name))
 	}
 	if count, credentials, err := runtime.heldRevisions(ctx, identity.ActorID); err != nil {
 		return Prepared{}, err
@@ -1270,7 +1287,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			if _, err := runtime.importPQBundle(ctx, pqBundle); err != nil {
 				return err
 			}
-			if current, err := runtime.retiredImports(name, retiredPayload); err != nil {
+			if current, _, err := runtime.retiredImports(name, retiredPayload); err != nil {
 				return err
 			} else if err := runtime.writeRetiredImports(current); err != nil {
 				return err

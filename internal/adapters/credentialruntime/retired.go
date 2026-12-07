@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -130,14 +131,23 @@ func (h *holds) actor(starts ...string) string {
 			continue
 		}
 		seen[revision.RevisionID] = true
-		if list, retired := h.listed[revision.ActorID]; retired {
-			if _, ok := list[revision.RevisionID]; !ok {
-				return revision.ActorID
-			}
+		if h.unlisted(revision) {
+			return revision.ActorID
 		}
 		pending = append(pending, revision.Parents...)
 	}
 	return ""
+}
+
+// unlisted reports whether a retired actor wrote revision outside its
+// retired history here.
+func (h *holds) unlisted(revision domain.CredentialMetadata) bool {
+	if h == nil {
+		return false
+	}
+	list, retired := h.listed[revision.ActorID]
+	_, listed := list[revision.RevisionID]
+	return retired && !listed
 }
 
 // base returns the nearest ancestor of head that is not held, if any.
@@ -244,51 +254,70 @@ func (runtime *Runtime) retiredExport() ([]byte, error) {
 }
 
 // retiredImports selects the retired actors an enrolled peer exports that
-// are unknown here, skipping this host. An actor whose ID does not derive from its signing key,
-// that is live here, or that is retired here with other keys is refused.
-func (runtime *Runtime) retiredImports(name string, payload []byte) ([]retiredActor, error) {
+// are unknown here, skipping this host. An actor still trusted here keeps its
+// live keys and is named in kept. An entry whose actor ID does not derive from
+// its signing key, with a malformed revision list, repeated, or retired here
+// with other keys is refused.
+func (runtime *Runtime) retiredImports(name string, payload []byte) (imports []retiredActor, kept []string, err error) {
 	var list []retiredActor
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
 	if len(bytes.TrimSpace(payload)) != 0 {
+		decoder := json.NewDecoder(bytes.NewReader(payload))
+		decoder.DisallowUnknownFields()
 		if err := decoder.Decode(&list); err != nil {
-			return nil, fmt.Errorf("peer %q sent invalid retired actors: %w", name, err)
+			return nil, nil, fmt.Errorf("peer %q sent invalid retired actors: %w", name, err)
+		}
+		if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+			return nil, nil, fmt.Errorf("peer %q sent retired actors with trailing data", name)
 		}
 	}
-	var imports []retiredActor
+	identity, err := runtime.Identity()
+	if err != nil {
+		return nil, nil, err
+	}
 	var refusals []error
+	seen := map[string]bool{}
 	for _, entry := range list {
+		if seen[entry.ActorID] {
+			refusals = append(refusals, fmt.Errorf("peer %q exports retired actor %q more than once", name, entry.ActorID))
+			continue
+		}
+		seen[entry.ActorID] = true
 		digest := sha256.Sum256([]byte(entry.SigningPublic + "\n"))
-		valid := entry.SchemaVersion == 1 && entry.ActorID == "host-"+hex.EncodeToString(digest[:8]) &&
+		if entry.SchemaVersion != 1 || entry.ActorID != "host-"+hex.EncodeToString(digest[:8]) ||
 			validateIdentity(Identity{SchemaVersion: credentialSchema, ActorID: entry.ActorID, IdentityScope: "host",
-				AgeRecipient: entry.AgeRecipient, SigningPublic: entry.SigningPublic}) == nil
+				AgeRecipient: entry.AgeRecipient, SigningPublic: entry.SigningPublic}) != nil {
+			refusals = append(refusals, fmt.Errorf("peer %q exports retired actor %q whose keys do not match its ID", name, entry.ActorID))
+			continue
+		}
+		valid := true
 		for revision, digest := range entry.Revisions {
 			valid = valid && domain.SafeID(revision) && len(digest) == 64 && strings.Trim(digest, "0123456789abcdef") == ""
 		}
 		if !valid {
-			refusals = append(refusals, fmt.Errorf("peer %q exports retired actor %q whose keys do not match its ID", name, entry.ActorID))
+			refusals = append(refusals, fmt.Errorf("peer %q exports retired actor %q with a malformed revision list", name, entry.ActorID))
 			continue
 		}
-		if identity, err := runtime.Identity(); err != nil {
-			return nil, err
-		} else if entry.ActorID == identity.ActorID {
+		if entry.ActorID == identity.ActorID {
 			continue // the peer retired this host; the new trust enrolls it again there
 		}
 		if _, live, err := runtime.resolveActor(entry.ActorID, false); err != nil {
-			return nil, err
+			return nil, nil, err
 		} else if live {
-			refusals = append(refusals, fmt.Errorf("actor %s is retired on peer %q but trusted here; untrust it here before trusting @%s", entry.ActorID, name, name))
+			kept = append(kept, entry.ActorID)
 			continue
 		}
 		if keys, found, err := runtime.retiredKeys(entry.ActorID); err != nil {
-			return nil, err
+			return nil, nil, err
 		} else if found && (keys.SigningPublic != entry.SigningPublic || keys.AgeRecipient != entry.AgeRecipient) {
 			refusals = append(refusals, fmt.Errorf("actor %s is retired here with other keys than on peer %q; check both hosts before trusting @%s", entry.ActorID, name, name))
 		} else if !found {
 			imports = append(imports, entry)
 		}
 	}
-	return imports, domain.CollectRefusals(refusals...)
+	if err := domain.CollectRefusals(refusals...); err != nil {
+		return nil, nil, err
+	}
+	return imports, kept, nil
 }
 
 // writeRetiredImports stores retired actors selected by retiredImports.
