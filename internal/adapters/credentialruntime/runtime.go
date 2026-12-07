@@ -497,6 +497,18 @@ func (runtime *Runtime) runWithEnvironment(
 	environment []string,
 	extraEnvironment map[string]string,
 ) ([]byte, error) {
+	return runtime.runLimited(ctx, program, arguments, stdin, environment, extraEnvironment, maximumOutput)
+}
+
+func (runtime *Runtime) runLimited(
+	ctx context.Context,
+	program string,
+	arguments []string,
+	stdin io.Reader,
+	environment []string,
+	extraEnvironment map[string]string,
+	limit int,
+) ([]byte, error) {
 	command := exec.CommandContext(ctx, program, arguments...)
 	command.Dir = runtime.config.RepositoryRoot
 	command.Env = append([]string(nil), environment...)
@@ -504,7 +516,7 @@ func (runtime *Runtime) runWithEnvironment(
 		command.Env = append(command.Env, key+"="+value)
 	}
 	command.Stdin = stdin
-	stdout := &limitedBuffer{limit: maximumOutput}
+	stdout := &limitedBuffer{limit: limit}
 	stderr := &limitedBuffer{limit: maximumOutput}
 	command.Stdout = stdout
 	command.Stderr = stderr

@@ -497,6 +497,8 @@ if yard_host alpha keys trust @gamma --yes >"$TMP/three-trust.out" 2>&1; then
 fi
 grep -Fq 'the local bare ledger has a commit without an allowed SSH signature; trust every host' "$TMP/three-trust.out" \
   || fail 'passive verification refusal was unclear'
+grep -Fq 'enrollment kept; run trust @beta on gamma, then sync again' "$TMP/three-trust.out" \
+  || fail 'trust failure did not name the missing trust'
 yard_host gamma keys trust @beta --yes >/dev/null
 yard_host gamma keys trust @alpha --yes >/dev/null
 printf 'three-host-dummy' | yard_host alpha keys add three-host --zone canonical --consumer none --yes >/dev/null
@@ -511,7 +513,7 @@ actor_beta="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/beta/identity.json")"
 mv "$SUBYARD_KEYS_ROOT/gamma/shared.git" "$SUBYARD_KEYS_ROOT/gamma/shared.git.offline"
 yard_host alpha keys untrust @beta --yes >"$TMP/three-untrust.out" 2>&1 || fail 'untrust failed while a peer was unreachable'
 mv "$SUBYARD_KEYS_ROOT/gamma/shared.git.offline" "$SUBYARD_KEYS_ROOT/gamma/shared.git"
-grep -Fq "peer \"gamma\" did not untrust actor $actor_beta" "$TMP/three-untrust.out" \
+grep -Fq "peer \"gamma\" is unreachable or refused" "$TMP/three-untrust.out" \
   || fail 'untrust did not report the unreachable peer'
 [ ! -e "$SUBYARD_KEYS_ROOT/beta/peers/alpha.json" ] || fail 'the untrusted host kept trusting the initiator'
 jq -e '.revisions | length > 0' "$SUBYARD_KEYS_ROOT/beta/retired/$actor_alpha.json" >/dev/null \
@@ -534,8 +536,8 @@ yard_host alpha keys sync @gamma --now --yes >/dev/null || fail 'history of the 
 while IFS= read -r revision; do
   revision="$(basename "$revision" .json)"
   [ -e "$SUBYARD_KEYS_ROOT/alpha/shared/records/$three_id/$revision.json" ] || fail "retired revision $revision did not reach alpha"
-  jq -e --arg revision "$revision" '.revisions[$revision]' "$SUBYARD_KEYS_ROOT/alpha/retired/$actor_beta.json" >/dev/null \
-    || fail "retired revision $revision is not listed on alpha"
+  jq -e --arg revision "$revision" '.revisions[$revision]' "$SUBYARD_KEYS_ROOT/alpha/retired/late/$actor_beta.json" >/dev/null \
+    || fail "retired revision $revision that alpha had not merged is not late on alpha"
 done < <(find "$SUBYARD_KEYS_ROOT/gamma/shared/records/$three_id" -name "$actor_beta-*.json")
 for host in alpha gamma; do
   heads="$(jq -s '[.[] as $r | select((([.[].parents] | flatten | index($r.revisionId)) == null)) | $r]' \
@@ -545,6 +547,15 @@ for host in alpha gamma; do
   listed="$(yard_host "$host" keys list)" || fail "$host cannot read the ledger after untrust"
   grep -Fq three-host <<<"$listed" || fail "$host lost the credential after untrust"
 done
+# A revision alpha first learns from another host's list after retiring beta stays unresolved there.
+yard_host alpha keys status >/dev/null 2>"$TMP/three-late.out"
+grep -Fq "$three_id carries revisions retired actor $actor_beta wrote after its retirement here" "$TMP/three-late.out" \
+  || fail 'a late revision of the retired actor was not reported as unresolved'
+late_head="$(jq -rs '[.[] as $r | select((([.[].parents] | flatten | index($r.revisionId)) == null)) | $r][0].revisionId' \
+  "$SUBYARD_KEYS_ROOT/alpha/shared/records/$three_id"/*.json)"
+yard_host alpha keys resolve "$three_id" --choose "$late_head" --yes >/dev/null || fail 'late revision could not be resolved'
+yard_host alpha keys status >/dev/null 2>"$TMP/three-late.out"
+if grep -Fq 'after its retirement here' "$TMP/three-late.out"; then fail 'resolve left the late revision unresolved'; fi
 
 # No failed/interrupted operation may leave plaintext in command output or the private temp root.
 assert_credential_outputs_private "$secret" "$blocked_prod" remote-wire-dummy

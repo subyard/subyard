@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -681,11 +682,15 @@ func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) 
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
 	}
-	expectedScope, _, expectedHeads, err := runtime.credentialHeads(ctx, credentialID)
+	expectedScope, expectedRevisions, expectedHeads, err := runtime.credentialHeads(ctx, credentialID)
 	if err != nil {
 		return Prepared{}, err
 	}
-	if len(expectedHeads) <= 1 {
+	late, err := runtime.lateCredentials(expectedRevisions)
+	if err != nil {
+		return Prepared{}, err
+	}
+	if len(expectedHeads) <= 1 && (expectedScope != sharedLedger || late[credentialID] == "") {
 		return Prepared{}, fmt.Errorf("credential %q has no unresolved multi-head", credentialID)
 	}
 	recipients := credential.RecipientIntersection(expectedHeads)
@@ -1239,7 +1244,16 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 				return err
 			}
 			if err := runtime.syncPreparedPeer(ctx, peer); err != nil {
-				return err
+				var others []string
+				for _, other := range expectedPeers {
+					if other.ActorID != identity.ActorID {
+						others = append(others, "trust @"+other.Name)
+					}
+				}
+				if len(others) == 0 {
+					return fmt.Errorf("%w; enrollment kept", err)
+				}
+				return fmt.Errorf("%w; enrollment kept; run %s on %s, then sync again", err, strings.Join(others, ", "), name)
 			}
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] trusted credential peer %q\n", name)
 			return nil
@@ -1301,7 +1315,10 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 				return err
 			}
 			if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "untrust-import", identity.ActorID}, nil); err != nil {
-				fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q was unreachable; reciprocal trust remains\n", name)
+				fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q did not remove its reciprocal trust: %s\n", name, oneLine(err))
+			}
+			if err := atomicWrite(runtime.pendingRekeyPath(peer.ActorID), nil, 0o600); err != nil {
+				return err
 			}
 			if err := runtime.removePeer(peer.Name); err != nil {
 				return err
@@ -1327,7 +1344,12 @@ func (runtime *Runtime) propagateUntrust(ctx context.Context, retired domain.Cre
 			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q has no route from this host; untrust @%s there\n", peer.Name, retired.Name)
 			continue
 		}
-		if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "untrust-import", retired.ActorID}, nil); err != nil {
+		if current, _, err := runtime.peerHasRetired(ctx, peer); err != nil {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q is unreachable or refused: %s; untrust @%s there\n", peer.Name, oneLine(err), retired.Name)
+			continue
+		} else if !current {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q runs an older release; untrust @%s there after it is upgraded\n", peer.Name, retired.Name)
+		} else if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "untrust-import", retired.ActorID}, nil); err != nil {
 			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q did not untrust actor %s: %s\n", peer.Name, retired.ActorID, oneLine(err))
 			continue
 		}
@@ -1337,13 +1359,53 @@ func (runtime *Runtime) propagateUntrust(ctx context.Context, retired domain.Cre
 		}
 		synced = append(synced, peer)
 	}
-	published, err := runtime.rekeyShared(ctx, retired.ActorID, false)
+	published, err := runtime.resumeRekey(ctx, retired.ActorID)
 	if err != nil || published == 0 {
 		return err
 	}
 	for _, peer := range synced {
 		if err := runtime.syncPreparedPeer(ctx, peer); err != nil {
 			fmt.Fprintf(runtime.config.Stderr, "  [warn] %s\n", oneLine(err))
+		}
+	}
+	return nil
+}
+
+func (runtime *Runtime) pendingRekeyPath(actor string) string {
+	return filepath.Join(runtime.config.Root, "retired", "rekey", actor)
+}
+
+// resumeRekey re-encrypts heads without a retired actor and clears the
+// marker untrust left, so an interrupted untrust finishes on the next sync.
+func (runtime *Runtime) resumeRekey(ctx context.Context, actor string) (int, error) {
+	published := 0
+	_, live, err := runtime.resolveActor(actor, false)
+	if err == nil && !live {
+		published, err = runtime.rekeyShared(ctx, actor, false)
+	}
+	if err != nil {
+		return published, fmt.Errorf("re-encrypt without retired actor %s (the next sync retries): %w", actor, err)
+	}
+	if err := os.Remove(runtime.pendingRekeyPath(actor)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return published, err
+	}
+	return published, nil
+}
+
+// resumeRekeys finishes every interrupted untrust re-encryption.
+func (runtime *Runtime) resumeRekeys(ctx context.Context) error {
+	entries, err := os.ReadDir(filepath.Dir(runtime.pendingRekeyPath("x")))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if domain.SafeID(entry.Name()) && !entry.IsDir() {
+			if _, err := runtime.resumeRekey(ctx, entry.Name()); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1368,18 +1430,18 @@ func (runtime *Runtime) prepareRepairRetired(ctx context.Context, arguments []st
 	if err != nil {
 		return Prepared{}, err
 	}
-	stored, found, err := runtime.storedRetired(actor)
+	stored, found, err := runtime.retiredKeys(actor)
 	if err != nil {
 		return Prepared{}, err
 	}
-	changed := !found || metadataDigest(stored) != metadataDigest(repair.Retired)
+	changed := !found || len(stored.revisions)-len(stored.late) != len(repair.Retired.Revisions)
 	fingerprint, err := signingFingerprint(repair.Retired.SigningPublic)
 	if err != nil {
 		return Prepared{}, err
 	}
 	return runtime.mutation("keys.repair-retired", changed, []string{
 		fmt.Sprintf("keep retired actor %s to verify history only", actor),
-		fmt.Sprintf("signing=%s from %d signed revisions; age=%s from %s", fingerprint, repair.Signed, repair.Retired.AgeRecipient, repair.RecipientSource),
+		fmt.Sprintf("signing=%s age=%s from its own statement", fingerprint, repair.Retired.AgeRecipient),
 		fmt.Sprintf("list %d revisions it signed; it never becomes a recipient of new revisions", len(repair.Retired.Revisions)),
 	}, func(ctx context.Context) error {
 		if !changed {
@@ -1393,7 +1455,7 @@ func (runtime *Runtime) prepareRepairRetired(ctx context.Context, arguments []st
 			if metadataDigest(current) != metadataDigest(repair) {
 				return fmt.Errorf("%w: credential ledger changed while awaiting confirmation", domain.ErrPlanStale)
 			}
-			if err := runtime.writeRetired(repair.Retired); err != nil {
+			if err := runtime.writeRetired(repair.Retired, nil); err != nil {
 				return err
 			}
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] repaired retired actor %s\n", actor)
@@ -1911,8 +1973,15 @@ func (runtime *Runtime) rekeyShared(ctx context.Context, actor string, trust boo
 	if err != nil {
 		return 0, err
 	}
+	late, err := runtime.lateCredentials(revisions)
+	if err != nil {
+		return 0, err
+	}
 	published := 0
 	for _, credentialID := range credentialIDs(revisions) {
+		if late[credentialID] != "" {
+			continue
+		}
 		for _, head := range credential.Heads(revisions, credentialID) {
 			recipients, err := credential.RekeyRecipients(head.RecipientActors, actor, trust)
 			if err != nil || slices.Equal(recipients, compactSorted(append([]string(nil), head.RecipientActors...))) {
@@ -1978,10 +2047,14 @@ func (runtime *Runtime) status(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	late, err := runtime.lateCredentials(all[sharedLedger])
+	if err != nil {
+		return err
+	}
 	conflicts := 0
-	for _, revisions := range all {
+	for scope, revisions := range all {
 		for _, credentialID := range credentialIDs(revisions) {
-			if len(credential.Heads(revisions, credentialID)) > 1 {
+			if len(credential.Heads(revisions, credentialID)) > 1 || scope == sharedLedger && late[credentialID] != "" {
 				conflicts++
 			}
 		}
@@ -2043,6 +2116,9 @@ func (runtime *Runtime) status(ctx context.Context) error {
 	}
 	if conflicts != 0 {
 		fmt.Fprintf(runtime.config.Stderr, "  [warn] %d credential(s) need explicit resolve before materialization\n", conflicts)
+	}
+	for _, credentialID := range slices.Sorted(maps.Keys(late)) {
+		fmt.Fprintf(runtime.config.Stderr, "  [warn] %s\n", lateCredentialError(credentialID, late[credentialID]))
 	}
 	pqConflicts, conflictErr := runtime.pqConflicts()
 	problems, identityErr := runtime.InspectPQIdentity(ctx)
@@ -2134,10 +2210,18 @@ func (runtime *Runtime) materializeAll(ctx context.Context, zone string, automat
 	if err != nil {
 		return err
 	}
+	late, err := runtime.lateCredentials(all[sharedLedger])
+	if err != nil {
+		return err
+	}
 	var failures []error
 	for _, scope := range []ledgerScope{sharedLedger, localLedger} {
 		for _, credentialID := range credentialIDs(all[scope]) {
 			heads := credential.Heads(all[scope], credentialID)
+			if actor := late[credentialID]; scope == sharedLedger && actor != "" {
+				failures = append(failures, lateCredentialError(credentialID, actor))
+				continue
+			}
 			if len(heads) != 1 {
 				failures = append(failures, fmt.Errorf("%s has %d heads", credentialID, len(heads)))
 				continue
@@ -2161,6 +2245,15 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 	heads := credential.Heads(revisions, credentialID)
 	if len(heads) != 1 {
 		return fmt.Errorf("%s has %d heads; resolve before materializing", credentialID, len(heads))
+	}
+	if scope == sharedLedger {
+		late, err := runtime.lateCredentials(revisions)
+		if err != nil {
+			return err
+		}
+		if actor := late[credentialID]; actor != "" {
+			return lateCredentialError(credentialID, actor)
+		}
 	}
 	head := heads[0]
 	destination, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)

@@ -32,7 +32,9 @@ const (
 type actorKeys struct {
 	AgeRecipient, SigningPublic string
 	live                        bool
-	revisions                   map[string]string // Retired only: revision ID → record SHA-256.
+	// Retired only: revision ID → record SHA-256, and the subset a peer listed
+	// after this host had retired the actor.
+	revisions, late map[string]string
 }
 
 // retiredActor lists the exact revisions a retired actor signed before
@@ -41,8 +43,8 @@ type actorKeys struct {
 const retiredFileLimit = 16 << 20
 
 type retiredCacheEntry struct {
-	info fs.FileInfo
-	keys actorKeys
+	info, lateInfo fs.FileInfo
+	keys           actorKeys
 }
 
 type retiredActor struct {
@@ -73,8 +75,7 @@ func (runtime *Runtime) preserveRetiredActor(ctx context.Context, peer domain.Cr
 	if err != nil {
 		return err
 	}
-	retired := retiredActor{SchemaVersion: 1, ActorID: peer.ActorID,
-		AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic, Revisions: make(map[string]string)}
+	listed := make(map[string]string)
 	for _, revision := range revisions {
 		if revision.ActorID != peer.ActorID {
 			continue
@@ -83,9 +84,17 @@ func (runtime *Runtime) preserveRetiredActor(ctx context.Context, peer domain.Cr
 		if err != nil {
 			return err
 		}
-		retired.Revisions[revision.RevisionID] = digest
+		listed[revision.RevisionID] = digest
 	}
-	return runtime.mergeRetired(retired)
+	stored, found, err := runtime.retiredKeys(peer.ActorID)
+	if err != nil {
+		return err
+	}
+	if found && stored.AgeRecipient == peer.AgeRecipient && stored.SigningPublic == peer.SigningPublic {
+		listed = mergedRevisions(stored.revisions, listed)
+	}
+	return runtime.writeRetired(retiredActor{SchemaVersion: 1, ActorID: peer.ActorID,
+		AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic, Revisions: listed}, nil)
 }
 
 func (runtime *Runtime) retiredPath(actor string) string {
@@ -123,10 +132,15 @@ func (runtime *Runtime) retiredKeys(actor string) (actorKeys, bool, error) {
 	if err != nil {
 		return actorKeys{}, false, fmt.Errorf("read retired actor %q: %w", actor, err)
 	}
+	latePath := runtime.retiredLatePath(actor)
+	lateInfo, err := os.Lstat(latePath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return actorKeys{}, false, fmt.Errorf("read retired actor %q: %w", actor, err)
+	}
 	runtime.retiredMutex.Lock()
 	defer runtime.retiredMutex.Unlock()
-	if cached, found := runtime.retiredCache[actor]; found && os.SameFile(cached.info, info) &&
-		cached.info.ModTime().Equal(info.ModTime()) && cached.info.Size() == info.Size() {
+	if cached, found := runtime.retiredCache[actor]; found && sameFileVersion(cached.info, info) &&
+		sameFileVersion(cached.lateInfo, lateInfo) {
 		return cached.keys, true, nil
 	}
 	var retired retiredActor
@@ -136,12 +150,32 @@ func (runtime *Runtime) retiredKeys(actor string) (actorKeys, bool, error) {
 	if err := validateRetiredActor(actor, retired); err != nil {
 		return actorKeys{}, false, err
 	}
-	keys := actorKeys{retired.AgeRecipient, retired.SigningPublic, false, retired.Revisions}
+	late := retiredLate{}
+	if lateInfo != nil {
+		if err := readProtectedJSONLimit(latePath, &late, retiredFileLimit); err != nil {
+			return actorKeys{}, false, fmt.Errorf("read late revisions of retired actor %q: %w", actor, err)
+		}
+		if err := validateRetiredRevisions(actor, late.Revisions); err != nil {
+			return actorKeys{}, false, err
+		}
+	}
+	keys := actorKeys{AgeRecipient: retired.AgeRecipient, SigningPublic: retired.SigningPublic,
+		revisions: mergedRevisions(retired.Revisions, late.Revisions), late: late.Revisions}
+	if keys.late == nil {
+		keys.late = map[string]string{}
+	}
 	if runtime.retiredCache == nil {
 		runtime.retiredCache = map[string]retiredCacheEntry{}
 	}
-	runtime.retiredCache[actor] = retiredCacheEntry{info: info, keys: keys}
+	runtime.retiredCache[actor] = retiredCacheEntry{info: info, lateInfo: lateInfo, keys: keys}
 	return keys, true, nil
+}
+
+func sameFileVersion(left, right fs.FileInfo) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return os.SameFile(left, right) && left.ModTime().Equal(right.ModTime()) && left.Size() == right.Size()
 }
 
 func (runtime *Runtime) pqStatementPath(actor string) string {
@@ -210,7 +244,12 @@ func (runtime *Runtime) recipientSets(actors []string, history bool) ([]string, 
 // key; a key not in allowed_signers gets a one-line temporary file.
 func (runtime *Runtime) verifySignature(ctx context.Context, actor string, keys actorKeys, namespace, signature string, content io.Reader) error {
 	allowed := runtime.allowedSigners
-	if !keys.live {
+	if !keys.live && keys.revisions != nil {
+		var err error
+		if allowed, err = runtime.retiredSignersFile(); err != nil {
+			return err
+		}
+	} else if !keys.live {
 		fields := strings.Fields(keys.SigningPublic)
 		if len(fields) < 2 {
 			return fmt.Errorf("actor %q has no signing key", actor)
@@ -282,17 +321,7 @@ func (runtime *Runtime) verifyPQEntry(ctx context.Context, statement credential.
 	if statement.AgeRecipient != keys.AgeRecipient || statement.SigningPublic != keys.SigningPublic {
 		return errors.New("statement does not match the actor's enrolled identity")
 	}
-	temporary, err := os.MkdirTemp("", ".subyard-pq-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(temporary)
-	path := filepath.Join(temporary, "statement.sig")
-	if err := atomicWrite(path, signature, 0o600); err != nil {
-		return err
-	}
-	if err := runtime.verifySignature(ctx, statement.ActorID, keys, credential.PQStatementNamespace,
-		path, bytes.NewReader(payload)); err != nil {
+	if err := runtime.verifyPayload(ctx, statement.ActorID, keys, credential.PQStatementNamespace, payload, signature); err != nil {
 		return errors.New("statement signature does not verify")
 	}
 	return nil
