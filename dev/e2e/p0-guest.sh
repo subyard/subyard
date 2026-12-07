@@ -37,9 +37,18 @@ OWNER_TEST_VMS_SINK_SERVICE="/etc/systemd/system/$OWNER_TEST_VMS_SINK_SERVICE_NA
 OWNER_TEST_VMS_SINK_TIMER_NAME="subyard-p0-$TOKEN-test-vms-host-sink.timer"
 OWNER_TEST_VMS_SINK_TIMER="/etc/systemd/system/$OWNER_TEST_VMS_SINK_TIMER_NAME"
 OWNER_TEST_VMS_SINK_TIMER_TEMPLATE="$ROOT/config/systemd/subyard-test-vms-host-sink.timer.in"
-P0_CURRENT_BASE_VERSION=0.32.0-p0.current-base
-P0_OWNER_VERSION=0.32.0-p0.owner
-P0_BROKER_UPDATE_VERSION=0.32.1-p0.broker-update
+p0_release_versions() {
+  # The declaration is sorted by SemVer. Use the next patch so every
+  # synthetic prerelease is newer than the last declared boundary.
+  read -r P0_CURRENT_BASE_VERSION P0_OWNER_VERSION P0_BROKER_UPDATE_VERSION < <(
+    jq -er '(.boundaries[-1].throughVersion // "1.0.0") |
+      capture("^(?<prefix>[0-9]+\\.[0-9]+\\.)(?<patch>[0-9]+)") |
+      (.patch | tonumber) as $patch |
+      ["\(.prefix)\($patch + 1)-p0.current-base", "\(.prefix)\($patch + 1)-p0.owner",
+       "\(.prefix)\($patch + 2)-p0.broker-update"] | @tsv' "$ROOT/config/release-rollback.json"
+  )
+}
+p0_release_versions
 PEER_SSH_DIR="$PEER_ROOT/ssh"
 PEER_YARD_ENTRY="$HOME/.local/bin/yard"
 PEER_YARD_BACKUP="$PEER_ROOT/user-yard-entry.backup"

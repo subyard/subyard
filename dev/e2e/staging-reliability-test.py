@@ -1371,6 +1371,22 @@ with tempfile.TemporaryDirectory(prefix='subyard-updater-git-', dir='/tmp') as d
         assert config.read_bytes()==original and not (home/'.config/subyard/github-git.conf').exists()
 print('actual updater Git configuration operation rejects missing Git and preserves native user config')
 
+release_versions = re.search(r'^p0_release_versions\(\) \{\n.*?^\}', shared_fixture, re.MULTILINE | re.DOTALL)[0]
+base_version, owner_version, broker_version = subprocess.check_output(
+    ['bash', '-euc', release_versions + '\np0_release_versions\n'
+     'printf "%s\\n" "$P0_CURRENT_BASE_VERSION" "$P0_OWNER_VERSION" "$P0_BROKER_UPDATE_VERSION"'],
+    cwd=REPO, env={**os.environ, 'ROOT': str(REPO)}, text=True, timeout=5).splitlines()
+
+def version_core(version):
+    return tuple(map(int, re.split(r'[-+]', version, maxsplit=1)[0].split('.')))
+
+boundaries = json.loads((REPO/'config/release-rollback.json').read_text())['boundaries']
+assert all(version_core(boundary['throughVersion']) < version_core(base_version) for boundary in boundaries)
+assert version_core(base_version) == version_core(owner_version) < version_core(broker_version)
+assert base_version < owner_version
+bootstrap_version = f'yard {owner_version}'
+print('synthetic P0 releases stay in order above every declared rollback boundary')
+
 # Exercise consumed-input cleanup on real private files, including all-or-nothing
 # refusal before deletion. Installed history and controller/source bytes survive.
 consumed = fixture.split("<<'PYCONSUMED'",1)[1].split('\n',1)[1].split('\nPYCONSUMED',1)[0]
@@ -1403,7 +1419,7 @@ for fault in ['', 'symlink', 'hardlink', 'mount', 'foreign-owner', 'candidate-di
             prefix="from unittest import mock\n_original_read=pathlib.Path.read_text\ndef read(path,*a,**kw):\n    if str(path)=='/proc/self/mountinfo': return '1 0 0:1 / '+"+repr(str(mounted))+"+' rw - ext4 none rw\\n'\n    return _original_read(path,*a,**kw)\nmock.patch.object(pathlib.Path,'read_text',read).start()\n"
         if fault=='foreign-owner': prefix='from unittest import mock\nmock.patch.object(os,\'geteuid\',return_value=os.geteuid()+1).start()\n'
         program=consumed.replace('root,owner=map(pathlib.Path,sys.argv[1:3])',prefix+'root,owner=map(pathlib.Path,sys.argv[1:3])')
-        result=subprocess.run([sys.executable,'-c',program,str(root),str(owner),digest,'yard 0.32.0-p0.owner'],capture_output=True,text=True,timeout=5)
+        result=subprocess.run([sys.executable,'-c',program,str(root),str(owner),digest,bootstrap_version],capture_output=True,text=True,timeout=5)
         assert (result.returncode==0)==(fault==''),(fault,result)
         for target in [runtime,release,baseline,parent/'worktree.tar.gz']:
             assert target.exists()==bool(fault),(fault,target,result)
@@ -1413,7 +1429,7 @@ for fault in ['', 'symlink', 'hardlink', 'mount', 'foreign-owner', 'candidate-di
         if not fault:
             receipt=json.loads(result.stdout.split('STAGING_CONSUMED_INPUTS=',1)[1])
             assert receipt['total_allocated_bytes']==sum(receipt['allocated_bytes'].values())>0,receipt
-            assert receipt['bootstrap_engine']=={'path':'.build/yard','sha256':digest,'version':'yard 0.32.0-p0.owner'},receipt
+            assert receipt['bootstrap_engine']=={'path':'.build/yard','sha256':digest,'version':bootstrap_version},receipt
 
 reclaim = re.search(r'^reclaim_supported_upgrade_inputs\(\) \{\n.*?^\}',fixture,re.MULTILINE|re.DOTALL)[0]
 fingerprint='a'*64
@@ -1423,7 +1439,7 @@ ROOT=/tmp/subyard-worktree.fixture/src; OWNER_ROOT=/tmp/owner
 SUPPORTED_UPGRADE=1; SUPPORTED_UPGRADE_BOUND={0 if fault=='unbound' else 1}
 OWNER_BASE_IMAGE_CREATED=1; OWNER_BASE_IMAGE_FINGERPRINT={fingerprint}
 OWNER_BASELINE_IMAGES={'a'*64 if fault=='baseline-image' else ''}
-BOOTSTRAP_ENGINE_SHA256={'a'*64}; BOOTSTRAP_ENGINE_VERSION='yard 0.32.0-p0.owner'
+BOOTSTRAP_ENGINE_SHA256={'a'*64}; BOOTSTRAP_ENGINE_VERSION='{bootstrap_version}'
 p0_capacity_assert_root_marker() {{ return {1 if fault=='marker' else 0}; }}
 verify_broker_installation() {{ return {1 if fault=='identity' else 0}; }}
 incus() {{ printf '%s\\n' '[{{"aliases":[{{"name":"subyard-e2e-debian-13-container"}}],"fingerprint":"{'b'*64 if fault=='alias' else fingerprint}"}}]'; }}
