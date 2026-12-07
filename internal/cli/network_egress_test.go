@@ -118,3 +118,24 @@ func TestNetworkIsolationAppliesHostEgressThroughRootHelper(t *testing.T) {
 		})
 	}
 }
+
+func TestOnlyReconcileAppliesChangedHostNetworks(t *testing.T) {
+	stale := fmt.Errorf("%w: gateway changed", yardnetwork.ErrEgressNotConverged)
+	for _, test := range []struct {
+		command string
+		toggled bool
+		drift   error
+		want    bool
+	}{
+		{"link", false, nil, false},
+		{"link", false, yardnetwork.ErrEgressHostNetworksChanged, false},
+		{"unlink", false, yardnetwork.ErrEgressHostNetworksChanged, false},
+		{"reconcile", false, yardnetwork.ErrEgressHostNetworksChanged, true},
+		{"link", false, stale, true},
+		{"isolation", true, nil, true},
+	} {
+		if got := egressApplyNeeded(test.command, test.toggled, test.drift); got != test.want {
+			t.Errorf("egressApplyNeeded(%s, %t, %v) = %t", test.command, test.toggled, test.drift, got)
+		}
+	}
+}

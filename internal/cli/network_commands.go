@@ -266,7 +266,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
 	egressWork := func(ctx context.Context, p yardnetwork.Plan) bool {
-		return service.Egress != nil && (p.Before.Policy.Isolation != p.Policy.Isolation || egressDrift(ctx) != nil)
+		return service.Egress != nil && egressApplyNeeded(args[0], p.Before.Policy.Isolation != p.Policy.Isolation, egressDrift(ctx))
 	}
 	egressPlanned := egressWork(ctx, plan)
 	if egressPlanned && plan.Policy.Isolation {
@@ -424,6 +424,13 @@ var egressStep = domain.OperationStep{ID: "egress", Target: "nftables/inet/" + y
 	Consequence: "replace host egress rules (nftables table inet " + yardnetwork.EgressTable +
 		") as root without restarting yards: while isolation is enabled, yards on the bridge reach the internet " +
 		"and the gateway's DNS/DHCP but not the host or LAN and special-use addresses"}
+
+// egressApplyNeeded reports whether a network command applies the host egress
+// rules as root: when isolation toggles or the rules drifted. Changed host
+// networks alone are drift only reconcile applies, so a link needs no sudo.
+func egressApplyNeeded(command string, toggled bool, drift error) bool {
+	return toggled || drift != nil && (command == "reconcile" || !errors.Is(drift, yardnetwork.ErrEgressHostNetworksChanged))
+}
 
 // applyEgressAsRoot runs the engine's root egress helper, which re-reads
 // Incus itself rather than trusting rules from this process.

@@ -2300,8 +2300,10 @@ multicast and reserved ranges), the NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1
 `fc00::/7`, `fe80::/10` and `ff00::/8`, and the host's connected prefixes: the prefixes
 of its addresses on every up interface but loopback and the bridge, such as a LAN in public
 address space or an ISP-delegated IPv6 `/64`. Prefixes shorter than `/8` (IPv4) or `/16`
-(IPv6) are ignored, so a tunnel that carries all traffic never denies the Internet; traffic
-between yards on the bridge stays governed by the ACLs. Isolation refuses a bridge with `bridge.external_interfaces`: the rules would
+(IPv6) are ignored, so a tunnel that carries all traffic never denies the Internet. An
+IPv6 LAN that gives the host only a `/128` through DHCPv6, with its on-link `/64` only in
+the router-advertised route, is covered for that address alone. Traffic between yards on
+the bridge stays governed by the ACLs. Isolation refuses a bridge with `bridge.external_interfaces`: the rules would
 drop the host's own traffic from that uplink, and yards would reach the LAN at layer 2.
 `nft` needs root, so only root contexts apply the table: the init network stage, the boot
 reconciler installer that `yard update` runs, the boot reconciler for the bound bridge
@@ -2315,7 +2317,8 @@ isolation refuses when the record does not match the policy and the bridge's cur
 gateway addresses. Changed host prefixes, for example after the host joins another
 network, do not refuse a start: `yard network status` reports that host networks changed,
 and `yard network reconcile` or the next boot applies the table again; until then yards
-keep the previous rules. Disabling isolation removes the table.
+keep the previous rules, and other network commands such as `link` do not need `sudo` for
+it. Disabling isolation removes the table.
 
 On Incus 6.0.6, NIC-filter changes are not atomic and updating an attached ACL can fail
 for restricted-project references. Apply therefore stops affected running yards, detaches
