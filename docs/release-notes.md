@@ -16,6 +16,15 @@
   next inventory refresh. A running isolated yard whose network ACL still carries its name is
   refused until it restarts.
 
+### Yard network pairs
+
+- `yard network link A B --port tcp/PORT` admits one directed yard pair under isolation, and
+  profiles can declare pairs to a service yard.
+  With isolation enabled and saved pairs, a rollback to 0.36.0 starts no yard, including at boot,
+  until `yard network reconcile`. Before rolling back, run `yard network isolation off` (or remove
+  the operator pairs and deselect the profiles that declare pairs); after rolling back, run
+  `yard network reconcile`.
+
 ## 0.36.0
 
 ### Update and rollback

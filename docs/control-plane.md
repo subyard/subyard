@@ -1365,6 +1365,11 @@ instead of the generic next step, because a file it refuses there is the likely 
 Agent declarations neither authorize automatic removal nor add integration rollback hooks. Stop
 agent sessions before rollback and complete the documented cleanup before restarting them.
 
+Yard network pairs have no declared boundary. With isolation enabled and saved pairs, a rollback to
+0.36.0 starts no yard, including at boot, until `yard network reconcile`. Before rolling back, run
+`yard network isolation off` (or remove the operator pairs and deselect the profiles that declare
+pairs); after rolling back, run `yard network reconcile`.
+
 `TestPublishedRollbackGate` compares the current source to the latest version in
 `dev/e2e/published-upgrade-baselines.tsv`. Its checked-in snapshot keeps this check offline and
 usable in shallow checkouts. After adding a published baseline, fetch its release tag and run
@@ -2291,7 +2296,11 @@ JSON with desired/applied revisions, links, original NIC settings, fixed identit
 pending restarts/cleanup. Pairs live in `user.subyard.network_pairs` of the same project and
 change in the same ETag-checked update, so a release before pairs still reads the policy.
 After a rollback under isolation, that release finds the pair rules in target ACLs not
-converged and refuses managed starts until `yard network reconcile` removes them. `internal/adapters/incusclient/network.go` performs exact,
+converged and refuses managed starts until `yard network reconcile` removes them. With isolation
+enabled and saved pairs, a rollback to 0.36.0 starts no yard, including at boot, until
+`yard network reconcile`. Before rolling back, run `yard network isolation off` (or remove the
+operator pairs and deselect the profiles that declare pairs); after rolling back, run
+`yard network reconcile`. `internal/adapters/incusclient/network.go` performs exact,
 ETag-checked Incus operations. It preserves unrelated project and profile fields.
 
 The supported topology is a standalone Incus host using nftables, restricted per-yard
