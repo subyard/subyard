@@ -98,6 +98,15 @@ exec /usr/bin/timeout "$@"
         self.expire_on_sleep()
         result = self.check("ci-pace.sh", ["--", "false"], [(queue, 2)], status=124)
         self.assertIn("waiting for queue capacity", result.stderr)
+        self.assertIn("ci-pace: command not launched", result.stderr)
+
+    def test_queue_read_recovers_before_launch(self):
+        self.check("ci-pace.sh", ["--", "true"], [(queue, None, 4)] * 2 + [(queue, 0)])
+
+    def test_queue_read_errors_prevent_launch(self):
+        result = self.check("ci-pace.sh", ["--", "false"], [(queue, None, 4)] * 3, status=124)
+        self.assertIn("could not read the queue after 3 attempts", result.stderr)
+        self.assertIn("ci-pace: command not launched", result.stderr)
 
     def test_checkout_lock_serializes_queue_check_and_cooldown(self):
         with (self.root / ".git/ci-pace.lock").open("w") as lock:

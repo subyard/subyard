@@ -5,8 +5,16 @@ usage() {
   printf '%s\n' 'Usage: ci-pace.sh [--max-queued N] [--timeout SECONDS] -- CMD [ARG...]' \
     'From a Git checkout, run a command that starts CI in subyard/subyard.' \
     'Defaults: 1 queued and 1800 seconds to acquire the lock and find queue capacity.' \
+    'If the gate stops the launch, it reports that and exits 124.' \
     'After launch, return the command status following a 15-second cooldown.'
 }
+
+phase='validating arguments'
+trap '
+  if [[ $? == 124 ]]; then printf "ci-pace: timed out %s\n" "$phase" >&2; fi
+  printf "ci-pace: command not launched\n" >&2
+  exit 124
+' EXIT
 
 max_queued=1
 limit=1800
@@ -16,7 +24,7 @@ while (($#)); do
       [[ ${2-} =~ ^(0|[1-9][0-9]{0,8})$ ]] || { usage >&2; exit 2; }
       if [[ $1 == --max-queued ]]; then max_queued=$2; else limit=$2; fi
       shift 2 ;;
-    --help) usage; exit 0 ;;
+    --help) usage; trap - EXIT; exit 0 ;;
     --) shift; break ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -25,7 +33,6 @@ done
 
 deadline=$((SECONDS + limit))
 phase='acquiring the checkout lock'
-trap 'if [[ $? == 124 ]]; then printf "ci-pace: timed out %s\n" "$phase" >&2; fi' EXIT
 
 bounded() {
   local remaining=$((deadline - SECONDS)) status=0
@@ -41,11 +48,22 @@ exec 9>"$common_dir/ci-pace.lock"
 flock -E 124 -w "$limit" 9
 
 phase='waiting for queue capacity'
+queue_errors=0
 while :; do
-  queued="$(bounded subyard-github run -- gh api \
-    'repos/subyard/subyard/actions/runs?status=queued&per_page=1' --jq .total_count)"
-  [[ $queued =~ ^[0-9]+$ ]] || { printf 'ci-pace: invalid queue count\n' >&2; exit 1; }
-  (( queued <= max_queued )) && break
+  if queued="$(bounded subyard-github run -- gh api \
+    'repos/subyard/subyard/actions/runs?status=queued&per_page=1' --jq .total_count)"; then
+    queue_errors=0
+    [[ $queued =~ ^[0-9]+$ ]] || { printf 'ci-pace: invalid queue count\n' >&2; exit 1; }
+    (( queued <= max_queued )) && break
+  else
+    status=$?
+    (( status != 124 )) || exit 124
+    queue_errors=$((queue_errors + 1))
+    if (( queue_errors >= 3 )); then
+      printf 'ci-pace: could not read the queue after 3 attempts\n' >&2
+      exit 1
+    fi
+  fi
   bounded sleep 30
 done
 trap - EXIT
