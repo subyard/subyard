@@ -29,7 +29,7 @@ func TestRenderEgressDeniesHostAndSpecialUseFromTheBridge(t *testing.T) {
 		"type filter hook forward priority filter; policy accept;",
 		"iifname \"incusbr0\" oifname != \"incusbr0\" jump yard_forward",
 		"ct direction reply accept",
-		"udp dport 67 accept",
+		"ip daddr { 10.80.0.1, 255.255.255.255 } udp dport 67 accept",
 		"ip6 daddr ff02::1:2 udp dport 547 accept",
 		"ip daddr 10.80.0.1 meta l4proto { tcp, udp } th dport 53 accept",
 		"ip6 daddr fd42::1 meta l4proto { tcp, udp } th dport 53 accept",
@@ -98,10 +98,10 @@ func TestStartRefusesUntilHostEgressMatchesThePolicy(t *testing.T) {
 	if err := startRefusal(s, h); !errors.Is(err, ErrEgressNotConverged) {
 		t.Fatalf("start without egress rules = %v", err)
 	}
-	if err := s.CheckEgress(ctx, []string{"incusbr0"}); !errors.Is(err, ErrEgressNotConverged) {
+	if err := s.CheckEgress(ctx, "incusbr0"); !errors.Is(err, ErrEgressNotConverged) {
 		t.Fatalf("egress check without rules = %v", err)
 	}
-	if err := s.ApplyEgress(ctx, nil); err != nil {
+	if err := s.ApplyEgress(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(egress.Script, "iifname \"incusbr0\" jump") || egress.Record.Bridge != "incusbr0" {
@@ -110,10 +110,10 @@ func TestStartRefusesUntilHostEgressMatchesThePolicy(t *testing.T) {
 	if err := startRefusal(s, h); err != nil {
 		t.Fatalf("start with current egress rules: %v", err)
 	}
-	if err := s.CheckEgress(ctx, []string{"incusbr0"}); err != nil {
+	if err := s.CheckEgress(ctx, "incusbr0"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApplyEgress(ctx, []string{"otherbr0"}); err == nil {
+	if err := s.ApplyEgress(ctx, "otherbr0"); err == nil {
 		t.Fatal("applied rules for a bridge other than the isolated one")
 	}
 
@@ -124,7 +124,7 @@ func TestStartRefusesUntilHostEgressMatchesThePolicy(t *testing.T) {
 	if err := startRefusal(s, h); !errors.Is(err, ErrEgressNotConverged) {
 		t.Fatalf("start with stale gateway rules = %v", err)
 	}
-	if err := s.ApplyEgress(ctx, nil); err != nil || startRefusal(s, h) != nil {
+	if err := s.ApplyEgress(ctx, ""); err != nil || startRefusal(s, h) != nil {
 		t.Fatalf("reapply did not converge: %v", err)
 	}
 
@@ -140,17 +140,18 @@ func TestStartRefusesUntilHostEgressMatchesThePolicy(t *testing.T) {
 	if err := startRefusal(s, h); err != nil {
 		t.Fatalf("start with leftover egress rules = %v", err)
 	}
-	if err := s.CheckEgress(ctx, []string{"incusbr0"}); !errors.Is(err, ErrEgressNotConverged) {
+	if err := s.CheckEgress(ctx, "incusbr0"); !errors.Is(err, ErrEgressNotConverged) {
 		t.Fatalf("leftover egress rules were not drift: %v", err)
 	}
-	if err := s.ApplyEgress(ctx, nil); err != nil {
+	// Removal follows the record alone, also after a flushed kernel ruleset.
+	if err := s.ApplyEgress(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	if egress.Script != "add table inet subyard_egress\ndelete table inet subyard_egress\n" || egress.Record.Bridge != "" {
 		t.Fatalf("disabled isolation kept rules: %q %#v", egress.Script, egress.Record)
 	}
 	applied := egress.Applied
-	if err := s.ApplyEgress(ctx, nil); err != nil || egress.Applied != applied || s.CheckEgress(ctx, []string{"incusbr0"}) != nil {
+	if err := s.ApplyEgress(ctx, ""); err != nil || egress.Applied != applied || s.CheckEgress(ctx, "incusbr0") != nil {
 		t.Fatalf("removed rules were not idempotent: %v applied=%d", err, egress.Applied)
 	}
 }

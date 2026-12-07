@@ -183,7 +183,7 @@ type Egress struct {
 	Fail error
 }
 
-func (e *Egress) ReadEgress(context.Context) (*yardnetwork.EgressRecord, error) {
+func (e *Egress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	if e.Record == nil {
 		return nil, nil
 	}
@@ -204,13 +204,13 @@ func (e *Egress) ApplyEgress(_ context.Context, script string, record yardnetwor
 // with the host's policy, for tests of everything but egress itself.
 type CurrentEgress struct{ Host yardnetwork.Host }
 
-func (e CurrentEgress) ReadEgress(ctx context.Context) (*yardnetwork.EgressRecord, error) {
+func (e CurrentEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	applied := &Egress{}
 	service := yardnetwork.Service{Host: e.Host, Lock: &Lock{}, Egress: applied}
-	if err := service.ApplyEgress(ctx, nil); err != nil {
+	if err := service.ApplyEgress(context.Background(), ""); err != nil {
 		return nil, err
 	}
-	return applied.ReadEgress(ctx)
+	return applied.ReadEgress()
 }
 
 func (CurrentEgress) ApplyEgress(context.Context, string, yardnetwork.EgressRecord) error { return nil }

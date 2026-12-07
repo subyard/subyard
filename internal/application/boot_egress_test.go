@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 	"errors"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -24,29 +23,23 @@ func TestBootAppliesEgressBeforeAnyPowerChange(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fake := &testkit.Incus{Instances: test.instances}
-			var applied [][]string
+			applied := 0
 			reconciler := BootPowerReconciler{
 				Inventory: fake, Instances: fake, Power: fake,
 				NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock,
-				ApplyEgress: func(_ context.Context, bridges []string) error {
-					applied = append(applied, bridges)
+				ApplyEgress: func(context.Context) error {
+					applied++
 					return test.failure
 				},
 				Network: networkGuardFunc(func(context.Context, []string) error { return nil }),
 			}
 			result, err := reconciler.Run(context.Background())
-			if len(applied) != 1 || len(fake.PowerUpdates) != 0 || len(result.Started) != 0 {
+			if applied != 1 || len(fake.PowerUpdates) != 0 || len(result.Started) != 0 {
 				t.Fatalf("applied=%#v updates=%#v result=%#v", applied, fake.PowerUpdates, result)
 			}
-			if test.failure == nil {
-				if err != nil || len(applied[0]) != 0 {
-					t.Fatalf("empty host: err=%v applied=%#v", err, applied)
-				}
-				return
-			}
-			if !errors.Is(err, test.failure) || !strings.Contains(err.Error(), "fail-closed") ||
-				!reflect.DeepEqual(applied[0], []string{"incusbr0"}) {
-				t.Fatalf("failing apply: err=%v applied=%#v", err, applied)
+			if test.failure == nil && err != nil ||
+				test.failure != nil && (!errors.Is(err, test.failure) || !strings.Contains(err.Error(), "fail-closed")) {
+				t.Fatalf("err = %v", err)
 			}
 		})
 	}

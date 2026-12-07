@@ -37,7 +37,7 @@ type EgressRecord struct {
 
 // EgressHost applies and reads the host egress rules. Apply needs root.
 type EgressHost interface {
-	ReadEgress(context.Context) (*EgressRecord, error)
+	ReadEgress() (*EgressRecord, error)
 	ApplyEgress(ctx context.Context, script string, record EgressRecord) error
 }
 
@@ -56,27 +56,20 @@ func RenderEgress(bridge string, networks map[string]Network) (string, error) {
 	}
 	// Host traffic bridged from an uplink would match the yard rules, and
 	// yards would reach the LAN at layer 2 past them.
-	if network.Config["bridge.external_interfaces"] != "" {
-		return "", fmt.Errorf("yard isolation refuses bridge %s: it bridges external interfaces %s",
-			bridge, network.Config["bridge.external_interfaces"])
+	if uplink := network.Config["bridge.external_interfaces"]; uplink != "" {
+		return "", fmt.Errorf("yard isolation refuses bridge %s: it bridges external interfaces %s", bridge, uplink)
 	}
-	var gateways []string
-	for _, key := range []string{"ipv4.address", "ipv6.address"} {
-		if prefix, err := netip.ParsePrefix(network.Config[key]); err == nil && (key == "ipv4.address") == prefix.Addr().Is4() {
-			gateways = append(gateways, prefix.Addr().String())
-		}
+	accept := ""
+	dhcp := "255.255.255.255"
+	if gateway4, err := netip.ParsePrefix(network.Config["ipv4.address"]); err == nil && gateway4.Addr().Is4() {
+		dhcp = gateway4.Addr().String() + ", " + dhcp
+		accept += fmt.Sprintf("\t\tip daddr %s meta l4proto { tcp, udp } th dport 53 accept\n", gateway4.Addr())
 	}
-	dns := []string{}
-	for _, gateway := range gateways {
-		family := "ip"
-		if strings.Contains(gateway, ":") {
-			family = "ip6"
-		}
-		dns = append(dns, fmt.Sprintf("\t\t%s daddr %s meta l4proto { tcp, udp } th dport 53 accept\n", family, gateway))
+	accept = fmt.Sprintf("\t\tip daddr { %s } udp dport 67 accept\n", dhcp) + accept
+	if gateway6, err := netip.ParsePrefix(network.Config["ipv6.address"]); err == nil && gateway6.Addr().Is6() {
+		accept += fmt.Sprintf("\t\tip6 daddr %s meta l4proto { tcp, udp } th dport 53 accept\n", gateway6.Addr())
 	}
-	var script strings.Builder
-	script.WriteString(removal)
-	fmt.Fprintf(&script, `table inet %[1]s {
+	return removal + fmt.Sprintf(`table inet %[1]s {
 	chain input {
 		type filter hook input priority filter; policy accept;
 		iifname %[2]q jump yard_input
@@ -88,7 +81,6 @@ func RenderEgress(bridge string, networks map[string]Network) (string, error) {
 	chain yard_input {
 		ct direction reply accept
 		meta l4proto { icmp, ipv6-icmp } ct state related accept
-		udp dport 67 accept
 		ip6 daddr ff02::1:2 udp dport 547 accept
 %[3]s		ip6 daddr fe80::/10 meta l4proto { tcp, udp } th dport 53 accept
 		icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
@@ -101,8 +93,7 @@ func RenderEgress(bridge string, networks map[string]Network) (string, error) {
 		ip6 daddr { %[5]s } drop
 	}
 }
-`, EgressTable, bridge, strings.Join(dns, ""), strings.Join(egressDenied, ", "), strings.Join(egressDenied6, ", "))
-	return script.String(), nil
+`, EgressTable, bridge, accept, strings.Join(egressDenied, ", "), strings.Join(egressDenied6, ", ")), nil
 }
 
 // EgressDigest identifies a rendered egress script.
@@ -112,90 +103,75 @@ func EgressDigest(script string) string {
 }
 
 // egressBridge is the one bridge active isolation covers: the bound yards'
-// bridge, else the bridge the caller manages, else the last applied one.
-func egressBridge(policy Policy, requested []string, previous *EgressRecord, networks map[string]Network) (string, error) {
+// bridge, else the bridge the caller names.
+func egressBridge(policy Policy, requested string) (string, error) {
 	if !egressActive(policy) {
 		return "", nil
 	}
-	bridges := map[string]bool{}
+	bound := ""
 	for _, binding := range policy.Bindings {
-		bridges[binding.Yard.Network] = true
-	}
-	if len(bridges) == 0 {
-		for _, bridge := range requested {
-			bridges[bridge] = true
+		if bound != "" && bound != binding.Yard.Network {
+			return "", errors.New("yard isolation requires all yards on the same managed bridge")
 		}
+		bound = binding.Yard.Network
 	}
-	if len(bridges) == 0 && previous != nil && previous.Bridge != "" {
-		if _, found := networks[previous.Bridge]; found {
-			bridges[previous.Bridge] = true
-		}
+	if bound != "" && requested != "" && requested != bound {
+		return "", fmt.Errorf("yard isolation covers bridge %s, not %s", bound, requested)
 	}
-	for _, bridge := range requested {
-		if !bridges[bridge] {
-			return "", fmt.Errorf("yard isolation covers one bridge; %s is not the isolated bridge", bridge)
-		}
+	if bound == "" {
+		return requested, nil
 	}
-	if len(bridges) > 1 {
-		return "", errors.New("yard isolation requires all yards on the same managed bridge")
-	}
-	for bridge := range bridges {
-		return bridge, nil
-	}
-	return "", nil
+	return bound, nil
 }
 
 // checkEgress compares the applied record with an active policy for bridge.
-func checkEgress(networks map[string]Network, record *EgressRecord, bridge string) error {
+func checkEgress(egress EgressHost, networks map[string]Network, bridge string) error {
+	if egress == nil {
+		return fmt.Errorf("%w: host egress state is unavailable", ErrEgressNotConverged)
+	}
+	record, err := egress.ReadEgress()
+	if err != nil {
+		return err
+	}
 	if record == nil || record.Bridge != bridge {
 		return fmt.Errorf("%w: bridge %s has no host egress rules", ErrEgressNotConverged, bridge)
 	}
 	script, err := RenderEgress(bridge, networks)
-	if err != nil {
-		return err
+	if err == nil && EgressDigest(script) != record.Digest {
+		err = fmt.Errorf("%w: host egress rules differ from the current bridge settings", ErrEgressNotConverged)
 	}
-	if EgressDigest(script) != record.Digest {
-		return fmt.Errorf("%w: host egress rules differ from the current bridge settings", ErrEgressNotConverged)
-	}
-	return nil
+	return err
 }
 
 // CheckEgress reports whether the applied host egress rules match the policy
-// for each bridge. Drop-only rules left after isolation is disabled are drift
-// for reconcile, not a start refusal.
-func (s Service) CheckEgress(ctx context.Context, bridges []string) error {
-	if s.Egress == nil {
-		return errors.New("host egress state is unavailable")
-	}
+// for bridge, or for the bound bridge when bridge is empty. Drop-only rules
+// left after isolation is disabled are drift for reconcile, not a start refusal.
+func (s Service) CheckEgress(ctx context.Context, bridge string) error {
 	stored, err := s.Host.ReadPolicy(ctx)
 	if err != nil && !errors.Is(err, ErrPolicyStoreAbsent) {
 		return err
 	}
-	record, err := s.Egress.ReadEgress(ctx)
-	if err != nil {
+	if !egressActive(stored.Policy) {
+		record, err := s.Egress.ReadEgress()
+		if err == nil && record != nil && record.Bridge != "" {
+			err = fmt.Errorf("%w: isolation is off but host egress rules remain", ErrEgressNotConverged)
+		}
 		return err
 	}
-	if !egressActive(stored.Policy) {
-		if record != nil && record.Bridge != "" {
-			return fmt.Errorf("%w: isolation is off but host egress rules remain", ErrEgressNotConverged)
-		}
-		return nil
+	if bridge, err = egressBridge(stored.Policy, bridge); err != nil || bridge == "" {
+		return err
 	}
 	snapshot, err := s.Host.InspectNetwork(ctx, nil)
 	if err != nil {
 		return err
 	}
-	var refusals []error
-	for _, bridge := range bridges {
-		refusals = append(refusals, checkEgress(snapshot.Networks, record, bridge))
-	}
-	return domain.CollectRefusals(refusals...)
+	return checkEgress(s.Egress, snapshot.Networks, bridge)
 }
 
-// PrepareEgress renders the rules active isolation needs for the bridges, so
-// a refusal stops a command before it changes anything.
-func PrepareEgress(policy Policy, bridges []string, networks map[string]Network) error {
-	bridge, err := egressBridge(policy, bridges, nil, networks)
+// PrepareEgress renders the rules active isolation needs, so a refusal stops
+// a command before it changes anything.
+func PrepareEgress(policy Policy, networks map[string]Network) error {
+	bridge, err := egressBridge(policy, "")
 	if err == nil {
 		_, err = RenderEgress(bridge, networks)
 	}
@@ -204,13 +180,10 @@ func PrepareEgress(policy Policy, bridges []string, networks map[string]Network)
 
 // ApplyEgress replaces the host egress rules from the policy. Only root
 // contexts call it: provisioning, the boot reconciler and the network command
-// through sudo. Bridges name those the caller manages.
-func (s Service) ApplyEgress(ctx context.Context, bridges []string) error {
-	if s.Lock == nil {
-		return errors.New("host network policy lock is required")
-	}
-	if s.Egress == nil {
-		return errors.New("host egress rules are unavailable")
+// through sudo. Bridge names the caller's bridge, if any; the bound bridge wins.
+func (s Service) ApplyEgress(ctx context.Context, bridge string) error {
+	if s.Lock == nil || s.Egress == nil {
+		return errors.New("host network policy lock and egress rules are required")
 	}
 	release, err := s.Lock.Acquire(ctx)
 	if err != nil {
@@ -221,24 +194,24 @@ func (s Service) ApplyEgress(ctx context.Context, bridges []string) error {
 	if err != nil && !errors.Is(err, ErrPolicyStoreAbsent) {
 		return err
 	}
-	previous, err := s.Egress.ReadEgress(ctx)
+	previous, err := s.Egress.ReadEgress()
 	if err != nil {
 		return err
 	}
+	// Removal follows the record alone; removing an absent table is harmless.
 	if !egressActive(stored.Policy) && (previous == nil || previous.Bridge == "") {
 		return nil
 	}
+	if bridge, err = egressBridge(stored.Policy, bridge); err != nil {
+		return err
+	}
 	var networks map[string]Network
-	if egressActive(stored.Policy) {
+	if bridge != "" {
 		snapshot, err := s.Host.InspectNetwork(ctx, nil)
 		if err != nil {
 			return err
 		}
 		networks = snapshot.Networks
-	}
-	bridge, err := egressBridge(stored.Policy, bridges, previous, networks)
-	if err != nil {
-		return err
 	}
 	script, err := RenderEgress(bridge, networks)
 	if err != nil {

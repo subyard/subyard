@@ -427,7 +427,7 @@ cleanup() {
     wait "$ESTABLISHED_PID" 2>/dev/null
   fi
   egress_fixture_down
-  [ -z "$PLAIN_INSTANCE" ] || incus delete --force "$PLAIN_INSTANCE" --project default >/dev/null 2>&1
+  plain_down
   if [ -f "$STATE/.armed" ] && [ "$(<"$STATE/.armed")" = "$MARKER" ]; then
     mutation_armed=1
   fi
@@ -669,6 +669,7 @@ assert_blocked() {
 EGRESS_NETNS=subyard-e2e-lan
 EGRESS_TARGETS=(192.168.77.2 100.100.100.1 169.254.169.254 fd00:77::2)
 PLAIN_INSTANCE=''
+PLAIN_IMAGE=''
 egress_fixture_up() {
   egress_fixture_down
   sudo -n ip netns add "$EGRESS_NETNS"
@@ -742,25 +743,36 @@ reached_egress_targets() {
 }
 # A plain Incus container on the bridge, with no Subyard metadata or ACL.
 plain_up() {
-  local image
+  # It uses the first yard's image and root pool, so it needs no image pull
+  # or pool name; a local image copy into the default project is removed after.
+  local yard_json yard_project image
   PLAIN_INSTANCE="sye2e-plain-$token"
-  image="$(incus config get "$(instance "${YARDS[0]}")" volatile.base_image \
-    --project "$(project "${YARDS[0]}")")"
+  yard_project="$(project "${YARDS[0]}")"
+  yard_json="$(incus query "/1.0/instances/$(instance "${YARDS[0]}")?project=$yard_project")" \
+    || die 'could not read the first yard instance'
+  image="$(jq -er '.config["volatile.base_image"]' <<<"$yard_json")" || die 'first yard has no base image'
+  if ! incus image info "$image" --project default >/dev/null 2>&1; then
+    incus image copy "$image" local: --project "$yard_project" --target-project default >/dev/null \
+      || die 'could not copy the yard image into the default project'
+    PLAIN_IMAGE="$image"
+  fi
   incus launch "$image" "$PLAIN_INSTANCE" --project default --network incusbr0 \
-    --storage default >/dev/null 2>&1 \
-    || incus launch images:debian/12 "$PLAIN_INSTANCE" --project default \
-      --network incusbr0 --storage default >/dev/null \
+    --storage "$(jq -er '.expanded_devices.root.pool' <<<"$yard_json")" >/dev/null \
     || die 'could not launch the plain container on the bridge'
   for _ in $(seq 1 120); do
-    incus exec "$PLAIN_INSTANCE" --project default -- ip -4 address show dev eth0 scope global \
-      2>/dev/null | grep 'inet ' >/dev/null && return 0
+    plain ip -4 address show dev eth0 scope global 2>/dev/null | grep 'inet ' >/dev/null && return 0
     sleep 1
   done
   die 'plain container did not become network-ready'
 }
+plain_down() {
+  [ -z "$PLAIN_INSTANCE" ] || incus delete --force "$PLAIN_INSTANCE" --project default >/dev/null 2>&1
+  [ -z "$PLAIN_IMAGE" ] || incus image delete "$PLAIN_IMAGE" --project default >/dev/null 2>&1
+  PLAIN_INSTANCE='' PLAIN_IMAGE=''
+}
+plain() { incus exec "$PLAIN_INSTANCE" --project default -- "$@"; }
 plain_reaches() {
-  incus exec "$PLAIN_INSTANCE" --project default -- \
-    timeout 4 bash -c "exec 3<>/dev/tcp/$1/18090" >/dev/null 2>&1
+  plain timeout 4 bash -c "exec 3<>/dev/tcp/$1/18090" >/dev/null 2>&1
 }
 mark_yard() {
   incus project set "$(project "$1")" user.subyard.e2e="$MARKER"
@@ -953,8 +965,7 @@ sudo -n nft list table inet subyard_egress >/dev/null \
 for target in "$gateway" 192.168.77.2; do
   ! plain_reaches "$target" || die "isolation left the plain container on the bridge reaching $target"
 done
-incus delete --force "$PLAIN_INSTANCE" --project default
-PLAIN_INSTANCE=''
+plain_down
 
 info 'creating the third normal yard after host-wide isolation is enabled'
 create_yard_config "${YARDS[2]}"

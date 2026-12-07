@@ -25,10 +25,9 @@ const egressRecordName = "egress.json"
 type EgressFirewall struct {
 	// Directory defaults to the host network lock directory.
 	Directory string
-	// NFT runs nft with the script on stdin; it defaults to the host nft.
-	NFT func(ctx context.Context, script string, arguments ...string) error
-	// OwnerUID is the required record owner and the identity that can list
-	// the kernel table; it defaults to root.
+	// NFT applies an nft script; it defaults to the host nft.
+	NFT func(ctx context.Context, script string) error
+	// OwnerUID is the required record owner; it defaults to root.
 	OwnerUID *uint32
 }
 
@@ -40,15 +39,15 @@ func (firewall EgressFirewall) path() string {
 	return filepath.Join(directory, egressRecordName)
 }
 
-func (firewall EgressFirewall) nft(ctx context.Context, script string, arguments ...string) error {
+func (firewall EgressFirewall) nft(ctx context.Context, script string) error {
 	if firewall.NFT != nil {
-		return firewall.NFT(ctx, script, arguments...)
+		return firewall.NFT(ctx, script)
 	}
 	path, found := hostruntime.FindNFT()
 	if !found {
 		return errors.New("nft is required for yard isolation; install nftables and rerun yard init")
 	}
-	command := exec.CommandContext(ctx, path, arguments...)
+	command := exec.CommandContext(ctx, path, "-f", "-")
 	command.Stdin = strings.NewReader(script)
 	output, err := command.CombinedOutput()
 	if err != nil {
@@ -57,10 +56,8 @@ func (firewall EgressFirewall) nft(ctx context.Context, script string, arguments
 	return nil
 }
 
-// ReadEgress returns the applied record, or nil when none was applied. A root
-// reader also requires the recorded table in the kernel, so a flushed
-// ruleset is drift rather than applied rules.
-func (firewall EgressFirewall) ReadEgress(ctx context.Context) (*yardnetwork.EgressRecord, error) {
+// ReadEgress returns the applied record, or nil when none was applied.
+func (firewall EgressFirewall) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	owner := uint32(0)
 	if firewall.OwnerUID != nil {
 		owner = *firewall.OwnerUID
@@ -79,10 +76,6 @@ func (firewall EgressFirewall) ReadEgress(ctx context.Context) (*yardnetwork.Egr
 	if err := decoder.Decode(&record); err != nil {
 		return nil, fmt.Errorf("decode applied host egress rules: %w", err)
 	}
-	if record.Bridge != "" && uint32(os.Geteuid()) == owner &&
-		firewall.nft(ctx, "", "list", "table", "inet", yardnetwork.EgressTable) != nil {
-		return nil, nil
-	}
 	return &record, nil
 }
 
@@ -91,7 +84,7 @@ func (firewall EgressFirewall) ApplyEgress(ctx context.Context, script string, r
 	if firewall.NFT == nil && os.Geteuid() != 0 {
 		return errors.New("host egress rules require root")
 	}
-	if err := firewall.nft(ctx, script, "-f", "-"); err != nil {
+	if err := firewall.nft(ctx, script); err != nil {
 		return fmt.Errorf("apply host egress rules: %w", err)
 	}
 	content, err := json.Marshal(record)

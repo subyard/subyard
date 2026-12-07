@@ -221,21 +221,16 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		return errors.New("Incus network policy adapter is unavailable")
 	}
 	yards := []yardnetwork.Yard{}
-	var bridges []string
 	for _, y := range contexts {
 		yards = append(yards, networkYard(y))
-		if !slices.Contains(bridges, y.IncusBridge) {
-			bridges = append(bridges, y.IncusBridge)
-		}
 	}
-	slices.Sort(bridges)
 	// Host egress rules need root; the command applies them through sudo
-	// when they differ from the policy or the plan changes isolated yards.
+	// when isolation toggles or the rules differ from the policy.
 	egressDrift := func(ctx context.Context) error {
 		if service.Egress == nil {
 			return nil
 		}
-		return service.CheckEgress(ctx, bridges)
+		return service.CheckEgress(ctx, "")
 	}
 	if args[0] == "status" {
 		status, err := service.Status(ctx, yards)
@@ -271,8 +266,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
 	egressWork := func(ctx context.Context, p yardnetwork.Plan) bool {
-		return service.Egress != nil && (p.Before.Policy.Isolation != p.Policy.Isolation ||
-			p.Changed && (p.Policy.Isolation || p.Before.Policy.Isolation) || egressDrift(ctx) != nil)
+		return service.Egress != nil && (p.Before.Policy.Isolation != p.Policy.Isolation || egressDrift(ctx) != nil)
 	}
 	egressPlanned := egressWork(ctx, plan)
 	if egressPlanned && plan.Policy.Isolation {
@@ -282,7 +276,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			nftMissing = errors.New("yard isolation needs nft to apply host egress rules; install nftables")
 		}
 		if err := domain.CollectRefusals(nftMissing,
-			yardnetwork.PrepareEgress(plan.Policy, bridges, plan.Snapshot.Networks)); err != nil {
+			yardnetwork.PrepareEgress(plan.Policy, plan.Snapshot.Networks)); err != nil {
 			return err
 		}
 	}
@@ -310,7 +304,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		}
 		if egress {
 			action = "yard.network.apply"
-			consequences = append(consequences, egressConsequence)
+			consequences = append(consequences, egressStep.Consequence)
 		}
 		return action, domain.ActionDelta{Changed: p.Changed || egress, Consequences: consequences}, nil
 	}
@@ -323,7 +317,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	prepared.steps = func() []domain.OperationStep {
 		steps := plan.OperationSteps(current)
 		if egressPlanned {
-			steps = append(steps, egressStep(bridges))
+			steps = append(steps, egressStep)
 		}
 		return steps
 	}
@@ -368,7 +362,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			return result, err
 		}
 		// The helper re-reads the stored policy, so it also covers a partial apply.
-		egressErr := prepared.CLI.applyEgressAsRoot(ctx, bridges)
+		egressErr := prepared.CLI.applyEgressAsRoot(ctx)
 		if egressErr == nil {
 			egressErr = egressDrift(ctx)
 		}
@@ -424,22 +418,18 @@ func networkGateSubject(plan yardnetwork.Plan, endpoints []string) gateSubject {
 	return subject
 }
 
-const egressConsequence = "replace host egress rules (nftables table inet " + yardnetwork.EgressTable +
-	") as root without restarting yards: while isolation is enabled, yards on the bridge reach the internet " +
-	"and the gateway's DNS/DHCP but not the host or LAN and special-use addresses"
-
-func egressStep(bridges []string) domain.OperationStep {
-	return domain.OperationStep{ID: "egress", Target: "nftables/inet/" + yardnetwork.EgressTable,
-		Observed: "differs from policy", Desired: "matches policy for " + strings.Join(bridges, ", "),
-		Decision: domain.StepApply, Preconditions: []string{"host network policy lock"},
-		Verify: "applied egress record matches the policy", Consequence: egressConsequence}
-}
+var egressStep = domain.OperationStep{ID: "egress", Target: "nftables/inet/" + yardnetwork.EgressTable,
+	Observed: "differs from policy", Desired: "matches policy", Decision: domain.StepApply,
+	Preconditions: []string{"host network policy lock"}, Verify: "applied egress record matches the policy",
+	Consequence: "replace host egress rules (nftables table inet " + yardnetwork.EgressTable +
+		") as root without restarting yards: while isolation is enabled, yards on the bridge reach the internet " +
+		"and the gateway's DNS/DHCP but not the host or LAN and special-use addresses"}
 
 // applyEgressAsRoot runs the engine's root egress helper, which re-reads
 // Incus itself rather than trusting rules from this process.
-func (cli *CLI) applyEgressAsRoot(ctx context.Context, bridges []string) error {
+func (cli *CLI) applyEgressAsRoot(ctx context.Context) error {
 	engine := hostruntime.HelperEnginePath(cli.options.DispatcherPath)
-	arguments := append([]string{"_network-egress", "apply"}, bridges...)
+	arguments := []string{"_network-egress", "apply"}
 	command := exec.CommandContext(ctx, engine, arguments...)
 	if cli.effectiveUID() != 0 {
 		command = exec.CommandContext(ctx, "sudo", append([]string{"-n", "--", engine}, arguments...)...)

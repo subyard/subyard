@@ -26,7 +26,7 @@ type markerEgress struct {
 	bridge string
 }
 
-func (e markerEgress) ReadEgress(context.Context) (*yardnetwork.EgressRecord, error) {
+func (e markerEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	if _, err := os.Stat(e.marker); err != nil {
 		return nil, nil
 	}
@@ -101,7 +101,7 @@ func TestNetworkIsolationAppliesHostEgressThroughRootHelper(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = prepared.Execute(context.Background(), orchestrator, io.Discard)
-			helper := []string{"-n", "--", "/engine/yard", "_network-egress", "apply", bridge}
+			helper := []string{"-n", "--", "/engine/yard", "_network-egress", "apply"}
 			if !slices.ContainsFunc(fixture.Exec().Calls(), func(call testkit.Call) bool { return slices.Equal(call.Args, helper) }) {
 				t.Fatalf("root egress helper was not run: %#v", fixture.Exec().Calls())
 			}

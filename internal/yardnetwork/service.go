@@ -409,21 +409,10 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 		refusals = append(refusals, ErrNotConverged)
 	}
 	if egressActive(plan.Before.Policy) {
-		refusals = append(refusals, s.checkStartEgress(ctx, plan.Snapshot.Networks, y.Network))
+		refusals = append(refusals, checkEgress(s.Egress, plan.Snapshot.Networks, y.Network))
 	}
 	// A lone ErrNotConverged keeps its identity for the ACL restore in WithStart.
 	return domain.CollectRefusals(refusals...)
-}
-
-func (s Service) checkStartEgress(ctx context.Context, networks map[string]Network, bridge string) error {
-	if s.Egress == nil {
-		return fmt.Errorf("%w: host egress state is unavailable", ErrEgressNotConverged)
-	}
-	record, err := s.Egress.ReadEgress(ctx)
-	if err != nil {
-		return err
-	}
-	return checkEgress(networks, record, bridge)
 }
 
 func (s Service) Ensure(ctx context.Context, y Yard) error {
