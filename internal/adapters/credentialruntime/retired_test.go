@@ -2,6 +2,9 @@ package credentialruntime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -237,5 +240,83 @@ func TestRotateOfHeldCredentialKeepsOnlyTrustedSettings(t *testing.T) {
 				t.Fatalf("rotated settings = %#v %v", bundle.Settings, err)
 			}
 		})
+	}
+}
+
+// derivedHost is an actor whose ID derives from its signing key, as Initialize makes it.
+func derivedHost(t *testing.T) pqHost {
+	t.Helper()
+	key := filepath.Join(testkit.TempDir(t), "signing")
+	if output, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "subyard-credentials-host", "-f", key).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen: %v %s", err, output)
+	}
+	public := strings.TrimSpace(string(mustRead(t, key+".pub")))
+	digest := sha256.Sum256([]byte(public + "\n"))
+	actor := "host-" + hex.EncodeToString(digest[:8])
+	return pqHost{identity: Identity{SchemaVersion: 1, ActorID: actor, IdentityScope: "host",
+		AgeRecipient: "age1" + strings.TrimPrefix(actor, "host-"), SigningPublic: public}, key: key, pq: testkit.SyntheticPQRecipient(actor)}
+}
+
+func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
+	ctx := context.Background()
+	runtime, self := pqLedgerFixture(t)
+	retired, other := derivedHost(t), derivedHost(t)
+	old := pqRevision(retired.identity.ActorID, 1, []string{self.identity.ActorID, retired.identity.ActorID})
+	path := writePQRecord(t, runtime, old, compactSorted([]string{self.identity.AgeRecipient, retired.identity.AgeRecipient}), retired.key)
+	digest, err := recordDigest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := func(host pqHost, actor string) retiredActor {
+		return retiredActor{1, actor, host.identity.AgeRecipient, host.identity.SigningPublic, map[string]string{old.RevisionID: digest}}
+	}
+	export := func(entries ...retiredActor) []byte {
+		payload, err := json.Marshal(entries)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return payload
+	}
+
+	// A forged entry names an actor with another actor's key.
+	forged := entry(other, retired.identity.ActorID)
+	if _, err := runtime.retiredImports("alpha", export(forged)); err == nil || !strings.Contains(err.Error(), "keys do not match its ID") {
+		t.Fatalf("forged retired actor = %v", err)
+	}
+	// A peer trusted here and a retired actor with other keys here both conflict; both are reported.
+	live := derivedHost(t)
+	if _, err := runtime.storePeer("live", live.identity, "local", "", "", false); err != nil {
+		t.Fatal(err)
+	}
+	conflict := entry(retired, retired.identity.ActorID)
+	conflict.AgeRecipient = "age1other"
+	payload, err := json.Marshal(retiredActor{1, retired.identity.ActorID, retired.identity.AgeRecipient, retired.identity.SigningPublic, nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCredentialFile(t, runtime.retiredPath(retired.identity.ActorID), string(payload), 0o600)
+	_, err = runtime.retiredImports("alpha", export(conflict, retiredActor{1, live.identity.ActorID, live.identity.AgeRecipient, live.identity.SigningPublic, nil}))
+	if err == nil || !strings.Contains(err.Error(), "retired here with other keys") || !strings.Contains(err.Error(), "but trusted here; untrust it here") {
+		t.Fatalf("conflicting retired actor = %v", err)
+	}
+	if err := os.Remove(runtime.retiredPath(retired.identity.ActorID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.verifyRecord(ctx, runtime.shared, path); err == nil {
+		t.Fatal("record of an unknown actor verified")
+	}
+
+	imports, err := runtime.retiredImports("alpha", export(entry(retired, retired.identity.ActorID)))
+	if err != nil || len(imports) != 1 {
+		t.Fatalf("retired imports = %v %v", imports, err)
+	}
+	if err := runtime.writeRetiredImports(imports); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.verifyRecord(ctx, runtime.shared, path); err != nil {
+		t.Fatalf("imported retired history does not verify: %v", err)
+	}
+	if again, err := runtime.retiredImports("alpha", export(entry(retired, retired.identity.ActorID))); err != nil || len(again) != 0 {
+		t.Fatalf("retired actor known here imported again: %v %v", again, err)
 	}
 }

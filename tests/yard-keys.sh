@@ -538,6 +538,26 @@ for host in alpha gamma; do
   listed="$(yard_host "$host" keys list)" || fail "$host cannot read the ledger after untrust"
   grep -Fq three-host <<<"$listed" || fail "$host lost the credential after untrust"
 done
+unverified_history='peer "alpha" has a commit without an allowed SSH signature'
+# A host that enrolls later imports the retired actors of the peers it trusts and verifies their history.
+printf 'SSH_PORT=3234\nSUBYARD_KEYS_ROOT=%s\nSUBYARD_KEYS_CONSUMER_ROOT=%s\n' \
+  "$SUBYARD_KEYS_ROOT/delta" "$TMP/consumer-delta" > "$SUBYARD_CONFIG_HOME/yards/delta.env"
+bootstrap_keys delta >/dev/null
+# Alpha's history also carries gamma's commits, so the first sync waits for delta to trust gamma.
+if yard_host delta keys trust @alpha --yes >"$TMP/delta-trust.out" 2>&1; then
+  fail 'delta verified commits of a host it does not trust'
+fi
+grep -Fq "$unverified_history; trust every host whose history it carries; enrollment kept" "$TMP/delta-trust.out" \
+  || fail "delta trust failed: $(cat "$TMP/delta-trust.out")"
+grep -Fq 'import 1 retired actor(s) from @alpha' "$TMP/delta-trust.out" || fail "trust plan did not name the imported retired actor: $(cat "$TMP/delta-trust.out")"
+jq -e --arg actor "$actor_beta" '.actorId == $actor' \
+  "$SUBYARD_KEYS_ROOT/delta/retired/$actor_beta.json" >/dev/null || fail 'delta did not import the retired history'
+yard_host delta keys trust @gamma --yes >/dev/null || fail 'delta could not trust the third host'
+yard_host delta keys sync @alpha --now --yes >/dev/null || fail 'delta could not verify the retired history'
+[ -n "$(find "$SUBYARD_KEYS_ROOT/delta/shared/records/$three_id" -name "$actor_beta-*.json" -print -quit)" ] \
+  || fail 'the retired history did not reach delta'
+listed="$(yard_host delta keys list)" || fail 'delta cannot read the ledger with retired history'
+grep -Fq three-host <<<"$listed" || fail 'delta does not list the credential with retired history'
 
 # No failed/interrupted operation may leave plaintext in command output or the private temp root.
 assert_credential_outputs_private "$secret" "$blocked_prod" remote-wire-dummy

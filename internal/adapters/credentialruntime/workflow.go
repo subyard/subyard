@@ -1211,6 +1211,14 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 	if err != nil {
 		return Prepared{}, fmt.Errorf("peer %q: %w", name, err)
 	}
+	retiredPayload, err := runtime.callTarget(ctx, target, []string{"_keys-exchange", "retired-actors"}, nil)
+	if err != nil && !strings.Contains(err.Error(), retiredUnknownExchange) {
+		return Prepared{}, fmt.Errorf("peer %q: read retired actors: %w", name, err)
+	}
+	retiredImports, err := runtime.retiredImports(name, retiredPayload)
+	if err != nil {
+		return Prepared{}, err
+	}
 	if _, err := decodePQBundle(pqBundle); err != nil {
 		return Prepared{}, fmt.Errorf("peer %q: %w", name, err)
 	}
@@ -1223,11 +1231,16 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 		"exchange public identities and re-encrypt current shared heads for the new recipient",
 		map[bool]string{true: "keep synchronization manual", false: "enable unattended encrypted synchronization"}[manual],
 	}
+	var extra []string
+	if len(retiredImports) != 0 {
+		extra = append(extra, fmt.Sprintf("import %d retired actor(s) from @%s to verify their history", len(retiredImports), name))
+	}
 	if count, credentials, err := runtime.heldRevisions(ctx, identity.ActorID); err != nil {
 		return Prepared{}, err
 	} else if count != 0 {
-		consequences = append(consequences, fmt.Sprintf("accept %d held revision(s) of this actor in credentials %s", count, strings.Join(credentials, ", ")))
+		extra = append(extra, fmt.Sprintf("accept %d held revision(s) of this actor in credentials %s", count, strings.Join(credentials, ", ")))
 	}
+	consequences = append(consequences, extra...)
 	return runtime.mutation("keys.trust", true, consequences, func(ctx context.Context) error {
 		currentTarget, err := runtime.resolveTarget(ctx, name)
 		if err != nil || currentTarget != target {
@@ -1257,6 +1270,11 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			if _, err := runtime.importPQBundle(ctx, pqBundle); err != nil {
 				return err
 			}
+			if current, err := runtime.retiredImports(name, retiredPayload); err != nil {
+				return err
+			} else if err := runtime.writeRetiredImports(current); err != nil {
+				return err
+			}
 			if err := runtime.sendReciprocalTrust(ctx, target, local); err != nil {
 				return fmt.Errorf("peer %q did not accept reciprocal trust; local enrollment is kept", name)
 			}
@@ -1281,7 +1299,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] trusted credential peer %q\n", name)
 			return nil
 		})
-	}).withPlan("credential-peer/"+name, "actor "+identity.ActorID, "enroll actor "+identity.ActorID+"; reciprocal trust and shared-head rekey; manual-only="+strconv.FormatBool(manual), "captured peer identity enrolled and native reciprocal exchange and ledger verification succeed", []any{target, identity, expectedPeers, expectedHeads, manual, pqBundle}), nil
+	}).withPlan("credential-peer/"+name, "actor "+identity.ActorID, strings.Join(append([]string{"enroll actor " + identity.ActorID, "reciprocal trust and shared-head rekey", "manual-only=" + strconv.FormatBool(manual)}, extra...), "; "), "captured peer identity enrolled and native reciprocal exchange and ledger verification succeed", []any{target, identity, expectedPeers, expectedHeads, manual, pqBundle, retiredImports}), nil
 }
 
 func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) (Prepared, error) {
@@ -1613,6 +1631,21 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 		return runtime.readOperation("keys.exchange.bare-path", func(context.Context) error {
 			fmt.Fprintln(runtime.config.Stdout, runtime.sharedBare)
 			return nil
+		}), nil
+	case "retired-actors":
+		if len(arguments) != 0 {
+			return Prepared{}, errors.New("retired-actors takes no arguments")
+		}
+		if err := runtime.requireInitialized(); err != nil {
+			return Prepared{}, err
+		}
+		return runtime.readOperation("keys.exchange.retired-actors", func(context.Context) error {
+			payload, err := runtime.retiredExport()
+			if err != nil {
+				return err
+			}
+			_, err = runtime.config.Stdout.Write(append(payload, '\n'))
+			return err
 		}), nil
 	case "pq-statements":
 		if len(arguments) != 0 {
