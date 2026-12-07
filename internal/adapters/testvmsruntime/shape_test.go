@@ -22,21 +22,23 @@ func TestFacadeRequestedShape(t *testing.T) {
 		name, request, reason string
 		cpu                   int
 		memory, disk          string
-		refusals              []string
+		message               string
 	}{
 		{name: "defaults", request: "subyard-pair slot-001 1", cpu: 4, memory: "4GiB", disk: "20GiB"},
 		{name: "cpu only", request: "subyard-pair slot-001 1 - - 16", cpu: 16, memory: "4GiB", disk: "20GiB"},
 		{name: "memory only", request: "subyard-pair slot-001 2 - - - 12GiB", cpu: 4, memory: "12GiB", disk: "20GiB"},
 		{name: "full shape", request: "android-test slot-001 1 64GiB ubuntu-24.04 12 10240MiB", cpu: 12, memory: "10240MiB", disk: "64GiB"},
-		{name: "cpu below one", request: "subyard-pair slot-001 1 - - 0", reason: "invalid_shape", refusals: []string{"cpu must be 1-16 per VM"}},
-		{name: "cpu above ceiling", request: "subyard-pair slot-001 1 - - 17", reason: "invalid_shape", refusals: []string{"cpu must be 1-16 per VM"}},
-		{name: "cpu not canonical", request: "subyard-pair slot-001 1 - - 08", reason: "invalid_shape", refusals: []string{"cpu must be 1-16 per VM"}},
-		{name: "memory below type default", request: "android-test slot-001 1 - - - 4GiB", reason: "invalid_shape", refusals: []string{"memory must be 8GiB-12GiB per VM (E2E_VM_MAX_MEMORY)"}},
-		{name: "memory above ceiling", request: "subyard-pair slot-001 1 - - - 13GiB", reason: "invalid_shape", refusals: []string{"memory must be 4GiB-12GiB"}},
-		{name: "container shape", request: "system-container slot-001 1 - - 2", reason: "invalid_shape", refusals: []string{"system-container accepts no custom cpu, memory or disk"}},
+		{name: "cpu below one", request: "subyard-pair slot-001 1 - - 0", reason: "invalid_shape", message: "cpu 1-16 (E2E_VM_MAX_CPU)"},
+		{name: "cpu above ceiling", request: "subyard-pair slot-001 1 - - 17", reason: "invalid_shape", message: "cpu 1-16 (E2E_VM_MAX_CPU)"},
+		{name: "cpu not canonical", request: "subyard-pair slot-001 1 - - 08", reason: "invalid_shape", message: "cpu 1-16 (E2E_VM_MAX_CPU)"},
+		{name: "memory below type default", request: "android-test slot-001 1 - - - 4GiB", reason: "invalid_shape", message: "memory 8GiB-12GiB (E2E_VM_MAX_MEMORY)"},
+		{name: "memory above ceiling", request: "subyard-pair slot-001 1 - - - 13GiB", reason: "invalid_shape", message: "memory 4GiB-12GiB (E2E_VM_MAX_MEMORY)"},
+		{name: "container shape", request: "system-container slot-001 1 - - 2", reason: "invalid_shape", message: "system-container accepts no custom cpu, memory or disk"},
 		{
 			name: "every refusal", request: "android-test slot-001 2 5GiB ubuntu-99 99 64GiB", reason: "invalid_vm_count",
-			refusals: []string{"unsupported VM count", "cpu must be 1-16 per VM", "memory must be 8GiB-12GiB", "disk must be 40GiB-100GiB", "image must be"},
+			// The longest refusal: every optional field refused, still under the 240-byte bound.
+			message: "unsupported VM count for environment type; cpu 1-16 (E2E_VM_MAX_CPU); memory 8GiB-12GiB (E2E_VM_MAX_MEMORY); " +
+				"disk 40GiB-100GiB (E2E_VM_MAX_DISK); image must be debian-13, ubuntu-24.04 or ubuntu-26.04",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -62,13 +64,8 @@ func TestFacadeRequestedShape(t *testing.T) {
 				if called || response.Code != "invalid_request" || response.Reason != tc.reason || response.Grant != nil {
 					t.Fatalf("invalid shape reached acquisition: %s", output.String())
 				}
-				for _, refusal := range tc.refusals {
-					if !strings.Contains(response.Message, refusal) {
-						t.Fatalf("refusal %q missing from %q", refusal, response.Message)
-					}
-				}
-				if got := strings.Count(response.Message, "; ") + 1; got != len(tc.refusals) {
-					t.Fatalf("got %d refusals, want %d: %q", got, len(tc.refusals), response.Message)
+				if response.Message != tc.message || len(tc.message) > 200 {
+					t.Fatalf("refusal = %q, want %q within the bound with margin", response.Message, tc.message)
 				}
 				if _, err := os.Stat(store.Path); !os.IsNotExist(err) {
 					t.Fatal("invalid shape mutated lease state")

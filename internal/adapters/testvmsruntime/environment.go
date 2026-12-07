@@ -76,7 +76,7 @@ func (cfg Config) WithShape(spec EnvironmentSpec, shape Shape) (EnvironmentSpec,
 	if shape.CPU != "" {
 		cpu, err := strconv.Atoi(shape.CPU)
 		if err != nil || strconv.Itoa(cpu) != shape.CPU || cpu < 1 || cpu > maxCPU {
-			refusals = append(refusals, fmt.Errorf("cpu must be 1-%d per VM (E2E_VM_MAX_CPU)", maxCPU))
+			refusals = append(refusals, fmt.Errorf("cpu 1-%d (E2E_VM_MAX_CPU)", maxCPU))
 		} else {
 			spec.CPU = cpu
 		}
@@ -89,8 +89,8 @@ func (cfg Config) WithShape(spec EnvironmentSpec, shape Shape) (EnvironmentSpec,
 		low, _ := sizeMiB(minimum)
 		high, _ := sizeMiB(maximum)
 		if err != nil || value < low || value > high {
-			// The minimum is the type default; refusals share one bounded message.
-			refusals = append(refusals, fmt.Errorf("%s must be %s-%s per VM (%s)", resource, minimum, maximum, setting))
+			// The minimum is the type default; refusals share one 240-byte message.
+			refusals = append(refusals, fmt.Errorf("%s %s-%s (%s)", resource, minimum, maximum, setting))
 			return
 		}
 		*target = requested

@@ -200,7 +200,8 @@ func (facade Facade) Run(originalCommand string) (runErr error) {
 		if err != nil {
 			return facade.writeAcquireError("invalid_request", "unsupported_environment", "unsupported environment type")
 		}
-		// Optional fields are independent: report every refusal, first reason in field order.
+		// Optional fields are independent: report every refusal. The reason is the first of
+		// count, shape (disk, cpu, memory) and image refusals.
 		optional := func(index int) string {
 			if index >= len(fields) || fields[index] == "-" {
 				return ""
