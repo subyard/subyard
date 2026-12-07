@@ -23,9 +23,12 @@ import (
 
 const (
 	ProtocolSchema   = 1
+	refusalExitCode  = 78
 	defaultMaxOutput = 1024 * 1024
 	defaultMaxSecret = 1024 * 1024
 )
+
+var refusalRecord = regexp.MustCompile(`(?m)^subyard-adapter-refusal-v1 ([!-~][ -~]{0,511})\n\z`)
 
 type Runner struct {
 	RepositoryRoot string
@@ -39,10 +42,11 @@ type Runner struct {
 }
 
 type Action struct {
-	Path    string
-	Direct  bool
-	Capture bool
-	Timeout time.Duration
+	Path     string
+	Direct   bool
+	Capture  bool
+	Refusals bool // A direct action can return a public refusal in its final stderr line.
+	Timeout  time.Duration
 }
 
 func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, secret io.Reader) (domain.AdapterResult, string, error) {
@@ -117,16 +121,17 @@ func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, sec
 	limit := runner.outputLimit()
 	stdout := &limitedBuffer{limit: limit}
 	stderr := &limitedBuffer{limit: limit}
+	refusals := direct && action.Refusals
 	var liveDiagnostics io.Writer
 	if runner.Diagnostics != nil && len(secretBytes) == 0 && direct && !action.Capture {
 		liveDiagnostics = &lockedWriter{writer: runner.Diagnostics}
 	}
-	if direct && liveDiagnostics != nil {
+	command.Stdout, command.Stderr = stdout, stderr
+	if liveDiagnostics != nil {
 		command.Stdout = io.MultiWriter(stdout, liveDiagnostics)
-		command.Stderr = io.MultiWriter(stderr, liveDiagnostics)
-	} else {
-		command.Stdout = stdout
-		command.Stderr = stderr
+		if !refusals {
+			command.Stderr = io.MultiWriter(stderr, liveDiagnostics)
+		}
 	}
 	if err := command.Start(); err != nil {
 		return domain.AdapterResult{}, "", fmt.Errorf("start adapter: %w", err)
@@ -143,11 +148,23 @@ func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, sec
 	}
 	waitErr := command.Wait()
 	diagnostics := stderr.String()
-	if direct {
+	var refusal string
+	if refusals && !stderr.exceeded && command.ProcessState.ExitCode() == refusalExitCode {
+		if record := refusalRecord.FindStringSubmatchIndex(diagnostics); record != nil {
+			refusal = redactText(diagnostics[record[2]:record[3]], request, secretBytes)
+			diagnostics = diagnostics[:record[0]]
+		}
+	}
+	if direct && liveDiagnostics == nil {
 		diagnostics = stdout.String() + diagnostics
 	}
 	redactedStderr := redactText(diagnostics, request, secretBytes)
 	if liveDiagnostics != nil {
+		if refusals && redactedStderr != "" {
+			if _, err := io.WriteString(liveDiagnostics, redactedStderr); waitErr == nil {
+				waitErr = err
+			}
+		}
 		redactedStderr = ""
 	}
 	if stdout.exceeded || stderr.exceeded {
@@ -155,6 +172,9 @@ func (runner Runner) Run(ctx context.Context, request domain.AdapterRequest, sec
 	}
 	if callContext.Err() != nil {
 		return domain.AdapterResult{}, redactedStderr, fmt.Errorf("adapter cancelled: %w", context.Cause(callContext))
+	}
+	if refusal != "" {
+		return domain.AdapterResult{}, redactedStderr, errors.New(refusal)
 	}
 	if waitErr != nil {
 		return domain.AdapterResult{}, redactedStderr, fmt.Errorf("adapter failed: %w", waitErr)

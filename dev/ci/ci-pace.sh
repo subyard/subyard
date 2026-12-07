@@ -4,7 +4,7 @@ set -euo pipefail
 usage() {
   printf '%s\n' 'Usage: ci-pace.sh [--max-queued N] [--timeout SECONDS] -- CMD [ARG...]' \
     'From a Git checkout, run a command that starts CI in subyard/subyard.' \
-    'Defaults: 1 queued and 1800 seconds to acquire the lock and find queue capacity.' \
+    'Defaults: 1 queued and 1800 seconds to wait for queue capacity, including lock acquisition.' \
     'If the gate stops the launch, it reports that and exits 124.' \
     'After launch, return the command status following a 15-second cooldown.'
 }
@@ -32,7 +32,6 @@ done
 (( $# && limit > 0 )) || { usage >&2; exit 2; }
 
 deadline=$((SECONDS + limit))
-phase='acquiring the checkout lock'
 
 bounded() {
   local remaining=$((deadline - SECONDS)) status=0
@@ -42,19 +41,14 @@ bounded() {
   return "$status"
 }
 
-# Linked worktrees share this lock. GitHub and other checkouts can still start runs independently.
-common_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
-exec 9>"$common_dir/ci-pace.lock"
-flock -E 124 -w "$limit" 9
-
-phase='waiting for queue capacity'
 queue_errors=0
-while :; do
+has_capacity() {
+  local queued status
   if queued="$(bounded subyard-github run -- gh api \
     'repos/subyard/subyard/actions/runs?status=queued&per_page=1' --jq .total_count)"; then
     queue_errors=0
     [[ $queued =~ ^[0-9]+$ ]] || { printf 'ci-pace: invalid queue count\n' >&2; exit 1; }
-    (( queued <= max_queued )) && break
+    (( queued <= max_queued ))
   else
     status=$?
     (( status != 124 )) || exit 124
@@ -63,6 +57,26 @@ while :; do
       printf 'ci-pace: could not read the queue after 3 attempts\n' >&2
       exit 1
     fi
+    return 1
+  fi
+}
+
+# Linked worktrees share this lock. GitHub and other checkouts can still start runs independently.
+phase='opening the checkout lock'
+common_dir="$(git rev-parse --path-format=absolute --git-common-dir)"
+exec 9>"$common_dir/ci-pace.lock"
+
+phase='waiting for queue capacity'
+while :; do
+  if has_capacity; then
+    phase='acquiring the checkout lock'
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || exit 124
+    flock -E 124 -w "$remaining" 9
+    phase='rechecking queue capacity'
+    if has_capacity; then break; fi
+    flock -u 9
+    phase='waiting for queue capacity'
   fi
   bounded sleep 30
 done

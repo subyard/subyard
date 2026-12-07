@@ -2,17 +2,21 @@ package testvmsruntime
 
 // Owner observations are optional evidence. They never authorize lifecycle work.
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/safefs"
 )
 
 type ResourceObservation struct {
@@ -346,8 +350,8 @@ func ownedQEMUProcess(proc, pid, uuid string) bool {
 	if _, err := hex.DecodeString(strings.ReplaceAll(uuid, "-", "")); err != nil {
 		return false
 	}
-	body, err := os.ReadFile(filepath.Join(proc, pid, "cmdline"))
-	if err != nil || len(body) > 65536 {
+	body, err := safefs.ReadRegular(filepath.Join(proc, pid, "cmdline"), safefs.ReadOptions{MaxBytes: 65536})
+	if err != nil {
 		return false
 	}
 	args := strings.Split(string(body), "\x00")
@@ -360,4 +364,78 @@ func ownedQEMUProcess(proc, pid, uuid string) bool {
 		}
 	}
 	return false
+}
+
+func (runtime *Runtime) bootQEMUProcess(ctx context.Context, vm string) string {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	uuid, err := runtime.incus(ctx, "config", "get", vm, "volatile.uuid", "--project", runtime.Config.Project)
+	if err != nil {
+		return "unreadable: Incus instance UUID: " + readinessProbeMetadata(err)
+	}
+	if deadline, _ := ctx.Deadline(); time.Until(deadline) <= time.Second {
+		return "unreadable: insufficient time for two CPU samples"
+	}
+	pidFile := filepath.Join("/run/incus", runtime.Config.Project+"_"+vm, "qemu.pid")
+	pid, err := safefs.ReadRegular(pidFile, safefs.ReadOptions{MaxBytes: 32})
+	number, parseErr := strconv.Atoi(strings.TrimSpace(string(pid)))
+	if err != nil || parseErr != nil || number <= 1 {
+		return "unreadable: missing or invalid Incus qemu.pid"
+	}
+	return qemuBootSnapshot(ctx, "/proc", strconv.Itoa(number), strings.TrimSpace(uuid), runtime.Sleep)
+}
+
+func qemuBootSnapshot(ctx context.Context, proc, pid, uuid string, sleep func(context.Context, time.Duration) error) string {
+	dir := filepath.Join(proc, pid)
+	statPath := filepath.Join(dir, "stat")
+	before, _ := os.ReadFile(statPath)
+	start := brokerProcessStart(before)
+	if start == "" || !ownedQEMUProcess(proc, pid, uuid) {
+		return "unreadable: cannot verify QEMU PID against Incus UUID"
+	}
+	status, _ := os.ReadFile(filepath.Join(dir, "status"))
+	_, state, _ := strings.Cut("\n"+string(status), "\nState:")
+	state, _, _ = strings.Cut(state, "\n")
+	var out strings.Builder
+	fmt.Fprintln(&out, "State:", cmp.Or(strings.TrimSpace(state), "unreadable: process State unavailable"))
+	tasks, err := os.Open(filepath.Join(dir, "task"))
+	var tids []string
+	if err == nil {
+		tids, err = tasks.Readdirnames(129)
+		tasks.Close()
+	}
+	if err != nil {
+		fmt.Fprintf(&out, "tasks unreadable: %v\n", err)
+	}
+	if len(tids) > 128 {
+		out.WriteString("task list truncated after 128 entries\n")
+	}
+	for sample := 1; sample <= 2 && len(tids) > 0; sample++ {
+		fmt.Fprintf(&out, "CPU sample %d (clock ticks)\n", sample)
+		for _, tid := range tids[:min(128, len(tids))] {
+			if err := ctx.Err(); err != nil {
+				return "unreadable: " + err.Error()
+			}
+			body, err := os.ReadFile(filepath.Join(dir, "task", tid, "stat"))
+			if err != nil {
+				fmt.Fprintf(&out, "task %s unreadable: %v\n", tid, err)
+				continue
+			}
+			_, comm, _ := strings.Cut(string(body), " (")
+			name, stat, _ := strings.Cut(comm, ") ")
+			fields := strings.Fields(stat)
+			if strings.HasPrefix(name, "CPU ") && strings.HasSuffix(name, "/KVM") && len(fields) > 12 {
+				fmt.Fprintf(&out, "%s %q user=%s system=%s\n", tid, name, fields[11], fields[12])
+			}
+		}
+		if sample == 1 && sleep(ctx, time.Second) != nil {
+			out.WriteString("CPU sample 2 unreadable: sampling interval interrupted\n")
+			break
+		}
+	}
+	after, _ := os.ReadFile(statPath)
+	if brokerProcessStart(after) != start {
+		return "unreadable: QEMU exited or changed during sampling"
+	}
+	return redactBrokerText(out.String(), 64<<10)
 }

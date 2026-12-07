@@ -19,11 +19,36 @@ base_prepare_platform() {
   chown dev:dev /home/dev/.cache/subyard-e2e-platform/.subyard-e2e-platform-marker
 }
 
+base_prepare_boot_console() {
+  # Capture a bounded status read even if the agent never starts. The timer
+  # keeps the probe out of the boot target and agent ordering.
+  install -m 0644 /dev/stdin /etc/systemd/system/subyard-boot-console.service <<'EOF' || return
+[Service]
+Type=oneshot
+TimeoutStartSec=5s
+StandardOutput=journal+console
+# An inactive or missing agent leaves the timer armed.
+SuccessExitStatus=3 4
+ExecStart=/bin/sh -c 'printf "subyard system state: "; systemctl is-system-running; systemctl show -p Id -p LoadState -p ActiveState -p SubState incus-agent.service; systemctl is-active -q incus-agent.service && systemctl stop subyard-boot-console.timer'
+EOF
+  install -m 0644 /dev/stdin /etc/systemd/system/subyard-boot-console.timer <<'EOF' || return
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=60s
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl --no-reload enable subyard-boot-console.timer
+}
+
 base_finalize_image() {
   # The runtime validates a new boot, then scrubs regenerated daemon state before publish.
   getent group kvm >/dev/null || groupadd --system kvm
   usermod -aG kvm dev
   base_prepare_platform
+  if [ "$SUBYARD_BASE_ENVIRONMENT" != system-container ]; then
+    base_prepare_boot_console
+  fi
   # Leased guests must not update themselves: a timer-started unattended upgrade changes the
   # system under test and holds guest shutdown past the broker's release stop. A mask also
   # survives the preset pass of a published image's first boot.

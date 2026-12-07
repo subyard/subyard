@@ -192,6 +192,43 @@ func TestRunnerCapturesDirectProbeOutputWithLiveDiagnosticsConfigured(t *testing
 	}
 }
 
+func TestRunnerFallsBackOnUnrecognizedDirectRefusal(t *testing.T) {
+	const prefix = "subyard-adapter-refusal-v1 "
+	const record = prefix + "close the active session and retry\n"
+	for _, test := range []struct {
+		name        string
+		stderr      string
+		exitCode    string
+		outputLimit int64
+		wantError   string
+	}{
+		{name: "missing record", stderr: "plain failure\n", exitCode: "78", wantError: "adapter failed: exit status 78"},
+		{name: "other exit", stderr: record, exitCode: "1", wantError: "adapter failed: exit status 1"},
+		{name: "record before last line", stderr: record + "more output\n", exitCode: "78", wantError: "adapter failed: exit status 78"},
+		{name: "oversized message", stderr: prefix + strings.Repeat("x", 513) + "\n", exitCode: "78", wantError: "adapter failed: exit status 78"},
+		{name: "non-ASCII message", stderr: prefix + "réessayer\n", exitCode: "78", wantError: "adapter failed: exit status 78"},
+		{name: "stderr exceeds limit", stderr: record + "more output\n", exitCode: "78", outputLimit: int64(len(record)), wantError: "adapter output exceeded limit"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runner := fixtureRunner(t, "#!/bin/sh\ncat <&3 >/dev/null\nprintf '%s' \"$1\" >&2\nexit \"$2\"\n")
+			action := runner.Actions["fixture"]["run"]
+			action.Direct, action.Refusals = true, true
+			runner.Actions["fixture"]["run"] = action
+			runner.MaxOutput = test.outputLimit
+			request := fixtureRequest()
+			request.Arguments = []string{test.stderr, test.exitCode}
+			_, diagnostics, err := runner.Run(context.Background(), request, nil)
+			wantDiagnostics := test.stderr
+			if test.outputLimit != 0 {
+				wantDiagnostics = wantDiagnostics[:test.outputLimit]
+			}
+			if err == nil || err.Error() != test.wantError || diagnostics != wantDiagnostics {
+				t.Fatalf("error=%v, diagnostics=%q, want error=%q and diagnostics=%q", err, diagnostics, test.wantError, wantDiagnostics)
+			}
+		})
+	}
+}
+
 func TestRunnerActionTimeoutOverridesTheDefault(t *testing.T) {
 	runner := fixtureRunner(t, "#!/bin/sh\nsleep 0.1\n")
 	runner.Timeout = 20 * time.Millisecond
