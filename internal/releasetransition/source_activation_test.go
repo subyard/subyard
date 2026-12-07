@@ -14,47 +14,6 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 )
 
-func TestSourceActivationCarriesOnlyUnverifiedNativeIntentDesired(t *testing.T) {
-	for _, scenario := range []string{"both", "verified", "ambiguous", "complete"} {
-		t.Run(scenario, func(t *testing.T) {
-			a, b := Fingerprint(strings.Repeat("a", 64)), Fingerprint(strings.Repeat("b", 64))
-			native := nativeMigrationWork(PlannerStepIntent{ID: "native", Resource: "yard.default", Desired: a}, MigrationDefinitionV2{Kind: registeredYardsMigration, Domain: "owner-registration", FromEpoch: 2, ToEpoch: 3})
-			guest := nativeMigrationWork(PlannerStepIntent{ID: "guest", Resource: "yard.default", Desired: b}, MigrationDefinitionV2{Kind: guestDiskTmpMigration, Domain: "power-metadata", FromEpoch: 2, ToEpoch: 3})
-			observation := v2Observation{work: []v2Work{native, guest}, journal: &JournalRecord{Checkpoint: JournalMigrating}}
-			if scenario == "verified" {
-				observation.journal.Steps = []JournalStep{{ID: "native", Checkpoint: StepVerified}}
-			}
-			if scenario == "complete" {
-				observation.journal.Checkpoint = JournalComplete
-			}
-			if scenario == "ambiguous" {
-				duplicate := native
-				duplicate.intent.Desired = b
-				observation.work = append(observation.work, duplicate, native)
-			}
-			transition := &V2Transition{}
-			transition.retainSourceActivationView(&observation, nil)
-			if scenario == "complete" {
-				if observation.sourceActivationView != nil {
-					t.Fatal("completed history supplied pending repair authority")
-				}
-				return
-			}
-			view := observation.sourceActivationView
-			if view == nil || view.GuestDiskTmp["yard.default"] != b {
-				t.Fatal("pending guest intent missing")
-			}
-			want := a
-			if scenario == "verified" || scenario == "ambiguous" {
-				want = ""
-			}
-			if view.RegisteredYards["yard.default"] != want {
-				t.Fatal("verified or ambiguous native work supplied repair authority")
-			}
-		})
-	}
-}
-
 type sourceProjectionBackend struct {
 	applied    map[string]Fingerprint
 	applies    int
@@ -63,7 +22,6 @@ type sourceProjectionBackend struct {
 
 type sourceProjectionOwner struct {
 	id, home, settings, shared string
-	owner                      *v2SettingsBoundOwnerRegistration
 	backend                    *sourceProjectionBackend
 	projectionSalt             string
 	plans                      int
@@ -89,24 +47,18 @@ func (owner *sourceProjectionOwner) desired(view *V2SourceActivationView) (Finge
 	if err != nil {
 		return "", err
 	}
-	registered := owner.owner.state == OwnerRegistrationCurrent
 	salt := owner.backend.nativeSalt
 	if view != nil {
-		if view.OwnerRegistration == nil || view.OwnerRegistration.Registration != fingerprintPayload(settings.Content) {
-			return "", errors.New("projection did not receive the exact post-settings owner before-state")
+		if !settings.Exists || !shared.Exists {
+			return "", errors.New("projection did not receive the prepared source settings")
 		}
-		registered = true
 		salt = owner.projectionSalt
-	}
-	if settings.Exists && registered && !strings.Contains(string(settings.Content), "YARD_TEMPLATE='test-vms'") {
-		return "", errors.New("projection did not receive canonical settings")
 	}
 	payload, err := json.Marshal(struct {
 		ID               string
-		Registered       bool
 		Settings, Shared []byte
 		Salt             string
-	}{owner.id, registered, settings.Content, shared.Content, salt})
+	}{owner.id, settings.Content, shared.Content, salt})
 	return fingerprintPayload(payload), err
 }
 
@@ -159,7 +111,7 @@ func TestPreparedSourceActivationPreservesNativeObservationFailure(t *testing.T)
 				t.Fatal(err)
 			}
 			transition.options.fault = func(point string) error {
-				if point == "after-owner-registration-commit" {
+				if point == "after-source-import-apply" {
 					owners[0].observationErr = fmt.Errorf("private-native-wrapper: %w", sourceActivationDiagnosticError{conflict: conflict})
 					owners[1].warnings = []string{"z current warning", "a current warning", "z current warning"}
 				}
@@ -211,8 +163,6 @@ func sourceProjectionFixture(t *testing.T) (*V2Transition, *v2IngressFixture, []
 	settings := v2SourceSettingsPath(home, "e2e-yard")
 	shared := filepath.Join(home, "config.env")
 	imported := []byte("YARD_TEMPLATE=e2e-vms\nNESTED_E2E_VMS=0\nSSH_PORT=2224\n")
-	owner := &v2SettingsBoundOwnerRegistration{configHome: home, path: settings}
-	transition.options.OwnerRegistration = owner
 	transition.options.MigrationCheckpoint = true
 	transition.options.SourceIngress = &SourceIngressRequest{SchemaVersion: SourceIngressRequestSchemaV1, Kind: SourceIngressPreGoV1,
 		SourceRoot: filepath.Join(home, "source"), DataHome: filepath.Join(home, "data"), BinDir: filepath.Join(home, "bin"), RC: filepath.Join(home, "rc"), LoginRC: filepath.Join(home, "login-rc")}
@@ -234,7 +184,7 @@ func sourceProjectionFixture(t *testing.T) (*V2Transition, *v2IngressFixture, []
 	backend := &sourceProjectionBackend{applied: map[string]Fingerprint{}}
 	var owners []*sourceProjectionOwner
 	for _, id := range []string{"synthetic-assets", "synthetic-broker", "synthetic-routes"} {
-		reconciler := &sourceProjectionOwner{id: id, home: home, settings: settings, shared: shared, owner: owner, backend: backend}
+		reconciler := &sourceProjectionOwner{id: id, home: home, settings: settings, shared: shared, backend: backend}
 		desired, err := reconciler.desired(nil)
 		if err != nil {
 			t.Fatal(err)
@@ -266,7 +216,7 @@ func restartSourceProjection(t *testing.T, original *V2Transition, owners []*sou
 }
 
 func TestPreparedSourceActivationSharesOneConsentAndReconstructsAfterRestart(t *testing.T) {
-	for _, fault := range []string{"", "after-journal-authorized", "ingress-apply", "after-source-import-apply", "after-settings-cas", "after-owner-registration-commit", "before-checkpoint-publication"} {
+	for _, fault := range []string{"", "after-journal-authorized", "ingress-apply", "after-source-import-apply", "before-checkpoint-publication"} {
 		t.Run(fault, func(t *testing.T) {
 			transition, source, owners, backend := sourceProjectionFixture(t)
 			if fault == "ingress-apply" {
@@ -310,15 +260,9 @@ func TestPreparedSourceActivationSharesOneConsentAndReconstructsAfterRestart(t *
 			if err != nil || outcome.Status != StatusReady || grants != 1 || backend.applies != 3 {
 				t.Fatalf("completion: %#v grants=%d applies=%d err=%v", outcome, grants, backend.applies, err)
 			}
-			owner := owners[0].owner
-			wantCommits := 1
-			if fault == "after-owner-registration-commit" {
-				// A crash before recording evidence replays the guarded commit.
-				wantCommits = 2
-			}
-			canonical, err := os.ReadFile(owner.path)
-			if err != nil || !strings.Contains(string(canonical), "YARD_TEMPLATE='test-vms'") || strings.Contains(string(canonical), "NESTED_E2E_VMS") || owner.commits != wantCommits || owner.state != OwnerRegistrationCurrent {
-				t.Fatalf("canonical settings/owner commit: bytes=%q commits=%d state=%s err=%v", canonical, owner.commits, owner.state, err)
+			imported, err := os.ReadFile(owners[0].settings)
+			if err != nil || !strings.Contains(string(imported), "SSH_PORT=2224") || source.actual[V2SourceImport] != digestC {
+				t.Fatalf("source import: bytes=%q actual=%s err=%v", imported, source.actual[V2SourceImport], err)
 			}
 			checkpoint, err := transition.store.ReadMigrationCheckpoint()
 			if err != nil || !checkpoint.Exists {
@@ -351,7 +295,7 @@ func TestPreparedSourceActivationRejectsChangedProjectionBeforeSourceWrites(t *t
 }
 
 func TestPreparedSourceActivationRejectsUnexpectedNativeDesiredBeforeActivation(t *testing.T) {
-	for _, fault := range []string{"after-owner-registration-commit", "before-reconciler-0"} {
+	for _, fault := range []string{"after-source-import-apply", "before-reconciler-0"} {
 		t.Run(fault, func(t *testing.T) {
 			transition, _, _, backend := sourceProjectionFixture(t)
 			goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
@@ -378,7 +322,7 @@ func TestPreparedSourceActivationRejectsUnexpectedNativeDesiredBeforeActivation(
 }
 
 func TestPreparedSourceActivationRestartRejectsChangedDesired(t *testing.T) {
-	for _, fault := range []string{"after-journal-authorized", "after-owner-registration-commit", "after-reconciling"} {
+	for _, fault := range []string{"after-journal-authorized", "after-source-import-apply", "after-reconciling"} {
 		t.Run(fault, func(t *testing.T) {
 			transition, source, owners, backend := sourceProjectionFixture(t)
 			goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
@@ -404,14 +348,14 @@ func TestPreparedSourceActivationRestartRejectsChangedDesired(t *testing.T) {
 			if err != nil || resume.Resume == nil {
 				t.Fatalf("resume: %#v err=%v", resume, err)
 			}
-			if fault == "after-owner-registration-commit" {
+			if fault == "after-source-import-apply" {
 				observed, err := transition.observe(context.Background(), goal)
 				if err != nil || !observed.sourceActivationPrepared {
-					t.Fatalf("native-exact owner handoff lost prepared guards: prepared=%t err=%v", observed.sourceActivationPrepared, err)
+					t.Fatalf("native-exact source handoff lost prepared guards: prepared=%t err=%v", observed.sourceActivationPrepared, err)
 				}
 				transition.options.fault = func(point string) error {
 					if point == "after-ledger-verified" {
-						backend.nativeSalt = "unexpected drift after owner handoff"
+						backend.nativeSalt = "unexpected drift after source handoff"
 					}
 					return nil
 				}
@@ -480,7 +424,6 @@ func TestPreparedSourceActivationFreshGoalAfterSyntheticCompletedRegistryPrefix(
 		t.Run(string(direction), func(t *testing.T) {
 			original, _, owners, backend := sourceProjectionFixture(t)
 			options := original.options
-			options.SourceIngress, options.Ingress = nil, nil
 			options.MigrationCheckpoint = false
 			previous := ReleaseID("release-b")
 			links := ReleaseLinks{Active: "release-a", Previous: &previous}
@@ -496,6 +439,8 @@ func TestPreparedSourceActivationFreshGoalAfterSyntheticCompletedRegistryPrefix(
 				prefix.CurrentEpochs[domain] = epoch
 			}
 			priorOptions := options
+			// The prior install completes without source work; the fresh goal imports.
+			priorOptions.SourceIngress, priorOptions.Ingress = nil, nil
 			var err error
 			priorOptions.RegistryPayload, err = json.Marshal(prefix)
 			if err != nil {
@@ -524,12 +469,6 @@ func TestPreparedSourceActivationFreshGoalAfterSyntheticCompletedRegistryPrefix(
 			if err != nil || history.Checkpoint != JournalComplete || len(history.Steps) != 0 {
 				t.Fatal(history, err)
 			}
-			if err := os.MkdirAll(filepath.Dir(owners[0].settings), 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(owners[0].settings, []byte("YARD_TEMPLATE=e2e-vms\nNESTED_E2E_VMS=0\nSSH_PORT=2225\n"), 0600); err != nil {
-				t.Fatal(err)
-			}
 			options.Releases.Target, options.Direction = previous, direction
 			if direction == DirectionActivatePrevious {
 				options.RollbackTarget = &RollbackTarget{Version: "0.25.2", RegistryDigest: fingerprintPayload(options.RegistryPayload)}
@@ -544,7 +483,7 @@ func TestPreparedSourceActivationFreshGoalAfterSyntheticCompletedRegistryPrefix(
 			options.VerifyAuthorization = func(plan PlanToken, grant Authorization) bool { grants++; return grant == v2TestAuthorization(plan) }
 			options.NewTransactionID = func() TransactionID { return "tx-fresh-" + TransactionID(direction) }
 			options.fault = func(point string) error {
-				if point == "after-owner-registration-commit" {
+				if point == "after-source-import-apply" {
 					return errors.New("pause after authorized source commit")
 				}
 				return nil

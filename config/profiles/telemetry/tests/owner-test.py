@@ -235,32 +235,14 @@ print(json.dumps({'state':'absent','actual':'','desired':''}))
             self.assertEqual(selected_run.returncode, 0, selected_run.stderr)
             self.assertIn('subyard-telemetry', selected_archives[0])
 
-    def test_rollback_actions_use_the_guest_transport(self):
-        with tempfile.TemporaryDirectory(prefix='telemetry-owner-rollback-', dir='/tmp') as name:
-            _, observe = self.runtime_fixture(Path(name))
-            for action in (['rollback-observe'], ['rollback-apply', 'op-1', 'a'*64, 'b'*64]):
-                with self.subTest(action=action[0]):
-                    result, archives = observe(*action)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(json.loads(result.stdout), {'state': 'absent', 'actual': '', 'desired': ''})
-                    self.assertEqual(len(archives), 1)
-            for action in (['rollback-observe', 'extra'], ['rollback-apply', 'op-1', 'a'*64]):
-                with self.subTest(invalid=action):
-                    result, archives = observe(*action)
-                    self.assertEqual((result.returncode, archives), (2, []))
-
-    def test_rollback_refusals_name_their_next_step(self):
+    def test_native_refusals_keep_the_config_paths_step(self):
         from unittest.mock import patch
         owner = runpy.run_path(str(Path(__file__).resolve().parents[1]/'owner.py'))
-        for reasons, message, retry in (
-                ('[["rollback-enabled"]]', 'telemetry is enabled', 'run yard -Y secondary profile disable telemetry'),
-                ('[["rollback-unconverged"]]', 'not converged with this release', 'run yard migrate'),
-                ('[["unsafe-policy","codex"]]', 'unsafe or foreign telemetry policy', 'run yard -Y secondary config paths')):
-            with self.subTest(reasons=reasons), patch.dict(os.environ, YARD_NAME='secondary'), \
-                    self.assertRaisesRegex(owner['Refusal'], message) as refused:
-                owner['run']([sys.executable, '-c', 'import sys; print(sys.argv[1], file=sys.stderr); sys.exit(2)',
-                              'telemetry-native-refusal-v2 '+reasons])
-            self.assertEqual(refused.exception.retry, retry)
+        with patch.dict(os.environ, YARD_NAME='secondary'), \
+                self.assertRaisesRegex(owner['Refusal'], 'unsafe or foreign telemetry policy') as refused:
+            owner['run']([sys.executable, '-c', 'import sys; print(sys.argv[1], file=sys.stderr); sys.exit(2)',
+                          'telemetry-native-refusal-v2 [["unsafe-policy","codex"]]'])
+        self.assertEqual(refused.exception.retry, 'run yard -Y secondary config paths')
 
     def test_unsafe_or_missing_collector_refuses_before_any_guest_effect(self):
         with tempfile.TemporaryDirectory(prefix='telemetry-owner-refusal-', dir='/tmp') as name:

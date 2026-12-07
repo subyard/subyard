@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -59,32 +58,6 @@ func readHardRetirement(yard domain.Context) (*hardCleanupRetirement, error) {
 		return nil, errors.New("invalid hard cleanup retirement receipt")
 	}
 	return &receipt, nil
-}
-
-func (cli *CLI) hardRetiredBinding(ctx context.Context, loaded config.Loaded, journal releasetransition.JournalRecord) (bool, error) {
-	receipt, err := readHardRetirement(loaded.Context)
-	if err != nil || receipt == nil {
-		return false, err
-	}
-	matched := false
-	for _, binding := range receipt.Bindings {
-		matched = matched || binding.Matches(journal, "yard."+loaded.Context.YardName)
-	}
-	if !matched {
-		return false, nil
-	}
-	native, _ := cli.statusPorts()
-	instance, err := native.Instance(ctx, receipt.Project, receipt.Instance)
-	if err != nil {
-		return false, err
-	}
-	for key, want := range map[string]string{"volatile.uuid": receipt.NewUUID, "user.subyard.cleanup": receipt.Token, "user.subyard.managed": "true", "user.subyard.name": receipt.Yard, "user.subyard.bridge": receipt.Bridge} {
-		if instance.Config[key] != want || instance.LocalConfig[key] != want {
-			return false, nil
-		}
-	}
-	srv := instance.Devices["srv"]
-	return srv["type"] == "disk" && srv["pool"] == receipt.Pool && srv["source"] == receipt.Volume, nil
 }
 
 func (cli *CLI) captureHardRetirement(loaded config.Loaded, journal *hardCleanupJournal, store *releasetransition.POSIXV2Store) error {

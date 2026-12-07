@@ -304,7 +304,7 @@ func TestV2TransitionRetiresUnreferencedReleasesAfterReadiness(t *testing.T) {
 func TestV2TransitionKeepsReleasesUntilFailedUpdateIsReady(t *testing.T) {
 	failing := true
 	transition, probe, root := releaseRetentionTransitionFixture(t, func(point string) error {
-		if failing && point == "after-settings-cas" {
+		if failing && point == "after-ledger-cas" {
 			return errors.New("interrupted after settings mutation")
 		}
 		return nil

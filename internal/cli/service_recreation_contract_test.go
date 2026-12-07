@@ -224,7 +224,7 @@ func TestReleaseTransitionIngressBindsServiceRecreation(t *testing.T) {
 	t.Cleanup(func() { releaseTransitionExecutor = executor })
 	var broker *activationStageReconciler
 	releaseTransitionExecutor = func(_ context.Context, _ string, _ releasetransition.ProcessRequest, _ func(releasetransition.PlanToken, releasetransition.Authorization) bool,
-		reconcilers []releasetransition.V2ActivationReconciler, _ releasetransition.V2OwnerRegistration,
+		reconcilers []releasetransition.V2ActivationReconciler, _ []string,
 		_ func(releasetransition.ReleasePair) (releasetransition.V2Ingress, error), _ ...*releasetransition.ActivationOnlyRecoveryRequest,
 	) (releasetransition.ProcessResponse, error) {
 		for _, owner := range reconcilers {
@@ -263,12 +263,13 @@ func TestForwardUpdateConfirmationDisclosesBrokerRecreation(t *testing.T) {
 	fixture, root, environment, runtimeRoot := newUpdateReleaseFixture(t)
 	program, broker, calls, _ := productionBroker(t)
 	brokerRoot := program.options.RepositoryRoot
-	// The fixture has no migration history, which a retiring registry refuses.
-	registry, err := os.ReadFile(frozenRegistryPath(t))
+	// A retiring registry refuses an installation without migration history.
+	registry, err := os.ReadFile(shippedRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, filepath.Join(brokerRoot, "config", "release-transition.json"), registry, 0o600)
+	seedRetiredFloorLedger(t, environmentValue(program.options.Environment, "SUBYARD_CONFIG_HOME"), registry)
 	const target = "1.2.3-f16d05ec6b29"
 	request := releasetransition.ProcessRequest{
 		SchemaVersion: releasetransition.ProcessProtocolSchemaV1, Mode: releasetransition.ProcessInspect,
@@ -278,7 +279,7 @@ func TestForwardUpdateConfirmationDisclosesBrokerRecreation(t *testing.T) {
 	}
 	refuse := func(releasetransition.PlanToken, releasetransition.Authorization) bool { return false }
 	response, err := executeReleaseTransitionRequest(context.Background(), brokerRoot, request, refuse,
-		[]releasetransition.V2ActivationReconciler{broker}, releaseTransitionOwnerFixture{}, nil)
+		[]releasetransition.V2ActivationReconciler{broker}, nil, nil)
 	if err != nil || response.Inspection == nil {
 		t.Fatalf("inspect changed broker engine: %#v %v", response, err)
 	}
@@ -334,39 +335,25 @@ func TestForwardUpdateConfirmationDisclosesBrokerRecreation(t *testing.T) {
 
 // brokerUpdate runs `yard update` through the engine with the broker owner.
 // With pending source work the engine first projects the broker's Desired
-// from the prepared settings, then verifies it against the native one.
+// from the imported settings, then verifies it against the native one.
 func brokerUpdate(t *testing.T, program *CLI, broker *activationStageReconciler, pendingSource bool) func() releasetransition.ProcessResponse {
 	t.Helper()
 	root := program.options.RepositoryRoot
 	home := environmentValue(program.options.Environment, "SUBYARD_CONFIG_HOME")
-	payload, err := os.ReadFile(frozenRegistryPath(t))
+	payload, err := os.ReadFile(shippedRegistryPath(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeReleaseTransitionTestFile(t, filepath.Join(root, "config", "release-transition.json"), payload, 0o600)
+	seedRetiredFloorLedger(t, home, payload)
+	var ingressFactory func(releasetransition.ReleasePair) (releasetransition.V2Ingress, error)
 	if pendingSource {
-		registry, _, err := releasetransition.ParseRegistryV2(payload, releasetransition.BuiltinCapabilityCatalog())
-		if err != nil {
-			t.Fatal(err)
-		}
-		ledger := releasetransition.BaselineLedgerV2(registry)
-		for _, migration := range registry.Migrations {
-			if migration.Kind == "local-ssh-port-settings-v2-to-v3" {
-				break
-			}
-			if ledger, err = ledger.Advance(registry, migration); err != nil {
-				t.Fatal(err)
-			}
-		}
-		encoded, _, err := releasetransition.MarshalLedgerV2(ledger, registry)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeReleaseTransitionTestFile(t, filepath.Join(home, "release-transition/v2/ledger.json"), encoded, 0o600)
 		// The broker yard's port still comes from Git settings; the update
-		// pins the same effective port into its local settings first.
+		// imports the same effective port into its local settings first.
 		writeConfigCommandFile(t, filepath.Join(home, "yards/fixture-runtime/config.env"), "YARD_KIND=container\n")
 		writeConfigCommandFile(t, filepath.Join(home, config.GitSettingsRelativePath, "yards/fixture-runtime/config.env"), "SSH_PORT=3333\n")
+		ingress := &brokerSourceIngress{t: t, home: home}
+		ingressFactory = func(releasetransition.ReleasePair) (releasetransition.V2Ingress, error) { return ingress, nil }
 	}
 	runtimeRoot := testkit.TempDir(t)
 	for _, release := range []string{"release-a", "release-b"} {
@@ -386,7 +373,7 @@ func brokerUpdate(t *testing.T, program *CLI, broker *activationStageReconciler,
 		inspect := request
 		inspect.Mode = releasetransition.ProcessInspect
 		inspected, err := executeReleaseTransitionRequest(context.Background(), root, inspect, verify,
-			[]releasetransition.V2ActivationReconciler{broker}, releaseTransitionOwnerFixture{}, nil)
+			[]releasetransition.V2ActivationReconciler{broker}, nil, ingressFactory)
 		if err != nil || inspected.Inspection == nil {
 			t.Fatalf("inspect: %#v %v", inspected, err)
 		}
@@ -394,12 +381,63 @@ func brokerUpdate(t *testing.T, program *CLI, broker *activationStageReconciler,
 		converge.Mode = releasetransition.ProcessConverge
 		converge.Execution = &releasetransition.Execution{Plan: inspected.Inspection.Plan, Authorization: "confirmed"}
 		converged, err := executeReleaseTransitionRequest(context.Background(), root, converge, verify,
-			[]releasetransition.V2ActivationReconciler{broker}, releaseTransitionOwnerFixture{}, nil)
+			[]releasetransition.V2ActivationReconciler{broker}, nil, ingressFactory)
 		if err != nil || converged.Outcome == nil {
 			t.Fatalf("converge: %#v %v", converged, err)
 		}
 		return converged
 	}
+}
+
+// brokerSourceIngress imports the broker yard's local settings as pending
+// source work; its prospective view already holds the imported file.
+type brokerSourceIngress struct {
+	t        *testing.T
+	home     string
+	imported bool
+}
+
+func (source *brokerSourceIngress) path() string {
+	return filepath.Join(source.home, "yards", "fixture-runtime", "config.env")
+}
+
+func (source *brokerSourceIngress) Inspect(context.Context, *releasetransition.V2IngressBinding) (releasetransition.V2IngressInspection, error) {
+	return releasetransition.V2IngressInspection{
+		Operations: []releasetransition.V2IngressOperation{{
+			Kind: releasetransition.V2SourceImport, Decision: releasetransition.DecisionCanonicalize,
+			Expected: releasetransition.Fingerprint(strings.Repeat("a", 64)),
+			Desired:  releasetransition.Fingerprint(strings.Repeat("b", 64)),
+		}},
+		Prospective: source,
+	}, nil
+}
+
+func (source *brokerSourceIngress) ListYards() ([]string, error) {
+	return config.YardNames(source.home)
+}
+
+func (source *brokerSourceIngress) ReadSnapshot(path string) (config.PersistentFileSnapshot, error) {
+	if path == source.path() {
+		return config.PersistentFileSnapshot{Exists: true, Content: []byte("YARD_KIND=container\nSSH_PORT=3333\n")}, nil
+	}
+	return config.ReadPersistentFileSnapshot(source.home, path)
+}
+
+func (source *brokerSourceIngress) Observe(context.Context, releasetransition.V2IngressStep) (releasetransition.Fingerprint, error) {
+	if source.imported {
+		return releasetransition.Fingerprint(strings.Repeat("b", 64)), nil
+	}
+	return releasetransition.Fingerprint(strings.Repeat("a", 64)), nil
+}
+
+func (source *brokerSourceIngress) Apply(context.Context, releasetransition.V2IngressStep) error {
+	writeReleaseTransitionTestFile(source.t, source.path(), []byte("YARD_KIND=container\nSSH_PORT=3333\n"), 0o600)
+	source.imported = true
+	return nil
+}
+
+func (*brokerSourceIngress) Verify(context.Context, releasetransition.V2IngressStep) error {
+	return nil
 }
 
 // deferBrokerYard models release repair with pending configuration of the
@@ -473,7 +511,7 @@ func TestRetriedUpdateAfterFailedReinstallEndsReadyWithItsNextStep(t *testing.T)
 					t.Fatalf("source projections: %d", *projections)
 				}
 				if values, err := config.ReadAssignments(filepath.Join(environmentValue(program.options.Environment, "SUBYARD_CONFIG_HOME"), "yards/fixture-runtime/config.env")); err != nil || values["SSH_PORT"] != "3333" {
-					t.Fatalf("pending settings work did not finish: %v %v", values, err)
+					t.Fatalf("pending source work did not finish: %v %v", values, err)
 				}
 			})
 		}

@@ -155,24 +155,6 @@ func (reconciler *materializedConfigActivationReconciler) PrepareSourceActivatio
 				return releasetransition.V2SourceActivationPlan{}, inspectErr
 			}
 			proof := projectedIntegrationUnavailable{yard: loaded.Context, absent: absent, instance: instance}
-			// Only registration work can change a stopped target's native
-			// ownership. Disk-/tmp work never temporarily boots or restores it.
-			if !absent && instance.Config["user.subyard.desired_power"] == "stopped" {
-				if expected := view.RegisteredYards["yard."+name]; expected != "" {
-					owner := reconciler.operation().registeredYardMigration(releasetransition.ProcessRequest{ConfigHome: reconciler.configHome}, false, name)
-					observed, err := owner.(releasetransition.V2ProspectiveActivationObserver).ObserveProspective(ctx, releases, releasetransition.ReleaseLinks{}, view.Settings)
-					if err != nil {
-						return releasetransition.V2SourceActivationPlan{}, err
-					}
-					if observed.Desired != expected {
-						return releasetransition.V2SourceActivationPlan{}, domain.ErrPlanStale
-					}
-					if !observed.Converged {
-						proof.owner, proof.desired = owner, expected
-					}
-				}
-			}
-
 			if absent || !strings.EqualFold(instance.Status, "running") {
 				unavailable[name] = proof
 			} else {
@@ -229,8 +211,6 @@ type projectedIntegrationUnavailable struct {
 	yard     domain.Context
 	absent   bool
 	instance ports.InstanceInfo
-	owner    releasetransition.V2ActivationReconciler
-	desired  releasetransition.Fingerprint
 }
 
 func (reconciler *materializedConfigActivationReconciler) verifyProjectedUnavailable(ctx context.Context) error {
@@ -251,15 +231,6 @@ func (reconciler *materializedConfigActivationReconciler) verifyProjectedUnavail
 			original, _ := activationStageFingerprint(before.instance)
 			current, _ := activationStageFingerprint(fresh)
 			if original != current {
-				if before.owner != nil && fresh.Config["volatile.uuid"] == before.instance.Config["volatile.uuid"] && fresh.Config["user.subyard.desired_power"] == "stopped" && strings.EqualFold(fresh.Status, "stopped") {
-					observed, err := before.owner.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
-					if err != nil {
-						return err
-					}
-					if observed.Converged && observed.Desired == before.desired {
-						continue
-					}
-				}
 				return fmt.Errorf("%w: yard %s unavailable integration backend changed", domain.ErrPlanStale, name)
 			}
 		}

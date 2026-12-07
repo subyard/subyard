@@ -18,7 +18,7 @@ func TestV2InvalidWorkRecipesRefuseBeforeWrites(t *testing.T) {
 	}
 	var valid v2Work
 	for _, work := range observation.work {
-		if work.kind() == v2SettingsWork {
+		if work.kind() == v2LedgerWork {
 			valid = work
 			break
 		}
@@ -26,20 +26,14 @@ func TestV2InvalidWorkRecipesRefuseBeforeWrites(t *testing.T) {
 	intent := valid.intent
 	step := JournalStep{ID: intent.ID, Migration: intent.Migration, Resource: intent.Resource, Decision: intent.Decision, Expected: intent.Expected, Desired: intent.Desired, Checkpoint: StepIntent}
 	journal := JournalRecord{Transaction: "tx-refused-work", Releases: transition.options.Releases, Steps: []JournalStep{step}}
-	var nilSettings *settingsWorkRecipe
-	var nilOwner *ownerWorkRecipe
 	var nilLedger *ledgerWorkRecipe
 	var nilIngress *ingressWorkRecipe
-	recipes := []v2WorkRecipe{nil, nilSettings, nilOwner, nilLedger, nilIngress, &settingsWorkRecipe{}, &ownerWorkRecipe{}, &ledgerWorkRecipe{}, &ingressWorkRecipe{}, &recordedSettingsWork{intent: intent}}
+	recipes := []v2WorkRecipe{nil, nilLedger, nilIngress, &ledgerWorkRecipe{}, &ingressWorkRecipe{}}
 	payload, _, err := MarshalLedgerV2(BaselineLedgerV2(transition.registry), transition.registry)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := transition.store.CompareAndSwapLedger(absentProtectedSnapshot(), payload); err != nil {
-		t.Fatal(err)
-	}
-	settingsBefore, err := os.ReadFile(valid.settingsFile().Path)
-	if err != nil {
 		t.Fatal(err)
 	}
 	before := snapshotStoreV2Tree(t, home)
@@ -55,10 +49,6 @@ func TestV2InvalidWorkRecipesRefuseBeforeWrites(t *testing.T) {
 		if !bytes.Equal(before, snapshotStoreV2Tree(t, home)) {
 			t.Fatalf("invalid recipe %T wrote protected state", recipe)
 		}
-		current, err := os.ReadFile(valid.settingsFile().Path)
-		if err != nil || !bytes.Equal(current, settingsBefore) {
-			t.Fatalf("invalid recipe %T changed settings", recipe)
-		}
 	}
 }
 
@@ -69,27 +59,17 @@ func TestV2WorkConstructorsOwnNestedInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, work := range observation.work {
-		if work.kind() == v2SettingsWork {
-			file := *work.settingsFile()
-			file.Desired = append([]byte(nil), file.Desired...)
-			file.Expected.Content = append([]byte(nil), file.Expected.Content...)
-			file.Before = append([]settingsV2BeforeValue(nil), file.Before...)
-			migration := work.migration
-			migration.DependsOn = []string{"dependency"}
-			owned := settingsMigrationWork(work.intent, migration, file)
-			file.Desired[0] ^= 1
-			file.Expected.Content[0] ^= 1
-			file.Before[0].Value = "changed"
-			migration.DependsOn[0] = "changed"
-			if bytes.Equal(file.Desired, owned.settingsFile().Desired) || bytes.Equal(file.Expected.Content, owned.settingsFile().Expected.Content) || owned.settingsFile().Before[0].Value == "changed" || owned.migration.DependsOn[0] == "changed" {
-				t.Fatal("settings work aliases constructor input")
-			}
-		}
 		if work.kind() == v2LedgerWork {
 			from := work.ledgerRecipe().from
 			from.snapshot.Payload = append([]byte(nil), from.snapshot.Payload...)
 			to := append([]byte(nil), work.ledgerRecipe().to...)
-			owned := ledgerMigrationWork(work.intent, work.migration, work.ledgerRecipe().edge, from, to)
+			migration := work.migration
+			migration.DependsOn = []string{"dependency"}
+			owned := ledgerMigrationWork(work.intent, migration, work.ledgerRecipe().edge, from, to)
+			migration.DependsOn[0] = "changed"
+			if owned.migration.DependsOn[0] == "changed" {
+				t.Fatal("ledger work aliases its migration definition")
+			}
 			if len(from.snapshot.Payload) > 0 {
 				from.snapshot.Payload[0] ^= 1
 				if bytes.Equal(from.snapshot.Payload, owned.ledgerRecipe().from.snapshot.Payload) {
@@ -197,10 +177,10 @@ func TestObservedJournalReadyProofBindsCompletedHistory(t *testing.T) {
 func TestV2RejectsTypedNilAdapters(t *testing.T) {
 	transition, _, _ := v2TransitionFixture(t, nil)
 	options := transition.options
-	var owner *v2TestOwnerRegistration
-	options.OwnerRegistration = owner
+	var ingress *v2IngressFixture
+	options.Ingress = ingress
 	if _, err := NewV2Transition(options); err == nil {
-		t.Fatal("typed nil owner accepted")
+		t.Fatal("typed nil ingress accepted")
 	}
 	options = transition.options
 	var reconciler *v2FailingReconciler
@@ -218,7 +198,7 @@ func TestBoundWorkStepRejectsZeroForeignAndChangedEvidencePhase(t *testing.T) {
 	}
 	var work v2Work
 	for _, candidate := range observation.work {
-		if candidate.kind() == v2SettingsWork {
+		if candidate.kind() == v2LedgerWork {
 			work = candidate
 			break
 		}

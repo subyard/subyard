@@ -4,13 +4,10 @@ import (
 	"context"
 	"slices"
 	"strings"
-
-	"github.com/Subyard/Subyard/internal/domain"
 )
 
 // V2SourceStableActivationReconciler can assess release-wide activation when
-// prepared source work changes only the ledger or pins existing effective SSH
-// ports. The returned function restores its historical scope.
+// prepared source work changes only the ledger. The returned function restores its historical scope.
 type V2SourceStableActivationReconciler interface {
 	UseSourceStableActivationScope() func()
 }
@@ -29,45 +26,17 @@ func (transition *V2Transition) sourceWorkStable(observation v2Observation) bool
 			return false
 		}
 		for _, step := range journal.Steps {
-			if !strings.HasPrefix(step.Resource, "ledger.") && !transition.localSSHPortScopeStable(PlannerStepIntent{
-				ID: step.ID, Migration: step.Migration, Resource: step.Resource,
-				Decision: step.Decision, Expected: step.Expected, Desired: step.Desired,
-			}) {
+			if !strings.HasPrefix(step.Resource, "ledger.") {
 				return false
 			}
 		}
 	}
 	for _, work := range observation.work {
-		if work.kind() == v2LedgerWork {
-			continue
-		}
-		if work.kind() != v2SettingsWork || work.migration.Kind != localSSHPortMigration ||
-			!transition.localSSHPortScopeStable(work.intent) {
-			return false
-		}
-		if work.settingsFile() != nil {
-			if !work.settingsFile().LocalSSHPort || work.settingsFile().validate() != nil || settingsIntent(work.migration, *work.settingsFile()) != work.intent {
-				return false
-			}
-		} else if observation.journal == nil || !slices.ContainsFunc(observation.journal.Steps, func(step JournalStep) bool {
-			return step.ID == work.intent.ID && step.Migration == work.intent.Migration && step.Resource == work.intent.Resource &&
-				step.Decision == work.intent.Decision && step.Expected == work.intent.Expected && step.Desired == work.intent.Desired
-		}) {
-			// Completed CAS work may no longer have a fresh file plan. Its exact
-			// durable step was already checked by protected recovery observation.
+		if work.kind() != v2LedgerWork {
 			return false
 		}
 	}
 	return true
-}
-
-func (transition *V2Transition) localSSHPortScopeStable(intent PlannerStepIntent) bool {
-	migration, known := transition.migration(intent.Migration)
-	return known && migration.Kind == localSSHPortMigration && migration.Domain == "settings" &&
-		migration.FromEpoch == 2 && migration.ToEpoch == 3 && transition.catalog.Supports(localSSHPortMigration, "settings") &&
-		domain.SafeName(intent.Resource) && intent.ID == migration.ID+"."+intent.Resource &&
-		intent.Decision == DecisionCanonicalize && validFingerprint(intent.Expected) && validFingerprint(intent.Desired) &&
-		intent.Expected != intent.Desired
 }
 
 func (transition *V2Transition) prepareSourceStableActivationScope() []func() {

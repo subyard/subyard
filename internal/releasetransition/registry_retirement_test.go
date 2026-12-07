@@ -37,9 +37,6 @@ func retirementTransitionOptions(t *testing.T, configHome string, payload []byte
 			return *links, nil
 		},
 		RegistryPayload: payload, ArtifactDigest: digestA,
-		OwnerRegistration:   &v2TestOwnerRegistration{state: OwnerRegistrationAbsent},
-		RegisteredYards:     []V2ActivationReconciler{&v2TestReconciler{id: "yard.hermes"}},
-		GuestDiskTmp:        []V2ActivationReconciler{&v2TestReconciler{id: "yard.hermes"}},
 		MigrationCheckpoint: true, SourceMigrationCheckpoint: true,
 		NewTransactionID: func() TransactionID { return transaction },
 		VerifyAuthorization: func(plan PlanToken, authorization Authorization) bool {
@@ -66,24 +63,16 @@ func convergeRetirementTransition(t *testing.T, options V2Options) *V2Transition
 }
 
 // A completed install written with the frozen 0.28-era vocabulary stays
-// admissible as source history after an update to the retiring registry.
+// admissible as source history after an update to the retiring registry. The
+// pre-retirement engine wrote each install (testdata/v*-retained-install.json).
 func TestRetiredRegistryAdmitsRetainedPreRetirementInstall(t *testing.T) {
 	retiring := retiringRegistryPayload(t)
 	for _, source := range []string{"0.30.0", "0.32.0", "0.34.0"} {
 		t.Run(source, func(t *testing.T) {
-			original, err := os.ReadFile(filepath.Join("testdata", "v"+source+"-release-transition.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			configHome := settingsV2Fixture(t, map[string]string{
-				"yards/hermes/config.env": "YARD_TEMPLATE=e2e-vms\nNESTED_E2E_VMS=0\nSSH_PORT=2224\n",
-			})
+			configHome := settingsV2Fixture(t, goldenHistory(t, "v"+source+"-retained-install.json"))
 			links := ReleaseLinks{Active: ReleaseID(source + "-aaaaaaaaaaaa")}
-			options := retirementTransitionOptions(t, configHome, original, &links, ReleasePair{From: links.Active, Target: links.Active}, "tx-install")
-			convergeRetirementTransition(t, options)
-			options.Releases = ReleasePair{From: links.Active, Target: "1.0.0-bbbbbbbbbbbb"}
-			options.RegistryPayload, options.ArtifactDigest = retiring, digestB
-			options.NewTransactionID = func() TransactionID { return "tx-upgrade" }
+			options := retirementTransitionOptions(t, configHome, retiring, &links, ReleasePair{From: links.Active, Target: "1.0.0-bbbbbbbbbbbb"}, "tx-upgrade")
+			options.ArtifactDigest = digestB
 			upgraded := convergeRetirementTransition(t, options)
 			store, err := NewPOSIXV2Store(configHome)
 			if err != nil {

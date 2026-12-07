@@ -6,13 +6,11 @@ import (
 	"errors"
 	"os"
 	"testing"
-
-	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 func TestV2InterruptedActivationRequiresOriginalConfigurationBeforeResume(t *testing.T) {
 	for _, activationOnly := range []bool{true, false} {
-		name := "verified-settings"
+		name := "verified-ledger"
 		if activationOnly {
 			name = "activation-only"
 		}
@@ -83,15 +81,6 @@ func TestV2InterruptedActivationRequiresOriginalConfigurationBeforeResume(t *tes
 			// A different materialized-config desired fingerprint changes scope.
 			reconciler.desired = digestC
 			wantCode := CodePlanStale
-			if !activationOnly {
-				// Even an unrelated supported scalar changes the whole-file receipt.
-				changed := bytes.Replace(settingsBefore, []byte("SSH_PORT=2224"), []byte("SSH_PORT=2225"), 1)
-				if bytes.Equal(changed, settingsBefore) {
-					t.Fatal("fixture did not contain the expected scalar setting")
-				}
-				testkit.WriteFile(t, settingsPath, changed, 0o600)
-				wantCode = CodeMigrationStale
-			}
 			blocked, err := transition.Inspect(ctx, goal)
 			if err != nil || blocked.Outcome == nil ||
 				blocked.Outcome.Status != StatusOperatorActionRequired || blocked.Outcome.Code != wantCode {
@@ -121,9 +110,6 @@ func TestV2InterruptedActivationRequiresOriginalConfigurationBeforeResume(t *tes
 				outcome.Status, outcome.Code, len(blocked.Blockers), outcome.Retry)
 			// Restoration here uses known fixture inputs, never reconstructed hashes.
 			reconciler.desired = digestA
-			if !activationOnly {
-				testkit.WriteFile(t, settingsPath, settingsBefore, 0o600)
-			}
 			resume, err = transition.Inspect(ctx, goal)
 			if err != nil || resume.Resume == nil || *resume.Resume != journal.Transaction ||
 				len(resume.Blockers) != 0 || resume.Plan != journal.ResumePlan {

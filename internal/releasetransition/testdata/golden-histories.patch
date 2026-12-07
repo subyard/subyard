@@ -1,0 +1,96 @@
+diff --git a/internal/releasetransition/registry_retirement_test.go b/internal/releasetransition/registry_retirement_test.go
+index 1bb3fdb6..ad217297 100644
+--- a/internal/releasetransition/registry_retirement_test.go
++++ b/internal/releasetransition/registry_retirement_test.go
+@@ -81,6 +81,7 @@ func TestRetiredRegistryAdmitsRetainedPreRetirementInstall(t *testing.T) {
+ 			links := ReleaseLinks{Active: ReleaseID(source + "-aaaaaaaaaaaa")}
+ 			options := retirementTransitionOptions(t, configHome, original, &links, ReleasePair{From: links.Active, Target: links.Active}, "tx-install")
+ 			convergeRetirementTransition(t, options)
++			goldenDump(t, configHome, "v"+source+"-retained-install", nil)
+ 			options.Releases = ReleasePair{From: links.Active, Target: "1.0.0-bbbbbbbbbbbb"}
+ 			options.RegistryPayload, options.ArtifactDigest = retiring, digestB
+ 			options.NewTransactionID = func() TransactionID { return "tx-upgrade" }
+diff --git a/internal/releasetransition/source_metadata_test.go b/internal/releasetransition/source_metadata_test.go
+index 4232e67e..369b548d 100644
+--- a/internal/releasetransition/source_metadata_test.go
++++ b/internal/releasetransition/source_metadata_test.go
+@@ -160,6 +160,8 @@ func TestSourceMetadataAcceptsAuthenticatedHistoricalDomainPrefix(t *testing.T)
+ 					t.Fatalf("same-release follow-up: %+v %v", outcome, err)
+ 				}
+ 			}
++			first, _ := MarshalJournal(journal)
++			goldenDump(t, home, "historical-prefix-"+map[string]string{"current": "current", "retained": "retained", "newer replacement": "replaced"}[name], map[string]string{"#first-journal": string(first)})
+ 			before := snapshotStoreV2Tree(t, home)
+ 			proof, err := store.InspectSourceMetadata(registry, digest)
+ 			if err != nil {
+@@ -329,6 +331,9 @@ func TestSourceMetadataAcceptsRetainedCompletedResourceCheckpoints(t *testing.T)
+ 			}
+ 			transition, store := completedSourceMetadataFixtureWithOwner(t, owner)
+ 			transition, store = interruptSourceMetadataActivation(t, transition, store)
++			if resource == ownerRegistrationResource {
++				goldenDump(t, store.configHome, "retained-resource-history", nil)
++			}
+ 			prior, err := store.sourceRetainedTerminalEvidence("tx-test-001", transition.registry)
+ 			if err != nil {
+ 				t.Fatal(err)
+diff --git a/internal/releasetransition/zz_golden_dump_test.go b/internal/releasetransition/zz_golden_dump_test.go
+new file mode 100644
+index 00000000..e6346e01
+--- /dev/null
++++ b/internal/releasetransition/zz_golden_dump_test.go
+@@ -0,0 +1,55 @@
++package releasetransition
++
++import (
++	"encoding/json"
++	"io/fs"
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func goldenDump(t *testing.T, home, name string, extra map[string]string) {
++	t.Helper()
++	out := os.Getenv("GOLDEN_OUT")
++	if out == "" {
++		return
++	}
++	files := map[string]string{}
++	if err := filepath.WalkDir(home, func(path string, entry fs.DirEntry, err error) error {
++		if err != nil {
++			return err
++		}
++		info, err := entry.Info()
++		if err != nil {
++			return err
++		}
++		if !info.Mode().IsRegular() {
++			if !entry.IsDir() {
++				t.Fatalf("unexpected non-regular entry %s", path)
++			}
++			return nil
++		}
++		if info.Mode().Perm() != 0o600 {
++			t.Fatalf("unexpected mode %s %v", path, info.Mode())
++		}
++		relative, _ := filepath.Rel(home, path)
++		payload, err := os.ReadFile(path)
++		if err != nil {
++			return err
++		}
++		files[relative] = string(payload)
++		return nil
++	}); err != nil {
++		t.Fatal(err)
++	}
++	for key, value := range extra {
++		files[key] = value
++	}
++	payload, err := json.MarshalIndent(files, "", "  ")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(out, name+".json"), append(payload, '\n'), 0o644); err != nil {
++		t.Fatal(err)
++	}
++}

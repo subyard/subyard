@@ -2,13 +2,12 @@ package releasetransition
 
 import (
 	"bytes"
-	"context"
-	"reflect"
 	"strings"
 )
 
-// RegisteredYardJournalBinding is read-only predecessor evidence. It grants no
-// authority to change a release journal, advance a ledger or bless another yard.
+// RegisteredYardJournalBinding is read-only predecessor evidence for retained
+// releases that own native migration steps. It grants no authority to change a
+// release journal, advance a ledger or bless another yard.
 type RegisteredYardJournalBinding struct {
 	Resource string
 	Snapshot ProtectedSnapshot
@@ -60,37 +59,4 @@ func (store *POSIXV2Store) CaptureRegisteredYardBinding(resource string) (Regist
 	}
 	result.Snapshot = snapshot
 	return result, nil
-}
-
-func (binding RegisteredYardJournalBinding) Matches(journal JournalRecord, resource string) bool {
-	if binding.Resource != resource || !binding.Snapshot.Exists || !validProtectedSnapshot(binding.Snapshot) {
-		return false
-	}
-	old, err := ParseJournal(binding.Snapshot.Payload)
-	if err != nil || old.Transaction != journal.Transaction || old.AuthorizationPlan != journal.AuthorizationPlan || old.IntentDigest != journal.IntentDigest || old.ArtifactDigest != journal.ArtifactDigest || old.RegistryDigest != journal.RegistryDigest || old.CatalogDigest != journal.CatalogDigest || !releasePairsEqual(old.Releases, journal.Releases) {
-		return false
-	}
-	frozen := func(record JournalRecord) JournalRecord {
-		record.ResumePlan, record.Checkpoint = "", ""
-		record.Steps = append([]JournalStep(nil), record.Steps...)
-		for index := range record.Steps {
-			record.Steps[index].Checkpoint, record.Steps[index].Evidence = "", nil
-		}
-		return record
-	}
-	return reflect.DeepEqual(frozen(old), frozen(journal))
-}
-
-// A registered owner may recognize an exact environment retirement receipt.
-// The transition still owns reauthorization, journal progress and the ledger.
-type RegisteredYardJournalRetirement interface {
-	RetiredJournalBinding(context.Context, JournalRecord) (bool, error)
-}
-
-func (t *V2Transition) retiredNativeBinding(ctx context.Context, migration MigrationDefinitionV2, resource string, journal JournalRecord) (bool, error) {
-	owner, ok := t.nativeOwner(migration, resource).(RegisteredYardJournalRetirement)
-	if !ok {
-		return false, nil
-	}
-	return owner.RetiredJournalBinding(ctx, journal)
 }

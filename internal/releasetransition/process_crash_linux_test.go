@@ -64,17 +64,13 @@ func (trace *crashTrace) event(origin, point string) error {
 		switch point {
 		case "after-step-evidence":
 			key = "row/" + row + "/evidence"
-		case "after-step-applied":
-			key = "row/" + row + "/applied"
 		case "after-step-verified", "after-ledger-verified":
 			for _, step := range journal.Steps {
 				if step.Checkpoint == rt.StepVerified {
 					key = "row/" + step.ID + "/verified"
 				}
 			}
-		case "after-recovery":
-			key = "recovery/" + row
-		case "after-settings-cas", "after-owner-registration-commit", "after-ledger-cas":
+		case "after-ledger-cas":
 			key = "effect/" + row + "/" + point
 		case "after-journal-authorized", "after-activation-intent", "after-target-active", "after-reconciling", "before-journal-complete", "after-journal-complete", "before-recovery-gc", "before-checkpoint-publication", "after-checkpoint-publication":
 			key = "global/" + point
@@ -131,103 +127,6 @@ func crashWrite(path string, body []byte) error {
 	return dir.Sync()
 }
 
-// crashOwner models the retained owner-registration step with file effects:
-// the legacy runtime is removed, its registration moves to the current name and
-// the current runtime is created. Each effect is idempotent for resume.
-type crashOwner struct {
-	home, root, state string
-	trace             *crashTrace
-}
-
-func (owner *crashOwner) legacy() string {
-	return filepath.Join(owner.home, "yards/e2e-yard/config.env")
-}
-func (owner *crashOwner) current() string {
-	return filepath.Join(owner.home, "yards/test-yard/config.env")
-}
-
-func (owner *crashOwner) Prepare(_ context.Context, view rt.V2SettingsSnapshotView) (rt.OwnerRegistrationObservation, error) {
-	read := func(path string) ([]byte, bool, error) {
-		if view != nil {
-			snapshot, err := view.ReadSnapshot(path)
-			return snapshot.Content, snapshot.Exists, err
-		}
-		body, err := os.ReadFile(path)
-		if os.IsNotExist(err) {
-			return nil, false, nil
-		}
-		return body, err == nil, err
-	}
-	state := rt.OwnerRegistrationLegacyDirectory
-	body, exists, err := read(owner.legacy())
-	if err == nil && !exists {
-		state = rt.OwnerRegistrationCurrent
-		body, exists, err = read(owner.current())
-	}
-	if err != nil {
-		return rt.OwnerRegistrationObservation{}, err
-	}
-	if !exists {
-		return rt.OwnerRegistrationObservation{}, errors.New("unexpected owner topology")
-	}
-	return rt.OwnerRegistrationObservation{State: state, Registration: crashPin(string(body)), Overrides: crashPin(""), Controller: crashPin("controller"), SharedImages: true}, nil
-}
-
-func (owner *crashOwner) Observe(context.Context, rt.OwnerRegistrationObservation) (rt.OwnerRegistrationProgress, error) {
-	physical, err := os.ReadFile(owner.state)
-	if err != nil {
-		return "", err
-	}
-	_, legacyErr := os.Stat(owner.legacy())
-	_, currentErr := os.Stat(owner.current())
-	switch {
-	case string(physical) == "legacy\n" && legacyErr == nil && os.IsNotExist(currentErr):
-		return rt.OwnerRegistrationExpected, nil
-	case string(physical) == "current\n" && os.IsNotExist(legacyErr) && currentErr == nil:
-		return rt.OwnerRegistrationDesired, nil
-	}
-	return rt.OwnerRegistrationInProgress, nil
-}
-
-func (owner *crashOwner) Commit(_ context.Context, before rt.OwnerRegistrationObservation) error {
-	if before.TerminalCleanup {
-		return nil
-	}
-	if physical, err := os.ReadFile(owner.state); err != nil {
-		return err
-	} else if string(physical) == "legacy\n" {
-		if err := crashPhysicalEffect(owner.root, owner.state, "none\n", "legacy-teardown"); err != nil {
-			return err
-		}
-		if err := owner.trace.hit("native/legacy/teardown"); err != nil {
-			return err
-		}
-	}
-	if body, err := os.ReadFile(owner.legacy()); err == nil {
-		if err := os.MkdirAll(filepath.Dir(owner.current()), 0o700); err != nil {
-			return err
-		}
-		if err := crashWrite(owner.current(), body); err != nil {
-			return err
-		}
-		if err := os.RemoveAll(filepath.Dir(owner.legacy())); err != nil {
-			return err
-		}
-		if err := owner.trace.hit("native/legacy/rename"); err != nil {
-			return err
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if err := crashPhysicalEffect(owner.root, owner.state, "current\n", "current-init"); err != nil {
-		return err
-	}
-	if err := owner.trace.hit("native/legacy/init"); err != nil {
-		return err
-	}
-	return owner.trace.hit("native/legacy/commit-return")
-}
-
 type crashActivation struct {
 	path  string
 	trace *crashTrace
@@ -261,13 +160,13 @@ func (actor *crashActivation) Reconcile(context.Context, rt.ReleaseLinks) error 
 }
 
 type crashFixture struct {
-	links          *rt.RuntimeLinkStore
-	family, target string
-	home, root     string
-	registry       []byte
-	options        rt.V2Options
-	trace          *crashTrace
-	signature      func(*testing.T, string) map[string]string
+	links      *rt.RuntimeLinkStore
+	target     string
+	home, root string
+	registry   []byte
+	options    rt.V2Options
+	trace      *crashTrace
+	signature  func(*testing.T, string) map[string]string
 }
 
 func newClassicCrashFixture(t *testing.T) *crashFixture {
@@ -278,38 +177,18 @@ func newClassicCrashFixture(t *testing.T) *crashFixture {
 func classicCrashFixtureAt(t *testing.T, root string, initialize bool) *crashFixture {
 	t.Helper()
 	home := filepath.Join(root, "config")
-	data := filepath.Join(root, "data")
 	runtime := filepath.Join(root, "runtime")
-	state := filepath.Join(root, "legacy-physical")
-	incus := filepath.Join(root, "incus")
 	if initialize {
-		for _, path := range []string{filepath.Join(home, "yards/e2e-yard"), filepath.Join(home, "yards/hermes"), data, filepath.Join(runtime, "releases/release-a"), filepath.Join(runtime, "releases/release-b")} {
+		for _, path := range []string{filepath.Join(home, "yards/hermes"), filepath.Join(runtime, "releases/release-a"), filepath.Join(runtime, "releases/release-b")} {
 			if err := os.MkdirAll(path, 0o700); err != nil {
 				t.Fatal(err)
 			}
 		}
-		testkit.WriteFile(t, filepath.Join(home, "yards/e2e-yard/config.env"), []byte("YARD_TEMPLATE=test-vms\nSSH_PORT=2223\n"), 0o600)
 		testkit.WriteFile(t, filepath.Join(home, "yards/hermes/config.env"), []byte("YARD_TEMPLATE=e2e-vms\nNESTED_E2E_VMS=0\n"), 0o600)
 		testkit.WriteFile(t, filepath.Join(home, "config.env"), []byte("# operator configuration\n"), 0o600)
-		// Git-synchronized SSH ports chain a same-file successor onto the retired-template row.
-		if err := os.MkdirAll(filepath.Join(home, ".sync/settings/yards/hermes"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		testkit.WriteFile(t, filepath.Join(home, ".sync/settings/config.env"), []byte("SSH_PORT=2240\n"), 0o600)
-		testkit.WriteFile(t, filepath.Join(home, ".sync/settings/yards/hermes/config.env"), []byte("SSH_PORT=2241\n"), 0o600)
 		if err := os.Symlink("releases/release-a", filepath.Join(runtime, "current")); err != nil {
 			t.Fatal(err)
 		}
-		testkit.WriteFile(t, state, []byte("legacy\n"), 0o600)
-		testkit.WriteFile(t, incus, []byte(`#!/bin/sh
-set -eu
-case "$*" in
- 'project list --format=json') case "$(cat "$D12_STATE")" in legacy) printf '[{"name":"subyard-e2e-yard"}]\n';; current) printf '[{"name":"subyard-test-yard"}]\n';; none) printf '[]\n';; *)exit 2;; esac;;
- 'project get subyard-e2e-yard features.images'|'project get subyard-test-yard features.images') printf 'true\n';;
- 'list yard-e2e-yard --project subyard-e2e-yard --format=json') printf '[{"name":"yard-e2e-yard","status":"RUNNING"}]\n';;
- *)exit 2;;
-esac
-`), 0o700)
 		testkit.WriteFile(t, filepath.Join(root, "canary"), []byte("unrelated operator data\n"), 0o600)
 	}
 	store, err := rt.NewPOSIXV2Store(home)
@@ -317,25 +196,8 @@ esac
 		t.Fatal(err)
 	}
 	trace := &crashTrace{store: store, cuts: map[string]bool{}}
-	owner := &crashOwner{home: home, root: root, state: state, trace: trace}
-	payload, err := os.ReadFile("testdata/v0.30.0-release-transition.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var registry rt.RegistryV2
-	if err := json.Unmarshal(payload, &registry); err != nil {
-		t.Fatal(err)
-	}
-	registry.Migrations = slices.DeleteFunc(registry.Migrations, func(m rt.MigrationDefinitionV2) bool {
-		return m.Kind == "registered-yards-v2-to-v3" || m.Kind == "registered-guest-disk-tmp-v2-to-v3" ||
-			m.Kind == "nm-device-guard-v1"
-	})
-	registry.CurrentEpochs["owner-registration"] = 2
-	registry.CurrentEpochs["power-metadata"] = 2
-	payload, err = json.Marshal(registry)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// One ledger-only migration from the current epoch floor.
+	payload := []byte(`{"schemaVersion":2,"minimumEpochs":{"owner-registration":3,"power-metadata":3,"project-state":1,"settings":3},"currentEpochs":{"owner-registration":3,"power-metadata":4,"project-state":1,"settings":3},"migrations":[{"id":"introduce-nm-device-guard-v4","domain":"power-metadata","fromEpoch":3,"toEpoch":4,"kind":"nm-device-guard-v1"}]}`)
 	links, err := rt.NewRuntimeLinkStore(runtime)
 	if err != nil {
 		t.Fatal(err)
@@ -344,21 +206,8 @@ esac
 	if err != nil {
 		t.Fatal(err)
 	}
-	options := rt.V2Options{OperatorHome: root, CandidateConfigDir: candidateConfig, ConfigHome: home, RegistryPayload: payload, Releases: rt.ReleasePair{From: "release-a", Target: "release-b"}, ArtifactDigest: crashPin("artifact"), OwnerRegistration: owner, ObserveLinks: func(context.Context) (rt.ReleaseLinks, error) { return links.Observe() }, ActivateLinks: func(_ context.Context, pair rt.ReleasePair) (rt.ReleaseLinks, error) { return links.Activate(pair) }, Reconcilers: []rt.V2ActivationReconciler{&crashActivation{path: filepath.Join(root, "activation"), trace: trace}}, VerifyAuthorization: func(plan rt.PlanToken, grant rt.Authorization) bool { return string(grant) == "grant:"+string(plan) }}
+	options := rt.V2Options{OperatorHome: root, CandidateConfigDir: candidateConfig, ConfigHome: home, RegistryPayload: payload, Releases: rt.ReleasePair{From: "release-a", Target: "release-b"}, ArtifactDigest: crashPin("artifact"), ObserveLinks: func(context.Context) (rt.ReleaseLinks, error) { return links.Observe() }, ActivateLinks: func(_ context.Context, pair rt.ReleasePair) (rt.ReleaseLinks, error) { return links.Activate(pair) }, Reconcilers: []rt.V2ActivationReconciler{&crashActivation{path: filepath.Join(root, "activation"), trace: trace}}, VerifyAuthorization: func(plan rt.PlanToken, grant rt.Authorization) bool { return string(grant) == "grant:"+string(plan) }}
 	return &crashFixture{target: "release-b", home: home, root: root, registry: payload, options: options, links: links, trace: trace, signature: crashDomainSignature}
-}
-
-func crashPhysicalEffect(root, path, value, event string) error {
-	current, _ := os.ReadFile(path)
-	if string(current) == value {
-		return nil
-	}
-	if err := crashWrite(path, []byte(value)); err != nil {
-		return err
-	}
-	log := filepath.Join(root, "domain-effects")
-	body, _ := os.ReadFile(log)
-	return crashWrite(log, append(body, []byte(event+"\n")...))
 }
 
 func crashConverge(t *testing.T, f *crashFixture, resume bool) rt.Outcome {
@@ -388,12 +237,7 @@ func TestProcessCrashWriter(t *testing.T) {
 	if root == "" {
 		t.Skip("child helper")
 	}
-	var f *crashFixture
-	if strings.HasPrefix(os.Getenv("SUBYARD_TEST_CRASH_FAMILY"), crashFamilyRegistered) {
-		f = registeredCrashFixtureAt(t, root, false, os.Getenv("SUBYARD_TEST_CRASH_FAMILY"))
-	} else {
-		f = classicCrashFixtureAt(t, root, false)
-	}
+	f := classicCrashFixtureAt(t, root, false)
 	cut := os.Getenv("SUBYARD_TEST_CRASH_CUT")
 	f.trace.barrier = func(key string) error {
 		if key == cut {
@@ -416,7 +260,7 @@ func crashChild(t *testing.T, f *crashFixture, cut string, resume, kill bool) {
 	defer cancel()
 	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestProcessCrashWriter$", "-test.v")
 	childTemp := testkit.TempDir(t)
-	command.Env = append(os.Environ(), "TMPDIR="+childTemp, "GOTMPDIR="+childTemp, "SUBYARD_TEST_CRASH_ROOT="+f.root, "SUBYARD_TEST_CRASH_CUT="+cut, "SUBYARD_TEST_CRASH_FAMILY="+f.family)
+	command.Env = append(os.Environ(), "TMPDIR="+childTemp, "GOTMPDIR="+childTemp, "SUBYARD_TEST_CRASH_ROOT="+f.root, "SUBYARD_TEST_CRASH_CUT="+cut)
 	if resume {
 		command.Env = append(command.Env, "SUBYARD_TEST_CRASH_RESUME=1")
 	}
@@ -470,7 +314,7 @@ func crashChild(t *testing.T, f *crashFixture, cut string, resume, kill bool) {
 func crashDomainSignature(t *testing.T, root string) map[string]string {
 	t.Helper()
 	result := map[string]string{}
-	for _, relative := range []string{"config/config.env", "config/yards/hermes/config.env", "config/yards/test-yard/config.env", "legacy-physical", "domain-effects", "activation", "canary", "config/release-transition/v2/ledger.json"} {
+	for _, relative := range []string{"config/config.env", "config/yards/hermes/config.env", "activation", "canary", "config/release-transition/v2/ledger.json"} {
 		body, err := os.ReadFile(filepath.Join(root, relative))
 		if os.IsNotExist(err) {
 			result[relative] = "absent"

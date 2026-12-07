@@ -66,10 +66,9 @@ func (native *stoppedActivationNative) AdoptRegisteredInstance(ctx context.Conte
 }
 
 func TestStoppedGuestMigrationRetainsPreparedUnavailableIntegrationGuard(t *testing.T) {
-	for _, mode := range []string{"tmp-stopped", "native-stopped", "combined-stopped"} {
+	for _, mode := range []string{"tmp-stopped"} {
 		t.Run(mode, func(t *testing.T) {
 			initial := "stopped"
-			nativePending := mode == "native-stopped" || mode == "combined-stopped"
 			program, execution, fixture := adoptionFixture(t)
 			root := program.options.RepositoryRoot
 			for _, path := range []string{"scripts/lib/project-config.sh", "scripts/guest-disk-tmp.sh", "config/projects-changed.sh"} {
@@ -82,19 +81,6 @@ func TestStoppedGuestMigrationRetainsPreparedUnavailableIntegrationGuard(t *test
 			testkit.WriteFile(t, status, []byte(initial), 0600)
 			instance := fixture.Reconcile.Instance
 			instance.Config["user.subyard.desired_power"], instance.LocalConfig["user.subyard.desired_power"] = "stopped", "stopped"
-			if mode == "native-stopped" {
-				instance.Config["user.subyard.disk_tmp"], instance.LocalConfig["user.subyard.disk_tmp"] = "v1", "v1"
-			}
-			if nativePending {
-				device := map[string]string{"type": "proxy", "bind": "host", "listen": "tcp:127.0.0.1:32000", "connect": "tcp:127.0.0.1:9119"}
-				instance.LocalDevices["sample-server"], instance.Devices["sample-server"] = device, device
-				resourceDir := filepath.Join(root, "config/profiles/sample/resources/proxy")
-				if err := os.MkdirAll(resourceDir, 0700); err != nil {
-					t.Fatal(err)
-				}
-				testkit.WriteFile(t, resourceDir+".res", []byte("COMMAND=sample-server\nHANDLER=resources/proxy/handler.sh\nTITLE=sample\nPROXY=\"sample-server SAMPLE_HOST SAMPLE_PORT tcp:127.0.0.1:9119 owner-metadata-v1 loopback-or-tailscale\"\nACTION=\"up up security-change reversible\"\nACTION=\"down down security-change reversible\"\nBRINGUP=up\nSHUTDOWN=down\n"), 0600)
-				testkit.WriteFile(t, filepath.Join(resourceDir, "handler.sh"), []byte("#!/bin/sh\nexit 0\n"), 0700)
-			}
 			native := &stoppedActivationNative{adoptionIncus: fixture, statusPath: status}
 			native.Instances = map[string]ports.InstanceInfo{instance.Project + "/" + instance.Name: instance}
 			native.Reconcile.Instance = instance
@@ -119,9 +105,6 @@ func TestStoppedGuestMigrationRetainsPreparedUnavailableIntegrationGuard(t *test
 			}
 			testkit.WriteFile(t, profilePath, []byte("ALLOWS_CODING_TOOLS=true\n"), 0600)
 			selection := ""
-			if nativePending {
-				selection = "sample"
-			}
 			integrations := ""
 			for key, value := range map[string]string{"YARD_TEMPLATE": "migration-tools", "CODING_TOOL_INTEGRATIONS": integrations, "ENVIRONMENT_PROFILES": selection} {
 				body, err = config.EditPersistentAssignmentContent(settingsPath, body, key, &value)
@@ -136,14 +119,11 @@ func TestStoppedGuestMigrationRetainsPreparedUnavailableIntegrationGuard(t *test
 			program.openTerminal = func() (*os.File, error) { return nil, errors.New("test uses explicit prompt") }
 			request := releasetransition.ProcessRequest{ConfigHome: execution.loaded.Context.Paths.ConfigHome}
 			register := program.registeredYardMigration(request, false, "default")
-			registration, err := register.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
-			if err != nil {
+			if _, err := register.Observe(context.Background(), releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil {
 				t.Fatal(err)
 			}
-			if !nativePending {
-				if err := register.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
-					t.Fatal(err)
-				}
+			if err := register.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
+				t.Fatal(err)
 			}
 			reconciler := &materializedConfigActivationReconciler{cli: program, configHome: request.ConfigHome, yard: "default"}
 			releases := releasetransition.ReleasePair{From: "release-a", Target: "release-b"}
@@ -153,10 +133,7 @@ func TestStoppedGuestMigrationRetainsPreparedUnavailableIntegrationGuard(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			sourceView := releasetransition.V2SourceActivationView{Settings: view, RegisteredYards: map[string]releasetransition.Fingerprint{}, GuestDiskTmp: map[string]releasetransition.Fingerprint{}}
-			if nativePending {
-				sourceView.RegisteredYards[register.ID()] = registration.Desired
-			}
+			sourceView := releasetransition.V2SourceActivationView{Settings: view}
 			_, err = reconciler.PrepareSourceActivation(context.Background(), releases, releasetransition.ReleaseLinks{}, sourceView)
 			if err != nil {
 				t.Fatal("prepare", err)
@@ -164,18 +141,11 @@ func TestStoppedGuestMigrationRetainsPreparedUnavailableIntegrationGuard(t *test
 			if !reconciler.projectedUnavailable["default"].absent && len(reconciler.projectedUnavailable) == 0 {
 				t.Fatal("fixture did not capture unavailable integrations")
 			}
-			if nativePending {
-				if err := register.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
-					t.Fatal(err)
-				}
-			}
 			if _, err := owner.Observe(context.Background(), releases, releasetransition.ReleaseLinks{}); err != nil {
 				t.Fatal(err)
 			}
-			if mode != "native-stopped" {
-				if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
-					t.Fatal(err)
-				}
+			if err := owner.Reconcile(context.Background(), releasetransition.ReleaseLinks{}); err != nil {
+				t.Fatal(err)
 			}
 			if native.markerPower != "" {
 				t.Fatal("stopped yard was booted or falsely marked", native.markerPower)
@@ -185,10 +155,7 @@ func TestStoppedGuestMigrationRetainsPreparedUnavailableIntegrationGuard(t *test
 			if err != nil {
 				t.Fatal("completed owned migration invalidated prepared availability", err)
 			}
-			for _, change := range []string{"uuid", "config", "device", "intent", "power", "missing", "private-input"} {
-				if change == "private-input" && !nativePending {
-					continue
-				}
+			for _, change := range []string{"uuid", "config", "device", "intent", "power", "missing"} {
 				current, err := native.Instance(context.Background(), instance.Project, instance.Name)
 				if err != nil {
 					t.Fatal(err)
@@ -205,8 +172,6 @@ func TestStoppedGuestMigrationRetainsPreparedUnavailableIntegrationGuard(t *test
 					current.Config["user.subyard.desired_power"], current.LocalConfig["user.subyard.desired_power"] = "running", "running"
 				case "power":
 					testkit.WriteFile(t, status, []byte("running"), 0600)
-				case "private-input":
-					testkit.WriteFile(t, filepath.Join(request.ConfigHome, "host-id"), []byte("different-owner\n"), 0600)
 				}
 				native.Instances[instance.Project+"/"+instance.Name] = current
 				if change == "missing" {

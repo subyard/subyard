@@ -123,14 +123,14 @@ func (cli *CLI) runReleaseTransition(ctx context.Context, arguments []string) in
 	}
 	operation := cli.releaseActivationOperation(request)
 	reconcilers := operation.releaseTransitionReconcilers(request)
-	ownerRegistration := operation.legacyOwnerRegistration(request)
+	endpointSettings := operation.resources.EndpointSettingNames()
 	ingressFactory := operation.releaseTransitionIngressFactory(request)
 	ctx = releasetransition.WithMigrationDiagnosticWriter(ctx, cli.options.Stderr)
 	response, err := releaseTransitionExecutor(
 		ctx, cli.options.RepositoryRoot, request,
 		func(plan releasetransition.PlanToken, authorization releasetransition.Authorization) bool {
 			return expectedAuthorization != "" && authorization == expectedAuthorization
-		}, reconcilers, ownerRegistration, ingressFactory, recovery,
+		}, reconcilers, endpointSettings, ingressFactory, recovery,
 	)
 	if err != nil {
 		cli.errorf("release transition: %v", err)
@@ -189,59 +189,6 @@ func (cli *CLI) nonConfigActivationReconcilers(request releasetransition.Process
 		cli.powerActivationReconciler(request),
 		&deadSettingsActivation{cli: cli, home: request.ConfigHome},
 	}...)
-}
-
-// legacyOwnerRegistration keeps the compiled pre-v0.11 test-yard owner
-// migration inert. Supported sources completed it; a ledger that still lists
-// it has either no legacy test yard, which needs no migration, or one that is
-// recreated explicitly and never migrated.
-type legacyOwnerRegistration struct {
-	configHome                    string
-	registeredYards, guestDiskTmp []releasetransition.V2ActivationReconciler
-	endpointSettings              []string
-}
-
-type legacyOwnerRegistrationRefusal struct{}
-
-func (legacyOwnerRegistrationRefusal) Error() string {
-	message, next := legacyOwnerRegistrationRefusal{}.ActivationDiagnostic()
-	return message + "; " + next
-}
-func (legacyOwnerRegistrationRefusal) MigrationRefusal() bool { return true }
-func (legacyOwnerRegistrationRefusal) ActivationDiagnostic() (string, string) {
-	return "the legacy " + legacyTestYardName + " registration is recreated, not migrated", legacyTestYardRecreation
-}
-
-func (owner *legacyOwnerRegistration) registeredMigrationOwners() ([]releasetransition.V2ActivationReconciler, []releasetransition.V2ActivationReconciler, []string) {
-	return owner.registeredYards, owner.guestDiskTmp, owner.endpointSettings
-}
-
-func (owner *legacyOwnerRegistration) Prepare(_ context.Context, view releasetransition.V2SettingsSnapshotView) (releasetransition.OwnerRegistrationObservation, error) {
-	names, err := config.YardNames(owner.configHome)
-	if err == nil && view != nil {
-		var prospective []string
-		prospective, err = view.ListYards()
-		names = append(names, prospective...)
-	}
-	if err != nil {
-		return releasetransition.OwnerRegistrationObservation{}, err
-	}
-	if slices.Contains(names, legacyTestYardName) {
-		return releasetransition.OwnerRegistrationObservation{}, legacyOwnerRegistrationRefusal{}
-	}
-	return releasetransition.OwnerRegistrationObservation{State: releasetransition.OwnerRegistrationAbsent}, nil
-}
-
-func (*legacyOwnerRegistration) Observe(context.Context, releasetransition.OwnerRegistrationObservation) (releasetransition.OwnerRegistrationProgress, error) {
-	return "", legacyOwnerRegistrationRefusal{}
-}
-
-func (*legacyOwnerRegistration) Commit(context.Context, releasetransition.OwnerRegistrationObservation) error {
-	return legacyOwnerRegistrationRefusal{}
-}
-
-func (cli *CLI) legacyOwnerRegistration(request releasetransition.ProcessRequest) releasetransition.V2OwnerRegistration {
-	return &legacyOwnerRegistration{configHome: request.ConfigHome, endpointSettings: cli.resources.EndpointSettingNames(), registeredYards: cli.registeredYardMigrations(request, false), guestDiskTmp: cli.registeredYardMigrations(request, true)}
 }
 
 type activationApplicability struct {
@@ -1872,7 +1819,7 @@ func executeReleaseTransitionRequest(
 	request releasetransition.ProcessRequest,
 	verifyAuthorization func(releasetransition.PlanToken, releasetransition.Authorization) bool,
 	reconcilers []releasetransition.V2ActivationReconciler,
-	ownerRegistration releasetransition.V2OwnerRegistration,
+	endpointSettings []string,
 	ingressFactory func(releasetransition.ReleasePair) (releasetransition.V2Ingress, error),
 	recoveryRequests ...*releasetransition.ActivationOnlyRecoveryRequest,
 ) (releasetransition.ProcessResponse, error) {
@@ -1950,20 +1897,17 @@ func executeReleaseTransitionRequest(
 		ActivateLinks: func(_ context.Context, pair releasetransition.ReleasePair) (releasetransition.ReleaseLinks, error) {
 			return links.Activate(pair)
 		},
-		Reconcilers: reconcilers, OwnerRegistration: ownerRegistration, Ingress: ingress,
-		ReleaseRetention:       links,
-		RegistryPayload:        registry,
-		ArtifactDigest:         request.ArtifactDigest,
-		RollbackTarget:         rollbackTarget,
-		RollbackTargetRegistry: rollbackTargetRegistry, RollbackPredecessor: rollbackPredecessor,
+		Reconcilers: reconcilers, Ingress: ingress,
+		// Source admission validates retained endpoint recovery records.
+		RegisteredEndpointSettings: endpointSettings,
+		ReleaseRetention:           links,
+		RegistryPayload:            registry,
+		ArtifactDigest:             request.ArtifactDigest,
+		RollbackTarget:             rollbackTarget,
+		RollbackTargetRegistry:     rollbackTargetRegistry, RollbackPredecessor: rollbackPredecessor,
 		InheritedSettingIDs: request.InheritedSettingIDs,
 		VerifyAuthorization: verifyAuthorization,
 	})
-	if owner, ok := ownerRegistration.(interface {
-		registeredMigrationOwners() ([]releasetransition.V2ActivationReconciler, []releasetransition.V2ActivationReconciler, []string)
-	}); ok {
-		transitionOptions.RegisteredYards, transitionOptions.GuestDiskTmp, transitionOptions.RegisteredEndpointSettings = owner.registeredMigrationOwners()
-	}
 	transitionOptions.CompletedMetadata = func(ctx context.Context) (releasetransition.Fingerprint, error) {
 		runtime := releaseruntime.NewSourceInspector(repositoryRoot, io.Discard)
 		defer runtime.Close()
@@ -2098,34 +2042,6 @@ func readReleaseTransitionGrant() (releasetransition.Authorization, error) {
 	return releasetransition.Authorization(payload), nil
 }
 
-// verifiedNativeMigrations reads this transaction's own durable evidence. Native
-// migrations run after the plan's approval and publish instance metadata, so their
-// verified steps explain exactly that change. Unavailable evidence explains nothing.
-func (reconciler *materializedConfigActivationReconciler) verifiedNativeMigrations(operation *CLI, yard string) reconcileruntime.VerifiedNativeMigrations {
-	store, err := releasetransition.NewPOSIXV2Store(reconciler.configHome)
-	if err != nil {
-		return reconcileruntime.VerifiedNativeMigrations{}
-	}
-	snapshot, err := store.ReadCurrentJournal()
-	if err != nil || !snapshot.Exists {
-		return reconcileruntime.VerifiedNativeMigrations{}
-	}
-	journal, err := releasetransition.ParseJournal(snapshot.Payload)
-	if err != nil || journal.Goal != reconciler.goal || journal.ArtifactDigest != reconciler.artifactDigest {
-		return reconcileruntime.VerifiedNativeMigrations{}
-	}
-	payload, err := os.ReadFile(filepath.Join(operation.options.RepositoryRoot, "config", "release-transition.json"))
-	if err != nil {
-		return reconcileruntime.VerifiedNativeMigrations{}
-	}
-	registry, digest, err := releasetransition.ParseRegistryV2(payload, releasetransition.BuiltinCapabilityCatalog())
-	if err != nil || digest != journal.RegistryDigest {
-		return reconcileruntime.VerifiedNativeMigrations{}
-	}
-	registered, guestDiskTmp := releasetransition.VerifiedNativeMigrationKinds(registry, journal, yard)
-	return reconcileruntime.VerifiedNativeMigrations{RegisteredYard: registered, GuestDiskTmp: guestDiskTmp}
-}
-
 func (reconciler *materializedConfigActivationReconciler) reconcileIntegrationTarget(ctx context.Context, operation *CLI, target configTarget) (err error) {
 	approved, selected := reconciler.integrationPlans[target.Name]
 	if !selected {
@@ -2175,11 +2091,7 @@ func (reconciler *materializedConfigActivationReconciler) reconcileIntegrationTa
 		return err
 	}
 	comparison = &integrationComparison{approved.Fingerprint == plan.Fingerprint, approved.Scope == plan.Scope, approved.Changed, plan.Changed}
-	compared, err := reconcileruntime.ProjectIntegrationPlanAfterNativeMigrations(approved, plan, reconciler.verifiedNativeMigrations(operation, target.Name))
-	if err != nil {
-		return err
-	}
-	compared, err = runtime.ProjectIntegrationPlanAfterProfileActivation(ctx, approved, compared)
+	compared, err := runtime.ProjectIntegrationPlanAfterProfileActivation(ctx, approved, plan)
 	if err != nil {
 		return err
 	}

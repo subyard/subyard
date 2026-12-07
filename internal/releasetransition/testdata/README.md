@@ -28,3 +28,21 @@ files are excluded. The gate reads tracked filesystem contents, including uncomm
 and ignores untracked scratch files. Profile runtimes come from `profile.Load` on the same tracked mirror, including package
 validation and native discovery rules. The baseline also pins the target predecessor declaration
 needed for directional registry admission.
+
+`historical-prefix-{current,retained,replaced}.json`, `retained-resource-history.json` and
+`v0.{30,32,34}.0-retained-install.json` are configuration trees, serialized as relative path to
+file content, that the engine at `e2e9c16410a7ef23a2b219036584563146d843eb` wrote while running
+retired migrations of their registries. `golden-histories.patch` regenerates them on that commit:
+
+```sh
+git worktree add --detach DIR e2e9c16410a7ef23a2b219036584563146d843eb
+git -C DIR apply "$PWD/internal/releasetransition/testdata/golden-histories.patch"
+(cd DIR && mkdir -p ../golden && GOLDEN_OUT="$PWD/../golden" go test -count=1 ./internal/releasetransition/ -run \
+  'TestRetiredRegistryAdmitsRetainedPreRetirementInstall|TestSourceMetadataAcceptsAuthenticatedHistoricalDomainPrefix|TestSourceMetadataAcceptsRetainedCompletedResourceCheckpoints')
+```
+
+The output is byte-identical except `retained-resource-history.json`, whose owner recovery
+record carries a random token. A `#first-journal` entry keeps the first transaction's
+journal for assertions; it is not a file of the tree. The current engine has no handlers for
+these kinds, so reader, retention and registry-retirement tests seed these bytes instead of
+producing the history.

@@ -155,8 +155,8 @@ func TestRetirePrefixesChainsLaterHistoryAndRejectsFloorsOutsideTheRegistry(t *t
 // canonical digest, like the runtime boundary. Only identical sealed bytes can
 // stand in for a missing target registry.
 func TestV2RollbackRegistryComparesParsedRegistries(t *testing.T) {
-	own := fingerprintPayload(v2RegistryPayload(t))
-	reformatted := v2TestRegistry(t)
+	own := fingerprintPayload(v2HistoricalRegistryPayload(t))
+	reformatted := v2HistoricalTestRegistry(t)
 	older := olderHistoryRegistry(reformatted)
 	other := Fingerprint(strings.Repeat("c", 64))
 	for _, test := range []struct {
@@ -376,7 +376,7 @@ func mustReadTestdata(t *testing.T, name string) []byte {
 
 // An engine whose registry retires prefixes admits its declared predecessor.
 func TestV2RollbackRegistryAdmitsDeclaredEquivalentPredecessor(t *testing.T) {
-	full := v2TestRegistry(t)
+	full := v2HistoricalTestRegistry(t)
 	retired, err := full.RetirePrefixes(map[string]int{"project-state": 1})
 	if err != nil {
 		t.Fatal(err)
