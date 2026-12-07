@@ -2300,9 +2300,9 @@ link-local, documentation, benchmark, multicast and reserved ranges), the NAT64 
 Internet egress and traffic between yards on the bridge stay governed by the ACLs.
 Isolation refuses a bridge with `bridge.external_interfaces`: the rules would drop the
 host's own traffic from that uplink, and yards would reach the LAN at layer 2.
-`nft` needs root, so only root contexts apply the table: the init and update network
-stage, the boot reconciler for the bound bridge before any power change (a failure starts
-no yard), and `yard network` commands through `sudo` when isolation toggles or the rules
+`nft` needs root, so only root contexts apply the table: the init network stage, the
+boot reconciler installer that `yard update` runs, the boot reconciler for the bound
+bridge before any power change (a failure starts no yard), and `yard network` commands through `sudo` when isolation toggles or the rules
 drifted; links and unlinks do not change them. The table applies at once, without restarting
 yards. Each apply replaces the table in one transaction and records its digest and bridge
 in the root-owned `/run/lock/subyard-network/egress.json`; both live until reboot, and a

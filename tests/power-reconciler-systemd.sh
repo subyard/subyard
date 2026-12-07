@@ -85,6 +85,7 @@ if [ "$*" = _publication-contracts ]; then
   fi
   printf 'eyJ2ZXJzaW9uIjoxLCJyZWFkZXJFcG9jaCI6MiwiY29udHJhY3RzIjpbXX0=\n'; exit 0
 fi
+[ "$*" != '_network-egress apply' ] || exit 0
 [ "$*" = '_network-lock ensure' ] || exit 64
 [ "$TEST_NETWORK_LOCK_FAIL" = 0 ] || exit 1
 : > "$TEST_NETWORK_LOCK"
