@@ -3141,10 +3141,11 @@ func TestConfigGitCandidateDeadlineOwnership(t *testing.T) {
 	for _, test := range []struct {
 		name, delayedCommand string
 		budget               time.Duration
+		cancelCaller         bool
 		wantCode             int
 	}{
 		{name: "foreground", delayedCommand: "fetch", budget: 60 * time.Second},
-		{name: "caller cancellation", delayedCommand: "fetch", budget: time.Second, wantCode: 1},
+		{name: "caller cancellation", delayedCommand: "fetch", cancelCaller: true, wantCode: 1},
 		{name: "bounded status preparation", delayedCommand: "clone", budget: 30 * time.Second, wantCode: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -3159,6 +3160,7 @@ func TestConfigGitCandidateDeadlineOwnership(t *testing.T) {
 			bin := testkit.TempDir(t)
 			candidateRoot := testkit.TempDir(t)
 			fifo := filepath.Join(bin, "delay")
+			commandLog := filepath.Join(bin, "commands")
 			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -3168,8 +3170,8 @@ func TestConfigGitCandidateDeadlineOwnership(t *testing.T) {
 set -eu
 if { [[ "$1" = clone && "$SUBYARD_TEST_DELAY_COMMAND" = clone ]] ||
      [[ "$1" = -C && "$2" = *".subyard-config-git-candidate-"* && "$3" = "$SUBYARD_TEST_DELAY_COMMAND" ]]; }; then
-    printf '%s\n' "$*" >>"$SUBYARD_TEST_DELAY_LOG"
     exec 3<>"$SUBYARD_TEST_DELAY_FIFO"
+    printf '%s\n' "$*" >>"$SUBYARD_TEST_DELAY_LOG"
     read -r -t 16 <&3 || :
 fi
 exec "$SUBYARD_TEST_REAL_GIT" "$@"
@@ -3179,7 +3181,7 @@ exec "$SUBYARD_TEST_REAL_GIT" "$@"
 				"TMPDIR":                     candidateRoot,
 				"SUBYARD_TEST_REAL_GIT":      realGit,
 				"SUBYARD_TEST_DELAY_COMMAND": test.delayedCommand,
-				"SUBYARD_TEST_DELAY_LOG":     filepath.Join(bin, "commands"),
+				"SUBYARD_TEST_DELAY_LOG":     commandLog,
 				"SUBYARD_TEST_DELAY_FIFO":    fifo,
 			} {
 				t.Setenv(key, value)
@@ -3207,10 +3209,41 @@ exec "$SUBYARD_TEST_REAL_GIT" "$@"
 			f.stderr.Reset()
 			program := mustNew(t, Options{RepositoryRoot: f.root, Program: "yard", Arguments: arguments,
 				Environment: f.environment, WorkingDir: f.root, Stdout: &f.stdout, Stderr: &f.stderr})
-			ctx, cancel := context.WithTimeout(context.Background(), test.budget)
-			defer cancel()
 			started := time.Now()
-			code := program.Run(ctx)
+			var code int
+			if test.cancelCaller {
+				// Stream the fetch marker so cancellation happens after the local clone.
+				if err := syscall.Mkfifo(commandLog, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				ready, err := os.OpenFile(commandLog, os.O_RDWR, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				result := make(chan int, 1)
+				go func() {
+					code := program.Run(ctx)
+					// Unblock the reader if the CLI returned before reaching the fetch.
+					_ = ready.Close()
+					result <- code
+				}()
+				var marker [1]byte
+				_, err = io.ReadFull(ready, marker[:])
+				cancel()
+				code = <-result
+				if err != nil {
+					t.Errorf("candidate fetch did not start: %v", err)
+				}
+				if !strings.Contains(f.stderr.String(), "fetch isolated Git candidate: signal: killed") {
+					t.Error("caller cancellation did not stop the candidate fetch")
+				}
+			} else {
+				ctx, cancel := context.WithTimeout(t.Context(), test.budget)
+				defer cancel()
+				code = program.Run(ctx)
+			}
 			elapsed := time.Since(started)
 			t.Logf("code=%d elapsed=%s stdout=%s stderr=%s", code, elapsed, f.stdout.String(), f.stderr.String())
 			if code != test.wantCode {
@@ -3223,14 +3256,8 @@ exec "$SUBYARD_TEST_REAL_GIT" "$@"
 			if test.name == "foreground" {
 				limit = 36 * time.Second
 			}
-			if test.name == "caller cancellation" {
-				limit = 3 * time.Second
-			}
-			if elapsed > limit {
+			if !test.cancelCaller && elapsed > limit {
 				t.Errorf("operation exceeded deadline allowance: %s > %s", elapsed, limit)
-			}
-			if test.name == "caller cancellation" && ctx.Err() != context.DeadlineExceeded {
-				t.Error("fetch failed without caller deadline cancellation")
 			}
 			if test.delayedCommand == "clone" && elapsed < 15*time.Second {
 				t.Error("status failed before its refresh budget elapsed")
@@ -3238,8 +3265,10 @@ exec "$SUBYARD_TEST_REAL_GIT" "$@"
 			if test.delayedCommand == "clone" && !strings.Contains(f.stdout.String(), "fetch: failed") {
 				t.Error("status did not report its bounded refresh failure")
 			}
-			if log, err := os.ReadFile(filepath.Join(bin, "commands")); err != nil || len(log) == 0 {
-				t.Errorf("delayed Git command did not run: %v", err)
+			if !test.cancelCaller {
+				if log, err := os.ReadFile(commandLog); err != nil || len(log) == 0 {
+					t.Errorf("delayed Git command did not run: %v", err)
+				}
 			}
 			if after := snapshotConfigCheckoutRaw(t, checkout); !reflect.DeepEqual(before, after) {
 				t.Error("candidate operation changed the registered checkout")
