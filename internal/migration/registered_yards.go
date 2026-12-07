@@ -40,14 +40,6 @@ type RegisteredYardMigration struct {
 	GuestTmp                        bool
 	attempted                       bool
 	restartAllowed                  bool // Per-owner approval: a newly running yard requires a fresh plan.
-	Retired                         func(context.Context, releasetransition.JournalRecord) (bool, error)
-}
-
-func (m *RegisteredYardMigration) RetiredJournalBinding(ctx context.Context, journal releasetransition.JournalRecord) (bool, error) {
-	if m.Retired == nil {
-		return false, nil
-	}
-	return m.Retired(ctx, journal)
 }
 
 func (m *RegisteredYardMigration) ID() string { return "yard." + m.Yard }
@@ -279,27 +271,6 @@ func (m *RegisteredYardMigration) observe(ctx context.Context) (releasetransitio
 		m.observedActual, m.observedDesired = observed.Actual, observed.Desired
 	}
 	return observed, err
-}
-
-// ResumeIdentity reads only what no migration effect may change.
-func (m *RegisteredYardMigration) ResumeIdentity(ctx context.Context, view releasetransition.V2SettingsSnapshotView) (releasetransition.Fingerprint, error) {
-	targets, err := m.LoadTargets(ctx, view)
-	if err != nil {
-		return "", err
-	}
-	identities := []any{m.ID()}
-	for _, target := range targets {
-		yard := target.Loaded.Context
-		instance, err := target.Runtime.Incus.Instance(ctx, yard.IncusProject, yard.YardInstanceName)
-		if errors.Is(err, domain.ErrIncusAccessDenied) {
-			return "", domain.IncusAccessRefusal(yard.YardName, err)
-		}
-		if err != nil && !errors.Is(err, ports.ErrInstanceNotFound) {
-			return "", fmt.Errorf("yard %s: %w", yard.YardName, err)
-		}
-		identities = append(identities, []string{yard.IncusProject, yard.YardInstanceName, instance.Config["volatile.uuid"]})
-	}
-	return migrationFingerprint(identities), nil
 }
 
 func (m *RegisteredYardMigration) observePlans(ctx context.Context, plans []registeredYardPlan) (releasetransition.V2ActivationObservation, error) {

@@ -2,7 +2,6 @@ package releasetransition
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,105 +12,25 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
+// The pre-retirement engine wrote these histories: the published predecessor
+// completed settings/owner epoch 2 while power remained at epoch 1, then the
+// v0.30.0 registry upgraded it (testdata/historical-prefix-*.json).
 func TestSourceMetadataAcceptsAuthenticatedHistoricalDomainPrefix(t *testing.T) {
-	for _, name := range []string{"current", "retained", "newer replacement"} {
+	for _, name := range []string{"current", "retained", "replaced"} {
 		t.Run(name, func(t *testing.T) {
-			retained, replaced := name != "current", name == "newer replacement"
-			transition, home, _ := v2TransitionFixture(t, nil)
+			retained, replaced := name != "current", name == "replaced"
+			files := goldenHistory(t, "historical-prefix-"+name+".json")
+			journal, err := ParseJournal([]byte(files[goldenFirstJournal]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			delete(files, goldenFirstJournal)
+			home := settingsV2Fixture(t, files)
 			store, err := NewPOSIXV2Store(home)
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The published predecessor completed settings/owner epoch 2 while
-			// power remained at epoch 1, before the new cross-domain ordering.
-			oldRegistry, oldDigest := transition.registry, transition.registryDigest
-			ledger := BaselineLedgerV2(oldRegistry)
-			path, err := oldRegistry.PendingPath(ledger)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, migration := range path {
-				ledger, err = ledger.Advance(oldRegistry, migration)
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			if ledger.Domains["owner-registration"].Epoch != 2 || ledger.Domains["power-metadata"].Epoch != 1 {
-				t.Fatal("fixture lost the historical cross-domain prefix")
-			}
-			payload, _, err := MarshalLedgerV2(ledger, oldRegistry)
-			if err != nil {
-				t.Fatal(err)
-			}
-			missing, err := store.ReadLedger()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := store.CompareAndSwapLedger(missing, payload); err != nil {
-				t.Fatal(err)
-			}
-			prior, err := store.ReadMigrationLedger(oldRegistry, oldDigest)
-			if err != nil {
-				t.Fatal(err)
-			}
-			payload, err = os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			registry, digest, err := ParseRegistryV2(payload, BuiltinCapabilityCatalog())
-			if err != nil {
-				t.Fatal(err)
-			}
-			successorPayload := payload
-			if replaced {
-				registry.Migrations = registry.Migrations[:len(registry.Migrations)-1]
-				registry.CurrentEpochs["power-metadata"] = 3
-				payload, err = json.Marshal(registry)
-				if err != nil {
-					t.Fatal(err)
-				}
-				registry, digest, err = ParseRegistryV2(payload, BuiltinCapabilityCatalog())
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := store.ConvertMigrationLedger(prior, oldRegistry, oldDigest, registry, digest); err != nil {
-				t.Fatal(err)
-			}
-			options := transition.options
-			// The historical prefix has real native rows in both epoch-3 migrations.
-			// A later same-release journal must not change their terminal grammar.
-			options.RegisteredYards = []V2ActivationReconciler{&v2TestReconciler{id: "yard.first"}, &v2TestReconciler{id: "yard.second"}}
-			options.GuestDiskTmp = []V2ActivationReconciler{&v2TestReconciler{id: "yard.first"}, &v2TestReconciler{id: "yard.second"}}
-			options.RegistryPayload = payload
-			options.MigrationCheckpoint, options.SourceMigrationCheckpoint = true, true
-			links := ReleaseLinks{Active: "0.28.0-aaaaaaaaaaaa"}
-			if replaced {
-				options.Releases = ReleasePair{From: links.Active, Target: links.Active}
-				options.ObserveLinks = func(context.Context) (ReleaseLinks, error) { return links, nil }
-				options.ActivateLinks = func(_ context.Context, pair ReleasePair) (ReleaseLinks, error) {
-					links = ReleaseLinks{Active: pair.Target, Previous: releaseIDPointer(pair.From)}
-					return links, nil
-				}
-			}
-			transition, err = NewV2Transition(options)
-			if err != nil {
-				t.Fatal(err)
-			}
-			goal := Goal{Target: options.Releases.Target, Direction: DirectionActivateTarget}
-			inspection, err := transition.Inspect(context.Background(), goal)
-			if err != nil {
-				t.Fatal(err)
-			}
-			outcome, err := transition.Converge(context.Background(), Execution{Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan)})
-			if err != nil || outcome.Status != StatusReady {
-				t.Fatalf("historical prefix upgrade: %+v %v", outcome, err)
-			}
-			snapshot, err := store.ReadCurrentJournal()
-			if err != nil {
-				t.Fatal(err)
-			}
-			journal, err := ParseJournal(snapshot.Payload)
+			registry, digest, err := ParseRegistryV2(mustReadTestdata(t, "v0.30.0-release-transition.json"), BuiltinCapabilityCatalog())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,39 +45,6 @@ func TestSourceMetadataAcceptsAuthenticatedHistoricalDomainPrefix(t *testing.T) 
 			}
 			if nativeRows != 4 {
 				t.Fatalf("fixture has %d native rows, want two yards in both migrations", nativeRows)
-			}
-			if retained {
-				transition, store = interruptSourceMetadataActivation(t, transition, store)
-				var authorization Authorization
-				if replaced {
-					unfinished, err := store.ReadCurrentJournal()
-					if err != nil {
-						t.Fatal(err)
-					}
-					options.Replacement = &JournalReplacement{Transaction: "tx-source-reconciling", Fingerprint: unfinished.Fingerprint, Reason: JournalReplacementNewerRelease}
-					options.RegistryPayload, options.ArtifactDigest = successorPayload, digestB
-					options.NewTransactionID = func() TransactionID { return "tx-newer-release" }
-					options.CandidateVersion = "0.30.0"
-					options.Releases = ReleasePair{From: links.Active, Target: "0.30.0-bbbbbbbbbbbb"}
-					transition, err = NewV2Transition(options)
-					if err != nil {
-						t.Fatal(err)
-					}
-					registry, digest = transition.registry, transition.registryDigest
-					goal.Target = options.Releases.Target
-				}
-				transition.options.fault = nil
-				inspection, err = transition.Inspect(context.Background(), goal)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if replaced {
-					authorization = v2TestAuthorization(inspection.Plan)
-				}
-				outcome, err = transition.Converge(context.Background(), Execution{Plan: inspection.Plan, Authorization: authorization})
-				if err != nil || outcome.Status != StatusReady {
-					t.Fatalf("same-release follow-up: %+v %v", outcome, err)
-				}
 			}
 			before := snapshotStoreV2Tree(t, home)
 			proof, err := store.InspectSourceMetadata(registry, digest)
@@ -320,16 +206,21 @@ func interruptSourceMetadataActivation(t *testing.T, transition *V2Transition, s
 	return transition, store
 }
 
+// The pre-retirement engine retained settings and owner before-images of a
+// completed transaction under a reconciling journal
+// (testdata/retained-resource-history.json).
 func TestSourceMetadataAcceptsRetainedCompletedResourceCheckpoints(t *testing.T) {
+	registry, digest, err := ParseRegistryV2(v2HistoricalRegistryPayload(t), BuiltinCapabilityCatalog())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, resource := range []string{"hermes", ownerRegistrationResource} {
 		t.Run(resource, func(t *testing.T) {
-			var owner V2OwnerRegistration
-			if resource == ownerRegistrationResource {
-				owner = &v2TestOwnerRegistration{state: OwnerRegistrationLegacyDirectory}
+			store, err := NewPOSIXV2Store(settingsV2Fixture(t, goldenHistory(t, "retained-resource-history.json")))
+			if err != nil {
+				t.Fatal(err)
 			}
-			transition, store := completedSourceMetadataFixtureWithOwner(t, owner)
-			transition, store = interruptSourceMetadataActivation(t, transition, store)
-			prior, err := store.sourceRetainedTerminalEvidence("tx-test-001", transition.registry)
+			prior, err := store.sourceRetainedTerminalEvidence("tx-test-001", registry)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -341,7 +232,7 @@ func TestSourceMetadataAcceptsRetainedCompletedResourceCheckpoints(t *testing.T)
 				t.Fatal("fixture did not retain the completed resource before-image")
 			}
 			before := snapshotStoreV2Tree(t, store.configHome)
-			if _, err := store.InspectSourceMetadata(transition.registry, transition.registryDigest); err != nil {
+			if _, err := store.InspectSourceMetadata(registry, digest); err != nil {
 				t.Fatalf("authentic retained completed resource evidence refused: %v", err)
 			}
 			if string(snapshotStoreV2Tree(t, store.configHome)) != string(before) {
@@ -375,7 +266,7 @@ func TestSourceMetadataRejectsUnclassifiedArtifactsWithCurrentJournal(t *testing
 						t.Fatal(err)
 					}
 				} else {
-					snapshot, err := store.ReadCheckpointEvidence("tx-test-001", "canonicalize-test-vms-settings-v2.ledger", EvidenceCaptured)
+					snapshot, err := store.ReadCheckpointEvidence("tx-test-001", "introduce-nm-device-guard-v4.ledger", EvidenceCaptured)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -406,15 +297,7 @@ func TestSourceMetadataRejectsUnclassifiedArtifactsWithCurrentJournal(t *testing
 
 func completedSourceMetadataFixture(t *testing.T) (*V2Transition, *POSIXV2Store) {
 	t.Helper()
-	return completedSourceMetadataFixtureWithOwner(t, nil)
-}
-
-func completedSourceMetadataFixtureWithOwner(t *testing.T, owner V2OwnerRegistration) (*V2Transition, *POSIXV2Store) {
-	t.Helper()
 	transition, home, _ := v2TransitionFixture(t, nil)
-	if owner != nil {
-		transition.options.OwnerRegistration = owner
-	}
 	inspection, err := transition.Inspect(context.Background(), Goal{Target: "release-a", Direction: DirectionActivateTarget})
 	if err != nil {
 		t.Fatal(err)

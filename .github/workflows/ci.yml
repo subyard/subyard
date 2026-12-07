@@ -7,6 +7,12 @@ on:
       - 'release/**'
   pull_request:
   merge_group:
+  schedule:
+    - cron: '13 2,10 * * *' # UTC, on the default branch
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

@@ -1051,7 +1051,7 @@ change that produced identical records and bytes, or an older writer changing a 
 that was never recorded in applied settings or artifact entries. Such activity cannot establish
 reliable source or sensitive-value history without separate writer provenance. Status and pending-init share normalized comparisons,
 consumer selection and guest receipts; unknown evidence alone never schedules an init.
-Registered-migration summaries drop names before reason classes when the frozen message bound is reached. Full filtered verdict details are available on the stderr of `yard update --check --json`; `yard status` and resource-shutdown probes discard this diagnostic stream. Mixed dependency failures retain their original stderr detail and yard identity; raw dependency text does not enter the JSON report.
+Filtered migration diagnostics are available on the stderr of `yard update --check --json`; `yard status` and resource-shutdown probes discard this diagnostic stream. Mixed dependency failures retain their original stderr detail and yard identity; raw dependency text does not enter the JSON report.
 Mutation refusals retain the verified inspection’s public decisions and blockers;
 a later readiness observation does not replace the refused resource or reason.
 
@@ -1292,8 +1292,9 @@ and satisfy surviving dependencies. Foreign definitions, reused IDs and foreign 
 cannot expand this closed language.
 The feature's meaning is frozen while any release declaring it can be a rollback target.
 Of the 71 nonempty v0.30.0 retirements, the golden enumerates
-25 accepted forms: 5 strict forms and 20 additional dependency-closed forms. This release keeps
-all historical definitions and handlers; their removal belongs to a later release.
+25 accepted forms: 5 strict forms and 20 additional dependency-closed forms. The engine runs only
+the migrations above its registry's retired floors; the catalog keeps descriptors of retired kinds
+so that retained history and rollback targets stay readable.
 Any other relation is `refuse`; `steps` is not produced
 yet. For an admitted relation it then reads the authoritative ledger or checkpoint through the
 target registry and its checkpoint-reader marker. Checkpoint reading checks prefix digests and

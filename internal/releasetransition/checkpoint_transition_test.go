@@ -11,7 +11,7 @@ import (
 )
 
 func TestV2CheckpointLedgerStepsUseCompactAuthorityAndResume(t *testing.T) {
-	for _, faultPoint := range []string{"", "after-settings-cas", "after-ledger-cas"} {
+	for _, faultPoint := range []string{"", "after-step-evidence", "after-ledger-cas"} {
 		name := faultPoint
 		if name == "" {
 			name = "complete"
@@ -81,8 +81,7 @@ func TestV2CheckpointLedgerStepsUseCompactAuthorityAndResume(t *testing.T) {
 				}
 			}
 			actual, err := transition.store.ReadMigrationLedger(registry, digest)
-			if err != nil || !actual.Checkpointed || actual.Ledger.Domains["settings"].Epoch != 2 ||
-				actual.Ledger.Domains["owner-registration"].Epoch != 2 {
+			if err != nil || !actual.Checkpointed || actual.Ledger.Domains["power-metadata"].Epoch != 4 {
 				t.Fatalf("checkpoint ledger = %#v, err=%v", actual, err)
 			}
 			if ledgerCheckpointHasSuffix(actual.Checkpoint) {
@@ -455,7 +454,7 @@ func TestV2ExistingCheckpointSuffixRequiresFreshConsentToCompact(t *testing.T) {
 	}
 }
 
-func TestV2FutureMigrationFromCompletedCheckpointSuffixCompactsAtNewEpoch(t *testing.T) {
+func TestV2FutureMigrationFromCompletedCheckpointCompactsAtNewEpoch(t *testing.T) {
 	for _, sourceReader := range []bool{false, true} {
 		name := "source-not-checkpoint-aware"
 		if sourceReader {
@@ -463,6 +462,13 @@ func TestV2FutureMigrationFromCompletedCheckpointSuffixCompactsAtNewEpoch(t *tes
 		}
 		t.Run(name, func(t *testing.T) {
 			transition, _, _ := v2TransitionFixture(t, nil)
+			futureRegistry := transition.registry
+			options := transition.options
+			options.RegistryPayload = v2RegistryPayloadBeforeVehicle()
+			transition, err := NewV2Transition(options)
+			if err != nil {
+				t.Fatal(err)
+			}
 			registry, digest := transition.registry, transition.registryDigest
 			projection, _, err := MarshalLedgerV2(BaselineLedgerV2(registry), registry)
 			if err != nil {
@@ -491,28 +497,14 @@ func TestV2FutureMigrationFromCompletedCheckpointSuffixCompactsAtNewEpoch(t *tes
 			if outcome, err := transition.Converge(context.Background(), Execution{
 				Plan: legacyPlan.Plan, Authorization: v2TestAuthorization(legacyPlan.Plan),
 			}); err != nil || outcome.Status != StatusReady {
-				t.Fatalf("unmarked checkpoint migration = %#v, err=%v", outcome, err)
-			}
-			prior, err := transition.store.ReadMigrationLedger(registry, digest)
-			if err != nil || !ledgerCheckpointHasSuffix(prior.Checkpoint) {
-				t.Fatalf("unmarked checkpoint migration suffix = %#v, err=%v", prior.Checkpoint.Domains, err)
+				t.Fatalf("unmarked checkpoint activation = %#v, err=%v", outcome, err)
 			}
 
-			future := registry
-			future.CurrentEpochs = map[string]int{}
-			for domain, epoch := range registry.CurrentEpochs {
-				future.CurrentEpochs[domain] = epoch
-			}
-			future.CurrentEpochs["settings"] = 3
-			future.Migrations = append(slices.Clone(registry.Migrations), MigrationDefinitionV2{
-				ID: "canonicalize-test-vms-settings-v3", Domain: "settings",
-				FromEpoch: 2, ToEpoch: 3, Kind: "test-vms-settings-v1-to-v2",
-			})
-			futurePayload, err := json.Marshal(future)
+			futurePayload, err := json.Marshal(futureRegistry)
 			if err != nil {
 				t.Fatal(err)
 			}
-			options := transition.options
+			options = transition.options
 			options.RegistryPayload = futurePayload
 			options.MigrationCheckpoint = true
 			options.SourceMigrationCheckpoint = sourceReader
@@ -552,10 +544,10 @@ func TestV2FutureMigrationFromCompletedCheckpointSuffixCompactsAtNewEpoch(t *tes
 				t.Fatalf("future migration convergence = %#v, err=%v", outcome, err)
 			}
 			final, err := transition.store.ReadMigrationLedger(transition.registry, transition.registryDigest)
-			if err != nil || !final.Checkpointed || final.Ledger.Domains["settings"].Epoch != 3 ||
+			if err != nil || !final.Checkpointed || final.Ledger.Domains["power-metadata"].Epoch != 4 ||
 				ledgerCheckpointHasSuffix(final.Checkpoint) ||
-				final.Checkpoint.Domains["settings"].CompactedThrough != 3 {
-				t.Fatalf("future checkpoint did not compact epoch 3: %#v, err=%v", final.Checkpoint.Domains, err)
+				final.Checkpoint.Domains["power-metadata"].CompactedThrough != 4 {
+				t.Fatalf("future checkpoint did not compact epoch 4: %#v, err=%v", final.Checkpoint.Domains, err)
 			}
 			projectionAfter, err := transition.store.ReadLedger()
 			if err != nil || !bytes.Equal(projectionAfter.Payload, projection) {
@@ -620,7 +612,7 @@ func TestV2MigrationAndCheckpointPublicationShareOneConsent(t *testing.T) {
 }
 
 func TestV2LegacyInFlightJournalFinishesBeforeFreshCheckpointConsent(t *testing.T) {
-	activeFault := "after-settings-cas"
+	activeFault := "after-step-evidence"
 	transition, _, _ := v2TransitionFixture(t, func(point string) error {
 		if point == activeFault {
 			return errors.New("interrupt legacy journal")
@@ -641,7 +633,7 @@ func TestV2LegacyInFlightJournalFinishesBeforeFreshCheckpointConsent(t *testing.
 	activeFault = ""
 	transition.options.MigrationCheckpoint = true
 	resume, err := transition.Inspect(context.Background(), goal)
-	if err != nil || resume.Resume == nil || len(resume.Decisions) == 0 {
+	if err != nil || resume.Resume == nil {
 		t.Fatalf("legacy resume inspection = %#v, err=%v", resume, err)
 	}
 	for _, decision := range resume.Decisions {

@@ -122,9 +122,10 @@ case "$HANDLER_ACCEPTANCE" in
 esac
 [ -z "$HANDLER_ACCEPTANCE" ] || [ -n "$UPGRADE_FROM" ] \
   || die 'Orca handler acceptance requires a published predecessor'
-# Rollback to a release at or below the declared registry boundary (0.31.0) is refused.
-[ -z "$HANDLER_ACCEPTANCE" ] || printf '%s\n' 0.32.0 "$UPGRADE_FROM" | sort -V -C \
-  || die 'Orca handler acceptance rolls back and needs a predecessor of 0.32.0 or later'
+# Rollback to a release at or below a declared refusing boundary (core:yard-stores through
+# 0.35.0) is refused.
+[ -z "$HANDLER_ACCEPTANCE" ] || printf '%s\n' 0.36.0 "$UPGRADE_FROM" | sort -V -C \
+  || die 'Orca handler acceptance rolls back and needs a predecessor of 0.36.0 or later'
 for command in git go incus jq python3 rg script sg sudo timeout; do
   command -v "$command" >/dev/null 2>&1 || die "$command is required"
 done

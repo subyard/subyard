@@ -112,6 +112,9 @@ Read by task; links are relative to this skill.
 
 ## Pull requests
 
+- Run `gh workflow run`, `gh run rerun`, `gh pr create`, `gh pr update-branch`, and
+  `git push` only through `dev/ci/ci-pace.sh`, and use one blocking background command
+  for long waits, with `dev/ci/await-run.sh` for CI runs.
 - By default a change ships as one PR: the first commit adds the mechanism without changing
   behavior, the second changes behavior, and the first review round goes commit by commit.
   A task ships as one PR; moving existing code onto shared primitives is a separate task.

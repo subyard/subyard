@@ -69,7 +69,7 @@ func TestV2PhaseCompilerBoundaries(t *testing.T) {
 		"completion-publication": `func contract(t *V2Transition,p mh.Completion) {t.publishCheckpointAfterReady(context.Background(),JournalRecord{},p)}`,
 		"completion-success":     `func contract(t *V2Transition,p mh.Completion) {t.readyResult(p)}`,
 		"projection-authority":   `func contract(p compatibilityProjectionRevision,e mh.Edge) {ledgerMigrationWork(PlannerStepIntent{},MigrationDefinitionV2{},e,p,nil)}`,
-		"wrong-recipe":           `func contract(p ownerRegistrationV2Plan) { _ = settingsWorkRecipe{file:p} }`,
+		"wrong-recipe":           `func contract(p compatibilityProjectionRevision) { _ = ledgerWorkRecipe{from:p} }`,
 		"raw-work-phase":         `func contract(t *V2Transition,p v2Work) {t.convergeStep(context.Background(),&JournalRecord{},&ProtectedSnapshot{},p,ReleaseLinks{})}`,
 	}
 	for name, body := range cases {

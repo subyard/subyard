@@ -3,9 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,119 +73,6 @@ func TestReleaseTransitionIngressFactoryRefusesRuntimeDirectoryWithoutUninstallA
 	}
 }
 
-// The compiled pre-v0.11 owner migration is inert: a legacy test yard refuses
-// with its recreation commands and no effect, and any other ledger advances.
-func TestLegacyOwnerRegistrationRecreatesInsteadOfMigrating(t *testing.T) {
-	for _, yard := range []string{"e2e-yard", "test-yard", ""} {
-		t.Run("yard="+yard, func(t *testing.T) {
-			root := testkit.TempDir(t)
-			home := filepath.Join(root, "config")
-			if err := os.MkdirAll(home, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if yard != "" {
-				path := filepath.Join(home, "yards", yard, "config.env")
-				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				testkit.WriteFile(t, path, []byte("YARD_TEMPLATE=private-unrelated-value\n"), 0o600)
-			}
-			owner := &legacyOwnerRegistration{configHome: home}
-			observation, err := owner.Prepare(context.Background(), nil)
-			if legacy := yard == "e2e-yard"; legacy != (err != nil) || !legacy && observation.State != releasetransition.OwnerRegistrationAbsent {
-				t.Fatalf("prepare: %+v %v", observation, err)
-			}
-			if _, err := owner.Observe(context.Background(), observation); err == nil {
-				t.Fatal("an inert owner observed migration progress")
-			}
-			if err := owner.Commit(context.Background(), observation); err == nil {
-				t.Fatal("an inert owner committed a migration")
-			}
-			digest := releasetransition.Fingerprint(strings.Repeat("a", 64))
-			payload := []byte(`{"schemaVersion":2,"minimumEpochs":{"owner-registration":1},"currentEpochs":{"owner-registration":2},"migrations":[{"id":"owner-v2","domain":"owner-registration","fromEpoch":1,"toEpoch":2,"kind":"test-yard-owner-v1-to-v2"}]}`)
-			transition, err := releasetransition.NewV2Transition(releasetransition.V2Options{ConfigHome: home, RegistryPayload: payload, ArtifactDigest: digest, Releases: releasetransition.ReleasePair{From: "release-a", Target: "release-a"}, ObserveLinks: func(context.Context) (releasetransition.ReleaseLinks, error) {
-				return releasetransition.ReleaseLinks{Active: "release-a"}, nil
-			}, OwnerRegistration: owner, VerifyAuthorization: func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true }})
-			if err != nil {
-				t.Fatal(err)
-			}
-			goal := releasetransition.Goal{Target: "release-a", Direction: releasetransition.DirectionActivateTarget}
-			plan, err := transition.Inspect(context.Background(), goal)
-			if err != nil || plan.Outcome == nil {
-				t.Fatalf("inspection: %#v %v", plan, err)
-			}
-			if err := releasetransition.ValidateProcessInspection(goal, plan); err != nil {
-				t.Fatal(err)
-			}
-			result, err := transition.Converge(context.Background(), releasetransition.Execution{Plan: plan.Plan, Authorization: "confirmed"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if yard != "e2e-yard" {
-				if len(plan.Blockers) != 0 || result.Status != releasetransition.StatusReady {
-					t.Fatalf("absent legacy owner did not advance: %#v %#v", plan, result)
-				}
-				return
-			}
-			encoded, err := json.Marshal(plan)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if plan.Outcome.Code != releasetransition.CodePreconditionBlocked || len(plan.Blockers) == 0 || plan.Outcome.Retry != legacyTestYardRecreation || strings.Contains(string(encoded), "private-unrelated-value") {
-				t.Fatalf("legacy owner lost its recreation commands: %s", encoded)
-			}
-			if result.Status != releasetransition.StatusOperatorActionRequired || result.Retry != legacyTestYardRecreation {
-				t.Fatalf("update lost the recreation commands: %#v", result)
-			}
-		})
-	}
-}
-
-func TestRegisteredMigrationCompactsNamedRefusalsWithoutLosingSrv(t *testing.T) {
-	for _, keys := range []int{8, 25} {
-		t.Run(fmt.Sprint(keys), func(t *testing.T) {
-			_, execution, native := adoptionFixture(t)
-			owner, _, _ := registeredRefusalOwner(t, execution, native)
-			instance := &native.Reconcile.Instance
-			for index := 0; index < keys; index++ {
-				key := fmt.Sprintf("foreign.option%d", index)
-				instance.Config[key], instance.LocalConfig[key] = "private-value", "private-value"
-			}
-			instance.LocalDevices["srv"]["source"], instance.Devices["srv"]["source"] = "private-volume", "private-volume"
-			payload := []byte(`{"schemaVersion":2,"minimumEpochs":{"owner-registration":2},"currentEpochs":{"owner-registration":3},"migrations":[{"id":"registered-v3","domain":"owner-registration","fromEpoch":2,"toEpoch":3,"kind":"registered-yards-v2-to-v3"}]}`)
-			transition, err := releasetransition.NewV2Transition(releasetransition.V2Options{ConfigHome: testkit.TempDir(t), RegistryPayload: payload, ArtifactDigest: releasetransition.Fingerprint(strings.Repeat("a", 64)), Releases: releasetransition.ReleasePair{From: "release-a", Target: "release-a"}, ObserveLinks: func(context.Context) (releasetransition.ReleaseLinks, error) {
-				return releasetransition.ReleaseLinks{Active: "release-a"}, nil
-			}, RegisteredYards: []releasetransition.V2ActivationReconciler{owner}, VerifyAuthorization: func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true }})
-			if err != nil {
-				t.Fatal(err)
-			}
-			goal := releasetransition.Goal{Target: "release-a", Direction: releasetransition.DirectionActivateTarget}
-			var stderr bytes.Buffer
-			plan, err := transition.Inspect(releasetransition.WithMigrationDiagnosticWriter(context.Background(), &stderr), goal)
-			if err != nil || plan.Outcome == nil || plan.Outcome.Code != releasetransition.CodePreconditionBlocked {
-				t.Fatalf("named verdicts escaped: %#v %v", plan, err)
-			}
-			message := plan.Outcome.Message
-			if len(message) > 512 || !strings.Contains(message, "srv device") || !strings.Contains(message, "persistent data") || strings.Count(message, "unsupported instance configuration key") != 1 || strings.Contains(message, "private") {
-				t.Fatalf("crowded/unsafe public message: %q", message)
-			}
-			for index := 0; index < keys; index++ {
-				if !strings.Contains(stderr.String(), fmt.Sprintf("foreign.option%d", index)) {
-					t.Fatalf("missing key: %q", message)
-				}
-			}
-			if err := releasetransition.ValidateProcessInspection(goal, plan); err != nil {
-				t.Fatal(err)
-			}
-			if keys == 25 && (!strings.Contains(message, "(25)") || !strings.Contains(message, "stderr of yard update --check")) {
-				t.Fatalf("overflow lost the class/count or real detail location: %s", message)
-			}
-			if strings.Contains(stderr.String(), "private-value") || strings.Contains(stderr.String(), "private-volume") {
-				t.Fatalf("unfiltered diagnostic stream: %s", stderr.String())
-			}
-		})
-	}
-}
 func TestLegacyKVMTransportFailureRemainsDependency(t *testing.T) {
 	_, execution, native, _ := legacyContinuationInstalledFixture(t)
 	instance := &native.Reconcile.Instance

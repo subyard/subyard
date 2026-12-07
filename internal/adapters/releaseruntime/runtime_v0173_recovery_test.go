@@ -162,25 +162,33 @@ func newV0173RecoveryFixture(t *testing.T) v0111ProcessFixture {
 	links, _ := releasetransition.NewRuntimeLinkStore(fixture.runtimeRoot)
 	options := releasetransition.V2Options{
 		ConfigHome: fixture.configHome, Releases: releasetransition.ReleasePair{From: fixture.source.release, Target: fixture.source.release},
-		ObserveLinks:      func(context.Context) (releasetransition.ReleaseLinks, error) { return links.Observe() },
-		OwnerRegistration: v0111AbsentOwnerRegistration{}, RegistryPayload: fixture.registry,
+		ObserveLinks:        func(context.Context) (releasetransition.ReleaseLinks, error) { return links.Observe() },
+		RegistryPayload:     fixture.registry,
 		ArtifactDigest:      v0111FixtureFingerprintBytes(mustReadFile(t, filepath.Join(fixture.source.root, "runtime-files.sha256"))),
 		VerifyAuthorization: func(_ releasetransition.PlanToken, grant releasetransition.Authorization) bool { return grant != "" },
 	}
-	initial, err := releasetransition.NewV2Transition(options)
+	// 0.17.3 completed its registry's migrations before the interrupted repair.
+	registry, _, err := releasetransition.ParseRegistryV2(fixture.registry, releasetransition.BuiltinCapabilityCatalog())
 	if err != nil {
-		t.Fatalf("new initial transition: %v", err)
+		t.Fatal(err)
 	}
+	seed := releasetransition.BaselineLedgerV2(registry)
+	for _, migration := range registry.Migrations {
+		if seed, err = seed.Advance(registry, migration); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload, _, err := releasetransition.MarshalLedgerV2(seed, registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(fixture.configHome, "release-transition", "v2"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(fixture.configHome, "release-transition", "v2", "ledger.json"), payload, 0o600)
 	goal := releasetransition.Goal{Target: fixture.source.release, Direction: releasetransition.DirectionActivateTarget}
 	if _, err := links.Observe(); err != nil {
 		t.Fatalf("observe seed links: %v", err)
-	}
-	inspection, err := initial.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatalf("inspect initial transition: %v", err)
-	}
-	if outcome, err := initial.Converge(context.Background(), releasetransition.Execution{Plan: inspection.Plan, Authorization: "fixture-grant"}); err != nil || outcome.Status != releasetransition.StatusReady {
-		t.Fatalf("seed completed migrations: %#v, %v", outcome, err)
 	}
 	if err := os.Mkdir(filepath.Join(fixture.configHome, "yards"), 0o700); err != nil {
 		t.Fatal(err)
@@ -194,7 +202,7 @@ func newV0173RecoveryFixture(t *testing.T) v0111ProcessFixture {
 	if err != nil {
 		t.Fatalf("new repair transition: %v", err)
 	}
-	inspection, err = repair.Inspect(context.Background(), goal)
+	inspection, err := repair.Inspect(context.Background(), goal)
 	if err != nil {
 		t.Fatalf("inspect repair transition: %v", err)
 	}
@@ -233,7 +241,7 @@ func TestV0173TransitionProcessHelper(t *testing.T) {
 	transition, err := releasetransition.NewV2Transition(releasetransition.V2Options{
 		ConfigHome: request.ConfigHome, Releases: releasetransition.ReleasePair{From: observed.Active, Previous: observed.Previous, Target: request.Target},
 		ObserveLinks:    func(context.Context) (releasetransition.ReleaseLinks, error) { return links.Observe() },
-		RegistryPayload: registry, ArtifactDigest: request.ArtifactDigest, OwnerRegistration: v0111AbsentOwnerRegistration{},
+		RegistryPayload: registry, ArtifactDigest: request.ArtifactDigest,
 		Reconcilers:         []releasetransition.V2ActivationReconciler{v0173Reconciler(request.ConfigHome, os.Getenv("SUBYARD_TEST_V0173_STATE"))},
 		VerifyAuthorization: func(releasetransition.PlanToken, releasetransition.Authorization) bool { return false },
 	})

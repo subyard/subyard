@@ -148,7 +148,7 @@ func inspectEquivalentRollback(t *testing.T, repositoryRoot string, request rele
 	t.Helper()
 	response, err := executeReleaseTransitionRequest(context.Background(), repositoryRoot, request,
 		func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true },
-		nil, releaseTransitionOwnerFixture{}, nil)
+		nil, nil, nil)
 	if err != nil {
 		t.Fatalf("rollback inspection: %v", err)
 	}

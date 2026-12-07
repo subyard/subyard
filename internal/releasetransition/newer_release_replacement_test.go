@@ -276,12 +276,11 @@ func newerReleaseCandidate(
 			*links = ReleaseLinks{Active: pair.Target, Previous: releaseIDPointer(pair.From)}
 			return *links, nil
 		},
-		RegistryPayload:   v2RegistryPayload(t),
-		ArtifactDigest:    artifact,
-		OwnerRegistration: &v2TestOwnerRegistration{state: OwnerRegistrationAbsent},
-		NewTransactionID:  func() TransactionID { return transaction },
-		CandidateVersion:  version,
-		Replacement:       replacement,
+		RegistryPayload:  v2RegistryPayload(t),
+		ArtifactDigest:   artifact,
+		NewTransactionID: func() TransactionID { return transaction },
+		CandidateVersion: version,
+		Replacement:      replacement,
 		VerifyAuthorization: func(plan PlanToken, authorization Authorization) bool {
 			return authorization == v2TestAuthorization(plan)
 		},
@@ -331,8 +330,7 @@ func stuckAt(t *testing.T, point string) (string, *ReleaseLinks, *JournalReplace
 
 func TestNewerReleaseLeavesNoCleanupDebtAfterPartialJournal(t *testing.T) {
 	for _, point := range []string{
-		"after-journal-authorized", "after-recovery", "after-step-evidence", "after-settings-cas",
-		"after-step-applied", "after-step-verified", "after-ledger-cas", "after-ledger-verified",
+		"after-journal-authorized", "after-step-evidence", "after-ledger-cas", "after-ledger-verified",
 		"after-activation-intent", "after-target-active", "after-reconciling",
 	} {
 		t.Run(point, func(t *testing.T) {
@@ -390,7 +388,7 @@ func TestNewerReleaseLeavesNoCleanupDebtAfterPartialJournal(t *testing.T) {
 }
 
 func TestNewerReleaseFailureAfterReplacementReportsItsOwnJournal(t *testing.T) {
-	for _, point := range []string{"after-replacement-journal-cas", "after-settings-cas", "before-journal-complete"} {
+	for _, point := range []string{"after-replacement-journal-cas", "after-ledger-cas", "before-journal-complete"} {
 		t.Run(point, func(t *testing.T) {
 			configHome, links, replacement := stuckAt(t, "after-journal-authorized")
 			candidate := newerReleaseCandidate(t, configHome, links, newerReleaseFix, "0.11.6", replacement, digestB, "tx-fix")

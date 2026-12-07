@@ -405,12 +405,12 @@ func TestActivationSelectionRepairTypedDisableAndSetShareSourceOnlyBoundary(t *t
 	}
 }
 
-func completedSelectionAuthoringFixture(t *testing.T, migrateSSH ...bool) (*CLI, string, string) {
+func completedSelectionAuthoringFixture(t *testing.T, migrateLedger ...bool) (*CLI, string, string) {
 	t.Helper()
-	return completedSourceAuthoringFixture(t, len(migrateSSH) != 0 && migrateSSH[0], nil)
+	return completedSourceAuthoringFixture(t, len(migrateLedger) != 0 && migrateLedger[0], nil)
 }
 
-func completedSourceAuthoringFixture(t *testing.T, migrateSSH bool, extraAssets map[string]string) (*CLI, string, string) {
+func completedSourceAuthoringFixture(t *testing.T, migrateLedger bool, extraAssets map[string]string) (*CLI, string, string) {
 	t.Helper()
 	f := newConfigApplyRepairFixture(t, false)
 	oldRoot := f.cli.options.RepositoryRoot
@@ -526,15 +526,15 @@ func completedSourceAuthoringFixture(t *testing.T, migrateSSH bool, extraAssets 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if migrateSSH {
-		// Generate actual SSH pin and ledger evidence under compact authority,
-		// with the compatibility projection retained at settings epoch two.
+	if migrateLedger {
+		// Generate actual ledger evidence under compact authority, with the
+		// compatibility projection retained at power-metadata epoch three.
 		if err := os.Remove(f.journalPath); err != nil {
 			t.Fatal(err)
 		}
 		before := releasetransition.BaselineLedgerV2(registry)
 		for _, migration := range registry.Migrations {
-			if migration.Kind == "local-ssh-port-settings-v2-to-v3" {
+			if migration.Kind == "nm-device-guard-v1" {
 				break
 			}
 			before, err = before.Advance(registry, migration)
@@ -547,8 +547,12 @@ func completedSourceAuthoringFixture(t *testing.T, migrateSSH bool, extraAssets 
 			t.Fatal(err)
 		}
 		testkit.WriteFile(t, filepath.Join(home, "release-transition/v2/ledger.json"), payload, 0o600)
+		// A migrated installation pins each yard's Git port in its local settings.
 		writeProfileTestFile(t, filepath.Join(home, config.GitSettingsRelativePath, "config.env"), []byte("SSH_PORT=2240\n"), 0o600)
 		writeProfileTestFile(t, filepath.Join(home, config.GitSettingsRelativePath, "yards/named/config.env"), []byte("SSH_PORT=2241\n"), 0o600)
+		for yard, port := range map[string]string{"default": "2240", "named": "2241"} {
+			writeProfileTestFile(t, filepath.Join(home, "yards", yard, "config.env"), []byte("SSH_PORT="+port+"\n"), 0o600)
+		}
 	}
 	ledger, err := store.ReadMigrationLedger(registry, digest)
 	if err != nil {
@@ -557,7 +561,7 @@ func completedSourceAuthoringFixture(t *testing.T, migrateSSH bool, extraAssets 
 	if err := store.ConvertMigrationLedger(ledger, registry, digest, registry, digest); err != nil {
 		t.Fatal(err)
 	}
-	if migrateSSH {
+	if migrateLedger {
 		links, err := releasetransition.NewRuntimeLinkStore(runtimeRoot)
 		if err != nil {
 			t.Fatal(err)
@@ -568,12 +572,11 @@ func completedSourceAuthoringFixture(t *testing.T, migrateSSH bool, extraAssets 
 		}
 		actor := &processDriftReconciler{converged: true}
 		transition, err := releasetransition.NewV2Transition(releasetransition.V2Options{
-			RegisteredYards: []releasetransition.V2ActivationReconciler{}, GuestDiskTmp: []releasetransition.V2ActivationReconciler{},
 			ConfigHome: home, OperatorHome: f.cli.env["HOME"], CandidateConfigDir: filepath.Join(root, "config"), RegistryPayload: mustReadConfigFixture(t, filepath.Join(root, "config/release-transition.json")), ArtifactDigest: journal.ArtifactDigest,
 			Releases: releasetransition.ReleasePair{From: actual.Active, Previous: actual.Previous, Target: actual.Active}, MigrationCheckpoint: true, SourceMigrationCheckpoint: true,
-			NewTransactionID:  func() releasetransition.TransactionID { return journal.Transaction },
-			OwnerRegistration: releaseTransitionOwnerFixture{}, Reconcilers: []releasetransition.V2ActivationReconciler{actor},
-			ObserveLinks: func(context.Context) (releasetransition.ReleaseLinks, error) { return links.Observe() }, ActivateLinks: func(_ context.Context, pair releasetransition.ReleasePair) (releasetransition.ReleaseLinks, error) {
+			NewTransactionID: func() releasetransition.TransactionID { return journal.Transaction },
+			Reconcilers:      []releasetransition.V2ActivationReconciler{actor},
+			ObserveLinks:     func(context.Context) (releasetransition.ReleaseLinks, error) { return links.Observe() }, ActivateLinks: func(_ context.Context, pair releasetransition.ReleasePair) (releasetransition.ReleaseLinks, error) {
 				return links.Activate(pair)
 			},
 			VerifyAuthorization: func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true },
@@ -588,32 +591,24 @@ func completedSourceAuthoringFixture(t *testing.T, migrateSSH bool, extraAssets 
 		}
 		outcome, err := transition.Converge(context.Background(), releasetransition.Execution{Plan: inspection.Plan, Authorization: "fixture-original-grant"})
 		if err != nil || outcome.Status != releasetransition.StatusReady {
-			t.Fatalf("actual SSH history: %#v %v", outcome, err)
+			t.Fatalf("actual ledger history: %#v %v", outcome, err)
 		}
 		journal, err := releasetransition.ParseJournal(mustReadConfigFixture(t, f.journalPath))
-		if err != nil || journal.Checkpoint != releasetransition.JournalComplete || len(journal.Steps) != 6 {
-			t.Fatalf("actual completed pin evidence: steps=%d err=%v", len(journal.Steps), err)
+		if err != nil || journal.Checkpoint != releasetransition.JournalComplete || len(journal.Steps) == 0 {
+			t.Fatalf("actual completed ledger evidence: steps=%d err=%v", len(journal.Steps), err)
 		}
 		for _, step := range journal.Steps {
 			if step.Checkpoint != releasetransition.StepVerified {
-				t.Fatal("SSH step not verified")
+				t.Fatal("ledger step not verified")
 			}
 		}
 		state, err := store.ReadMigrationLedger(registry, digest)
-		if err != nil || !state.Checkpointed || state.Ledger.Domains["settings"].Epoch != 3 {
-			t.Fatal("actual compact SSH authority missing")
+		if err != nil || !state.Checkpointed || state.Ledger.Domains["power-metadata"].Epoch != 4 {
+			t.Fatal("actual compact ledger authority missing")
 		}
 		legacy, _, err := releasetransition.ParseLedgerV2(state.ProjectionSnapshot.Payload, registry)
-		if err != nil || legacy.Domains["settings"].Epoch != 2 {
+		if err != nil || legacy.Domains["power-metadata"].Epoch != 3 {
 			t.Fatal("compatibility projection not retained")
-		}
-		for yard, port := range map[string]string{"default": "2240", "named": "2241"} {
-			path := filepath.Join(home, "yards", yard, "config.env")
-			values, err := config.ReadAssignments(path)
-			info, statErr := os.Stat(path)
-			if err != nil || statErr != nil || values["SSH_PORT"] != port || info.Mode().Perm() != 0o600 {
-				t.Fatalf("native pinCAS missing for %s", yard)
-			}
 		}
 		fake := f.cli.options.Incus.(*testkit.Incus)
 		fake.Instances["subyard-named/yard-named"] = ports.InstanceInfo{Project: "subyard-named", Name: "yard-named", Status: "Running"}
@@ -1002,14 +997,14 @@ func (executor *selectionOnlyIntegrationExecutor) Exec(ctx context.Context, proj
 }
 
 func TestCompletedSelectionAuthoringAdmitsIntegrationOnlyDriftWithCurrentFiles(t *testing.T) {
-	for _, history := range []string{"activation-only", "verified-ssh"} {
+	for _, history := range []string{"activation-only", "verified-ledger"} {
 		for _, drift := range []string{"files", "service-only", "provision-only"} {
 			for _, verb := range []string{"set", "disable"} {
 				t.Run(history+"/"+drift+"/"+verb, func(t *testing.T) {
-					program, ready, home := completedSelectionAuthoringFixture(t, history == "verified-ssh")
+					program, ready, home := completedSelectionAuthoringFixture(t, history == "verified-ledger")
 					path := filepath.Join(home, "yards/default/config.env")
 					port := "2222"
-					if history == "verified-ssh" {
+					if history == "verified-ledger" {
 						port = "2240"
 					}
 					before := []byte("# retain selection intent\nCODING_TOOL_INTEGRATIONS=codex\nSSH_PORT=" + port + "\n")

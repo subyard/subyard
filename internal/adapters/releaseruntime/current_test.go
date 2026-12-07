@@ -188,11 +188,31 @@ func (transport currentNoNetwork) RoundTrip(*http.Request) (*http.Response, erro
 	return nil, errors.New("network forbidden")
 }
 
+// seedCurrentRegistryFloor selects this engine's registry, which keeps one
+// ledger migration above its retired floor, and records an installation at
+// that floor.
+func seedCurrentRegistryFloor(t *testing.T, fixture *v0111ProcessFixture) {
+	t.Helper()
+	fixture.registry = mustReadFile(t, filepath.Join("..", "..", "..", "config", "release-transition.json"))
+	registry, _, err := releasetransition.ParseRegistryV2(fixture.registry, releasetransition.BuiltinCapabilityCatalog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _, err := releasetransition.MarshalLedgerV2(releasetransition.BaselineLedgerV2(registry), registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(fixture.configHome, "release-transition", "v2"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(fixture.configHome, "release-transition", "v2", "ledger.json"), payload, 0o600)
+}
+
 func newCurrentProcessFixture(t *testing.T) v0111ProcessFixture {
 	t.Helper()
 	fixture, _ := newV0111ProcessFixture(t)
 	fixture.previous = fixture.candidate.release
-	fixture.registry = mustReadFile(t, filepath.Join("..", "..", "releasetransition", "testdata", "v0.30.0-release-transition.json"))
+	seedCurrentRegistryFloor(t, &fixture)
 	fixture.candidate = writeV0111ProcessRuntime(t, fixture, string(fixture.candidate.release), "0.11.2", fixture.candidateTx, fixture.registry)
 	if err := os.Remove(filepath.Join(fixture.runtimeRoot, "current")); err != nil {
 		t.Fatal(err)
@@ -205,6 +225,7 @@ func newCurrentProcessFixture(t *testing.T) v0111ProcessFixture {
 
 func TestCurrentTransitionCatchesUpInstalledReleaseWithoutSelection(t *testing.T) {
 	fixture := newCurrentProcessFixture(t)
+	floor := mustReadFile(t, filepath.Join(fixture.configHome, "release-transition", "v2", "ledger.json"))
 	environment := fixture.environment()
 	environment["YARD_RUNTIME_ROOT"] = fixture.runtimeRoot
 	environment["YARD_RELEASE_CACHE"] = "invalid-relative-cache"
@@ -243,11 +264,12 @@ func TestCurrentTransitionCatchesUpInstalledReleaseWithoutSelection(t *testing.T
 		pending = append(pending, domain.Pending...)
 	}
 	slices.Sort(pending)
-	if !slices.Equal(pending, []string{"canonicalize-test-vms-settings-v2", "canonicalize-test-yard-owner-v2", "complete-registered-guest-disk-tmp-v3", "introduce-nm-device-guard-v4", "introduce-owner-publication-state-v1", "localize-ssh-port-settings-v3", "register-existing-local-yards-v3"}) {
+	if !slices.Equal(pending, []string{"introduce-nm-device-guard-v4"}) {
 		t.Fatalf("pending migrations = %v: %s", pending, stdout.String())
 	}
-	if _, err := os.Stat(filepath.Join(fixture.configHome, "release-transition")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("check mutated target: %v", err)
+	if entries, err := os.ReadDir(filepath.Join(fixture.configHome, "release-transition", "v2")); err != nil || len(entries) != 1 ||
+		!bytes.Equal(mustReadFile(t, filepath.Join(fixture.configHome, "release-transition", "v2", "ledger.json")), floor) {
+		t.Fatalf("check mutated target: %v %v", entries, err)
 	}
 	apply, err := runtime.PrepareCurrentTransition(context.Background(), []string{"--yes"}, fixture.configHome, "recovery-yard")
 	if err != nil {
@@ -528,6 +550,7 @@ func TestCurrentTransitionRejectsVersionSelectionAndCurrentDrift(t *testing.T) {
 		}
 	}
 	fixture := newCurrentProcessFixture(t)
+	floor := mustReadFile(t, filepath.Join(fixture.configHome, "release-transition", "v2", "ledger.json"))
 	environment := fixture.environment()
 	environment["YARD_RUNTIME_ROOT"] = fixture.runtimeRoot
 	runtime := New(Config{Inputs: fixtureCommandInputs(environment), Stdout: &bytes.Buffer{}})
@@ -545,8 +568,9 @@ func TestCurrentTransitionRejectsVersionSelectionAndCurrentDrift(t *testing.T) {
 	if err := prepared.Execute(context.Background()); !errors.Is(err, domain.ErrPlanStale) {
 		t.Fatalf("drift error = %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(fixture.configHome, "release-transition")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stale plan mutated target: %v", err)
+	if entries, err := os.ReadDir(filepath.Join(fixture.configHome, "release-transition", "v2")); err != nil || len(entries) != 1 ||
+		!bytes.Equal(mustReadFile(t, filepath.Join(fixture.configHome, "release-transition", "v2", "ledger.json")), floor) {
+		t.Fatalf("stale plan mutated target: %v %v", entries, err)
 	}
 }
 
@@ -556,19 +580,9 @@ func TestCurrentTransitionReportsPartialLedgerAndHumanNextAction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ledger, err := releasetransition.BaselineLedgerV2(registry).Advance(registry, registry.Migrations[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, _, err := releasetransition.MarshalLedgerV2(ledger, registry)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The fixture ledger stands at the retired floor below the pending migration.
 	ledgerPath := filepath.Join(fixture.configHome, "release-transition", "v2", "ledger.json")
-	if err := os.MkdirAll(filepath.Dir(ledgerPath), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	testkit.WriteFile(t, ledgerPath, payload, 0o600)
+	payload := mustReadFile(t, ledgerPath)
 	environment := fixture.environment()
 	environment["YARD_RUNTIME_ROOT"] = fixture.runtimeRoot
 	var stdout bytes.Buffer
@@ -581,7 +595,7 @@ func TestCurrentTransitionReportsPartialLedgerAndHumanNextAction(t *testing.T) {
 	if err := prepared.Execute(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	for _, wanted := range []string{"applied: " + registry.Migrations[0].ID, "pending: " + registry.Migrations[1].ID, "Next: yard migrate", "activation.runtime-config"} {
+	for _, wanted := range []string{"pending: " + registry.Migrations[0].ID, "Next: yard migrate", "activation.runtime-config"} {
 		if !strings.Contains(stdout.String(), wanted) {
 			t.Fatalf("missing %q in %s", wanted, stdout.String())
 		}
@@ -598,6 +612,7 @@ func newCurrentInterruptedFixture(t *testing.T, preactivation bool) v0111Process
 	t.Helper()
 	fixture, _ := newV0111ProcessFixture(t)
 	fixture.previous = fixture.source.release
+	seedCurrentRegistryFloor(t, &fixture)
 	fixture.candidate = writeV0111ProcessRuntime(t, fixture, string(fixture.candidate.release), "0.11.2", fixture.candidateTx, fixture.registry)
 	if err := os.Remove(filepath.Join(fixture.runtimeRoot, "current")); err != nil {
 		t.Fatal(err)
@@ -618,9 +633,9 @@ func newCurrentInterruptedFixture(t *testing.T, preactivation bool) v0111Process
 			}
 			return links.Activate(pair)
 		},
-		Reconcilers:       []releasetransition.V2ActivationReconciler{v0111FixtureReconciler{statePath: fixture.statePath, desired: v0111FixtureFingerprint("candidate-scope"), fail: true}},
-		OwnerRegistration: v0111AbsentOwnerRegistration{}, RegistryPayload: fixture.registry,
-		ArtifactDigest: v0111FixtureFingerprintBytes(mustReadFile(t, filepath.Join(fixture.candidate.root, "runtime-files.sha256"))), CandidateVersion: "0.11.2",
+		Reconcilers:     []releasetransition.V2ActivationReconciler{v0111FixtureReconciler{statePath: fixture.statePath, desired: v0111FixtureFingerprint("candidate-scope"), fail: true}},
+		RegistryPayload: fixture.registry,
+		ArtifactDigest:  v0111FixtureFingerprintBytes(mustReadFile(t, filepath.Join(fixture.candidate.root, "runtime-files.sha256"))), CandidateVersion: "0.11.2",
 		NewTransactionID:    func() releasetransition.TransactionID { return fixture.candidateTx },
 		VerifyAuthorization: func(releasetransition.PlanToken, releasetransition.Authorization) bool { return true },
 	})
@@ -771,14 +786,13 @@ func currentScopeTransition(request releasetransition.ProcessRequest, statePath 
 		}
 	}
 	return releasetransition.NewV2Transition(releasetransition.V2Options{
-		RegisteredYards: []releasetransition.V2ActivationReconciler{}, GuestDiskTmp: []releasetransition.V2ActivationReconciler{},
 		ConfigHome: request.ConfigHome, Releases: releasetransition.ReleasePair{From: "0.11.1-source", Target: request.Target}, Direction: request.Direction,
 		ObserveLinks: func(context.Context) (releasetransition.ReleaseLinks, error) { return links.Observe() },
 		ActivateLinks: func(_ context.Context, pair releasetransition.ReleasePair) (releasetransition.ReleaseLinks, error) {
 			return links.Activate(pair)
 		},
-		Reconcilers:       []releasetransition.V2ActivationReconciler{v0111FixtureReconciler{statePath: statePath, desired: v0111FixtureFingerprint("scope:" + desiredScope), fail: fail}},
-		OwnerRegistration: v0111AbsentOwnerRegistration{}, RegistryPayload: registry, ArtifactDigest: request.ArtifactDigest, CandidateVersion: "0.11.2",
+		Reconcilers:     []releasetransition.V2ActivationReconciler{v0111FixtureReconciler{statePath: statePath, desired: v0111FixtureFingerprint("scope:" + desiredScope), fail: fail}},
+		RegistryPayload: registry, ArtifactDigest: request.ArtifactDigest, CandidateVersion: "0.11.2",
 		NewTransactionID: func() releasetransition.TransactionID { return "tx-current-named-scope" },
 		VerifyAuthorization: func(_ releasetransition.PlanToken, authorization releasetransition.Authorization) bool {
 			return authorization != ""
@@ -846,6 +860,7 @@ func TestCurrentTransitionRecoversUniqueNamedPostActivationScope(t *testing.T) {
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			fixture, _ := newV0111ProcessFixture(t)
+			seedCurrentRegistryFloor(t, &fixture)
 			executable, err := os.Executable()
 			if err != nil {
 				t.Fatal(err)

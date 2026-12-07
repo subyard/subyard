@@ -41,7 +41,7 @@ func TestV2RollbackCompatibilityBlocksBeforeAssessmentAuthorizationOrMutation(t 
 		ledgerState     string
 		privateVersion  string
 	}{
-		{name: "V2 provenance cannot bypass source floor", version: "0.10.0", registryPayload: v2RegistryPayload(t), registryDigest: fingerprintPayload(v2RegistryPayload(t))},
+		{name: "V2 provenance cannot bypass source floor", version: "0.10.0", registryPayload: v2HistoricalRegistryPayload(t), registryDigest: fingerprintPayload(v2HistoricalRegistryPayload(t))},
 		{name: "legacy target is older than compiled floor", version: "0.7.9", privateVersion: "0.7.9"},
 		{name: "applied capability has no compiled policy", version: "0.8.0", removePolicy: "test-vms-settings-v1-to-v2"},
 		{name: "absent ledger target below floor", version: "0.7.9", ledgerState: "absent"},
@@ -126,36 +126,6 @@ func TestV2RollbackObservationBlocksMissingTargetFacts(t *testing.T) {
 	}
 }
 
-func TestV2RollbackCompatibilityAllowsPendingMigrationsAtPublishedLegacyFloor(t *testing.T) {
-	for _, state := range []string{"absent", "baseline", "partial"} {
-		for _, version := range []string{"0.11.0", "0.11.1"} {
-			t.Run(state+"/"+version, func(t *testing.T) {
-				fixture := newV2RollbackBoundaryFixtureWithLedger(t, version, "", nil, state)
-				goal := Goal{Target: "release-a", Direction: DirectionActivatePrevious}
-				inspection, err := fixture.transition.Inspect(context.Background(), goal)
-				if err != nil || len(inspection.Blockers) != 0 || inspection.Outcome == nil ||
-					inspection.Outcome.Status != StatusMigrationRequired || !inspection.Assessment.Changed {
-					t.Fatalf("compatible rollback inspection = %#v, err=%v", inspection, err)
-				}
-				outcome, err := fixture.transition.Converge(context.Background(), Execution{
-					Plan: inspection.Plan, Authorization: "confirmed",
-				})
-				if err != nil || outcome.Status != StatusReady || outcome.Active != "release-a" {
-					t.Fatalf("compatible rollback convergence = %#v, err=%v", outcome, err)
-				}
-				if *fixture.authorizes != 1 || *fixture.activations != 1 {
-					t.Fatalf("rollback authorizations=%d activations=%d", *fixture.authorizes, *fixture.activations)
-				}
-				inspection, err = fixture.transition.Inspect(context.Background(), goal)
-				if err != nil || len(inspection.Blockers) != 0 || inspection.Outcome == nil ||
-					inspection.Outcome.Status != StatusReady || inspection.Assessment.Changed {
-					t.Fatalf("completed rollback inspection = %#v, err=%v", inspection, err)
-				}
-			})
-		}
-	}
-}
-
 func TestV2RollbackCompatibilityAllowsPublishedLegacyFloorAndBindsStaleTarget(t *testing.T) {
 	fixture := newV2RollbackBoundaryFixture(t, "0.11.0", "", nil)
 	goal := Goal{Target: "release-a", Direction: DirectionActivatePrevious}
@@ -183,7 +153,6 @@ type v2RollbackBoundaryFixture struct {
 	links       *ReleaseLinks
 	ledger      ProtectedSnapshot
 	reconciler  *v2TestReconciler
-	owner       *v2TestOwnerRegistration
 	activations *int
 	authorizes  *int
 }
@@ -216,16 +185,15 @@ func newV2RollbackBoundaryFixtureWithLedger(
 	case "partial":
 		seedV2LedgerPrefix(t, configHome, 1)
 	case "":
-		seedAppliedV2Ledger(t, configHome)
+		seedV2LedgerPrefix(t, configHome, len(v2HistoricalTestRegistry(t).Migrations))
 	default:
 		t.Fatalf("unknown ledger fixture state %q", ledgerState)
 	}
 	if registryPayload == nil {
-		registryPayload = v2RegistryPayload(t)
+		registryPayload = v2HistoricalRegistryPayload(t)
 	}
 	links := &ReleaseLinks{Active: "release-b", Previous: releaseIDPointer("release-a")}
 	reconciler := &v2TestReconciler{}
-	owner := &v2TestOwnerRegistration{state: OwnerRegistrationAbsent}
 	activations, authorizes := 0, 0
 	transition, err := NewV2Transition(V2Options{
 		ConfigHome: configHome,
@@ -242,7 +210,7 @@ func newV2RollbackBoundaryFixtureWithLedger(
 			*links = ReleaseLinks{Active: pair.Target, Previous: releaseIDPointer(pair.From)}
 			return *links, nil
 		},
-		Reconcilers: []V2ActivationReconciler{reconciler}, OwnerRegistration: owner,
+		Reconcilers:     []V2ActivationReconciler{reconciler},
 		RegistryPayload: registryPayload, ArtifactDigest: digestA,
 		NewTransactionID: func() TransactionID { return "tx-rollback-001" },
 		VerifyAuthorization: func(PlanToken, Authorization) bool {
@@ -259,18 +227,25 @@ func newV2RollbackBoundaryFixtureWithLedger(
 	}
 	return v2RollbackBoundaryFixture{
 		transition: transition, configHome: configHome, links: links, ledger: ledger,
-		reconciler: reconciler, owner: owner, activations: &activations, authorizes: &authorizes,
+		reconciler: reconciler, activations: &activations, authorizes: &authorizes,
 	}
 }
 
+// seedAppliedV2Ledger writes the vehicle registry's applied ledger.
 func seedAppliedV2Ledger(t *testing.T, configHome string) {
 	t.Helper()
-	seedV2LedgerPrefix(t, configHome, len(v2TestRegistry(t).Migrations))
+	registry := v2TestRegistry(t)
+	seedV2RegistryLedgerPrefix(t, configHome, registry, len(registry.Migrations))
 }
 
+// seedV2LedgerPrefix writes retained history of the historical registry.
 func seedV2LedgerPrefix(t *testing.T, configHome string, count int) {
 	t.Helper()
-	registry := v2TestRegistry(t)
+	seedV2RegistryLedgerPrefix(t, configHome, v2HistoricalTestRegistry(t), count)
+}
+
+func seedV2RegistryLedgerPrefix(t *testing.T, configHome string, registry RegistryV2, count int) {
+	t.Helper()
 	ledger := BaselineLedgerV2(registry)
 	var err error
 	for _, migration := range registry.Migrations[:count] {
@@ -300,10 +275,9 @@ func (fixture v2RollbackBoundaryFixture) assertUnchanged(t *testing.T, requireNo
 	t.Helper()
 	if *fixture.activations != 0 || *fixture.authorizes != 0 ||
 		(requireNoObservation && fixture.reconciler.observes != 0) || fixture.reconciler.reconciles != 0 ||
-		fixture.owner.prepares != 0 || fixture.owner.observes != 0 || fixture.owner.commits != 0 ||
 		!linksEqual(*fixture.links, ReleaseLinks{Active: "release-b", Previous: releaseIDPointer("release-a")}) {
-		t.Fatalf("rollback crossed proof boundary: activations=%d authorizes=%d links=%#v reconciler=%#v owner=%#v",
-			*fixture.activations, *fixture.authorizes, *fixture.links, fixture.reconciler, fixture.owner)
+		t.Fatalf("rollback crossed proof boundary: activations=%d authorizes=%d links=%#v reconciler=%#v",
+			*fixture.activations, *fixture.authorizes, *fixture.links, fixture.reconciler)
 	}
 	ledger, err := fixture.transition.store.ReadLedger()
 	if err != nil || ledger.Exists != fixture.ledger.Exists || !bytes.Equal(ledger.Payload, fixture.ledger.Payload) {
@@ -319,7 +293,7 @@ func (fixture v2RollbackBoundaryFixture) assertUnchanged(t *testing.T, requireNo
 	}
 }
 
-func TestV2TransitionCanonicalizesAndResetsOnce(t *testing.T) {
+func TestV2TransitionMigratesLedgerOnce(t *testing.T) {
 	transition, configHome, path := v2TransitionFixture(t, nil)
 	inspection, err := transition.Inspect(context.Background(), Goal{
 		Target: "release-a", Direction: DirectionActivateTarget,
@@ -328,7 +302,7 @@ func TestV2TransitionCanonicalizesAndResetsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if inspection.Resume != nil || len(inspection.Blockers) != 0 ||
-		len(inspection.Decisions) != 2 || !inspection.Assessment.Changed {
+		len(inspection.Decisions) != 1 || !inspection.Assessment.Changed {
 		t.Fatalf("inspection = %#v", inspection)
 	}
 	outcome, err := transition.Converge(context.Background(), Execution{
@@ -345,9 +319,8 @@ func TestV2TransitionCanonicalizesAndResetsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(content), "YARD_TEMPLATE='test-vms'") ||
-		strings.Contains(string(content), "NESTED_E2E_VMS") {
-		t.Fatalf("migrated settings = %q", content)
+	if string(content) != "YARD_TEMPLATE=e2e-vms\nNESTED_E2E_VMS=0\nSSH_PORT=2224\n" {
+		t.Fatalf("ledger-only migration changed settings = %q", content)
 	}
 	store, _ := NewPOSIXV2Store(configHome)
 	ledgerSnapshot, err := store.ReadLedger()
@@ -356,7 +329,7 @@ func TestV2TransitionCanonicalizesAndResetsOnce(t *testing.T) {
 	}
 	registry := v2TestRegistry(t)
 	ledger, _, err := ParseLedgerV2(ledgerSnapshot.Payload, registry)
-	if err != nil || ledger.Domains["settings"].Epoch != 2 {
+	if err != nil || ledger.Domains["power-metadata"].Epoch != 4 {
 		t.Fatalf("ledger = %#v, err=%v", ledger, err)
 	}
 
@@ -372,105 +345,6 @@ func TestV2TransitionCanonicalizesAndResetsOnce(t *testing.T) {
 	repeatedOutcome, err := transition.Converge(context.Background(), Execution{Plan: repeat.Plan})
 	if err != nil || repeatedOutcome.Status != StatusReady || !repeatedOutcome.ReachedGoal {
 		t.Fatalf("repeat outcome = %#v, err=%v", repeatedOutcome, err)
-	}
-}
-
-func TestV2TransitionRejectsLateInheritedSettingsDriftBeforeCAS(t *testing.T) {
-	for _, test := range []struct {
-		name  string
-		drift func(t *testing.T, transition *V2Transition, configHome string)
-	}{
-		{
-			name: "shared file",
-			drift: func(t *testing.T, _ *V2Transition, configHome string) {
-				path := filepath.Join(configHome, "overrides/shared/config.env")
-				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte("NESTED_E2E_VMS=0\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
-			name: "host file",
-			drift: func(t *testing.T, _ *V2Transition, configHome string) {
-				if err := os.WriteFile(
-					filepath.Join(configHome, "config.env"), []byte("NESTED_E2E_VMS=0\n"), 0o600,
-				); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
-			name: "command environment",
-			drift: func(t *testing.T, transition *V2Transition, _ string) {
-				transition.options.InheritedSettingIDs = []string{"NESTED_E2E_VMS"}
-			},
-		},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			drifted := false
-			var transition *V2Transition
-			var configHome string
-			transition, configHome, path := v2TransitionFixture(t, func(point string) error {
-				if point == "after-step-evidence" && !drifted {
-					test.drift(t, transition, configHome)
-					drifted = true
-				}
-				return nil
-			})
-			inspection, err := transition.Inspect(context.Background(), Goal{
-				Target: "release-a", Direction: DirectionActivateTarget,
-			})
-			if err != nil || len(inspection.Blockers) != 0 {
-				t.Fatalf("inspection = %#v, err=%v", inspection, err)
-			}
-			outcome, err := transition.Converge(context.Background(), Execution{
-				Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-			})
-			if err != nil || outcome.Status != StatusOperatorActionRequired ||
-				outcome.Code != CodeMigrationStale {
-				t.Fatalf("late inherited drift outcome = %#v, err=%v", outcome, err)
-			}
-			content, err := os.ReadFile(path)
-			if err != nil || !strings.Contains(string(content), "YARD_TEMPLATE=e2e-vms") {
-				t.Fatalf("late inherited drift mutated yard settings: %q, err=%v", content, err)
-			}
-		})
-	}
-}
-
-func TestV2TransitionIgnoresUnrelatedInheritedSettingsDrift(t *testing.T) {
-	drifted := false
-	var configHome string
-	transition, observedConfigHome, path := v2TransitionFixture(t, func(point string) error {
-		if point == "after-step-evidence" && !drifted {
-			if err := os.WriteFile(
-				filepath.Join(configHome, "config.env"), []byte("UNRELATED_SETTING=changed\n"), 0o600,
-			); err != nil {
-				return err
-			}
-			drifted = true
-		}
-		return nil
-	})
-	configHome = observedConfigHome
-	inspection, err := transition.Inspect(context.Background(), Goal{
-		Target: "release-a", Direction: DirectionActivateTarget,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || outcome.Status != StatusReady {
-		t.Fatalf("unrelated inherited drift outcome = %#v, err=%v", outcome, err)
-	}
-	content, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(content), "YARD_TEMPLATE='test-vms'") {
-		t.Fatalf("yard settings were not migrated: %q, err=%v", content, err)
 	}
 }
 
@@ -572,357 +446,6 @@ func assertV2InspectionPublicOutcome(
 	}
 }
 
-func TestV2TransitionResumesOwnerRegistrationAfterCommit(t *testing.T) {
-	owner := &v2TestOwnerRegistration{state: OwnerRegistrationLegacyDirectory}
-	stop := errors.New("stop after owner registration commit")
-	activeFault := "after-owner-registration-commit"
-	transition, configHome, _ := v2TransitionFixture(t, func(point string) error {
-		if point == activeFault {
-			return stop
-		}
-		return nil
-	})
-	transition.options.OwnerRegistration = owner
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil || len(inspection.Blockers) != 0 || !inspection.Assessment.Changed {
-		t.Fatalf("owner inspection = %#v, err=%v", inspection, err)
-	}
-	interrupted, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || interrupted.Status != StatusRecovering ||
-		interrupted.Code != CodeVerificationFailed {
-		t.Fatalf("owner commit fault outcome = %#v, err=%v", interrupted, err)
-	}
-	if owner.state != OwnerRegistrationCurrent || owner.commits != 1 {
-		t.Fatalf("owner after commit = %#v", owner)
-	}
-	activeFault = ""
-	resume, err := transition.Inspect(context.Background(), goal)
-	if err != nil || resume.Resume == nil {
-		t.Fatalf("owner resume = %#v, err=%v", resume, err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{Plan: resume.Plan})
-	if err != nil || outcome.Status != StatusReady || owner.commits != 2 {
-		t.Fatalf("owner outcome = %#v owner=%#v err=%v", outcome, owner, err)
-	}
-	store, _ := NewPOSIXV2Store(configHome)
-	ledgerSnapshot, err := store.ReadLedger()
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := v2TestRegistry(t)
-	ledger := BaselineLedgerV2(registry)
-	if ledgerSnapshot.Exists {
-		ledger, _, err = ParseLedgerV2(ledgerSnapshot.Payload, registry)
-	}
-	if err != nil || ledger.Domains["owner-registration"].Epoch != 2 {
-		t.Fatalf("owner ledger = %#v, err=%v", ledger, err)
-	}
-}
-
-func TestV2OwnerRecoveryPersistsOpaqueTokenBeforeMutation(t *testing.T) {
-	owner := &v2TestOwnerRegistration{state: OwnerRegistrationLegacyDirectory}
-	stop := errors.New("stop after owner recovery publication")
-	recoveryBoundaries := 0
-	transition, configHome, _ := v2TransitionFixture(t, func(point string) error {
-		if point == "after-recovery" {
-			recoveryBoundaries++
-			if recoveryBoundaries == 2 {
-				return stop
-			}
-		}
-		return nil
-	})
-	transition.options.OwnerRegistration = owner
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || outcome.Status != StatusRecovering {
-		t.Fatalf("recovery boundary outcome = %#v, err=%v", outcome, err)
-	}
-	store, err := NewPOSIXV2Store(configHome)
-	if err != nil {
-		t.Fatal(err)
-	}
-	journalSnapshot, err := store.ReadCurrentJournal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	journal, err := ParseJournal(journalSnapshot.Payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ownerStep JournalStep
-	for _, step := range journal.Steps {
-		if step.Resource == ownerRegistrationResource {
-			ownerStep = step
-			break
-		}
-	}
-	if ownerStep.ID == "" {
-		t.Fatalf("owner recovery step missing from %#v", journal.Steps)
-	}
-	recovery, err := store.ReadRecovery(journal.Transaction, ownerStep.ID)
-	if err != nil || !recovery.Exists {
-		t.Fatalf("owner recovery = %#v, err=%v", recovery, err)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(recovery.Payload, &payload); err != nil {
-		t.Fatal(err)
-	}
-	token, ok := payload["token"].(string)
-	if !ok || len(token) != 32 {
-		t.Fatalf("owner recovery token = %#v", payload["token"])
-	}
-	for _, character := range token {
-		if !strings.ContainsRune("0123456789abcdef", character) {
-			t.Fatalf("owner recovery token is unsafe: %q", token)
-		}
-	}
-	if owner.commits != 0 {
-		t.Fatalf("owner mutated before recovery token publication: %#v", owner)
-	}
-}
-
-func TestV2TransitionRejectsRegistrationIdentityDriftBeforeCommit(t *testing.T) {
-	owner := &v2TestOwnerRegistration{
-		state: OwnerRegistrationLegacyDirectory, registration: digestB,
-	}
-	transition, configHome, _ := v2TransitionFixture(t, nil)
-	transition.options.OwnerRegistration = owner
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner.registration = digestC
-
-	outcome, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || outcome.Status != StatusOperatorActionRequired ||
-		outcome.Code != CodePlanStale || owner.commits != 0 {
-		t.Fatalf("owner identity drift outcome = %#v owner=%#v err=%v", outcome, owner, err)
-	}
-	journal, err := transition.store.ReadCurrentJournal()
-	if err != nil || journal.Exists {
-		t.Fatalf("owner identity drift published journal = %#v, err=%v", journal, err)
-	}
-	if _, err := os.Lstat(filepath.Join(configHome, "release-transition")); !os.IsNotExist(err) {
-		t.Fatalf("owner identity drift created protected state: %v", err)
-	}
-}
-
-func TestV2TransitionResumesOwnerRegistrationFromIntermediateProgress(t *testing.T) {
-	owner := &v2TestOwnerRegistration{
-		state: OwnerRegistrationLegacyDirectory, interruptCommit: true,
-	}
-	transition, _, _ := v2TransitionFixture(t, nil)
-	transition.options.OwnerRegistration = owner
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil || len(inspection.Blockers) != 0 || !inspection.Assessment.Changed {
-		t.Fatalf("owner inspection = %#v, err=%v", inspection, err)
-	}
-	interrupted, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || interrupted.Status != StatusRecovering || interrupted.Transaction == nil {
-		t.Fatalf("interrupted owner convergence = %#v, err=%v", interrupted, err)
-	}
-
-	resume, err := transition.Inspect(context.Background(), goal)
-	if err != nil || resume.Resume == nil || resume.Outcome == nil ||
-		resume.Outcome.Status != StatusRecovering {
-		t.Fatalf("owner intermediate inspection = %#v, err=%v", resume, err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{Plan: resume.Plan})
-	if err != nil || outcome.Status != StatusReady || owner.state != OwnerRegistrationCurrent ||
-		owner.commits != 2 {
-		t.Fatalf("resumed owner convergence = %#v owner=%#v err=%v", outcome, owner, err)
-	}
-}
-
-func TestV2NewOwnerImpactReplacesUnmutatedPreActivationJournal(t *testing.T) {
-	activeFault := true
-	transition, configHome, _ := v2TransitionFixture(t, func(point string) error {
-		if activeFault && point == "after-journal-authorized" {
-			return errors.New("stop after the first authorization")
-		}
-		return nil
-	})
-	transactions := []TransactionID{"tx-test-001", "tx-test-002"}
-	transition.options.NewTransactionID = func() TransactionID {
-		transaction := transactions[0]
-		transactions = transactions[1:]
-		return transaction
-	}
-	owner := &v2TestOwnerRegistration{state: OwnerRegistrationAbsent}
-	transition.options.OwnerRegistration = owner
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	first, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	interrupted, err := transition.Converge(context.Background(), Execution{
-		Plan: first.Plan, Authorization: v2TestAuthorization(first.Plan),
-	})
-	if err != nil || interrupted.Status != StatusRecovering || interrupted.Transaction == nil ||
-		*interrupted.Transaction != "tx-test-001" {
-		t.Fatalf("first transaction = %#v, err=%v", interrupted, err)
-	}
-
-	activeFault = false
-	resume, err := transition.InspectProcessV1(context.Background(), goal)
-	if err != nil || resume.Resume == nil {
-		t.Fatalf("owner resume inspection = %#v, err=%v", resume, err)
-	}
-	owner.state = OwnerRegistrationLegacyDirectory
-	stale, err := transition.Converge(context.Background(), Execution{Plan: resume.Plan})
-	if err != nil || stale.Code != CodePlanStale || owner.commits != 0 {
-		t.Fatalf("stale owner resume = %#v, commits=%d, err=%v", stale, owner.commits, err)
-	}
-	if err := ValidateProcessConvergence(goal, resume, stale); err != nil {
-		t.Fatalf("invalid stale owner resume: %v", err)
-	}
-	replacement, err := transition.Inspect(context.Background(), goal)
-	if err != nil || replacement.Resume != nil || replacement.Outcome == nil ||
-		replacement.Outcome.Status != StatusMigrationRequired ||
-		replacement.Outcome.Code != CodeTransitionRequired || replacement.Plan == first.Plan {
-		t.Fatalf("owner replacement inspection = %#v, err=%v", replacement, err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{
-		Plan: replacement.Plan, Authorization: v2TestAuthorization(replacement.Plan),
-	})
-	if err != nil || outcome.Status != StatusReady || outcome.Transaction == nil ||
-		*outcome.Transaction != "tx-test-002" || owner.state != OwnerRegistrationCurrent {
-		t.Fatalf("owner replacement outcome = %#v owner=%#v err=%v", outcome, owner, err)
-	}
-	archive, err := transition.store.ReadSupersededJournal("tx-test-002")
-	if err != nil || archive.Exists {
-		t.Fatalf("pre-activation replacement archive = %#v, err=%v", archive, err)
-	}
-	if _, err := os.Stat(filepath.Join(
-		configHome, "release-transition", "v2", "transactions", "tx-test-001",
-	)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("unmutated source transaction unexpectedly has artifacts: %v", err)
-	}
-
-	owner.state = OwnerRegistrationLegacyDirectory
-	laterOptions := transition.options
-	laterLinks := &ReleaseLinks{Active: "release-a"}
-	laterOptions.Releases = ReleasePair{From: "release-a", Target: "release-b"}
-	laterOptions.ObserveLinks = func(context.Context) (ReleaseLinks, error) { return *laterLinks, nil }
-	laterOptions.ActivateLinks = func(
-		_ context.Context,
-		pair ReleasePair,
-	) (ReleaseLinks, error) {
-		*laterLinks = ReleaseLinks{Active: pair.Target, Previous: releaseIDPointer(pair.From)}
-		return *laterLinks, nil
-	}
-	laterOptions.NewTransactionID = func() TransactionID { return "tx-test-003" }
-	later, err := NewV2Transition(laterOptions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ledgerSnapshot, err := later.store.ReadLedger()
-	if err != nil {
-		t.Fatal(err)
-	}
-	baselinePayload, _, err := MarshalLedgerV2(BaselineLedgerV2(later.registry), later.registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := later.store.CompareAndSwapLedger(ledgerSnapshot, baselinePayload); err != nil {
-		t.Fatal(err)
-	}
-	laterGoal := Goal{Target: "release-b", Direction: DirectionActivateTarget}
-	laterInspection, err := later.Inspect(context.Background(), laterGoal)
-	if err != nil || laterInspection.Outcome == nil ||
-		laterInspection.Outcome.Status != StatusMigrationRequired {
-		t.Fatalf("later transition inspection = %#v, outcome=%#v, err=%v", laterInspection, laterInspection.Outcome, err)
-	}
-	laterOutcome, err := later.Converge(context.Background(), Execution{
-		Plan: laterInspection.Plan, Authorization: v2TestAuthorization(laterInspection.Plan),
-	})
-	if err != nil || laterOutcome.Status != StatusReady || laterOutcome.Transaction == nil ||
-		*laterOutcome.Transaction != "tx-test-003" || len(laterOutcome.Warnings) != 0 {
-		t.Fatalf("later transition outcome = %#v, err=%v", laterOutcome, err)
-	}
-	if _, err := later.Inspect(context.Background(), laterGoal); err != nil {
-		t.Fatalf("historical logical predecessor blocked later inspection: %v", err)
-	}
-	oldArchive, err := later.store.ReadSupersededJournal("tx-test-002")
-	if err != nil || oldArchive.Exists {
-		t.Fatalf("historical component was not cleaned up: %#v, err=%v", oldArchive, err)
-	}
-	if _, err := os.Stat(filepath.Join(
-		configHome, "release-transition", "v2", "transactions", "tx-test-003",
-	)); err != nil {
-		t.Fatalf("current transaction was not retained: %v", err)
-	}
-}
-
-func TestV2NewOwnerImpactFailsClosedAfterAuthorizedMigrationMutation(t *testing.T) {
-	activeFault := true
-	transition, configHome, _ := v2TransitionFixture(t, func(point string) error {
-		if activeFault && point == "after-settings-cas" {
-			return errors.New("stop after an authorized settings mutation")
-		}
-		return nil
-	})
-	owner := &v2TestOwnerRegistration{state: OwnerRegistrationAbsent}
-	transition.options.OwnerRegistration = owner
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	first, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	interrupted, err := transition.Converge(context.Background(), Execution{
-		Plan: first.Plan, Authorization: v2TestAuthorization(first.Plan),
-	})
-	if err != nil || interrupted.Status != StatusRecovering || interrupted.Transaction == nil {
-		t.Fatalf("mutated transaction = %#v, err=%v", interrupted, err)
-	}
-
-	activeFault = false
-	owner.state = OwnerRegistrationLegacyDirectory
-	resume, err := transition.Inspect(context.Background(), goal)
-	if err != nil || resume.Resume == nil || resume.Outcome == nil ||
-		resume.Outcome.Status != StatusOperatorActionRequired ||
-		resume.Outcome.Code != CodeMigrationStale {
-		t.Fatalf("new owner impact after mutation = %#v, err=%v", resume, err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{Plan: resume.Plan})
-	if err != nil || outcome.Status != StatusOperatorActionRequired ||
-		outcome.Code != CodeMigrationStale || owner.commits != 0 {
-		t.Fatalf("new owner impact convergence = %#v owner=%#v err=%v", outcome, owner, err)
-	}
-	store, err := NewPOSIXV2Store(configHome)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ledgerSnapshot, err := store.ReadLedger()
-	if err != nil {
-		t.Fatal(err)
-	}
-	registry := v2TestRegistry(t)
-	ledger := BaselineLedgerV2(registry)
-	if ledgerSnapshot.Exists {
-		ledger, _, err = ParseLedgerV2(ledgerSnapshot.Payload, registry)
-	}
-	if err != nil || ledger.Domains["owner-registration"].Epoch != 1 {
-		t.Fatalf("owner ledger advanced past new impact: %#v, err=%v", ledger, err)
-	}
-}
-
 func TestV2TransitionOrdinaryInspectionIgnoresUnrelatedTransactionGraph(t *testing.T) {
 	transition, _, _ := v2TransitionFixture(t, nil)
 	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
@@ -974,7 +497,6 @@ func newV2PostActivationRecoveryFixture(t *testing.T) *v2PostActivationRecoveryF
 		ObserveLinks:        func(context.Context) (ReleaseLinks, error) { return *links, nil },
 		RegistryPayload:     v2RegistryPayload(t),
 		ArtifactDigest:      digestA,
-		OwnerRegistration:   &v2TestOwnerRegistration{state: OwnerRegistrationAbsent},
 		NewTransactionID:    func() TransactionID { return "tx-source-v0111" },
 		VerifyAuthorization: func(PlanToken, Authorization) bool { return false },
 	}
@@ -1150,8 +672,7 @@ func seedV0111PostActivationJournal(
 
 func TestV2TransitionResumesEveryDurableCheckpointWithoutNewAuthorization(t *testing.T) {
 	points := []string{
-		"after-journal-authorized", "after-recovery", "after-step-evidence",
-		"after-settings-cas", "after-step-applied", "after-step-verified",
+		"after-journal-authorized", "after-step-evidence",
 		"after-ledger-cas", "after-ledger-verified", "after-journal-complete",
 	}
 	for _, point := range points {
@@ -1194,41 +715,6 @@ func TestV2TransitionResumesEveryDurableCheckpointWithoutNewAuthorization(t *tes
 			outcome, err := transition.Converge(context.Background(), Execution{Plan: resume.Plan})
 			if err != nil || outcome.Status != StatusReady || !outcome.ReachedGoal {
 				t.Fatalf("resumed outcome = %#v, err=%v", outcome, err)
-			}
-		})
-	}
-}
-
-func TestV2TransitionResumeRetainsLedgerOnlySettingsScope(t *testing.T) {
-	for _, faultPoint := range []string{"after-journal-authorized", "after-ledger-cas"} {
-		t.Run(faultPoint, func(t *testing.T) {
-			transition, configHome, settingsPath := v2TransitionFixture(t, func(point string) error {
-				if point == faultPoint {
-					return errors.New("interrupt settings ledger migration")
-				}
-				return nil
-			})
-			testkit.WriteFile(t, settingsPath, []byte("YARD_TEMPLATE=test-vms\n"), 0o600)
-			goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-			inspection, err := transition.Inspect(context.Background(), goal)
-			if err != nil || len(inspection.Blockers) != 0 {
-				t.Fatalf("inspection = %#v, err=%v", inspection, err)
-			}
-			interrupted, err := transition.Converge(context.Background(), Execution{
-				Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-			})
-			if err != nil || interrupted.Status != StatusRecovering {
-				t.Fatalf("interrupted migration = %#v, err=%v", interrupted, err)
-			}
-			transition.options.fault = nil
-			testkit.WriteFile(t, filepath.Join(configHome, "yards", "ordinary.env"),
-				[]byte("YARD_TEMPLATE=other-template\n"), 0o600)
-			resume, err := transition.Inspect(context.Background(), goal)
-			if err != nil || resume.Outcome == nil ||
-				resume.Outcome.Status != StatusOperatorActionRequired ||
-				resume.Outcome.Code != CodePreconditionBlocked || len(resume.Blockers) != 1 ||
-				resume.Blockers[0].Resource != "yard.ordinary" {
-				t.Fatalf("ledger-only settings scope = %#v, err=%v", resume, err)
 			}
 		})
 	}
@@ -1303,116 +789,6 @@ func TestV2TransitionResumeAfterAnotherCallerCompletes(t *testing.T) {
 				t.Fatalf("completed journal changed: %v", err)
 			}
 		})
-	}
-}
-
-func TestV2TransitionBlocksThirdResourceStateWithoutOverwrite(t *testing.T) {
-	injected := errors.New("stop before settings CAS")
-	active := true
-	transition, _, path := v2TransitionFixture(t, func(point string) error {
-		if active && point == "after-step-evidence" {
-			return injected
-		}
-		return nil
-	})
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	interrupted, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || interrupted.Status != StatusRecovering ||
-		interrupted.Code != CodeVerificationFailed {
-		t.Fatalf("fault outcome = %#v, err=%v", interrupted, err)
-	}
-	third := []byte("YARD_TEMPLATE=test-vms\nNESTED_E2E_VMS=1\n")
-	if err := os.WriteFile(path, third, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	active = false
-	resume, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resume.Outcome == nil ||
-		resume.Outcome.Status != StatusOperatorActionRequired ||
-		resume.Outcome.Code != CodeMigrationStale || resume.Resume == nil ||
-		len(resume.Blockers) == 0 || resume.Blockers[0].Code != CodeMigrationStale {
-		t.Fatalf("third-state inspection = %#v", resume)
-	}
-	beforeConverge, err := os.ReadFile(path)
-	if err != nil || string(beforeConverge) != string(third) {
-		t.Fatalf("read-only inspection changed third state: %q, err=%v", beforeConverge, err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{Plan: resume.Plan})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if outcome.Status != StatusOperatorActionRequired || outcome.Code != CodeMigrationStale {
-		t.Fatalf("third-state outcome = %#v", outcome)
-	}
-	actual, err := os.ReadFile(path)
-	if err != nil || string(actual) != string(third) {
-		t.Fatalf("third state was overwritten: %q, err=%v", actual, err)
-	}
-}
-
-func TestV2TransitionBindsRecoveryToExactBeforeState(t *testing.T) {
-	injected := errors.New("stop after recovery evidence")
-	active := true
-	transition, configHome, settingsPath := v2TransitionFixture(t, func(point string) error {
-		if active && point == "after-recovery" {
-			return injected
-		}
-		return nil
-	})
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	interrupted, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || interrupted.Status != StatusRecovering ||
-		interrupted.Code != CodeVerificationFailed {
-		t.Fatalf("fault outcome = %#v, err=%v", interrupted, err)
-	}
-	recoveryPath := filepath.Join(
-		configHome, "release-transition", "v2", "transactions", "tx-test-001", "recovery",
-		"canonicalize-test-vms-settings-v2.hermes.json",
-	)
-	payload, err := os.ReadFile(recoveryPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var recovery settingsRecoveryV1
-	if err := json.Unmarshal(payload, &recovery); err != nil {
-		t.Fatal(err)
-	}
-	recovery.Before[0].Value = "test-vms"
-	payload, err = json.Marshal(recovery)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(recoveryPath, append(payload, '\n'), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	active = false
-	resume, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{Plan: resume.Plan})
-	if err != nil || outcome.Status != StatusOperatorActionRequired ||
-		outcome.Code != CodeRecoveryAmbiguous {
-		t.Fatalf("mismatched typed recovery outcome = %#v, err=%v", outcome, err)
-	}
-	actual, err := os.ReadFile(settingsPath)
-	if err != nil || !strings.Contains(string(actual), "YARD_TEMPLATE=e2e-vms") {
-		t.Fatalf("settings changed despite recovery mismatch: %q, err=%v", actual, err)
 	}
 }
 
@@ -1584,7 +960,6 @@ func TestFreshV2TransitionResumesOriginalPairAtStableLinkCheckpoints(t *testing.
 					return links, nil
 				},
 				RegistryPayload: v2RegistryPayload(t), ArtifactDigest: digestA,
-				OwnerRegistration:   &v2TestOwnerRegistration{state: OwnerRegistrationCurrent},
 				VerifyAuthorization: func(PlanToken, Authorization) bool { return false },
 			})
 			if err != nil {
@@ -1604,7 +979,7 @@ func TestFreshV2TransitionResumesOriginalPairAtStableLinkCheckpoints(t *testing.
 }
 
 func TestV2TransitionReturnsStructuredOutcomeAfterMutationFault(t *testing.T) {
-	for _, point := range []string{"after-settings-cas", "after-step-applied", "after-target-active"} {
+	for _, point := range []string{"after-step-evidence", "after-ledger-cas", "after-target-active"} {
 		t.Run(point, func(t *testing.T) {
 			links := ReleaseLinks{Active: "release-a"}
 			releases := ReleasePair{From: "release-a", Target: "release-a"}
@@ -1824,8 +1199,6 @@ func TestV2TransitionRepairsActivationDriftAfterCompletedMigration(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := transition.options.OwnerRegistration.(*v2TestOwnerRegistration)
-	ownerCalls := [3]int{owner.prepares, owner.observes, owner.commits}
 	transition.options.NewTransactionID = func() TransactionID { return "tx-test-002" }
 	reconciler.converged = false
 	repeat, err := transition.Inspect(context.Background(), goal)
@@ -1870,10 +1243,9 @@ func TestV2TransitionRepairsActivationDriftAfterCompletedMigration(t *testing.T)
 		t.Fatalf("ledger changed during reconcile: before=%#v after=%#v err=%v", before, after, err)
 	}
 	settingsAfter, err := os.ReadFile(settingsPath)
-	if err != nil || !bytes.Equal(settingsBefore, settingsAfter) ||
-		ownerCalls != [3]int{owner.prepares, owner.observes, owner.commits} {
-		t.Fatalf("migration capability ran during repair: settings before=%q after=%q owner=%#v err=%v",
-			settingsBefore, settingsAfter, owner, err)
+	if err != nil || !bytes.Equal(settingsBefore, settingsAfter) {
+		t.Fatalf("migration capability ran during repair: settings before=%q after=%q err=%v",
+			settingsBefore, settingsAfter, err)
 	}
 	journalSnapshot, err := store.ReadCurrentJournal()
 	if err != nil {
@@ -1939,8 +1311,6 @@ func TestV2TransitionResumesDurableActivationOnlyRepairAtEveryCheckpoint(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			owner := transition.options.OwnerRegistration.(*v2TestOwnerRegistration)
-			ownerCalls := [3]int{owner.prepares, owner.observes, owner.commits}
 			unrelatedSettings := map[string][]byte{
 				filepath.Join(configHome, "yards", "unrelated.env"): []byte("YARD_TEMPLATE=synthetic-other\n"),
 				filepath.Join(configHome, "yards", "empty.env"):     []byte("YARD_TEMPLATE=\n"),
@@ -1989,10 +1359,9 @@ func TestV2TransitionResumesDurableActivationOnlyRepairAtEveryCheckpoint(t *test
 			ledgerAfter, err := store.ReadLedger()
 			settingsAfter, settingsErr := os.ReadFile(settingsPath)
 			if err != nil || settingsErr != nil || !bytes.Equal(ledgerBefore.Payload, ledgerAfter.Payload) ||
-				!bytes.Equal(settingsBefore, settingsAfter) ||
-				ownerCalls != [3]int{owner.prepares, owner.observes, owner.commits} {
-				t.Fatalf("repair changed migration state: ledger before=%q after=%q settings before=%q after=%q owner=%#v err=%v settingsErr=%v",
-					ledgerBefore.Payload, ledgerAfter.Payload, settingsBefore, settingsAfter, owner, err, settingsErr)
+				!bytes.Equal(settingsBefore, settingsAfter) {
+				t.Fatalf("repair changed migration state: ledger before=%q after=%q settings before=%q after=%q err=%v settingsErr=%v",
+					ledgerBefore.Payload, ledgerAfter.Payload, settingsBefore, settingsAfter, err, settingsErr)
 			}
 			for path, payload := range unrelatedSettings {
 				preserved, err := os.ReadFile(path)
@@ -2154,9 +1523,8 @@ func TestV2TransitionDoesNotAttributeForeignCompletedJournalToBlockedGoal(t *tes
 		ObserveLinks: func(context.Context) (ReleaseLinks, error) {
 			return ReleaseLinks{Active: "release-b", Previous: releaseIDPointer("release-a")}, nil
 		},
-		RegistryPayload:   v2RegistryPayload(t),
-		ArtifactDigest:    digestA,
-		OwnerRegistration: &v2TestOwnerRegistration{state: OwnerRegistrationAbsent},
+		RegistryPayload: v2RegistryPayload(t),
+		ArtifactDigest:  digestA,
 		VerifyAuthorization: func(plan PlanToken, authorization Authorization) bool {
 			return authorization == v2TestAuthorization(plan)
 		},
@@ -2241,7 +1609,7 @@ func TestV2ActivationConsequencesReachProcessInspectionAndBindConsent(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := append([]string{v2ChangedConsequence}, reconciler.consequences...)
+			want := append([]string{v2ChangedConsequence, v2NMDeviceGuardConsequence}, reconciler.consequences...)
 			if !slices.Equal(inspection.Assessment.Consequences, want) {
 				t.Fatalf("missing activation consequences: %#v", inspection.Assessment.Consequences)
 			}
@@ -2458,10 +1826,10 @@ func TestV2TransitionPreservesPublicReconcileDiagnostic(t *testing.T) {
 }
 
 func TestV2TransitionPreservesPublicCauseAcrossSecondaryActivationFailures(t *testing.T) {
-	for _, branch := range []string{"reobserve", "release observation", "settings blocker", "bounded diagnostic"} {
+	for _, branch := range []string{"reobserve", "release observation", "bounded diagnostic"} {
 		for _, public := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/public=%t", branch, public), func(t *testing.T) {
-				transition, configHome, _ := v2TransitionFixture(t, nil)
+				transition, _, _ := v2TransitionFixture(t, nil)
 				diagnostic := v2PublicActivationError{"yard hermes: runtime reconciliation failed", "run yard -Y hermes status"}
 				if branch == "bounded diagnostic" {
 					diagnostic.message = "yard hermes: " + strings.Repeat("é", 249) + "x"
@@ -2487,13 +1855,6 @@ func TestV2TransitionPreservesPublicCauseAcrossSecondaryActivationFailures(t *te
 						return ReleaseLinks{Active: "release-a"}, nil
 					}
 					wantRecovery = "release facts cannot be observed"
-				case "settings blocker":
-					reconciler.onFailure = func() {
-						testkit.WriteFile(t, filepath.Join(configHome, "yards", "ordinary.env"),
-							[]byte("YARD_TEMPLATE=private-assignment-sentinel\n"), 0o600)
-					}
-					wantCode = CodePreconditionBlocked
-					wantRecovery = "yards/ordinary.env:1: YARD_TEMPLATE"
 				}
 				transition.options.Reconcilers = []V2ActivationReconciler{reconciler}
 				goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
@@ -2505,9 +1866,6 @@ func TestV2TransitionPreservesPublicCauseAcrossSecondaryActivationFailures(t *te
 					Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
 				})
 				wantRetry := "run yard update --check"
-				if branch == "settings blocker" {
-					wantRetry = "run yard -Y ordinary config status"
-				}
 				if err != nil || outcome.Status != StatusOperatorActionRequired || outcome.Code != wantCode ||
 					outcome.Retry != wantRetry || outcome.Transaction == nil || *outcome.Transaction != "tx-test-001" ||
 					outcome.Target != goal.Target || !strings.Contains(outcome.Message, wantRecovery) {
@@ -2562,14 +1920,13 @@ func TestV2TransitionBoundsPublicCauseAndRecoveryExplanation(t *testing.T) {
 }
 
 func TestV2TransitionPreservesPublicCauseAfterMutation(t *testing.T) {
-	for _, branch := range []string{"recovering", "terminal recovery", "release observation", "settings blocker", "stale settings"} {
+	for _, branch := range []string{"recovering", "terminal recovery", "release observation"} {
 		t.Run(branch, func(t *testing.T) {
 			diagnostic := v2PublicActivationError{"yard hermes: settings reconciliation failed", "run yard -Y hermes status"}
 			failed := false
 			reconciler := &v2TestReconciler{}
-			var configHome, settingsPath string
-			transition, home, path := v2TransitionFixture(t, func(point string) error {
-				faultPoint := "after-settings-cas"
+			transition, _, _ := v2TransitionFixture(t, func(point string) error {
+				faultPoint := "after-ledger-cas"
 				if branch == "terminal recovery" {
 					faultPoint = "after-journal-complete"
 				}
@@ -2580,15 +1937,9 @@ func TestV2TransitionPreservesPublicCauseAfterMutation(t *testing.T) {
 				switch branch {
 				case "terminal recovery":
 					reconciler.converged = false
-				case "settings blocker":
-					testkit.WriteFile(t, filepath.Join(configHome, "yards", "ordinary.env"),
-						[]byte("YARD_TEMPLATE=private-assignment-sentinel\n"), 0o600)
-				case "stale settings":
-					testkit.WriteFile(t, settingsPath, []byte("YARD_TEMPLATE=test-vms\nSSH_PORT=2299\n"), 0o600)
 				}
 				return fmt.Errorf("private primary sentinel: %w", diagnostic)
 			})
-			configHome, settingsPath = home, path
 			transition.options.Reconcilers = []V2ActivationReconciler{reconciler}
 			transition.options.ObserveLinks = func(context.Context) (ReleaseLinks, error) {
 				if failed && branch == "release observation" {
@@ -2616,11 +1967,6 @@ func TestV2TransitionPreservesPublicCauseAfterMutation(t *testing.T) {
 				wantRetry, wantRecovery = "run yard update", "can resume from observed facts"
 			case "release observation":
 				wantActive = ""
-			case "settings blocker":
-				wantCode, wantRecovery = CodePreconditionBlocked, "yards/ordinary.env:1: YARD_TEMPLATE"
-				wantRetry = "run yard -Y ordinary config status"
-			case "stale settings":
-				wantCode, wantRecovery = CodeMigrationStale, "changed outside the authorized transition"
 			}
 			if err != nil || outcome.Status != wantStatus || outcome.Code != wantCode || outcome.Retry != wantRetry ||
 				outcome.Active != wantActive || outcome.Previous != nil || outcome.Target != goal.Target ||
@@ -2779,9 +2125,9 @@ func TestV2TransitionReducesPostMutationFailureWhileHoldingUpdateLock(t *testing
 	lockHeld := false
 	var probeErr error
 	transition, configHome, _ := v2TransitionFixture(t, func(point string) error {
-		if point == "after-settings-cas" {
+		if point == "after-ledger-cas" {
 			reducing = true
-			return errors.New("interrupted after settings mutation")
+			return errors.New("interrupted after ledger mutation")
 		}
 		return nil
 	})
@@ -3065,7 +2411,6 @@ func TestFreshV2TransitionRejectsChangedObservationScope(t *testing.T) {
 				Reconcilers:     test.freshReconcilers,
 				RegistryPayload: v2RegistryPayload(t), ArtifactDigest: digestA,
 				InheritedSettingIDs: test.freshInputs,
-				OwnerRegistration:   &v2TestOwnerRegistration{state: OwnerRegistrationAbsent},
 				VerifyAuthorization: func(PlanToken, Authorization) bool { return false },
 			})
 			if err != nil {
@@ -3264,117 +2609,6 @@ type v2ActivationConflictError struct{}
 func (v2ActivationConflictError) Error() string            { return "private topology detail" }
 func (v2ActivationConflictError) ActivationConflict() bool { return true }
 
-type v2TestOwnerRegistration struct {
-	state           OwnerRegistrationState
-	registration    Fingerprint
-	prepares        int
-	observes        int
-	commits         int
-	cleanups        int
-	cleanupErr      error
-	intermediate    bool
-	interruptCommit bool
-}
-
-func (owner *v2TestOwnerRegistration) observation() OwnerRegistrationObservation {
-	return owner.observationFor(owner.state)
-}
-
-func (owner *v2TestOwnerRegistration) observationFor(
-	state OwnerRegistrationState,
-) OwnerRegistrationObservation {
-	observation := OwnerRegistrationObservation{State: state}
-	if state != OwnerRegistrationAbsent {
-		observation.Registration = owner.registration
-		if observation.Registration == "" {
-			observation.Registration = digestB
-		}
-		observation.Overrides = digestB
-		observation.Controller = digestB
-		observation.SharedImages = true
-	}
-	return observation
-}
-
-func (owner *v2TestOwnerRegistration) Prepare(
-	_ context.Context,
-	_ V2SettingsSnapshotView,
-) (OwnerRegistrationObservation, error) {
-	owner.prepares++
-	if owner.intermediate {
-		return OwnerRegistrationObservation{}, errors.New("owner registration has authorized intermediate state")
-	}
-	return owner.observation(), nil
-}
-
-func (owner *v2TestOwnerRegistration) Observe(
-	_ context.Context,
-	before OwnerRegistrationObservation,
-) (OwnerRegistrationProgress, error) {
-	owner.observes++
-	actual := owner.observation()
-	if actual.Registration != before.Registration || actual.Overrides != before.Overrides ||
-		actual.Controller != before.Controller || actual.SharedImages != before.SharedImages {
-		return "", errors.New("owner registration identity changed outside the transition")
-	}
-	if owner.intermediate && owner.state == before.State {
-		return OwnerRegistrationInProgress, nil
-	}
-	if owner.state == before.State {
-		return OwnerRegistrationExpected, nil
-	}
-	if owner.state == OwnerRegistrationCurrent {
-		return OwnerRegistrationDesired, nil
-	}
-	return "", errors.New("owner registration changed outside the transition")
-}
-
-func (owner *v2TestOwnerRegistration) Commit(
-	_ context.Context,
-	before OwnerRegistrationObservation,
-) error {
-	actual := owner.observation()
-	if before.State != OwnerRegistrationLegacyDirectory ||
-		actual.Registration != before.Registration || actual.SharedImages != before.SharedImages ||
-		(owner.state != before.State && owner.state != OwnerRegistrationCurrent) {
-		return errors.New("owner registration changed before commit")
-	}
-	if before.TerminalCleanup {
-		owner.cleanups++
-		return owner.cleanupErr
-	}
-	owner.commits++
-	if owner.state == OwnerRegistrationCurrent {
-		return nil
-	}
-	if owner.interruptCommit {
-		owner.interruptCommit = false
-		owner.intermediate = true
-		return errors.New("interrupted after an internal owner mutation")
-	}
-	owner.intermediate = false
-	owner.state = OwnerRegistrationCurrent
-	return nil
-}
-
-func TestV2TransitionRunsOwnerCleanupBeforeRecoveryGC(t *testing.T) {
-	owner := &v2TestOwnerRegistration{state: OwnerRegistrationLegacyDirectory}
-	transition, _, _ := v2TransitionFixture(t, nil)
-	transition.options.OwnerRegistration = owner
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || outcome.Status != StatusReady || len(outcome.Warnings) != 0 ||
-		owner.cleanups != 1 {
-		t.Fatalf("owner cleanup outcome = %#v owner=%#v err=%v", outcome, owner, err)
-	}
-}
-
 func TestV2ActivationWarningsReachOutcomesAndClearAfterRepair(t *testing.T) {
 	t.Run("invalid public warnings are rejected", func(t *testing.T) {
 		for _, warning := range []string{"", "unsafe\nmessage", strings.Repeat("x", maxDiagnosticText+1)} {
@@ -3430,42 +2664,6 @@ func TestV2ActivationWarningsReachOutcomesAndClearAfterRepair(t *testing.T) {
 			t.Fatalf("execution retained cleared warning: %#v, err=%v", outcome, err)
 		}
 	})
-}
-
-func TestV2TransitionRetainsRecoveryUntilOwnerCleanupSucceeds(t *testing.T) {
-	cleanupErr := errors.New("owner archive cleanup unavailable")
-	owner := &v2TestOwnerRegistration{
-		state: OwnerRegistrationLegacyDirectory, cleanupErr: cleanupErr,
-	}
-	transition, _, _ := v2TransitionFixture(t, nil)
-	transition.options.OwnerRegistration = owner
-	transition.options.Reconcilers = []V2ActivationReconciler{&v2TestReconciler{
-		warnings: []string{"yard stopped: refresh deferred"},
-	}}
-	goal := Goal{Target: "release-a", Direction: DirectionActivateTarget}
-	inspection, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcome, err := transition.Converge(context.Background(), Execution{
-		Plan: inspection.Plan, Authorization: v2TestAuthorization(inspection.Plan),
-	})
-	if err != nil || outcome.Status != StatusReady || len(outcome.Warnings) != 2 ||
-		outcome.Warnings[0] != "recovery cleanup is pending" ||
-		outcome.Warnings[1] != "yard stopped: refresh deferred" || owner.cleanups != 1 {
-		t.Fatalf("failed owner cleanup outcome = %#v owner=%#v err=%v", outcome, owner, err)
-	}
-	owner.cleanupErr = nil
-	resume, err := transition.Inspect(context.Background(), goal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	outcome, err = transition.Converge(context.Background(), Execution{Plan: resume.Plan})
-	if err != nil || outcome.Status != StatusReady || len(outcome.Warnings) != 1 ||
-		outcome.Warnings[0] != "yard stopped: refresh deferred" ||
-		owner.cleanups != 2 {
-		t.Fatalf("resumed owner cleanup outcome = %#v owner=%#v err=%v", outcome, owner, err)
-	}
 }
 
 type v2FailingReconciler struct {
@@ -3599,8 +2797,7 @@ func v2TransitionFixtureWithReleases(
 		ConfigHome: configHome, Releases: releases,
 		ObserveLinks:    func(context.Context) (ReleaseLinks, error) { return links, nil },
 		RegistryPayload: v2RegistryPayload(t), ArtifactDigest: digestA,
-		OwnerRegistration: &v2TestOwnerRegistration{state: OwnerRegistrationAbsent},
-		NewTransactionID:  func() TransactionID { return "tx-test-001" },
+		NewTransactionID: func() TransactionID { return "tx-test-001" },
 		VerifyAuthorization: func(plan PlanToken, authorization Authorization) bool {
 			return authorization == v2TestAuthorization(plan)
 		},
@@ -3612,35 +2809,26 @@ func v2TransitionFixtureWithReleases(
 	return transition, configHome, filepath.Join(configHome, "yards", "hermes", "config.env")
 }
 
+// v2NMDeviceGuardConsequence is the vehicle migration's activation consequence.
+const v2NMDeviceGuardConsequence = "accept only the [device-subyard] NetworkManager guard; rollback to a release that requires the released guard becomes unavailable"
+
 func v2TestAuthorization(plan PlanToken) Authorization {
 	return Authorization("test-grant." + string(plan))
 }
 
+// v2RegistryPayload is the engine vehicle: one ledger-only migration from
+// the current epoch floor, without retired history.
 func v2RegistryPayload(t *testing.T) []byte {
 	t.Helper()
-	payload, err := os.ReadFile(filepath.Join("testdata", "v0.30.0-release-transition.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Retained-caller fixtures keep the original power and settings contracts.
-	// Publication and SSH localization have their own current-registry tests.
-	var registry RegistryV2
-	if err := json.Unmarshal(payload, &registry); err != nil {
-		t.Fatal(err)
-	}
-	registry.CurrentEpochs["owner-registration"] = 2
-	registry.Migrations = slices.DeleteFunc(registry.Migrations, func(m MigrationDefinitionV2) bool { return nativeMigration(m) })
-	registry.CurrentEpochs["power-metadata"] = 1
-	registry.Migrations = slices.DeleteFunc(registry.Migrations, func(m MigrationDefinitionV2) bool {
-		return m.Kind == "owner-publication-state-v1" || m.Kind == nmDeviceGuardMigration
-	})
-	registry.CurrentEpochs["settings"] = 2
-	registry.Migrations = slices.DeleteFunc(registry.Migrations, func(m MigrationDefinitionV2) bool { return m.Kind == localSSHPortMigration })
-	payload, err = json.Marshal(registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return payload
+	return []byte(`{
+  "schemaVersion": 2,
+  "minimumEpochs": {"owner-registration": 3, "power-metadata": 3, "project-state": 1, "settings": 3},
+  "currentEpochs": {"owner-registration": 3, "power-metadata": 4, "project-state": 1, "settings": 3},
+  "migrations": [
+    {"id": "introduce-nm-device-guard-v4", "domain": "power-metadata", "fromEpoch": 3, "toEpoch": 4, "kind": "nm-device-guard-v1"}
+  ]
+}
+`)
 }
 
 func v2TestRegistry(t *testing.T) RegistryV2 {

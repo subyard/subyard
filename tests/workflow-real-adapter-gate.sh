@@ -57,8 +57,10 @@ ci_triggers="$(awk '/^on:$/ {inside=1; next} inside && /^[^[:space:]]/ {exit} in
       - 'release/**'
   pull_request:
   merge_group:
+  schedule:
+    - cron: '13 2,10 * * *' # UTC, on the default branch
 YAML
-)" ]] || fail 'core CI must run on release branch pushes, unfiltered pull requests and the merge queue'
+)" ]] || fail 'core CI must run on release branch pushes, unfiltered pull requests, merge groups and the master schedule'
 
 grep -Fxq '  workflow_dispatch:' "$DEEP_WORKFLOW" \
   && grep -Fxq '  schedule:' "$DEEP_WORKFLOW" \
@@ -121,7 +123,7 @@ release_publish_line="$(line_of "$RELEASE_WORKFLOW" 'name: Freeze prepared sourc
 grep -Fq '2>&1 | tee .build/ci-logs/verify-release-upgrades.log' "$RELEASE_WORKFLOW" \
   || fail 'Release must preserve failed released-updater compatibility diagnostics'
 grep -Fq 'python3 dev/verify-release-upgrades.py --release-dir .build/release --version 99.0.0' "$CI_WORKFLOW" \
-  || fail 'CI must verify compatibility with released updaters on pull requests and pushes to master and release/**'
+  || fail 'CI must verify compatibility with released updaters on each core CI trigger'
 ! grep -Fq 'runs-on: ubuntu-latest' "$RELEASE_WORKFLOW" \
   || fail 'Release must use the same explicit Ubuntu baseline as CI'
 grep -Fq 'unshare --user --map-root-user --mount --pid --fork --kill-child=SIGKILL true' "$RELEASE_WORKFLOW" \
