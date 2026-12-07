@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import tempfile
@@ -89,10 +90,36 @@ exec /usr/bin/timeout "$@"
         return result
 
     def test_waits_for_capacity_before_launching_rerun(self):
+        self.fake("sleep", """#!/usr/bin/env bash
+if [[ $1 == 30 ]]; then
+  flock -n .git/ci-pace.lock true
+fi
+""")
         rerun = ["run", "rerun", "42", "-R", repo]
         self.check("ci-pace.sh", ["--max-queued", "2", "--", "gh", *rerun], [
-            (queue, 3), (queue, 2), (rerun, None),
+            (queue, 3), (queue, 2), (queue, 3), (queue, 2), (queue, 2), (rerun, None),
         ])
+
+    def test_stricter_caller_waits_without_blocking_launch(self):
+        self.fake("sleep", """#!/usr/bin/env bash
+if [[ $1 == 30 ]]; then
+  echo 'waiting for capacity'
+  read -r _
+  exit 124
+fi
+""")
+        self.state.write_text(json.dumps([(queue, 1, 0)]))
+        with subprocess.Popen([scripts / "ci-pace.sh", "--max-queued", "0", "--", "true"],
+                              cwd=self.root, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True) as stricter:
+            self.assertTrue(select.select([stricter.stdout], [], [], 5)[0], "stricter caller never waited")
+            self.assertEqual(stricter.stdout.readline(), "waiting for capacity\n")
+            result = self.check("ci-pace.sh", ["--max-queued", "1", "--timeout", "3", "--", "echo", "launched"],
+                                [(queue, 1), (queue, 1)])
+            self.assertEqual(result.stdout, "launched\n")
+            self.assertIsNone(stricter.poll())
+            stricter.communicate(timeout=5)
+            self.assertEqual(stricter.returncode, 124)
 
     def test_capacity_timeout_prevents_command(self):
         self.expire_on_sleep()
@@ -101,7 +128,7 @@ exec /usr/bin/timeout "$@"
         self.assertIn("ci-pace: command not launched", result.stderr)
 
     def test_queue_read_recovers_before_launch(self):
-        self.check("ci-pace.sh", ["--", "true"], [(queue, None, 4)] * 2 + [(queue, 0)])
+        self.check("ci-pace.sh", ["--", "true"], [(queue, None, 4)] * 2 + [(queue, 0)] * 2)
 
     def test_queue_read_errors_prevent_launch(self):
         result = self.check("ci-pace.sh", ["--", "false"], [(queue, None, 4)] * 3, status=124)
@@ -111,14 +138,14 @@ exec /usr/bin/timeout "$@"
     def test_checkout_lock_serializes_queue_check_and_cooldown(self):
         with (self.root / ".git/ci-pace.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            result = self.check("ci-pace.sh", ["--timeout", "1", "--", "false"], [], status=124)
+            result = self.check("ci-pace.sh", ["--timeout", "1", "--", "false"], [(queue, 0)], status=124)
         self.assertIn("acquiring the checkout lock", result.stderr)
         self.fake("sleep", """#!/usr/bin/env bash
 if [[ $1 == 15 ]] && ! flock -n .git/ci-pace.lock true; then
   printf 'cooldown lock held\n'
 fi
 """)
-        result = self.check("ci-pace.sh", ["--", "true"], [(queue, 0)])
+        result = self.check("ci-pace.sh", ["--", "true"], [(queue, 0)] * 2)
         self.assertEqual(result.stdout, "cooldown lock held\n")
 
     def test_launch_passes_through_status_and_has_no_timeout(self):
@@ -128,7 +155,7 @@ exec /usr/bin/timeout "$@"
 """)
         for code in (0, 17, 124):
             with self.subTest(code=code):
-                result = self.check("ci-pace.sh", ["--", "bash", "-c", f"exit {code}"], [(queue, 0)], status=code)
+                result = self.check("ci-pace.sh", ["--", "bash", "-c", f"exit {code}"], [(queue, 0)] * 2, status=code)
                 self.assertEqual(result.stderr, "")
 
     def test_watch_ordinary_run(self):
