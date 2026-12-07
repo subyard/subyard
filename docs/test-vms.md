@@ -925,8 +925,9 @@ SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
 The remote fixture runs a temporary loopback OpenSSH server with a synthetic key forced to the
 selected owner's RPC endpoint. It uses independent controller settings and exercises real framed
 plan/execute, digest tampering, replay, public remote status/enable/disable and stopped refusal.
-This check needs mapped write access to the private agent-session store and runs on `vm`.
-System-container leases mount the store unshifted.
+Run this fixture on a leased VM through `dev/agent-e2e.sh`. It needs mapped write access to the
+private agent-session store and builds a synthetic profile from the source bundle. Leave the
+packaged candidate bundle and checksum overrides unset.
 
 ```sh
 dev/agent-e2e.sh --slot "$slot" --purpose integration-remote --vm 1 -- \

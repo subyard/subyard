@@ -966,10 +966,8 @@ any requested check is unavailable for its image, or if `checks` is not empty bu
 id; leave it empty for the default checks. A check the planner marks `manual`, such as
 `p0:dependencies`, runs only when named there. The standalone leased-VM checks below are also
 dispatch-only on all three images. They use the normal candidate bundle and do not add release
-acceptance gates. For `periodic:integration-remote`, the controller rebundles the candidate's
-source so the fixture can build a runtime with a synthetic profile. Controller budgets include
-lease setup and fixture execution, followed by up to 10 minutes for TERM cleanup. Intel retries
-use the same check ID and image.
+acceptance gates. Controller budgets include lease setup and fixture execution, followed by
+up to 10 minutes for TERM cleanup. Intel retries use the same check ID and image.
 
 | Check ID | Controller budget | Fixture |
 | --- | ---: | --- |
@@ -982,12 +980,13 @@ use the same check ID and image.
 | `periodic:status-fast-acceptance` | 45 min | One VM, real Incus container space/cache and bind-mount accounting |
 | `periodic:producer-lifecycle` | 120 min | One VM, real container and synthetic profile producer lifecycle |
 | `periodic:yard-adoption` | 60 min | One VM, container and nested VM adoption, Intel retry |
-| `periodic:integration-remote` | 60 min | One VM, real loopback SSH and exact remote plans |
 | `periodic:operator-extras-upgrade` | 60 min | One VM, KVM device attachment on the published baseline and detach on the candidate |
 | `periodic:broker-storage-contract` | 45 min | One VM, real storage adapter and a firmware-only nested VM, Intel retry |
 | `profile:github/installed-worker` | 120 min | Two VMs, installed worker with synthetic credentials and real SSH/SOPS sync |
 | `profile:github/release-activation` | 120 min | One VM, published predecessor, candidate and synthetic successor |
 | `profile:test-vms/service-container` | 120 min | One larger VM, service registration with a held nested lease, Intel retry |
+
+Run `integration-remote` on a leased VM using the [VM guide](test-vms.md#test-lanes-and-gates).
 
 Checks whose contract does not depend on the
 lease image run by default only on some images and are `manual` on the others: the

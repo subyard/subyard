@@ -15,13 +15,10 @@ RUNNER_IMAGE = "ubuntu-24.04"
 YARD_MAINTENANCE = "vm:p0-yard-maintenance"
 
 
-def leased_guest(name, duration, *guest_command, source_only=False, **placement):
-    # Rebundle the source unpacked from the frozen candidate without its release assets.
-    bundle_env = (["env", "-u", "SUBYARD_E2E_CANDIDATE_BUNDLE", "-u", "SUBYARD_E2E_CANDIDATE_SHA256"]
-                  if source_only else [])
+def leased_guest(name, duration, *guest_command, **placement):
     return {"id": "periodic:" + name,
             **placement,
-            "command": ["timeout", "--signal=TERM", "--kill-after=600s", duration, *bundle_env,
+            "command": ["timeout", "--signal=TERM", "--kill-after=600s", duration,
                         "dev/agent-e2e.sh", *SLOT, "--vm-count", "1", "--vm", "1",
                         "--purpose", name, "--", *(guest_command or ("bash", f"dev/e2e/{name}.sh"))]}
 
@@ -130,8 +127,6 @@ PERIODIC_ONLY += [
     # Allow 30m for lease and base setup beyond the documented 90m guest budget.
     leased_guest("producer-lifecycle", "120m", manual=True),
     leased_guest("yard-adoption", "60m", manual=True, needs=["kvm", "idmap-shift"]),
-    # The fixture builds a runtime with its own synthetic profile.
-    leased_guest("integration-remote", "60m", source_only=True, manual=True, tier_reason="needs-agent-session-store"),
     leased_guest("operator-extras-upgrade", "60m", manual=True, needs=["kvm"],
                  tier_reason="legacy-route-guard"),
     leased_guest("broker-storage-contract", "45m", manual=True, needs=["kvm"]),
