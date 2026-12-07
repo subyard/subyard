@@ -22,6 +22,7 @@ func TestRecordAppliedProfileChangesOnlyThatProfile(t *testing.T) {
 		selected         bool
 		applied, want    []string
 		status, yard     string
+		instance         string
 		missing, written bool
 		refused          bool
 		// unreadable: the applied selection read must refuse after the record.
@@ -35,7 +36,9 @@ func TestRecordAppliedProfileChangesOnlyThatProfile(t *testing.T) {
 		// stale successful selection is not reported as applied.
 		{name: "incomplete", profile: "github", applied: []string{"github"}, status: "incomplete", refused: true, written: true, unreadable: true},
 		{name: "incomplete-unchanged", profile: "github", applied: []string{"a"}, want: []string{"a"}, status: "incomplete", refused: true},
-		{name: "foreign-yard", profile: "github", applied: []string{"github"}, yard: "foreign"},
+		{name: "foreign-yard", profile: "github", applied: []string{"github"}, instance: "foreign"},
+		// A renamed yard keeps its instance; the record takes its new name.
+		{name: "renamed", profile: "github", selected: true, applied: []string{"github"}, want: []string{"github"}, yard: "former", written: true},
 		{name: "missing", profile: "github", missing: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -64,6 +67,9 @@ func TestRecordAppliedProfileChangesOnlyThatProfile(t *testing.T) {
 			}
 			if scenario.yard != "" {
 				target["yard"].(map[string]any)["name"] = scenario.yard
+			}
+			if scenario.instance != "" {
+				target["yard"].(map[string]any)["instance"] = scenario.instance
 			}
 			status := "current"
 			if scenario.status != "" {

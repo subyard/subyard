@@ -38,7 +38,9 @@ type ServiceEvent struct {
 }
 
 // ServiceLiveWork is one item of a service's live work. Yard, when set, is the
-// yard the item belongs to; publication shows the item only to that yard.
+// yard the item belongs to, and YardID its stable ID when the owner knows it;
+// publication shows the item only to that yard, by ID when both sides have
+// one and by name otherwise, so a renamed yard keeps its items.
 type ServiceLiveWork struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`

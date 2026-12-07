@@ -1496,3 +1496,40 @@ func TestPersistFailuresAreClassifiedByWhatTheGuestReported(t *testing.T) {
 		})
 	}
 }
+
+// A published transfer descriptor names the yard, so it is pending for a yard
+// rename until init finishes it; a finished transfer is not.
+func TestPendingPersistTransfersNameInterruptedTransfers(t *testing.T) {
+	pending := func(f *persistFixture) []string {
+		t.Helper()
+		command := exec.Command("python3", "-B", "-c", integrationPersistProgram, "observe")
+		developer, _ := inventoryDeveloper(t)
+		payload, _ := json.Marshal(map[string]any{"yard": "default", "uid": os.Getuid(), "developer": developer, "mappings": f.mappings, "start": f.start})
+		command.Stdin = strings.NewReader(string(payload))
+		output, err := command.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire persistObservationWire
+		if err := json.Unmarshal(output, &wire); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := resolvePersistEntries(wire.Entries, f.mappings, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pendingPersistSources(persistObservation{Entries: entries})
+	}
+	f := newPersistFixture(t)
+	if got := pending(f); len(got) != 0 {
+		t.Fatalf("fresh mapping pending = %v", got)
+	}
+	f.interrupt(persistCuts["exchanged"])
+	if got := pending(f); len(got) != 1 || got[0] != "claude "+f.source {
+		t.Fatalf("interrupted transfer pending = %v", got)
+	}
+	f.mustApply()
+	if got := pending(f); len(got) != 0 {
+		t.Fatalf("finished transfer pending = %v", got)
+	}
+}

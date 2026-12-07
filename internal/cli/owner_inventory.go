@@ -125,6 +125,17 @@ func (source cliOwnerSource) Projects(ctx context.Context, yard domain.Context) 
 func (source cliOwnerSource) Runtime(
 	ctx context.Context, yard domain.Context,
 ) (application.OwnerYardRuntime, error) {
+	runtime, err := source.runtime(ctx, yard)
+	// A yard's stable ID is served when its record is readable and no other
+	// local yard shares it; controllers otherwise keep addressing the yard by
+	// name.
+	runtime.ID = localYardID(yard)
+	return runtime, err
+}
+
+func (source cliOwnerSource) runtime(
+	ctx context.Context, yard domain.Context,
+) (application.OwnerYardRuntime, error) {
 	incusPort, _ := source.cli.statusPorts()
 	instance, err := incusPort.Instance(ctx, yard.IncusProject, yard.YardInstanceName)
 	if errors.Is(err, ports.ErrInstanceNotFound) {
@@ -156,6 +167,15 @@ func (cli *CLI) ownerInventory(ctx context.Context, loaded config.Loaded) (domai
 }
 
 func (cli *CLI) ownerInventoryReadOnly(ctx context.Context, loaded config.Loaded) (domain.OwnerInventory, error) {
+	return (application.OwnerInventoryBuilder{
+		Source: cliOwnerSource{cli: cli, loaded: loaded, readOnly: true}, Clock: cli.options.Clock,
+	}).Read(ctx)
+}
+
+// ownerInventoryServed is the read-only inventory a controller requests, with
+// the stable ID of each locally registered yard, so a controller can follow a
+// later rename.
+func (cli *CLI) ownerInventoryServed(ctx context.Context, loaded config.Loaded) (domain.OwnerInventory, error) {
 	return (application.OwnerInventoryBuilder{
 		Source: cliOwnerSource{cli: cli, loaded: loaded, readOnly: true}, Clock: cli.options.Clock,
 	}).Read(ctx)
@@ -398,8 +418,8 @@ func (cli *CLI) allOwnerInventories(
 					if cli.options.Clock != nil {
 						fetchedAt = cli.options.Clock.Now().UTC()
 					}
-					return ownerinventory.RefreshConnection(
-						fetchCtx, client, connectionStore, request.connection, fetchedAt,
+					return ownerinventory.RefreshConnectionWithAliases(
+						fetchCtx, client, connectionStore, request.connection, fetchedAt, cli.aliasRegistrations(fetchCtx, loaded), cli.warnAdoption,
 					)
 				},
 			}
@@ -536,7 +556,7 @@ func (cli *CLI) observeOwnerInventories(
 						if err != nil {
 							return domain.OwnerInventory{}, err
 						}
-						return ownerinventory.RefreshConnection(fetchCtx, client, connectionStore, connection, nowUTC(cli))
+						return ownerinventory.RefreshConnectionWithAliases(fetchCtx, client, connectionStore, connection, nowUTC(cli), cli.aliasRegistrations(fetchCtx, loaded), cli.warnAdoption)
 					},
 				}).Read(common, connection.HostID, force)
 				remote[index] = ownerInventoryResult{

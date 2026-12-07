@@ -22,6 +22,8 @@ Test selection still follows the skill's risk-based policy.
 `make lint` runs golangci-lint with a curated gosec rule set over the Go code in `cmd`, `internal`
 and `config`, actionlint (including ShellCheck on workflow `run:` blocks),
 offline zizmor over `.github/workflows`, and Ruff's `F` rules over every tracked Python file.
+Zizmor runs its regular audit plus medium and high severity auditor findings, including
+references to secrets from jobs without an environment.
 `make verify` and CI's `verify-go` job include this gate. The pinned official Linux amd64/arm64
 tools are downloaded with SHA-256 verification and cached in `.build/tools`.
 Run `bash dev/lint-workflows.sh` or `bash dev/lint-python.sh` for a focused check;
@@ -31,8 +33,11 @@ workflow linting requires ShellCheck on PATH.
 
 Core CI runs `verify`, `compatibility` and `native-engine-arm64` on pull request opens, reopens
 and head updates. GitHub evaluates the checks for the current PR revision, using the test merge
-commit when available. Core CI also runs on pushes to `master` and `release/**` for post-merge
-and standalone release validation. A PR sourced from a release branch can receive both events.
+commit when available. Each new PR run cancels older CI for that PR. The merge queue reruns
+the checks on the exact commit that lands on `master`. Core CI also runs on pushes to
+`release/**` for standalone release validation and on `master` daily at 02:13 and 10:13 UTC.
+Merge group, push and scheduled runs each use a unique concurrency group.
+A PR sourced from a release branch can receive both a push and a pull request run.
 Periodic E2E probes on `ci-probe/**` use their own push trigger.
 
 The `verify` check requires success from `verify-go`, `verify-shell` and `verify-profiles`.
@@ -41,7 +46,20 @@ Each job builds its own runtime. The Go and shell jobs use `./tests/run.sh --go`
 checks before its build and runs the full profile suites including the installer prerequisite.
 Local and Release verification use the full `make verify` entrypoint.
 
+The Security workflow runs Gitleaks over the checked-out branch history on pushes to `master`
+and `release/**` and over the base-to-head commit range on pull requests.
+`bash dev/check-secrets.sh` needs `jq` and scans the history reachable from the current commit in
+a full local checkout. Pass a revision range to scope the scan. The script prints fingerprints
+with secret values redacted.
+
+Add exceptions to `.gitleaksignore` only for confirmed false positives, with a reason. Drop the
+commit SHA from the reported fingerprint to use `path:rule:line`. This form survives squash
+merges and also suppresses a different finding at the same path, rule and line in a later commit.
+
 ## Dependency audits
+
+The Security workflow also runs GitHub's dependency review on pull requests. It fails on new
+dependencies with known vulnerabilities reported by GitHub's dependency graph.
 
 `herdr-mod-copy-check.yml` compares the Herdr Grouped Spaces schema pinned on Subyard's
 default branch with the mod's `master` every Monday at 05:37 UTC and on manual dispatch.
@@ -245,6 +263,7 @@ A native-only checkout gets neutral guidance. The diagnostic environment value
 | Project copies, owner inventory and offline recovery | `go:application`, `go:ownerinventory`: decisions with in-memory ports | `go:state`: file-backed persistence/recovery; `go:cli`: `TestOwnerProjectStateConvergesWithoutLosingLocalSource`, `TestReadOnlyProjectListHonorsFreshCacheAndLiveForce`, copy/admission/consent matrices; `tests/project-registry-convergence.sh` and `tests/remote-projects.sh`: native RPC/transfer and removal boundaries | `p0:peer`: real concurrent copies, remote shells, offline stale inventory and refresh/deletion | Project admission/routing changes |
 | Owner inventory read freshness | `go:ownerinventory`: `TestSnapshotFresh` uses fixed time for default/custom TTL boundaries and clock skew | `go:ownerinventory`: service cache/fetch contracts; `go:cli`: trusted owner rename and stale inventory checks | `dev/e2e/entity-naming-lifecycle.sh`: real SSH rename, key rotation, offline refresh and removal; fixture timestamps expire caches without wall-clock sleeps | Owner inventory cache or refresh changes |
 | Host registration consent and trust | `go:cli`: `TestSSHTrustUsesTypedConsentAndDoesNotConsumeCommandPayload` covers interactive and automated consent | `go:cli`: `TestHostAddPinsFingerprintAndRegistersInitialSnapshotTogether` checks one confirmation and atomic trust/inventory registration | `dev/e2e/entity-naming-lifecycle.sh`: direct, alias and proxy SSH registration uses explicit `--yes` | Host registration or SSH trust changes |
+| Owner-local yard rename and controller adoption | `go:yardrename`: interruption sweep, an out-of-band edit, profile and policy warnings, source-managed yard refusal and adoption, required hooks; `go:configsync`: sync after a source rename leaves it pending; `go:ownerinventory`: adoption plan, repeat and name-wins conflict, registrations read only for a rename, yard IDs only under `yard-identity-v1`; `go:adapters/credentialruntime`: SSH credential peers follow an owner yard rename; `go:yardnetwork`: policy rename of an isolated yard with its attached ACL, preflight; `go:adapters/incusclient`: marker relabel | `go:cli`: rename, recovery gate, local alias adoption and the Git source alias notice, network and rollback refusal, interruption sweep through the command with every store and owner, ID-keyed store contract; `go:adapters/incusclient` (`realincus`, `p0:real-incus`): the network ACL rules of the canonical host network fake | `dev/e2e/entity-naming-lifecycle.sh`: source-managed yard refusal, source rename, sync and adoption, live SSH session, exclusive credential, controller updated from 0.36.0, interrupted adoption and rollback; `vm:published-upgrade/0.36.0`: candidate rename refusal for a published yard without an instance and rename of a running isolated linked yard with an exclusive credential; the rollback target, its boot reconciler and the update after it read the ID-keyed policy, ACL labels and assignment; `dev/e2e/yard-network-policy.sh`: linked isolated yard; `profile:test-vms-client`: client yard rename | Yard rename, yard identity or rename adoption changes |
 | Crypto and SSH adapter compatibility | Owning crypto, trust and transport packages | `e2e:adapter-contracts`, `e2e:credential-tools`, `e2e:ssh-credential-peer`: pinned real tools and loopback SSH | `e2e:ssh-unknown-host`, `p0:peer`: separate host identities, routing and failure/reconnect | Adapter/tool/trust changes |
 | GitHub broker status, loaded identity and issuer | Owning `config/profiles/github/broker` tests; required `TestConnectionFixtureIssuerLocal` and runtime skew/refusal cases | `TestClientHandlerAndFakeGitHubContractOverUnixSocket`: production handler/client plus synthetic upstream; `config/profiles/github/tests/run.sh --preflight` runs required cases once and checks JSON pass/skip counts | Owning GitHub acceptance: installed broker and client identities | Broker protocol/consumer changes; local Go/Python prerequisites, T0/T1 |
 | Shared RPC implementations | `go:rpc`: shared frame contracts; `go:architecture`: `TestYardRPCContractLayout` | `go:cli`: `TestYardRPCGoldenFrames` checks the published fixtures against the production codec, plus typed owner queries over the published schemas | Clients such as [Veranda](https://github.com/subyard/veranda) test against published Subyard releases in their own repositories | RPC schema/server changes; Go, T1 |

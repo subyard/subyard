@@ -101,6 +101,16 @@ class Facts(unittest.TestCase):
         self.apply('begin', other)
         self.assertIsNone(self.read()['last_success'])
 
+    def test_refresh_after_a_rename_keeps_the_success_under_the_new_name(self):
+        self.apply('begin'); self.apply('commit')
+        renamed = dict(self.target, version='0.30.0-test', yard=dict(self.target['yard'], name='renamed'))
+        self.apply('begin', renamed)
+        value = self.read()
+        self.assertEqual(value['last_success'], dict(self.target, yard=renamed['yard']))
+        self.assertEqual(value['status'], 'incomplete')
+        self.apply('commit', renamed)
+        self.assertEqual(self.read()['last_success'], renamed)
+
     def test_atomic_commit_failure_keeps_incomplete_and_successful_version(self):
         self.apply('begin'); self.apply('commit')
         newer = dict(self.target, version='0.30.0-test')
@@ -132,7 +142,12 @@ class Facts(unittest.TestCase):
         self.assertEqual(self.check(pending), 11)
         self.assertEqual(self.path.read_bytes(), before, 'checking must not apply configuration')
         targets = [dict(self.target, version='0.30.0-test'), dict(pending, version='0.30.0-test')]
-        for key in ('name', 'project', 'instance'):
+        # A rename keeps the native project and instance: only its name differs,
+        # which the next refresh records like a profile change.
+        renamed = dict(self.target, yard=dict(self.target['yard'], name='renamed'))
+        self.assertEqual(self.check(renamed), 11)
+        self.assertEqual(self.check(dict(pending, yard=renamed['yard'])), 11)
+        for key in ('project', 'instance'):
             targets.append(dict(pending, yard=dict(self.target['yard'], **{key: 'different'})))
             targets.append(dict(self.target, yard=dict(self.target['yard'], **{key: 'different'})))
         for target in targets:

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -221,6 +222,7 @@ func (manager Manager) CommitWith(
 			return err
 		}
 	}
+	keyByID(&current, request.Yard, request.YardID)
 	updated := false
 	for index := range current.Allocations {
 		if existing := current.Allocations[index]; allocationOf(existing, request.Yard, request.YardID, request.Resource) {
@@ -230,14 +232,62 @@ func (manager Manager) CommitWith(
 		}
 	}
 	if !updated {
-		// A new allocation keeps the yard name, also in a state keyed by ID:
-		// the release that keys the state by ID decides which yards it keys.
+		// A yard without a stable ID keeps its name.
 		key := request.Yard
+		if request.YardID != "" {
+			key = request.YardID
+		}
 		current.Allocations = append(current.Allocations, allocation{
 			Yard: key, Resource: request.Resource, Host: approved.Host, Port: approved.Port,
 		})
 	}
 	return writeState(request.Directory, current)
+}
+
+// keyByID keys the yard's allocations by its stable ID. Any ID key makes the
+// state keyed by ID, which readers map back by name or ID.
+func keyByID(current *state, yard, yardID string) bool {
+	if yardID == "" {
+		return false
+	}
+	changed := current.Schema != stateSchemaIDKeyed
+	current.Schema = stateSchemaIDKeyed
+	for index := range current.Allocations {
+		if current.Allocations[index].Yard == yard {
+			current.Allocations[index].Yard, changed = yardID, true
+		}
+	}
+	return changed
+}
+
+// KeyYardByID keys a yard's saved endpoints by its stable ID, so they stay
+// the yard's across a rename. It reports whether the state changed; an absent
+// state, or one without the yard's endpoints, is left as it is.
+func KeyYardByID(ctx context.Context, directory, yard, yardID string) (bool, error) {
+	request := Request{Directory: directory, Yard: yard, YardID: yardID, Resource: "endpoint", PreferredPort: 1}
+	if err := validateRequest(request); err != nil {
+		return false, err
+	}
+	if yardID == "" {
+		return false, errors.New("a stable yard ID is required")
+	}
+	if _, err := os.Lstat(filepath.Join(directory, "state.json")); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	lock, err := acquireLock(ctx, directory)
+	if err != nil {
+		return false, err
+	}
+	defer lock.Release()
+	current, err := readState(directory)
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(current.Allocations, func(existing allocation) bool { return existing.Yard == yard }) {
+		return false, nil
+	}
+	keyByID(&current, yard, yardID)
+	return true, writeState(directory, current)
 }
 
 // ReadSaved finds the saved endpoint of a yard by name or stable ID.

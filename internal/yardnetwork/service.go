@@ -240,14 +240,9 @@ func (s Service) applyLocked(ctx context.Context, plan Plan) error {
 			if err != nil {
 				return err
 			}
-			// Incus 6.0.6 cannot update ACLs referenced by restricted-project NICs.
 			// Detach only after every affected instance has stopped.
-			if observed.ProfileDevices["eth0"]["security.acls"] != "" {
-				nic := maps.Clone(observed.ProfileDevices["eth0"])
-				delete(nic, "security.acls")
-				if err = s.Host.WriteProfileNIC(ctx, observed, nic); err != nil {
-					return err
-				}
+			if _, err = detachACLReference(ctx, s.Host, observed); err != nil {
+				return err
 			}
 		}
 		for _, u := range plan.Updates {
@@ -436,6 +431,13 @@ func (s Service) WithStart(ctx context.Context, y Yard, start func() error) erro
 		return err
 	}
 	defer release()
+	keyed, ok := s.Host.(IDKeyedHost)
+	if !ok {
+		return errors.New("starting a yard requires the stable-ID network policy host")
+	}
+	if err := keyed.RelabelStopped(ctx, y, s.Guard); err != nil {
+		return fmt.Errorf("label the network ACL of yard %s with its stable ID: %w", y.Name, err)
+	}
 	err = s.Check(ctx, y)
 	// Only a planned change can be a detached ACL reference; a planning
 	// error that wraps ErrNotConverged stays as it is.

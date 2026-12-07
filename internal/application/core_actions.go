@@ -12,6 +12,7 @@ func NewCoreActionRegistry() (*domain.ActionRegistry, error) {
 		{Action: "host.add", Summary: "Register owner host", Effect: domain.ActionMutation, Impacts: []domain.ActionImpact{domain.ImpactLocalMetadata, domain.ImpactTrust}, Recovery: domain.RecoveryReversible},
 		{Action: "host.repair", Summary: "Repair owner host trust", Effect: domain.ActionMutation, Impacts: []domain.ActionImpact{domain.ImpactLocalMetadata, domain.ImpactTrust}, Recovery: domain.RecoveryReversible},
 		{Action: "host.remove", Summary: "Remove owner host registration", Effect: domain.ActionMutation, Impacts: []domain.ActionImpact{domain.ImpactLocalMetadata, domain.ImpactTrust}, Recovery: domain.RecoveryReversible},
+		{Action: "yard.rename", Summary: "Rename an owner-local yard", Effect: domain.ActionMutation, Impacts: []domain.ActionImpact{domain.ImpactLocalMetadata, domain.ImpactYardRuntime, domain.ImpactAccess}, Recovery: domain.RecoveryReversible},
 		{Action: "host.rename", Summary: "Rename owner host identity", Effect: domain.ActionMutation, Impacts: []domain.ActionImpact{domain.ImpactLocalMetadata}, Recovery: domain.RecoveryReversible},
 		{Action: "integration.reconcile", Summary: "Reconcile yard coding tool integrations", Effect: domain.ActionMutation, Impacts: []domain.ActionImpact{domain.ImpactLocalMetadata, domain.ImpactYardRuntime}, Recovery: domain.RecoveryReversible},
 		{
@@ -365,6 +366,7 @@ func credentialActionDefinitions() []domain.ActionDefinition {
 		read("keys.auto-sync-status", "Show automatic credential synchronization status"),
 		read("keys.exchange.identity", "Show credential exchange identity"),
 		read("keys.exchange.bare-path", "Show shared credential ledger path"),
+		read("keys.exchange.yard-id", "Show the stable yard ID for credential assignment"),
 		read("keys.exchange.pq-statements", "Show post-quantum recipient statements"),
 		mutation("keys.add", "Add encrypted credential", ledger, domain.RecoveryReversible),
 		mutation("keys.import", "Import encrypted credential", ledger, domain.RecoveryReversible),
