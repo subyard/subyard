@@ -111,20 +111,47 @@ Supported `yard staging start` fails closed without a fresh authority grant. Thi
 plane fencing; a manually kept-alive process on a compromised or partitioned host requires an external
 epoch-checking proxy or distinct pool identity.
 
+## Post-quantum encryption
+
+New values are encrypted to hybrid post-quantum (PQ) age recipients (ML-KEM-768 + X25519) once
+every host that shares them can read them:
+
+- A new installation is PQ only: its `identity/age.txt` holds an `age-keygen -pq` identity and its
+  `ageRecipient` is `age1pq1…`. It writes no statement.
+- An existing host keeps its classic identity, recipient and actor. `yard init` adds
+  `identity/age-pq.txt` and the host's signed statement; peers learn it on the next sync or trust,
+  with no re-enrollment. Until then readiness shows it as drift and `yard keys status` as `pq=pending`.
+- A new value (`add`, `import`, `rotate`, `rollback`, `resolve`, a setup change) is PQ when every
+  recipient and every trusted peer has a PQ recipient, this host's own PQ identity is usable and no
+  statement conflict involves them; otherwise it stays classic. Local-only values depend on this
+  host alone. A successor of PQ revisions stays PQ; rekeying and revocation keep the class of an
+  unchanged value.
+- Existing revisions are never re-encrypted: re-encrypting an unchanged value does not protect it
+  from ciphertext recorded earlier. `yard keys status` shows `pq=yes|no` per peer and, once every
+  host is PQ, one `pq-classic credentials=N` line; rotate those values at their source and store
+  them with `yard keys rotate`.
+- A peer without a PQ recipient (an older release) keeps shared values classic and is shown as
+  `pq=no`. Trusting such a host while a shared head is PQ is refused in both directions, naming
+  the PQ credentials; update that host first.
+- Losing `age-pq.txt` loses access to PQ records as losing `age.txt` loses classic ones. Back up
+  `identity/` and `pq/` together. A restored `pq/` statement without its key stays blocked and new
+  values stay classic until the key is restored; if a peer holds a different statement for this host
+  (a key created again after a loss), readiness is blocked too. Without the original key, enroll
+  the host again with a new identity.
+
 ## Post-quantum recipient contract
 
-This release reads post-quantum (PQ) age records and exchanges PQ recipient statements; it never
-generates a PQ key, writes its own statement, or starts a PQ history. The formats below are fixed:
-a later release may add new names, but does not change these.
+The formats below are fixed: a later release may add new names, but does not change these.
 
 - **Recipient type.** An `age1pq1…` recipient (ML-KEM-768 + X25519) is post-quantum; any other
   `age1…` recipient is classic. A PQ recipient is lowercase bech32 with a valid checksum and exactly
   1959 characters (1216 data bytes); a test checks this against the pinned `age-keygen -pq` where it is installed.
 - **Own PQ identity.** `identity/age-pq.txt`, mode `0600`, one `age-keygen -pq` identity. Readiness
   derives its recipient with `age-keygen -y` and compares it with the own statement; an own statement
-  without the key, or with a different key, is blocked. `yard init` refuses an `age-pq.txt` left in an
-  uninitialized store, as it refuses an orphan `age.txt`. Losing `age-pq.txt` loses access to PQ
-  records like losing `age.txt` loses classic ones.
+  without the key, or with a different key, is blocked, as is a different statement for this host
+  that a peer sent. `yard init` creates the key with `age-keygen -pq` when absent, derives the
+  statement from it when it has none, and never replaces a stored statement. It refuses an
+  `age-pq.txt` left in an uninitialized store, as it refuses an orphan `age.txt`.
 - **Statement.** `pq/<actor>/statement.json` binds an actor's set-once PQ recipient to its unchanged
   classic recipient and signing key. Its only accepted bytes are one compact JSON line in this field
   order, without HTML escaping, ending in a newline:
@@ -151,16 +178,17 @@ a later release may add new names, but does not change these.
   `{"identity":{…identity.json…},"statements":<bundle>}`; the receiver verifies the initiator's own
   statement against that identity before it applies the trust refusal below and rekeys, and stores
   it after enrollment. A receiver without that action gets the plain `trust-import` identity. A sync pulls the peer's
-  bundle before it verifies fetched history; a peer that answers
-  `unknown keys exchange action "pq-statements"` has none. Only envelope violations (size, count,
+  bundle before it verifies fetched history and pushes its own with `pq-statements-import` before it
+  pushes history, so a passive peer can verify PQ records; a peer that answers
+  `unknown keys exchange action "pq-statements"` (or `"pq-statements-import"`) has none. Only envelope violations (size, count,
   JSON shape, unknown envelope fields) fail an import. Each invalid entry is skipped with a named
   diagnostic; an entry of an unknown `schemaVersion` or `kind` is counted and skipped.
 - **Records.** A record's ciphertext recipients equal either the classic recipients of its
   `recipientActors` or, when every actor has one, their PQ recipients; a mixed or unknown set is
-  rejected. Decryption uses `age-pq.txt` when the record names this host's stated PQ recipient. A
-  successor is PQ only when every parent is PQ and every recipient has a PQ recipient; a root stays
-  classic, and a successor of PQ parents is refused rather than downgraded, as is trust of a host
-  without a PQ recipient while a shared head is PQ. Record envelopes are unchanged.
+  rejected. Decryption uses `age-pq.txt` when the record names this host's stated PQ recipient. The
+  class of a new revision follows [post-quantum encryption](#post-quantum-encryption); a successor
+  of PQ parents is refused rather than downgraded, as is trust of a host without a PQ recipient
+  while a shared head is PQ. Record envelopes are unchanged.
 - **Retired actors.** `retired/<actor>.json`, mode `0600`, unsigned and local, at most 64 KiB:
   `{"schemaVersion":2,"actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …","retiredAt":"<commit>"}`,
   where `retiredAt` is the shared ledger commit at retirement: the actor's revisions in its tree count.

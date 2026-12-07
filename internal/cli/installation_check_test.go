@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/application"
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 // installationCheckFixture enables audit: the check itself must not write a record.
@@ -280,5 +281,30 @@ func TestInstallationCheckNotesDeprecatedValueAlias(t *testing.T) {
 		!strings.Contains(finding.Message, "DEV_SUDO=1 in "+path+":1 is deprecated and read as yes") ||
 		finding.Next != "yard -Y default config set DEV_SUDO yes --scope host --local" {
 		t.Fatalf("deprecated alias finding: %+v", finding)
+	}
+}
+
+// A classic store without its post-quantum identity is drift that yard init
+// repairs; a PQ-only store is converged.
+func TestInstallationCheckShowsAPendingPostQuantumIdentityAsDrift(t *testing.T) {
+	fixture := installationCheckFixture(t)
+	root := fixture.Root
+	keys := filepath.Join(root, "pq keys")
+	installCLICredentialStore(t, keys)
+	environment := append(slices.DeleteFunc(slices.Clone(fixture.Environment), func(value string) bool { return strings.HasPrefix(value, "SUBYARD_KEYS_ROOT=") }), "SUBYARD_KEYS_ROOT="+keys)
+	_, findings := reportOf(t, root, environment)
+	if finding := findings["host.credentials.pq-identity.pending"]; finding.Class != application.FindingDrift || finding.Next != "yard init" {
+		t.Fatalf("pending PQ identity: %+v", finding)
+	}
+	identity := map[string]any{"schemaVersion": 1, "actorId": "actor-a", "identityScope": "host",
+		"ageRecipient": testkit.SyntheticPQRecipient("pq-only"), "signingPublic": cliCredentialPublicKey}
+	payload, err := json.Marshal(identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(keys, "identity.json"), payload, 0o600)
+	_, findings = reportOf(t, root, environment)
+	if finding, found := findings["host.credentials.pq-identity.pending"]; found {
+		t.Fatalf("PQ-only store reported pending: %+v", finding)
 	}
 }

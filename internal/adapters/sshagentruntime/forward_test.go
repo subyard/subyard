@@ -46,6 +46,11 @@ func syntheticYard(t *testing.T) (Config, <-chan *ssh.ServerConn) {
 
 func syntheticYardWithHostKeys(t *testing.T, additionalKeys ...ssh.Signer) (Config, <-chan *ssh.ServerConn) {
 	t.Helper()
+	return syntheticYardWithServer(t, nil, additionalKeys...)
+}
+
+func syntheticYardWithServer(t *testing.T, configure func(*ssh.ServerConfig), additionalKeys ...ssh.Signer) (Config, <-chan *ssh.ServerConn) {
+	t.Helper()
 	dir := testkit.SocketDir(t)
 	_, host, _ := ed25519.GenerateKey(rand.Reader)
 	hostSigner, _ := ssh.NewSignerFromKey(host)
@@ -70,6 +75,9 @@ func syntheticYardWithHostKeys(t *testing.T, additionalKeys ...ssh.Signer) (Conf
 		}
 		return nil, nil
 	}}
+	if configure != nil {
+		configure(serverCfg)
+	}
 	serverCfg.AddHostKey(hostSigner)
 	for _, signer := range additionalKeys {
 		serverCfg.AddHostKey(signer)
@@ -365,5 +373,17 @@ func TestPinnedEd25519HostKeySelectedWhenServerOffersECDSA(t *testing.T) {
 	_, status := syntheticUnlock(t, cfg, time.Minute)
 	if status.State != "unlocked" {
 		t.Fatalf("pinned host key did not authenticate: %+v", status)
+	}
+}
+
+// The yard transport offers the hybrid post-quantum key exchange: a server
+// that accepts only mlkem768x25519-sha256 still completes the unlock.
+func TestYardTransportNegotiatesPostQuantumKeyExchange(t *testing.T) {
+	cfg, _ := syntheticYardWithServer(t, func(server *ssh.ServerConfig) {
+		server.KeyExchanges = []string{ssh.KeyExchangeMLKEM768X25519}
+	})
+	_, status := syntheticUnlock(t, cfg, time.Minute)
+	if status.State != "unlocked" {
+		t.Fatalf("post-quantum key exchange was not negotiated: %+v", status)
 	}
 }

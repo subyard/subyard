@@ -245,7 +245,7 @@ func (runtime *Runtime) PrepareSetupCredential(ctx context.Context, options Setu
 				}
 				if changed {
 					spec := specFromMetadata(head)
-					spec.Parents = []string{head.RevisionID}
+					spec.Parents, spec.NewValue = []string{head.RevisionID}, true
 					if _, err := runtime.publish(ctx, scope, spec, bundle); err != nil {
 						return err
 					}

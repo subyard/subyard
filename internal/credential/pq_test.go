@@ -120,18 +120,24 @@ func TestRecipientSetsAndSuccessorClass(t *testing.T) {
 		t.Fatal("record class misclassified")
 	}
 	for _, test := range []struct {
-		parents  []bool
-		complete bool
-		pq, fail bool
+		parents           []bool
+		complete, upgrade bool
+		pq, fail          bool
 	}{
-		{nil, true, false, false},
-		{[]bool{true, false}, true, false, false},
-		{[]bool{true, true}, true, true, false},
-		{[]bool{true}, false, false, true},
+		{nil, true, false, false, false},
+		{nil, true, true, true, false},
+		{nil, false, true, false, false},
+		{[]bool{false}, true, true, true, false},
+		{[]bool{true, false}, true, false, false, false},
+		{[]bool{true, false}, true, true, true, false},
+		{[]bool{true, false}, false, true, false, false},
+		{[]bool{true, true}, true, false, true, false},
+		{[]bool{true}, false, false, false, true},
+		{[]bool{true}, false, true, false, true},
 	} {
-		pq, err := SuccessorUsesPQ(test.parents, test.complete)
+		pq, err := SuccessorUsesPQ(test.parents, test.complete, test.upgrade)
 		if pq != test.pq || (err != nil) != test.fail {
-			t.Fatalf("SuccessorUsesPQ(%v,%v)=%v,%v", test.parents, test.complete, pq, err)
+			t.Fatalf("SuccessorUsesPQ(%v,%v,%v)=%v,%v", test.parents, test.complete, test.upgrade, pq, err)
 		}
 	}
 }

@@ -244,7 +244,7 @@ func (runtime *Runtime) Initialize(ctx context.Context) error {
 	}
 	if runtime.Initialized() {
 		fmt.Fprintf(runtime.config.Stderr, "  [ ok ] host credential ledger already initialized at %s\n", runtime.config.Root)
-		return nil
+		return runtime.ensurePQIdentity(ctx)
 	}
 	if partial, err := runtime.PartialIdentity(); err != nil {
 		return err
@@ -262,7 +262,9 @@ func (runtime *Runtime) Initialize(ctx context.Context) error {
 			return err
 		}
 	}
-	if _, err := runtime.run(ctx, runtime.ageKeygen, []string{"-o", runtime.ageIdentity}, nil, nil); err != nil {
+	// A new host is post-quantum only: its age identity is a hybrid key and
+	// it never writes a PQ statement.
+	if _, err := runtime.run(ctx, runtime.ageKeygen, []string{"-pq", "-o", runtime.ageIdentity}, nil, nil); err != nil {
 		return fmt.Errorf("generate age identity: %w", err)
 	}
 	if err := os.Chmod(runtime.ageIdentity, 0o600); err != nil {

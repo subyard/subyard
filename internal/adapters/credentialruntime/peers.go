@@ -447,6 +447,9 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 	if err := runtime.pullPQStatements(ctx, peer); err != nil {
 		return "", err
 	}
+	if err := runtime.pushPQStatements(ctx, peer); err != nil {
+		return "", err
+	}
 	for attempt := 1; attempt <= 3; attempt++ {
 		if _, err := runtime.gitWithPeerEnvironment(ctx, peer, "fetch", "-q", "--no-tags", url,
 			"+refs/heads/main:"+ref); err != nil {

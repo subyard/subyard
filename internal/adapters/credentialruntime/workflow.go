@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -76,10 +77,14 @@ func (runtime *Runtime) Prepare(ctx context.Context, entry string, arguments []s
 		if len(arguments) != 0 {
 			return Prepared{}, errors.New("credential store initializer takes no arguments")
 		}
-		changed := !runtime.Initialized()
+		pending, err := runtime.PQIdentityPending()
+		if err != nil {
+			return Prepared{}, err
+		}
+		changed := !runtime.Initialized() || pending
 		return runtime.mutation(
 			"keys.init-store", changed,
-			[]string{"initialize the host-only encrypted credential ledger"},
+			[]string{"initialize the host-only encrypted credential ledger and its post-quantum identity"},
 			func(ctx context.Context) error {
 				if !changed {
 					return nil
@@ -323,7 +328,7 @@ func (runtime *Runtime) add(ctx context.Context, options addOptions, payload []b
 	spec := revisionSpec{
 		Label: options.label, Kind: options.kind, Zone: options.zone, Consumer: options.consumer,
 		State: "active", RecipientActors: recipients, Exclusive: options.exclusive,
-		Syncable: scope == sharedLedger,
+		Syncable: scope == sharedLedger, NewValue: true,
 	}
 	if options.exclusive {
 		spec.AuthorityHost = identity.ActorID
@@ -507,7 +512,7 @@ func (runtime *Runtime) prepareRotate(ctx context.Context, arguments []string) (
 				return err
 			}
 			spec := specFromMetadata(head)
-			spec.State, spec.Parents = "active", []string{head.RevisionID}
+			spec.State, spec.Parents, spec.NewValue = "active", []string{head.RevisionID}, true
 			if err := approval.check(ctx, runtime); err != nil {
 				return err
 			}
@@ -574,7 +579,7 @@ func (runtime *Runtime) prepareRollback(ctx context.Context, arguments []string)
 				return err
 			}
 			spec := specFromMetadata(head)
-			spec.State, spec.Parents = "active", []string{head.RevisionID}
+			spec.State, spec.Parents, spec.NewValue = "active", []string{head.RevisionID}, true
 			if _, err := runtime.publish(ctx, scope, spec, payload); err != nil {
 				return err
 			}
@@ -765,6 +770,7 @@ func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) 
 			}
 			spec := specFromMetadata(template)
 			spec.State, spec.Parents, spec.RecipientActors = "active", headIDs(heads), recipients
+			spec.NewValue = true
 			if err := approval.check(ctx, runtime); err != nil {
 				return err
 			}
@@ -1201,6 +1207,10 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 	if err := runtime.refuseNonPQPeer(ctx, identity, pqBundle); err != nil {
 		return Prepared{}, err
 	}
+	peerPQ, err := runtime.offeredPQ(ctx, identity, pqBundle)
+	if err != nil {
+		return Prepared{}, err
+	}
 	retiredPayload, err := runtime.callTarget(ctx, target, []string{"_keys-exchange", "retired-actors"}, nil)
 	if err != nil && !strings.Contains(err.Error(), retiredUnknownExchange) {
 		return Prepared{}, fmt.Errorf("peer %q: read retired actors: %w", name, err)
@@ -1222,7 +1232,8 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 	}
 	return runtime.mutation("keys.trust", true, append([]string{
 		fmt.Sprintf("trust credential peer %q", name),
-		fmt.Sprintf("actor=%s age=%s signing=%s", identity.ActorID, identity.AgeRecipient, fingerprint),
+		fmt.Sprintf("actor=%s age=%s signing=%s pq=%s", identity.ActorID, ageFingerprint(identity.AgeRecipient), fingerprint,
+			map[bool]string{true: "yes", false: "no"}[peerPQ]),
 		"exchange public identities and re-encrypt current shared heads for the new recipient",
 		map[bool]string{true: "keep synchronization manual", false: "enable unattended encrypted synchronization"}[manual],
 	}, desired[3:]...), func(ctx context.Context) error {
@@ -1260,7 +1271,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 				return err
 			}
 			if err := runtime.sendReciprocalTrust(ctx, target, local); err != nil {
-				return fmt.Errorf("peer %q did not accept reciprocal trust; local enrollment is kept", name)
+				return fmt.Errorf("peer %q did not accept reciprocal trust; local enrollment is kept: %w", name, err)
 			}
 			if err := runtime.rekeyShared(ctx, identity.ActorID, true); err != nil {
 				return err
@@ -1945,8 +1956,22 @@ func (runtime *Runtime) status(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(runtime.config.Stdout, "keys     host=%s yard=%s root=%s peers=%d conflicts=%d\n",
-		identity.ActorID, runtime.config.Context, runtime.config.Root, len(peers), conflicts)
+	pqConflicts, conflictErr := runtime.pqConflicts()
+	problems, identityErr := runtime.InspectPQIdentity(ctx)
+	pending, pendingErr := runtime.PQIdentityPending()
+	peerPQ, peerPQErr := runtime.pqPeerStates(peers)
+	ownPQ := "yes"
+	switch {
+	case identityErr != nil || pendingErr != nil:
+		ownPQ = "unknown"
+	case len(problems) != 0:
+		ownPQ = "blocked"
+	case pending:
+		ownPQ = "pending"
+	}
+	fmt.Fprintf(runtime.config.Stdout, "keys     host=%s yard=%s root=%s peers=%d conflicts=%d pq=%s\n",
+		identity.ActorID, runtime.config.Context, runtime.config.Root, len(peers), conflicts, ownPQ)
+	allPQ := ownPQ == "yes"
 	now := time.Now().Unix()
 	for _, peer := range peers {
 		role, err := peerRole(peer)
@@ -1959,10 +1984,12 @@ func (runtime *Runtime) status(ctx context.Context) error {
 		} else if peer.ManualOnly {
 			policy = "manual"
 		}
+		peerState := map[bool]string{true: "yes", false: "no"}[peerPQ[peer.Name]]
+		allPQ = allPQ && peerPQ[peer.Name]
 		if role == "passive" {
 			fmt.Fprintf(runtime.config.Stdout,
-				"  peer %-16s role=%-7s policy=%-12s last-success=n/a last-attempt=n/a next-retry=n/a\n",
-				peer.Name, role, policy)
+				"  peer %-16s role=%-7s policy=%-12s last-success=n/a last-attempt=n/a next-retry=n/a pq=%s\n",
+				peer.Name, role, policy, peerState)
 			continue
 		}
 		state, err := runtime.readState(peer.Name)
@@ -1986,8 +2013,8 @@ func (runtime *Runtime) status(ctx context.Context) error {
 			errorText = " error=" + state.Error
 		}
 		fmt.Fprintf(runtime.config.Stdout,
-			"  peer %-16s role=%-7s policy=%-12s last-success=%s last-attempt=%s next-retry=%s%s\n",
-			peer.Name, role, policy, lastSuccess, lastAttempt, next, errorText)
+			"  peer %-16s role=%-7s policy=%-12s last-success=%s last-attempt=%s next-retry=%s pq=%s%s\n",
+			peer.Name, role, policy, lastSuccess, lastAttempt, next, peerState, errorText)
 		if policy == "automatic" && (state.LastSuccess == 0 || now-state.LastSuccess > 86400) {
 			fmt.Fprintf(runtime.config.Stderr, "  [warn] credential sync with %q is stale (>24h or never successful)\n", peer.Name)
 		}
@@ -1995,8 +2022,15 @@ func (runtime *Runtime) status(ctx context.Context) error {
 	if conflicts != 0 {
 		fmt.Fprintf(runtime.config.Stderr, "  [warn] %d credential(s) need explicit resolve before materialization\n", conflicts)
 	}
-	pqConflicts, conflictErr := runtime.pqConflicts()
-	problems, identityErr := runtime.InspectPQIdentity(ctx)
+	if allPQ && peerPQErr == nil {
+		classic, err := runtime.classicActiveHeads(all[sharedLedger])
+		if err != nil {
+			return err
+		}
+		if classic != 0 {
+			fmt.Fprintf(runtime.config.Stdout, "  pq-classic credentials=%d (every host is post-quantum now; yard keys rotate <id> protects a value, re-encrypting an unchanged value does not)\n", classic)
+		}
+	}
 	for _, actor := range pqConflicts {
 		fmt.Fprintf(runtime.config.Stdout, "  pq-conflict actor=%s evidence=%s (once the losing hosts removed pq/%s/, remove this evidence directory on hosts that keep the stored statement)\n",
 			actor, filepath.Join(runtime.quarantine, "pq", actor), actor)
@@ -2004,7 +2038,28 @@ func (runtime *Runtime) status(ctx context.Context) error {
 	for _, problem := range problems {
 		fmt.Fprintf(runtime.config.Stdout, "  pq-identity blocked: %s\n", problem)
 	}
-	return domain.CollectRefusals(conflictErr, identityErr)
+	return domain.CollectRefusals(conflictErr, identityErr, pendingErr, peerPQErr)
+}
+
+// classicActiveHeads counts shared credentials with an active classic head.
+func (runtime *Runtime) classicActiveHeads(revisions []domain.CredentialMetadata) (int, error) {
+	count := 0
+	for _, credentialID := range credentialIDs(revisions) {
+		for _, head := range credential.Heads(revisions, credentialID) {
+			if head.State != "active" {
+				continue
+			}
+			recipients, err := recordRecipients(runtime.recordPath(sharedLedger, credentialID, head.RevisionID))
+			if err != nil {
+				return 0, err
+			}
+			if !credential.IsPQRecordSet(recipients) {
+				count++
+				break
+			}
+		}
+	}
+	return count, nil
 }
 
 func (runtime *Runtime) history(ctx context.Context, wanted string) error {
@@ -2438,6 +2493,17 @@ func signingFingerprint(public string) (string, error) {
 		return "", errors.New("peer signing key is invalid")
 	}
 	return ssh.FingerprintSHA256(key), nil
+}
+
+// ageFingerprint names an age recipient by type and SHA-256, since a
+// post-quantum recipient is too long to show.
+func ageFingerprint(recipient string) string {
+	kind := "x25519"
+	if credential.IsPQRecipient(recipient) {
+		kind = "pq"
+	}
+	digest := sha256.Sum256([]byte(recipient))
+	return kind + ":SHA256:" + base64.RawStdEncoding.EncodeToString(digest[:])
 }
 
 func credentialIDs(revisions []domain.CredentialMetadata) []string {

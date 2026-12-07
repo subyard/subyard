@@ -60,10 +60,24 @@ grep -Fxq "$expected_runtime|unix:path=$expected_runtime/bus|--user enable --now
   "$TMP/systemctl-calls" || fail 'credential timer enable lost the explicit user-bus environment'
 
 
-bootstrap_keys one >/dev/null
+# One and two start as stores of a release before post-quantum identities. Init of the second yard on
+# host one is that host's update: it adds the post-quantum identity, keeps the classic one, and
+# derives nothing from the peer. Two stays on the older release until the post-quantum section.
+FAKE_AGE_CLASSIC=1 bootstrap_keys one >/dev/null
 initial_actor_one="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/one/identity.json")"
-bootstrap_keys two >/dev/null
+initial_age_one="$(jq -r '.ageRecipient' "$SUBYARD_KEYS_ROOT/one/identity.json")"
+FAKE_AGE_CLASSIC=1 bootstrap_keys two >/dev/null
 bootstrap_keys one_alt >/dev/null
+[ "$(jq -r '.ageRecipient' "$SUBYARD_KEYS_ROOT/one/identity.json")" = "$initial_age_one" ] \
+  || fail 'the update replaced the classic age identity'
+[ "$(stat -c '%a' "$SUBYARD_KEYS_ROOT/one/identity/age-pq.txt")" = 600 ] || fail 'post-quantum identity missing or not private'
+jq -e '.kind == "age-pq-recipient" and (.pqRecipient | startswith("age1pq1"))' \
+  "$SUBYARD_KEYS_ROOT/one/pq/$initial_actor_one/statement.json" >/dev/null || fail 'the update wrote no own statement'
+[ ! -e "$SUBYARD_KEYS_ROOT/two/identity/age-pq.txt" ] || fail 'an older store got a post-quantum identity without its init'
+pq_before="$(sha256sum "$SUBYARD_KEYS_ROOT/one/identity/age-pq.txt" "$SUBYARD_KEYS_ROOT/one/pq/$initial_actor_one/statement.json")"
+bootstrap_keys one >/dev/null
+[ "$(sha256sum "$SUBYARD_KEYS_ROOT/one/identity/age-pq.txt" "$SUBYARD_KEYS_ROOT/one/pq/$initial_actor_one/statement.json")" = "$pq_before" ] \
+  || fail 'repeated init changed the post-quantum identity'
 ASSUME_YES=1 "$ROOT/scripts/install-keys-auto-sync.sh" >/dev/null
 grep -Fxq "ExecStart=$SUBYARD_HOME/runtime/current/bin/yard _keys-auto-sync --if-due" \
   "$SUBYARD_KEYS_SYSTEMD_DIR/subyard-keys-sync.service" \
@@ -182,6 +196,9 @@ grep -Eq 'peer +two +role=active +policy=automatic' "$TMP/active-status.out" \
   || fail 'status did not expose the active automatic initiator'
 grep -Eq 'peer +one +role=passive +policy=respond-only .*last-success=n/a' "$TMP/passive-status.out" \
   || fail 'status did not expose the passive respond-only side'
+grep -Eq '^keys .* pq=yes$' "$TMP/active-status.out" || fail 'status did not show the updated host as post-quantum'
+grep -Eq 'peer +two .* pq=no' "$TMP/active-status.out" || fail 'status did not show the older peer without post-quantum'
+grep -Eq '^keys .* pq=pending$' "$TMP/passive-status.out" || fail 'status did not show the older host as pending'
 if yard_two keys auto-sync resume @one --yes >"$TMP/passive-resume.out" 2>&1; then
   fail 'passive peer enabled auto-sync without a reverse route'
 fi
@@ -213,6 +230,14 @@ shared_id="$(yard_one keys list | awk -F '\t' '$8=="shared-file" {print $1}')"
 initial_revision="$(yard_one keys history "$shared_id" | awk -F '\t' -v id="$shared_id" '!found && $1==id {print $2; found=1}')"
 [ -n "$initial_revision" ] || fail 'initial revision missing from history'
 if grep -rFq -- "$secret" "$SUBYARD_KEYS_ROOT"; then fail 'plaintext landed in the credential store'; fi
+# record_recipients HOST ID prints the recipients of every head of credential ID on HOST.
+record_recipients() {
+  jq -rs '[.[] as $r | select(([.[].parents // []] | flatten | index($r.revisionId)) == null) | $r.sops.age[].recipient] | .[]' \
+    "$SUBYARD_KEYS_ROOT/$1/shared/records/$2"/*.json
+}
+if grep -q '^age1pq1' <<<"$(record_recipients one "$shared_id")"; then
+  fail 'a value went post-quantum while a peer has no post-quantum recipient'
+fi
 
 # Production denylist matching examines protected payload values without printing them and cleans temp input.
 blocked_prod='dummy-production-token'
@@ -298,47 +323,38 @@ yard_one keys sync @two --now --yes >/dev/null
 jq -e '.error == "" and .consecutiveFailures == 0 and .lastSuccess == .lastAttempt' \
   "$SUBYARD_KEYS_ROOT/one/state/two.json" >/dev/null || fail 'reconnect did not clear failure telemetry'
 
-# A sync pulls the peer's signed post-quantum statements before it verifies fetched history.
+# Two updates: its init adds its post-quantum identity. A sync pulls the peer's signed statement before
+# it verifies fetched history and pushes its own, so both sides can verify post-quantum records.
 two_actor="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/two/identity.json")"
-pq_recipient="$(python3 -I -c '
-import hashlib
-data = b"".join(hashlib.sha256(b"yard-keys" + bytes([i])).digest() for i in range(38))[:1216]
-charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
-values, acc, bits = [], 0, 0
-for byte in data:
-    acc, bits = acc << 8 | byte, bits + 8
-    while bits >= 5:
-        bits -= 5
-        values.append(acc >> bits & 31)
-if bits:
-    values.append(acc << (5 - bits) & 31)
-def polymod(items):
-    check = 1
-    for item in items:
-        top, check = check >> 25, (check & 0x1ffffff) << 5 ^ item
-        for i, g in enumerate((0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3)):
-            check ^= g if top >> i & 1 else 0
-    return check
-hrp = "age1pq"
-mod = polymod([ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + values + [0] * 6) ^ 1
-print(hrp + "1" + "".join(charset[v] for v in values + [mod >> 5 * (5 - i) & 31 for i in range(6)]))
-')"
-[ "${#pq_recipient}" = 1959 ] || fail 'synthetic post-quantum recipient has the wrong length'
+one_actor="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/one/identity.json")"
 two_statement="$SUBYARD_KEYS_ROOT/two/pq/$two_actor/statement.json"
-install -d -m 0700 "$SUBYARD_KEYS_ROOT/two/pq" "$SUBYARD_KEYS_ROOT/two/pq/$two_actor"
-jq -c --arg pq "$pq_recipient" \
-  '{schemaVersion: 1, kind: "age-pq-recipient", actorId, ageRecipient, signingPublic, pqRecipient: $pq}' \
-  "$SUBYARD_KEYS_ROOT/two/identity.json" > "$two_statement"
-ssh-keygen -Y sign -q -f "$SUBYARD_KEYS_ROOT/two/identity/signing_ed25519" \
-  -n subyard-keys-pq-recipient-v1 "$two_statement"
-chmod 0600 "$two_statement" "$two_statement.sig"
+bootstrap_keys two >/dev/null
+[ -s "$two_statement" ] || fail 'the update of two wrote no own statement'
+# Two got one's statement with the reciprocal trust; remove it so only the push can restore it.
+rm -f "$SUBYARD_KEYS_ROOT/two/pq/$one_actor/statement.json" "$SUBYARD_KEYS_ROOT/two/pq/$one_actor/statement.json.sig"
 yard_one keys sync @two --now --yes >/dev/null
 cmp -s "$two_statement" "$SUBYARD_KEYS_ROOT/one/pq/$two_actor/statement.json" \
   || fail 'sync did not import the peer post-quantum statement'
+cmp -s "$SUBYARD_KEYS_ROOT/one/pq/$one_actor/statement.json" "$SUBYARD_KEYS_ROOT/two/pq/$one_actor/statement.json" \
+  || fail 'sync did not push the own post-quantum statement to the peer'
 [ "$(stat -c '%a' "$SUBYARD_KEYS_ROOT/one/pq/$two_actor/statement.json")" = 600 ] \
   || fail 'imported post-quantum statement is not private'
+yard_one keys status > "$TMP/pq-status-classic.out"
+grep -Fq 'pq-classic credentials=' "$TMP/pq-status-classic.out" || fail 'status did not suggest rotating the classic values'
+grep -Fq 'pq-classic credentials=' "$TMP/pq-status-classic.out" && [ "$(grep -c 'pq-classic' "$TMP/pq-status-classic.out")" = 1 ] \
+  || fail 'the rotation hint was not a single line'
+# The next value is post-quantum; the older classic revisions stay readable on both hosts.
+printf 'pq-rotation' | yard_one keys rotate "$shared_id" --yes >/dev/null
+grep -vq '^age1pq1' <<<"$(record_recipients one "$shared_id")" && fail 'the rotation after the update stayed classic'
+yard_one keys sync @two --now --yes >/dev/null
+yard_two keys materialize canonical --yes >/dev/null || fail 'the peer cannot read the post-quantum value'
+yard_one keys rollback "$shared_id" "$initial_revision" --yes >/dev/null
+grep -vq '^age1pq1' <<<"$(record_recipients one "$shared_id")" && fail 'rollback downgraded the post-quantum history'
+yard_one keys materialize canonical --yes >/dev/null || fail 'rollback to a classic revision is unreadable'
 yard_one keys status > "$TMP/pq-status.out"
-if grep -Fq 'pq-' "$TMP/pq-status.out"; then fail 'a consistent post-quantum statement was reported as a problem'; fi
+if grep -Eq 'pq-(conflict|identity)|pq=(no|blocked|pending)' "$TMP/pq-status.out"; then
+  fail 'a consistent post-quantum statement was reported as a problem'
+fi
 yard_one keys sync @two --now --yes >/dev/null || fail 'repeated post-quantum statement import failed'
 
 # The SSH/OWNER_YARD_NAME path is exercised host-free with a protocol-preserving ssh shim. Git still
@@ -487,8 +503,15 @@ for host in alpha beta gamma; do
   printf 'SSH_PORT=%s\nSUBYARD_KEYS_ROOT=%s\nSUBYARD_KEYS_CONSUMER_ROOT=%s\n' \
     "$port" "$SUBYARD_KEYS_ROOT/$host" "$TMP/consumer-$host" > "$SUBYARD_CONFIG_HOME/yards/$host.env"
   port=$((port + 1))
-  bootstrap_keys "$host" >/dev/null
 done
+# Alpha and gamma start on a release before post-quantum identities; beta is a new post-quantum-only
+# install. Only the pushes of its active peers reach beta: beta is passive throughout.
+FAKE_AGE_CLASSIC=1 bootstrap_keys alpha >/dev/null
+bootstrap_keys beta >/dev/null
+FAKE_AGE_CLASSIC=1 bootstrap_keys gamma >/dev/null
+jq -e '.ageRecipient | startswith("age1pq1")' "$SUBYARD_KEYS_ROOT/beta/identity.json" >/dev/null \
+  || fail 'a new install is not post-quantum only'
+[ ! -e "$SUBYARD_KEYS_ROOT/beta/identity/age-pq.txt" ] || fail 'a post-quantum-only install has a second age identity'
 yard_host() { local host="$1"; shift; "$ROOT/bin/yard" -Y "$host" "$@"; }
 # heads_on HOST ID prints the head count `keys list` shows for credential ID on HOST.
 heads_on() {
@@ -513,9 +536,22 @@ three_id="$(yard_host alpha keys list | awk -F '\t' '$8=="three-host" {print $1}
 [ -n "$three_id" ] || fail 'three-host credential id missing'
 yard_host alpha keys sync @beta --now --yes >/dev/null
 yard_host alpha keys sync @gamma --now --yes >/dev/null
+grep -vq '^age1pq1' <<<"$(record_recipients alpha "$three_id")" || fail 'a value went post-quantum before every host updated'
+# Alpha and gamma update; their syncs push the statements to passive beta, so beta's next value is
+# post-quantum and every host can verify and read it.
+bootstrap_keys alpha >/dev/null
+bootstrap_keys gamma >/dev/null
+yard_host alpha keys sync @beta --now --yes >/dev/null
+yard_host alpha keys sync @gamma --now --yes >/dev/null
+yard_host gamma keys sync @beta --now --yes >/dev/null
 printf 'beta-rotation-dummy' | yard_host beta keys rotate "$three_id" --yes >/dev/null
 yard_host alpha keys sync @beta --now --yes >/dev/null
 yard_host gamma keys sync @beta --now --yes >/dev/null
+for host in alpha beta gamma; do
+  [ "$(record_recipients "$host" "$three_id" | grep -c '^age1pq1')" = 3 ] \
+    || fail "$host does not hold the post-quantum value for three hosts"
+  yard_host "$host" keys materialize canonical --yes >/dev/null || fail "$host cannot read the post-quantum value"
+done
 actor_alpha="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/alpha/identity.json")"
 actor_beta="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/beta/identity.json")"
 beta_head="$(basename "$(find "$SUBYARD_KEYS_ROOT/beta/shared/records/$three_id" -name "$actor_beta-*.json" -print -quit)" .json)"
@@ -580,6 +616,30 @@ yard_host delta keys sync @alpha --now --yes >/dev/null || fail 'delta could not
 listed="$(yard_host delta keys list)" || fail 'delta cannot read the ledger with retired history'
 grep -Fq three-host <<<"$listed" || fail 'delta does not list the credential with retired history'
 [ "$(heads_on delta "$three_id")" = 1 ] || fail 'delta forked the credential with retired history'
+
+# A host without a post-quantum recipient (an older release) gets a clear trust refusal in both
+# directions while post-quantum values exist, and is accepted once it updates.
+printf 'SSH_PORT=3235\nSUBYARD_KEYS_ROOT=%s\nSUBYARD_KEYS_CONSUMER_ROOT=%s\n' \
+  "$SUBYARD_KEYS_ROOT/epsilon" "$TMP/consumer-epsilon" > "$SUBYARD_CONFIG_HOME/yards/epsilon.env"
+FAKE_AGE_CLASSIC=1 bootstrap_keys epsilon >/dev/null
+if yard_host alpha keys trust @epsilon --yes >"$TMP/epsilon-trust.out" 2>&1; then
+  fail 'a host without a post-quantum recipient was trusted into a post-quantum ledger'
+fi
+grep -Fq "$three_id" "$TMP/epsilon-trust.out" && grep -Fq 'update that host first' "$TMP/epsilon-trust.out" \
+  || fail "trust refusal of an older host was unclear: $(cat "$TMP/epsilon-trust.out")"
+[ ! -e "$SUBYARD_KEYS_ROOT/alpha/peers/epsilon.json" ] || fail 'the refused trust enrolled the older host'
+if yard_host epsilon keys trust @alpha --yes >"$TMP/epsilon-reverse.out" 2>&1; then
+  fail 'a post-quantum ledger accepted reciprocal trust from a host without a post-quantum recipient'
+fi
+grep -Fq 'update that host first' "$TMP/epsilon-reverse.out" \
+  || fail "reciprocal trust refusal of an older host was unclear: $(cat "$TMP/epsilon-reverse.out")"
+[ ! -e "$SUBYARD_KEYS_ROOT/alpha/peers/epsilon.json" ] || fail 'the refused reciprocal trust enrolled the older host'
+bootstrap_keys epsilon >/dev/null
+yard_host alpha keys trust @epsilon --yes >"$TMP/epsilon-updated.out" 2>&1 || true
+if grep -Fq 'post-quantum' "$TMP/epsilon-updated.out"; then
+  fail "the updated host was still refused: $(cat "$TMP/epsilon-updated.out")"
+fi
+jq -e '.trusted == true' "$SUBYARD_KEYS_ROOT/alpha/peers/epsilon.json" >/dev/null || fail 'the updated host was not enrolled'
 
 # No failed/interrupted operation may leave plaintext in command output or the private temp root.
 assert_credential_outputs_private "$secret" "$blocked_prod" remote-wire-dummy

@@ -127,16 +127,20 @@ func IsPQRecordSet(recipients []string) bool {
 	return true
 }
 
-// SuccessorUsesPQ preserves the record class: a successor is post-quantum when
-// every parent is, a root stays classic, and a PQ history never downgrades.
-func SuccessorUsesPQ(parentsPQ []bool, pqComplete bool) (bool, error) {
-	if len(parentsPQ) == 0 || slices.Contains(parentsPQ, false) {
-		return false, nil
+// SuccessorUsesPQ decides a revision's class. A successor of only
+// post-quantum parents stays post-quantum and is refused rather than
+// downgraded when a recipient lacks a PQ recipient. Otherwise the revision is
+// post-quantum only when upgrade is set (a new value, or a merge with a PQ
+// parent, written while the whole ledger can use PQ) and every recipient has
+// a PQ recipient.
+func SuccessorUsesPQ(parentsPQ []bool, pqComplete, upgrade bool) (bool, error) {
+	if len(parentsPQ) != 0 && !slices.Contains(parentsPQ, false) {
+		if !pqComplete {
+			return false, errors.New("a recipient has no post-quantum age recipient; update that peer before changing this post-quantum credential")
+		}
+		return true, nil
 	}
-	if !pqComplete {
-		return false, errors.New("a recipient has no post-quantum age recipient; update that peer before changing this post-quantum credential")
-	}
-	return true, nil
+	return upgrade && pqComplete, nil
 }
 
 const bech32Charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"

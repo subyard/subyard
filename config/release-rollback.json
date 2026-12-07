@@ -88,6 +88,12 @@
       ]
     },
     {
+      "component": "core:credentials",
+      "throughVersion": "0.35.0",
+      "reason": "Credential ledgers hold post-quantum age identities, statements and records; releases through 0.35.0 cannot verify or decrypt them.",
+      "recovery": "Keep the current release active. To return to 0.35.0 or older, restore a complete pre-upgrade backup into a clean installation of that release."
+    },
+    {
       "component": "core:yard-stores",
       "throughVersion": "0.35.0",
       "reason": "The network policy, network ACL labels, saved resource endpoints and exclusive credential assignments name yards by stable yard ID; releases through 0.35.0 read them by name only.",

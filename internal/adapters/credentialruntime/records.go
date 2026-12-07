@@ -46,6 +46,9 @@ type revisionSpec struct {
 	AssignedYard    string
 	AssignmentEpoch int64
 	Parents         []string
+	// NewValue marks an operator-written value (add, rotate, rollback,
+	// resolve, setup), which may start post-quantum encryption; it is not stored.
+	NewValue bool
 }
 
 type recordEnvelope struct {
@@ -255,7 +258,7 @@ func (runtime *Runtime) publish(ctx context.Context, scope ledgerScope, spec rev
 	if err := credential.ValidateRevisions(append(existing, metadata)); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
-	recipients, err := runtime.successorRecipients(scope, spec)
+	recipients, err := runtime.successorRecipients(ctx, scope, spec)
 	if err != nil {
 		return domain.CredentialMetadata{}, err
 	}
@@ -404,9 +407,11 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 	return actual, runtime.verifySignature(ctx, metadata.ActorID, signer, "subyard-keys", signature, file)
 }
 
-// successorRecipients keeps the record class: the post-quantum set only when
-// every parent is post-quantum; roots and classic histories stay classic.
-func (runtime *Runtime) successorRecipients(scope ledgerScope, spec revisionSpec) ([]string, error) {
+// successorRecipients picks the revision's recipient set: post-quantum for a
+// successor of only post-quantum parents, and for a new value or a merge with
+// a post-quantum parent once the ledger is ready for post-quantum writes;
+// classic otherwise.
+func (runtime *Runtime) successorRecipients(ctx context.Context, scope ledgerScope, spec revisionSpec) ([]string, error) {
 	classic, pq, pqComplete, err := runtime.recipientSets(spec.RecipientActors, false)
 	if err != nil {
 		return nil, err
@@ -419,7 +424,13 @@ func (runtime *Runtime) successorRecipients(scope ledgerScope, spec revisionSpec
 		}
 		parentsPQ = append(parentsPQ, credential.IsPQRecordSet(recipients))
 	}
-	usePQ, err := credential.SuccessorUsesPQ(parentsPQ, pqComplete)
+	upgrade := false
+	if (spec.NewValue || slices.Contains(parentsPQ, true)) && pqComplete {
+		if upgrade, err = runtime.pqWriteReady(ctx, scope, spec.RecipientActors); err != nil {
+			return nil, err
+		}
+	}
+	usePQ, err := credential.SuccessorUsesPQ(parentsPQ, pqComplete, upgrade)
 	if err != nil || !usePQ {
 		return classic, err
 	}
