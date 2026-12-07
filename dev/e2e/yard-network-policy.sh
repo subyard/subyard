@@ -666,9 +666,11 @@ assert_blocked() {
 }
 # Host egress targets, each reachable from a yard without isolation: a host listener on
 # every host address and a routed LAN-like namespace with private, CGNAT, metadata and
-# unique-local IPv6 addresses. Every negative egress check has this positive control.
+# unique-local IPv6 addresses, and connected LANs outside the special-use ranges
+# (192.88.99.0/24 and 2001:db8:77::/64) that only the host's connected prefixes deny.
+# Every negative egress check has this positive control.
 EGRESS_NETNS=subyard-e2e-lan
-EGRESS_TARGETS=(192.168.77.2 100.100.100.1 169.254.169.254)
+EGRESS_TARGETS=(192.168.77.2 100.100.100.1 169.254.169.254 192.88.99.2)
 EGRESS_TARGET_LIST=()
 PLAIN_INSTANCE=''
 PLAIN_IMAGE=''
@@ -683,14 +685,18 @@ egress_fixture_up() {
   sudo -n ip link add sye2e-host type veth peer name sye2e-lan
   sudo -n ip link set sye2e-lan netns "$EGRESS_NETNS"
   sudo -n ip address add 192.168.77.1/24 dev sye2e-host
+  sudo -n ip address add 192.88.99.1/24 dev sye2e-host
   sudo -n ip -6 address add fd00:77::1/64 dev sye2e-host nodad
+  sudo -n ip -6 address add 2001:db8:77::1/64 dev sye2e-host nodad
   sudo -n ip link set sye2e-host up
   sudo -n ip netns exec "$EGRESS_NETNS" sh -ec '
     ip link set lo up
     ip address add 192.168.77.2/24 dev sye2e-lan
+    ip address add 192.88.99.2/24 dev sye2e-lan
     ip address add 100.100.100.1/32 dev sye2e-lan
     ip address add 169.254.169.254/32 dev sye2e-lan
     ip -6 address add fd00:77::2/64 dev sye2e-lan nodad
+    ip -6 address add 2001:db8:77::2/64 dev sye2e-lan nodad
     ip link set sye2e-lan up
     ip route add default via 192.168.77.1
     ip -6 route add default via fd00:77::1'
@@ -837,13 +843,13 @@ wait_plain_ipv6() {
   ipv6_diagnostics
   die 'the plain container got no global IPv6 address and route from router advertisements'
 }
-# The IPv6 targets: a routed unique-local address (forward) and the host's bridge
-# gateway and link-local addresses (input).
+# The IPv6 targets: routed unique-local and global LAN addresses (forward) and the
+# host's bridge gateway and link-local addresses (input).
 ipv6_targets() {
   local link_local
   link_local="$(ip -6 -o address show dev incusbr0 scope link | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')"
   [ -n "$link_local" ] || die 'bridge link-local address is missing'
-  IPV6_TARGET_LIST=(fd00:77::2 '[fd42:77:77::1]:18090' "$link_local")
+  IPV6_TARGET_LIST=(fd00:77::2 2001:db8:77::2 '[fd42:77:77::1]:18090' "$link_local")
 }
 plain_down() {
   [ -z "$PLAIN_INSTANCE" ] || incus delete --force "$PLAIN_INSTANCE" --project default >/dev/null 2>&1
@@ -967,6 +973,11 @@ if [ "$MODE" = resume ]; then
     || die 'the boot reconciler did not restore the host egress table'
   egress_targets
   egress_fixture_up
+  # The fixture LANs are new host prefixes after the reboot: drift until reconcile.
+  status_json | jq -e '.converged == false and (.diagnostic | test("egress"))' >/dev/null \
+    || die 'status did not report host egress drift for new host prefixes'
+  network reconcile --yes
+  status_json | jq -e '.converged == true' >/dev/null || die 'reconcile did not deny the new host prefixes'
   for name in "${YARDS[@]}"; do
     reached="$(reached_egress_targets "$name")"
     [ -z "$reached" ] || die "rebooted yard $name reached host or LAN targets: $(tr '\n' ' ' <<<"$reached")"

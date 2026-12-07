@@ -2292,25 +2292,30 @@ application-level forwarding deliberately provided by a peer.
 Egress from the bridge is limited by the host nftables table `inet subyard_egress`. It
 matches the bridge interface, so it covers every Incus instance on the bridge, and it only
 drops. On input it accepts replies to host-initiated connections, DHCP to the IPv4
-gateway or broadcast, DHCPv6, DNS to the bridge gateway or its link-local address, and ICMPv6 neighbor discovery, and drops every other
-new connection to any host address, including LAN and tailnet addresses. On forward it
-accepts replies and drops special-use IPv4 destinations (private, CGNAT, loopback,
-link-local, documentation, benchmark, multicast and reserved ranges), the NAT64 prefixes
-`64:ff9b::/96` and `64:ff9b:1::/48`, and `fc00::/7`, `fe80::/10` and `ff00::/8`.
-Internet egress and traffic between yards on the bridge stay governed by the ACLs.
-Isolation refuses a bridge with `bridge.external_interfaces`: the rules would drop the
-host's own traffic from that uplink, and yards would reach the LAN at layer 2.
-`nft` needs root, so only root contexts apply the table: the init network stage, the
-boot reconciler installer that `yard update` runs, the boot reconciler for the bound
-bridge before any power change (a failure starts no yard), and `yard network` commands through `sudo` when isolation toggles or the rules
-drifted; links and unlinks do not change them. The table applies at once, without restarting
-yards. Each apply replaces the table in one transaction and records its digest and bridge
-in the root-owned `/run/lock/subyard-network/egress.json`; both live until reboot, and a
-release rollback leaves the table until then. A managed start under isolation refuses
-when the record does not match the policy and the bridge's current gateway addresses.
-`yard network status` reports the
-drift and `yard network reconcile` applies the table again. Disabling isolation removes
-the table.
+gateway or broadcast, DHCPv6, DNS to the bridge gateway or its link-local address, and
+ICMPv6 neighbor discovery, and drops every other new connection to any host address,
+including LAN and tailnet addresses. On forward it accepts replies and drops special-use
+IPv4 destinations (private, CGNAT, loopback, link-local, documentation, benchmark,
+multicast and reserved ranges), the NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`,
+`fc00::/7`, `fe80::/10` and `ff00::/8`, and the host's connected prefixes: the
+destinations of its on-link routes on every interface but loopback and the bridge, such as
+a LAN in public address space or an ISP-delegated IPv6 `/64`. Default routes are never
+denied, so Internet egress stays open; traffic between yards on the bridge stays governed
+by the ACLs. Isolation refuses a bridge with `bridge.external_interfaces`: the rules would
+drop the host's own traffic from that uplink, and yards would reach the LAN at layer 2.
+`nft` needs root, so only root contexts apply the table: the init network stage, the boot
+reconciler installer that `yard update` runs, the boot reconciler for the bound bridge
+before any power change (a failure starts no yard), and `yard network` commands through
+`sudo` when isolation toggles or the rules drifted; links and unlinks do not change them.
+The table applies at once, without restarting yards. Each apply replaces the table in one
+transaction and records its digest and bridge in the root-owned
+`/run/lock/subyard-network/egress.json`; both live until reboot, and a release rollback
+leaves the table until then. A managed start under isolation refuses when the record does
+not match the policy, the bridge's current gateway addresses and the host's current
+connected prefixes. `yard network status` reports the drift, for example after the host
+joins another network, and `yard network reconcile` or the next boot applies the table
+again; until then running yards keep the previous rules. Disabling isolation removes the
+table.
 
 On Incus 6.0.6, NIC-filter changes are not atomic and updating an attached ACL can fail
 for restricted-project references. Apply therefore stops affected running yards, detaches

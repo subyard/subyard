@@ -1,12 +1,14 @@
 package yardnetwork
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -38,14 +40,51 @@ type EgressRecord struct {
 // EgressHost applies and reads the host egress rules. Apply needs root.
 type EgressHost interface {
 	ReadEgress() (*EgressRecord, error)
+	// ConnectedPrefixes returns the destinations of the host's on-link routes
+	// on every interface but loopback and bridge, without default routes.
+	ConnectedPrefixes(bridge string) ([]netip.Prefix, error)
 	ApplyEgress(ctx context.Context, script string, record EgressRecord) error
 }
 
 func egressActive(policy Policy) bool { return policy.Isolation || policy.AppliedIsolation }
 
+// egressDestinations returns the IPv4 and IPv6 forward deny sets: the fixed
+// special-use ranges and the host's connected prefixes they do not cover. An
+// nft interval set refuses overlapping elements, so a prefix inside another is
+// dropped. A default route is never denied, so Internet egress stays open.
+func egressDestinations(connected []netip.Prefix) (string, string) {
+	prefixes := []netip.Prefix{}
+	for _, text := range append(slices.Clone(egressDenied), egressDenied6...) {
+		prefixes = append(prefixes, netip.MustParsePrefix(text))
+	}
+	for _, prefix := range connected {
+		if prefix.IsValid() && prefix.Bits() > 0 {
+			prefixes = append(prefixes, prefix.Masked())
+		}
+	}
+	slices.SortFunc(prefixes, func(a, b netip.Prefix) int {
+		return cmp.Or(a.Addr().Compare(b.Addr()), cmp.Compare(a.Bits(), b.Bits()))
+	})
+	var v4, v6 []string
+	var kept []netip.Prefix
+	for _, prefix := range prefixes {
+		if slices.ContainsFunc(kept, func(k netip.Prefix) bool { return k.Bits() <= prefix.Bits() && k.Contains(prefix.Addr()) }) {
+			continue
+		}
+		kept = append(kept, prefix)
+		if prefix.Addr().Is4() {
+			v4 = append(v4, prefix.String())
+		} else {
+			v6 = append(v6, prefix.String())
+		}
+	}
+	return strings.Join(v4, ", "), strings.Join(v6, ", ")
+}
+
 // RenderEgress returns one atomic nft script that replaces the table with the
-// rules for bridge, or only removes the table when bridge is empty.
-func RenderEgress(bridge string, networks map[string]Network) (string, error) {
+// rules for bridge, or only removes the table when bridge is empty. Besides the
+// special-use ranges, forward denies the host's connected prefixes.
+func RenderEgress(bridge string, networks map[string]Network, connected []netip.Prefix) (string, error) {
 	removal := "add table inet " + EgressTable + "\ndelete table inet " + EgressTable + "\n"
 	if bridge == "" {
 		return removal, nil
@@ -69,6 +108,7 @@ func RenderEgress(bridge string, networks map[string]Network) (string, error) {
 	if gateway6, err := netip.ParsePrefix(network.Config["ipv6.address"]); err == nil && gateway6.Addr().Is6() {
 		accept += fmt.Sprintf("\t\tip6 daddr %s meta l4proto { tcp, udp } th dport 53 accept\n", gateway6.Addr())
 	}
+	denied, denied6 := egressDestinations(connected)
 	return removal + fmt.Sprintf(`table inet %[1]s {
 	chain input {
 		type filter hook input priority filter; policy accept;
@@ -93,7 +133,7 @@ func RenderEgress(bridge string, networks map[string]Network) (string, error) {
 		ip6 daddr { %[5]s } drop
 	}
 }
-`, EgressTable, bridge, accept, strings.Join(egressDenied, ", "), strings.Join(egressDenied6, ", ")), nil
+`, EgressTable, bridge, accept, denied, denied6), nil
 }
 
 // EgressDigest identifies a rendered egress script.
@@ -136,9 +176,13 @@ func checkEgress(egress EgressHost, networks map[string]Network, bridge string) 
 	if record == nil || record.Bridge != bridge {
 		return fmt.Errorf("%w: bridge %s has no host egress rules", ErrEgressNotConverged, bridge)
 	}
-	script, err := RenderEgress(bridge, networks)
+	connected, err := egress.ConnectedPrefixes(bridge)
+	if err != nil {
+		return err
+	}
+	script, err := RenderEgress(bridge, networks, connected)
 	if err == nil && EgressDigest(script) != record.Digest {
-		err = fmt.Errorf("%w: host egress rules differ from the current bridge settings", ErrEgressNotConverged)
+		err = fmt.Errorf("%w: host egress rules differ from the current bridge settings or host networks", ErrEgressNotConverged)
 	}
 	return err
 }
@@ -169,11 +213,11 @@ func (s Service) CheckEgress(ctx context.Context, bridge string) error {
 }
 
 // PrepareEgress renders the rules active isolation needs, so a refusal stops
-// a command before it changes anything.
+// a command before it changes anything. The host prefixes cannot refuse.
 func PrepareEgress(policy Policy, networks map[string]Network) error {
 	bridge, err := egressBridge(policy, "")
 	if err == nil {
-		_, err = RenderEgress(bridge, networks)
+		_, err = RenderEgress(bridge, networks, nil)
 	}
 	return err
 }
@@ -206,14 +250,18 @@ func (s Service) ApplyEgress(ctx context.Context, bridge string) error {
 		return err
 	}
 	var networks map[string]Network
+	var connected []netip.Prefix
 	if bridge != "" {
 		snapshot, err := s.Host.InspectNetwork(ctx, nil)
 		if err != nil {
 			return err
 		}
+		if connected, err = s.Egress.ConnectedPrefixes(bridge); err != nil {
+			return err
+		}
 		networks = snapshot.Networks
 	}
-	script, err := RenderEgress(bridge, networks)
+	script, err := RenderEgress(bridge, networks, connected)
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package yardnetwork_test
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -16,7 +17,7 @@ func egressNetworks() map[string]Network {
 }
 
 func TestRenderEgressDeniesHostAndSpecialUseFromTheBridge(t *testing.T) {
-	script, err := RenderEgress("incusbr0", egressNetworks())
+	script, err := RenderEgress("incusbr0", egressNetworks(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,19 +51,64 @@ func TestRenderEgressDeniesHostAndSpecialUseFromTheBridge(t *testing.T) {
 	if strings.Contains(script, "policy drop") || strings.Count(script, "accept;") != 2 {
 		t.Fatalf("base chains must accept other traffic:\n%s", script)
 	}
-	removal, err := RenderEgress("", nil)
+	removal, err := RenderEgress("", nil, nil)
 	if err != nil || removal != "add table inet subyard_egress\ndelete table inet subyard_egress\n" {
 		t.Fatalf("removal script = %q, %v", removal, err)
 	}
 	for _, bridge := range []string{"missing", "eth0\" accept #"} {
-		if _, err := RenderEgress(bridge, egressNetworks()); err == nil {
+		if _, err := RenderEgress(bridge, egressNetworks(), nil); err == nil {
 			t.Fatalf("rendered rules for unmanaged bridge %q", bridge)
 		}
 	}
 	external := egressNetworks()
 	external["incusbr0"].Config["bridge.external_interfaces"] = "eth1"
-	if _, err := RenderEgress("incusbr0", external); err == nil || !strings.Contains(err.Error(), "eth1") {
+	if _, err := RenderEgress("incusbr0", external, nil); err == nil || !strings.Contains(err.Error(), "eth1") {
 		t.Fatalf("rendered rules for a bridge with an uplink: %v", err)
+	}
+}
+
+func TestRenderEgressDeniesTheHostConnectedPrefixes(t *testing.T) {
+	var connected []netip.Prefix
+	for _, text := range []string{
+		"81.2.3.0/24", "81.2.3.128/25", // a public-space LAN and a route inside it
+		"10.1.0.0/16", "100.101.0.0/16", // inside the special-use and CGNAT/tailnet ranges
+		"0.0.0.0/0", "::/0", // default routes stay open
+		"2a02:1234:5678:1::/64", "2001:db8:77::/64", // global IPv6 LANs
+		"fe80::/64", "fd7a:115c:a1e0::/48", // link-local and tailnet unique-local
+	} {
+		connected = append(connected, netip.MustParsePrefix(text))
+	}
+	script, err := RenderEgress("incusbr0", egressNetworks(), connected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range []string{
+		"ip daddr { 0.0.0.0/8, 10.0.0.0/8, 81.2.3.0/24, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, " +
+			"192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, " +
+			"224.0.0.0/4, 240.0.0.0/4 } drop",
+		"ip6 daddr { 64:ff9b::/96, 64:ff9b:1::/48, 2001:db8:77::/64, 2a02:1234:5678:1::/64, fc00::/7, fe80::/10, ff00::/8 } drop",
+	} {
+		if !strings.Contains(script, rule) {
+			t.Errorf("script lacks %q:\n%s", rule, script)
+		}
+	}
+}
+
+func TestHostPrefixChangesAreEgressDrift(t *testing.T) {
+	h, s, egress := isolatedEgressHost(t)
+	ctx := context.Background()
+	if err := s.ApplyEgress(ctx, ""); err != nil || startRefusal(s, h) != nil {
+		t.Fatalf("initial apply: %v", err)
+	}
+	egress.Connected = []netip.Prefix{netip.MustParsePrefix("81.2.3.0/24")}
+	if err := startRefusal(s, h); !errors.Is(err, ErrEgressNotConverged) {
+		t.Fatalf("start after a new host LAN = %v", err)
+	}
+	if err := s.CheckEgress(ctx, ""); !errors.Is(err, ErrEgressNotConverged) {
+		t.Fatalf("a new host LAN was not drift: %v", err)
+	}
+	if err := s.ApplyEgress(ctx, ""); err != nil || startRefusal(s, h) != nil || !strings.Contains(egress.Script, "81.2.3.0/24") {
+		t.Fatalf("reapply did not deny the new host LAN: %v\n%s", err, egress.Script)
 	}
 }
 

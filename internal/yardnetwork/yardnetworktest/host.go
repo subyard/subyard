@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -181,7 +182,11 @@ type Egress struct {
 	Applied int
 	// Fail fails every apply.
 	Fail error
+	// Connected are the host's on-link prefixes outside the bridge.
+	Connected []netip.Prefix
 }
+
+func (e *Egress) ConnectedPrefixes(string) ([]netip.Prefix, error) { return e.Connected, nil }
 
 func (e *Egress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	if e.Record == nil {
@@ -212,6 +217,8 @@ func (e CurrentEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	}
 	return applied.ReadEgress()
 }
+
+func (CurrentEgress) ConnectedPrefixes(string) ([]netip.Prefix, error) { return nil, nil }
 
 func (CurrentEgress) ApplyEgress(context.Context, string, yardnetwork.EgressRecord) error { return nil }
 
