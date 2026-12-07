@@ -479,6 +479,73 @@ if yard_one keys sync @two --now --yes >"$TMP/cycle.out" 2>&1; then fail 'cyclic
 find "$SUBYARD_KEYS_ROOT/one/quarantine" -name "$cycle_rev_a.json" -print -quit | grep -a >/dev/null . \
   || fail 'cyclic revision graph was not quarantined'
 
+# Untrust is network-wide. Three hosts keep verifying history the retired actor signed, including
+# its revisions that only a third host had, and a host that still trusts it refuses to sync.
+port=3231
+for host in alpha beta gamma; do
+  printf 'SSH_PORT=%s\nSUBYARD_KEYS_ROOT=%s\nSUBYARD_KEYS_CONSUMER_ROOT=%s\n' \
+    "$port" "$SUBYARD_KEYS_ROOT/$host" "$TMP/consumer-$host" > "$SUBYARD_CONFIG_HOME/yards/$host.env"
+  port=$((port + 1))
+  bootstrap_keys "$host" >/dev/null
+done
+yard_host() { local host="$1"; shift; "$ROOT/bin/yard" -Y "$host" "$@"; }
+# A passive side verifies pushed history before its fast-forward: gamma refuses the commits of beta
+# until it trusts beta too. Enrollment is kept, so the mesh completes with the next trust.
+yard_host alpha keys trust @beta --yes >/dev/null
+if yard_host alpha keys trust @gamma --yes >"$TMP/three-trust.out" 2>&1; then
+  fail 'a passive peer accepted history signed by a host it does not trust'
+fi
+grep -Fq 'the local bare ledger has a commit without an allowed SSH signature; trust every host' "$TMP/three-trust.out" \
+  || fail 'passive verification refusal was unclear'
+yard_host gamma keys trust @beta --yes >/dev/null
+yard_host gamma keys trust @alpha --yes >/dev/null
+printf 'three-host-dummy' | yard_host alpha keys add three-host --zone canonical --consumer none --yes >/dev/null
+three_id="$(yard_host alpha keys list | awk -F '\t' '$8=="three-host" {print $1}')"
+[ -n "$three_id" ] || fail 'three-host credential id missing'
+yard_host alpha keys sync @beta --now --yes >/dev/null
+yard_host alpha keys sync @gamma --now --yes >/dev/null
+printf 'beta-rotation-dummy' | yard_host beta keys rotate "$three_id" --yes >/dev/null
+yard_host gamma keys sync @beta --now --yes >/dev/null
+actor_alpha="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/alpha/identity.json")"
+actor_beta="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/beta/identity.json")"
+mv "$SUBYARD_KEYS_ROOT/gamma/shared.git" "$SUBYARD_KEYS_ROOT/gamma/shared.git.offline"
+yard_host alpha keys untrust @beta --yes >"$TMP/three-untrust.out" 2>&1 || fail 'untrust failed while a peer was unreachable'
+mv "$SUBYARD_KEYS_ROOT/gamma/shared.git.offline" "$SUBYARD_KEYS_ROOT/gamma/shared.git"
+grep -Fq "peer \"gamma\" did not untrust actor $actor_beta" "$TMP/three-untrust.out" \
+  || fail 'untrust did not report the unreachable peer'
+[ ! -e "$SUBYARD_KEYS_ROOT/beta/peers/alpha.json" ] || fail 'the untrusted host kept trusting the initiator'
+jq -e '.revisions | length > 0' "$SUBYARD_KEYS_ROOT/beta/retired/$actor_alpha.json" >/dev/null \
+  || fail 'the untrusted host did not keep the initiator history'
+if yard_host gamma keys sync @beta --now --yes >"$TMP/three-retired-here.out" 2>&1; then
+  fail 'a host synchronized with a peer that retired one of its trusted peers'
+fi
+grep -Fq "actor $actor_alpha is retired on peer \"beta\" but trusted here as \"alpha\"; untrust @alpha here" \
+  "$TMP/three-retired-here.out" || fail 'retired-but-trusted refusal was unclear on the pulling side'
+if yard_host alpha keys sync @gamma --now --yes >"$TMP/three-trusted-there.out" 2>&1; then
+  fail 'a peer that still trusts the retired actor accepted it as retired'
+fi
+grep -Fq "actor $actor_beta is retired on peer \"alpha\" but trusted here as \"beta\"; untrust @beta here" \
+  "$TMP/three-trusted-there.out" || fail 'retired-but-trusted refusal was unclear on the receiving side'
+yard_host gamma keys untrust @beta --yes >"$TMP/three-untrust-gamma.out" 2>&1 \
+  || fail 'untrust on the third host failed'
+grep -Fq 'credential ledger synchronized with "alpha"' "$TMP/three-untrust-gamma.out" \
+  || fail 'untrust did not synchronize the reachable peer'
+yard_host alpha keys sync @gamma --now --yes >/dev/null || fail 'history of the retired actor broke sync'
+while IFS= read -r revision; do
+  revision="$(basename "$revision" .json)"
+  [ -e "$SUBYARD_KEYS_ROOT/alpha/shared/records/$three_id/$revision.json" ] || fail "retired revision $revision did not reach alpha"
+  jq -e --arg revision "$revision" '.revisions[$revision]' "$SUBYARD_KEYS_ROOT/alpha/retired/$actor_beta.json" >/dev/null \
+    || fail "retired revision $revision is not listed on alpha"
+done < <(find "$SUBYARD_KEYS_ROOT/gamma/shared/records/$three_id" -name "$actor_beta-*.json")
+for host in alpha gamma; do
+  heads="$(jq -s '[.[] as $r | select((([.[].parents] | flatten | index($r.revisionId)) == null)) | $r]' \
+    "$SUBYARD_KEYS_ROOT/$host/shared/records/$three_id"/*.json)"
+  printf '%s' "$heads" | jq -e --arg actor "$actor_beta" 'all(.[]; (.recipientActors | index($actor)) == null)' >/dev/null \
+    || fail "a $host head still authorizes the retired actor"
+  listed="$(yard_host "$host" keys list)" || fail "$host cannot read the ledger after untrust"
+  grep -Fq three-host <<<"$listed" || fail "$host lost the credential after untrust"
+done
+
 # No failed/interrupted operation may leave plaintext in command output or the private temp root.
 assert_credential_outputs_private "$secret" "$blocked_prod" remote-wire-dummy
 

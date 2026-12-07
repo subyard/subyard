@@ -206,6 +206,9 @@ func (runtime *Runtime) publish(ctx context.Context, scope ledgerScope, spec rev
 	if err != nil {
 		return domain.CredentialMetadata{}, err
 	}
+	if spec.RecipientActors, err = runtime.withoutRetired(spec.RecipientActors); err != nil {
+		return domain.CredentialMetadata{}, err
+	}
 	if spec.CredentialID == "" {
 		random, err := randomHex(16)
 		if err != nil {
@@ -360,6 +363,13 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 	if err != nil || relative != filepath.Join("records", metadata.CredentialID, metadata.RevisionID+".json") {
 		return nil, errors.New("credential record path is invalid")
 	}
+	for _, actor := range metadata.RecipientActors {
+		if _, found, err := runtime.resolveActor(actor, true); err != nil {
+			return nil, err
+		} else if !found {
+			return nil, unknownActorError("age recipient", actor)
+		}
+	}
 	classic, pq, pqComplete, err := runtime.recipientSets(metadata.RecipientActors, true)
 	if err != nil {
 		return nil, err
@@ -380,7 +390,7 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 		return nil, err
 	}
 	if !found {
-		return nil, fmt.Errorf("no signing key enrolled for actor %q", metadata.ActorID)
+		return nil, unknownActorError("signing key", metadata.ActorID)
 	}
 	if !signer.live && !retiredHistory(signer, metadata, path) {
 		return nil, fmt.Errorf("retired actor %q cannot sign a new revision", metadata.ActorID)
@@ -391,6 +401,12 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 	}
 	defer file.Close()
 	return actual, runtime.verifySignature(ctx, metadata.ActorID, signer, "subyard-keys", signature, file)
+}
+
+// unknownActorError names the repair for an actor untrusted before retired
+// actors were kept.
+func unknownActorError(what, actor string) error {
+	return fmt.Errorf("no %s enrolled for actor %q; if it was untrusted, run: yard keys repair-retired %s", what, actor, actor)
 }
 
 // retiredHistory reports whether a retired actor listed this exact record

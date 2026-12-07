@@ -367,7 +367,7 @@ func TestCoreActionRegistryClassifiesEveryCredentialAction(t *testing.T) {
 	readActions := []domain.ActionID{
 		"keys.help", "keys.list", "keys.status", "keys.history", "keys.check-exclusive",
 		"keys.import-dry-run", "keys.auto-sync-status", "keys.exchange.identity",
-		"keys.exchange.bare-path", "keys.exchange.yard-id", "keys.exchange.pq-statements",
+		"keys.exchange.bare-path", "keys.exchange.yard-id", "keys.exchange.pq-statements", "keys.exchange.retired",
 	}
 	for _, action := range readActions {
 		assessment, err := registry.Assess(action, domain.ActionDelta{})
@@ -410,6 +410,8 @@ func TestCoreActionRegistryClassifiesEveryCredentialAction(t *testing.T) {
 		{action: "keys.exchange.trust-import-pq", effect: domain.ActionMutation, impacts: credentialPeerImpacts(), recovery: domain.RecoveryReversible, policy: domain.ActionConfirmationPromptDefaultYes, def: domain.ConfirmationDefaultYes},
 		{action: "keys.exchange.untrust-import", effect: domain.ActionMutation, impacts: credentialPeerImpacts(), recovery: domain.RecoveryReversible, policy: domain.ActionConfirmationPromptDefaultYes, def: domain.ConfirmationDefaultYes},
 		{action: "keys.exchange.pq-statements-import", effect: domain.ActionMutation, impacts: []domain.ActionImpact{domain.ImpactLocalMetadata, domain.ImpactSecurity, domain.ImpactTrust}, recovery: domain.RecoveryReversible, policy: domain.ActionConfirmationPromptDefaultYes, def: domain.ConfirmationDefaultYes},
+		{action: "keys.exchange.retired-import", effect: domain.ActionMutation, impacts: []domain.ActionImpact{domain.ImpactLocalMetadata, domain.ImpactSecurity, domain.ImpactTrust}, recovery: domain.RecoveryReversible, policy: domain.ActionConfirmationPromptDefaultYes, def: domain.ConfirmationDefaultYes},
+		{action: "keys.repair-retired", effect: domain.ActionMutation, impacts: []domain.ActionImpact{domain.ImpactLocalMetadata, domain.ImpactSecurity, domain.ImpactTrust}, recovery: domain.RecoveryReversible, policy: domain.ActionConfirmationPromptDefaultYes, def: domain.ConfirmationDefaultYes},
 		{action: "keys.exchange.stop-consumer", effect: domain.ActionMutation, impacts: []domain.ActionImpact{domain.ImpactSecurity, domain.ImpactYardRuntime}, recovery: domain.RecoveryReversible, policy: domain.ActionConfirmationPromptDefaultYes, def: domain.ConfirmationDefaultYes},
 		{action: "keys.exchange.refresh", effect: domain.ActionMutation, impacts: []domain.ActionImpact{domain.ImpactExternalSystem, domain.ImpactLocalMetadata, domain.ImpactPersistentData, domain.ImpactSecurity, domain.ImpactYardRuntime}, recovery: domain.RecoveryReversible, policy: domain.ActionConfirmationPromptDefaultYes, def: domain.ConfirmationDefaultYes},
 		{action: "keys.auto-worker", effect: domain.ActionMutation, impacts: []domain.ActionImpact{domain.ImpactExternalSystem, domain.ImpactLocalMetadata, domain.ImpactPersistentData, domain.ImpactSecurity, domain.ImpactTrust}, recovery: domain.RecoveryReversible, policy: domain.ActionConfirmationPromptDefaultYes, def: domain.ConfirmationDefaultYes},

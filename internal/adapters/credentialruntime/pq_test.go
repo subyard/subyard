@@ -322,13 +322,24 @@ func TestUntrustPreservesSharedHistory(t *testing.T) {
 			if err := runtime.validateFetched(ctx, peer, ref); err != nil {
 				t.Fatalf("verify shared history after untrust: %v", err)
 			}
+			// Only the initiator re-encrypts; a later successor drops the retired recipient.
 			_, successor, err := runtime.singleHead(ctx, root.CredentialID)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if action == "untrust-import" {
+				if successor.RevisionID != old.RevisionID {
+					t.Fatalf("untrust-import re-encrypted the head: %v", successor.RecipientActors)
+				}
+				spec := specFromMetadata(successor)
+				spec.Parents, spec.State = []string{successor.RevisionID}, "revoked"
+				if successor, err = runtime.publish(ctx, sharedLedger, spec, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if !slices.Equal(successor.Parents, []string{old.RevisionID}) ||
 				!slices.Equal(successor.RecipientActors, compactSorted([]string{self.identity.ActorID, remaining.identity.ActorID})) {
-				t.Fatalf("rekeyed head has parents %v and recipients %v", successor.Parents, successor.RecipientActors)
+				t.Fatalf("successor has parents %v and recipients %v", successor.Parents, successor.RecipientActors)
 			}
 			if _, _, _, err := runtime.recipientSets(actors, false); err == nil {
 				t.Fatal("retired actor accepted as a new recipient")
@@ -489,8 +500,9 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 		t.Fatalf("fetched copy of listed retired history rejected: %v", err)
 	}
 
-	// A peer that still trusts the retired actor pushes its new revision; the
-	// fast-forward lands it in the local ledger, where it is still refused.
+	// A peer that still trusts the retired actor pushes its new revision. The
+	// retired key may sign the commit, but the refresh refuses the unlisted
+	// revision before it reaches the checkout.
 	pushed := pqRevision(retired.identity.ActorID, 2, []string{self.identity.ActorID, retired.identity.ActorID}, old.RevisionID)
 	pushed.CredentialID = old.CredentialID
 	clone := filepath.Join(testkit.TempDir(t), "clone")
@@ -506,14 +518,13 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	relative := filepath.Join("records", pushed.CredentialID, pushed.RevisionID+".json")
 	writePQRecordAt(t, filepath.Join(clone, relative), pushed, compactSorted([]string{self.identity.AgeRecipient, retired.identity.AgeRecipient}), retired.key)
 	git("-C", clone, "add", "--", relative, relative+".sig")
-	git("-C", clone, "commit", "-q", "-m", "pushed by a peer")
+	git("-C", clone, "-c", "gpg.format=ssh", "-c", "user.signingkey="+retired.key, "commit", "-q", "-S", "-m", "pushed by a peer")
 	git("-C", clone, "push", "-q", "origin", "main")
-	if err := runtime.refreshShared(ctx); err != nil {
-		t.Fatal(err)
-	}
-	pushedPath := runtime.recordPath(sharedLedger, pushed.CredentialID, pushed.RevisionID)
-	if err := runtime.verifyRecord(ctx, runtime.shared, pushedPath); err == nil || !strings.Contains(err.Error(), "retired actor") {
+	if err := runtime.refreshShared(ctx); err == nil || !strings.Contains(err.Error(), "retired actor") {
 		t.Fatalf("pushed revision of a retired actor = %v", err)
+	}
+	if _, err := os.Lstat(runtime.recordPath(sharedLedger, pushed.CredentialID, pushed.RevisionID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused revision reached the checkout: %v", err)
 	}
 	writeCredentialFile(t, oldPath, strings.Replace(string(mustRead(t, oldPath)), "fixture", "fixturf", 1), 0o600)
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err == nil {

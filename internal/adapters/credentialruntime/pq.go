@@ -66,7 +66,8 @@ type pqBundle struct {
 type pqImportSummary struct{ Imported, Unchanged, Skipped, Unknown, Conflicts int }
 
 // preserveRetiredActor snapshots the peer's public keys and existing signed
-// record bodies before its live trust is removed.
+// record bodies before its live trust is removed, keeping revisions listed
+// earlier for the same keys.
 func (runtime *Runtime) preserveRetiredActor(ctx context.Context, peer domain.CredentialPeer) error {
 	revisions, err := runtime.records(ctx, sharedLedger)
 	if err != nil {
@@ -84,14 +85,7 @@ func (runtime *Runtime) preserveRetiredActor(ctx context.Context, peer domain.Cr
 		}
 		retired.Revisions[revision.RevisionID] = digest
 	}
-	payload, err := json.Marshal(retired)
-	if err != nil {
-		return err
-	}
-	if len(payload) > retiredFileLimit {
-		return fmt.Errorf("retired actor %q history exceeds %d bytes", peer.ActorID, retiredFileLimit)
-	}
-	return atomicWrite(runtime.retiredPath(peer.ActorID), payload, 0o600)
+	return runtime.mergeRetired(retired)
 }
 
 func (runtime *Runtime) retiredPath(actor string) string {
@@ -139,15 +133,8 @@ func (runtime *Runtime) retiredKeys(actor string) (actorKeys, bool, error) {
 	if err := readProtectedJSONLimit(path, &retired, retiredFileLimit); err != nil {
 		return actorKeys{}, false, fmt.Errorf("read retired actor %q: %w", actor, err)
 	}
-	if retired.SchemaVersion != 1 || retired.ActorID != actor ||
-		validateIdentity(Identity{SchemaVersion: credentialSchema, ActorID: actor, IdentityScope: "host",
-			AgeRecipient: retired.AgeRecipient, SigningPublic: retired.SigningPublic}) != nil {
-		return actorKeys{}, false, fmt.Errorf("retired actor %q is invalid", actor)
-	}
-	for revision, digest := range retired.Revisions {
-		if !domain.SafeID(revision) || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
-			return actorKeys{}, false, fmt.Errorf("retired actor %q lists an invalid revision", actor)
-		}
+	if err := validateRetiredActor(actor, retired); err != nil {
+		return actorKeys{}, false, err
 	}
 	keys := actorKeys{retired.AgeRecipient, retired.SigningPublic, false, retired.Revisions}
 	if runtime.retiredCache == nil {

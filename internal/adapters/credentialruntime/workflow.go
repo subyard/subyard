@@ -143,6 +143,8 @@ func (runtime *Runtime) preparePublic(ctx context.Context, arguments []string) (
 		return runtime.prepareTrust(ctx, arguments)
 	case "untrust":
 		return runtime.prepareUntrust(ctx, arguments)
+	case "repair-retired":
+		return runtime.prepareRepairRetired(ctx, arguments)
 	case "move":
 		return runtime.prepareMove(ctx, arguments)
 	default:
@@ -172,6 +174,7 @@ func (runtime *Runtime) help(context.Context) error {
 Host-side encrypted credential ledger:
   trust @peer [--manual-only]
   untrust @peer
+  repair-retired <actor-id>
   add <label> [--kind K] [--zone Z] [--consumer C] [--file PATH] [--local-only] [--exclusive]
   import <file> [--label L] [--kind K] [--zone Z] [--consumer C] [--dry-run]
   list | status | history [credential-id]
@@ -1232,7 +1235,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			if err := runtime.sendReciprocalTrust(ctx, target, local); err != nil {
 				return fmt.Errorf("peer %q did not accept reciprocal trust; local enrollment is kept", name)
 			}
-			if err := runtime.rekeyShared(ctx, identity.ActorID, true); err != nil {
+			if _, err := runtime.rekeyShared(ctx, identity.ActorID, true); err != nil {
 				return err
 			}
 			if err := runtime.syncPreparedPeer(ctx, peer); err != nil {
@@ -1261,9 +1264,15 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 	if err != nil {
 		return Prepared{}, err
 	}
+	expectedPeers, err := runtime.peers()
+	if err != nil {
+		return Prepared{}, err
+	}
 	return runtime.mutation("keys.untrust", true, []string{
 		fmt.Sprintf("remove credential peer %q", name),
 		"publish successor revisions without that recipient and remove signing trust",
+		"keep its public keys and signed revisions to verify history",
+		"untrust it on the other reachable active peers and synchronize with them",
 		"plaintext or ciphertext already received cannot be erased; rotate upstream values separately",
 	}, func(ctx context.Context) error {
 		return runtime.withLock(ctx, func() error {
@@ -1278,7 +1287,10 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 			if err != nil || !slices.Equal(currentHeads, expectedHeads) {
 				return fmt.Errorf("%w: credential heads changed while awaiting confirmation", domain.ErrPlanStale)
 			}
-			if err := runtime.rekeyShared(ctx, peer.ActorID, false); err != nil {
+			if currentPeers, err := runtime.peers(); err != nil || !slices.Equal(currentPeers, expectedPeers) {
+				return fmt.Errorf("%w: credential peer policy changed while awaiting confirmation", domain.ErrPlanStale)
+			}
+			if _, err := runtime.rekeyShared(ctx, peer.ActorID, false); err != nil {
 				return err
 			}
 			if err := runtime.preserveRetiredActor(ctx, peer); err != nil {
@@ -1295,9 +1307,99 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 				return err
 			}
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] removed credential peer %q\n", name)
+			return runtime.propagateUntrust(ctx, peer)
+		})
+	}).withPlan("credential-peer/"+name, "actor "+peer.ActorID, "remove recipient from shared successors and local signing trust on every reachable peer", "peer metadata and signing trust absent; shared successors exclude recipient", []any{peer, expectedHeads, expectedPeers}), nil
+}
+
+// propagateUntrust retires the actor on the other active peers, which keep
+// their own copy of its history, and synchronizes with them; only this host
+// re-encrypts. A peer that cannot be reached refuses the next sync until the
+// actor is untrusted there too.
+func (runtime *Runtime) propagateUntrust(ctx context.Context, retired domain.CredentialPeer) error {
+	peers, err := runtime.peers()
+	if err != nil {
+		return err
+	}
+	var synced []domain.CredentialPeer
+	for _, peer := range peers {
+		if role, err := peerRole(peer); err != nil || role != "active" {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q has no route from this host; untrust @%s there\n", peer.Name, retired.Name)
+			continue
+		}
+		if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "untrust-import", retired.ActorID}, nil); err != nil {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q did not untrust actor %s: %s\n", peer.Name, retired.ActorID, oneLine(err))
+			continue
+		}
+		if err := runtime.syncPreparedPeer(ctx, peer); err != nil {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] %s\n", oneLine(err))
+			continue
+		}
+		synced = append(synced, peer)
+	}
+	published, err := runtime.rekeyShared(ctx, retired.ActorID, false)
+	if err != nil || published == 0 {
+		return err
+	}
+	for _, peer := range synced {
+		if err := runtime.syncPreparedPeer(ctx, peer); err != nil {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] %s\n", oneLine(err))
+		}
+	}
+	return nil
+}
+
+func oneLine(err error) string {
+	return strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " ")
+}
+
+// prepareRepairRetired rebuilds the retired file of an actor untrusted
+// before retired actors were kept, from the local shared ledger.
+func (runtime *Runtime) prepareRepairRetired(ctx context.Context, arguments []string) (Prepared, error) {
+	values := withoutYes(arguments)
+	if len(values) != 1 || !domain.SafeID(values[0]) {
+		return Prepared{}, errors.New("keys repair-retired needs an actor ID")
+	}
+	actor := values[0]
+	if err := runtime.requireInitialized(); err != nil {
+		return Prepared{}, err
+	}
+	repair, err := runtime.planRetiredRepair(ctx, actor)
+	if err != nil {
+		return Prepared{}, err
+	}
+	stored, found, err := runtime.storedRetired(actor)
+	if err != nil {
+		return Prepared{}, err
+	}
+	changed := !found || metadataDigest(stored) != metadataDigest(repair.Retired)
+	fingerprint, err := signingFingerprint(repair.Retired.SigningPublic)
+	if err != nil {
+		return Prepared{}, err
+	}
+	return runtime.mutation("keys.repair-retired", changed, []string{
+		fmt.Sprintf("keep retired actor %s to verify history only", actor),
+		fmt.Sprintf("signing=%s from %d signed revisions; age=%s from %s", fingerprint, repair.Signed, repair.Retired.AgeRecipient, repair.RecipientSource),
+		fmt.Sprintf("list %d revisions it signed; it never becomes a recipient of new revisions", len(repair.Retired.Revisions)),
+	}, func(ctx context.Context) error {
+		if !changed {
+			return nil
+		}
+		return runtime.withLock(ctx, func() error {
+			current, err := runtime.planRetiredRepair(ctx, actor)
+			if err != nil {
+				return err
+			}
+			if metadataDigest(current) != metadataDigest(repair) {
+				return fmt.Errorf("%w: credential ledger changed while awaiting confirmation", domain.ErrPlanStale)
+			}
+			if err := runtime.writeRetired(repair.Retired); err != nil {
+				return err
+			}
+			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] repaired retired actor %s\n", actor)
 			return nil
 		})
-	}).withPlan("credential-peer/"+name, "actor "+peer.ActorID, "remove recipient from shared successors and local signing trust", "peer metadata and signing trust absent; shared successors exclude recipient", []any{peer, expectedHeads}), nil
+	}).withPlan("credential-actor/"+actor, "retired file present="+strconv.FormatBool(found), "retired actor rebuilt from the local ledger", "history signed by the actor verifies", repair), nil
 }
 
 type movePlan struct {
@@ -1600,6 +1702,35 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				return nil
 			})
 		}), nil
+	case "retired":
+		if len(arguments) != 0 {
+			return Prepared{}, errors.New("retired takes no arguments")
+		}
+		if err := runtime.requireInitialized(); err != nil {
+			return Prepared{}, err
+		}
+		return runtime.readOperation("keys.exchange.retired", func(ctx context.Context) error {
+			payload, err := runtime.retiredBundlePayload(ctx)
+			if err != nil {
+				return err
+			}
+			_, err = runtime.config.Stdout.Write(append(payload, '\n'))
+			return err
+		}), nil
+	case "retired-import":
+		if len(arguments) != 0 {
+			return Prepared{}, errors.New("retired-import takes no arguments")
+		}
+		if err := runtime.requireInitialized(); err != nil {
+			return Prepared{}, err
+		}
+		return runtime.mutation("keys.exchange.retired-import", true, []string{"store retired actors of a trusted peer"}, func(ctx context.Context) error {
+			payload, err := io.ReadAll(io.LimitReader(runtime.config.Stdin, retiredBundleLimit+1))
+			if err != nil {
+				return err
+			}
+			return runtime.withLock(ctx, func() error { return runtime.importRetiredBundle(ctx, payload, "") })
+		}), nil
 	case "trust-import", "trust-import-pq":
 		if len(arguments) != 1 || !domain.SafeName(arguments[0]) {
 			return Prepared{}, fmt.Errorf("%s needs a peer name", action)
@@ -1627,7 +1758,7 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				if _, err := runtime.importPQBundle(ctx, bundle); err != nil {
 					return err
 				}
-				if err := runtime.rekeyShared(ctx, identity.ActorID, true); err != nil {
+				if _, err := runtime.rekeyShared(ctx, identity.ActorID, true); err != nil {
 					return err
 				}
 				fmt.Fprintf(runtime.config.Stderr, "  [ ok ] accepted reciprocal key trust for %q\n", name)
@@ -1658,7 +1789,7 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				if !found || peer != expectedPeer {
 					return fmt.Errorf("%w: credential peer changed while awaiting confirmation", domain.ErrPlanStale)
 				}
-				if err := runtime.rekeyShared(ctx, actor, false); err != nil {
+				if err := runtime.refreshShared(ctx); err != nil {
 					return err
 				}
 				if err := runtime.preserveRetiredActor(ctx, peer); err != nil {
@@ -1770,45 +1901,41 @@ func (runtime *Runtime) automaticSyncChanged() (bool, error) {
 	return false, nil
 }
 
-func (runtime *Runtime) rekeyShared(ctx context.Context, actor string, trust bool) error {
+// rekeyShared publishes a successor of every shared head this host can
+// decrypt whose recipients gain or lose actor; it returns their number.
+func (runtime *Runtime) rekeyShared(ctx context.Context, actor string, trust bool) (int, error) {
 	if err := runtime.refreshShared(ctx); err != nil {
-		return err
+		return 0, err
 	}
 	revisions, err := runtime.records(ctx, sharedLedger)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	credentials := credentialIDs(revisions)
-	for _, credentialID := range credentials {
-		heads := credential.Heads(revisions, credentialID)
-		if len(heads) != 1 {
-			continue
-		}
-		head := heads[0]
-		recipients, err := credential.RekeyRecipients(head.RecipientActors, actor, trust)
-		if err != nil || slices.Equal(recipients, compactSorted(append([]string(nil), head.RecipientActors...))) {
-			continue
-		}
-		var payload []byte
-		if head.State == "active" {
-			payload, err = runtime.decrypt(ctx, sharedLedger, head)
-			if err != nil {
+	published := 0
+	for _, credentialID := range credentialIDs(revisions) {
+		for _, head := range credential.Heads(revisions, credentialID) {
+			recipients, err := credential.RekeyRecipients(head.RecipientActors, actor, trust)
+			if err != nil || slices.Equal(recipients, compactSorted(append([]string(nil), head.RecipientActors...))) {
 				continue
 			}
-		}
-		spec := specFromMetadata(head)
-		spec.Parents, spec.RecipientActors = []string{head.RevisionID}, recipients
-		_, publishErr := runtime.publish(ctx, sharedLedger, spec, payload)
-		clear(payload)
-		if publishErr != nil {
-			return publishErr
-		}
-		revisions, err = runtime.records(ctx, sharedLedger)
-		if err != nil {
-			return err
+			var payload []byte
+			if head.State == "active" {
+				payload, err = runtime.decrypt(ctx, sharedLedger, head)
+				if err != nil {
+					continue
+				}
+			}
+			spec := specFromMetadata(head)
+			spec.Parents, spec.RecipientActors = []string{head.RevisionID}, recipients
+			_, publishErr := runtime.publish(ctx, sharedLedger, spec, payload)
+			clear(payload)
+			if publishErr != nil {
+				return published, publishErr
+			}
+			published++
 		}
 	}
-	return nil
+	return published, nil
 }
 
 func (runtime *Runtime) list(ctx context.Context) error {

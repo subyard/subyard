@@ -79,6 +79,18 @@ remove its current consumer copy. History remains encrypted and append-only. Rem
 new heads without that recipient, but cannot erase data already received; stop consumers and rotate or
 revoke the real upstream credential.
 
+`untrust @peer` removes the actor from the whole network: this host re-encrypts the shared heads it can
+decrypt, keeps the actor's public keys and signed revisions as a [retired actor](#post-quantum-recipient-contract),
+asks the removed host and every other reachable active peer to retire it too, and synchronizes with
+those peers. A later successor on any host drops a retired recipient. A peer that was unreachable, or
+that has no route from this host, keeps trusting the actor; a sync between it and a host that retired
+the actor is refused with a hint until it is untrusted there or trusted again on the other side. A
+passive side verifies history pushed into it before it fast-forwards, so it must trust every host
+whose commits that history carries. For an actor untrusted by an older release, which kept no record
+of it, `yard keys repair-retired <actor-id>` rebuilds it from the local ledger after confirmation: the
+signing key from its record signatures, checked against the actor ID, and the age recipient from its
+post-quantum statement or from ciphertexts where it is the only unknown recipient.
+
 ## Automatic synchronization
 
 The user timer runs at least every six hours with boot catch-up and jitter. `yard keys status` is
@@ -153,5 +165,17 @@ a later release may add new names, but does not change these.
   bytes (without `.sig`). The file is at most 16 MiB (about 130,000 revisions).
   It is consulted after this host and enrolled peers, only to verify history: a retired actor's
   signature is accepted only for a listed revision whose record bytes match the listed digest, and
-  it is never a recipient of new revisions. Both sides of an untrust exchange save the retired
-  actor's public keys and the digests of its existing shared revisions before removing live trust.
+  it is never a recipient of new revisions. Every host that untrusts an actor saves its public keys
+  and the digests of its existing shared revisions before removing live trust. A host's commits keep
+  verifying with its retired signing key; its records verify only when listed.
+- **Retired exchange.** `_keys-exchange retired` prints
+  `{"schemaVersion":1,"statement":"<base64>","signature":"<base64>"}`, at most 4 MiB, where the statement is
+  `{"schemaVersion":1,"kind":"retired-actors","signerActorId":"…","actors":[<retired actor>…]}` with the
+  retired actors of the serving host that are neither that host nor a peer, sorted by unique actor, and
+  the signature is `ssh-keygen -Y sign -n subyard-keys-retired-v1` by the serving host. `_keys-exchange
+  retired-import` takes such a bundle on stdin. A sync pulls the peer's bundle and sends its own before
+  it fetches history; a peer that answers `unknown keys exchange action "retired"` (or
+  `"retired-import"`) has none. A bundle is accepted only from a trusted peer whose signature verifies.
+  For each actor, one already retired here gains the listed revisions and an unknown one is stored; one
+  that is this host or a trusted peer, other keys, or another digest for a listed revision is refused.
+  Every refusal is reported, and nothing is stored while any remains.
