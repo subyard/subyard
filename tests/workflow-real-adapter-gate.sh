@@ -1023,7 +1023,11 @@ manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "peri
                   "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
                   "periodic:operator-extras-upgrade", "profile:github/installed-worker", "profile:github/release-activation"}
 manual_lanes = manual_regular | manual_nested
+profile_inventory = a.profile_inventory(root)
+profile_dispatch = {f"profile:{name}/{lane['id']}" for name, profile in profile_inventory.items()
+                    for lane in profile.get("dispatch_lanes", [])}
 assert not manual_lanes & set(commands)
+assert profile_dispatch == {name for name in manual_lanes if name.startswith("profile:")}
 for kind, expected in (("checks", manual_regular), ("nested", manual_nested)):
     assert {entry["id"] for entry in plan[kind]["include"] if entry["id"] in manual_lanes
             and entry.get("manual") and entry["tier"] == "vm"} == expected
@@ -1044,7 +1048,7 @@ assert entries["periodic:integration-remote"] == [
 # Adding periodic-only checks must preserve every existing matrix entry.
 periodic_only_checks, p.PERIODIC_ONLY = p.PERIODIC_ONLY, []
 added_ids = {config_sync["id"], apparmor_id, container_pool["id"], incus_group["id"], *guest_vms, *controllers,
-             *(entry["id"] for entry in nm_checks)} | manual_lanes
+             *(entry["id"] for entry in nm_checks)} | (manual_lanes - profile_dispatch)
 nested_ids = p.NESTED
 p.NESTED = nested_ids - added_ids
 assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in added_ids]}
@@ -1164,6 +1168,18 @@ for lane in ("power-systemd", "legacy-continuation"):
     assert entries["p0:" + lane] == ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, "--slot", "1"]
 import subprocess
 from unittest.mock import patch
+# An inventory without the owning profiles can still be planned and refuses their explicit IDs.
+owners = {name.split(":", 1)[1].split("/", 1)[0] for name in profile_dispatch}
+without_owners = {name: profile for name, profile in profile_inventory.items() if name not in owners}
+with patch.object(p, "collector", return_value=a), patch.object(a, "profile_inventory", return_value=without_owners):
+    remaining = p.plan(root, debian)
+    assert not profile_dispatch.intersection(item["id"] for matrix in remaining.values() for item in matrix["include"])
+    try:
+        p.plan(root, debian, " ".join(profile_dispatch))
+    except SystemExit as error:
+        assert all(f"unknown check {name}" in str(error) for name in profile_dispatch)
+    else:
+        raise AssertionError("planner accepted dispatch checks without owning profiles")
 # Moving a dispatch-only P0 lane into the full inventory must expose the collision
 # even when the dispatch selects unrelated checks.
 p0_lanes = subprocess.check_output(["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"], cwd=root, text=True)
@@ -1210,7 +1226,7 @@ assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
 } | {container_pool["id"], incus_group["id"], config_sync["id"],
      "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
-    name for name in p.NESTED if actual_tiers[name] == "vm"} | {maintenance}
+    name for name in p.NESTED if actual_tiers[name] == "vm"} | manual_nested | {maintenance}
 runner_checks = {
     "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
     "profile:android/full", "profile:android/memory-lease", "profile:android/share",

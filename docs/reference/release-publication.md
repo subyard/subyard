@@ -629,9 +629,13 @@ Planning insufficiency is distinct from an actual typed broker refusal recorded 
 Profiles may declare independent checks in `tests/e2e/acceptance-lanes.json` with schema version 1
 and ordered `lanes` entries containing `id` and runner `arguments`. A lane marked
 `"periodic_only": true` runs only in Periodic E2E: it is not a release check, so release
-acceptance neither runs nor requires it. A schema-version-1
-`acceptance-lanes.json` may declare nonempty `lanes`, a host-free `preflight` command array, or both.
-The preflight array starts with an executable runner, run from the source root; an interpreter
+acceptance neither runs nor requires it.
+A profile may also declare `dispatch_lanes` for explicitly named Periodic E2E runs when the
+candidate ships that profile. Each entry uses the same `id`, `arguments`, and placement fields
+as a regular lane and requires a `timeout_minutes` controller budget. An optional `script`
+names a sibling Bash script in the profile's `tests/e2e/` directory. The default script is
+`acceptance.sh`.
+A host-free `preflight` array starts with an executable runner, run from the source root. An interpreter
 such as `bash` is followed by its script path.
 A profile can also declare `tier` and a list of physical `needs`, with individual lane overrides.
 A preflight-only declaration preserves the unsplit profile acceptance check. Full collector runs

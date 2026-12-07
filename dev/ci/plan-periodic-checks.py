@@ -41,7 +41,7 @@ NESTED = {"p0-release-smoke", "p0:release", "p0:nested-teardown", "p0:real-incus
           "profile:telemetry/local", "profile:telemetry/resources",
           "profile:android/gradle", "profile:android/memory-lease", "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
           "vm:staging-reliability", "periodic:disk-tmp-acceptance",
-          "periodic:yard-adoption", "periodic:broker-storage-contract", "profile:test-vms/service-container",
+          "periodic:yard-adoption", "periodic:broker-storage-contract",
           YARD_MAINTENANCE}
 # The release catalog runs the full P0 matrix as one check; here its lanes run on separate runners.
 SPLIT = {"vm:p0-full"}
@@ -135,12 +135,6 @@ PERIODIC_ONLY += [
     leased_guest("operator-extras-upgrade", "60m", manual=True, needs=["kvm"],
                  tier_reason="legacy-route-guard"),
     leased_guest("broker-storage-contract", "45m", manual=True, needs=["kvm"]),
-    controller("profile:github/installed-worker", "120m", "config/profiles/github/tests/e2e/acceptance.sh",
-               "--installed-worker", manual=True),
-    controller("profile:github/release-activation", "120m", "config/profiles/github/tests/e2e/release-activation.sh",
-               manual=True),
-    controller("profile:test-vms/service-container", "120m", "config/profiles/test-vms/tests/e2e/acceptance.sh",
-               "--lane", "service-container", manual=True, needs=["kvm"]),
 ]
 
 
@@ -213,6 +207,20 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
                  "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
                 for lane in ("init-settings", "dependencies")]
     include.extend(check.copy() for check in PERIODIC_ONLY)
+    nested_ids = {name for name in NESTED
+                  if not name.startswith("profile:") or name.removeprefix("profile:").split("/", 1)[0] in inventory}
+    for name, profile in inventory.items():
+        for lane in profile.get("dispatch_lanes", []):
+            check_id = f"profile:{name}/{lane['id']}"
+            declaration = profile | lane
+            declarations[check_id] = declaration
+            script = pathlib.Path(profile["path"]).with_name(lane.get("script", "acceptance.sh"))
+            needs = declaration.get("needs", [])
+            placement = {"needs": needs} if needs else {}
+            include.append(controller(check_id, f"{lane['timeout_minutes']}m", str(script),
+                                      *lane["arguments"], manual=True, **placement))
+            if "kvm" in needs:
+                nested_ids.add(check_id)
     check_ids = Counter(check["id"] for check in include)
     duplicates = sorted(name for name, count in check_ids.items() if count > 1)
     if duplicates:
@@ -220,7 +228,7 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
     missing = sorted(SPLIT - set(declared))
     if missing:
         raise SystemExit("plan-periodic-checks: split checks left the collector: " + " ".join(missing))
-    unknown = sorted(NESTED - check_ids.keys())
+    unknown = sorted(nested_ids - check_ids.keys())
     if unknown:
         raise SystemExit("plan-periodic-checks: unknown nested checks: " + " ".join(unknown))
     # Every planned command leases through the hosted controller. Its image flag
@@ -257,7 +265,7 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
     elif checks is not None:
         # A dispatch with no IDs uses the default matrix. Catalog listings include manual checks.
         include = [check for check in include if not check.get("manual")]
-    nested = [check for check in include if check["id"] in NESTED and check["tier"] == "vm"]
+    nested = [check for check in include if check["id"] in nested_ids and check["tier"] == "vm"]
     return {"checks": {"include": [c for c in include if c not in nested]},
             "nested": {"include": nested}}
 

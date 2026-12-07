@@ -375,6 +375,7 @@ def profile_inventory(root):
     rows = subprocess.check_output(["bash", "dev/test-profiles.sh", "--e2e", "--list"],
                                    cwd=root, text=True, stderr=subprocess.DEVNULL).splitlines()
     result = {}
+    lane_fields = {"lanes": {"periodic_only"}, "dispatch_lanes": {"script", "timeout_minutes"}}
     for row in rows:
         kind, name, path = row.split("\t")
         if kind not in ("runner", "not-applicable") or name in result:
@@ -385,9 +386,8 @@ def profile_inventory(root):
         manifest = (root / path).parent / "acceptance-lanes.json"
         if manifest.exists():
             document = json.loads(manifest.read_text())
-            lanes = document.get("lanes", [])
-            if (kind != "runner" or document.get("schema_version") != 1 or not isinstance(lanes, list)
-                or (not lanes and ("lanes" in document or not document.keys() & {"preflight", "tier", "needs"}))):
+            if (kind != "runner" or document.get("schema_version") != 1
+                or not document.keys() & (lane_fields.keys() | {"preflight", "tier", "needs"})):
                 raise ValueError("invalid profile acceptance lanes")
             resolve_tier(document)
             result[name].update({key: document[key] for key in ("tier", "needs", "tier_reason") if key in document})
@@ -401,19 +401,31 @@ def profile_inventory(root):
                     raise ValueError(f"invalid profile acceptance preflight command for {name}: {problem}")
                 result[name]["preflight"] = command
             ids = set()
-            for lane in lanes:
-                # An optional "periodic_only": true lane runs in Periodic E2E and never gates a release.
-                if (not isinstance(lane, dict) or set(lane) - {"periodic_only", "tier", "needs", "tier_reason"} != {"id", "arguments"}
-                    or lane.get("periodic_only", True) is not True
-                    or not isinstance(lane["id"], str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", lane["id"])
-                    or lane["id"] in ids or not isinstance(lane["arguments"], list)
-                    or any(not isinstance(arg, str) or len(arg) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in arg) for arg in lane["arguments"])
-                    or "--slot" in lane["arguments"]):
-                    raise ValueError("invalid or duplicate profile acceptance lane")
-                resolve_tier(result[name] | lane)
-                ids.add(lane["id"])
-            if lanes:
-                result[name]["lanes"] = lanes
+            for field, optional_keys in lane_fields.items():
+                if field not in document:
+                    continue
+                lanes = document[field]
+                if not isinstance(lanes, list) or not lanes:
+                    raise ValueError("invalid profile acceptance lanes")
+                for lane in lanes:
+                    if (not isinstance(lane, dict) or set(lane) - (optional_keys | {"tier", "needs", "tier_reason"}) != {"id", "arguments"}
+                        or lane.get("periodic_only", True) is not True
+                        or not isinstance(lane["id"], str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", lane["id"])
+                        or lane["id"] in ids or not isinstance(lane["arguments"], list)
+                        or any(not isinstance(arg, str) or len(arg) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in arg) for arg in lane["arguments"])
+                        or "--slot" in lane["arguments"]):
+                        raise ValueError("invalid or duplicate profile acceptance lane")
+                    if field == "dispatch_lanes":
+                        minutes = lane.get("timeout_minutes")
+                        script = lane.get("script", "acceptance.sh")
+                        if (type(minutes) is not int or minutes <= 0
+                            or not isinstance(script, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*\.sh", script)):
+                            raise ValueError(f"invalid dispatch lane controller for {name}/{lane['id']}")
+                        if (controller := manifest.with_name(script)).is_symlink() or not controller.is_file():
+                            raise ValueError(f"dispatch lane script missing or unsafe for {name}/{lane['id']}: {script}")
+                    resolve_tier(result[name] | lane)
+                    ids.add(lane["id"])
+                result[name][field] = lanes
     if not result:
         raise ValueError("empty profile acceptance inventory")
     return result

@@ -2,5 +2,9 @@
   "schema_version": 1,
   "tier": "vm",
   "needs": ["reboot"],
-  "preflight": ["bash", "config/profiles/github/tests/run.sh", "--preflight"]
+  "preflight": ["bash", "config/profiles/github/tests/run.sh", "--preflight"],
+  "dispatch_lanes": [
+    {"id": "installed-worker", "arguments": ["--installed-worker"], "timeout_minutes": 120, "needs": []},
+    {"id": "release-activation", "script": "release-activation.sh", "arguments": [], "timeout_minutes": 120, "needs": []}
+  ]
 }
