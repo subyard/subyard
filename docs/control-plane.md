@@ -2262,8 +2262,18 @@ Isolation is opt-in and is never enabled by installation or upgrade. Links remai
 when isolation is disabled. Each pair permits traffic in both directions; the graph
 does not add transitive permissions. While isolation is off, links do not restrict traffic.
 
+`link A B --port tcp/PORT` (or `udp/PORT`) saves a directed pair instead: A may open
+connections to that port of B, and B gets no access to A. `unlink A B --port tcp/PORT`
+removes it. An environment profile declares pairs from every yard that selects it in its
+`profile.conf`, for example `YARD_PEERS="tcp/22@service:test-vms"`: the yards that this
+owner registered for that infrastructure service are the targets. `test-vms-client` declares
+SSH to the test-VM broker this way. `yard network status` reports declared pairs that are
+not saved yet; `yard network reconcile` or another network command saves them. A yard start enforces only the saved pairs. Saving a pair changes the
+target's ACL, so the apply restarts the target, which may be the broker and its leases.
+
 ```sh
 yard network link alpha beta
+yard network link alpha gamma --port tcp/22
 yard network status --json
 yard network isolation on --yes
 yard network unlink alpha beta --yes
@@ -2273,7 +2283,10 @@ yard network isolation off --yes
 `internal/yardnetwork` owns the policy, read-only planning, stale-state rejection and
 recovery. The default Incus project's `user.subyard.network_policy` key stores versioned
 JSON with desired/applied revisions, links, original NIC settings, fixed identities and
-pending restarts/cleanup. `internal/adapters/incusclient/network.go` performs exact,
+pending restarts/cleanup. Pairs live in `user.subyard.network_pairs` of the same project and
+change in the same ETag-checked update, so a release before pairs still reads the policy.
+After a rollback under isolation, that release finds the pair rules in target ACLs not
+converged and refuses managed starts until `yard network reconcile` removes them. `internal/adapters/incusclient/network.go` performs exact,
 ETag-checked Incus operations. It preserves unrelated project and profile fields.
 
 The supported topology is a standalone Incus host using nftables, restricted per-yard
@@ -2285,7 +2298,8 @@ primary `eth0`; foreign ACLs, local NIC overrides and additional NICs fail prefl
 Each profile receives a separate ACL, pinned IPv4/MAC identity and spoofing filters.
 Address allocation includes DHCP and static reservations across every project sharing
 the bridge; a fixed address claimed by another network identity fails preflight.
-Ingress permits only explicit IPv4 peers and the bridge gateway's SSH relay; default
+Ingress permits only explicit IPv4 peers, the sources of pairs on their port and the
+bridge gateway's SSH relay; default
 ingress denies IPv6 as well. This controls new direct network flows, not
 application-level forwarding deliberately provided by a peer.
 

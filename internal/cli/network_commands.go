@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/configsync"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ownerservice"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
@@ -30,12 +32,14 @@ func networkArgumentError(message string) error {
 
 func (cli *CLI) networkUsage() {
 	fmt.Fprintf(cli.options.Stdout, `Usage: %s network status [--json]
-       %s network link <yard> <yard> [--yes]
-       %s network unlink <yard> <yard> [--yes]
+       %s network link <yard> <yard> [--port tcp/PORT|udp/PORT] [--yes]
+       %s network unlink <yard> <yard> [--port tcp/PORT|udp/PORT] [--yes]
        %s network isolation <on|off> [--yes]
        %s network reconcile [--yes]
 
 Links are bidirectional and apply only to yards on this host.
+With --port, the first yard may connect to that port of the second yard only;
+environment profiles may declare such pairs, which reconcile saves.
 Isolation requires all yards to share one managed Incus bridge.
 Isolation is disabled until explicitly enabled; saved links survive either mode.
 Applying isolation or links while isolation is enabled briefly restarts affected running yards
@@ -103,6 +107,20 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 	if !publicIngress {
 		return service
 	}
+	loadYard := cli.networkYardLoader(yards)
+	service.ContractSource = func(yard yardnetwork.Yard) ([]resource.ProxyContract, error) {
+		loaded, found, err := loadYard(yard)
+		if err != nil || !found {
+			return nil, err
+		}
+		return cli.resources.ProxyContracts(strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])), nil
+	}
+	return service
+}
+
+// networkYardLoader reads the settings of a network yard; false reports a
+// saved binding that outlived the yard's registration.
+func (cli *CLI) networkYardLoader(yards []domain.Context) func(yardnetwork.Yard) (config.Loaded, bool, error) {
 	contexts := make(map[string]domain.Context, len(yards))
 	for _, yard := range yards {
 		contexts[yard.YardName] = yard
@@ -111,39 +129,74 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 	if len(yards) != 0 {
 		inventoryRoot = yards[0]
 	}
-	service.ContractSource = func(yard yardnetwork.Yard) ([]resource.ProxyContract, error) {
+	return func(yard yardnetwork.Yard) (config.Loaded, bool, error) {
 		context, found := contexts[yard.Name]
 		if !found {
 			if inventoryRoot.Paths.ConfigDir == "" || inventoryRoot.Paths.ConfigHome == "" {
-				return nil, errors.New("resource ingress inventory root is unavailable")
+				return config.Loaded{}, false, errors.New("network yard inventory root is unavailable")
 			}
 			if yard.Name != "default" {
 				if _, err := config.FindYardRegistrationFile(inventoryRoot.Paths.ConfigHome, yard.Name); err != nil {
 					if errors.Is(err, config.ErrUnknownYard) {
-						// A saved binding can outlive a removed yard registration.
-						return nil, nil
+						return config.Loaded{}, false, nil
 					}
-					return nil, err
+					return config.Loaded{}, false, err
 				}
 			}
 			context = inventoryRoot
 		}
 		if found && networkYard(context) != yard {
-			return nil, fmt.Errorf("resource ingress yard %q is not registered", yard.Name)
+			return config.Loaded{}, false, fmt.Errorf("network yard %q is not registered", yard.Name)
 		}
 		loaded, err := cli.loadInventoryLoaded(yard.Name, config.Loaded{Context: context})
 		if err != nil {
-			return nil, err
+			return config.Loaded{}, false, err
 		}
 		if loaded.Context.AccessKind != domain.AccessLocal || networkYard(loaded.Context) != yard ||
 			loaded.Context.Paths.ConfigDir != context.Paths.ConfigDir ||
 			loaded.Context.Paths.ConfigHome != context.Paths.ConfigHome ||
 			loaded.Context.Paths.DataHome != context.Paths.DataHome {
-			return nil, fmt.Errorf("resource ingress yard %q configuration changed", yard.Name)
+			return config.Loaded{}, false, fmt.Errorf("network yard %q configuration changed", yard.Name)
 		}
-		return cli.resources.ProxyContracts(strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])), nil
+		return loaded, true, nil
 	}
-	return service
+}
+
+// declaredPairs resolves the pairs that the profiles selected in yard from
+// declare, to each local yard registered for the named service.
+func (cli *CLI) declaredPairs(from string, loaded config.Loaded) ([]yardnetwork.Pair, error) {
+	var pairs []yardnetwork.Pair
+	targets := map[string][]string{}
+	for _, name := range strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"]) {
+		peers, err := config.ProfilePeers(loaded.Context.Paths.ConfigDir, name)
+		if err != nil {
+			return nil, err
+		}
+		for _, peer := range peers {
+			if _, resolved := targets[peer.Service]; !resolved {
+				home, _, owner, err := cli.servicePaths()
+				if err != nil {
+					return nil, err
+				}
+				records, err := (ownerservice.Registry{Root: filepath.Join(home, "services")}).List(peer.Service)
+				if err != nil {
+					return nil, err
+				}
+				targets[peer.Service] = []string{}
+				for _, record := range records {
+					if record.Owner == owner {
+						targets[peer.Service] = append(targets[peer.Service], record.Yard)
+					}
+				}
+			}
+			for _, to := range targets[peer.Service] {
+				if to != from {
+					pairs = append(pairs, yardnetwork.Pair{From: from, To: to, Protocol: peer.Protocol, Port: peer.Port, Profile: name})
+				}
+			}
+		}
+	}
+	return pairs, nil
 }
 
 func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBootstrap) error {
@@ -152,14 +205,24 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	}
 	args := []string{}
 	jsonOutput := false
-	for _, arg := range prepared.Arguments {
-		switch arg {
+	port := ""
+	for index := 0; index < len(prepared.Arguments); index++ {
+		switch arg := prepared.Arguments[index]; arg {
 		case "--yes", "-y":
 		case "--json":
 			jsonOutput = true
+		case "--port":
+			if index+1 == len(prepared.Arguments) || port != "" {
+				return networkArgumentError("--port requires one tcp/PORT or udp/PORT value")
+			}
+			index++
+			port = prepared.Arguments[index]
 		default:
 			args = append(args, arg)
 		}
+	}
+	if port != "" && (len(args) == 0 || args[0] != "link" && args[0] != "unlink") {
+		return networkArgumentError("--port is supported only by network link and unlink")
 	}
 	if len(args) == 0 {
 		return networkArgumentError("network requires status, link, unlink, isolation, or reconcile")
@@ -201,7 +264,18 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			return networkArgumentError("a link needs two distinct local yards")
 		}
 		endpoints = names
-		if args[0] == "link" {
+		if port != "" {
+			protocol, number, err := yardnetwork.ParsePort(port)
+			if err != nil {
+				return networkArgumentError(err.Error())
+			}
+			pair := &yardnetwork.Pair{From: link.A, To: link.B, Protocol: protocol, Port: number}
+			if args[0] == "link" {
+				change.Pair = pair
+			} else {
+				change.Unpair = pair
+			}
+		} else if args[0] == "link" {
 			change.Link = link
 		} else {
 			change.Unlink = link
@@ -219,6 +293,18 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	service := prepared.CLI.networkService(contexts)
 	if service == nil {
 		return errors.New("Incus network policy adapter is unavailable")
+	}
+	// Network commands save the pairs that profiles declare; their plan
+	// names the targets whose ACL changes and restarts.
+	if service.PairSource == nil {
+		loadYard := prepared.CLI.networkYardLoader(contexts)
+		service.PairSource = func(yard yardnetwork.Yard) ([]yardnetwork.Pair, error) {
+			loaded, found, err := loadYard(yard)
+			if err != nil || !found {
+				return nil, err
+			}
+			return prepared.CLI.declaredPairs(yard.Name, loaded)
+		}
 	}
 	yards := []yardnetwork.Yard{}
 	for _, y := range contexts {
@@ -254,7 +340,14 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			for _, link := range p.Links {
 				fmt.Fprintf(prepared.CLI.options.Stdout, "  %s <-> %s\n", link.A, link.B)
 			}
-			if len(p.Links) == 0 {
+			for _, pair := range p.Pairs {
+				origin := ""
+				if pair.Profile != "" {
+					origin = " (profile " + pair.Profile + ")"
+				}
+				fmt.Fprintf(prepared.CLI.options.Stdout, "  %s%s\n", pair, origin)
+			}
+			if len(p.Links) == 0 && len(p.Pairs) == 0 {
 				fmt.Fprintln(prepared.CLI.options.Stdout, "No explicit links.")
 			}
 		}
@@ -282,7 +375,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	}
 	actionDelta := func(p yardnetwork.Plan, egress bool) (domain.ActionID, domain.ActionDelta, error) {
 		action := domain.ActionID("yard.network.save")
-		consequences := []string{"save explicit network links on this host; isolation remains disabled"}
+		consequences := []string{"save explicit network links and pairs on this host; isolation remains disabled"}
 		pendingRestart := slices.ContainsFunc(p.Snapshot.Yards, func(y yardnetwork.ObservedYard) bool {
 			return slices.Contains(p.Policy.PendingStart, y.Name) && !strings.EqualFold(y.InstanceInfo.Status, "running")
 		})
@@ -290,7 +383,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			action = "yard.network.apply"
 			mode := "disable host yard isolation and restore original network settings; retain saved links"
 			if p.Policy.Isolation {
-				mode = "enable host yard isolation; allow only explicitly linked peers"
+				mode = "enable host yard isolation; allow only explicitly linked peers and paired ports"
 			}
 			consequences = []string{mode, "briefly stop and restart affected running yards; active connections will close", "on failure, keep incomplete policy visible and affected yards stopped, or running if a guest does not stop within its clean-stop wait; retry with yard network reconcile"}
 			names := []string{}

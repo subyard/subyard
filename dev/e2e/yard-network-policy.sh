@@ -1146,6 +1146,32 @@ assert_blocked "${YARDS[0]}" "$c_ip"
 assert_blocked "${YARDS[2]}" "$a_ip"
 ok 'A-B and B-C links do not create an A-C link'
 
+info 'adding the directed pair A -> C tcp/18080'
+b_epoch="$(guest "${YARDS[1]}" awk '{print $22}' /proc/1/stat)"
+network link "${YARDS[0]}" "${YARDS[2]}" --port tcp/18080 --yes
+for name in "${YARDS[@]}"; do wait_guest "$name"; start_tcp_server "$name"; done
+[ "$(guest "${YARDS[1]}" awk '{print $22}' /proc/1/stat)" = "$b_epoch" ] \
+  || die 'the A -> C pair restarted unaffected B'
+network status | grep -F "${YARDS[0]} -> ${YARDS[2]} tcp/18080" >/dev/null \
+  || die 'network status omitted the A -> C pair'
+can_connect "${YARDS[0]}" "$c_ip" || die 'A could not reach C on its paired port'
+assert_blocked "${YARDS[2]}" "$a_ip"
+# A second listener on C: linked B reaches it, paired A does not.
+guest "${YARDS[2]}" sh -c \
+  'nohup python3 -m http.server 18082 --bind 0.0.0.0 >/tmp/subyard-network-other.log 2>&1 </dev/null &'
+other_port_reachable() {
+  guest "$1" timeout 4 bash -c "exec 3<>/dev/tcp/$c_ip/18082" >/dev/null 2>&1
+}
+for _ in $(seq 1 30); do other_port_reachable "${YARDS[1]}" && break; sleep 1; done
+other_port_reachable "${YARDS[1]}" || die 'linked B could not reach the second port of C'
+if other_port_reachable "${YARDS[0]}"; then
+  die 'the A -> C pair admitted another port'
+fi
+network unlink "${YARDS[0]}" "${YARDS[2]}" --port tcp/18080 --yes
+for name in "${YARDS[@]}"; do wait_guest "$name"; start_tcp_server "$name"; done
+assert_blocked "${YARDS[0]}" "$c_ip"
+ok 'a pair admits only its source, direction and port, and unlink --port removes it'
+
 info 'checking IPv4, MAC, and link-local IPv6 bypass resistance'
 guest "${YARDS[2]}" ip address add "$b_ip/32" dev eth0
 if guest "${YARDS[2]}" timeout 4 python3 -c \

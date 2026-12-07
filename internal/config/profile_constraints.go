@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -21,6 +22,38 @@ func ProfileProvisionScope(configDir, name string) (string, error) {
 type profileConstraintDeclaration struct {
 	scope              string
 	requiresHostAccess bool
+	peers              []ProfilePeer
+}
+
+// ProfilePeer is a network pair that a profile declares from each yard
+// selecting it to each yard registered for the named infrastructure service.
+type ProfilePeer struct {
+	Protocol string
+	Port     int
+	Service  string
+}
+
+// ProfilePeers reads the YARD_PEERS declaration of a profile, entries of the
+// form tcp/PORT@service:ID or udp/PORT@service:ID.
+func ProfilePeers(configDir, name string) ([]ProfilePeer, error) {
+	declaration, err := profileDeclaration(configDir, name)
+	return declaration.peers, err
+}
+
+func parseProfilePeers(value string) ([]ProfilePeer, bool) {
+	var peers []ProfilePeer
+	for _, entry := range strings.Fields(value) {
+		port, target, found := strings.Cut(entry, "@")
+		protocol, number, slash := strings.Cut(port, "/")
+		service, isService := strings.CutPrefix(target, "service:")
+		parsed, err := strconv.Atoi(number)
+		if !found || !slash || !isService || !domain.SafeName(service) || (protocol != "tcp" && protocol != "udp") ||
+			err != nil || parsed < 1 || parsed > 65535 || strconv.Itoa(parsed) != number {
+			return nil, false
+		}
+		peers = append(peers, ProfilePeer{Protocol: protocol, Port: parsed, Service: service})
+	}
+	return peers, true
 }
 
 // profileDeclaration reads a profile's shipped placement metadata from profile.conf.
@@ -56,6 +89,10 @@ func profileDeclaration(configDir, name string) (profileConstraintDeclaration, e
 		declaration.requiresHostAccess = true
 	default:
 		problems = append(problems, namedRefusal(domain.ConfigProfileUnsupportedHostAccess, domain.ConfigProfileName, name))
+	}
+	var valid bool
+	if declaration.peers, valid = parseProfilePeers(values["YARD_PEERS"]); !valid {
+		problems = append(problems, namedRefusal(domain.ConfigProfileUnsupportedPeers, domain.ConfigProfileName, name))
 	}
 	return declaration, domain.CollectRefusals(problems...)
 }
