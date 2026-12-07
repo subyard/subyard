@@ -28,7 +28,7 @@ BUILDER_INCIDENT = 64 << 10
 # Native readiness and live boot failure evidence come first, followed by every VM's
 # stop evidence (failed VM first), other VM fields, then the remaining builder evidence.
 ORDER = ("readiness", "resource", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
-BOOT = ("boot_console_log", "boot_qemu_log", "builder_incus_events")
+BOOT = ("boot_console_log", "boot_qemu_log", "boot_qemu_process", "builder_incus_events")
 STOP = ("state", "info_log", "qmp_log", "console_log")
 VM = ("instance", "allocation_verified", "guest_jobs", "guest_journal")
 BUILDER_GUEST = ("builder_previous_boot_reboot_journal", "builder_previous_boot_journal",

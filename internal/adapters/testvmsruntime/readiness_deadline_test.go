@@ -24,7 +24,10 @@ func TestWaitForRejectsLateProbeSuccess(t *testing.T) {
 type blockedReadinessRunner struct{}
 
 func (blockedReadinessRunner) LookPath(name string) (string, error) { return name, nil }
-func (blockedReadinessRunner) Run(ctx context.Context, _ string, _ []string, _ []string, _ io.Reader) ([]byte, []byte, error) {
+func (blockedReadinessRunner) Run(ctx context.Context, _ string, args []string, _ []string, _ io.Reader) ([]byte, []byte, error) {
+	if args[0] == "query" {
+		return []byte(`{"status":"Running","pid":0}`), nil, nil
+	}
 	<-ctx.Done()
 	return nil, nil, context.Cause(ctx)
 }
@@ -43,6 +46,10 @@ func TestAgentReadinessBoundsBlockedProbe(t *testing.T) {
 	}
 	if errors.Is(err, context.Canceled) {
 		t.Fatal("unexpected cancellation")
+	}
+	var failure *readinessFailure
+	if !errors.As(err, &failure) || !strings.HasPrefix(failure.bootDiagnostics["boot_qemu_process"], "unreadable: ") {
+		t.Fatalf("no diagnostic after blocked agent probe: %v", err)
 	}
 }
 
