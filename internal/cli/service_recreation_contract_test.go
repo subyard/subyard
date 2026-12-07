@@ -16,6 +16,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/config"
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/migration"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -338,8 +339,12 @@ func TestForwardUpdateConfirmationDisclosesBrokerRecreation(t *testing.T) {
 			t.Errorf("unexpected %q in confirmation:\n%s", duplicate, plan)
 		}
 	}
-	for _, expected := range []string{"publish immutable release " + target, "accept only the [device-subyard] NetworkManager guard", recreate, compact, replace, "canonicalize activation runtime activation.host-power", "activate and verify release " + target} {
-		if strings.Count(plan, expected) != 1 {
+	for _, expected := range append([]string{
+		"publish immutable release " + target,
+		"canonicalize activation runtime activation.host-power to converged",
+		"activate and verify release " + target,
+	}, response.Inspection.Assessment.Consequences...) {
+		if strings.Count(plan, "  - "+expected+"\n") != 1 {
 			t.Fatalf("expected %q once in confirmation, got:\n%s", expected, plan)
 		}
 	}
@@ -352,6 +357,35 @@ func TestForwardUpdateConfirmationDisclosesBrokerRecreation(t *testing.T) {
 	}
 	if len(calls.calls) != 0 {
 		t.Fatalf("broker changed before consent: %v", calls.calls)
+	}
+}
+
+func TestUpdateConfirmationKeepsUncoveredReleaseSteps(t *testing.T) {
+	cli, _, _, _, _ := serviceRecreationFixture(t)
+	for _, test := range []struct {
+		name, target, desired, step, candidate string
+	}{
+		{
+			name: "missing compaction disclosure", target: "migration-history.checkpoint migration-history",
+			desired: "transform compact-migration-history", step: "transform migration-history setting migration-history.checkpoint to compact-migration-history",
+			candidate: "apply the exact typed migration and release activation plan",
+		},
+		{
+			name: "different service", target: "activation.fixture-owner activation",
+			desired: "canonicalize converged", step: "canonicalize activation runtime activation.fixture-owner to converged",
+			candidate: "recreate service other-service in yard fixture-runtime for the new release",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plan := domain.OperationPlan{
+				Steps: []domain.OperationStep{{ID: "release.resource.0", Decision: domain.StepApply,
+					Target: test.target, Desired: test.desired, Consequence: test.step}},
+				Consequences: []string{test.candidate, test.step},
+			}
+			if cli.redundantReleaseConsequences(plan)[test.step] {
+				t.Errorf("suppressed %q with unrelated consequence %q", test.step, test.candidate)
+			}
+		})
 	}
 }
 

@@ -115,19 +115,19 @@ func (cli *CLI) redundantReleaseConsequences(plan domain.OperationPlan) map[stri
 func (cli *CLI) releaseConsequenceCovers(step domain.OperationStep, line string) bool {
 	switch step.Target {
 	case "power-metadata power-metadata":
-		return step.Desired == "transform nm-device-guard-reader-v1" && strings.HasPrefix(line, "accept only the [device-subyard] NetworkManager guard;")
+		return step.Desired == "transform nm-device-guard-reader-v1" && strings.HasPrefix(line, releasetransition.NetworkManagerGuardConsequencePrefix)
 	case "migration-history.checkpoint migration-history":
-		return step.Desired == "transform compact-migration-history" && line == "compact completed migration history checkpoint"
+		return step.Desired == "transform compact-migration-history" && line == releasetransition.MigrationHistoryCompactionConsequence
 	case "transition.journal migration-history":
-		return strings.HasPrefix(line, "replace the unfinished release transition ") && step.Desired == "transform "+line
+		return strings.HasPrefix(line, releasetransition.NewerReleaseConsequencePrefix) && step.Desired == "transform "+line
 	}
-	service, _, recreates := strings.Cut(strings.TrimPrefix(line, "recreate service "), " in yard ")
-	owner, activation := strings.CutSuffix(strings.TrimPrefix(step.Target, "activation."), " activation")
-	if !strings.HasPrefix(line, "recreate service ") || !recreates || !activation || step.Desired != "canonicalize converged" {
+	resource, activation := strings.CutPrefix(step.Target, "activation.")
+	owner, scoped := strings.CutSuffix(resource, " activation")
+	if !activation || !scoped || step.Desired != "canonicalize converged" {
 		return false
 	}
 	definition, ok := cli.activationService(owner)
-	return ok && definition.InfrastructureService.ID == service
+	return ok && strings.HasPrefix(line, serviceRecreationConsequencePrefix(definition.InfrastructureService.ID))
 }
 
 func (cli *CLI) prepareRelease(ctx context.Context, loaded config.Loaded, arguments []string) (*releaseExecution, error) {
