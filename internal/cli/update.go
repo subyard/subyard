@@ -8,6 +8,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
@@ -92,6 +94,40 @@ func (cli *CLI) runUpdate(ctx context.Context, loaded config.Loaded, definition 
 	}
 	defer prepared.Close()
 	return cli.runPreparedCommand(ctx, prepared, cli.env["ASSUME_YES"] == "1")
+}
+
+// The v1 inspection carries consequences and decisions as separate lists.
+// Match known candidate wording here so the terminal can omit redundant step
+// text while the complete plan remains available for binding and rechecks.
+func (cli *CLI) redundantReleaseConsequences(plan domain.OperationPlan) map[string]bool {
+	omit := make(map[string]bool)
+	for _, step := range plan.Steps {
+		if step.Decision == domain.StepSkip || !strings.HasPrefix(step.ID, "release.resource.") {
+			continue
+		}
+		if slices.ContainsFunc(plan.Consequences, func(line string) bool { return cli.releaseConsequenceCovers(step, line) }) {
+			omit[step.Consequence] = true
+		}
+	}
+	return omit
+}
+
+func (cli *CLI) releaseConsequenceCovers(step domain.OperationStep, line string) bool {
+	switch step.Target {
+	case "power-metadata power-metadata":
+		return step.Desired == "transform nm-device-guard-reader-v1" && strings.HasPrefix(line, "accept only the [device-subyard] NetworkManager guard;")
+	case "migration-history.checkpoint migration-history":
+		return step.Desired == "transform compact-migration-history" && line == "compact completed migration history checkpoint"
+	case "transition.journal migration-history":
+		return strings.HasPrefix(line, "replace the unfinished release transition ") && step.Desired == "transform "+line
+	}
+	service, _, recreates := strings.Cut(strings.TrimPrefix(line, "recreate service "), " in yard ")
+	owner, activation := strings.CutSuffix(strings.TrimPrefix(step.Target, "activation."), " activation")
+	if !strings.HasPrefix(line, "recreate service ") || !recreates || !activation || step.Desired != "canonicalize converged" {
+		return false
+	}
+	definition, ok := cli.activationService(owner)
+	return ok && definition.InfrastructureService.ID == service
 }
 
 func (cli *CLI) prepareRelease(ctx context.Context, loaded config.Loaded, arguments []string) (*releaseExecution, error) {

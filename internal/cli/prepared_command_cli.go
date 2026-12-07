@@ -109,6 +109,10 @@ func (cli *CLI) runPreparedCommand(ctx context.Context, prepared *preparedComman
 		cli.printUpdateAgentCleanup(prepared.release)
 	}
 	orchestrator := cli.operationOrchestrator(prepared.Plan.OperationID, prepared.Loaded, nil, &prepared.Definition)
+	if prompt, ok := orchestrator.Prompt.(streamPrompt); ok && prepared.release != nil && prepared.release.prepared.Action == "update.activate" {
+		prompt.omitConsequences = cli.redundantReleaseConsequences(prepared.Plan)
+		orchestrator.Prompt = prompt
+	}
 	plan, err := prepared.Confirm(ctx, orchestrator, assumeYes)
 	if err != nil && prepared.Definition.Handler == "@init" && !cli.releaseTransitionChild {
 		status, code := confirmationSetupOutcome(err)

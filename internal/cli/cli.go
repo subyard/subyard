@@ -3238,9 +3238,10 @@ type fixedIDSource struct{ value string }
 func (source fixedIDSource) NewID() string { return source.value }
 
 type streamPrompt struct {
-	input       io.Reader
-	output      io.Writer
-	interactive func() bool
+	input            io.Reader
+	output           io.Writer
+	interactive      func() bool
+	omitConsequences map[string]bool
 }
 
 func (prompt streamPrompt) Confirm(ctx context.Context, request domain.ConfirmationRequest) (bool, error) {
@@ -3331,7 +3332,9 @@ func (prompt streamPrompt) confirmInput(ctx context.Context, request domain.Conf
 	for {
 		fmt.Fprintf(prompt.output, "\n%s\nThis will:\n", request.Summary)
 		for _, consequence := range request.Consequences {
-			fmt.Fprintf(prompt.output, "  - %s\n", consequence)
+			if !prompt.omitConsequences[consequence] {
+				fmt.Fprintf(prompt.output, "  - %s\n", consequence)
+			}
 		}
 		fmt.Fprintf(prompt.output, "\nProceed? %s ", label)
 		answer, err := reader.ReadString('\n')

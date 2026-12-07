@@ -287,6 +287,23 @@ func TestForwardUpdateConfirmationDisclosesBrokerRecreation(t *testing.T) {
 	if !slices.ContainsFunc(response.Inspection.Assessment.Consequences, func(line string) bool { return strings.HasPrefix(line, recreate) }) {
 		t.Fatalf("native inspection omitted recreation: %q", response.Inspection.Assessment.Consequences)
 	}
+	const compact = "compact completed migration history checkpoint"
+	const replace = "replace the unfinished release transition with this release's plan, keeping its journal as evidence; completed effects stay in place"
+	response.Inspection.Assessment.Consequences = append(response.Inspection.Assessment.Consequences, compact, replace)
+	response.Inspection.Decisions = append(response.Inspection.Decisions,
+		releasetransition.RedactedDecision{Resource: "migration-history.checkpoint", Scope: "migration-history", Decision: releasetransition.DecisionTransform, Result: "compact-migration-history"},
+		releasetransition.RedactedDecision{Resource: "transition.journal", Scope: "migration-history", Decision: releasetransition.DecisionTransform, Result: replace},
+		releasetransition.RedactedDecision{Resource: "activation.host-power", Scope: "activation", Decision: releasetransition.DecisionCanonicalize, Result: "converged"},
+	)
+	serviceProfile := "config/profiles/synthetic-service/profile.json"
+	profileData, err := os.ReadFile(filepath.Join(brokerRoot, serviceProfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(serviceProfile)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(root, serviceProfile), profileData, 0o644)
 	encoded, err := json.Marshal(response)
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +333,12 @@ func TestForwardUpdateConfirmationDisclosesBrokerRecreation(t *testing.T) {
 	}
 	_, prompt, _ := strings.Cut(stdout.String(), "This will:\n")
 	plan, _, _ := strings.Cut(prompt, "\nProceed?")
-	for _, expected := range []string{"publish immutable release " + target, "canonicalize activation runtime activation.test-vm-broker", "activate and verify release " + target, recreate} {
+	for _, duplicate := range []string{"transform power-metadata", "canonicalize activation runtime activation.test-vm-broker", "transform migration-history"} {
+		if strings.Contains(plan, duplicate) {
+			t.Errorf("unexpected %q in confirmation:\n%s", duplicate, plan)
+		}
+	}
+	for _, expected := range []string{"publish immutable release " + target, "accept only the [device-subyard] NetworkManager guard", recreate, compact, replace, "canonicalize activation runtime activation.host-power", "activate and verify release " + target} {
 		if strings.Count(plan, expected) != 1 {
 			t.Fatalf("expected %q once in confirmation, got:\n%s", expected, plan)
 		}
