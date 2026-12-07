@@ -386,10 +386,12 @@ func (execution *initExecution) assessExtrasDetach(ctx context.Context, runtime 
 
 // assessNetworkPairs records the pairs that the pending network-policy stage
 // saves for this yard under isolation, so the plan names each target it
-// restarts before confirmation.
+// restarts before confirmation. Without Incus no policy is saved yet, so
+// there is no isolation and nothing to assess.
 func (execution *initExecution) assessNetworkPairs(ctx context.Context, runtime reconcileruntime.Runtime) error {
 	execution.networkPairs = [2][]yardnetwork.Pair{}
-	if execution.mode == initReset || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
+	incusUnavailable := len(execution.plan.Steps) != 0 && execution.plan.Steps[0].Stage.ID == ports.ReconcileStageIncus && !execution.plan.Steps[0].Converged
+	if execution.mode == initReset || incusUnavailable || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
 		return step.Stage.ID == ports.ReconcileStageNetworkPolicy && !step.Converged
 	}) {
 		return nil
