@@ -183,11 +183,11 @@ type Egress struct {
 	Fail error
 }
 
-func (e *Egress) ReadEgress() (*yardnetwork.EgressRecord, error) {
+func (e *Egress) ReadEgress(context.Context) (*yardnetwork.EgressRecord, error) {
 	if e.Record == nil {
 		return nil, nil
 	}
-	record := Clone(*e.Record)
+	record := *e.Record
 	return &record, nil
 }
 
@@ -200,10 +200,24 @@ func (e *Egress) ApplyEgress(_ context.Context, script string, record yardnetwor
 	return nil
 }
 
+// CurrentEgress is a host egress table that a root context keeps current
+// with the host's policy, for tests of everything but egress itself.
+type CurrentEgress struct{ Host yardnetwork.Host }
+
+func (e CurrentEgress) ReadEgress(ctx context.Context) (*yardnetwork.EgressRecord, error) {
+	applied := &Egress{}
+	service := yardnetwork.Service{Host: e.Host, Lock: &Lock{}, Egress: applied}
+	if err := service.ApplyEgress(ctx, nil); err != nil {
+		return nil, err
+	}
+	return applied.ReadEgress(ctx)
+}
+
+func (CurrentEgress) ApplyEgress(context.Context, string, yardnetwork.EgressRecord) error { return nil }
+
 // Service returns a policy service over the host with a lock, a passing
-// network safety guard and in-memory host egress rules that each start
-// applies first, as the root boot reconciler does.
+// network safety guard and host egress rules kept current.
 func Service(h yardnetwork.Host) yardnetwork.Service {
 	return yardnetwork.Service{Host: h, Lock: &Lock{}, Guard: func(context.Context) error { return nil },
-		Egress: &Egress{}, ApplyEgressOnStart: true}
+		Egress: CurrentEgress{Host: h}}
 }

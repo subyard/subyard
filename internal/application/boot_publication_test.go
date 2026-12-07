@@ -14,7 +14,7 @@ import (
 func TestBootOptionalPublicationDoesNotDelayOrRestartYard(t *testing.T) {
 	fake := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"p/yard": managedPowerInstance("p", "yard", "Stopped", domain.PowerRunning)}}
 	pending := true
-	reconciler := BootPowerReconciler{Inventory: fake, Instances: fake, Power: fake, Network: networkGuardFunc(func(context.Context, []string) error { return nil }), NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock,
+	reconciler := BootPowerReconciler{Inventory: fake, Instances: fake, Power: fake, Network: networkGuardFunc(func(context.Context, []string) error { return nil }), NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 		ReconcilePublications: func(context.Context, yardnetwork.Yard) ([]string, error) {
 			if pending {
 				return []string{"tcp:192.0.2.12:8080"}, nil
@@ -53,7 +53,7 @@ func TestBootPublicationFailureIsolatedAcrossYards(t *testing.T) {
 			var runningChecks []string
 			r := BootPowerReconciler{Inventory: fake, Instances: fake, Power: fake,
 				Network:       networkGuardFunc(func(context.Context, []string) error { return nil }),
-				NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock,
+				NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 				ReconcilePublications: func(_ context.Context, yard yardnetwork.Yard) ([]string, error) {
 					if yard.Instance == "a" {
 						return nil, conflict
@@ -87,7 +87,7 @@ func TestBootPublicationConflictStillStopsUnsafeRunningYard(t *testing.T) {
 	runtimeErr := errors.New("unsafe runtime")
 	r := BootPowerReconciler{Inventory: fake, Instances: fake, Power: fake,
 		Network:       networkGuardFunc(func(context.Context, []string) error { return nil }),
-		NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock,
+		NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 		ReconcilePublications: func(context.Context, yardnetwork.Yard) ([]string, error) {
 			return nil, errors.New("publication conflict")
 		},

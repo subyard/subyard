@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -13,35 +14,53 @@ import (
 )
 
 func TestEgressFirewallRecordsOnlyAppliedRules(t *testing.T) {
+	ctx := context.Background()
 	directory := testkit.TempDir(t)
 	owner := uint32(os.Geteuid())
-	var scripts []string
+	var calls []string
 	failure := errors.New("nft refused")
-	var runErr error
-	firewall := EgressFirewall{Directory: directory, OwnerUID: &owner, Run: func(_ context.Context, script string) error {
-		scripts = append(scripts, script)
-		return runErr
-	}}
-	record, err := firewall.ReadEgress()
+	var applyErr error
+	tablePresent := true
+	firewall := EgressFirewall{Directory: directory, OwnerUID: &owner,
+		NFT: func(_ context.Context, script string, arguments ...string) error {
+			calls = append(calls, strings.Join(arguments, " "))
+			if arguments[0] == "list" && !tablePresent {
+				return errors.New("no such table")
+			}
+			if arguments[0] == "-f" {
+				return applyErr
+			}
+			return nil
+		}}
+	record, err := firewall.ReadEgress(ctx)
 	if err != nil || record != nil {
 		t.Fatalf("absent record = %#v, %v", record, err)
 	}
-	want := yardnetwork.EgressRecord{Digest: "abc", Bridges: []string{"incusbr0"}}
-	runErr = failure
-	if err := firewall.ApplyEgress(context.Background(), "table", want); !errors.Is(err, failure) {
+	want := yardnetwork.EgressRecord{Digest: "abc", Bridge: "incusbr0"}
+	applyErr = failure
+	if err := firewall.ApplyEgress(ctx, "table", want); !errors.Is(err, failure) {
 		t.Fatalf("failed nft apply = %v", err)
 	}
-	if record, err := firewall.ReadEgress(); err != nil || record != nil {
+	if record, err := firewall.ReadEgress(ctx); err != nil || record != nil {
 		t.Fatalf("failed apply was recorded: %#v, %v", record, err)
 	}
-	runErr = nil
-	if err := firewall.ApplyEgress(context.Background(), "table", want); err != nil {
+	applyErr = nil
+	if err := firewall.ApplyEgress(ctx, "table", want); err != nil {
 		t.Fatal(err)
 	}
-	record, err = firewall.ReadEgress()
-	if err != nil || record == nil || !reflect.DeepEqual(*record, want) || len(scripts) != 2 {
-		t.Fatalf("record = %#v, %v; scripts=%d", record, err, len(scripts))
+	record, err = firewall.ReadEgress(ctx)
+	if err != nil || record == nil || !reflect.DeepEqual(*record, want) {
+		t.Fatalf("record = %#v, %v", record, err)
 	}
+	if calls[len(calls)-1] != "list table inet subyard_egress" {
+		t.Fatalf("the record owner did not verify the kernel table: %q", calls)
+	}
+	// A flushed kernel ruleset leaves a stale record: that is not applied.
+	tablePresent = false
+	if record, err := firewall.ReadEgress(ctx); err != nil || record != nil {
+		t.Fatalf("record without its kernel table = %#v, %v", record, err)
+	}
+	tablePresent = true
 	path := filepath.Join(directory, egressRecordName)
 	info, err := os.Stat(path)
 	if err != nil || info.Mode().Perm() != 0o644 {
@@ -51,7 +70,7 @@ func TestEgressFirewallRecordsOnlyAppliedRules(t *testing.T) {
 	if err := os.Chmod(path, 0o664); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := firewall.ReadEgress(); err == nil {
+	if _, err := firewall.ReadEgress(ctx); err == nil {
 		t.Fatal("accepted a group-writable egress record")
 	}
 	other := owner + 1
@@ -59,7 +78,7 @@ func TestEgressFirewallRecordsOnlyAppliedRules(t *testing.T) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := firewall.ReadEgress(); err == nil {
+	if _, err := firewall.ReadEgress(ctx); err == nil {
 		t.Fatal("accepted an egress record of another owner")
 	}
 }

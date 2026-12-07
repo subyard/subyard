@@ -26,7 +26,7 @@ func TestBootPowerWaitsWithoutStartingAndRestoresAfterAddressAppears(t *testing.
 	reconciler := BootPowerReconciler{
 		Inventory: fake, Instances: fake, Power: fake,
 		Network:       networkGuardFunc(func(context.Context, []string) error { return nil }),
-		NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock,
+		NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 		LocalAddresses: func() ([]netip.Addr, error) { observations++; return addresses, nil },
 	}
 	for range 2 {

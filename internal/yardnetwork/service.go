@@ -32,9 +32,6 @@ type Service struct {
 	// Egress reads the applied host egress rules; a start of a yard under
 	// active isolation refuses without it.
 	Egress EgressHost
-	// ApplyEgressOnStart replaces the host egress rules before each start
-	// check. Only the root boot reconciler sets it.
-	ApplyEgressOnStart bool
 }
 
 type Status struct {
@@ -401,33 +398,32 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 		return err
 	}
 	if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation && stored.Policy.AppliedRevision == stored.Policy.Revision && len(stored.Policy.PendingStart) == 0 && len(stored.Policy.Removing) == 0 {
-		if s.Egress == nil {
-			return nil
-		}
-		record, err := s.Egress.ReadEgress()
-		if err != nil {
-			return err
-		}
-		return checkEgress(stored.Policy, nil, record, y.Network)
+		return nil
 	}
 	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
 	if err != nil {
 		return err
 	}
+	var refusals []error
 	if plan.Changed || len(plan.Policy.PendingStart) > 0 {
-		return ErrNotConverged
+		refusals = append(refusals, ErrNotConverged)
 	}
-	if !egressActive(plan.Before.Policy) {
-		return nil
+	if egressActive(plan.Before.Policy) {
+		refusals = append(refusals, s.checkStartEgress(ctx, plan.Snapshot.Networks, y.Network))
 	}
+	// A lone ErrNotConverged keeps its identity for the ACL restore in WithStart.
+	return domain.CollectRefusals(refusals...)
+}
+
+func (s Service) checkStartEgress(ctx context.Context, networks map[string]Network, bridge string) error {
 	if s.Egress == nil {
 		return fmt.Errorf("%w: host egress state is unavailable", ErrEgressNotConverged)
 	}
-	record, err := s.Egress.ReadEgress()
+	record, err := s.Egress.ReadEgress(ctx)
 	if err != nil {
 		return err
 	}
-	return checkEgress(plan.Before.Policy, plan.Snapshot.Networks, record, y.Network)
+	return checkEgress(networks, record, bridge)
 }
 
 func (s Service) Ensure(ctx context.Context, y Yard) error {
@@ -460,11 +456,6 @@ func (s Service) WithStart(ctx context.Context, y Yard, start func() error) erro
 	}
 	if err := keyed.RelabelStopped(ctx, y, s.Guard); err != nil {
 		return fmt.Errorf("label the network ACL of yard %s with its stable ID: %w", y.Name, err)
-	}
-	if s.ApplyEgressOnStart {
-		if err := s.applyEgressLocked(ctx, []string{y.Network}); err != nil {
-			return fmt.Errorf("apply host egress rules before starting yard %s: %w", y.Name, err)
-		}
 	}
 	err = s.Check(ctx, y)
 	// Only a planned change can be a detached ACL reference; a planning

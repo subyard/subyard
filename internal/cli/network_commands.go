@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -43,7 +42,7 @@ Applying isolation or links while isolation is enabled briefly restarts affected
 and closes their active connections.
 While isolation is enabled, yards on the bridge reach the internet and the gateway's DNS/DHCP,
 but not host, LAN or special-use addresses; applying these host rules needs sudo.
-`,cli.options.Program, cli.options.Program, cli.options.Program, cli.options.Program, cli.options.Program)
+`, cli.options.Program, cli.options.Program, cli.options.Program, cli.options.Program, cli.options.Program)
 }
 
 func networkYard(y domain.Context) yardnetwork.Yard {
@@ -231,7 +230,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	}
 	slices.Sort(bridges)
 	// Host egress rules need root; the command applies them through sudo
-	// when they differ from the policy or the plan changes isolation.
+	// when they differ from the policy or the plan changes isolated yards.
 	egressDrift := func(ctx context.Context) error {
 		if service.Egress == nil {
 			return nil
@@ -272,9 +271,21 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
 	egressWork := func(ctx context.Context, p yardnetwork.Plan) bool {
-		return service.Egress != nil && (p.Before.Policy.Isolation != p.Policy.Isolation || egressDrift(ctx) != nil)
+		return service.Egress != nil && (p.Before.Policy.Isolation != p.Policy.Isolation ||
+			p.Changed && (p.Policy.Isolation || p.Before.Policy.Isolation) || egressDrift(ctx) != nil)
 	}
 	egressPlanned := egressWork(ctx, plan)
+	if egressPlanned && plan.Policy.Isolation {
+		// Refuse before any yard restarts when the rules cannot be applied.
+		var nftMissing error
+		if _, found := hostruntime.FindNFT(); !found {
+			nftMissing = errors.New("yard isolation needs nft to apply host egress rules; install nftables")
+		}
+		if err := domain.CollectRefusals(nftMissing,
+			yardnetwork.PrepareEgress(plan.Policy, bridges, plan.Snapshot.Networks)); err != nil {
+			return err
+		}
+	}
 	actionDelta := func(p yardnetwork.Plan, egress bool) (domain.ActionID, domain.ActionDelta, error) {
 		action := domain.ActionID("yard.network.save")
 		consequences := []string{"save explicit network links on this host; isolation remains disabled"}
@@ -353,13 +364,15 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		}
 		orchestrator.Runner = networkPolicyAdapter{service: service, plan: plan}
 		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "network", Action: "apply"}, nil)
-		if err != nil || !egressPlanned || egressDrift(ctx) == nil {
+		if !egressPlanned {
 			return result, err
 		}
-		if err := prepared.CLI.applyEgressAsRoot(ctx, bridges); err != nil {
-			return domain.AdapterResult{}, err
+		// The helper re-reads the stored policy, so it also covers a partial apply.
+		egressErr := prepared.CLI.applyEgressAsRoot(ctx, bridges)
+		if egressErr == nil {
+			egressErr = egressDrift(ctx)
 		}
-		return result, egressDrift(ctx)
+		return result, domain.CollectRefusals(err, egressErr)
 	}
 	prepared.printResult = func(domain.AdapterResult) { fmt.Fprintln(prepared.CLI.options.Stdout, "Network policy converged.") }
 	return nil
@@ -425,10 +438,7 @@ func egressStep(bridges []string) domain.OperationStep {
 // applyEgressAsRoot runs the engine's root egress helper, which re-reads
 // Incus itself rather than trusting rules from this process.
 func (cli *CLI) applyEgressAsRoot(ctx context.Context, bridges []string) error {
-	engine := cli.options.DispatcherPath
-	if strings.HasPrefix(engine, "/memfd:") {
-		engine = fmt.Sprintf("/proc/%d/exe", os.Getpid())
-	}
+	engine := hostruntime.HelperEnginePath(cli.options.DispatcherPath)
 	arguments := append([]string{"_network-egress", "apply"}, bridges...)
 	command := exec.CommandContext(ctx, engine, arguments...)
 	if cli.effectiveUID() != 0 {

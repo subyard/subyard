@@ -85,9 +85,6 @@ func TestPublicIngressTransportLifecycleAndBoot(t *testing.T) {
 			}
 			boot := memoryService(host)
 			boot.UseApprovedIngress = true
-			if err := boot.ApplyEgress(ctx, nil); err != nil {
-				t.Fatal(err)
-			}
 			if err := boot.Check(ctx, target.Yard); err != nil {
 				t.Fatal(err)
 			}

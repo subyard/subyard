@@ -26,14 +26,14 @@ type markerEgress struct {
 	bridge string
 }
 
-func (e markerEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
+func (e markerEgress) ReadEgress(context.Context) (*yardnetwork.EgressRecord, error) {
 	if _, err := os.Stat(e.marker); err != nil {
 		return nil, nil
 	}
 	networks := map[string]yardnetwork.Network{e.bridge: {Name: e.bridge, Type: "bridge", Managed: true,
 		Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}}
-	script, err := yardnetwork.RenderEgress([]string{e.bridge}, networks)
-	return &yardnetwork.EgressRecord{Digest: yardnetwork.EgressDigest(script), Bridges: []string{e.bridge}}, err
+	script, err := yardnetwork.RenderEgress(e.bridge, networks)
+	return &yardnetwork.EgressRecord{Digest: yardnetwork.EgressDigest(script), Bridge: e.bridge}, err
 }
 
 func (markerEgress) ApplyEgress(context.Context, string, yardnetwork.EgressRecord) error {
@@ -41,9 +41,12 @@ func (markerEgress) ApplyEgress(context.Context, string, yardnetwork.EgressRecor
 }
 
 func TestNetworkIsolationAppliesHostEgressThroughRootHelper(t *testing.T) {
-	for _, helperApplies := range []bool{true, false} {
-		t.Run(fmt.Sprintf("applied=%t", helperApplies), func(t *testing.T) {
-			fixture := newFixture(t, withCommands("sudo"))
+	for _, test := range []struct {
+		helperApplies, uplink bool
+	}{{true, false}, {false, false}, {false, true}} {
+		helperApplies := test.helperApplies
+		t.Run(fmt.Sprintf("applied=%t/uplink=%t", helperApplies, test.uplink), func(t *testing.T) {
+			fixture := newFixture(t, withCommands("sudo", "nft"))
 			marker := filepath.Join(testkit.TempDir(t), "applied")
 			fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{})
 			script := "true"
@@ -70,11 +73,21 @@ func TestNetworkIsolationAppliesHostEgressThroughRootHelper(t *testing.T) {
 					ProfileDevices: map[string]map[string]string{"eth0": {"type": "nic", "network": bridge, "name": "eth0"}},
 					IPv4:           "10.80.0.10", MAC: "00:16:3e:00:00:10", ACL: yardnetwork.ACL{Name: yardnetwork.ACLName(networkYard(loaded.Context))},
 					InstanceFound: true, InstanceInfo: ports.InstanceInfo{Type: domain.YardContainer, Status: "Stopped"}}}}
+			if test.uplink {
+				host.Snapshot.Networks[bridge].Config["bridge.external_interfaces"] = "eth1"
+			}
 			service.Egress = markerEgress{marker: marker, bridge: bridge}
 			definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal,
 				Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
 			prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(),
 				prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: []string{"isolation", "on"}})
+			if test.uplink {
+				// A bridge with an uplink refuses before any policy write or restart.
+				if err == nil || !strings.Contains(err.Error(), "eth1") || len(host.Events) != 0 {
+					t.Fatalf("isolation of a bridge with an uplink: err=%v events=%v", err, host.Events)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

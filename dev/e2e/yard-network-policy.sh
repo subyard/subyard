@@ -427,6 +427,7 @@ cleanup() {
     wait "$ESTABLISHED_PID" 2>/dev/null
   fi
   egress_fixture_down
+  [ -z "$PLAIN_INSTANCE" ] || incus delete --force "$PLAIN_INSTANCE" --project default >/dev/null 2>&1
   if [ -f "$STATE/.armed" ] && [ "$(<"$STATE/.armed")" = "$MARKER" ]; then
     mutation_armed=1
   fi
@@ -663,28 +664,32 @@ assert_blocked() {
   fi
 }
 # Host egress targets, each reachable from a yard without isolation: a host listener on
-# every host address and a routed LAN-like namespace with private, CGNAT and metadata
-# addresses. Every negative egress check has this positive control.
+# every host address and a routed LAN-like namespace with private, CGNAT, metadata and
+# unique-local IPv6 addresses. Every negative egress check has this positive control.
 EGRESS_NETNS=subyard-e2e-lan
-EGRESS_TARGETS=(192.168.77.2 100.100.100.1 169.254.169.254)
+EGRESS_TARGETS=(192.168.77.2 100.100.100.1 169.254.169.254 fd00:77::2)
+PLAIN_INSTANCE=''
 egress_fixture_up() {
   egress_fixture_down
   sudo -n ip netns add "$EGRESS_NETNS"
   sudo -n ip link add sye2e-host type veth peer name sye2e-lan
   sudo -n ip link set sye2e-lan netns "$EGRESS_NETNS"
   sudo -n ip address add 192.168.77.1/24 dev sye2e-host
+  sudo -n ip -6 address add fd00:77::1/64 dev sye2e-host nodad
   sudo -n ip link set sye2e-host up
   sudo -n ip netns exec "$EGRESS_NETNS" sh -ec '
     ip link set lo up
     ip address add 192.168.77.2/24 dev sye2e-lan
     ip address add 100.100.100.1/32 dev sye2e-lan
     ip address add 169.254.169.254/32 dev sye2e-lan
+    ip -6 address add fd00:77::2/64 dev sye2e-lan nodad
     ip link set sye2e-lan up
-    ip route add default via 192.168.77.1'
+    ip route add default via 192.168.77.1
+    ip -6 route add default via fd00:77::1'
   sudo -n ip route add 100.100.100.1/32 via 192.168.77.2
   sudo -n ip route add 169.254.169.254/32 via 192.168.77.2
   sudo -n ip netns exec "$EGRESS_NETNS" sh -c \
-    'nohup python3 -m http.server 18090 --bind 0.0.0.0 >/dev/null 2>&1 </dev/null &'
+    'nohup python3 -m http.server 18090 --bind :: >/dev/null 2>&1 </dev/null &'
   sudo -n sh -c 'nohup python3 -m http.server 18090 --bind :: >/dev/null 2>&1 </dev/null &
     echo $! > /run/subyard-e2e-egress-host.pid'
   for _ in $(seq 1 30); do
@@ -706,27 +711,56 @@ egress_fixture_down() {
   sudo -n ip route del 100.100.100.1/32 2>/dev/null || true
   sudo -n ip route del 169.254.169.254/32 2>/dev/null || true
 }
+# Each target is an address or an address:port; a bare address means port 18090.
 can_reach_egress() {
-  guest "$1" timeout 4 bash -c "exec 3<>/dev/tcp/$2/${3:-18090}" >/dev/null 2>&1
+  local address="${2%:*}" port="${2##*:}"
+  case "$2" in
+    *.*:*) ;;
+    *) address="$2" port=18090 ;;
+  esac
+  case "$address" in fe80:*) address="$address%eth0" ;; esac
+  guest "$1" timeout 6 python3 -c \
+    "import socket;socket.create_connection(('$address',$port),4)" >/dev/null 2>&1
 }
-host_link_local() {
-  ip -6 -o address show dev incusbr0 scope link | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}'
-}
-# Prints each egress target the yard reaches: the gateway, the host's uplink address,
-# its bridge link-local address and every routed LAN-like address.
-reached_egress_targets() {
-  local name="$1" uplink link_local target
+# Prints the host targets every egress check covers: the gateway (DNS-free port and
+# SSH), the host's uplink address, its bridge link-local address and the routed
+# LAN-like addresses.
+egress_targets() {
+  local uplink link_local
   uplink="$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')"
-  link_local="$(host_link_local)"
-  for target in "$gateway" "$uplink" "${EGRESS_TARGETS[@]}"; do
-    can_reach_egress "$name" "$target" && printf '%s\n' "$target"
-  done
-  if [ -n "$link_local" ] && guest "$name" timeout 4 python3 -c \
-    "import socket;socket.create_connection(('$link_local%eth0',18090),3)" >/dev/null 2>&1; then
-    printf '%s\n' "$link_local"
-  fi
-  can_reach_egress "$name" "$gateway" 22 && printf '%s\n' "$gateway:22"
+  link_local="$(ip -6 -o address show dev incusbr0 scope link | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')"
+  [ -n "$uplink" ] && [ -n "$link_local" ] || die 'host uplink or bridge link-local address is missing'
+  printf '%s\n' "$gateway" "$gateway:22" "$uplink" "$link_local" "${EGRESS_TARGETS[@]}"
+}
+# Prints each egress target the yard reaches.
+reached_egress_targets() {
+  local target
+  while IFS= read -r target; do
+    can_reach_egress "$1" "$target" && printf '%s\n' "$target"
+  done < <(egress_targets)
   return 0
+}
+# A plain Incus container on the bridge, with no Subyard metadata or ACL.
+plain_up() {
+  local image
+  PLAIN_INSTANCE="sye2e-plain-$token"
+  image="$(incus config get "$(instance "${YARDS[0]}")" volatile.base_image \
+    --project "$(project "${YARDS[0]}")")"
+  incus launch "$image" "$PLAIN_INSTANCE" --project default --network incusbr0 \
+    --storage default >/dev/null 2>&1 \
+    || incus launch images:debian/12 "$PLAIN_INSTANCE" --project default \
+      --network incusbr0 --storage default >/dev/null \
+    || die 'could not launch the plain container on the bridge'
+  for _ in $(seq 1 120); do
+    incus exec "$PLAIN_INSTANCE" --project default -- ip -4 address show dev eth0 scope global \
+      2>/dev/null | grep -q 'inet ' && return 0
+    sleep 1
+  done
+  die 'plain container did not become network-ready'
+}
+plain_reaches() {
+  incus exec "$PLAIN_INSTANCE" --project default -- \
+    timeout 4 bash -c "exec 3<>/dev/tcp/$1/18090" >/dev/null 2>&1
 }
 mark_yard() {
   incus project set "$(project "$1")" user.subyard.e2e="$MARKER"
@@ -903,17 +937,24 @@ gateway="$(incus network get incusbr0 ipv4.address --project default)"
 gateway="${gateway%/*}"
 egress_fixture_up
 baseline_egress="$(reached_egress_targets "${YARDS[0]}")"
-for target in "$gateway" "$gateway:22" "${EGRESS_TARGETS[@]}"; do
+while IFS= read -r target; do
   grep -Fx -- "$target" >/dev/null <<<"$baseline_egress" \
     || die "positive control: yard could not reach $target without isolation"
+done < <(egress_targets)
+plain_up
+for target in "$gateway" 192.168.77.2; do
+  plain_reaches "$target" || die "positive control: plain container could not reach $target"
 done
-[ "$(wc -l <<<"$baseline_egress")" -ge 6 ] \
-  || die "positive control: yard could not reach the host uplink address without isolation"
 ! sudo -n nft list table inet subyard_egress >/dev/null 2>&1 \
   || die 'host egress table exists before isolation'
 network isolation on --yes
 sudo -n nft list table inet subyard_egress >/dev/null \
   || die 'enabling isolation did not apply the host egress table'
+for target in "$gateway" 192.168.77.2; do
+  ! plain_reaches "$target" || die "isolation left the plain container on the bridge reaching $target"
+done
+incus delete --force "$PLAIN_INSTANCE" --project default
+PLAIN_INSTANCE=''
 
 info 'creating the third normal yard after host-wide isolation is enabled'
 create_yard_config "${YARDS[2]}"

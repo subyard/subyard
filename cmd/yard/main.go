@@ -417,7 +417,7 @@ func main() {
 		bootHost := yardnetwork.IDKeyedHost{Host: client, IDs: yardnetwork.InstanceYardIDs(ctx, client)}
 		bootPolicy := &yardnetwork.Service{Host: bootHost, Lock: networkruntime.HostLock{},
 			UseApprovedIngress: true, ClearStaleUDP: (hostruntime.ConntrackCleaner{}).Clear,
-			Egress: networkruntime.EgressFirewall{}, ApplyEgressOnStart: true}
+			Egress: networkruntime.EgressFirewall{}}
 		os.Exit(cli.RunBootPower(ctx, os.Args[2:], os.Stdout, os.Stderr,
 			application.BootPowerReconciler{
 				Inventory: client, Instances: client, Power: client,
@@ -435,6 +435,7 @@ func main() {
 					return err
 				},
 				EnsureNetworkLock: networkruntime.EnsureHostLock,
+				ApplyEgress:       bootPolicy.ApplyEgress,
 				PowerLock:         networkruntime.HostLock{},
 				LocalAddresses:    hostruntime.LocalAddresses,
 			}))
