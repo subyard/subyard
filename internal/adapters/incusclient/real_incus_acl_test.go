@@ -51,10 +51,14 @@ func TestRealIncusNetworkACLContract(t *testing.T) {
 			bootCtx, cancel := context.WithTimeout(ctx, 95*time.Second)
 			defer cancel()
 			result, err := client.Exec(bootCtx, project, instance, ports.InstanceExecRequest{
-				Command: []string{"timeout", "90", "sh", "-c", `
-					state=$(systemctl is-system-running --wait) || :
-					printf '%s\n' "$state"
-					case "$state" in running|degraded) ;; *) exit 1 ;; esac
+				Command: []string{"sh", "-c", `
+					for attempt in $(seq 30); do
+						state=$(timeout 1 systemctl is-system-running 2>&1) || :
+						case "$state" in running|degraded) exit 0 ;; esac
+						sleep 2
+					done
+					printf '%s\n' "$state" >&2
+					exit 1
 				`},
 			})
 			if err != nil || result.ExitCode != 0 {
