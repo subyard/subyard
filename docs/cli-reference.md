@@ -122,7 +122,6 @@ Usage: yard keys <command> [args]
 Host-side encrypted credential ledger:
   trust @peer [--manual-only]
   untrust @peer
-  repair-retired <actor-id>
   add <label> [--kind K] [--zone Z] [--consumer C] [--file PATH] [--local-only] [--exclusive]
   import <file> [--label L] [--kind K] [--zone Z] [--consumer C] [--dry-run]
   list | status | history [credential-id]

@@ -500,9 +500,9 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 		t.Fatalf("fetched copy of listed retired history rejected: %v", err)
 	}
 
-	// A peer that still trusts the retired actor pushes its new revision. The
-	// retired key may sign the commit, but the refresh refuses the unlisted
-	// revision before it reaches the checkout.
+	// A peer that still trusts the retired actor pushes its new revision. It
+	// verifies by key and lands, but holds the credential unresolved until a
+	// revision this host signs supersedes it.
 	pushed := pqRevision(retired.identity.ActorID, 2, []string{self.identity.ActorID, retired.identity.ActorID}, old.RevisionID)
 	pushed.CredentialID = old.CredentialID
 	clone := filepath.Join(testkit.TempDir(t), "clone")
@@ -520,11 +520,38 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	git("-C", clone, "add", "--", relative, relative+".sig")
 	git("-C", clone, "-c", "gpg.format=ssh", "-c", "user.signingkey="+retired.key, "commit", "-q", "-S", "-m", "pushed by a peer")
 	git("-C", clone, "push", "-q", "origin", "main")
-	if err := runtime.refreshShared(ctx); err == nil || !strings.Contains(err.Error(), "retired actor") {
-		t.Fatalf("pushed revision of a retired actor = %v", err)
+	if err := runtime.refreshShared(ctx); err != nil {
+		t.Fatalf("pushed revision of a retired actor refused the sync: %v", err)
 	}
-	if _, err := os.Lstat(runtime.recordPath(sharedLedger, pushed.CredentialID, pushed.RevisionID)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("refused revision reached the checkout: %v", err)
+	if err := runtime.verifyRecord(ctx, runtime.shared, runtime.recordPath(sharedLedger, pushed.CredentialID, pushed.RevisionID)); err != nil {
+		t.Fatalf("unlisted revision of a retired actor did not verify by key: %v", err)
+	}
+	revisions, err = runtime.records(ctx, sharedLedger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if late, err := runtime.lateCredentials(revisions); err != nil || late[pushed.CredentialID] != retired.identity.ActorID {
+		t.Fatalf("late credentials = %v %v", late, err)
+	}
+	if err := runtime.materializeCredential(ctx, sharedLedger, pushed.CredentialID, false); err == nil || !strings.Contains(err.Error(), "retired actor") {
+		t.Fatalf("materialize of a held credential = %v", err)
+	}
+	if err := runtime.rekeyShared(ctx, retired.identity.ActorID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, head, err := runtime.singleHead(ctx, pushed.CredentialID); err != nil || head.RevisionID != pushed.RevisionID {
+		t.Fatalf("rekey touched a held credential: %v %v", head.RevisionID, err)
+	}
+	spec := specFromMetadata(pushed)
+	spec.Parents, spec.State, spec.RecipientActors = []string{pushed.RevisionID}, "revoked", []string{self.identity.ActorID}
+	if _, err := runtime.publish(ctx, sharedLedger, spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if revisions, err = runtime.records(ctx, sharedLedger); err != nil {
+		t.Fatal(err)
+	}
+	if late, err := runtime.lateCredentials(revisions); err != nil || len(late) != 0 {
+		t.Fatalf("own successor did not release the hold: %v %v", late, err)
 	}
 	writeCredentialFile(t, oldPath, strings.Replace(string(mustRead(t, oldPath)), "fixture", "fixturf", 1), 0o600)
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err == nil {

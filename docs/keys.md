@@ -30,7 +30,17 @@ age recipients and signing identities, creating reciprocal cryptographic trust w
 either private identity. The side with the known local/SSH route is `active` and initiates automatic
 ciphertext sync unless `--manual-only` is selected. The reciprocal side is `passive` (`respond-only`)
 when it has no reverse route. If that side later enrolls its own route, both sides may be active; an
-inbound refresh never erases an existing active route.
+inbound refresh never erases an existing active route. A passive side verifies the history peers push
+into its ledger before it moves to it; a refusal keeps the new enrollment and names the hosts the
+passive side still has to trust.
+
+`yard keys untrust @peer` acts on this host and the removed peer only: it publishes successors without
+that recipient, keeps the peer's public keys and its existing revisions to verify history, asks the
+peer to drop its trust in this host, and lists the other peers where untrust still has to be run.
+Until it runs there, those hosts may relay revisions the removed host writes later. Such a revision
+verifies by key, but its credential is held unresolved: it is neither materialized nor merged or
+re-encrypted until `yard keys resolve`, `rotate` or `rollback`. Hosts that untrusted a peer before
+this behavior existed recover with `yard keys trust @peer` followed by `yard keys untrust @peer`.
 
 ## Typical workflow
 
@@ -78,25 +88,6 @@ new successor, `rotate` to replace a value, `revoke` to disable it, and `delete`
 remove its current consumer copy. History remains encrypted and append-only. Removing a peer publishes
 new heads without that recipient, but cannot erase data already received; stop consumers and rotate or
 revoke the real upstream credential.
-
-`untrust @peer` removes the actor from the whole network: this host re-encrypts the shared heads it can
-decrypt, keeps the actor's public keys and signed revisions as a [retired actor](#post-quantum-recipient-contract),
-asks the removed host and every other reachable active peer to retire it too, and synchronizes with
-those peers. Only this host re-encrypts; if that fails after the peer is removed, the next sync
-retries. A later successor on any host drops a retired recipient. A peer that was unreachable, that
-has no route from this host, or that runs an older release keeps trusting the actor until it is
-untrusted there; a sync between it and a host that retired the actor is refused with a hint until it
-is untrusted there or trusted again on the other side.
-
-A passive side verifies history pushed into it before it fast-forwards, so it must trust every host
-whose commits that history carries. While three or more hosts enroll, the `trust` command whose
-sync reaches such a host fails, keeps the enrollment and names the trusts still missing there; until
-that host trusts all of them, its own local writes fail too.
-
-To recover an actor untrusted by an older release, which kept no record of it, trust and then
-untrust it again while that host is reachable. Otherwise `yard keys repair-retired <actor-id>`
-rebuilds it from the local ledger after confirmation, using the actor's own stored post-quantum
-statement, whose signing key must derive the actor ID and must have signed every listed revision.
 
 ## Automatic synchronization
 
@@ -171,27 +162,7 @@ a later release may add new names, but does not change these.
   where each digest is the lowercase hex SHA-256 of the exact `records/<credentialId>/<revisionId>.json`
   bytes (without `.sig`). The file is at most 16 MiB (about 130,000 revisions).
   It is consulted after this host and enrolled peers, only to verify history: a retired actor's
-  signature is accepted only for a listed revision whose record bytes match the listed digest, and
-  it is never a recipient of new revisions. Every host that untrusts an actor saves its public keys
-  and the digests of its existing shared revisions before removing live trust. A host's commits keep
-  verifying with its retired signing key, listed in `retired_signers`; its records verify only when
-  listed.
-- **Late revisions.** `retired/late/<actor>.json`, mode `0600`,
-  `{"schemaVersion":1,"revisions":{"<revisionId>":"<digest>"}}`, holds revisions a peer listed after
-  this host had retired the actor. They verify like listed ones, but a credential whose head reaches
-  one without passing a revision this host signed is unresolved: it is not materialized, merged or
-  re-encrypted automatically, status and sync name it, and `resolve`, `rotate` or `rollback` settles
-  it.
-- **Retired exchange.** `_keys-exchange retired` prints
-  `{"schemaVersion":1,"statement":"<base64>","signature":"<base64>"}`, at most 32 MiB, where the statement is
-  `{"schemaVersion":1,"kind":"retired-actors","signerActorId":"…","actors":[{"actorId":"…","revisions":{…},"statement":<entry>}…]}`
-  with the retired actors of the serving host that are neither that host nor a peer, sorted by unique
-  actor. `statement` is the actor's own post-quantum statement entry, when stored. The signature is
-  `ssh-keygen -Y sign -n subyard-keys-retired-v1` by the serving host. `_keys-exchange retired-import`
-  takes such a bundle on stdin. A sync pulls the peer's bundle and sends its own before it fetches
-  history; a peer that answers `unknown keys exchange action "retired"` (or `"retired-import"`) has
-  none. A bundle is accepted only from a trusted peer whose signature verifies. An actor retired here
-  gains the new revisions as late ones. An unknown actor is stored with the keys of its own statement,
-  whose signing key must derive the actor ID; without a statement it is skipped with a warning. An
-  actor that is this host or a trusted peer, a bad statement, or another digest for a listed revision
-  is refused. Every refusal is reported, and nothing is stored while any remains.
+  key verifies its records and commits, a listed revision must match its digest, and the actor is
+  never a recipient of new revisions. Only `untrust` and the peer side of it write the file, from the
+  local peer entry and ledger; it never leaves the host. A credential whose head reaches an unlisted
+  revision of a retired actor, without passing a revision this host signed, stays unresolved.

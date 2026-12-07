@@ -368,7 +368,6 @@ func credentialActionDefinitions() []domain.ActionDefinition {
 		read("keys.exchange.bare-path", "Show shared credential ledger path"),
 		read("keys.exchange.yard-id", "Show the stable yard ID for credential assignment"),
 		read("keys.exchange.pq-statements", "Show post-quantum recipient statements"),
-		read("keys.exchange.retired", "Show signed retired credential actors"),
 		mutation("keys.add", "Add encrypted credential", ledger, domain.RecoveryReversible),
 		mutation("keys.import", "Import encrypted credential", ledger, domain.RecoveryReversible),
 		mutation("keys.rotate", "Rotate encrypted credential", ledger, domain.RecoveryReversible),
@@ -390,9 +389,6 @@ func credentialActionDefinitions() []domain.ActionDefinition {
 		}, domain.RecoveryReversible),
 		mutation("keys.trust", "Trust credential peer", peers, domain.RecoveryReversible),
 		mutation("keys.untrust", "Remove credential peer trust", peers, domain.RecoveryReversible),
-		mutation("keys.repair-retired", "Repair a retired credential actor from the ledger", []domain.ActionImpact{
-			domain.ImpactLocalMetadata, domain.ImpactSecurity, domain.ImpactTrust,
-		}, domain.RecoveryReversible),
 		mutation("keys.move", "Move exclusive credential assignment", []domain.ActionImpact{
 			domain.ImpactAccess, domain.ImpactExternalSystem, domain.ImpactPersistentData,
 			domain.ImpactSecurity, domain.ImpactTrust, domain.ImpactYardRuntime,
@@ -413,9 +409,6 @@ func credentialActionDefinitions() []domain.ActionDefinition {
 		mutation("keys.exchange.trust-import-pq", "Accept reciprocal credential trust with post-quantum statements", peers, domain.RecoveryReversible),
 		mutation("keys.exchange.untrust-import", "Remove reciprocal credential trust", peers, domain.RecoveryReversible),
 		mutation("keys.exchange.pq-statements-import", "Import post-quantum recipient statements", []domain.ActionImpact{
-			domain.ImpactLocalMetadata, domain.ImpactSecurity, domain.ImpactTrust,
-		}, domain.RecoveryReversible),
-		mutation("keys.exchange.retired-import", "Import retired credential actors", []domain.ActionImpact{
 			domain.ImpactLocalMetadata, domain.ImpactSecurity, domain.ImpactTrust,
 		}, domain.RecoveryReversible),
 		mutation("keys.exchange.stop-consumer", "Stop assigned credential consumer", []domain.ActionImpact{

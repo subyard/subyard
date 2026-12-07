@@ -197,7 +197,7 @@ func (runtime *Runtime) rebuildAllowedSigners() error {
 			return err
 		}
 	}
-	return runtime.rebuildRetiredSigners()
+	return nil
 }
 
 func peerRole(peer domain.CredentialPeer) (string, error) {
@@ -230,16 +230,6 @@ func (runtime *Runtime) callTarget(
 	arguments []string,
 	stdin io.Reader,
 ) ([]byte, error) {
-	return runtime.callTargetLimit(ctx, target, arguments, stdin, maximumOutput)
-}
-
-func (runtime *Runtime) callTargetLimit(
-	ctx context.Context,
-	target Target,
-	arguments []string,
-	stdin io.Reader,
-	limit int,
-) ([]byte, error) {
 	if !domain.SafeName(target.Name) {
 		return nil, errors.New("invalid credential target")
 	}
@@ -250,9 +240,9 @@ func (runtime *Runtime) callTargetLimit(
 			args = append(args, "-Y", target.Name)
 		}
 		args = append(args, arguments...)
-		return runtime.runLimited(
+		return runtime.runWithEnvironment(
 			ctx, runtime.config.Dispatcher, args, stdin,
-			runtime.config.TargetEnvironment, nil, limit,
+			runtime.config.TargetEnvironment, nil,
 		)
 	case "ssh":
 		if !domain.SafeSSHTarget(target.Destination) ||
@@ -269,8 +259,8 @@ func (runtime *Runtime) callTargetLimit(
 			"-o", "BatchMode=yes", "-o", "ConnectTimeout=" + strconv.Itoa(runtime.sshTimeout),
 			target.Destination, "--", "bash", "-lc", shellquote.Word(command),
 		}
-		return runtime.runLimited(
-			ctx, "ssh", args, stdin, runtime.config.TargetEnvironment, nil, limit,
+		return runtime.runWithEnvironment(
+			ctx, "ssh", args, stdin, runtime.config.TargetEnvironment, nil,
 		)
 	default:
 		return nil, fmt.Errorf("unknown credential transport %q", target.Transport)
@@ -283,16 +273,6 @@ func (runtime *Runtime) callPeer(
 	arguments []string,
 	stdin io.Reader,
 ) ([]byte, error) {
-	return runtime.callPeerLimit(ctx, peer, arguments, stdin, maximumOutput)
-}
-
-func (runtime *Runtime) callPeerLimit(
-	ctx context.Context,
-	peer domain.CredentialPeer,
-	arguments []string,
-	stdin io.Reader,
-	limit int,
-) ([]byte, error) {
 	role, err := peerRole(peer)
 	if err != nil {
 		return nil, err
@@ -303,7 +283,7 @@ func (runtime *Runtime) callPeerLimit(
 	target := Target{
 		Name: peer.Name, Transport: peer.Transport, Destination: peer.Dest, OwnerYardName: peer.OwnerYardName,
 	}
-	return runtime.callTargetLimit(ctx, target, arguments, stdin, limit)
+	return runtime.callTarget(ctx, target, arguments, stdin)
 }
 
 func (runtime *Runtime) callPeerContext(
@@ -446,11 +426,10 @@ func (runtime *Runtime) syncPreparedPeer(ctx context.Context, peer domain.Creden
 		return nil
 	}
 	message := strings.ReplaceAll(strings.TrimSpace(err.Error()), "\n", " ")
-	recorded := message
-	if len(recorded) > 300 {
-		recorded = recorded[:300]
+	if len(message) > 300 {
+		message = message[:300]
 	}
-	if stateErr := runtime.writeState(peer.Name, false, recorded, ""); stateErr != nil {
+	if stateErr := runtime.writeState(peer.Name, false, message, ""); stateErr != nil {
 		return errors.Join(err, stateErr)
 	}
 	return fmt.Errorf("credential sync with %q failed: %s", peer.Name, message)
@@ -466,12 +445,6 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		return "", err
 	}
 	if err := runtime.pullPQStatements(ctx, peer); err != nil {
-		return "", err
-	}
-	if err := runtime.resumeRekeys(ctx); err != nil {
-		return "", err
-	}
-	if err := runtime.exchangeRetired(ctx, peer); err != nil {
 		return "", err
 	}
 	for attempt := 1; attempt <= 3; attempt++ {
@@ -545,12 +518,26 @@ func (runtime *Runtime) validateFetched(ctx context.Context, peer domain.Credent
 // validateIncoming verifies the commits of ref not yet in main and the tree
 // they produce; source names their origin in errors.
 func (runtime *Runtime) validateIncoming(ctx context.Context, source, ref string) error {
+	temporary, err := os.MkdirTemp("", ".subyard-ledger-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(temporary)
+	signers, err := runtime.historySigners(temporary)
+	if err != nil {
+		return err
+	}
+	tree := filepath.Join(temporary, "tree")
 	commits, err := runtime.gitRun(ctx, runtime.shared, "rev-list", ref, "--not", "main")
 	if err != nil {
 		return err
 	}
 	for _, commit := range strings.Fields(string(commits)) {
-		if err := runtime.verifyCommit(ctx, commit); err != nil {
+		args := []string{
+			"-C", runtime.shared, "-c", "core.hooksPath=/dev/null",
+			"-c", "gpg.ssh.allowedSignersFile=" + signers, "verify-commit", commit,
+		}
+		if _, err := runtime.run(ctx, runtime.git, args, nil, nil); err != nil {
 			return fmt.Errorf("%s has a commit without an allowed SSH signature; trust every host whose history it carries", source)
 		}
 	}
@@ -569,13 +556,11 @@ func (runtime *Runtime) validateIncoming(ctx context.Context, source, ref string
 			}
 		}
 	}
-	tree, err := os.MkdirTemp("", ".subyard-ledger-*")
+	archive, err := runtime.gitRun(ctx, runtime.shared, "archive", ref)
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tree)
-	archive, err := runtime.gitRun(ctx, runtime.shared, "archive", ref)
-	if err != nil {
+	if err := os.Mkdir(tree, 0o700); err != nil {
 		return err
 	}
 	if err := extractLedgerArchive(archive, tree); err != nil {
@@ -586,25 +571,6 @@ func (runtime *Runtime) validateIncoming(ctx context.Context, source, ref string
 		return fmt.Errorf("%s sent an invalid revision: %w", source, err)
 	}
 	return nil
-}
-
-// verifyCommit accepts a commit signed by a live signer or, for history, by
-// a retired actor; a retired actor's records still need their listed digest.
-func (runtime *Runtime) verifyCommit(ctx context.Context, commit string) error {
-	retired, err := runtime.retiredSignersFile()
-	if err != nil {
-		return err
-	}
-	for _, signers := range []string{runtime.allowedSigners, retired} {
-		args := []string{
-			"-C", runtime.shared, "-c", "core.hooksPath=/dev/null",
-			"-c", "gpg.ssh.allowedSignersFile=" + signers, "verify-commit", commit,
-		}
-		if _, err = runtime.run(ctx, runtime.git, args, nil, nil); err == nil {
-			return nil
-		}
-	}
-	return err
 }
 
 func extractLedgerArchive(payload []byte, destination string) error {

@@ -363,13 +363,6 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 	if err != nil || relative != filepath.Join("records", metadata.CredentialID, metadata.RevisionID+".json") {
 		return nil, errors.New("credential record path is invalid")
 	}
-	for _, actor := range metadata.RecipientActors {
-		if _, found, err := runtime.resolveActor(actor, true); err != nil {
-			return nil, err
-		} else if !found {
-			return nil, unknownActorError("age recipient", actor)
-		}
-	}
 	classic, pq, pqComplete, err := runtime.recipientSets(metadata.RecipientActors, true)
 	if err != nil {
 		return nil, err
@@ -390,10 +383,10 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 		return nil, err
 	}
 	if !found {
-		return nil, unknownActorError("signing key", metadata.ActorID)
+		return nil, fmt.Errorf("no signing key enrolled for actor %q", metadata.ActorID)
 	}
-	if !signer.live && !retiredHistory(signer, metadata, path) {
-		return nil, fmt.Errorf("retired actor %q cannot sign a new revision", metadata.ActorID)
+	if !signer.live && !retiredDigestMatches(signer, metadata, path) {
+		return nil, fmt.Errorf("revision %s of retired actor %q differs from its listed digest", metadata.RevisionID, metadata.ActorID)
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -403,18 +396,13 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 	return actual, runtime.verifySignature(ctx, metadata.ActorID, signer, "subyard-keys", signature, file)
 }
 
-// unknownActorError names the repair for an actor untrusted before retired
-// actors were kept.
-func unknownActorError(what, actor string) error {
-	return fmt.Errorf("no %s enrolled for actor %q; if it was untrusted, run: yard keys repair-retired %s", what, actor, actor)
-}
-
-// retiredHistory reports whether a retired actor listed this exact record
-// at retirement; nothing pushed later can join that list.
-func retiredHistory(signer actorKeys, metadata domain.CredentialMetadata, path string) bool {
+// retiredDigestMatches refuses a revision listed at retirement whose bytes
+// changed. An unlisted revision verifies by key, but lateCredentials keeps
+// the credentials it reaches unresolved.
+func retiredDigestMatches(signer actorKeys, metadata domain.CredentialMetadata, path string) bool {
 	expected, listed := signer.revisions[metadata.RevisionID]
 	if !listed {
-		return false
+		return true
 	}
 	digest, err := recordDigest(path)
 	return err == nil && digest == expected
