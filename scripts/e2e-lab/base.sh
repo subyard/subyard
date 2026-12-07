@@ -27,7 +27,9 @@ base_prepare_boot_console() {
 Type=oneshot
 TimeoutStartSec=5s
 StandardOutput=journal+console
-ExecStart=/bin/sh -c 'printf "subyard system state: "; systemctl is-system-running; systemctl show -p Id -p LoadState -p ActiveState -p SubState incus-agent.service'
+# An inactive or missing agent leaves the timer armed.
+SuccessExitStatus=3 4
+ExecStart=/bin/sh -c 'printf "subyard system state: "; systemctl is-system-running; systemctl show -p Id -p LoadState -p ActiveState -p SubState incus-agent.service; systemctl is-active -q incus-agent.service && systemctl stop subyard-boot-console.timer'
 EOF
   install -m 0644 /dev/stdin /etc/systemd/system/subyard-boot-console.timer <<'EOF' || return
 [Timer]

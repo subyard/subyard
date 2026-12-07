@@ -253,8 +253,9 @@ base_finalize_image
 		t.Fatalf("finalizer did not write the base manifest: %v", err)
 	}
 	for unit, fragments := range map[string][]string{
-		"service": {"systemctl is-system-running", "incus-agent.service"},
-		"timer":   {"OnBootSec=30s", "OnUnitActiveSec=60s"},
+		"service": {"systemctl is-system-running", "SuccessExitStatus=3 4",
+			"systemctl is-active -q incus-agent.service && systemctl stop subyard-boot-console.timer"},
+		"timer": {"OnBootSec=30s", "OnUnitActiveSec=60s"},
 	} {
 		body, err := os.ReadFile(filepath.Join(root, "etc/systemd/system/subyard-boot-console."+unit))
 		if err != nil {
