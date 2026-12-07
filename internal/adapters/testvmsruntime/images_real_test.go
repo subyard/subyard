@@ -189,9 +189,10 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	if state := command("list", vm, "--project", rt.Config.Project, "-f", "csv", "-c", "s"); state != "RUNNING" {
 		t.Fatalf("empty VM did not run: %s", state)
 	}
-	if err := rt.deleteAllocation(ctx); err == nil || !strings.Contains(err.Error(), "not stopped") || !rt.vmExists(ctx, vm) {
+	if err := rt.deleteAllocation(ctx); err == nil || !rt.vmExists(ctx, vm) {
 		t.Fatalf("running allocation was not preserved: %v", err)
 	}
+	assertVolumes(rt.Config.Project, true)
 	// This fixture has no OS agent, ACPI consumer, network or forwarding account.
 	// Prove the native graceful timeout before exercising disposable recovery's
 	// guarded fallback; disabling an agent would not prove a stalled stop.

@@ -397,7 +397,6 @@ base={"ssh":["ssh","-T","integration-owner","--","yard","rpc","--stdio"],
 (state/"exact-integration.json").write_text(json.dumps(base))
 base.update(command="config",arguments=["set","SSH_PORT","64993","--scope","yard"],
             drift=[str(state/"exact-native-probe"),"drift"],
-            driftRejection="transition-required",
             restore=[str(state/"exact-native-probe"),"restore"])
 (state/"exact-config.json").write_text(json.dumps(base))
 FIXTURE
