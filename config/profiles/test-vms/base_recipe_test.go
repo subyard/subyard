@@ -190,8 +190,9 @@ func TestBaseRecipeFinalizeDisablesGuestAutoUpgrade(t *testing.T) {
 	body := strings.NewReplacer(
 		"/home/dev/", filepath.Join(root, "home/dev")+"/",
 		"/var/lib/subyard", filepath.Join(root, "var/lib/subyard"),
+		"/etc/systemd/system", filepath.Join(root, "etc/systemd/system"),
 	).Replace(string(source))
-	for _, directory := range []string{"home/dev/.cache/subyard-e2e-platform", "var/lib/subyard", "bin", "recipe"} {
+	for _, directory := range []string{"home/dev/.cache/subyard-e2e-platform", "var/lib/subyard", "etc/systemd/system", "bin", "recipe"} {
 		if err := os.MkdirAll(filepath.Join(root, directory), 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -199,7 +200,7 @@ func TestBaseRecipeFinalizeDisablesGuestAutoUpgrade(t *testing.T) {
 	testkit.WriteFile(t, filepath.Join(root, "base.sh"), []byte(body), 0600)
 	testkit.WriteFile(t, filepath.Join(root, "recipe/manifest.sha256"), []byte("recipe\n"), 0600)
 	bin := filepath.Join(root, "bin")
-	for _, name := range []string{"bash", "cut", "sort", "sha256sum"} {
+	for _, name := range []string{"bash", "cat", "cut", "sort", "sha256sum"} {
 		path, err := exec.LookPath(name)
 		if err != nil {
 			t.Fatal(err)
@@ -215,6 +216,8 @@ printf '%s %s\n' "$name" "$*" >> "$HOME/effects"
 case "$name:$*" in
   'getent:group kvm') printf 'kvm:x:993:\n' ;;
   'dpkg-query:'*) printf 'fixture=1\n' ;;
+  'install:-m 0644 /dev/stdin '"$HOME"/etc/systemd/system/subyard-boot-console.*) cat > "${@: -1}" ;;
+  'systemctl:--no-reload enable subyard-boot-console.timer') [ "${FAIL_BOOT_CONSOLE_ENABLE:-}" != 1 ] || exit 99 ;;
   'usermod:-aG kvm dev' | 'install:'* | 'chown:'* | 'apt-get:clean') : ;;
   'systemctl:disable --now apt-daily.timer apt-daily-upgrade.timer' | 'systemctl:mask apt-daily.timer apt-daily-upgrade.timer') : ;;
   *) printf 'unexpected physical operation: %s %s\n' "$name" "$*" >&2; exit 99 ;;
@@ -225,15 +228,18 @@ esac
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, "/bin/bash", "-c", `
+	finalize := func() *exec.Cmd {
+		command := exec.CommandContext(ctx, "/bin/bash", "-c", `
 set -euo pipefail
 . ./base.sh
 recipe_root="$PWD/recipe"
 base_finalize_image
 `)
-	command.Dir = root
-	command.Env = []string{"HOME=" + root, "PATH=" + bin, "LC_ALL=C", "SUBYARD_BASE_ENVIRONMENT=subyard-pair"}
-	if output, err := command.CombinedOutput(); err != nil {
+		command.Dir = root
+		command.Env = []string{"HOME=" + root, "PATH=" + bin, "LC_ALL=C", "SUBYARD_BASE_ENVIRONMENT=subyard-pair"}
+		return command
+	}
+	if output, err := finalize().CombinedOutput(); err != nil {
 		t.Fatalf("base finalizer failed: %v\n%s", err, output)
 	}
 	effects, err := os.ReadFile(filepath.Join(root, "effects"))
@@ -245,6 +251,26 @@ base_finalize_image
 	}
 	if _, err := os.Stat(filepath.Join(root, "var/lib/subyard/base-manifest.sha256")); err != nil {
 		t.Fatalf("finalizer did not write the base manifest: %v", err)
+	}
+	for unit, fragments := range map[string][]string{
+		"service": {"systemctl is-system-running", "SuccessExitStatus=3 4",
+			"systemctl is-active -q incus-agent.service && systemctl stop subyard-boot-console.timer"},
+		"timer": {"OnBootSec=30s", "OnUnitActiveSec=60s"},
+	} {
+		body, err := os.ReadFile(filepath.Join(root, "etc/systemd/system/subyard-boot-console."+unit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, fragment := range fragments {
+			if !strings.Contains(string(body), fragment) {
+				t.Fatalf("boot console %s is missing %q", unit, fragment)
+			}
+		}
+	}
+	command := finalize()
+	command.Env = append(command.Env, "FAIL_BOOT_CONSOLE_ENABLE=1")
+	if output, err := command.CombinedOutput(); err == nil || command.ProcessState.ExitCode() != 99 {
+		t.Fatalf("finalizer did not propagate the failed timer enable: %v\n%s", err, output)
 	}
 }
 
