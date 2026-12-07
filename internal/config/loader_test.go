@@ -1021,6 +1021,7 @@ func TestE2EConfigValidation(t *testing.T) {
 		"E2E_VM_IMAGE": "images:debian/13/cloud", "E2E_VM_CPU": "2",
 		"E2E_VM_MEMORY": "4GiB", "E2E_VM_DISK": "10GiB",
 		"E2E_VM_SLOT_COUNT": "2", "E2E_VM_BOOT_TIMEOUT": "300",
+		"E2E_VM_MAX_CPU": "auto", "E2E_VM_MAX_MEMORY": "12GiB", "E2E_VM_MAX_DISK": "100GiB",
 	}
 	if err := validateE2EConfig(valid, true); err != nil {
 		t.Fatal(err)
@@ -1041,6 +1042,7 @@ func TestE2EConfigValidation(t *testing.T) {
 
 		"E2E_VM_IMAGE": "-unsafe", "E2E_VM_CPU": "0", "E2E_VM_MEMORY": "4GB",
 		"E2E_VM_DISK": "9GiB", "E2E_VM_SLOT_COUNT": "0", "E2E_VM_BOOT_TIMEOUT": "29",
+		"E2E_VM_MAX_CPU": "08", "E2E_VM_MAX_MEMORY": "12G", "E2E_VM_MAX_DISK": "0GiB",
 	} {
 		values := make(environment, len(valid))
 		for key, current := range valid {

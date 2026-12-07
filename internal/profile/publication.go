@@ -106,7 +106,9 @@ func (definition Definition) observeRecipe(local, effective, environment map[str
 		return nil, domain.MigrationStateRefusal(environment["YARD_NAME"], errors.New("native publication revision is malformed or differs from its protected mode"), "native publication revision is malformed or differs from its protected mode", definition.Name)
 	}
 	var observed map[string]string
-	for _, count := range []int{len(publication.Settings), publication.LegacySettingsCount} {
+	// Each release appends settings with legacy defaults, so every count from the
+	// first serialization to today's is a historical generation.
+	for count := len(publication.Settings); count >= publication.LegacySettingsCount; count-- {
 		// Only the first setting can contain the delimiter. Fixed trailing
 		// fields are decoded from the right and validated by their owner.
 		values := make([]string, count)
