@@ -2288,8 +2288,9 @@ removes it. An environment profile declares pairs from every yard that selects i
 owner registered for that infrastructure service are the targets. `test-vms-client` declares
 SSH to the test-VM broker this way. `yard network status` reports declared pairs that are
 not saved yet; `yard network reconcile` or another network command saves them. Under isolation,
-`yard init` of a yard, including its creation, saves the pairs that yard's profiles declare, and
-its confirmed plan names each pair and the target it restarts. A yard start enforces only the
+`yard init` of a yard, including its creation, and `yard provision` save the pairs that yard's
+profiles declare, also to a target not isolated yet, and the confirmed plan names each pair and
+the target it restarts; provision names the target's service. A yard start enforces only the
 saved pairs. Saving a pair changes the target's ACL, so the apply restarts the target, which
 may be the broker: other yards' sessions through it, such as test-VM leases, end. `unlink
 --port` refuses a pair a profile declares; deselect the profile instead. Pairs are IPv4 only:

@@ -122,6 +122,10 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 			return (hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState}).Check(ctx, bridges)
 		}, Egress: networkruntime.EgressFirewall{}}
 	}
+	service.Registered = nil
+	for _, y := range yards {
+		service.Registered = append(service.Registered, networkYard(y))
+	}
 	if _, keyed := service.Host.(yardnetwork.IDKeyedHost); !keyed {
 		configHome := ""
 		if len(yards) != 0 {
@@ -210,22 +214,29 @@ func (cli *CLI) networkYardLoader(yards []domain.Context) func(yardnetwork.Yard)
 // declaredPairs resolves the pairs that the profiles selected in yard from
 // declare, to each local yard registered for the named service.
 func (cli *CLI) declaredPairs(from string, loaded config.Loaded) ([]yardnetwork.Pair, error) {
+	pairs, _, err := cli.declaredPairServices(from, loaded)
+	return pairs, err
+}
+
+// declaredPairServices also names the services each target yard serves.
+func (cli *CLI) declaredPairServices(from string, loaded config.Loaded) ([]yardnetwork.Pair, map[string][]string, error) {
 	var pairs []yardnetwork.Pair
+	services := map[string][]string{}
 	targets := map[string][]string{}
 	for _, name := range strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"]) {
 		peers, err := config.ProfilePeers(loaded.Context.Paths.ConfigDir, name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, peer := range peers {
 			if _, resolved := targets[peer.Service]; !resolved {
 				home, _, owner, err := cli.servicePaths()
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				records, err := (ownerservice.Registry{Root: filepath.Join(home, "services")}).List(peer.Service)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				targets[peer.Service] = []string{}
 				for _, record := range records {
@@ -237,11 +248,14 @@ func (cli *CLI) declaredPairs(from string, loaded config.Loaded) ([]yardnetwork.
 			for _, to := range targets[peer.Service] {
 				if to != from {
 					pairs = append(pairs, yardnetwork.Pair{From: from, To: to, Protocol: peer.Protocol, Port: peer.Port, Profile: name})
+					if !slices.Contains(services[to], peer.Service) {
+						services[to] = append(services[to], peer.Service)
+					}
 				}
 			}
 		}
 	}
-	return pairs, nil
+	return pairs, services, nil
 }
 
 func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBootstrap) error {

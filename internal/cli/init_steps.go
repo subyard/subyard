@@ -342,6 +342,9 @@ func (execution *provisionExecution) operationSteps(loaded config.Loaded) []doma
 			Preconditions: []string{"native startup seed ownership is clean; no public ingress is opened"}, DependsOn: []string{"provision.profile." + definition.Profile},
 			Verify: "read native startup intent pending or already enabled", Consequence: "arm first-start activation of " + definition.Command})
 	}
+	if step, ok := execution.pairs.operationStep(target); ok {
+		steps = append(steps, step)
+	}
 	return steps
 }
 
@@ -420,8 +423,16 @@ func (execution *initExecution) assessNetworkPairs(ctx context.Context, runtime 
 }
 
 func networkPairConsequence(pairs [2][]yardnetwork.Pair) string {
-	var text []string
-	targets := []string{}
+	text, targets := networkPairList(pairs)
+	if len(text) == 0 {
+		return ""
+	}
+	return boundedStepList(". ", text, "; ", "pairs") + fmt.Sprintf("; restarts target yards %s, which closes their active connections, including sessions other yards hold through them", strings.Join(targets, ", "))
+}
+
+// networkPairList describes the saved and removed pairs and names their
+// target yards.
+func networkPairList(pairs [2][]yardnetwork.Pair) (text, targets []string) {
 	for index, verb := range []string{"save", "remove"} {
 		for _, pair := range pairs[index] {
 			text = append(text, fmt.Sprintf("%s network pair %s declared by profile %s", verb, pair, pair.Profile))
@@ -430,10 +441,7 @@ func networkPairConsequence(pairs [2][]yardnetwork.Pair) string {
 			}
 		}
 	}
-	if len(text) == 0 {
-		return ""
-	}
-	return boundedStepList(". ", text, "; ", "pairs") + fmt.Sprintf("; restarts target yards %s, which closes their active connections, including sessions other yards hold through them", strings.Join(targets, ", "))
+	return text, targets
 }
 
 // operationStepTextLimit is the byte bound of one operation step text.

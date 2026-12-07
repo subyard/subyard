@@ -28,6 +28,10 @@ type Service struct {
 	// consults it: a start or removal enforces the saved pairs.
 	// A yard it does not find keeps its saved profile pairs.
 	PairSource func(Yard) (pairs []Pair, found bool, err error)
+	// Registered names the host's local yards. With a PairSource, Prepare
+	// observes them too, so a declared pair to a yard that isolation has
+	// not bound yet is saved.
+	Registered []Yard
 	// UseApprovedIngress verifies the exact previously applied ingress projection
 	// without reading yard settings. Boot restore and post-activation recovery use it.
 	UseApprovedIngress bool
@@ -72,6 +76,9 @@ func (s Service) Prepare(ctx context.Context, yards []Yard, change Change) (Plan
 	stored, err := s.Host.ReadPolicy(ctx)
 	if err != nil {
 		return Plan{}, err
+	}
+	if s.PairSource != nil {
+		yards = append(slices.Clone(yards), s.Registered...)
 	}
 	yards, err = mergeYards(yards, stored.Policy)
 	if err != nil {
@@ -465,6 +472,11 @@ func (s *Service) PairChanges(ctx context.Context, y Yard) (added, removed []Pai
 	if err != nil {
 		return nil, nil, err
 	}
+	added, removed = pairDiff(plan, y)
+	return added, removed, nil
+}
+
+func pairDiff(plan Plan, y Yard) (added, removed []Pair) {
 	for _, pair := range plan.Policy.Pairs {
 		if pair.From == y.Name && !slices.Contains(plan.Before.Policy.Pairs, pair) {
 			added = append(added, pair)
@@ -475,7 +487,76 @@ func (s *Service) PairChanges(ctx context.Context, y Yard) (added, removed []Pai
 			removed = append(removed, pair)
 		}
 	}
-	return added, removed, nil
+	return added, removed
+}
+
+// PairPlan saves the pairs that one yard's profiles declare.
+type PairPlan struct {
+	Added, Removed []Pair
+	// Restarts names the running yards whose network ACL the saving changes.
+	Restarts []string
+	plan     Plan
+}
+
+// Empty reports that the saved pairs already match the declared ones.
+func (p PairPlan) Empty() bool { return len(p.Added) == 0 && len(p.Removed) == 0 }
+
+// Same reports that two plans save the same pairs and restart the same yards.
+func (p PairPlan) Same(other PairPlan) bool {
+	return slices.Equal(p.Added, other.Added) && slices.Equal(p.Removed, other.Removed) && slices.Equal(p.Restarts, other.Restarts)
+}
+
+// PreparePairs plans saving, under isolation, the pairs yard y's profiles
+// declare without isolating y. Other unapplied network changes belong to
+// yard network reconcile, so the plan refuses them.
+func (s Service) PreparePairs(ctx context.Context, y Yard) (PairPlan, error) {
+	if s.PairSource == nil {
+		return PairPlan{}, nil
+	}
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil || !stored.Policy.Isolation {
+		return PairPlan{}, err
+	}
+	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
+	if err != nil {
+		return PairPlan{}, err
+	}
+	result := PairPlan{plan: plan}
+	result.Added, result.Removed = pairDiff(plan, y)
+	if result.Empty() {
+		return PairPlan{}, nil
+	}
+	affected := []string{y.Name}
+	for _, pair := range append(slices.Clone(result.Added), result.Removed...) {
+		affected = append(affected, pair.To)
+	}
+	before := plan.Before.Policy
+	var refusals []error
+	if before.AppliedRevision != before.Revision || len(before.PendingStart) > 0 || len(before.Removing) > 0 {
+		refusals = append(refusals, errors.New("the saved network policy is not applied yet; run yard network reconcile first"))
+	}
+	for _, update := range plan.Updates {
+		if !slices.Contains(affected, update.Yard.Name) {
+			refusals = append(refusals, fmt.Errorf("network settings of yard %s differ from the policy; run yard network reconcile first", update.Yard.Name))
+			continue
+		}
+		if update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped") {
+			result.Restarts = append(result.Restarts, update.Yard.Name)
+		}
+	}
+	if err := domain.CollectRefusals(refusals...); err != nil {
+		return PairPlan{}, err
+	}
+	sort.Strings(result.Restarts)
+	return result, nil
+}
+
+// ApplyPairs saves the approved pairs and restarts the yards it names.
+func (s Service) ApplyPairs(ctx context.Context, approved PairPlan) error {
+	if approved.Empty() {
+		return nil
+	}
+	return s.Apply(ctx, approved.plan)
 }
 
 func (s Service) Ensure(ctx context.Context, y Yard) error {
