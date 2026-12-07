@@ -29,10 +29,6 @@ var ownerFiles = struct {
 	shared map[string][]*os.File
 }{files: map[string]*os.File{}, shared: map[string][]*os.File{}}
 
-// OwnerLockSharedEnvironment marks an inherited SUBYARD_OWNER_LOCK_FD as a
-// shared observation hold, which admits observers and never a writer.
-const OwnerLockSharedEnvironment = "SUBYARD_OWNER_LOCK_SHARED"
-
 // BorrowOwnerLock transfers the already-held exclusive open file description to
 // a native delegated installer/candidate. It survives parent death without a
 // new inode. A shared observation hold is never lent as a mutation barrier.
@@ -43,22 +39,43 @@ func BorrowOwnerLock(dataHome string) (*os.File, error) {
 }
 
 // BorrowOwnerBarrier lends the exclusive hold or, without one, a shared
-// observation hold, and reports which: a child that inherits a shared hold
-// must be told so through OwnerLockSharedEnvironment.
-func BorrowOwnerBarrier(dataHome string) (*os.File, bool, error) {
+// observation hold to a release child. The child reads the inherited mode from
+// the descriptor itself, so no marker can disagree with the held lock.
+func BorrowOwnerBarrier(dataHome string) (*os.File, error) {
 	ownerFiles.Lock()
 	defer ownerFiles.Unlock()
 	path := OwnerLockPath(dataHome)
 	if file := ownerFiles.files[path]; file != nil {
-		borrowed, err := duplicateOwnerFile(file)
-		return borrowed, false, err
+		return duplicateOwnerFile(file)
 	}
 	held := ownerFiles.shared[path]
 	if len(held) == 0 {
-		return nil, false, nil
+		return nil, nil
 	}
-	borrowed, err := duplicateOwnerFile(held[len(held)-1])
-	return borrowed, err == nil, err
+	return duplicateOwnerFile(held[len(held)-1])
+}
+
+// inheritedFlockShared reads the flock mode an open file description holds
+// from /proc/self/fdinfo: READ is a shared hold and WRITE an exclusive one.
+func inheritedFlockShared(file *os.File) (bool, error) {
+	body, err := os.ReadFile("/proc/self/fdinfo/" + strconv.Itoa(int(file.Fd())))
+	if err != nil {
+		return false, err
+	}
+	var modes []string
+	for _, line := range strings.Split(string(body), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 5 && fields[0] == "lock:" && fields[2] == "FLOCK" {
+			modes = append(modes, fields[4])
+		}
+	}
+	switch {
+	case len(modes) == 1 && modes[0] == "READ":
+		return true, nil
+	case len(modes) == 1 && modes[0] == "WRITE":
+		return false, nil
+	}
+	return false, fmt.Errorf("inherited owner barrier holds no single known lock (observed %q): %w", modes, syscall.EWOULDBLOCK)
 }
 
 func duplicateOwnerFile(file *os.File) (*os.File, error) {
@@ -192,10 +209,15 @@ func ownerLock(ctx context.Context, dataHome string, expected *Tree, wait, share
 		return Tree{}, nil, config.OwnerMetadataError(path, "owner mutation lock", "must be an operator-owned private real file; "+ownerLockFacts(info), fmt.Sprintf("required type=regular, no group or other access, uid=%d, links=1", uid), nil)
 	}
 	// flock converts the mode of an open file description in place, and a failed
-	// conversion drops the lock it held. Keep an inherited hold's mode: an
+	// conversion drops the lock it held. Keep an inherited hold's actual mode: an
 	// exclusive hold also admits observers, and a shared one admits no writer.
+	// A descriptor whose mode cannot be read is refused rather than locked.
 	if inherited != "" {
-		inheritedShared := os.Getenv(OwnerLockSharedEnvironment) == "1"
+		inheritedShared, modeErr := inheritedFlockShared(file)
+		if modeErr != nil {
+			file.Close()
+			return Tree{}, nil, modeErr
+		}
 		if inheritedShared && !shared {
 			file.Close()
 			return Tree{}, nil, fmt.Errorf("inherited owner barrier is a read-only observation hold and admits no writer: %w", syscall.EWOULDBLOCK)

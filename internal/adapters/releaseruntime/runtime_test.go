@@ -1911,7 +1911,7 @@ case "${1:-}" in
   --version) printf 'yard-engine 1.2.3\n' ;;
   _release-transition)
     [ -n "$SUBYARD_OWNER_LOCK_FD" ] || exit 65
-    [ "${SUBYARD_OWNER_LOCK_SHARED:-}" = 1 ] || exit 67
+    grep -q 'FLOCK *ADVISORY *READ' "/proc/self/fdinfo/$SUBYARD_OWNER_LOCK_FD" || exit 67
     flock -n -E 77 %q true
     [ "$?" -eq 77 ] || exit 66
     : > %q/$$

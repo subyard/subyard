@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ import (
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/uninstall"
 )
 
 // installedSettingsExecutor reports one installed applied-settings snapshot and
@@ -1054,21 +1056,59 @@ UPDATE_FOLLOWUP_HELPER=1 exec "$UPDATE_FOLLOWUP_BINARY" -test.run='^TestUpdateCo
 		if err != nil {
 			t.Fatal(err)
 		}
-		owner := exec.CommandContext(context.Background(), filepath.Join(request.RuntimeRoot, "releases", string(request.Target), "bin/yard-engine"), "_release-transition")
-		owner.Env, owner.Stdin = fixture.cli.options.Environment, bytes.NewReader(payload)
-		output, err := owner.CombinedOutput()
+		inspect := func(barrier *os.File) releasetransition.ProcessResponse {
+			t.Helper()
+			owner := exec.CommandContext(context.Background(), filepath.Join(request.RuntimeRoot, "releases", string(request.Target), "bin/yard-engine"), "_release-transition")
+			owner.Env, owner.Stdin = fixture.cli.options.Environment, bytes.NewReader(payload)
+			if barrier != nil {
+				owner.Env = append(slices.Clone(owner.Env), "SUBYARD_OWNER_LOCK_FD=3")
+				owner.ExtraFiles = []*os.File{barrier}
+			}
+			output, err := owner.CombinedOutput()
+			if err != nil {
+				t.Fatalf("native owner: %v: %s", err, output)
+			}
+			var resumed releasetransition.ProcessResponse
+			if err := json.Unmarshal(output, &resumed); err != nil {
+				t.Fatal(err)
+			}
+			if resumed.Inspection == nil || resumed.Inspection.Resume == nil || *resumed.Inspection.Resume != journal.Transaction || resumed.Inspection.Plan != journal.ResumePlan {
+				t.Fatalf("owner did not inspect its actual interrupted journal: %#v", resumed)
+			}
+			if err := releasetransition.ValidateProcessInspection(goal, *resumed.Inspection); err != nil {
+				t.Fatal(err)
+			}
+			return resumed
+		}
+		unshared := inspect(nil)
+		// A read-only gate lends its shared observation hold while another
+		// observation holds the barrier too: the real inspection never needs a
+		// writer barrier, so it answers the same and leaves both holds shared.
+		home := environmentValue(fixture.cli.options.Environment, "SUBYARD_HOME")
+		if home == "" || environmentValue(fixture.cli.options.Environment, uninstall.OwnerLockRootEnvironment) != os.Getenv(uninstall.OwnerLockRootEnvironment) {
+			t.Fatal("the native owner does not share this test's owner coordination")
+		}
+		_, release, err := uninstall.TryOwnerSharedLock(context.Background(), home)
 		if err != nil {
-			t.Fatalf("native owner: %v: %s", err, output)
-		}
-		var resumed releasetransition.ProcessResponse
-		if err := json.Unmarshal(output, &resumed); err != nil {
 			t.Fatal(err)
 		}
-		if resumed.Inspection == nil || resumed.Inspection.Resume == nil || *resumed.Inspection.Resume != journal.Transaction || resumed.Inspection.Plan != journal.ResumePlan {
-			t.Fatalf("owner did not inspect its actual interrupted journal: %#v", resumed)
-		}
-		if err := releasetransition.ValidateProcessInspection(goal, *resumed.Inspection); err != nil {
+		defer release()
+		_, other, err := uninstall.TryOwnerSharedLock(context.Background(), home)
+		if err != nil {
 			t.Fatal(err)
+		}
+		defer other()
+		barrier, err := uninstall.BorrowOwnerBarrier(home)
+		if err != nil || barrier == nil {
+			t.Fatal("borrow observation hold", err)
+		}
+		defer barrier.Close()
+		if shared := inspect(barrier); !reflect.DeepEqual(shared, unshared) {
+			t.Fatalf("inspection under a shared observation hold differs: %#v, want %#v", shared, unshared)
+		}
+		if _, unlock, err := uninstall.TryOwnerLock(context.Background(), home); err == nil {
+			unlock()
+			t.Fatal("the inspection dropped the shared observation holds")
 		}
 	})
 	t.Run("migrate", func(t *testing.T) {

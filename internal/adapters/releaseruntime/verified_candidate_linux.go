@@ -597,7 +597,7 @@ func (runtime *Runtime) runVerifiedCandidateRequest(
 	if grant != "" {
 		command.Env = append(command.Env, "SUBYARD_RELEASE_TRANSITION_GRANT_FD=3")
 	}
-	owner, shared, borrowErr := uninstall.BorrowOwnerBarrier(runtime.ownerDataHome())
+	owner, borrowErr := uninstall.BorrowOwnerBarrier(runtime.ownerDataHome())
 	if borrowErr != nil {
 		return borrowErr
 	}
@@ -605,9 +605,6 @@ func (runtime *Runtime) runVerifiedCandidateRequest(
 		defer owner.Close()
 		command.Env = append(command.Env, fmt.Sprintf("SUBYARD_OWNER_LOCK_FD=%d", 3+len(command.ExtraFiles)))
 		command.ExtraFiles = append(command.ExtraFiles, owner)
-		if shared {
-			command.Env = append(command.Env, uninstall.OwnerLockSharedEnvironment+"=1")
-		}
 	}
 	// Operator input is distinct from the JSON protocol and never grants assent;
 	// it and --yes answer only the separate live work question.

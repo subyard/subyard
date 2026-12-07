@@ -46,14 +46,17 @@ func TestOwnerObservationsShareTheBarrierAndWritersExcludeThem(t *testing.T) {
 	}
 	// Releasing out of order keeps the remaining holds lendable to children.
 	releases[0]()
-	borrowed, shared, err := BorrowOwnerBarrier(home)
-	if err != nil || borrowed == nil || !shared {
-		t.Fatalf("observation hold was not lent as shared: shared=%v err=%v", shared, err)
+	borrowed, err := BorrowOwnerBarrier(home)
+	if err != nil || borrowed == nil {
+		t.Fatalf("observation hold was not lent: %v", err)
+	}
+	if shared, err := inheritedFlockShared(borrowed); err != nil || !shared {
+		t.Fatalf("lent observation hold is not shared: shared=%v err=%v", shared, err)
 	}
 	borrowed.Close()
 	releases[2]()
 	releases[1]()
-	if borrowed, _, err := BorrowOwnerBarrier(home); borrowed != nil || err != nil {
+	if borrowed, err := BorrowOwnerBarrier(home); borrowed != nil || err != nil {
 		t.Fatalf("a released observation hold is still lent: %v", err)
 	}
 	_, release, err := TryOwnerLock(ctx, home)
@@ -69,60 +72,97 @@ func TestOwnerObservationsShareTheBarrierAndWritersExcludeThem(t *testing.T) {
 	}
 }
 
-func TestInheritedOwnerBarrierKeepsItsMode(t *testing.T) {
-	for _, parentShared := range []bool{false, true} {
-		name := "exclusive parent"
-		if parentShared {
-			name = "shared parent"
-		}
-		t.Run(name, func(t *testing.T) {
-			home := filepath.Join(testkit.TempDir(t), "data")
-			ctx := context.Background()
-			acquire := TryOwnerLock
-			if parentShared {
-				acquire = TryOwnerSharedLock
-			}
-			_, release, err := acquire(ctx, home)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer release()
-			borrowed, shared, err := BorrowOwnerBarrier(home)
-			if err != nil || borrowed == nil || shared != parentShared {
-				t.Fatalf("borrow: shared=%v err=%v", shared, err)
-			}
-			defer borrowed.Close()
-			t.Setenv("SUBYARD_OWNER_LOCK_FD", strconv.Itoa(int(borrowed.Fd())))
-			if parentShared {
-				t.Setenv(OwnerLockSharedEnvironment, "1")
-			} else {
-				t.Setenv(OwnerLockSharedEnvironment, "")
-			}
-			// A child observation keeps an inherited exclusive hold exclusive.
-			_, unlock, err := TryOwnerSharedLock(ctx, home)
-			if err != nil {
-				t.Fatalf("child observation refused under its inherited barrier: %v", err)
-			}
-			unlock()
-			if parentShared {
-				// A writer under an observation hold is refused without converting it.
-				if _, unlock, err := OwnerLock(ctx, home, nil); !errors.Is(err, syscall.EWOULDBLOCK) {
-					if unlock != nil {
-						unlock()
-					}
-					t.Fatalf("writer admitted under an inherited observation hold: %v", err)
-				}
-				if err := probeOwnerLock(t, home, syscall.LOCK_EX); !errors.Is(err, syscall.EWOULDBLOCK) {
-					t.Fatalf("inherited observation hold was dropped: %v", err)
-				}
-				if err := probeOwnerLock(t, home, syscall.LOCK_SH); err != nil {
-					t.Fatalf("inherited observation hold turned exclusive: %v", err)
-				}
-				return
-			}
-			if err := probeOwnerLock(t, home, syscall.LOCK_SH); !errors.Is(err, syscall.EWOULDBLOCK) {
-				t.Fatalf("inherited writer barrier was downgraded: %v", err)
-			}
-		})
+// inheritOwnerBarrier lends this process's hold as a child would inherit it.
+// A stale shared marker from an earlier release design must not matter.
+func inheritOwnerBarrier(t *testing.T, home string) {
+	t.Helper()
+	borrowed, err := BorrowOwnerBarrier(home)
+	if err != nil || borrowed == nil {
+		t.Fatalf("borrow: %v", err)
 	}
+	t.Cleanup(func() { borrowed.Close() })
+	t.Setenv("SUBYARD_OWNER_LOCK_FD", strconv.Itoa(int(borrowed.Fd())))
+	t.Setenv("SUBYARD_OWNER_LOCK_SHARED", "1")
+}
+
+func TestInheritedOwnerBarrierKeepsItsMode(t *testing.T) {
+	ctx := context.Background()
+	t.Run("exclusive parent", func(t *testing.T) {
+		home := filepath.Join(testkit.TempDir(t), "data")
+		_, release, err := TryOwnerLock(ctx, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		inheritOwnerBarrier(t, home)
+		// A child observation keeps an inherited writer barrier exclusive.
+		_, unlock, err := TryOwnerSharedLock(ctx, home)
+		if err != nil {
+			t.Fatalf("child observation refused under its inherited barrier: %v", err)
+		}
+		unlock()
+		if err := probeOwnerLock(t, home, syscall.LOCK_SH); !errors.Is(err, syscall.EWOULDBLOCK) {
+			t.Fatalf("inherited writer barrier was downgraded: %v", err)
+		}
+		_, unlock, err = OwnerLock(ctx, home, nil)
+		if err != nil {
+			t.Fatalf("child writer refused under its inherited barrier: %v", err)
+		}
+		unlock()
+	})
+	t.Run("shared parent and grandchild", func(t *testing.T) {
+		home := filepath.Join(testkit.TempDir(t), "data")
+		_, release, err := TryOwnerSharedLock(ctx, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		inheritOwnerBarrier(t, home)
+		// The child's own observation hold is lent on to a grandchild.
+		_, unlock, err := TryOwnerSharedLock(ctx, home)
+		if err != nil {
+			t.Fatalf("child observation refused under its inherited barrier: %v", err)
+		}
+		inheritOwnerBarrier(t, home)
+		unlock()
+		for _, writer := range []func(context.Context, string) (Tree, func(), error){
+			TryOwnerLock,
+			func(ctx context.Context, home string) (Tree, func(), error) { return OwnerLock(ctx, home, nil) },
+		} {
+			// A writer under an observation hold is refused without converting it.
+			if _, unlock, err := writer(ctx, home); !errors.Is(err, syscall.EWOULDBLOCK) {
+				if unlock != nil {
+					unlock()
+				}
+				t.Fatalf("writer admitted under an inherited observation hold: %v", err)
+			}
+		}
+		if err := probeOwnerLock(t, home, syscall.LOCK_EX); !errors.Is(err, syscall.EWOULDBLOCK) {
+			t.Fatalf("inherited observation hold was dropped: %v", err)
+		}
+		if err := probeOwnerLock(t, home, syscall.LOCK_SH); err != nil {
+			t.Fatalf("inherited observation hold turned exclusive: %v", err)
+		}
+	})
+	t.Run("unlocked descriptor", func(t *testing.T) {
+		home := filepath.Join(testkit.TempDir(t), "data")
+		_, release, err := TryOwnerLock(ctx, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		file, err := os.OpenFile(OwnerLockPath(home), os.O_RDWR|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		t.Setenv("SUBYARD_OWNER_LOCK_FD", strconv.Itoa(int(file.Fd())))
+		if _, unlock, err := TryOwnerSharedLock(ctx, home); err == nil {
+			unlock()
+			t.Fatal("an inherited descriptor without a lock was admitted")
+		}
+		if err := probeOwnerLock(t, home, syscall.LOCK_EX); err != nil {
+			t.Fatalf("refusing an unlocked descriptor took the barrier: %v", err)
+		}
+	})
 }
