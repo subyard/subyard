@@ -224,7 +224,8 @@ on GitHub's anonymous release metadata endpoint. The v0.31.0 through v0.36.0 lan
 and its provisioning fix ([#62](https://github.com/Subyard/Subyard/pull/62)). The v0.32.0 lane
 also keeps an authored host Codex rules override through the update (`config status`/`apply
 --all-local`), repairs a removed materialized artifact with every release source unusable and
-removes the published release's unchanged host instruction copy on update. Lanes whose release
+removes the published release's unchanged host instruction copy on update; the v0.36.0 lane
+keeps the override through update, rollback and the update after it. Lanes whose release
 is at or below a declared refusing rollback boundary (any component but `agents`), today v0.35.0
 and older, expect `yard update --rollback` to name every such boundary and refuse without
 changing the runtime links; the v0.36.0 lane makes the rollback round trip. Run selected agent

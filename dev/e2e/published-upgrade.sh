@@ -176,9 +176,8 @@ INSTALLER="$STATE_ROOT/subyard-install-v$OLD_VERSION.sh"
 GUEST_MARKER=/var/tmp/subyard-published-upgrade-data
 HOST_RULES_OVERRIDE="$OPERATOR_HOME/.config/subyard/overrides/host/agents/codex/rules/repo.rules"
 HOST_RULES_DIGEST=''
-# The 0.32.0 Codex lane also owns retained local configuration, offline activation
-# repair and the retired host instruction copy across the update; its rollback checks run
-# only while no declared rollback boundary refuses 0.32.0.
+# The 0.32.0 Codex lane also owns offline activation repair and the retired host
+# instruction copy across the update.
 LOCAL_CONFIG_CHECKS=0
 if [ "$OLD_VERSION" = 0.32.0 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then LOCAL_CONFIG_CHECKS=1; fi
 # 0.36.0 and newer record yard IDs: the candidate renames one of the published release's yards and
@@ -186,6 +185,11 @@ if [ "$OLD_VERSION" = 0.32.0 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; the
 RENAME_CHECKS=0
 IFS=. read -r old_major old_minor _ <<<"$OLD_VERSION"
 if [ "$old_major" -gt 0 ] || [ "$old_minor" -ge 36 ]; then RENAME_CHECKS=1; fi
+# Retained local configuration through update, rollback and the update after it: the 0.32.0
+# Codex lane covers the update, and the Codex lane of 0.36.0, the oldest rollback target above
+# the refusing boundaries, the whole round trip.
+CONFIG_WORKFLOW_CHECKS="$LOCAL_CONFIG_CHECKS"
+if [ "$RENAME_CHECKS" = 1 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then CONFIG_WORKFLOW_CHECKS=1; fi
 SETTINGS="$OPERATOR_HOME/.config/subyard"
 CACHED_IMAGE="${P0_REAL_INCUS_CONTAINER_CACHE_ALIAS:-subyard-e2e-debian-13-container}"
 
@@ -488,51 +492,6 @@ seed_host_instruction_copy() {
     || die 'the published release did not copy the instruction file'
 }
 
-# A symlink at the instruction path in the yard, such as a user-dotfiles install link: the rollback,
-# or init after it, refuses it, keeps the link and its target, and succeeds and copies the
-# file again once the operator removes it. The candidate's inventory no longer records the
-# path. A rollback refusal includes the declared boundary and recovery alongside
-# the retained release's public diagnostic when available.
-verify_symlinked_instruction_file() { # <rollback command...>
-  local link="$INSTRUCTION_COPY" output rc=0
-  local step='replace it with a regular file or remove it, then run yard -Y default init --configs'
-  local preserve="'mv' '-T' '--backup=numbered' '--' '$link'"
-  guest_dev test ! -e "$link" || die 'the candidate kept the unchanged instruction copy'
-  guest_dev sh -c 'printf "%s\n" "published-upgrade instructions" > "$1.real" && ln -s AGENTS.md.real "$1"' _ "$link"
-  output="$("$@" 2>&1)" || rc=$?
-  printf '%s\n' "$output" > "$STATE_ROOT/published-rollback.log"
-  if [ "$rc" -eq 0 ]; then
-    output="$(operator_yard init --yes 2>&1)" && die 'init replaced the symlinked instruction file'
-    printf '%s\n' "$output" >> "$STATE_ROOT/published-rollback.log"
-    { grep -Fq "$link is not a readable regular file" <<<"$output" && grep -Fq "$step" <<<"$output"; } \
-      || grep -Fq "$preserve" <<<"$output" \
-      || die 'init refused the symlinked instruction file without its path and step'
-  else
-    { grep -Fq "$link is not a readable regular file" <<<"$output" && grep -Fq "$step" <<<"$output"; } \
-      || { grep -Fq "unowned selected artifact at \"$link\"" <<<"$output" && grep -Fq "$preserve" <<<"$output"; } \
-      || grep -Fq 'the retained release cannot provide a safe rollback plan' <<<"$output" \
-      || die 'rollback refused the symlink without a diagnosis'
-    for want in 'Paths: /etc/claude-code/CLAUDE.md, ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md' \
-      'profile disable user-dotfiles (runs uninstall.sh, keeps the clone) and move leftovers at these paths away'; do
-      grep -Fq -- "$want" <<<"$output" || die "the rollback refusal does not name: $want"
-    done
-  fi
-  guest_dev test -L "$link" && [ "$(guest_dev cat "$link.real")" = 'published-upgrade instructions' ] \
-    || die 'the refusal changed the symlinked instruction file or its target'
-  guest_dev rm "$link" "$link.real"
-  if [ "$rc" -eq 0 ]; then
-    operator_yard init --yes >"$STATE_ROOT/instructions-init.log" 2>&1 || die 'init after removing the link failed'
-  else
-    # A refused rollback first repairs the current release, then runs again.
-    operator_yard migrate --yes >"$STATE_ROOT/instructions-migrate.log" 2>&1 \
-      || die 'migrate after the refused rollback failed'
-    "$@" >"$STATE_ROOT/published-rollback.log" 2>&1 || die 'rollback after removing the link failed'
-  fi
-  guest_dev test -f "$link" -a ! -L "$link" && guest_dev grep -Fqx 'published-upgrade instructions' "$link" \
-    || die 'the published release did not copy the instruction file again'
-  ok "symlinked instruction file refused and kept (rollback exit $rc), then copied again after its removal"
-}
-
 # A registered yard without an instance, created by the published release.
 seed_historical_named_yard() {
   operator_env bash -c 'install -d -m 0700 "$1/yards/pu-old" &&
@@ -797,9 +756,9 @@ OLD_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/cur
 write_fixture_value "$OLD_RELEASE_TARGET_STATE" "$OLD_RELEASE_TARGET"
 assert_published_agent_configs
 ok 'published runtime created a running yard'
-if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
+[ "$LOCAL_CONFIG_CHECKS" = 0 ] || seed_host_instruction_copy
+if [ "$CONFIG_WORKFLOW_CHECKS" = 1 ]; then
   seed_host_config_override
-  seed_host_instruction_copy
   verify_config_workflow 'published release'
 fi
 prepare_retained_git_settings
@@ -839,9 +798,9 @@ if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
   verify_combined_codex_policy_migration
   assert_ready
   guest_dev test ! -e "$INSTRUCTION_COPY" || die 'the candidate kept the unchanged instruction copy'
-  verify_config_workflow 'candidate update'
   verify_offline_activation_repair
 fi
+[ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'candidate update'
 ok 'update reached Ready with the same instance and guest data'
 [ "$RENAME_CHECKS" = 0 ] || { verify_historical_yard_rename_refused; verify_isolated_yards_on_candidate; }
 
@@ -880,12 +839,8 @@ else
   fi
   history_before="$(operator_env sha256sum "$V2_STATE_ROOT/history-checkpoint.json" | awk '{print $1}')"
   info "rolling back to the published v$OLD_VERSION"
-  if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
-    verify_symlinked_instruction_file operator_yard update --rollback --yes
-  else
-    operator_yard update --rollback --yes > "$STATE_ROOT/published-rollback.log" 2>&1 \
-      || { cat "$STATE_ROOT/published-rollback.log" >&2; die 'rollback to the published release failed'; }
-  fi
+  operator_yard update --rollback --yes > "$STATE_ROOT/published-rollback.log" 2>&1 \
+    || { cat "$STATE_ROOT/published-rollback.log" >&2; die 'rollback to the published release failed'; }
   [ "$(operator_env readlink "$runtime/current")" = "$OLD_RELEASE_TARGET" ] \
     && [ "$(operator_env readlink "$runtime/previous")" = "$CANDIDATE_RELEASE_TARGET" ] \
     && [ "$(operator_yard --version)" = "yard $OLD_VERSION" ] \
@@ -901,17 +856,14 @@ else
     verify_isolated_yards_on 'rollback'
     verify_isolated_boot_reconcile
   }
-  [ "$LOCAL_CONFIG_CHECKS" = 0 ] || verify_config_workflow 'rollback'
+  [ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'rollback'
   operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
     "$OPERATOR_HOME/.local/bin/yard" update --yes \
     || { report_failed_transition; die 'update after rollback failed'; }
   [ "$(operator_env readlink "$runtime/current")" = "$CANDIDATE_RELEASE_TARGET" ] \
     || die 'update after rollback did not reactivate the candidate'
   assert_ready
-  if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
-    guest_dev test ! -e "$INSTRUCTION_COPY" || die 'the update after rollback kept the unchanged instruction copy'
-    verify_config_workflow 'update after rollback'
-  fi
+  [ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'update after rollback'
   [ "$RENAME_CHECKS" = 0 ] || {
     verify_historical_yard_on 'update after rollback'
     verify_isolated_yards_on 'update after rollback'
