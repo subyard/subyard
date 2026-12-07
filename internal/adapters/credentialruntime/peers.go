@@ -167,6 +167,16 @@ func (runtime *Runtime) storePeer(
 	return merged, nil
 }
 
+func (runtime *Runtime) removePeer(name string) error {
+	path, _ := runtime.peerPath(name)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	state, _ := runtime.statePath(name)
+	_ = os.Remove(state)
+	return runtime.rebuildAllowedSigners()
+}
+
 func (runtime *Runtime) rebuildAllowedSigners() error {
 	identity, err := runtime.Identity()
 	if err != nil {
@@ -299,9 +309,20 @@ func (runtime *Runtime) resolveTarget(ctx context.Context, name string) (Target,
 	return runtime.config.Resolve(ctx, name)
 }
 
+// refreshShared fast-forwards the checkout to its bare repository, where
+// peers push; commits not yet in the checkout are verified first.
 func (runtime *Runtime) refreshShared(ctx context.Context) error {
 	if _, err := runtime.gitRun(ctx, runtime.shared, "fetch", "-q", "origin", "main"); err != nil {
 		return err
+	}
+	pending, err := runtime.gitRun(ctx, runtime.shared, "rev-list", "-n", "1", "origin/main", "--not", "main")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(pending)) != "" {
+		if err := runtime.validateIncoming(ctx, "the local bare ledger", "origin/main"); err != nil {
+			return err
+		}
 	}
 	if _, err := runtime.gitRun(ctx, runtime.shared, "merge", "--ff-only", "-q", "origin/main"); err != nil {
 		return errors.New("shared key checkout diverged from its local bare repository")
@@ -491,6 +512,22 @@ func (runtime *Runtime) validateFetched(ctx context.Context, peer domain.Credent
 			return fmt.Errorf("peer %q deleted immutable revision objects", peer.Name)
 		}
 	}
+	return runtime.validateIncoming(ctx, fmt.Sprintf("peer %q", peer.Name), ref)
+}
+
+// validateIncoming verifies the commits of ref not yet in main and the tree
+// they produce; source names their origin in errors.
+func (runtime *Runtime) validateIncoming(ctx context.Context, source, ref string) error {
+	temporary, err := os.MkdirTemp("", ".subyard-ledger-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(temporary)
+	signers, err := runtime.historySigners(temporary)
+	if err != nil {
+		return err
+	}
+	tree := filepath.Join(temporary, "tree")
 	commits, err := runtime.gitRun(ctx, runtime.shared, "rev-list", ref, "--not", "main")
 	if err != nil {
 		return err
@@ -498,10 +535,10 @@ func (runtime *Runtime) validateFetched(ctx context.Context, peer domain.Credent
 	for _, commit := range strings.Fields(string(commits)) {
 		args := []string{
 			"-C", runtime.shared, "-c", "core.hooksPath=/dev/null",
-			"-c", "gpg.ssh.allowedSignersFile=" + runtime.allowedSigners, "verify-commit", commit,
+			"-c", "gpg.ssh.allowedSignersFile=" + signers, "verify-commit", commit,
 		}
 		if _, err := runtime.run(ctx, runtime.git, args, nil, nil); err != nil {
-			return fmt.Errorf("peer %q has a commit without an allowed SSH signature", peer.Name)
+			return fmt.Errorf("%s %s; trust every host whose history it carries", source, unverifiedHistory)
 		}
 	}
 	reverse, err := runtime.gitRun(ctx, runtime.shared, "rev-list", "--reverse", ref, "--not", "main")
@@ -515,25 +552,23 @@ func (runtime *Runtime) validateFetched(ctx context.Context, peer domain.Credent
 		}
 		for _, line := range strings.Split(strings.TrimSpace(string(changes)), "\n") {
 			if line != "" && !strings.HasPrefix(line, "A\t") {
-				return fmt.Errorf("peer %q modified or deleted an immutable revision object", peer.Name)
+				return fmt.Errorf("%s modified or deleted an immutable revision object", source)
 			}
 		}
 	}
-	temporary, err := os.MkdirTemp("", ".subyard-ledger-*")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(temporary)
 	archive, err := runtime.gitRun(ctx, runtime.shared, "archive", ref)
 	if err != nil {
 		return err
 	}
-	if err := extractLedgerArchive(archive, temporary); err != nil {
+	if err := os.Mkdir(tree, 0o700); err != nil {
 		return err
 	}
-	if err := runtime.verifyTree(ctx, temporary); err != nil {
-		runtime.quarantineTree(temporary)
-		return fmt.Errorf("peer %q sent an invalid revision: %w", peer.Name, err)
+	if err := extractLedgerArchive(archive, tree); err != nil {
+		return err
+	}
+	if err := runtime.verifyTree(ctx, tree); err != nil {
+		runtime.quarantineTree(tree)
+		return fmt.Errorf("%s sent an invalid revision: %w", source, err)
 	}
 	return nil
 }
@@ -638,7 +673,7 @@ func (runtime *Runtime) verifyTree(ctx context.Context, root string) error {
 			}
 		}
 	}
-	existing, err := runtime.records(ctx, sharedLedger)
+	existing, err := runtime.storedRecords(ctx, sharedLedger)
 	if err != nil {
 		return err
 	}

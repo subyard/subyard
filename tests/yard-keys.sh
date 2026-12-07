@@ -479,6 +479,108 @@ if yard_one keys sync @two --now --yes >"$TMP/cycle.out" 2>&1; then fail 'cyclic
 find "$SUBYARD_KEYS_ROOT/one/quarantine" -name "$cycle_rev_a.json" -print -quit | grep -a >/dev/null . \
   || fail 'cyclic revision graph was not quarantined'
 
+# Untrust must run on every host. Each host keeps counting the revisions a retired actor had in its
+# ledger at retirement; a revision written afterwards counts only once a host that trusts its writer
+# builds on it.
+port=3231
+for host in alpha beta gamma; do
+  printf 'SSH_PORT=%s\nSUBYARD_KEYS_ROOT=%s\nSUBYARD_KEYS_CONSUMER_ROOT=%s\n' \
+    "$port" "$SUBYARD_KEYS_ROOT/$host" "$TMP/consumer-$host" > "$SUBYARD_CONFIG_HOME/yards/$host.env"
+  port=$((port + 1))
+  bootstrap_keys "$host" >/dev/null
+done
+yard_host() { local host="$1"; shift; "$ROOT/bin/yard" -Y "$host" "$@"; }
+# heads_on HOST ID prints the head count `keys list` shows for credential ID on HOST.
+heads_on() {
+  local listed
+  listed="$(yard_host "$1" keys list)" || fail "$1 cannot list credentials"
+  awk -F '\t' -v id="$2" '$1==id {print $3}' <<<"$listed"
+}
+# A passive side verifies pushed history before its fast-forward: gamma refuses the commits of beta
+# until it trusts beta too. Enrollment is kept, so the mesh completes with the next trust.
+yard_host alpha keys trust @beta --yes >/dev/null
+if yard_host alpha keys trust @gamma --yes >"$TMP/three-trust.out" 2>&1; then
+  fail 'a passive peer accepted history signed by a host it does not trust'
+fi
+grep -Fq 'the local bare ledger has a commit without an allowed SSH signature; trust every host' "$TMP/three-trust.out" \
+  || fail 'passive verification refusal was unclear'
+grep -Fq 'enrollment kept; run trust @beta on gamma, then sync again' "$TMP/three-trust.out" \
+  || fail 'trust failure did not name the missing trust'
+yard_host gamma keys trust @beta --yes >/dev/null
+yard_host gamma keys trust @alpha --yes >/dev/null
+printf 'three-host-dummy' | yard_host alpha keys add three-host --zone canonical --consumer none --yes >/dev/null
+three_id="$(yard_host alpha keys list | awk -F '\t' '$8=="three-host" {print $1}')"
+[ -n "$three_id" ] || fail 'three-host credential id missing'
+yard_host alpha keys sync @beta --now --yes >/dev/null
+yard_host alpha keys sync @gamma --now --yes >/dev/null
+printf 'beta-rotation-dummy' | yard_host beta keys rotate "$three_id" --yes >/dev/null
+yard_host alpha keys sync @beta --now --yes >/dev/null
+yard_host gamma keys sync @beta --now --yes >/dev/null
+actor_alpha="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/alpha/identity.json")"
+actor_beta="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/beta/identity.json")"
+beta_head="$(basename "$(find "$SUBYARD_KEYS_ROOT/beta/shared/records/$three_id" -name "$actor_beta-*.json" -print -quit)" .json)"
+yard_host alpha keys untrust @beta --yes >"$TMP/three-untrust.out" 2>&1 || fail 'untrust failed'
+grep -Fq "on peer \"gamma\", untrust the peer whose actor is $actor_beta (here @beta)" "$TMP/three-untrust.out" \
+  || fail 'untrust did not name the peers where it still has to run'
+[ ! -e "$SUBYARD_KEYS_ROOT/beta/peers/alpha.json" ] || fail 'the untrusted host kept trusting the initiator'
+for side in "alpha $actor_beta" "beta $actor_alpha"; do
+  read -r host actor <<<"$side"
+  jq -e '.schemaVersion == 2 and (.retiredAt | test("^[0-9a-f]{40,64}$"))' "$SUBYARD_KEYS_ROOT/$host/retired/$actor.json" >/dev/null \
+    || fail "$host did not record the retirement commit"
+done
+# Alpha re-encrypted beta's head without beta; beta keeps the head it wrote; no host forks.
+yard_host gamma keys sync @alpha --now --yes >/dev/null
+for host in alpha beta gamma; do
+  [ "$(heads_on "$host" "$three_id")" = 1 ] || fail "$host has $(heads_on "$host" "$three_id") heads after alpha untrusted beta"
+done
+[ -e "$SUBYARD_KEYS_ROOT/beta/shared/records/$three_id/$beta_head.json" ] || fail 'beta lost its own head'
+beta_now="$(jq -rs '[.[] as $r | select(([.[].parents // []] | flatten | index($r.revisionId)) == null) | $r.revisionId][0]' \
+  "$SUBYARD_KEYS_ROOT/beta/shared/records/$three_id"/*.json)"
+[ "$beta_now" = "$beta_head" ] || fail 'untrust-import changed the head on the removed host'
+# A revision beta writes after its retirement reaches alpha through gamma's ledger but is ignored until
+# a host that trusts its writer builds on it: here gamma's own untrust re-encrypts it without beta.
+printf 'beta-late-dummy' | yard_host beta keys add beta-late --zone canonical --consumer none --yes >/dev/null
+yard_host gamma keys sync @beta --now --yes >/dev/null || fail 'gamma could not sync the peer it still trusts'
+yard_host alpha keys sync @gamma --now --yes >"$TMP/three-late-sync.out" 2>&1 \
+  || fail "a revision of the retired actor refused the whole sync: $(cat "$TMP/three-late-sync.out")"
+[ -n "$(find "$SUBYARD_KEYS_ROOT/alpha/shared/records" -name "$actor_beta-*.json" -newer "$TMP/three-untrust.out" -print -quit)" ] \
+  || fail 'the late revision did not reach alpha'
+listed="$(yard_host alpha keys list)" || fail 'alpha cannot read the ledger with an ignored revision'
+if grep -Fq beta-late <<<"$listed"; then fail 'alpha counted a revision the retired actor wrote after untrust'; fi
+yard_host gamma keys untrust @beta --yes >/dev/null || fail 'untrust on the third host failed'
+yard_host alpha keys sync @gamma --now --yes >/dev/null || fail 'history of the retired actor broke sync'
+for host in alpha gamma; do
+  [ "$(heads_on "$host" "$three_id")" = 1 ] || fail "$host has $(heads_on "$host" "$three_id") heads after gamma untrusted beta"
+done
+listed="$(yard_host alpha keys list)" || fail 'alpha cannot read the ledger after gamma built on it'
+grep -Fq beta-late <<<"$listed" || fail 'alpha ignored a revision gamma built on'
+for host in alpha gamma; do
+  listed="$(yard_host "$host" keys list)" || fail "$host cannot read the ledger after untrust"
+  grep -Fq three-host <<<"$listed" || fail "$host lost the credential after untrust"
+done
+# A host that enrolls later imports the retired keys of the peers it trusts and verifies their history.
+unverified_history='peer "alpha" has a commit without an allowed SSH signature'
+printf 'SSH_PORT=3234\nSUBYARD_KEYS_ROOT=%s\nSUBYARD_KEYS_CONSUMER_ROOT=%s\n' \
+  "$SUBYARD_KEYS_ROOT/delta" "$TMP/consumer-delta" > "$SUBYARD_CONFIG_HOME/yards/delta.env"
+bootstrap_keys delta >/dev/null
+# Alpha's history also carries gamma's commits, so the first sync waits for delta to trust gamma.
+if yard_host delta keys trust @alpha --yes >"$TMP/delta-trust.out" 2>&1; then
+  fail 'delta verified commits of a host it does not trust'
+fi
+grep -Fq "$unverified_history; trust every host whose history it carries; enrollment kept" "$TMP/delta-trust.out" \
+  || fail "delta trust failed: $(cat "$TMP/delta-trust.out")"
+grep -Fq "import the keys of retired actor(s) $actor_beta from @alpha" "$TMP/delta-trust.out" \
+  || fail "trust plan did not name the imported retired actor: $(cat "$TMP/delta-trust.out")"
+jq -e --arg actor "$actor_beta" '.actorId == $actor' \
+  "$SUBYARD_KEYS_ROOT/delta/retired/$actor_beta.json" >/dev/null || fail 'delta did not import the retired keys'
+yard_host delta keys trust @gamma --yes >/dev/null || fail 'delta could not trust the third host'
+yard_host delta keys sync @alpha --now --yes >/dev/null || fail 'delta could not verify the retired history'
+[ -n "$(find "$SUBYARD_KEYS_ROOT/delta/shared/records/$three_id" -name "$actor_beta-*.json" -print -quit)" ] \
+  || fail 'the retired history did not reach delta'
+listed="$(yard_host delta keys list)" || fail 'delta cannot read the ledger with retired history'
+grep -Fq three-host <<<"$listed" || fail 'delta does not list the credential with retired history'
+[ "$(heads_on delta "$three_id")" = 1 ] || fail 'delta forked the credential with retired history'
+
 # No failed/interrupted operation may leave plaintext in command output or the private temp root.
 assert_credential_outputs_private "$secret" "$blocked_prod" remote-wire-dummy
 

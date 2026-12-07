@@ -73,7 +73,18 @@ func (runtime *Runtime) recordPath(scope ledgerScope, credentialID, revisionID s
 	return filepath.Join(runtime.repository(scope), "records", credentialID, revisionID+".json")
 }
 
+// records lists the revisions of scope that count: the shared ledger leaves
+// out retired actors' revisions that no other actor built on.
 func (runtime *Runtime) records(ctx context.Context, scope ledgerScope) ([]domain.CredentialMetadata, error) {
+	result, err := runtime.storedRecords(ctx, scope)
+	if err != nil || scope != sharedLedger {
+		return result, err
+	}
+	return runtime.withoutUnmergedRetired(ctx, result)
+}
+
+// storedRecords lists every stored revision of scope.
+func (runtime *Runtime) storedRecords(ctx context.Context, scope ledgerScope) ([]domain.CredentialMetadata, error) {
 	recordsRoot := filepath.Join(runtime.repository(scope), "records")
 	result := make([]domain.CredentialMetadata, 0)
 	err := filepath.WalkDir(recordsRoot, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -204,6 +215,9 @@ func (runtime *Runtime) publish(ctx context.Context, scope ledgerScope, spec rev
 	}
 	identity, err := runtime.Identity()
 	if err != nil {
+		return domain.CredentialMetadata{}, err
+	}
+	if spec.RecipientActors, err = runtime.withoutRetired(spec.RecipientActors); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
 	if spec.CredentialID == "" {
@@ -382,30 +396,12 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 	if !found {
 		return nil, fmt.Errorf("no signing key enrolled for actor %q", metadata.ActorID)
 	}
-	if !signer.live && !retiredHistory(signer, metadata, path) {
-		return nil, fmt.Errorf("retired actor %q cannot sign a new revision", metadata.ActorID)
-	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
 	return actual, runtime.verifySignature(ctx, metadata.ActorID, signer, "subyard-keys", signature, file)
-}
-
-// retiredHistory reports whether a retired actor listed this exact record
-// at retirement; nothing pushed later can join that list.
-func retiredHistory(signer actorKeys, metadata domain.CredentialMetadata, path string) bool {
-	expected, listed := signer.revisions[metadata.RevisionID]
-	if !listed {
-		return false
-	}
-	payload, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	digest := sha256.Sum256(payload)
-	return hex.EncodeToString(digest[:]) == expected
 }
 
 // successorRecipients keeps the record class: the post-quantum set only when
