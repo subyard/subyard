@@ -17,17 +17,40 @@ mkdir -p "$fake_bin" "$test_root/srv/cache/gradle" \
 . "$ROOT/config/profiles/android/provision-helpers.sh"
 exec 7>"$tmp/sdk.lock" 8>"$tmp/sdk.lock"
 flock -s 7
-status=0
-refusal="$(android_lock_sdk 0 8 2>&1)" || status=$?
-if [ "$status" -ne 78 ] || [[ "$refusal" != 'subyard-adapter-refusal-v1 Android SDK is in use.'* ||
-  "$refusal" != *'android-broker status'*'quarantined emulator slots'* ||
-  "$refusal" != *'android-broker release --lease-file'*'subyard-android-pool.service'* ||
-  "$refusal" != *'android-broker sdk install'* ]]; then
-  printf 'FAIL: Android SDK lock returned status=%s, stderr=%s\n' "$status" "$refusal" >&2
-  exit 1
-fi
+expect_sdk_busy() {
+  local output record status=0
+  output="$(android_lock_sdk 0 8 "$1" "$tmp" 2>&1)" || status=$?
+  record="${output##*$'\n'}"
+  if [ "$status" -ne 78 ] || [[ "$record" != 'subyard-adapter-refusal-v1 Android SDK is in use.'* ||
+    "$record" != *'yard [-Y YARD] emu status'*'android-broker release --lease-file'* ||
+    "$record" != *'yard emu revoke --slot ID'*'android-broker sdk install'*'cache prepare'* ]] ||
+    ! LC_ALL=C grep -Exq '[ -~]{1,512}' <<< "${record#subyard-adapter-refusal-v1 }"; then
+    printf 'FAIL: Android SDK lock returned status=%s, stderr=%s\n' "$status" "$output" >&2
+    return 1
+  fi
+  printf '%s\n' "$output"
+}
+
+refusal="$(expect_sdk_busy "$ROOT/config/profiles/android/client.py")"
+[[ "$refusal" != *$'\n'* ]] || { printf 'FAIL: unavailable pool emitted diagnostics\n' >&2; exit 1; }
+cat > "$tmp/status.py" <<'PYSTATUS'
+import json
+import sys
+
+assert sys.argv[1:] == ["status"]
+owner = dict(yard="demo", project="app", purpose="UI test", run="unused")
+print(json.dumps(dict(slots=[
+    dict(slot_id="001", state="held", owner=owner),
+    dict(slot_id="002", state="available"),
+    dict(slot_id="003", state="quarantined", owner=owner),
+])))
+PYSTATUS
+attributed="$(expect_sdk_busy "$tmp/status.py")"
+grep -Fxq 'android provision: SDK slot="001" yard="demo" project="app" purpose="UI test" state="held"' <<< "$attributed"
+grep -Fxq 'android provision: SDK slot="003" yard="demo" project="app" purpose="UI test" state="quarantined"' <<< "$attributed"
+[[ "$attributed" == *$'\n'"$refusal" && "$attributed" != *'slot="002"'* && "$attributed" != *unused* ]]
 flock -u 7
-android_lock_sdk 0 8
+android_lock_sdk 0 8 "$tmp/status.py" "$tmp"
 exec 7>&- 8>&-
 
 # One explicit fixture selection drives preparation and the real shell/CLI check.

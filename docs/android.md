@@ -488,14 +488,16 @@ rebuild replaces that layer while retaining the mounted project workspace. Start
 environment does not update its mounts, and the normal profile manifest check requires rebuild
 when the profile changes.
 
-If provisioning reports that the SDK is busy, run `android-broker status` inside the affected yard
-to identify active or quarantined slots. Let `run` sessions finish, or have lease holders run
+If provisioning reports that the SDK is busy, it lists the occupied slots and their owners when
+the pool responds. Use `yard [-Y YARD] emu status` to check the affected pool. Let `run` sessions
+finish, or have lease holders run
 `android-broker release --lease-file FILE` for explicitly acquired leases. Wait for any
 `android-broker sdk install` or `android-broker cache prepare` to finish before retrying.
-If a slot is still quarantined after other leases finish, run
-`yard shell --root -- systemctl restart subyard-android-pool.service` on the owner host with the
-same yard selection as provisioning. Restarting revokes every remaining lease and retries
-runtime cleanup. Service diagnostics are available through the yard's system journal.
+
+Owners can use `yard emu revoke --slot ID` to revoke one lease or retry cleanup of a quarantined
+slot, or `yard emu down` to drain all slots through the normal confirmation policy. Use the same
+yard selection as provisioning. These operations use a separate owner-only socket. Service
+diagnostics are available through the yard's system journal.
 
 ## Release acceptance
 

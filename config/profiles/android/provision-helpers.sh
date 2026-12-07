@@ -5,14 +5,45 @@ android_lock_sdk() {
   # Reserve exit 78 for contention. Other flock errors retain their own diagnostics.
   flock -E 78 -w "$1" "$2" || status=$?
   if [ "$status" -eq 78 ]; then
-    printf 'subyard-adapter-refusal-v1 %s %s %s %s %s\n' \
-      'Android SDK is in use. Run android-broker status inside the yard to identify active or quarantined emulator slots.' \
+    android_report_sdk_slots "$3" "$4" || true
+    printf 'subyard-adapter-refusal-v1 %s %s %s %s\n' \
+      'Android SDK is in use. Run yard [-Y YARD] emu status to check the affected pool.' \
       'Let sessions finish or release leases with android-broker release --lease-file FILE.' \
-      'Wait for any android-broker sdk install or cache prepare to finish.' \
-      'If a slot is still quarantined, run yard shell --root -- systemctl restart subyard-android-pool.service for the affected yard.' \
-      'Then retry provisioning.' >&2
+      'For a quarantined slot, run yard emu revoke --slot ID with the same yard selection.' \
+      'Wait for any android-broker sdk install or cache prepare to finish, then retry provisioning.' >&2
   fi
   return "$status"
+}
+
+android_report_sdk_slots() {
+  # A status snapshot can miss a lease that has just ended. The lock decides admission.
+  python3 -B - "$1" "$2" <<'PYSTATUS' >&2
+import json
+import subprocess
+import sys
+
+try:
+    output = subprocess.check_output(
+        [sys.executable, "-B", sys.argv[1], "status"],
+        env={"ANDROID_PUBLIC_ROOT": sys.argv[2]}, stderr=subprocess.DEVNULL, timeout=2,
+    )
+    slots = json.loads(output)["slots"]
+except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError):
+    sys.exit(0)
+if not isinstance(slots, list):
+    sys.exit(0)
+for slot in slots:
+    if not isinstance(slot, dict) or slot.get("state") in (None, "available"):
+        continue
+    owner = slot.get("owner")
+    if not isinstance(owner, dict):
+        owner = {}
+    fields = dict(slot=slot.get("slot_id"), yard=owner.get("yard"), project=owner.get("project"),
+                  purpose=owner.get("purpose"), state=slot.get("state"))
+    details = " ".join(f"{key}={json.dumps(value if isinstance(value, str) else '-')}"
+                       for key, value in fields.items())
+    print(f"android provision: SDK {details}")
+PYSTATUS
 }
 
 # Downloads resume within a bounded retry count; toolchain.py verifies the pinned

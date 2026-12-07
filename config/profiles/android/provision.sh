@@ -139,7 +139,7 @@ fi
 # Exclusive SDK maintenance waits for all emulator read leases to finish.
 install -d -o root -g root -m 0700 /run/lock/subyard-android
 exec 9>/run/lock/subyard-android/sdk.lock
-android_lock_sdk 30 9
+android_lock_sdk 30 9 "$PROFILE_DIR/client.py" "$PUBLIC_ROOT"
 export SUBYARD_ANDROID_SDK_LOCKED=1
 
 # Selected archives converge under the same exclusive lock used by image/read leases.
