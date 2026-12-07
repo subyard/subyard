@@ -171,17 +171,54 @@ def await_gate(suffix=''):
 
 def approval():
     if codex:
+        method = 'item/commandExecution/requestApproval'
+        params = {'threadId': session, 'turnId': 'fixture-turn', 'itemId': 'tool-call',
+                  'startedAtMs': 123, 'reason': 'fixture-reason'}
         if scenario == 'file-approval':
+            method = 'item/fileChange/requestApproval'
+            params['grantRoot'] = None
             emit({'method': 'item/started', 'params': {'item': {
-                'id': 'file-item', 'type': 'fileChange', 'status': 'inProgress',
+                'id': 'tool-call', 'type': 'fileChange', 'status': 'inProgress',
                 'changes': [{'path': 'fixture.txt', 'kind': {'type': 'add'}, 'diff': '+fixture'}]}}})
-        method = ('item/fileChange/requestApproval' if scenario == 'file-approval' else
-                  'item/permissions/requestApproval' if scenario == 'unsupported' else
-                  'item/commandExecution/requestApproval')
-        request = {'id': 'approval-1', 'method': method, 'params': {
-            'itemId': 'file-item',
-            'command': 'fixture-command', 'reason': 'fixture-reason',
-            'availableDecisions': ['accept', 'acceptForSession', 'decline']}}
+        elif scenario == 'legacy-exec-approval':
+            method = 'execCommandApproval'
+            params = {'conversationId': session, 'callId': 'tool-call', 'approvalId': None,
+                      'command': ['fixture-command', 'arg with spaces'], 'cwd': os.getcwd(),
+                      'reason': 'fixture-reason', 'parsedCmd': []}
+        elif scenario == 'legacy-patch-approval':
+            method = 'applyPatchApproval'
+            params = {'conversationId': session, 'callId': 'tool-call', 'grantRoot': None, 'reason': 'fixture-reason',
+                      'fileChanges': {'/tmp/fixture.txt': {'type': 'add', 'content': 'fixture'}}}
+        elif scenario == 'permissions-approval':
+            method = 'item/permissions/requestApproval'
+            params.update(cwd=os.getcwd(), environmentId=None, permissions={
+                'network': {'enabled': True}, 'fileSystem': {'read': None, 'write': ['/tmp/fixture.txt']}})
+            if os.environ.get('BRIDGE_TEST_PARTIAL_APPROVAL'):
+                params['permissions']['fileSystem']['entries'] = [
+                    {'access': 'read'}, {'access': 'read', 'path': None}]
+        elif scenario in ('unsupported', 'mcp-elicitation'):
+            marker = os.environ.get('BRIDGE_TEST_TOKEN', '')
+            method = 'item/tool/requestUserInput'
+            params = {'threadId': session, 'turnId': 'fixture-turn', 'itemId': 'tool-call',
+                      'questions': [{'id': 'question', 'header': 'Fixture', 'question': 'Continue? ' + marker}],
+                      'isBlocking': True, 'autoResolutionMs': None}
+            if scenario == 'mcp-elicitation':
+                method = 'mcpServer/elicitation/request'
+                params = {'threadId': session, 'turnId': None, 'environmentId': None, 'serverName': 'fixture',
+                          'mode': 'form', 'message': 'Continue? ' + marker, '_meta': None,
+                          'requestedSchema': {'type': 'object', 'properties': {}}}
+        else:
+            params.update(kind='command', command='fixture-command', cwd=os.getcwd(), environmentId=None,
+                          availableDecisions=['accept', 'acceptForSession', 'cancel'])
+            if scenario == 'network-approval':
+                params.update(command=None, cwd=None, availableDecisions=None,
+                              networkApprovalContext={'host': 'example.test', 'protocol': 'https'},
+                              reason='fixture-reason ' + os.environ['BRIDGE_TEST_TOKEN'])
+                if field := os.environ.get('BRIDGE_TEST_OMIT_NETWORK_FIELD'):
+                    params['networkApprovalContext'].pop(field)
+            elif scenario == 'restricted-approval':
+                params['availableDecisions'] = ['acceptForSession', 'cancel']
+        request = {'id': 'approval-1', 'method': method, 'params': params}
     else:
         request = {'type': 'control_request', 'request_id': 'approval-1', 'request': {
             'subtype': 'unsupported' if scenario == 'unsupported' else 'can_use_tool',
@@ -212,7 +249,7 @@ def begin(text):
             'id': 'tool-call', 'type': 'commandExecution', 'status': 'inProgress'}}})
     else:
         emit({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Bash'}]}})
-    if scenario in ('approval', 'pending', 'file-approval', 'unsupported', 'duplicate'):
+    if scenario.endswith('-approval') or scenario in ('approval', 'pending', 'unsupported', 'mcp-elicitation', 'duplicate'):
         approval()
     elif scenario == 'eof':
         sys.exit(7)
@@ -343,9 +380,26 @@ for line in sys.stdin:
             emit({'id': message['id'], 'result': {}})
             emit({'method': 'turn/completed', 'params': {'turn': {'status': 'interrupted'}}})
         elif 'result' in message:
-            decision = message['result']['decision']
-            assert decision in ('accept', 'decline'), 'persistent permission response'
-            finish('allow' if decision == 'accept' else 'deny')
+            assert message['id'] == 'approval-1'
+            result = message['result']
+            if scenario == 'permissions-approval':
+                requested = {'network': {'enabled': True},
+                             'fileSystem': {'read': None, 'write': ['/tmp/fixture.txt']}}
+                assert result == {'permissions': result['permissions'], 'scope': 'turn'}
+                assert result['permissions'] in ({}, requested)
+                finish('allow' if result['permissions'] else 'deny')
+            else:
+                decisions = (('approved', {'denied': {'rejection': 'Operator denied this request.'}})
+                             if scenario.startswith('legacy-') else ('accept', 'decline'))
+                if result['decision'] == 'cancel':
+                    emit({'method': 'turn/completed', 'params': {'turn': {'status': 'interrupted'}}})
+                    continue
+                assert result['decision'] in decisions, 'invalid or persistent permission response'
+                allowed = result['decision'] == decisions[0]
+                if scenario == 'approval' and not allowed:
+                    emit({'method': 'item/completed', 'params': {'item': {
+                        'id': 'tool-call', 'type': 'commandExecution', 'status': 'declined'}}})
+                finish('allow' if allowed else 'deny')
     else:
         if message.get('type') == 'user':
             text = message['message']['content'][0]['text']
@@ -469,11 +523,11 @@ class Bridge(unittest.TestCase):
     def result(self, root):
         return json.loads(Path(self.state(root)['result_file']).read_text())
 
-    def approval(self, root):
+    def approval(self, root, command='fixture-command'):
         names = self.until(lambda: self.state(root)['pending_approvals'])
         path = self.turn(root) / 'approvals' / (names[0] + '.json')
         request = json.loads(path.read_text())
-        self.assertEqual(request['command'], 'fixture-command')
+        self.assertEqual(request['command'], command)
         self.assertEqual(request['reason'], 'fixture-reason')
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         return path
@@ -513,10 +567,19 @@ class Bridge(unittest.TestCase):
                 state = json.loads(self.cli('status', root).stdout)
                 self.assertEqual(state['status'], 'running')
                 self.assertEqual(len(state['pending_approvals']), 1)
+                self.assertIn('PENDING APPROVAL 000001:', result.stderr.splitlines()[0])
+                if vendor == 'claude':
+                    self.assertNotIn('cwd', state['approval_requests'][0])
                 self.assertFalse('final_file' in self.state(root))
                 self.cli('interrupt', root)
                 self.done(root, 'interrupted')
                 self.assertEqual(list((self.turn(root) / 'approvals').iterdir()), [])
+                self.assertEqual(json.loads(self.cli('status', root).stdout)['approval_requests'], [])
+                events = list(map(json.loads, self.cli('tail', root).stdout.splitlines()))
+                event, = [event for event in events if event['type'] == 'approval']
+                self.assertEqual(event['command'], 'fixture-command')
+                canceled, = [event for event in events if event['type'] == 'approval_decision']
+                self.assertEqual((canceled['id'], canceled['decision']), (event['id'], 'canceled'))
                 (root / 'task.md').write_text('after-interrupt')
                 self.cli('resume', root)
                 self.assertEqual(self.done(root), 'resumed:after-interrupt')
@@ -671,7 +734,7 @@ runpy.run_path(bridge, run_name='__main__')
 
     def test_codex_file_approval_and_directory_permissions(self):
         root = self.start('codex', 'file-approval')
-        path = self.approval(root)
+        path = self.approval(root, command='')
         self.assertEqual(json.loads(path.read_text())['item']['changes'][0]['path'], 'fixture.txt')
         self.reply(path, 'allow')
         self.assertEqual(self.done(root), 'allow')
@@ -685,6 +748,144 @@ runpy.run_path(bridge, run_name='__main__')
         linked = self.root / 'linked'
         linked.symlink_to(root, target_is_directory=True)
         self.cli('status', linked, success=False)
+
+    def test_codex_approval_details_and_wire_decisions(self):
+        cases = {
+            'approval': ('item/commandExecution/requestApproval', 'fixture-command'),
+            'network-approval': ('item/commandExecution/requestApproval', ''),
+            'restricted-approval': ('item/commandExecution/requestApproval', 'fixture-command'),
+            'file-approval': ('item/fileChange/requestApproval', ''),
+            'permissions-approval': ('item/permissions/requestApproval', ''),
+            'legacy-exec-approval': ('execCommandApproval', ['fixture-command', 'arg with spaces']),
+            'legacy-patch-approval': ('applyPatchApproval', ''),
+        }
+        for scenario, (method, command) in cases.items():
+            for decision in ('approve', 'deny'):
+                with self.subTest(scenario=scenario, decision=decision):
+                    secret = 'synthetic-approval-secret'
+                    root = self.start('codex', scenario, '--env', 'BRIDGE_TEST_TOKEN=' + secret)
+                    waited = self.cli('wait', root, '--timeout', '3', success=False)
+                    self.assertEqual(waited.returncode, 2, waited.stdout)
+                    report = json.loads(waited.stdout)
+                    requests = report['approval_requests']
+                    self.assertEqual(report['pending_approvals'], ['000001'])
+                    self.assertEqual(len(requests), 1)
+                    request = requests[0]
+                    self.assertEqual(request['id'], '000001')
+                    self.assertTrue(waited.stderr.startswith(f'PENDING APPROVAL 000001: {method} '))
+                    self.assertEqual(request['request']['method'], method)
+                    self.assertEqual(request['command'], command)
+                    self.assertEqual(request['cwd'], str(self.root))
+                    self.assertIn('fixture-reason', request['reason'])
+                    self.assertEqual(json.loads(self.cli('status', root).stdout)['approval_requests'], requests)
+                    self.assertEqual(json.loads(self.cli('approvals', root).stdout), requests)
+                    stored = Path(request['file'])
+                    self.assertEqual(stored.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(json.loads(stored.read_text()),
+                                     {k: v for k, v in request.items() if k not in ('id', 'file')})
+                    tail = self.cli('tail', root).stdout
+                    summary = json.loads(tail.splitlines()[-1])
+                    self.assertEqual((summary['type'], summary['id'], summary['method'], summary['reason']),
+                                     ('approval', '000001', method, request['reason']))
+                    self.assertNotIn('request', summary)
+                    self.assertNotIn('item', summary)
+                    if command:
+                        self.assertIn('fixture-command', summary['command'])
+                    events = (root / 'events.jsonl').read_text()
+                    event = json.loads(events.splitlines()[-1])
+                    self.assertEqual(event.pop('type'), 'approval')
+                    event.pop('timestamp')
+                    self.assertEqual(event, {k: v for k, v in request.items() if k != 'file'})
+                    params = request['request']['params']
+                    if scenario == 'network-approval':
+                        self.assertEqual(params['networkApprovalContext'], {'host': 'example.test', 'protocol': 'https'})
+                        self.assertIn('example.test', tail)
+                        for output in (waited.stdout, waited.stderr, tail, stored.read_text(), events):
+                            self.assertNotIn(secret, output)
+                        self.assertEqual(params['reason'], 'fixture-reason [redacted]')
+                    elif scenario == 'permissions-approval':
+                        self.assertEqual(params['permissions']['fileSystem']['write'], ['/tmp/fixture.txt'])
+                        self.assertEqual(params['permissions']['network'], {'enabled': True})
+                        self.assertEqual(summary['paths'], ['/tmp/fixture.txt'])
+                    elif scenario == 'legacy-patch-approval':
+                        self.assertEqual(params['fileChanges']['/tmp/fixture.txt']['content'], 'fixture')
+                        self.assertEqual(summary['paths'], ['/tmp/fixture.txt'])
+                    elif scenario == 'file-approval':
+                        self.assertEqual(request['item']['changes'][0]['diff'], '+fixture')
+                        self.assertEqual(summary['paths'], ['fixture.txt'])
+                        self.assertNotIn('+fixture', tail + waited.stderr)
+                    if scenario == 'restricted-approval' and decision == 'approve':
+                        self.assertFalse(request['can_approve'])
+                        refused = self.cli(decision, root, request['id'], success=False)
+                        self.assertIn('single-use approval unavailable', refused.stderr)
+                        self.assertEqual(self.cli('wait', root, '--timeout', '0', success=False).returncode, 2)
+                        continue
+                    self.cli(decision, root, request['id'])
+                    self.assertEqual(self.done(root), 'allow' if decision == 'approve' else 'deny')
+                    if scenario == 'approval' and decision == 'deny':
+                        self.cli('wait', root)
+                        events = map(json.loads, self.cli('tail', root).stdout.splitlines())
+                        self.assertTrue(any(event.get('tool') == 'commandExecution'
+                                            and event.get('status') == 'declined' for event in events))
+                    self.assertFalse(stored.exists())
+                    self.assertIn(method, self.cli('tail', root).stdout)
+
+    def test_codex_partial_approval_details_remain_visible(self):
+        for scenario, override, visible in (
+            ('permissions-approval', 'BRIDGE_TEST_PARTIAL_APPROVAL=1', '/tmp/fixture.txt'),
+            ('network-approval', 'BRIDGE_TEST_OMIT_NETWORK_FIELD=protocol', 'example.test'),
+            ('network-approval', 'BRIDGE_TEST_OMIT_NETWORK_FIELD=host', 'https'),
+        ):
+            with self.subTest(scenario=scenario, override=override):
+                root = self.start('codex', scenario, '--env', override,
+                                  '--env', 'BRIDGE_TEST_TOKEN=network-fixture-marker')
+                waited = self.cli('wait', root, '--timeout', '3', success=False)
+                self.assertEqual(waited.returncode, 2, waited.stderr)
+                self.assertIn(visible, waited.stderr)
+                request, = json.loads(waited.stdout)['approval_requests']
+                summary = json.loads(self.cli('tail', root, '-n', '1').stdout)
+                self.assertEqual(summary['id'], request['id'])
+                self.assertIn(visible, json.dumps(summary))
+                self.cli('deny', root, request['id'])
+                self.assertEqual(self.done(root), 'deny')
+
+    def test_existing_approval_file_is_redacted_in_views(self):
+        root = self.start('codex', 'approval', '--env', 'BRIDGE_TEST_TOKEN=legacy-fixture-marker')
+        path = self.approval(root)
+        details = json.loads(path.read_text())
+        old_record = {key: details[key] for key in ('vendor', 'tool', 'command', 'reason', 'request', 'item')}
+        old_record['request']['params']['reason'] = 'fixture-reason legacy-fixture-marker'
+        path.write_text(json.dumps(old_record))
+        for action in ('status', 'approvals', 'wait'):
+            with self.subTest(action=action):
+                result = self.cli(action, root, success=action != 'wait')
+                self.assertEqual(result.returncode, 2 if action == 'wait' else 0)
+                self.assertNotIn('legacy-fixture-marker', result.stdout)
+                self.assertIn('fixture-reason [redacted]', result.stdout)
+        self.cli('deny', root, path.stem)
+        self.assertEqual(self.done(root), 'deny')
+
+    def test_codex_unsupported_requests_are_logged_and_refused(self):
+        for scenario, method in (('unsupported', 'item/tool/requestUserInput'),
+                                 ('mcp-elicitation', 'mcpServer/elicitation/request')):
+            with self.subTest(method=method):
+                root = self.start('codex', scenario, '--env', 'BRIDGE_TEST_TOKEN=elicitation-fixture-marker')
+                self.done(root, 'failed')
+                reason = f'unsupported Codex server request: {method}'
+                self.assertEqual(self.result(root)['error'], reason)
+                summary, error = map(json.loads, self.cli('tail', root, '-n', '2').stdout.splitlines())
+                self.assertEqual(error['message'], reason)
+                self.assertEqual(summary.pop('type'), 'unsupported_request')
+                summary.pop('timestamp')
+                self.assertEqual(summary, {'method': method})
+                raw = (root / 'events.jsonl').read_text()
+                self.assertNotIn('elicitation-fixture-marker', raw)
+                events = list(map(json.loads, raw.splitlines()))
+                self.assertEqual([event['type'] for event in events[-3:]],
+                                 ['unsupported_request', 'error', 'failed'])
+                request = events[-3]['request']
+                self.assertEqual((request['method'], request['id']), (method, 'approval-1'))
+                self.assertIn('Continue? [redacted]', json.dumps(request))
 
     def test_state_directory_repair_matches_shared_safefs(self):
         import importlib.util
@@ -1524,10 +1725,14 @@ main()
                             self.assertNotIn(private, json.dumps(result))
                             self.assertNotIn(private, tail)
                     if scenario == 'unsupported':
-                        reason = ('unsupported Codex server request' if vendor == 'codex'
+                        reason = ('unsupported Codex server request: item/tool/requestUserInput' if vendor == 'codex'
                                   else 'unsupported Claude control request')
                         self.assertEqual(self.result(root)['error'], reason)
                         self.assertEqual(json.loads(self.cli('tail', root, '-n', '1').stdout)['message'], reason)
+                    if scenario == 'duplicate':
+                        events = list(map(json.loads, self.cli('tail', root).stdout.splitlines()))
+                        canceled, = [event for event in events if event['type'] == 'approval_decision']
+                        self.assertEqual(canceled['decision'], 'canceled')
                     if scenario == 'unknown-response':
                         error = json.loads(self.cli('tail', root, '-n', '1').stdout)
                         self.assertEqual(error['error_type'], 'KeyError')
@@ -1637,7 +1842,7 @@ main()
 
     def test_resume_after_bridge_crash_retires_pending_worker(self):
         root = self.start('claude', 'pending')
-        self.approval(root)
+        request = self.approval(root)
         old = self.state(root)
         os.kill(old['pid'], signal.SIGKILL)
         self.until(lambda: json.loads(self.cli('status', root).stdout)['status'] == 'failed')
@@ -1647,6 +1852,9 @@ main()
         self.assertEqual(self.done(root), 'resumed:recovered')
         self.assertEqual(list((self.turn(root) / 'approvals').iterdir()), [])
         self.assertFalse((self.scopes / old['scope']).exists())
+        events = list(map(json.loads, self.cli('tail', root).stdout.splitlines()))
+        canceled, = [event for event in events if event['type'] == 'approval_decision']
+        self.assertEqual((canceled['id'], canceled['decision']), (request.stem, 'canceled'))
 
     def test_stop_and_resume_refuse_unverified_cleanup(self):
         root = self.start('codex', 'pending')
