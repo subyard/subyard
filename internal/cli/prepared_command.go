@@ -63,7 +63,7 @@ func resolveCoreCommand(definition command.Definition) (coreCommandBehavior, err
 		behavior.shellActions = func(root string) map[string]map[string]shelladapter.Action {
 			actions := lifecycleShellActions(root)
 			actions["provision"] = map[string]shelladapter.Action{
-				"profile":       {Path: filepath.Join(root, "scripts/provision-profile.sh"), Direct: true, Timeout: 45 * time.Minute},
+				"profile":       {Path: filepath.Join(root, "scripts/provision-profile.sh"), Direct: true, Refusals: true, Timeout: 45 * time.Minute},
 				"profile-check": {Path: filepath.Join(root, "scripts/provision-profile.sh"), Direct: true, Capture: true},
 			}
 			return actions

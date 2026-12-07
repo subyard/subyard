@@ -139,7 +139,7 @@ fi
 # Exclusive SDK maintenance waits for all emulator read leases to finish.
 install -d -o root -g root -m 0700 /run/lock/subyard-android
 exec 9>/run/lock/subyard-android/sdk.lock
-flock -w 30 9 || { printf 'android provision: SDK is in use; retry after leases finish\n' >&2; exit 1; }
+android_lock_sdk 30 9
 export SUBYARD_ANDROID_SDK_LOCKED=1
 
 # Selected archives converge under the same exclusive lock used by image/read leases.

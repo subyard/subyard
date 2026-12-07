@@ -1,5 +1,20 @@
 # shellcheck shell=bash
 # Source-only provision boundaries; callers own installation and shell options.
+android_lock_sdk() {
+  local status=0
+  # Reserve exit 78 for contention. Other flock errors retain their own diagnostics.
+  flock -E 78 -w "$1" "$2" || status=$?
+  if [ "$status" -eq 78 ]; then
+    printf 'subyard-adapter-refusal-v1 %s %s %s %s %s\n' \
+      'Android SDK is in use. Run android-broker status inside the yard to identify active or quarantined emulator slots.' \
+      'Let sessions finish or release leases with android-broker release --lease-file FILE.' \
+      'Wait for any android-broker sdk install or cache prepare to finish.' \
+      'If a slot is still quarantined, run yard shell --root -- systemctl restart subyard-android-pool.service for the affected yard.' \
+      'Then retry provisioning.' >&2
+  fi
+  return "$status"
+}
+
 # Downloads resume within a bounded retry count; toolchain.py verifies the pinned
 # checksum before consuming an archive, including a resumed partial file.
 android_download() {

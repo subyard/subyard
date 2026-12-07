@@ -2930,6 +2930,12 @@ and symlinked native references refuse before effects. Resource handlers retain 
 in-profile intermediate-symlink policy. Retained repository directory descriptors remain pinned.
 Operator `profiles/<name>/profile.env` belongs to the separate protected secret boundary.
 
+A provision apply hook can report a refusal by exiting 78 with a final stderr line
+`subyard-adapter-refusal-v1 MESSAGE`. The message is public, printable ASCII, and at most
+512 bytes. The shell adapter returns it as the operation error, with preceding stderr kept as
+diagnostics. Other nonzero exits and malformed refusal records follow the ordinary adapter
+failure path.
+
 L2 profiles declare writable dependency directories in `CACHES` and read-only toolchain assets
 as `source:destination:ro` in `ENV_MOUNTS`. The runner and static security audit share the same
 path policy. Native startup also checks resolved asset sources, cache symlinks and UID/GID;

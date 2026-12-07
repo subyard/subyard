@@ -12,6 +12,24 @@ mkdir -p "$fake_bin" "$test_root/srv/cache/gradle" \
   "$test_root/srv/cache/android-sdk/.subyard/bin" "$test_root/etc/profile.d" \
   "$test_root/etc/systemd/system" "$test_root/usr/local/lib/subyard-android"
 
+# Exercise the same lock as apply, using separate file descriptions on a disposable inode.
+# shellcheck source=config/profiles/android/provision-helpers.sh
+. "$ROOT/config/profiles/android/provision-helpers.sh"
+exec 7>"$tmp/sdk.lock" 8>"$tmp/sdk.lock"
+flock -s 7
+status=0
+refusal="$(android_lock_sdk 0 8 2>&1)" || status=$?
+if [ "$status" -ne 78 ] || [[ "$refusal" != 'subyard-adapter-refusal-v1 Android SDK is in use.'* ||
+  "$refusal" != *'android-broker status'*'quarantined emulator slots'* ||
+  "$refusal" != *'android-broker release --lease-file'*'subyard-android-pool.service'* ||
+  "$refusal" != *'android-broker sdk install'* ]]; then
+  printf 'FAIL: Android SDK lock returned status=%s, stderr=%s\n' "$status" "$refusal" >&2
+  exit 1
+fi
+flock -u 7
+android_lock_sdk 0 8
+exec 7>&- 8>&-
+
 # One explicit fixture selection drives preparation and the real shell/CLI check.
 fixture_versions="$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m["android_api"]+"\t"+m["jdk"]["major"]+"\t"+m["build_tools"])' "$ROOT/config/profiles/android/toolchain.json")"
 IFS=$'\t' read -r fixture_api fixture_jdk fixture_build <<< "$fixture_versions"
