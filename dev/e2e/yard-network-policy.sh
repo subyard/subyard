@@ -730,15 +730,20 @@ egress_fixture_down() {
   sudo -n ip route del 169.254.169.254/32 2>/dev/null || true
 }
 # Each target is an address, an IPv4 address:port or [IPv6 address]:port; a bare
-# address means port 18090.
-can_reach_egress() {
-  local address="${2%:*}" port="${2##*:}"
-  case "$2" in
+# address means port 18090. Prints the address, link-local scoped to eth0, and port.
+target_endpoint() {
+  local address="${1%:*}" port="${1##*:}"
+  case "$1" in
     \[*\]:*) address="${address#[}" address="${address%]}" ;;
     *.*:*) ;;
-    *) address="$2" port=18090 ;;
+    *) address="$1" port=18090 ;;
   esac
   case "$address" in fe80:*) address="$address%eth0" ;; esac
+  printf '%s %s\n' "$address" "$port"
+}
+can_reach_egress() {
+  local address port
+  read -r address port <<<"$(target_endpoint "$2")"
   guest "$1" timeout 6 python3 -c \
     "import socket;socket.create_connection(('$address',$port),4)" >/dev/null 2>&1
 }
@@ -809,13 +814,13 @@ bridge_ipv6_restore() {
   done
   IPV6_RESTORE=''
 }
-wait_yard_ipv6() {
+wait_plain_ipv6() {
   for _ in $(seq 1 90); do
-    guest "$1" ip -6 -o address show dev eth0 scope global 2>/dev/null | grep -F ' fd42:77:77:' >/dev/null \
-      && guest "$1" ip -6 route show default 2>/dev/null | grep -F 'default via' >/dev/null && return 0
+    plain ip -6 -o address show dev eth0 scope global 2>/dev/null | grep -F ' fd42:77:77:' >/dev/null \
+      && plain ip -6 route show default 2>/dev/null | grep -F 'default via' >/dev/null && return 0
     sleep 2
   done
-  die "yard $1 got no global IPv6 address and route from router advertisements"
+  die 'the plain container got no global IPv6 address and route from router advertisements'
 }
 # The IPv6 targets: a routed unique-local address (forward) and the host's bridge
 # gateway and link-local addresses (input).
@@ -835,7 +840,9 @@ plain_down() {
 }
 plain() { incus exec "$PLAIN_INSTANCE" --project default -- "$@"; }
 plain_reaches() {
-  plain timeout 4 bash -c "exec 3<>/dev/tcp/$1/18090" >/dev/null 2>&1
+  local address port
+  read -r address port <<<"$(target_endpoint "$1")"
+  plain timeout 4 bash -c "exec 3<>/dev/tcp/$address/$port" >/dev/null 2>&1
 }
 mark_yard() {
   incus project set "$(project "$1")" user.subyard.e2e="$MARKER"
@@ -1026,7 +1033,6 @@ sudo -n nft list table inet subyard_egress >/dev/null \
 for target in "$gateway" 192.168.77.2; do
   ! plain_reaches "$target" || die "isolation left the plain container on the bridge reaching $target"
 done
-plain_down
 
 info 'creating the third normal yard after host-wide isolation is enabled'
 create_yard_config "${YARDS[2]}"
@@ -1221,19 +1227,21 @@ network reconcile --yes
 status_json | jq -e '.converged == true' >/dev/null || die 'reconcile did not converge the IPv6 egress rules'
 yard "${YARDS[2]}" start --yes
 wait_guest "${YARDS[2]}"
-wait_yard_ipv6 "${YARDS[0]}"
+# Isolation ACLs drop router advertisements to yards; the plain container on the
+# bridge gets IPv6 and is covered by the same host egress table.
+wait_plain_ipv6
 ipv6_targets
 for target in "${IPV6_TARGET_LIST[@]}"; do
-  ! can_reach_egress "${YARDS[0]}" "$target" || die "isolated yard reached IPv6 target $target"
+  ! plain_reaches "$target" || die "isolation left the plain container reaching IPv6 target $target"
 done
-can_reach_egress "${YARDS[0]}" '[fd42:77:77::1]:53' || die 'isolated yard lost IPv6 DNS to the gateway'
+plain_reaches '[fd42:77:77::1]:53' || die 'isolation blocked IPv6 DNS to the gateway'
 network isolation off --yes
 for name in "${YARDS[@]}"; do wait_guest "$name"; done
-wait_yard_ipv6 "${YARDS[0]}"
 for target in "${IPV6_TARGET_LIST[@]}"; do
-  can_reach_egress "${YARDS[0]}" "$target" \
-    || die "positive control: yard could not reach IPv6 target $target without isolation"
+  plain_reaches "$target" \
+    || die "positive control: plain container could not reach IPv6 target $target without isolation"
 done
+plain_down
 network isolation on --yes
 bridge_ipv6_restore || die 'could not restore the bridge IPv6 settings'
 network reconcile --yes
@@ -1243,7 +1251,7 @@ for name in "${YARDS[@]}"; do wait_guest "$name"; start_tcp_server "$name"; done
 b_ip="$(address "${YARDS[1]}")"
 c_ip="$(address "${YARDS[2]}")"
 can_connect "${YARDS[0]}" "$b_ip" || die 'the IPv6 round trip lost saved A-B'
-ok 'isolated yards reach no IPv6 host, link-local or unique-local target and keep IPv6 DNS'
+ok 'isolation denies the bridge IPv6 host, link-local and unique-local targets and keeps IPv6 DNS'
 
 info 'reconciling, stopping, and starting a normal yard while isolation is enabled'
 yard "${YARDS[0]}" init --yes
