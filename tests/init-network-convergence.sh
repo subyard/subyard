@@ -71,6 +71,7 @@ case "$*" in
     [ "${MOCK_NETWORK_LOCK_CHECK:-ok}" = ok ] ;;
 
   "_network-lock ensure") exit 0 ;;
+  "_network-egress check incusbr0") [ "${MOCK_EGRESS_CHECK:-ok}" = ok ] ;;
   *) exit 90 ;;
 esac
 SH
@@ -120,6 +121,11 @@ export MOCK_INSTANCE_IP='' MOCK_DEFAULT_ROUTE='default via 192.0.2.1 dev eth0'
 
 if MOCK_NETWORK_LOCK_CHECK=fail bash "$ROOT/scripts/06-network.sh" --verify; then
   fail "network verification ignored host-lock validation failure"
+fi
+
+# Host egress rules that differ from yard isolation are drift for the root apply.
+if MOCK_EGRESS_CHECK=fail bash "$ROOT/scripts/06-network.sh" --check; then
+  fail "network planning ignored host egress drift"
 fi
 
 SUBYARD_SUDO_PREAUTHORIZED=1 MOCK_REQUIRE_NOAUTH=1 bash "$ROOT/scripts/06-network.sh" --check \

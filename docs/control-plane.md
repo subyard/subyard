@@ -2286,8 +2286,25 @@ Each profile receives a separate ACL, pinned IPv4/MAC identity and spoofing filt
 Address allocation includes DHCP and static reservations across every project sharing
 the bridge; a fixed address claimed by another network identity fails preflight.
 Ingress permits only explicit IPv4 peers and the bridge gateway's SSH relay; default
-ingress denies IPv6 as well. Egress, DHCP and DNS remain available. This controls new
-direct network flows, not application-level forwarding deliberately provided by a peer.
+ingress denies IPv6 as well. This controls new direct network flows, not
+application-level forwarding deliberately provided by a peer.
+
+Egress from the bridge is limited by the host nftables table `inet subyard_egress`. It
+matches the bridge interface, so it covers every Incus instance on the bridge, and it only
+drops. On input it accepts replies to host-initiated connections, DHCP and DNS to the
+bridge gateway and ICMPv6 neighbor discovery, and drops every other new connection to any
+host address, including LAN and tailnet addresses. On forward it accepts replies and
+drops special-use IPv4 destinations (private, CGNAT, loopback, link-local, documentation,
+benchmark, multicast and reserved ranges) and `fc00::/7`, `fe80::/10` and `ff00::/8`.
+Internet egress and traffic between yards on the bridge stay governed by the ACLs.
+`nft` needs root, so only root contexts apply the table: the init and update network
+stage, the boot reconciler before each start, and `yard network` commands through
+`sudo`. The table applies at once, without restarting yards. Each apply replaces the
+table in one transaction and records its digest and bridges in the root-owned
+`/run/lock/subyard-network/egress.json`; both live until reboot. A managed start under
+isolation refuses when the record does not match the policy and the bridge's current
+gateway addresses, and `yard network status` reports the drift; `yard network reconcile`
+applies it again. Disabling isolation removes the table.
 
 On Incus 6.0.6, NIC-filter changes are not atomic and updating an attached ACL can fail
 for restricted-project references. Apply therefore stops affected running yards, detaches

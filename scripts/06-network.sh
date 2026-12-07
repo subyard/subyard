@@ -4,6 +4,8 @@
 # default route that BREAKS the host's internet). WHEN ufw is active: also open the
 # bridge narrowly — DHCP (udp/67) + DNS (53) inbound + route in/out — since ufw's
 # 'deny incoming' blocks the yard's dnsmasq and host Docker's FORWARD DROP blocks egress.
+# With yard isolation enabled: replace the host egress table that denies the bridge the
+# host and LAN/special-use addresses.
 # No host services exposed. Root; idempotent.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,6 +51,8 @@ if [ "$mode" != apply ]; then
     require_root "read back the approved persisted UFW rules"
   fi
   command -v incus >/dev/null 2>&1 && incus info >/dev/null 2>&1 || exit 1
+  # Isolated yard bridges need the current host egress rules (yard isolation only).
+  "$SUBYARD_DISPATCHER_PATH" _network-egress check "$BRIDGE" >/dev/null 2>&1 || exit 1
   power_host_safe "$BRIDGE" || exit 1
   # A released guard, a missing bridge or a guard NetworkManager has not read is drift for the apply below.
   nm_guard_file_current "$NM_GUARD_CONF" "$BRIDGE" || exit 1
@@ -86,6 +90,7 @@ if [ "$mode" != apply ]; then
 fi
 
 ann=("Keep NetworkManager off '$BRIDGE' + veth*/tap* — prevents a rogue DHCP default route that breaks host internet.")
+ann+=("When yard isolation is enabled: deny new connections from '$BRIDGE' to the host (except gateway DNS/DHCP) and to LAN/special-use addresses (nftables table inet subyard_egress).")
 title="Subyard — host networking guard ($BRIDGE)"
 why="the NetworkManager guard writes a host config file"
 if [ "$ufw_active" = 1 ]; then
@@ -120,6 +125,8 @@ fi
   || die "could not initialize the host network policy lock"
 "$SUBYARD_DISPATCHER_PATH" _network-lock check \
   || die "host network policy lock did not match the required ownership and mode after initialization"
+"$SUBYARD_DISPATCHER_PATH" _network-egress apply "$BRIDGE" \
+  || die "could not apply the host egress rules of yard isolation"
 
 # Always: stop NetworkManager hijacking the host's internet via a yard veth.
 echo "NetworkManager guard:"

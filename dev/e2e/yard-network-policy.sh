@@ -426,6 +426,7 @@ cleanup() {
     kill "$ESTABLISHED_PID" 2>/dev/null
     wait "$ESTABLISHED_PID" 2>/dev/null
   fi
+  egress_fixture_down
   if [ -f "$STATE/.armed" ] && [ "$(<"$STATE/.armed")" = "$MARKER" ]; then
     mutation_armed=1
   fi
@@ -661,6 +662,72 @@ assert_blocked() {
     die "$1 unexpectedly reached $2"
   fi
 }
+# Host egress targets, each reachable from a yard without isolation: a host listener on
+# every host address and a routed LAN-like namespace with private, CGNAT and metadata
+# addresses. Every negative egress check has this positive control.
+EGRESS_NETNS=subyard-e2e-lan
+EGRESS_TARGETS=(192.168.77.2 100.100.100.1 169.254.169.254)
+egress_fixture_up() {
+  egress_fixture_down
+  sudo -n ip netns add "$EGRESS_NETNS"
+  sudo -n ip link add sye2e-host type veth peer name sye2e-lan
+  sudo -n ip link set sye2e-lan netns "$EGRESS_NETNS"
+  sudo -n ip address add 192.168.77.1/24 dev sye2e-host
+  sudo -n ip link set sye2e-host up
+  sudo -n ip netns exec "$EGRESS_NETNS" sh -ec '
+    ip link set lo up
+    ip address add 192.168.77.2/24 dev sye2e-lan
+    ip address add 100.100.100.1/32 dev sye2e-lan
+    ip address add 169.254.169.254/32 dev sye2e-lan
+    ip link set sye2e-lan up
+    ip route add default via 192.168.77.1'
+  sudo -n ip route add 100.100.100.1/32 via 192.168.77.2
+  sudo -n ip route add 169.254.169.254/32 via 192.168.77.2
+  sudo -n ip netns exec "$EGRESS_NETNS" sh -c \
+    'nohup python3 -m http.server 18090 --bind 0.0.0.0 >/dev/null 2>&1 </dev/null &'
+  sudo -n sh -c 'nohup python3 -m http.server 18090 --bind :: >/dev/null 2>&1 </dev/null &
+    echo $! > /run/subyard-e2e-egress-host.pid'
+  for _ in $(seq 1 30); do
+    timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18090' >/dev/null 2>&1 \
+      && sudo -n ip netns exec "$EGRESS_NETNS" timeout 1 bash -c \
+        'exec 3<>/dev/tcp/192.168.77.2/18090' >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  die 'host egress fixture listeners did not start'
+}
+egress_fixture_down() {
+  local pid
+  pid="$(sudo -n cat /run/subyard-e2e-egress-host.pid 2>/dev/null || true)"
+  [ -z "$pid" ] || sudo -n kill "$pid" 2>/dev/null || true
+  sudo -n rm -f /run/subyard-e2e-egress-host.pid
+  sudo -n ip netns pids "$EGRESS_NETNS" 2>/dev/null | xargs -r sudo -n kill 2>/dev/null || true
+  sudo -n ip netns del "$EGRESS_NETNS" 2>/dev/null || true
+  sudo -n ip link del sye2e-host 2>/dev/null || true
+  sudo -n ip route del 100.100.100.1/32 2>/dev/null || true
+  sudo -n ip route del 169.254.169.254/32 2>/dev/null || true
+}
+can_reach_egress() {
+  guest "$1" timeout 4 bash -c "exec 3<>/dev/tcp/$2/${3:-18090}" >/dev/null 2>&1
+}
+host_link_local() {
+  ip -6 -o address show dev incusbr0 scope link | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}'
+}
+# Prints each egress target the yard reaches: the gateway, the host's uplink address,
+# its bridge link-local address and every routed LAN-like address.
+reached_egress_targets() {
+  local name="$1" uplink link_local target
+  uplink="$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')"
+  link_local="$(host_link_local)"
+  for target in "$gateway" "$uplink" "${EGRESS_TARGETS[@]}"; do
+    can_reach_egress "$name" "$target" && printf '%s\n' "$target"
+  done
+  if [ -n "$link_local" ] && guest "$name" timeout 4 python3 -c \
+    "import socket;socket.create_connection(('$link_local%eth0',18090),3)" >/dev/null 2>&1; then
+    printf '%s\n' "$link_local"
+  fi
+  can_reach_egress "$name" "$gateway" 22 && printf '%s\n' "$gateway:22"
+  return 0
+}
 mark_yard() {
   incus project set "$(project "$1")" user.subyard.e2e="$MARKER"
   incus config set "$(instance "$1")" user.subyard.e2e="$MARKER" \
@@ -765,6 +832,15 @@ if [ "$MODE" = resume ]; then
   can_connect "${YARDS[0]}" "$b_ip" || die 'reboot lost the persisted A-B link'
   assert_blocked "${YARDS[0]}" "$c_ip"
   assert_blocked "${YARDS[2]}" "$a_ip"
+  sudo -n nft list table inet subyard_egress >/dev/null \
+    || die 'the boot reconciler did not restore the host egress table'
+  gateway="$(incus network get incusbr0 ipv4.address --project default)"
+  gateway="${gateway%/*}"
+  egress_fixture_up
+  for name in "${YARDS[@]}"; do
+    reached="$(reached_egress_targets "$name")"
+    [ -z "$reached" ] || die "rebooted yard $name reached host or LAN targets: $(tr '\n' ' ' <<<"$reached")"
+  done
   ok 'enabled isolation and saved links survived the host reboot'
 
   info 'tearing down C while isolation is enabled'
@@ -823,7 +899,21 @@ status_json | jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" '
   .isolation == false and .converged == true and
   (.links == [{"a":$a,"b":$b}])
 ' >/dev/null || die 'disabled-mode link was not persisted canonically'
+gateway="$(incus network get incusbr0 ipv4.address --project default)"
+gateway="${gateway%/*}"
+egress_fixture_up
+baseline_egress="$(reached_egress_targets "${YARDS[0]}")"
+for target in "$gateway" "$gateway:22" "${EGRESS_TARGETS[@]}"; do
+  grep -Fx -- "$target" >/dev/null <<<"$baseline_egress" \
+    || die "positive control: yard could not reach $target without isolation"
+done
+[ "$(wc -l <<<"$baseline_egress")" -ge 6 ] \
+  || die "positive control: yard could not reach the host uplink address without isolation"
+! sudo -n nft list table inet subyard_egress >/dev/null 2>&1 \
+  || die 'host egress table exists before isolation'
 network isolation on --yes
+sudo -n nft list table inet subyard_egress >/dev/null \
+  || die 'enabling isolation did not apply the host egress table'
 
 info 'creating the third normal yard after host-wide isolation is enabled'
 create_yard_config "${YARDS[2]}"
@@ -875,16 +965,15 @@ for name in "${YARDS[@]}"; do
     || die "Internet egress failed in yard $name"
 done
 
-gateway="$(incus network get incusbr0 ipv4.address --project default)"
-gateway="${gateway%/*}"
 for name in "${YARDS[@]}"; do
-  guest "$name" timeout 5 bash -c "exec 3<>/dev/tcp/$gateway/22" \
-    || die "exact bridge-host TCP/22 exception failed in yard $name"
+  reached="$(reached_egress_targets "$name")"
+  [ -z "$reached" ] || die "isolated yard $name reached host or LAN targets: $(tr '\n' ' ' <<<"$reached")"
   timeout --foreground 15 ssh -o BatchMode=yes -o ConnectTimeout=5 \
     "yard-$name" true \
     || die "product SSH proxy failed under isolation for yard $name"
 done
 ok 'policy preserves DHCP, DNS, Internet egress, and product SSH proxies'
+ok 'isolated yards reach no host, LAN, tailnet, metadata or link-local target'
 
 for name in "${YARDS[@]}"; do start_tcp_server "$name"; done
 a_ip="$(address "${YARDS[0]}")"
@@ -922,8 +1011,7 @@ assigned_mac="$(mac "${YARDS[2]}")"
 guest "${YARDS[2]}" ip link set eth0 down
 guest "${YARDS[2]}" ip link set eth0 address 02:00:00:00:ee:03
 guest "${YARDS[2]}" ip link set eth0 up
-if guest "${YARDS[2]}" timeout 4 bash -c "exec 3<>/dev/tcp/$gateway/22" \
-  >/dev/null 2>&1; then
+if can_connect "${YARDS[2]}" "$b_ip"; then
   die 'yard traffic survived a forged MAC source'
 fi
 guest "${YARDS[2]}" ip link set eth0 down
@@ -988,6 +1076,10 @@ network isolation off --yes
 for name in "${YARDS[@]}"; do wait_guest "$name"; start_tcp_server "$name"; done
 c_ip="$(guest_address "${YARDS[2]}")"
 can_connect "${YARDS[0]}" "$c_ip" || die 'disabled isolation still blocked A-C'
+! sudo -n nft list table inet subyard_egress >/dev/null 2>&1 \
+  || die 'disabling isolation kept the host egress table'
+[ "$(reached_egress_targets "${YARDS[0]}")" = "$baseline_egress" ] \
+  || die 'disabling isolation did not restore host and LAN egress'
 status_json | jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" '
   .isolation == false and .appliedIsolation == false and .converged == true and
   (.bindings | length == 0) and (.links == [{"a":$a,"b":$b}])
@@ -998,6 +1090,8 @@ b_ip="$(address "${YARDS[1]}")"
 c_ip="$(address "${YARDS[2]}")"
 can_connect "${YARDS[0]}" "$b_ip" || die 're-enabled isolation lost saved A-B'
 assert_blocked "${YARDS[0]}" "$c_ip"
+[ -z "$(reached_egress_targets "${YARDS[0]}")" ] \
+  || die 're-enabled isolation did not restore the host egress deny'
 ok 'isolation off/on preserves explicit links and restores their enforcement'
 
 info 'reconciling, stopping, and starting a normal yard while isolation is enabled'

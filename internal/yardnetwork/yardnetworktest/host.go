@@ -174,8 +174,36 @@ func (l *Lock) Acquire(context.Context) (func(), error) {
 	return func() { l.held = false }, nil
 }
 
-// Service returns a policy service over the host with a lock and a passing
-// network safety guard.
+// Egress is an in-memory host egress table: Script is the applied nft script.
+type Egress struct {
+	Record  *yardnetwork.EgressRecord
+	Script  string
+	Applied int
+	// Fail fails every apply.
+	Fail error
+}
+
+func (e *Egress) ReadEgress() (*yardnetwork.EgressRecord, error) {
+	if e.Record == nil {
+		return nil, nil
+	}
+	record := Clone(*e.Record)
+	return &record, nil
+}
+
+func (e *Egress) ApplyEgress(_ context.Context, script string, record yardnetwork.EgressRecord) error {
+	if e.Fail != nil {
+		return e.Fail
+	}
+	e.Script, e.Record = script, &record
+	e.Applied++
+	return nil
+}
+
+// Service returns a policy service over the host with a lock, a passing
+// network safety guard and in-memory host egress rules that each start
+// applies first, as the root boot reconciler does.
 func Service(h yardnetwork.Host) yardnetwork.Service {
-	return yardnetwork.Service{Host: h, Lock: &Lock{}, Guard: func(context.Context) error { return nil }}
+	return yardnetwork.Service{Host: h, Lock: &Lock{}, Guard: func(context.Context) error { return nil },
+		Egress: &Egress{}, ApplyEgressOnStart: true}
 }

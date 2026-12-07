@@ -203,6 +203,29 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "_network-egress" {
+		valid := len(os.Args) >= 3 && (os.Args[2] == "apply" || os.Args[2] == "check" && len(os.Args) > 3)
+		for _, bridge := range os.Args[min(len(os.Args), 3):] {
+			valid = valid && domain.SafeName(bridge)
+		}
+		if !valid {
+			fmt.Fprintln(os.Stderr, "usage: _network-egress <apply [BRIDGE...]|check BRIDGE...>")
+			os.Exit(2)
+		}
+		service := yardnetwork.Service{Host: incusclient.New(os.Getenv("SUBYARD_INCUS_SOCKET"), "projects"),
+			Lock: networkruntime.HostLock{}, Egress: networkruntime.EgressFirewall{}}
+		var err error
+		if os.Args[2] == "apply" {
+			err = service.ApplyEgress(ctx, os.Args[3:])
+		} else {
+			err = service.CheckEgress(ctx, os.Args[3:])
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "yard egress rules: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "_ssh-agent-worker" {
 		if len(os.Args) != 3 {
 			fmt.Fprintln(os.Stderr, "invalid SSH-agent worker invocation")
@@ -393,7 +416,8 @@ func main() {
 		// The boot host reads a policy keyed by yard ID through the instance markers.
 		bootHost := yardnetwork.IDKeyedHost{Host: client, IDs: yardnetwork.InstanceYardIDs(ctx, client)}
 		bootPolicy := &yardnetwork.Service{Host: bootHost, Lock: networkruntime.HostLock{},
-			UseApprovedIngress: true, ClearStaleUDP: (hostruntime.ConntrackCleaner{}).Clear}
+			UseApprovedIngress: true, ClearStaleUDP: (hostruntime.ConntrackCleaner{}).Clear,
+			Egress: networkruntime.EgressFirewall{}, ApplyEgressOnStart: true}
 		os.Exit(cli.RunBootPower(ctx, os.Args[2:], os.Stdout, os.Stderr,
 			application.BootPowerReconciler{
 				Inventory: client, Instances: client, Power: client,
