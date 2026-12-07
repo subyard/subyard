@@ -428,3 +428,21 @@ func TestPipelinedNegotiationUsesServerCapabilityGate(t *testing.T) {
 		}
 	}
 }
+
+func TestClientKeepsYardIDsOnlyFromAnOwnerThatDeclaresThem(t *testing.T) {
+	inventory := fixtureInventory("owner-a", time.Now())
+	inventory.Yards[0].ID = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+	for _, test := range []struct {
+		capabilities []string
+		id           string
+	}{
+		{[]string{Capability}, ""},
+		{[]string{Capability, rpc.CapabilityYardIdentityV1}, inventory.Yards[0].ID},
+	} {
+		transport := &responseTransport{payload: framedResponses(t, test.capabilities, inventory)}
+		result, err := (Client{Transport: transport}).Fetch(context.Background(), "owner-a")
+		if err != nil || result.Yards[0].ID != test.id {
+			t.Fatalf("capabilities %v: yard ID %q, want %q: %v", test.capabilities, result.Yards[0].ID, test.id, err)
+		}
+	}
+}

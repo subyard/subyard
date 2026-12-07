@@ -78,3 +78,13 @@ func TestOwnerInventoryValidationRejectsInvalidAddressWait(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnerInventoryValidationChecksTheOptionalYardID(t *testing.T) {
+	for id, valid := range map[string]bool{"": true, "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b": true, "WORK": false} {
+		yard := OwnerYard{Name: "work", ID: id, Kind: "container", Instance: "yard-work", State: "RUNNING", SSHPort: 2222, DevUser: "dev"}
+		err := OwnerInventory{Schema: OwnerInventorySchema, HostID: "owner-a", ObservedAt: time.Now(), Yards: []OwnerYard{yard}}.Validate()
+		if (err == nil) != valid {
+			t.Errorf("ID %q: error = %v", id, err)
+		}
+	}
+}

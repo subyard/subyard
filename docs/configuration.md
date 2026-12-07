@@ -213,6 +213,75 @@ shared `/srv` volume, separate its data before changing the volume address. A fo
 inspection and power metadata writes. No live yard or data is renamed, moved, deleted or
 relabeled automatically.
 
+### Yard identity and rename
+
+Every locally registered yard has a stable ID in `yards/<name>/identity.json`, which `yard update`
+and `yard init` record. The ID lives with
+the yard's registration: `teardown` keeps the yard definition, including its ID, so a yard
+recreated from it is the same yard. `teardown --reset-config`, `teardown --full` or deleting
+`yards/<name>` ends it, and a yard created later under the name is a replacement with a new ID.
+Controllers keep their state under the name. A refresh follows a rename only when the name it
+knew is gone and the ID it saw under that name in its previous snapshot now belongs to exactly
+one served yard; otherwise the name wins and existing state stays.
+
+`yard -Y OLD rename NEW` renames an owner-local yard; `--check` shows the plan without changing
+anything. Where per-yard records live is decided in
+[per-yard record keys](reference/decisions-and-glossary.md#per-yard-record-keys). The yard keeps its ID, projects, running instance and its native Incus project,
+instance, `/srv` volume, host base and SSH host: the rename pins the values derived from the old
+name at yard scope. Before it moves `yards/OLD` to `yards/NEW`, it keys the yard's network links,
+isolation binding and network ACL label and its saved resource endpoints by the yard's ID (the
+enforced rules and open connections stay); these then need no move. It relabels the Incus
+ownership markers and locks the yard's SSH-agent grant. Running project
+environments keep the old `SUBYARD_YARD_NAME` until they restart. Controllers follow the rename
+on their next inventory refresh: the route, routing state, a local alias's `OWNER_YARD_NAME` and
+the yard of each SSH credential peer at that owner move to the new name. An alias from the Git
+settings source stays as the source has it, and the refresh warns with the `OWNER_YARD_NAME` edit
+to make in the source. When the new name is already taken, controllers
+keep the old state and print a warning.
+A refresh interrupted during the move fails and keeps its previous snapshot, so the next refresh
+finishes it. The SSH client config gets the `Include` of the new snippet before the
+yard moves; afterwards the snippet moves and the old `Include` goes. A symlinked
+`~/.ssh/config` is read through its link and replaced by a regular file, as `init` does.
+
+Profiles whose owner services keep per-yard state, such as the GitHub broker, are removed under
+the old name and applied again under the new one; their services are unavailable for a few
+seconds. If a service cannot be applied under the new name (or, when an interrupted rename rolls
+back, under the old one), the rename still finishes and prints a warning that asks you to fix the
+problem and run `yard -Y NAME profile enable PROFILE`. A yard that only uses test VMs keeps its client state inside the guest, and a lease it
+holds stays valid: the lease is bound to its credentials, and its yard name is a label recorded
+when the lease was granted. Exclusive credentials this host assigns to the yard by name are
+assigned to its ID with their next assignment epoch, and peers follow on their next sync. The plan you confirm is bound to the
+state it shows: if the yard changes before the rename starts, it stops and asks you to review
+the new plan.
+
+The rename never writes the Git configuration source. A yard with settings in its synced copy
+refuses, with its other refusals: rename `yards/OLD` to `yards/NEW` in the source repository, run
+`yard config sync`, then run `yard -Y OLD rename NEW`. That sync moves only the synced settings:
+the yard stays registered as OLD with its instance (a yard defined only by the source keeps an
+empty local registration), sync records the pending rename in `.sync/pending-yard-renames/OLD`,
+every later sync and `yard config sync status` name it instead of an init of NEW, and the rename
+adopts the settings already under `yards/NEW`. If the source already holds an unrelated
+yard named NEW, the rename merges OLD's local settings into it. Sync recognizes the pending rename
+only when it removes exactly one yard definition and adds exactly one; otherwise it deletes the
+removed yard as usual, which a yard with state still refuses.
+
+The rename refuses the `default` yard, remote aliases, flat registrations, service
+yards, credentials another host governs, per-yard profile state without an owner service (such
+as the test-VM route a yard that runs the test-VM backend publishes under its name), pending
+developer-identity, activation or reset work, a pending release transition, configuration sync,
+HostID rename, hard cleanup or owner-inventory journal, a persist transfer of a running yard
+that `init` has not finished, Incus ownership markers or a network ACL of another yard, a yard
+whose teardown is removing it from the network policy, and any existing trace of the new name,
+including a network link. A yard without its own stable ID, and one whose instance marker
+names another ID while the network policy names the yard, are refused too.
+It reports every refusal it finds; after these checks pass, a rename that has moved `yards/OLD`
+always finishes. The journal `.sync/yard-rename.json` blocks other mutating
+commands until the same rename command runs again: before `yards/OLD` moved it rolls back and
+retries, afterwards it finishes the rename. Edits made in the meantime are kept.
+Incus cannot change the network ACL of a running isolated yard, so a running yard whose ACL still
+carries its name is refused: restart it with `yard -Y OLD stop` and `yard -Y OLD start`, which
+labels the ACL with the yard's ID, then retry. A stopped yard's ACL is relabelled by the rename.
+
 When every release gate blocker is a native-target collision or foreign marker, local
 `config set` and `config unset` of `INCUS_PROJECT`, `YARD_INSTANCE_NAME` and `SRV_VOLUME`
 remain available at yard or host scope. Other blockers and Git/shared-scope writes retain

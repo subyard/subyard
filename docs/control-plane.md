@@ -493,6 +493,15 @@ named in the loader code:
 `yard host rename` transactionally moves a registered Git owner subtree, commits the exact move
 locally, and updates identity/cache provenance without changing runtime resource names. Explicit
 `--source-host-id` recovery validates preserved settings before loading broken effective configuration.
+`yard -Y OLD rename NEW` renames an owner-local yard under its stable yard ID and keeps its native
+addresses pinned (see [configuration](configuration.md#yard-identity-and-rename)). Owner inventory
+reports each yard's `id` under capability `yard-identity-v1`; a controller uses the IDs only from
+an owner that negotiates it. A controller refresh follows a rename when the old name is gone and the
+ID its previous snapshot saw under that name belongs to exactly one served yard: it moves the
+route, routing state, local alias `OWNER_YARD_NAME` and the owner yard of its SSH credential peers
+at that destination with idempotent writes and fails the refresh on an I/O error, so the next
+refresh repeats it. An alias in the Git settings source is not written; the refresh warns with the
+edit to make in the source. A new name already taken keeps the existing state and prints a warning.
 `yard host add <owner-endpoint>` first lets OpenSSH resolve the endpoint (including ordinary aliases
 and proxy configuration), shows the concrete SSH server-key SHA256 fingerprint, HostID and discovered
 yards, then atomically stores the connection, strict host-key pin and initial inventory cache after
@@ -595,7 +604,8 @@ independent finding:
   owners of every local yard. Typed pending configuration is `pending`.
 - `host`: the `check --host` facts of the default yard as notices and blockers, without its
   new-yard SSH port probes, and credential store initialization.
-- `state`: pending owner-inventory, hard cleanup and host rename journals, flat registrations
+- `state`: pending owner-inventory, hard cleanup, host rename and yard rename journals,
+  flat registrations
   that `config repair-registration` repairs, and each local yard's project store.
 
 Yard substrate is not inspected and the text report ends with that line; run
@@ -2465,12 +2475,18 @@ yards record. Readers also accept stores keyed by ID: network policy schema 2 (y
 links, bindings and pending lists replaced by IDs), endpoint state schema 2 (allocations keyed by
 ID) and exclusive credential assignments to `HostID/<id>`. Endpoint reads open the identity record
 only for a schema 2 state, and the boot reconciler maps a schema 2 policy to names through the
-instance markers. A network ACL labelled with its yard's ID is that yard's ACL. A start, also by
-the boot reconciler, reattaches a stopped isolated yard's NIC to its own current ACL when that is
-the only drift left by the newer release's interrupted relabel. A policy or
-endpoint state is written back in the schema it was read in, with an ID only for an entry it already
-keyed by ID; new entries, also for a yard keyed by ID elsewhere, a yard without an ID and ACLs keep
-names.
+instance markers. A network ACL labelled with its yard's ID is that yard's ACL. Writers key a
+yard by ID when it has one: every policy write keys a yard whose identity record and instance marker
+name the same ID, and labels its network ACL with the ID when the ACL is written; starting a stopped
+isolated yard relabels an ACL that still carries the name, detaching the NIC's ACL reference for the
+write. A start, also by the boot reconciler, reattaches a stopped isolated yard's NIC to its own
+current ACL when an interrupted relabel left that as the only drift. Incus keeps the ACL of a running
+restricted yard unchanged, so a running yard keeps its name label until it next starts. An endpoint
+commit keys the yard's endpoints by ID. Exclusive credentials are assigned to `HostID/<id>`;
+`yard keys sync` republishes this host's assignments of the selected yard by name with the next
+epoch, and a move asks the target through `_keys-exchange yard-id` and assigns by name when the
+target does not report an ID. A yard without an ID, and an entry of a yard whose marker differs,
+keep names. Rollback to 0.35.0 or older is refused by the `core:yard-stores` boundary.
 
 ### Credential ledger
 

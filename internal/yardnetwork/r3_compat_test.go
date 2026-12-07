@@ -1,4 +1,4 @@
-package yardnetwork
+package yardnetwork_test
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	. "github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 // The frozen fixtures under testdata are records in the form the next release
@@ -110,12 +111,12 @@ func r3IsolatedHost(t *testing.T) *memoryHost {
 	}
 	stored := r3PolicyFixture(t, "r3-policy-applied.json")
 	// The fixture is the policy this release applied, keyed by ID.
-	if stored.Policy.Revision != host.stored.Policy.Revision || len(stored.Policy.Bindings) != len(host.stored.Policy.Bindings) {
-		t.Fatalf("fixture drifted from the applied policy: %+v", host.stored.Policy)
+	if stored.Policy.Revision != host.Stored.Policy.Revision || len(stored.Policy.Bindings) != len(host.Stored.Policy.Bindings) {
+		t.Fatalf("fixture drifted from the applied policy: %+v", host.Stored.Policy)
 	}
-	stored.ETag = host.stored.ETag
-	host.stored = stored
-	host.snapshot.Yards[0].ACL.Config[aclYardLabel] = r3YardA
+	stored.ETag = host.Stored.ETag
+	host.Stored = stored
+	host.Snapshot.Yards[0].ACL.Config[aclYardLabel] = r3YardA
 	return host
 }
 
@@ -137,22 +138,22 @@ func TestACLLabelledWithTheYardIDIsOwnedAndCurrent(t *testing.T) {
 	}
 
 	// The boot reconciler starts the isolated yard without rewriting its ACL.
-	host.snapshot.Yards[0].InstanceInfo.Status = "Stopped"
+	host.Snapshot.Yards[0].InstanceInfo.Status = "Stopped"
 	boot := memoryService(host)
 	boot.UseApprovedIngress = true
 	boot.Host = IDKeyedHost{Host: host, IDs: InstanceYardIDs(ctx, r3BootInventory())}
 	started := false
-	if err := boot.WithStart(ctx, host.snapshot.Yards[0].Yard, func() error { started = true; return nil }); err != nil || !started {
+	if err := boot.WithStart(ctx, host.Snapshot.Yards[0].Yard, func() error { started = true; return nil }); err != nil || !started {
 		t.Fatalf("boot refused a yard whose ACL carries its ID: %v", err)
 	}
-	if label := host.snapshot.Yards[0].ACL.Config[aclYardLabel]; label != r3YardA {
+	if label := host.Snapshot.Yards[0].ACL.Config[aclYardLabel]; label != r3YardA {
 		t.Fatalf("boot rewrote the ACL label to %q", label)
 	}
 }
 
 func TestACLLabelledWithAnotherYardsIDStaysForeign(t *testing.T) {
 	host := r3IsolatedHost(t)
-	host.snapshot.Yards[0].ACL.Config[aclYardLabel] = r3YardB
+	host.Snapshot.Yards[0].ACL.Config[aclYardLabel] = r3YardB
 	cli := memoryService(host)
 	cli.Host = IDKeyedHost{Host: host, IDs: r3CLIIDs}
 	if _, err := cli.Prepare(context.Background(), fixtureYards(host), Change{}); err == nil || !strings.Contains(err.Error(), "yard a ACL name is owned by another policy") {
@@ -187,7 +188,7 @@ func TestNameLabelsNeedNoIdentityRecords(t *testing.T) {
 func TestIDKeyedPolicyWritesIDsOnlyForYardsStoredByID(t *testing.T) {
 	ctx := context.Background()
 	host := r3IsolatedHost(t)
-	host.snapshot.Yards[0].ACL.Config[aclYardLabel] = "a"
+	host.Snapshot.Yards[0].ACL.Config[aclYardLabel] = "a"
 	service := memoryService(host)
 	service.Host = IDKeyedHost{Host: host, IDs: func() (map[string]string, error) {
 		return map[string]string{"a": r3YardA, "b": r3YardB, "c": r3YardC}, nil
@@ -199,13 +200,13 @@ func TestIDKeyedPolicyWritesIDsOnlyForYardsStoredByID(t *testing.T) {
 	if err := service.Apply(ctx, plan); err != nil {
 		t.Fatal(err)
 	}
-	stored, err := Decode([]byte(host.stored.Content))
+	stored, err := Decode([]byte(host.Stored.Content))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stored.Schema != SchemaIDKeyed || strings.Contains(host.stored.Content, r3YardC) ||
+	if stored.Schema != SchemaIDKeyed || strings.Contains(host.Stored.Content, r3YardC) ||
 		!reflect.DeepEqual(stored.Links, []Link{{A: r3YardA, B: r3YardB}, {A: r3YardB, B: "c"}}) {
-		t.Fatalf("stored = %s", host.stored.Content)
+		t.Fatalf("stored = %s", host.Stored.Content)
 	}
 }
 
@@ -215,7 +216,7 @@ func TestYardNamedLikeAnIDNeedsNoIdentityRecords(t *testing.T) {
 	ctx := context.Background()
 	const name = "5a3b2c1d-6e7f-4a81-9c2d-4e5f60718293"
 	host := newMemoryHost()
-	host.snapshot.Yards[0].Name = name
+	host.Snapshot.Yards[0].Name = name
 	service := memoryService(host)
 	on := true
 	plan, err := service.Prepare(ctx, fixtureYards(host), Change{Isolation: &on})
@@ -225,7 +226,7 @@ func TestYardNamedLikeAnIDNeedsNoIdentityRecords(t *testing.T) {
 	if err := service.Apply(ctx, plan); err != nil {
 		t.Fatal(err)
 	}
-	if label := host.snapshot.Yards[0].ACL.Config[aclYardLabel]; label != name {
+	if label := host.Snapshot.Yards[0].ACL.Config[aclYardLabel]; label != name {
 		t.Fatalf("label = %q", label)
 	}
 	service.Host = IDKeyedHost{Host: host, IDs: func() (map[string]string, error) {
@@ -234,8 +235,8 @@ func TestYardNamedLikeAnIDNeedsNoIdentityRecords(t *testing.T) {
 	if plan, err := service.Prepare(ctx, fixtureYards(host), Change{}); err != nil || plan.Changed {
 		t.Fatalf("plan = %+v, %v", plan.Updates, err)
 	}
-	host.snapshot.Yards[0].InstanceInfo.Status = "Stopped"
-	if err := service.WithStart(ctx, host.snapshot.Yards[0].Yard, func() error { return nil }); err != nil {
+	host.Snapshot.Yards[0].InstanceInfo.Status = "Stopped"
+	if err := service.WithStart(ctx, host.Snapshot.Yards[0].Yard, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -244,8 +245,8 @@ func TestYardNamedLikeAnIDNeedsNoIdentityRecords(t *testing.T) {
 // is killed after it detached a stopped yard's NIC from the ACL and labelled
 // the ACL with the yard's ID.
 func interruptRelabel(host *memoryHost, ids map[string]string, names ...string) {
-	for index := range host.snapshot.Yards {
-		yard := &host.snapshot.Yards[index]
+	for index := range host.Snapshot.Yards {
+		yard := &host.Snapshot.Yards[index]
 		if !slices.Contains(names, yard.Name) {
 			continue
 		}
@@ -275,8 +276,8 @@ func TestStartRestoresTheACLReferenceAnInterruptedRelabelDetached(t *testing.T) 
 				service.Host = IDKeyedHost{Host: host, IDs: InstanceYardIDs(ctx, r3BootInventory())}
 			}
 			started := false
-			err := service.WithStart(ctx, host.snapshot.Yards[0].Yard, func() error {
-				for _, yard := range host.snapshot.Yards[:2] {
+			err := service.WithStart(ctx, host.Snapshot.Yards[0].Yard, func() error {
+				for _, yard := range host.Snapshot.Yards[:2] {
 					if yard.ProfileDevices["eth0"]["security.acls"] != ACLName(yard.Yard) {
 						t.Fatalf("yard %s started without its ACL: %v", yard.Name, yard.ProfileDevices["eth0"])
 					}
@@ -287,13 +288,13 @@ func TestStartRestoresTheACLReferenceAnInterruptedRelabelDetached(t *testing.T) 
 			if err != nil || !started {
 				t.Fatalf("start refused an interrupted relabel: %v", err)
 			}
-			for _, yard := range host.snapshot.Yards[:2] {
+			for _, yard := range host.Snapshot.Yards[:2] {
 				if label := yard.ACL.Config[aclYardLabel]; label != ids[yard.Name] {
 					t.Fatalf("yard %s ACL label rewritten to %q", yard.Name, label)
 				}
 			}
-			if !reflect.DeepEqual(host.events[len(host.events)-2:], []string{"nic", "nic"}) {
-				t.Fatalf("events = %v", host.events)
+			if !reflect.DeepEqual(host.Events[len(host.Events)-2:], []string{"nic", "nic"}) {
+				t.Fatalf("events = %v", host.Events)
 			}
 		})
 	}
@@ -312,18 +313,18 @@ func TestStartRestoresNoACLReferenceBesideOtherDrift(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			host := r3IsolatedHost(t)
 			interruptRelabel(host, ids, "a")
-			drift(&host.snapshot.Yards[0])
-			events := len(host.events)
+			drift(&host.Snapshot.Yards[0])
+			events := len(host.Events)
 			service := memoryService(host)
 			service.Host = IDKeyedHost{Host: host, IDs: r3CLIIDs}
-			if err := service.WithStart(ctx, host.snapshot.Yards[0].Yard, func() error {
+			if err := service.WithStart(ctx, host.Snapshot.Yards[0].Yard, func() error {
 				t.Fatal("started a yard without its ACL")
 				return nil
 			}); err == nil {
 				t.Fatal("start accepted drift beside a detached ACL reference")
 			}
-			if len(host.events) != events {
-				t.Fatalf("start wrote %v", host.events[events:])
+			if len(host.Events) != events {
+				t.Fatalf("start wrote %v", host.Events[events:])
 			}
 		})
 	}
@@ -333,8 +334,8 @@ func TestStartRestoresNoACLReferenceOutsideAnAppliedPolicy(t *testing.T) {
 	ctx := context.Background()
 	for name, setup := range map[string]func(*memoryHost, *Service){
 		// This release's own apply stopped after it detached the NIC.
-		"unapplied revision": func(host *memoryHost, _ *Service) { host.stored.Policy.Revision++ },
-		"removal pending":    func(host *memoryHost, _ *Service) { host.stored.Policy.Removing = []string{r3YardGone} },
+		"unapplied revision": func(host *memoryHost, _ *Service) { host.Stored.Policy.Revision++ },
+		"removal pending":    func(host *memoryHost, _ *Service) { host.Stored.Policy.Removing = []string{r3YardGone} },
 		"guard fails": func(_ *memoryHost, service *Service) {
 			service.Guard = func(context.Context) error { return errors.New("host network guard failed") }
 		},
@@ -345,15 +346,15 @@ func TestStartRestoresNoACLReferenceOutsideAnAppliedPolicy(t *testing.T) {
 			service := memoryService(host)
 			service.Host = IDKeyedHost{Host: host, IDs: r3CLIIDs}
 			setup(host, &service)
-			events := len(host.events)
-			if err := service.WithStart(ctx, host.snapshot.Yards[0].Yard, func() error {
+			events := len(host.Events)
+			if err := service.WithStart(ctx, host.Snapshot.Yards[0].Yard, func() error {
 				t.Fatal("started a yard without its ACL")
 				return nil
 			}); err == nil {
 				t.Fatal("start restored an ACL reference outside an applied policy")
 			}
-			if len(host.events) != events {
-				t.Fatalf("start wrote %v", host.events[events:])
+			if len(host.Events) != events {
+				t.Fatalf("start wrote %v", host.Events[events:])
 			}
 		})
 	}

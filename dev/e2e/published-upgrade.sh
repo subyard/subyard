@@ -181,6 +181,12 @@ HOST_RULES_DIGEST=''
 # oldest rollback target above the registry boundary, and 0.30.0 lacks the symlink refusal.
 LOCAL_CONFIG_CHECKS=0
 if [ "$OLD_VERSION" = 0.32.0 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then LOCAL_CONFIG_CHECKS=1; fi
+# 0.36.0 and newer record yard IDs: the candidate renames one of the published release's yards and
+# the rollback target reads the renamed registration.
+RENAME_CHECKS=0
+IFS=. read -r old_major old_minor _ <<<"$OLD_VERSION"
+if [ "$old_major" -gt 0 ] || [ "$old_minor" -ge 36 ]; then RENAME_CHECKS=1; fi
+SETTINGS="$OPERATOR_HOME/.config/subyard"
 CACHED_IMAGE="${P0_REAL_INCUS_CONTAINER_CACHE_ALIAS:-subyard-e2e-debian-13-container}"
 
 die() {
@@ -527,6 +533,224 @@ verify_symlinked_instruction_file() { # <rollback command...>
   ok "symlinked instruction file refused and kept (rollback exit $rc), then copied again after its removal"
 }
 
+# A registered yard without an instance, created by the published release.
+seed_historical_named_yard() {
+  operator_env bash -c 'install -d -m 0700 "$1/yards/pu-old" &&
+    printf "SSH_PORT=%s\nCODING_TOOL_INTEGRATIONS=\n" "$2" > "$1/yards/pu-old/config.env" &&
+    chmod 0600 "$1/yards/pu-old/config.env"' _ "$SETTINGS" "$((24000 + TOKEN % 1000))"
+  operator_yard yards >"$STATE_ROOT/yards-published.log" 2>&1 && grep -Fwq pu-old "$STATE_ROOT/yards-published.log" \
+    || die 'the published release does not list its named yard'
+}
+
+yard_id() { operator_env jq -er '.id | select(test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))' "$SETTINGS/yards/$1/identity.json"; }
+
+# The update leaves a registered yard without an instance to its init for an ID, so the
+# candidate refuses to rename it and changes nothing; the running isolated yard below covers the
+# rename under an ID.
+verify_historical_yard_rename_refused() {
+  operator_env test ! -e "$SETTINGS/yards/pu-old/identity.json" \
+    || die 'the update recorded an ID for a yard without an instance'
+  if operator_yard -Y pu-old rename pu-new --check >"$STATE_ROOT/rename-check.log" 2>&1; then
+    die 'rename --check accepted a yard without a stable ID'
+  fi
+  grep -Fq 'yard pu-old has no stable yard ID yet; run yard -Y pu-old init, then retry' "$STATE_ROOT/rename-check.log" \
+    || { cat "$STATE_ROOT/rename-check.log" >&2; die 'the rename refusal did not name init'; }
+  verify_historical_yard_on 'candidate'
+}
+
+# The published registration stays readable under its own name.
+verify_historical_yard_on() { # <label>
+  operator_yard yards >"$STATE_ROOT/yards-historical.log" 2>&1 \
+    || { cat "$STATE_ROOT/yards-historical.log" >&2; die "$1: yards failed with the historical yard"; }
+  local names
+  names="$(awk 'NR > 1 {sub(/^.*\//, "", $1); print $1}' "$STATE_ROOT/yards-historical.log")"
+  grep -Fxq pu-old <<<"$names" || die "$1: the historical yard is not listed"
+  if grep -Fxq pu-new <<<"$names"; then die "$1: the refused rename left a yard"; fi
+  operator_env test ! -e "$SETTINGS/yards/pu-new" || die "$1: the refused rename left a registration"
+  ok "$1: the historical yard keeps its registration"
+}
+
+# Two isolated, linked yards of the published release with an exclusive credential. The candidate
+# keys their network policy, ACL labels and credential assignment by ID and renames one; the
+# rollback target, its boot reconciler and the update after it read what the candidate wrote.
+ISO_A=pu-a ISO_B=pu-b ISO_RENAMED=pu-c
+iso_project() { printf 'subyard-%s\n' "$1"; }
+iso_instance() { printf 'yard-%s\n' "$1"; }
+iso_guest() { local native="$1"; shift; incus exec "$(iso_instance "$native")" --project "$(iso_project "$native")" -- "$@"; }
+iso_status() { operator_yard -Y "$ISO_B" network status --json; }
+iso_converged() { iso_status | jq -e '.converged == true and .isolation == true and ((.diagnostic // "") == "")' >/dev/null; }
+iso_names() { iso_status | jq -r '[.bindings[].yard.name] | sort | join(" ")'; }
+iso_names_renamed() { # the policy binds the renamed yard and its peer, not the old name
+  iso_status | jq -e --arg a "$ISO_A" --arg b "$ISO_B" --arg c "$ISO_RENAMED" \
+    '[.bindings[].yard.name] | index($c) != null and index($b) != null and index($a) == null' >/dev/null
+}
+iso_acl_name() { incus query "/1.0/instances/$(iso_instance "$1")?project=$(iso_project "$1")" | jq -r '.expanded_devices.eth0["security.acls"] // ""'; }
+iso_acl_label() { # <native>: the label of the ACL the yard's NIC references
+  local acl
+  acl="$(iso_acl_name "$1")" && [ -n "$acl" ] || return 1
+  incus network acl get "$acl" user.subyard.yard --project default
+}
+iso_policy_keyed() { # <id...>: the stored policy is schema 2 and binds each ID
+  incus project get default user.subyard.network_policy \
+    | jq -e '.schema == 2 and ([.bindings[].yard.name] as $names | $ARGS.positional | all(. as $id | $names | index($id) != null))' \
+      --args "$@" >/dev/null
+}
+iso_wait_network() {
+  for _ in $(seq 1 120); do
+    [[ "$(iso_guest "$1" ip -4 address show dev eth0 scope global 2>/dev/null || true)" = *'inet '* ]] && return 0
+    sleep 1
+  done
+  return 1
+}
+iso_reach() { # <from native> <to name> <to native>: TCP over the link
+  local address
+  address="$(iso_status | jq -er --arg y "$2" '.bindings[] | select(.yard.name == $y) | .ipv4')" || return 1
+  # shellcheck disable=SC2016 # The guest shell expands it.
+  iso_guest "$3" sh -c 'if [ -f /tmp/pu-http.pid ]; then kill "$(cat /tmp/pu-http.pid)" 2>/dev/null || true; fi; nohup python3 -m http.server 18080 --bind 0.0.0.0 >/tmp/pu-http.log 2>&1 </dev/null & echo $! >/tmp/pu-http.pid' || return 1
+  for _ in $(seq 1 30); do
+    if iso_guest "$3" timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/18080' >/dev/null 2>&1; then
+      iso_guest "$1" timeout 4 bash -c "exec 3<>/dev/tcp/$address/18080" >/dev/null 2>&1
+      return
+    fi
+    sleep 1
+  done
+  return 1
+}
+iso_assignment() { # the assigned yard of the credential's newest record
+  # shellcheck disable=SC2016 # The operator shell expands it.
+  operator_env bash -c 'find "$1" "$2" -path "*/records/$3/*.json" -print0 | xargs -0 jq -s -r "sort_by(.assignmentEpoch // 0) | last | .assignedYard"' \
+    _ "$SETTINGS" "$OPERATOR_HOME/.local/share" "$ISO_CREDENTIAL"
+}
+iso_restart() { # <name> <native>
+  operator_yard -Y "$1" stop --yes >"$STATE_ROOT/stop-$1.log" 2>&1 && operator_yard -Y "$1" start --yes >"$STATE_ROOT/start-$1.log" 2>&1 \
+    && iso_wait_network "$2" || die "restart of yard $1 failed"
+}
+
+seed_isolated_yards() {
+  local name port=$((25000 + TOKEN % 1000))
+  for name in "$ISO_A" "$ISO_B"; do
+    port=$((port + 1))
+    # shellcheck disable=SC2016 # The operator shell expands it.
+    operator_env bash -c 'install -d -m 0700 "$1/yards/$2" &&
+      printf "SSH_PORT=%s\nCODING_TOOL_INTEGRATIONS=\nENVIRONMENT_PROFILES=\nFORWARD_SSH_AGENT=0\n" "$3" > "$1/yards/$2/config.env" &&
+      chmod 0600 "$1/yards/$2/config.env"' _ "$SETTINGS" "$name" "$port"
+    operator_yard -Y "$name" init --yes >"$STATE_ROOT/init-$name.log" 2>&1 || die "init of yard $name failed"
+    incus project set "$(iso_project "$name")" user.p0-power-systemd="$MARKER"
+    operator_yard -Y "$name" start --yes >"$STATE_ROOT/start-$name.log" 2>&1 && iso_wait_network "$name" \
+      || die "start of yard $name failed"
+  done
+  operator_yard -Y "$ISO_B" network link "$ISO_A" "$ISO_B" --yes >"$STATE_ROOT/link.log" 2>&1 || die 'network link failed'
+  operator_yard -Y "$ISO_B" network isolation on --yes >"$STATE_ROOT/isolation.log" 2>&1 || die 'isolation on failed'
+  iso_converged || die 'isolation did not converge on the published release'
+  printf 'pu-secret' | operator_yard -Y "$ISO_A" keys add pu-cred --kind token --zone exclusive --consumer none --exclusive --yes \
+    >"$STATE_ROOT/keys-add.log" 2>&1 || die 'exclusive credential add failed'
+  ISO_CREDENTIAL="$(operator_yard -Y "$ISO_A" keys list | awk -F '\t' '$8=="pu-cred" {print $1}')"
+  [ -n "$ISO_CREDENTIAL" ] || die 'the exclusive credential is not listed'
+  [ "$(iso_acl_label "$ISO_A")" = "$ISO_A" ] || die 'the published release did not label the ACL by name'
+  ok 'published release isolated two linked yards and assigned an exclusive credential'
+}
+
+# The candidate keys the stores by ID: a restart relabels the stopped yard's ACL, a policy write
+# keys the policy, keys sync keys the assignment; then it renames the running yard.
+verify_isolated_yards_on_candidate() {
+  local acl actor
+  ISO_A_ID="$(yard_id "$ISO_A")" && ISO_B_ID="$(yard_id "$ISO_B")" || die 'the update did not record the isolated yard IDs'
+  [ "$(iso_acl_label "$ISO_A")" = "$ISO_A" ] || die 'the update relabelled the ACL of a running yard'
+  iso_converged || die 'the update left the policy unconverged'
+  acl="$(iso_acl_name "$ISO_A")"
+  iso_restart "$ISO_A" "$ISO_A"
+  [ "$(iso_acl_label "$ISO_A")" = "$ISO_A_ID" ] || die 'the restart did not label the ACL with the yard ID'
+  [ "$(iso_acl_name "$ISO_A")" = "$acl" ] || die 'the restart dropped or changed the ACL reference'
+  iso_converged && iso_reach "$ISO_B" "$ISO_A" "$ISO_A" || die 'the link does not carry traffic after the relabel'
+  operator_yard -Y "$ISO_B" network unlink "$ISO_A" "$ISO_B" --yes >"$STATE_ROOT/unlink.log" 2>&1 \
+    && operator_yard -Y "$ISO_B" network link "$ISO_A" "$ISO_B" --yes >"$STATE_ROOT/link.log" 2>&1 || die 'the policy write failed'
+  iso_policy_keyed "$ISO_A_ID" "$ISO_B_ID" || die 'the policy write did not key the policy by ID'
+  [ "$(iso_acl_label "$ISO_B")" = "$ISO_B_ID" ] || die 'the policy write left an ACL labelled by name'
+  operator_yard -Y "$ISO_A" keys sync --yes >"$STATE_ROOT/keys-sync.log" 2>&1 || die 'keys sync failed'
+  actor="$(operator_env jq -er .actorId "$SETTINGS/keys/identity.json")" || die 'the credential identity is unreadable'
+  ISO_ASSIGNMENT="$actor/$ISO_A_ID"
+  [ "$(iso_assignment)" = "$ISO_ASSIGNMENT" ] || die 'keys sync did not assign the credential by ID'
+  operator_yard -Y "$ISO_A" rename "$ISO_RENAMED" --yes >"$STATE_ROOT/rename-isolated.log" 2>&1 \
+    || die 'rename of the running isolated yard failed'
+  [ "$(yard_id "$ISO_RENAMED")" = "$ISO_A_ID" ] || die 'the rename changed the yard ID'
+  [ "$(iso_acl_label "$ISO_A")" = "$ISO_A_ID" ] || die 'the rename changed the ACL label'
+  iso_names_renamed || die "the policy does not name the renamed yard: $(iso_names)"
+  iso_converged && iso_reach "$ISO_B" "$ISO_RENAMED" "$ISO_A" || die 'the renamed yard lost its link'
+  assert_ready
+  ok 'the candidate keyed the isolated yards and the credential by ID and renamed a running yard'
+}
+
+# What the candidate wrote reads the same: the policy converges, names the renamed yard, carries
+# the link and keeps the ID labels and the assignment; the renamed yard lists its credential.
+verify_isolated_yards_on() { # <label>
+  iso_converged || die "$1: the ID-keyed policy is not converged"
+  iso_names_renamed || die "$1: the policy names $(iso_names)"
+  [ "$(iso_acl_label "$ISO_A")" = "$ISO_A_ID" ] && [ "$(iso_acl_label "$ISO_B")" = "$ISO_B_ID" ] \
+    || die "$1: an ACL lost its ID label"
+  iso_reach "$ISO_B" "$ISO_RENAMED" "$ISO_A" || die "$1: the link does not carry traffic"
+  [ "$(iso_assignment)" = "$ISO_ASSIGNMENT" ] || die "$1: the credential assignment changed"
+  [[ "$(operator_yard -Y "$ISO_RENAMED" keys list)" = *pu-cred* ]] || die "$1: the renamed yard does not list its credential"
+  ok "$1: the ID-keyed policy, ACL labels and credential assignment read the same"
+}
+
+# The rollback target's boot reconciler starts the yards whose policy and ACLs the candidate keyed
+# by ID, as after a host restart.
+verify_isolated_boot_reconcile() {
+  local native running
+  for native in "$ISO_A" "$ISO_B"; do
+    incus stop --force "$(iso_instance "$native")" --project "$(iso_project "$native")"
+  done
+  sudo -n systemctl start subyard-power-reconcile.service || die 'the boot reconciler failed'
+  for native in "$ISO_A" "$ISO_B"; do
+    running=0
+    for _ in $(seq 1 120); do
+      if [ "$(incus list "$(iso_instance "$native")" --project "$(iso_project "$native")" --format csv -c s)" = RUNNING ]; then
+        running=1
+        break
+      fi
+      sleep 1
+    done
+    [ "$running" = 1 ] && iso_wait_network "$native" || die "the boot reconciler did not start yard $native"
+  done
+  verify_isolated_yards_on 'boot reconcile after rollback'
+}
+
+# Plain teardown deletes one yard; --full would remove the whole installation.
+retire_isolated_yards() {
+  local name
+  operator_yard -Y "$ISO_B" network isolation off --yes >"$STATE_ROOT/isolation-off.log" 2>&1 \
+    || { cat "$STATE_ROOT/isolation-off.log" >&2; die 'isolation off failed'; }
+  for name in "$ISO_RENAMED" "$ISO_B"; do
+    operator_yard -Y "$name" teardown --yes >"$STATE_ROOT/teardown-$name.log" 2>&1 \
+      || { cat "$STATE_ROOT/teardown-$name.log" >&2; die "teardown of isolated yard $name failed"; }
+  done
+}
+
+# Cleanup after a failure on the disposable VM: the isolated yards go through their own teardown,
+# any marked project left behind is deleted, and the host network policy and managed ACLs go.
+published_extra_cleanup() {
+  local name native acl failed=0
+  operator_yard -Y "$ISO_B" network isolation off --yes >/dev/null 2>&1 || true
+  for name in "$ISO_RENAMED" "$ISO_A" "$ISO_B"; do
+    if operator_env test -d "$SETTINGS/yards/$name"; then
+      operator_yard -Y "$name" teardown --yes >/dev/null 2>&1 || true
+    fi
+  done
+  for native in "$ISO_A" "$ISO_B"; do
+    (
+      PROJECT="$(iso_project "$native")" INSTANCE="$(iso_instance "$native")"
+      delete_owned_project
+    ) || failed=1
+  done
+  incus profile device unset default eth0 security.acls --project "$PROJECT" >/dev/null 2>&1 || true
+  incus project unset default user.subyard.network_policy >/dev/null 2>&1 || true
+  while IFS= read -r acl; do
+    [[ "$acl" = subyard-yard-* ]] || continue
+    incus network acl delete "$acl" --project default >/dev/null 2>&1 || failed=1
+  done < <(incus network acl list --project default --format json 2>/dev/null | jq -r '.[].name' 2>/dev/null || true)
+  return "$failed"
+}
+
 # Cleanup removes the journal, so a failed update reports its stopping point first.
 report_failed_transition() {
   operator_env jq -c '{checkpoint, goal, steps: [.steps[] | {id, checkpoint}]}' "$V2_JOURNAL" >&2 || true
@@ -579,6 +803,7 @@ if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
   verify_config_workflow 'published release'
 fi
 prepare_retained_git_settings
+[ "$RENAME_CHECKS" = 0 ] || { seed_historical_named_yard; seed_isolated_yards; }
 
 if [ "$PUBLISHED_MODE" != direct ]; then
   assert_source_refusal
@@ -618,6 +843,7 @@ if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
   verify_offline_activation_repair
 fi
 ok 'update reached Ready with the same instance and guest data'
+[ "$RENAME_CHECKS" = 0 ] || { verify_historical_yard_rename_refused; verify_isolated_yards_on_candidate; }
 
 # The published release stays the candidate's rollback target unless the candidate
 # declares a registry rollback boundary through its version: 0.32.0 and later make the
@@ -667,6 +893,11 @@ else
     && jq -e '(.outcome // .inspection.outcome).status == "ready"' "$STATE_ROOT/rollback-migrate-check.log" >/dev/null \
     || die 'published release does not report Ready after rollback'
   ok 'rollback to the published release kept migration history'
+  [ "$RENAME_CHECKS" = 0 ] || {
+    verify_historical_yard_on 'rollback'
+    verify_isolated_yards_on 'rollback'
+    verify_isolated_boot_reconcile
+  }
   [ "$LOCAL_CONFIG_CHECKS" = 0 ] || verify_config_workflow 'rollback'
   operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
     "$OPERATOR_HOME/.local/bin/yard" update --yes \
@@ -678,5 +909,10 @@ else
     guest_dev test ! -e "$INSTRUCTION_COPY" || die 'the update after rollback kept the unchanged instruction copy'
     verify_config_workflow 'update after rollback'
   fi
+  [ "$RENAME_CHECKS" = 0 ] || {
+    verify_historical_yard_on 'update after rollback'
+    verify_isolated_yards_on 'update after rollback'
+    retire_isolated_yards
+  }
   ok 'update after rollback reached Ready again'
 fi

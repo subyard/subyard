@@ -107,6 +107,8 @@ func resolveCoreCommand(definition command.Definition) (coreCommandBehavior, err
 		behavior.prepareExit, behavior.prepareRPCCode = 1, rpc.CodePlanFailed
 	case "@ssh-agent":
 		behavior.nonRPCReason = "protected owner-host credential transport"
+	case "@yard-rename":
+		behavior.nonRPCReason = "owner-local rename runs before the yard configuration loads"
 	case "@shell":
 		behavior.nonRPCReason = "interactive terminal session"
 	case "@config":

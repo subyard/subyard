@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Yard identity
+
+- The network policy, network ACL labels, saved resource endpoints and exclusive credential
+  assignments name yards by stable ID as they are written: a policy or endpoint change, the next
+  start of a stopped isolated yard and `yard keys sync` convert them. Rollback to 0.35.0 or older
+  is refused.
+
+### Yard rename
+
+- `yard -Y OLD rename NEW` renames an owner-local yard and keeps its projects, running instance and
+  native addresses. Controllers follow the new name, including their credential peers, on their
+  next inventory refresh. A running isolated yard whose network ACL still carries its name is
+  refused until it restarts.
+
 ## 0.36.0
 
 ### Update and rollback

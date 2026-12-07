@@ -63,6 +63,10 @@ type ApprovedIngress struct {
 	legacyFingerprint *string
 }
 
+// ErrPolicyStoreAbsent reports a host whose Incus has no default project,
+// which stores the policy: no policy exists there.
+var ErrPolicyStoreAbsent = errors.New("the network policy store is absent")
+
 func (approved *ApprovedIngress) UnmarshalJSON(content []byte) error {
 	type plain ApprovedIngress
 	var wire struct {

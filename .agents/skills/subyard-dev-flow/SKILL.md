@@ -122,11 +122,13 @@ Read by task; links are relative to this skill.
   defect fix and `--draft` while owed checks must still pass; then `gh pr ready NUMBER`. Update the
   body with `gh pr edit NUMBER --body-file FILE`.
 - Owed before merge, all green on the current head:
-  - base CI (`verify`, CodeQL);
+  - base CI (`verify`, CodeQL) and no unresolved bot finding: CodeQL and other bots comment on
+    lines, so read `gh api repos/OWNER/REPO/pulls/NUMBER/comments`, not only the PR conversation;
   - a [Periodic E2E dispatch](../../../docs/testing.md#periodic-e2e-on-hosted-runners) on the PR
     branch of the standard VM checks plus every profile and lane check that
     [coverage ownership](../../../docs/testing.md#coverage-ownership) assigns to the change, Intel
-    retry runs included, with run URLs passed as `--check`;
+    retry runs included, with run URLs passed as `--check`. The runner pool is shared: dispatch
+    only while no run waits for a runner (`gh run list --status queued` is empty);
   - planned leased-VM checks for owned lanes with no Periodic E2E entry, after any release acceptance
     holding the local VMs ends. `python3 dev/ci/plan-periodic-checks.py` lists both default checks and
     checks marked `manual` that must be named in a dispatch. Release acceptance runs a lane on

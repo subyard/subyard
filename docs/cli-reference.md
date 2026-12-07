@@ -310,6 +310,18 @@ list registered local and remote yards.
 Usage: yard yards [--verbose | --json]
 ```
 
+## rename
+
+rename the selected owner-local yard; keep its ID and native addresses.
+
+```text
+Usage: yard -Y <yard> rename <new-name> [--check] [--yes]
+
+Rename an owner-local yard. The yard ID, projects and native Incus, storage and SSH addresses stay;
+the yard configuration, its Incus ownership markers and owner records follow the new name.
+Controllers follow the rename on their next inventory refresh.
+```
+
 ## host
 
 manage owner-host identity and controller registration.

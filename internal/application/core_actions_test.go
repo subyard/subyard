@@ -367,7 +367,7 @@ func TestCoreActionRegistryClassifiesEveryCredentialAction(t *testing.T) {
 	readActions := []domain.ActionID{
 		"keys.help", "keys.list", "keys.status", "keys.history", "keys.check-exclusive",
 		"keys.import-dry-run", "keys.auto-sync-status", "keys.exchange.identity",
-		"keys.exchange.bare-path", "keys.exchange.pq-statements",
+		"keys.exchange.bare-path", "keys.exchange.yard-id", "keys.exchange.pq-statements",
 	}
 	for _, action := range readActions {
 		assessment, err := registry.Assess(action, domain.ActionDelta{})
