@@ -597,7 +597,7 @@ func (runtime *Runtime) runVerifiedCandidateRequest(
 	if grant != "" {
 		command.Env = append(command.Env, "SUBYARD_RELEASE_TRANSITION_GRANT_FD=3")
 	}
-	owner, borrowErr := uninstall.BorrowOwnerLock(runtime.ownerDataHome())
+	owner, shared, borrowErr := uninstall.BorrowOwnerBarrier(runtime.ownerDataHome())
 	if borrowErr != nil {
 		return borrowErr
 	}
@@ -605,6 +605,9 @@ func (runtime *Runtime) runVerifiedCandidateRequest(
 		defer owner.Close()
 		command.Env = append(command.Env, fmt.Sprintf("SUBYARD_OWNER_LOCK_FD=%d", 3+len(command.ExtraFiles)))
 		command.ExtraFiles = append(command.ExtraFiles, owner)
+		if shared {
+			command.Env = append(command.Env, uninstall.OwnerLockSharedEnvironment+"=1")
+		}
 	}
 	// Operator input is distinct from the JSON protocol and never grants assent;
 	// it and --yes answer only the separate live work question.
@@ -724,7 +727,8 @@ func (runtime *Runtime) pinCandidateRoot(candidate *verifiedPublishedCandidate) 
 
 // lockReleaseTransition serializes a release transition launch with owner
 // writers. An unauthorized launch from a journal gate or an installation
-// observation never waits: a held owner lock means release state is changing.
+// observation shares the barrier with other observations and never waits: a
+// writer holding it means release state is changing.
 func (runtime *Runtime) lockReleaseTransition(ctx context.Context, grant releasetransition.Authorization, request *releasetransition.ProcessRequest) (func(), error) {
 	readOnlyGate := grant == "" && (journalGateLaunch(ctx, request) != nil || observing(ctx))
 	unlock, err := runtime.lockReleaseSelection(ctx, readOnlyGate)
