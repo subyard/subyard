@@ -18,7 +18,7 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-func TestUntrustReSignsHeadsTheRemovedActorWrote(t *testing.T) {
+func TestRetiredActorCountsUntilItsRetirement(t *testing.T) {
 	for _, action := range []string{"untrust", "untrust-import"} {
 		t.Run(action, func(t *testing.T) {
 			ctx := context.Background()
@@ -59,22 +59,26 @@ func TestUntrustReSignsHeadsTheRemovedActorWrote(t *testing.T) {
 			if err := prepared.Execute(ctx); err != nil {
 				t.Fatal(err)
 			}
-			for parent, want := range map[string]string{written.RevisionID: "TOKEN=written\n", only.RevisionID: "TOKEN=only\n"} {
-				credentialID := root.CredentialID
-				if parent == only.RevisionID {
-					credentialID = only.CredentialID
-				}
-				_, head, err := runtime.singleHead(ctx, credentialID)
-				if err != nil || head.ActorID != self.identity.ActorID || !slices.Equal(head.Parents, []string{parent}) ||
-					slices.Contains(head.RecipientActors, removed.identity.ActorID) {
-					t.Fatalf("head after %s = %+v %v", action, head, err)
-				}
-				if value, err := runtime.decrypt(ctx, sharedLedger, head); err != nil || string(value) != want {
-					t.Fatalf("re-signed value = %q %v", value, err)
-				}
+			// Revisions in the ledger at retirement keep counting without a re-sign;
+			// only the initiator re-encrypts the head that still names the actor.
+			_, head, err := runtime.singleHead(ctx, root.CredentialID)
+			if err != nil || head.RevisionID != written.RevisionID {
+				t.Fatalf("head after %s = %+v %v", action, head, err)
 			}
-			if _, found, err := runtime.retiredKeys(removed.identity.ActorID); err != nil || !found {
-				t.Fatalf("retired keys = %v %v", found, err)
+			if value, err := runtime.decrypt(ctx, sharedLedger, head); err != nil || string(value) != "TOKEN=written\n" {
+				t.Fatalf("value after %s = %q %v", action, value, err)
+			}
+			_, head, err = runtime.singleHead(ctx, only.CredentialID)
+			rekeyed := action == "untrust"
+			if err != nil || rekeyed != (head.RevisionID != only.RevisionID) ||
+				rekeyed && (!slices.Equal(head.Parents, []string{only.RevisionID}) || slices.Contains(head.RecipientActors, removed.identity.ActorID)) {
+				t.Fatalf("credential only the removed actor created after %s = %+v %v", action, head, err)
+			}
+			if value, err := runtime.decrypt(ctx, sharedLedger, head); err != nil || string(value) != "TOKEN=only\n" {
+				t.Fatalf("value after %s = %q %v", action, value, err)
+			}
+			if keys, found, err := runtime.retiredKeys(removed.identity.ActorID); err != nil || !found || keys.retiredAt == "" {
+				t.Fatalf("retired keys = %+v %v %v", keys, found, err)
 			}
 			// A revision the removed actor writes afterwards is ignored, also as a rollback target.
 			late := written
@@ -120,11 +124,7 @@ func TestUntrustKeepsAConflictWithTheRemovedActorVisible(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, heads, err := runtime.credentialHeads(ctx, root.CredentialID)
-	if err != nil || len(heads) != 2 || !slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool {
-		return head.RevisionID == own.RevisionID
-	}) || !slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool {
-		return head.ActorID == self.identity.ActorID && slices.Equal(head.Parents, []string{theirs.RevisionID})
-	}) {
+	if err != nil || !slices.Equal(headIDs(heads), compactSorted([]string{own.RevisionID, theirs.RevisionID})) {
 		t.Fatalf("heads after untrust = %+v %v", heads, err)
 	}
 	late := theirs
@@ -185,8 +185,12 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 	retired, other := derivedHost(t), derivedHost(t)
 	old := pqRevision(retired.identity.ActorID, 1, []string{self.identity.ActorID, retired.identity.ActorID})
 	path := writePQRecord(t, runtime, old, compactSorted([]string{self.identity.AgeRecipient, retired.identity.AgeRecipient}), retired.key)
+	if err := runtime.commitRecord(ctx, sharedLedger, old); err != nil {
+		t.Fatal(err)
+	}
+	at := ledgerHead(t, runtime)
 	entry := func(host pqHost, actor string) retiredActor {
-		return retiredActor{retiredSchema, actor, host.identity.AgeRecipient, host.identity.SigningPublic}
+		return retiredActor{retiredSchema, actor, host.identity.AgeRecipient, host.identity.SigningPublic, at}
 	}
 	export := func(entries ...retiredActor) []byte {
 		payload, err := json.Marshal(entries)
@@ -215,12 +219,12 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 	}
 	conflict := entry(retired, retired.identity.ActorID)
 	conflict.AgeRecipient = "age1other"
-	payload, err := json.Marshal(retiredActor{retiredSchema, retired.identity.ActorID, retired.identity.AgeRecipient, retired.identity.SigningPublic})
+	payload, err := json.Marshal(entry(retired, retired.identity.ActorID))
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeCredentialFile(t, runtime.retiredPath(retired.identity.ActorID), string(payload), 0o600)
-	liveEntry := retiredActor{retiredSchema, live.identity.ActorID, live.identity.AgeRecipient, live.identity.SigningPublic}
+	liveEntry := entry(live, live.identity.ActorID)
 	if _, _, err = runtime.retiredImports("alpha", export(conflict, liveEntry)); err == nil || !strings.Contains(err.Error(), "retired here with other keys") {
 		t.Fatalf("conflicting retired actor = %v", err)
 	}
@@ -234,7 +238,11 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 		t.Fatal("record of an unknown actor verified")
 	}
 
-	imports, _, err := runtime.retiredImports("alpha", export(entry(retired, retired.identity.ActorID)))
+	// The exporter's retirement commit is not in this history yet: the actor's
+	// revisions verify by key but count only once that commit arrives.
+	unknown := entry(retired, retired.identity.ActorID)
+	unknown.RetiredAt = strings.Repeat("f", 40)
+	imports, _, err := runtime.retiredImports("alpha", export(unknown))
 	if err != nil || len(imports) != 1 {
 		t.Fatalf("retired imports = %v %v", imports, err)
 	}
@@ -244,7 +252,33 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 	if err := runtime.verifyRecord(ctx, runtime.shared, path); err != nil {
 		t.Fatalf("imported retired history does not verify: %v", err)
 	}
+	counted := func() bool {
+		t.Helper()
+		revisions, err := runtime.records(ctx, sharedLedger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(revisions, func(revision domain.CredentialMetadata) bool { return revision.RevisionID == old.RevisionID })
+	}
+	if counted() {
+		t.Fatal("revision counted before the retirement commit is known")
+	}
+	if err := runtime.writeRetired(entry(retired, retired.identity.ActorID)); err != nil {
+		t.Fatal(err)
+	}
+	if !counted() {
+		t.Fatal("revision in the retirement commit not counted")
+	}
 	if again, _, err := runtime.retiredImports("alpha", export(entry(retired, retired.identity.ActorID))); err != nil || len(again) != 0 {
 		t.Fatalf("retired actor known here imported again: %v %v", again, err)
 	}
+}
+
+func ledgerHead(t *testing.T, runtime *Runtime) string {
+	t.Helper()
+	head, err := runtime.gitRun(context.Background(), runtime.shared, "rev-parse", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(head))
 }

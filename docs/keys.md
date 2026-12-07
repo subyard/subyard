@@ -36,14 +36,14 @@ passive side still has to trust.
 
 `yard keys untrust @peer` acts on this host and the removed peer only, so run it on every host that
 trusts that peer; it lists the other peers where it still has to run. It publishes successors without
-that recipient, re-signs every current head the peer wrote so its value survives and a conflict with it
-stays visible, keeps the peer's public keys to verify its history, and asks the peer to drop its trust
-in this host; the peer re-signs the heads this host wrote in the same way. Afterwards this host ignores
-the peer's revisions that no other host built on: they never become heads, are never materialized or
-merged, and `rollback` and `resolve --choose` refuse them. A host that still trusts the peer may build on such a revision, for example
-when its own untrust re-signs it; from then on it counts here too. Untrust does not revoke secrets the
-peer already read: rotate them at their source. Hosts that untrusted a peer before this behavior
-existed recover with `yard keys trust @peer` followed by `yard keys untrust @peer`.
+that recipient, keeps the peer's public keys and the shared ledger commit at its retirement, and asks
+the peer to drop its trust in this host, which keeps this host's keys and commit the same way. The
+peer's revisions in that commit keep counting. A revision it writes afterwards is ignored until a host
+that trusts its writer builds on it, for example when that host's own untrust re-encrypts it without the
+peer: until then it never becomes a head, is never materialized or merged, and `rollback` and
+`resolve --choose` refuse it. Untrust does not revoke secrets the peer already read: rotate them at
+their source. Hosts that untrusted a peer before this behavior existed recover with
+`yard keys trust @peer` followed by `yard keys untrust @peer`.
 
 ## Typical workflow
 
@@ -161,13 +161,15 @@ a later release may add new names, but does not change these.
   classic, and a successor of PQ parents is refused rather than downgraded, as is trust of a host
   without a PQ recipient while a shared head is PQ. Record envelopes are unchanged.
 - **Retired actors.** `retired/<actor>.json`, mode `0600`, unsigned and local, at most 64 KiB:
-  `{"schemaVersion":2,"actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …"}`.
-  Schema 2 holds keys only and replaces schema 1, which also listed revision digests; no release
-  wrote schema 1, and a schema 1 file is refused.
+  `{"schemaVersion":2,"actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …","retiredAt":"<commit>"}`,
+  where `retiredAt` is the shared ledger commit at retirement: the actor's revisions in its tree count.
+  Schema 2 replaces schema 1, which listed revision digests instead; no release wrote schema 1, and a
+  schema 1 file is refused.
   It is consulted after this host and enrolled peers, only to verify history: a retired actor's
   key verifies its records and commits, and the actor is never a recipient of new revisions.
-  `untrust` and the peer side of it write the file from the local peer entry. `yard keys trust @peer`
-  imports the peer's retired actors that are unknown here and never exchanges them again on sync, so a
-  host that enrolls later verifies their history. An actor still trusted here keeps its live keys, and
+  `untrust` and the peer side of it write the file from the local peer entry and ledger. `yard keys trust @peer`
+  imports the peer's retired actors that are unknown here, with the peer's `retiredAt`, and never
+  exchanges them again on sync, so a host that enrolls later verifies their history; until that commit
+  arrives with the first sync, none of the actor's revisions count unless a trusted host built on them. An actor still trusted here keeps its live keys, and
   the trust plan warns about it. An entry whose actor ID does not derive from its signing key, a
   repeated entry, trailing data, or keys that differ from a local retired file are refused.

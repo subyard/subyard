@@ -1262,7 +1262,7 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 			if err := runtime.sendReciprocalTrust(ctx, target, local); err != nil {
 				return fmt.Errorf("peer %q did not accept reciprocal trust; local enrollment is kept", name)
 			}
-			if err := runtime.rekeyShared(ctx, identity.ActorID, true, false); err != nil {
+			if err := runtime.rekeyShared(ctx, identity.ActorID, true); err != nil {
 				return err
 			}
 			if err := runtime.syncPreparedPeer(ctx, peer); err != nil {
@@ -1302,8 +1302,8 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 	}
 	return runtime.mutation("keys.untrust", true, []string{
 		fmt.Sprintf("remove credential peer %q", name),
-		"publish successor revisions without that recipient, re-sign its current heads and remove signing trust",
-		"keep its public keys to verify history; ignore its revisions no trusted host built on",
+		"publish successor revisions without that recipient and remove signing trust",
+		"keep its public keys and the ledger commit of its retirement; ignore its later revisions no trusted host built on",
 		"plaintext or ciphertext already received cannot be erased; rotate upstream values separately",
 	}, func(ctx context.Context) error {
 		return runtime.withLock(ctx, func() error {
@@ -1318,10 +1318,10 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 			if err != nil || !slices.Equal(currentHeads, expectedHeads) {
 				return fmt.Errorf("%w: credential heads changed while awaiting confirmation", domain.ErrPlanStale)
 			}
-			if err := runtime.rekeyShared(ctx, peer.ActorID, false, false); err != nil {
+			if err := runtime.rekeyShared(ctx, peer.ActorID, false); err != nil {
 				return err
 			}
-			if err := runtime.preserveRetiredActor(peer); err != nil {
+			if err := runtime.preserveRetiredActor(ctx, peer); err != nil {
 				return err
 			}
 			identity, err := runtime.Identity()
@@ -1692,7 +1692,7 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				if _, err := runtime.importPQBundle(ctx, bundle); err != nil {
 					return err
 				}
-				if err := runtime.rekeyShared(ctx, identity.ActorID, true, false); err != nil {
+				if err := runtime.rekeyShared(ctx, identity.ActorID, true); err != nil {
 					return err
 				}
 				fmt.Fprintf(runtime.config.Stderr, "  [ ok ] accepted reciprocal key trust for %q\n", name)
@@ -1723,10 +1723,10 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				if !found || peer != expectedPeer {
 					return fmt.Errorf("%w: credential peer changed while awaiting confirmation", domain.ErrPlanStale)
 				}
-				if err := runtime.rekeyShared(ctx, actor, false, true); err != nil {
+				if err := runtime.refreshShared(ctx); err != nil {
 					return err
 				}
-				if err := runtime.preserveRetiredActor(peer); err != nil {
+				if err := runtime.preserveRetiredActor(ctx, peer); err != nil {
 					return err
 				}
 				return runtime.removePeer(peer.Name)
@@ -1848,11 +1848,7 @@ func (runtime *Runtime) requireCounted(ctx context.Context, scope ledgerScope, r
 	return nil
 }
 
-// rekeyShared adds (trust) or removes actor from the recipients of every
-// single shared head. A removal also re-signs each head actor wrote, so its
-// value survives once that actor's unmerged revisions are ignored; a conflict
-// with that branch stays visible. authoredOnly limits it to those heads.
-func (runtime *Runtime) rekeyShared(ctx context.Context, actor string, trust, authoredOnly bool) error {
+func (runtime *Runtime) rekeyShared(ctx context.Context, actor string, trust bool) error {
 	if err := runtime.refreshShared(ctx); err != nil {
 		return err
 	}
@@ -1860,30 +1856,34 @@ func (runtime *Runtime) rekeyShared(ctx context.Context, actor string, trust, au
 	if err != nil {
 		return err
 	}
-	for _, credentialID := range credentialIDs(revisions) {
+	credentials := credentialIDs(revisions)
+	for _, credentialID := range credentials {
 		heads := credential.Heads(revisions, credentialID)
-		for _, head := range heads {
-			authored := !trust && head.ActorID == actor
-			if !authored && (authoredOnly || len(heads) != 1) {
+		if len(heads) != 1 {
+			continue
+		}
+		head := heads[0]
+		recipients, err := credential.RekeyRecipients(head.RecipientActors, actor, trust)
+		if err != nil || slices.Equal(recipients, compactSorted(append([]string(nil), head.RecipientActors...))) {
+			continue
+		}
+		var payload []byte
+		if head.State == "active" {
+			payload, err = runtime.decrypt(ctx, sharedLedger, head)
+			if err != nil {
 				continue
 			}
-			recipients, err := credential.RekeyRecipients(head.RecipientActors, actor, trust)
-			if err != nil || !authored && slices.Equal(recipients, compactSorted(append([]string(nil), head.RecipientActors...))) {
-				continue
-			}
-			var payload []byte
-			if head.State == "active" {
-				if payload, err = runtime.decrypt(ctx, sharedLedger, head); err != nil {
-					continue
-				}
-			}
-			spec := specFromMetadata(head)
-			spec.Parents, spec.RecipientActors = []string{head.RevisionID}, recipients
-			_, publishErr := runtime.publish(ctx, sharedLedger, spec, payload)
-			clear(payload)
-			if publishErr != nil {
-				return publishErr
-			}
+		}
+		spec := specFromMetadata(head)
+		spec.Parents, spec.RecipientActors = []string{head.RevisionID}, recipients
+		_, publishErr := runtime.publish(ctx, sharedLedger, spec, payload)
+		clear(payload)
+		if publishErr != nil {
+			return publishErr
+		}
+		revisions, err = runtime.records(ctx, sharedLedger)
+		if err != nil {
+			return err
 		}
 	}
 	return nil

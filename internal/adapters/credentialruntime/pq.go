@@ -32,11 +32,13 @@ const (
 type actorKeys struct {
 	AgeRecipient, SigningPublic string
 	live                        bool
+	retiredAt                   string // Retired only: ledger commit at retirement.
 }
 
 // retiredActor keeps the public keys of an untrusted actor to verify its
-// history; retiredFileLimit bounds retired/<actor>.json. Schema 2 holds keys
-// only; schema 1 also listed revision digests and is not read.
+// history and retiredAt, the shared ledger commit at its retirement: its
+// revisions in that tree count. retiredFileLimit bounds retired/<actor>.json.
+// Schema 1 listed revision digests instead and is not read.
 const (
 	retiredSchema    = 2
 	retiredFileLimit = 64 << 10
@@ -52,6 +54,7 @@ type retiredActor struct {
 	ActorID       string `json:"actorId"`
 	AgeRecipient  string `json:"ageRecipient"`
 	SigningPublic string `json:"signingPublic"`
+	RetiredAt     string `json:"retiredAt"`
 }
 
 type pqBundleEntry struct {
@@ -66,11 +69,23 @@ type pqBundle struct {
 
 type pqImportSummary struct{ Imported, Unchanged, Skipped, Unknown, Conflicts int }
 
-// preserveRetiredActor keeps the peer's public keys before its live trust is
-// removed.
-func (runtime *Runtime) preserveRetiredActor(peer domain.CredentialPeer) error {
+// preserveRetiredActor keeps the peer's public keys and the current shared
+// ledger commit before its live trust is removed.
+func (runtime *Runtime) preserveRetiredActor(ctx context.Context, peer domain.CredentialPeer) error {
+	head, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "--verify", "main^{commit}")
+	if err != nil {
+		return err
+	}
 	return runtime.writeRetired(retiredActor{SchemaVersion: retiredSchema, ActorID: peer.ActorID,
-		AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic})
+		AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic, RetiredAt: strings.TrimSpace(string(head))})
+}
+
+// validRetired checks a retired entry's fields, not its actor ID derivation.
+func validRetired(entry retiredActor) bool {
+	return entry.SchemaVersion == retiredSchema && (len(entry.RetiredAt) == 40 || len(entry.RetiredAt) == 64) &&
+		strings.Trim(entry.RetiredAt, "0123456789abcdef") == "" &&
+		validateIdentity(Identity{SchemaVersion: credentialSchema, ActorID: entry.ActorID, IdentityScope: "host",
+			AgeRecipient: entry.AgeRecipient, SigningPublic: entry.SigningPublic}) == nil
 }
 
 func (runtime *Runtime) writeRetired(retired retiredActor) error {
@@ -78,6 +93,9 @@ func (runtime *Runtime) writeRetired(retired retiredActor) error {
 	if err != nil {
 		return err
 	}
+	runtime.retiredMutex.Lock()
+	defer runtime.retiredMutex.Unlock()
+	delete(runtime.retiredCache, retired.ActorID)
 	return atomicWrite(runtime.retiredPath(retired.ActorID), payload, 0o600)
 }
 
@@ -126,12 +144,10 @@ func (runtime *Runtime) retiredKeys(actor string) (actorKeys, bool, error) {
 	if err := readProtectedJSONLimit(path, &retired, retiredFileLimit); err != nil {
 		return actorKeys{}, false, fmt.Errorf("read retired actor %q: %w", actor, err)
 	}
-	if retired.SchemaVersion != retiredSchema || retired.ActorID != actor ||
-		validateIdentity(Identity{SchemaVersion: credentialSchema, ActorID: actor, IdentityScope: "host",
-			AgeRecipient: retired.AgeRecipient, SigningPublic: retired.SigningPublic}) != nil {
+	if retired.ActorID != actor || !validRetired(retired) {
 		return actorKeys{}, false, fmt.Errorf("retired actor %q is invalid", actor)
 	}
-	keys := actorKeys{retired.AgeRecipient, retired.SigningPublic, false}
+	keys := actorKeys{retired.AgeRecipient, retired.SigningPublic, false, retired.RetiredAt}
 	if runtime.retiredCache == nil {
 		runtime.retiredCache = map[string]retiredCacheEntry{}
 	}

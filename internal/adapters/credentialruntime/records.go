@@ -80,7 +80,7 @@ func (runtime *Runtime) records(ctx context.Context, scope ledgerScope) ([]domai
 	if err != nil || scope != sharedLedger {
 		return result, err
 	}
-	return runtime.withoutUnmergedRetired(result)
+	return runtime.withoutUnmergedRetired(ctx, result)
 }
 
 // storedRecords lists every stored revision of scope.

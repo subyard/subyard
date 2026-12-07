@@ -325,10 +325,21 @@ func TestUntrustPreservesSharedHistory(t *testing.T) {
 			if err := runtime.validateFetched(ctx, peer, ref); err != nil {
 				t.Fatalf("verify shared history after untrust: %v", err)
 			}
-			// Both sides re-sign the head the other actor wrote, without it as a recipient.
+			// Only the initiator re-encrypts; the head the removed actor wrote before
+			// retirement keeps counting, and a later successor drops it as a recipient.
 			_, successor, err := runtime.singleHead(ctx, root.CredentialID)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if action == "untrust-import" {
+				if successor.RevisionID != old.RevisionID {
+					t.Fatalf("untrust-import changed the head: %v", successor.RevisionID)
+				}
+				spec := specFromMetadata(successor)
+				spec.Parents, spec.State = []string{successor.RevisionID}, "revoked"
+				if successor, err = runtime.publish(ctx, sharedLedger, spec, nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if !slices.Equal(successor.Parents, []string{old.RevisionID}) ||
 				!slices.Equal(successor.RecipientActors, compactSorted([]string{self.identity.ActorID, remaining.identity.ActorID})) {
@@ -478,7 +489,7 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 		t.Fatal("record of an unknown actor verified")
 	}
 	payload, _ := json.Marshal(retiredActor{SchemaVersion: retiredSchema, ActorID: retired.identity.ActorID,
-		AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic})
+		AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic, RetiredAt: ledgerHead(t, runtime)})
 	writeCredentialFile(t, filepath.Join(runtime.config.Root, "retired", retired.identity.ActorID+".json"), string(payload), 0o600)
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err != nil {
 		t.Fatalf("retired history rejected: %v", err)
@@ -666,7 +677,7 @@ func TestRetiredActorFileNearItsSizeLimit(t *testing.T) {
 	write := func(size int) {
 		t.Helper()
 		payload, _ := json.Marshal(retiredActor{SchemaVersion: retiredSchema, ActorID: retired.identity.ActorID,
-			AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic})
+			AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic, RetiredAt: strings.Repeat("a", 40)})
 		payload = append(payload, bytes.Repeat([]byte(" "), size-len(payload))...)
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)

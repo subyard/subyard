@@ -2,6 +2,7 @@ package credentialruntime
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -64,23 +65,30 @@ func (runtime *Runtime) withoutRetired(actors []string) ([]string, error) {
 	return kept, nil
 }
 
-// withoutUnmergedRetired drops the revisions of retired actors that no other
-// actor built on: they never become heads, so they are never materialized,
+// withoutUnmergedRetired drops the revisions of retired actors that are
+// neither in the shared ledger tree at their retirement here nor built on by
+// another actor: they never become heads, so they are never materialized,
 // merged or re-encrypted.
-func (runtime *Runtime) withoutUnmergedRetired(revisions []domain.CredentialMetadata) ([]domain.CredentialMetadata, error) {
+func (runtime *Runtime) withoutUnmergedRetired(ctx context.Context, revisions []domain.CredentialMetadata) ([]domain.CredentialMetadata, error) {
 	actors, err := runtime.retiredActorIDs()
 	if err != nil || len(actors) == 0 {
 		return revisions, err
 	}
-	retired := map[string]bool{}
+	retired := map[string]map[string]bool{}
 	for _, actor := range actors {
-		retired[actor] = true
+		keys, _, err := runtime.retiredKeys(actor)
+		if err != nil {
+			return nil, err
+		}
+		if retired[actor], err = runtime.retiredTree(ctx, keys.retiredAt); err != nil {
+			return nil, err
+		}
 	}
 	byID := make(map[string]domain.CredentialMetadata, len(revisions))
 	var pending []string
 	for _, revision := range revisions {
 		byID[revision.RevisionID] = revision
-		if !retired[revision.ActorID] {
+		if tree, isRetired := retired[revision.ActorID]; !isRetired || tree[revision.RevisionID] {
 			pending = append(pending, revision.RevisionID)
 		}
 	}
@@ -100,6 +108,38 @@ func (runtime *Runtime) withoutUnmergedRetired(revisions []domain.CredentialMeta
 		}
 	}
 	return result, nil
+}
+
+// retiredTree lists the revision IDs recorded in the shared ledger tree of
+// commit. A commit not in the local history yet, as after an enrollment
+// import before the first sync, lists none until it arrives.
+func (runtime *Runtime) retiredTree(ctx context.Context, commit string) (map[string]bool, error) {
+	runtime.retiredMutex.Lock()
+	cached, found := runtime.retiredTrees[commit]
+	runtime.retiredMutex.Unlock()
+	if found {
+		return cached, nil
+	}
+	if _, err := runtime.gitRun(ctx, runtime.shared, "cat-file", "-e", commit+"^{commit}"); err != nil {
+		return map[string]bool{}, nil
+	}
+	names, err := runtime.gitRun(ctx, runtime.shared, "ls-tree", "-r", "--name-only", commit, "--", "records")
+	if err != nil {
+		return nil, err
+	}
+	tree := map[string]bool{}
+	for _, name := range strings.Split(string(names), "\n") {
+		if revision, ok := strings.CutSuffix(filepath.Base(name), ".json"); ok && strings.HasPrefix(name, "records/") {
+			tree[revision] = true
+		}
+	}
+	runtime.retiredMutex.Lock()
+	defer runtime.retiredMutex.Unlock()
+	if runtime.retiredTrees == nil {
+		runtime.retiredTrees = map[string]map[string]bool{}
+	}
+	runtime.retiredTrees[commit] = tree
+	return tree, nil
 }
 
 // historySigners writes the allowed signers of history into directory: live
@@ -138,7 +178,7 @@ func (runtime *Runtime) retiredExport() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		list = append(list, retiredActor{retiredSchema, actor, keys.AgeRecipient, keys.SigningPublic})
+		list = append(list, retiredActor{retiredSchema, actor, keys.AgeRecipient, keys.SigningPublic, keys.retiredAt})
 	}
 	return json.Marshal(list)
 }
@@ -173,9 +213,7 @@ func (runtime *Runtime) retiredImports(name string, payload []byte) (imports []r
 		}
 		seen[entry.ActorID] = true
 		digest := sha256.Sum256([]byte(entry.SigningPublic + "\n"))
-		if entry.SchemaVersion != retiredSchema || entry.ActorID != "host-"+hex.EncodeToString(digest[:8]) ||
-			validateIdentity(Identity{SchemaVersion: credentialSchema, ActorID: entry.ActorID, IdentityScope: "host",
-				AgeRecipient: entry.AgeRecipient, SigningPublic: entry.SigningPublic}) != nil {
+		if entry.ActorID != "host-"+hex.EncodeToString(digest[:8]) || !validRetired(entry) {
 			refusals = append(refusals, fmt.Errorf("peer %q exports retired actor %q whose keys do not match its ID", name, entry.ActorID))
 			continue
 		}

@@ -88,6 +88,8 @@ type Runtime struct {
 
 	retiredMutex sync.Mutex
 	retiredCache map[string]retiredCacheEntry
+	// retiredTrees caches the revision IDs in the tree of a retiredAt commit.
+	retiredTrees map[string]map[string]bool
 }
 
 type Identity struct {
