@@ -21,6 +21,11 @@ const EgressTable = "subyard_egress"
 // ErrEgressNotConverged reports applied host egress rules that differ from the policy.
 var ErrEgressNotConverged = errors.New("yard egress rules are not applied; run yard network reconcile")
 
+// ErrEgressHostNetworksChanged reports applied rules that match the policy but
+// not the host's current connected prefixes. It is drift for status and
+// reconcile, never a start refusal.
+var ErrEgressHostNetworksChanged = errors.New("host networks changed; run yard network reconcile")
+
 // egressDenied are the special-use IPv4 ranges a yard never reaches through the host.
 var egressDenied = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
 	"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16",
@@ -31,10 +36,12 @@ var egressDenied = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0
 var egressDenied6 = []string{"64:ff9b::/96", "64:ff9b:1::/48", "fc00::/7", "fe80::/10", "ff00::/8"}
 
 // EgressRecord is the host egress state a root context last applied: the
-// digest of the rendered rules and the bridge they cover, empty after removal.
+// digest of the rendered rules, the digest of those rules without the host's
+// connected prefixes, and the bridge they cover, empty after removal.
 type EgressRecord struct {
-	Digest string `json:"digest"`
-	Bridge string `json:"bridge"`
+	Digest     string `json:"digest"`
+	BaseDigest string `json:"baseDigest"`
+	Bridge     string `json:"bridge"`
 }
 
 // EgressHost applies and reads the host egress rules. Apply needs root.
@@ -51,14 +58,19 @@ func egressActive(policy Policy) bool { return policy.Isolation || policy.Applie
 // egressDestinations returns the IPv4 and IPv6 forward deny sets: the fixed
 // special-use ranges and the host's connected prefixes they do not cover. An
 // nft interval set refuses overlapping elements, so a prefix inside another is
-// dropped. A default route is never denied, so Internet egress stays open.
+// dropped. Prefixes shorter than /8 (IPv4) or /16 (IPv6), as tunnels configure
+// to carry all traffic, are ignored so Internet egress stays open.
 func egressDestinations(connected []netip.Prefix) (string, string) {
 	prefixes := []netip.Prefix{}
 	for _, text := range append(slices.Clone(egressDenied), egressDenied6...) {
 		prefixes = append(prefixes, netip.MustParsePrefix(text))
 	}
 	for _, prefix := range connected {
-		if prefix.IsValid() && prefix.Bits() > 0 {
+		floor := 16
+		if prefix.Addr().Is4() {
+			floor = 8
+		}
+		if prefix.IsValid() && prefix.Bits() >= floor && !prefix.Addr().IsLinkLocalUnicast() {
 			prefixes = append(prefixes, prefix.Masked())
 		}
 	}
@@ -165,7 +177,9 @@ func egressBridge(policy Policy, requested string) (string, error) {
 }
 
 // checkEgress compares the applied record with an active policy for bridge.
-func checkEgress(egress EgressHost, networks map[string]Network, bridge string) error {
+// A start compares only the rules without host prefixes (withHost false);
+// status and reconcile also report changed host networks.
+func checkEgress(egress EgressHost, networks map[string]Network, bridge string, withHost bool) error {
 	if egress == nil {
 		return fmt.Errorf("%w: host egress state is unavailable", ErrEgressNotConverged)
 	}
@@ -176,13 +190,23 @@ func checkEgress(egress EgressHost, networks map[string]Network, bridge string) 
 	if record == nil || record.Bridge != bridge {
 		return fmt.Errorf("%w: bridge %s has no host egress rules", ErrEgressNotConverged, bridge)
 	}
+	base, err := RenderEgress(bridge, networks, nil)
+	if err != nil {
+		return err
+	}
+	if EgressDigest(base) != record.BaseDigest {
+		return fmt.Errorf("%w: host egress rules differ from the current bridge settings", ErrEgressNotConverged)
+	}
+	if !withHost {
+		return nil
+	}
 	connected, err := egress.ConnectedPrefixes(bridge)
 	if err != nil {
 		return err
 	}
 	script, err := RenderEgress(bridge, networks, connected)
 	if err == nil && EgressDigest(script) != record.Digest {
-		err = fmt.Errorf("%w: host egress rules differ from the current bridge settings or host networks", ErrEgressNotConverged)
+		err = ErrEgressHostNetworksChanged
 	}
 	return err
 }
@@ -209,7 +233,7 @@ func (s Service) CheckEgress(ctx context.Context, bridge string) error {
 	if err != nil {
 		return err
 	}
-	return checkEgress(s.Egress, snapshot.Networks, bridge)
+	return checkEgress(s.Egress, snapshot.Networks, bridge, true)
 }
 
 // PrepareEgress renders the rules active isolation needs, so a refusal stops
@@ -265,5 +289,9 @@ func (s Service) ApplyEgress(ctx context.Context, bridge string) error {
 	if err != nil {
 		return err
 	}
-	return s.Egress.ApplyEgress(ctx, script, EgressRecord{Digest: EgressDigest(script), Bridge: bridge})
+	base, err := RenderEgress(bridge, networks, nil)
+	if err != nil {
+		return err
+	}
+	return s.Egress.ApplyEgress(ctx, script, EgressRecord{Digest: EgressDigest(script), BaseDigest: EgressDigest(base), Bridge: bridge})
 }

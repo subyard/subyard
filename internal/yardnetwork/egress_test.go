@@ -73,6 +73,7 @@ func TestRenderEgressDeniesTheHostConnectedPrefixes(t *testing.T) {
 		"81.2.3.0/24", "81.2.3.128/25", // a public-space LAN and a route inside it
 		"10.1.0.0/16", "100.101.0.0/16", // inside the special-use and CGNAT/tailnet ranges
 		"0.0.0.0/0", "::/0", // default routes stay open
+		"0.0.0.0/1", "128.0.0.0/1", "2000::/3", "8.0.0.0/7", // tunnels carrying all traffic
 		"2a02:1234:5678:1::/64", "2001:db8:77::/64", // global IPv6 LANs
 		"fe80::/64", "fd7a:115c:a1e0::/48", // link-local and tailnet unique-local
 	} {
@@ -94,20 +95,21 @@ func TestRenderEgressDeniesTheHostConnectedPrefixes(t *testing.T) {
 	}
 }
 
-func TestHostPrefixChangesAreEgressDrift(t *testing.T) {
+func TestHostPrefixChangesAreReportOnlyDrift(t *testing.T) {
 	h, s, egress := isolatedEgressHost(t)
 	ctx := context.Background()
 	if err := s.ApplyEgress(ctx, ""); err != nil || startRefusal(s, h) != nil {
 		t.Fatalf("initial apply: %v", err)
 	}
 	egress.Connected = []netip.Prefix{netip.MustParsePrefix("81.2.3.0/24")}
-	if err := startRefusal(s, h); !errors.Is(err, ErrEgressNotConverged) {
+	// Changed host networks are drift for status and reconcile, not a start refusal.
+	if err := startRefusal(s, h); err != nil {
 		t.Fatalf("start after a new host LAN = %v", err)
 	}
-	if err := s.CheckEgress(ctx, ""); !errors.Is(err, ErrEgressNotConverged) {
+	if err := s.CheckEgress(ctx, ""); !errors.Is(err, ErrEgressHostNetworksChanged) {
 		t.Fatalf("a new host LAN was not drift: %v", err)
 	}
-	if err := s.ApplyEgress(ctx, ""); err != nil || startRefusal(s, h) != nil || !strings.Contains(egress.Script, "81.2.3.0/24") {
+	if err := s.ApplyEgress(ctx, ""); err != nil || s.CheckEgress(ctx, "") != nil || !strings.Contains(egress.Script, "81.2.3.0/24") {
 		t.Fatalf("reapply did not deny the new host LAN: %v\n%s", err, egress.Script)
 	}
 }

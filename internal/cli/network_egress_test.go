@@ -34,7 +34,8 @@ func (e markerEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	networks := map[string]yardnetwork.Network{e.bridge: {Name: e.bridge, Type: "bridge", Managed: true,
 		Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}}
 	script, err := yardnetwork.RenderEgress(e.bridge, networks, nil)
-	return &yardnetwork.EgressRecord{Digest: yardnetwork.EgressDigest(script), Bridge: e.bridge}, err
+	digest := yardnetwork.EgressDigest(script)
+	return &yardnetwork.EgressRecord{Digest: digest, BaseDigest: digest, Bridge: e.bridge}, err
 }
 
 func (markerEgress) ConnectedPrefixes(string) ([]netip.Prefix, error) { return nil, nil }

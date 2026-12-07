@@ -3,11 +3,10 @@ package networkruntime
 import (
 	"context"
 	"errors"
-	"net/netip"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -73,32 +72,47 @@ func TestEgressFirewallRecordsOnlyAppliedRules(t *testing.T) {
 }
 
 func TestEgressFirewallReadsConnectedPrefixes(t *testing.T) {
-	directory := testkit.TempDir(t)
-	testkit.WriteFile(t, filepath.Join(directory, "route"), []byte(strings.Join([]string{
-		"Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT",
-		"eth0\t00000000\t0102A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0", // default via 192.168.2.1
-		"eth0\t00030251\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0", // 81.2.3.0/24, a public LAN
-		"eth0\t0102A8C0\t00000000\t0005\t0\t0\t100\tFFFFFFFF\t0\t0\t0", // on-link host route to the gateway
-		"eth0\t00320A0A\t0102A8C0\t0003\t0\t0\t100\t00FFFFFF\t0\t0\t0", // 10.10.50.0/24 via a gateway
-		"incusbr0\t0012860A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0",
-		"wg0\t0000080A\t00000000\t0000\t0\t0\t0\t0000FFFF\t0\t0\t0", // down
-	}, "\n")+"\n"), 0o644)
-	testkit.WriteFile(t, filepath.Join(directory, "ipv6_route"), []byte(strings.Join([]string{
-		"2a021234567800010000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001     eth0",
-		"00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000400 00000001 00000000 00000003     eth0",
-		"fd427777777700000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001 incusbr0",
-		"00000000000000000000000000000001 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000001 00000000 80200001       lo",
-		"2a021234567800010000000000000005 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000001 00000000 80200001     eth0",
-		"00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo",
-	}, "\n")+"\n"), 0o644)
-	prefixes, err := EgressFirewall{RouteDirectory: directory}.ConnectedPrefixes("incusbr0")
-	want := []netip.Prefix{netip.MustParsePrefix("81.2.3.0/24"), netip.MustParsePrefix("192.168.2.1/32"),
-		netip.MustParsePrefix("2a02:1234:5678:1::/64")}
-	if err != nil || !reflect.DeepEqual(prefixes, want) {
-		t.Fatalf("connected prefixes = %v, %v; want %v", prefixes, err, want)
+	cidr := func(text string) net.Addr {
+		ip, network, err := net.ParseCIDR(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		network.IP = ip
+		return network
 	}
-	testkit.WriteFile(t, filepath.Join(directory, "route"), []byte("Iface\nbroken\n"), 0o644)
-	if _, err := (EgressFirewall{RouteDirectory: directory}).ConnectedPrefixes("incusbr0"); err == nil {
-		t.Fatal("accepted a malformed route table")
+	up := net.FlagUp
+	for _, test := range []struct {
+		name       string
+		interfaces []HostInterface
+		want       []string
+	}{
+		{"IPv4 only host", []HostInterface{
+			{Name: "lo", Flags: up | net.FlagLoopback, Addresses: []net.Addr{cidr("127.0.0.1/8")}},
+			{Name: "eth0", Flags: up, Addresses: []net.Addr{cidr("192.168.1.20/24")}},
+		}, []string{"192.168.1.0/24"}},
+		{"LAN, public LAN and global IPv6", []HostInterface{
+			{Name: "eth0", Flags: up, Addresses: []net.Addr{cidr("81.2.3.4/24"), cidr("2a02:1234:5678:1::5/64"),
+				cidr("fe80::1/64"), cidr("fd00::5/64")}},
+			{Name: "incusbr0", Flags: up, Addresses: []net.Addr{cidr("10.134.18.1/24")}},
+			{Name: "eth1", Addresses: []net.Addr{cidr("10.20.0.1/16")}}, // down
+		}, []string{"81.2.3.0/24", "2a02:1234:5678:1::/64", "fd00::/64"}},
+		{"tunnel addresses", []HostInterface{
+			{Name: "wg0", Flags: up, Addresses: []net.Addr{cidr("10.8.0.2/32"), cidr("100.101.1.2/32"), cidr("fd7a:115c:a1e0::5/128")}},
+		}, []string{"10.8.0.2/32", "100.101.1.2/32", "fd7a:115c:a1e0::5/128"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			firewall := EgressFirewall{Interfaces: func() []HostInterface { return test.interfaces }}
+			prefixes, err := firewall.ConnectedPrefixes("incusbr0")
+			var got []string
+			for _, prefix := range prefixes {
+				got = append(got, prefix.String())
+			}
+			if err != nil || !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("connected prefixes = %v, %v; want %v", got, err, test.want)
+			}
+		})
+	}
+	if _, err := (EgressFirewall{}).ConnectedPrefixes("incusbr0"); err != nil {
+		t.Fatalf("host interfaces: %v", err)
 	}
 }

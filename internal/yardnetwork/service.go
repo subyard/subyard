@@ -409,7 +409,7 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 		refusals = append(refusals, ErrNotConverged)
 	}
 	if egressActive(plan.Before.Policy) {
-		refusals = append(refusals, checkEgress(s.Egress, plan.Snapshot.Networks, y.Network))
+		refusals = append(refusals, checkEgress(s.Egress, plan.Snapshot.Networks, y.Network, false))
 	}
 	// A lone ErrNotConverged keeps its identity for the ACL restore in WithStart.
 	return domain.CollectRefusals(refusals...)

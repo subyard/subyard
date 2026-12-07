@@ -973,9 +973,13 @@ if [ "$MODE" = resume ]; then
     || die 'the boot reconciler did not restore the host egress table'
   egress_targets
   egress_fixture_up
-  # The fixture LANs are new host prefixes after the reboot: drift until reconcile.
-  status_json | jq -e '.converged == false and (.diagnostic | test("egress"))' >/dev/null \
-    || die 'status did not report host egress drift for new host prefixes'
+  # The fixture LANs are new host prefixes after the reboot: status reports them
+  # until reconcile, but a start still proceeds.
+  status_json | jq -e '.converged == false and (.diagnostic | test("host networks changed"))' >/dev/null \
+    || die 'status did not report changed host networks'
+  yard "${YARDS[2]}" stop --yes
+  yard "${YARDS[2]}" start --yes || die 'changed host networks alone refused a start'
+  wait_guest "${YARDS[2]}"
   network reconcile --yes
   status_json | jq -e '.converged == true' >/dev/null || die 'reconcile did not deny the new host prefixes'
   for name in "${YARDS[@]}"; do
