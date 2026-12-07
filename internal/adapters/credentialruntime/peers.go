@@ -673,7 +673,7 @@ func (runtime *Runtime) verifyTree(ctx context.Context, root string) error {
 			}
 		}
 	}
-	existing, err := runtime.records(ctx, sharedLedger)
+	existing, err := runtime.storedRecords(ctx, sharedLedger)
 	if err != nil {
 		return err
 	}
@@ -750,16 +750,8 @@ func (runtime *Runtime) reconcileShared(ctx context.Context) ([]string, error) {
 		credentials = append(credentials, credentialID)
 	}
 	sort.Strings(credentials)
-	late, err := runtime.lateCredentials(revisions)
-	if err != nil {
-		return nil, err
-	}
 	var conflicts []string
 	for _, credentialID := range credentials {
-		if late[credentialID] != "" {
-			conflicts = append(conflicts, credentialID)
-			continue
-		}
 		heads := credential.Heads(byCredential[credentialID], credentialID)
 		decision, err := credential.AnalyzeHeads(ctx, heads, scopedCrypto{runtime: runtime, scope: sharedLedger})
 		if err != nil {

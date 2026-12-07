@@ -32,13 +32,11 @@ const (
 type actorKeys struct {
 	AgeRecipient, SigningPublic string
 	live                        bool
-	revisions                   map[string]string // Retired only: revision ID → record SHA-256.
 }
 
-// retiredActor lists the exact revisions a retired actor signed before
-// retirement; its signature verifies those records and nothing else.
-// retiredFileLimit bounds retired/<actor>.json: about 130,000 listed revisions.
-const retiredFileLimit = 16 << 20
+// retiredActor keeps the public keys of an untrusted actor to verify its
+// history; retiredFileLimit bounds retired/<actor>.json.
+const retiredFileLimit = 64 << 10
 
 type retiredCacheEntry struct {
 	info fs.FileInfo
@@ -46,11 +44,10 @@ type retiredCacheEntry struct {
 }
 
 type retiredActor struct {
-	SchemaVersion int               `json:"schemaVersion"`
-	ActorID       string            `json:"actorId"`
-	AgeRecipient  string            `json:"ageRecipient"`
-	SigningPublic string            `json:"signingPublic"`
-	Revisions     map[string]string `json:"revisions"`
+	SchemaVersion int    `json:"schemaVersion"`
+	ActorID       string `json:"actorId"`
+	AgeRecipient  string `json:"ageRecipient"`
+	SigningPublic string `json:"signingPublic"`
 }
 
 type pqBundleEntry struct {
@@ -65,33 +62,19 @@ type pqBundle struct {
 
 type pqImportSummary struct{ Imported, Unchanged, Skipped, Unknown, Conflicts int }
 
-// preserveRetiredActor snapshots the peer's public keys and existing signed
-// record bodies before its live trust is removed.
-func (runtime *Runtime) preserveRetiredActor(ctx context.Context, peer domain.CredentialPeer) error {
-	revisions, err := runtime.records(ctx, sharedLedger)
-	if err != nil {
-		return err
-	}
-	retired := retiredActor{SchemaVersion: 1, ActorID: peer.ActorID,
-		AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic, Revisions: make(map[string]string)}
-	for _, revision := range revisions {
-		if revision.ActorID != peer.ActorID {
-			continue
-		}
-		digest, err := recordDigest(runtime.recordPath(sharedLedger, revision.CredentialID, revision.RevisionID))
-		if err != nil {
-			return err
-		}
-		retired.Revisions[revision.RevisionID] = digest
-	}
+// preserveRetiredActor keeps the peer's public keys before its live trust is
+// removed.
+func (runtime *Runtime) preserveRetiredActor(peer domain.CredentialPeer) error {
+	return runtime.writeRetired(retiredActor{SchemaVersion: 1, ActorID: peer.ActorID,
+		AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic})
+}
+
+func (runtime *Runtime) writeRetired(retired retiredActor) error {
 	payload, err := json.Marshal(retired)
 	if err != nil {
 		return err
 	}
-	if len(payload) > retiredFileLimit {
-		return fmt.Errorf("retired actor %q history exceeds %d bytes", peer.ActorID, retiredFileLimit)
-	}
-	return atomicWrite(runtime.retiredPath(peer.ActorID), payload, 0o600)
+	return atomicWrite(runtime.retiredPath(retired.ActorID), payload, 0o600)
 }
 
 func (runtime *Runtime) retiredPath(actor string) string {
@@ -144,12 +127,7 @@ func (runtime *Runtime) retiredKeys(actor string) (actorKeys, bool, error) {
 			AgeRecipient: retired.AgeRecipient, SigningPublic: retired.SigningPublic}) != nil {
 		return actorKeys{}, false, fmt.Errorf("retired actor %q is invalid", actor)
 	}
-	for revision, digest := range retired.Revisions {
-		if !domain.SafeID(revision) || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
-			return actorKeys{}, false, fmt.Errorf("retired actor %q lists an invalid revision", actor)
-		}
-	}
-	keys := actorKeys{retired.AgeRecipient, retired.SigningPublic, false, retired.Revisions}
+	keys := actorKeys{retired.AgeRecipient, retired.SigningPublic, false}
 	if runtime.retiredCache == nil {
 		runtime.retiredCache = map[string]retiredCacheEntry{}
 	}

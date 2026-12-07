@@ -3,9 +3,7 @@ package credentialruntime
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -327,22 +325,26 @@ func TestUntrustPreservesSharedHistory(t *testing.T) {
 			if err := runtime.validateFetched(ctx, peer, ref); err != nil {
 				t.Fatalf("verify shared history after untrust: %v", err)
 			}
-			// Only the initiator re-encrypts; a later successor drops the retired recipient.
+			// The initiator re-signs the removed actor's head. Without that, as on the
+			// untrust-import side, its unmerged revision is ignored and a later
+			// successor builds on the root.
 			_, successor, err := runtime.singleHead(ctx, root.CredentialID)
 			if err != nil {
 				t.Fatal(err)
 			}
+			parent := old.RevisionID
 			if action == "untrust-import" {
-				if successor.RevisionID != old.RevisionID {
-					t.Fatalf("untrust-import re-encrypted the head: %v", successor.RecipientActors)
+				if successor.RevisionID != root.RevisionID {
+					t.Fatalf("untrust-import kept an unmerged revision of the removed actor: %v", successor.RevisionID)
 				}
 				spec := specFromMetadata(successor)
 				spec.Parents, spec.State = []string{successor.RevisionID}, "revoked"
 				if successor, err = runtime.publish(ctx, sharedLedger, spec, nil); err != nil {
 					t.Fatal(err)
 				}
+				parent = root.RevisionID
 			}
-			if !slices.Equal(successor.Parents, []string{old.RevisionID}) ||
+			if !slices.Equal(successor.Parents, []string{parent}) ||
 				!slices.Equal(successor.RecipientActors, compactSorted([]string{self.identity.ActorID, remaining.identity.ActorID})) {
 				t.Fatalf("successor has parents %v and recipients %v", successor.Parents, successor.RecipientActors)
 			}
@@ -489,25 +491,22 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err == nil {
 		t.Fatal("record of an unknown actor verified")
 	}
-	digest := sha256.Sum256(mustRead(t, oldPath))
 	payload, _ := json.Marshal(retiredActor{SchemaVersion: 1, ActorID: retired.identity.ActorID,
-		AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic,
-		Revisions: map[string]string{old.RevisionID: hex.EncodeToString(digest[:])}})
+		AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic})
 	writeCredentialFile(t, filepath.Join(runtime.config.Root, "retired", retired.identity.ActorID+".json"), string(payload), 0o600)
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err != nil {
-		t.Fatalf("listed retired history rejected: %v", err)
+		t.Fatalf("retired history rejected: %v", err)
 	}
 	fetchedTree := testkit.TempDir(t)
 	fetchedPath := filepath.Join(fetchedTree, "records", old.CredentialID, old.RevisionID+".json")
 	writeCredentialFile(t, fetchedPath, string(mustRead(t, oldPath)), 0o600)
 	writeCredentialFile(t, fetchedPath+".sig", string(mustRead(t, oldPath+".sig")), 0o600)
 	if err := runtime.verifyRecord(ctx, fetchedTree, fetchedPath); err != nil {
-		t.Fatalf("fetched copy of listed retired history rejected: %v", err)
+		t.Fatalf("fetched copy of retired history rejected: %v", err)
 	}
 
 	// A peer that still trusts the retired actor pushes its new revision. It
-	// verifies by key and lands, but holds the credential unresolved until a
-	// revision this host signs supersedes it.
+	// verifies by key and lands, but is ignored until a trusted actor builds on it.
 	pushed := pqRevision(retired.identity.ActorID, 2, []string{self.identity.ActorID, retired.identity.ActorID}, old.RevisionID)
 	pushed.CredentialID = old.CredentialID
 	clone := filepath.Join(testkit.TempDir(t), "clone")
@@ -531,40 +530,29 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	if err := runtime.verifyRecord(ctx, runtime.shared, runtime.recordPath(sharedLedger, pushed.CredentialID, pushed.RevisionID)); err != nil {
 		t.Fatalf("unlisted revision of a retired actor did not verify by key: %v", err)
 	}
-	revisions, err = runtime.records(ctx, sharedLedger)
-	if err != nil {
-		t.Fatal(err)
+	if revisions, err = runtime.records(ctx, sharedLedger); err != nil || slices.ContainsFunc(revisions, func(revision domain.CredentialMetadata) bool {
+		return revision.CredentialID == pushed.CredentialID
+	}) {
+		t.Fatalf("unmerged revisions of a retired actor are visible: %v %v", revisions, err)
 	}
-	if late, err := runtime.lateCredentials(revisions); err != nil || late[pushed.CredentialID] != retired.identity.ActorID {
-		t.Fatalf("late credentials = %v %v", late, err)
+	if _, _, err := runtime.singleHead(ctx, pushed.CredentialID); err == nil {
+		t.Fatal("unmerged revision of a retired actor became a head")
 	}
-	if err := runtime.materializeCredential(ctx, sharedLedger, pushed.CredentialID, false); err == nil || !strings.Contains(err.Error(), "retired actor") {
-		t.Fatalf("materialize of a held credential = %v", err)
+	builder := pqPeer(t, runtime, "host-builder", false)
+	built := pqRevision(builder.identity.ActorID, 1, []string{self.identity.ActorID, builder.identity.ActorID}, pushed.RevisionID)
+	built.CredentialID = pushed.CredentialID
+	writePQRecord(t, runtime, built, compactSorted([]string{self.identity.AgeRecipient, builder.identity.AgeRecipient}), builder.key)
+	if _, head, err := runtime.singleHead(ctx, pushed.CredentialID); err != nil || head.RevisionID != built.RevisionID {
+		t.Fatalf("revision a trusted actor built on = %v %v", head.RevisionID, err)
 	}
-	if err := runtime.rekeyShared(ctx, retired.identity.ActorID, false); err != nil {
-		t.Fatal(err)
-	}
-	if _, head, base, err := runtime.heldHead(ctx, pushed.CredentialID); err != nil || head.RevisionID != pushed.RevisionID ||
-		base == nil || base.RevisionID != old.RevisionID {
-		t.Fatalf("rekey touched a held credential: %v %v %v", head.RevisionID, base, err)
-	}
-	if _, _, err := runtime.singleHead(ctx, pushed.CredentialID); err == nil || !strings.Contains(err.Error(), "retired actor") {
-		t.Fatalf("single head of a held credential = %v", err)
-	}
-	spec := specFromMetadata(pushed)
-	spec.Parents, spec.State, spec.RecipientActors = []string{pushed.RevisionID}, "revoked", []string{self.identity.ActorID}
-	if _, err := runtime.publish(ctx, sharedLedger, spec, nil); err != nil {
-		t.Fatal(err)
-	}
-	if revisions, err = runtime.records(ctx, sharedLedger); err != nil {
-		t.Fatal(err)
-	}
-	if late, err := runtime.lateCredentials(revisions); err != nil || len(late) != 0 {
-		t.Fatalf("own successor did not release the hold: %v %v", late, err)
+	if revisions, err = runtime.records(ctx, sharedLedger); err != nil || !slices.ContainsFunc(revisions, func(revision domain.CredentialMetadata) bool {
+		return revision.RevisionID == pushed.RevisionID
+	}) {
+		t.Fatalf("history a trusted actor built on is hidden: %v", err)
 	}
 	writeCredentialFile(t, oldPath, strings.Replace(string(mustRead(t, oldPath)), "fixture", "fixturf", 1), 0o600)
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err == nil {
-		t.Fatal("altered listed revision of a retired actor verified")
+		t.Fatal("altered revision of a retired actor verified")
 	}
 	if _, _, _, err := runtime.recipientSets(old.RecipientActors, false); err == nil {
 		t.Fatal("retired actor became a recipient of new revisions")
@@ -691,16 +679,8 @@ func TestRetiredActorFileNearItsSizeLimit(t *testing.T) {
 	path := filepath.Join(runtime.config.Root, "retired", retired.identity.ActorID+".json")
 	write := func(size int) {
 		t.Helper()
-		revisions := map[string]string{}
-		digest := strings.Repeat("a", 64)
-		document := retiredActor{SchemaVersion: 1, ActorID: retired.identity.ActorID,
-			AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic, Revisions: revisions}
-		base, _ := json.Marshal(document)
-		entry := len(fmt.Sprintf(`"%s-%012d-00000000":"%s",`, retired.identity.ActorID, 0, digest))
-		for index := 0; len(base)+len(revisions)*entry < size-entry; index++ {
-			revisions[fmt.Sprintf("%s-%012d-00000000", retired.identity.ActorID, index)] = digest
-		}
-		payload, _ := json.Marshal(document)
+		payload, _ := json.Marshal(retiredActor{SchemaVersion: 1, ActorID: retired.identity.ActorID,
+			AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic})
 		payload = append(payload, bytes.Repeat([]byte(" "), size-len(payload))...)
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
@@ -708,9 +688,8 @@ func TestRetiredActorFileNearItsSizeLimit(t *testing.T) {
 		writeCredentialFile(t, path, string(payload), 0o600)
 	}
 	write(retiredFileLimit)
-	keys, found, err := runtime.resolveActor(retired.identity.ActorID, true)
-	if err != nil || !found || len(keys.revisions) < 100000 {
-		t.Fatalf("retired file at the limit = %d revisions, %v %v", len(keys.revisions), found, err)
+	if keys, found, err := runtime.resolveActor(retired.identity.ActorID, true); err != nil || !found || keys.SigningPublic != retired.identity.SigningPublic {
+		t.Fatalf("retired file at the limit = %v %v", found, err)
 	}
 	write(retiredFileLimit + 1)
 	if _, _, err := runtime.resolveActor(retired.identity.ActorID, true); err == nil {

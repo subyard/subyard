@@ -73,7 +73,18 @@ func (runtime *Runtime) recordPath(scope ledgerScope, credentialID, revisionID s
 	return filepath.Join(runtime.repository(scope), "records", credentialID, revisionID+".json")
 }
 
+// records lists the revisions of scope that count: the shared ledger leaves
+// out retired actors' revisions that no other actor built on.
 func (runtime *Runtime) records(ctx context.Context, scope ledgerScope) ([]domain.CredentialMetadata, error) {
+	result, err := runtime.storedRecords(ctx, scope)
+	if err != nil || scope != sharedLedger {
+		return result, err
+	}
+	return runtime.withoutUnmergedRetired(result)
+}
+
+// storedRecords lists every stored revision of scope.
+func (runtime *Runtime) storedRecords(ctx context.Context, scope ledgerScope) ([]domain.CredentialMetadata, error) {
 	recordsRoot := filepath.Join(runtime.repository(scope), "records")
 	result := make([]domain.CredentialMetadata, 0)
 	err := filepath.WalkDir(recordsRoot, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -385,36 +396,12 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 	if !found {
 		return nil, fmt.Errorf("no signing key enrolled for actor %q", metadata.ActorID)
 	}
-	if !signer.live && !retiredDigestMatches(signer, metadata, path) {
-		return nil, fmt.Errorf("revision %s of retired actor %q differs from its listed digest", metadata.RevisionID, metadata.ActorID)
-	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
 	return actual, runtime.verifySignature(ctx, metadata.ActorID, signer, "subyard-keys", signature, file)
-}
-
-// retiredDigestMatches refuses a revision listed at retirement whose bytes
-// changed. An unlisted revision verifies by key, but lateCredentials keeps
-// the credentials it reaches unresolved.
-func retiredDigestMatches(signer actorKeys, metadata domain.CredentialMetadata, path string) bool {
-	expected, listed := signer.revisions[metadata.RevisionID]
-	if !listed {
-		return true
-	}
-	digest, err := recordDigest(path)
-	return err == nil && digest == expected
-}
-
-func recordDigest(path string) (string, error) {
-	payload, err := safefs.ReadRegular(path, safefs.ReadOptions{MaxBytes: maximumOutput})
-	if err != nil {
-		return "", err
-	}
-	digest := sha256.Sum256(payload)
-	return hex.EncodeToString(digest[:]), nil
 }
 
 // successorRecipients keeps the record class: the post-quantum set only when
