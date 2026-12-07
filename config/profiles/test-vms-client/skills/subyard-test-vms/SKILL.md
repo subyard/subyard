@@ -16,6 +16,8 @@ bash /usr/local/share/subyard/skills/subyard-test-vms/client.sh status
 Handles under `~/.subyard/e2e/handles/` contain private route, host-key and lease credentials.
 Acquisition defaults to one standard VM; attribution uses guest facts and the yard name as project.
 Use `--image debian-13|ubuntu-24.04|ubuntu-26.04` to choose the lease OS (default Debian 13).
+The type sets the VM size. Only when a task needs more, add `--cpu N`, `--memory 12GiB` or
+`--disk 80GiB` (per VM; from the type default up to the broker's ceilings, refusals name them).
 
 Slot states: `available`: acquire; `held` or `busy`: refusals show
 yard, project, run, purpose and expiry;

@@ -68,6 +68,8 @@ VM_COUNT=2
 VM_COUNT_REQUESTED=''
 DISK_REQUESTED=''
 IMAGE_REQUESTED=''
+CPU_REQUESTED=''
+MEMORY_REQUESTED=''
 BASE_FINGERPRINT=""
 GRANT_CPU_PER_VM=""
 GRANT_MEMORY_PER_VM=""
@@ -424,7 +426,10 @@ lease_acquire_request() {
     "$LEASE_ACQUIRE_PROTOCOL" \
     "$ENVIRONMENT_TYPE" "$client" "$fingerprint" "$LEASE_YARD" "$LEASE_PROJECT" "$LEASE_RUN" \
     "$LEASE_PURPOSE" "$key_type" "$key_blob" "$LEASE_REQUESTED_SLOT"
-  if [ -n "$IMAGE_REQUESTED" ]; then
+  if [ -n "$CPU_REQUESTED$MEMORY_REQUESTED" ]; then
+    printf ' %s %s %s %s %s' "$VM_COUNT" "${DISK_REQUESTED:--}" "${IMAGE_REQUESTED:--}" \
+      "${CPU_REQUESTED:--}" "${MEMORY_REQUESTED:--}"
+  elif [ -n "$IMAGE_REQUESTED" ]; then
     printf ' %s %s %s' "$VM_COUNT" "${DISK_REQUESTED:--}" "$IMAGE_REQUESTED"
   elif [ -n "$DISK_REQUESTED" ]; then
     printf ' %s %s' "$VM_COUNT" "$DISK_REQUESTED"
@@ -440,7 +445,8 @@ resolve_vm_count() {
     android-test) VM_COUNT=1 ;;
     *) die "--type must be subyard-pair, system-container or android-test" ;;
   esac
-  [ "$ENVIRONMENT_TYPE" != system-container ] || [ -z "$DISK_REQUESTED" ] || die "system-container has no disk limit"
+  [ "$ENVIRONMENT_TYPE" != system-container ] || [ -z "$DISK_REQUESTED$CPU_REQUESTED$MEMORY_REQUESTED" ] \
+    || die "system-container accepts no --cpu, --memory or --disk"
   if [ -n "$VM_COUNT_REQUESTED" ]; then
     case "$VM_COUNT_REQUESTED" in 1|2) ;; *) die '--vm-count must be 1 or 2' ;; esac
     [ "$ENVIRONMENT_TYPE" != android-test ] || [ "$VM_COUNT_REQUESTED" = 1 ] \
@@ -786,6 +792,10 @@ parse_lease_grant() {
   GRANT_DISK_PER_VM="$(jq -r '.grant.environment.disk_per_vm' <<<"$response")"
   [ -z "$DISK_REQUESTED" ] || [ "$GRANT_DISK_PER_VM" = "$DISK_REQUESTED" ] \
     || die "facade changed the requested disk size"
+  [ -z "$CPU_REQUESTED" ] || [ "$GRANT_CPU_PER_VM" = "$CPU_REQUESTED" ] \
+    || die "facade changed the requested CPU count"
+  [ -z "$MEMORY_REQUESTED" ] || [ "$GRANT_MEMORY_PER_VM" = "$MEMORY_REQUESTED" ] \
+    || die "facade changed the requested memory size"
   BASE_FINGERPRINT="$(jq -r '.grant.base_fingerprint' <<<"$response")"
   count="$VM_COUNT"
   VM_IP=(); VM_HOST_KEY=()
@@ -911,6 +921,11 @@ acquire_lease() {
   if [ -n "$DISK_REQUESTED" ]; then
     jq -e '(.capabilities // []) | index("disk-size-v1") != null' <<<"$status_response" >/dev/null \
       || die 'broker does not support explicit disk size (disk-size-v1)'
+  fi
+  # Older brokers accept only the 50GiB disk preset and no CPU or memory request.
+  if [ -n "$CPU_REQUESTED$MEMORY_REQUESTED" ] || { [ -n "$DISK_REQUESTED" ] && [ "$DISK_REQUESTED" != 50GiB ]; }; then
+    jq -e '(.capabilities // []) | index("shape-v1") != null' <<<"$status_response" >/dev/null \
+      || die 'broker does not support custom --cpu, --memory or --disk sizes (shape-v1); update the test-vms service'
   fi
   if [ -n "$IMAGE_REQUESTED" ]; then
     jq -e '(.capabilities // []) | index("image-v1") != null' <<<"$status_response" >/dev/null \
@@ -1043,6 +1058,8 @@ acquire_lease() {
     fi
     if [ "$code" != busy ]; then
       reason="$(jq -r '.reason // .message // empty' <<<"$response")"
+      # Shape refusals name every out-of-policy value and the broker's ceilings.
+      [ "$reason" != invalid_shape ] || reason="$reason: $(jq -r '.message // empty' <<<"$response")"
       [ "$code" != quarantined ] || report_quarantine "$LEASE_REQUESTED_SLOT" provisioning "$LEASE_RUN" "${LEASE_EPOCH:-}"
       die "lease acquire failed (${code:-invalid_response}: ${reason:-unspecified})"
     fi
@@ -1531,11 +1548,21 @@ allocation_option() {
     --image)
       [ "$#" -ge 2 ] && [ -z "$IMAGE_REQUESTED" ] || die '--image requires one image'
       case "$2" in debian-13|ubuntu-24.04|ubuntu-26.04) IMAGE_REQUESTED="$2" ;; *) die '--image must be debian-13, ubuntu-24.04 or ubuntu-26.04' ;; esac ;;
-    --disk)
-      [ "$#" -ge 2 ] || die '--disk needs 50GiB'
-      [ -z "$DISK_REQUESTED" ] || die '--disk may be specified only once'
-      [ "$2" = 50GiB ] || die '--disk must be 50GiB'
-      DISK_REQUESTED="$2" ;;
+    --disk | --memory)
+      [ "$#" -ge 2 ] || die "$1 needs a size such as 50GiB"
+      [[ "$2" =~ ^[1-9][0-9]*(MiB|GiB)$ ]] || die "$1 must be a size in MiB or GiB, such as 50GiB"
+      if [ "$1" = --disk ]; then
+        [ -z "$DISK_REQUESTED" ] || die '--disk may be specified only once'
+        DISK_REQUESTED="$2"
+      else
+        [ -z "$MEMORY_REQUESTED" ] || die '--memory may be specified only once'
+        MEMORY_REQUESTED="$2"
+      fi ;;
+    --cpu)
+      [ "$#" -ge 2 ] || die '--cpu needs a vCPU count'
+      [ -z "$CPU_REQUESTED" ] || die '--cpu may be specified only once'
+      [[ "$2" =~ ^[1-9][0-9]*$ ]] || die '--cpu must be a positive integer'
+      CPU_REQUESTED="$2" ;;
     --vm-count)
       [ "$#" -ge 2 ] || die '--vm-count needs 1 or 2'
       [ -z "$VM_COUNT_REQUESTED" ] || die '--vm-count may be specified only once'
@@ -1903,7 +1930,7 @@ client_acquire() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --owner | --pool | --yard) route_option "$@"; shift 2 ;;
-      --slot | --type | --vm-count | --disk | --image) allocation_option "$@"; shift 2 ;;
+      --slot | --type | --vm-count | --disk | --image | --cpu | --memory) allocation_option "$@"; shift 2 ;;
       --wait) [ "$#" -ge 2 ] || die '--wait needs a duration'; WAIT_SECONDS="$(parse_client_duration "$2" --wait)"; shift 2 ;;
       --purpose) [ "$#" -ge 2 ] || die '--purpose needs a label'; purpose="$2"; shift 2 ;;
       --project) [ "$#" -ge 2 ] || die '--project needs a label'; CLIENT_PROJECT="$2"; shift 2 ;;
@@ -2034,7 +2061,8 @@ Usage: subyard-test-vms COMMAND [OPTIONS]
 
   status [--json]                       show slots, their state and holders
   acquire --slot N [--wait 20m] [--purpose LABEL] [--project NAME] [--idle 20m]
-          [--vm-count 1|2] [--type subyard-pair|system-container|android-test] [--image debian-13|ubuntu-24.04|ubuntu-26.04] [--disk 50GiB]
+          [--vm-count 1|2] [--type subyard-pair|system-container|android-test] [--image debian-13|ubuntu-24.04|ubuntu-26.04]
+          [--cpu N] [--memory SIZE] [--disk SIZE]
                                         take a lease; prints its HANDLE on stdout
   exec HANDLE [--vm 1|2] [--stdin] -- COMMAND [ARG...]
                                         run a command as root in the leased VM
@@ -2048,6 +2076,8 @@ Usage: subyard-test-vms COMMAND [OPTIONS]
   prepare                               create the controller identity
 
 status, acquire, logs, errors and incident accept --owner ID --pool ID for an exact service.
+The type sets the default size. --cpu, --memory and --disk request another size per VM, from
+the type default (1 vCPU for --cpu) up to the broker's ceilings; a refusal names them.
 A handle keeps one lease across separate commands. A detached keeper renews it every
 five minutes while the handle exists and releases it after --idle (default 20m, at
 most 2h) without exec use; `exec HANDLE -- true` resets that timer. If the keeper

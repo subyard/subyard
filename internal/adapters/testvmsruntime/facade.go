@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Subyard/Subyard/internal/domain"
 )
 
 type Facade struct {
@@ -17,6 +19,7 @@ type Facade struct {
 	OnStatus        func(LeasePool) ResourceStatus
 	OnObserve       func([]LeaseSlot) []ResourceObservation
 	EnvironmentSpec func(string) (EnvironmentSpec, error)
+	Shape           func(EnvironmentSpec, Shape) (EnvironmentSpec, error)
 	Store           LeaseStore
 	Output          io.Writer
 	Events          *EventRecorder
@@ -24,6 +27,8 @@ type Facade struct {
 	OnRelease       func(context.Context, LeaseGrant) error
 	OnQuarantine    func(context.Context, LeaseGrant, error) error
 }
+
+const acquireV3Usage = "acquire-v3 requires TYPE client_id fingerprint yard project run purpose key_type key_blob slot_id [vm_count [disk_size|- [image|- [cpu|- [memory|-]]]]]"
 
 type facadeResponse struct {
 	Observation   *ObservationPage    `json:"observation,omitempty"`
@@ -72,7 +77,7 @@ func (facade Facade) Run(originalCommand string) (runErr error) {
 		}
 		return facade.write(facadeResponse{
 			SchemaVersion: LeaseProtocolVersion, Status: "ok",
-			Capabilities: []string{"attribution-v2", "environment-acquire-v3", "process-acquire-v4", DisposableLifecycle, "vm-count-v1", "disk-size-v1", "image-v1", "lease-logs-v1", ErrorJournalCapability, "resource-observe-v1", "service-admission-fence-v1"}, Pool: &pool, Resources: resources,
+			Capabilities: []string{"attribution-v2", "environment-acquire-v3", "process-acquire-v4", DisposableLifecycle, "vm-count-v1", "disk-size-v1", "image-v1", ShapeCapability, "lease-logs-v1", ErrorJournalCapability, "resource-observe-v1", "service-admission-fence-v1"}, Pool: &pool, Resources: resources,
 		})
 	case "observe-v1":
 		if len(fields) != 4 || facade.Events == nil {
@@ -173,45 +178,66 @@ func (facade Facade) Run(originalCommand string) (runErr error) {
 		return facade.writeAcquireError("invalid_request", "unsupported_acquire", "use acquire-v3 with an explicit environment type")
 	case "acquire-v3", "acquire-v4":
 		if len(fields) == 10 {
-			return facade.writeAcquireError("invalid_request", "missing_slot_id", "acquire-v3 requires TYPE client_id fingerprint yard project run purpose key_type key_blob slot_id")
+			return facade.writeAcquireError("invalid_request", "missing_slot_id", acquireV3Usage)
 		}
-		if len(fields) != 11 && len(fields) != 12 && len(fields) != 13 && len(fields) != 14 {
-			return facade.writeError("invalid_request", "acquire-v3 requires TYPE client_id fingerprint yard project run purpose key_type key_blob slot_id [vm_count [disk_size|- [image]]]")
+		if len(fields) < 11 || len(fields) > 16 {
+			return facade.writeError("invalid_request", acquireV3Usage)
 		}
-		resolve := facade.EnvironmentSpec
-		if resolve == nil {
+		resolve, shapeSpec := facade.EnvironmentSpec, facade.Shape
+		if resolve == nil || shapeSpec == nil {
 			cfg, err := ConfigFromValues(nil)
 			if err != nil {
 				return facade.writeError("unavailable", "invalid broker configuration")
 			}
-			resolve = cfg.EnvironmentSpec
+			if resolve == nil {
+				resolve = cfg.EnvironmentSpec
+			}
+			if shapeSpec == nil {
+				shapeSpec = cfg.WithShape
+			}
 		}
 		spec, err := resolve(fields[1])
 		if err != nil {
 			return facade.writeAcquireError("invalid_request", "unsupported_environment", "unsupported environment type")
 		}
+		// Optional fields are independent: report every refusal, first reason in field order.
+		optional := func(index int) string {
+			if index >= len(fields) || fields[index] == "-" {
+				return ""
+			}
+			return fields[index]
+		}
+		var reasons []string
+		var refusals []error
+		refuse := func(reason string, err error) {
+			reasons = append(reasons, reason)
+			refusals = append(refusals, err)
+		}
+		count := spec.Count
 		if len(fields) >= 12 {
+			check := spec
 			if fields[11] != "1" && fields[11] != "2" {
-				return facade.writeAcquireError("invalid_request", "invalid_vm_count", "vm_count must be 1 or 2")
-			}
-			spec.Count, _ = strconv.Atoi(fields[11])
-			if err := spec.Validate(); err != nil {
-				return facade.writeAcquireError("invalid_request", "invalid_vm_count", "unsupported VM count for environment type")
+				refuse("invalid_vm_count", errors.New("vm_count must be 1 or 2"))
+			} else if check.Count, _ = strconv.Atoi(fields[11]); check.Validate() != nil {
+				refuse("invalid_vm_count", errors.New("unsupported VM count for environment type"))
+			} else {
+				count = check.Count
 			}
 		}
-		if len(fields) >= 13 && !(len(fields) == 14 && fields[12] == "-") {
-			requested, _ := sizeMiB("50GiB")
-			defaultDisk, err := sizeMiB(spec.Disk)
-			if fields[12] != "50GiB" || err != nil || defaultDisk > requested {
-				return facade.writeAcquireError("invalid_request", "invalid_disk_size", "disk_size must be 50GiB and at least the configured default")
-			}
-			spec.Disk = "50GiB"
+		// The shape is checked against the type default, independently of the count.
+		shaped, err := shapeSpec(spec, Shape{CPU: optional(14), Memory: optional(15), Disk: optional(12)})
+		if err != nil {
+			refuse("invalid_shape", err)
 		}
-		if len(fields) == 14 {
-			if fields[13] == "" || ValidateImage(fields[13]) != nil {
-				return facade.writeAcquireError("invalid_request", "unsupported_image", "image must be debian-13, ubuntu-24.04 or ubuntu-26.04")
+		spec, spec.Count = shaped, count
+		if image := optional(13); image != "" {
+			if ValidateImage(image) != nil {
+				refuse("unsupported_image", errors.New("image must be debian-13, ubuntu-24.04 or ubuntu-26.04"))
 			}
-			spec.Image = fields[13]
+			spec.Image = image
+		}
+		if len(refusals) != 0 {
+			return facade.writeAcquireError("invalid_request", reasons[0], domain.CollectOrderedRefusals(refusals...).Error())
 		}
 		publicKey := fields[8] + " " + fields[9]
 		if _, keyErr := normalizedPublicKey(publicKey); keyErr != nil || fields[8] != "ssh-ed25519" {
