@@ -538,7 +538,7 @@ func (runtime *Runtime) validateIncoming(ctx context.Context, source, ref string
 			"-c", "gpg.ssh.allowedSignersFile=" + signers, "verify-commit", commit,
 		}
 		if _, err := runtime.run(ctx, runtime.git, args, nil, nil); err != nil {
-			return fmt.Errorf("%s has a commit without an allowed SSH signature; trust every host whose history it carries", source)
+			return fmt.Errorf("%s %s; trust every host whose history it carries", source, unverifiedHistory)
 		}
 	}
 	reverse, err := runtime.gitRun(ctx, runtime.shared, "rev-list", "--reverse", ref, "--not", "main")

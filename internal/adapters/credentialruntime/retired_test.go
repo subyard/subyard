@@ -3,13 +3,17 @@ package credentialruntime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -50,10 +54,15 @@ func TestLateRetiredRevisionsVerifyButStayUnresolvedUntilResolved(t *testing.T) 
 	if conflicts, err := runtime.reconcileShared(ctx); err != nil || !slices.Equal(conflicts, []string{root.CredentialID}) {
 		t.Fatalf("late credential unresolved = %v %v", conflicts, err)
 	}
-	if _, head, err := runtime.singleHead(ctx, root.CredentialID); err != nil || head.RevisionID != written.RevisionID {
-		t.Fatalf("reconcile moved a late credential: %v %v", head.RevisionID, err)
+	if _, head, base, err := runtime.heldHead(ctx, root.CredentialID); err != nil || head.RevisionID != written.RevisionID ||
+		base == nil || base.RevisionID != root.RevisionID {
+		t.Fatalf("reconcile moved a late credential: %v %v %v", head.RevisionID, base, err)
 	}
 
+	if count, credentials, err := runtime.heldRevisions(ctx, retired.identity.ActorID); err != nil || count != 1 ||
+		!slices.Equal(credentials, []string{root.CredentialID}) {
+		t.Fatalf("held revisions named by a new trust = %d %v %v", count, credentials, err)
+	}
 	prepared, err := runtime.Prepare(ctx, "", []string{"resolve", root.CredentialID, "--choose", written.RevisionID})
 	if err != nil {
 		t.Fatal(err)
@@ -92,5 +101,141 @@ func TestRefreshVerifiesPushedHistoryBeforeFastForward(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(runtime.shared, "unsigned.txt")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unverified push reached the checkout: %v", err)
+	}
+}
+
+// heldCredential publishes spec with value and lands a successor with
+// lateValue that a retired peer wrote after its retirement, as a host still
+// trusting it relays. With fromRoot false the retired peer wrote the root too.
+func heldCredential(t *testing.T, runtime *Runtime, self pqHost, spec revisionSpec, value, lateValue []byte, fromRoot bool) (domain.CredentialMetadata, domain.CredentialMetadata) {
+	t.Helper()
+	ctx := context.Background()
+	retired := pqPeer(t, runtime, "host-late", true)
+	spec.RecipientActors = compactSorted([]string{self.identity.ActorID, retired.identity.ActorID})
+	ages := compactSorted([]string{self.identity.AgeRecipient, retired.identity.AgeRecipient})
+	var root domain.CredentialMetadata
+	if fromRoot {
+		published, err := runtime.publish(ctx, sharedLedger, spec, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root = published
+	}
+	enrolled, err := runtime.peer("late")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.preserveRetiredActor(ctx, enrolled); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.removePeer("late"); err != nil {
+		t.Fatal(err)
+	}
+	if !fromRoot {
+		root = pqRevision(retired.identity.ActorID, 1, spec.RecipientActors)
+		root.CredentialID, root.Label, root.Kind, root.Zone, root.Consumer = "cred-33333333333333333333333333333333", spec.Label, spec.Kind, spec.Zone, spec.Consumer
+		writePQValueAt(t, runtime.recordPath(sharedLedger, root.CredentialID, root.RevisionID), root, ages, retired.key, value)
+		if err := runtime.commitRecord(ctx, sharedLedger, root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	late := root
+	late.RevisionID = fmt.Sprintf("%s-%012d-00000002", retired.identity.ActorID, 2)
+	late.ActorID, late.ActorCounter, late.Parents = retired.identity.ActorID, 2, []string{root.RevisionID}
+	late.Timestamp = root.Timestamp.Add(time.Second)
+	writePQValueAt(t, runtime.recordPath(sharedLedger, late.CredentialID, late.RevisionID), late, ages, retired.key, lateValue)
+	if err := runtime.commitRecord(ctx, sharedLedger, late); err != nil {
+		t.Fatal(err)
+	}
+	return root, late
+}
+
+func TestHeldCredentialRefusesMoveReassignAndSetup(t *testing.T) {
+	ctx := context.Background()
+	const yardID = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+	runtime, self := pqLedgerFixture(t)
+	runtime.config.Context, runtime.config.ContextID = "work", yardID
+	pqPeer(t, runtime, "host-target", true)
+	root, late := heldCredential(t, runtime, self, revisionSpec{Label: "held", Kind: "token", Zone: "demo", Consumer: "fixture-env",
+		State: "active", Exclusive: true, Syncable: true, AuthorityHost: self.identity.ActorID,
+		AssignedYard: self.identity.ActorID + "/work", AssignmentEpoch: 1}, []byte("TOKEN=held\n"), []byte("TOKEN=late\n"), true)
+	want := "carries a revision that retired actor host-late wrote"
+	if _, err := runtime.Prepare(ctx, "", []string{"move", root.CredentialID, "@target"}); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("move of a held credential = %v", err)
+	}
+	if named, err := runtime.nameAssignments(ctx); err != nil || len(named) != 0 {
+		t.Fatalf("held credential captured for reassignment: %v %v", named, err)
+	}
+	if err := runtime.keyAssignmentsByID(ctx, []domain.CredentialMetadata{late}); err == nil {
+		t.Fatal("held credential reassigned")
+	}
+	if err := runtime.checkExclusive(ctx, "demo"); err == nil || !strings.Contains(err.Error(), "unresolved heads") {
+		t.Fatalf("exclusive check of a held credential = %v", err)
+	}
+
+	settings, self := pqLedgerFixture(t)
+	settings.consumers[0].Format = "rsa-private-key-with-settings"
+	settings.consumers[0].Path = "fixture/connection.json"
+	settings.consumerOwners["fixture-key"] = profile.Definition{Setup: &profile.Setup{SyncFields: true, Consumer: "fixture-key", Zone: "global",
+		Fields: []profile.Field{{Name: "account_id", Kind: "numeric-string"}, {Name: "installation_id", Kind: "positive-integer"}}}}
+	heldCredential(t, settings, self, revisionSpec{Label: "fixture", Kind: "file", Zone: "global", Consumer: "fixture-key",
+		State: "active", Syncable: true}, settingsPEM(t), settingsPEM(t), true)
+	options := setupOptions("")
+	options.Settings = map[string]any{"account_id": "42", "installation_id": int64(987)}
+	if _, err := settings.PrepareSetupCredential(ctx, options); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("setup of a held credential = %v", err)
+	}
+}
+
+func TestRotateOfHeldCredentialKeepsOnlyTrustedSettings(t *testing.T) {
+	ctx := context.Background()
+	for _, trustedBase := range []bool{true, false} {
+		t.Run(fmt.Sprintf("trusted-base=%t", trustedBase), func(t *testing.T) {
+			runtime, self := pqLedgerFixture(t)
+			runtime.consumers[0].Format = "rsa-private-key-with-settings"
+			runtime.consumers[0].Path = "fixture/connection.json"
+			setup := &profile.Setup{SyncFields: true, Consumer: "fixture-key", Zone: "global",
+				Fields: []profile.Field{{Name: "account_id", Kind: "numeric-string"}, {Name: "installation_id", Kind: "positive-integer"}}}
+			runtime.consumerOwners["fixture-key"] = profile.Definition{Setup: setup}
+			trusted, err := setup.EncodeCredentialSettings(map[string]any{"account_id": "42", "installation_id": int64(987)}, settingsPEM(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The retired peer's revision carries connection fields of its own.
+			forged, err := setup.EncodeCredentialSettings(map[string]any{"account_id": "666", "installation_id": int64(1)}, settingsPEM(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, late := heldCredential(t, runtime, self, revisionSpec{Label: "fixture", Kind: "file", Zone: "global", Consumer: "fixture-key",
+				State: "active", Syncable: true}, trusted, forged, trustedBase)
+			replacement := filepath.Join(testkit.TempDir(t), "replacement.pem")
+			testkit.WriteFile(t, replacement, settingsPEM(t), 0o600)
+			rotation, err := runtime.prepareRotate(ctx, []string{late.CredentialID, "--file", replacement})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = rotation.Execute(ctx)
+			if !trustedBase {
+				if err == nil || !strings.Contains(err.Error(), "supply a complete bundle") {
+					t.Fatalf("rotate without trusted fields = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, head, err := runtime.singleHead(ctx, late.CredentialID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, err := runtime.decrypt(ctx, sharedLedger, head)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bundle, err := setup.DecodeCredentialSettings(payload)
+			if err != nil || bundle.Settings["account_id"] != "42" {
+				t.Fatalf("rotated settings = %#v %v", bundle.Settings, err)
+			}
+		})
 	}
 }

@@ -462,7 +462,7 @@ func (runtime *Runtime) prepareRotate(ctx context.Context, arguments []string) (
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
 	}
-	expectedScope, expectedHead, err := runtime.singleHead(ctx, credentialID)
+	expectedScope, expectedHead, _, err := runtime.heldHead(ctx, credentialID)
 	if err != nil {
 		return Prepared{}, fmt.Errorf("credential %q: %w", credentialID, err)
 	}
@@ -487,7 +487,7 @@ func (runtime *Runtime) prepareRotate(ctx context.Context, arguments []string) (
 			if err := approval.check(ctx, runtime); err != nil {
 				return err
 			}
-			scope, head, err := runtime.singleHead(ctx, credentialID)
+			scope, head, base, err := runtime.heldHead(ctx, credentialID)
 			if err != nil {
 				return fmt.Errorf("credential %q has multiple heads; use resolve --rotate", credentialID)
 			}
@@ -499,7 +499,7 @@ func (runtime *Runtime) prepareRotate(ctx context.Context, arguments []string) (
 				return err
 			}
 			defer clear(payload)
-			payload, err = runtime.preserveCredentialSettings(ctx, scope, head, payload)
+			payload, err = runtime.preserveTrustedSettings(ctx, scope, head, base, payload)
 			defer clear(payload)
 			if err != nil {
 				return err
@@ -530,7 +530,7 @@ func (runtime *Runtime) prepareRollback(ctx context.Context, arguments []string)
 	if err := runtime.requireInitialized(); err != nil {
 		return Prepared{}, err
 	}
-	expectedScope, expectedHead, err := runtime.singleHead(ctx, credentialID)
+	expectedScope, expectedHead, _, err := runtime.heldHead(ctx, credentialID)
 	if err != nil {
 		return Prepared{}, err
 	}
@@ -547,7 +547,7 @@ func (runtime *Runtime) prepareRollback(ctx context.Context, arguments []string)
 		"decrypt the historical value and publish it as a new immutable successor",
 	}, func(ctx context.Context) error {
 		return runtime.withLock(ctx, func() error {
-			scope, head, err := runtime.singleHead(ctx, credentialID)
+			scope, head, base, err := runtime.heldHead(ctx, credentialID)
 			if err != nil {
 				return err
 			}
@@ -563,7 +563,7 @@ func (runtime *Runtime) prepareRollback(ctx context.Context, arguments []string)
 				return errors.New("historical revision cannot be decrypted")
 			}
 			defer clear(payload)
-			payload, err = runtime.preserveCredentialSettings(ctx, scope, head, payload)
+			payload, err = runtime.preserveTrustedSettings(ctx, scope, head, base, payload)
 			defer clear(payload)
 			if err != nil {
 				return err
@@ -727,12 +727,18 @@ func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) 
 			if err := approval.check(ctx, runtime); err != nil {
 				return err
 			}
-			scope, _, heads, err := runtime.credentialHeads(ctx, credentialID)
+			scope, revisions, heads, err := runtime.credentialHeads(ctx, credentialID)
 			if err != nil {
 				return err
 			}
 			if scope != expectedScope || !slices.Equal(headIDs(heads), expectedHeadIDs) {
 				return fmt.Errorf("%w: credential heads changed while awaiting confirmation", domain.ErrPlanStale)
+			}
+			var held *holds
+			if scope == sharedLedger {
+				if held, err = runtime.loadHolds(revisions); err != nil {
+					return err
+				}
 			}
 			template := heads[0]
 			var payload []byte
@@ -757,7 +763,14 @@ func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) 
 				}
 			}
 			defer clear(payload)
-			payload, err = runtime.preserveResolvedSettings(ctx, scope, heads, payload)
+			trusted, untrusted := held.trusted(heads)
+			if mode == "rotate" && untrusted {
+				payload, err = runtime.preserveTrustedSettings(ctx, scope, heads[0], nil, payload)
+				if err != nil {
+					return err
+				}
+			}
+			payload, err = runtime.preserveResolvedSettings(ctx, scope, trusted, payload)
 			defer clear(payload)
 			if err != nil {
 				return err
@@ -980,7 +993,7 @@ func (runtime *Runtime) prepareSync(ctx context.Context, arguments []string) (Pr
 
 // nameAssignments lists the exclusive credentials this host's authority
 // assigns to this yard by name while the yard has a stable ID. A credential
-// with several heads waits for its conflict to be resolved.
+// with several heads or a held one waits for its conflict to be resolved.
 func (runtime *Runtime) nameAssignments(ctx context.Context) ([]domain.CredentialMetadata, error) {
 	if runtime.config.ContextID == "" {
 		return nil, nil
@@ -989,11 +1002,15 @@ func (runtime *Runtime) nameAssignments(ctx context.Context) ([]domain.Credentia
 	if err != nil {
 		return nil, err
 	}
+	late, err := runtime.lateCredentials(all[sharedLedger])
+	if err != nil {
+		return nil, err
+	}
 	actor, named := runtime.actorID(), runtime.currentYardID()
 	var result []domain.CredentialMetadata
 	for _, credentialID := range credentialIDs(all[sharedLedger]) {
 		heads := credential.Heads(all[sharedLedger], credentialID)
-		if len(heads) == 1 && heads[0].Exclusive && heads[0].State == "active" && heads[0].AuthorityHost == actor && heads[0].AssignedYard == named {
+		if len(heads) == 1 && late[credentialID] == "" && heads[0].Exclusive && heads[0].State == "active" && heads[0].AuthorityHost == actor && heads[0].AssignedYard == named {
 			result = append(result, heads[0])
 		}
 	}
@@ -1200,12 +1217,18 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 	if err := runtime.refuseNonPQPeer(ctx, identity, pqBundle); err != nil {
 		return Prepared{}, err
 	}
-	return runtime.mutation("keys.trust", true, []string{
+	consequences := []string{
 		fmt.Sprintf("trust credential peer %q", name),
 		fmt.Sprintf("actor=%s age=%s signing=%s", identity.ActorID, identity.AgeRecipient, fingerprint),
 		"exchange public identities and re-encrypt current shared heads for the new recipient",
 		map[bool]string{true: "keep synchronization manual", false: "enable unattended encrypted synchronization"}[manual],
-	}, func(ctx context.Context) error {
+	}
+	if count, credentials, err := runtime.heldRevisions(ctx, identity.ActorID); err != nil {
+		return Prepared{}, err
+	} else if count != 0 {
+		consequences = append(consequences, fmt.Sprintf("accept %d held revision(s) of this actor in credentials %s", count, strings.Join(credentials, ", ")))
+	}
+	return runtime.mutation("keys.trust", true, consequences, func(ctx context.Context) error {
 		currentTarget, err := runtime.resolveTarget(ctx, name)
 		if err != nil || currentTarget != target {
 			return fmt.Errorf("%w: credential peer %q destination changed while awaiting confirmation", domain.ErrPlanStale, name)
@@ -1241,6 +1264,9 @@ func (runtime *Runtime) prepareTrust(ctx context.Context, arguments []string) (P
 				return err
 			}
 			if err := runtime.syncPreparedPeer(ctx, peer); err != nil {
+				if !strings.Contains(err.Error(), unverifiedHistory) {
+					return fmt.Errorf("%w; enrollment kept", err)
+				}
 				var others []string
 				for _, other := range expectedPeers {
 					if other.ActorID != identity.ActorID {
@@ -1303,7 +1329,10 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 			if err != nil {
 				return err
 			}
-			if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "untrust-import", identity.ActorID}, nil); err != nil {
+			if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "untrust-import", identity.ActorID}, nil); err != nil &&
+				strings.Contains(err.Error(), unverifiedHistory) {
+				fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q refused history it cannot verify; reciprocal trust remains\n", name)
+			} else if err != nil {
 				fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q was unreachable; reciprocal trust remains\n", name)
 			}
 			if err := runtime.removePeer(peer.Name); err != nil {
@@ -1315,7 +1344,7 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 				return err
 			}
 			for _, other := range others {
-				fmt.Fprintf(runtime.config.Stderr, "  [next] also untrust actor %s on peer %q\n", peer.ActorID, other.Name)
+				fmt.Fprintf(runtime.config.Stderr, "  [next] on peer %q, untrust the peer whose actor is %s (here @%s)\n", other.Name, peer.ActorID, name)
 			}
 			return nil
 		})
@@ -1988,16 +2017,49 @@ func (runtime *Runtime) history(ctx context.Context, wanted string) error {
 	return nil
 }
 
+// singleHead returns the only head of a credential that is not held.
 func (runtime *Runtime) singleHead(ctx context.Context, credentialID string) (ledgerScope, domain.CredentialMetadata, error) {
+	scope, head, base, err := runtime.heldHead(ctx, credentialID)
+	if err == nil && (base == nil || base.RevisionID != head.RevisionID) {
+		_, revisions, _, err := runtime.credentialHeads(ctx, credentialID)
+		if err != nil {
+			return "", domain.CredentialMetadata{}, err
+		}
+		late, err := runtime.lateCredentials(revisions)
+		if err != nil {
+			return "", domain.CredentialMetadata{}, err
+		}
+		return "", domain.CredentialMetadata{}, lateCredentialError(credentialID, late[credentialID])
+	}
+	return scope, head, err
+}
+
+// heldHead returns the only head of a credential and the newest revision this
+// host trusts its settings from: the head itself unless it is held, the
+// nearest ancestor that is not held, or nil.
+func (runtime *Runtime) heldHead(ctx context.Context, credentialID string) (ledgerScope, domain.CredentialMetadata, *domain.CredentialMetadata, error) {
 	scope, revisions, heads, err := runtime.credentialHeads(ctx, credentialID)
 	if err != nil {
-		return "", domain.CredentialMetadata{}, err
+		return "", domain.CredentialMetadata{}, nil, err
 	}
-	_ = revisions
 	if len(heads) != 1 {
-		return "", domain.CredentialMetadata{}, fmt.Errorf("credential %q has %d heads", credentialID, len(heads))
+		return "", domain.CredentialMetadata{}, nil, fmt.Errorf("credential %q has %d heads", credentialID, len(heads))
 	}
-	return scope, heads[0], nil
+	head := heads[0]
+	if scope != sharedLedger {
+		return scope, head, &head, nil
+	}
+	held, err := runtime.loadHolds(revisions)
+	if err != nil {
+		return "", domain.CredentialMetadata{}, nil, err
+	}
+	if held.actor(head.RevisionID) == "" {
+		return scope, head, &head, nil
+	}
+	if base, found := held.base(head); found {
+		return scope, head, &base, nil
+	}
+	return scope, head, nil, nil
 }
 
 func (runtime *Runtime) credentialHeads(
@@ -2059,7 +2121,7 @@ func (runtime *Runtime) materializeAll(ctx context.Context, zone string, automat
 			if zone != "" && heads[0].Zone != zone {
 				continue
 			}
-			if err := runtime.materializeCredential(ctx, scope, credentialID, automatic); err != nil {
+			if err := runtime.materializeHead(ctx, scope, all[scope], nil, credentialID, automatic); err != nil {
 				failures = append(failures, err)
 			}
 		}
@@ -2072,18 +2134,24 @@ func (runtime *Runtime) materializeCredential(ctx context.Context, scope ledgerS
 	if err != nil {
 		return err
 	}
+	var held *holds
+	if scope == sharedLedger {
+		if held, err = runtime.loadHolds(revisions); err != nil {
+			return err
+		}
+	}
+	return runtime.materializeHead(ctx, scope, revisions, held, credentialID, automatic)
+}
+
+// materializeHead materializes the only head of credentialID unless held
+// finds it reaching a late revision.
+func (runtime *Runtime) materializeHead(ctx context.Context, scope ledgerScope, revisions []domain.CredentialMetadata, held *holds, credentialID string, automatic bool) error {
 	heads := credential.Heads(revisions, credentialID)
 	if len(heads) != 1 {
 		return fmt.Errorf("%s has %d heads; resolve before materializing", credentialID, len(heads))
 	}
-	if scope == sharedLedger {
-		late, err := runtime.lateCredentials(revisions)
-		if err != nil {
-			return err
-		}
-		if actor := late[credentialID]; actor != "" {
-			return lateCredentialError(credentialID, actor)
-		}
+	if actor := held.actor(heads[0].RevisionID); actor != "" {
+		return lateCredentialError(credentialID, actor)
 	}
 	head := heads[0]
 	destination, mapped, err := runtime.consumerPath(head.Consumer, head.Zone)
@@ -2229,6 +2297,10 @@ func (runtime *Runtime) checkExclusive(ctx context.Context, zone string) error {
 	if err != nil {
 		return err
 	}
+	late, err := runtime.lateCredentials(revisions)
+	if err != nil {
+		return err
+	}
 	for _, credentialID := range credentialIDs(revisions) {
 		heads := credential.Heads(revisions, credentialID)
 		matches := false
@@ -2238,7 +2310,7 @@ func (runtime *Runtime) checkExclusive(ctx context.Context, zone string) error {
 		if !matches {
 			continue
 		}
-		if len(heads) != 1 {
+		if len(heads) != 1 || late[credentialID] != "" {
 			return fmt.Errorf("exclusive credential %q has unresolved heads", credentialID)
 		}
 		head := heads[0]

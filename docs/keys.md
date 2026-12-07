@@ -38,9 +38,12 @@ passive side still has to trust.
 that recipient, keeps the peer's public keys and its existing revisions to verify history, asks the
 peer to drop its trust in this host, and lists the other peers where untrust still has to be run.
 Until it runs there, those hosts may relay revisions the removed host writes later. Such a revision
-verifies by key, but its credential is held unresolved: it is neither materialized nor merged or
-re-encrypted until `yard keys resolve`, `rotate` or `rollback`. Hosts that untrusted a peer before
-this behavior existed recover with `yard keys trust @peer` followed by `yard keys untrust @peer`.
+verifies by key, but its credential is held unresolved: only `yard keys resolve`, `rotate`,
+`rollback`, `revoke` and `delete` act on it, and `rotate` and `rollback` keep connection fields only
+from the newest revision that is not held. Trusting a retired host again accepts its held revisions;
+the trust plan names them. Hosts that untrusted a peer before this behavior existed recover with
+`yard keys trust @peer` followed by `yard keys untrust @peer`: the new untrust records the peer's
+existing revisions as its retired history.
 
 ## Typical workflow
 

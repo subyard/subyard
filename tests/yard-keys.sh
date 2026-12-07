@@ -509,7 +509,7 @@ yard_host alpha keys sync @gamma --now --yes >/dev/null
 actor_alpha="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/alpha/identity.json")"
 actor_beta="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/beta/identity.json")"
 yard_host alpha keys untrust @beta --yes >"$TMP/three-untrust.out" 2>&1 || fail 'untrust failed'
-grep -Fq "also untrust actor $actor_beta on peer \"gamma\"" "$TMP/three-untrust.out" \
+grep -Fq "on peer \"gamma\", untrust the peer whose actor is $actor_beta (here @beta)" "$TMP/three-untrust.out" \
   || fail 'untrust did not name the peers where it still has to run'
 [ ! -e "$SUBYARD_KEYS_ROOT/beta/peers/alpha.json" ] || fail 'the untrusted host kept trusting the initiator'
 jq -e '.revisions | length > 0' "$SUBYARD_KEYS_ROOT/beta/retired/$actor_alpha.json" >/dev/null \

@@ -371,6 +371,19 @@ func (runtime *Runtime) preserveCredentialSettings(ctx context.Context, scope le
 	return owner.Setup.EncodeCredentialSettings(bundle.Settings, replacement)
 }
 
+// preserveTrustedSettings keeps the settings of base, the newest revision
+// this host trusts; without one, a held head needs a complete bundle.
+func (runtime *Runtime) preserveTrustedSettings(ctx context.Context, scope ledgerScope, head domain.CredentialMetadata, base *domain.CredentialMetadata, replacement []byte) ([]byte, error) {
+	if base != nil {
+		return runtime.preserveCredentialSettings(ctx, scope, *base, replacement)
+	}
+	owner := runtime.consumerOwners[head.Consumer]
+	if owner.Setup != nil && owner.Setup.SyncFields && !bytes.HasPrefix(bytes.TrimSpace(replacement), []byte("{")) {
+		return nil, fmt.Errorf("credential %q has no trusted connection fields; supply a complete bundle", head.CredentialID)
+	}
+	return replacement, nil
+}
+
 // Selecting or rotating a legacy key retains fields only when active bundle
 // heads agree. Choosing a complete bundle explicitly selects its entire value.
 func (runtime *Runtime) preserveResolvedSettings(ctx context.Context, scope ledgerScope, heads []domain.CredentialMetadata, replacement []byte) ([]byte, error) {

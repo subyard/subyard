@@ -248,12 +248,17 @@ func writePQRecord(t *testing.T, runtime *Runtime, metadata domain.CredentialMet
 
 func writePQRecordAt(t *testing.T, path string, metadata domain.CredentialMetadata, recipients []string, signer string) string {
 	t.Helper()
+	return writePQValueAt(t, path, metadata, recipients, signer, []byte("value"))
+}
+
+func writePQValueAt(t *testing.T, path string, metadata domain.CredentialMetadata, recipients []string, signer string, value []byte) string {
+	t.Helper()
 	age := make([]map[string]string, 0, len(recipients))
 	for _, recipient := range recipients {
 		age = append(age, map[string]string{"recipient": recipient, "enc": "fixture"})
 	}
 	sops, _ := json.Marshal(map[string]any{"age": age, "mac": "fixture"})
-	inner := base64.StdEncoding.EncodeToString([]byte("value"))
+	inner := base64.StdEncoding.EncodeToString(value)
 	payload, err := json.Marshal(recordEnvelope{CredentialMetadata: metadata,
 		Payload: "ENC[" + base64.StdEncoding.EncodeToString([]byte(inner)) + "]", SOPS: sops})
 	if err != nil {
@@ -539,8 +544,12 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	if err := runtime.rekeyShared(ctx, retired.identity.ActorID, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, head, err := runtime.singleHead(ctx, pushed.CredentialID); err != nil || head.RevisionID != pushed.RevisionID {
-		t.Fatalf("rekey touched a held credential: %v %v", head.RevisionID, err)
+	if _, head, base, err := runtime.heldHead(ctx, pushed.CredentialID); err != nil || head.RevisionID != pushed.RevisionID ||
+		base == nil || base.RevisionID != old.RevisionID {
+		t.Fatalf("rekey touched a held credential: %v %v %v", head.RevisionID, base, err)
+	}
+	if _, _, err := runtime.singleHead(ctx, pushed.CredentialID); err == nil || !strings.Contains(err.Error(), "retired actor") {
+		t.Fatalf("single head of a held credential = %v", err)
 	}
 	spec := specFromMetadata(pushed)
 	spec.Parents, spec.State, spec.RecipientActors = []string{pushed.RevisionID}, "revoked", []string{self.identity.ActorID}
