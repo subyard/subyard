@@ -177,8 +177,8 @@ GUEST_MARKER=/var/tmp/subyard-published-upgrade-data
 HOST_RULES_OVERRIDE="$OPERATOR_HOME/.config/subyard/overrides/host/agents/codex/rules/repo.rules"
 HOST_RULES_DIGEST=''
 # The 0.32.0 Codex lane also owns retained local configuration, offline activation
-# repair and the retired host instruction copy across update and rollback: it is the
-# oldest rollback target above the registry boundary, and 0.30.0 lacks the symlink refusal.
+# repair and the retired host instruction copy across the update; its rollback checks run
+# only while no declared rollback boundary refuses 0.32.0.
 LOCAL_CONFIG_CHECKS=0
 if [ "$OLD_VERSION" = 0.32.0 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; then LOCAL_CONFIG_CHECKS=1; fi
 # 0.36.0 and newer record yard IDs: the candidate renames one of the published release's yards and
@@ -846,29 +846,32 @@ ok 'update reached Ready with the same instance and guest data'
 [ "$RENAME_CHECKS" = 0 ] || { verify_historical_yard_rename_refused; verify_isolated_yards_on_candidate; }
 
 # The published release stays the candidate's rollback target unless the candidate
-# declares a registry rollback boundary through its version: 0.32.0 and later make the
-# full round trip, while the boundary refuses older releases without changing the links.
+# declares a refusing rollback boundary (any component but the agents notices) through its
+# version: those boundaries refuse older releases without changing the links.
 runtime="$OPERATOR_HOME/.subyard/runtime"
 # shellcheck disable=SC2016 # jq binds $version itself.
-registry_boundary="$(operator_env jq -er --arg version "$OLD_VERSION" '
+refusing_boundaries="$(operator_env jq -er --arg version "$OLD_VERSION" '
   def semver: split(".") | map(tonumber);
-  [.boundaries[]? | select(.component == "registry" and (.throughVersion | semver) >= ($version | semver)) | .throughVersion]
-  | first // ""' "$runtime/$CANDIDATE_RELEASE_TARGET/config/release-rollback.json")" \
+  [.boundaries[]? | select(.component != "agents" and (.throughVersion | semver) >= ($version | semver))
+    | "\(.component) through \(.throughVersion)"] | join("\n")' "$runtime/$CANDIDATE_RELEASE_TARGET/config/release-rollback.json")" \
   || die 'cannot read the candidate rollback boundaries'
-[ -z "$ROLLBACK_SCENARIO" ] || [ -z "$registry_boundary" ] || die 'the rollback scenario needs a rollback target'
-if [ -n "$registry_boundary" ]; then
-  info "expecting the candidate registry boundary through v$registry_boundary to refuse rollback to v$OLD_VERSION"
+[ -z "$ROLLBACK_SCENARIO" ] || [ -z "$refusing_boundaries" ] || die 'the rollback scenario needs a rollback target'
+if [ -n "$refusing_boundaries" ]; then
+  info "expecting the candidate rollback boundaries to refuse rollback to v$OLD_VERSION: ${refusing_boundaries//$'\n'/, }"
   status=0
   operator_yard update --rollback --yes > "$STATE_ROOT/published-rollback.log" 2>&1 || status=$?
-  [ "$status" != 0 ] && { grep -Fq "declared rollback boundary for registry through $registry_boundary" "$STATE_ROOT/published-rollback.log" \
-      || grep -Fq 'rollback is blocked by a declared release boundary' "$STATE_ROOT/published-rollback.log"; } \
+  named=1
+  while IFS= read -r boundary; do
+    grep -Fq "declared rollback boundary for $boundary" "$STATE_ROOT/published-rollback.log" || named=0
+  done <<<"$refusing_boundaries"
+  [ "$status" != 0 ] && { [ "$named" = 1 ] || grep -Fq 'rollback is blocked by a declared release boundary' "$STATE_ROOT/published-rollback.log"; } \
     && grep -Fq 'code=rollback-incompatible' "$STATE_ROOT/published-rollback.log" \
     && [ "$(operator_env readlink "$runtime/current")" = "$CANDIDATE_RELEASE_TARGET" ] \
     && [ "$(operator_env readlink "$runtime/previous")" = "$OLD_RELEASE_TARGET" ] \
-    || { cat "$STATE_ROOT/published-rollback.log" >&2; die "registry boundary did not refuse rollback to v$OLD_VERSION (exit=$status)"; }
+    || { cat "$STATE_ROOT/published-rollback.log" >&2; die "rollback boundaries did not refuse rollback to v$OLD_VERSION (exit=$status)"; }
   cat "$STATE_ROOT/published-rollback.log"
   assert_ready
-  ok "registry boundary refused rollback to v$OLD_VERSION without changing the runtime links"
+  ok "rollback boundaries refused rollback to v$OLD_VERSION without changing the runtime links"
 else
   if [ -n "$ROLLBACK_SCENARIO" ]; then
     info "running rollback scenario $ROLLBACK_SCENARIO"

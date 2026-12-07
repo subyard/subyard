@@ -244,8 +244,8 @@ PY
   exit 0
 fi
 if [ "${1:-}" = --published-rollback ]; then
-  # The core published-upgrade lane from v0.32.0, the oldest rollback target above the
-  # registry boundary, with the telemetry rollback scenario before its rollback.
+  # The core published-upgrade lane from v0.36.0, the oldest rollback target above the
+  # refusing rollback boundaries, with the telemetry rollback scenario before its rollback.
   [ "$#" = 3 ] && [ "$2" = --slot ] && [[ "$3" =~ ^[1-9][0-9]*$ ]] || {
     printf 'Usage: config/profiles/telemetry/tests/e2e/acceptance.sh --published-rollback --slot N\n' >&2; exit 2;
   }
@@ -255,7 +255,7 @@ if [ "${1:-}" = --published-rollback ]; then
   allocation_route=()
   [ -z "${SUBYARD_E2E_ROLLOUT_YARD:-}" ] || allocation_route=(--yard "$SUBYARD_E2E_ROLLOUT_YARD")
   exec bash "$ROOT/dev/agent-e2e.sh" "${allocation_route[@]}" --slot "$3" --vm-count 1 --purpose published-upgrade --vm 1 -- \
-    timeout --signal=TERM --kill-after=120s 60m bash dev/e2e/published-upgrade.sh 0.32.0 none \
+    timeout --signal=TERM --kill-after=120s 60m bash dev/e2e/published-upgrade.sh 0.36.0 none \
     config/profiles/telemetry/tests/e2e/published-rollback.sh
 fi
 mode=all
