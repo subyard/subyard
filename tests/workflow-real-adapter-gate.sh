@@ -1018,7 +1018,7 @@ manual_nested = {"p0:real-incus", "periodic:yard-adoption", "periodic:broker-sto
                  "profile:test-vms/service-container"}
 manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "periodic:preview-acceptance",
                   "periodic:preview-acceptance/canonical", "periodic:preview-acceptance/codex-export",
-                  "periodic:status-fast-acceptance", "periodic:producer-lifecycle",
+                  "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
                   "periodic:operator-extras-upgrade", "profile:github/installed-worker", "profile:github/release-activation"}
 manual_lanes = manual_regular | manual_nested
 assert not manual_lanes & set(commands)
@@ -1032,6 +1032,12 @@ assert entries["p0:real-incus"] == [
 assert entries["periodic:entity-naming-acceptance"] == [
     "timeout", "--signal=TERM", "--kill-after=600s", "60m",
     "bash", "dev/e2e/entity-naming-acceptance.sh", "--slot", "1",
+]
+assert entries["periodic:integration-remote"] == [
+    "timeout", "--signal=TERM", "--kill-after=600s", "60m",
+    "env", "-u", "SUBYARD_E2E_CANDIDATE_BUNDLE", "-u", "SUBYARD_E2E_CANDIDATE_SHA256",
+    "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
+    "--purpose", "integration-remote", "--", "bash", "dev/e2e/integration-remote.sh",
 ]
 # Adding periodic-only checks must preserve every existing matrix entry.
 periodic_only_checks, p.PERIODIC_ONLY = p.PERIODIC_ONLY, []
@@ -1098,10 +1104,8 @@ for image in images:
     else:
         assert mixed.returncode != 0 and not mixed.stdout
         assert f"unavailable for {image}: profile:android/full runs on {ubuntu}" in mixed.stderr
-unknown = subprocess.run(planner + ["--checks", "p0:peer profile:typo periodic:integration-remote"],
-                         cwd=root, text=True, capture_output=True)
-assert unknown.returncode != 0 and not unknown.stdout
-assert "unknown check periodic:integration-remote; unknown check profile:typo" in unknown.stderr
+unknown = subprocess.run(planner + ["--checks", "p0:peer profile:typo"], cwd=root, text=True, capture_output=True)
+assert unknown.returncode != 0 and "unknown check profile:typo" in unknown.stderr
 # A covered schedule plans no checks, so only candidate and pool run.
 selected = json.loads(subprocess.check_output(
     ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
