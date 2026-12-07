@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"slices"
 	"strings"
 
@@ -39,6 +40,8 @@ Isolation requires all yards to share one managed Incus bridge.
 Isolation is disabled until explicitly enabled; saved links survive either mode.
 Applying isolation or links while isolation is enabled briefly restarts affected running yards
 and closes their active connections.
+While isolation is enabled, yards on the bridge reach the internet and the gateway's DNS/DHCP,
+but not host, LAN or special-use addresses; applying these host rules needs sudo.
 `, cli.options.Program, cli.options.Program, cli.options.Program, cli.options.Program, cli.options.Program)
 }
 
@@ -68,7 +71,7 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 		}
 		service = &yardnetwork.Service{Host: host, Lock: networkruntime.HostLock{}, Guard: func(ctx context.Context) error {
 			return (hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState}).Check(ctx, bridges)
-		}}
+		}, Egress: networkruntime.EgressFirewall{}}
 	}
 	if _, keyed := service.Host.(yardnetwork.IDKeyedHost); !keyed {
 		configHome := ""
@@ -221,10 +224,22 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	for _, y := range contexts {
 		yards = append(yards, networkYard(y))
 	}
+	// Host egress rules need root; the command applies them through sudo
+	// when isolation toggles or the rules differ from the policy.
+	egressDrift := func(ctx context.Context) error {
+		if service.Egress == nil {
+			return nil
+		}
+		return service.CheckEgress(ctx, "")
+	}
 	if args[0] == "status" {
 		status, err := service.Status(ctx, yards)
 		if err != nil {
 			return err
+		}
+		if driftErr := egressDrift(ctx); driftErr != nil {
+			status.Converged = false
+			status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+driftErr.Error(), "; ")
 		}
 		prepared.displayOnly = func() {
 			if jsonOutput {
@@ -250,7 +265,22 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		return err
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
-	actionDelta := func(p yardnetwork.Plan) (domain.ActionID, domain.ActionDelta, error) {
+	egressWork := func(ctx context.Context, p yardnetwork.Plan) bool {
+		return service.Egress != nil && egressApplyNeeded(args[0], p.Before.Policy.Isolation != p.Policy.Isolation, egressDrift(ctx))
+	}
+	egressPlanned := egressWork(ctx, plan)
+	if egressPlanned && plan.Policy.Isolation {
+		// Refuse before any yard restarts when the rules cannot be applied.
+		var nftMissing error
+		if _, found := hostruntime.FindNFT(); !found {
+			nftMissing = errors.New("yard isolation needs nft to apply host egress rules; install nftables")
+		}
+		if err := domain.CollectRefusals(nftMissing,
+			yardnetwork.PrepareEgress(plan.Policy, plan.Snapshot.Networks)); err != nil {
+			return err
+		}
+	}
+	actionDelta := func(p yardnetwork.Plan, egress bool) (domain.ActionID, domain.ActionDelta, error) {
 		action := domain.ActionID("yard.network.save")
 		consequences := []string{"save explicit network links on this host; isolation remains disabled"}
 		pendingRestart := slices.ContainsFunc(p.Snapshot.Yards, func(y yardnetwork.ObservedYard) bool {
@@ -272,13 +302,25 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		if !p.Changed {
 			consequences = nil
 		}
-		return action, domain.ActionDelta{Changed: p.Changed, Consequences: consequences}, nil
+		if egress {
+			action = "yard.network.apply"
+			consequences = append(consequences, egressStep.Consequence)
+		}
+		return action, domain.ActionDelta{Changed: p.Changed || egress, Consequences: consequences}, nil
 	}
-	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) { return actionDelta(plan) }
+	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
+		return actionDelta(plan, egressPlanned)
+	}
 	prepared.exactState = plan.StateBinding()
 	prepared.stepsComplete = true
 	current := plan
-	prepared.steps = func() []domain.OperationStep { return plan.OperationSteps(current) }
+	prepared.steps = func() []domain.OperationStep {
+		steps := plan.OperationSteps(current)
+		if egressPlanned {
+			steps = append(steps, egressStep)
+		}
+		return steps
+	}
 	prepared.executeNoOp = true
 	prepared.refresh = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		fresh, err := service.Prepare(ctx, yards, change)
@@ -288,8 +330,11 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		if err := yardnetwork.CheckApproved(plan, fresh); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
+		if egressWork(ctx, fresh) && !egressPlanned {
+			return "", domain.ActionDelta{}, fmt.Errorf("%w: host egress rules changed", domain.ErrPlanStale)
+		}
 		current = fresh
-		return actionDelta(fresh)
+		return actionDelta(fresh, egressPlanned)
 	}
 	prepared.execute = func(ctx context.Context, orchestrator *application.Orchestrator, diagnostics io.Writer) (domain.AdapterResult, error) {
 		for _, y := range current.Snapshot.Yards {
@@ -306,9 +351,22 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 				break
 			}
 		}
+		if egressPlanned {
+			if err := prepared.CLI.prepareSudoPrivileges(ctx, diagnostics, prepared.CLI.effectiveUID(), "network"); err != nil {
+				return domain.AdapterResult{}, err
+			}
+		}
 		orchestrator.Runner = networkPolicyAdapter{service: service, plan: plan}
 		result, _, err := orchestrator.RunAdapter(ctx, prepared.Plan, domain.AdapterRequest{Schema: shelladapter.ProtocolSchema, OperationID: prepared.Plan.OperationID, Adapter: "network", Action: "apply"}, nil)
-		return result, err
+		if !egressPlanned {
+			return result, err
+		}
+		// The helper re-reads the stored policy, so it also covers a partial apply.
+		egressErr := prepared.CLI.applyEgressAsRoot(ctx)
+		if egressErr == nil {
+			egressErr = egressDrift(ctx)
+		}
+		return result, domain.CollectRefusals(err, egressErr)
 	}
 	prepared.printResult = func(domain.AdapterResult) { fmt.Fprintln(prepared.CLI.options.Stdout, "Network policy converged.") }
 	return nil
@@ -358,4 +416,34 @@ func networkGateSubject(plan yardnetwork.Plan, endpoints []string) gateSubject {
 		subject.acts = append(subject.acts, yardAction{yard: name, refusePending: restarted[name]})
 	}
 	return subject
+}
+
+var egressStep = domain.OperationStep{ID: "egress", Target: "nftables/inet/" + yardnetwork.EgressTable,
+	Observed: "differs from policy", Desired: "matches policy", Decision: domain.StepApply,
+	Preconditions: []string{"host network policy lock"}, Verify: "applied egress record matches the policy",
+	Consequence: "replace host egress rules (nftables table inet " + yardnetwork.EgressTable +
+		") as root without restarting yards: while isolation is enabled, yards on the bridge reach the internet " +
+		"and the gateway's DNS/DHCP but not the host or LAN and special-use addresses"}
+
+// egressApplyNeeded reports whether a network command applies the host egress
+// rules as root: when isolation toggles or the rules drifted. Changed host
+// networks alone are drift only reconcile applies, so a link needs no sudo.
+func egressApplyNeeded(command string, toggled bool, drift error) bool {
+	return toggled || drift != nil && (command == "reconcile" || !errors.Is(drift, yardnetwork.ErrEgressHostNetworksChanged))
+}
+
+// applyEgressAsRoot runs the engine's root egress helper, which re-reads
+// Incus itself rather than trusting rules from this process.
+func (cli *CLI) applyEgressAsRoot(ctx context.Context) error {
+	engine := hostruntime.HelperEnginePath(cli.options.DispatcherPath)
+	arguments := []string{"_network-egress", "apply"}
+	command := exec.CommandContext(ctx, engine, arguments...)
+	if cli.effectiveUID() != 0 {
+		command = exec.CommandContext(ctx, "sudo", append([]string{"-n", "--", engine}, arguments...)...)
+	}
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("apply host egress rules as root: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
 }

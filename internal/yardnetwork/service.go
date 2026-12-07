@@ -29,6 +29,9 @@ type Service struct {
 	// ClearStaleUDP removes only stale connection tracking for a verified,
 	// owned public UDP endpoint after boot or resource activation.
 	ClearStaleUDP func(context.Context, netip.AddrPort) error
+	// Egress reads the applied host egress rules; a start of a yard under
+	// active isolation refuses without it.
+	Egress EgressHost
 }
 
 type Status struct {
@@ -401,10 +404,15 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 	if err != nil {
 		return err
 	}
+	var refusals []error
 	if plan.Changed || len(plan.Policy.PendingStart) > 0 {
-		return ErrNotConverged
+		refusals = append(refusals, ErrNotConverged)
 	}
-	return nil
+	if egressActive(plan.Before.Policy) {
+		refusals = append(refusals, checkEgress(s.Egress, plan.Snapshot.Networks, y.Network, false))
+	}
+	// A lone ErrNotConverged keeps its identity for the ACL restore in WithStart.
+	return domain.CollectRefusals(refusals...)
 }
 
 func (s Service) Ensure(ctx context.Context, y Yard) error {

@@ -34,6 +34,8 @@ func (bootNetworkPolicyStub) WithStart(
 
 func bootLockStub() error { return nil }
 
+func bootEgressStub(context.Context) error { return nil }
+
 func (function bootPowerManagerFunc) SetInstancePower(
 	ctx context.Context,
 	project string,
@@ -61,7 +63,7 @@ func bootPowerFailureReconciler(powerError error) application.BootPowerReconcile
 			return powerError
 		}),
 		Network: bootNetworkGuard{}, NetworkPolicy: bootNetworkPolicyStub{},
-		EnsureNetworkLock: bootLockStub,
+		EnsureNetworkLock: bootLockStub, ApplyEgress: bootEgressStub,
 	}
 }
 
@@ -145,7 +147,7 @@ func TestRunBootPowerRecoversAfterAsyncStorageUnavailable(t *testing.T) {
 			client := incusclient.New(server.SocketPath)
 			reconciler := application.BootPowerReconciler{
 				Inventory: client, Instances: client, Power: client, Network: bootNetworkGuard{},
-				NetworkPolicy: bootNetworkPolicyStub{}, EnsureNetworkLock: bootLockStub,
+				NetworkPolicy: bootNetworkPolicyStub{}, EnsureNetworkLock: bootLockStub, ApplyEgress: bootEgressStub,
 			}
 			var stdout, stderr bytes.Buffer
 			if code := RunBootPower(context.Background(), nil, &stdout, &stderr, reconciler); code != test.exit {
@@ -197,7 +199,7 @@ func TestRunBootPowerAndHasManaged(t *testing.T) {
 	fake := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"p/yard": instance}}
 	reconciler := application.BootPowerReconciler{
 		Inventory: fake, Instances: fake, Power: fake, Network: bootNetworkGuard{},
-		NetworkPolicy: bootNetworkPolicyStub{}, EnsureNetworkLock: bootLockStub,
+		NetworkPolicy: bootNetworkPolicyStub{}, EnsureNetworkLock: bootLockStub, ApplyEgress: bootEgressStub,
 	}
 	var stdout, stderr bytes.Buffer
 	if code := RunBootPower(context.Background(), []string{"has-managed"}, &stdout, &stderr, reconciler); code != 0 {

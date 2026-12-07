@@ -64,6 +64,8 @@ func allowBootNetworkPolicy(_ context.Context, _ yardnetwork.Yard, start func() 
 
 func ensureBootNetworkLock() error { return nil }
 
+func applyBootEgress(context.Context) error { return nil }
+
 func managedPowerInstance(project, name, status string, desired domain.DesiredPower) ports.InstanceInfo {
 	return ports.InstanceInfo{
 		Project: project, Name: name, Status: status,
@@ -140,7 +142,7 @@ func TestBootPowerReconcilerRestoresDesiredState(t *testing.T) {
 			}
 			return start()
 		}),
-		EnsureNetworkLock: ensureBootNetworkLock,
+		EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 		Network: networkGuardFunc(func(_ context.Context, bridges []string) error {
 			checks = append(checks, append([]string(nil), bridges...))
 			return nil
@@ -191,7 +193,7 @@ func TestBootPowerSkipsUninitializedYardsAndRestoresOthers(t *testing.T) {
 	fake := &testkit.Incus{Instances: instances}
 	reconciler := BootPowerReconciler{
 		Inventory: fake, Instances: fake, Power: fake,
-		NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock,
+		NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 		Network: networkGuardFunc(func(context.Context, []string) error { return nil }),
 	}
 	result, err := reconciler.Run(context.Background())
@@ -224,7 +226,7 @@ func TestBootPowerLeavesYardThatEnteredInitAfterListing(t *testing.T) {
 			fake := &testkit.Incus{Instances: map[string]ports.InstanceInfo{"p/entering": entered}}
 			reconciler := BootPowerReconciler{
 				Inventory: inventory, Instances: fake, Power: fake,
-				NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock,
+				NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 				Network: networkGuardFunc(func(context.Context, []string) error { return nil }),
 			}
 			result, err := reconciler.Run(context.Background())
@@ -266,8 +268,8 @@ func TestBootPowerRechecksInitAtThePowerBoundary(t *testing.T) {
 					}
 					return start()
 				}),
-				EnsureNetworkLock: ensureBootNetworkLock,
-				Network:           networkGuardFunc(func(context.Context, []string) error { return nil }),
+				EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
+				Network: networkGuardFunc(func(context.Context, []string) error { return nil }),
 				ReconcilePublications: func(context.Context, yardnetwork.Yard) ([]string, error) {
 					if moment == "during publications" {
 						enter()
@@ -300,7 +302,7 @@ func TestBootPowerGuardsBridgesOfUninitializedYards(t *testing.T) {
 	var checked []string
 	reconciler := BootPowerReconciler{
 		Inventory: fake, Instances: fake, Power: fake,
-		NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock,
+		NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 		Network: networkGuardFunc(func(_ context.Context, bridges []string) error { checked = bridges; return nil }),
 	}
 	if _, err := reconciler.Run(context.Background()); err != nil {
@@ -332,8 +334,8 @@ func TestBootPowerStopsOnlyUnderThePowerLock(t *testing.T) {
 					policies++
 					return start()
 				}),
-				EnsureNetworkLock: ensureBootNetworkLock,
-				Network:           networkGuardFunc(func(context.Context, []string) error { return nil }),
+				EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
+				Network: networkGuardFunc(func(context.Context, []string) error { return nil }),
 				PowerLock: bootPowerLockFunc(func() (func(), error) {
 					if entered {
 						instance := fake.Instances["p/stop"]
@@ -384,7 +386,7 @@ func TestBootPowerChecksNetworkWithOnlyUninitializedYards(t *testing.T) {
 			var checked []string
 			reconciler := BootPowerReconciler{
 				Inventory: fake, Instances: fake, Power: fake,
-				NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock,
+				NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 				Network: networkGuardFunc(func(_ context.Context, bridges []string) error {
 					checked = bridges
 					if failing {
@@ -433,7 +435,7 @@ func TestBootPowerPostStartRunsOnlyAfterSuccessfulStartInsidePolicyLock(t *testi
 			}
 			return nil
 		},
-		EnsureNetworkLock: ensureBootNetworkLock,
+		EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 	}
 	if _, err := reconciler.Run(context.Background()); err != nil {
 		t.Fatal(err)
@@ -454,7 +456,7 @@ func TestBootPowerReconcilerInitializesLockBeforeInventory(t *testing.T) {
 		Instances: &testkit.Incus{}, Power: &testkit.Incus{},
 		Network:           networkGuardFunc(func(context.Context, []string) error { return nil }),
 		NetworkPolicy:     bootNetworkPolicyFunc(allowBootNetworkPolicy),
-		EnsureNetworkLock: func() error { return failure },
+		EnsureNetworkLock: func() error { return failure }, ApplyEgress: applyBootEgress,
 	}
 	_, err := reconciler.Run(context.Background())
 	if !errors.Is(err, failure) || inventoryCalled {
@@ -487,7 +489,7 @@ func TestBootRunningPolicyFailureStopsOnlyItsOwnedTarget(t *testing.T) {
 						return failure
 					}
 					return nil
-				}, EnsureNetworkLock: ensureBootNetworkLock,
+				}, EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 			}
 			_, err := reconciler.Run(ctx)
 			if !errors.Is(err, failure) || fake.Instances["p/priority"].Status != "Stopped" || fake.Instances["p/ordinary"].Status != "Running" {
@@ -509,7 +511,7 @@ func TestBootPowerReconcilerPolicyFailurePreventsStart(t *testing.T) {
 		) error {
 			return errors.New("policy drift")
 		}),
-		EnsureNetworkLock: ensureBootNetworkLock,
+		EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 	}
 	_, err := reconciler.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "policy drift") {
@@ -527,8 +529,8 @@ func TestBootPowerReconcilerRejectsInvalidMetadataBeforeMutation(t *testing.T) {
 	reconciler := BootPowerReconciler{
 		Inventory: fake, Instances: fake, Power: fake,
 		NetworkPolicy:     bootNetworkPolicyFunc(allowBootNetworkPolicy),
-		EnsureNetworkLock: ensureBootNetworkLock,
-		Network:           networkGuardFunc(func(context.Context, []string) error { return nil }),
+		EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
+		Network: networkGuardFunc(func(context.Context, []string) error { return nil }),
 	}
 	_, err := reconciler.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "boot.autostart=false") {
@@ -548,7 +550,7 @@ func TestBootPowerReconcilerStopsRunningYardsAfterGuardFailure(t *testing.T) {
 	reconciler := BootPowerReconciler{
 		Inventory: fake, Instances: fake, Power: fake,
 		NetworkPolicy:     bootNetworkPolicyFunc(allowBootNetworkPolicy),
-		EnsureNetworkLock: ensureBootNetworkLock,
+		EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 		Network: networkGuardFunc(func(context.Context, []string) error {
 			checks++
 			if checks == 3 {
@@ -578,7 +580,7 @@ func TestBootPowerReconcilerReReadsIntentBeforeStart(t *testing.T) {
 	reconciler := BootPowerReconciler{
 		Inventory: fake, Instances: fake, Power: fake,
 		NetworkPolicy:     bootNetworkPolicyFunc(allowBootNetworkPolicy),
-		EnsureNetworkLock: ensureBootNetworkLock,
+		EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
 		Network: networkGuardFunc(func(context.Context, []string) error {
 			instance := fake.Instances["p/yard"]
 			instance.Config["user.subyard.desired_power"] = string(domain.PowerStopped)
@@ -626,9 +628,9 @@ func TestBootPowerReconcilerWaitsForIncusInventory(t *testing.T) {
 		}),
 		Instances: fake, Power: fake,
 		NetworkPolicy:     bootNetworkPolicyFunc(allowBootNetworkPolicy),
-		EnsureNetworkLock: ensureBootNetworkLock,
-		Network:           networkGuardFunc(func(context.Context, []string) error { return nil }),
-		Clock:             clock, IncusWait: 5 * time.Second,
+		EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
+		Network: networkGuardFunc(func(context.Context, []string) error { return nil }),
+		Clock:   clock, IncusWait: 5 * time.Second,
 	}
 	result, err := reconciler.Run(context.Background())
 	if err != nil {
@@ -647,9 +649,9 @@ func TestBootPowerReconcilerTimesOutWaitingForIncus(t *testing.T) {
 		}),
 		Instances: &testkit.Incus{}, Power: &testkit.Incus{},
 		NetworkPolicy:     bootNetworkPolicyFunc(allowBootNetworkPolicy),
-		EnsureNetworkLock: ensureBootNetworkLock,
-		Network:           networkGuardFunc(func(context.Context, []string) error { return nil }),
-		Clock:             clock, IncusWait: 2 * time.Second,
+		EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
+		Network: networkGuardFunc(func(context.Context, []string) error { return nil }),
+		Clock:   clock, IncusWait: 2 * time.Second,
 	}
 	_, err := reconciler.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "within 2s") {
@@ -665,9 +667,9 @@ func TestBootPowerReconcilerBoundsBlockedIncusInventory(t *testing.T) {
 		}),
 		Instances: &testkit.Incus{}, Power: &testkit.Incus{},
 		NetworkPolicy:     bootNetworkPolicyFunc(allowBootNetworkPolicy),
-		EnsureNetworkLock: ensureBootNetworkLock,
-		Network:           networkGuardFunc(func(context.Context, []string) error { return nil }),
-		IncusWait:         20 * time.Millisecond,
+		EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
+		Network:   networkGuardFunc(func(context.Context, []string) error { return nil }),
+		IncusWait: 20 * time.Millisecond,
 	}
 	result := make(chan error, 1)
 	go func() {

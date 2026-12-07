@@ -54,6 +54,9 @@ type BootPowerReconciler struct {
 	// ReconcilePublications changes only optional owned listeners, independently of power.
 	ReconcilePublications func(context.Context, yardnetwork.Yard) ([]string, error)
 	EnsureNetworkLock     func() error
+	// ApplyEgress replaces the host egress rules of yard isolation for the
+	// bound bridge before any power change; a failure starts no yard.
+	ApplyEgress func(context.Context) error
 	// PowerLock is the host network policy lock that NetworkPolicy.WithStart
 	// takes and that init holds while it marks a yard uninitialized. A stop
 	// holds it without the policy check, so a policy failure never blocks a
@@ -72,8 +75,8 @@ func (reconciler BootPowerReconciler) HasManaged(ctx context.Context) (bool, err
 func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult, error) {
 	result := BootPowerResult{}
 	if reconciler.Inventory == nil || reconciler.Instances == nil || reconciler.Power == nil || reconciler.Network == nil ||
-		reconciler.NetworkPolicy == nil || reconciler.EnsureNetworkLock == nil {
-		return result, errors.New("instance inventory, reader, power manager and host network guards are required")
+		reconciler.NetworkPolicy == nil || reconciler.EnsureNetworkLock == nil || reconciler.ApplyEgress == nil {
+		return result, errors.New("instance inventory, reader, power manager, host network guards and egress rules are required")
 	}
 	if err := reconciler.EnsureNetworkLock(); err != nil {
 		return result, fmt.Errorf("initialize host network policy lock: %w", err)
@@ -88,6 +91,12 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 	// publication retries, so it never stops one either.
 	for _, instance := range uninitialized {
 		result.uninitialized(instance)
+	}
+	// Egress rules cover every instance on the isolated bridge, so they are
+	// applied even when no managed yard is left to start. A yard on another
+	// bridge does not take part: its own start check refuses it.
+	if err := reconciler.ApplyEgress(ctx); err != nil {
+		return result, reconciler.stopRunningFailClosed(ctx, fmt.Errorf("apply host egress rules: %w", err))
 	}
 	if len(instances)+len(uninitialized) == 0 {
 		return result, nil

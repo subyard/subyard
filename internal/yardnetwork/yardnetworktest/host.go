@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -174,8 +175,56 @@ func (l *Lock) Acquire(context.Context) (func(), error) {
 	return func() { l.held = false }, nil
 }
 
-// Service returns a policy service over the host with a lock and a passing
-// network safety guard.
+// Egress is an in-memory host egress table: Script is the applied nft script.
+type Egress struct {
+	Record  *yardnetwork.EgressRecord
+	Script  string
+	Applied int
+	// Fail fails every apply.
+	Fail error
+	// Connected are the host's on-link prefixes outside the bridge.
+	Connected []netip.Prefix
+}
+
+func (e *Egress) ConnectedPrefixes(string) ([]netip.Prefix, error) { return e.Connected, nil }
+
+func (e *Egress) ReadEgress() (*yardnetwork.EgressRecord, error) {
+	if e.Record == nil {
+		return nil, nil
+	}
+	record := *e.Record
+	return &record, nil
+}
+
+func (e *Egress) ApplyEgress(_ context.Context, script string, record yardnetwork.EgressRecord) error {
+	if e.Fail != nil {
+		return e.Fail
+	}
+	e.Script, e.Record = script, &record
+	e.Applied++
+	return nil
+}
+
+// CurrentEgress is a host egress table that a root context keeps current
+// with the host's policy, for tests of everything but egress itself.
+type CurrentEgress struct{ Host yardnetwork.Host }
+
+func (e CurrentEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
+	applied := &Egress{}
+	service := yardnetwork.Service{Host: e.Host, Lock: &Lock{}, Egress: applied}
+	if err := service.ApplyEgress(context.Background(), ""); err != nil {
+		return nil, err
+	}
+	return applied.ReadEgress()
+}
+
+func (CurrentEgress) ConnectedPrefixes(string) ([]netip.Prefix, error) { return nil, nil }
+
+func (CurrentEgress) ApplyEgress(context.Context, string, yardnetwork.EgressRecord) error { return nil }
+
+// Service returns a policy service over the host with a lock, a passing
+// network safety guard and host egress rules kept current.
 func Service(h yardnetwork.Host) yardnetwork.Service {
-	return yardnetwork.Service{Host: h, Lock: &Lock{}, Guard: func(context.Context) error { return nil }}
+	return yardnetwork.Service{Host: h, Lock: &Lock{}, Guard: func(context.Context) error { return nil },
+		Egress: CurrentEgress{Host: h}}
 }

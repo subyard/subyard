@@ -105,18 +105,13 @@ func runVMCPUHelper(ctx context.Context, project, name, socket string) error {
 	return fmt.Errorf("apply VM CPU weight as root: %s: %w", message, err)
 }
 
-// vmCPUHelperPath names an image sudo can resolve. A release transition runs a
-// sealed memfd, whose reported path does not exist; this waiting process keeps
-// the same verified image reachable through its process-qualified path.
+// vmCPUHelperPath names an image sudo can resolve.
 func vmCPUHelperPath() (string, error) {
 	engine, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	if strings.HasPrefix(engine, "/memfd:") {
-		return fmt.Sprintf("/proc/%d/exe", os.Getpid()), nil
-	}
-	return engine, nil
+	return hostruntime.HelperEnginePath(engine), nil
 }
 
 func (client *Client) applyVMCPU(ctx context.Context, project, name string) error {

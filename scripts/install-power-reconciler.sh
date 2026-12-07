@@ -66,7 +66,8 @@ fi
 if [ "$action" = install ]; then
   announce "Subyard — install guarded yard boot reconciliation" \
     "Install a root-owned systemd service that restores only yards with desired=running after Incus/network guards are ready." \
-    "Keep Incus boot.autostart=false; validate NetworkManager and host default routes before and after every yard start."
+    "Keep Incus boot.autostart=false; validate NetworkManager and host default routes before and after every yard start." \
+    "Apply the host egress rules of enabled yard isolation (nftables table inet subyard_egress)."
 else
   announce "Subyard — remove unused yard boot reconciliation" \
     "Disable and remove the host boot reconciler only when no managed local yard remains."
@@ -135,6 +136,8 @@ exec {publication_engine_fd}<&-
 # Managed starts and teardown must work before the next host reboot.
 "$RECONCILER_PATH" _network-lock ensure \
   || die "could not initialize the host network policy lock"
+"$RECONCILER_PATH" _network-egress apply \
+  || die "could not apply the host egress rules of yard isolation"
 
 tmp="$(mktemp)"
 subyard_result=0
