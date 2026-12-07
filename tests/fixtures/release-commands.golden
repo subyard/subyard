@@ -1,0 +1,77 @@
+[collector commands]
+{"command": ["make", "verify"], "id": "verify"}
+{"command": ["bash", "dev/shellcheck.sh"], "id": "shellcheck"}
+{"command": ["bash", "dev/process-coverage.sh"], "id": "process-coverage"}
+{"command": ["bash", "tests/real-host/adapter-contracts.sh"], "id": "local-adapters"}
+{"command": ["python3", "dev/verify-release-upgrades.py", "--release-dir", "${SOURCE}/.subyard-acceptance/release", "--version", "0.0.0"], "id": "compatibility"}
+{"command": ["bash", "dev/e2e/p0-acceptance.sh"], "id": "p0-release-smoke"}
+{"command": ["bash", "dev/e2e/p0-acceptance.sh", "--image", "ubuntu-24.04"], "id": "vm:p0-release-smoke/ubuntu-24.04"}
+{"command": ["bash", "dev/e2e/p0-acceptance.sh", "--image", "ubuntu-26.04"], "id": "vm:p0-release-smoke/ubuntu-26.04"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-full"], "id": "vm:p0-full"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-power-systemd"], "id": "vm:p0-power-systemd"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-legacy-continuation"], "id": "vm:p0-legacy-continuation"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-full-uninstall"], "id": "vm:p0-full-uninstall"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "p0-yard-maintenance"], "id": "vm:p0-yard-maintenance"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "disabled-components"], "id": "vm:disabled-components"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/anchor"], "id": "vm:published-upgrade/anchor"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.31.0"], "id": "vm:published-upgrade/0.31.0"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.32.0"], "id": "vm:published-upgrade/0.32.0"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.33.0"], "id": "vm:published-upgrade/0.33.0"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.34.0"], "id": "vm:published-upgrade/0.34.0"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.35.0"], "id": "vm:published-upgrade/0.35.0"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.36.0"], "id": "vm:published-upgrade/0.36.0"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "integration-selection/container"], "id": "vm:integration-selection/container"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "integration-selection/default"], "id": "vm:integration-selection/default"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "integration-selection/special"], "id": "vm:integration-selection/special"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "staging-reliability"], "id": "vm:staging-reliability"}
+{"command": ["bash", "config/profiles/amnezia/tests/e2e/acceptance.sh"], "id": "profile:amnezia"}
+{"command": ["bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "full"], "id": "profile:android/full"}
+{"command": ["bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "memory-lease"], "id": "profile:android/memory-lease"}
+{"command": ["bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "gradle"], "id": "profile:android/gradle"}
+{"command": ["bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "share"], "id": "profile:android/share"}
+{"command": null, "id": "profile:default"}
+{"command": ["bash", "config/profiles/git-fetch/tests/e2e/acceptance.sh"], "id": "profile:git-fetch"}
+{"command": ["bash", "config/profiles/github/tests/run.sh", "--preflight"], "id": "profile-preflight:github"}
+{"command": ["bash", "config/profiles/github/tests/e2e/acceptance.sh"], "id": "profile:github"}
+{"command": ["bash", "config/profiles/herdr/tests/e2e/acceptance.sh", "--preflight"], "id": "profile-preflight:herdr"}
+{"command": ["bash", "config/profiles/herdr/tests/e2e/acceptance.sh", "--lane", "lifecycle"], "id": "profile:herdr/lifecycle"}
+{"command": ["bash", "config/profiles/hermes/tests/e2e/acceptance.sh"], "id": "profile:hermes"}
+{"command": ["bash", "config/profiles/openclaw/tests/e2e/acceptance.sh"], "id": "profile:openclaw"}
+{"command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "bootstrap"], "id": "profile:orca/bootstrap"}
+{"command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "existing-yard"], "id": "profile:orca/existing-yard"}
+{"command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "resource"], "id": "profile:orca/resource"}
+{"command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "projects"], "id": "profile:orca/projects"}
+{"command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "ssh-agent"], "id": "profile:orca/ssh-agent"}
+{"command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "codex-permissions"], "id": "profile:orca/codex-permissions"}
+{"command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "managed-agents"], "id": "profile:orca/managed-agents"}
+{"command": ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "identity-rename"], "id": "profile:orca/identity-rename"}
+{"command": ["bash", "config/profiles/subyard-dev/tests/e2e/acceptance.sh"], "id": "profile:subyard-dev"}
+{"command": ["bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--local"], "id": "profile:telemetry/local"}
+{"command": ["bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources"], "id": "profile:telemetry/resources"}
+{"command": ["bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--published-rollback"], "id": "profile:telemetry/published-rollback"}
+{"command": ["bash", "config/profiles/test-vms/tests/run.sh", "--preflight"], "id": "profile-preflight:test-vms"}
+{"command": ["bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade"], "id": "profile:test-vms/broker-cold-upgrade"}
+{"command": ["bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "full-uninstall"], "id": "profile:test-vms/full-uninstall"}
+{"command": ["bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary"], "id": "profile:test-vms/memory-boundary"}
+{"command": ["bash", "config/profiles/test-vms-client/tests/e2e/acceptance.sh"], "id": "profile:test-vms-client"}
+{"command": ["bash", "config/profiles/user-dotfiles/tests/e2e/acceptance.sh"], "id": "profile:user-dotfiles"}
+{"command": ["bash", "config/profiles/user-skills/tests/e2e/acceptance.sh"], "id": "profile:user-skills"}
+
+[core VM launch inputs]
+{"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "full", "--smoke-covered", "--split-covered"], "id": "p0-full", "timeout_seconds": 14400}
+{"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "power-systemd"], "id": "p0-power-systemd", "timeout_seconds": 5400}
+{"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "legacy-continuation"], "id": "p0-legacy-continuation", "timeout_seconds": 5400}
+{"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "full-uninstall"], "id": "p0-full-uninstall", "timeout_seconds": 5400}
+{"command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", "yard-maintenance"], "id": "p0-yard-maintenance", "timeout_seconds": 7200}
+{"command": ["bash", "dev/e2e/disabled-components-release.sh"], "id": "disabled-components", "timeout_seconds": 5400}
+{"command": ["bash", "dev/e2e/published-upgrade.sh", "anchor", "claude opencode pi"], "id": "published-upgrade/anchor", "lease": {}, "timeout_seconds": 3600}
+{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.31.0", "all"], "id": "published-upgrade/0.31.0", "lease": {}, "timeout_seconds": 3600}
+{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.32.0", "all"], "id": "published-upgrade/0.32.0", "lease": {}, "timeout_seconds": 3600}
+{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.33.0", "all"], "id": "published-upgrade/0.33.0", "lease": {}, "timeout_seconds": 3600}
+{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.34.0", "all"], "id": "published-upgrade/0.34.0", "lease": {}, "timeout_seconds": 3600}
+{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.35.0", "all"], "id": "published-upgrade/0.35.0", "lease": {}, "timeout_seconds": 3600}
+{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.36.0", "all"], "id": "published-upgrade/0.36.0", "lease": {}, "timeout_seconds": 3600}
+{"command": ["bash", "dev/e2e/integration-selection.sh", "container"], "id": "integration-selection/container", "lease": {}, "timeout_seconds": 3000}
+{"command": ["bash", "dev/e2e/integration-selection.sh", "default"], "id": "integration-selection/default", "lease": {}, "timeout_seconds": 1200}
+{"command": ["bash", "dev/e2e/integration-selection.sh", "special"], "id": "integration-selection/special", "lease": {}, "timeout_seconds": 2400}
+{"command": ["bash", "dev/e2e/staging-reliability.sh"], "id": "staging-reliability", "lease": {"type": "android-test"}, "timeout_seconds": 7200}
