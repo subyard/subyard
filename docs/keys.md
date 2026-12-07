@@ -38,12 +38,13 @@ passive side still has to trust.
 trusts that peer; it lists the other peers where it still has to run. It publishes successors without
 that recipient, keeps the peer's public keys and the shared ledger commit at its retirement, and asks
 the peer to drop its trust in this host, which keeps this host's keys and commit the same way. The
-peer's revisions in that commit keep counting. A revision it writes afterwards is ignored until a host
-that trusts its writer builds on it, for example when that host's own untrust re-encrypts it without the
-peer: until then it never becomes a head, is never materialized or merged, and `rollback` and
-`resolve --choose` refuse it. Untrust does not revoke secrets the peer already read: rotate them at
-their source. Hosts that untrusted a peer before this behavior existed recover with
-`yard keys trust @peer` followed by `yard keys untrust @peer`.
+peer's revisions in that commit keep counting. A revision not yet in this host's ledger when it ran
+untrust, written before or after, is ignored until a host that trusts its writer builds on it, for
+example when that host's own untrust re-encrypts it without the peer: until then it never becomes a
+head, is never materialized or merged, and `rollback` and `resolve --choose` refuse it. Untrust does
+not revoke secrets the peer already read: rotate them at their source. Hosts that untrusted a peer
+before this behavior existed recover with `yard keys trust @peer` followed by
+`yard keys untrust @peer`.
 
 ## Typical workflow
 

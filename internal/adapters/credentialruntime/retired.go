@@ -213,7 +213,11 @@ func (runtime *Runtime) retiredImports(name string, payload []byte) (imports []r
 		}
 		seen[entry.ActorID] = true
 		digest := sha256.Sum256([]byte(entry.SigningPublic + "\n"))
-		if entry.ActorID != "host-"+hex.EncodeToString(digest[:8]) || !validRetired(entry) {
+		if !validRetired(entry) {
+			refusals = append(refusals, fmt.Errorf("peer %q exports a malformed retired entry for actor %q", name, entry.ActorID))
+			continue
+		}
+		if entry.ActorID != "host-"+hex.EncodeToString(digest[:8]) {
 			refusals = append(refusals, fmt.Errorf("peer %q exports retired actor %q whose keys do not match its ID", name, entry.ActorID))
 			continue
 		}

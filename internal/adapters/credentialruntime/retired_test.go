@@ -205,6 +205,17 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 	if _, _, err := runtime.retiredImports("alpha", export(forged)); err == nil || !strings.Contains(err.Error(), "keys do not match its ID") {
 		t.Fatalf("forged retired actor = %v", err)
 	}
+	for name, change := range map[string]func(*retiredActor){
+		"schema":    func(entry *retiredActor) { entry.SchemaVersion = 1 },
+		"missing":   func(entry *retiredActor) { entry.RetiredAt = "" },
+		"malformed": func(entry *retiredActor) { entry.RetiredAt = "not-a-commit" },
+	} {
+		malformed := entry(retired, retired.identity.ActorID)
+		change(&malformed)
+		if _, _, err := runtime.retiredImports("alpha", export(malformed)); err == nil || !strings.Contains(err.Error(), "malformed retired entry") {
+			t.Fatalf("%s retired entry = %v", name, err)
+		}
+	}
 	duplicate := entry(retired, retired.identity.ActorID)
 	if _, _, err := runtime.retiredImports("alpha", export(duplicate, duplicate)); err == nil || !strings.Contains(err.Error(), "more than once") {
 		t.Fatalf("duplicate retired actor = %v", err)
