@@ -28,14 +28,15 @@ type pqHost struct {
 }
 
 // pqLedgerFixture initializes a real signed ledger whose fake age-keygen
-// derives recipients from "FAKE:" identity files.
+// derives recipients from "FAKE:" identity files, as a classic store created
+// by a release before post-quantum writes, without its own PQ identity.
 func pqLedgerFixture(t *testing.T) (*Runtime, pqHost) {
 	t.Helper()
 	runtime := setupLedgerFixture(t)
-	writeCredentialFile(t, runtime.ageKeygen, "#!/bin/sh\ncase \"$1\" in\n-o) printf 'FAKE:age1fixture\\n' > \"$2\" ;;\n-y) sed -n 's/^FAKE://p' \"$2\" ;;\n*) exit 2 ;;\nesac\n", 0o700)
 	if err := runtime.Initialize(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	classicStore(t, runtime)
 	identity, err := runtime.Identity()
 	if err != nil {
 		t.Fatal(err)
@@ -297,6 +298,7 @@ func TestUntrustPreservesSharedHistory(t *testing.T) {
 					t.Fatalf("import PQ statement for %s: %+v", host.identity.ActorID, summary)
 				}
 			}
+			writeOwnPQKey(t, runtime, self)
 			old := pqRevision(removed.identity.ActorID, 1, actors, root.RevisionID)
 			old.CredentialID = root.CredentialID
 			writePQRecord(t, runtime, old, compactSorted([]string{self.pq, removed.pq, remaining.pq}), removed.key)
@@ -367,6 +369,7 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	runtime, self := pqLedgerFixture(t)
 	peer := pqPeer(t, runtime, "host-peer", true)
 	importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, self, self.pq, self.key), pqEntry(t, peer, peer.pq, peer.key)))
+	writeOwnPQKey(t, runtime, self)
 	actors := []string{self.identity.ActorID, peer.identity.ActorID}
 	classic := compactSorted([]string{self.identity.AgeRecipient, peer.identity.AgeRecipient})
 	pq := compactSorted([]string{self.pq, peer.pq})
