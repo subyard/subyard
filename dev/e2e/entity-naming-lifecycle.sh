@@ -53,8 +53,8 @@ copy_remote() {
 }
 cleanup() {
   local name
-  for name in live-b live-a; do
-    if [ "$(remote_dev incus config get yard-live-a user.subyard.entity-fixture --project subyard-live-a 2>/dev/null || true)" = "$RUN_ID" ]; then
+  for name in live-b live-a demo; do
+    if [ "$(remote_dev incus config get "yard-$name" user.subyard.entity-fixture --project "subyard-$name" 2>/dev/null || true)" = "$RUN_ID" ]; then
       remote_dev env HOME="$REMOTE/home" SUBYARD_OPERATOR_HOME="$REMOTE/home" \
         SUBYARD_CONFIG_HOME="$REMOTE/config-home" SUBYARD_HOME="$REMOTE_DATA" \
         "$REMOTE/bin/yard" -Y "$name" teardown --yes >/dev/null 2>&1 || true
@@ -621,6 +621,14 @@ owner_yard config validate --all-local >/dev/null
 HOST_ID="$(remote_dev cat "$REMOTE/config-home/host-id")"
 remote_dev test -f "$REMOTE/source/hosts/$HOST_ID/yards/demo/config.env" \
   || fail 'demo yard settings are not in the registered Git source'
+# Init allocates the stable ID. Keep that ID and its registration for the
+# config-only rename case while the separate live-rename case exercises Incus.
+owner_yard -Y demo init --yes >"$LOCAL/demo-init.out" 2>&1 \
+  || { tail -n 80 "$LOCAL/demo-init.out" >&2; fail 'demo init failed'; }
+remote_dev incus config set yard-demo user.subyard.entity-fixture "$RUN_ID" --project subyard-demo
+demo_id="$(remote_dev jq -er .id "$REMOTE/config-home/yards/demo/identity.json")"
+owner_yard -Y demo teardown --yes >"$LOCAL/demo-teardown.out" 2>&1 \
+  || { tail -n 80 "$LOCAL/demo-teardown.out" >&2; fail 'demo teardown failed'; }
 
 phase yard-rename-source-adoption
 # Subyard never writes the operator's Git settings source: a yard with settings
@@ -652,6 +660,7 @@ owner_yard -Y demo rename demo-renamed --yes >"$LOCAL/rename-source-adopt.out" 2
   || { cat "$LOCAL/rename-source-adopt.out" >&2; fail 'rename after the source rename failed'; }
 remote_dev test -f "$REMOTE/config-home/yards/demo-renamed/config.env" \
   && ! remote_dev test -e "$REMOTE/config-home/yards/demo" \
+  && remote_dev jq -e --arg id "$demo_id" '.id == $id' "$REMOTE/config-home/yards/demo-renamed/identity.json" >/dev/null \
   && [ "$(remote_dev git -C "$REMOTE/source" log -1 --format=%s)" = 'Rename yard demo' ] \
   || fail 'rename did not adopt the source rename or wrote the source'
 owner_yard config validate --all-local >/dev/null
