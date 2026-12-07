@@ -753,7 +753,7 @@ plain_up() {
     || die 'could not launch the plain container on the bridge'
   for _ in $(seq 1 120); do
     incus exec "$PLAIN_INSTANCE" --project default -- ip -4 address show dev eth0 scope global \
-      2>/dev/null | grep -q 'inet ' && return 0
+      2>/dev/null | grep 'inet ' >/dev/null && return 0
     sleep 1
   done
   die 'plain container did not become network-ready'
