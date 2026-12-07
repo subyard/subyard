@@ -814,12 +814,27 @@ bridge_ipv6_restore() {
   done
   IPV6_RESTORE=''
 }
+ipv6_diagnostics() {
+  {
+    printf 'IPv6 diagnostics:\n'
+    ip -6 address show dev incusbr0
+    sysctl net.ipv6.conf.all.disable_ipv6 net.ipv6.conf.incusbr0.disable_ipv6 net.ipv6.conf.all.forwarding
+    incus network show incusbr0 --project default
+    pgrep -a dnsmasq
+    sudo -n nft list table inet subyard_egress
+    plain ip -6 address show
+    plain ip -6 route show
+    plain sysctl net.ipv6.conf.eth0.accept_ra net.ipv6.conf.eth0.disable_ipv6 net.ipv6.conf.all.forwarding
+    plain ls /etc/systemd/network /etc/network/interfaces.d
+  } >&2 2>&1 || true
+}
 wait_plain_ipv6() {
   for _ in $(seq 1 90); do
     plain ip -6 -o address show dev eth0 scope global 2>/dev/null | grep -F ' fd42:77:77:' >/dev/null \
       && plain ip -6 route show default 2>/dev/null | grep -F 'default via' >/dev/null && return 0
     sleep 2
   done
+  ipv6_diagnostics
   die 'the plain container got no global IPv6 address and route from router advertisements'
 }
 # The IPv6 targets: a routed unique-local address (forward) and the host's bridge
@@ -1228,21 +1243,24 @@ status_json | jq -e '.converged == true' >/dev/null || die 'reconcile did not co
 yard "${YARDS[2]}" start --yes
 wait_guest "${YARDS[2]}"
 # Isolation ACLs drop router advertisements to yards; the plain container on the
-# bridge gets IPv6 and is covered by the same host egress table.
+# bridge gets IPv6 and is covered by the same host egress table. The positive
+# control runs first, without isolation, and the address outlives re-enabling it.
+network isolation off --yes
+for name in "${YARDS[@]}"; do wait_guest "$name"; done
 wait_plain_ipv6
 ipv6_targets
 for target in "${IPV6_TARGET_LIST[@]}"; do
+  plain_reaches "$target" || {
+    ipv6_diagnostics
+    die "positive control: plain container could not reach IPv6 target $target without isolation"
+  }
+done
+network isolation on --yes
+for target in "${IPV6_TARGET_LIST[@]}"; do
   ! plain_reaches "$target" || die "isolation left the plain container reaching IPv6 target $target"
 done
-plain_reaches '[fd42:77:77::1]:53' || die 'isolation blocked IPv6 DNS to the gateway'
-network isolation off --yes
-for name in "${YARDS[@]}"; do wait_guest "$name"; done
-for target in "${IPV6_TARGET_LIST[@]}"; do
-  plain_reaches "$target" \
-    || die "positive control: plain container could not reach IPv6 target $target without isolation"
-done
+plain_reaches '[fd42:77:77::1]:53' || { ipv6_diagnostics; die 'isolation blocked IPv6 DNS to the gateway'; }
 plain_down
-network isolation on --yes
 bridge_ipv6_restore || die 'could not restore the bridge IPv6 settings'
 network reconcile --yes
 status_json | jq -e '.isolation == true and .converged == true' >/dev/null \
