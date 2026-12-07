@@ -667,9 +667,12 @@ assert_blocked() {
 # every host address and a routed LAN-like namespace with private, CGNAT, metadata and
 # unique-local IPv6 addresses. Every negative egress check has this positive control.
 EGRESS_NETNS=subyard-e2e-lan
-EGRESS_TARGETS=(192.168.77.2 100.100.100.1 169.254.169.254 fd00:77::2)
+EGRESS_TARGETS=(192.168.77.2 100.100.100.1 169.254.169.254)
+EGRESS_TARGETS6=(fd00:77::2)
+EGRESS_TARGET_LIST=()
 PLAIN_INSTANCE=''
 PLAIN_IMAGE=''
+PLAIN_EXPORT=''
 egress_fixture_up() {
   egress_fixture_down
   sudo -n ip netns add "$EGRESS_NETNS"
@@ -723,37 +726,53 @@ can_reach_egress() {
   guest "$1" timeout 6 python3 -c \
     "import socket;socket.create_connection(('$address',$port),4)" >/dev/null 2>&1
 }
-# Prints the host targets every egress check covers: the gateway (DNS-free port and
-# SSH), the host's uplink address, its bridge link-local address and the routed
-# LAN-like addresses.
+# Sets the host targets every egress check covers: the gateway (DNS-free port and
+# SSH), the host's uplink address and the routed LAN-like addresses. The IPv6
+# targets, the bridge link-local address and fd00:77::2, count only when the
+# bridge gives yards IPv6. It runs in the main shell, so a missing address stops the lane.
 egress_targets() {
   local uplink link_local
+  gateway="$(incus network get incusbr0 ipv4.address --project default)"
+  gateway="${gateway%/*}"
   uplink="$(ip -4 route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')"
-  link_local="$(ip -6 -o address show dev incusbr0 scope link | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')"
-  [ -n "$uplink" ] && [ -n "$link_local" ] || die 'host uplink or bridge link-local address is missing'
-  printf '%s\n' "$gateway" "$gateway:22" "$uplink" "$link_local" "${EGRESS_TARGETS[@]}"
+  [ -n "$gateway" ] && [ -n "$uplink" ] || die 'bridge gateway or host uplink address is missing'
+  EGRESS_TARGET_LIST=("$gateway" "$gateway:22" "$uplink" "${EGRESS_TARGETS[@]}")
+  case "$(incus network get incusbr0 ipv6.address --project default)" in
+    '' | none) ;;
+    *)
+      link_local="$(ip -6 -o address show dev incusbr0 scope link | awk 'NR == 1 {sub(/\/.*/, "", $4); print $4}')"
+      [ -n "$link_local" ] || die 'bridge link-local address is missing'
+      EGRESS_TARGET_LIST+=("$link_local" "${EGRESS_TARGETS6[@]}")
+      ;;
+  esac
 }
 # Prints each egress target the yard reaches.
 reached_egress_targets() {
   local target
-  while IFS= read -r target; do
+  for target in "${EGRESS_TARGET_LIST[@]}"; do
     can_reach_egress "$1" "$target" && printf '%s\n' "$target"
-  done < <(egress_targets)
+  done
   return 0
 }
 # A plain Incus container on the bridge, with no Subyard metadata or ACL.
 plain_up() {
   # It uses the first yard's image and root pool, so it needs no image pull
   # or pool name; a local image copy into the default project is removed after.
-  local yard_json yard_project image
+  local yard_json yard_project image files
   PLAIN_INSTANCE="sye2e-plain-$token"
   yard_project="$(project "${YARDS[0]}")"
   yard_json="$(incus query "/1.0/instances/$(instance "${YARDS[0]}")?project=$yard_project")" \
     || die 'could not read the first yard instance'
   image="$(jq -er '.config["volatile.base_image"]' <<<"$yard_json")" || die 'first yard has no base image'
   if ! incus image info "$image" --project default >/dev/null 2>&1; then
-    incus image copy "$image" local: --project "$yard_project" --target-project default >/dev/null \
-      || die 'could not copy the yard image into the default project'
+    PLAIN_EXPORT="$(mktemp -d "${TMPDIR:-/tmp}/subyard-e2e-plain.XXXXXX")"
+    incus image export "$image" "$PLAIN_EXPORT/image" --project "$yard_project" >/dev/null \
+      || die 'could not export the yard image'
+    # A split image is metadata then rootfs; a unified one is a single tarball.
+    files=("$PLAIN_EXPORT"/meta-* "$PLAIN_EXPORT"/image*)
+    [ -e "${files[0]}" ] || files=("$PLAIN_EXPORT"/image*)
+    incus image import "${files[@]}" --project default >/dev/null \
+      || die 'could not import the yard image into the default project'
     PLAIN_IMAGE="$image"
   fi
   incus launch "$image" "$PLAIN_INSTANCE" --project default --network incusbr0 \
@@ -768,7 +787,10 @@ plain_up() {
 plain_down() {
   [ -z "$PLAIN_INSTANCE" ] || incus delete --force "$PLAIN_INSTANCE" --project default >/dev/null 2>&1
   [ -z "$PLAIN_IMAGE" ] || incus image delete "$PLAIN_IMAGE" --project default >/dev/null 2>&1
-  PLAIN_INSTANCE='' PLAIN_IMAGE=''
+  case "$PLAIN_EXPORT" in
+    "${TMPDIR:-/tmp}"/subyard-e2e-plain.*) find "$PLAIN_EXPORT" -depth -delete >/dev/null 2>&1 ;;
+  esac
+  PLAIN_INSTANCE='' PLAIN_IMAGE='' PLAIN_EXPORT=''
 }
 plain() { incus exec "$PLAIN_INSTANCE" --project default -- "$@"; }
 plain_reaches() {
@@ -880,8 +902,7 @@ if [ "$MODE" = resume ]; then
   assert_blocked "${YARDS[2]}" "$a_ip"
   sudo -n nft list table inet subyard_egress >/dev/null \
     || die 'the boot reconciler did not restore the host egress table'
-  gateway="$(incus network get incusbr0 ipv4.address --project default)"
-  gateway="${gateway%/*}"
+  egress_targets
   egress_fixture_up
   for name in "${YARDS[@]}"; do
     reached="$(reached_egress_targets "$name")"
@@ -945,14 +966,13 @@ status_json | jq -e --arg a "${YARDS[0]}" --arg b "${YARDS[1]}" '
   .isolation == false and .converged == true and
   (.links == [{"a":$a,"b":$b}])
 ' >/dev/null || die 'disabled-mode link was not persisted canonically'
-gateway="$(incus network get incusbr0 ipv4.address --project default)"
-gateway="${gateway%/*}"
+egress_targets
 egress_fixture_up
 baseline_egress="$(reached_egress_targets "${YARDS[0]}")"
-while IFS= read -r target; do
+for target in "${EGRESS_TARGET_LIST[@]}"; do
   grep -Fx -- "$target" >/dev/null <<<"$baseline_egress" \
     || die "positive control: yard could not reach $target without isolation"
-done < <(egress_targets)
+done
 plain_up
 for target in "$gateway" 192.168.77.2; do
   plain_reaches "$target" || die "positive control: plain container could not reach $target"
