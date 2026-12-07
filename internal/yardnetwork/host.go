@@ -21,7 +21,14 @@ type Yard struct {
 type StoredPolicy struct {
 	Policy  Policy
 	Content string
-	ETag    string
+	// Pairs is the content of PairsKey.
+	Pairs string
+	ETag  string
+}
+
+// SameContent reports whether both observations hold the same stored policy.
+func (stored StoredPolicy) SameContent(other StoredPolicy) bool {
+	return stored.Content == other.Content && stored.Pairs == other.Pairs
 }
 
 type Rule struct {
@@ -84,6 +91,10 @@ type Snapshot struct {
 	// ReservationClaims includes static and DHCP IPv4 addresses across all projects
 	// with their owners. Keys are network name, then occupied canonical IPv4 address.
 	ReservationClaims map[string]map[string][]ReservationClaim
+	// DeclaredPairs maps each yard whose profiles a pair source resolved to
+	// the pairs they declare. A yard without an entry keeps its saved
+	// profile pairs.
+	DeclaredPairs map[string][]Pair `json:",omitempty"`
 }
 
 type Locker interface {

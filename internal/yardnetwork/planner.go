@@ -29,6 +29,8 @@ var ErrVMIPv4Pending = errors.New("VM guest IPv4 is not observed yet")
 type Change struct {
 	Link      *Link
 	Unlink    *Link
+	Pair      *Pair `json:",omitempty"`
+	Unpair    *Pair `json:",omitempty"`
 	Isolation *bool
 }
 
@@ -84,11 +86,27 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 			return Plan{}, errors.New("both endpoints must be registered local yards")
 		}
 	}
+	for _, pair := range []*Pair{change.Pair, change.Unpair} {
+		if pair != nil && (!known[pair.From] || !known[pair.To]) {
+			return Plan{}, errors.New("both endpoints must be registered local yards")
+		}
+	}
 	if change.Link != nil {
 		err = p.Link(change.Link.A, change.Link.B)
 	}
 	if err == nil && change.Unlink != nil {
 		err = p.Unlink(change.Unlink.A, change.Unlink.B)
+	}
+	if err == nil && change.Pair != nil {
+		err = p.AddPair(*change.Pair)
+	}
+	if err == nil && change.Unpair != nil {
+		err = p.RemovePair(*change.Unpair)
+	}
+	for _, name := range slices.Sorted(maps.Keys(snapshot.DeclaredPairs)) {
+		if err == nil {
+			err = p.DeclarePairs(name, snapshot.DeclaredPairs[name])
+		}
 	}
 	if err != nil {
 		return Plan{}, err
@@ -98,6 +116,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	}
 	for _, name := range p.Removing {
 		p.Links = slices.DeleteFunc(p.Links, func(link Link) bool { return link.A == name || link.B == name })
+		p.forgetPairs(name)
 	}
 	if p.Isolation || len(p.Bindings) > 0 {
 		if snapshot.Clustered || snapshot.Firewall != "nftables" {
@@ -172,6 +191,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 						u.ACL.Ingress = append(u.ACL.Ingress, Rule{Action: "allow", State: "enabled", Source: other.IPv4 + "/32"})
 					}
 				}
+				u.ACL.Ingress = append(u.ACL.Ingress, pairIngressRules(p, y.Name, bindings)...)
 				u.ACL.Ingress = append(u.ACL.Ingress, ownedPublicIngressRules(y, b)...)
 				prefix, _ := netip.ParsePrefix(snapshot.Networks[y.Network].Config["ipv4.address"])
 				u.ACL.Ingress = append(u.ACL.Ingress, Rule{Action: "allow", State: "enabled", Source: prefix.Addr().String() + "/32", Protocol: "tcp", DestinationPort: "22"})
@@ -207,6 +227,20 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	sum := sha256.Sum256(fingerprint)
 	plan.Fingerprint = hex.EncodeToString(sum[:])
 	return plan, nil
+}
+
+// pairIngressRules admits each pair to yard to from a bound source, once per
+// source and port.
+func pairIngressRules(p Policy, to string, bindings map[string]Binding) []Rule {
+	var rules []Rule
+	for _, pair := range p.Pairs {
+		source, bound := bindings[pair.From]
+		rule := Rule{Action: "allow", State: "enabled", Source: source.IPv4 + "/32", Protocol: pair.Protocol, DestinationPort: strconv.Itoa(pair.Port)}
+		if pair.To == to && bound && !slices.Contains(rules, rule) {
+			rules = append(rules, rule)
+		}
+	}
+	return rules
 }
 
 // Only core preview routes or selected, registry-validated contracts with owned Incus routes

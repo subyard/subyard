@@ -65,6 +65,44 @@ func TestNetworkPolicyUsesDefaultProjectETagAndPreservesForeignConfig(t *testing
 	}
 }
 
+// Pairs go to their own key in the same ETag update, so a release that
+// decodes the policy key strictly keeps reading it; removing every pair
+// removes the key.
+func TestNetworkPairsUseTheirOwnKeyInTheSameUpdate(t *testing.T) {
+	fake := newNetworkIncusServer(t)
+	policy := `{"schema":1,"isolation":true,"revision":1,"appliedRevision":1,"appliedIsolation":true}`
+	fake.projects["default"] = fakeProject{ETag: "project-v1", Config: map[string]string{yardnetwork.PolicyKey: policy}}
+	client := New(fake.socket, "projects")
+	stored, err := client.ReadPolicy(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired := stored.Policy
+	desired.Pairs = []yardnetwork.Pair{{From: "alpha", To: "beta", Protocol: "tcp", Port: 22, Profile: "client"}}
+	written, err := client.WritePolicy(context.Background(), stored, desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPairs := `[{"from":"alpha","to":"beta","protocol":"tcp","port":22,"profile":"client"}]`
+	fake.mu.Lock()
+	config := fake.projects["default"].Config
+	fake.mu.Unlock()
+	if config[yardnetwork.PolicyKey] != policy || config[yardnetwork.PairsKey] != wantPairs ||
+		written.Content != policy || written.Pairs != wantPairs || !reflect.DeepEqual(written.Policy, desired) {
+		t.Fatalf("unexpected pair write: config=%v written=%+v", config, written)
+	}
+	desired.Pairs = nil
+	if _, err = client.WritePolicy(context.Background(), written, desired); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	_, kept := fake.projects["default"].Config[yardnetwork.PairsKey]
+	fake.mu.Unlock()
+	if kept {
+		t.Fatal("removing every pair kept the pairs key")
+	}
+}
+
 func TestNetworkPolicyRejectsMalformedStoredJSON(t *testing.T) {
 	fake := newNetworkIncusServer(t)
 	fake.projects["default"] = fakeProject{
