@@ -167,6 +167,16 @@ func (runtime *Runtime) storePeer(
 	return merged, nil
 }
 
+func (runtime *Runtime) removePeer(name string) error {
+	path, _ := runtime.peerPath(name)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	state, _ := runtime.statePath(name)
+	_ = os.Remove(state)
+	return runtime.rebuildAllowedSigners()
+}
+
 func (runtime *Runtime) rebuildAllowedSigners() error {
 	identity, err := runtime.Identity()
 	if err != nil {

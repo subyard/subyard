@@ -153,4 +153,5 @@ a later release may add new names, but does not change these.
   bytes (without `.sig`). The file is at most 16 MiB (about 130,000 revisions).
   It is consulted after this host and enrolled peers, only to verify history: a retired actor's
   signature is accepted only for a listed revision whose record bytes match the listed digest, and
-  it is never a recipient of new revisions. This release reads the file; no command writes it yet.
+  it is never a recipient of new revisions. Both sides of an untrust exchange save the retired
+  actor's public keys and the digests of its existing shared revisions before removing live trust.

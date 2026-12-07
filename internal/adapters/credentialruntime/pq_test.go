@@ -271,6 +271,82 @@ func pqRevision(actor string, counter int64, recipients []string, parents ...str
 	return metadata
 }
 
+func TestUntrustPreservesSharedHistory(t *testing.T) {
+	ctx := context.Background()
+	for _, action := range []string{"untrust", "untrust-import"} {
+		t.Run(action, func(t *testing.T) {
+			runtime, self := pqLedgerFixture(t)
+			runtime.config.Dispatcher = "/bin/true"
+			removed := pqPeer(t, runtime, "host-removed", true)
+			remaining := pqPeer(t, runtime, "host-remaining", true)
+			peer, err := runtime.peer("remaining")
+			if err != nil {
+				t.Fatal(err)
+			}
+			actors := []string{self.identity.ActorID, removed.identity.ActorID, remaining.identity.ActorID}
+			root, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: "fixture", Kind: "token", Zone: "qa",
+				Consumer: "fixture-env", State: "active", RecipientActors: actors, Syncable: true}, []byte("value"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, host := range []pqHost{self, removed, remaining} {
+				if summary := importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, host, host.pq, host.key))); summary.Imported != 1 {
+					t.Fatalf("import PQ statement for %s: %+v", host.identity.ActorID, summary)
+				}
+			}
+			old := pqRevision(removed.identity.ActorID, 1, actors, root.RevisionID)
+			old.CredentialID = root.CredentialID
+			writePQRecord(t, runtime, old, compactSorted([]string{self.pq, removed.pq, remaining.pq}), removed.key)
+			if err := runtime.commitRecord(ctx, sharedLedger, old); err != nil {
+				t.Fatal(err)
+			}
+			head, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := strings.TrimSpace(string(head))
+			if err := runtime.validateFetched(ctx, peer, ref); err != nil {
+				t.Fatalf("verify shared history before untrust: %v", err)
+			}
+			command, arguments := "", []string{"untrust", "@removed"}
+			if action == "untrust-import" {
+				command, arguments = "_exchange", []string{action, removed.identity.ActorID}
+			}
+			prepared, err := runtime.Prepare(ctx, command, arguments)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := prepared.Execute(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := runtime.validateFetched(ctx, peer, ref); err != nil {
+				t.Fatalf("verify shared history after untrust: %v", err)
+			}
+			_, successor, err := runtime.singleHead(ctx, root.CredentialID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(successor.Parents, []string{old.RevisionID}) ||
+				!slices.Equal(successor.RecipientActors, compactSorted([]string{self.identity.ActorID, remaining.identity.ActorID})) {
+				t.Fatalf("rekeyed head has parents %v and recipients %v", successor.Parents, successor.RecipientActors)
+			}
+			if _, _, _, err := runtime.recipientSets(actors, false); err == nil {
+				t.Fatal("retired actor accepted as a new recipient")
+			}
+			if err := runtime.status(ctx); err != nil {
+				t.Fatal(err)
+			}
+			status := runtime.config.Stdout.(*strings.Builder).String()
+			if !strings.Contains(status, "peers=1") || !strings.Contains(status, "peer remaining") || strings.Contains(status, "peer removed") {
+				t.Fatalf("status includes the wrong peers: %s", status)
+			}
+			if signers := string(mustRead(t, runtime.allowedSigners)); strings.Contains(signers, removed.identity.ActorID+" ") {
+				t.Fatal("retired actor kept live signing trust")
+			}
+		})
+	}
+}
+
 func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	ctx := context.Background()
 	runtime, self := pqLedgerFixture(t)

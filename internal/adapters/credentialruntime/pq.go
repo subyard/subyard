@@ -65,6 +65,39 @@ type pqBundle struct {
 
 type pqImportSummary struct{ Imported, Unchanged, Skipped, Unknown, Conflicts int }
 
+// preserveRetiredActor snapshots the peer's public keys and existing signed
+// record bodies before its live trust is removed.
+func (runtime *Runtime) preserveRetiredActor(ctx context.Context, peer domain.CredentialPeer) error {
+	revisions, err := runtime.records(ctx, sharedLedger)
+	if err != nil {
+		return err
+	}
+	retired := retiredActor{SchemaVersion: 1, ActorID: peer.ActorID,
+		AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic, Revisions: make(map[string]string)}
+	for _, revision := range revisions {
+		if revision.ActorID != peer.ActorID {
+			continue
+		}
+		digest, err := recordDigest(runtime.recordPath(sharedLedger, revision.CredentialID, revision.RevisionID))
+		if err != nil {
+			return err
+		}
+		retired.Revisions[revision.RevisionID] = digest
+	}
+	payload, err := json.Marshal(retired)
+	if err != nil {
+		return err
+	}
+	if len(payload) > retiredFileLimit {
+		return fmt.Errorf("retired actor %q history exceeds %d bytes", peer.ActorID, retiredFileLimit)
+	}
+	return atomicWrite(runtime.retiredPath(peer.ActorID), payload, 0o600)
+}
+
+func (runtime *Runtime) retiredPath(actor string) string {
+	return filepath.Join(runtime.config.Root, "retired", actor+".json")
+}
+
 // resolveActor looks an actor up as this host, then enrolled peers, then
 // retired actors when history is set.
 func (runtime *Runtime) resolveActor(actor string, history bool) (actorKeys, bool, error) {
@@ -88,7 +121,7 @@ func (runtime *Runtime) resolveActor(actor string, history bool) (actorKeys, boo
 // retiredKeys reads retired/<actor>.json once per file version: a history
 // verification pass resolves it for every record the actor signed.
 func (runtime *Runtime) retiredKeys(actor string) (actorKeys, bool, error) {
-	path := filepath.Join(runtime.config.Root, "retired", actor+".json")
+	path := runtime.retiredPath(actor)
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return actorKeys{}, false, nil

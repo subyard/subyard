@@ -1281,6 +1281,9 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 			if err := runtime.rekeyShared(ctx, peer.ActorID, false); err != nil {
 				return err
 			}
+			if err := runtime.preserveRetiredActor(ctx, peer); err != nil {
+				return err
+			}
 			identity, err := runtime.Identity()
 			if err != nil {
 				return err
@@ -1288,13 +1291,7 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 			if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "untrust-import", identity.ActorID}, nil); err != nil {
 				fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q was unreachable; reciprocal trust remains\n", name)
 			}
-			path, _ := runtime.peerPath(name)
-			state, _ := runtime.statePath(name)
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			_ = os.Remove(state)
-			if err := runtime.rebuildAllowedSigners(); err != nil {
+			if err := runtime.removePeer(peer.Name); err != nil {
 				return err
 			}
 			fmt.Fprintf(runtime.config.Stderr, "  [ ok ] removed credential peer %q\n", name)
@@ -1664,11 +1661,10 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				if err := runtime.rekeyShared(ctx, actor, false); err != nil {
 					return err
 				}
-				path, _ := runtime.peerPath(peer.Name)
-				state, _ := runtime.statePath(peer.Name)
-				_ = os.Remove(path)
-				_ = os.Remove(state)
-				return runtime.rebuildAllowedSigners()
+				if err := runtime.preserveRetiredActor(ctx, peer); err != nil {
+					return err
+				}
+				return runtime.removePeer(peer.Name)
 			})
 		}), nil
 	case "stop-consumer":

@@ -400,12 +400,17 @@ func retiredHistory(signer actorKeys, metadata domain.CredentialMetadata, path s
 	if !listed {
 		return false
 	}
-	payload, err := os.ReadFile(path)
+	digest, err := recordDigest(path)
+	return err == nil && digest == expected
+}
+
+func recordDigest(path string) (string, error) {
+	payload, err := safefs.ReadRegular(path, safefs.ReadOptions{MaxBytes: maximumOutput})
 	if err != nil {
-		return false
+		return "", err
 	}
 	digest := sha256.Sum256(payload)
-	return hex.EncodeToString(digest[:]) == expected
+	return hex.EncodeToString(digest[:]), nil
 }
 
 // successorRecipients keeps the record class: the post-quantum set only when
