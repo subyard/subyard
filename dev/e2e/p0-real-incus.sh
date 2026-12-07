@@ -248,6 +248,26 @@ prepare_acl_contract() {
   real_incus profile device add default eth0 nic network=incusbr0 name=eth0 --project "$ACL_PROJECT" >/dev/null
   real_incus_quiet launch "$CONTAINER_IMAGE" p0-acl --project "$ACL_PROJECT" -c user.subyard.p0="$MARKER"
 }
+
+wait_acl_boot() {
+  local deadline=$((SECONDS + 60)) state
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    state="$(real_incus_observe exec p0-acl --project "$ACL_PROJECT" -- \
+      timeout 5 systemctl is-system-running --wait)" || :
+    case "$state" in running|degraded) return 0 ;; esac
+    sleep 1
+  done
+  printf 'p0-real-incus: p0-acl did not finish booting (last systemd state: %s)\n' \
+    "${state:-unknown}" >&2
+  return 1
+}
+
+acl_contract_diagnostics() {
+  real_incus_observe info p0-acl --project "$ACL_PROJECT" --show-log >&2 || true
+  real_incus_observe exec p0-acl --project "$ACL_PROJECT" -- \
+    journalctl -b --no-pager -n 100 >&2 || true
+}
+
 [ -n "${SUBYARD_E2E_VM:-}" ] || die 'run through dev/agent-e2e.sh'
 for command in incus jq sudo; do command -v "$command" >/dev/null || die "$command is required"; done
 sudo -n true || die 'passwordless sudo is required in a disposable test VM'
@@ -546,12 +566,20 @@ sudo -n env \
   SUBYARD_REAL_INCUS_TEST_BINARY="$TMP/incusclient-real.test" \
   bash "$ROOT/tests/real-host/incus-contract.sh"
 run_with_progress 'preparing the network ACL contract yard' prepare_acl_contract
+run_with_progress 'waiting for p0-acl to finish booting' wait_acl_boot || {
+  acl_contract_diagnostics
+  exit 1
+}
 sudo -n env \
   SUBYARD_REAL_INCUS_SOCKET=/var/lib/incus/unix.socket \
   SUBYARD_REAL_INCUS_ACL_PROJECT="$ACL_PROJECT" \
   SUBYARD_REAL_INCUS_ACL_INSTANCE=p0-acl \
   SUBYARD_REAL_INCUS_ACL_MARKER="$MARKER" \
-  "$TMP/incusclient-real.test" -test.run '^TestRealIncusNetworkACLContract$' -test.count=1 -test.v
+  "$TMP/incusclient-real.test" -test.run '^TestRealIncusNetworkACLContract$' -test.count=1 -test.v || {
+  status=$?
+  acl_contract_diagnostics
+  exit "$status"
+}
 cleanup_acl_contract
 cleanup
 trap - EXIT

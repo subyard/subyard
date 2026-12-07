@@ -7,10 +7,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
@@ -81,6 +83,7 @@ func TestRealIncusNetworkACLContract(t *testing.T) {
 		t.Error("Incus updated an ACL a stopped yard's NIC references")
 	}
 	power("start")
+	waitForACLGuestBoot(t, ctx, client, project, instance)
 	if err := relabel("running-referenced"); err == nil {
 		t.Error("Incus updated an ACL a running yard's NIC references")
 	}
@@ -97,5 +100,28 @@ func TestRealIncusNetworkACLContract(t *testing.T) {
 	}
 	if err := client.DeleteNetworkACL(ctx, observe().ACL); err != nil {
 		t.Errorf("delete ACL: %v", err)
+	}
+}
+
+func waitForACLGuestBoot(t *testing.T, ctx context.Context, client *Client, project, instance string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		result, err := client.Exec(ctx, project, instance, ports.InstanceExecRequest{
+			Command: []string{"timeout", "5", "systemctl", "is-system-running", "--wait"},
+		})
+		state := strings.TrimSpace(string(result.Stdout))
+		if (state == "running" && err == nil) || (state == "degraded" && result.ExitCode == 1) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("wait for %s to finish booting: %v (last systemd state: %q, exec error: %v)",
+				instance, ctx.Err(), state, err)
+		case <-ticker.C:
+		}
 	}
 }
