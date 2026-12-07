@@ -221,6 +221,30 @@ func TestNetworkPolicyStageMapsDriftAndUsesResolvedYard(t *testing.T) {
 	}
 }
 
+type pairedNetworkPolicyFixture struct {
+	networkPolicyFixture
+	added []yardnetwork.Pair
+}
+
+func (fixture *pairedNetworkPolicyFixture) PairChanges(context.Context, yardnetwork.Yard) ([]yardnetwork.Pair, []yardnetwork.Pair, error) {
+	return fixture.added, nil, nil
+}
+
+// Unsaved declared pairs of the yard keep the network-policy stage pending,
+// so init plans the pairs it saves.
+func TestNetworkPolicyStageIsPendingWhileDeclaredPairsAreUnsaved(t *testing.T) {
+	policy := &pairedNetworkPolicyFixture{added: []yardnetwork.Pair{{From: "demo", To: "broker", Protocol: "tcp", Port: 22, Profile: "client"}}}
+	runtime := Runtime{Yard: domain.Context{YardName: "demo", IncusProject: "subyard-demo", YardInstanceName: "yard-demo", IncusBridge: "incusbr0"},
+		NetworkPolicy: policy, Incus: &testkit.Incus{}}
+	if converged, err := runtime.CheckStage(context.Background(), ports.ReconcileStageNetworkPolicy); err != nil || converged {
+		t.Fatalf("unsaved pair: converged %v, err %v", converged, err)
+	}
+	policy.added = nil
+	if converged, err := runtime.CheckStage(context.Background(), ports.ReconcileStageNetworkPolicy); err != nil || !converged {
+		t.Fatalf("saved pairs: converged %v, err %v", converged, err)
+	}
+}
+
 func TestNetworkPolicyApplyWaitsForRunningTargetVMOnly(t *testing.T) {
 	ensureErr := errors.New("network policy apply failed")
 	for _, scenario := range []struct {

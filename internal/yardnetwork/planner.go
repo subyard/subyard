@@ -100,12 +100,25 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	if err == nil && change.Pair != nil {
 		err = p.AddPair(*change.Pair)
 	}
+	manualUnpair := false
 	if err == nil && change.Unpair != nil {
+		manualUnpair = slices.Contains(p.Pairs, Pair{From: change.Unpair.From, To: change.Unpair.To, Protocol: change.Unpair.Protocol, Port: change.Unpair.Port})
 		err = p.RemovePair(*change.Unpair)
 	}
 	for _, name := range slices.Sorted(maps.Keys(snapshot.DeclaredPairs)) {
-		if err == nil {
-			err = p.DeclarePairs(name, snapshot.DeclaredPairs[name])
+		// A service may be registered for a yard this host no longer has.
+		declared := slices.DeleteFunc(slices.Clone(snapshot.DeclaredPairs[name]), func(pair Pair) bool { return !known[pair.To] })
+		if err == nil && known[name] {
+			err = p.DeclarePairs(name, declared)
+		}
+	}
+	if err == nil && change.Unpair != nil && !manualUnpair {
+		unpair := *change.Unpair
+		for _, pair := range p.Pairs {
+			if unpair.Profile = pair.Profile; pair.Profile != "" && pair == unpair {
+				err = fmt.Errorf("network pair %s is declared by profile %s; deselect the profile in yard %s", pair, pair.Profile, pair.From)
+				break
+			}
 		}
 	}
 	if err != nil {

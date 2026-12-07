@@ -26,7 +26,8 @@ type Service struct {
 	// PairSource resolves the pairs a yard's selected profiles declare; the
 	// yard is their source. Network commands set it, and only Prepare
 	// consults it: a start or removal enforces the saved pairs.
-	PairSource func(Yard) ([]Pair, error)
+	// A yard it does not find keeps its saved profile pairs.
+	PairSource func(Yard) (pairs []Pair, found bool, err error)
 	// UseApprovedIngress verifies the exact previously applied ingress projection
 	// without reading yard settings. Boot restore and post-activation recovery use it.
 	UseApprovedIngress bool
@@ -81,11 +82,13 @@ func (s Service) Prepare(ctx context.Context, yards []Yard, change Change) (Plan
 	if s.PairSource != nil {
 		snapshot.DeclaredPairs = map[string][]Pair{}
 		for _, observed := range snapshot.Yards {
-			pairs, resolveErr := s.PairSource(observed.Yard)
+			pairs, found, resolveErr := s.PairSource(observed.Yard)
 			if resolveErr != nil {
 				return Plan{}, fmt.Errorf("resolve network pairs for yard %s: %w", observed.Name, resolveErr)
 			}
-			snapshot.DeclaredPairs[observed.Name] = pairs
+			if found {
+				snapshot.DeclaredPairs[observed.Name] = pairs
+			}
 		}
 	}
 	if s.UseApprovedIngress {
@@ -438,6 +441,35 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 	}
 	// A lone ErrNotConverged keeps its identity for the ACL restore in WithStart.
 	return domain.CollectRefusals(refusals...)
+}
+
+// PairChanges reports, under isolation, the pairs from yard y that its
+// profiles declare and the saved policy lacks, and the saved profile pairs
+// from y that they no longer declare. Ensure saves both; saving one changes
+// and restarts its target.
+func (s *Service) PairChanges(ctx context.Context, y Yard) (added, removed []Pair, err error) {
+	if s == nil || s.PairSource == nil {
+		return nil, nil, nil
+	}
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil || !stored.Policy.Isolation {
+		return nil, nil, err
+	}
+	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, pair := range plan.Policy.Pairs {
+		if pair.From == y.Name && !slices.Contains(plan.Before.Policy.Pairs, pair) {
+			added = append(added, pair)
+		}
+	}
+	for _, pair := range plan.Before.Policy.Pairs {
+		if pair.From == y.Name && pair.Profile != "" && !slices.Contains(plan.Policy.Pairs, pair) {
+			removed = append(removed, pair)
+		}
+	}
+	return added, removed, nil
 }
 
 func (s Service) Ensure(ctx context.Context, y Yard) error {

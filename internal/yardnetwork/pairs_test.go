@@ -130,14 +130,16 @@ func TestDeclaredPairsReplaceOnlyTheirSourceYardsProfilePairs(t *testing.T) {
 	h.Stored.Policy.Pairs = []Pair{manual, stale, other}
 	declared := Pair{From: "a", To: "b", Protocol: "tcp", Port: 22, Profile: "client"}
 	s := memoryService(h)
-	s.PairSource = func(y Yard) ([]Pair, error) {
-		if y.Name == "a" {
-			return []Pair{declared, declared}, nil
+	gone := Pair{From: "a", To: "gone", Protocol: "tcp", Port: 22, Profile: "client"}
+	s.PairSource = func(y Yard) ([]Pair, bool, error) {
+		switch y.Name {
+		case "a":
+			return []Pair{declared, declared, gone}, true, nil
+		case "c":
+			// A yard the loader cannot find keeps its saved profile pairs.
+			return nil, false, nil
 		}
-		if y.Name == "c" {
-			return []Pair{other}, nil
-		}
-		return nil, nil
+		return nil, true, nil
 	}
 	status, err := s.Status(context.Background(), fixtureYards(h))
 	if err != nil {
@@ -154,7 +156,7 @@ func TestDeclaredPairsReplaceOnlyTheirSourceYardsProfilePairs(t *testing.T) {
 	if !slices.Equal(plan.Policy.Pairs, want) {
 		t.Fatalf("pairs=%+v, want %+v", plan.Policy.Pairs, want)
 	}
-	s.PairSource = func(Yard) ([]Pair, error) { return nil, errors.New("registry unreadable") }
+	s.PairSource = func(Yard) ([]Pair, bool, error) { return nil, false, errors.New("registry unreadable") }
 	if _, err = s.Prepare(context.Background(), fixtureYards(h), Change{}); err == nil || !strings.Contains(err.Error(), "registry unreadable") {
 		t.Fatalf("pair source failure did not stop planning: %v", err)
 	}
@@ -171,11 +173,11 @@ func TestStartEnforcesSavedPairsWithoutSavingDeclaredOnes(t *testing.T) {
 	if err = s.Apply(context.Background(), plan); err != nil {
 		t.Fatal(err)
 	}
-	s.PairSource = func(y Yard) ([]Pair, error) {
+	s.PairSource = func(y Yard) ([]Pair, bool, error) {
 		if y.Name == "c" {
-			return []Pair{{From: "c", To: "b", Protocol: "tcp", Port: 22, Profile: "client"}}, nil
+			return []Pair{{From: "c", To: "b", Protocol: "tcp", Port: 22, Profile: "client"}}, true, nil
 		}
-		return nil, nil
+		return nil, true, nil
 	}
 	h.Events = nil
 	if err = s.WithStart(context.Background(), h.Snapshot.Yards[2].Yard, func() error { return nil }); err != nil {
@@ -244,5 +246,52 @@ func TestPairsAreKeyedByStableYardID(t *testing.T) {
 	again, err := service.Prepare(ctx, fixtureYards(host), Change{})
 	if err != nil || again.Changed {
 		t.Fatalf("ID-keyed pairs are not converged: %+v, %v", again.Updates, err)
+	}
+}
+
+func TestUnlinkPortRefusesAProfilePair(t *testing.T) {
+	h := newMemoryHost()
+	declared := Pair{From: "a", To: "b", Protocol: "tcp", Port: 22, Profile: "client"}
+	h.Stored.Policy.Pairs = []Pair{declared}
+	s := memoryService(h)
+	unpair := &Pair{From: "a", To: "b", Protocol: "tcp", Port: 22}
+	_, err := s.Prepare(context.Background(), fixtureYards(h), Change{Unpair: unpair})
+	if err == nil || !strings.Contains(err.Error(), "declared by profile client; deselect the profile in yard a") {
+		t.Fatalf("unlink --port of a profile pair: %v", err)
+	}
+	// An operator pair with the same port is removed; the profile pair stays.
+	h.Stored.Policy.Pairs = []Pair{*unpair, declared}
+	plan, err := s.Prepare(context.Background(), fixtureYards(h), Change{Unpair: unpair})
+	if err != nil || !slices.Equal(plan.Policy.Pairs, []Pair{declared}) {
+		t.Fatalf("operator pair beside a profile pair: %+v %v", plan.Policy.Pairs, err)
+	}
+}
+
+func TestPairChangesReportOnlyTheYardsUnsavedPairsUnderIsolation(t *testing.T) {
+	h := newMemoryHost()
+	stale := Pair{From: "a", To: "c", Protocol: "tcp", Port: 23, Profile: "client"}
+	kept := Pair{From: "b", To: "c", Protocol: "tcp", Port: 23, Profile: "client"}
+	h.Stored.Policy.Pairs = []Pair{stale, kept}
+	declared := Pair{From: "a", To: "b", Protocol: "tcp", Port: 22, Profile: "client"}
+	s := memoryService(h)
+	s.PairSource = func(y Yard) ([]Pair, bool, error) {
+		if y.Name != "a" {
+			return nil, false, nil
+		}
+		return []Pair{declared}, true, nil
+	}
+	if added, removed, err := s.PairChanges(context.Background(), h.Snapshot.Yards[0].Yard); err != nil || added != nil || removed != nil {
+		t.Fatalf("pairs reported without isolation: %+v %+v %v", added, removed, err)
+	}
+	h.Stored.Policy.Isolation = true
+	added, removed, err := s.PairChanges(context.Background(), h.Snapshot.Yards[0].Yard)
+	if err != nil || !slices.Equal(added, []Pair{declared}) || !slices.Equal(removed, []Pair{stale}) {
+		t.Fatalf("added=%+v removed=%+v err=%v", added, removed, err)
+	}
+	if err := s.Ensure(context.Background(), h.Snapshot.Yards[0].Yard); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(h.Stored.Policy.Pairs, []Pair{declared, kept}) {
+		t.Fatalf("ensure saved %+v", h.Stored.Policy.Pairs)
 	}
 }

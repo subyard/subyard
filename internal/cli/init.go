@@ -20,6 +20,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/releasetransition"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 type initMode uint8
@@ -97,6 +98,9 @@ type initExecution struct {
 	hookProjects          []domain.ProjectRecord
 	// extrasDetach names the owned extras devices the extras stage detaches.
 	extrasDetach reconcileruntime.ExtrasDetach
+	// networkPairs are the declared pairs the network-policy stage saves
+	// and removes under isolation.
+	networkPairs [2][]yardnetwork.Pair
 }
 
 type initExecutionLockKey struct{}
@@ -430,6 +434,19 @@ func (cli *CLI) initPlatformWithDispatcher(
 	}
 	incusPort, executor := cli.statusPorts()
 	configWriter, _ := incusPort.(ports.InstanceConfigWriter)
+	networkPolicy := cli.networkService(networkYards)
+	if networkPolicy != nil && networkPolicy.PairSource == nil {
+		// Under isolation, the network-policy stage saves the pairs that this
+		// yard's profiles declare; other yards keep their saved pairs.
+		self := networkYard(loaded.Context)
+		networkPolicy.PairSource = func(yard yardnetwork.Yard) ([]yardnetwork.Pair, bool, error) {
+			if yard != self {
+				return nil, false, nil
+			}
+			pairs, err := cli.declaredPairs(yard.Name, loaded)
+			return pairs, err == nil, err
+		}
+	}
 	return cli.activation.runtime(reconcileruntime.Runtime{
 		Profiles:          loaded.Catalog.Profiles(),
 		Integrations:      loaded.Catalog.Integrations(),
@@ -440,7 +457,7 @@ func (cli *CLI) initPlatformWithDispatcher(
 		Stdout:            cli.options.Stderr,
 		Stderr:            cli.options.Stderr,
 		Incus:             incusPort,
-		NetworkPolicy:     cli.networkService(networkYards),
+		NetworkPolicy:     networkPolicy,
 		ConfigWriter:      configWriter,
 		Executor:          executor,
 		Yard:              loaded.Context,
@@ -541,6 +558,9 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 			execution.plan.Steps = append(execution.plan.Steps, step)
 		}
 		if err := execution.assessExtrasDetach(ctx, runtime); err != nil {
+			return err
+		}
+		if err := execution.assessNetworkPairs(ctx, runtime); err != nil {
 			return err
 		}
 		runtime.RuntimePlan = execution.runtimePlan

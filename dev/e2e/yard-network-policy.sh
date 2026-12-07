@@ -1172,6 +1172,66 @@ for name in "${YARDS[@]}"; do wait_guest "$name"; start_tcp_server "$name"; done
 assert_blocked "${YARDS[0]}" "$c_ip"
 ok 'a pair admits only its source, direction and port, and unlink --port removes it'
 
+# The shipped test-vms-client profile declares tcp/22 to the yard registered for
+# the test-vms service. A synthetic registration names C as that yard; A selects
+# the profile in its settings only, so no client is provisioned.
+info 'saving the pair that a profile of A declares to the service yard C'
+services="$SUBYARD_HOME/services"
+services_created=0
+[ -e "$services" ] || { install -d -m 0700 "$services"; services_created=1; }
+[ ! -e "$services/test-vms" ] || die 'a test-vms service registration already exists'
+install -d -m 0700 "$services/test-vms"
+python3 - "$services/test-vms/main.json" "$(cat "$SUBYARD_CONFIG_HOME/host-id")" \
+  "${YARDS[2]}" "$(project "${YARDS[2]}")" "$(instance "${YARDS[2]}")" <<'PY'
+import json, os, secrets, sys
+path, owner, yard, project, instance = sys.argv[1:]
+record = {"schema_version": 1, "owner": owner, "service": "test-vms", "pool": "main",
+          "yard": yard, "project": project, "instance": instance,
+          "runtime_uuid": "synthetic-" + secrets.token_hex(8),
+          "registration_generation": secrets.token_hex(32), "ownership": secrets.token_hex(32)}
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w") as handle:
+    json.dump(record, handle)
+PY
+a_settings="$SUBYARD_CONFIG_HOME/yards/${YARDS[0]}/config.env"
+sed -i 's/^ENVIRONMENT_PROFILES=$/ENVIRONMENT_PROFILES=test-vms-client/' "$a_settings"
+grep -Fx 'ENVIRONMENT_PROFILES=test-vms-client' "$a_settings" >/dev/null \
+  || die 'A did not select the test-vms-client profile'
+network status | grep -F 'network pairs declared by profiles are not saved' >/dev/null \
+  || die 'network status did not report the unsaved profile pair'
+can_ssh_port() {
+  guest "$1" timeout 4 bash -c "exec 3<>/dev/tcp/$2/22" >/dev/null 2>&1
+}
+can_ssh_port "${YARDS[1]}" "$c_ip" || die 'positive control: linked B could not reach SSH of C'
+can_ssh_port "${YARDS[1]}" "$a_ip" || die 'positive control: linked B could not reach SSH of A'
+! can_ssh_port "${YARDS[0]}" "$c_ip" || die 'A reached SSH of C before the profile pair was saved'
+b_epoch="$(guest "${YARDS[1]}" awk '{print $22}' /proc/1/stat)"
+network reconcile --yes
+for name in "${YARDS[@]}"; do wait_guest "$name"; start_tcp_server "$name"; done
+[ "$(guest "${YARDS[1]}" awk '{print $22}' /proc/1/stat)" = "$b_epoch" ] \
+  || die 'saving the profile pair restarted unaffected B'
+network status | grep -F "${YARDS[0]} -> ${YARDS[2]} tcp/22 (profile test-vms-client)" >/dev/null \
+  || die 'network status omitted the saved profile pair'
+can_ssh_port "${YARDS[0]}" "$c_ip" || die 'A could not reach SSH of its service yard C'
+! can_ssh_port "${YARDS[2]}" "$a_ip" || die 'the profile pair admitted the reverse direction'
+assert_blocked "${YARDS[0]}" "$c_ip"
+can_connect "${YARDS[1]}" "$c_ip" || die 'positive control: linked B could not reach C on 18080'
+if network unlink "${YARDS[0]}" "${YARDS[2]}" --port tcp/22 --yes >"$STATE/unpair.log" 2>&1; then
+  die 'unlink --port removed a profile pair'
+fi
+grep -F 'declared by profile test-vms-client' "$STATE/unpair.log" >/dev/null \
+  || die 'unlink --port of a profile pair did not name the profile'
+sed -i 's/^ENVIRONMENT_PROFILES=test-vms-client$/ENVIRONMENT_PROFILES=/' "$a_settings"
+network reconcile --yes
+for name in "${YARDS[@]}"; do wait_guest "$name"; start_tcp_server "$name"; done
+! can_ssh_port "${YARDS[0]}" "$c_ip" || die 'deselecting the profile kept the pair'
+status_json | jq -e '(.pairs // []) | length == 0' >/dev/null \
+  || die 'deselecting the profile left a saved pair'
+rm -f -- "$services/test-vms/main.json"
+rmdir -- "$services/test-vms"
+[ "$services_created" = 0 ] || rmdir -- "$services"
+ok 'a profile pair to its service yard admits only SSH from the selecting yard and follows the profile'
+
 info 'checking IPv4, MAC, and link-local IPv6 bypass resistance'
 guest "${YARDS[2]}" ip address add "$b_ip/32" dev eth0
 if guest "${YARDS[2]}" timeout 4 python3 -c \

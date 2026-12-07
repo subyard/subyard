@@ -2268,8 +2268,13 @@ removes it. An environment profile declares pairs from every yard that selects i
 `profile.conf`, for example `YARD_PEERS="tcp/22@service:test-vms"`: the yards that this
 owner registered for that infrastructure service are the targets. `test-vms-client` declares
 SSH to the test-VM broker this way. `yard network status` reports declared pairs that are
-not saved yet; `yard network reconcile` or another network command saves them. A yard start enforces only the saved pairs. Saving a pair changes the
-target's ACL, so the apply restarts the target, which may be the broker and its leases.
+not saved yet; `yard network reconcile` or another network command saves them. Under isolation,
+`yard init` of a yard, including its creation, saves the pairs that yard's profiles declare, and
+its confirmed plan names each pair and the target it restarts. A yard start enforces only the
+saved pairs. Saving a pair changes the target's ACL, so the apply restarts the target, which
+may be the broker: other yards' sessions through it, such as test-VM leases, end. `unlink
+--port` refuses a pair a profile declares; deselect the profile instead. Pairs are IPv4 only:
+yards under isolation have no IPv6 path to each other, so an IPv6 connection fails closed.
 
 ```sh
 yard network link alpha beta

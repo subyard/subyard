@@ -298,12 +298,13 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	// names the targets whose ACL changes and restarts.
 	if service.PairSource == nil {
 		loadYard := prepared.CLI.networkYardLoader(contexts)
-		service.PairSource = func(yard yardnetwork.Yard) ([]yardnetwork.Pair, error) {
+		service.PairSource = func(yard yardnetwork.Yard) ([]yardnetwork.Pair, bool, error) {
 			loaded, found, err := loadYard(yard)
 			if err != nil || !found {
-				return nil, err
+				return nil, false, err
 			}
-			return prepared.CLI.declaredPairs(yard.Name, loaded)
+			pairs, err := prepared.CLI.declaredPairs(yard.Name, loaded)
+			return pairs, err == nil, err
 		}
 	}
 	yards := []yardnetwork.Yard{}
