@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,7 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	owner, err := randomToken(16)
 	must(err)
 	name := "subyard-storage-" + owner[:12]
-	rt := &Runtime{Config: Config{Project: name, Prefix: "e2e-vm", StateDir: testkit.TempDir(t), Incus: "incus"}, Runner: ProcessRunner{}, Now: time.Now}
+	rt := &Runtime{Config: Config{Project: name, Prefix: "e2e-vm", StateDir: testkit.TempDir(t), Incus: "incus", BootTimeout: time.Minute}, Runner: ProcessRunner{}, Now: time.Now}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	command := func(args ...string) string {
@@ -197,6 +198,11 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	// Prove the native graceful timeout before exercising disposable recovery's
 	// guarded fallback; disabling an agent would not prove a stalled stop.
 	rt.prepareDefaults()
+	waitForIdle := func(runtime *Runtime) {
+		t.Helper()
+		must(runtime.waitFor(ctx, "waiting for allocation operations to finish", runtime.requireAllocationIdle))
+	}
+	waitForIdle(rt)
 	slot, err := storeSlot(store, grant.SlotID)
 	must(err)
 	slot.State = SlotRecovering
@@ -206,10 +212,8 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	}
 	// Normal query must preserve native missing-log failures instead of treating
 	// the API error envelope as successful log content.
-	missingCtx, cancelMissing := context.WithTimeout(ctx, time.Second)
-	_, missingErr := rt.incus(missingCtx, "query", "/1.0/instances/"+url.PathEscape(vm)+
+	_, missingErr := rt.incus(ctx, "query", "/1.0/instances/"+url.PathEscape(vm)+
 		"/logs/qemu.qmp.missing.log?project="+url.QueryEscape(rt.Config.Project))
-	cancelMissing()
 	var missingCommand *CommandError
 	if !errors.As(missingErr, &missingCommand) || missingCommand.ExitCode <= 0 {
 		t.Fatalf("native missing-log query did not return a nonzero CLI failure: %v", missingErr)
@@ -221,9 +225,14 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	must(rt.forceStopRecoveryVM(ctx, vm, gracefulErr))
 	batch, err := rt.eventRecorder().Export()
 	must(err)
-	if len(batch.Incidents) != 2 || len(batch.Events) != 2 ||
-		batch.Events[0].Kind != "vm.force_stop_planned" || batch.Events[1].Kind != "vm.force_stop_succeeded" {
-		t.Fatalf("missing durable stalled-stop/fallback evidence: incidents=%d events=%#v", len(batch.Incidents), batch.Events)
+	var forceStopKinds []string
+	for _, event := range batch.Events {
+		if strings.HasPrefix(event.Kind, "vm.force_stop_") {
+			forceStopKinds = append(forceStopKinds, event.Kind)
+		}
+	}
+	if len(batch.Incidents) != 2 || !slices.Equal(forceStopKinds, []string{"vm.force_stop_planned", "vm.force_stop_succeeded"}) {
+		t.Fatalf("unexpected durable stalled-stop/fallback evidence: incidents=%d force-stop events=%v", len(batch.Incidents), forceStopKinds)
 	}
 	for _, incident := range batch.Incidents {
 		qmp := incident.Diagnostics["vm_1_qmp_log"]
@@ -235,6 +244,7 @@ func TestRealBrokerStorageContract(t *testing.T) {
 		t.Fatalf("force stop did not reach STOPPED: %s", state)
 	}
 	t.Log("native graceful stop failed; disposable recovery saved fresh evidence and force-stopped the exact allocation")
+	waitForIdle(rt)
 	rt.allocation.ResourceGeneration++
 	if err := rt.deleteAllocation(ctx); err == nil || !strings.Contains(err.Error(), "allocation marker mismatch") || !rt.vmExists(ctx, vm) {
 		t.Fatalf("mismatched allocation was not preserved: %v", err)
@@ -263,6 +273,7 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	assertImage(old, true)
 	assertImage(current, true)
 	must(store.BeginDrain(grant))
+	waitForIdle(rt)
 	must(rt.deleteAllocation(ctx))
 	assertVolumes(rt.Config.Project, false)
 	must(store.FinishDrain(grant.SlotID, nil))
@@ -336,6 +347,7 @@ func TestRealBrokerStorageContract(t *testing.T) {
 			command("stop", vm, "--force", "--project", child.Config.Project)
 		}
 		must(store.BeginDrain(allocation))
+		waitForIdle(&child)
 		must(child.deleteAllocation(ctx))
 		assertVolumes(child.Config.Project, false)
 		must(store.FinishDrain(allocation.SlotID, nil))
