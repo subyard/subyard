@@ -33,9 +33,10 @@ workflow linting requires ShellCheck on PATH.
 
 Core CI runs `verify`, `compatibility` and `native-engine-arm64` on pull request opens, reopens
 and head updates. GitHub evaluates the checks for the current PR revision, using the test merge
-commit when available. Each new PR run cancels older CI for that PR. Core CI also
-runs for merge groups, on pushes to `master` and `release/**`, and on `master` at 02:13 and
-10:13 UTC daily. Merge group, push and scheduled runs each use a unique concurrency group.
+commit when available. Each new PR run cancels older CI for that PR. The merge queue reruns
+the checks on the exact commit that lands on `master`. Core CI also runs on pushes to
+`release/**` for standalone release validation and on `master` daily at 02:13 and 10:13 UTC.
+Merge group, push and scheduled runs each use a unique concurrency group.
 A PR sourced from a release branch can receive both a push and a pull request run.
 Periodic E2E probes on `ci-probe/**` use their own push trigger.
 

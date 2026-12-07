@@ -1,9 +1,9 @@
 name: CI
 
 on:
+  # The merge queue already ran these checks on the exact commit that lands on master.
   push:
     branches:
-      - master
       - 'release/**'
   pull_request:
   merge_group:
