@@ -25,7 +25,15 @@ const v2RollbackBlockedActionID domain.ActionID = "release.transition.v2.rollbac
 
 const v2ChangedConsequence = "apply the exact typed migration and release activation plan"
 const v2RollbackNoOpConsequence = "preserve applied migrations as backward-compatible no-ops"
-const newerReleaseConsequence = "replace the unfinished release transition with this release's plan, keeping its journal as evidence; completed effects stay in place"
+
+// Candidate consequence wording shared with update confirmation rendering.
+const (
+	NewerReleaseConsequencePrefix         = "replace the unfinished release transition "
+	NetworkManagerGuardConsequencePrefix  = "accept only the [device-subyard] NetworkManager guard;"
+	MigrationHistoryCompactionConsequence = "compact completed migration history checkpoint"
+)
+
+const newerReleaseConsequence = NewerReleaseConsequencePrefix + "with this release's plan, keeping its journal as evidence; completed effects stay in place"
 
 func newV2ActionPolicy() (*domain.ActionRegistry, error) {
 	return domain.NewActionRegistry([]domain.ActionDefinition{
@@ -1692,9 +1700,7 @@ func (transition *V2Transition) observe(ctx context.Context, goal Goal) (v2Obser
 			Resource: "migration-history.checkpoint", Scope: "migration-history",
 			Decision: DecisionTransform, Result: "compact-migration-history",
 		})
-		observation.activationConsequences = append(
-			observation.activationConsequences, "compact completed migration history checkpoint",
-		)
+		observation.activationConsequences = append(observation.activationConsequences, MigrationHistoryCompactionConsequence)
 	}
 	checkpointWork := checkpointConversion || checkpointCompaction
 	changed := len(observation.intents) != 0 || links.Active != goal.Target ||
@@ -2009,7 +2015,7 @@ func (transition *V2Transition) observeFresh(
 				Result: "nm-device-guard-reader-v1",
 			})
 			observation.activationConsequences = append(observation.activationConsequences,
-				"accept only the [device-subyard] NetworkManager guard; rollback to a release that requires the released guard becomes unavailable")
+				NetworkManagerGuardConsequencePrefix+" rollback to a release that requires the released guard becomes unavailable")
 		default:
 			observation.blockers = append(observation.blockers, Blocker{
 				Code: CodeUnsupportedKind, Resource: "migration." + migration.ID,

@@ -351,11 +351,15 @@ func (recreation *serviceRecreation) assess(ctx context.Context, yard string) (s
 	return serviceRecreationPlan{selection: selection, loaded: loaded, refusal: domain.CollectRefusals(findings...)}, nil
 }
 
+func serviceRecreationConsequencePrefix(service string) string {
+	return "recreate service " + service + " in yard "
+}
+
 func (recreation *serviceRecreation) consequence(plan serviceRecreationPlan) string {
 	record := plan.selection.record
-	return fmt.Sprintf("recreate service %s in yard %s for the new release. Open SSH sessions are interrupted when it stops. "+
-		"Teardown removes its instance, Incus project, /srv volume, VMs, leases, base images, SSH config and service registration. "+
-		"The replacement gets a new UUID and reuses the shared bridge, storage pool, guard binding, power reconciler and yard settings", record.Service, record.Yard)
+	return serviceRecreationConsequencePrefix(record.Service) + record.Yard + " for the new release. Open SSH sessions are interrupted when it stops. " +
+		"Teardown removes its instance, Incus project, /srv volume, VMs, leases, base images, SSH config and service registration. " +
+		"The replacement gets a new UUID and reuses the shared bridge, storage pool, guard binding, power reconciler and yard settings"
 }
 
 // liveWorkItems reads the selected runtime's live work.
