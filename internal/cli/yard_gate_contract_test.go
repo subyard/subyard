@@ -152,7 +152,7 @@ func flags(names ...string) map[string]string {
 }
 
 var goldenCommands = map[string]goldenCommand{
-	"network":     {prepared: true, verbs: map[string]string{"status": "read", "link": "write", "unlink": "write", "isolation": "write", "reconcile": "write"}, options: flags("--json")},
+	"network":     {prepared: true, verbs: map[string]string{"status": "read", "link": "write", "unlink": "write", "isolation": "write", "reconcile": "write"}, options: flags("--json", "value:--port")},
 	"init":        {prepared: true, verbs: map[string]string{"": "init"}, options: flags("--configs", "--reset", "value:--profile", "--continue-legacy", "--adopt")},
 	"start":       {prepared: true, verbs: map[string]string{"": "start"}, options: flags()},
 	"stop":        {prepared: true, verbs: map[string]string{"": "stop"}, options: flags("--force")},

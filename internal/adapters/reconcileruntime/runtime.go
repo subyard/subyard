@@ -46,6 +46,21 @@ type YardNetworkPolicy interface {
 	WithStart(context.Context, yardnetwork.Yard, func() error) error
 }
 
+// networkPairPlanner reports the network pairs a reconcile of the yard saves.
+type networkPairPlanner interface {
+	PairChanges(context.Context, yardnetwork.Yard) (added, removed []yardnetwork.Pair, err error)
+}
+
+// NetworkPairChanges reports the pairs that the network-policy stage saves
+// for this yard under isolation, each restarting its target.
+func (runtime Runtime) NetworkPairChanges(ctx context.Context) (added, removed []yardnetwork.Pair, err error) {
+	planner, ok := runtime.NetworkPolicy.(networkPairPlanner)
+	if !ok {
+		return nil, nil, nil
+	}
+	return planner.PairChanges(ctx, runtime.networkPolicyYard())
+}
+
 type vmIPv4Pinner interface {
 	PinVMIPv4(context.Context, yardnetwork.Yard, bool) (bool, error)
 }
@@ -164,7 +179,11 @@ func (runtime Runtime) CheckStage(ctx context.Context, stage ports.ReconcileStag
 			return false, err
 		}
 		drift, routeErr := runtime.previewRouteDrift(ctx, runtime.previewHost(ctx))
-		return err == nil && !drift, routeErr
+		if err != nil || drift || routeErr != nil {
+			return false, routeErr
+		}
+		added, removed, pairErr := runtime.NetworkPairChanges(ctx)
+		return len(added)+len(removed) == 0, pairErr
 	case ports.ReconcileStagePower, ports.ReconcileStageFinalize:
 		return runtime.powerReadyForFinalize(ctx)
 	case ports.ReconcileStageNetworkGuard:

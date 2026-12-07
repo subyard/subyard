@@ -21,6 +21,9 @@ import (
 const (
 	SchemaVersion = 1
 	PolicyKey     = "user.subyard.network_policy"
+	// PairsKey holds the directed pairs beside the policy, whose strict
+	// decoding in earlier releases refuses fields it does not know.
+	PairsKey      = "user.subyard.network_pairs"
 	MaxPolicySize = 1 << 20
 )
 
@@ -29,10 +32,36 @@ type Link struct {
 	B string `json:"b"`
 }
 
+// Pair lets yard From open connections to yard To on one port while
+// isolation is enabled. Profile names the environment profile that declares
+// the pair; a pair the operator added has none.
+type Pair struct {
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Protocol string `json:"protocol"`
+	Port     int    `json:"port"`
+	Profile  string `json:"profile,omitempty"`
+}
+
+func (pair Pair) String() string {
+	return fmt.Sprintf("%s -> %s %s/%d", pair.From, pair.To, pair.Protocol, pair.Port)
+}
+
+// ParsePort reads a pair port in the form tcp/22 or udp/53.
+func ParsePort(text string) (string, int, error) {
+	protocol, number, found := strings.Cut(text, "/")
+	port, err := strconv.Atoi(number)
+	if !found || (protocol != "tcp" && protocol != "udp") || err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != number {
+		return "", 0, fmt.Errorf("invalid port %q; use tcp/PORT or udp/PORT", text)
+	}
+	return protocol, port, nil
+}
+
 type Policy struct {
 	Schema           int       `json:"schema"`
 	Isolation        bool      `json:"isolation"`
 	Links            []Link    `json:"links,omitempty"`
+	Pairs            []Pair    `json:"pairs,omitempty"`
 	Revision         uint64    `json:"revision"`
 	AppliedRevision  uint64    `json:"appliedRevision"`
 	Bindings         []Binding `json:"bindings,omitempty"`
@@ -129,6 +158,7 @@ func Decode(content []byte) (Policy, error) {
 
 func Encode(policy Policy) ([]byte, error) {
 	policy.Links = slices.Clone(policy.Links)
+	policy.Pairs = slices.Clone(policy.Pairs)
 	policy.Bindings = slices.Clone(policy.Bindings)
 	for index := range policy.Bindings {
 		policy.Bindings[index].ApprovedIngress = slices.Clone(policy.Bindings[index].ApprovedIngress)
@@ -144,6 +174,92 @@ func Encode(policy Policy) ([]byte, error) {
 		return nil, errors.New("network policy exceeds its size bound")
 	}
 	return content, nil
+}
+
+// EncodeStored splits a policy into the content of PolicyKey and of
+// PairsKey, which is empty without pairs.
+func EncodeStored(policy Policy) (content, pairs []byte, err error) {
+	if _, err = Encode(policy); err != nil {
+		return nil, nil, err
+	}
+	stored := slices.Clone(policy.Pairs)
+	sortPairs(stored)
+	policy.Pairs = nil
+	if content, err = Encode(policy); err != nil || len(stored) == 0 {
+		return content, nil, err
+	}
+	pairs, err = json.Marshal(stored)
+	return content, pairs, err
+}
+
+// DecodeStored reads the policy from the contents of PolicyKey and PairsKey.
+func DecodeStored(content, pairs []byte) (Policy, error) {
+	policy, err := Decode(content)
+	if err != nil || len(pairs) == 0 {
+		return policy, err
+	}
+	if len(pairs) > MaxPolicySize {
+		return Policy{}, errors.New("network pairs exceed their size bound")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(pairs))
+	decoder.DisallowUnknownFields()
+	var stored []Pair
+	if err := decoder.Decode(&stored); err != nil {
+		return Policy{}, fmt.Errorf("decode network pairs: %w", err)
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		return Policy{}, errors.New("network pairs have trailing content")
+	}
+	if len(policy.Pairs) != 0 {
+		return Policy{}, errors.New("network policy and its pairs key both hold pairs")
+	}
+	policy.Pairs = stored
+	return policy, policy.normalize()
+}
+
+// AddPair saves an operator pair.
+func (policy *Policy) AddPair(pair Pair) error {
+	pair.Profile = ""
+	if err := validPair(pair); err != nil {
+		return err
+	}
+	if !slices.Contains(policy.Pairs, pair) {
+		policy.Pairs = append(policy.Pairs, pair)
+		sortPairs(policy.Pairs)
+	}
+	return nil
+}
+
+// RemovePair removes an operator pair; profile pairs follow their profile.
+func (policy *Policy) RemovePair(pair Pair) error {
+	pair.Profile = ""
+	if err := validPair(pair); err != nil {
+		return err
+	}
+	policy.Pairs = slices.DeleteFunc(policy.Pairs, func(candidate Pair) bool { return candidate == pair })
+	return nil
+}
+
+// DeclarePairs replaces the profile pairs from yard from with declared.
+func (policy *Policy) DeclarePairs(from string, declared []Pair) error {
+	policy.Pairs = slices.DeleteFunc(slices.Clone(policy.Pairs), func(pair Pair) bool { return pair.From == from && pair.Profile != "" })
+	for _, pair := range declared {
+		if pair.From != from || pair.Profile == "" {
+			return errors.New("a declared network pair must name its source yard and profile")
+		}
+		if err := validPair(pair); err != nil {
+			return err
+		}
+		if !slices.Contains(policy.Pairs, pair) {
+			policy.Pairs = append(policy.Pairs, pair)
+		}
+	}
+	sortPairs(policy.Pairs)
+	return nil
+}
+
+func (policy *Policy) forgetPairs(name string) {
+	policy.Pairs = slices.DeleteFunc(policy.Pairs, func(pair Pair) bool { return pair.From == name || pair.To == name })
 }
 
 func (policy *Policy) Link(a, b string) error {
@@ -169,6 +285,7 @@ func (policy *Policy) Unlink(a, b string) error {
 
 func (policy *Policy) Forget(name string) {
 	policy.Links = slices.DeleteFunc(policy.Links, func(link Link) bool { return link.A == name || link.B == name })
+	policy.forgetPairs(name)
 	policy.Bindings = slices.DeleteFunc(policy.Bindings, func(binding Binding) bool { return binding.Yard.Name == name })
 }
 
@@ -206,6 +323,17 @@ func (policy *Policy) normalize() error {
 		policy.Links[index] = link
 	}
 	sortLinks(policy.Links)
+	seenPairs := make(map[Pair]bool, len(policy.Pairs))
+	for _, pair := range policy.Pairs {
+		if err := validPair(pair); err != nil {
+			return err
+		}
+		if seenPairs[pair] {
+			return errors.New("network policy contains a duplicate pair")
+		}
+		seenPairs[pair] = true
+	}
+	sortPairs(policy.Pairs)
 	bindings := map[string]bool{}
 	identities := map[string]bool{}
 	addresses := map[string]bool{}
@@ -287,5 +415,37 @@ func sortLinks(links []Link) {
 			return links[left].A < links[right].A
 		}
 		return links[left].B < links[right].B
+	})
+}
+
+func validPair(pair Pair) error {
+	if !domain.SafeName(pair.From) || !domain.SafeName(pair.To) || pair.From == pair.To {
+		return errors.New("a network pair requires two distinct local yard names")
+	}
+	if pair.Profile != "" && !domain.SafeName(pair.Profile) {
+		return errors.New("a network pair names an invalid profile")
+	}
+	if _, _, err := ParsePort(pair.Protocol + "/" + strconv.Itoa(pair.Port)); err != nil {
+		return fmt.Errorf("a network pair has an invalid port: %w", err)
+	}
+	return nil
+}
+
+func sortPairs(pairs []Pair) {
+	sort.Slice(pairs, func(left, right int) bool {
+		a, b := pairs[left], pairs[right]
+		if a.From != b.From {
+			return a.From < b.From
+		}
+		if a.To != b.To {
+			return a.To < b.To
+		}
+		if a.Protocol != b.Protocol {
+			return a.Protocol < b.Protocol
+		}
+		if a.Port != b.Port {
+			return a.Port < b.Port
+		}
+		return a.Profile < b.Profile
 	})
 }

@@ -26,16 +26,18 @@ Usage: yard security [--quiet] [--require-live]
 
 ## network
 
-manage explicit network links between local yards.
+manage explicit network links and port pairs between local yards.
 
 ```text
 Usage: yard network status [--json]
-       yard network link <yard> <yard> [--yes]
-       yard network unlink <yard> <yard> [--yes]
+       yard network link <yard> <yard> [--port tcp/PORT|udp/PORT] [--yes]
+       yard network unlink <yard> <yard> [--port tcp/PORT|udp/PORT] [--yes]
        yard network isolation <on|off> [--yes]
        yard network reconcile [--yes]
 
 Links are bidirectional and apply only to yards on this host.
+With --port, the first yard may connect to that port of the second yard only;
+environment profiles may declare such pairs, which reconcile saves.
 Isolation requires all yards to share one managed Incus bridge.
 Isolation is disabled until explicitly enabled; saved links survive either mode.
 Applying isolation or links while isolation is enabled briefly restarts affected running yards

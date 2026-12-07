@@ -72,7 +72,7 @@ func (host IDKeyedHost) WritePolicy(ctx context.Context, observed StoredPolicy, 
 	if desired.Schema != SchemaIDKeyed && slices.ContainsFunc(policyKeys(desired), func(name string) bool { return writable[name] != "" }) {
 		desired.Schema = SchemaIDKeyed
 	}
-	desired, err := host.rekeyStored(desired, observed.Content, writable)
+	desired, err := host.rekeyStored(desired, observed, writable)
 	if err != nil {
 		return StoredPolicy{}, err
 	}
@@ -144,13 +144,13 @@ func (host IDKeyedHost) InspectNetwork(ctx context.Context, yards []Yard) (Snaps
 
 // rekeyStored maps policy back to IDs for the yards whose IDs the stored
 // content already holds and for the writable ones.
-func (host IDKeyedHost) rekeyStored(policy Policy, content string, writable map[string]string) (Policy, error) {
+func (host IDKeyedHost) rekeyStored(policy Policy, observed StoredPolicy, writable map[string]string) (Policy, error) {
 	if policy.Schema != SchemaIDKeyed {
 		return policy, nil
 	}
 	present := map[string]bool{}
-	if content != "" {
-		stored, err := Decode([]byte(content))
+	if observed.Content != "" || observed.Pairs != "" {
+		stored, err := DecodeStored([]byte(observed.Content), []byte(observed.Pairs))
 		if err != nil {
 			return Policy{}, err
 		}
@@ -181,6 +181,9 @@ func policyKeys(policy Policy) []string {
 	keys := slices.Concat(policy.PendingStart, policy.Removing)
 	for _, link := range policy.Links {
 		keys = append(keys, link.A, link.B)
+	}
+	for _, pair := range policy.Pairs {
+		keys = append(keys, pair.From, pair.To)
 	}
 	for _, binding := range policy.Bindings {
 		keys = append(keys, binding.Yard.Name)
@@ -237,6 +240,10 @@ func rekeyPolicy(policy Policy, keys map[string]string) (Policy, error) {
 	policy.Links = slices.Clone(policy.Links)
 	for index, link := range policy.Links {
 		policy.Links[index] = Link{A: key(link.A), B: key(link.B)}
+	}
+	policy.Pairs = slices.Clone(policy.Pairs)
+	for index := range policy.Pairs {
+		policy.Pairs[index].From, policy.Pairs[index].To = key(policy.Pairs[index].From), key(policy.Pairs[index].To)
 	}
 	policy.Bindings = slices.Clone(policy.Bindings)
 	for index := range policy.Bindings {

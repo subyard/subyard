@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -154,5 +155,35 @@ func TestHostAccessProfileConstraintReportsEveryRefusal(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "unsupported PROVISION_SCOPE") ||
 		!strings.Contains(err.Error(), "unsupported REQUIRES_HOST_ACCESS") {
 		t.Fatalf("invalid declarations were not all reported: %v", err)
+	}
+}
+
+func TestProfilePeersDeclareServicePairs(t *testing.T) {
+	root := testkit.TempDir(t)
+	for name, body := range map[string]string{
+		"client": "YARD_PEERS=\"tcp/22@service:pool udp/53@service:dns\"\n",
+		"none":   "REQUIRES_HOST_ACCESS=1\n",
+		"broken": "YARD_PEERS=\"tcp/22@pool\"\nREQUIRES_HOST_ACCESS=yes\n",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, "profiles", name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(root, "profiles", name, "profile.conf"), []byte(body), 0o644)
+	}
+	peers, err := ProfilePeers(root, "client")
+	if err != nil || !reflect.DeepEqual(peers, []ProfilePeer{{Protocol: "tcp", Port: 22, Service: "pool"}, {Protocol: "udp", Port: 53, Service: "dns"}}) {
+		t.Fatalf("peers=%+v err=%v", peers, err)
+	}
+	if peers, err = ProfilePeers(root, "none"); err != nil || peers != nil {
+		t.Fatalf("a profile without YARD_PEERS declared %+v, %v", peers, err)
+	}
+	err = validateProfileConstraints(root, "named", environment{"ENVIRONMENT_PROFILES": "broken"})
+	if err == nil || !strings.Contains(err.Error(), "unsupported YARD_PEERS") || !strings.Contains(err.Error(), "unsupported REQUIRES_HOST_ACCESS") {
+		t.Fatalf("invalid declarations were not all reported: %v", err)
+	}
+	for _, value := range []string{"tcp/22", "tcp/0@service:pool", "sctp/22@service:pool", "tcp/22@service:", "tcp/22@yard:pool", "tcp/22@service:../x"} {
+		if _, valid := parseProfilePeers(value); valid {
+			t.Errorf("YARD_PEERS %q accepted", value)
+		}
 	}
 }

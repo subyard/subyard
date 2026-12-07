@@ -23,6 +23,11 @@ type Service struct {
 	// ContractSource resolves selected, registry-validated resource contracts for
 	// each yard. An error aborts planning before any network mutation.
 	ContractSource func(Yard) ([]resource.ProxyContract, error)
+	// PairSource resolves the pairs a yard's selected profiles declare; the
+	// yard is their source. Network commands set it, and only Prepare
+	// consults it: a start or removal enforces the saved pairs.
+	// A yard it does not find keeps its saved profile pairs.
+	PairSource func(Yard) (pairs []Pair, found bool, err error)
 	// UseApprovedIngress verifies the exact previously applied ingress projection
 	// without reading yard settings. Boot restore and post-activation recovery use it.
 	UseApprovedIngress bool
@@ -41,10 +46,18 @@ type Status struct {
 }
 
 // Status retains the saved policy when the host cannot be reconciled or inspected.
+// ErrPairsNotSaved reports network pairs that selected profiles declare
+// differently from the saved ones.
+var ErrPairsNotSaved = errors.New("network pairs declared by profiles are not saved; run yard network reconcile")
+
 func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 	plan, err := s.Prepare(ctx, yards, Change{})
 	if err == nil {
-		return Status{Policy: plan.Before.Policy, Converged: !plan.Changed}, nil
+		status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed}
+		if !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
+			status.Diagnostic = ErrPairsNotSaved.Error()
+		}
+		return status, nil
 	}
 	stored, readErr := s.Host.ReadPolicy(ctx)
 	if readErr != nil {
@@ -66,9 +79,21 @@ func (s Service) Prepare(ctx context.Context, yards []Yard, change Change) (Plan
 	if err != nil {
 		return Plan{}, err
 	}
+	if s.PairSource != nil {
+		snapshot.DeclaredPairs = map[string][]Pair{}
+		for _, observed := range snapshot.Yards {
+			pairs, found, resolveErr := s.PairSource(observed.Yard)
+			if resolveErr != nil {
+				return Plan{}, fmt.Errorf("resolve network pairs for yard %s: %w", observed.Name, resolveErr)
+			}
+			if found {
+				snapshot.DeclaredPairs[observed.Name] = pairs
+			}
+		}
+	}
 	if s.UseApprovedIngress {
-		if s.ContractSource != nil {
-			return Plan{}, errors.New("boot ingress verification cannot use a resource contract source")
+		if s.ContractSource != nil || s.PairSource != nil {
+			return Plan{}, errors.New("boot ingress verification cannot use a resource contract or pair source")
 		}
 		if err := applyApprovedBootIngress(&snapshot, stored.Policy); err != nil {
 			return Plan{}, err
@@ -393,6 +418,9 @@ func (s Service) observe(ctx context.Context, y Yard) (ObservedYard, error) {
 }
 
 func (s Service) Check(ctx context.Context, y Yard) error {
+	// A start enforces the saved pairs: saving a newly declared pair may
+	// restart its target, which only an applied network plan does.
+	s.PairSource = nil
 	stored, err := s.Host.ReadPolicy(ctx)
 	if err != nil {
 		return err
@@ -413,6 +441,35 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 	}
 	// A lone ErrNotConverged keeps its identity for the ACL restore in WithStart.
 	return domain.CollectRefusals(refusals...)
+}
+
+// PairChanges reports, under isolation, the pairs from yard y that its
+// profiles declare and the saved policy lacks, and the saved profile pairs
+// from y that they no longer declare. Ensure saves both; saving one changes
+// and restarts its target.
+func (s *Service) PairChanges(ctx context.Context, y Yard) (added, removed []Pair, err error) {
+	if s == nil || s.PairSource == nil {
+		return nil, nil, nil
+	}
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil || !stored.Policy.Isolation {
+		return nil, nil, err
+	}
+	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, pair := range plan.Policy.Pairs {
+		if pair.From == y.Name && !slices.Contains(plan.Before.Policy.Pairs, pair) {
+			added = append(added, pair)
+		}
+	}
+	for _, pair := range plan.Before.Policy.Pairs {
+		if pair.From == y.Name && pair.Profile != "" && !slices.Contains(plan.Policy.Pairs, pair) {
+			removed = append(removed, pair)
+		}
+	}
+	return added, removed, nil
 }
 
 func (s Service) Ensure(ctx context.Context, y Yard) error {
@@ -471,6 +528,7 @@ func (s Service) WithStart(ctx context.Context, y Yard, start func() error) erro
 // can pass; a yard never starts without its ACL. Any other drift stays for
 // yard network reconcile. The caller holds the host network lock.
 func (s Service) restoreACLReferences(ctx context.Context, y Yard) (bool, error) {
+	s.PairSource = nil
 	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
 	if err != nil {
 		return false, err
@@ -530,9 +588,10 @@ func (s Service) PrepareRemoval(ctx context.Context, y Yard) (RemovalPlan, error
 			break
 		}
 	}
-	plan.Cleanup = bound || len(stored.Policy.Peers(y.Name)) > 0 || slices.Contains(stored.Policy.Removing, y.Name)
+	paired := slices.ContainsFunc(stored.Policy.Pairs, func(pair Pair) bool { return pair.From == y.Name || pair.To == y.Name })
+	plan.Cleanup = bound || paired || len(stored.Policy.Peers(y.Name)) > 0 || slices.Contains(stored.Policy.Removing, y.Name)
 	if plan.Cleanup {
-		plan.Consequences = []string{"remove this yard's saved network links and owned ACL"}
+		plan.Consequences = []string{"remove this yard's saved network links, pairs and owned ACL"}
 		if bound && stored.Policy.Isolation {
 			names := []string{}
 			for _, b := range stored.Policy.Bindings {
@@ -577,11 +636,12 @@ func (s Service) WithRemovals(ctx context.Context, approved []RemovalPlan, remov
 	targets := []string{}
 	seen := map[string]bool{}
 	for _, plan := range approved {
-		if plan.Stored.Content != before.Content || plan.Stored.ETag != before.ETag || seen[plan.Yard.Name] {
+		if !plan.Stored.SameContent(before) || plan.Stored.ETag != before.ETag || seen[plan.Yard.Name] {
 			return domain.ErrPlanStale
 		}
 		seen[plan.Yard.Name] = true
-		bound := slices.Contains(before.Policy.Removing, plan.Yard.Name) || len(before.Policy.Peers(plan.Yard.Name)) > 0
+		bound := slices.Contains(before.Policy.Removing, plan.Yard.Name) || len(before.Policy.Peers(plan.Yard.Name)) > 0 ||
+			slices.ContainsFunc(before.Policy.Pairs, func(pair Pair) bool { return pair.From == plan.Yard.Name || pair.To == plan.Yard.Name })
 		for _, binding := range before.Policy.Bindings {
 			if binding.Yard.Name == plan.Yard.Name {
 				if binding.Yard != plan.Yard {
@@ -605,7 +665,7 @@ func (s Service) WithRemovals(ctx context.Context, approved []RemovalPlan, remov
 	if err != nil {
 		return err
 	}
-	progress := current.Content != before.Content
+	progress := !current.SameContent(before)
 	if !progress {
 		if current.ETag != before.ETag {
 			return domain.ErrPlanStale
@@ -715,12 +775,15 @@ func removalPolicies(before Policy, targets []string) (Policy, Policy, Policy, e
 	pending.Revision++
 	applying := pending
 	applying.Links = slices.Clone(pending.Links)
+	applying.Pairs = slices.Clone(pending.Pairs)
 	for _, name := range targets {
 		applying.Links = slices.DeleteFunc(applying.Links, func(link Link) bool { return link.A == name || link.B == name })
+		applying.forgetPairs(name)
 	}
 	applying.Revision++
 	complete := applying
 	complete.Links = slices.Clone(applying.Links)
+	complete.Pairs = slices.Clone(applying.Pairs)
 	complete.Bindings = slices.Clone(applying.Bindings)
 	for _, name := range targets {
 		complete.Forget(name)
@@ -743,6 +806,11 @@ func removalProgress(actual, pending, applying, complete, original Policy, targe
 		}
 		if slices.Contains(targets, link.B) && !slices.Contains(targets, link.A) {
 			allowed = append(allowed, link.A)
+		}
+	}
+	for _, pair := range original.Pairs {
+		if slices.Contains(targets, pair.From) && !slices.Contains(targets, pair.To) {
+			allowed = append(allowed, pair.To)
 		}
 	}
 	for _, name := range actual.PendingStart {

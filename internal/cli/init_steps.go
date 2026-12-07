@@ -13,6 +13,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/resource"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 func stepState(converged, conditional bool) (domain.StepDecision, string) {
@@ -176,6 +177,9 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 			}
 		}
 		consequence := desired
+		if native.Stage.ID == ports.ReconcileStageNetworkPolicy {
+			consequence += networkPairConsequence(execution.networkPairs)
+		}
 		if detach := execution.extrasDetach; native.Stage.ID == ports.ReconcileStageExtras && detach.Unverified {
 			consequence = fmt.Sprintf("yard %s: detaches any attached yx-* device that no selected profile requests (the instance is not readable now)", yard.YardName)
 		} else if native.Stage.ID == ports.ReconcileStageExtras && len(detach.Devices) != 0 {
@@ -290,8 +294,9 @@ func (execution *initExecution) stateBinding() string {
 		Provision string
 		Runtimes  string
 		Hooks     string
+		Pairs     [2][]yardnetwork.Pair
 	}{
-		execution.legacyContinuation.binding(), bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.stateBinding(), execution.runtimePlan.Binding(), execution.hookPlan.Binding()})
+		execution.legacyContinuation.binding(), bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.stateBinding(), execution.runtimePlan.Binding(), execution.hookPlan.Binding(), execution.networkPairs})
 }
 
 func (execution *initExecution) resetBinding() string {
@@ -377,6 +382,43 @@ func (execution *initExecution) assessExtrasDetach(ctx context.Context, runtime 
 	}
 	execution.extrasDetach = detach
 	return nil
+}
+
+// assessNetworkPairs records the pairs that the pending network-policy stage
+// saves for this yard under isolation, so the plan names each target it
+// restarts before confirmation. Without Incus no policy is saved yet, so
+// there is no isolation and nothing to assess.
+func (execution *initExecution) assessNetworkPairs(ctx context.Context, runtime reconcileruntime.Runtime) error {
+	execution.networkPairs = [2][]yardnetwork.Pair{}
+	incusUnavailable := len(execution.plan.Steps) != 0 && execution.plan.Steps[0].Stage.ID == ports.ReconcileStageIncus && !execution.plan.Steps[0].Converged
+	if execution.mode == initReset || incusUnavailable || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
+		return step.Stage.ID == ports.ReconcileStageNetworkPolicy && !step.Converged
+	}) {
+		return nil
+	}
+	added, removed, err := runtime.NetworkPairChanges(ctx)
+	if err != nil {
+		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageNetworkPolicy, err)
+	}
+	execution.networkPairs = [2][]yardnetwork.Pair{added, removed}
+	return nil
+}
+
+func networkPairConsequence(pairs [2][]yardnetwork.Pair) string {
+	var text []string
+	targets := []string{}
+	for index, verb := range []string{"save", "remove"} {
+		for _, pair := range pairs[index] {
+			text = append(text, fmt.Sprintf("%s network pair %s declared by profile %s", verb, pair, pair.Profile))
+			if !slices.Contains(targets, pair.To) {
+				targets = append(targets, pair.To)
+			}
+		}
+	}
+	if len(text) == 0 {
+		return ""
+	}
+	return boundedStepList(". ", text, "; ", "pairs") + fmt.Sprintf("; restarts target yards %s, which closes their active connections, including sessions other yards hold through them", strings.Join(targets, ", "))
 }
 
 // operationStepTextLimit is the byte bound of one operation step text.
