@@ -64,7 +64,7 @@ func allowBootNetworkPolicy(_ context.Context, _ yardnetwork.Yard, start func() 
 
 func ensureBootNetworkLock() error { return nil }
 
-func applyBootEgress(context.Context) error { return nil }
+func applyBootEgress(context.Context, []string) error { return nil }
 
 func managedPowerInstance(project, name, status string, desired domain.DesiredPower) ports.InstanceInfo {
 	return ports.InstanceInfo{

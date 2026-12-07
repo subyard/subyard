@@ -204,21 +204,34 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "_network-egress" {
-		bridge := ""
-		if len(os.Args) == 4 {
-			bridge = os.Args[3]
+		// An update passes --opt-out-unsupported: a host that never chose
+		// isolation and cannot isolate yards keeps them starting.
+		arguments := os.Args[2:]
+		optOut := len(arguments) > 1 && arguments[0] == "apply" && arguments[1] == "--opt-out-unsupported"
+		if optOut {
+			arguments = append([]string{"apply"}, arguments[2:]...)
 		}
-		if len(os.Args) < 3 || len(os.Args) > 4 || os.Args[2] != "apply" && os.Args[2] != "check" ||
-			len(os.Args) == 4 && !domain.SafeName(bridge) {
-			fmt.Fprintln(os.Stderr, "usage: _network-egress <apply|check> [BRIDGE]")
+		bridge := ""
+		if len(arguments) == 2 {
+			bridge = arguments[1]
+		}
+		if len(arguments) < 1 || len(arguments) > 2 || arguments[0] != "apply" && arguments[0] != "check" ||
+			len(arguments) == 2 && !domain.SafeName(bridge) {
+			fmt.Fprintln(os.Stderr, "usage: _network-egress <apply [--opt-out-unsupported]|check> [BRIDGE]")
 			os.Exit(2)
 		}
 		service := yardnetwork.Service{Host: incusclient.New(os.Getenv("SUBYARD_INCUS_SOCKET"), "projects"),
 			Lock: networkruntime.HostLock{}, Egress: networkruntime.EgressFirewall{}}
 		var err error
-		if os.Args[2] == "apply" {
+		if optOut {
+			var notice string
+			if notice, err = service.OptOutUnsupported(ctx, bridge); notice != "" {
+				fmt.Println(notice)
+			}
+		}
+		if err == nil && arguments[0] == "apply" {
 			err = service.ApplyEgress(ctx, bridge)
-		} else {
+		} else if err == nil {
 			err = service.CheckEgress(ctx, bridge)
 		}
 		if err != nil {
@@ -436,9 +449,17 @@ func main() {
 					return err
 				},
 				EnsureNetworkLock: networkruntime.EnsureHostLock,
-				ApplyEgress:       func(ctx context.Context) error { return bootPolicy.ApplyEgress(ctx, "") },
-				PowerLock:         networkruntime.HostLock{},
-				LocalAddresses:    hostruntime.LocalAddresses,
+				ApplyEgress: func(ctx context.Context, bridges []string) error {
+					// Isolation on by default binds no yard before its first
+					// start, so the yards' one bridge names the rules.
+					bridge := ""
+					if len(bridges) == 1 {
+						bridge = bridges[0]
+					}
+					return bootPolicy.ApplyEgress(ctx, bridge)
+				},
+				PowerLock:      networkruntime.HostLock{},
+				LocalAddresses: hostruntime.LocalAddresses,
 			}))
 	}
 	root, err := repositoryRoot()

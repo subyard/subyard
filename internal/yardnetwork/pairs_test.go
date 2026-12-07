@@ -26,7 +26,7 @@ func TestStoredPairsLiveInTheirOwnKey(t *testing.T) {
 		{From: "c", To: "a", Protocol: "tcp", Port: 22, Profile: "client"},
 		{From: "a", To: "b", Protocol: "udp", Port: 53},
 	}}
-	content, pairs, err := EncodeStored(policy)
+	content, pairs, _, err := EncodeStored(policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,14 +37,14 @@ func TestStoredPairsLiveInTheirOwnKey(t *testing.T) {
 	if _, err := Decode(content); err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := DecodeStored(content, pairs)
+	decoded, _, err := DecodeStored(content, pairs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(decoded.Pairs, []Pair{policy.Pairs[1], policy.Pairs[0]}) {
 		t.Fatalf("pairs did not round-trip sorted: %+v", decoded.Pairs)
 	}
-	if content, pairs, err = EncodeStored(Policy{Schema: SchemaVersion}); err != nil || pairs != nil {
+	if content, pairs, _, err = EncodeStored(Policy{Schema: SchemaVersion}); err != nil || pairs != nil {
 		t.Fatalf("a policy without pairs wrote a pairs key: %q %v", pairs, err)
 	}
 	for name, stored := range map[string]string{
@@ -53,7 +53,7 @@ func TestStoredPairsLiveInTheirOwnKey(t *testing.T) {
 		"port":          `[{"from":"a","to":"b","protocol":"tcp","port":0}]`,
 		"unknown field": `[{"from":"a","to":"b","protocol":"tcp","port":22,"extra":1}]`,
 	} {
-		if _, err := DecodeStored(content, []byte(stored)); err == nil {
+		if _, _, err := DecodeStored(content, []byte(stored), nil); err == nil {
 			t.Errorf("%s pairs accepted", name)
 		}
 	}

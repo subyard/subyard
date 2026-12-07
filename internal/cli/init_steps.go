@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -179,6 +180,9 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 		consequence := desired
 		if native.Stage.ID == ports.ReconcileStageNetworkPolicy {
 			consequence += networkPairConsequence(execution.networkPairs)
+			if execution.networkRestart {
+				consequence += fmt.Sprintf("; isolates running yard %s, which restarts it and closes its active connections", yard.YardName)
+			}
 		}
 		if detach := execution.extrasDetach; native.Stage.ID == ports.ReconcileStageExtras && detach.Unverified {
 			consequence = fmt.Sprintf("yard %s: detaches any attached yx-* device that no selected profile requests (the instance is not readable now)", yard.YardName)
@@ -295,8 +299,9 @@ func (execution *initExecution) stateBinding() string {
 		Runtimes  string
 		Hooks     string
 		Pairs     [2][]yardnetwork.Pair
+		Isolate   bool `json:",omitempty"`
 	}{
-		execution.legacyContinuation.binding(), bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.stateBinding(), execution.runtimePlan.Binding(), execution.hookPlan.Binding(), execution.networkPairs})
+		execution.legacyContinuation.binding(), bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.stateBinding(), execution.runtimePlan.Binding(), execution.hookPlan.Binding(), execution.networkPairs, execution.networkRestart})
 }
 
 func (execution *initExecution) resetBinding() string {
@@ -385,22 +390,32 @@ func (execution *initExecution) assessExtrasDetach(ctx context.Context, runtime 
 }
 
 // assessNetworkPairs records the pairs that the pending network-policy stage
-// saves for this yard under isolation, so the plan names each target it
-// restarts before confirmation. Without Incus no policy is saved yet, so
-// there is no isolation and nothing to assess.
+// saves for this yard under isolation and whether isolating this running
+// yard restarts it, so the plan names each yard it restarts before
+// confirmation. A host that cannot isolate yards refuses unless the operator
+// opted out. Without Incus no policy is saved yet and nothing is assessed.
 func (execution *initExecution) assessNetworkPairs(ctx context.Context, runtime reconcileruntime.Runtime) error {
 	execution.networkPairs = [2][]yardnetwork.Pair{}
+	execution.networkRestart = false
 	incusUnavailable := len(execution.plan.Steps) != 0 && execution.plan.Steps[0].Stage.ID == ports.ReconcileStageIncus && !execution.plan.Steps[0].Converged
 	if execution.mode == initReset || incusUnavailable || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
 		return step.Stage.ID == ports.ReconcileStageNetworkPolicy && !step.Converged
 	}) {
 		return nil
 	}
+	restarts, err := runtime.NetworkIsolation(ctx)
+	if errors.Is(err, yardnetwork.ErrIsolationUnsupported) {
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageNetworkPolicy, err)
+	}
 	added, removed, err := runtime.NetworkPairChanges(ctx)
 	if err != nil {
 		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageNetworkPolicy, err)
 	}
 	execution.networkPairs = [2][]yardnetwork.Pair{added, removed}
+	execution.networkRestart = restarts
 	return nil
 }
 

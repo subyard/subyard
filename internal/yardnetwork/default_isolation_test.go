@@ -1,0 +1,192 @@
+package yardnetwork_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Subyard/Subyard/internal/domain"
+	. "github.com/Subyard/Subyard/internal/yardnetwork"
+	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
+)
+
+// defaultHost is a host that never chose isolation: it decodes with isolation
+// on and binds nothing yet. Yard a runs, b and c are stopped.
+func defaultHost(t *testing.T) *memoryHost {
+	t.Helper()
+	h := newMemoryHost()
+	policy, byDefault, err := DecodeStored(nil, nil, nil)
+	if err != nil || !byDefault {
+		t.Fatal(err)
+	}
+	h.Stored = StoredPolicy{Policy: policy, Default: true, ETag: "0"}
+	for i := range h.Snapshot.Yards[1:] {
+		h.Snapshot.Yards[i+1].InstanceInfo.Status = "Stopped"
+	}
+	return h
+}
+
+// defaultService is the policy service of a host whose root context applied
+// the egress rules for the yards' bridge before any yard was bound.
+func defaultService(h *memoryHost, boot bool) Service {
+	service := bootService(h)
+	service.UseApprovedIngress = boot
+	service.Egress = yardnetworktest.CurrentEgress{Host: h, Bridge: h.Snapshot.Yards[0].Network}
+	return service
+}
+
+func bound(h *memoryHost) []string {
+	var names []string
+	for _, binding := range h.Stored.Policy.Bindings {
+		names = append(names, binding.Yard.Name)
+	}
+	return names
+}
+
+func TestDefaultIsolationIsConvergedWithEveryYardPending(t *testing.T) {
+	h := defaultHost(t)
+	status, err := memoryService(h).Status(context.Background(), fixtureYards(h))
+	if err != nil || !status.Converged || !slices.Equal(status.Pending, []string{"a", "b", "c"}) {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+	if len(h.Events) != 0 {
+		t.Fatalf("status wrote %v", h.Events)
+	}
+}
+
+func TestStartIsolatesOnlyTheStartedPendingYard(t *testing.T) {
+	h := defaultHost(t)
+	b := h.Snapshot.Yards[1].Yard
+	started := false
+	err := defaultService(h, false).WithStart(context.Background(), b, func() error {
+		started = h.Snapshot.Yards[1].ProfileDevices["eth0"]["security.acls"] == ACLName(b)
+		return nil
+	})
+	if err != nil || !started {
+		t.Fatalf("start of pending b: isolated=%t err=%v", started, err)
+	}
+	if !slices.Equal(bound(h), []string{"b"}) || !h.Stored.Policy.Isolation || !h.Stored.Policy.AppliedIsolation || h.Stored.Choice != "" {
+		t.Fatalf("policy after start = %+v choice=%q", h.Stored.Policy, h.Stored.Choice)
+	}
+	if slices.ContainsFunc(h.Events, func(event string) bool { return event == "stop:a" || event == "start:a" }) {
+		t.Fatalf("starting b restarted running a: %v", h.Events)
+	}
+	status, err := memoryService(h).Status(context.Background(), fixtureYards(h))
+	if err != nil || !status.Converged || !slices.Equal(status.Pending, []string{"a", "c"}) {
+		t.Fatalf("status = %+v, %v", status, err)
+	}
+}
+
+func TestBootIsolatesAPendingContainerAndStartsAVMAsItIs(t *testing.T) {
+	h := defaultHost(t)
+	h.Snapshot.Yards[1].InstanceInfo.Type = domain.YardContainer
+	h.Snapshot.Yards[2].InstanceInfo.Type = domain.YardVM
+	service := defaultService(h, true)
+	for _, index := range []int{1, 2} {
+		started := false
+		if err := service.WithStart(context.Background(), h.Snapshot.Yards[index].Yard, func() error {
+			started = true
+			return nil
+		}); err != nil || !started {
+			t.Fatalf("boot start of pending %s: %v", h.Snapshot.Yards[index].Name, err)
+		}
+	}
+	// A VM's published ports need the operator's contracts.
+	if !slices.Equal(bound(h), []string{"b"}) {
+		t.Fatalf("boot bound %v, want only container b", bound(h))
+	}
+}
+
+// Starts and boot publication retries also guard running yards: a running
+// pending yard passes as it is, so neither restarts nor fails it.
+func TestStartGuardOfARunningPendingYardIsolatesNothing(t *testing.T) {
+	for _, boot := range []bool{false, true} {
+		h := defaultHost(t)
+		h.Snapshot.Yards[0].InstanceInfo.Type = domain.YardContainer
+		ran := false
+		if err := defaultService(h, boot).WithStart(context.Background(), h.Snapshot.Yards[0].Yard, func() error {
+			ran = true
+			return nil
+		}); err != nil || !ran || len(h.Stored.Policy.Bindings) != 0 {
+			t.Fatalf("boot=%t: running pending a: ran=%t bound=%v err=%v", boot, ran, bound(h), err)
+		}
+	}
+}
+
+func TestInitAndReconcileIsolateRunningPendingYards(t *testing.T) {
+	ctx := context.Background()
+	h := defaultHost(t)
+	service := memoryService(h)
+	a := h.Snapshot.Yards[0].Yard
+	if restarts, err := service.RestartsToIsolate(ctx, a); err != nil || !restarts {
+		t.Fatalf("init of running pending a restarts it: %t %v", restarts, err)
+	}
+	if err := service.Ensure(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(bound(h), []string{"a"}) || !slices.Contains(h.Events, "stop:a") || !slices.Contains(h.Events, "start:a") {
+		t.Fatalf("init isolation: bound=%v events=%v", bound(h), h.Events)
+	}
+	plan, err := service.Prepare(ctx, fixtureYards(h), Change{BindRunning: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Apply(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(bound(h), []string{"a", "b", "c"}) {
+		t.Fatalf("reconcile left pending yards: %v", bound(h))
+	}
+}
+
+func TestIsolationOffRecordsTheOptOut(t *testing.T) {
+	ctx := context.Background()
+	h := defaultHost(t)
+	service := memoryService(h)
+	off := false
+	plan, err := service.Prepare(ctx, fixtureYards(h), Change{Isolation: &off})
+	if err != nil || !plan.Changed {
+		t.Fatalf("opt-out plan changed=%t err=%v", plan.Changed, err)
+	}
+	if err := service.Apply(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if h.Stored.Policy.Isolation || h.Stored.Choice != IsolationOff || slices.ContainsFunc(h.Events, func(event string) bool { return event != "policy" }) {
+		t.Fatalf("opt-out = %+v choice=%q events=%v", h.Stored.Policy, h.Stored.Choice, h.Events)
+	}
+}
+
+func TestUpdateRecordsTheOptOutOnlyWhereIsolationCannotWork(t *testing.T) {
+	ctx := context.Background()
+	for _, firewall := range []string{"nftables", "xtables"} {
+		h := defaultHost(t)
+		h.Snapshot.Firewall = firewall
+		service := defaultService(h, false)
+		bridge := h.Snapshot.Yards[0].Network
+		byDefault, initErr := service.DefaultIsolation(ctx, bridge)
+		notice, err := service.OptOutUnsupported(ctx, bridge)
+		if err != nil || !byDefault {
+			t.Fatalf("%s: default=%t err=%v", firewall, byDefault, err)
+		}
+		if firewall == "nftables" {
+			if initErr != nil || notice != "" || h.Stored.Choice != "" || slices.Contains(h.Events, "policy") {
+				t.Fatalf("supported host: init=%v notice=%q choice=%q", initErr, notice, h.Stored.Choice)
+			}
+			continue
+		}
+		if !errors.Is(initErr, ErrIsolationUnsupported) || !strings.Contains(initErr.Error(), `"xtables"`) || !strings.Contains(initErr.Error(), "yard network isolation off") {
+			t.Fatalf("init on an unsupported host: %v", initErr)
+		}
+		if !strings.HasPrefix(notice, "isolation stays off: ") || !strings.HasSuffix(notice, "fix it and run yard network isolation on") ||
+			h.Stored.Policy.Isolation || h.Stored.Choice != IsolationOff {
+			t.Fatalf("unsupported host: notice=%q policy=%+v choice=%q", notice, h.Stored.Policy, h.Stored.Choice)
+		}
+		// The recorded opt-out is a choice: a later update leaves it.
+		h.Stored.Default = false
+		if notice, err = service.OptOutUnsupported(ctx, bridge); err != nil || notice != "" {
+			t.Fatalf("second update: %q %v", notice, err)
+		}
+	}
+}

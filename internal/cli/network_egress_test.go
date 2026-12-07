@@ -105,7 +105,7 @@ func TestNetworkIsolationAppliesHostEgressThroughRootHelper(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = prepared.Execute(context.Background(), orchestrator, io.Discard)
-			helper := []string{"-n", "--", "/engine/yard", "_network-egress", "apply"}
+			helper := []string{"-n", "--", "/engine/yard", "_network-egress", "apply", "incusbr0"}
 			if !slices.ContainsFunc(fixture.Exec().Calls(), func(call testkit.Call) bool { return slices.Equal(call.Args, helper) }) {
 				t.Fatalf("root egress helper was not run: %#v", fixture.Exec().Calls())
 			}

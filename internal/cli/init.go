@@ -101,6 +101,9 @@ type initExecution struct {
 	// networkPairs are the declared pairs the network-policy stage saves
 	// and removes under isolation.
 	networkPairs [2][]yardnetwork.Pair
+	// networkRestart reports that the network-policy stage restarts this
+	// running yard to isolate it.
+	networkRestart bool
 }
 
 type initExecutionLockKey struct{}

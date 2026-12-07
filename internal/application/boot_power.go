@@ -55,8 +55,9 @@ type BootPowerReconciler struct {
 	ReconcilePublications func(context.Context, yardnetwork.Yard) ([]string, error)
 	EnsureNetworkLock     func() error
 	// ApplyEgress replaces the host egress rules of yard isolation for the
-	// bound bridge before any power change; a failure starts no yard.
-	ApplyEgress func(context.Context) error
+	// bound bridge, else the one bridge of the managed yards, before any power
+	// change; a failure starts no yard.
+	ApplyEgress func(context.Context, []string) error
 	// PowerLock is the host network policy lock that NetworkPolicy.WithStart
 	// takes and that init holds while it marks a yard uninitialized. A stop
 	// holds it without the policy check, so a policy failure never blocks a
@@ -95,16 +96,16 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 	// Egress rules cover every instance on the isolated bridge, so they are
 	// applied even when no managed yard is left to start. A yard on another
 	// bridge does not take part: its own start check refuses it.
-	if err := reconciler.ApplyEgress(ctx); err != nil {
+	// The network guard powers nothing: it covers the bridges of every
+	// managed yard, including those left to their init, and its failure
+	// stops every running one, even when only such yards exist.
+	bridges := managedBridges(append(slices.Clone(instances), uninitializedBridges(uninitialized)...))
+	if err := reconciler.ApplyEgress(ctx, bridges); err != nil {
 		return result, reconciler.stopRunningFailClosed(ctx, fmt.Errorf("apply host egress rules: %w", err))
 	}
 	if len(instances)+len(uninitialized) == 0 {
 		return result, nil
 	}
-	// The network guard powers nothing: it covers the bridges of every
-	// managed yard, including those left to their init, and its failure
-	// stops every running one, even when only such yards exist.
-	bridges := managedBridges(append(slices.Clone(instances), uninitializedBridges(uninitialized)...))
 	for _, listed := range instances {
 		desired := parsePowerMetadata(listed).Desired.Value
 		if desired != domain.PowerStopped {

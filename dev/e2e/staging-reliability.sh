@@ -1631,4 +1631,46 @@ if [ "$SUPPORTED_UPGRADE" = 1 ]; then
   exit 0
 fi
 verify_singleton_recovery
+
+# Isolation is on by default. A yard that init creates with test-vms-client
+# saves the profile's pair to the broker yard and reaches its SSH; a yard
+# without the profile does not. Reconcile isolates the manually provisioned
+# broker yard, which restarts it, after every lease is released.
+verify_client_broker_pair() {
+  local client=vms-client plain=vms-plain name port=2231 profiles broker_ip
+  for name in "$client" "$plain"; do
+    [ ! -e "$OWNER_YARD_DIR/$name" ] && [ ! -L "$OWNER_YARD_DIR/$name" ] \
+      || die "yard $name registration already exists"
+    install -d -m 0700 "$OWNER_YARD_DIR/$name"
+    profiles=''
+    [ "$name" != "$client" ] || profiles=test-vms-client
+    printf '# %s\nSSH_PORT=%s\nCODING_TOOL_INTEGRATIONS=\nENVIRONMENT_PROFILES=%s\nDEV_UID=%s\nBASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' \
+      "$MARKER" "$port" "$profiles" "$OWNER_DIAGNOSTIC_DEV_UID" "$OWNER_BASE_IMAGE" "$OWNER_BASE_IMAGE" \
+      > "$OWNER_YARD_DIR/$name/config.env"
+    chmod 0600 "$OWNER_YARD_DIR/$name/config.env"
+    port=$((port + 1))
+    timeout --signal=TERM --kill-after=30 1800 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" init --yes \
+      || die "init of isolated yard $name failed"
+  done
+  runtime_yard network status --json | jq -e --arg client "$client" --arg plain "$plain" '
+    .isolation and ([.bindings[].yard.name] | index($client) and index($plain)) and
+    any(.pairs[]?; .from == $client and .to == "test-yard" and .protocol == "tcp" and .port == 22 and .profile == "test-vms-client") and
+    ([.pairs[]? | select(.from == $plain)] | length == 0)
+  ' >/dev/null || die 'init did not isolate the new yards and save only the client pair'
+  runtime_yard network reconcile --yes || die 'reconcile did not isolate the broker yard'
+  wait_state available 300 >/dev/null
+  broker_ip="$(runtime_yard network status --json | jq -er '.bindings[] | select(.yard.name == "test-yard") | .ipv4')" \
+    || die 'the broker yard is not isolated'
+  broker_ssh() {
+    timeout --signal=TERM --kill-after=10 30 incus exec "yard-$1" --project "subyard-$1" -- \
+      timeout 5 bash -c "exec 3<>/dev/tcp/$broker_ip/22" >/dev/null 2>&1
+  }
+  broker_ssh "$client" || die 'the test-vms-client yard could not reach the broker SSH'
+  ! broker_ssh "$plain" || die 'a yard without the profile reached the broker SSH'
+  for name in "$client" "$plain"; do
+    runtime_yard -Y "$name" teardown --yes || die "teardown of $name failed"
+  done
+  printf 'STAGING_CLIENT_BROKER_PAIR={"client_reaches_broker_ssh":true,"plain_yard_blocked":true}\n'
+}
+verify_client_broker_pair
 printf 'STAGING_DIAGNOSIS={"cold_validation":true,"first_boot":true,"second_boot":true,"causal_result":"inconclusive_no_stall_observed"}\n'

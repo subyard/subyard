@@ -68,11 +68,11 @@ func (h *Host) WritePolicy(_ context.Context, old yardnetwork.StoredPolicy, p ya
 		return yardnetwork.StoredPolicy{}, errors.New("injected restart acknowledgement failure")
 	}
 	h.version++
-	content, pairs, err := yardnetwork.EncodeStored(p)
+	content, pairs, choice, err := yardnetwork.EncodeStored(p)
 	if err != nil {
 		return yardnetwork.StoredPolicy{}, err
 	}
-	h.Stored = yardnetwork.StoredPolicy{Policy: Clone(p), Content: string(content), Pairs: string(pairs), ETag: fmt.Sprint(h.version)}
+	h.Stored = yardnetwork.StoredPolicy{Policy: Clone(p), Content: string(content), Pairs: string(pairs), Choice: string(choice), ETag: fmt.Sprint(h.version)}
 	h.Events = append(h.Events, "policy")
 	return h.Stored, nil
 }
@@ -206,13 +206,17 @@ func (e *Egress) ApplyEgress(_ context.Context, script string, record yardnetwor
 }
 
 // CurrentEgress is a host egress table that a root context keeps current
-// with the host's policy, for tests of everything but egress itself.
-type CurrentEgress struct{ Host yardnetwork.Host }
+// with the host's policy, for tests of everything but egress itself. Bridge
+// is the bridge the root context names, as for a policy that binds no yard.
+type CurrentEgress struct {
+	Host   yardnetwork.Host
+	Bridge string
+}
 
 func (e CurrentEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	applied := &Egress{}
 	service := yardnetwork.Service{Host: e.Host, Lock: &Lock{}, Egress: applied}
-	if err := service.ApplyEgress(context.Background(), ""); err != nil {
+	if err := service.ApplyEgress(context.Background(), e.Bridge); err != nil {
 		return nil, err
 	}
 	return applied.ReadEgress()

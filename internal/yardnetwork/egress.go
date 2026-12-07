@@ -246,6 +246,100 @@ func PrepareEgress(policy Policy, networks map[string]Network) error {
 	return err
 }
 
+// egressAvailability reports whether the host can apply egress rules.
+type egressAvailability interface{ Available() error }
+
+// isolationRefusal collects why this host cannot isolate the yards on bridge.
+func isolationRefusal(snapshot Snapshot, bridge string, egress EgressHost) error {
+	var refusals []error
+	if snapshot.Clustered {
+		refusals = append(refusals, errors.New("Incus is clustered"))
+	}
+	if snapshot.Firewall != "nftables" {
+		refusals = append(refusals, fmt.Errorf("the Incus firewall driver is %q, not nftables", snapshot.Firewall))
+	}
+	if _, err := RenderEgress(bridge, snapshot.Networks, nil); err != nil {
+		refusals = append(refusals, err)
+	}
+	if available, ok := egress.(egressAvailability); ok {
+		refusals = append(refusals, available.Available())
+	}
+	return domain.CollectRefusals(refusals...)
+}
+
+// ErrIsolationUnsupported reports a host that never chose isolation and
+// cannot isolate yards, which is on by default.
+var ErrIsolationUnsupported = errors.New("yard isolation is on by default, but this host cannot isolate yards")
+
+// DefaultIsolationRefusal reports whether isolation is on only by default
+// and, if so, why this host cannot isolate the yards on bridge.
+func (s Service) DefaultIsolationRefusal(ctx context.Context, bridge string) (byDefault bool, refusal, err error) {
+	stored, err := s.Host.ReadPolicy(ctx)
+	if errors.Is(err, ErrPolicyStoreAbsent) || err == nil && !stored.Default {
+		return false, nil, nil
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	snapshot, err := s.Host.InspectNetwork(ctx, nil)
+	if err != nil {
+		return true, nil, err
+	}
+	return true, isolationRefusal(snapshot, bridge, s.Egress), nil
+}
+
+// DefaultIsolation reports whether isolation is on only by default for the
+// yards on bridge and refuses a host that cannot isolate them. Yard init
+// refuses on such a host until the operator opts out.
+func (s Service) DefaultIsolation(ctx context.Context, bridge string) (bool, error) {
+	byDefault, refusal, err := s.DefaultIsolationRefusal(ctx, bridge)
+	if err == nil && refusal != nil {
+		err = fmt.Errorf("%w: %w; fix it or opt out with yard network isolation off", ErrIsolationUnsupported, refusal)
+	}
+	return byDefault, err
+}
+
+// OptOutUnsupported records the opt-out on a host that never chose isolation
+// and cannot isolate the yards on bridge, so an update keeps its yards
+// starting. It returns the notice for the operator, empty when nothing changed.
+func (s Service) OptOutUnsupported(ctx context.Context, bridge string) (string, error) {
+	if s.Lock == nil {
+		return "", errors.New("host network policy lock is required")
+	}
+	release, err := s.Lock.Acquire(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	stored, err := s.Host.ReadPolicy(ctx)
+	if errors.Is(err, ErrPolicyStoreAbsent) || err == nil && !stored.Default {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	snapshot, err := s.Host.InspectNetwork(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	refusal := isolationRefusal(snapshot, bridge, s.Egress)
+	if refusal == nil {
+		return "", nil
+	}
+	policy := stored.Policy
+	policy.Isolation = false
+	if _, err := s.Host.WritePolicy(ctx, stored, policy); err != nil {
+		return "", err
+	}
+	return IsolationStaysOff(refusal), nil
+}
+
+// IsolationStaysOff is the notice of a recorded opt-out on a host that cannot
+// isolate yards.
+func IsolationStaysOff(refusal error) string {
+	return fmt.Sprintf("isolation stays off: %v; fix it and run yard network isolation on", refusal)
+}
+
 // ApplyEgress replaces the host egress rules from the policy. Only root
 // contexts call it: provisioning, the boot reconciler and the network command
 // through sudo. Bridge names the caller's bridge, if any; the bound bridge wins.
@@ -272,6 +366,15 @@ func (s Service) ApplyEgress(ctx context.Context, bridge string) error {
 	}
 	if bridge, err = egressBridge(stored.Policy, bridge); err != nil {
 		return err
+	}
+	if stored.Default && bridge != "" {
+		snapshot, err := s.Host.InspectNetwork(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if refusal := isolationRefusal(snapshot, bridge, s.Egress); refusal != nil {
+			return fmt.Errorf("%w: %w; fix it or opt out with yard network isolation off", ErrIsolationUnsupported, refusal)
+		}
 	}
 	var networks map[string]Network
 	var connected []netip.Prefix

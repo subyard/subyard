@@ -23,7 +23,11 @@ const (
 	PolicyKey     = "user.subyard.network_policy"
 	// PairsKey holds the directed pairs beside the policy, whose strict
 	// decoding in earlier releases refuses fields it does not know.
-	PairsKey      = "user.subyard.network_pairs"
+	PairsKey = "user.subyard.network_pairs"
+	// IsolationKey records an explicit opt-out ("off"). Without it, a policy
+	// that never enabled isolation still has isolation on by default.
+	IsolationKey  = "user.subyard.network_isolation"
+	IsolationOff  = "off"
 	MaxPolicySize = 1 << 20
 )
 
@@ -176,24 +180,45 @@ func Encode(policy Policy) ([]byte, error) {
 	return content, nil
 }
 
-// EncodeStored splits a policy into the content of PolicyKey and of
-// PairsKey, which is empty without pairs.
-func EncodeStored(policy Policy) (content, pairs []byte, err error) {
+// EncodeStored splits a policy into the content of PolicyKey, of PairsKey,
+// which is empty without pairs, and of IsolationKey: a stored policy without
+// isolation is an explicit opt-out, since a host that never chose decodes
+// with isolation on.
+func EncodeStored(policy Policy) (content, pairs, choice []byte, err error) {
 	if _, err = Encode(policy); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	if !policy.Isolation {
+		choice = []byte(IsolationOff)
 	}
 	stored := slices.Clone(policy.Pairs)
 	sortPairs(stored)
 	policy.Pairs = nil
 	if content, err = Encode(policy); err != nil || len(stored) == 0 {
-		return content, nil, err
+		return content, nil, choice, err
 	}
 	pairs, err = json.Marshal(stored)
-	return content, pairs, err
+	return content, pairs, choice, err
 }
 
-// DecodeStored reads the policy from the contents of PolicyKey and PairsKey.
-func DecodeStored(content, pairs []byte) (Policy, error) {
+// DecodeStored reads the policy from the contents of PolicyKey, PairsKey and
+// IsolationKey. A policy that neither enables isolation nor is opted out
+// decodes with isolation on, and byDefault reports it. A policy an earlier
+// release enabled overrides a stale opt-out.
+func DecodeStored(content, pairs, choice []byte) (policy Policy, byDefault bool, err error) {
+	if len(choice) != 0 && string(choice) != IsolationOff {
+		return Policy{}, false, fmt.Errorf("network isolation choice %q is not %q", choice, IsolationOff)
+	}
+	if policy, err = decodeStoredPairs(content, pairs); err != nil {
+		return Policy{}, false, err
+	}
+	if !policy.Isolation && len(choice) == 0 {
+		policy.Isolation, byDefault = true, true
+	}
+	return policy, byDefault, nil
+}
+
+func decodeStoredPairs(content, pairs []byte) (Policy, error) {
 	policy, err := Decode(content)
 	if err != nil || len(pairs) == 0 {
 		return policy, err
