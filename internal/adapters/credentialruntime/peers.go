@@ -794,3 +794,55 @@ func (runtime *Runtime) syncAll(ctx context.Context, ifDue bool) error {
 	}
 	return errors.Join(failures...)
 }
+
+// SSHPeerYards names the owner yards that this host's SSH credential peers
+// at destination address.
+func (runtime *Runtime) SSHPeerYards(destination string) ([]string, error) {
+	peers, err := runtime.peers()
+	if err != nil {
+		return nil, err
+	}
+	var yards []string
+	for _, peer := range peers {
+		if peer.Transport == "ssh" && peer.Dest == destination {
+			yards = append(yards, firstNonEmpty(peer.OwnerYardName, "default"))
+		}
+	}
+	return yards, nil
+}
+
+// MoveSSHPeerYard points every SSH credential peer at destination that
+// addresses owner yard old at renamed, after the owner renamed the yard. A
+// peer already moved is left alone, so a repeated call changes nothing.
+func (runtime *Runtime) MoveSSHPeerYard(ctx context.Context, destination, old, renamed string) error {
+	if !domain.SafeName(old) || !domain.SafeName(renamed) || old == "default" || renamed == "default" {
+		return errors.New("invalid credential peer yard rename")
+	}
+	if _, err := os.Stat(runtime.peersDirectory); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return runtime.withLock(ctx, func() error {
+		peers, err := runtime.peers()
+		if err != nil {
+			return err
+		}
+		for _, peer := range peers {
+			if peer.Transport != "ssh" || peer.Dest != destination || peer.OwnerYardName != old {
+				continue
+			}
+			peer.OwnerYardName = renamed
+			payload, err := json.MarshalIndent(peer, "", "  ")
+			if err != nil {
+				return err
+			}
+			path, err := runtime.peerPath(peer.Name)
+			if err != nil {
+				return err
+			}
+			if err := atomicWrite(path, append(payload, '\n'), 0o600); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

@@ -321,17 +321,8 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 		execution.changed = execution.changed || incusState.ProjectFound || incusState.ProfileFound ||
 			incusState.VolumeFound || incusState.HostNetworkFound || incusState.HostPoolFound
 	}
-	suffix := ""
-	if loaded.Context.YardName != "" && loaded.Context.YardName != "default" {
-		suffix = "-" + loaded.Context.YardName
-	}
-	paths := []string{
-		loaded.Context.Paths.StateDir,
-		filepath.Join(loaded.Context.Paths.OperatorHome, ".ssh", "subyard"+suffix+".config"),
-		filepath.Join(loaded.Context.Paths.DataHome, "space"+suffix+".cache"),
-		filepath.Join(loaded.Context.Paths.DataHome, "space"+suffix+".cache.lock"),
-		filepath.Join(loaded.Context.Paths.DataHome, "space"+suffix+".cache.tmp"),
-	}
+	artifacts := domain.NameArtifacts(loaded.Context.Paths.OperatorHome, loaded.Context.Paths.DataHome, loaded.Context.YardName)
+	paths := append([]string{loaded.Context.Paths.StateDir, artifacts.SSHSnippet}, artifacts.SpaceCache...)
 	definitions, err := profile.Load(cli.options.RepositoryRoot)
 	if err != nil {
 		return err

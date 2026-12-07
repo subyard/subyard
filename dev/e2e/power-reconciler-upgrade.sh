@@ -261,6 +261,8 @@ cleanup() {
   if id "$OPERATOR" >/dev/null 2>&1 \
     && sudo -n test -x "$OPERATOR_HOME/.local/bin/yard" \
     && [ "$project_owned" = 1 ]; then
+    # A sourcing lane removes the yards it added first.
+    if [ "$(type -t published_extra_cleanup)" = function ]; then published_extra_cleanup || cleanup_failed=1; fi
     operator_yard teardown --yes >/dev/null 2>&1 || true
   fi
   [ "$project_owned" = 0 ] || delete_owned_project || cleanup_failed=1

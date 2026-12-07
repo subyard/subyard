@@ -3,6 +3,7 @@ package reconcileruntime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -42,7 +43,7 @@ func (fixture appliedIdentityExecutor) Exec(ctx context.Context, _, _ string, re
 }
 
 func TestAppliedGuestIdentityWithoutIntegrationInventory(t *testing.T) {
-	for _, scenario := range []string{"current", "missing", "unsafe-mode", "symlink", "foreign-yard", "ambiguous-home", "incomplete", "incomplete-without-success", "incomplete-foreign-machine"} {
+	for _, scenario := range []string{"current", "renamed", "missing", "unsafe-mode", "symlink", "foreign-yard", "ambiguous-home", "incomplete", "incomplete-without-success", "incomplete-foreign-machine"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := testkit.TempDir(t)
 			for _, path := range []string{"etc/subyard", "var/lib/subyard/agent-skills", filepath.Dir(guestFactsSource)} {
@@ -63,7 +64,11 @@ func TestAppliedGuestIdentityWithoutIntegrationInventory(t *testing.T) {
 			}
 			facts := map[string]any{"schema": 1, "machine_id": strings.Repeat("a", 32), "status": "current", "target": target, "last_success": target, "capabilities": "unknown", "readiness": "unknown"}
 			if scenario == "foreign-yard" {
-				target.(map[string]any)["yard"].(map[string]any)["name"] = "foreign"
+				target.(map[string]any)["yard"].(map[string]any)["instance"] = "foreign"
+			}
+			if scenario == "renamed" {
+				// A rename keeps the native project and instance.
+				target.(map[string]any)["yard"].(map[string]any)["name"] = "former"
 			}
 			if strings.HasPrefix(scenario, "incomplete") {
 				// A refresh after a successful one stopped before commit.
@@ -100,7 +105,13 @@ func TestAppliedGuestIdentityWithoutIntegrationInventory(t *testing.T) {
 				}
 			}
 			applied, err := runtime.AppliedIntegrationConfiguration(context.Background())
-			if scenario == "current" || scenario == "incomplete" {
+			if scenario == "foreign-yard" {
+				var reason *GuestFactsReadError
+				if !errors.As(err, &reason) || !strings.Contains(reason.Error(), "no successful refresh of this yard's instance") {
+					t.Fatalf("foreign facts cause: %v", err)
+				}
+			}
+			if scenario == "current" || scenario == "renamed" || scenario == "incomplete" {
 				if err != nil || applied.Installed || applied.Settings != nil || applied.Identity["DEV_USER"] != "dev" || applied.Identity["DEV_UID"] != "1001" {
 					t.Fatalf("no-inventory identity: %#v %v", applied, err)
 				}
@@ -122,7 +133,7 @@ func TestAppliedGuestIdentityWithoutIntegrationInventory(t *testing.T) {
 }
 
 func TestAppliedEnvironmentProfilesUseProtectedSuccessfulSelection(t *testing.T) {
-	for _, scenario := range []string{"empty", "retained", "missing", "foreign", "unsafe", "incomplete", "incomplete-reordered", "incomplete-change", "incomplete-without-success", "incomplete-foreign-machine"} {
+	for _, scenario := range []string{"empty", "retained", "renamed", "missing", "foreign", "unsafe", "incomplete", "incomplete-reordered", "incomplete-change", "incomplete-without-success", "incomplete-foreign-machine"} {
 		t.Run(scenario, func(t *testing.T) {
 			root := testkit.TempDir(t)
 			for _, path := range []string{"etc/subyard", filepath.Dir(guestFactsSource)} {
@@ -150,7 +161,10 @@ func TestAppliedEnvironmentProfilesUseProtectedSuccessfulSelection(t *testing.T)
 			}
 			target["selected_profiles"] = selected
 			if scenario == "foreign" {
-				target["yard"].(map[string]any)["name"] = "foreign"
+				target["yard"].(map[string]any)["instance"] = "foreign"
+			}
+			if scenario == "renamed" {
+				target["yard"].(map[string]any)["name"] = "former"
 			}
 			facts := map[string]any{"schema": 1, "machine_id": strings.Repeat("a", 32), "status": "current", "target": target, "last_success": target, "capabilities": "unknown", "readiness": "unknown"}
 			if strings.HasPrefix(scenario, "incomplete") {
@@ -186,7 +200,7 @@ func TestAppliedEnvironmentProfilesUseProtectedSuccessfulSelection(t *testing.T)
 			}
 			actual, known, err := runtime.AppliedEnvironmentProfiles(context.Background())
 			switch scenario {
-			case "empty", "retained", "incomplete", "incomplete-reordered":
+			case "empty", "retained", "renamed", "incomplete", "incomplete-reordered":
 				if err != nil || !known || strings.Join(actual, " ") != strings.Join(selected, " ") {
 					t.Fatalf("selection=%v known=%v: %v", actual, known, err)
 				}
@@ -197,6 +211,13 @@ func TestAppliedEnvironmentProfilesUseProtectedSuccessfulSelection(t *testing.T)
 			default:
 				if err == nil {
 					t.Fatal("foreign, unsafe or changed-selection proof accepted")
+				}
+			}
+			causes := map[string]string{"foreign": "no successful refresh of this yard's instance", "incomplete-change": "unfinished profile selection change"}
+			if cause, ok := causes[scenario]; ok {
+				var reason *GuestFactsReadError
+				if !errors.As(err, &reason) || !strings.Contains(reason.ActivationReadReason(), cause) {
+					t.Fatalf("%s cause: %v", scenario, err)
 				}
 			}
 		})

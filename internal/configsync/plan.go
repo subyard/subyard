@@ -80,6 +80,17 @@ func BuildPlan(options Options) (Plan, error) {
 			source.commonInputsRead = false
 		}
 	}
+	// A yard the source renamed and its new name are one yard until yard
+	// rename adopts it: the pair this sync applies and the pairs earlier
+	// syncs kept pending.
+	pair, renaming := sourceRenamePair(options.ConfigHome, source, previous)
+	options.pendingRenames, err = PendingYardSourceRenames(options.ConfigHome)
+	if err != nil {
+		return Plan{}, err
+	}
+	if renaming {
+		options.pendingRenames = append(options.pendingRenames, pair)
+	}
 	var legacyContexts []config.Loaded
 	inspection := options
 	inspection.inspectionOnly = true
@@ -249,8 +260,35 @@ func BuildPlan(options Options) (Plan, error) {
 		if err != nil {
 			return Plan{}, err
 		}
-		if err := guardDeletedGitYard(options, source, previous, path); err != nil {
-			return Plan{}, err
+		if guardErr := guardDeletedGitYard(options, source, previous, path); guardErr != nil || renaming && path == yardDefinitionPath(pair.Old) {
+			// The renamed yard stays registered under its old name: a yard
+			// with state but no local registration gets an empty one.
+			if !renaming || path != yardDefinitionPath(pair.Old) {
+				return Plan{}, guardErr
+			}
+			files := []struct{ relative, content, detail string }{{
+				filepath.ToSlash(strings.TrimPrefix(config.PendingYardSourceRenamePath("", pair.Old), "/")), pair.New + "\n",
+				"record the source rename of yard " + pair.Old + " to " + pair.New + " until yard rename adopts it",
+			}}
+			if guardErr != nil {
+				files = append(files, struct{ relative, content, detail string }{
+					filepath.ToSlash(filepath.Join("yards", pair.Old, "config.env")), "",
+					"keep yard " + pair.Old + " registered with its state until yard rename adopts the renamed source settings",
+				})
+			}
+			if guardErr != nil || localYardRegistered(options.ConfigHome, pair.Old) {
+				for _, file := range files {
+					change, candidate, err := keepChange(options.ConfigHome, file.relative, []byte(file.content), file.detail)
+					if err != nil {
+						return Plan{}, err
+					}
+					if plan.localDesired == nil {
+						plan.localDesired = map[string]candidateFile{}
+					}
+					plan.localDesired[change.Path] = candidate
+					plan.Changes = append(plan.Changes, change)
+				}
+			}
 		}
 		applications := applicationsWithPrevious(catalog, allowedAssets, path, live.content, nil)
 		action, detail := "delete", ""
@@ -450,7 +488,7 @@ func validateCandidate(
 		contexts = append(contexts, loaded)
 	}
 	if !options.inspectionOnly {
-		refusals = append(refusals, validateInventory(contexts))
+		refusals = append(refusals, validateInventory(contexts, options.pendingRenames))
 	}
 	if err := domain.CollectRefusals(refusals...); err != nil {
 		return err
@@ -484,7 +522,10 @@ func candidateEnvironment(
 	return result
 }
 
-func validateInventory(contexts []config.Loaded) error {
+// validateInventory refuses a native resource two yards share, except the
+// pair of a yard the source renamed and its new name, which are one yard
+// until yard rename adopts it.
+func validateInventory(contexts []config.Loaded, pending []YardSourceRename) error {
 	type owner struct {
 		yard string
 		kind string
@@ -508,7 +549,9 @@ func validateInventory(contexts []config.Loaded) error {
 				continue
 			}
 			key := value.kind + "\x00" + value.value
-			if existing, duplicate := resources[key]; duplicate {
+			if existing, duplicate := resources[key]; duplicate && !slices.ContainsFunc(pending, func(rename YardSourceRename) bool {
+				return rename == YardSourceRename{Old: existing.yard, New: ctx.YardName} || rename == YardSourceRename{Old: ctx.YardName, New: existing.yard}
+			}) {
 				return fmt.Errorf(
 					"%s %q is used by both yard %s and yard %s",
 					value.kind, value.value, existing.yard, ctx.YardName,

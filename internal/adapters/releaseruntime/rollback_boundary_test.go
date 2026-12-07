@@ -112,7 +112,7 @@ const shippedRollbackActive = "0.35.0"
 // The shipped agent declarations must not obstruct the existing profile
 // preparation path to 0.32.0, the oldest release above the registry boundary.
 func TestShippedAgentCleanupAllowsRollbackToV032(t *testing.T) {
-	data, err := os.ReadFile("../../../config/release-rollback.json")
+	data, err := shippedAgentAndRegistryDeclaration()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestShippedAgentCleanupAllowsRollbackToV032(t *testing.T) {
 }
 
 func TestProtectedRollbackRetainsAgentCleanup(t *testing.T) {
-	data, err := os.ReadFile("../../../config/release-rollback.json")
+	data, err := shippedAgentAndRegistryDeclaration()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestBlockingBoundaryCannotBeBypassedByOlderVersionOrBootstrap(t *testing.T)
 
 func agentCleanupFixture(t *testing.T) *preparedRollbackFixture {
 	t.Helper()
-	data, err := os.ReadFile("../../../config/release-rollback.json")
+	data, err := shippedAgentAndRegistryDeclaration()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,10 +550,57 @@ func TestRetainedBoundaryJoinsTheSelectionRefusals(t *testing.T) {
 	}
 }
 
+// shippedAgentAndRegistryDeclaration is the shipped declaration without its
+// core store boundaries, for the agent and registry rules older targets
+// exercise; TestShippedYardStoresBoundaryRefusesTargetsThrough0350 covers them.
+func shippedAgentAndRegistryDeclaration() ([]byte, error) {
+	data, err := os.ReadFile("../../../config/release-rollback.json")
+	if err != nil {
+		return nil, err
+	}
+	var declaration map[string]any
+	if err := json.Unmarshal(data, &declaration); err != nil {
+		return nil, err
+	}
+	boundaries, _ := declaration["boundaries"].([]any)
+	kept := []any{}
+	for _, boundary := range boundaries {
+		if component, _ := boundary.(map[string]any)["component"].(string); !strings.HasPrefix(component, "core:") {
+			kept = append(kept, boundary)
+		}
+	}
+	declaration["boundaries"] = kept
+	return json.Marshal(declaration)
+}
+
+// The shipped store boundary refuses every target through 0.35.0, whose
+// readers name yards only by name, and lets a later target through.
+func TestShippedYardStoresBoundaryRefusesTargetsThrough0350(t *testing.T) {
+	data, err := os.ReadFile("../../../config/release-rollback.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		target  string
+		refused bool
+	}{{target: "0.32.0", refused: true}, {target: "0.35.0", refused: true}, {target: "0.35.1"}} {
+		t.Run(test.target, func(t *testing.T) {
+			fixture := newPreparedRollbackFixture(t, preparedRollbackOptions{activeVersion: "0.36.1", targetVersion: test.target, seed: func(active, _ string) {
+				testkit.WriteFile(t, filepath.Join(active, "config/release-rollback.json"), data, 0o600)
+			}})
+			active, target := fixture.verified(t)
+			message, _, _, err := declaredRollbackBoundary(active, target)
+			if refused := strings.Contains(message, "declared rollback boundary for core:yard-stores through 0.35.0"); refused != test.refused || test.refused != (err != nil) {
+				t.Fatalf("rollback to %s: %s, %v", test.target, message, err)
+			}
+		})
+	}
+}
+
 // The shipped registry boundary refuses every target through 0.31.0 by the
 // target's verified version, even from an unversioned development build.
 func TestShippedRegistryBoundaryRefusesTargetsThroughV031(t *testing.T) {
-	data, err := os.ReadFile("../../../config/release-rollback.json")
+	data, err := shippedAgentAndRegistryDeclaration()
 	if err != nil {
 		t.Fatal(err)
 	}

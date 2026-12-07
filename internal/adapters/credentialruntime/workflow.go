@@ -327,7 +327,7 @@ func (runtime *Runtime) add(ctx context.Context, options addOptions, payload []b
 	}
 	if options.exclusive {
 		spec.AuthorityHost = identity.ActorID
-		spec.AssignedYard = identity.ActorID + "/" + runtime.config.Context
+		spec.AssignedYard = runtime.ownKey()
 		spec.AssignmentEpoch = 1
 	}
 	metadata, err := runtime.publish(ctx, scope, spec, payload)
@@ -917,11 +917,19 @@ func (runtime *Runtime) prepareSync(ctx context.Context, arguments []string) (Pr
 	if err != nil {
 		return Prepared{}, err
 	}
-	return runtime.mutation("keys.sync", len(selected) != 0, []string{
+	byName, err := runtime.nameAssignments(ctx)
+	if err != nil {
+		return Prepared{}, err
+	}
+	consequences := []string{
 		map[bool]string{true: "synchronize the signed credential ledger with " + target, false: "synchronize all active credential peers"}[target != ""],
 		"verify append-only history, signatures, ciphertext recipients and DAG policy before merge",
-	}, func(ctx context.Context) error {
-		if len(selected) == 0 {
+	}
+	for _, head := range byName {
+		consequences = append(consequences, fmt.Sprintf("assign exclusive credential %q to yard %s by its stable ID %s", head.CredentialID, runtime.config.Context, runtime.config.ContextID))
+	}
+	prepared := runtime.mutation("keys.sync", len(selected) != 0 || len(byName) != 0, consequences, func(ctx context.Context) error {
+		if len(selected) == 0 && len(byName) == 0 {
 			return nil
 		}
 		return runtime.withLock(ctx, func() error {
@@ -931,6 +939,9 @@ func (runtime *Runtime) prepareSync(ctx context.Context, arguments []string) (Pr
 			currentHeads, err := runtime.headSnapshot(ctx)
 			if err != nil || !slices.Equal(currentHeads, expectedHeads) {
 				return fmt.Errorf("%w: credential heads changed while awaiting confirmation", domain.ErrPlanStale)
+			}
+			if err := runtime.keyAssignmentsByID(ctx, byName); err != nil {
+				return err
 			}
 			var failures []error
 			for _, expected := range selected {
@@ -947,7 +958,80 @@ func (runtime *Runtime) prepareSync(ctx context.Context, arguments []string) (Pr
 			}
 			return errors.Join(failures...)
 		})
-	}).withPeerPlan(selected, "synchronize signed ledger with this captured active peer", "native signature, recipient and DAG verification succeeds", expectedHeads), nil
+	})
+	// Each re-keyed assignment is its own step, so a plan without active peers
+	// still names what the sync changes.
+	for index, head := range byName {
+		prepared.Steps = append(prepared.Steps, domain.OperationStep{
+			ID: fmt.Sprintf("assignment-%d", index), Target: "credential/" + head.CredentialID,
+			Observed: "assigned to yard " + head.AssignedYard, Desired: "assigned to yard ID " + runtime.config.ContextID,
+			Decision: domain.StepApply, Preconditions: []string{"captured credential head remains unchanged"},
+			Verify:      "the credential has one head assigned to the yard ID",
+			Consequence: fmt.Sprintf("assign exclusive credential %q to yard %s by its stable ID %s", head.CredentialID, runtime.config.Context, runtime.config.ContextID),
+		})
+	}
+	return prepared.withPeerPlan(selected, "synchronize signed ledger with this captured active peer", "native signature, recipient and DAG verification succeeds", expectedHeads), nil
+}
+
+// nameAssignments lists the exclusive credentials this host's authority
+// assigns to this yard by name while the yard has a stable ID. A credential
+// with several heads waits for its conflict to be resolved.
+func (runtime *Runtime) nameAssignments(ctx context.Context) ([]domain.CredentialMetadata, error) {
+	if runtime.config.ContextID == "" {
+		return nil, nil
+	}
+	all, err := runtime.allRecords(ctx)
+	if err != nil {
+		return nil, err
+	}
+	actor, named := runtime.actorID(), runtime.currentYardID()
+	var result []domain.CredentialMetadata
+	for _, credentialID := range credentialIDs(all[sharedLedger]) {
+		heads := credential.Heads(all[sharedLedger], credentialID)
+		if len(heads) == 1 && heads[0].Exclusive && heads[0].State == "active" && heads[0].AuthorityHost == actor && heads[0].AssignedYard == named {
+			result = append(result, heads[0])
+		}
+	}
+	return result, nil
+}
+
+// keyAssignmentsByID republishes each captured assignment of this yard by
+// name as an assignment by its stable ID with the next epoch. The yard keeps
+// the credential; a rename then needs no move. The caller holds the lock.
+func (runtime *Runtime) keyAssignmentsByID(ctx context.Context, heads []domain.CredentialMetadata) error {
+	for _, expected := range heads {
+		scope, head, err := runtime.singleHead(ctx, expected.CredentialID)
+		if err != nil || scope != sharedLedger || !sameCredentialMetadata(head, expected) {
+			return fmt.Errorf("%w: exclusive assignment of %q changed while awaiting confirmation", domain.ErrPlanStale, expected.CredentialID)
+		}
+		if err := runtime.reassign(ctx, sharedLedger, head, runtime.ownKey()); err != nil {
+			return err
+		}
+		if err := runtime.materializeCredential(ctx, sharedLedger, head.CredentialID, true); err != nil {
+			return err
+		}
+		fmt.Fprintf(runtime.config.Stderr, "  [ ok ] exclusive credential %q is assigned to this yard by its stable ID\n", head.CredentialID)
+	}
+	return nil
+}
+
+// reassign publishes the next revision of head, assigned to assignment with
+// the next epoch. The caller holds the lock.
+func (runtime *Runtime) reassign(ctx context.Context, scope ledgerScope, head domain.CredentialMetadata, assignment string) error {
+	moved, err := credential.MoveAssignment(head, head.AuthorityHost, assignment, head.AssignmentEpoch)
+	if err != nil {
+		return err
+	}
+	payload, err := runtime.decrypt(ctx, scope, head)
+	if err != nil {
+		return fmt.Errorf("credential %q payload cannot be decrypted", head.CredentialID)
+	}
+	defer clear(payload)
+	spec := specFromMetadata(head)
+	spec.State, spec.Parents = "active", []string{head.RevisionID}
+	spec.AssignedYard, spec.AssignmentEpoch = moved.AssignedYard, moved.AssignmentEpoch
+	_, err = runtime.publish(ctx, scope, spec, payload)
+	return err
 }
 
 func (runtime *Runtime) prepareAutoSync(arguments []string) (Prepared, error) {
@@ -1221,12 +1305,15 @@ func (runtime *Runtime) prepareUntrust(ctx context.Context, arguments []string) 
 
 type movePlan struct {
 	credentialID, targetName, targetActor, targetContext, targetAssignment string
-	target                                                                 *Target
-	expectedPeer                                                           *domain.CredentialPeer
-	expectedHead                                                           domain.CredentialMetadata
-	current, zone, expectedRevision                                        string
-	expectedEpoch, nextEpoch                                               int64
-	resume                                                                 bool
+	// assignTo is the target yard's stable ID, which the assignment names
+	// when the target reports one.
+	assignTo                        string
+	target                          *Target
+	expectedPeer                    *domain.CredentialPeer
+	expectedHead                    domain.CredentialMetadata
+	current, zone, expectedRevision string
+	expectedEpoch, nextEpoch        int64
+	resume                          bool
 }
 
 func (runtime *Runtime) prepareMove(ctx context.Context, arguments []string) (Prepared, error) {
@@ -1297,9 +1384,12 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 		plan.targetContext = strings.SplitN(assignment, "/", 2)[1]
 		target := Target{Name: peer.Name, Transport: peer.Transport, Destination: peer.Dest, OwnerYardName: peer.OwnerYardName}
 		plan.target, plan.expectedPeer = &target, &peer
+		if plan.assignTo = runtime.targetYardID(ctx, target); plan.assignTo != "" {
+			plan.targetAssignment = peer.ActorID + "/" + plan.assignTo
+		}
 	} else if targetName == runtime.config.Context {
 		plan.targetActor, plan.targetContext = identity.ActorID, runtime.config.Context
-		plan.targetAssignment = identity.ActorID + "/" + runtime.config.Context
+		plan.targetAssignment = runtime.ownKey()
 		target := Target{Name: targetName, Transport: "local"}
 		plan.target = &target
 	} else {
@@ -1310,6 +1400,7 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 		plan.target = &target
 		if target.Transport == "local" {
 			plan.targetActor, plan.targetContext = identity.ActorID, targetName
+			plan.assignTo = runtime.targetYardID(ctx, target)
 		} else {
 			identityBytes, err := runtime.callTarget(ctx, target, []string{"_keys-exchange", "identity"}, nil)
 			if err != nil {
@@ -1321,8 +1412,9 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 			}
 			plan.targetActor = targetIdentity.ActorID
 			plan.targetContext = firstNonEmpty(target.OwnerYardName, "default")
+			plan.assignTo = runtime.targetYardID(ctx, target)
 		}
-		plan.targetAssignment = plan.targetActor + "/" + plan.targetContext
+		plan.targetAssignment = plan.targetActor + "/" + firstNonEmpty(plan.assignTo, plan.targetContext)
 	}
 	if plan.targetActor != identity.ActorID {
 		peer, found, err := runtime.peerByActor(plan.targetActor)
@@ -1338,9 +1430,10 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 		}
 		plan.expectedPeer = &peer
 	}
-	// An assignment to this yard by its stable ID is the same assignment.
+	// An assignment to this yard by its name or stable ID is the same
+	// assignment; keys sync keys it by the ID.
 	plan.resume = plan.current == plan.targetAssignment ||
-		plan.targetAssignment == runtime.currentYardID() && runtime.ownAssignment(plan.current)
+		runtime.ownAssignment(plan.targetAssignment) && runtime.ownAssignment(plan.current)
 	if !plan.resume {
 		moved, err := credential.MoveAssignment(head, identity.ActorID, plan.targetAssignment, head.AssignmentEpoch)
 		if err != nil {
@@ -1375,7 +1468,7 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 				return err
 			}
 		}
-		if plan.targetAssignment != runtime.currentYardID() {
+		if !runtime.ownAssignment(plan.targetAssignment) {
 			if _, err := runtime.callTarget(ctx, *plan.target, []string{"_keys-exchange", "refresh", runtime.actorID()}, nil); err != nil {
 				return err
 			}
@@ -1424,7 +1517,7 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 			return errors.New("handoff was published, but the old assigned yard did not refresh")
 		}
 	}
-	if plan.targetAssignment != runtime.currentYardID() {
+	if !runtime.ownAssignment(plan.targetAssignment) {
 		if _, err := runtime.callTarget(ctx, *plan.target, []string{"_keys-exchange", "refresh", runtime.actorID()}, nil); err != nil {
 			return errors.New("handoff was published, but the target yard did not materialize")
 		}
@@ -1453,6 +1546,14 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				return err
 			}
 			return json.NewEncoder(runtime.config.Stdout).Encode(identity)
+		}), nil
+	case "yard-id":
+		if len(arguments) != 0 {
+			return Prepared{}, errors.New("yard-id takes no arguments")
+		}
+		return runtime.readOperation("keys.exchange.yard-id", func(context.Context) error {
+			_, err := fmt.Fprintln(runtime.config.Stdout, runtime.config.ContextID)
+			return err
 		}), nil
 	case "bare-path":
 		if len(arguments) != 0 {
@@ -2147,6 +2248,26 @@ func (runtime *Runtime) currentAssignment(head domain.CredentialMetadata) string
 func (runtime *Runtime) ownAssignment(assignment string) bool {
 	id := runtime.config.ContextID
 	return assignment == runtime.currentYardID() || id != "" && assignment == runtime.actorID()+"/"+id
+}
+
+// ownKey is the assignment that names this yard: by its stable ID when it has
+// one, otherwise by name.
+func (runtime *Runtime) ownKey() string {
+	return runtime.actorID() + "/" + firstNonEmpty(runtime.config.ContextID, runtime.config.Context)
+}
+
+// targetYardID asks a target yard for its stable ID. A yard without one, or a
+// release that does not report it, is assigned by name.
+func (runtime *Runtime) targetYardID(ctx context.Context, target Target) string {
+	output, err := runtime.callTarget(ctx, target, []string{"_keys-exchange", "yard-id"}, nil)
+	if err != nil {
+		return ""
+	}
+	id := strings.TrimSpace(string(output))
+	if !domain.YardIDShape(id) {
+		return ""
+	}
+	return id
 }
 
 func (runtime *Runtime) actorID() string {

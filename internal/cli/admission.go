@@ -50,6 +50,7 @@ const (
 	// After the selected yard is published to the environment.
 	earlyCurrentMigration
 	earlyHostRename // handled only when the host command owns the rename
+	earlyYardRename
 	earlyConfigRepairAlias
 	earlyConfigReduceSelection
 	earlyConfigValidate
@@ -100,6 +101,7 @@ type handlerAdmission struct {
 var handlerAdmissions = map[string]handlerAdmission{
 	"@client-projects": {readOnly: func(command.Definition, []string) bool { return true }},
 	"@host":            {readOnly: argumentsOnly(hostReadOnlyInvocation)},
+	"@yard-rename":     {readOnly: argumentsOnly(func(arguments []string) bool { return slices.Contains(arguments, "--check") })},
 	"@keys":            {readOnly: keysReadOnlyInvocation},
 	"@config": {
 		readOnly: func(_ command.Definition, arguments []string) bool {
@@ -238,6 +240,8 @@ func earlyDispatch(definition command.Definition, arguments []string, explicit, 
 		return earlyCurrentMigration, nil
 	case "@host":
 		return earlyHostRename, nil
+	case "@yard-rename":
+		return earlyYardRename, nil
 	case "@config":
 		switch action, rest := configEarlyInvocation(arguments); action {
 		case "repair-alias":

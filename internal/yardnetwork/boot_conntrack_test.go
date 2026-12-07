@@ -1,4 +1,4 @@
-package yardnetwork
+package yardnetwork_test
 
 import (
 	"context"
@@ -8,11 +8,12 @@ import (
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
+	. "github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 func TestBootUDPRecoveryNeedsExactOwnedRoute(t *testing.T) {
 	host := newMemoryHost()
-	observed := &host.snapshot.Yards[0]
+	observed := &host.Snapshot.Yards[0]
 	observed.InstanceInfo.Type = domain.YardVM
 	device := map[string]string{"type": "proxy", "listen": "udp:10.20.30.40:51820",
 		"connect": "udp:10.80.0.10:51820", "bind": "host", "nat": "true"}
@@ -59,14 +60,14 @@ func TestBootUDPRecoveryNeedsExactOwnedRoute(t *testing.T) {
 	observed.InstanceInfo.Devices["eth0"]["ipv4.address"] = "10.80.0.10"
 
 	approved := ApprovedIngress{Device: "relay", Listen: device["listen"], GuestPort: 51820}
-	host.stored.Policy.Isolation, host.stored.Policy.AppliedIsolation = true, true
-	host.stored.Policy.Bindings = []Binding{{Yard: observed.Yard, IPv4: "10.80.0.10",
+	host.Stored.Policy.Isolation, host.Stored.Policy.AppliedIsolation = true, true
+	host.Stored.Policy.Bindings = []Binding{{Yard: observed.Yard, IPv4: "10.80.0.10",
 		MAC: "00:16:3e:00:00:10", OriginalNIC: map[string]string{"type": "nic", "network": "incusbr0"},
 		ApprovedIngress: []ApprovedIngress{approved}}}
 	check(1, false)
-	host.stored.Policy.Bindings[0].ApprovedIngress = nil
+	host.Stored.Policy.Bindings[0].ApprovedIngress = nil
 	check(0, false) // no authority may be inferred from an owned device
-	host.stored.Policy.Bindings[0].ApprovedIngress = []ApprovedIngress{approved}
+	host.Stored.Policy.Bindings[0].ApprovedIngress = []ApprovedIngress{approved}
 	observed.InstanceInfo.LocalConfig["user.subyard.resource.relay"] = "v1:wrong"
 	check(0, true)
 	observed.InstanceInfo.LocalConfig["user.subyard.resource.relay"] = marker

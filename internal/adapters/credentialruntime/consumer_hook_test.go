@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,5 +91,21 @@ func TestConsumerStopHandlerIgnoresAmbientShellStartupCode(t *testing.T) {
 	runtime.config.TargetEnvironment = []string{"PATH=/usr/bin:/bin", "BASH_ENV=" + startup}
 	if err := runtime.runConsumerStopHandler(context.Background(), "fixture-env", "demo"); err != nil {
 		t.Fatalf("ambient shell startup code replaced the shipped handler: %v", err)
+	}
+}
+
+// A yard rename publishes the next assignment revision before its commit
+// point, so a payload that cannot be decrypted refuses before it.
+func TestAssignedToYardPreflightsTheRenameRevision(t *testing.T) {
+	runtime := credentialFixture(t)
+	identity := installCredentialIdentity(t, runtime)
+	head := credentialMetadata("host-fixture-000000000001-aaaaaaaa", identity.ActorID, 1)
+	head.Exclusive, head.AuthorityHost = true, identity.ActorID
+	head.AssignedYard, head.AssignmentEpoch = runtime.currentYardID(), 1
+	writeCredentialRecord(t, runtime, sharedLedger, head)
+	_, yard, _ := strings.Cut(head.AssignedYard, "/")
+	assigned, err := runtime.AssignedToYard(context.Background(), yard)
+	if err != nil || len(assigned) != 1 || !strings.Contains(assigned[0].Refusal, "cannot be decrypted") {
+		t.Fatalf("assigned = %+v, %v", assigned, err)
 	}
 }

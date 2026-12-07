@@ -93,6 +93,9 @@ type Options struct {
 	YardInUse           YardUseProbe
 	validationOverrides map[string]string
 	inspectionOnly      bool
+	// pendingRenames are the yards a source rename keeps under their old
+	// name; each pair shares its native resources until yard rename.
+	pendingRenames []YardSourceRename
 }
 
 func (plan Plan) candidate(path string) (candidateFile, bool) {

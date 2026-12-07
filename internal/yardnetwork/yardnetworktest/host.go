@@ -1,0 +1,181 @@
+// Package yardnetworktest is the canonical in-memory host network for tests
+// of the network policy and its callers. It enforces the Incus network ACL
+// rules that TestRealIncusNetworkACLContract asserts on real Incus in the
+// p0:real-incus lane, for a yard's NIC in its own restricted project:
+//
+//   - an ACL that a NIC references cannot be updated, whether its yard is
+//     stopped or running;
+//   - an ACL that a NIC references cannot be deleted.
+//
+// It also holds the policy service to its own discipline: it changes no ACL
+// of a yard that is not stopped and no profile NIC of a running yard, and
+// starts a yard only after the policy's applied revision was recorded.
+//
+// Tests drive state through the exported fields and injected failures; they
+// do not wrap its writes to relax these rules.
+package yardnetworktest
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"strings"
+
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
+)
+
+// Host is an in-memory yardnetwork.Host.
+type Host struct {
+	Stored   yardnetwork.StoredPolicy
+	Snapshot yardnetwork.Snapshot
+	// Events records each write: policy, acl, nic, start:NAME and stop:NAME.
+	Events []string
+	// FailACL fails the next ACL write.
+	FailACL bool
+	// FailPolicyAfterStart fails the next policy write that follows a start.
+	FailPolicyAfterStart bool
+	version              int
+}
+
+// NewHost returns a host with an empty policy and the snapshot.
+func NewHost(snapshot yardnetwork.Snapshot) *Host {
+	policy, _ := yardnetwork.Decode(nil)
+	return &Host{Stored: yardnetwork.StoredPolicy{Policy: policy, ETag: "0"}, Snapshot: snapshot}
+}
+
+// Clone deep-copies a value through JSON, as a host round trip does.
+func Clone[T any](v T) T {
+	content, _ := json.Marshal(v)
+	var result T
+	_ = json.Unmarshal(content, &result)
+	return result
+}
+
+func (h *Host) ReadPolicy(context.Context) (yardnetwork.StoredPolicy, error) {
+	return Clone(h.Stored), nil
+}
+
+func (h *Host) WritePolicy(_ context.Context, old yardnetwork.StoredPolicy, p yardnetwork.Policy) (yardnetwork.StoredPolicy, error) {
+	if old.ETag != h.Stored.ETag {
+		return yardnetwork.StoredPolicy{}, domain.ErrPlanStale
+	}
+	if h.FailPolicyAfterStart && len(h.Events) > 0 && strings.HasPrefix(h.Events[len(h.Events)-1], "start:") {
+		h.FailPolicyAfterStart = false
+		return yardnetwork.StoredPolicy{}, errors.New("injected restart acknowledgement failure")
+	}
+	h.version++
+	content, err := yardnetwork.Encode(p)
+	if err != nil {
+		return yardnetwork.StoredPolicy{}, err
+	}
+	h.Stored = yardnetwork.StoredPolicy{Policy: Clone(p), Content: string(content), ETag: fmt.Sprint(h.version)}
+	h.Events = append(h.Events, "policy")
+	return h.Stored, nil
+}
+
+func (h *Host) InspectNetwork(context.Context, []yardnetwork.Yard) (yardnetwork.Snapshot, error) {
+	return Clone(h.Snapshot), nil
+}
+
+// Index returns the snapshot index of yard y.
+func (h *Host) Index(y yardnetwork.Yard) int {
+	for i, candidate := range h.Snapshot.Yards {
+		if candidate.Yard == y {
+			return i
+		}
+	}
+	panic("unknown yard")
+}
+
+func (h *Host) WriteNetworkACL(_ context.Context, a yardnetwork.ACL) error {
+	if h.FailACL {
+		h.FailACL = false
+		return errors.New("injected ACL write failure")
+	}
+	for _, y := range h.Snapshot.Yards {
+		if y.ProfileDevices["eth0"]["security.acls"] == a.Name || (yardnetwork.ACLName(y.Yard) == a.Name && y.InstanceInfo.Status != "Stopped") {
+			return errors.New("ACL changed with running or attached NIC")
+		}
+	}
+	for i := range h.Snapshot.Yards {
+		if yardnetwork.ACLName(h.Snapshot.Yards[i].Yard) == a.Name {
+			a.Exists = true
+			h.Snapshot.Yards[i].ACL = Clone(a)
+			h.Events = append(h.Events, "acl")
+			return nil
+		}
+	}
+	return errors.New("unknown ACL")
+}
+
+func (h *Host) DeleteNetworkACL(_ context.Context, a yardnetwork.ACL) error {
+	for i := range h.Snapshot.Yards {
+		if h.Snapshot.Yards[i].ACL.Name == a.Name {
+			if h.Snapshot.Yards[i].ProfileDevices["eth0"]["security.acls"] != "" {
+				return errors.New("ACL still referenced")
+			}
+			h.Snapshot.Yards[i].ACL = yardnetwork.ACL{Name: a.Name}
+			return nil
+		}
+	}
+	return errors.New("unknown ACL")
+}
+
+func (h *Host) WriteProfileNIC(_ context.Context, y yardnetwork.ObservedYard, nic map[string]string) error {
+	i := h.Index(y.Yard)
+	if h.Snapshot.Yards[i].InstanceInfo.Status != "Stopped" {
+		return errors.New("live NIC update")
+	}
+	if h.Snapshot.Yards[i].ProfileDevices == nil {
+		h.Snapshot.Yards[i].ProfileDevices = map[string]map[string]string{}
+	}
+	h.Snapshot.Yards[i].ProfileDevices["eth0"] = maps.Clone(nic)
+	h.Events = append(h.Events, "nic")
+	return nil
+}
+
+func (h *Host) WriteProjectNetworks(_ context.Context, y yardnetwork.ObservedYard, access string) error {
+	i := h.Index(y.Yard)
+	if h.Snapshot.Yards[i].ProjectConfig == nil {
+		h.Snapshot.Yards[i].ProjectConfig = map[string]string{}
+	}
+	h.Snapshot.Yards[i].ProjectConfig["restricted.networks.access"] = access
+	return nil
+}
+
+func (h *Host) NetworkPower(_ context.Context, y yardnetwork.Yard, action string) error {
+	i := h.Index(y)
+	if action == "start" {
+		if h.Stored.Policy.AppliedRevision != h.Stored.Policy.Revision {
+			return errors.New("started before verification")
+		}
+		h.Snapshot.Yards[i].InstanceInfo.Status = "Running"
+	} else {
+		h.Snapshot.Yards[i].InstanceInfo.Status = "Stopped"
+	}
+	h.Events = append(h.Events, action+":"+y.Name)
+	return nil
+}
+
+// Lock is a non-recursive host network lock.
+type Lock struct{ held bool }
+
+// Held reports whether the lock is held.
+func (l *Lock) Held() bool { return l.held }
+
+func (l *Lock) Acquire(context.Context) (func(), error) {
+	if l.held {
+		return nil, errors.New("recursive lock")
+	}
+	l.held = true
+	return func() { l.held = false }, nil
+}
+
+// Service returns a policy service over the host with a lock and a passing
+// network safety guard.
+func Service(h yardnetwork.Host) yardnetwork.Service {
+	return yardnetwork.Service{Host: h, Lock: &Lock{}, Guard: func(context.Context) error { return nil }}
+}
