@@ -49,7 +49,14 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	owner, err := randomToken(16)
 	must(err)
 	name := "subyard-storage-" + owner[:12]
-	rt := &Runtime{Config: Config{Project: name, Prefix: "e2e-vm", StateDir: testkit.TempDir(t), Incus: "incus", BootTimeout: time.Minute}, Runner: ProcessRunner{}, Now: time.Now}
+	cfg := Config{
+		Project: name, Prefix: "e2e-vm", StateDir: testkit.TempDir(t), Incus: "incus",
+		CPU: 1, Memory: "512MiB", Disk: "10GiB", SlotCount: 1, BootTimeout: time.Minute,
+	}
+	spec, err := cfg.EnvironmentSpec(EnvironmentPair)
+	must(err)
+	spec.Count = 1
+	rt := &Runtime{Config: cfg, Runner: ProcessRunner{}, Now: time.Now}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 	command := func(args ...string) string {
@@ -58,7 +65,7 @@ func TestRealBrokerStorageContract(t *testing.T) {
 		must(err)
 		return strings.TrimSpace(value)
 	}
-	store := LeaseStore{Path: filepath.Join(rt.Config.StateDir, "leases.json"), SlotCount: 1}
+	store := LeaseStore{Path: filepath.Join(cfg.StateDir, "leases.json"), SlotCount: cfg.SlotCount}
 	registry := ImageRegistry{SchemaVersion: 1, Owner: owner}
 	projects := []string{rt.Config.Project, rt.Config.Project + "-builder"}
 	createdProjects := map[string]bool{}
@@ -135,12 +142,12 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	poolCreated = true
 	createVM := func(project, vm, key string, extra ...string) {
 		if !createdProjects[project] {
-			command("project", "create", project, "-c", "features.images=false", "-c", "user.subyard.managed="+managedMarker,
+			command("project", "create", project, "-c", "features.images=false", "-c", "features.profiles=true", "-c", "user.subyard.managed="+managedMarker,
 				"-c", "user.subyard.base_owner="+owner)
 			createdProjects[project] = true
 		}
 		args := []string{"init", vm, "--empty", "--vm", "--no-profiles", "--project", project, "-s", name,
-			"-c", "limits.cpu=1", "-c", "limits.memory=512MiB", "-d", "root,size=1GiB",
+			"-c", fmt.Sprintf("limits.cpu=%d", cfg.CPU), "-c", "limits.memory=" + cfg.Memory, "-d", "root,size=1GiB",
 			"-c", "user.subyard.managed=" + managedMarker, "-c", "user.subyard.base_owner=" + owner, "-c", "user.subyard.base_key=" + key}
 		command(append(args, extra...)...)
 	}
@@ -178,9 +185,9 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	}
 	// This local store exercises disposable pin/drain state. Physical fixtures
 	// remain a single tiny firmware VM, not a provisioned broker environment.
-	spec := EnvironmentSpec{Name: EnvironmentPair, Count: 1, CPU: 1, Memory: "512MiB", Disk: "10GiB", Lifecycle: DisposableLifecycle}
 	grant, err := store.AcquireV3Slot(spec, "storage-contract", "SHA256:synthetic", "yard", "Project", "run", "storage-contract", "slot-001")
 	must(err)
+	rt.Config = cfg.withEnvironment(*grant.Environment)
 	rt.allocation = &LeaseIdentity{SlotID: grant.SlotID, ResourceGeneration: grant.ResourceGeneration, LeaseEpoch: grant.LeaseEpoch}
 	vm := rt.Config.vm(1)
 	createVM(rt.Config.Project, vm, imageKey(owner, "allocation"), "-c", fmt.Sprintf("user.subyard.generation=%d", grant.ResourceGeneration),
@@ -295,7 +302,7 @@ func TestRealBrokerStorageContract(t *testing.T) {
 	must(writeJSONAtomic(rt.imageRegistryPath(), registry))
 	createVM(projects[1], "e2e-base-1", buildKey)
 	orphan := publish(projects[1], "e2e-base-1", imageKey(owner, "uncommitted"), buildKey)
-	restarted := &Runtime{Config: rt.Config, Runner: ProcessRunner{}, Now: time.Now}
+	restarted := &Runtime{Config: cfg, Runner: ProcessRunner{}, Now: time.Now}
 	registry, err = restarted.imageRegistry() // Recover the persisted staging record.
 	must(err)
 	must(restarted.cleanupImageBuild(ctx, store, &registry))
@@ -311,20 +318,20 @@ func TestRealBrokerStorageContract(t *testing.T) {
 
 	// Exercise counted facade grants against real Incus using the same validated
 	// firmware base. OS provisioning and SSH remain outside this storage contract.
-	command("profile", "device", "add", "default", "root", "disk", "pool="+name, "path=/", "size=10GiB", "--project", rt.Config.Project)
+	command("profile", "device", "add", "default", "root", "disk", "pool="+name, "path=/", "size="+cfg.Disk, "--project", cfg.Project)
 	for _, count := range []int{1, 2, 1} {
 		var output bytes.Buffer
-		facade := Facade{Store: store, Output: &output, EnvironmentSpec: func(string) (EnvironmentSpec, error) { return spec, nil }}
+		facade := Facade{Store: store, Output: &output, EnvironmentSpec: cfg.EnvironmentSpec}
 		must(facade.Run(fmt.Sprintf("acquire-v3 %s storage-contract SHA256:synthetic yard Project run storage-contract %s slot-001 %d",
 			EnvironmentPair, fixturePublicKey(t), count)))
 		var response facadeResponse
 		must(json.Unmarshal(output.Bytes(), &response))
-		if response.Grant == nil || response.Grant.Environment.Count != count {
+		if response.Grant == nil || response.Grant.Environment == nil || response.Grant.Environment.Count != count {
 			t.Fatalf("counted facade grant: %s", output.String())
 		}
 		allocation := *response.Grant
 		child := *rt
-		child.Config = rt.Config.withEnvironment(*allocation.Environment)
+		child.Config = cfg.withEnvironment(*allocation.Environment)
 		child.Config.Image = "local:" + current.Fingerprint
 		child.allocation = &LeaseIdentity{SlotID: allocation.SlotID, ResourceGeneration: allocation.ResourceGeneration, LeaseEpoch: allocation.LeaseEpoch}
 		command("project", "set", rt.Config.Project, "limits.instances", fmt.Sprint(count))
