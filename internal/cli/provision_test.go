@@ -357,6 +357,34 @@ func TestProvisionNoOpSkipsPromptAndApply(t *testing.T) {
 	}
 }
 
+func TestProvisionRendersShellRefusalOnce(t *testing.T) {
+	fixture := newFixture(t)
+	root := fixture.Root
+	platform := convergedProvisionInit(t, root)
+	writeCLIFile(t, filepath.Join(root, "config", "host.env"), "ENVIRONMENT_PROFILES=sample\n", 0o600)
+	writeProvisionProfile(t, root, "sample")
+	writeCLIFile(t, filepath.Join(root, "scripts", "provision-profile.sh"), `#!/bin/sh
+cat <&3 >/dev/null
+if [ "$1" = --check ]; then
+  printf 'changed\n'
+  exit 0
+fi
+printf 'maintenance check\nsubyard-adapter-refusal-v1 close the active session and retry\n' >&2
+exit 78
+`, 0o755)
+	incus := lifecycleIncus()
+	instance := incus.Instances["subyard/yard"]
+	instance.Status = "Running"
+	incus.Instances["subyard/yard"] = instance
+	result := fixture.Run(Options{Incus: incus, InitPlatform: platform}, "provision", "sample", "--yes")
+	if result.Code != 1 || !strings.Contains(result.Stderr, "maintenance check\n") ||
+		!strings.Contains(result.Stderr, `provision profile "sample": close the active session and retry`) ||
+		strings.Count(result.Stderr, "close the active session and retry") != 1 ||
+		strings.Contains(result.Stderr, "adapter failed") || strings.Contains(result.Stderr, "subyard-adapter-refusal") {
+		t.Fatalf("provision exit=%d, stdout=%q, stderr=%q", result.Code, result.Stdout, result.Stderr)
+	}
+}
+
 func writeProvisionProfile(t *testing.T, root, name string) {
 	t.Helper()
 	directory := filepath.Join(root, "config", "profiles", name)

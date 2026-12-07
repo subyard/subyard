@@ -488,9 +488,16 @@ rebuild replaces that layer while retaining the mounted project workspace. Start
 environment does not update its mounts, and the normal profile manifest check requires rebuild
 when the profile changes.
 
-Owners can use `yard emu revoke --slot 001` or `yard emu down` to drain leases through the normal
-confirmation policy. These operations use a separate owner-only socket, never the socket mounted
-into project environments. Service diagnostics are available through the yard's system journal.
+If provisioning reports that the SDK is busy, it lists the occupied slots and their owners when
+the pool responds. Use `yard [-Y YARD] emu status` to check the affected pool. Let `run` sessions
+finish, or have lease holders run
+`android-broker release --lease-file FILE` for explicitly acquired leases. Wait for any
+`android-broker sdk install` or `android-broker cache prepare` to finish before retrying.
+
+Owners can use `yard emu revoke --slot ID` to revoke one lease or retry cleanup of a quarantined
+slot, or `yard emu down` to drain all slots through the normal confirmation policy. Use the same
+yard selection as provisioning. These operations use a separate owner-only socket. Service
+diagnostics are available through the yard's system journal.
 
 ## Release acceptance
 
