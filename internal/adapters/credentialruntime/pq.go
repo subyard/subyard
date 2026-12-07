@@ -35,8 +35,12 @@ type actorKeys struct {
 }
 
 // retiredActor keeps the public keys of an untrusted actor to verify its
-// history; retiredFileLimit bounds retired/<actor>.json.
-const retiredFileLimit = 64 << 10
+// history; retiredFileLimit bounds retired/<actor>.json. Schema 2 holds keys
+// only; schema 1 also listed revision digests and is not read.
+const (
+	retiredSchema    = 2
+	retiredFileLimit = 64 << 10
+)
 
 type retiredCacheEntry struct {
 	info fs.FileInfo
@@ -65,7 +69,7 @@ type pqImportSummary struct{ Imported, Unchanged, Skipped, Unknown, Conflicts in
 // preserveRetiredActor keeps the peer's public keys before its live trust is
 // removed.
 func (runtime *Runtime) preserveRetiredActor(peer domain.CredentialPeer) error {
-	return runtime.writeRetired(retiredActor{SchemaVersion: 1, ActorID: peer.ActorID,
+	return runtime.writeRetired(retiredActor{SchemaVersion: retiredSchema, ActorID: peer.ActorID,
 		AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic})
 }
 
@@ -122,7 +126,7 @@ func (runtime *Runtime) retiredKeys(actor string) (actorKeys, bool, error) {
 	if err := readProtectedJSONLimit(path, &retired, retiredFileLimit); err != nil {
 		return actorKeys{}, false, fmt.Errorf("read retired actor %q: %w", actor, err)
 	}
-	if retired.SchemaVersion != 1 || retired.ActorID != actor ||
+	if retired.SchemaVersion != retiredSchema || retired.ActorID != actor ||
 		validateIdentity(Identity{SchemaVersion: credentialSchema, ActorID: actor, IdentityScope: "host",
 			AgeRecipient: retired.AgeRecipient, SigningPublic: retired.SigningPublic}) != nil {
 		return actorKeys{}, false, fmt.Errorf("retired actor %q is invalid", actor)

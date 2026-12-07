@@ -325,26 +325,12 @@ func TestUntrustPreservesSharedHistory(t *testing.T) {
 			if err := runtime.validateFetched(ctx, peer, ref); err != nil {
 				t.Fatalf("verify shared history after untrust: %v", err)
 			}
-			// The initiator re-signs the removed actor's head. Without that, as on the
-			// untrust-import side, its unmerged revision is ignored and a later
-			// successor builds on the root.
+			// Both sides re-sign the head the other actor wrote, without it as a recipient.
 			_, successor, err := runtime.singleHead(ctx, root.CredentialID)
 			if err != nil {
 				t.Fatal(err)
 			}
-			parent := old.RevisionID
-			if action == "untrust-import" {
-				if successor.RevisionID != root.RevisionID {
-					t.Fatalf("untrust-import kept an unmerged revision of the removed actor: %v", successor.RevisionID)
-				}
-				spec := specFromMetadata(successor)
-				spec.Parents, spec.State = []string{successor.RevisionID}, "revoked"
-				if successor, err = runtime.publish(ctx, sharedLedger, spec, nil); err != nil {
-					t.Fatal(err)
-				}
-				parent = root.RevisionID
-			}
-			if !slices.Equal(successor.Parents, []string{parent}) ||
+			if !slices.Equal(successor.Parents, []string{old.RevisionID}) ||
 				!slices.Equal(successor.RecipientActors, compactSorted([]string{self.identity.ActorID, remaining.identity.ActorID})) {
 				t.Fatalf("successor has parents %v and recipients %v", successor.Parents, successor.RecipientActors)
 			}
@@ -491,7 +477,7 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err == nil {
 		t.Fatal("record of an unknown actor verified")
 	}
-	payload, _ := json.Marshal(retiredActor{SchemaVersion: 1, ActorID: retired.identity.ActorID,
+	payload, _ := json.Marshal(retiredActor{SchemaVersion: retiredSchema, ActorID: retired.identity.ActorID,
 		AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic})
 	writeCredentialFile(t, filepath.Join(runtime.config.Root, "retired", retired.identity.ActorID+".json"), string(payload), 0o600)
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err != nil {
@@ -679,7 +665,7 @@ func TestRetiredActorFileNearItsSizeLimit(t *testing.T) {
 	path := filepath.Join(runtime.config.Root, "retired", retired.identity.ActorID+".json")
 	write := func(size int) {
 		t.Helper()
-		payload, _ := json.Marshal(retiredActor{SchemaVersion: 1, ActorID: retired.identity.ActorID,
+		payload, _ := json.Marshal(retiredActor{SchemaVersion: retiredSchema, ActorID: retired.identity.ActorID,
 			AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic})
 		payload = append(payload, bytes.Repeat([]byte(" "), size-len(payload))...)
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

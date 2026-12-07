@@ -14,10 +14,81 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 func TestUntrustReSignsHeadsTheRemovedActorWrote(t *testing.T) {
+	for _, action := range []string{"untrust", "untrust-import"} {
+		t.Run(action, func(t *testing.T) {
+			ctx := context.Background()
+			runtime, self := pqLedgerFixture(t)
+			runtime.config.Dispatcher = "/bin/true"
+			removed := pqPeer(t, runtime, "host-removed", true)
+			root, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: "fixture", Kind: "token", Zone: "qa",
+				Consumer: "fixture-env", State: "active", RecipientActors: []string{self.identity.ActorID}, Syncable: true}, []byte("TOKEN=root\n"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write := func(metadata domain.CredentialMetadata, recipients []string, value string) {
+				t.Helper()
+				writePQValueAt(t, runtime.recordPath(sharedLedger, metadata.CredentialID, metadata.RevisionID), metadata,
+					recipients, removed.key, []byte(value))
+				if err := runtime.commitRecord(ctx, sharedLedger, metadata); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The removed actor's successor already excludes it, so no recipient changes.
+			written := root
+			written.RevisionID = "host-removed-000000000001-00000001"
+			written.ActorID, written.ActorCounter, written.Parents = removed.identity.ActorID, 1, []string{root.RevisionID}
+			written.Timestamp = root.Timestamp.Add(time.Second)
+			write(written, []string{self.identity.AgeRecipient}, "TOKEN=written\n")
+			// A credential only the removed actor created.
+			only := pqRevision(removed.identity.ActorID, 2, compactSorted([]string{self.identity.ActorID, removed.identity.ActorID}))
+			only.CredentialID = "cred-44444444444444444444444444444444"
+			write(only, compactSorted([]string{self.identity.AgeRecipient, removed.identity.AgeRecipient}), "TOKEN=only\n")
+			command, arguments := "", []string{"untrust", "@removed"}
+			if action == "untrust-import" {
+				command, arguments = "_exchange", []string{action, removed.identity.ActorID}
+			}
+			prepared, err := runtime.Prepare(ctx, command, arguments)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := prepared.Execute(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for parent, want := range map[string]string{written.RevisionID: "TOKEN=written\n", only.RevisionID: "TOKEN=only\n"} {
+				credentialID := root.CredentialID
+				if parent == only.RevisionID {
+					credentialID = only.CredentialID
+				}
+				_, head, err := runtime.singleHead(ctx, credentialID)
+				if err != nil || head.ActorID != self.identity.ActorID || !slices.Equal(head.Parents, []string{parent}) ||
+					slices.Contains(head.RecipientActors, removed.identity.ActorID) {
+					t.Fatalf("head after %s = %+v %v", action, head, err)
+				}
+				if value, err := runtime.decrypt(ctx, sharedLedger, head); err != nil || string(value) != want {
+					t.Fatalf("re-signed value = %q %v", value, err)
+				}
+			}
+			if _, found, err := runtime.retiredKeys(removed.identity.ActorID); err != nil || !found {
+				t.Fatalf("retired keys = %v %v", found, err)
+			}
+			// A revision the removed actor writes afterwards is ignored, also as a rollback target.
+			late := written
+			late.RevisionID, late.ActorCounter, late.Parents = "host-removed-000000000003-00000003", 3, []string{written.RevisionID}
+			write(late, []string{self.identity.AgeRecipient}, "TOKEN=late\n")
+			if _, err := runtime.Prepare(ctx, "", []string{"rollback", root.CredentialID, late.RevisionID}); err == nil ||
+				!strings.Contains(err.Error(), "is ignored here") {
+				t.Fatalf("rollback to an ignored revision = %v", err)
+			}
+		})
+	}
+}
+
+func TestUntrustKeepsAConflictWithTheRemovedActorVisible(t *testing.T) {
 	ctx := context.Background()
 	runtime, self := pqLedgerFixture(t)
 	runtime.config.Dispatcher = "/bin/true"
@@ -27,14 +98,18 @@ func TestUntrustReSignsHeadsTheRemovedActorWrote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The removed actor's head already excludes it, so no recipient changes.
-	written := root
-	written.RevisionID = "host-removed-000000000001-00000001"
-	written.ActorID, written.ActorCounter, written.Parents = removed.identity.ActorID, 1, []string{root.RevisionID}
-	written.Timestamp = root.Timestamp.Add(time.Second)
-	writePQValueAt(t, runtime.recordPath(sharedLedger, written.CredentialID, written.RevisionID), written,
-		[]string{self.identity.AgeRecipient}, removed.key, []byte("TOKEN=written\n"))
-	if err := runtime.commitRecord(ctx, sharedLedger, written); err != nil {
+	spec := specFromMetadata(root)
+	spec.Parents = []string{root.RevisionID}
+	own, err := runtime.publish(ctx, sharedLedger, spec, []byte("TOKEN=own\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	theirs := root
+	theirs.RevisionID = "host-removed-000000000001-00000001"
+	theirs.ActorID, theirs.ActorCounter, theirs.Parents = removed.identity.ActorID, 1, []string{root.RevisionID}
+	writePQValueAt(t, runtime.recordPath(sharedLedger, theirs.CredentialID, theirs.RevisionID), theirs,
+		[]string{self.identity.AgeRecipient}, removed.key, []byte("TOKEN=theirs\n"))
+	if err := runtime.commitRecord(ctx, sharedLedger, theirs); err != nil {
 		t.Fatal(err)
 	}
 	prepared, err := runtime.Prepare(ctx, "", []string{"untrust", "@removed"})
@@ -44,16 +119,24 @@ func TestUntrustReSignsHeadsTheRemovedActorWrote(t *testing.T) {
 	if err := prepared.Execute(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_, head, err := runtime.singleHead(ctx, root.CredentialID)
-	if err != nil || head.ActorID != self.identity.ActorID || !slices.Equal(head.Parents, []string{written.RevisionID}) {
-		t.Fatalf("head after untrust = %+v %v", head, err)
+	_, _, heads, err := runtime.credentialHeads(ctx, root.CredentialID)
+	if err != nil || len(heads) != 2 || !slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool {
+		return head.RevisionID == own.RevisionID
+	}) || !slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool {
+		return head.ActorID == self.identity.ActorID && slices.Equal(head.Parents, []string{theirs.RevisionID})
+	}) {
+		t.Fatalf("heads after untrust = %+v %v", heads, err)
 	}
-	value, err := runtime.decrypt(ctx, sharedLedger, head)
-	if err != nil || string(value) != "TOKEN=written\n" {
-		t.Fatalf("re-signed value = %q %v", value, err)
+	late := theirs
+	late.RevisionID, late.ActorCounter, late.Parents = "host-removed-000000000002-00000002", 2, []string{theirs.RevisionID}
+	writePQValueAt(t, runtime.recordPath(sharedLedger, late.CredentialID, late.RevisionID), late,
+		[]string{self.identity.AgeRecipient}, removed.key, []byte("TOKEN=late\n"))
+	if err := runtime.commitRecord(ctx, sharedLedger, late); err != nil {
+		t.Fatal(err)
 	}
-	if _, found, err := runtime.retiredKeys(removed.identity.ActorID); err != nil || !found {
-		t.Fatalf("retired keys = %v %v", found, err)
+	if _, err := runtime.Prepare(ctx, "", []string{"resolve", root.CredentialID, "--choose", late.RevisionID}); err == nil ||
+		!strings.Contains(err.Error(), "is ignored here") {
+		t.Fatalf("resolve to an ignored revision = %v", err)
 	}
 }
 
@@ -103,7 +186,7 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 	old := pqRevision(retired.identity.ActorID, 1, []string{self.identity.ActorID, retired.identity.ActorID})
 	path := writePQRecord(t, runtime, old, compactSorted([]string{self.identity.AgeRecipient, retired.identity.AgeRecipient}), retired.key)
 	entry := func(host pqHost, actor string) retiredActor {
-		return retiredActor{1, actor, host.identity.AgeRecipient, host.identity.SigningPublic}
+		return retiredActor{retiredSchema, actor, host.identity.AgeRecipient, host.identity.SigningPublic}
 	}
 	export := func(entries ...retiredActor) []byte {
 		payload, err := json.Marshal(entries)
@@ -132,12 +215,12 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 	}
 	conflict := entry(retired, retired.identity.ActorID)
 	conflict.AgeRecipient = "age1other"
-	payload, err := json.Marshal(retiredActor{1, retired.identity.ActorID, retired.identity.AgeRecipient, retired.identity.SigningPublic})
+	payload, err := json.Marshal(retiredActor{retiredSchema, retired.identity.ActorID, retired.identity.AgeRecipient, retired.identity.SigningPublic})
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeCredentialFile(t, runtime.retiredPath(retired.identity.ActorID), string(payload), 0o600)
-	liveEntry := retiredActor{1, live.identity.ActorID, live.identity.AgeRecipient, live.identity.SigningPublic}
+	liveEntry := retiredActor{retiredSchema, live.identity.ActorID, live.identity.AgeRecipient, live.identity.SigningPublic}
 	if _, _, err = runtime.retiredImports("alpha", export(conflict, liveEntry)); err == nil || !strings.Contains(err.Error(), "retired here with other keys") {
 		t.Fatalf("conflicting retired actor = %v", err)
 	}

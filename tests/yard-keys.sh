@@ -551,7 +551,7 @@ if yard_host delta keys trust @alpha --yes >"$TMP/delta-trust.out" 2>&1; then
 fi
 grep -Fq "$unverified_history; trust every host whose history it carries; enrollment kept" "$TMP/delta-trust.out" \
   || fail "delta trust failed: $(cat "$TMP/delta-trust.out")"
-grep -Fq 'import the keys of 1 retired actor(s) from @alpha' "$TMP/delta-trust.out" \
+grep -Fq "import the keys of retired actor(s) $actor_beta from @alpha" "$TMP/delta-trust.out" \
   || fail "trust plan did not name the imported retired actor: $(cat "$TMP/delta-trust.out")"
 jq -e --arg actor "$actor_beta" '.actorId == $actor' \
   "$SUBYARD_KEYS_ROOT/delta/retired/$actor_beta.json" >/dev/null || fail 'delta did not import the retired keys'

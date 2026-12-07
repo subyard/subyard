@@ -138,7 +138,7 @@ func (runtime *Runtime) retiredExport() ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		list = append(list, retiredActor{1, actor, keys.AgeRecipient, keys.SigningPublic})
+		list = append(list, retiredActor{retiredSchema, actor, keys.AgeRecipient, keys.SigningPublic})
 	}
 	return json.Marshal(list)
 }
@@ -173,7 +173,7 @@ func (runtime *Runtime) retiredImports(name string, payload []byte) (imports []r
 		}
 		seen[entry.ActorID] = true
 		digest := sha256.Sum256([]byte(entry.SigningPublic + "\n"))
-		if entry.SchemaVersion != 1 || entry.ActorID != "host-"+hex.EncodeToString(digest[:8]) ||
+		if entry.SchemaVersion != retiredSchema || entry.ActorID != "host-"+hex.EncodeToString(digest[:8]) ||
 			validateIdentity(Identity{SchemaVersion: credentialSchema, ActorID: entry.ActorID, IdentityScope: "host",
 				AgeRecipient: entry.AgeRecipient, SigningPublic: entry.SigningPublic}) != nil {
 			refusals = append(refusals, fmt.Errorf("peer %q exports retired actor %q whose keys do not match its ID", name, entry.ActorID))
