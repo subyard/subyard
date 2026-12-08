@@ -296,8 +296,9 @@ assert_fixture_phase() {
 }
 
 print_power_reconcile_journal() {
-  sudo -n journalctl --boot --unit subyard-power-reconcile.service --no-pager \
-    --output short-monotonic --lines 80 >&2 || true
+  # Best-effort diagnostics must not hold the failure they explain.
+  sudo -n timeout --kill-after=5 30 journalctl --boot --unit subyard-power-reconcile.service \
+    --no-pager --output short-monotonic --lines 80 >&2 || true
 }
 
 # The unit is Type=exec: its start job completes once the reconciler process runs, so
@@ -307,11 +308,16 @@ print_power_reconcile_journal() {
 # network-online.target plus one attempt (RuntimeMaxSec=120); it only guards against
 # a stuck unit, and each probe runs within it.
 wait_power_reconcile_settled() {
-  local deadline=$((SECONDS + 300)) remaining state='' started
+  local deadline=$((SECONDS + 300)) remaining state='' started rc
   while remaining=$((deadline - SECONDS)); (( remaining > 0 )); do
+    rc=0
     state="$(sudo -n timeout "$remaining" systemctl show subyard-power-reconcile.service \
       --property=ActiveState --property=SubState --property=ExecMainStartTimestampMonotonic)" \
-      || die 'cannot observe the current power reconciler attempt'
+      || rc=$?
+    if [ "$rc" != 0 ]; then
+      print_power_reconcile_journal
+      die "cannot observe the current power reconciler attempt: systemctl show exited $rc"
+    fi
     started="$(sed -n 's/^ExecMainStartTimestampMonotonic=//p' <<<"$state")"
     if grep -Fxq 'SubState=auto-restart' <<<"$state"; then return 0; fi
     if [[ "$started" =~ ^[1-9][0-9]*$ ]] \

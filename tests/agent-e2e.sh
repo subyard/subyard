@@ -6106,7 +6106,7 @@ set -e
 find "$cleanup_log" -delete
 
 assert_post_reboot_function="$ROOT/dev/e2e/lib-power-upgrade-contracts.sh"
-for evidence_scenario in success settling queued same-boot route-change manager-failure retrying stuck yard-stopped; do
+for evidence_scenario in success settling queued same-boot route-change manager-failure retrying stuck probe-timeout yard-stopped; do
   set +e
   ASSERT_POST_REBOOT_FUNCTION="$assert_post_reboot_function" \
     EVIDENCE_SCENARIO="$evidence_scenario" bash -c '
@@ -6147,14 +6147,16 @@ for evidence_scenario in success settling queued same-boot route-change manager-
       # Each pause advances the fixture clock, so a stuck unit reaches the wait budget.
       sleep() { SECONDS=$((SECONDS + 1)); }
       # settling: the attempt still runs for the first two observations; queued: it has
-      # not started yet; stuck: it never leaves deactivating.
+      # not started yet; stuck: it never leaves deactivating; probe-timeout: the probe times out.
       sudo() {
         local observations
         case "$*" in
           "-n timeout "[1-9]*" systemctl show subyard-power-reconcile.service --property=ActiveState --property=SubState --property=ExecMainStartTimestampMonotonic")
             printf x >> "$STATE_ROOT/observations"
             observations="$(wc -c < "$STATE_ROOT/observations")"
-            if [ "$EVIDENCE_SCENARIO" = retrying ]; then
+            if [ "$EVIDENCE_SCENARIO" = probe-timeout ]; then
+              return 124
+            elif [ "$EVIDENCE_SCENARIO" = retrying ]; then
               printf "%s\n" ActiveState=activating SubState=auto-restart ExecMainStartTimestampMonotonic=1000000
             elif [ "$EVIDENCE_SCENARIO" = stuck ]; then
               printf "%s\n" ActiveState=deactivating SubState=stop-sigterm ExecMainStartTimestampMonotonic=1000000
@@ -6166,7 +6168,7 @@ for evidence_scenario in success settling queued same-boot route-change manager-
               printf "%s\n" ActiveState=inactive SubState=dead ExecMainStartTimestampMonotonic=1000000
             fi
             return 0 ;;
-          "-n journalctl "*) return 0 ;;
+          "-n timeout --kill-after=5 30 journalctl "*) printf "journal\n" >&2; return 0 ;;
         esac
         if [ "$EVIDENCE_SCENARIO" = queued ] \
           && [ "$(wc -c < "$STATE_ROOT/observations")" -lt 3 ]; then
