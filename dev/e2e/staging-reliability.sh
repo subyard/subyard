@@ -1694,6 +1694,20 @@ verify_client_broker_pair() {
     any(.pairs[]?; .from == $client and .to == "test-yard" and .protocol == "tcp" and .port == 22 and .profile == "test-vms-client") and
     ([.pairs[]? | select(.from == $plain)] | length == 0)
   ' >/dev/null || die 'init did not isolate the new yards and save only the client pair'
+  # The running isolated peer of the pending client is the plain yard, linked
+  # to it: a start beside it leaves the client not isolated and says which
+  # reconcile restarts the peer. New named yards stay stopped after init;
+  # the plain yard starts as it is, and the link leaves the stopped client
+  # pending. Provision then isolates the client, as yard init does.
+  runtime_yard -Y "$plain" start --yes || die "start of isolated plain yard $plain failed"
+  runtime_yard network link "$late" "$plain" --yes || die "link of $late and $plain failed"
+  runtime_yard network status --json | jq -e --arg late "$late" '.pending | index($late)' >/dev/null \
+    || die "the link isolated pending client $late"
+  notice="$(runtime_yard -Y "$late" start --yes 2>&1)" || die "start of pending client $late failed: $notice"
+  grep -Fq "yard $late starts not isolated yet: isolating it restarts running yards $plain" <<<"$notice" \
+    || die "start of $late did not name the running isolated peer: $notice"
+  runtime_yard network status --json | jq -e --arg late "$late" '.pending | index($late)' >/dev/null \
+    || die "yard $late is not reported pending"
   # Provision into the existing yard saves the profile's pair, as init does.
   runtime_yard -Y "$late" provision test-vms-client --yes || die "provision of test-vms-client into $late failed"
   runtime_yard network status --json | jq -e --arg late "$late" '
@@ -1704,22 +1718,8 @@ verify_client_broker_pair() {
       timeout 5 bash -c "exec 3<>/dev/tcp/$broker_ip/22" >/dev/null 2>&1
   }
   # The fixture broker never ran yard init, so yard start refuses it and only
-  # reconcile isolates it. The running isolated peer of the pending client is
-  # the plain yard, linked to it: a start beside it leaves the client not
-  # isolated and says which reconcile restarts the peer. New named yards stay
-  # stopped after init; the isolated client and plain yard start as they are.
-  # With the plain yard running, saving the link leaves the stopped client
-  # pending, since isolating it would restart that yard.
+  # reconcile isolates it.
   runtime_yard -Y "$client" start --yes || die "start of isolated client $client failed"
-  runtime_yard -Y "$plain" start --yes || die "start of isolated plain yard $plain failed"
-  runtime_yard network link "$late" "$plain" --yes || die "link of $late and $plain failed"
-  runtime_yard network status --json | jq -e --arg late "$late" '.pending | index($late)' >/dev/null \
-    || die "the link isolated pending client $late"
-  notice="$(runtime_yard -Y "$late" start --yes 2>&1)" || die "start of pending client $late failed: $notice"
-  grep -Fq "yard $late starts not isolated yet: isolating it restarts running yards $plain" <<<"$notice" \
-    || die "start of $late did not name the running isolated peer: $notice"
-  runtime_yard network status --json | jq -e --arg late "$late" '.pending | index($late)' >/dev/null \
-    || die "yard $late is not reported pending"
   runtime_yard network reconcile --yes || die 'reconcile did not isolate the pending yards'
   wait_state available 300 >/dev/null
   broker_ip="$(runtime_yard network status --json | jq -er '.bindings[] | select(.yard.name == "test-yard") | .ipv4')" \
