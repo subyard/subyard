@@ -114,6 +114,9 @@ def pack(include, image, batches, declared):
             command = check["command"]
             if not entry["timeout_seconds"]:
                 command = ["--image", image, *declarations.launch_command(entry | {"timeout_seconds": seconds}, SLOT)]
+            elif command[2:3] != ["timeout"]:
+                # A declared bound that the command does not apply, as for a P0 lane outside p0_full.
+                command = [*command[:2], "timeout", "--signal=TERM", "--kill-after=600s", f"{seconds}s", *command[2:]]
             batch.append({"id": check["id"], "command": command, "timeout_seconds": seconds})
         first[checks[0]["id"]] = {"id": f"batch:{batches['tier']}/{number}", "tier": batches["tier"],
                                   "checks": batch}

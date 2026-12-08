@@ -1225,9 +1225,8 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     assert (lane / "export/runner/running.tsv").read_text() == "check:periodic:b\trunning\t0\n"
     assert (lane / "export/runner/periodic-b-events-scope.txt").read_text() == "Lease events omitted\n"
 with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-    # The result table is only appended: a failing marker write cannot drop a failed check's row.
+    # The result table is only appended, so a failed check's row stays in the same file.
     lane, bin_dir = broker_lane(directory)
-    (lane / "hosted-logs/running.tsv").mkdir(parents=True)
     result, rows, logs, _ = run_batch(lane, batch_wrapper(**fast, SLOT_WAIT_SECONDS=5), [
         ("periodic:a", 60, ["--image", debian, "bash", "-c", "stat -c %i hosted-logs/results.tsv > inode; exit 3"]),
         ("periodic:b", 60, ["--image", debian, "true"])], bin_dir)
@@ -1235,6 +1234,36 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         ["test-vms-service", "pass"], ["check:periodic:a", "fail(3)"], ["clean:periodic:a", "pass"],
         ["check:periodic:b", "pass"], ["clean:periodic:b", "pass"], ["facts-after", "pass"]], (rows, result.stderr)
     assert (lane / "inode").read_text().strip() == str((logs / "results.tsv").stat().st_ino)
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    # Every check passes, but a running marker that cannot be written fails the batch.
+    lane, bin_dir = broker_lane(directory)
+    (lane / "hosted-logs/running.tsv").mkdir(parents=True)
+    result, rows, _, _ = run_batch(lane, batch_wrapper(**fast, SLOT_WAIT_SECONDS=5), [
+        ("periodic:a", 60, ["--image", debian, "true"]), ("periodic:b", 60, ["--image", debian, "true"])], bin_dir)
+    evidence = (result.returncode, rows, result.stdout, result.stderr)
+    assert result.returncode == 1 and all(row[1] == "pass" for row in rows), evidence
+    assert "Batch verdict: fail, 2 of 2 checks passed" in result.stdout, evidence
+    assert "periodic:a: running marker not written" in result.stdout, evidence
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    # The real pool probes: a pool that fails to install skips every check and fails the batch.
+    lane = Path(directory)
+    stub = "pool_probes() { probe test-vms-service true; }\n"
+    wrapper = batch_wrapper("""
+        host_probes() { : > "$RESULTS"; probe candidate true; }
+        install_runtime() { :; }
+        install_pool() { return 1; }
+        """)
+    assert wrapper.count(stub) == 1
+    result, rows, _, _ = run_batch(lane, wrapper.replace(stub, ""), [
+        ("periodic:a", 60, ["--image", debian, "true"]), ("periodic:b", 60, ["--image", debian, "true"])])
+    evidence = (result.returncode, rows, result.stdout, result.stderr)
+    assert result.returncode == 1 and rows == [
+        ["candidate", "pass"], ["candidate-runtime", "pass"], ["test-vms-service", "fail(1)"],
+        ["check:periodic:a", "skip (needs test-vms-service)"], ["clean:periodic:a", "skip (needs test-vms-service)"],
+        ["check:periodic:b", "skip (needs test-vms-service)"], ["clean:periodic:b", "skip (needs test-vms-service)"],
+        ["facts-after", "pass"]], evidence
+    assert "Batch verdict: fail, 0 of 2 checks passed" in result.stdout, evidence
+    assert "::error title=batch:system-container/1::pool setup failed" in result.stdout, evidence
 with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     # The verdict is kept in memory: a passing check whose row cannot be written fails the batch,
     # although the table then holds no failure.
@@ -1540,6 +1569,17 @@ for image in images:
                                                      f"{groups['timeout_minutes']}m"]
                 assert member == {"id": member["id"], "timeout_seconds": declared_timeout or groups["timeout_minutes"] * 60,
                                   "command": [*original[:2], *bound, *original[2:]]}, member
+# A declared bound that the command does not apply itself gets the timeout wrapper in a batch.
+pack_groups = groups | {"checks": {"p0:x": 5, "p0:y": 5}}
+pack_declared = {"p0:x": {"timeout_seconds": 600}, "p0:y": {"timeout_seconds": 600}}
+wrapped = ["--image", debian, "timeout", "--signal=TERM", "--kill-after=600s", "10m", "bash", "y.sh"]
+(packed_entry, _), = p.pack([({"id": "p0:x", "tier": "system-container", "command": ["--image", debian, "bash", "x.sh"]}, False),
+                             ({"id": "p0:y", "tier": "system-container", "command": wrapped}, False)],
+                            debian, pack_groups, pack_declared)
+assert packed_entry["checks"] == [
+    {"id": "p0:x", "timeout_seconds": 600,
+     "command": ["--image", debian, "timeout", "--signal=TERM", "--kill-after=600s", "600s", "bash", "x.sh"]},
+    {"id": "p0:y", "timeout_seconds": 600, "command": wrapped}], packed_entry
 # Measured medians: two runners on debian-13, one on each Ubuntu image.
 for image, runners in zip(images, (2, 1, 1)):
     packed = [entry for entry in p.plan(root, image, "", batch=True)["checks"]["include"] if "checks" in entry]
