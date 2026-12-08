@@ -580,6 +580,7 @@ func (runtime *Runtime) prepareRollback(ctx context.Context, arguments []string)
 			}
 			spec := specFromMetadata(head)
 			spec.State, spec.Parents, spec.NewValue = "active", []string{head.RevisionID}, true
+			spec.ValueFrom = []string{target.RevisionID}
 			if _, err := runtime.publish(ctx, scope, spec, payload); err != nil {
 				return err
 			}
@@ -771,6 +772,9 @@ func (runtime *Runtime) prepareResolve(ctx context.Context, arguments []string) 
 			spec := specFromMetadata(template)
 			spec.State, spec.Parents, spec.RecipientActors = "active", headIDs(heads), recipients
 			spec.NewValue = true
+			if mode == "choose" {
+				spec.ValueFrom = []string{chosen}
+			}
 			if err := approval.check(ctx, runtime); err != nil {
 				return err
 			}
@@ -1666,7 +1670,7 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 			if err != nil {
 				return err
 			}
-			return runtime.withLock(ctx, func() error {
+			return runtime.withPeerLock(ctx, func() error {
 				summary, err := runtime.importPQBundle(ctx, payload)
 				if err != nil {
 					return err
@@ -1766,7 +1770,7 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 			sourceActor = arguments[0]
 		}
 		return runtime.mutation("keys.exchange.refresh", true, []string{"refresh encrypted credential heads and materialization"}, func(ctx context.Context) error {
-			return runtime.withLock(ctx, func() error {
+			return runtime.withPeerLock(ctx, func() error {
 				if sourceActor != "" {
 					if peer, found, err := runtime.peerByActor(sourceActor); err != nil {
 						return err
@@ -1984,8 +1988,8 @@ func (runtime *Runtime) status(ctx context.Context) error {
 		} else if peer.ManualOnly {
 			policy = "manual"
 		}
-		peerState := map[bool]string{true: "yes", false: "no"}[peerPQ[peer.Name]]
-		allPQ = allPQ && peerPQ[peer.Name]
+		peerState := peerPQ[peer.Name]
+		allPQ = allPQ && peerState == "yes"
 		if role == "passive" {
 			fmt.Fprintf(runtime.config.Stdout,
 				"  peer %-16s role=%-7s policy=%-12s last-success=n/a last-attempt=n/a next-retry=n/a pq=%s\n",
@@ -2022,12 +2026,11 @@ func (runtime *Runtime) status(ctx context.Context) error {
 	if conflicts != 0 {
 		fmt.Fprintf(runtime.config.Stderr, "  [warn] %d credential(s) need explicit resolve before materialization\n", conflicts)
 	}
-	if allPQ && peerPQErr == nil {
-		classic, err := runtime.classicActiveHeads(all[sharedLedger])
-		if err != nil {
-			return err
-		}
-		if classic != 0 {
+	var classicErr error
+	if allPQ {
+		var classic int
+		classic, classicErr = runtime.classicActiveHeads(all[sharedLedger])
+		if classicErr == nil && classic != 0 {
 			fmt.Fprintf(runtime.config.Stdout, "  pq-classic credentials=%d (every host is post-quantum now; yard keys rotate <id> protects a value, re-encrypting an unchanged value does not)\n", classic)
 		}
 	}
@@ -2038,7 +2041,7 @@ func (runtime *Runtime) status(ctx context.Context) error {
 	for _, problem := range problems {
 		fmt.Fprintf(runtime.config.Stdout, "  pq-identity blocked: %s\n", problem)
 	}
-	return domain.CollectRefusals(conflictErr, identityErr, pendingErr, peerPQErr)
+	return domain.CollectRefusals(conflictErr, identityErr, pendingErr, peerPQErr, classicErr)
 }
 
 // classicActiveHeads counts shared credentials with an active classic head.

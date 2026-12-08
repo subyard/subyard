@@ -258,6 +258,22 @@ local_id="$(yard_one keys list | awk -F '\t' '$8=="host-only" {print $1}')"
 yard_one keys sync @two --now --yes >/dev/null
 peer_credentials="$(yard_two keys list)"
 grep -Fq shared-file <<<"$peer_credentials" || fail 'shared credential did not reach peer'
+# Two mutually active peers that sync each other at once each hold their own ledger lock
+# while calling the other. A peer-invoked exchange action waits only a bounded time for the
+# lock, so the caller finishes and leaves the delivery to a later sync instead of hanging.
+flock -o "$SUBYARD_KEYS_ROOT/two/ledger.lock" sleep 30 & lock_holder=$!
+for _ in $(seq 50); do
+  if ! flock -n "$SUBYARD_KEYS_ROOT/two/ledger.lock" true; then break; fi
+  sleep 0.1
+done
+if ! SUBYARD_KEYS_PEER_LOCK_SECONDS=1 timeout 20 "$ROOT/bin/yard" -Y one keys sync @two --now --yes >"$TMP/busy-peer.out" 2>&1; then
+  kill "$lock_holder"; fail 'sync with a peer whose ledger is locked did not finish'
+fi
+kill "$lock_holder"; wait "$lock_holder" 2>/dev/null || true
+grep -Fq 'peer "two" is busy; post-quantum statements are sent on a later sync' "$TMP/busy-peer.out" \
+  || fail 'busy peer statement push was not reported'
+grep -Fq 'peer "two" is busy; it applies the synchronized heads on its next sync' "$TMP/busy-peer.out" \
+  || fail 'busy peer refresh was not reported'
 if grep -Fq "$local_id" <<<"$peer_credentials"; then fail 'local-only credential reached peer'; fi
 
 # Same-value divergent rotations converge automatically.
@@ -635,11 +651,29 @@ grep -Fq 'update that host first' "$TMP/epsilon-reverse.out" \
   || fail "reciprocal trust refusal of an older host was unclear: $(cat "$TMP/epsilon-reverse.out")"
 [ ! -e "$SUBYARD_KEYS_ROOT/alpha/peers/epsilon.json" ] || fail 'the refused reciprocal trust enrolled the older host'
 bootstrap_keys epsilon >/dev/null
-yard_host alpha keys trust @epsilon --yes >"$TMP/epsilon-updated.out" 2>&1 || true
+# The updated host is enrolled; its first sync waits until it trusts every host whose
+# history alpha carries, as for delta above.
+if yard_host alpha keys trust @epsilon --yes >"$TMP/epsilon-updated.out" 2>&1; then
+  fail 'epsilon verified commits of hosts it does not trust'
+fi
+grep -Fq 'has a commit without an allowed SSH signature; trust every host whose history it carries; enrollment kept; run trust @delta, trust @gamma on epsilon, then sync again' \
+  "$TMP/epsilon-updated.out" || fail "trust of the updated host failed: $(cat "$TMP/epsilon-updated.out")"
 if grep -Fq 'post-quantum' "$TMP/epsilon-updated.out"; then
   fail "the updated host was still refused: $(cat "$TMP/epsilon-updated.out")"
 fi
 jq -e '.trusted == true' "$SUBYARD_KEYS_ROOT/alpha/peers/epsilon.json" >/dev/null || fail 'the updated host was not enrolled'
+# Trusting delta still finds gamma's commits; the enrollment is kept and gamma completes it.
+if yard_host epsilon keys trust @delta --yes >"$TMP/epsilon-delta.out" 2>&1; then
+  fail 'epsilon verified commits of gamma before trusting it'
+fi
+grep -Fq 'has a commit without an allowed SSH signature; trust every host whose history it carries' "$TMP/epsilon-delta.out" \
+  || fail "epsilon trust of delta failed: $(cat "$TMP/epsilon-delta.out")"
+yard_host epsilon keys trust @gamma --yes >"$TMP/epsilon-gamma.out" 2>&1 \
+  || fail "epsilon could not trust gamma: $(cat "$TMP/epsilon-gamma.out")"
+yard_host alpha keys sync @epsilon --now --yes >"$TMP/epsilon-sync.out" 2>&1 \
+  || fail "alpha could not sync the updated host: $(cat "$TMP/epsilon-sync.out")"
+listed="$(yard_host epsilon keys list)" || fail 'epsilon cannot read the ledger'
+grep -Fq three-host <<<"$listed" || fail 'the post-quantum credential did not reach the updated host'
 
 # No failed/interrupted operation may leave plaintext in command output or the private temp root.
 assert_credential_outputs_private "$secret" "$blocked_prod" remote-wire-dummy

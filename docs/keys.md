@@ -99,7 +99,9 @@ The user timer runs at least every six hours with boot catch-up and jitter. `yar
 read-only and reports each peer as `role=active` or `role=passive`, together with policy, last
 attempt/success, errors, staleness, and unresolved heads. Only active peers initiate sync; passive
 peers accept the active side's exchange. A reachable automatic peer should not remain unsynchronized
-for 24 hours. Use `auto-sync pause|resume` for an active route's explicit policy change and
+for 24 hours. Two active peers may sync each other at once: an exchange action a peer calls waits up
+to 10 seconds for this host's ledger, then the caller reports the peer as busy and that sync
+completes; the next sync delivers the statements and the refresh. Use `auto-sync pause|resume` for an active route's explicit policy change and
 `yard keys sync --now` for an immediate explicit attempt. Opening VS Code or a shell never starts
 credential synchronization.
 
@@ -123,9 +125,12 @@ every host that shares them can read them:
   with no re-enrollment. Until then readiness shows it as drift and `yard keys status` as `pq=pending`.
 - A new value (`add`, `import`, `rotate`, `rollback`, `resolve`, a setup change) is PQ when every
   recipient and every trusted peer has a PQ recipient, this host's own PQ identity is usable and no
-  statement conflict involves them; otherwise it stays classic. Local-only values depend on this
-  host alone. A successor of PQ revisions stays PQ; rekeying and revocation keep the class of an
-  unchanged value.
+  statement conflict involves them; otherwise it stays classic, and a statement conflict says so
+  when the value is written. Local-only values depend on this host alone. A value taken from a PQ
+  revision (a successor of PQ heads, a rollback target, a `resolve --choose` revision, a merged PQ
+  head) stays PQ: it is refused, not written classic, while a recipient has no PQ recipient or this
+  host's own PQ identity is blocked, and a sync leaves such a merge to `yard keys resolve`. Rekeying
+  and revocation keep the class of an unchanged value.
 - Existing revisions are never re-encrypted: re-encrypting an unchanged value does not protect it
   from ciphertext recorded earlier. `yard keys status` shows `pq=yes|no` per peer and, once every
   host is PQ, one `pq-classic credentials=N` line; rotate those values at their source and store
@@ -150,7 +155,8 @@ The formats below are fixed: a later release may add new names, but does not cha
   derives its recipient with `age-keygen -y` and compares it with the own statement; an own statement
   without the key, or with a different key, is blocked, as is a different statement for this host
   that a peer sent. `yard init` creates the key with `age-keygen -pq` when absent, derives the
-  statement from it when it has none, and never replaces a stored statement. It refuses an
+  statement from it when it has none, and never replaces a stored statement; it refuses a key that
+  is a symlink or special file or is accessible by group or others. It refuses an
   `age-pq.txt` left in an uninitialized store, as it refuses an orphan `age.txt`.
 - **Statement.** `pq/<actor>/statement.json` binds an actor's set-once PQ recipient to its unchanged
   classic recipient and signing key. Its only accepted bytes are one compact JSON line in this field

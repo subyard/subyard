@@ -3,6 +3,7 @@ package credentialruntime
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/credential"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/profile"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -119,7 +121,7 @@ func TestPostQuantumWritesFollowTheLedgerReadiness(t *testing.T) {
 	// Every trusted peer verifies the shared history: a peer without PQ keeps
 	// shared values classic even when it is not a recipient.
 	for scope, want := range map[ledgerScope]bool{sharedLedger: false, localLedger: true} {
-		if ready, err := runtime.pqWriteReady(ctx, scope, []string{self.identity.ActorID}); err != nil || ready != want {
+		if ready, _, err := runtime.pqWriteReady(ctx, scope, []string{self.identity.ActorID}); err != nil || ready != want {
 			t.Fatalf("%s readiness with a classic peer = %v %v", scope, ready, err)
 		}
 	}
@@ -241,6 +243,12 @@ func TestPostQuantumWritesFollowTheLedgerReadiness(t *testing.T) {
 	// A conflicting statement of a recipient keeps new values classic.
 	importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, peer, testkit.SyntheticPQRecipient("other"), peer.key)))
 	runKeys(t, runtime, "add", "conflicted", "--file", valueFile(t, "TOKEN=x\n"), "--consumer", "fixture-env", "--zone", "conflicted")
+	stderr := &strings.Builder{}
+	runtime.config.Stderr = stderr
+	runKeys(t, runtime, "add", "conflicted-notice", "--file", valueFile(t, "TOKEN=y\n"), "--consumer", "fixture-env", "--zone", "conflicted-notice")
+	if strings.Count(stderr.String(), "post-quantum statement conflict for "+peer.identity.ActorID+": this value is written classic") != 1 {
+		t.Fatalf("classic fallback notice = %q", stderr.String())
+	}
 	if _, recipients := soleHead(t, runtime, sharedLedger, credentialByLabel(t, runtime, sharedLedger, "conflicted")); !slices.Equal(recipients, classic) {
 		t.Fatalf("add with a statement conflict = %v", recipients)
 	}
@@ -391,6 +399,33 @@ func TestPostQuantumIdentityCreation(t *testing.T) {
 		if _, _, found, _ := runtime.storedPQStatement(self.identity.ActorID); found {
 			t.Fatal("a statement was written for a classic key")
 		}
+		// An unsafe key file is refused before it is read or signed.
+		outside := filepath.Join(testkit.TempDir(t), "age-pq.txt")
+		testkit.WriteFile(t, outside, key, 0o600)
+		for name, damage := range map[string]func(){
+			"symlink": func() {
+				if err := os.Remove(runtime.agePQIdentity); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(outside, runtime.agePQIdentity); err != nil {
+					t.Fatal(err)
+				}
+			},
+			"group readable": func() {
+				if err := os.Remove(runtime.agePQIdentity); err != nil {
+					t.Fatal(err)
+				}
+				testkit.WriteFile(t, runtime.agePQIdentity, key, 0o640)
+			},
+		} {
+			damage()
+			if err := runtime.Initialize(ctx); err == nil || !strings.Contains(err.Error(), "post-quantum age identity must") {
+				t.Fatalf("%s age-pq.txt = %v", name, err)
+			}
+			if _, _, found, _ := runtime.storedPQStatement(self.identity.ActorID); found {
+				t.Fatalf("a statement was written for a %s key", name)
+			}
+		}
 	})
 }
 
@@ -421,4 +456,194 @@ func TestStatusShowsPostQuantumStates(t *testing.T) {
 	if output := status(); strings.Contains(output, "pq=no") || strings.Count(output, "pq-classic credentials=1 ") != 1 {
 		t.Fatalf("all-PQ status = %s", output)
 	}
+	// Read failures are collected; the remaining PQ lines still print.
+	importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, peer, testkit.SyntheticPQRecipient("other"), peer.key)))
+	credentialID := credentialByLabel(t, runtime, sharedLedger, "value")
+	head, _ := soleHead(t, runtime, sharedLedger, credentialID)
+	record := runtime.recordPath(sharedLedger, credentialID, head.RevisionID)
+	original := mustRead(t, record)
+	var envelope map[string]any
+	if err := json.Unmarshal(original, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	envelope["sops"] = map[string]any{"age": "damaged"}
+	damaged, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, record, damaged, 0o600)
+	failing := func() (string, error) {
+		t.Helper()
+		stdout.Reset()
+		err := runtime.status(ctx)
+		return stdout.String(), err
+	}
+	if output, err := failing(); err == nil || !strings.Contains(output, "pq-conflict actor="+peer.identity.ActorID) || strings.Contains(output, "pq-classic") {
+		t.Fatalf("status with an unreadable record = %v %s", err, output)
+	}
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, record, original, 0o600)
+	// A peer whose PQ state cannot be read is unknown, not classic.
+	statement := runtime.pqStatementPath(peer.identity.ActorID)
+	if err := os.Remove(statement); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(statement, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := failing(); err == nil || !strings.Contains(output, "policy=manual       last-success=never last-attempt=never next-retry=due pq=unknown") ||
+		strings.Contains(output, "pq=no") {
+		t.Fatalf("status with an unreadable peer statement = %v %s", err, output)
+	}
+}
+
+// A value taken from a post-quantum revision stays post-quantum even while the
+// ledger is not ready for new PQ values (here a trusted non-recipient peer is
+// classic); a value taken from a classic revision follows the readiness rule.
+func TestValuesFromPostQuantumRevisionsStayPostQuantum(t *testing.T) {
+	ctx := context.Background()
+	runtime, self := pqLedgerFixture(t)
+	runtime.config.Dispatcher = "/bin/true"
+	peer := pqPeer(t, runtime, "host-peer", true)
+	pqPeer(t, runtime, "host-legacy", true)
+	importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, self, self.pq, self.key), pqEntry(t, peer, peer.pq, peer.key)))
+	writeOwnPQKey(t, runtime, self)
+	actors := compactSorted([]string{self.identity.ActorID, peer.identity.ActorID})
+	classic := compactSorted([]string{self.identity.AgeRecipient, peer.identity.AgeRecipient})
+	pq := compactSorted([]string{self.pq, peer.pq})
+	if ready, _, err := runtime.pqWriteReady(ctx, sharedLedger, actors); err != nil || ready {
+		t.Fatalf("shared readiness with a classic peer = %v %v", ready, err)
+	}
+	// fork returns a credential with a PQ head and a classic head of one value.
+	fork := func(zone string, counter int64) (string, string, string) {
+		t.Helper()
+		root, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: zone, Kind: "token", Zone: zone,
+			Consumer: "fixture-env", State: "active", RecipientActors: actors, Syncable: true}, []byte("value"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pqHead := pqRevision(self.identity.ActorID, counter, actors, root.RevisionID)
+		pqHead.CredentialID, pqHead.Label, pqHead.Zone = root.CredentialID, zone, zone
+		writePQRecord(t, runtime, pqHead, pq, self.key)
+		classicHead, err := runtime.publish(ctx, sharedLedger, revisionSpec{CredentialID: root.CredentialID, Label: zone, Kind: "token", Zone: zone,
+			Consumer: "fixture-env", State: "active", RecipientActors: actors, Syncable: true, Parents: []string{root.RevisionID}}, []byte("value"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return root.CredentialID, pqHead.RevisionID, classicHead.RevisionID
+	}
+
+	chosenPQ, chosenPQHead, _ := fork("choose-pq", 100)
+	runKeys(t, runtime, "resolve", chosenPQ, "--choose", chosenPQHead)
+	if head, recipients := soleHead(t, runtime, sharedLedger, chosenPQ); !slices.Equal(recipients, pq) {
+		t.Fatalf("resolve --choose of a PQ revision = %v", recipients)
+	} else {
+		expectValue(t, runtime, sharedLedger, head, "value")
+	}
+
+	chosenClassic, pqHead, classicHead := fork("choose-classic", 101)
+	runKeys(t, runtime, "resolve", chosenClassic, "--choose", classicHead)
+	if _, recipients := soleHead(t, runtime, sharedLedger, chosenClassic); !slices.Equal(recipients, classic) {
+		t.Fatalf("resolve --choose of a classic revision with a classic peer = %v", recipients)
+	}
+	runKeys(t, runtime, "rollback", chosenClassic, pqHead)
+	if _, recipients := soleHead(t, runtime, sharedLedger, chosenClassic); !slices.Equal(recipients, pq) {
+		t.Fatalf("rollback to a PQ revision = %v", recipients)
+	}
+
+	// Not every recipient has a PQ recipient: such a value is refused, not
+	// re-encrypted classic.
+	legacy, err := runtime.peer("legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := revisionSpec{CredentialID: chosenPQ, Label: "choose-pq", Kind: "token", Zone: "choose-pq", Consumer: "fixture-env", State: "active",
+		RecipientActors: append(slices.Clone(actors), legacy.ActorID), Syncable: true, NewValue: true}
+	head, _ := soleHead(t, runtime, sharedLedger, chosenPQ)
+	spec.Parents, spec.ValueFrom = []string{head.RevisionID}, []string{chosenPQHead}
+	if _, err := runtime.publish(ctx, sharedLedger, spec, []byte("value")); err == nil || !strings.Contains(err.Error(), "update that peer") {
+		t.Fatalf("PQ value for a classic recipient = %v", err)
+	}
+}
+
+// Successors of a post-quantum head need this host's PQ identity to be
+// usable; otherwise they are refused with the blocked reason instead of being
+// encrypted to a key this host no longer holds.
+func TestPostQuantumSuccessorsNeedAUsableOwnIdentity(t *testing.T) {
+	ctx := context.Background()
+	conflict := func(t *testing.T, runtime *Runtime, self pqHost) {
+		t.Helper()
+		importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, self, testkit.SyntheticPQRecipient("lost"), self.key)))
+		if problems, err := runtime.InspectPQIdentity(ctx); err != nil || len(problems) == 0 {
+			t.Fatalf("own identity not blocked: %v %v", problems, err)
+		}
+	}
+	t.Run("rotate and rollback", func(t *testing.T) {
+		runtime, self := pqLedgerFixture(t)
+		peer := pqPeer(t, runtime, "host-peer", true)
+		importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, peer, peer.pq, peer.key)))
+		if err := runtime.Initialize(ctx); err != nil {
+			t.Fatal(err)
+		}
+		runKeys(t, runtime, "add", "value", "--file", valueFile(t, "TOKEN=one\n"), "--consumer", "fixture-env", "--zone", "value")
+		credentialID := credentialByLabel(t, runtime, sharedLedger, "value")
+		first, recipients := soleHead(t, runtime, sharedLedger, credentialID)
+		if !credential.IsPQRecordSet(recipients) {
+			t.Fatalf("ready add = %v", recipients)
+		}
+		runKeys(t, runtime, "rotate", credentialID, "--file", valueFile(t, "TOKEN=two\n"))
+		current, _ := soleHead(t, runtime, sharedLedger, credentialID)
+		conflict(t, runtime, self)
+		for _, arguments := range [][]string{
+			{"rotate", credentialID, "--file", valueFile(t, "TOKEN=three\n")},
+			{"rollback", credentialID, first.RevisionID},
+		} {
+			prepared, err := runtime.Prepare(ctx, "", arguments)
+			if err == nil {
+				err = prepared.Execute(ctx)
+			}
+			if err == nil || !strings.Contains(err.Error(), "post-quantum identity is blocked") {
+				t.Fatalf("%s with a blocked identity = %v", arguments[0], err)
+			}
+			if head, _ := soleHead(t, runtime, sharedLedger, credentialID); head.RevisionID != current.RevisionID {
+				t.Fatalf("%s published %s", arguments[0], head.RevisionID)
+			}
+		}
+	})
+	t.Run("setup", func(t *testing.T) {
+		runtime, self := pqLedgerFixture(t)
+		runtime.consumers[0].Format = "rsa-private-key-with-settings"
+		runtime.consumers[0].Path = "fixture/connection.json"
+		runtime.consumers[0].LegacyPath = "fixture/key.pem"
+		runtime.consumerOwners["fixture-key"] = profile.Definition{Setup: &profile.Setup{SyncFields: true, Consumer: "fixture-key", Zone: "global",
+			Fields: []profile.Field{{Name: "account_id", Kind: "numeric-string"}}}}
+		if err := runtime.Initialize(ctx); err != nil {
+			t.Fatal(err)
+		}
+		id, err := runtime.add(ctx, addOptions{label: "fixture", kind: "file", zone: "global", consumer: "fixture-key", localOnly: true}, settingsPEM(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		head, recipients := soleHead(t, runtime, localLedger, id)
+		if !credential.IsPQRecordSet(recipients) {
+			t.Fatalf("local add = %v", recipients)
+		}
+		conflict(t, runtime, self)
+		prepared, err := runtime.PrepareSetupCredential(ctx, SetupCredentialOptions{Consumer: "fixture-key", Zone: "global", Label: "fixture",
+			Settings: map[string]any{"account_id": "42"}})
+		if err == nil {
+			err = prepared.Execute(ctx)
+		}
+		if err == nil || !strings.Contains(err.Error(), "post-quantum identity is blocked") {
+			t.Fatalf("setup with a blocked identity = %v", err)
+		}
+		if after, _ := soleHead(t, runtime, localLedger, id); after.RevisionID != head.RevisionID {
+			t.Fatalf("setup published %s", after.RevisionID)
+		}
+	})
 }

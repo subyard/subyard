@@ -453,6 +453,10 @@ func (runtime *Runtime) pushPQStatements(ctx context.Context, peer domain.Creden
 		return err
 	}
 	_, err = runtime.callPeer(ctx, peer, []string{"_keys-exchange", "pq-statements-import"}, bytes.NewReader(payload))
+	if peerBusy(err) {
+		fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q is busy; post-quantum statements are sent on a later sync\n", peer.Name)
+		return nil
+	}
 	if err != nil && !strings.Contains(err.Error(), `unknown keys exchange action "pq-statements-import"`) {
 		return fmt.Errorf("send post-quantum statements: %w", err)
 	}

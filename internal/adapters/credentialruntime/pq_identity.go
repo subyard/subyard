@@ -61,6 +61,17 @@ func (runtime *Runtime) ensurePQIdentity(ctx context.Context) error {
 		} else if err != nil {
 			return err
 		}
+		info, err := os.Lstat(runtime.agePQIdentity)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("post-quantum age identity must be a regular file, not a symlink or special file: %s", runtime.agePQIdentity)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("post-quantum age identity must not be accessible by group or others: %s (mode %04o)",
+				runtime.agePQIdentity, info.Mode().Perm())
+		}
 		derived, err := runtime.run(ctx, runtime.ageKeygen, []string{"-y", runtime.agePQIdentity}, nil, nil)
 		if err != nil {
 			return fmt.Errorf("derive post-quantum recipient: %w", err)
@@ -129,30 +140,26 @@ func (runtime *Runtime) pqCapable(actor string, keys actorKeys) (bool, error) {
 // pqWriteReady reports whether a new value may start a post-quantum history:
 // this host's own PQ identity is usable and no involved actor has a
 // statement conflict; for the shared ledger every trusted peer must also be
-// PQ-capable, since every peer verifies the whole shared history.
-func (runtime *Runtime) pqWriteReady(ctx context.Context, scope ledgerScope, recipients []string) (bool, error) {
+// PQ-capable, since every peer verifies the whole shared history. conflicts
+// names the involved actors whose statement conflict alone keeps it classic.
+func (runtime *Runtime) pqWriteReady(ctx context.Context, scope ledgerScope, recipients []string) (ready bool, conflicts []string, err error) {
 	identity, err := runtime.Identity()
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	own := actorKeys{AgeRecipient: identity.AgeRecipient, SigningPublic: identity.SigningPublic, live: true}
-	ready, err := runtime.pqCapable(identity.ActorID, own)
-	if err != nil || !ready {
-		return false, err
+	if capable, err := runtime.pqCapable(identity.ActorID, own); err != nil || !capable {
+		return false, nil, err
 	}
 	problems, err := runtime.InspectPQIdentity(ctx)
 	if err != nil || len(problems) != 0 {
-		return false, err
-	}
-	conflicts, err := runtime.pqConflicts()
-	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	involved := append([]string{identity.ActorID}, recipients...)
 	if scope == sharedLedger {
 		peers, err := runtime.peers()
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		for _, peer := range peers {
 			if !peer.Trusted {
@@ -161,26 +168,37 @@ func (runtime *Runtime) pqWriteReady(ctx context.Context, scope ledgerScope, rec
 			involved = append(involved, peer.ActorID)
 			capable, err := runtime.pqCapable(peer.ActorID, actorKeys{AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic, live: true})
 			if err != nil || !capable {
-				return false, err
+				return false, nil, err
 			}
 		}
 	}
-	for _, actor := range conflicts {
+	stored, err := runtime.pqConflicts()
+	if err != nil {
+		return false, nil, err
+	}
+	for _, actor := range stored {
 		if slices.Contains(involved, actor) {
-			return false, nil
+			conflicts = append(conflicts, actor)
 		}
 	}
-	return true, nil
+	return len(conflicts) == 0, conflicts, nil
 }
 
 // pqPeerStates maps each trusted peer to whether it is PQ-capable, for status.
-func (runtime *Runtime) pqPeerStates(peers []domain.CredentialPeer) (map[string]bool, error) {
-	states := make(map[string]bool, len(peers))
+func (runtime *Runtime) pqPeerStates(peers []domain.CredentialPeer) (map[string]string, error) {
+	states := make(map[string]string, len(peers))
 	var failures []error
 	for _, peer := range peers {
 		capable, err := runtime.pqCapable(peer.ActorID, actorKeys{AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic, live: true})
 		failures = append(failures, err)
-		states[peer.Name] = capable
+		switch {
+		case err != nil:
+			states[peer.Name] = "unknown"
+		case capable:
+			states[peer.Name] = "yes"
+		default:
+			states[peer.Name] = "no"
+		}
 	}
 	return states, domain.CollectRefusals(failures...)
 }

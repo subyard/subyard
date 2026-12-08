@@ -293,7 +293,8 @@ func TestInstallationCheckShowsAPendingPostQuantumIdentityAsDrift(t *testing.T) 
 	installCLICredentialStore(t, keys)
 	environment := append(slices.DeleteFunc(slices.Clone(fixture.Environment), func(value string) bool { return strings.HasPrefix(value, "SUBYARD_KEYS_ROOT=") }), "SUBYARD_KEYS_ROOT="+keys)
 	_, findings := reportOf(t, root, environment)
-	if finding := findings["host.credentials.pq-identity.pending"]; finding.Class != application.FindingDrift || finding.Next != "yard init" {
+	if finding := findings["host.credentials.pq-identity.pending"]; finding.Class != application.FindingDrift || finding.Next != "yard init" ||
+		!strings.Contains(finding.Message, "post-quantum credential records are unreadable here until yard init") {
 		t.Fatalf("pending PQ identity: %+v", finding)
 	}
 	identity := map[string]any{"schemaVersion": 1, "actorId": "actor-a", "identityScope": "host",

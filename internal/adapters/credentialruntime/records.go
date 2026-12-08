@@ -47,8 +47,11 @@ type revisionSpec struct {
 	AssignmentEpoch int64
 	Parents         []string
 	// NewValue marks an operator-written value (add, rotate, rollback,
-	// resolve, setup), which may start post-quantum encryption; it is not stored.
-	NewValue bool
+	// resolve, setup), which may start post-quantum encryption. ValueFrom
+	// names the revisions whose value the successor carries (a rollback
+	// target, a chosen revision, merged heads). Neither is stored.
+	NewValue  bool
+	ValueFrom []string
 }
 
 type recordEnvelope struct {
@@ -407,32 +410,60 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 	return actual, runtime.verifySignature(ctx, metadata.ActorID, signer, "subyard-keys", signature, file)
 }
 
-// successorRecipients picks the revision's recipient set: post-quantum for a
-// successor of only post-quantum parents, and for a new value or a merge with
-// a post-quantum parent once the ledger is ready for post-quantum writes;
-// classic otherwise.
+// successorRecipients picks the revision's recipient set. A value that comes
+// from a post-quantum revision stays post-quantum: it is refused rather than
+// re-encrypted classic, and refused while this host's own PQ identity is
+// blocked. A new value goes post-quantum once the ledger is ready for it.
 func (runtime *Runtime) successorRecipients(ctx context.Context, scope ledgerScope, spec revisionSpec) ([]string, error) {
 	classic, pq, pqComplete, err := runtime.recipientSets(spec.RecipientActors, false)
 	if err != nil {
 		return nil, err
 	}
-	parentsPQ := make([]bool, 0, len(spec.Parents))
-	for _, parent := range spec.Parents {
-		recipients, err := recordRecipients(runtime.recordPath(scope, spec.CredentialID, parent))
-		if err != nil {
-			return nil, fmt.Errorf("read parent revision %s: %w", parent, err)
+	class := func(revisions []string) ([]bool, error) {
+		result := make([]bool, 0, len(revisions))
+		for _, revision := range revisions {
+			recipients, err := recordRecipients(runtime.recordPath(scope, spec.CredentialID, revision))
+			if err != nil {
+				return nil, fmt.Errorf("read revision %s: %w", revision, err)
+			}
+			result = append(result, credential.IsPQRecordSet(recipients))
 		}
-		parentsPQ = append(parentsPQ, credential.IsPQRecordSet(recipients))
+		return result, nil
 	}
-	upgrade := false
-	if (spec.NewValue || slices.Contains(parentsPQ, true)) && pqComplete {
-		if upgrade, err = runtime.pqWriteReady(ctx, scope, spec.RecipientActors); err != nil {
+	parentsPQ, err := class(spec.Parents)
+	if err != nil {
+		return nil, err
+	}
+	sourcesPQ, err := class(spec.ValueFrom)
+	if err != nil {
+		return nil, err
+	}
+	upgrade, conflicts := false, []string(nil)
+	if spec.NewValue && pqComplete {
+		if upgrade, conflicts, err = runtime.pqWriteReady(ctx, scope, spec.RecipientActors); err != nil {
 			return nil, err
 		}
 	}
-	usePQ, err := credential.SuccessorUsesPQ(parentsPQ, pqComplete, upgrade)
-	if err != nil || !usePQ {
-		return classic, err
+	usePQ, err := credential.SuccessorUsesPQ(parentsPQ, sourcesPQ, pqComplete, upgrade)
+	if err != nil {
+		return nil, err
+	}
+	if !usePQ {
+		if len(conflicts) != 0 {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] post-quantum statement conflict for %s: this value is written classic until it is resolved (yard keys status)\n",
+				strings.Join(conflicts, ", "))
+		}
+		return classic, nil
+	}
+	if !upgrade && spec.State == "active" {
+		problems, err := runtime.InspectPQIdentity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(problems) != 0 {
+			return nil, fmt.Errorf("this post-quantum value is not re-encrypted while this host's post-quantum identity is blocked: %s",
+				strings.Join(problems, "; "))
+		}
 	}
 	return pq, nil
 }

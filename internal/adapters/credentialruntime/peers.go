@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -482,7 +483,9 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		if err != nil {
 			return "", err
 		}
-		if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "refresh", identity.ActorID}, nil); err != nil {
+		if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "refresh", identity.ActorID}, nil); peerBusy(err) {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q is busy; it applies the synchronized heads on its next sync\n", peer.Name)
+		} else if err != nil {
 			return "", err
 		}
 		_ = runtime.materializeAll(ctx, "", true)
@@ -769,6 +772,20 @@ func (runtime *Runtime) reconcileShared(ctx context.Context) ([]string, error) {
 		}
 		var payload []byte
 		if decision.State == "active" {
+			// A merge carries the heads' value; one from a post-quantum head is
+			// never re-encrypted classic, so it waits for an operator resolve
+			// while a recipient lacks a post-quantum recipient.
+			_, _, pqComplete, err := runtime.recipientSets(decision.Recipients, false)
+			if err != nil {
+				return nil, err
+			}
+			if !pqComplete && slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool {
+				recipients, err := recordRecipients(runtime.recordPath(sharedLedger, credentialID, head.RevisionID))
+				return err != nil || credential.IsPQRecordSet(recipients)
+			}) {
+				conflicts = append(conflicts, credentialID)
+				continue
+			}
 			payload, err = runtime.decrypt(ctx, sharedLedger, heads[0])
 			if err != nil {
 				return nil, err
@@ -777,6 +794,9 @@ func (runtime *Runtime) reconcileShared(ctx context.Context) ([]string, error) {
 		spec := specFromMetadata(decision.Template)
 		spec.State = decision.State
 		spec.Parents = decision.Parents
+		if decision.State == "active" {
+			spec.ValueFrom = decision.Parents
+		}
 		spec.RecipientActors = decision.Recipients
 		spec.Exclusive = decision.Exclusive
 		_, err = runtime.publish(ctx, sharedLedger, spec, payload)
