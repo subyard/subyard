@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
@@ -14,6 +16,7 @@ import (
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/profile"
 )
 
 type credentialAdapter struct{ prepared credentialruntime.Prepared }
@@ -40,27 +43,31 @@ func (cli *CLI) credentialRuntime(loaded config.Loaded) (*credentialruntime.Runt
 	)
 }
 
+func credentialKeysRoot(loaded config.Loaded) string {
+	if root := loaded.Environment["SUBYARD_KEYS_ROOT"]; root != "" {
+		return root
+	}
+	return filepath.Join(loaded.Context.Paths.ConfigHome, "keys")
+}
+
 func (cli *CLI) credentialRuntimeWithStreams(
 	loaded config.Loaded,
 	stdin io.Reader,
 	stdout io.Writer,
 	stderr io.Writer,
 ) (*credentialruntime.Runtime, error) {
-	root := loaded.Environment["SUBYARD_KEYS_ROOT"]
-	if root == "" {
-		root = filepath.Join(loaded.Context.Paths.ConfigHome, "keys")
-	}
 	consumerRoot := loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"]
 	if consumerRoot == "" {
 		consumerRoot = filepath.Join(loaded.Context.Paths.ConfigHome, "generated")
 	}
 	return credentialruntime.New(credentialruntime.Config{
 		RepositoryRoot:    cli.options.RepositoryRoot,
-		Root:              root,
+		Root:              credentialKeysRoot(loaded),
 		ConsumerRoot:      consumerRoot,
 		ToolsDirectory:    loaded.Environment["SUBYARD_KEYS_TOOLS_DIR"],
 		HostBase:          loaded.Context.Paths.HostBase,
 		Context:           loaded.Context.YardName,
+		Program:           cli.options.Program,
 		ContextID:         localYardID(loaded.Context),
 		Dispatcher:        cli.options.DispatcherPath,
 		Environment:       environmentList(cli.env, loaded.Environment),
@@ -85,6 +92,51 @@ func (cli *CLI) credentialRuntimeWithStreams(
 			return credentialruntime.Target{Name: name, Transport: "local"}, nil
 		},
 	})
+}
+
+func (cli *CLI) printSummaryCredentialRotationHint(ctx context.Context, loaded config.Loaded) {
+	// Inventory reporting owns registration errors. Usable names can still be checked.
+	names, _ := config.YardNames(loaded.Context.Paths.ConfigHome)
+	var seenRoots []os.FileInfo
+	seenUnreadablePaths := make(map[string]struct{})
+	for _, name := range names {
+		local, err := cli.loadInventoryLoaded(name, loaded)
+		if err != nil || local.Context.AccessKind != domain.AccessLocal {
+			continue
+		}
+		root := credentialKeysRoot(local)
+		info, err := os.Stat(root)
+		if err != nil {
+			path := filepath.Clean(root)
+			if _, seen := seenUnreadablePaths[path]; seen {
+				continue
+			}
+			seenUnreadablePaths[path] = struct{}{}
+		} else {
+			if slices.ContainsFunc(seenRoots, func(seen os.FileInfo) bool { return os.SameFile(seen, info) }) {
+				continue
+			}
+			seenRoots = append(seenRoots, info)
+		}
+		cli.printCredentialRotationHint(ctx, local, "")
+	}
+}
+
+func (cli *CLI) printCredentialRotationHint(ctx context.Context, loaded config.Loaded, indent string) {
+	runtime, err := cli.credentialRuntimeWithStreams(loaded, nil, io.Discard, io.Discard)
+	var hint string
+	if err == nil {
+		bounded, cancel := context.WithTimeout(ctx, profile.ReadinessTimeout)
+		defer cancel()
+		hint, err = runtime.PQRotationHint(bounded)
+	}
+	if err != nil {
+		command := credentialruntime.YardCommand(cli.options.Program, loaded.Context.YardName)
+		hint = fmt.Sprintf("keys     post-quantum rotation readiness unknown (run: %s keys status)", command)
+	}
+	if hint != "" {
+		fmt.Fprintln(cli.options.Stdout, indent+hint)
+	}
 }
 
 func publicKeysCommandName(arguments []string) string {

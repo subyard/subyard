@@ -143,7 +143,9 @@ yard @default space --refresh
 ```
 
 Without a selector, most commands use the default yard. Bare `yard status` and `yard list` are
-inventory views across known owners and yards; selecting a yard scopes them. Bare `yard space` reads
+inventory views across known owners and yards; selecting a yard scopes them. The `yard status`
+summary and local yard detail show the [credential rotation hint](keys.md#post-quantum-encryption)
+when the local credential network is ready for post-quantum rotation. Bare `yard space` reads
 the latest cached measurement for every local yard. `--refresh` synchronously recalculates running
 local yards, while `-Y` or `@name` limits the read or refresh to one local yard. Remote yards do not
 support `space`.

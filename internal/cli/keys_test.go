@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,180 @@ func TestKeysReadOperationSkipsConfirmation(t *testing.T) {
 	}
 }
 
+func TestYardStatusShowsPostQuantumRotationHint(t *testing.T) {
+	pqRecipient := testkit.SyntheticPQRecipient("status")
+	for _, test := range []struct {
+		name          string
+		hostRecipient string
+		peerRecipient string
+		headRecipient string
+		wantHint      bool
+		wantUnknown   bool
+	}{
+		{"classic shared head", pqRecipient, pqRecipient, "age1fixture", true, false},
+		{"classic peer", pqRecipient, "age1fixture", "age1fixture", false, false},
+		{"pending local identity", "age1fixture", pqRecipient, "age1fixture", false, false},
+		{"post-quantum shared head", pqRecipient, pqRecipient, pqRecipient, false, false},
+		{"malformed shared ledger", pqRecipient, pqRecipient, "age1fixture", false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			keysRoot := filepath.Join(testkit.TempDir(t), "keys")
+			fixture := newFixture(t, withEnv("SUBYARD_KEYS_ROOT="+keysRoot))
+			installCLICredentialStoreWithRecipient(t, keysRoot, test.hostRecipient)
+			record := writeCLICredentialRecordWithRecipient(t, keysRoot, "active", test.headRecipient)
+			if test.wantUnknown {
+				testkit.WriteFile(t, record, []byte("{"), 0o600)
+			}
+			peer, err := json.Marshal(domain.CredentialPeer{
+				SchemaVersion: 1, Name: "peer", ActorID: "actor-b", AgeRecipient: test.peerRecipient,
+				SigningPublic: cliCredentialPublicKey, Transport: "inbound", ManualOnly: true, Trusted: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			peersRoot := filepath.Join(keysRoot, "peers")
+			if err := os.Mkdir(peersRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, filepath.Join(peersRoot, "peer.json"), peer, 0o600)
+
+			for _, arguments := range [][]string{{"status"}, {"-Y", "default", "status"}} {
+				var stdout, stderr bytes.Buffer
+				incus := lifecycleIncus()
+				program := fixture.New(Options{Arguments: arguments, Incus: incus, Executor: incus,
+					StatusFacts: statusFactsStub{}, Stdout: &stdout, Stderr: &stderr})
+				if code := program.Run(context.Background()); code != 0 || stderr.Len() != 0 {
+					t.Fatalf("%v exit=%d, stdout=%q, stderr=%q", arguments, code, stdout.String(), stderr.String())
+				}
+				output := stdout.String()
+				count := strings.Count(output, "yard -Y default keys rotate")
+				unknown := strings.Contains(output, "rotation readiness unknown (run: yard -Y default keys status)")
+				if (count == 1) != test.wantHint || count > 1 || unknown != test.wantUnknown ||
+					(test.wantHint && !strings.Contains(output, "pq-classic credentials=1 ")) {
+					t.Fatalf("%v want hint=%t unknown=%t, got %q", arguments, test.wantHint, test.wantUnknown, output)
+				}
+			}
+		})
+	}
+}
+
+func TestYardStatusRotationCommandsSelectTheCredentialYard(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		arguments     []string
+		inheritedYard string
+		ledgerYard    string
+		malformed     bool
+		wantCommand   string
+	}{
+		{"summary finds named ledger", []string{"status"}, "", "demo", false, "yard -Y demo keys rotate <id>"},
+		{"named rotation", []string{"-Y", "demo", "status"}, "", "demo", false, "yard -Y demo keys rotate <id>"},
+		{"named unreadable ledger", []string{"-Y", "demo", "status"}, "", "demo", true, "yard -Y demo keys status"},
+		{"default rotation overrides inherited yard", []string{"-Y", "default", "status"}, "demo", "default", false, "yard -Y default keys rotate <id>"},
+		{"default unreadable ledger overrides inherited yard", []string{"-Y", "default", "status"}, "demo", "default", true, "yard -Y default keys status"},
+		{"remote alias summary rotation", []string{"-Y", "peer", "status", "--all"}, "", "default", false, "yard -Y default keys rotate <id>"},
+		{"remote alias summary unreadable ledger", []string{"-Y", "peer", "status", "--all"}, "", "default", true, "yard -Y default keys status"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newFixture(t, withCheckoutConfig(), withEnv("SUBYARD_YARD="+test.inheritedYard))
+			ledgers := testkit.TempDir(t)
+			for _, name := range []string{"default", "demo"} {
+				fixture.Write(filepath.Join(fixture.ConfigHome, "yards", name, "config.env"),
+					"SUBYARD_KEYS_ROOT="+filepath.Join(ledgers, name)+"\n")
+			}
+			fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "peer", "config.env"),
+				"ACCESS_KIND=remote\nOWNER_ENDPOINT=peer.example\nSUBYARD_KEYS_ROOT="+filepath.Join(ledgers, "peer")+"\n")
+			keysRoot := filepath.Join(ledgers, test.ledgerYard)
+			installCLICredentialStoreWithRecipient(t, keysRoot, testkit.SyntheticPQRecipient("status"))
+			record := writeCLICredentialRecord(t, keysRoot, "active")
+			if test.malformed {
+				testkit.WriteFile(t, record, []byte("{"), 0o600)
+			}
+			incus := lifecycleIncus()
+			demo := lifecycleIncus().Instances["subyard/yard"]
+			demo.Name, demo.Project = "yard-demo", "subyard-demo"
+			demo.Config["user.subyard.name"] = "demo"
+			incus.Instances["subyard-demo/yard-demo"] = demo
+			var stdout, stderr bytes.Buffer
+			program := fixture.New(Options{Arguments: test.arguments, Incus: incus, Executor: incus, RemoteControl: &remoteControlStub{},
+				StatusFacts: statusFactsStub{}, Stdout: &stdout, Stderr: &stderr})
+			if code := program.Run(context.Background()); code != 0 || stderr.Len() != 0 {
+				t.Fatalf("status exit=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
+			}
+			output := stdout.String()
+			if !strings.Contains(output, test.wantCommand) {
+				t.Fatalf("want command %q, got %q", test.wantCommand, output)
+			}
+		})
+	}
+}
+
+func TestYardStatusSummaryRotationHintsIgnoreSelector(t *testing.T) {
+	fixture := newFixture(t, withCheckoutConfig(), withEnv("SUBYARD_HOST_ID=owner-a"))
+	ledgers := testkit.TempDir(t)
+	defaultKeys := filepath.Join(ledgers, "default")
+	demoKeys := filepath.Join(ledgers, "demo")
+	remoteKeys := filepath.Join(ledgers, "peer")
+	for _, root := range []string{defaultKeys, demoKeys, remoteKeys} {
+		installCLICredentialStoreWithRecipient(t, root, testkit.SyntheticPQRecipient("summary"))
+		writeCLICredentialRecord(t, root, "active")
+	}
+	aliasKeys := filepath.Join(ledgers, "alias")
+	if err := os.Symlink(defaultKeys, aliasKeys); err != nil {
+		t.Fatal(err)
+	}
+	for yard, root := range map[string]string{"default": defaultKeys, "demo": demoKeys, "another": aliasKeys} {
+		fixture.Write(filepath.Join(fixture.ConfigHome, "yards", yard, "config.env"), "SUBYARD_KEYS_ROOT="+root+"\n")
+	}
+	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "peer", "config.env"),
+		"ACCESS_KIND=remote\nOWNER_ENDPOINT=peer.example\nSUBYARD_KEYS_ROOT="+remoteKeys+"\n")
+
+	var summary string
+	for _, arguments := range [][]string{
+		{"status", "--all"},
+		{"-Y", "demo", "status", "--all"},
+		{"-Y", "owner-a/demo", "status", "--all"},
+	} {
+		var stdout, stderr bytes.Buffer
+		program := fixture.New(Options{Arguments: arguments, Incus: lifecycleIncus(), RemoteControl: &remoteControlStub{},
+			Stdout: &stdout, Stderr: &stderr})
+		if code := program.Run(context.Background()); code != 0 || stderr.Len() != 0 {
+			t.Fatalf("%v exit=%d, stdout=%q, stderr=%q", arguments, code, stdout.String(), stderr.String())
+		}
+		output := stdout.String()
+		if summary == "" {
+			first := strings.Index(output, "yard -Y default keys rotate <id>")
+			second := strings.Index(output, "yard -Y demo keys rotate <id>")
+			if first < 0 || second <= first || strings.Count(output, "pq-classic credentials=1 ") != 2 {
+				t.Fatalf("want one hint per ledger in yard order, got %q", output)
+			}
+			summary = output
+		} else if output != summary {
+			t.Fatalf("%v output=%q, want bare summary %q", arguments, output, summary)
+		}
+	}
+}
+
+func TestYardStatusSummaryShowsRotationHintWithRegistrationError(t *testing.T) {
+	keysRoot := filepath.Join(testkit.TempDir(t), "keys")
+	fixture := newFixture(t, withEnv("SUBYARD_KEYS_ROOT="+keysRoot))
+	installCLICredentialStoreWithRecipient(t, keysRoot, testkit.SyntheticPQRecipient("summary"))
+	writeCLICredentialRecord(t, keysRoot, "active")
+	flat, nested := "yards/broken.env", "yards/broken/config.env"
+	fixture.Write(filepath.Join(fixture.ConfigHome, flat), "")
+	fixture.Write(filepath.Join(fixture.ConfigHome, nested), "")
+
+	var stdout, stderr bytes.Buffer
+	program := fixture.New(Options{Arguments: []string{"status", "--all"}, Incus: lifecycleIncus(),
+		RemoteControl: &remoteControlStub{}, Stdout: &stdout, Stderr: &stderr})
+	code := program.Run(context.Background())
+	if code != 1 || !strings.Contains(stderr.String(), "Warning: owner inventory refresh:") ||
+		!strings.Contains(stderr.String(), flat) || !strings.Contains(stderr.String(), nested) ||
+		!strings.Contains(stdout.String(), "yard -Y default keys rotate <id>") {
+		t.Fatalf("want registration error and rotation hint, got exit=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
 func TestRPCKeysPrepareBuildsOwnerPlanWithoutReadingProtectedInput(t *testing.T) {
 	input := &credentialInputProbe{reader: strings.NewReader("protected-value")}
 	program, loaded, _, _ := credentialCLIFixture(t, input, &testkit.Prompt{}, true)
@@ -290,11 +465,16 @@ func credentialCLIFixture(
 
 func installCLICredentialStore(t *testing.T, keysRoot string) {
 	t.Helper()
+	installCLICredentialStoreWithRecipient(t, keysRoot, "age1fixture")
+}
+
+func installCLICredentialStoreWithRecipient(t *testing.T, keysRoot, recipient string) {
+	t.Helper()
 	identity := map[string]any{
 		"schemaVersion": 1,
 		"actorId":       "actor-a",
 		"identityScope": "host",
-		"ageRecipient":  "age1fixture",
+		"ageRecipient":  recipient,
 		"signingPublic": cliCredentialPublicKey,
 	}
 	payload, err := json.Marshal(identity)
@@ -316,6 +496,11 @@ func installCLICredentialStore(t *testing.T, keysRoot string) {
 }
 
 func writeCLICredentialRecord(t *testing.T, keysRoot, state string) string {
+	t.Helper()
+	return writeCLICredentialRecordWithRecipient(t, keysRoot, state, "age1fixture")
+}
+
+func writeCLICredentialRecordWithRecipient(t *testing.T, keysRoot, state, recipient string) string {
 	t.Helper()
 	metadata := domain.CredentialMetadata{
 		SchemaVersion: 1,
@@ -342,7 +527,7 @@ func writeCLICredentialRecord(t *testing.T, keysRoot, state string) string {
 	}{
 		CredentialMetadata: metadata,
 		Payload:            "encrypted-fixture",
-		SOPS:               json.RawMessage(`{"age":[{"recipient":"age1fixture"}]}`),
+		SOPS:               json.RawMessage(`{"age":[{"recipient":` + strconv.Quote(recipient) + `}]}`),
 	}
 	payload, err := json.Marshal(envelope)
 	if err != nil {

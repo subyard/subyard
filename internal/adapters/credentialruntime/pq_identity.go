@@ -168,9 +168,9 @@ func (runtime *Runtime) pqWriteReady(ctx context.Context, scope ledgerScope, rec
 	if err != nil || len(problems) != 0 {
 		return false, nil, err
 	}
-	involved := append([]string{identity.ActorID}, recipients...)
+	var peers []domain.CredentialPeer
 	if scope == sharedLedger {
-		peers, err := runtime.peers()
+		peers, err = runtime.peers()
 		if err != nil {
 			return false, nil, err
 		}
@@ -178,7 +178,6 @@ func (runtime *Runtime) pqWriteReady(ctx context.Context, scope ledgerScope, rec
 			if !peer.Trusted {
 				continue
 			}
-			involved = append(involved, peer.ActorID)
 			capable, err := runtime.pqCapable(peer.ActorID, actorKeys{AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic, live: true})
 			if err != nil || !capable {
 				return false, nil, err
@@ -189,12 +188,20 @@ func (runtime *Runtime) pqWriteReady(ctx context.Context, scope ledgerScope, rec
 	if err != nil {
 		return false, nil, err
 	}
+	conflicts = involvedPQConflicts(stored, append([]string{identity.ActorID}, recipients...), peers)
+	return len(conflicts) == 0, conflicts, nil
+}
+
+func involvedPQConflicts(stored, actors []string, peers []domain.CredentialPeer) []string {
+	var conflicts []string
 	for _, actor := range stored {
-		if slices.Contains(involved, actor) {
+		if slices.Contains(actors, actor) || slices.ContainsFunc(peers, func(peer domain.CredentialPeer) bool {
+			return peer.Trusted && peer.ActorID == actor
+		}) {
 			conflicts = append(conflicts, actor)
 		}
 	}
-	return len(conflicts) == 0, conflicts, nil
+	return conflicts
 }
 
 // pqPeerStates maps each trusted peer to whether it is PQ-capable, for status.

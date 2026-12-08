@@ -494,6 +494,9 @@ after the borrowed lease is released, then cleans up. Remote controller coverage
 and EOF cleanup of wire processes. It prepares both API35 and
 API36 images, skipping the separate remote workload-run and repeated API35 preparation assertions.
 Those assertions remain in the diagnostics lane. It uses the same single VM.
+Periodic E2E runs it as `profile:android/viewer`, including the remote `--control` relay.
+Without a frozen candidate, the fixture packages the transported worktree once; the owner,
+its helpers and the remote controller all install and run that one release.
 
 After a recovery change, pass `--lane recovery` to
 `config/profiles/android/tests/e2e/android-pool-runtime.sh`. This lane performs its own fresh setup and image preparation,
@@ -501,8 +504,8 @@ then checks pool and yard restarts, stale lease fencing, final remote owner exec
 and cleanup. It boots both phones across the restart sequence and skips viewer subtests and scrcpy
 installation. The diagnostics lane retains the owner, attached and standalone viewers before recovery.
 It skips the separate L2 builds, concurrent device lifecycle and expiry checks; retain their
-source-specific evidence when those paths are unchanged. The default remains the small SDK/build/removal
-gate. Android fixtures emit bounded `E2E_PHASE` durations and exit codes. Diagnostic lanes also emit
+source-specific evidence when those paths are unchanged. Dispatch it on hosted runners as
+`profile:android/recovery` with the `ubuntu-24.04` lease image. The default remains the small SDK/build/removal gate. Android fixtures emit bounded `E2E_PHASE` durations and exit codes. Diagnostic lanes also emit
 validated numeric tool versions, capture observations and read-only numeric monitor samples.
 The default SDK/build lane repeats provisioning and rejects another toolchain archive download.
 Image-bearing runtime lanes repeat API 36 preparation after verifying its catalog cache entry.

@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Android web share lane: yard init publishes the yard's browser viewer route through the owner's
+# Tailscale HTTPS (a recording stand-in for the tailscale CLI here), an agent shares its explicit
+# lease with `android-broker share --web --control`, and headless Chromium on the owner opens the
+# printed link on the route's owner loopback origin. tailscaled's own HTTPS proxy is not exercised.
+set -euo pipefail
+fail() { printf 'android-share-web: %s\n' "$*" >&2; exit 1; }
+[ "$#" -eq 4 ] || fail 'usage: YARD_BIN=PATH YARD_NAME=NAME script ROOT STATE PROJECT INSTANCE'
+root="$1" state="$2" project="$3" instance="$4"
+[ "$(cat "$state/.marker" 2>/dev/null)" = subyard-android-pool-runtime-v1 ] || fail 'state is not the Android fixture'
+[ "${SUBYARD_E2E_VM:-}" = 1 ] && [ -r /run/subyard-e2e-lease.json ] || fail 'requires the allocated Android E2E VM'
+here="$root/config/profiles/android/tests/e2e"
+# shellcheck source=config/profiles/android/tests/e2e/android-candidate.sh
+. "$here/android-candidate.sh"
+yard() { android_candidate_command "$YARD_BIN" -Y "$YARD_NAME" "$@"; }
+incus_binary=(/usr/bin/incus)
+if [ -S /var/lib/incus/unix.socket ] && [ ! -w /var/lib/incus/unix.socket ]; then incus_binary=(sudo -n /usr/bin/incus); fi
+yard_root() { "${incus_binary[@]}" --project "$project" exec "$instance" -- "$@"; }
+yard_dev() {
+  "${incus_binary[@]}" --project "$project" exec "$instance" --user 1000 --group 1000 --env HOME=/home/dev -- \
+    env PATH=/srv/cache/android-sdk/.subyard/bin:/srv/cache/android-sdk/platform-tools:/usr/bin:/bin "$@"
+}
+work="$(mktemp -d -p /var/tmp subyard-share-web.XXXXXX)"
+lease=/home/dev/share-web-lease.json
+domain=owner.lane-tailnet.ts.net
+pids=()
+cleanup() {
+  local status=$?
+  set +e
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null; done
+  yard_dev android-broker unshare --lease-file "$lease" >/dev/null 2>&1
+  yard_dev android-broker release --lease-file "$lease" >/dev/null 2>&1
+  [ -s "$work/result.json" ] && printf 'android-share-web result: %s\n' "$(cat "$work/result.json")"
+  exit "$status"
+}
+trap cleanup EXIT
+phase() {
+  local name="$1" started=$SECONDS result=0
+  shift
+  printf 'E2E_PHASE phase=fixture/share-web-%s state=start duration_seconds=0 exit_code=0\n' "$name"
+  "$@" || result=$?
+  printf 'E2E_PHASE phase=fixture/share-web-%s state=end duration_seconds=%s exit_code=%s\n' \
+    "$name" "$((SECONDS - started))" "$result"
+  return "$result"
+}
+
+# --- without Tailscale the route is unavailable and share --web says why.
+command -v tailscale >/dev/null && fail 'the lane expects an owner without the tailscale CLI'
+phase init-offline yard init --yes
+yard_root cat /etc/subyard/emu-web.json | grep -F 'no Tailscale' >/dev/null \
+  || fail "init did not record the unavailable route: $(yard_root cat /etc/subyard/emu-web.json 2>&1)"
+
+# --- a recording stand-in for the owner's tailscale CLI, then init publishes the route.
+sudo -n install -m 0755 /dev/stdin /usr/local/bin/tailscale <<EOF
+#!/usr/bin/env python3
+import json, os, sys
+state = '/var/lib/subyard-lane-tailscale.json'
+config = json.load(open(state)) if os.path.exists(state) else {}
+args = sys.argv[1:]
+if os.getuid() == 0:  # Only root may record; status reads run as the operator.
+    with open('/var/lib/subyard-lane-tailscale.log', 'a') as log:
+        log.write(json.dumps(dict(uid=0, args=args)) + '\n')
+if args == ['status', '--json']:
+    backend = 'NeedsLogin' if os.path.exists('/var/lib/subyard-lane-tailscale.logged-out') else 'Running'
+    print(json.dumps(dict(BackendState=backend, Self=dict(DNSName='$domain.'), CertDomains=['$domain'])))
+elif args == ['serve', 'status', '--json']:
+    print(json.dumps(config))
+elif args[:1] == ['serve'] and os.getuid() == 0:
+    port = next(a.split('=', 1)[1] for a in args if a.startswith('--https='))
+    web = config.setdefault('Web', {})
+    if args[-1] == 'off':
+        web.pop('$domain:' + port, None)
+    else:
+        web['$domain:' + port] = dict(Handlers={'/': dict(Proxy=args[-1])})
+    json.dump(config, open(state, 'w'))
+else:
+    sys.exit('unsupported tailscale call: ' + ' '.join(args))
+EOF
+phase init yard init --yes
+route="$(yard_root sh -euc 'f=/etc/subyard/emu-web.json; [ "$(stat -c %a:%u:%g "$f")" = 644:0:0 ]; cat "$f"')" \
+  || fail 'init did not publish a root-owned 0644 /etc/subyard/emu-web.json'
+port="$(printf '%s' "$route" | python3 -c "import json,sys; u=json.load(sys.stdin)['url']; assert u.startswith('https://$domain:'), u; print(u.rsplit(':', 1)[1].rstrip('/'))")" \
+  || fail "unexpected route $route"
+grep -F "\"--https=$port\"" /var/lib/subyard-lane-tailscale.log | grep -F '"uid": 0' >/dev/null \
+  || fail 'tailscale serve was not configured as root'
+"${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen | grep -Fx "tcp:127.0.0.1:$port" >/dev/null \
+  || fail 'the owner loopback viewer device is missing'
+yard init --yes > "$work/reinit.log" 2>&1 || { cat "$work/reinit.log" >&2; fail 'repeated init failed'; }
+[ "$(grep -c '"serve", "--bg"' /var/lib/subyard-lane-tailscale.log)" = 1 ] || fail 'repeated init reconfigured tailscale serve'
+
+# --- browser dependencies.
+phase packages-update sudo -n env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::Retries=3 update -qq
+# Hosted Ubuntu runners ship Google Chrome; Debian VMs install Chromium.
+chromium="$(command -v google-chrome || command -v chromium || :)"
+packages=(python3-websocket)
+[ -n "$chromium" ] || packages+=(chromium)
+phase packages-install sudo -n env DEBIAN_FRONTEND=noninteractive timeout 600 \
+  apt-get -o Acquire::Retries=3 install -y -qq "${packages[@]}" >/dev/null
+chromium="${chromium:-$(command -v chromium)}"
+
+# --- agent: explicit lease, renewed while working, then shared in a browser.
+started=$SECONDS
+yard_dev python3 -c 'import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))' \
+  android-broker acquire --device phone --api 36 --purpose android-share-web --lease-file "$lease" > "$work/acquire.json"
+printf 'android-share-web: lease acquired in %ss\n' "$((SECONDS - started))"
+(while sleep 240; do yard_dev android-broker renew --lease-file "$lease" >/dev/null 2>&1 || true; done) &
+pids+=("$!")
+oom_before="$(yard_root sh -c 'cat /sys/fs/cgroup/system.slice/subyard-android-slot-*[0-9].service/memory.events' | awk '$1 == "oom_kill" {s += $2} END {print s + 0}')"
+yard_dev android-broker share --web --control --lease-file "$lease" > "$work/share.txt"
+yard_dev android-broker share --web --control --lease-file "$lease" | cmp -s - "$work/share.txt" || fail 'repeated share printed another link'
+link="$(grep -o "https://$domain:$port/#[A-Za-z0-9_-]*" "$work/share.txt")" || { cat "$work/share.txt" >&2; fail 'share did not print the link'; }
+sed "s/#.*/#<secret>/" "$work/share.txt"
+# The operator's browser reaches the route through tailscaled; the lane uses its owner loopback origin.
+local_link="http://127.0.0.1:$port/#${link#*#}"
+mapfile -t agent_environment < <(
+  python3 -c 'import json,sys; [print(f"{k}={v}") for k, v in json.load(open(sys.argv[1]))["environment"].items()]' "$work/acquire.json")
+cat > "$work/adb" <<EOF
+#!/usr/bin/env bash
+exec ${incus_binary[*]} --project $project exec $instance --user 1000 --group 1000 --env HOME=/home/dev -- \
+  env PATH=/srv/cache/android-sdk/platform-tools:/usr/bin:/bin ${agent_environment[*]} adb "\$@"
+EOF
+chmod 0755 "$work/adb"
+"$work/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done' \
+  || fail 'the shared device did not boot'
+for _ in $(seq 42); do
+  load="$("$work/adb" shell cat /proc/loadavg | cut -d' ' -f1)" || load=9
+  case "$load" in [0-1].*|2.[0-4]*) break ;; esac
+  sleep 10
+done
+printf 'android-share-web: guest_load1=%s\n' "$load"
+
+viewer_status=0
+timeout --kill-after=10 1500 python3 "$here/android-share-web-viewer.py" --chromium "$chromium" --adb "$work/adb" \
+  "$local_link" > "$work/result.json" || viewer_status=$?
+oom_after="$(yard_root sh -c 'cat /sys/fs/cgroup/system.slice/subyard-android-slot-*[0-9].service/memory.events' | awk '$1 == "oom_kill" {s += $2} END {print s + 0}')"
+[ "$oom_after" = "$oom_before" ] || fail "emulator slot OOM kills during sharing: $((oom_after - oom_before))"
+[ "$viewer_status" = 0 ] || fail 'the browser showed no frame or input did not reach the device'
+
+# --- unshare ends the link; the agent's lease keeps working.
+yard_dev android-broker unshare --lease-file "$lease" >/dev/null
+for _ in $(seq 40); do curl -fsS -o /dev/null "http://127.0.0.1:$port/" 2>/dev/null || break; sleep 0.25; done
+! curl -fsS -o /dev/null "http://127.0.0.1:$port/" 2>/dev/null || fail 'the viewer still answers after unshare'
+yard_dev test ! -e "$lease.share" || fail 'the yard kept the share directory after unshare'
+yard_dev env "${agent_environment[@]}" sh -euc '[ "$(adb -s "$ANDROID_SERIAL" get-state)" = device ]' \
+  || fail 'the agent lost its device after unshare'
+
+# --- a logged-out Tailscale: init withdraws the serve entry and the device.
+sudo -n touch /var/lib/subyard-lane-tailscale.logged-out
+phase reinit-offline yard init --yes
+python3 -c 'import json, sys; sys.exit(1 if json.load(open(sys.argv[1])).get("Web") else 0)' \
+  /var/lib/subyard-lane-tailscale.json || fail 'init kept the serve entry of an unavailable route'
+yard_root grep -F 'not running or not logged in' /etc/subyard/emu-web.json >/dev/null || fail 'init kept a stale route'
+! "${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen >/dev/null 2>&1 \
+  || fail 'init kept the viewer device of an unavailable route'
+
+# --- publish again: the lane's teardown then confirms the instance with the route's device and
+# must withdraw the owner serve entry without changing the confirmed instance.
+sudo -n rm -f /var/lib/subyard-lane-tailscale.logged-out
+phase republish yard init --yes
+"${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen >/dev/null \
+  || fail 'init did not publish the route again'
+printf 'android_share_web=PASS\n'

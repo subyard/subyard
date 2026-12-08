@@ -545,12 +545,20 @@ def main(arguments):
         converge_metadata(sdk_root(os.environ), entries, Path(manifest).with_name('toolchain-metadata.xml'))
     elif action == 'licenses':
         accept_licenses(sdk_root(os.environ), entries, Path(manifest).with_name('toolchain-metadata.xml'))
+    elif action == 'viewer-server':
+        entry = json.loads(Path(manifest).read_text())['viewer_server']
+        if (not re.fullmatch(r'https://github\.com/Genymobile/scrcpy/releases/download/v[0-9.]+/scrcpy-server-v[0-9.]+',
+                             entry['url']) or entry['digest_algorithm'] != 'sha256'
+                or not re.fullmatch('[a-f0-9]{64}', entry['digest']) or entry['url'].rsplit('-v', 1)[1] != entry['version']):
+            raise ConfigurationError('viewer_server: invalid toolchain archive identity')
+        print(entry['url'] + '\t' + entry['digest'])
     else:
         raise ToolchainError('unknown toolchain operation')
     return 0
 
 
-STEPS = ('vendor-metadata', 'defaults', 'plan', 'check', 'component-check', 'install', 'metadata', 'licenses')
+STEPS = ('vendor-metadata', 'defaults', 'plan', 'check', 'component-check', 'install', 'metadata', 'licenses',
+         'viewer-server')
 
 
 def step_name(arguments):
