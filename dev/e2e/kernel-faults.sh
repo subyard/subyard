@@ -35,13 +35,16 @@ kernel_log() {
 #   [stamp] kind=bug
 #   [stamp] kind=oops [code=HHHH] [die=N]
 # A segfault or trap is printed only in the kernel's own format: the message starts with the task
-# name, at most 15 characters (TASK_COMM_LEN - 1) from [A-Za-z0-9_ #./:-], then its bracketed PID.
+# name, 1 to 15 characters (TASK_COMM_LEN - 1), then the bracketed PID right before ": segfault at"
+# or " trap". The name is printed only when it is entirely in [A-Za-z0-9_ #./:-]; otherwise the
+# record keeps its kind, PID and address fields without it.
 filter() {
   awk -v record_bytes="$RECORD_BYTES" -v symbol_bytes="$SYMBOL_BYTES" '
-    function task(head) { # head is "comm[pid]"; sets comm and pid, or returns 0
-      if (!match(head, /\[[0-9]+\]$/)) return 0
-      comm = substr(head, 1, RSTART - 1); pid = substr(head, RSTART + 1, RLENGTH - 2)
-      return length(comm) >= 1 && length(comm) <= 15 && comm ~ /^[A-Za-z0-9_ #.\/:-]+$/
+    function task(text, start) { # the bracketed PID at start ends the task name
+      comm = substr(text, 1, start - 1); pid = substr(text, start + 1, index(substr(text, start), "]") - 2)
+      if (length(comm) < 1 || length(comm) > 15) return 0
+      name = comm ~ /^[A-Za-z0-9_ #.\/:-]+$/ ? " comm=\"" comm "\"" : ""
+      return 1
     }
     function hex(text) { return text ~ /^[0-9a-f]+$/ }
     {
@@ -49,14 +52,12 @@ filter() {
       stamp = substr($0, 1, RLENGTH - 1); message = substr($0, RLENGTH + 1)
       if (match(message, /^[^ ]+ kernel: /)) message = substr(message, RLENGTH + 1)
       fault = ""
-      if (match(message, /^[A-Za-z0-9_ #.\/:-]+\[[0-9]+\]: segfault at [0-9a-f]+ ip [0-9a-f]+ sp [0-9a-f]+ error [0-9a-f]+/)) {
-        record = substr(message, 1, RLENGTH)
-        split(substr(record, index(record, "]: segfault at ") + 3), field, " ")
-        if (task(substr(record, 1, index(record, "]: segfault at "))))
-          fault = "kind=segfault comm=\"" comm "\" pid=" pid " at=" field[3] " error=" field[9]
-      } else if (match(message, /^traps: [A-Za-z0-9_ #.\/:-]+\[[0-9]+\] (trap |general protection fault)/)) {
-        record = substr(message, 8, RLENGTH - 7)
-        if (task(substr(record, 1, index(record, "] ")))) fault = "kind=trap comm=\"" comm "\" pid=" pid
+      if (match(message, /\[[0-9]+\]: segfault at [0-9a-f]+ ip [0-9a-f]+ sp [0-9a-f]+ error [0-9a-f]+/)) {
+        split(substr(message, RSTART + index(substr(message, RSTART), "]") + 1, RLENGTH), field, " ")
+        if (task(message, RSTART))
+          fault = "kind=segfault" name " pid=" pid " at=" field[3] " error=" field[9]
+      } else if (message ~ /^traps: / && match(substr(message, 8), /\[[0-9]+\] (trap |general protection fault)/)) {
+        if (task(substr(message, 8), RSTART)) fault = "kind=trap" name " pid=" pid
       } else if (match(message, /^WARNING: CPU: [0-9]+ PID: [0-9]+/)) {
         split(substr(message, 1, RLENGTH), field, " ")
         fault = "kind=warning cpu=" field[3] " pid=" field[5]
