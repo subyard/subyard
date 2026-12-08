@@ -268,15 +268,13 @@ grep -Fq shared-file <<<"$peer_credentials" || fail 'shared credential did not r
 # lock, so the caller finishes and leaves the delivery to a later sync instead of hanging.
 printf 'busy-delivery-value' | yard_one keys add busy-delivery --zone busy-delivery --consumer none --yes >/dev/null
 rm -f "$SUBYARD_KEYS_ROOT/two/pq/$initial_actor_one/statement.json" "$SUBYARD_KEYS_ROOT/two/pq/$initial_actor_one/statement.json.sig"
-flock -o "$SUBYARD_KEYS_ROOT/two/ledger.lock" sleep 30 & lock_holder=$!
-for _ in $(seq 50); do
-  if ! flock -n "$SUBYARD_KEYS_ROOT/two/ledger.lock" true; then break; fi
-  sleep 0.1
-done
-if ! SUBYARD_KEYS_PEER_LOCK_SECONDS=1 timeout 20 "$ROOT/bin/yard" -Y one keys sync @two --now --yes >"$TMP/busy-peer.out" 2>&1; then
-  kill "$lock_holder"; fail 'sync with a peer whose ledger is locked did not finish'
-fi
-kill "$lock_holder"; wait "$lock_holder" 2>/dev/null || true
+exec {two_lock}>>"$SUBYARD_KEYS_ROOT/two/ledger.lock"
+flock "$two_lock"
+busy_status=0
+SUBYARD_KEYS_PEER_LOCK_SECONDS=1 timeout 20 "$ROOT/bin/yard" -Y one keys sync @two --now --yes {two_lock}>&- >"$TMP/busy-peer.out" 2>&1 \
+  || busy_status=$?
+exec {two_lock}>&-
+[ "$busy_status" = 0 ] || fail "sync with a peer whose ledger is locked did not finish ($busy_status): $(cat "$TMP/busy-peer.out")"
 grep -Fq 'peer "two" is busy; post-quantum statements are sent on a later sync' "$TMP/busy-peer.out" \
   || fail 'busy peer statement push was not reported'
 grep -Fq 'peer "two" is busy; it applies the synchronized heads on its next sync' "$TMP/busy-peer.out" \

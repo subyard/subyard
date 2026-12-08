@@ -121,8 +121,8 @@ every host that shares them can read them:
 
 - A new installation is PQ only: its `identity/age.txt` holds an `age-keygen -pq` identity and its
   `ageRecipient` is `age1pq1…`. It writes no statement.
-- An existing host keeps its classic identity, recipient and actor. `yard init` adds
-  `identity/age-pq.txt` and the host's signed statement; peers learn it on the next sync or trust,
+- An existing host keeps its classic identity, recipient and actor. `yard update` (its key tools
+  activation) or `yard init` adds `identity/age-pq.txt` and the host's signed statement; peers learn it on the next sync or trust,
   with no re-enrollment. Until then readiness shows it as drift and `yard keys status` as `pq=pending`.
 - A new value (`add`, `import`, `rotate`, `rollback`, `resolve`, a setup change) is PQ when every
   recipient and every trusted peer has a PQ recipient, this host's own PQ identity is usable and no

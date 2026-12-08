@@ -419,3 +419,64 @@ func projectedReleaseFixture(t *testing.T, runtime Runtime) Runtime {
 	}
 	return runtime
 }
+
+// An update gives an initialized classic ledger its post-quantum identity
+// through the key tools activation: it is stale until the identity exists.
+func TestInstalledKeyRuntimeCreatesThePostQuantumIdentity(t *testing.T) {
+	repository, root := testkit.TempDir(t), testkit.TempDir(t)
+	for _, name := range []string{"scripts/install-key-tools.sh", "scripts/install-keys-auto-sync.sh", "config/systemd/subyard-keys-sync.service.in", "config/systemd/subyard-keys-sync.timer.in"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(repository, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(repository, name), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	}
+	bin := filepath.Join(root, "tools", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(bin, "sops"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
+	keygen := func(pq string) []byte {
+		return []byte(`#!/bin/sh
+set -eu
+case "$1" in
+  -pq) shift; recipient='` + pq + `' ;;
+  *) recipient=age1fixture ;;
+esac
+case "${1:-}" in
+  -o) printf 'FAKE:%s\n' "$recipient" > "$2" ;;
+  -y) sed -n 's/^FAKE://p' "$2" ;;
+  *) printf 'FAKE:%s\n' "$recipient" ;;
+esac
+`)
+	}
+	// A release before post-quantum writes created a classic ledger.
+	testkit.WriteFile(t, filepath.Join(bin, "age-keygen"), keygen("age1fixture"), 0o755)
+	runtime := Runtime{RepositoryRoot: repository, Yard: domain.Context{YardName: "default", Paths: domain.RuntimePaths{
+		DataHome: root, OperatorHome: root, ConfigHome: filepath.Join(root, "config"), HostBase: filepath.Join(root, "host"),
+	}}, Environment: []string{"SUBYARD_KEYS_TOOLS_DIR=" + filepath.Join(root, "tools"), "PATH=" + os.Getenv("PATH")}}
+	credentials, err := runtime.credentialRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := credentials.Initialize(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := credentials.PQIdentityPending(); err != nil || !pending {
+		t.Fatalf("classic ledger pending = %v %v", pending, err)
+	}
+	testkit.WriteFile(t, filepath.Join(bin, "age-keygen"), keygen(testkit.SyntheticPQRecipient("update")), 0o755)
+	stale, err := runtime.ObserveInstalledRuntime(context.Background(), "key-tools-runtime")
+	if err != nil || stale.State != ports.RuntimeStateStale {
+		t.Fatalf("a classic ledger without its PQ identity is current: %#v %v", stale, err)
+	}
+	if err := runtime.ApplyInstalledRuntime(context.Background(), "key-tools-runtime", "op-pq", stale.Actual, stale.Desired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "config", "keys", "identity", "age-pq.txt")); err != nil {
+		t.Fatalf("the activation did not create age-pq.txt: %v", err)
+	}
+	current, err := runtime.ObserveInstalledRuntime(context.Background(), "key-tools-runtime")
+	if err != nil || current.State != ports.RuntimeStateCurrent {
+		t.Fatalf("activation did not converge: %#v %v", current, err)
+	}
+}

@@ -613,7 +613,7 @@ func TestPostQuantumSuccessorsNeedAUsableOwnIdentity(t *testing.T) {
 			if head, _ := soleHead(t, runtime, sharedLedger, credentialID); head.RevisionID != current.RevisionID {
 				t.Fatalf("%s published %s", arguments[0], head.RevisionID)
 			}
-		}		// Removing a compromised peer only drops a recipient and still works.
+		} // Removing a compromised peer only drops a recipient and still works.
 		runtime.config.Dispatcher = "/bin/true"
 		runKeys(t, runtime, "untrust", "@peer")
 		head, recipients := soleHead(t, runtime, sharedLedger, credentialID)

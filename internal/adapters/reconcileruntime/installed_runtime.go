@@ -527,8 +527,29 @@ func (runtime Runtime) observeInstalledKeyRuntime(ctx context.Context) (ports.Ru
 		facts[leaf] = current
 		ready = ready && current
 	}
+	// An initialized classic ledger gets its post-quantum identity with the update.
+	pending, err := runtime.keysPQIdentityPending()
+	if err != nil {
+		return ports.RuntimeObservation{}, err
+	}
+	facts["pq-identity-pending"] = pending
+	ready = ready && !pending
 	settings := runtime.installedRuntimeSettings("SUBYARD_AGE_VERSION", "SUBYARD_SOPS_VERSION", "SUBYARD_AGE_SHA256_AMD64", "SUBYARD_AGE_SHA256_ARM64", "SUBYARD_SOPS_SHA256_AMD64", "SUBYARD_SOPS_SHA256_ARM64", "SUBYARD_KEYS_ROOT", "SUBYARD_KEYS_TOOLS_DIR", "SUBYARD_KEYS_SYSTEMD_DIR", "SUBYARD_HOME", "SUBYARD_OPERATOR_HOME", "YARD_RUNTIME_ROOT")
 	return installedRuntimeObservation(ready, facts, struct{ Sources, Settings map[string]string }{sources, settings}), nil
+}
+
+// keysPQIdentityPending reports an initialized classic ledger without its
+// post-quantum identity; an absent ledger is not pending.
+func (runtime Runtime) keysPQIdentityPending() (bool, error) {
+	keys := runtime.environmentDefault("SUBYARD_KEYS_ROOT", filepath.Join(runtime.Yard.Paths.ConfigHome, "keys"))
+	if _, err := os.Lstat(filepath.Join(keys, "identity.json")); os.IsNotExist(err) {
+		return false, nil
+	}
+	credentials, err := runtime.credentialRuntime()
+	if err != nil || !credentials.Initialized() {
+		return false, err
+	}
+	return credentials.PQIdentityPending()
 }
 
 func (runtime Runtime) installedKeyLeaves() []string {
@@ -590,6 +611,18 @@ func (runtime Runtime) applyInstalledRuntimeLeaves(ctx context.Context, id, oper
 				environment["SUBYARD_PREPARED_INSTALLED_CLEANUP"] = runtime.preparedInstalledCleanup()
 			}
 			if err := runtime.runScriptEnvironment(ctx, runtime.Stderr, environment, script, arguments...); err != nil {
+				return err
+			}
+		}
+		if pending, err := runtime.keysPQIdentityPending(); err != nil {
+			return err
+		} else if pending {
+			credentials, err := runtime.credentialRuntime()
+			if err != nil {
+				return err
+			}
+			// Initialize on an existing ledger only adds the set-once PQ identity.
+			if err := credentials.Initialize(ctx); err != nil {
 				return err
 			}
 		}
