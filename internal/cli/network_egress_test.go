@@ -119,6 +119,12 @@ func TestNetworkIsolationAppliesHostEgressThroughRootHelper(t *testing.T) {
 	}
 }
 
+type uninitializedNetworkPolicyLock struct{}
+
+func (uninitializedNetworkPolicyLock) Acquire(context.Context) (func(), error) {
+	return nil, fmt.Errorf("%w; run 'yard init': no such directory", yardnetwork.ErrLockNotInitialized)
+}
+
 func TestIsolationOffBeforeAnyEgressRulesNeedsNoRootHelper(t *testing.T) {
 	fixture := newFixture(t, withCommands("sudo", "nft"))
 	fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{})
@@ -127,7 +133,8 @@ func TestIsolationOffBeforeAnyEgressRulesNeedsNoRootHelper(t *testing.T) {
 	host := yardnetworktest.NewHost(yardnetwork.Snapshot{})
 	// A host that never chose has isolation on by default.
 	host.Stored.Policy.Isolation, host.Stored.Default = true, true
-	service := &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{},
+	// Before the first init, the host lock does not exist either.
+	service := &yardnetwork.Service{Host: host, Lock: uninitializedNetworkPolicyLock{},
 		Guard: func(context.Context) error { return nil }}
 	program := fixture.New(Options{Incus: &testkit.Incus{}, DispatcherPath: "/engine/yard", NetworkPolicy: service})
 	program.effectiveUID = func() int { return 1000 }

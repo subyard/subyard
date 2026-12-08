@@ -218,11 +218,16 @@ func (s Service) Apply(ctx context.Context, approved Plan) error {
 	if s.Lock == nil {
 		return errors.New("host network policy lock is required")
 	}
-	release, err := s.Lock.Acquire(ctx)
-	if err != nil {
-		return err
+	release, lockErr := s.Lock.Acquire(ctx)
+	// Before the first init creates the lock, a plan that only saves the
+	// policy, such as the opt-out, needs no lock: the ETag-checked write
+	// refuses a concurrent change, and nothing on the host changes.
+	if lockErr != nil && (!errors.Is(lockErr, ErrLockNotInitialized) || !policyOnly(approved)) {
+		return lockErr
 	}
-	defer release()
+	if lockErr == nil {
+		defer release()
+	}
 	current, err := s.Prepare(ctx, approved.Yards, approved.Change)
 	if err != nil {
 		return err
@@ -230,10 +235,22 @@ func (s Service) Apply(ctx context.Context, approved Plan) error {
 	if err := CheckApproved(approved, current); err != nil {
 		return err
 	}
+	if lockErr != nil && !policyOnly(current) {
+		return lockErr
+	}
 	if !current.Changed {
 		return nil
 	}
 	return s.applyLocked(ctx, current)
+}
+
+// ErrLockNotInitialized reports a host whose network policy lock the first
+// yard init has not created yet.
+var ErrLockNotInitialized = errors.New("host network policy lock is not initialized")
+
+// policyOnly reports a plan that changes only the saved policy.
+func policyOnly(plan Plan) bool {
+	return !plan.Physical && len(plan.Updates) == 0 && len(plan.Policy.Bindings) == 0 && len(plan.Policy.PendingStart) == 0
 }
 
 func (s Service) applyLocked(ctx context.Context, plan Plan) error {

@@ -432,3 +432,39 @@ func TestBootRecordsTheOptOutForYardsOnSeveralBridges(t *testing.T) {
 		t.Fatalf("notices=%q choice=%q", notices, h.Stored.Choice)
 	}
 }
+
+type uninitializedLock struct{}
+
+func (uninitializedLock) Acquire(context.Context) (func(), error) {
+	return nil, fmt.Errorf("%w; run 'yard init': no such directory", ErrLockNotInitialized)
+}
+
+// Before the first init creates the host lock, the opt-out saves the policy
+// alone; a plan that changes the host still needs the lock.
+func TestOptOutBeforeTheFirstInitNeedsNoLock(t *testing.T) {
+	ctx := context.Background()
+	h := defaultHost(t)
+	service := memoryService(h)
+	service.Lock = uninitializedLock{}
+	off := false
+	plan, err := service.Prepare(ctx, fixtureYards(h), Change{Isolation: &off})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Apply(ctx, plan); err != nil {
+		t.Fatalf("opt-out before the first init: %v", err)
+	}
+	if h.Stored.Policy.Isolation || h.Stored.Choice != IsolationOff {
+		t.Fatalf("opt-out not recorded: %+v choice=%q", h.Stored.Policy, h.Stored.Choice)
+	}
+	on := true
+	if plan, err = service.Prepare(ctx, fixtureYards(h), Change{Isolation: &on, BindRunning: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Apply(ctx, plan); !errors.Is(err, ErrLockNotInitialized) {
+		t.Fatalf("isolation of yards without the lock = %v", err)
+	}
+	if h.Stored.Choice != IsolationOff || len(h.Stored.Policy.Bindings) != 0 {
+		t.Fatalf("refused plan wrote %+v choice=%q", h.Stored.Policy, h.Stored.Choice)
+	}
+}
