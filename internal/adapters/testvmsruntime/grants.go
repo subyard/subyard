@@ -3,8 +3,10 @@ package testvmsruntime
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,23 +20,25 @@ import (
 // "YARD ssh-ed25519 BLOB"; the facade then attributes leases to YARD. The
 // owner host's own client key carries "-" and keeps the attribution it sends.
 const (
-	GrantsPath         = "/var/lib/subyard/test-vms-grants"
-	OwnerGrant         = "-"
-	maxGrantLines      = 1024
-	maxGrantBytes      = 256 << 10
-	yardGrantsFileName = "test-vms-grants"
+	GrantsPath      = "/var/lib/subyard/test-vms-grants"
+	OwnerGrant      = "-"
+	GrantRecordName = "test-vms-grant.json"
+	maxGrantLines   = 1024
+	maxGrantBytes   = 256 << 10
 )
-
-// YardGrantsPath is the yard grant list that the test-vms-client profile derives
-// from its per-yard records below the configuration root.
-func YardGrantsPath(dataHome string) string {
-	return filepath.Join(dataHome, "e2e", yardGrantsFileName)
-}
 
 // OwnerIdentityPath is the owner host's default client identity, the one the
 // shared client uses without SUBYARD_E2E_STATE_DIR.
 func OwnerIdentityPath(dataHome string) string {
 	return filepath.Join(dataHome, "e2e", "id_ed25519")
+}
+
+// GrantList is the broker grant list built from the owner key and the yard
+// grant records. Skipped names each left-out record or key; it never blocks
+// the others.
+type GrantList struct {
+	Payload string
+	Skipped []string
 }
 
 // ValidateGrants returns the canonical grant list or every invalid line.
@@ -94,36 +98,92 @@ func ApplyGrants(path, payload string) error {
 	return safefs.WriteFile(path, []byte(canonical), safefs.Options{Mode: 0o644, ExactMode: true})
 }
 
-// GrantsPayload is the owner host's key followed by the yard grants. A missing
-// owner key or yard list contributes nothing; without both, no grant source
-// exists on this host and present is false.
-func GrantsPayload(dataHome string) (payload string, present bool, err error) {
-	if !filepath.IsAbs(dataHome) {
-		return "", false, errors.New("test-VM grants require an absolute data home")
+// BuildGrants reads the owner host's key and every yard's grant record,
+// yards/NAME/test-vms-grant.json below the configuration root. The record
+// directory names the yard, so a renamed yard keeps its grant. An invalid or
+// duplicate entry is skipped and reported; only an unreadable yard directory
+// fails the build.
+func BuildGrants(configHome, dataHome string) (GrantList, error) {
+	if !filepath.IsAbs(configHome) || !filepath.IsAbs(dataHome) {
+		return GrantList{}, errors.New("test-VM grants require absolute configuration and data homes")
 	}
-	var builder strings.Builder
+	var list GrantList
+	var lines []string
+	seen := map[string]string{}
+	add := func(grantee, key string) {
+		if owner, exists := seen[key]; exists {
+			list.Skipped = append(list.Skipped, fmt.Sprintf("yard %s: its client key is already granted to %s", grantee, owner))
+			return
+		}
+		if len(lines) == maxGrantLines {
+			list.Skipped = append(list.Skipped, fmt.Sprintf("yard %s: the grant list is full", grantee))
+			return
+		}
+		seen[key] = grantee
+		lines = append(lines, grantee+" "+key)
+	}
 	owner, err := safefs.ReadRegular(OwnerIdentityPath(dataHome)+".pub", safefs.ReadOptions{MaxBytes: 4096})
 	switch {
 	case err == nil:
-		key, keyErr := normalizedPublicKey(string(owner))
-		if keyErr != nil || !strings.HasPrefix(key, "ssh-ed25519 ") {
-			return "", false, errors.New("owner client identity is not an Ed25519 public key")
+		if key, ok := ed25519Grant(string(owner)); ok {
+			add("owner host", key)
+			lines[len(lines)-1] = OwnerGrant + " " + key
+		} else {
+			list.Skipped = append(list.Skipped, "owner host: its client identity is not an Ed25519 public key")
 		}
-		builder.WriteString(OwnerGrant + " " + key + "\n")
-		present = true
 	case !errors.Is(err, os.ErrNotExist):
-		return "", false, fmt.Errorf("read owner client identity: %w", err)
+		list.Skipped = append(list.Skipped, "owner host: its client identity cannot be read")
 	}
-	yards, err := safefs.ReadRegular(YardGrantsPath(dataHome), safefs.ReadOptions{MaxBytes: maxGrantBytes, DenyPerm: 0o022})
-	switch {
-	case err == nil:
-		builder.Write(yards)
-		present = true
-	case !errors.Is(err, os.ErrNotExist):
-		return "", false, fmt.Errorf("read yard grants: %w", err)
+	entries, err := os.ReadDir(filepath.Join(configHome, "yards"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return GrantList{}, fmt.Errorf("read yard grant records: %w", err)
 	}
-	payload, err = ValidateGrants(builder.String())
-	return payload, present, err
+	for _, entry := range entries {
+		yard := entry.Name()
+		if !entry.IsDir() || !domain.SafeName(yard) {
+			continue
+		}
+		key, err := readGrantRecord(filepath.Join(configHome, "yards", yard, GrantRecordName))
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			list.Skipped = append(list.Skipped, fmt.Sprintf("yard %s: %v", yard, err))
+		default:
+			add(yard, key)
+		}
+	}
+	if len(lines) != 0 {
+		list.Payload = strings.Join(lines, "\n") + "\n"
+	}
+	return list, nil
+}
+
+func readGrantRecord(path string) (string, error) {
+	payload, err := safefs.ReadRegular(path, safefs.ReadOptions{MaxBytes: 8192, DenyPerm: 0o022})
+	if errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if err != nil {
+		return "", errors.New("its grant record cannot be read")
+	}
+	var record struct {
+		SchemaVersion int    `json:"schema_version"`
+		Key           string `json:"key"`
+		Types         string `json:"types"`
+	}
+	if json.Unmarshal(payload, &record) != nil || record.SchemaVersion != 1 || record.Types != "*" {
+		return "", errors.New("its grant record is invalid")
+	}
+	key, ok := ed25519Grant(record.Key)
+	if !ok {
+		return "", errors.New("its grant record has no valid Ed25519 key")
+	}
+	return key, nil
+}
+
+func ed25519Grant(value string) (string, bool) {
+	key, err := normalizedPublicKey(value)
+	return key, err == nil && strings.HasPrefix(key, "ssh-ed25519 ")
 }
 
 // EnsureOwnerIdentity creates the owner host's client identity as the calling
@@ -161,4 +221,32 @@ func PushGrants(ctx context.Context, runner CommandRunner, incus, project, insta
 		return fmt.Errorf("deliver test-VM grants to %s/%s: %w", project, instance, err)
 	}
 	return nil
+}
+
+// DeliverGrants pushes the grant list to every running test-VM broker on this
+// host. The owner hook runs it after a grant change; the host sink repeats it
+// every minute, so a failed delivery is retried.
+func DeliverGrants(ctx context.Context, runner CommandRunner, incus, configHome, dataHome string, warnings io.Writer) error {
+	list, err := BuildGrants(configHome, dataHome)
+	if err != nil {
+		return err
+	}
+	for _, skipped := range list.Skipped {
+		fmt.Fprintf(warnings, "test-VM grant skipped: %s\n", skipped)
+	}
+	payload, _, err := runner.Run(ctx, incus, []string{"list", "--all-projects", "--format=json"}, nil, nil)
+	if err != nil {
+		return fmt.Errorf("list broker yards: %w", err)
+	}
+	var instances []outerBrokerInstance
+	if err := json.Unmarshal(payload, &instances); err != nil {
+		return fmt.Errorf("decode broker yard inventory: %w", err)
+	}
+	var result error
+	for _, instance := range instances {
+		if strings.EqualFold(instance.Status, "running") && supportedBrokerSpoolSchema(instance.testVMSpoolSchema()) {
+			result = errors.Join(result, PushGrants(ctx, runner, incus, instance.Project, instance.Name, list.Payload))
+		}
+	}
+	return result
 }

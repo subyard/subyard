@@ -60,6 +60,10 @@ if [ "$host" != subyard-e2e-bastion ]; then
   log "guest-end $rc"
   exit "$rc"
 fi
+if [ -e "$FAKE/denied" ]; then
+  printf 'subyard-e2e-agent@bastion: Permission denied (publickey).\n' >&2
+  exit 255
+fi
 case "$command" in
   status)
     log status
@@ -213,6 +217,18 @@ wait_for() {
   return 1
 }
 : > "$TMP/facade.log"
+
+# A refused key names the owner-side fix: init where the profile installed the
+# client, otherwise enabling the profile.
+touch "$TMP/denied"
+if SUBYARD_E2E_TEST_INSTALLED_CLIENT="$TMP/installed-client" client status --yard test-yard >/dev/null 2>"$TMP/err"; then
+  fail 'a refused key reached the pool'
+fi
+grep -Fq 'on the owner host run: yard -Y hermes profile enable test-vms-client' "$TMP/err" || fail "missing grant hint: $(cat "$TMP/err")"
+: > "$TMP/installed-client"
+if SUBYARD_E2E_TEST_INSTALLED_CLIENT="$TMP/installed-client" client status --yard test-yard >/dev/null 2>"$TMP/err"; then fail 'a refused key reached the pool'; fi
+grep -Fq 'on the owner host run: yard -Y hermes init' "$TMP/err" || fail "missing init hint: $(cat "$TMP/err")"
+rm -f "$TMP/denied"
 
 # The idle limit defaults to 20 minutes and is bounded by 2 hours outside test mode.
 if SUBYARD_E2E_TEST_MODE=0 client acquire --yard test-yard --slot 2 --idle 3h >/dev/null 2>"$TMP/err"; then

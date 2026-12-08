@@ -118,23 +118,32 @@ reconcile_service_route_mount() {
   ok "service routes → $target (read-only)"
 }
 
-reconcile_service_routes() {
+# Route mounts that no selected profile declares any longer.
+undeclared_service_routes() {
   local root wanted=() name names
   for root in ${SUBYARD_SERVICE_ROUTES:-}; do
     case "$root" in '' | /* | *..* | *[!a-z0-9/_-]*) die "unsafe service route root '$root'" ;; esac
     wanted+=("$(service_route_device "$root")")
-    reconcile_service_route_mount "$root"
   done
-  # A route that no selected profile declares any longer leaves the yard.
   names="$(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}")" || die 'could not list yard devices'
   while IFS= read -r name; do
     case "$name" in subyard-*-routes) ;; *) continue ;; esac
     [[ " ${wanted[*]} " == *" $name "* ]] && continue
     [ "$(device_get "$name" type)" = disk ] && [ "$(device_get "$name" readonly)" = true ] || continue
-    case "$(device_get "$name" source)" in "$SUBYARD_HOME"/*) ;; *) continue ;; esac
+    case "$(device_get "$name" source)" in "$SUBYARD_HOME"/*) printf '%s\n' "$name" ;; esac
+  done <<<"$names"
+}
+
+reconcile_service_routes() {
+  local root name undeclared
+  undeclared="$(undeclared_service_routes)" || exit 1
+  for root in ${SUBYARD_SERVICE_ROUTES:-}; do
+    reconcile_service_route_mount "$root"
+  done
+  for name in $undeclared; do
     incus config device remove "$YARD_INSTANCE_NAME" "$name" "${PROJ[@]}" >/dev/null
     ok "service routes $name removed"
-  done <<<"$names"
+  done
 }
 
 created=0 created_uuid=''
@@ -257,8 +266,11 @@ if [ "$YARD_KIND" = vm ]; then
     settings_drift=1
   fi
 fi
-if [ "${ALLOWS_HOST_ACCESS:-true}" = false ]; then
-  device_exists subyard-e2e-routes && settings_drift=1
+# A role without host access, and a VM, leave an undeclared route mount only
+# while stopped.
+if [ "${ALLOWS_HOST_ACCESS:-true}" = false ] || [ "$YARD_KIND" = vm ]; then
+  undeclared_routes="$(undeclared_service_routes)" || exit 1
+  [ -z "$undeclared_routes" ] || settings_drift=1
 fi
 if [ "$settings_drift" = 1 ]; then
   state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" \

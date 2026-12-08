@@ -61,16 +61,18 @@ yard retires them (a held lease's keeper still releases it after the idle limit)
 
 Pool access: selecting `test-vms-client` is the yard's grant. The yard mounts the broker route
 registry, gets its SSH pair to the broker, and its client key `~/.subyard/e2e/id_ed25519.pub` is
-recorded on the owner host in `yards/NAME/test-vms-grant.json` below the configuration root. The
-broker admits only granted keys and attributes each lease to the granted yard, not to the yard the
-client reports. Release activation and `yard init` read the key from a running yard; a stopped
-yard gets access at its next `yard -Y NAME init`, and the update plan names it. Host-side clients
-use the owner key `$SUBYARD_HOME/e2e/id_ed25519`, which the broker reconciler creates and grants;
-a client with its own state directory points `SUBYARD_E2E_BASTION_IDENTITY` at that key.
-Deselecting the profile revokes the key and removes the route mount at the yard's next init;
-held leases end at their normal expiry. The broker reconciler, the host sink (every minute) and
-the profile hook deliver the grant list to running brokers. A client refused by the broker
-prints how to enable the profile.
+recorded on the owner host in `yards/NAME/test-vms-grant.json` below the configuration root; a
+yard rename keeps it. The engine builds the broker grant list from these records and the owner key
+`$SUBYARD_HOME/e2e/id_ed25519`, which the broker reconciler creates; an invalid record is skipped
+and reported without affecting other yards. The broker admits only granted keys and attributes
+each lease to the granted yard, not to the yard the client reports. Release activation and `yard
+init` read the key from a running yard. The update plan names stopped yards that select the
+profile, which get access at their next `yard -Y NAME init`, and yards without the profile that
+lose access. A host-side client with its own state directory points
+`SUBYARD_E2E_BASTION_IDENTITY` at the owner key. Deselecting the profile revokes the key and
+removes the route mount at the yard's next init; held leases end at their normal expiry. The
+profile hook, the broker reconciler and the host sink (every minute) deliver the list to running
+brokers. A client refused by the broker prints the owner-side fix.
 
 For use from any yard without a checkout, see the
 [`subyard-test-vms` skill](../config/profiles/test-vms-client/skills/subyard-test-vms/SKILL.md).

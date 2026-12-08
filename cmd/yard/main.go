@@ -353,6 +353,7 @@ func main() {
 		if err == nil {
 			err = (&testvmsruntime.HostSink{
 				DataHome:    os.Getenv("SUBYARD_HOME"),
+				ConfigHome:  os.Getenv("SUBYARD_CONFIG_HOME"),
 				Incus:       os.Getenv("SUBYARD_INCUS"),
 				Output:      os.Stdout,
 				OperatorGID: operatorGID,
@@ -360,6 +361,19 @@ func main() {
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "test-vms host sink: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// The test-vms-client owner hook delivers a changed grant list at once.
+	if len(os.Args) > 1 && os.Args[1] == "_test-vms-grants" {
+		if len(os.Args) != 3 || os.Args[2] != "deliver" {
+			fmt.Fprintln(os.Stderr, "usage: _test-vms-grants deliver")
+			os.Exit(2)
+		}
+		if err := testvmsruntime.DeliverGrants(ctx, testvmsruntime.ProcessRunner{}, "incus",
+			os.Getenv("SUBYARD_CONFIG_HOME"), os.Getenv("SUBYARD_HOME"), os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "test-vms grants: %v\n", err)
 			os.Exit(1)
 		}
 		return

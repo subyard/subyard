@@ -402,6 +402,7 @@ EOF
     && [ "$(stat -c '%a' "$SUBYARD_TEST_VMS_SINK_SERVICE_PATH")" = 644 ] \
     && [ "$(stat -c '%a' "$SUBYARD_TEST_VMS_SINK_TIMER_PATH")" = 644 ] || fail 'sink installation modes changed'
   grep -Fxq "ExecStart=$SUBYARD_TEST_VMS_SINK_PATH _test-vms-host-sink sync" "$SUBYARD_TEST_VMS_SINK_SERVICE_PATH" || fail 'sink service lost engine entrypoint'
+  grep -Fxq "Environment=\"SUBYARD_CONFIG_HOME=$SUBYARD_CONFIG_HOME\"" "$SUBYARD_TEST_VMS_SINK_SERVICE_PATH" || fail 'sink service lacks the grant root'
 )
 
 mkdir -p "$TMP/invoke-bin"

@@ -482,13 +482,18 @@ facade_request() {
   return "$rc"
 }
 
-# SSH exits 255 for transport and authentication failures alike.
+# SSH exits 255 for transport and authentication failures alike. The profile
+# installs the client, so a yard with the installed client selects the profile
+# but has no grant yet, such as one stopped during the update: init grants it.
 facade_access_hint() {
-  local yard
+  local yard fix installed=/usr/local/share/subyard/skills/subyard-test-vms/client.sh
+  [ "${SUBYARD_E2E_TEST_MODE:-0}" != 1 ] || installed="${SUBYARD_E2E_TEST_INSTALLED_CLIENT:-$installed}"
   yard="$(client_attribution 2>/dev/null | cut -f1)" || yard=''
   case "$yard" in '' | unknown) yard=NAME ;; esac
+  fix="yard -Y $yard profile enable test-vms-client"
+  [ ! -e "$installed" ] || fix="yard -Y $yard init"
   printf '%s\n' "test-vms: if SSH reported 'Permission denied', this yard has no access to the test-VM pool;" \
-    "  on the owner host run: yard -Y $yard profile enable test-vms-client (a new grant reaches the pool within a minute)" >&2
+    "  on the owner host run: $fix (a new grant reaches the pool within a minute)" >&2
 }
 
 

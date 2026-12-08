@@ -36,9 +36,10 @@
 
 - Only yards that select `test-vms-client` reach the test-VM pool: the broker admits their client
   keys and attributes leases to the granted yard. The `default` yard selects the profile by
-  default; enable it in a named yard with `yard -Y NAME profile enable test-vms-client`. Other
-  yards lose the route mount at their next `yard init`. A stopped yard with the profile gets
-  access at its next `yard -Y NAME init`; the update plan names it.
+  default; enable it in a named yard with `yard -Y NAME profile enable test-vms-client`. The
+  update plan names the yards that lose access and the stopped yards that get it at their next
+  `yard -Y NAME init`. A broker of an earlier release, also after a rollback, admits every key
+  until it is updated.
 
 ## 0.36.0
 

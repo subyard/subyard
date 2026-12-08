@@ -44,7 +44,7 @@ func fixtureBackend(t *testing.T) *Backend {
 	}
 	client := filepath.Join(root, "client")
 	return &Backend{
-		RepositoryRoot: root, Dispatcher: dispatcher, Project: "subyard-test", DataHome: filepath.Join(root, "data"),
+		RepositoryRoot: root, Dispatcher: dispatcher, Project: "subyard-test", DataHome: filepath.Join(root, "data"), ConfigHome: filepath.Join(root, "config"),
 		Instance: "yard-test", YardName: "test-yard", DesiredPower: "stopped",
 		Environment: map[string]string{
 			"NESTED_E2E_VMS": "1", "DEV_USER": "dev",

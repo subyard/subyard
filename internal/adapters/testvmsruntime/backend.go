@@ -20,6 +20,7 @@ type Backend struct {
 	LogicalRepositoryRoot string
 	RepositoryRoot        string
 	DataHome              string
+	ConfigHome            string
 	Dispatcher            string
 	Project               string
 	Instance              string
@@ -298,11 +299,14 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 		if err := EnsureOwnerIdentity(ctx, backend.DataHome); err != nil {
 			return err
 		}
-		grants, _, err := GrantsPayload(backend.DataHome)
+		grants, err := BuildGrants(backend.ConfigHome, backend.DataHome)
 		if err != nil {
 			return err
 		}
-		if err := PushGrants(ctx, backend.Runner, "incus", backend.Project, backend.Instance, grants); err != nil {
+		for _, skipped := range grants.Skipped {
+			fmt.Fprintf(backend.Output, "test-VM grant skipped: %s\n", skipped)
+		}
+		if err := PushGrants(ctx, backend.Runner, "incus", backend.Project, backend.Instance, grants.Payload); err != nil {
 			return err
 		}
 		if err := backend.publishRoute(ctx, state); err != nil {

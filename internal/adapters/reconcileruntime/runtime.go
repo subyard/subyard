@@ -1487,6 +1487,9 @@ func (runtime Runtime) testVMHostSinkFailure(ctx context.Context) error {
 	if !strings.Contains(string(contents), `Environment="SUBYARD_HOME=`+runtime.Yard.Paths.DataHome+`"`) {
 		return failure("physical-host sink service uses a different log root", nil)
 	}
+	if !strings.Contains(string(contents), `Environment="SUBYARD_CONFIG_HOME=`+runtime.Yard.Paths.ConfigHome+`"`) {
+		return failure("physical-host sink service uses a different grant root", nil)
+	}
 	systemctl, err := runtime.executableFromPath("systemctl")
 	if err != nil {
 		return failure("systemctl is unavailable for physical-host sink verification", err)
@@ -1523,6 +1526,7 @@ func (runtime Runtime) testVMBackend(desired domain.DesiredPower) (*testvmsrunti
 		RepositoryRoot:        runtime.RepositoryRoot,
 		LogicalRepositoryRoot: runtime.LogicalRepositoryRoot,
 		DataHome:              runtime.Yard.Paths.DataHome,
+		ConfigHome:            runtime.Yard.Paths.ConfigHome,
 		Dispatcher:            environment["SUBYARD_DISPATCHER_PATH"],
 		Project:               runtime.Yard.IncusProject,
 		Instance:              runtime.Yard.YardInstanceName,

@@ -194,6 +194,12 @@ for YARD_KIND in container vm; do
   SUBYARD_SERVICE_ROUTES='' run_create
   grep -Fxq 'config device remove yard subyard-e2e-routes --project subyard' "$MOCK_INCUS_LOG" \
     || fail "$YARD_KIND kept an undeclared service route"
+  # A container drops it while running; a VM only while stopped.
+  if [ "$YARD_KIND" = vm ]; then
+    [ "$(grep -c '^stop ' "$MOCK_INCUS_LOG")" = 1 ] || fail 'VM removed a route mount while running'
+  else
+    ! grep -q '^stop ' "$MOCK_INCUS_LOG" || fail 'container stopped to remove a route mount'
+  fi
 
   # Change one limit without rewriting the matching one.
   reset_state RUNNING 1 4GiB

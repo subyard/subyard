@@ -59,9 +59,15 @@ case "$SUBYARD_HOME" in
   /*) ;;
   *) die "SUBYARD_HOME must be absolute" ;;
 esac
-case "$SUBYARD_HOME" in
-  *$'\n'*|*'"'*|*'%'*|*'\'*) die "SUBYARD_HOME cannot be represented safely in the systemd unit" ;;
-esac
+for root in "$SUBYARD_HOME" "${SUBYARD_CONFIG_HOME:?SUBYARD_CONFIG_HOME is required}"; do
+  case "$root" in
+    /*) ;;
+    *) die "Subyard data and configuration roots must be absolute" ;;
+  esac
+  case "$root" in
+    *$'\n'*|*'"'*|*'%'*|*'\'*) die "Subyard root cannot be represented safely in the systemd unit: $root" ;;
+  esac
+done
 for system_path in "$SINK_PATH" "$SERVICE_PATH" "$TIMER_PATH"; do
   case "$system_path" in
     /*) ;;
@@ -96,9 +102,13 @@ sink_replacement="${sink_replacement//|/\\|}"
 home_replacement="${SUBYARD_HOME//\\/\\\\}"
 home_replacement="${home_replacement//&/\\&}"
 home_replacement="${home_replacement//|/\\|}"
+config_replacement="${SUBYARD_CONFIG_HOME//\\/\\\\}"
+config_replacement="${config_replacement//&/\\&}"
+config_replacement="${config_replacement//|/\\|}"
 sed \
   -e "s|@SUBYARD_TEST_VMS_HOST_SINK@|$sink_replacement|g" \
   -e "s|@SUBYARD_HOME@|$home_replacement|g" \
+  -e "s|@SUBYARD_CONFIG_HOME@|$config_replacement|g" \
   -e "s|@SUBYARD_OPERATOR_GID@|$operator_gid|g" \
   "$SERVICE_TEMPLATE" > "$service_candidate"
 cp "$TIMER_TEMPLATE" "$timer_candidate"

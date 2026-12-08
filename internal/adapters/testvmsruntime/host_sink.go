@@ -29,6 +29,7 @@ const (
 
 type HostSink struct {
 	DataHome          string
+	ConfigHome        string
 	Incus             string
 	Runner            CommandRunner
 	Output            io.Writer
@@ -86,14 +87,24 @@ func (sink *HostSink) Sync(ctx context.Context) error {
 	})
 	// The sink also keeps every running broker's grant list current, so a grant
 	// changed while a broker was stopped reaches it within one timer period.
-	grants, granted, result := GrantsPayload(sink.DataHome)
+	// A unit without the configuration root predates grants.
+	var result error
+	var grants GrantList
+	granted := sink.ConfigHome != ""
+	if granted {
+		grants, result = BuildGrants(sink.ConfigHome, sink.DataHome)
+		granted = result == nil
+		for _, skipped := range grants.Skipped {
+			fmt.Fprintf(sink.Output, "test-VM grant skipped: %s\n", skipped)
+		}
+	}
 	for _, instance := range instances {
 		if !strings.EqualFold(instance.Status, "running") ||
 			!supportedBrokerSpoolSchema(instance.testVMSpoolSchema()) {
 			continue
 		}
 		if granted {
-			if err := PushGrants(ctx, sink.Runner, sink.Incus, instance.Project, instance.Name, grants); err != nil {
+			if err := PushGrants(ctx, sink.Runner, sink.Incus, instance.Project, instance.Name, grants.Payload); err != nil {
 				result = errors.Join(result, err)
 			}
 		}

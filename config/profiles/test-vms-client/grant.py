@@ -3,9 +3,10 @@
 
 Selecting test-vms-client grants the yard access to the owner's test-VM pool:
 the yard's client public key is recorded in yards/<yard>/test-vms-grant.json
-below the configuration root. All records form the yard grant list in the data
-root, which the broker reconciler and the host sink deliver to every broker;
-this hook also delivers it at once to running brokers.
+below the configuration root. The engine builds the broker grant list from all
+records; this hook writes or removes only its yard's record and asks the
+engine to deliver the list. Delivery is best effort: the host sink repeats it
+every minute.
 """
 import hashlib
 import json
@@ -18,7 +19,8 @@ import tempfile
 
 PROFILE = "test-vms-client"
 RECORD = "test-vms-grant.json"
-WORKER = "/usr/local/libexec/subyard/test-vms-inner"
+# The route mount of the test-vms service; yards that had it reached the pool.
+ROUTE_DEVICE = "subyard-e2e-routes"
 KEY = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]+={0,2}")
 YARD = re.compile(r"[a-z0-9][a-z0-9_-]*")
 GUEST = r'''set -eu
@@ -33,6 +35,28 @@ fi
 [ -e "$key.pub" ] || exit 0
 runuser -u "$user" -- head -c 4096 "$key.pub"
 '''
+REGISTERS = "registers this yard's test-VM client key with the pool"
+REMOVES = "removes this yard's test-VM pool access"
+WAITS = "the yard is stopped; its test-VM pool access waits for its next init"
+REMOVED_AT_INIT = "its test-VM pool access is removed at its next init"
+DELIVERY_SECONDS = 20
+LOSES = "loses test-VM pool access; select test-vms-client to keep it"
+
+
+def ed25519_key(text):
+    """The canonical key, or "" unless ssh-keygen reads it as one Ed25519 key."""
+    key = " ".join(text.split()[:2])
+    if not KEY.fullmatch(key):
+        return ""
+    try:
+        result = subprocess.run(["ssh-keygen", "-l", "-f", "/dev/stdin"], input=key + "\n",
+                                capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    fields = result.stdout.split()
+    if result.returncode or len(result.stdout.splitlines()) != 1 or not fields or fields[-1] != "(ED25519)":
+        return ""
+    return key
 
 
 class Grant:
@@ -42,14 +66,13 @@ class Grant:
         if not YARD.fullmatch(self.yard):
             raise ValueError("unsafe yard name")
         self.config = pathlib.Path(environment["SUBYARD_CONFIG_HOME"])
-        self.data = pathlib.Path(environment["SUBYARD_HOME"])
         self.record = self.config / "yards" / self.yard / RECORD
         self.project = environment["INCUS_PROJECT"]
         self.instance = environment["YARD_INSTANCE_NAME"]
         self.user = environment["DEV_USER"]
 
-    def incus(self, *arguments, stdin=None, check=True):
-        return subprocess.run(["incus", *arguments], input=stdin, capture_output=True, text=True, check=check, timeout=120)
+    def incus(self, *arguments):
+        return subprocess.run(["incus", *arguments], capture_output=True, text=True, check=True, timeout=120)
 
     def power(self):
         listed = json.loads(self.incus("list", "^" + re.escape(self.instance) + "$", "--project", self.project, "--format=json").stdout)
@@ -57,120 +80,95 @@ class Grant:
             return ""
         return str(listed[0].get("status", "")).upper()
 
+    def route_mounted(self):
+        instance = json.loads(self.incus("query", f"/1.0/instances/{self.instance}?project={self.project}").stdout)
+        return ROUTE_DEVICE in (instance.get("devices") or {})
+
     def guest_key(self, apply):
         result = self.incus("exec", self.instance, "--project", self.project, "--", "sh", "-c", GUEST, "subyard",
                             "apply" if apply else "observe", self.user)
-        key = " ".join(result.stdout.split()[:2])
-        if not key:
+        if not result.stdout.strip():
             return ""
-        if not KEY.fullmatch(key):
+        key = ed25519_key(result.stdout)
+        if not key:
             raise ValueError("the yard's test-VM client key is not an Ed25519 public key")
         return key
 
-    def read_record(self):
+    def recorded_key(self):
+        """The recorded key, "" for an unusable record, None without one."""
         try:
             data = json.loads(self.record.read_text())
         except FileNotFoundError:
             return None
-        if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("key"), str):
-            return {"schema_version": 0, "key": ""}
-        return data
+        except (OSError, ValueError):
+            return ""
+        if not isinstance(data, dict) or data.get("schema_version") != 1 or data.get("types") != "*" \
+                or not isinstance(data.get("key"), str):
+            return ""
+        return data["key"]
 
     def write_record(self, key):
         self.record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        atomic(self.record, json.dumps({"schema_version": 1, "key": key, "types": "*"}, sort_keys=True) + "\n", 0o600)
-
-    def grants(self):
-        lines = []
-        for record in sorted((self.config / "yards").glob("*/" + RECORD)):
-            yard = record.parent.name
-            try:
-                data = json.loads(record.read_text())
-            except (OSError, ValueError):
-                continue
-            key = data.get("key") if isinstance(data, dict) else None
-            if YARD.fullmatch(yard) and isinstance(key, str) and KEY.fullmatch(key):
-                lines.append(f"{yard} {key}\n")
-        return "".join(lines)
-
-    def grant_list(self):
+        text = json.dumps({"schema_version": 1, "key": key, "types": "*"}, sort_keys=True) + "\n"
+        descriptor, temporary = tempfile.mkstemp(dir=self.record.parent, prefix=".subyard-grant.")
         try:
-            return (self.data / "e2e" / "test-vms-grants").read_text()
-        except FileNotFoundError:
-            return None
+            with os.fdopen(descriptor, "w") as handle:
+                handle.write(text)
+                os.fchmod(handle.fileno(), 0o600)
+            os.replace(temporary, self.record)
+        except BaseException:
+            os.unlink(temporary)
+            raise
+        self.deliver()
 
-    def publish(self):
-        grants = self.grants()
-        path = self.data / "e2e" / "test-vms-grants"
-        if self.grant_list() != grants:
-            path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
-            atomic(path, grants, 0o644)
-        self.deliver(grants)
+    def remove_record(self):
+        self.record.unlink(missing_ok=True)
+        self.deliver()
 
-    def deliver(self, grants):
-        """Best effort: the host sink delivers the same list within a minute."""
-        owner = self.data / "e2e" / "id_ed25519.pub"
-        payload = grants
+    def deliver(self):
+        """Best effort: the recorded grant stands; the host sink retries delivery."""
+        engine = self.env.get("SUBYARD_DISPATCHER_PATH", "")
         try:
-            key = " ".join(owner.read_text().split()[:2])
-            if KEY.fullmatch(key):
-                payload = f"- {key}\n" + grants
+            process = subprocess.Popen([engine, "_test-vms-grants", "deliver"], env=self.env, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         except OSError:
-            pass
+            process = None
         try:
-            instances = json.loads(self.incus("list", "--all-projects", "--format=json").stdout)
-        except (subprocess.SubprocessError, OSError, ValueError) as error:
-            print(f"test-vms-client: test-VM brokers not listed ({error.__class__.__name__}); the host sink delivers the grant", file=sys.stderr)
-            return
-        for instance in instances:
-            config = {**instance.get("config", {}), **instance.get("expanded_config", {})}
-            if str(instance.get("status", "")).lower() != "running" or not config.get("user.subyard.test_vms_spool_schema"):
-                continue
-            result = self.incus("exec", instance["name"], "--project", instance["project"], "--mode=non-interactive", "--",
-                                WORKER, "_test-vms-worker", "grants-apply", "--yes", stdin=payload, check=False)
-            if result.returncode and "unknown test-vms worker command" not in result.stderr:
-                print(f"test-vms-client: grant delivery to {instance['project']}/{instance['name']} failed; the host sink retries", file=sys.stderr)
+            failed = process is None or process.wait(timeout=DELIVERY_SECONDS) != 0
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, 9)
+            process.wait()
+            failed = True
+        if failed:
+            print("test-vms-client: the grant is recorded; brokers receive it from the host sink within a minute",
+                  file=sys.stderr)
 
     def assess(self, selected, apply):
-        """Return (converged, consequence) and converge when apply is set."""
-        record = self.read_record()
+        """Return (state, consequence) and converge when apply is set.
+
+        The state is "current", "stale" or "deferred"; a deferred consequence
+        waits for the yard's next init.
+        """
+        power = self.power()
+        if power == "":
+            return "absent", ""
+        recorded = self.recorded_key()
         if not selected:
-            if record is None:
-                return True, ""
-            if apply:
-                self.record.unlink()
-                self.publish()
-            return False, "removes this yard's test-VM pool access"
-        state = self.power()
-        if state == "":
-            return True, ""
-        if state != "RUNNING":
-            if record is not None:
-                return True, ""
-            if apply:
-                self.write_record("")
-            return False, "the yard is stopped; its test-VM pool access waits for its next init"
+            if recorded is not None:
+                if power != "RUNNING":
+                    return "deferred", REMOVED_AT_INIT
+                if apply:
+                    self.remove_record()
+                return "stale", REMOVES
+            return ("deferred", LOSES) if self.route_mounted() else ("absent", "")
+        if power != "RUNNING":
+            return "deferred", "" if recorded else WAITS
         key = self.guest_key(apply)
-        converged = record is not None and key != "" and record.get("key") == key and record.get("types") == "*"
-        if converged and self.grant_list() == self.grants():
-            return True, ""
-        if apply:
-            if record is None or record.get("key") != key or record.get("types") != "*":
-                self.write_record(key)
-            self.publish()
-        return False, "registers this yard's test-VM client key with the pool"
-
-
-def atomic(path, text, mode):
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".subyard-grant.")
-    try:
-        with os.fdopen(descriptor, "w") as handle:
-            handle.write(text)
-            os.fchmod(handle.fileno(), mode)
-        os.replace(temporary, path)
-    except BaseException:
-        os.unlink(temporary)
-        raise
+        if key and recorded == key:
+            return "current", ""
+        if apply and key:
+            self.write_record(key)
+        return "stale", REGISTERS
 
 
 def binding(grant, selected):
@@ -188,12 +186,10 @@ def runtime(arguments, environment):
     desired = binding(grant, selected)
 
     def observe(apply=False):
-        if not selected and grant.read_record() is None:
-            return {"state": "absent"}
-        if selected and grant.power() == "":
-            return {"state": "absent"}
-        converged, consequence = grant.assess(selected, apply)
-        if converged:
+        state, consequence = grant.assess(selected, apply)
+        if state in ("absent", "deferred"):
+            return {"state": state, **({"consequence": consequence} if consequence else {})}
+        if state == "current":
             return {"state": "current", "actual": desired, "desired": desired}
         actual = hashlib.sha256(f"stale\0{desired}\0{consequence}".encode()).hexdigest()
         return {"state": "stale", "actual": actual, "desired": desired, "consequence": consequence}
@@ -221,16 +217,14 @@ def owner(arguments, environment):
         return 0
     if action not in ("--check", "--yes", "--remove"):
         return 2
-    selected = action != "--remove" and environment.get("SUBYARD_PROFILE_SELECTED") == "1"
     grant = Grant(environment)
-    if action == "--check":
-        # A stopped yard waits for its next init; its check does not start it.
-        if selected and grant.power() != "RUNNING":
-            return 0
-        converged, _ = grant.assess(selected, False)
-        return 0 if converged else 1
-    grant.assess(selected, True)
-    return 0
+    if action == "--remove":
+        grant.remove_record()
+        return 0
+    selected = environment.get("SUBYARD_PROFILE_SELECTED") == "1"
+    state, _ = grant.assess(selected, action == "--yes")
+    # A stopped yard waits for its next init; its check does not start it.
+    return 0 if action == "--yes" or state != "stale" else 1
 
 
 def main():

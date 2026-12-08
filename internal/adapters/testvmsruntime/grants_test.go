@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,10 +54,22 @@ func TestGrantListAdmitsOnlyValidEd25519Grants(t *testing.T) {
 	}
 }
 
-func TestGrantsPayloadJoinsOwnerKeyAndYardGrants(t *testing.T) {
-	data := testkit.TempDir(t)
-	if payload, present, err := GrantsPayload(data); err != nil || present || payload != "" {
-		t.Fatalf("empty host payload = %q, %v, %v", payload, present, err)
+func writeGrantRecord(t *testing.T, configHome, yard, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(configHome, "yards", yard), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(configHome, "yards", yard, GrantRecordName), []byte(body), 0o600)
+}
+
+func grantRecord(key string) string {
+	return `{"schema_version":1,"key":"` + key + `","types":"*"}` + "\n"
+}
+
+func TestBuildGrantsSkipsInvalidRecordsWithoutBlockingOthers(t *testing.T) {
+	config, data := testkit.TempDir(t), testkit.TempDir(t)
+	if list, err := BuildGrants(config, data); err != nil || list.Payload != "" || len(list.Skipped) != 0 {
+		t.Fatalf("empty host grants = %+v, %v", list, err)
 	}
 	if err := EnsureOwnerIdentity(context.Background(), data); err != nil {
 		t.Fatal(err)
@@ -71,19 +84,45 @@ func TestGrantsPayloadJoinsOwnerKeyAndYardGrants(t *testing.T) {
 	if again, _ := os.ReadFile(OwnerIdentityPath(data) + ".pub"); !bytes.Equal(again, owner) {
 		t.Fatal("an existing owner identity was replaced")
 	}
-	alpha := fixturePublicKey(t)
-	testkit.WriteFile(t, YardGrantsPath(data), []byte("alpha "+alpha+"\n"), 0o644)
-	payload, present, err := GrantsPayload(data)
-	key := strings.Join(strings.Fields(string(owner))[:2], " ")
-	if err != nil || !present || payload != "- "+key+"\nalpha "+alpha+"\n" {
-		t.Fatalf("payload = %q, %v, %v", payload, present, err)
-	}
-	// A yard grant list others may write is not trusted.
-	if err := os.Chmod(YardGrantsPath(data), 0o666); err != nil {
+	alpha, gamma := fixturePublicKey(t), fixturePublicKey(t)
+	writeGrantRecord(t, config, "alpha", grantRecord(alpha))
+	writeGrantRecord(t, config, "beta", grantRecord("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIInvalid"))
+	writeGrantRecord(t, config, "delta", grantRecord(alpha))
+	writeGrantRecord(t, config, "epsilon", `{"schema_version":2}`)
+	writeGrantRecord(t, config, "gamma", grantRecord(gamma))
+	if err := os.MkdirAll(filepath.Join(config, "yards", "zeta"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := GrantsPayload(data); err == nil {
-		t.Fatal("a writable yard grant list was trusted")
+	list, err := BuildGrants(config, data)
+	key := strings.Join(strings.Fields(string(owner))[:2], " ")
+	if err != nil || list.Payload != "- "+key+"\nalpha "+alpha+"\ngamma "+gamma+"\n" {
+		t.Fatalf("grants = %q, %v", list.Payload, err)
+	}
+	want := []string{
+		"yard beta: its grant record has no valid Ed25519 key",
+		"yard delta: its client key is already granted to alpha",
+		"yard epsilon: its grant record is invalid",
+	}
+	if !slices.Equal(list.Skipped, want) {
+		t.Fatalf("skipped = %q", list.Skipped)
+	}
+	if _, err := ValidateGrants(list.Payload); err != nil {
+		t.Fatalf("the broker refuses the built list: %v", err)
+	}
+	// The record directory names the yard, so a renamed yard keeps its grant.
+	if err := os.Rename(filepath.Join(config, "yards", "gamma"), filepath.Join(config, "yards", "omega")); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := BuildGrants(config, data); err != nil || !strings.Contains(list.Payload, "omega "+gamma) || strings.Contains(list.Payload, "gamma ") {
+		t.Fatalf("renamed grants = %q, %v", list.Payload, err)
+	}
+	// A record others may write is skipped, not trusted.
+	if err := os.Chmod(filepath.Join(config, "yards", "alpha", GrantRecordName), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := BuildGrants(config, data); err != nil || strings.Contains(list.Payload, "alpha ") ||
+		!slices.Contains(list.Skipped, "yard alpha: its grant record cannot be read") {
+		t.Fatalf("writable record = %+v, %v", list, err)
 	}
 }
 
@@ -128,13 +167,11 @@ func TestFacadeAttributesLeaseToGrantedYard(t *testing.T) {
 	}
 }
 
-func TestHostSinkDeliversGrantsToRunningBrokers(t *testing.T) {
-	data := testkit.TempDir(t)
+func TestGrantDeliveryReachesRunningBrokers(t *testing.T) {
+	config, data := testkit.TempDir(t), testkit.TempDir(t)
 	alpha := fixturePublicKey(t)
-	if err := os.MkdirAll(filepath.Dir(YardGrantsPath(data)), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	testkit.WriteFile(t, YardGrantsPath(data), []byte("alpha "+alpha+"\n"), 0o644)
+	writeGrantRecord(t, config, "alpha", grantRecord(alpha))
+	writeGrantRecord(t, config, "beta", "{")
 	delivered := map[string]string{}
 	runner := &fakeRunner{handler: func(name string, arguments, _ []string, stdin io.Reader) ([]byte, []byte, error) {
 		joined := strings.Join(arguments, " ")
@@ -154,12 +191,25 @@ func TestHostSinkDeliversGrantsToRunningBrokers(t *testing.T) {
 		case strings.Contains(joined, "spool-export"):
 			return []byte(`{"schema_version":1}`), nil, nil
 		}
-		return nil, nil, errors.New("unexpected host sink call: " + joined)
+		return nil, nil, errors.New("unexpected grant delivery call: " + joined)
 	}}
-	if err := (&HostSink{DataHome: data, Runner: runner, OperatorGID: -1}).Sync(context.Background()); err != nil {
+	// The owner hook's delivery reports the skipped record and still delivers.
+	var warnings bytes.Buffer
+	if err := DeliverGrants(context.Background(), runner, "incus", config, data, &warnings); err != nil {
 		t.Fatal(err)
 	}
-	if len(delivered) != 1 || delivered["current"] != "alpha "+alpha+"\n" {
-		t.Fatalf("delivered grants = %v", delivered)
+	if len(delivered) != 1 || delivered["current"] != "alpha "+alpha+"\n" || !strings.Contains(warnings.String(), "yard beta: its grant record is invalid") {
+		t.Fatalf("delivered grants = %v, warnings = %q", delivered, warnings.String())
+	}
+	// The host sink repeats it, also after the last grant is revoked.
+	if err := os.Remove(filepath.Join(config, "yards", "alpha", GrantRecordName)); err != nil {
+		t.Fatal(err)
+	}
+	delete(delivered, "current")
+	if err := (&HostSink{DataHome: data, ConfigHome: config, Runner: runner, OperatorGID: -1}).Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if payload, ok := delivered["current"]; len(delivered) != 1 || !ok || payload != "" {
+		t.Fatalf("revoked grants = %v", delivered)
 	}
 }

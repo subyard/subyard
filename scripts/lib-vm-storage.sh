@@ -11,7 +11,7 @@ vm_storage_size_bytes() {
 }
 
 # Inspect expanded devices because a project profile can supply a host mount
-# without adding any local instance device. An exact old Subyard route mount is
+# without adding any local instance device. An exact service route mount is
 # permitted only during its guarded removal before the instance starts.
 vm_storage_check_device_boundary() { # <allow-old-route: true|false>
   local allow_route="${1:?allow-old-route is required}" instance profile
@@ -22,7 +22,7 @@ vm_storage_check_device_boundary() { # <allow-old-route: true|false>
     --arg size "${ROOT_DISK_SIZE:-}" --arg no_host "${ALLOWS_HOST_ACCESS:-true}" \
     --arg pool "$SRV_POOL" --arg volume "$SRV_VOLUME" \
     --arg block "${SRV_VOLUME_TYPE:-filesystem}" --arg allow_route "$allow_route" \
-    --arg route_source "$SUBYARD_HOME/e2e/routes" '
+    --arg data_home "$SUBYARD_HOME" '
       length == 2 and
       (.[0] as $instance | .[1].devices as $profile |
        ($instance.devices // {}) as $local |
@@ -43,10 +43,10 @@ vm_storage_check_device_boundary() { # <allow-old-route: true|false>
              $device.pool == $pool and $device.source == $volume and
              ($device.path // "") == (if $block == "block" then "" else "/srv" end) and
              ($block != "block" or $device["io.bus"] == "virtio-scsi")
-           elif $name == "subyard-e2e-routes" then
+           elif ($name | test("^subyard-[a-z0-9_-]+-routes$")) then
              $allow_route == "true" and $local[$name] == $device and
-             $device.type == "disk" and $device.source == $route_source and
-             $device.path == "/var/lib/subyard/e2e-routes" and $device.readonly == "true"
+             $device.type == "disk" and ($device.source | startswith($data_home + "/")) and
+             $device.path == "/var/lib/subyard/" + ($name | ltrimstr("subyard-")) and $device.readonly == "true"
            elif $device.type == "proxy" then ($device.bind // "host") == "host"
            else false end)
        end))

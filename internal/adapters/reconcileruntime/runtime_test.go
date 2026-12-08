@@ -930,6 +930,7 @@ func TestTestVMHostSinkProbeRequiresSelectedEngineUnitAndTimer(t *testing.T) {
 	if err := os.WriteFile(service, []byte(
 		"[Service]\n"+
 			`Environment="SUBYARD_HOME=/data"`+"\n"+
+			`Environment="SUBYARD_CONFIG_HOME=/config"`+"\n"+
 			"ExecStart="+sink+" _test-vms-host-sink sync\n",
 	), 0o600); err != nil {
 		t.Fatal(err)
@@ -945,7 +946,7 @@ func TestTestVMHostSinkProbeRequiresSelectedEngineUnitAndTimer(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime := Runtime{
-		Yard: domain.Context{Paths: domain.RuntimePaths{DataHome: "/data"}},
+		Yard: domain.Context{Paths: domain.RuntimePaths{DataHome: "/data", ConfigHome: "/config"}},
 		Environment: []string{
 			"PATH=" + bin,
 			"SUBYARD_DISPATCHER_PATH=" + engine,
@@ -960,6 +961,12 @@ func TestTestVMHostSinkProbeRequiresSelectedEngineUnitAndTimer(t *testing.T) {
 	if err := os.WriteFile(sink, []byte("stale runtime\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// A unit from before grants lacks the configuration root.
+	runtime.Yard.Paths.ConfigHome = "/other"
+	if runtime.testVMHostSinkConverged(context.Background()) {
+		t.Fatal("a host sink without the grant root was accepted")
+	}
+	runtime.Yard.Paths.ConfigHome = "/config"
 	if runtime.testVMHostSinkConverged(context.Background()) {
 		t.Fatal("stale test-vms host sink runtime was accepted")
 	}
