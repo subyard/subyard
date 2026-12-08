@@ -244,10 +244,10 @@ def diagnostic_snapshot(output, destination, check, status, logs=None, evidence=
                 pass
             # These files only report; a line cut short by a failed write is skipped.
             batch = [fields for fields in batch if len(fields) == 2 and fields[0].startswith(b"check:")]
-        if len(batch) > 1 or any(result == b"running" for _, result in batch):
+        if check.startswith("batch:") and logs is not None:
             capture(logs / "results.tsv", logs, Path("runner"))
             capture(logs / "running.tsv", logs, Path("runner"))
-            share = min(DIAGNOSTIC_FILE_BYTES, DIAGNOSTIC_BATCH_LOG_BYTES // len(batch))
+            share = min(DIAGNOSTIC_FILE_BYTES, DIAGNOSTIC_BATCH_LOG_BYTES // max(len(batch), 1))
             for name, result in batch:
                 log = re.sub(rb"[^a-zA-Z0-9_-]", b"-", name).decode() + ".log"
                 if (logs / log).exists():

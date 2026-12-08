@@ -436,18 +436,23 @@ run_collector_selection() {
     and .[0].selected_status == "passed"' "$output"/runs/*.json >/dev/null
 }
 
+# Both fail when any of their probes failed; a skipped probe follows a failed one.
 host_probes() {
+  local status=0
   : > "$RESULTS"
-  probe facts facts
-  probe kvm-udev enable_kvm
-  probe prepare-host prepare_host
-  probe docker-removed drop_docker
-  probe_after prepare-host candidate install_candidate "$BUNDLE"
+  probe facts facts || status=1
+  probe kvm-udev enable_kvm || status=1
+  probe prepare-host prepare_host || status=1
+  probe docker-removed drop_docker || status=1
+  probe_after prepare-host candidate install_candidate "$BUNDLE" || status=1
+  return "$status"
 }
 
 pool_probes() {
-  probe_after candidate candidate-runtime install_runtime
-  probe_after candidate-runtime test-vms-service install_pool "$1"
+  local status=0
+  probe_after candidate candidate-runtime install_runtime || status=1
+  probe_after candidate-runtime test-vms-service install_pool "$1" || status=1
+  return "$status"
 }
 
 check_probes() {
@@ -496,11 +501,11 @@ slot_clean() {
 # The verdict is kept here, never read back from the files: the batch passes only when every check
 # returned success and had its row recorded, and every marker write and slot wait succeeded.
 batch_probes() {
-  local name="$1" checks="$3" count index id seconds needed=test-vms-service ready=1 passes=0 reason
+  local name="$1" checks="$3" count index id seconds needed=test-vms-service ready=1 passes=0 reason member
   local -a command failed=()
   BUNDLE="$2"
-  host_probes
-  pool_probes "$name"
+  host_probes || failed+=("runner setup failed")
+  pool_probes "$name" || failed+=("pool setup failed")
   # A wrong read of this gate can only skip checks, which fails the batch.
   passed test-vms-service || ready=0
   CHECK_LOG=/dev/null
@@ -508,9 +513,12 @@ batch_probes() {
   [ ! -d "$WORKSPACE" ] || cd "$WORKSPACE"
   count="$(jq length <<<"$checks")"
   for ((index = 0; index < count; index++)); do
-    id="$(jq -r ".[$index].id" <<<"$checks")"
-    seconds="$(jq -r ".[$index].timeout_seconds" <<<"$checks")"
-    mapfile -t command < <(jq -r ".[$index].command[]" <<<"$checks")
+    if ! member="$(jq -r --argjson index "$index" '.[$index] | .id, .timeout_seconds, .command[]' <<<"$checks")"; then
+      failed+=("check $((index + 1)) could not be read")
+      continue
+    fi
+    mapfile -t command <<<"$member"
+    id="${command[0]}" seconds="${command[1]}" command=("${command[@]:2}")
     DIAGNOSTICS_PREFIX="${id//[^a-zA-Z0-9_-]/-}-"
     if [ $((SECONDS + seconds + KILL_GRACE_SECONDS + DIAGNOSTICS_SECONDS + SLOT_WAIT_SECONDS)) -gt "$BATCH_SECONDS" ]; then
       printf '%s\tfail(not run: batch time)\t0\n' "check:$id" >> "$RESULTS"
@@ -518,7 +526,6 @@ batch_probes() {
       failed+=("$id: not run, no batch time left")
       continue
     fi
-    [ "${command[0]:-}" = --image ] && [ -n "${command[1]:-}" ] || die "batch check $id has no image"
     if [ "$ready" = 0 ]; then
       printf '%s\tskip (needs %s)\t0\n' "check:$id" "$needed" "clean:$id" "$needed" >> "$RESULTS"
       failed+=("$id: skipped, needs $needed")
@@ -533,7 +540,7 @@ batch_probes() {
     probe "clean:$id" slot_clean || { ready=0; failed+=("$id: slot 1 not clean afterwards"); }
     needed="clean:$id"
   done
-  probe facts-after facts
+  probe facts-after facts || failed+=("facts-after failed")
   write_summary || true
   if [ "$passes" = "$count" ] && [ "${#failed[@]}" = 0 ]; then
     printf 'Batch verdict: pass, %s of %s checks\n' "$passes" "$count"
@@ -562,8 +569,12 @@ case "${1:-}" in
     SUBYARD_E2E_LEASE_IMAGE="$4" check_probes "$1" "$2" "${@:5}"
     ;;
   batch)
-    [ "$#" = 4 ] && jq -e 'type == "array" and length > 1 and all(.[]; (.id | type) == "string"
-        and (.timeout_seconds | type) == "number" and (.command | type) == "array")' <<<"$4" >/dev/null \
+    # Each command is --image IMAGE EXECUTABLE [ARGUMENTS...], one line per element.
+    [ "$#" = 4 ] && jq -e 'def line: type == "string" and length > 0 and (test("\n") | not);
+        type == "array" and length > 1 and all(.[]; (.id | line)
+        and (.timeout_seconds | type == "number" and . > 0 and . == floor)
+        and (.command | type == "array" and length > 2 and .[0] == "--image" and all(.[]; line)))' \
+        <<<"$4" >/dev/null \
       || die 'usage: periodic-e2e.sh batch NAME BUNDLE CHECKS_JSON'
     batch_probes "$2" "$3" "$4"
     ;;

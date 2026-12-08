@@ -1263,6 +1263,45 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
             Path(directory) / "absent", Path(directory) / "export", "batch:system-container/1", "failure", logs)
     for name in ("a", "b", "c"):
         assert (Path(directory) / f"export/runner/check-periodic-{name}.log").read_text() == f"log of {name}\n"
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    # A member without an executable after its image is refused before anything runs.
+    lane = Path(directory)
+    (lane / "bundle").touch()
+    env = dict(os.environ, RUNNER_TEMP=str(lane), GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted")
+    for command in (["--image", debian], ["--image", debian, ""], ["true"], ["--image", debian, "echo\nx"]):
+        members = json.dumps([{"id": "periodic:a", "timeout_seconds": 60, "command": command},
+                              {"id": "periodic:b", "timeout_seconds": 60, "command": ["--image", debian, "true"]}])
+        refused = subprocess.run(["bash", "-c", batch_wrapper(), "periodic-e2e.sh", "batch", "batch:x/1",
+                                  str(lane / "bundle"), members], env=env, text=True, capture_output=True, timeout=30)
+        assert refused.returncode == 2 and "usage: periodic-e2e.sh batch" in refused.stderr, (command, refused)
+        assert not (lane / "hosted-logs/results.tsv").exists(), command
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    # A failed runner probe fails the batch, while the checks it does not gate still run.
+    lane = Path(directory)
+    result, rows, _, _ = run_batch(lane, batch_wrapper("""
+        host_probes() { : > "$RESULTS"; probe kvm-udev false; }
+        slot_clean() { :; }
+        """), [("periodic:a", 60, ["--image", debian, "true"]), ("periodic:b", 60, ["--image", debian, "true"])])
+    evidence = (result.returncode, rows, result.stdout, result.stderr)
+    assert result.returncode == 1 and rows[:2] == [["kvm-udev", "fail(1)"], ["test-vms-service", "pass"]], evidence
+    assert ["check:periodic:a", "pass"] in rows and ["check:periodic:b", "pass"] in rows, evidence
+    assert "Batch verdict: fail, 2 of 2 checks passed" in result.stdout, evidence
+    assert "::error title=batch:system-container/1::runner setup failed" in result.stdout, evidence
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    # A batch job cancelled in its first slot wait still exports its table and its one check log first.
+    logs = Path(directory) / "logs"
+    logs.mkdir()
+    (logs / "results.tsv").write_text("test-vms-service\tpass\t1\ncheck:periodic:a\tpass\t1\n")
+    (logs / "running.tsv").write_text("")
+    (logs / "check-periodic-a.log").write_bytes(b"a" * (3 << 20) + b"\nend of a\n")
+    for index in range(9):
+        (logs / f"aaa-{index}.json").write_bytes(b"y" * (2 << 20))
+    with contextlib.redirect_stdout(io.StringIO()):
+        module("first_wait_export", "dev/ci/release-vm.py").diagnostic_snapshot(
+            Path(directory) / "absent", Path(directory) / "export", "batch:system-container/1", "cancelled", logs)
+    exported = Path(directory) / "export/runner"
+    assert (exported / "results.tsv").read_text() == (logs / "results.tsv").read_text()
+    assert (exported / "check-periodic-a.log").read_bytes().endswith(b"\nend of a\n")
 print("ok: a batch records every check and leaves the slot clean between them")
 entries = {entry["id"]: entry["command"][2:] for group in default_plan.values() for entry in group["include"]}
 plan = {kind: {"include": [entry | {"command": entries[entry["id"]]} for entry in group["include"]]}

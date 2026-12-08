@@ -959,8 +959,8 @@ become available skips the rest of the batch. A check starts only when its bound
 its failure diagnostics and the slot wait all end 10 minutes before the step limit; otherwise it
 is recorded as not run. Any failed, skipped or unrun check fails the batch job; re-run it, or
 dispatch the failed IDs. The job keeps its verdict in memory and prints it last: it passes only
-when every check succeeded and its result row, the in-progress marker and the slot wait all
-succeeded. The result table, logs and markers only report; a check can write to them, and they
+when the runner and pool setup succeeded and every check succeeded with its result row, the
+in-progress marker and the slot wait. The result table, logs and markers only report; a check can write to them, and they
 are never read back for the verdict. A killed job records no verdict and fails, and after a
 failed write its export may lack that row or log. `runner/running.tsv` names the check in progress, so an interrupted
 job shows which check it stopped in. The diagnostics artifact keeps the result table and a tail of
