@@ -183,40 +183,50 @@ kernel_log="$TMP/kernel.log"
   printf '[  250.100000] traps: bash[4242] general protection fault ip:55d0 sp:7ffd error:0 in bash[5000+e8000]\n'
   printf '[  251.200000] lease-host kernel: bash[4243]: segfault at 10 ip 000055d0 sp 00007ffd error 4 in bash[5000+e8000]\n'
   printf '[  251.300000] GC Thread#0[123]: segfault at 0 ip 00007f00 sp 00007ffe error 6 in libjvm.so[7f00+100]\n'
-  printf '[  251.400000] traps: tab\tname"q[77] trap invalid opcode ip:1 sp:2 error:0\n'
+  printf '[  251.400000] traps: kworker/u8:1[77] trap invalid opcode ip:1 sp:2 error:0\n'
   printf '[  252.300000] BUG: unable to handle page fault for address: ffffffff9bb54ec0\n'
   printf '[  252.300100] Oops: Oops: 0003 [#1] PREEMPT SMP NOPTI\n'
   printf '[  252.300200] Oops: general protection fault, probably for non-canonical address 0xdead: 0000 [#2] SMP\n'
   printf '[  253.400000] WARNING: CPU: 1 PID: 316 at mm/slub.c:100 free_to_partial_list+0x1/0x2\n'
   # Fault records that carry other text, and unrelated records that contain the signatures.
   printf '[  253.500000] WARNING: CPU: 2 PID: 9 at drivers/x.c:1 x_probe+0x5/0x9 authorization: fixture-canary\n'
+  printf '[  253.550000] WARNING: CPU: 3 PID: 8 at drivers/y.c:1 %s+0x1/0x2\n' "$(printf 's%.0s' {1..800})"
   printf '[  253.600000] BUG: kernel NULL pointer dereference, authorization: fixture-canary\n'
   printf '[  253.700000] Oops: authorization fixture-canary\n'
+  printf '[  254.000000] audit: token=fixture-canary bash[123]: segfault at 10 ip 1 sp 1 error 4\n'
+  printf '[  254.100000] worker[1] task[123]: segfault at 10 ip 1 sp 1 error 4\n'
+  printf '[  254.200000] traps: worker[1] task[123] trap invalid opcode ip:1 sp:2 error:0\n'
+  printf '[  254.300000] a-task-name-of-16[5]: segfault at 10 ip 1 sp 1 error 4\n'
+  printf '[  254.400000] traps: tab\tname[77] trap invalid opcode ip:1 sp:2 error:0\n'
+  printf '[  254.500000] quote"name[78]: segfault at 10 ip 1 sp 1 error 4\n'
   printf '[  260.000000] driver: DEBUG: password=fixture-canary\n'
   printf '[  260.100000] audit: type=1400 name="/srv/Oops: fixture-canary"\n'
   printf '[  260.300000] traps:bash[1] general protection fault fixture-canary\n'
   printf '[  260.600000] WARNING: fixture-canary\n'
   printf 'BUG: unstamped fixture-canary\n'; } > "$kernel_log"
 output="$(SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" || fail "kernel faults failed: $output"
-[ "$output" = 'kernel-faults host=lease: [  250.100000] kind=trap comm="bash" pid=4242
-kernel-faults host=lease: [  251.200000] kind=segfault comm="bash" pid=4243 at=10 error=4
-kernel-faults host=lease: [  251.300000] kind=segfault comm="GC Thread#0" pid=123 at=0 error=6
-kernel-faults host=lease: [  251.400000] kind=trap comm="tab?name?q" pid=77
+[ "$output" = "kernel-faults host=lease: [  250.100000] kind=trap comm=\"bash\" pid=4242
+kernel-faults host=lease: [  251.200000] kind=segfault comm=\"bash\" pid=4243 at=10 error=4
+kernel-faults host=lease: [  251.300000] kind=segfault comm=\"GC Thread#0\" pid=123 at=0 error=6
+kernel-faults host=lease: [  251.400000] kind=trap comm=\"kworker/u8:1\" pid=77
 kernel-faults host=lease: [  252.300000] kind=bug
 kernel-faults host=lease: [  252.300100] kind=oops code=0003 die=1
 kernel-faults host=lease: [  252.300200] kind=oops code=0000 die=2
 kernel-faults host=lease: [  253.400000] kind=warning cpu=1 pid=316 at=free_to_partial_list+0x1/0x2
 kernel-faults host=lease: [  253.500000] kind=warning cpu=2 pid=9 at=x_probe+0x5/0x9
+kernel-faults host=lease: [  253.550000] kind=warning cpu=3 pid=8 at=$(printf 's%.0s' {1..96})
 kernel-faults host=lease: [  253.600000] kind=bug
-kernel-faults host=lease: [  253.700000] kind=oops' ] \
+kernel-faults host=lease: [  253.700000] kind=oops" ] \
   || fail "unexpected kernel faults: $output"
-# The newest 40 faults; a comm is cut to 32 characters.
+# The newest 40 faults, each at most 200 bytes.
 for index in $(seq 1 60); do
-  printf '[ %d.0] %s[%d]: segfault at 1 ip 2 sp 3 error 4\n' "$index" "$(printf 'c%.0s' {1..400})" "$index"
+  printf '[ %d.0] bash[%d]: segfault at %s ip 1 sp 1 error 4\n' "$index" "$index" "$(printf 'f%.0s' {1..400})"
 done > "$kernel_log"
 output="$(SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" || fail 'bounded kernel faults failed'
-[ "$(wc -l <<<"$output")" = 40 ] \
-  && [ "$(head -n 1 <<<"$output")" = "kernel-faults host=lease: [ 21.0] kind=segfault comm=\"$(printf 'c%.0s' {1..32})\" pid=21 at=1 error=4" ] \
+prefix='kernel-faults host=lease: '
+record="[ 21.0] kind=segfault comm=\"bash\" pid=21 at=$(printf 'f%.0s' {1..400})"
+[ "$(wc -l <<<"$output")" = 40 ] && [ "$(head -n 1 <<<"$output")" = "${prefix}${record:0:200}" ] \
+  && [ "$(awk '{print length($0)}' <<<"$output" | sort -n | uniq)" = "$((200 + ${#prefix}))" ] \
   || fail "kernel faults were not bounded: $(head -c 400 <<<"$output")"
 # A boot log larger than the address-space limit is streamed: the newest fault is still printed.
 { awk 'BEGIN { for (i = 0; i < 460000; i++) print "[ 1.0] systemd[1]: a long unrelated kernel record that the filter streams past" }'
