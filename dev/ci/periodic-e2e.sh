@@ -336,13 +336,18 @@ run_check() {
   return "$status"
 }
 
-# This controller's lease events after EVENT_MARK from one route, as a JSON array.
+# This controller's lease events from one route as the client prints them; after a positive
+# EVENT_MARK, only the events after that broker sequence.
 lease_events() {
-  local count="$1"
+  local count="$1" events
   shift
-  timeout -k 5s "$READ_SECONDS" env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" \
-    dev/agent-e2e.sh "$@" --logs --slot 1 -n "$count" --json </dev/null \
-    | jq -ce --argjson mark "$EVENT_MARK" 'map(select(.sequence > $mark))'
+  events="$(timeout -k 5s "$READ_SECONDS" env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" \
+    dev/agent-e2e.sh "$@" --logs --slot 1 -n "$count" --json </dev/null)" || return
+  if [ "$EVENT_MARK" -gt 0 ]; then
+    jq -ce --argjson mark "$EVENT_MARK" 'map(select(.sequence > $mark))' <<<"$events"
+  else
+    printf '%s\n' "$events"
+  fi
 }
 
 # The highest broker event sequence either route has shown this controller; without any history, 0.
