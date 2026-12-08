@@ -770,6 +770,13 @@ sudo() {
             assert observed['error'] == 'ssh-command-refused'
         if cleanup_exit == 0:
             assert not work.exists()
+# A locked operator account is named before the generic transport refusal it causes.
+with tempfile.TemporaryDirectory(prefix='android-remote-locked-', dir='/tmp') as directory:
+    (Path(directory) / 'remote-catalog.err').write_text('dev@127.0.0.1: Permission denied (publickey).\n')
+    (Path(directory) / 'sshd.log').write_text('User dev not allowed because account is locked\n')
+    assert remote_evidence.record('remote-catalog', 'read', 1, 255, directory)['error'] == 'ssh-account-locked'
+    (Path(directory) / 'sshd.log').unlink()
+    assert remote_evidence.record('remote-catalog', 'read', 1, 255, directory)['error'] == 'ssh-transport'
 with tempfile.TemporaryDirectory(prefix='android-remote-invalid-', dir='/tmp') as directory:
     diagnostic = Path(directory) / 'invalid.log'
     diagnostic.write_text(remote_evidence.PREFIX + '{"stage":"private-diagnostic-canary"}\n')

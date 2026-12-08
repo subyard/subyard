@@ -238,7 +238,8 @@ AllowAgentForwarding no
 X11Forwarding no
 PermitTTY yes
 ForceCommand $work/owner-command
-LogLevel ERROR
+# INFO names refused accounts; evidence reports only closed labels.
+LogLevel INFO
 CONFIG
 sudo -n /usr/sbin/sshd -t -f "$work/sshd_config"
 # shellcheck disable=SC2024
