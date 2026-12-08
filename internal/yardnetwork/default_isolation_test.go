@@ -568,3 +568,35 @@ func TestIsolationKeyDecodesTheDefaultMarker(t *testing.T) {
 		t.Error("an unknown isolation choice decoded")
 	}
 }
+
+// A link saved while a pending yard runs leaves it pending, so its next start
+// beside the running isolated peer names that peer instead of isolating it.
+func TestLinkToARunningPendingYardKeepsItPending(t *testing.T) {
+	ctx := context.Background()
+	h := defaultHost(t)
+	service := defaultService(h, false)
+	a, b := h.Snapshot.Yards[0], h.Snapshot.Yards[1]
+	if err := service.WithStart(ctx, b.Yard, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	h.Snapshot.Yards[1].InstanceInfo.Status = "Running"
+	plan, err := service.Prepare(ctx, fixtureYards(h), Change{Link: &Link{A: a.Name, B: b.Name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Apply(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(bound(h), []string{"b"}) || slices.ContainsFunc(h.Events, func(event string) bool { return strings.HasPrefix(event, "stop:") }) {
+		t.Fatalf("link of running pending a: bound=%v events=%v", bound(h), h.Events)
+	}
+	h.Snapshot.Yards[0].InstanceInfo.Status = "Stopped"
+	var notices []string
+	service.Notice = func(notice string) { notices = append(notices, notice) }
+	if err := service.WithStart(ctx, a.Yard, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "yard a starts not isolated yet: isolating it restarts running yards b") || slices.Contains(bound(h), "a") {
+		t.Fatalf("start of pending a beside running b: notices=%q bound=%v", notices, bound(h))
+	}
+}

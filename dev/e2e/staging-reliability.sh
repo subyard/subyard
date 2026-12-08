@@ -1706,8 +1706,13 @@ verify_client_broker_pair() {
   # The fixture broker never ran yard init, so yard start refuses it and only
   # reconcile isolates it. The running isolated peer of the pending client is
   # the plain yard, linked to it: a start beside it leaves the client not
-  # isolated and says which reconcile restarts the peer.
+  # isolated and says which reconcile restarts the peer. A network command
+  # binds a stopped pending yard, and a yard start isolates it before any
+  # link, so the pending client runs while the link is saved.
+  incus start "yard-$late" --project "subyard-$late" || die "could not run pending client $late"
   runtime_yard network link "$late" "$plain" --yes || die "link of $late and $plain failed"
+  runtime_yard network status --json | jq -e --arg late "$late" '.pending | index($late)' >/dev/null \
+    || die "the link isolated pending client $late"
   runtime_yard -Y "$late" stop --yes || die "stop of $late failed"
   notice="$(runtime_yard -Y "$late" start --yes 2>&1)" || die "start of pending client $late failed: $notice"
   grep -Fq "yard $late starts not isolated yet: isolating it restarts running yards $plain" <<<"$notice" \
