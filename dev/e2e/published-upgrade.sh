@@ -197,8 +197,9 @@ die() {
   printf 'published-upgrade: %s: %s\n' "$OLD_VERSION" "$*" >&2
   local log
   for log in "$STATE_ROOT"/*.log; do
-    [ ! -f "$log" ] || tail -n 40 "$log" >&2
+    [ ! -f "$log" ] || tail -n 40 "$log" >&2 || true
   done
+  printf 'published-upgrade: %s: %s\n' "$OLD_VERSION" "$*" >&2
   exit 2
 }
 info() { printf '  [ .. ] %s\n' "$*"; }
@@ -710,7 +711,7 @@ published_extra_cleanup() {
   return "$failed"
 }
 
-# The update gives the published host ledger its post-quantum identity; new and rotated values
+# The first write after the update creates the post-quantum identity; new and rotated values
 # are post-quantum and decrypt with it. A rollback target with post-quantum read compatibility
 # (0.36.0) and the update after it keep reading them.
 pq_head_recipients() { # the age recipients of the credential's heads
@@ -822,6 +823,8 @@ operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSI
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
+# Check the first credential write before reprovisioning can create the identity.
+verify_pq_credentials_on_candidate
 guest test ! -e /etc/apt/apt.conf.d/99force-ipv4 || die 'candidate kept the legacy APT IPv4 override'
 migrate_retained_git_settings
 disable_user_dotfiles
@@ -843,7 +846,6 @@ if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
 fi
 [ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'candidate update'
 ok 'update reached Ready with the same instance and guest data'
-verify_pq_credentials_on_candidate
 [ "$RENAME_CHECKS" = 0 ] || { verify_historical_yard_rename_refused; verify_isolated_yards_on_candidate; }
 
 # The published release stays the candidate's rollback target unless the candidate
