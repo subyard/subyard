@@ -21,6 +21,17 @@ yard_dev() {
     env PATH=/srv/cache/android-sdk/.subyard/bin:/srv/cache/android-sdk/platform-tools:/usr/bin:/bin "$@"
 }
 work="$(mktemp -d -p /var/tmp subyard-share-web.XXXXXX)"
+kind="${ANDROID_SHARE_YARD_KIND:-container}"
+# The owner side of the route: a loopback proxy device, or for a VM yard an owner socket unit
+# that runs ssh -W through the yard SSH alias per connection.
+route_listener() {
+  if [ "$kind" = vm ]; then
+    sudo -n systemctl is-active --quiet "subyard-emu-web-$port.socket"
+  else
+    "${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen 2>/dev/null |
+      grep -Fx "tcp:127.0.0.1:$port" >/dev/null
+  fi
+}
 lease=/home/dev/share-web-lease.json
 domain=owner.lane-tailnet.ts.net
 pids=()
@@ -83,8 +94,7 @@ port="$(printf '%s' "$route" | python3 -c "import json,sys; u=json.load(sys.stdi
   || fail "unexpected route $route"
 grep -F "\"--https=$port\"" /var/lib/subyard-lane-tailscale.log | grep -F '"uid": 0' >/dev/null \
   || fail 'tailscale serve was not configured as root'
-"${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen | grep -Fx "tcp:127.0.0.1:$port" >/dev/null \
-  || fail 'the owner loopback viewer device is missing'
+route_listener || fail "the owner loopback viewer route of the $kind yard is missing"
 yard init --yes > "$work/reinit.log" 2>&1 || { cat "$work/reinit.log" >&2; fail 'repeated init failed'; }
 [ "$(grep -c '"serve", "--bg"' /var/lib/subyard-lane-tailscale.log)" = 1 ] || fail 'repeated init reconfigured tailscale serve'
 
@@ -150,13 +160,11 @@ phase reinit-offline yard init --yes
 python3 -c 'import json, sys; sys.exit(1 if json.load(open(sys.argv[1])).get("Web") else 0)' \
   /var/lib/subyard-lane-tailscale.json || fail 'init kept the serve entry of an unavailable route'
 yard_root grep -F 'not running or not logged in' /etc/subyard/emu-web.json >/dev/null || fail 'init kept a stale route'
-! "${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen >/dev/null 2>&1 \
-  || fail 'init kept the viewer device of an unavailable route'
+! route_listener || fail 'init kept the owner viewer route of an unavailable link'
 
 # --- publish again: the lane's teardown then confirms the instance with the route's device and
 # must withdraw the owner serve entry without changing the confirmed instance.
 sudo -n rm -f /var/lib/subyard-lane-tailscale.logged-out
 phase republish yard init --yes
-"${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen >/dev/null \
-  || fail 'init did not publish the route again'
+route_listener || fail 'init did not publish the route again'
 printf 'android_share_web=PASS\n'

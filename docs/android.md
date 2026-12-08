@@ -395,7 +395,7 @@ GUI sockets are not mounted into agent environments.
 
 ### Share a leased screen in a browser
 
-In a container yard whose owner runs Tailscale, an agent can give the operator a link that opens its
+In a container or VM yard whose owner runs Tailscale, an agent can give the operator a link that opens its
 leased screen in a browser, with taps, swipes, keys and text when it passes `--control`:
 
 ```sh
@@ -410,8 +410,11 @@ HTTPS pages. It is view-only without `--control`. The Back, Home and Recent apps
 click (Back), the wheel and the keyboard act on the device while the screen has focus.
 
 `yard init` publishes the route once per yard, as part of the Android profile's owner service: an
-owner loopback Incus proxy device `subyard-emu-web` to the yard's port 8766 and a `tailscale serve`
-HTTPS entry for the same owner port. The port is the `ANDROID_WEB_HOST_PORT` setting, by default
+owner loopback listener for the yard's port 8766 and a `tailscale serve` HTTPS entry for the same
+owner port. A container yard gets the loopback Incus proxy device `subyard-emu-web`. A VM yard
+gets the owner socket unit `subyard-emu-web-PORT.socket`: for each connection it runs
+`ssh -W 127.0.0.1:8766` as the setup account through the yard's SSH alias, so no network policy
+or kernel setting changes. The port is the `ANDROID_WEB_HOST_PORT` setting, by default
 the yard's SSH port plus 31000 wrapped into `1024..65535` like the
 [preview port](workflows.md#static-web-previews); settings refuse a port that another host listener
 setting uses. Init records the link
@@ -420,9 +423,10 @@ Tailscale not running or not logged in, HTTPS certificates not enabled for the t
 admin console, DNS page), the owner port in use, or a `tailscale serve` handler on that port that
 Subyard did not create. `share` refuses with that reason; repeat `yard -Y NAME init` after
 fixing it. Enabling HTTPS certificates publishes the owner's tailnet machine name in the public
-Certificate Transparency logs. VM yards and yards that deselect the profile get no route, and init
-withdraws an earlier one; `yard teardown` withdraws the serve entry with the yard. Init changes the
-owner's Tailscale serve settings with elevated rights and never replaces a serve handler it did not
+Certificate Transparency logs. Yards that deselect the profile get no route, and init withdraws
+an earlier one; `yard teardown` withdraws the serve entry and a VM yard's socket units with the
+yard. Init leaves socket units on the port that another yard or program owns. Init changes the
+owner's Tailscale serve settings and socket units with elevated rights and never replaces a serve handler it did not
 create; it reads them without elevated rights and fails rather than guess when it cannot read them
 while the yard records a published route. After a rollback to a release without this route, the
 owner keeps the serve entry; remove it on the owner with `sudo tailscale serve --https=PORT off`.
@@ -546,7 +550,9 @@ that stops answering after `unshare` while the lease keeps its device, and an in
 the device when Tailscale stops. Each click waits up to 180 seconds for the Settings homepage to be
 focused with a clickable entry in its UI dump and targets that entry; while waiting it presses Wait
 on up to five System UI "isn't responding" dialogs and lists when in `anr_waits`. Scroll frame
-rates are logged. tailscaled's own HTTPS proxy and certificate are not part of the lane. Release
+rates are logged. tailscaled's own HTTPS proxy and certificate are not part of the lane. The optional
+`share-vm` lane runs the same checks from a VM yard, where the link reaches the yard through the
+owner socket unit and the yard SSH alias, and requires teardown to remove the unit. Release
 acceptance runs `share` on the GitHub-hosted ubuntu-24.04 runner itself, as Periodic E2E does,
 because an emulator in a VM inside the runner VM does not accept UI input in time. This applies at
 the full release level too, where the other Android lanes require a VM.

@@ -86,6 +86,29 @@ else:
     sys.exit('unexpected tailscale call: ' + ' '.join(args))
 '''
 
+FAKE_SYSTEMCTL = r'''#!/usr/bin/env python3
+import json, os, sys
+path = os.environ['FAKE_STATE']
+state = json.load(open(path))
+args = [a for a in sys.argv[1:] if a not in ('--quiet', '--now')]
+units = state.setdefault('units', {})
+if args[0] in ('is-enabled', 'is-active'):
+    sys.exit(0 if units.get(args[1], {}).get('enabled' if args[0] == 'is-enabled' else 'active') else 1)
+if os.environ.get('FAKE_ROOT') != '1':
+    sys.exit('systemctl change without root: ' + ' '.join(sys.argv[1:]))
+state['log'].append('systemctl ' + ' '.join(sys.argv[1:]))
+if args[0] == 'enable':
+    units.setdefault(args[1], {})['enabled'] = True
+elif args[0] == 'restart':
+    units.setdefault(args[1], {})['active'] = True
+elif args[0] == 'disable':
+    units[args[1]] = dict(enabled=False, active=False)
+elif args[0] != 'daemon-reload':
+    sys.exit('unexpected systemctl call: ' + ' '.join(sys.argv[1:]))
+json.dump(state, open(path, 'w'))
+'''
+SOCKET, SERVICE = f'subyard-emu-web-{PORT}.socket', f'subyard-emu-web-{PORT}@.service'
+
 
 class OwnerHook(unittest.TestCase):
     def setUp(self):
@@ -97,7 +120,10 @@ class OwnerHook(unittest.TestCase):
         self.state = self.root / 'state.json'
         self.write_state(power='RUNNING', devices={}, config={}, log=[], tailscale=dict(
             status=dict(BackendState='Running', Self=dict(DNSName=DOMAIN + '.'), CertDomains=[DOMAIN]), serve={}))
-        for name, body in (('incus', FAKE_INCUS), ('tailscale', FAKE_TAILSCALE),
+        self.units = self.root / 'units'
+        self.units.mkdir()
+        for name, body in (('incus', FAKE_INCUS), ('tailscale', FAKE_TAILSCALE), ('systemctl', FAKE_SYSTEMCTL),
+                           ('ssh', '#!/bin/sh\nexit 0\n'),
                            ('sudo', '#!/bin/sh\necho "$*" >> "$FAKE_SUDO_LOG"\n'
                                     '[ -z "${FAKE_SUDO_FAIL:-}" ] || { echo "a password is required" >&2; exit 1; }\n'
                                     '[ "$1" = -- ] && shift\nFAKE_ROOT=1 exec "$@"\n'),
@@ -117,6 +143,7 @@ class OwnerHook(unittest.TestCase):
         self.state.write_text(json.dumps(state))
 
     def hook(self, mode, kind='container', selected='1', listeners='', tailscale=True, sudo_fails=False, **settings):
+        settings.setdefault('SSH_HOST', 'yard-demo-alias')
         path = [str(self.bin), '/usr/bin', '/bin']
         if not tailscale:
             (self.bin / 'tailscale').unlink(missing_ok=True)
@@ -125,9 +152,10 @@ class OwnerHook(unittest.TestCase):
             FAKE_SUDO_LOG=str(self.root / 'sudo.log'), FAKE_SUDO_FAIL='1' if sudo_fails else '', **settings,
             SUBYARD_ENGINE_CONTEXT='1', SUBYARD_ENGINE_CONTEXT_SCHEMA='1', SUBYARD_PROFILE_SELECTED=selected,
             YARD_KIND=kind, YARD_INSTANCE_NAME='yard-demo', INCUS_PROJECT='subyard', DEV_USER='dev', DEV_UID='1000',
-            DEV_SUDO='no', **{name: '' for name in (
+            DEV_SUDO='no', YARD_NAME='demo',
+            SUBYARD_ANDROID_SYSTEMD_DIR=str(self.units), **{name: '' for name in (
                 'SUBYARD_OPERATOR_HOME', 'SUBYARD_CONFIG_DIR', 'SUBYARD_CONFIG_HOME', 'SUBYARD_HOME', 'STORAGE_PATH',
-                'HOST_BASE', 'RESTRICTED_DISK_PATHS', 'ACCESS_KIND', 'INCUS_BRIDGE', 'SSH_HOST', 'FORWARD_SSH_AGENT',
+                'HOST_BASE', 'RESTRICTED_DISK_PATHS', 'ACCESS_KIND', 'INCUS_BRIDGE', 'FORWARD_SSH_AGENT',
                 'NESTED_E2E_VMS', 'SUBYARD_PROFILE_GUEST_ENVIRONMENT_HOOKS')})
         return subprocess.run(['bash', str(HOOK), mode], env=environment, capture_output=True, text=True, timeout=60)
 
@@ -197,8 +225,8 @@ class OwnerHook(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn('foreign subyard-emu-web device', result.stderr)
 
-    def test_vm_and_deselected_yards_withdraw_everything(self):
-        for kind, selected in (('vm', '1'), ('container', '0')):
+    def test_deselected_yards_withdraw_everything(self):
+        for kind, selected in (('vm', '0'), ('container', '0')):
             with self.subTest(kind=kind, selected=selected):
                 self.assertEqual(self.hook('--yes').returncode, 0)
                 result = self.hook('--yes', kind=kind, selected=selected)
@@ -236,7 +264,7 @@ class OwnerHook(unittest.TestCase):
 
     def test_checks_never_use_sudo_and_skip_tailscale_for_other_yards(self):
         # Yards without this route read nothing from Tailscale and never ask for sudo.
-        for kind, selected in (('vm', '1'), ('container', '0')):
+        for kind, selected in (('vm', '0'), ('container', '0')):
             with self.subTest(kind=kind, selected=selected):
                 self.assertEqual(self.hook('--check', kind=kind, selected=selected).returncode, 0)
                 self.assertEqual(self.hook('--yes', kind=kind, selected=selected).returncode, 0)
@@ -298,7 +326,7 @@ class OwnerHook(unittest.TestCase):
         # The operator's own serve entry on the derived port, even with the same target.
         entry = {'Handlers': {'/': {'Proxy': TARGET}}}
         for power in ('RUNNING', ''):
-            for kind, selected in (('container', '0'), ('vm', '1')):
+            for kind, selected in (('container', '0'), ('vm', '0')):
                 with self.subTest(power=power, kind=kind, selected=selected):
                     self.update(lambda s, power=power: s.update(power=power, devices={}, config={}))
                     self.update(lambda s: s['tailscale'].update(serve={'Web': {f'{DOMAIN}:{PORT}': entry}}))
@@ -340,6 +368,87 @@ class OwnerHook(unittest.TestCase):
         self.assertEqual(self.hook('--yes').returncode, 0)
         self.assertIn('already serves something else', self.route()['unavailable'])
         self.assertEqual(self.sudo_calls(), [])
+
+    def unit_files(self):
+        return {path.name: path.read_text() for path in sorted(self.units.iterdir())}
+
+    def test_vm_yard_serves_each_connection_over_the_yard_ssh_alias(self):
+        self.assertEqual(self.hook('--check', kind='vm').returncode, 1)
+        result = self.hook('--yes', kind='vm')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.route(), dict(version=1, url=f'https://{DOMAIN}:{PORT}/'))
+        self.assertEqual(self.published(), (None, f'v1:{PORT}', {'Handlers': {'/': {'Proxy': TARGET}}}))
+        files = self.unit_files()
+        self.assertEqual(sorted(files), [SOCKET, SERVICE])
+        identity = '# subyard-emu-web v1 subyard/yard-demo\n'
+        self.assertTrue(files[SOCKET].startswith(identity) and files[SERVICE].startswith(identity))
+        for line in (f'ListenStream=127.0.0.1:{PORT}', 'Accept=yes', 'WantedBy=sockets.target'):
+            self.assertIn(line + '\n', files[SOCKET])
+        user = subprocess.check_output(['id', '-un'], text=True).strip()
+        self.assertIn(f'User={user}\n', files[SERVICE])
+        self.assertIn(f'ExecStart={self.bin}/ssh -F {self.root}/.ssh/subyard-demo.config -o BatchMode=yes '
+                      '-o ControlPath=none -W 127.0.0.1:8766 yard-demo-alias\n', files[SERVICE])
+        self.assertIn('StandardInput=socket\n', files[SERVICE])
+        self.assertEqual(self.read_state()['log'], [
+            'systemctl daemon-reload', f'systemctl enable {SOCKET}', f'systemctl restart {SOCKET}',
+            f'serve --bg --https={PORT} {TARGET}'])
+        # Converged: checks read without elevation and a repeated init changes nothing.
+        elevated = len(self.sudo_calls())
+        self.assertEqual(self.hook('--check', kind='vm', sudo_fails=True).returncode, 0)
+        self.assertEqual(len(self.sudo_calls()), elevated)
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.assertEqual(len(self.read_state()['log']), 4)
+        # A stopped socket is drift that init repairs.
+        self.update(lambda s: s['units'][SOCKET].update(active=False))
+        self.assertEqual(self.hook('--check', kind='vm').returncode, 1)
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.assertEqual(self.hook('--check', kind='vm').returncode, 0)
+
+    def test_vm_units_go_with_the_route(self):
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.update(lambda s: s['tailscale']['status'].update(CertDomains=[]))
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.assertIn('HTTPS certificates are not enabled', self.route()['unavailable'])
+        self.assertEqual(self.unit_files(), {})
+        self.assertEqual(self.published(), (None, None, None))
+        self.assertIn(f'systemctl disable --now {SOCKET}', self.read_state()['log'])
+        self.assertEqual(self.hook('--check', kind='vm').returncode, 0)
+        # Teardown withdraws the serve entry and the units, with or without the instance.
+        self.update(lambda s: s['tailscale']['status'].update(CertDomains=[DOMAIN]))
+        for power in ('RUNNING', ''):
+            with self.subTest(power=power):
+                self.update(lambda s: s.update(power='RUNNING', devices={}, config={}))
+                self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+                self.assertEqual(len(self.unit_files()), 2)
+                self.update(lambda s, power=power: s.update(power=power))
+                result = self.hook('--remove', kind='vm', SSH_PORT='2222')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.unit_files(), {})
+                self.assertIsNone(self.published()[2])
+
+    def test_vm_route_leaves_foreign_units_and_listeners_alone(self):
+        foreign = '# another service\n[Socket]\nListenStream=127.0.0.1:1\n'
+        (self.units / SOCKET).write_text(foreign)
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.assertIn(f'owner viewer units for port {PORT} belong to something else', self.route()['unavailable'])
+        self.assertEqual(self.unit_files(), {SOCKET: foreign})
+        self.assertEqual(self.hook('--remove', kind='vm').returncode, 0)
+        self.assertEqual(self.unit_files(), {SOCKET: foreign})
+        (self.units / SOCKET).unlink()
+        self.assertEqual(self.hook('--yes', kind='vm', listeners=f'127.0.0.1:{PORT}').returncode, 0)
+        self.assertIn(f'owner port {PORT} is in use', self.route()['unavailable'])
+        self.assertEqual(self.unit_files(), {})
+        # Its own listening socket never makes the port busy for this yard.
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.update(lambda s: s['units'][SOCKET].update(active=False))
+        self.assertEqual(self.hook('--yes', kind='vm', listeners=f'127.0.0.1:{PORT}').returncode, 0)
+        self.assertIn('url', self.route())
+
+    def test_vm_route_without_a_usable_ssh_alias_is_unavailable(self):
+        result = self.hook('--yes', kind='vm', SSH_HOST='bad alias')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('the yard has no usable SSH alias', self.route()['unavailable'])
+        self.assertEqual(self.unit_files(), {})
 
 
 if __name__ == '__main__':

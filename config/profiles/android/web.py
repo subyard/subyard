@@ -44,7 +44,7 @@ def route():
         value = json.loads(Path(ROUTE).read_text())
     except FileNotFoundError:
         return None, ('this yard has no browser viewer route; the operator enables it with yard init on the owner '
-                      '(container yards with Tailscale HTTPS only)')
+                      '(owners with Tailscale HTTPS only)')
     except (OSError, ValueError):
         return None, f'the browser viewer route in {ROUTE} is unreadable; the operator repeats yard init'
     if not isinstance(value, dict) or value.get('version') != 1:

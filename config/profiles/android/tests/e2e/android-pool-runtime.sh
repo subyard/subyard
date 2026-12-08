@@ -6,10 +6,10 @@ lane=full
 if [ "$#" -eq 2 ] && [ "$1" = --lane ]; then
   lane="$2"
 elif [ "$#" -ne 0 ]; then
-  printf 'usage: android-pool-runtime.sh [--lane full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share]\n' >&2
+  printf 'usage: android-pool-runtime.sh [--lane full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share|share-vm]\n' >&2
   exit 2
 fi
-case "$lane" in full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share) ;; *) printf 'invalid Android test lane\n' >&2; exit 2 ;; esac
+case "$lane" in full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share|share-vm) ;; *) printf 'invalid Android test lane\n' >&2; exit 2 ;; esac
 
 [ "${SUBYARD_E2E_VM:-}" = 1 ] || { printf 'android-pool-runtime: requires VM1\n' >&2; exit 1; }
 [ -r /run/subyard-e2e-lease.json ] || { printf 'android-pool-runtime: missing E2E lease guard\n' >&2; exit 1; }
@@ -232,8 +232,14 @@ if any(item["name"] == pool for item in json.load(sys.stdin)):
         fi
       fi
     fi
-    # The share lane leaves a published route for teardown, which withdraws its serve entry.
-    if [ "$lane" = share ] && [ -f /var/lib/subyard-lane-tailscale.json ]; then
+    # The share lanes leave a published route for teardown, which withdraws its serve entry
+    # and a VM yard's owner socket units.
+    if [ "$lane" = share-vm ] && compgen -G '/etc/systemd/system/subyard-emu-web-*' >/dev/null; then
+      printf 'android teardown kept the owner viewer units\n' >&2
+      cleanup_status=3
+      [ "$status" -ne 0 ] || status=3
+    fi
+    if { [ "$lane" = share ] || [ "$lane" = share-vm ]; } && [ -f /var/lib/subyard-lane-tailscale.json ]; then
       if python3 -c 'import json, sys; sys.exit(1 if json.load(open(sys.argv[1])).get("Web") else 0)' \
         /var/lib/subyard-lane-tailscale.json; then
         printf 'android teardown: owner serve entry withdrawn=PASS\n'
@@ -285,6 +291,9 @@ CODING_TOOL_INTEGRATIONS=
 FORWARD_SSH_AGENT=0
 SSH_PORT=$ssh_port
 EOF
+# share-vm shares from a VM yard: the owner reaches its loopback viewer over the yard SSH alias.
+[ "$lane" != share-vm ] || printf 'YARD_KIND=vm\nLIMITS_CPU=3\nLIMITS_MEMORY=6GiB\nHOST_MOUNTS=\nHOST_LINKS=\n' \
+  >> "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
 init_attempted=1
 yard init --yes
@@ -650,13 +659,13 @@ if [ "$catalog_failed" -ne 0 ]; then
   exit 1
 fi
 android_phase_end 0
-if [ "$lane" = share ]; then
+if [ "$lane" = share ] || [ "$lane" = share-vm ]; then
   android_phase_begin images
   sdk_api=36
   yard emu cache prepare --api 36
   android_phase_end 0
   android_phase_begin share-web
-  YARD_BIN="$YARD_BIN" YARD_NAME="$YARD_NAME" timeout --foreground --kill-after=60 3600 \
+  YARD_BIN="$YARD_BIN" YARD_NAME="$YARD_NAME" ANDROID_SHARE_YARD_KIND="$([ "$lane" = share-vm ] && echo vm || echo container)" timeout --foreground --kill-after=60 3600 \
     bash "$root/config/profiles/android/tests/e2e/android-share-web.sh" "$root" "$state" "$project" "$instance"
   android_phase_end 0
   exit 0

@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Publish a container yard's browser viewer port over the owner's Tailscale HTTPS.
+# Publish a yard's browser viewer port over the owner's Tailscale HTTPS.
+# A container yard forwards the owner loopback port with an Incus proxy device. A VM yard
+# cannot proxy to its loopback, so an owner socket unit runs `ssh -W` per connection through
+# the yard's SSH alias as the setup account; no network policy or kernel setting changes.
 # The route serves only while an agent shares a lease with `android-broker share`;
 # the yard learns its URL, or why it is unavailable, from /etc/subyard/emu-web.json.
-# Reads never need elevated rights; only `tailscale serve` changes run through host_sudo.
+# Reads never need elevated rights; `tailscale serve` and unit changes run through host_sudo.
 set -euo pipefail
 profile="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$profile/../../.." && pwd)"
@@ -14,6 +17,8 @@ root="$(cd "$profile/../../.." && pwd)"
 . "$root/scripts/lib/ui.sh"
 # shellcheck source=scripts/lib/host.sh
 . "$root/scripts/lib/host.sh"
+# shellcheck source=scripts/lib/ssh-config.sh
+. "$root/scripts/lib/ssh-config.sh"
 subyard_require_engine_context || exit 2
 [ "$#" = 1 ] || exit 2
 case "$1" in
@@ -27,10 +32,11 @@ device=subyard-emu-web
 marker_key=user.subyard.emu_web
 guest_port=8766
 route_file=/etc/subyard/emu-web.json
+unit_dir="${SUBYARD_ANDROID_SYSTEMD_DIR:-/etc/systemd/system}"
 PROJ=(--project "$INCUS_PROJECT")
-# Browser viewing is for container yards that select the profile.
+# Browser viewing is for yards that select the profile.
 wanted=0
-[ "${SUBYARD_PROFILE_SELECTED:-0}" = 1 ] && [ "$YARD_KIND" = container ] && wanted=1
+[ "${SUBYARD_PROFILE_SELECTED:-0}" = 1 ] && wanted=1
 
 die() { printf 'android: %s\n' "$*" >&2; exit 2; }
 # The command to repeat after a failure; teardown and reset run --remove.
@@ -84,9 +90,99 @@ withdraw_serve() { # <port> [best-effort]
   [ "$(handler "$1")" != "http://127.0.0.1:$1" ] || die "owner Tailscale HTTPS port $1 still serves this yard"
 }
 
+# --- VM yards: owner socket units named after the viewer port, marked with this yard.
+identity="# subyard-emu-web v1 $INCUS_PROJECT/$YARD_INSTANCE_NAME"
+socket_unit() { printf 'subyard-emu-web-%s.socket\n' "$1"; }
+service_unit() { printf 'subyard-emu-web-%s@.service\n' "$1"; }
+
+# This yard's units on PORT: "absent", "ours" or "foreign".
+units_owner() { # <port>
+  local first path
+  for path in "$unit_dir/$(socket_unit "$1")" "$unit_dir/$(service_unit "$1")"; do
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    [ -f "$path" ] && [ ! -L "$path" ] || { echo foreign; return; }
+    IFS= read -r first < "$path" || first=''
+    [ "$first" = "$identity" ] || { echo foreign; return; }
+    printf 'ours\n'
+    return
+  done
+  echo absent
+}
+
+# The unit files for PORT, or why the yard's SSH alias cannot form them.
+unit_reasons=()
+expected_socket='' expected_service=''
+render_units() { # <port>
+  local operator home snippet ssh_bin
+  operator="$(id -un)" home="$HOME"
+  if [ "$(id -u)" = 0 ]; then
+    operator="${SUBYARD_USER:-}"
+    home="$(getent passwd "$operator" 2>/dev/null | cut -d: -f6)"
+  fi
+  snippet="$home/.ssh/$(ssh_yard_snippet_name "${YARD_NAME:-}")"
+  ssh_bin="$(command -v ssh || :)"
+  [[ "$ssh_bin" =~ ^/[A-Za-z0-9._/+-]+$ ]] || unit_reasons+=('the owner has no ssh client')
+  [[ "$operator" =~ ^[a-z_][a-z0-9_.-]*$ ]] || unit_reasons+=('the owner setup account is unknown')
+  [[ "$snippet" =~ ^/[A-Za-z0-9._/@+-]+$ ]] || unit_reasons+=("the yard SSH alias path $snippet cannot form a unit")
+  [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || unit_reasons+=('the yard has no usable SSH alias')
+  [ "${#unit_reasons[@]}" = 0 ] || return 0
+  expected_socket="$identity
+[Unit]
+Description=Subyard Android browser viewer of yard $YARD_INSTANCE_NAME
+
+[Socket]
+ListenStream=127.0.0.1:$1
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target"
+  expected_service="$identity
+[Unit]
+Description=Subyard Android browser viewer connection to yard $YARD_INSTANCE_NAME
+
+[Service]
+User=$operator
+ExecStart=$ssh_bin -F $snippet -o BatchMode=yes -o ControlPath=none -W 127.0.0.1:$guest_port $SSH_HOST
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal"
+}
+
+# Whether the units on PORT are the rendered ones, enabled and listening.
+units_current() { # <port>
+  local socket="$unit_dir/$(socket_unit "$1")" service="$unit_dir/$(service_unit "$1")"
+  [ -n "$expected_socket" ] && [ -f "$socket" ] && [ -f "$service" ] &&
+    [ "$(cat "$socket")" = "$expected_socket" ] && [ "$(cat "$service")" = "$expected_service" ] &&
+    systemctl is-enabled --quiet "$(socket_unit "$1")" 2>/dev/null &&
+    systemctl is-active --quiet "$(socket_unit "$1")" 2>/dev/null
+}
+
+install_units() { # <port>
+  local staged
+  staged="$(mktemp -d)"
+  printf '%s\n' "$expected_socket" > "$staged/socket"
+  printf '%s\n' "$expected_service" > "$staged/service"
+  host_sudo install -m 0644 "$staged/socket" "$unit_dir/$(socket_unit "$1")" &&
+    host_sudo install -m 0644 "$staged/service" "$unit_dir/$(service_unit "$1")" &&
+    host_sudo systemctl daemon-reload &&
+    host_sudo systemctl enable "$(socket_unit "$1")" >/dev/null 2>&1 &&
+    host_sudo systemctl restart "$(socket_unit "$1")" || { rm -r "$staged"; die "could not install the owner viewer units on port $1"; }
+  rm -r "$staged"
+}
+
+# Stop and remove this yard's units on PORT; foreign units stay.
+remove_units() { # <port>
+  [ "$(units_owner "$1")" = ours ] || return 0
+  host_sudo systemctl disable --now "$(socket_unit "$1")" >/dev/null 2>&1 || :
+  host_sudo rm -f "$unit_dir/$(socket_unit "$1")" "$unit_dir/$(service_unit "$1")" &&
+    host_sudo systemctl daemon-reload || die "could not remove the owner viewer units on port $1"
+}
+
 # Withdraw an earlier route: the serve entry first, so the marker stays until it is gone.
 withdraw_route() {
   withdraw_serve "$owned_port"
+  remove_units "$owned_port"
   if [ "$current_device" != null ]; then
     incus config device remove "$YARD_INSTANCE_NAME" "$device" "${PROJ[@]}" >/dev/null || exit 2
     current_device=null
@@ -113,9 +209,12 @@ write_route_file() { # <content, empty to remove>
 
 state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" || exit 2
 if [ -z "$state" ]; then
-  # Without the instance only the owner serve entry can remain.
+  # Without the instance only the owner serve entry and VM units can remain.
   # Only a yard that selects the route may claim an unrecorded entry on its derived port.
-  if [ "$mode" = remove ] && [ "$wanted" = 1 ] && port="$(viewer_port)"; then withdraw_serve "$port" 1; fi
+  if [ "$mode" = remove ] && [ "$wanted" = 1 ] && port="$(viewer_port)"; then
+    withdraw_serve "$port" 1
+    remove_units "$port"
+  fi
   exit 0
 fi
 marker="$(incus config get "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" 2>/dev/null)" || exit 2
@@ -126,18 +225,20 @@ current_device="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS
 [ "$current_device" = null ] || [ -n "$marker" ] || die "refusing to replace a foreign $device device"
 
 if [ "$mode" = remove ]; then
-  # Teardown and reset run --remove after confirming the instance they delete: only the
-  # owner's serve entry is withdrawn here; the device, marker and route file go with it.
+  # Teardown and reset run --remove after confirming the instance they delete: the owner's
+  # serve entry and VM units are withdrawn here; the device, marker and route file go with it.
   if [ -n "$owned_port" ]; then
     withdraw_serve "$owned_port"
+    remove_units "$owned_port"
   elif [ "$wanted" = 1 ] && port="$(viewer_port)"; then
     withdraw_serve "$port" 1
+    remove_units "$port"
   fi
   exit 0
 fi
 
 if [ "$wanted" != 1 ]; then
-  # A deselected profile or a VM yard keeps nothing of this route, even while stopped.
+  # A deselected profile keeps nothing of this route, even while stopped.
   current_file=''
   [ "$state" != RUNNING ] || read_route_file
   if [ "$mode" = check ]; then
@@ -152,11 +253,19 @@ case "$state" in RUNNING) ;; STOPPED) exit 0 ;; *) exit 2 ;; esac
 
 port="$(viewer_port)" || die 'the yard has no viewer port (ANDROID_WEB_HOST_PORT or an SSH endpoint)'
 target="http://127.0.0.1:$port"
-expected_device="$(jq -cnS --arg port "$port" --arg guest "$guest_port" \
-  '{type:"proxy",bind:"host",listen:("tcp:127.0.0.1:"+$port),connect:("tcp:127.0.0.1:"+$guest)}')"
+expected_device=null
+units_ready=1
+if [ "$YARD_KIND" = vm ]; then
+  render_units "$port"
+  units_ready=0
+  ! units_current "$port" || units_ready=1
+else
+  expected_device="$(jq -cnS --arg port "$port" --arg guest "$guest_port" \
+    '{type:"proxy",bind:"host",listen:("tcp:127.0.0.1:"+$port),connect:("tcp:127.0.0.1:"+$guest)}')"
+fi
 
 # The route this yard should publish, or every independent reason it is unavailable.
-reasons=() url='' domain='' current_handler=''
+reasons=("${unit_reasons[@]}") url='' domain='' current_handler=''
 if ! command -v tailscale >/dev/null 2>&1; then
   reasons+=('the owner has no Tailscale')
 else
@@ -179,9 +288,13 @@ else
     fi
   fi
 fi
-if [ "$current_device" != "$expected_device" ]; then
+if [ "$YARD_KIND" = vm ] && [ "$(units_owner "$port")" = foreign ]; then
+  reasons+=("owner viewer units for port $port belong to something else")
+fi
+if [ "$current_device" != "$expected_device" ] || [ "$units_ready" != 1 ]; then
   listeners="$(ss -H -ltn "sport = :$port" 2>/dev/null | awk '{print $4}')"
-  if grep -Eq "^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]):$port\$" <<<"$listeners"; then
+  # This yard's own socket unit may already listen while its files change.
+  if [ "$(units_owner "$port")" != ours ] && grep -Eq "^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]):$port\$" <<<"$listeners"; then
     reasons+=("owner port $port is in use")
   fi
 fi
@@ -196,7 +309,8 @@ read_route_file
 if [ "$mode" = check ]; then
   [ "$current_file" = "$desired_file" ] || exit 1
   if [ -n "$url" ]; then
-    [ "$current_device" = "$expected_device" ] && [ "$marker" = "v1:$port" ] && [ "$current_handler" = "$target" ] || exit 1
+    [ "$current_device" = "$expected_device" ] && [ "$units_ready" = 1 ] && [ "$marker" = "v1:$port" ] &&
+      [ "$current_handler" = "$target" ] || exit 1
   else
     [ "$current_device" = null ] && [ -z "$marker" ] || exit 1
   fi
@@ -212,7 +326,9 @@ if [ -n "$url" ]; then
     current_device=null
   fi
   [ "$marker" = "v1:$port" ] || incus config set "$YARD_INSTANCE_NAME" "$marker_key" "v1:$port" "${PROJ[@]}" >/dev/null || exit 2
-  if [ "$current_device" = null ]; then
+  if [ "$YARD_KIND" = vm ]; then
+    [ "$units_ready" = 1 ] || install_units "$port"
+  elif [ "$current_device" = null ]; then
     incus config device add "$YARD_INSTANCE_NAME" "$device" proxy "${PROJ[@]}" bind=host \
       "listen=tcp:127.0.0.1:$port" "connect=tcp:127.0.0.1:$guest_port" >/dev/null || exit 2
   fi
