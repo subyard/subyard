@@ -924,7 +924,9 @@ Hyper-V VMs on Intel or AMD CPUs, and the runner label cannot choose one. On AMD
 nested this deep is so slow that these checks cannot finish. The Intel Xeon Platinum 8573C is
 treated like AMD: with the edk2-stable202611 OVMF of the Zabbly Incus 6.0.7 builds, VMs nested
 there intermittently ran with corrupted memory (a firmware invalid opcode, once a guest kernel
-fault). On an AMD or 8573C runner the job explains the
+fault). The Intel Xeon 6973P-C is treated the same way: VMs nested there ran with corrupted
+memory (a guest kernel page fault, once a guest heap corruption while a shell in the leased VM
+crashed). On an AMD, 8573C or 6973P-C runner the job explains the
 skip, and a `reschedule` job dispatches runs at the branch's latest commit with titles starting
 with `Nested VM checks on Intel, attempt N, for run X`. A retry runs each check on three runners
 at once and is repeated up to 30 times; checks that never reached Intel fail that last run as not run.

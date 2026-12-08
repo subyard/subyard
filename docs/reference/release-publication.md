@@ -83,7 +83,7 @@ the hosted Periodic E2E `NESTED` and `SPLIT` checks, `vm:p0-full` included. They
 input, which `prepare` sends only when the candidate's `release-vm.yml` blob is in
 `CI_HOSTED_NESTED_POLICIES`; with an older blob they stay local. Like the
 [Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each runs as job `CHECK #1` in
-the first run and as `CHECK #1` to `CHECK #3` in each retry; a copy on AMD or on the Xeon Platinum 8573C skips the check and leaves no
+the first run and as `CHECK #1` to `CHECK #3` in each retry; a copy on AMD, on the Xeon Platinum 8573C or on the Xeon 6973P-C skips the check and leaves no
 evidence. The `reschedule` job of a run's first attempt dispatches the checks whose copies all
 skipped as `Subyard REQUEST nested attempt N` on the same ref, up to 45 runs, after it verified that
 the ref's head is still the candidate commit. A rerun attempt (`retry-hosted` or Re-run) never

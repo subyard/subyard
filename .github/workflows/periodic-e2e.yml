@@ -388,6 +388,11 @@ jobs:
   # a corrupted slab list. That was 2 of 19 such jobs, none of 71 with the previous OVMF and none
   # of 1129 on the Xeon 6975P-C. Drop the condition once the CPU facts in the diagnostics show a
   # fixed upstream build.
+  # The Intel Xeon 6973P-C is treated like AMD too. A VM inside the leased VM ran with corrupted
+  # memory on it: a guest kernel page fault on a kernel address, and once a heap corruption in the
+  # guest while the shell that held the lease in the leased VM died of a segmentation fault. That
+  # was 2 of 11 such jobs, against none of 515 on the Xeon 6975P-C. Its runners hide their
+  # microcode version (0xffffffff). Drop the condition once the CPU facts show a fixed host.
   nested:
     name: "${{ matrix.copy && format('{0} #{1}', matrix.id, matrix.copy) || matrix.id }}"
     needs: [candidate, pool]
@@ -414,13 +419,17 @@ jobs:
           printf 'cpu: %s (%s)\n' "$model" "$vendor"
           printf 'This check boots a VM inside the leased VM, inside this Hyper-V runner VM. On AMD that\n'
           printf 'nested virtualization is too slow for the check to finish, and on the Xeon Platinum 8573C\n'
-          printf 'nested VMs corrupt memory, so it runs only on other Intel CPUs.\n'
+          printf 'and the Xeon 6973P-C nested VMs corrupt memory, so it runs only on other Intel CPUs.\n'
           case "$vendor:$model" in
             # See the job comment: nested VMs intermittently corrupt memory on this model.
             GenuineIntel:*8573[Cc]*)
               # Workflow command properties split on commas, so the title escapes them.
               title='Rescheduled%2C nested VMs corrupt memory on the Xeon Platinum 8573C'
               reason="Not run on this $model runner. On this CPU model a VM inside the leased VM intermittently ran with corrupted memory with the current Incus OVMF firmware: an invalid opcode in the firmware, once a guest kernel fault. The check is rescheduled on another runner." ;;
+            # See the job comment: nested VMs intermittently corrupt memory on this model.
+            GenuineIntel:*6973[Pp]-[Cc]*)
+              title='Rescheduled%2C nested VMs corrupt memory on the Xeon 6973P-C'
+              reason="Not run on this $model runner. On this CPU model a VM inside the leased VM intermittently ran with corrupted memory: a guest kernel page fault, once a guest heap corruption while a shell in the leased VM crashed. The check is rescheduled on another runner." ;;
             GenuineIntel:*)
               printf 'run=true\n' >> "$GITHUB_OUTPUT"
               exit 0 ;;

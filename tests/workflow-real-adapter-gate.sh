@@ -418,8 +418,9 @@ assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
                                 "bf7eea8d8a2ddc4073a7fe7d4be8a6ce6475a13e",
                                 "dcccabd1926c795ef9749c89e770a89875eeaf50",
                                 "db009feebe6cca65e065ad05f8c1f7a7deeeca56",
+                                "f7f01b7da3478cabd211ea7459ae206d609267b2",
                                 hosted_blob}
-assert a.CI_HOSTED_NESTED_POLICIES == {hosted_blob}
+assert a.CI_HOSTED_NESTED_POLICIES == {"f7f01b7da3478cabd211ea7459ae206d609267b2", hosted_blob}
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
 # Hosted release work that needs nested VMs uses the Intel-gated job, including the split-covered run.
 release_declarations = a.check_declarations(root, a.profile_inventory(root))
@@ -636,7 +637,7 @@ assert exercise_step("supersede", debian, legacy_runs, {}, run_id=20) == (0, "",
 assert exercise_step("supersede", ubuntu, legacy_runs, {}, run_id=20) == (0, "", [])
 print("ok: periodic schedule tracks commit coverage and supersedes full-run retries per lease image")
 
-# A nested check runs only on Intel models other than the Xeon Platinum 8573C. Reschedule retries
+# A nested check runs only on Intel models other than the Xeon Platinum 8573C and Xeon 6973P-C. Reschedule retries
 # each check whose copies all skipped it, found by the CPU step's exact name.
 nested_steps = re.split(r"(?m)^      - ", periodic_jobs["nested"])
 cpu_step = next(step for step in nested_steps if step.startswith("name: Require a runner CPU"))
@@ -661,13 +662,19 @@ def exercise_cpu(vendor, model):
         warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
         return output.read_text(), warnings, summary.read_text()
 
-for model in ("INTEL(R) XEON(R) PLATINUM 6975P-C", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"):
+for model in ("INTEL(R) XEON(R) PLATINUM 6975P-C", "Intel(R) Xeon(R) 6975P-C", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"):
     assert exercise_cpu("GenuineIntel", model) == ("run=true\n", [], ""), model
 assert exercise_cpu("GenuineIntel", "Intel(R) Xeon(R) Platinum 8573c")[0] == "run=false\n"
 ran, warnings, summary = exercise_cpu("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C")
 assert ran == "run=false\n" and len(warnings) == 1, warnings
 assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs corrupt memory on the Xeon Platinum 8573C::")
 assert summary.startswith("### p0-release-smoke\nNot run on this INTEL(R) XEON(R) PLATINUM 8573C runner.")
+assert "corrupted memory" in summary and "rescheduled on another runner" in summary
+assert exercise_cpu("GenuineIntel", "Intel(R) Xeon(R) 6973p-c")[0] == "run=false\n"
+ran, warnings, summary = exercise_cpu("GenuineIntel", "Intel(R) Xeon(R) 6973P-C")
+assert ran == "run=false\n" and len(warnings) == 1, warnings
+assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs corrupt memory on the Xeon 6973P-C::")
+assert summary.startswith("### p0-release-smoke\nNot run on this Intel(R) Xeon(R) 6973P-C runner.")
 assert "corrupted memory" in summary and "rescheduled on another runner" in summary
 ran, warnings, summary = exercise_cpu("AuthenticAMD", "AMD EPYC 7763 64-Core Processor")
 assert ran == "run=false\n" and len(warnings) == 1, warnings
@@ -770,7 +777,7 @@ for shell in (("bash", "-e", "-c"), ("bash", "--noprofile", "--norc", "-eo", "pi
     assert code != 0 and dispatched == [] and summary == "", (shell, code, dispatched, summary)
 code, dispatched, _ = exercise_reschedule([nested_job("p0:release #1", False)], shell=("bash", "-e", "-c"))
 assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0:release -f origin=10 -f attempt=1 -f image={debian}"])
-print("ok: nested VM checks skip AMD and the Xeon Platinum 8573C and reschedule on other runners")
+print("ok: nested VM checks skip AMD, the Xeon Platinum 8573C and the Xeon 6973P-C and reschedule on other runners")
 
 # Release VM: the same CPU gate, and a reschedule that keeps the request, commit and candidate inputs,
 # refuses a moved branch and stops after NESTED_ATTEMPTS.
