@@ -1703,19 +1703,15 @@ verify_client_broker_pair() {
     timeout --signal=TERM --kill-after=10 30 incus exec "yard-$1" --project "subyard-$1" -- \
       timeout 5 bash -c "exec 3<>/dev/tcp/$broker_ip/22" >/dev/null 2>&1
   }
-  # The broker's own start isolates it; the pending client stays as it is.
-  runtime_yard -Y test-yard stop --yes || die 'stop of the broker yard failed'
-  runtime_yard -Y test-yard start --yes || die 'start of the broker yard failed'
-  wait_state available 300 >/dev/null
-  broker_ip="$(runtime_yard network status --json | jq -er '.bindings[] | select(.yard.name == "test-yard") | .ipv4')" \
-    || die 'the broker start did not isolate it'
-  broker_ssh "$client" || die 'the isolated client could not reach the isolated broker SSH'
-  # A start beside the running isolated broker leaves the client not
-  # isolated and says which reconcile restarts the broker.
+  # The fixture broker never ran yard init, so yard start refuses it and only
+  # reconcile isolates it. The running isolated peer of the pending client is
+  # the plain yard, linked to it: a start beside it leaves the client not
+  # isolated and says which reconcile restarts the peer.
+  runtime_yard network link "$late" "$plain" --yes || die "link of $late and $plain failed"
   runtime_yard -Y "$late" stop --yes || die "stop of $late failed"
   notice="$(runtime_yard -Y "$late" start --yes 2>&1)" || die "start of pending client $late failed: $notice"
-  grep -Fq "yard $late starts not isolated yet: isolating it restarts running yards test-yard" <<<"$notice" \
-    || die "start of $late did not name the running broker: $notice"
+  grep -Fq "yard $late starts not isolated yet: isolating it restarts running yards $plain" <<<"$notice" \
+    || die "start of $late did not name the running isolated peer: $notice"
   runtime_yard network status --json | jq -e --arg late "$late" '.pending | index($late)' >/dev/null \
     || die "yard $late is not reported pending"
   runtime_yard network reconcile --yes || die 'reconcile did not isolate the pending yards'
