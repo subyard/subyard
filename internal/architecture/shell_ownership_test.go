@@ -447,10 +447,16 @@ func productionShellContracts(t *testing.T) map[string]shellContract {
 		directory := filepath.ToSlash(filepath.Join("config", "profiles", definition.Name))
 		owner := directory + "/" + definition.OwnerService
 		contracts[owner] = shellContract{"profile", directory + "/profile.json", definition.OwnerService}
+		// An owner service that ships provision.sh to the yard owns it; otherwise the
+		// profile's own manifest names the owner.
 		provision := directory + "/provision.sh"
-		if _, err := os.Stat(filepath.Join(root, provision)); err == nil {
+		hook, err := os.ReadFile(filepath.Join(root, owner))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(root, provision)); err == nil && strings.Contains(string(hook), "provision.sh") {
 			contracts[provision] = shellContract{"profile", owner, "provision.sh"}
-		} else if !os.IsNotExist(err) {
+		} else if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
 	}

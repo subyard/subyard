@@ -28,8 +28,9 @@ Keep `ANDROID_SERIAL`, `ADB_SERVER_SOCKET` (adb CLI) and `ANDROID_ADB_SERVER_POR
 `adb forward`/`adb reverse` ports stay inside the emulator's private network.
 
 To show the operator your screen, `acquire --lease-file ABSOLUTE_PATH`, keep renewing it and run
-`android-broker share --lease-file ABSOLUTE_PATH`; pass on both printed commands verbatim and
-`unshare` when done. If share refuses, give the operator the yard and lease path for
+`android-broker share --web --control --lease-file ABSOLUTE_PATH`; pass on the printed link verbatim
+(drop `--control` for view only) and `unshare` when done. If `--web` refuses, run `share` without it
+and pass on both printed commands; if that refuses too, give the operator the yard and lease path for
 `yard -Y OWNER/YARD emu view --lease-file ABSOLUTE_PATH`.
 Use the broker for SDK additions and emulator lifecycle; owner yard lifecycle,
 credentials and host permissions belong to the operator.

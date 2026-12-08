@@ -102,9 +102,20 @@ MemoryMax=2G
 MemorySwapMax=2G
 Slice=system.slice
 UNIT
-for source in pool.py client.py runtime.sh toolchain.json toolchain-metadata.xml; do
+for source in pool.py client.py web.py viewer.html runtime.sh toolchain.json toolchain-metadata.xml; do
   cp "$ROOT/config/profiles/android/$source" "$test_root/usr/local/lib/subyard-android/$source"
 done
+# The pinned viewer server is a download; this stand-in reports the pinned digest.
+printf 'fixture scrcpy-server\n' > "$test_root/usr/local/lib/subyard-android/scrcpy-server"
+viewer_digest="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["viewer_server"]["digest"])' \
+  "$ROOT/config/profiles/android/toolchain.json")"
+cat > "$fake_bin/sha256sum" <<SHA
+#!/usr/bin/env bash
+[ "\$#" = 0 ] || exec /usr/bin/sha256sum "\$@"
+input="\$(cat)"
+if [ "\$input" = 'fixture scrcpy-server' ]; then printf '%s  -\n' '$viewer_digest'; else printf '%s\n' "\$input" | /usr/bin/sha256sum; fi
+SHA
+chmod +x "$fake_bin/sha256sum"
 printf '#!/usr/bin/env bash\nexit 0\n' > "$test_root/srv/cache/android-sdk/.subyard/bin/android-broker"
 chmod +x "$test_root/srv/cache/android-sdk/.subyard/bin/android-broker"
 env "${common_env[@]}" /usr/bin/python3 -c 'import socket, sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' \

@@ -6,10 +6,10 @@ lane=full
 if [ "$#" -eq 2 ] && [ "$1" = --lane ]; then
   lane="$2"
 elif [ "$#" -ne 0 ]; then
-  printf 'usage: android-pool-runtime.sh [--lane full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share]\n' >&2
+  printf 'usage: android-pool-runtime.sh [--lane full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share|share-web]\n' >&2
   exit 2
 fi
-case "$lane" in full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share) ;; *) printf 'invalid Android test lane\n' >&2; exit 2 ;; esac
+case "$lane" in full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share|share-web) ;; *) printf 'invalid Android test lane\n' >&2; exit 2 ;; esac
 
 [ "${SUBYARD_E2E_VM:-}" = 1 ] || { printf 'android-pool-runtime: requires VM1\n' >&2; exit 1; }
 [ -r /run/subyard-e2e-lease.json ] || { printf 'android-pool-runtime: missing E2E lease guard\n' >&2; exit 1; }
@@ -233,6 +233,17 @@ if any(item["name"] == pool for item in json.load(sys.stdin)):
           cleanup_status=3
           [ "$status" -ne 0 ] || status=3
         fi
+      fi
+    fi
+    # The web share lanes leave a published route for teardown, which withdraws its serve entry.
+    if { [ "$lane" = share ] || [ "$lane" = share-web ]; } && [ -f /var/lib/subyard-lane-tailscale.json ]; then
+      if python3 -c 'import json, sys; sys.exit(1 if json.load(open(sys.argv[1])).get("Web") else 0)' \
+        /var/lib/subyard-lane-tailscale.json; then
+        printf 'android teardown: owner serve entry withdrawn=PASS\n'
+      else
+        printf 'android teardown kept the owner serve entry\n' >&2
+        cleanup_status=3
+        [ "$status" -ne 0 ] || status=3
       fi
     fi
     [ "$cleanup_status" -ne 0 ] || printf 'android cleanup=passed\n'
@@ -642,14 +653,21 @@ if [ "$catalog_failed" -ne 0 ]; then
   exit 1
 fi
 android_phase_end 0
-if [ "$lane" = share ]; then
+# share runs the SSH and the browser share; share-web only the browser share.
+if [ "$lane" = share ] || [ "$lane" = share-web ]; then
   android_phase_begin images
   sdk_api=36
   yard emu cache prepare --api 36
   android_phase_end 0
-  android_phase_begin share
-  timeout --foreground --kill-after=60 3600 bash "$root/config/profiles/android/tests/e2e/android-share.sh" \
-    "$root" "$state" "$project" "$instance"
+  if [ "$lane" = share ]; then
+    android_phase_begin share
+    timeout --foreground --kill-after=60 3600 bash "$root/config/profiles/android/tests/e2e/android-share.sh" \
+      "$root" "$state" "$project" "$instance"
+    android_phase_end 0
+  fi
+  android_phase_begin share-web
+  YARD_BIN="$YARD_BIN" YARD_NAME="$YARD_NAME" timeout --foreground --kill-after=60 3600 \
+    bash "$root/config/profiles/android/tests/e2e/android-share-web.sh" "$root" "$state" "$project" "$instance"
   android_phase_end 0
   exit 0
 fi

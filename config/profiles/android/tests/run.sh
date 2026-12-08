@@ -6,6 +6,7 @@ export TMPDIR="${SUBYARD_RUN_TEMP:-/tmp}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 python3 -B "$ROOT/config/profiles/android/tests/skills-test.py"
 python3 -B "$ROOT/config/profiles/android/tests/toolchain-test.py"
+python3 -B "$ROOT/config/profiles/android/tests/owner-test.py"
 bash "$ROOT/tests/helpers/profile-go.sh" android
 bash "$ROOT/config/profiles/android/tests/android-provision-check.sh"
 polluted_tmp="$(mktemp -d "${TMPDIR:-/tmp}/subyard-android-ambient.XXXXXX")"

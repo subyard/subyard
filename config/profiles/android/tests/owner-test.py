@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Host-free contract of the Android owner hook that publishes the browser viewer route."""
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[4]
+HOOK = ROOT / 'config/profiles/android/owner.sh'
+DOMAIN = 'owner.example-tailnet.ts.net'
+# SSH port 2222 gives the viewer port 2222 + 31000.
+PORT = 33222
+TARGET = f'http://127.0.0.1:{PORT}'
+
+FAKE_INCUS = r'''#!/usr/bin/env python3
+import json, os, sys
+path = os.environ['FAKE_STATE']
+state = json.load(open(path))
+args = [a for a in sys.argv[1:]]
+if '--project' in args:
+    index = args.index('--project'); del args[index:index + 2]
+def save():
+    json.dump(state, open(path, 'w'))
+if args[:1] == ['list']:
+    print(f"{args[1]},{state['power']}")
+elif args[:4] == ['config', 'device', 'get', args[3] if len(args) > 3 else '']:
+    name, key = args[4], args[5]
+    if name == 'ssh':
+        print('tcp:127.0.0.1:2222')
+    elif name in state['devices']:
+        print(state['devices'][name].get(key, ''))
+    else:
+        sys.exit(1)
+elif args[:2] == ['config', 'get']:
+    print(state['config'].get(args[3], ''))
+elif args[:2] == ['config', 'set']:
+    state['config'][args[3]] = args[4]; save()
+elif args[:2] == ['config', 'unset']:
+    state['config'].pop(args[3], None); save()
+elif args[:1] == ['query']:
+    print(json.dumps(dict(devices=state['devices'])))
+elif args[:3] == ['config', 'device', 'add']:
+    state['devices'][args[4]] = dict([item.split('=', 1) for item in args[6:]], type=args[5]); save()
+    state['log'].append('device-add'); save()
+elif args[:3] == ['config', 'device', 'remove']:
+    del state['devices'][args[4]]; state['log'].append('device-remove'); save()
+elif args[:1] == ['exec']:
+    command = args[args.index('--') + 1:]
+    if command[:2] == ['rm', '-f']:
+        state.pop('file', None); save()
+    elif 'cat >' in command[-1]:
+        state['file'] = sys.stdin.read().rstrip('\n'); save()
+    elif 'file' in state:
+        print(state['file'])
+else:
+    sys.exit('unexpected incus call: ' + ' '.join(sys.argv[1:]))
+'''
+
+FAKE_TAILSCALE = r'''#!/usr/bin/env python3
+import json, os, sys
+path = os.environ['FAKE_STATE']
+state = json.load(open(path))
+args = sys.argv[1:]
+tailnet = state['tailscale']
+if args == ['status', '--json']:
+    print(json.dumps(tailnet['status']))
+elif args == ['serve', 'status', '--json']:
+    if os.environ.get('FAKE_ROOT') != '1':
+        sys.exit('serve config needs root')
+    print(json.dumps(tailnet['serve']))
+elif args[:1] == ['serve'] and os.environ.get('FAKE_ROOT') == '1':
+    port = next(a.split('=', 1)[1] for a in args if a.startswith('--https='))
+    key = tailnet['status']['Self']['DNSName'].rstrip('.') + ':' + port
+    web = tailnet['serve'].setdefault('Web', {})
+    if args[-1] == 'off':
+        web.pop(key, None)
+    else:
+        web[key] = dict(Handlers={'/': dict(Proxy=args[-1])})
+    state['log'].append(' '.join(args))
+    json.dump(state, open(path, 'w'))
+else:
+    sys.exit('unexpected tailscale call: ' + ' '.join(args))
+'''
+
+
+class OwnerHook(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='android-owner-')
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        self.state = self.root / 'state.json'
+        self.write_state(power='RUNNING', devices={}, config={}, log=[], tailscale=dict(
+            status=dict(BackendState='Running', Self=dict(DNSName=DOMAIN + '.'), CertDomains=[DOMAIN]), serve={}))
+        for name, body in (('incus', FAKE_INCUS), ('tailscale', FAKE_TAILSCALE),
+                           ('sudo', '#!/bin/sh\n[ "$1" = -- ] && shift\nFAKE_ROOT=1 exec "$@"\n'),
+                           ('ss', '#!/bin/sh\nfor l in ${FAKE_LISTENERS:-}; do echo "LISTEN 0 4096 $l 0.0.0.0:*"; done\n')):
+            (self.bin / name).write_text(body)
+            (self.bin / name).chmod(0o755)
+
+    def write_state(self, **values):
+        self.state.write_text(json.dumps(values))
+
+    def read_state(self):
+        return json.loads(self.state.read_text())
+
+    def update(self, change):
+        state = self.read_state()
+        change(state)
+        self.state.write_text(json.dumps(state))
+
+    def hook(self, mode, kind='container', selected='1', listeners='', tailscale=True):
+        path = [str(self.bin), '/usr/bin', '/bin']
+        if not tailscale:
+            (self.bin / 'tailscale').unlink(missing_ok=True)
+        environment = dict(
+            PATH=':'.join(path), HOME=str(self.root), FAKE_STATE=str(self.state), FAKE_LISTENERS=listeners,
+            SUBYARD_ENGINE_CONTEXT='1', SUBYARD_ENGINE_CONTEXT_SCHEMA='1', SUBYARD_PROFILE_SELECTED=selected,
+            YARD_KIND=kind, YARD_INSTANCE_NAME='yard-demo', INCUS_PROJECT='subyard', DEV_USER='dev', DEV_UID='1000',
+            DEV_SUDO='no', **{name: '' for name in (
+                'SUBYARD_OPERATOR_HOME', 'SUBYARD_CONFIG_DIR', 'SUBYARD_CONFIG_HOME', 'SUBYARD_HOME', 'STORAGE_PATH',
+                'HOST_BASE', 'RESTRICTED_DISK_PATHS', 'ACCESS_KIND', 'INCUS_BRIDGE', 'SSH_HOST', 'FORWARD_SSH_AGENT',
+                'NESTED_E2E_VMS', 'SUBYARD_PROFILE_GUEST_ENVIRONMENT_HOOKS')})
+        return subprocess.run(['bash', str(HOOK), mode], env=environment, capture_output=True, text=True, timeout=60)
+
+    def route(self):
+        state = self.read_state()
+        return json.loads(state['file']) if 'file' in state else None
+
+    def published(self):
+        state = self.read_state()
+        return (state['devices'].get('subyard-emu-web'), state['config'].get('user.subyard.emu_web'),
+                state['tailscale']['serve'].get('Web', {}).get(f'{DOMAIN}:{PORT}'))
+
+    def test_publishes_https_route_once_and_check_converges(self):
+        self.assertEqual(self.hook('--check').returncode, 1)
+        result = self.hook('--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.route(), dict(version=1, url=f'https://{DOMAIN}:{PORT}/'))
+        device, marker, handler = self.published()
+        self.assertEqual(device, dict(type='proxy', bind='host', listen=f'tcp:127.0.0.1:{PORT}',
+                                      connect='tcp:127.0.0.1:8766'))
+        self.assertEqual(marker, f'v1:{PORT}')
+        self.assertEqual(handler, {'Handlers': {'/': {'Proxy': TARGET}}})
+        self.assertEqual(self.hook('--check').returncode, 0)
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        self.assertEqual(self.read_state()['log'], ['device-add', f'serve --bg --https={PORT} {TARGET}'])
+
+    def test_unavailable_reasons_are_recorded_and_withdraw_an_earlier_route(self):
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        cases = (
+            (lambda s: s['tailscale']['status'].update(CertDomains=[]), 'HTTPS certificates are not enabled'),
+            (lambda s: s['tailscale']['status'].update(BackendState='NeedsLogin'), 'not running or not logged in'),
+        )
+        for change, reason in cases:
+            with self.subTest(reason=reason):
+                self.update(change)
+                result = self.hook('--yes')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(reason, self.route()['unavailable'])
+                self.assertEqual(self.hook('--check').returncode, 0)
+                device, marker, _handler = self.published()
+                self.assertIsNone(device)
+                self.assertIsNone(marker)
+        # HTTPS disabled: the serve entry was still readable and was withdrawn; logged out: nothing left.
+        self.assertIn(f'serve --https={PORT} off', self.read_state()['log'])
+        self.assertIsNone(self.published()[2])
+
+    def test_without_tailscale_the_route_is_unavailable(self):
+        result = self.hook('--yes', tailscale=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('no Tailscale', self.route()['unavailable'])
+        self.assertEqual(self.hook('--check', tailscale=False).returncode, 0)
+
+    def test_foreign_serve_handler_and_busy_port_are_left_alone(self):
+        self.update(lambda s: s['tailscale']['serve'].update(
+            Web={f'{DOMAIN}:{PORT}': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:3000'}}}}))
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        self.assertIn('already serves something else', self.route()['unavailable'])
+        self.assertEqual(self.published()[2], {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:3000'}}})
+        self.update(lambda s: s['tailscale'].update(serve={}))
+        self.assertEqual(self.hook('--yes', listeners=f'127.0.0.1:{PORT}').returncode, 0)
+        self.assertIn(f'owner port {PORT} is in use', self.route()['unavailable'])
+        self.assertEqual(self.read_state()['log'], [])
+
+    def test_foreign_device_is_refused(self):
+        self.update(lambda s: s['devices'].update({'subyard-emu-web': dict(type='proxy', listen='tcp:0.0.0.0:1')}))
+        result = self.hook('--yes')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('foreign subyard-emu-web device', result.stderr)
+
+    def test_vm_and_deselected_yards_withdraw_everything(self):
+        for kind, selected in (('vm', '1'), ('container', '0')):
+            with self.subTest(kind=kind, selected=selected):
+                self.assertEqual(self.hook('--yes').returncode, 0)
+                result = self.hook('--yes', kind=kind, selected=selected)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIsNone(self.route())
+                self.assertEqual(self.published(), (None, None, None))
+                self.assertEqual(self.hook('--check', kind=kind, selected=selected).returncode, 0)
+
+    def test_teardown_removal_withdraws_only_the_owner_serve_entry(self):
+        # The confirmed teardown plan binds the instance's config and devices; they go with it.
+        for power in ('RUNNING', 'STOPPED'):
+            with self.subTest(power=power):
+                self.update(lambda s: s.update(power='RUNNING'))
+                self.assertEqual(self.hook('--yes').returncode, 0)
+                self.update(lambda s, power=power: s.update(power=power, log=[]))
+                result = self.hook('--remove')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                device, marker, handler = self.published()
+                self.assertIsNotNone(device)
+                self.assertEqual(marker, f'v1:{PORT}')
+                self.assertIsNone(handler)
+                self.assertEqual(self.read_state()['log'], [f'serve --https={PORT} off'])
+                self.assertEqual(self.hook('--remove').returncode, 0)
+                self.assertEqual(self.read_state()['log'], [f'serve --https={PORT} off'])
+
+    def test_stopped_yard_is_left_for_the_next_init(self):
+        self.update(lambda s: s.update(power='STOPPED'))
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        self.assertEqual(self.hook('--check').returncode, 0)
+        self.assertEqual(self.read_state()['log'], [])
+
+
+if __name__ == '__main__':
+    unittest.main()

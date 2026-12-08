@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "owner_service": "owner.sh",
   "settings": [
     {
       "name": "ADB_CONSOLE_EMULATOR_PORT",
