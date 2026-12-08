@@ -41,23 +41,26 @@ func (cli *CLI) credentialRuntime(loaded config.Loaded) (*credentialruntime.Runt
 	)
 }
 
+func credentialKeysRoot(loaded config.Loaded) string {
+	if root := loaded.Environment["SUBYARD_KEYS_ROOT"]; root != "" {
+		return root
+	}
+	return filepath.Join(loaded.Context.Paths.ConfigHome, "keys")
+}
+
 func (cli *CLI) credentialRuntimeWithStreams(
 	loaded config.Loaded,
 	stdin io.Reader,
 	stdout io.Writer,
 	stderr io.Writer,
 ) (*credentialruntime.Runtime, error) {
-	root := loaded.Environment["SUBYARD_KEYS_ROOT"]
-	if root == "" {
-		root = filepath.Join(loaded.Context.Paths.ConfigHome, "keys")
-	}
 	consumerRoot := loaded.Environment["SUBYARD_KEYS_CONSUMER_ROOT"]
 	if consumerRoot == "" {
 		consumerRoot = filepath.Join(loaded.Context.Paths.ConfigHome, "generated")
 	}
 	return credentialruntime.New(credentialruntime.Config{
 		RepositoryRoot:    cli.options.RepositoryRoot,
-		Root:              root,
+		Root:              credentialKeysRoot(loaded),
 		ConsumerRoot:      consumerRoot,
 		ToolsDirectory:    loaded.Environment["SUBYARD_KEYS_TOOLS_DIR"],
 		HostBase:          loaded.Context.Paths.HostBase,
@@ -90,20 +93,22 @@ func (cli *CLI) credentialRuntimeWithStreams(
 }
 
 func (cli *CLI) printSummaryCredentialRotationHint(ctx context.Context, loaded config.Loaded) {
-	if loaded.Context.AccessKind == domain.AccessLocal {
-		cli.printCredentialRotationHint(ctx, loaded, "")
-		return
-	}
 	names, err := config.YardNames(loaded.Context.Paths.ConfigHome)
 	if err != nil {
 		return
 	}
+	seenRoots := make(map[string]struct{})
 	for _, name := range names {
 		local, err := cli.loadInventoryLoaded(name, loaded)
-		if err == nil && local.Context.AccessKind == domain.AccessLocal {
-			cli.printCredentialRotationHint(ctx, local, "")
-			return
+		if err != nil || local.Context.AccessKind != domain.AccessLocal {
+			continue
 		}
+		root := filepath.Clean(credentialKeysRoot(local))
+		if _, seen := seenRoots[root]; seen {
+			continue
+		}
+		seenRoots[root] = struct{}{}
+		cli.printCredentialRotationHint(ctx, local, "")
 	}
 }
 

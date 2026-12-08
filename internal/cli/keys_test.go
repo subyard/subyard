@@ -227,7 +227,7 @@ func TestYardStatusRotationCommandsSelectTheCredentialYard(t *testing.T) {
 		malformed     bool
 		wantCommand   string
 	}{
-		{"default ledger", []string{"status"}, "", "demo", false, ""},
+		{"summary finds named ledger", []string{"status"}, "", "demo", false, "yard -Y demo keys rotate <id>"},
 		{"named rotation", []string{"-Y", "demo", "status"}, "", "demo", false, "yard -Y demo keys rotate <id>"},
 		{"named unreadable ledger", []string{"-Y", "demo", "status"}, "", "demo", true, "yard -Y demo keys status"},
 		{"default rotation overrides inherited yard", []string{"-Y", "default", "status"}, "demo", "default", false, "yard -Y default keys rotate <id>"},
@@ -262,11 +262,52 @@ func TestYardStatusRotationCommandsSelectTheCredentialYard(t *testing.T) {
 				t.Fatalf("status exit=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
 			}
 			output := stdout.String()
-			if test.wantCommand != "" && !strings.Contains(output, test.wantCommand) ||
-				test.wantCommand == "" && strings.Contains(output, "keys rotate") {
+			if !strings.Contains(output, test.wantCommand) {
 				t.Fatalf("want command %q, got %q", test.wantCommand, output)
 			}
 		})
+	}
+}
+
+func TestYardStatusSummaryRotationHintsIgnoreSelector(t *testing.T) {
+	fixture := newFixture(t, withCheckoutConfig(), withEnv("SUBYARD_HOST_ID=owner-a"))
+	ledgers := testkit.TempDir(t)
+	defaultKeys := filepath.Join(ledgers, "default")
+	demoKeys := filepath.Join(ledgers, "demo")
+	remoteKeys := filepath.Join(ledgers, "peer")
+	for _, root := range []string{defaultKeys, demoKeys, remoteKeys} {
+		installCLICredentialStoreWithRecipient(t, root, testkit.SyntheticPQRecipient("summary"))
+		writeCLICredentialRecord(t, root, "active")
+	}
+	for yard, root := range map[string]string{"default": defaultKeys, "demo": demoKeys, "another": defaultKeys + "/."} {
+		fixture.Write(filepath.Join(fixture.ConfigHome, "yards", yard, "config.env"), "SUBYARD_KEYS_ROOT="+root+"\n")
+	}
+	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "peer", "config.env"),
+		"ACCESS_KIND=remote\nOWNER_ENDPOINT=peer.example\nSUBYARD_KEYS_ROOT="+remoteKeys+"\n")
+
+	var summary string
+	for _, arguments := range [][]string{
+		{"status", "--all"},
+		{"-Y", "demo", "status", "--all"},
+		{"-Y", "owner-a/demo", "status", "--all"},
+	} {
+		var stdout, stderr bytes.Buffer
+		program := fixture.New(Options{Arguments: arguments, Incus: lifecycleIncus(), RemoteControl: &remoteControlStub{},
+			Stdout: &stdout, Stderr: &stderr})
+		if code := program.Run(context.Background()); code != 0 || stderr.Len() != 0 {
+			t.Fatalf("%v exit=%d, stdout=%q, stderr=%q", arguments, code, stdout.String(), stderr.String())
+		}
+		output := stdout.String()
+		if summary == "" {
+			first := strings.Index(output, "yard -Y default keys rotate <id>")
+			second := strings.Index(output, "yard -Y demo keys rotate <id>")
+			if first < 0 || second <= first || strings.Count(output, "pq-classic credentials=1 ") != 2 {
+				t.Fatalf("want one hint per ledger in yard order, got %q", output)
+			}
+			summary = output
+		} else if output != summary {
+			t.Fatalf("%v output=%q, want bare summary %q", arguments, output, summary)
+		}
 	}
 }
 
