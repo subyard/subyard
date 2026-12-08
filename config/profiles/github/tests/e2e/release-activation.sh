@@ -11,6 +11,15 @@ allocation_wait=()
 baseline="$ANCHOR_VERSION"
 preflight=0
 STARTED="$(date +%s)"
+
+verified_published_release() {
+  local metadata="$1" tag="v$2" pin="sha256:$3"
+  [ -f "$metadata" ] || return 1
+  jq -ces --arg tag "$tag" --arg pin "$pin" \
+    'select(length == 1) | .[0] | select(.immutable == true and .tag_name == $tag
+      and ([.assets[] | select(.name == "subyard-install.sh") | .digest] == [$pin]))' < "$metadata"
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --slot) [ "$#" -ge 2 ] && [ -z "$slot" ] || { usage >&2; exit 2; }; slot="$2"; shift 2 ;;
@@ -77,6 +86,10 @@ read -r candidate synthetic baseline_installer_sha < <(bash "$ROOT/config/profil
 mkdir "$WORK/source-b"
 bash "$ROOT/tests/helpers/source-files.sh" "$WORK/source-a" \
   | tar -C "$WORK/source-a" --null -T - -cf - | tar -C "$WORK/source-b" -xf -
+# Carry only the public verification receipt into the checksum-verified guest bundle.
+verified_published_release "${SUBYARD_E2E_PUBLISHED_RELEASE_JSON:-}" "$baseline" "$baseline_installer_sha" \
+  > "$WORK/source-a/.subyard-acceptance/published-release.json" \
+  || { printf 'release-activation: could not verify immutable predecessor v%s and its pinned installer digest\n' "$baseline" >&2; exit 2; }
 # Give B a distinct loaded broker identity while preserving its normal behavior.
 sed -i 's/usage: broker /usage: synthetic-fixture-b broker /' "$WORK/source-b/config/profiles/github/cmd/broker/main.go"
 printf '\nSynthetic release activation fixture B.\n' >> "$WORK/source-b/config/profiles/github/SKILL.md"

@@ -342,8 +342,8 @@ def module(name, path):
     result = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(result)
     return result
-# Token access is limited to these step-scoped transport/control uses. VM and
-# diagnostic steps must never receive repository secrets or github.token.
+# Token access is limited to these runner steps. Guests and diagnostic steps
+# must never receive repository secrets or github.token.
 token_sites = {
     "release-vm.yml": {
         ("check", "actions/download-artifact", "github-token: ${{ github.token }}"),
@@ -354,6 +354,7 @@ token_sites = {
     "periodic-e2e.yml": {
         ("changes", "Compare with the last finished run", "GH_TOKEN: ${{ github.token }}"),
         ("supersede", "Replace earlier runs on this branch", "GH_TOKEN: ${{ github.token }}"),
+        ("check", "Fetch the activation predecessor release", "GH_TOKEN: ${{ github.token }}"),
         # Reads sibling jobs before the source is checked out on this runner.
         ("nested", "Leave the check to an earlier copy on Intel", "GH_TOKEN: ${{ github.token }}"),
         ("reschedule", "Retry nested VM checks that landed on an excluded CPU", "GH_TOKEN: ${{ github.token }}"),
@@ -448,6 +449,18 @@ assert "      - name: " + publication.HOSTED_DISPATCH_STEP + "\n" in reschedule
 assert 'if [ "$head" != "$COMMIT" ]; then' in reschedule and "branch moved" in reschedule
 assert re.search(r"(?m)^  NESTED_ATTEMPTS: [0-9]+$", (root / ".github/workflows/release-vm.yml").read_text())
 workflow = (root / ".github/workflows/periodic-e2e.yml").read_text()
+regular_checks = workflow.split("\n  check:\n", 1)[1].split("\n  nested:\n", 1)[0]
+activation_fetch, activation_run = regular_checks.split("      - name: Fetch the activation predecessor release\n", 1)[1].split(
+    "      - name: Run the check\n", 1)
+activation_fetch = activation_fetch.split("      - ", 1)[0]
+# This credentialed step reads the version pin and calls GitHub without running checkout code.
+assert "        if: matrix.id == 'profile:github/release-activation'\n" in activation_fetch
+assert activation_fetch.split("        run: |\n", 1)[1].splitlines() == [
+    r'''          baseline="$(awk -F '\t' '$4 == "anchor" { print $1 }' dev/e2e/published-upgrade-baselines.tsv)"''',
+    r'''          [[ "$baseline" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]''',
+    '          gh api --hostname github.com "repos/Subyard/Subyard/releases/tags/v$baseline" > "$RUNNER_TEMP/published-release.json"',
+]
+assert "SUBYARD_E2E_PUBLISHED_RELEASE_JSON: ${{ runner.temp }}/published-release.json" in activation_run.split("      - ", 1)[0]
 planner = ["python3", "-B", "dev/ci/plan-periodic-checks.py"]
 default_plan = json.loads(subprocess.check_output(planner, cwd=root, text=True))
 assert default_plan == p.plan(root)

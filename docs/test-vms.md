@@ -1084,8 +1084,12 @@ checksum-verified package and checks the engine identity. For a current candidat
 
 ```sh
 bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.28.0 --preflight
+published_release_json="$(mktemp)"
+subyard-github run --repo subyard/subyard -- \
+  gh api --hostname github.com repos/Subyard/Subyard/releases/tags/v0.28.0 > "$published_release_json" &&
 SUBYARD_E2E_CANDIDATE_BUNDLE=/absolute/path/to/candidate-bundle.tar.gz \
 SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
+SUBYARD_E2E_PUBLISHED_RELEASE_JSON="$published_release_json" \
   bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.28.0
 ```
 
@@ -1093,8 +1097,11 @@ SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
 
 The controller packages its explicitly synthetic compatible successor (the next patch version
 with an `activation-fixture` suffix) before lease acquisition; the original candidate's verified
-assets remain intact. The guest uses the actual TSV-pinned 0.28.0 installer/updater, verified
-against immutable published release metadata, two container yards and a config-only absent yard.
+assets remain intact. The authenticated `gh api` fetch supplies a public release JSON file. The
+controller checks the file's immutability flag, tag, and pinned installer digest without needing
+GitHub credentials. The guest receives the verified JSON in the bundle, checks the downloaded
+installer against the TSV pin, and uses that installer/updater with two container yards and a
+config-only absent yard.
 Normal invocation runs the same cheap local checks as `--preflight` before packaging/allocation;
 `--preflight` exits before allocation. A valid local shape alone does not authenticate an archive:
 normal execution still checks its actual bytes, architecture, engine version and pinned installer.
