@@ -100,7 +100,7 @@ func TestStreamPromptDeclinesDefaultNoOnEnter(t *testing.T) {
 }
 
 func TestStreamPromptAcceptsExplicitYes(t *testing.T) {
-	for _, answer := range []string{"y\n", "YES\n"} {
+	for _, answer := range []string{"y\n", "YES\n", "н\n"} {
 		t.Run(strings.TrimSpace(answer), func(t *testing.T) {
 			accepted, err := (streamPrompt{
 				input: strings.NewReader(answer), output: io.Discard, interactive: func() bool { return true },
@@ -115,7 +115,7 @@ func TestStreamPromptAcceptsExplicitYes(t *testing.T) {
 }
 
 func TestStreamPromptDeclinesExplicitNo(t *testing.T) {
-	for _, answer := range []string{"n\n", "NO\n"} {
+	for _, answer := range []string{"n\n", "NO\n", "т\n"} {
 		t.Run(strings.TrimSpace(answer), func(t *testing.T) {
 			accepted, err := (streamPrompt{
 				input: strings.NewReader(answer), output: io.Discard, interactive: func() bool { return true },
@@ -132,11 +132,13 @@ func TestStreamPromptDeclinesExplicitNo(t *testing.T) {
 func TestStreamPromptRetriesInvalidInteractiveInput(t *testing.T) {
 	var output bytes.Buffer
 	accepted, err := (streamPrompt{
-		input: strings.NewReader("maybe\ny\n"), output: &output, interactive: func() bool { return true },
+		input: strings.NewReader("ы\nн\n"), output: &output, interactive: func() bool { return true },
 	}).Confirm(context.Background(), domain.ConfirmationRequest{
 		Summary: "Update configuration", Default: domain.ConfirmationDefaultYes,
 	})
-	if !accepted || err != nil || strings.Count(output.String(), "Proceed?") != 2 {
+	if !accepted || err != nil || strings.Count(output.String(), "Proceed?") != 2 ||
+		!strings.Contains(output.String(), "Unrecognized answer; asking again.\n") ||
+		strings.Count(output.String(), "Unrecognized answer; asking again.") != 1 {
 		t.Fatalf("invalid retry accepted=%v err=%v output=%q", accepted, err, output.String())
 	}
 }

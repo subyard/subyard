@@ -191,6 +191,17 @@ zsh_profiles="$(TEST_ROOT="$ROOT" zsh -fc '
 
 printf 'ok: CLI help, globals and profile completion contract\n'
 
+# Shell adapters use the same terminal reader as native commands.
+printf -v shell_prompt '%q ' bash -c '. "$1"; confirm "Proceed?" "$2"' bash "$ROOT/scripts/lib/ui.sh"
+printf 'ы\nн\n' | ASSUME_YES=0 SHELL=/bin/bash script --echo never -qefc "$shell_prompt n" /dev/null > "$CLI_TMP/shell-confirm"
+[ "$(grep -Fc 'Proceed? [y/N]' "$CLI_TMP/shell-confirm")" = 2 ] &&
+  [ "$(grep -Fc 'Unrecognized answer; asking again.' "$CLI_TMP/shell-confirm")" = 1 ] ||
+  fail 'shell confirmation did not retry before accepting the layout answer'
+if printf 'т\n' | ASSUME_YES=0 SHELL=/bin/bash script --echo never -qefc "$shell_prompt y" /dev/null > "$CLI_TMP/shell-decline"; then
+  fail 'shell confirmation accepted a negative layout answer'
+fi
+grep -Fq 'Proceed? [Y/n]' "$CLI_TMP/shell-decline" || fail 'shell confirmation omitted the default-yes question'
+
 # Shared-only onboarding uses the real CLI and a terminal, without a VM/SSH server.
 (
   set -euo pipefail

@@ -563,7 +563,7 @@ jq -es --arg name "$name" --arg version "$VERSION" --arg sha "$actual" '
   || { printf 'bootstrap-runtime: provenance does not match the bundle\n' >&2; exit 1; }
 
 probe_engine() {
-  python3 - "$probe_bundle" <<'PY'
+  python3 - "$probe_bundle" "$1" "$2" <<'PY'
 import errno, fcntl, os, shutil, subprocess, sys, tarfile
 
 try:
@@ -583,49 +583,84 @@ try:
             os.fchmod(fd, 0o500)
             fcntl.fcntl(fd, fcntl.F_ADD_SEALS,
                         fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
-            probe = subprocess.run([f"/proc/self/fd/{fd}", "_bootstrap-draft-capability"],
-                                   pass_fds=(fd,), cwd="/", env={"PATH": os.defpath},
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, timeout=15)
+            executable = f"/proc/self/fd/{fd}"
+            options = {"pass_fds": (fd,), "cwd": "/", "env": {"PATH": os.defpath}}
+            probe_options = dict(options, stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+            probe = subprocess.run([executable, "_bootstrap-draft-capability"], **probe_options)
+            if probe.returncode or probe.stdout != b"private-release-draft-v1\n":
+                sys.exit(2)
+            sys.stdout.buffer.write(os.fsencode(sys.argv[2]) + b"\n")
+            sys.stdout.buffer.flush()
+            if sys.argv[3] != "terminal":
+                sys.exit(0)
+            capability = subprocess.run([executable, "_confirm", "--supported"], **probe_options)
+            if capability.returncode or capability.stdout != b"terminal-confirmation-v1\n":
+                sys.exit(3)
+            with open("/dev/tty", "r+b", buffering=0) as tty:
+                result = subprocess.run([executable, "_confirm", "n", "Proceed?"],
+                                        stdin=tty, stdout=tty, **options)
+            sys.exit(0 if result.returncode == 0 else 4)
 except (OSError, tarfile.TarError, subprocess.TimeoutExpired):
     sys.exit("bootstrap-runtime: could not query the verified release engine")
-if probe.returncode or probe.stdout != b"private-release-draft-v1\n":
-    sys.exit(2)
 PY
 }
-probe_engine || { [ "$?" = 2 ] && refuse_unsupported_bootstrap; exit 1; }
 
-if [ "$PUBLISH_ONLY" = 0 ]; then
-need_path_line=1
-case ":$PATH:" in *":$BIN_DIR:"*) need_path_line=0 ;; esac
-if [ -f "$RC" ] && grep -qF "export PATH=\"$BIN_DIR:" "$RC"; then
-  need_path_line=0
-fi
-
-printf 'Install the yard CLI\nThis will:\n'
-printf '  - use verified Subyard %s for %s/%s;\n' "$VERSION" "$os" "$arch"
-printf '  - install the immutable runtime under %s;\n' "$RUNTIME_ROOT"
-printf '  - complete the installed release transition before publishing CLI entrypoints;\n'
-printf '  - link yard and sy under %s;\n' "$BIN_DIR"
-printf '  - configure login PATH and shell completion.\n'
-if [ -n "$SOURCE_INGRESS_ROOT" ]; then
-  printf '  - assess the recognized source state with the selected release before continuing.\n'
-fi
-if [ "$ASSUME_YES" != 1 ] && [ "$existing_runtime" = 0 ]; then
-  if [ ! -t 1 ] || [ ! -r /dev/tty ]; then
-    printf 'bootstrap-runtime: confirmation requires a terminal; rerun with --yes for automation\n' >&2
-    exit 1
+describe_installation() {
+  printf 'Install the yard CLI\nThis will:\n'
+  printf '  - use verified Subyard %s for %s/%s;\n' "$VERSION" "$os" "$arch"
+  printf '  - install the immutable runtime under %s;\n' "$RUNTIME_ROOT"
+  printf '  - complete the installed release transition before publishing CLI entrypoints;\n'
+  printf '  - link yard and sy under %s;\n' "$BIN_DIR"
+  printf '  - configure login PATH and shell completion.\n'
+  if [ -n "$SOURCE_INGRESS_ROOT" ]; then
+    printf '  - assess the recognized source state with the selected release before continuing.\n'
   fi
+}
+
+legacy_confirmation() {
+  # Older explicitly selected releases have no native confirmation reader.
+  local reply
   printf 'Proceed? [y/N] ' > /dev/tty
   IFS= read -r reply < /dev/tty || reply=''
-  case "$reply" in y|Y|yes|YES|Yes) ;; *)
-    printf 'bootstrap-runtime: cancelled\n' >&2
-    exit 1 ;;
-  esac
+  case "$reply" in y|Y|yes|YES|Yes) return 0 ;; esac
+  return 1
+}
+
+confirmation=none
+if [ "$PUBLISH_ONLY" = 0 ]; then
+  need_path_line=1
+  case ":$PATH:" in *":$BIN_DIR:"*) need_path_line=0 ;; esac
+  if [ -f "$RC" ] && grep -qF "export PATH=\"$BIN_DIR:" "$RC"; then
+    need_path_line=0
+  fi
+  plan="$(describe_installation)"
+  if [ "$ASSUME_YES" != 1 ] && [ "$existing_runtime" = 0 ]; then
+    if [ -t 1 ] && [ -r /dev/tty ]; then
+      confirmation=terminal
+    else
+      confirmation=missing-terminal
+    fi
+  fi
+else
+  printf -v plan 'Stage verified Subyard %s for %s/%s under %s; activation requires a separate plan and consent.' "$VERSION" "$os" "$arch" "$RUNTIME_ROOT"
 fi
 
-else
-  printf 'Stage verified Subyard %s for %s/%s under %s; activation requires a separate plan and consent.\n' "$VERSION" "$os" "$arch" "$RUNTIME_ROOT"
+probe_result=0
+probe_engine "$plan" "$confirmation" || probe_result=$?
+case "$probe_result" in
+  0) ;;
+  2) refuse_unsupported_bootstrap ;;
+  3) legacy_confirmation || probe_result=4 ;;
+  4) ;;
+  *) exit 1 ;;
+esac
+if [ "$probe_result" = 4 ]; then
+  printf 'bootstrap-runtime: cancelled\n' >&2
+  exit 1
+fi
+if [ "$confirmation" = missing-terminal ]; then
+  printf 'bootstrap-runtime: confirmation requires a terminal; rerun with --yes for automation\n' >&2
+  exit 1
 fi
 
 install -d -m 0700 "$release_dir"

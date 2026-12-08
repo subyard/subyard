@@ -783,11 +783,15 @@ cp "$TMP/full-inventory.before" "$full_inventory"
   export SUBYARD_INCUS_SOCKET='' INCUS_SOCKET='' INCUS_DIR="$TMP/bootstrap-cold-incus-state"
   native_tools="$TMP/bootstrap-cold-tools"
   mkdir "$native_tools"
-  for tool in bash dirname uname jq sha256sum tar gzip cp chmod mv mktemp cut install readlink basename ln sed awk sort find env date id getent python3 cat head stat tr grep wc realpath flock rm cmp comm mkdir rmdir sync; do
+  for tool in bash dirname uname jq sha256sum tar gzip cp chmod mv mktemp cut install readlink basename ln sed awk sort find env date id getent python3 cat head stat tr grep wc realpath flock rm cmp comm mkdir rmdir sync script; do
     ln -s "$(command -v "$tool")" "$native_tools/$tool"
   done
   export PATH="$native_tools"
-  "$release/subyard-install.sh" --yes > "$TMP/bootstrap-cold.log" 2>&1
+  printf -v bootstrap_cmd '%q ' "$release/subyard-install.sh"
+  printf 'ы\nн\n' | SHELL=/bin/bash script --echo never -qefc "$bootstrap_cmd" /dev/null > "$TMP/bootstrap-cold.log" 2>&1
+  [ "$(grep -Fc 'Proceed? [y/N]' "$TMP/bootstrap-cold.log")" = 2 ] &&
+    [ "$(grep -Fc 'Unrecognized answer; asking again.' "$TMP/bootstrap-cold.log")" = 1 ] ||
+    fail 'cold bootstrap did not retry before accepting the layout answer'
   jq -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}' \
     "$SUBYARD_CONFIG_HOME/release-transition/v2/ledger.json" >/dev/null
   [ -x "$YARD_BIN_DIR/yard" ] || fail 'cold bootstrap did not publish entrypoints'
