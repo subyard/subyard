@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
@@ -95,21 +97,27 @@ func (cli *CLI) credentialRuntimeWithStreams(
 func (cli *CLI) printSummaryCredentialRotationHint(ctx context.Context, loaded config.Loaded) {
 	// Inventory reporting owns registration errors. Usable names can still be checked.
 	names, _ := config.YardNames(loaded.Context.Paths.ConfigHome)
-	seenRoots := make(map[string]struct{})
+	var seenRoots []os.FileInfo
+	seenUnreadablePaths := make(map[string]struct{})
 	for _, name := range names {
 		local, err := cli.loadInventoryLoaded(name, loaded)
 		if err != nil || local.Context.AccessKind != domain.AccessLocal {
 			continue
 		}
 		root := credentialKeysRoot(local)
-		resolved, err := filepath.EvalSymlinks(root)
+		info, err := os.Stat(root)
 		if err != nil {
-			resolved = filepath.Clean(root)
+			path := filepath.Clean(root)
+			if _, seen := seenUnreadablePaths[path]; seen {
+				continue
+			}
+			seenUnreadablePaths[path] = struct{}{}
+		} else {
+			if slices.ContainsFunc(seenRoots, func(seen os.FileInfo) bool { return os.SameFile(seen, info) }) {
+				continue
+			}
+			seenRoots = append(seenRoots, info)
 		}
-		if _, seen := seenRoots[resolved]; seen {
-			continue
-		}
-		seenRoots[resolved] = struct{}{}
 		cli.printCredentialRotationHint(ctx, local, "")
 	}
 }
