@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strconv"
 
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
@@ -16,7 +18,8 @@ const (
 )
 
 // EnvironmentSpec is resolved by the broker's trusted configuration. Clients
-// select a name and supported guest count, never arbitrary devices, privileges or resource limits.
+// select a name and supported guest count, never arbitrary devices or privileges.
+// A requested Shape may raise per-VM resources only within the broker's ceilings.
 type EnvironmentSpec struct {
 	Name      string `json:"type"`
 	Image     string `json:"image,omitempty"`
@@ -45,6 +48,68 @@ func (cfg Config) environmentSpecForArch(name, arch string) (EnvironmentSpec, er
 		spec.Count, spec.Memory, spec.Disk = 1, "8GiB", "40GiB"
 	default:
 		return EnvironmentSpec{}, fmt.Errorf("unsupported environment type %q", name)
+	}
+	return spec, spec.Validate()
+}
+
+// ShapeCapability admits custom cpu, memory and any bounded disk size per VM.
+const ShapeCapability = "shape-v1"
+
+// Shape is an optional per-VM request; an empty field keeps the type default.
+type Shape struct{ CPU, Memory, Disk string }
+
+// WithShape applies a requested shape within the broker policy: never below the
+// type default, never above the configured ceilings. Admission still checks host
+// memory and disk capacity before any guest is created.
+func (cfg Config) WithShape(spec EnvironmentSpec, shape Shape) (EnvironmentSpec, error) {
+	if shape == (Shape{}) {
+		return spec, nil
+	}
+	if spec.Name == EnvironmentContainer {
+		return spec, errors.New("system-container accepts no custom cpu, memory or disk")
+	}
+	maxCPU := cfg.MaxCPU
+	if maxCPU < 1 {
+		maxCPU = runtime.NumCPU()
+	}
+	var refusals []error
+	if shape.CPU != "" {
+		cpu, err := strconv.Atoi(shape.CPU)
+		if err != nil || strconv.Itoa(cpu) != shape.CPU || cpu < 1 || cpu > maxCPU {
+			refusals = append(refusals, fmt.Errorf("cpu 1-%d (E2E_VM_MAX_CPU)", maxCPU))
+		} else {
+			spec.CPU = cpu
+		}
+	}
+	size := func(resource, requested, minimum, maximum, setting string, target *string) {
+		if requested == "" {
+			return
+		}
+		value, err := sizeMiB(requested)
+		low, _ := sizeMiB(minimum)
+		high, _ := sizeMiB(maximum)
+		if err != nil || value < low || value > high {
+			// The minimum is the type default; refusals share one 240-byte message.
+			refusals = append(refusals, fmt.Errorf("%s %s-%s (%s)", resource, minimum, maximum, setting))
+			return
+		}
+		*target = requested
+	}
+	maxMemory, maxDisk := cfg.MaxMemory, cfg.MaxDisk
+	if maxMemory == "" {
+		maxMemory = config.DefaultTestVMMaxMemory
+	}
+	if maxDisk == "" {
+		maxDisk = config.DefaultTestVMMaxDisk
+	}
+	minDisk := spec.Disk
+	if disk, err := sizeMiB(minDisk); err != nil || disk < 10*1024 {
+		minDisk = "10GiB"
+	}
+	size("memory", shape.Memory, spec.Memory, maxMemory, "E2E_VM_MAX_MEMORY", &spec.Memory)
+	size("disk", shape.Disk, minDisk, maxDisk, "E2E_VM_MAX_DISK", &spec.Disk)
+	if err := domain.CollectOrderedRefusals(refusals...); err != nil {
+		return spec, err
 	}
 	return spec, spec.Validate()
 }

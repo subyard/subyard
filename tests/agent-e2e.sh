@@ -3425,7 +3425,7 @@ busy_mismatch='{"schema_version":1,"status":"error","code":"busy","state":"held"
 busy_unknown_schema='{"schema_version":2,"status":"error","code":"busy","state":"held","reason":"busy","message":"untrusted schema"}'
 invalid='{"schema_version":1,"status":"error","code":"invalid_request","reason":"invalid_slot","message":"invalid slot_id"}'
 quarantined='{"schema_version":1,"status":"error","code":"quarantined","message":"slot provisioning failed"}'
-status='{"schema_version":1,"status":"ok","capabilities":["attribution-v2","environment-acquire-v3","disposable-v1","vm-count-v1","disk-size-v1"],"pool":{"schema_version":1,"resource_type":"agent-e2e","resource_id":"test-vms","slots":[{"slot_id":"slot-002","resource_generation":1,"lease_epoch":1,"state":"held"}]}}'
+status='{"schema_version":1,"status":"ok","capabilities":["attribution-v2","environment-acquire-v3","disposable-v1","vm-count-v1","disk-size-v1","shape-v1"],"pool":{"schema_version":1,"resource_type":"agent-e2e","resource_id":"test-vms","slots":[{"slot_id":"slot-002","resource_generation":1,"lease_epoch":1,"state":"held"}]}}'
 status_without_v2='{"schema_version":1,"status":"ok","pool":{"schema_version":1,"resource_type":"agent-e2e","resource_id":"test-vms","slots":[{"slot_id":"slot-002","resource_generation":1,"lease_epoch":1,"state":"available"}]}}'
 grant='{"schema_version":1,"status":"ok","grant":{"environment":{"type":"subyard-pair","vm_count":2,"cpu_per_vm":4,"memory_per_vm":"4GiB","disk_per_vm":"20GiB","lifecycle":"disposable-v1"},"base_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","slot_id":"slot-002","resource_generation":1,"lease_id":"aabbccdd","lease_epoch":2,"capability":"eeff0011","data_user":"subyard-e2e-slot-2","targets":[{"selector":1,"name":"e2e-vm-1","address":"10.42.2.11","host_key_type":"ssh-ed25519","host_key_blob":"YWJjZA=="},{"selector":2,"name":"e2e-vm-2","address":"10.42.2.12","host_key_type":"ssh-ed25519","host_key_blob":"YWJjZA=="}]}}'
 wrong_grant='{"schema_version":1,"status":"ok","grant":{"environment":{"type":"subyard-pair","vm_count":2,"cpu_per_vm":4,"memory_per_vm":"4GiB","disk_per_vm":"20GiB","lifecycle":"disposable-v1"},"base_fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","slot_id":"slot-001","resource_generation":1,"lease_id":"badc0ffe","lease_epoch":3,"capability":"facefeed","data_user":"subyard-e2e-slot-1","targets":[{"selector":1,"name":"e2e-vm-1","address":"10.42.1.11","host_key_type":"ssh-ed25519","host_key_blob":"YWJjZA=="},{"selector":2,"name":"e2e-vm-2","address":"10.42.1.12","host_key_type":"ssh-ed25519","host_key_blob":"YWJjZA=="}]}}'
@@ -3439,6 +3439,8 @@ case "$command" in
       jq -c '.capabilities -= ["vm-count-v1"]' <<<"$status"
     elif [ "$FAKE_SCENARIO" = status-without-disk ]; then
       jq -c '.capabilities -= ["disk-size-v1"]' <<<"$status"
+    elif [ "$FAKE_SCENARIO" = status-without-shape ]; then
+      jq -c '.capabilities -= ["shape-v1"]' <<<"$status"
     else
       printf '%s\n' "$status"
     fi
@@ -3447,7 +3449,7 @@ case "$command" in
     printf '%s\n' "$command" >> "$FAKE_FACADE_LOG"
     printf '%s\n' "${TMPDIR:-}" > "${FAKE_FACADE_LOG%/*}/acquire-tmpdir"
     [ "$FAKE_SCENARIO" != hang ] || exec sleep 600
-    read -r _ request_type _ _ request_yard request_project request_run request_purpose _ _ _ request_count request_disk <<<"$command"
+    read -r _ request_type _ _ request_yard request_project request_run request_purpose _ _ _ request_count request_disk _ request_cpu request_memory <<<"$command"
     grant="$(jq -c --arg yard "$request_yard" --arg project "$request_project" \
       --arg run "$request_run" --arg purpose "$request_purpose" \
       '.grant.context = {schema_version:2, yard:$yard, project:$project, run:$run, purpose:$purpose}' \
@@ -3458,8 +3460,14 @@ case "$command" in
     if [ "$request_count" = 1 ] && [ "$FAKE_SCENARIO" != count-mismatch ]; then
       grant="$(jq -c '.grant.environment.vm_count = 1 | .grant.targets = [.grant.targets[0]]' <<<"$grant")"
     fi
-    if [ "$request_disk" = 50GiB ] && [ "$FAKE_SCENARIO" != disk-mismatch ]; then
-      grant="$(jq -c '.grant.environment.disk_per_vm = "50GiB"' <<<"$grant")"
+    if [ -n "$request_disk" ] && [ "$request_disk" != - ] && [ "$FAKE_SCENARIO" != disk-mismatch ]; then
+      grant="$(jq -c --arg disk "$request_disk" '.grant.environment.disk_per_vm = $disk' <<<"$grant")"
+    fi
+    if [ -n "$request_cpu" ] && [ "$request_cpu" != - ] && [ "$FAKE_SCENARIO" != shape-mismatch ]; then
+      grant="$(jq -c --argjson cpu "$request_cpu" '.grant.environment.cpu_per_vm = $cpu' <<<"$grant")"
+    fi
+    if [ -n "$request_memory" ] && [ "$request_memory" != - ] && [ "$FAKE_SCENARIO" != shape-memory-mismatch ]; then
+      grant="$(jq -c --arg memory "$request_memory" '.grant.environment.memory_per_vm = $memory' <<<"$grant")"
     fi
     wrong_grant="$(jq -c --arg yard "$request_yard" --arg project "$request_project" \
       --arg run "$request_run" --arg purpose "$request_purpose" \
@@ -3482,7 +3490,8 @@ case "$command" in
       late-grant) sleep 2; printf '%s\n' "$grant" ;;
       outcome-unknown) exit 255 ;;
       wrong-grant) printf '%s\n' "$wrong_grant" ;;
-      android-success|count-success|count-mismatch|disk-success|disk-mismatch|phase-*) printf '%s\n' "$grant" ;;
+      android-success|count-success|count-mismatch|disk-success|disk-mismatch|shape-success|shape-mismatch|shape-memory-mismatch|status-without-shape|phase-*) printf '%s\n' "$grant" ;;
+      shape-invalid) printf '%s\n' '{"schema_version":1,"status":"error","code":"invalid_request","reason":"invalid_shape","message":"cpu 1-16 (E2E_VM_MAX_CPU)"}' ;;
       capacity) printf '%s\n' '{"schema_version":1,"status":"error","code":"capacity","reason":"memory","message":"insufficient memory"}' ;;
       capacity-snapshot|capacity-unsafe|capacity-state-unsafe)
         snapshot='{"effective_available_bytes":100,"reserve_bytes":20,"pending_vm_bytes":30,"pending_builder_bytes":10,"headroom_bytes":40,"required_bytes":50,"visible_available_bytes":110,"physical_available_bytes":100,"cgroup_headroom_bytes":120,"physical_available_known":true,"cgroup_limit_available":true,"limiting_source":"verified_physical_meminfo","type":"subyard-pair","vm_count":1,"slot_state":"provisioning"}'
@@ -3748,7 +3757,8 @@ run_runner_fixture count-mismatch --slot 2 --vm-count 1 --ssh 1 -- true \
   && grep -q '^release ' "$RUNNER_FIXTURE/facade.log" \
   || fail 'mismatched VM count reached guest access or leaked its lease'
 disk_case=0
-for disk_args in '--disk 40GiB' '--disk 50GiB --disk 50GiB'; do
+for disk_args in '--disk 40G' '--disk 50GiB --disk 50GiB' '--cpu 0' '--cpu 2 --cpu 3' '--memory 8' \
+  '--memory 8GiB --memory 9GiB' '--type system-container --cpu 2' '--type system-container --disk 50GiB'; do
   disk_case=$((disk_case + 1))
   new_runner_fixture "invalid-disk-$disk_case"
   disk_rc=0
@@ -3774,6 +3784,43 @@ new_runner_fixture disk-mismatch
 disk_rc=0
 run_runner_fixture disk-mismatch --slot 2 --disk 50GiB --ssh 1 -- true >"$TMP/disk-mismatch.log" 2>&1 || disk_rc=$?
 [ "$disk_rc" = 2 ] && ! grep -q '^other ' "$RUNNER_FIXTURE/facade.log" && grep -q '^release ' "$RUNNER_FIXTURE/facade.log" || fail 'disk mismatch reached guest or leaked lease'
+# Custom shapes need shape-v1; the 50GiB preset still works with an older broker.
+shape_case=0
+for shape_args in '--cpu 8' '--memory 12GiB' '--disk 60GiB'; do
+  shape_case=$((shape_case + 1))
+  new_runner_fixture "status-without-shape-$shape_case"
+  shape_rc=0
+  # shellcheck disable=SC2086
+  run_runner_fixture status-without-shape --slot 2 $shape_args --ssh 1 -- true >"$TMP/shape-capability.log" 2>&1 || shape_rc=$?
+  [ "$shape_rc" = 2 ] && [ "$(cat "$RUNNER_FIXTURE/facade.log")" = status ] \
+    && grep -Fq 'shape-v1' "$TMP/shape-capability.log" || fail "old broker accepted custom shape $shape_args"
+done
+new_runner_fixture status-without-shape-preset
+run_runner_fixture status-without-shape --slot 2 --disk 50GiB --ssh 1 -- true >"$TMP/shape-preset.log" 2>&1 \
+  || fail 'disk preset required shape-v1'
+new_runner_fixture shape-success
+run_runner_fixture shape-success --type android-test --slot 2 --cpu 8 --memory 12GiB --disk 64GiB --ssh 1 -- true \
+  >"$TMP/shape-success.log" 2>&1 || fail 'shape request failed'
+awk '$1 == "acquire-v3" {found=1; if (NF != 16 || $12 != 1 || $13 != "64GiB" || $14 != "-" || $15 != 8 || $16 != "12GiB") exit 1} END {if (!found) exit 1}' \
+  "$RUNNER_FIXTURE/facade.log" || fail 'shape wire request invalid'
+new_runner_fixture shape-cpu-only
+run_runner_fixture shape-success --slot 2 --vm-count 1 --cpu 6 --ssh 1 -- true >"$TMP/shape-cpu.log" 2>&1 || fail 'cpu request failed'
+awk '$1 == "acquire-v3" {found=1; if (NF != 16 || $12 != 1 || $13 != "-" || $14 != "-" || $15 != 6 || $16 != "-") exit 1} END {if (!found) exit 1}' \
+  "$RUNNER_FIXTURE/facade.log" || fail 'cpu-only wire request invalid'
+for shape_mismatch in 'shape-mismatch --cpu 8' 'shape-memory-mismatch --memory 12GiB'; do
+  new_runner_fixture "${shape_mismatch%% *}"
+  shape_rc=0
+  # shellcheck disable=SC2086
+  run_runner_fixture ${shape_mismatch%% *} --slot 2 ${shape_mismatch#* } --ssh 1 -- true >"$TMP/shape-mismatch.log" 2>&1 || shape_rc=$?
+  [ "$shape_rc" = 2 ] && ! grep -q '^other ' "$RUNNER_FIXTURE/facade.log" && grep -q '^release ' "$RUNNER_FIXTURE/facade.log" \
+    && grep -Eq 'facade changed the requested (CPU count|memory size)' "$TMP/shape-mismatch.log" \
+    || fail "shape mismatch reached guest or leaked lease: $shape_mismatch"
+done
+new_runner_fixture shape-invalid
+shape_rc=0
+run_runner_fixture shape-invalid --slot 2 --cpu 99 --ssh 1 -- true >"$TMP/shape-invalid.log" 2>&1 || shape_rc=$?
+[ "$shape_rc" = 2 ] && grep -Fq 'invalid_request: invalid_shape: cpu 1-16 (E2E_VM_MAX_CPU)' "$TMP/shape-invalid.log" \
+  || fail 'shape refusal hid the broker ceilings'
 new_runner_fixture capacity
 set +e
 capacity_output="$(run_runner_fixture capacity --slot 2 --wait 1s --ssh 1 -- true 2>&1)"

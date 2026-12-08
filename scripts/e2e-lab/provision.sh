@@ -475,6 +475,9 @@ prepare_test_vm_config() {
   : "${E2E_VM_DISK:=20GiB}"
   : "${E2E_VM_SLOT_COUNT:=2}"
   : "${E2E_VM_BOOT_TIMEOUT:=300}"
+  : "${E2E_VM_MAX_CPU:=auto}"
+  : "${E2E_VM_MAX_MEMORY:=12GiB}"
+  : "${E2E_VM_MAX_DISK:=100GiB}"
   : "${E2E_VM_STATE_DIR:=/var/lib/subyard/test-vms}"
   : "${E2E_BROKER_SOURCE:=test-yard}"
   : "${E2E_AGENT_USER:=subyard-e2e-agent}"
@@ -486,6 +489,9 @@ prepare_test_vm_config() {
   [[ "$E2E_VM_CPU" =~ ^[1-9][0-9]*$ ]] || { printf 'invalid E2E_VM_CPU\n' >&2; exit 1; }
   [[ "$E2E_VM_MEMORY" =~ ^[1-9][0-9]*(MiB|GiB)$ ]] || { printf 'invalid E2E_VM_MEMORY\n' >&2; exit 1; }
   [[ "$E2E_VM_DISK" =~ ^[1-9][0-9]*(MiB|GiB)$ ]] || { printf 'invalid E2E_VM_DISK\n' >&2; exit 1; }
+  [[ "$E2E_VM_MAX_CPU" =~ ^(auto|[1-9][0-9]*)$ ]] || { printf 'invalid E2E_VM_MAX_CPU\n' >&2; exit 1; }
+  [[ "$E2E_VM_MAX_MEMORY" =~ ^[1-9][0-9]*(MiB|GiB)$ ]] || { printf 'invalid E2E_VM_MAX_MEMORY\n' >&2; exit 1; }
+  [[ "$E2E_VM_MAX_DISK" =~ ^[1-9][0-9]*(MiB|GiB)$ ]] || { printf 'invalid E2E_VM_MAX_DISK\n' >&2; exit 1; }
   for e2e_budget_name in E2E_DISK_BUDGET E2E_CACHE_BUDGET E2E_DISK_RESERVE E2E_MEMORY_RESERVE E2E_VM_OVERHEAD; do
     if [ "$e2e_budget_name" = E2E_DISK_BUDGET ] && [ "${!e2e_budget_name}" = 0GiB ]; then continue; fi
     [[ "${!e2e_budget_name}" =~ ^[1-9][0-9]*(MiB|GiB)$ ]] \
@@ -544,6 +550,9 @@ prepare_test_vm_config() {
     printf 'E2E_VM_DISK=%q\n' "$E2E_VM_DISK"
     printf 'E2E_VM_SLOT_COUNT=%q\n' "$E2E_VM_SLOT_COUNT"
     printf 'E2E_VM_BOOT_TIMEOUT=%q\n' "$E2E_VM_BOOT_TIMEOUT"
+    printf 'E2E_VM_MAX_CPU=%q\n' "$E2E_VM_MAX_CPU"
+    printf 'E2E_VM_MAX_MEMORY=%q\n' "$E2E_VM_MAX_MEMORY"
+    printf 'E2E_VM_MAX_DISK=%q\n' "$E2E_VM_MAX_DISK"
     printf 'E2E_VM_STATE_DIR=%q\n' "$E2E_VM_STATE_DIR"
     printf 'E2E_BROKER_SOURCE=%q\n' "$E2E_BROKER_SOURCE"
     printf 'E2E_AGENT_USER=%q\n' "$E2E_AGENT_USER"

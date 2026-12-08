@@ -26,8 +26,9 @@ func TestImageSelectionProtocol(t *testing.T) {
 		{" 1 50GiB ubuntu-24.04", "ubuntu-24.04", "50GiB", ""},
 		{" 1 - images:ubuntu/24.04/cloud", "", "", "unsupported_image"},
 		{" 1 - ubuntu-26.04", "ubuntu-26.04", "20GiB", ""},
-		{" 1 -", "", "", "invalid_disk_size"},
-		{" 1 60GiB ubuntu-24.04", "", "", "invalid_disk_size"},
+		{" 1 -", "", "20GiB", ""},
+		{" 1 60GiB ubuntu-24.04", "ubuntu-24.04", "60GiB", ""},
+		{" 1 9GiB ubuntu-24.04", "", "", "invalid_shape"},
 	} {
 		t.Run(selection.suffix, func(t *testing.T) {
 			cfg := fixtureConfig(t)

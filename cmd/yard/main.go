@@ -273,6 +273,7 @@ func main() {
 					return runtime.ResourceStatus(ctx, pool)
 				},
 				EnvironmentSpec: cfg.EnvironmentSpec,
+				Shape:           cfg.WithShape,
 				Store:           store,
 				Output:          os.Stdout,
 				Events:          events,

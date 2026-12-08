@@ -996,6 +996,7 @@ func resetInheritedContext(values environment) {
 		"FORWARD_SSH_AGENT", "DEV_SUDO", "DEV_UID", "DEV_USER", "YARD_TEMPLATE", "NESTED_E2E_VMS",
 		"E2E_DISK_BUDGET", "E2E_CACHE_BUDGET", "E2E_DISK_RESERVE", "E2E_MEMORY_RESERVE", "E2E_VM_OVERHEAD",
 		"E2E_VM_IMAGE", "E2E_VM_CPU", "E2E_VM_MEMORY", "E2E_VM_DISK", "E2E_VM_SLOT_COUNT", "E2E_VM_BOOT_TIMEOUT",
+		"E2E_VM_MAX_CPU", "E2E_VM_MAX_MEMORY", "E2E_VM_MAX_DISK",
 		"SUBYARD_STATE_DIR", "RESTRICTED_DISK_PATHS",
 		"HOST_BASE", "SRV_VOLUME", "ALLOWS_CODING_TOOLS",
 		"CODING_TOOL_INTEGRATIONS", "INTEGRATION_HOST_LINKS",
@@ -1445,6 +1446,9 @@ func contextFrom(
 	setDefault(values, "E2E_VM_DISK", "20GiB", tracker, defaultLayer)
 	setDefault(values, "E2E_VM_SLOT_COUNT", "2", tracker, defaultLayer)
 	setDefault(values, "E2E_VM_BOOT_TIMEOUT", "300", tracker, defaultLayer)
+	setDefault(values, "E2E_VM_MAX_CPU", DefaultTestVMMaxCPU, tracker, defaultLayer)
+	setDefault(values, "E2E_VM_MAX_MEMORY", DefaultTestVMMaxMemory, tracker, defaultLayer)
+	setDefault(values, "E2E_VM_MAX_DISK", DefaultTestVMMaxDisk, tracker, defaultLayer)
 	for _, name := range []string{"STORAGE_PATH", "HOST_BASE", "RESTRICTED_DISK_PATHS"} {
 		raw := values[name]
 		clean := filepath.Clean(raw)
@@ -1617,6 +1621,11 @@ func validateE2EConfigAvailable(values environment, checkCPU bool, available fun
 	if value, err := strconv.Atoi(values["E2E_VM_CPU"]); checkCPU && (err != nil || value < 1) {
 		refusals = append(refusals, domain.SettingRefusal(domain.ConfigSettingPositiveInteger, "E2E_VM_CPU"))
 	}
+	if value := values["E2E_VM_MAX_CPU"]; available("E2E_VM_MAX_CPU") && value != "auto" {
+		if number, err := strconv.Atoi(value); err != nil || number < 1 || strconv.Itoa(number) != value {
+			refusals = append(refusals, domain.SettingRefusal(domain.ConfigSettingPositiveInteger, "E2E_VM_MAX_CPU"))
+		}
+	}
 	sizeMiB := func(name string) (int, bool) {
 		if !available(name) {
 			return 0, false
@@ -1633,7 +1642,7 @@ func validateE2EConfigAvailable(values environment, checkCPU bool, available fun
 		}
 		return amount * factor, true
 	}
-	for _, name := range []string{"E2E_DISK_BUDGET", "E2E_CACHE_BUDGET", "E2E_DISK_RESERVE", "E2E_MEMORY_RESERVE", "E2E_VM_OVERHEAD", "E2E_VM_MEMORY"} {
+	for _, name := range []string{"E2E_DISK_BUDGET", "E2E_CACHE_BUDGET", "E2E_DISK_RESERVE", "E2E_MEMORY_RESERVE", "E2E_VM_OVERHEAD", "E2E_VM_MEMORY", "E2E_VM_MAX_MEMORY", "E2E_VM_MAX_DISK"} {
 		if name != "E2E_DISK_BUDGET" || values[name] != "0GiB" {
 			sizeMiB(name)
 		}

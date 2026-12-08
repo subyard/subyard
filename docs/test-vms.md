@@ -75,6 +75,16 @@ slots are held, provisioning, draining or quarantined. Grants report the actual 
 | `android-test` | 1 | 8 GiB | 40 GiB |
 | `system-container` | 1 or 2 | Shared host memory | Shared pool space |
 
+The defaults stay the recommended sizes. VM types (`subyard-pair`, `android-test`) also accept
+a custom shape per VM: `--cpu N`, `--memory SIZE` and `--disk SIZE` (MiB or GiB), each optional.
+Each value must be at least the type default (1 vCPU for `--cpu`) and at most the broker ceiling:
+`E2E_VM_MAX_CPU` (default `auto`, the CPUs visible to the broker), `E2E_VM_MAX_MEMORY` (default
+12 GiB) and `E2E_VM_MAX_DISK` (default 100 GiB). vCPUs may be overcommitted across leases, as with
+the default sizes. Memory and disk pass the same admission as default sizes, so a large shape can
+get a `capacity` refusal while other leases hold the host. Out-of-policy values are refused before
+slot acquisition, with every refused value and its ceiling in one message. System containers accept
+no custom shape.
+
 System containers use the broker CPU limit and a 4096-process limit per guest.
 Their restricted project permits nesting with isolated ID maps. Autostart is
 disabled. Acquire pins the current container base built from the architecture-matched upstream image.
@@ -375,11 +385,13 @@ The owning preflight covers JSON separators and bounded observer diagnostics. Ad
 runs unrelated pressure, update/rollback or held-expiry checks.
 
 Explicit `--vm-count` requests additionally require `vm-count-v1`. The facade accepts
-`acquire-v3 TYPE client_id fingerprint yard project run purpose key_type key_blob slot_id [vm_count [disk_size]]`.
+`acquire-v3 TYPE client_id fingerprint yard project run purpose key_type key_blob slot_id [vm_count [disk_size|- [image|- [cpu|- [memory|-]]]]]`.
 The optional count is exactly `1` or `2`; Android supports only `1`. Unsupported counts are
 rejected before slot acquisition. Older requests omit the count and preserve their type default.
-Explicit disk requests require `disk-size-v1`, append the resolved count and exact `50GiB`
-preset, and verify the returned size. Other disk sizes are rejected before acquisition.
+Explicit disk requests require `disk-size-v1`, append the resolved count and size, and verify the
+returned size. The `50GiB` preset needs only `disk-size-v1`; other disk sizes, `cpu` and `memory`
+require `shape-v1`, and the client verifies each returned value. `-` keeps the type default.
+Values outside the shape policy return `invalid_request` with reason `invalid_shape`.
 An older broker without the relevant capability refuses explicit requests before acquisition; update
 and initialize it through the normal operator workflow before using the new acceptance controllers.
 
