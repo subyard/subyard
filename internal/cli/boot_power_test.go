@@ -34,7 +34,7 @@ func (bootNetworkPolicyStub) WithStart(
 
 func bootLockStub() error { return nil }
 
-func bootEgressStub(context.Context) error { return nil }
+func bootEgressStub(context.Context, []string) error { return nil }
 
 func (function bootPowerManagerFunc) SetInstancePower(
 	ctx context.Context,

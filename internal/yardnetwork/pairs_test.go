@@ -26,7 +26,7 @@ func TestStoredPairsLiveInTheirOwnKey(t *testing.T) {
 		{From: "c", To: "a", Protocol: "tcp", Port: 22, Profile: "client"},
 		{From: "a", To: "b", Protocol: "udp", Port: 53},
 	}}
-	content, pairs, err := EncodeStored(policy)
+	content, pairs, _, err := EncodeStored(policy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,14 +37,14 @@ func TestStoredPairsLiveInTheirOwnKey(t *testing.T) {
 	if _, err := Decode(content); err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := DecodeStored(content, pairs)
+	decoded, _, err := DecodeStored(content, pairs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(decoded.Pairs, []Pair{policy.Pairs[1], policy.Pairs[0]}) {
 		t.Fatalf("pairs did not round-trip sorted: %+v", decoded.Pairs)
 	}
-	if content, pairs, err = EncodeStored(Policy{Schema: SchemaVersion}); err != nil || pairs != nil {
+	if content, pairs, _, err = EncodeStored(Policy{Schema: SchemaVersion}); err != nil || pairs != nil {
 		t.Fatalf("a policy without pairs wrote a pairs key: %q %v", pairs, err)
 	}
 	for name, stored := range map[string]string{
@@ -53,7 +53,7 @@ func TestStoredPairsLiveInTheirOwnKey(t *testing.T) {
 		"port":          `[{"from":"a","to":"b","protocol":"tcp","port":0}]`,
 		"unknown field": `[{"from":"a","to":"b","protocol":"tcp","port":22,"extra":1}]`,
 	} {
-		if _, err := DecodeStored(content, []byte(stored)); err == nil {
+		if _, _, err := DecodeStored(content, []byte(stored), nil); err == nil {
 			t.Errorf("%s pairs accepted", name)
 		}
 	}
@@ -293,5 +293,97 @@ func TestPairChangesReportOnlyTheYardsUnsavedPairsUnderIsolation(t *testing.T) {
 	}
 	if !slices.Equal(h.Stored.Policy.Pairs, []Pair{declared, kept}) {
 		t.Fatalf("ensure saved %+v", h.Stored.Policy.Pairs)
+	}
+}
+
+// Provision saves the pairs its yard declares and restarts only their running
+// target; other unapplied network changes stay with yard network reconcile.
+func TestPreparePairsSavesDeclaredPairsAndNamesTheRestartedTarget(t *testing.T) {
+	h := newMemoryHost()
+	s := memoryService(h)
+	declared := Pair{From: "a", To: "b", Protocol: "tcp", Port: 22, Profile: "client"}
+	s.PairSource = func(y Yard) ([]Pair, bool, error) {
+		if y.Name != "a" {
+			return nil, false, nil
+		}
+		return []Pair{declared}, true, nil
+	}
+	a := h.Snapshot.Yards[0].Yard
+	if plan, err := s.PreparePairs(context.Background(), a); err != nil || !plan.Empty() {
+		t.Fatalf("pairs planned without isolation: %+v %v", plan, err)
+	}
+	on := true
+	plan, err := memoryService(h).Prepare(context.Background(), fixtureYards(h), Change{Isolation: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = memoryService(h).Apply(context.Background(), plan); err != nil {
+		t.Fatal(err)
+	}
+	pairs, err := s.PreparePairs(context.Background(), a)
+	if err != nil || !slices.Equal(pairs.Added, []Pair{declared}) || len(pairs.Removed) != 0 || !slices.Equal(pairs.Restarts, []string{"b"}) {
+		t.Fatalf("pairs = %+v, %v", pairs, err)
+	}
+	h.Events = nil
+	if err = s.ApplyPairs(context.Background(), pairs); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(h.Events, "stop:b") || !slices.Contains(h.Events, "start:b") {
+		t.Fatalf("the target did not restart: %v", h.Events)
+	}
+	for _, event := range h.Events {
+		if strings.HasSuffix(event, ":a") || strings.HasSuffix(event, ":c") {
+			t.Fatalf("saving a pair restarted a yard other than its target: %v", h.Events)
+		}
+	}
+	if !slices.Equal(h.Stored.Policy.Pairs, []Pair{declared}) {
+		t.Fatalf("saved pairs %+v", h.Stored.Policy.Pairs)
+	}
+	if again, err := s.PreparePairs(context.Background(), a); err != nil || !again.Empty() {
+		t.Fatalf("saved pairs planned again: %+v %v", again, err)
+	}
+
+	// A deselected profile's pair is dropped; unrelated drift refuses.
+	s.PairSource = func(Yard) ([]Pair, bool, error) { return nil, true, nil }
+	if pairs, err = s.PreparePairs(context.Background(), a); err != nil || len(pairs.Added) != 0 || !slices.Equal(pairs.Removed, []Pair{declared}) || !slices.Equal(pairs.Restarts, []string{"b"}) {
+		t.Fatalf("deselected pair = %+v, %v", pairs, err)
+	}
+	h.Stored.Policy.Revision++
+	h.Snapshot.Yards[2].ACL.Ingress = nil
+	_, err = s.PreparePairs(context.Background(), a)
+	if err == nil || !strings.Contains(err.Error(), "not applied yet") || !strings.Contains(err.Error(), "yard c differ") {
+		t.Fatalf("unrelated drift was not refused in full: %v", err)
+	}
+	h.Stored.Policy.Revision--
+	if _, err = s.PreparePairs(context.Background(), a); err == nil || !strings.Contains(err.Error(), "yard c differ") || strings.Contains(err.Error(), "not applied yet") {
+		t.Fatalf("drift of another yard alone = %v", err)
+	}
+}
+
+// Under isolation on by default, a pair to a pending target saves the policy
+// and restarts nothing.
+func TestPreparePairsToAPendingTargetRestartsNothing(t *testing.T) {
+	h := defaultHost(t)
+	s := defaultService(h, false)
+	declared := Pair{From: "a", To: "b", Protocol: "tcp", Port: 22, Profile: "client"}
+	s.PairSource = func(y Yard) ([]Pair, bool, error) {
+		if y.Name != "a" {
+			return nil, false, nil
+		}
+		return []Pair{declared}, true, nil
+	}
+	pairs, err := s.PreparePairs(context.Background(), h.Snapshot.Yards[0].Yard)
+	if err != nil || !slices.Equal(pairs.Added, []Pair{declared}) || len(pairs.Restarts) != 0 {
+		t.Fatalf("pairs = %+v, %v", pairs, err)
+	}
+	h.Events = nil
+	if err = s.ApplyPairs(context.Background(), pairs); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(h.Stored.Policy.Pairs, []Pair{declared}) || len(bound(h)) != 0 {
+		t.Fatalf("policy %+v", h.Stored.Policy)
+	}
+	if !slices.Equal(h.Events, []string{"policy", "policy"}) && !slices.Equal(h.Events, []string{"policy"}) {
+		t.Fatalf("saving a pair to a pending target changed more than the policy: %v", h.Events)
 	}
 }

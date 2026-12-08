@@ -1365,10 +1365,10 @@ instead of the generic next step, because a file it refuses there is the likely 
 Agent declarations neither authorize automatic removal nor add integration rollback hooks. Stop
 agent sessions before rollback and complete the documented cleanup before restarting them.
 
-Yard network pairs have no declared boundary. With isolation enabled and saved pairs, a rollback to
-0.36.0 starts no yard, including at boot, until `yard network reconcile`. Before rolling back, run
-`yard network isolation off` (or remove the operator pairs and deselect the profiles that declare
-pairs); after rolling back, run `yard network reconcile`.
+Yard network isolation and pairs have no declared boundary. With isolation enabled, saved pairs or
+yards that are not isolated yet make a rollback to 0.36.0 start no yard, including at boot, until
+`yard network reconcile`. Before rolling back, run `yard network isolation off`; after rolling
+back, run `yard network reconcile`.
 
 `TestPublishedRollbackGate` compares the current source to the latest version in
 `dev/e2e/published-upgrade-baselines.tsv`. Its checked-in snapshot keeps this check offline and
@@ -2263,9 +2263,36 @@ and physical postconditions still require runtime checks and behavioral tests.
 `yard network status`, `link A B`, `unlink A B`, `isolation on|off`, and `reconcile`
 manage one physical host. Bare names and selectors qualified with the local HostID are
 accepted; cross-host links require a separate transport and are not supported.
-Isolation is opt-in and is never enabled by installation or upgrade. Links remain saved
-when isolation is disabled. Each pair permits traffic in both directions; the graph
-does not add transitive permissions. While isolation is off, links do not restrict traffic.
+Isolation is on by default. On a host that never chose it, a yard is isolated when it is
+created, at its next start or `yard init`, or when `yard network reconcile` isolates every
+such yard; `yard init` and reconcile name each running yard they restart. An update restarts
+no yard, and the host egress rules below cover every instance on the bridge at once. Until
+then `yard network status` lists the yard as not isolated yet, other yards still reach it,
+and a link from it takes effect when it is isolated. The boot reconciler isolates such a
+stopped container yard before starting it; it starts a VM yard as it is, because the VM's
+published ports need the operator's contracts, and its next start isolates it. A start
+that would add the yard to the ACL of a running link or pair peer, which restarts the peer,
+starts it not isolated yet and names that peer and the reconcile that restarts it; with the
+peer stopped, the start isolates it and admits it to the peer. The boot reconciler
+isolates every stopped container yard it starts that is not isolated yet in one apply
+before it starts any, so a client and its broker admit each other at every boot. When
+isolation is on only by default and the host no longer meets its prerequisites, the boot
+records the opt-out as an update does, restores the network settings of the stopped isolated
+yards in one apply and starts them without isolation; `yard network status` says `isolation stays off: REASON; fix it and run yard network isolation on`. On a
+host that enabled isolation, a yard whose isolation or host egress rules do not verify at
+boot stays stopped, fail-closed like a managed start; `yard network reconcile` applies them,
+and `yard network isolation off` lets the yards start without isolation.
+`yard network isolation off` records an explicit opt-out in the default project's
+`user.subyard.network_isolation` key, which earlier releases ignore; `isolation on` removes
+it. A policy write while isolation is on only by default stores `default` in that key, so a
+host stays on by default after its first yard is isolated; a policy that enabled isolation
+without the key, as 0.36.0 writes it, is an explicit choice. A host that cannot isolate yards (a clustered or non-nftables Incus, a bridge with
+external interfaces, yards on more than one bridge, or no `nft`) refuses `yard init` while isolation is on only by default,
+naming every reason and the opt-out. An update records the opt-out on such a host itself
+and its confirmed plan says so: `isolation stays off: REASON; fix it and run yard network
+isolation on`, which `yard network status` repeats while the reason holds. Links remain saved when isolation is disabled. Each link permits traffic in
+both directions; the graph does not add transitive permissions. While isolation is off,
+links do not restrict traffic.
 
 `link A B --port tcp/PORT` (or `udp/PORT`) saves a directed pair instead: A may open
 connections to that port of B, and B gets no access to A. `unlink A B --port tcp/PORT`
@@ -2274,8 +2301,9 @@ removes it. An environment profile declares pairs from every yard that selects i
 owner registered for that infrastructure service are the targets. `test-vms-client` declares
 SSH to the test-VM broker this way. `yard network status` reports declared pairs that are
 not saved yet; `yard network reconcile` or another network command saves them. Under isolation,
-`yard init` of a yard, including its creation, saves the pairs that yard's profiles declare, and
-its confirmed plan names each pair and the target it restarts. A yard start enforces only the
+`yard init` of a yard, including its creation, and `yard provision` save the pairs that yard's
+profiles declare, also to a target not isolated yet, and the confirmed plan names each pair and
+the target it restarts; provision names the target's service. A yard start enforces only the
 saved pairs. Saving a pair changes the target's ACL, so the apply restarts the target, which
 may be the broker: other yards' sessions through it, such as test-VM leases, end. `unlink
 --port` refuses a pair a profile declares; deselect the profile instead. Pairs are IPv4 only:
@@ -2297,10 +2325,12 @@ pending restarts/cleanup. Pairs live in `user.subyard.network_pairs` of the same
 change in the same ETag-checked update, so a release before pairs still reads the policy.
 After a rollback under isolation, that release finds the pair rules in target ACLs not
 converged and refuses managed starts until `yard network reconcile` removes them. With isolation
-enabled and saved pairs, a rollback to 0.36.0 starts no yard, including at boot, until
-`yard network reconcile`. Before rolling back, run `yard network isolation off` (or remove the
-operator pairs and deselect the profiles that declare pairs); after rolling back, run
-`yard network reconcile`. `internal/adapters/incusclient/network.go` performs exact,
+enabled, saved pairs or yards that are not isolated yet make a rollback to 0.36.0 start no
+yard, including at boot, until `yard network reconcile`, which isolates and restarts every
+running yard. Before rolling back, run `yard network isolation off`; after rolling back, run
+`yard network reconcile`. The opt-out survives the rollback, and so does the `default` marker:
+a host that turns isolation on in 0.36.0 while the marker remains counts as on by default again
+after the next update, so that boot records the opt-out if the host cannot isolate yards. `internal/adapters/incusclient/network.go` performs exact,
 ETag-checked Incus operations. It preserves unrelated project and profile fields.
 
 The supported topology is a standalone Incus host using nftables, restricted per-yard

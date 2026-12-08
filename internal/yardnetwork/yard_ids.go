@@ -150,7 +150,7 @@ func (host IDKeyedHost) rekeyStored(policy Policy, observed StoredPolicy, writab
 	}
 	present := map[string]bool{}
 	if observed.Content != "" || observed.Pairs != "" {
-		stored, err := DecodeStored([]byte(observed.Content), []byte(observed.Pairs))
+		stored, _, err := DecodeStored([]byte(observed.Content), []byte(observed.Pairs), []byte(observed.Choice))
 		if err != nil {
 			return Policy{}, err
 		}

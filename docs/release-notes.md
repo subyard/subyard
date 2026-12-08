@@ -23,14 +23,19 @@
   next inventory refresh. A running isolated yard whose network ACL still carries its name is
   refused until it restarts.
 
-### Yard network pairs
+### Yard network isolation
 
+- Yard isolation is on by default, including on updated hosts. The update denies the host and
+  LAN to every instance on the yard bridge at once and restarts no yard; each yard is isolated
+  at its next start or `yard init`, or by `yard network reconcile`. `yard network isolation off`
+  opts out. On a host that cannot isolate yards, the update keeps isolation off and says why,
+  as does a boot after the host stops meeting the prerequisites; `yard network status` shows
+  the reason. `yard init` of a new installation refuses until you opt out.
 - `yard network link A B --port tcp/PORT` admits one directed yard pair under isolation, and
   profiles can declare pairs to a service yard.
-  With isolation enabled and saved pairs, a rollback to 0.36.0 starts no yard, including at boot,
-  until `yard network reconcile`. Before rolling back, run `yard network isolation off` (or remove
-  the operator pairs and deselect the profiles that declare pairs); after rolling back, run
-  `yard network reconcile`.
+- With isolation enabled, saved pairs or yards that are not isolated yet make a rollback to
+  0.36.0 start no yard, including at boot, until `yard network reconcile`. Before rolling back,
+  run `yard network isolation off`; after rolling back, run `yard network reconcile`.
 
 ## 0.36.0
 

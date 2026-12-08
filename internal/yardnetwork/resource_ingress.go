@@ -75,7 +75,7 @@ func validateResourceIngressRemoval(actual Plan, target Yard, contract resource.
 	}
 	protocol, guestPort, valid := contract.GuestEndpoint(1)
 	if !valid ||
-		len(actual.Updates) > 1 || actual.Change != (Change{}) {
+		len(actual.Updates) > 1 || !reflect.DeepEqual(actual.Change, Change{}) {
 		return errors.New("resource ingress removal has unapproved network effects")
 	}
 	expectedPolicy := actual.Before.Policy
