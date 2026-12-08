@@ -364,8 +364,7 @@ systemctl reload-or-restart ssh.service`
 	return nil
 }
 
-func (runtime *Runtime) checkGuestTools(ctx context.Context, vm string) error {
-	const check = `test "$(cat /var/lib/subyard/e2e-dependencies.revision 2>/dev/null)" = "$DEPENDENCY_REVISION" &&
+const guestToolchainCheck = `test "$(cat /var/lib/subyard/e2e-dependencies.revision 2>/dev/null)" = "$DEPENDENCY_REVISION" &&
 command -v git >/dev/null &&
 command -v curl >/dev/null &&
 command -v jq >/dev/null &&
@@ -377,7 +376,9 @@ command -v sshd >/dev/null &&
 command -v sudo >/dev/null &&
 command -v sg >/dev/null &&
 command -v zsh >/dev/null`
-	_, err := runtime.guest(ctx, vm, []string{"DEPENDENCY_REVISION=" + guestDependencyRevision}, "sh", "-c", check)
+
+func (runtime *Runtime) checkGuestTools(ctx context.Context, vm string) error {
+	_, err := runtime.guest(ctx, vm, []string{"DEPENDENCY_REVISION=" + guestDependencyRevision}, "sh", "-c", guestToolchainCheck)
 	return err
 }
 
@@ -394,14 +395,20 @@ func (runtime *Runtime) ensureGuestTools(ctx context.Context, vm string) error {
 	if err := runtime.checkGuestTools(ctx, vm); err != nil {
 		var failedOutput string
 		if err := runtime.progress(ctx, "installing test toolchain in "+vm, func() error {
-			const install = `export DEBIAN_FRONTEND=noninteractive
+			// The previous exec can leave apt running. Its descendants inherit the lock,
+			// and the revision marker becomes valid only once the install finishes.
+			const install = `install -d -m 0755 /var/lib/subyard
+exec 9>/var/lib/subyard/.e2e-toolchain.lock
+flock 9
+if ` + guestToolchainCheck + `; then exit 0; fi
+rm -f -- /var/lib/subyard/e2e-dependencies.revision
+export DEBIAN_FRONTEND=noninteractive
 apt_options='Acquire::Retries=5'
 group_tools=''
 if ! command -v sg >/dev/null 2>&1; then group_tools=util-linux-extra; fi
 apt-get -o "$apt_options" -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq
 apt-get -o "$apt_options" -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y -qq --no-install-recommends \
   build-essential ca-certificates curl expect git golang-go jq make openssh-client openssh-server ripgrep shellcheck sudo tar xz-utils zsh $group_tools
-install -d -m 0755 /var/lib/subyard
 temp="$(mktemp /var/lib/subyard/.e2e-dependencies.XXXXXX)"
 trap 'rm -f "$temp"' EXIT
 printf '%s\n' "$DEPENDENCY_REVISION" > "$temp"

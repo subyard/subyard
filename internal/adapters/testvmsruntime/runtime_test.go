@@ -346,7 +346,7 @@ func TestEnsureGuestToolsReconcilesShellToolsOnRetainedVM(t *testing.T) {
 	) ([]byte, []byte, error) {
 		joined := strings.Join(arguments, " ")
 		switch {
-		case strings.Contains(joined, "e2e-dependencies.revision") &&
+		case !strings.Contains(joined, "apt-get") && strings.Contains(joined, "e2e-dependencies.revision") &&
 			strings.Contains(joined, "command -v git"):
 			checkedZsh = strings.Contains(joined, "command -v zsh")
 			checkedSg = strings.Contains(joined, "command -v sg")
@@ -396,6 +396,11 @@ func TestEnsureGuestToolsReconcilesShellToolsOnRetainedVM(t *testing.T) {
 		t.Fatalf("toolchain command has no hard 1800-second wrapper: %q", installArguments)
 	}
 	script := installArguments[len(installArguments)-1]
+	lock := strings.Index(script, "exec 9>/var/lib/subyard/.e2e-toolchain.lock\nflock 9\n")
+	check := strings.Index(script, "if "+guestToolchainCheck+"; then exit 0; fi")
+	if lock < 0 || check <= lock || strings.Index(script, "apt-get") <= check {
+		t.Fatalf("toolchain install must acquire the lock and recheck readiness before apt: %s", script)
+	}
 	if strings.Count(script, "apt-get") != 2 ||
 		!strings.Contains(script, "apt_options='Acquire::Retries=5'") ||
 		!strings.Contains(script, " update -qq") ||
