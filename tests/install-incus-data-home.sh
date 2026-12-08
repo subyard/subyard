@@ -138,14 +138,16 @@ cat > "$TMP/bin/apt-get" <<'SH'
 #!/usr/bin/env bash
 [ "$*" = 'install -y -qq --no-install-recommends acl' ] || exit 97
 SH
-export TEST_NM_VALIDATOR="${YARD_ENGINE_PATH:-$ROOT/.build/yard}"
+export TEST_NATIVE_ENGINE="${YARD_ENGINE_PATH:-$ROOT/.build/yard}"
 if [ -z "${YARD_ENGINE_PATH:-}" ]; then
   TMPDIR=/tmp bash "$ROOT/dev/build-engine.sh"
 fi
-[ -x "$TEST_NM_VALIDATOR" ] || fail "test engine is unavailable"
+[ -x "$TEST_NATIVE_ENGINE" ] || fail "test engine is unavailable"
 cat > "$TMP/bin/dispatcher" <<'SH'
 #!/usr/bin/env bash
-case "${1:-}" in _nm-guard-violations|_nm-guard-file-id) exec "$TEST_NM_VALIDATOR" "$@" ;; esac
+case "${1:-}" in
+  _confirm|_nm-guard-violations|_nm-guard-file-id) exec "$TEST_NATIVE_ENGINE" "$@" ;;
+esac
 [ "$#" = 2 ] && [ "$1" = _incus-operator-access ] && [ "$2" = "$(/usr/bin/id -u)" ] || exit 96
 SH
 chmod 0755 "$TMP/bin"/*
@@ -219,7 +221,7 @@ run_installer() (
     export ASSUME_YES=0
     local command_line
     printf -v command_line '%q ' "$installer_path" "$@"
-    printf 'n\n' | SHELL=/bin/bash script --echo never -qefc "$command_line 3>&1" /dev/null
+    printf 'т\n' | SHELL=/bin/bash script --echo never -qefc "$command_line 3>&1" /dev/null
   else
     "$installer_path" --yes "$@" 3>&1
   fi
