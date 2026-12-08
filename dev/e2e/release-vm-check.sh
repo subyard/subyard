@@ -12,7 +12,9 @@ die() { printf 'release-vm-check: %s\n' "$*" >&2; exit 2; }
   || die 'usage: release-vm-check.sh ID --slot N'
 command -v jq >/dev/null 2>&1 || die 'jq is required'
 id="$1" slot="$3"
-entry="$(jq -ce --arg id "$id" '.checks[] | select(.id == $id)' "$CATALOG")" \
+entry="$(jq -ce --arg id "$id" '
+  if .schema_version == 3 then .checks[] | select(.id == ("vm:" + $id) and .release)
+  else .checks[] | select(.id == $id) end' "$CATALOG")" \
   || die "unknown check '$id'"
 timeout_seconds="$(jq -r '.timeout_seconds' <<<"$entry")"
 mapfile -t argv < <(jq -r '.command[]' <<<"$entry")
@@ -25,9 +27,10 @@ if [ -z "${SUBYARD_E2E_TIER:-}" ]; then
   SUBYARD_E2E_TIER="$(python3 -B dev/release-acceptance.py placement "vm:$id")"
   export SUBYARD_E2E_TIER
 fi
-if jq -e 'has("lease")' <<<"$entry" >/dev/null; then
+if jq -e 'has("lease") and ((.lease.driver // "guest") == "guest")' <<<"$entry" >/dev/null; then
   type="$(jq -r '.lease.type // empty' <<<"$entry")"
-  lease=(--vm-count 1 --vm 1)
+  count="$(jq -r '.lease.vms // 1' <<<"$entry")"
+  lease=(--vm-count "$count" --vm 1)
   [ -z "$type" ] || lease=(--type "$type" --vm 1)
   exec dev/agent-e2e.sh --slot "$slot" "${lease[@]}" --purpose "release-${id//\//-}" -- \
     timeout --signal=TERM --kill-after=60 "$timeout_seconds" "${argv[@]}"

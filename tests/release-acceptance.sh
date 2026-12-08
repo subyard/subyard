@@ -173,6 +173,7 @@ PY_PROVENANCE
 '''.replace("ARCH", {"x86_64": "amd64", "aarch64": "arm64"}[m.platform.machine()]))
     if optional_vms:
         shutil.copy2(root / "dev/release-acceptance.py", checkout / "dev/release-acceptance.py")
+        shutil.copy2(root / "dev/test_declarations.py", checkout / "dev/test_declarations.py")
     return checkout
 
 
@@ -407,7 +408,7 @@ exit "$COLLECTOR_EXIT"
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
             directory = Path(temporary)
             checkout = fixture_checkout(directory)
-            for name in ('dev/release-acceptance.py', 'config/profiles/github/tests/run.sh'):
+            for name in ('dev/release-acceptance.py', 'dev/test_declarations.py', 'config/profiles/github/tests/run.sh'):
                 target = checkout/name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(root/name, target)
@@ -436,7 +437,7 @@ exit "$COLLECTOR_EXIT"
             directory = Path(temporary)
             checkout = fixture_checkout(directory)
             runners = [f"config/profiles/{profile}/tests/run.sh" for profile in ("github", "test-vms")]
-            for name in ["dev/release-acceptance.py", ".github/workflows/release.yml", *runners]:
+            for name in ["dev/release-acceptance.py", "dev/test_declarations.py", ".github/workflows/release.yml", *runners]:
                 target = checkout / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(root / name, target)
@@ -3421,8 +3422,11 @@ while True: time.sleep(1)
                 m.core_vm_checks(source)
 
     def test_shipped_core_vm_catalog_names_existing_scripts(self):
-        catalog = json.loads((root / m.CORE_VM_CATALOG).read_text())
-        self.assertEqual(m.core_vm_checks(root), [entry["id"] for entry in catalog["checks"]])
+        catalog = {"checks": m.core_vm_catalog(root)}
+        declarations = json.loads((root / m.CORE_VM_CATALOG).read_text())
+        self.assertEqual(declarations["schema_version"], 3)
+        self.assertEqual(m.core_vm_checks(root), [entry["id"].removeprefix("vm:") for entry in declarations["checks"]
+                                                 if entry["release"] and entry["id"].startswith("vm:")])
         default = next(entry for entry in catalog["checks"] if entry["id"] == "integration-selection/default")
         self.assertEqual(default["command"], ["bash", "dev/e2e/integration-selection.sh", "default"])
         self.assertEqual(default["lease"], {})
@@ -3507,7 +3511,7 @@ while True: time.sleep(1)
                 "cannot parse the update boundaries in internal/adapters/releaseruntime/source_policy.go"])
 
     def test_previous_release_requires_direct_row_and_all_agent_check(self):
-        catalog = json.loads((root / m.CORE_VM_CATALOG).read_text())
+        catalog = {"checks": m.core_vm_catalog(root)}
         self.assertEqual(published_baseline_refusals(root, catalog, "99.0.0"), [
             "previous release 99.0.0: expected direct baseline",
             "previous release 99.0.0: missing catalog check with all agents"])
@@ -3523,6 +3527,7 @@ while True: time.sleep(1)
             (checkout / "dev/e2e").mkdir(parents=True)
             shutil.copy2(root / "dev/e2e/release-vm-check.sh", checkout / "dev/e2e/release-vm-check.sh")
             shutil.copy2(root / "dev/release-acceptance.py", checkout / "dev/release-acceptance.py")
+            shutil.copy2(root / "dev/test_declarations.py", checkout / "dev/test_declarations.py")
             record = checkout / "argv"
             for name in ("dev/agent-e2e.sh", "dev/e2e/fixture.sh"):
                 (checkout / name).write_text('#!/bin/bash\nprintf "%s\\n" "$0" "$@" >> "$RECORD"\n')
@@ -3552,6 +3557,23 @@ while True: time.sleep(1)
                 code, argv, error = run(*arguments)
                 self.assertEqual((code, argv), (2, []), arguments)
                 self.assertIn("release-vm-check:", error)
+
+            catalog = checkout / m.CORE_VM_CATALOG
+            old_checks = json.loads(catalog.read_text())["checks"]
+            checks = [{**entry, "id": "vm:" + entry["id"], "release": True, "schedule": "periodic",
+                       "images": ["debian-13"], "needs": [], "tier": entry.get("tier", "vm"),
+                       "lease": {"type": entry.get("lease", {}).get("type"), "vms": 1, "cpu": None,
+                                 "driver": "guest" if "lease" in entry else "controller"}}
+                      for entry in old_checks]
+            checks.append(checks[0] | {"id": "vm:dispatch-only", "release": False, "schedule": "dispatch"})
+            catalog.write_text(json.dumps({"schema_version": 3, "checks": checks}))
+            code, argv, _ = run("own", "--slot", "7")
+            self.assertEqual((code, argv[1:]), (0, ["--lane", "x", "--slot", "7"]))
+            code, argv, _ = run("typed", "--slot", "3")
+            self.assertEqual((code, argv[3:7]), (0, ["--type", "android-test", "--vm", "1"]))
+            code, argv, error = run("dispatch-only", "--slot", "7")
+            self.assertEqual((code, argv), (2, []))
+            self.assertIn("unknown check", error)
 
     def test_live_failure_reuses_slot_after_broker_confirmation(self):
         # This scheduler fixture supplies synthetic receipts; immutable evidence has separate real fixtures.
@@ -3640,13 +3662,13 @@ class FullSplitRequirement(unittest.TestCase):
         # Independent of the collector: the P0 script's split lanes and the raw catalog commands.
         lanes = subprocess.check_output(["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"], cwd=root, text=True)
         split = next(line.split("\t", 1)[1].split() for line in lanes.splitlines() if line.startswith("split-covered\t"))
-        catalog = json.loads((root / "dev/e2e/release-vm-checks.json").read_text())["checks"]
+        catalog = [entry for entry in json.loads((root / m.CORE_VM_CATALOG).read_text())["checks"] if entry["release"]]
         owner = [entry["id"] for entry in catalog if "--split-covered" in entry["command"]]
         lane_checks = {entry["command"][3]: entry["id"] for entry in catalog
                        if entry["command"][1:3] == ["dev/e2e/p0-acceptance.sh", "--lane"] and len(entry["command"]) == 4}
         self.assertEqual(len(owner), 1)
         self.assertEqual({name: set(required) for name, required in m.core_vm_requirements(root).items()},
-                         {"vm:" + owner[0]: {"vm:" + lane_checks[lane] for lane in split}})
+                         {owner[0]: {lane_checks[lane] for lane in split}})
 
     def test_periodic_physical_diagnostics_are_outside_release_acceptance(self):
         names = {"cleanup-acceptance", "sudo-terminal-ownership", "zabbly-download-smoke"}

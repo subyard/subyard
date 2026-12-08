@@ -819,7 +819,8 @@ actor_context = exported.stdout.splitlines(); assert len(actor_context) == 4
 # Release acceptance runs this fixture through the core VM catalog wrapper,
 # which derives the lease purpose from the catalog id.
 catalog = json.loads(pathlib.Path('dev/e2e/release-vm-checks.json').read_text())
-release_ids = [entry['id'] for entry in catalog['checks'] if entry['command'][1:2] == ['dev/e2e/staging-reliability.sh']]
+release_ids = [entry['id'].removeprefix('vm:') for entry in catalog['checks']
+               if entry['release'] and entry['command'][1:2] == ['dev/e2e/staging-reliability.sh']]
 assert release_ids == ['staging-reliability'], release_ids
 assert '--purpose "release-${id//\\//-}"' in pathlib.Path('dev/e2e/release-vm-check.sh').read_text()
 release_purpose = 'release-' + release_ids[0].replace('/', '-')

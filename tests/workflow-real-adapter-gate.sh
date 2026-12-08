@@ -420,11 +420,11 @@ assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
                                 hosted_blob}
 assert a.CI_HOSTED_NESTED_POLICIES == {hosted_blob}
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
-# The release check job runs on any runner CPU; checks that boot a VM inside the leased VM run in
-# the Intel-gated nested job instead, so exactly the hosted Periodic NESTED and SPLIT checks go there.
-assert a.CI_HOSTED_NESTED == (p.NESTED | p.SPLIT) & a.CI_HOSTED_CHECKS, (
-    "nested VM checks must be hosted only through the Intel-gated nested job: "
-    + ", ".join(sorted(((p.NESTED | p.SPLIT) & a.CI_HOSTED_CHECKS) ^ a.CI_HOSTED_NESTED)))
+# Hosted release work that needs nested VMs uses the Intel-gated job, including the split-covered run.
+release_declarations = a.check_declarations(root, a.profile_inventory(root))
+hosted_nested = {name for name, entry in release_declarations.items()
+                 if "nested-vm" in entry.get("needs", []) or "requires" in entry} & a.CI_HOSTED_CHECKS
+assert a.CI_HOSTED_NESTED == hosted_nested, sorted(hosted_nested ^ a.CI_HOSTED_NESTED)
 publication = module("publication", "dev/release-publication.py")
 hosted = dict(workflow_jobs((root / ".github/workflows/release-vm.yml").read_text()))
 assert "    if: ${{ inputs.checks != '[]' }}\n" in hosted["check"]
@@ -810,11 +810,16 @@ assert release_reschedule([release_copy("vm:p0-full #3", True)])[0] == "[]"
 print("ok: release nested checks run on Intel copies and reschedule only at the candidate commit")
 
 ubuntu_plan = p.plan(root, ubuntu)
+core = p.declarations.load_core(root)
+profile_inventory = a.profile_inventory(root)
+profile_checks = [entry for profile in profile_inventory.values() for entry in profile.get("checks", [])]
+declared_checks = {entry["id"]: entry for entry in [*core["checks"], *profile_checks]}
 # A check is manual on an image outside its default images, and on every image when it is manual
 # where it runs by default.
 def for_image(entry, image):
-    intrinsic = entry.get("manual") and ubuntu in p.default_images(entry["id"])
-    manual = intrinsic or image not in p.default_images(entry["id"])
+    declaration = declared_checks.get(entry["id"], {})
+    defaults = core["published_images"] if entry["id"].startswith("published:") else images
+    manual = declaration.get("schedule") == "dispatch" or image not in declaration.get("images", defaults)
     return ({key: value for key, value in entry.items() if key != "manual"}
             | {"command": ["--image", image, *entry["command"][2:]]} | ({"manual": True} if manual else {}))
 maintenance = "vm:p0-yard-maintenance"
@@ -897,6 +902,7 @@ while not Path("middle-sampled").exists():
 Path("next-proc").symlink_to("end", target_is_directory=True)
 Path("next-proc").replace("proc")
 if sys.argv[1] == "run":
+    assert sys.argv[8:] == ["--exclude", "vm:fixture/split"], sys.argv
     runs = Path(sys.argv[3]) / "runs"
     runs.mkdir(parents=True)
     (runs / "fixture.json").write_text(json.dumps({
@@ -911,6 +917,11 @@ else:
         bundle = lane / "bundle"
         bundle.touch()
         (lane / "dev/release-acceptance.py").write_text(controller)
+        if collector:
+            catalog = lane / a.CORE_VM_CATALOG
+            catalog.parent.mkdir()
+            catalog.write_text(json.dumps({"schema_version": 3, "checks": [
+                {"id": "vm:fixture", "release": True, "requires": ["vm:fixture/split"]}]}))
         agent = lane / "dev/agent-e2e.sh"
         agent.write_text("#!/bin/sh\nexit 0\n")
         agent.chmod(0o700)
@@ -922,7 +933,7 @@ else:
         write_proc_sample(lane / "end", 2048, 1536, (4, 2, 4, 2, 5, 2), (1040, 306, 2060, 520, 3070, 785),
                           16, 222, with_psi)
         (lane / "proc").symlink_to("start", target_is_directory=True)
-        command = (["run_collector_selection", str(lane / "collector"), "fixture"] if collector
+        command = (["run_collector_selection", str(lane / "collector"), "vm:fixture"] if collector
                    else ["python3", "dev/release-acceptance.py", str(status)])
         result = subprocess.run(
             ["timeout", "-k", "1s", "8s", "bash", "-c", wrapper, "periodic-e2e.sh", "check", "fixture", str(bundle),
@@ -956,7 +967,7 @@ config_sync = {"id": "periodic:config-sync", "tier": "system-container",
 assert plan["checks"]["include"].count(config_sync) == 1
 # Collector commands wrap core VM checks, so also inspect their underlying catalog commands.
 release_entries = [{"id": name, "command": command or []} for name, command in commands.items()]
-release_entries += json.loads((root / a.CORE_VM_CATALOG).read_text())["checks"]
+release_entries += a.core_vm_catalog(root)
 assert not any(entry["id"].split(":")[-1] == "config-sync" or
                any(Path(arg).name == "config-sync-acceptance.sh" for arg in entry["command"])
                for entry in release_entries), "config sync leaked into release acceptance"
@@ -1023,9 +1034,7 @@ manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "peri
                   "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
                   "periodic:operator-extras-upgrade", "profile:github/installed-worker", "profile:github/release-activation"}
 manual_lanes = manual_regular | manual_nested
-profile_inventory = a.profile_inventory(root)
-profile_dispatch = {f"profile:{name}/{lane['id']}" for name, profile in profile_inventory.items()
-                    for lane in profile.get("dispatch_lanes", [])}
+profile_dispatch = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch"}
 assert not manual_lanes & set(commands)
 assert profile_dispatch == {name for name in manual_lanes if name.startswith("profile:")}
 for kind, expected in (("checks", manual_regular), ("nested", manual_nested)):
@@ -1046,14 +1055,13 @@ assert entries["periodic:integration-remote"] == [
     "--purpose", "integration-remote", "--", "bash", "dev/e2e/integration-remote.sh",
 ]
 # Adding periodic-only checks must preserve every existing matrix entry.
-periodic_only_checks, p.PERIODIC_ONLY = p.PERIODIC_ONLY, []
+from unittest.mock import patch
 added_ids = {config_sync["id"], apparmor_id, container_pool["id"], incus_group["id"], *guest_vms, *controllers,
              *(entry["id"] for entry in nm_checks)} | (manual_lanes - profile_dispatch)
-nested_ids = p.NESTED
-p.NESTED = nested_ids - added_ids
-assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in added_ids]}
-        for kind, group in default_plan.items()} == p.plan(root)
-p.NESTED, p.PERIODIC_ONLY = nested_ids, periodic_only_checks
+without_added = core | {"checks": [entry for entry in core["checks"] if entry["id"] not in added_ids]}
+with patch.object(p.declarations, "load_core", return_value=without_added):
+    assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in added_ids]}
+            for kind, group in default_plan.items()} == p.plan(root)
 # Execute the workflow's actual default/dispatch filtering, without running any VM commands.
 plan = default_plan
 selection = workflow.split('        id: plan\n', 1)[1].split('        run: |\n', 1)[1]
@@ -1143,8 +1151,7 @@ for other, expected in ((images[1], first_only), (images[2], first_only | lts_on
                        {entry["id"] for group in other_plan.values() for entry in group["include"]} - expected)
 print("ok: periodic config sync runs by default and by dispatch, outside release acceptance")
 # Periodic-only profile lanes are planned for Periodic E2E but are never release checks.
-periodic_only = {"profile:" + name + "/" + lane["id"] for name, entry in a.profile_inventory(root).items()
-                 for lane in entry.get("lanes", []) if lane.get("periodic_only")}
+periodic_only = {entry["id"] for entry in profile_checks if not entry["release"] and entry["schedule"] == "periodic"}
 assert periodic_only <= set(entries) and not periodic_only & set(commands)
 assert entries["vm:integration-selection/default"] == commands["vm:integration-selection/default"] + ["--slot", "1"]
 for name, command in commands.items():
@@ -1167,11 +1174,10 @@ for lane in ("power-systemd", "legacy-continuation"):
     assert "vm:p0-" + lane in a.CI_HOSTED_CHECKS and "vm:p0-" + lane not in entries
     assert entries["p0:" + lane] == ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, "--slot", "1"]
 import subprocess
-from unittest.mock import patch
 # An inventory without the owning profiles can still be planned and refuses their explicit IDs.
 owners = {name.split(":", 1)[1].split("/", 1)[0] for name in profile_dispatch}
 without_owners = {name: profile for name, profile in profile_inventory.items() if name not in owners}
-with patch.object(p, "collector", return_value=a), patch.object(a, "profile_inventory", return_value=without_owners):
+with patch.object(p.declarations, "profile_inventory", return_value=without_owners):
     remaining = p.plan(root, debian)
     assert not profile_dispatch.intersection(item["id"] for matrix in remaining.values() for item in matrix["include"])
     try:
@@ -1197,14 +1203,18 @@ assert declared["profile:openclaw"]["tier_reason"] == "needs-idmap-shift"
 openclaw = next(item for item in ubuntu_plan["checks"]["include"] if item["id"] == "profile:openclaw")
 assert openclaw["tier_reason"] == a.TIER_REASONS["needs-idmap-shift"]
 # Keep the real periodic-only checks: a nested one must stay planned.
-with patch.object(p, "PERIODIC_ONLY", [*p.PERIODIC_ONLY,
-                                       {"id": "periodic:bad-reason", "tier_reason": "unknown", "command": []}]):
+with tempfile.TemporaryDirectory() as directory:
+    fixture = Path(directory)
+    path = fixture / a.CORE_VM_CATALOG
+    path.parent.mkdir(parents=True)
+    bad = core["checks"][0] | {"id": "periodic:bad-reason", "tier_reason": "unknown", "timeout_seconds": False}
+    path.write_text(json.dumps(core | {"checks": [*core["checks"], bad]}))
     try:
-        p.plan(root, ubuntu)
+        p.plan(fixture, ubuntu)
     except ValueError as error:
-        assert "unknown tier_reason code 'unknown'" in str(error)
+        assert "unknown tier_reason code 'unknown'" in str(error) and "timeout_seconds" in str(error)
     else:
-        raise AssertionError("planner accepted an unknown tier_reason code")
+        raise AssertionError("planner accepted invalid check declarations")
 actual_tiers = {item["id"]: item["tier"] for matrix in ubuntu_plan.values() for item in matrix["include"]}
 for check_id, declaration in declared.items():
     agent_upgrade = check_id.startswith("vm:published-upgrade/") and declaration["command"][-1] not in ("none", "refusal")
@@ -1226,7 +1236,9 @@ assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
 } | {container_pool["id"], incus_group["id"], config_sync["id"],
      "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
-    name for name in p.NESTED if actual_tiers[name] == "vm"} | manual_nested | {maintenance}
+    entry["id"] for entry in [*core["checks"], *profile_checks]
+    if "nested-vm" in entry["needs"] and entry["id"] in entries
+    and (entry["tier"] == "vm" or entry.get("tier_by_image", {}).get(debian) == "vm")}
 runner_checks = {
     "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
     "profile:android/full", "profile:android/memory-lease", "profile:android/share",
@@ -1237,9 +1249,10 @@ assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
            for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks)
 # At the full level only the CI_HOSTED_RUNNER checks keep the runner tier.
 assert {name for name in runner_checks if a.resolve_tier(declared[name], "full", name) != "vm"} == {"profile:android/share"}
-declared["vm:p0-legacy-continuation"] = {"tier": "runner", "needs": ["kvm"]}
-declared["vm:p0-yard-maintenance"] = declared["vm:p0-yard-maintenance"] | {"tier": "vm"}
-with patch.object(p, "collector", return_value=a), patch.object(a, "check_declarations", return_value=declared):
+overrides = {"vm:p0-legacy-continuation": {"tier": "runner", "needs": ["kvm"]},
+             maintenance: {"tier": "vm"}}
+moved_core = core | {"checks": [entry | overrides.get(entry["id"], {}) for entry in core["checks"]]}
+with patch.object(p.declarations, "load_core", return_value=moved_core):
     moved = p.plan(root, ubuntu)
     tiers = {item["id"]: item["tier"] for matrix in moved.values() for item in matrix["include"]}
     assert tiers["p0:legacy-continuation"] == "runner" and tiers["vm:p0-yard-maintenance"] == "vm"

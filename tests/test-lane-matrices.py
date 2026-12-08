@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # Regenerate the goldens with `python3 -B tests/test-lane-matrices.py --update`.
 import argparse
+import ast
 import difflib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -14,11 +16,23 @@ FIXTURES = ROOT / "tests/fixtures"
 IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
 
 
+def check_planner_literals(catalog):
+    source = ROOT / "dev/ci/plan-periodic-checks.py"
+    ids = {entry["id"] for matrix in catalog.values() for entry in matrix["include"]}
+    literals = {node.value for node in ast.walk(ast.parse(source.read_text())) if isinstance(node, ast.Constant)
+                and isinstance(node.value, str)}
+    misplaced = sorted(value for value in literals if value in ids or
+                       re.fullmatch(r"(?:vm|p0|periodic|profile|published):[\w.-]+(?:/[\w.-]+)?", value))
+    if misplaced:
+        raise SystemExit("Periodic planner contains check ID literals: " + ", ".join(misplaced))
+
+
 def periodic_sections():
     for image in IMAGES:
         planner = [sys.executable, "-B", "dev/ci/plan-periodic-checks.py", "--image", image]
         default = json.loads(subprocess.check_output([*planner, "--checks="], cwd=ROOT))
         catalog = json.loads(subprocess.check_output(planner, cwd=ROOT))
+        check_planner_literals(catalog)
         ids = " ".join(entry["id"] for matrix in catalog.values() for entry in matrix["include"])
         full = json.loads(subprocess.check_output([*planner, "--checks", ids], cwd=ROOT))
         if full != catalog:
