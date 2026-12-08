@@ -207,8 +207,8 @@ func TestYardStatusShowsPostQuantumRotationHint(t *testing.T) {
 					t.Fatalf("%v exit=%d, stdout=%q, stderr=%q", arguments, code, stdout.String(), stderr.String())
 				}
 				output := stdout.String()
-				count := strings.Count(output, "yard keys rotate")
-				unknown := strings.Contains(output, "rotation readiness unknown (run: yard keys status)")
+				count := strings.Count(output, "yard -Y default keys rotate")
+				unknown := strings.Contains(output, "rotation readiness unknown (run: yard -Y default keys status)")
 				if (count == 1) != test.wantHint || count > 1 || unknown != test.wantUnknown ||
 					(test.wantHint && !strings.Contains(output, "pq-classic credentials=1 ")) {
 					t.Fatalf("%v want hint=%t unknown=%t, got %q", arguments, test.wantHint, test.wantUnknown, output)
@@ -220,20 +220,32 @@ func TestYardStatusShowsPostQuantumRotationHint(t *testing.T) {
 
 func TestYardStatusRotationCommandsSelectTheCredentialYard(t *testing.T) {
 	for _, test := range []struct {
-		name        string
-		arguments   []string
-		malformed   bool
-		wantCommand string
+		name          string
+		arguments     []string
+		inheritedYard string
+		ledgerYard    string
+		malformed     bool
+		wantCommand   string
 	}{
-		{"default ledger", []string{"status"}, false, ""},
-		{"rotation", []string{"-Y", "demo", "status"}, false, "yard -Y demo keys rotate <id>"},
-		{"unreadable ledger", []string{"-Y", "demo", "status"}, true, "yard -Y demo keys status"},
+		{"default ledger", []string{"status"}, "", "demo", false, ""},
+		{"named rotation", []string{"-Y", "demo", "status"}, "", "demo", false, "yard -Y demo keys rotate <id>"},
+		{"named unreadable ledger", []string{"-Y", "demo", "status"}, "", "demo", true, "yard -Y demo keys status"},
+		{"default rotation overrides inherited yard", []string{"-Y", "default", "status"}, "demo", "default", false, "yard -Y default keys rotate <id>"},
+		{"default unreadable ledger overrides inherited yard", []string{"-Y", "default", "status"}, "demo", "default", true, "yard -Y default keys status"},
+		{"remote alias summary rotation", []string{"-Y", "peer", "status", "--all"}, "", "default", false, "yard -Y default keys rotate <id>"},
+		{"remote alias summary unreadable ledger", []string{"-Y", "peer", "status", "--all"}, "", "default", true, "yard -Y default keys status"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			fixture := newFixture(t)
-			keysRoot := filepath.Join(testkit.TempDir(t), "demo-keys")
-			fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "demo.env"), "SUBYARD_KEYS_ROOT="+keysRoot+"\n")
-			installCLICredentialStoreWithRecipient(t, keysRoot, testkit.SyntheticPQRecipient("demo"))
+			fixture := newFixture(t, withCheckoutConfig(), withEnv("SUBYARD_YARD="+test.inheritedYard))
+			ledgers := testkit.TempDir(t)
+			for _, name := range []string{"default", "demo"} {
+				fixture.Write(filepath.Join(fixture.ConfigHome, "yards", name, "config.env"),
+					"SUBYARD_KEYS_ROOT="+filepath.Join(ledgers, name)+"\n")
+			}
+			fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "peer", "config.env"),
+				"ACCESS_KIND=remote\nOWNER_ENDPOINT=peer.example\nSUBYARD_KEYS_ROOT="+filepath.Join(ledgers, "peer")+"\n")
+			keysRoot := filepath.Join(ledgers, test.ledgerYard)
+			installCLICredentialStoreWithRecipient(t, keysRoot, testkit.SyntheticPQRecipient("status"))
 			record := writeCLICredentialRecord(t, keysRoot, "active")
 			if test.malformed {
 				testkit.WriteFile(t, record, []byte("{"), 0o600)
@@ -244,7 +256,7 @@ func TestYardStatusRotationCommandsSelectTheCredentialYard(t *testing.T) {
 			demo.Config["user.subyard.name"] = "demo"
 			incus.Instances["subyard-demo/yard-demo"] = demo
 			var stdout, stderr bytes.Buffer
-			program := fixture.New(Options{Arguments: test.arguments, Incus: incus, Executor: incus,
+			program := fixture.New(Options{Arguments: test.arguments, Incus: incus, Executor: incus, RemoteControl: &remoteControlStub{},
 				StatusFacts: statusFactsStub{}, Stdout: &stdout, Stderr: &stderr})
 			if code := program.Run(context.Background()); code != 0 || stderr.Len() != 0 {
 				t.Fatalf("status exit=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())

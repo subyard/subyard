@@ -143,7 +143,7 @@ every host that shares them can read them:
   host and every trusted credential peer support PQ and have no active PQ statement conflicts,
   both `yard keys status` and `yard status` show a `pq-classic credentials=N` hint if any active
   shared credentials still use classic encryption. Rotate those values at their source and store
-  them with `yard keys rotate`.
+  them with the suggested `yard -Y NAME keys rotate` command.
 - A peer without a PQ recipient (an older release) keeps shared values classic and is shown as
   `pq=no`. Trusting such a host while a shared head is PQ is refused in both directions, naming
   the PQ credentials; that host needs the update and then `yard keys sync` or `yard init`.

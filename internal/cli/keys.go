@@ -62,7 +62,7 @@ func (cli *CLI) credentialRuntimeWithStreams(
 		ToolsDirectory:    loaded.Environment["SUBYARD_KEYS_TOOLS_DIR"],
 		HostBase:          loaded.Context.Paths.HostBase,
 		Context:           loaded.Context.YardName,
-		YardCommand:       cli.yardHint(loaded.Context),
+		Program:           cli.options.Program,
 		ContextID:         localYardID(loaded.Context),
 		Dispatcher:        cli.options.DispatcherPath,
 		Environment:       environmentList(cli.env, loaded.Environment),
@@ -89,6 +89,24 @@ func (cli *CLI) credentialRuntimeWithStreams(
 	})
 }
 
+func (cli *CLI) printSummaryCredentialRotationHint(ctx context.Context, loaded config.Loaded) {
+	if loaded.Context.AccessKind == domain.AccessLocal {
+		cli.printCredentialRotationHint(ctx, loaded, "")
+		return
+	}
+	names, err := config.YardNames(loaded.Context.Paths.ConfigHome)
+	if err != nil {
+		return
+	}
+	for _, name := range names {
+		local, err := cli.loadInventoryLoaded(name, loaded)
+		if err == nil && local.Context.AccessKind == domain.AccessLocal {
+			cli.printCredentialRotationHint(ctx, local, "")
+			return
+		}
+	}
+}
+
 func (cli *CLI) printCredentialRotationHint(ctx context.Context, loaded config.Loaded, indent string) {
 	runtime, err := cli.credentialRuntimeWithStreams(loaded, nil, io.Discard, io.Discard)
 	var hint string
@@ -98,7 +116,8 @@ func (cli *CLI) printCredentialRotationHint(ctx context.Context, loaded config.L
 		hint, err = runtime.PQRotationHint(bounded)
 	}
 	if err != nil {
-		hint = fmt.Sprintf("keys     post-quantum rotation readiness unknown (run: %s keys status)", cli.yardHint(loaded.Context))
+		command := credentialruntime.YardCommand(cli.options.Program, loaded.Context.YardName)
+		hint = fmt.Sprintf("keys     post-quantum rotation readiness unknown (run: %s keys status)", command)
 	}
 	if hint != "" {
 		fmt.Fprintln(cli.options.Stdout, indent+hint)

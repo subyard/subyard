@@ -82,5 +82,10 @@ func (runtime *Runtime) pqRotationHint(ctx context.Context, pq pqStatus, shared 
 		}
 	}
 	return fmt.Sprintf("pq-classic credentials=%d (every host is post-quantum now; %s keys rotate <id> protects a value, re-encrypting an unchanged value does not)",
-		classic, firstNonEmpty(runtime.config.YardCommand, "yard")), nil
+		classic, YardCommand(runtime.config.Program, runtime.config.Context)), nil
+}
+
+// YardCommand explicitly names the yard that selects the credential ledger.
+func YardCommand(program, yard string) string {
+	return fmt.Sprintf("%s -Y %s", firstNonEmpty(program, "yard"), yard)
 }

@@ -1529,7 +1529,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 	if yardScoped {
 		fmt.Fprintln(cli.options.Stdout, localGate.releaseLine())
 	}
-	cli.printCredentialRotationHint(ctx, loaded, "")
+	cli.printSummaryCredentialRotationHint(ctx, loaded)
 	code := 0
 	first := true
 	for index, result := range results {
