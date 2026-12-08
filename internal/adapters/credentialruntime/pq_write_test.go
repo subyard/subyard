@@ -628,6 +628,33 @@ func TestPostQuantumSuccessorsNeedAUsableOwnIdentity(t *testing.T) {
 			t.Fatalf("rotate after untrust with a blocked identity = %v", err)
 		}
 	})
+	t.Run("untrust without the own key names the values it cannot re-encrypt", func(t *testing.T) {
+		runtime, _ := pqLedgerFixture(t)
+		peer := pqPeer(t, runtime, "host-peer", true)
+		importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, peer, peer.pq, peer.key)))
+		if err := runtime.Initialize(ctx); err != nil {
+			t.Fatal(err)
+		}
+		runKeys(t, runtime, "add", "value", "--file", valueFile(t, "TOKEN=one\n"), "--consumer", "fixture-env", "--zone", "value")
+		credentialID := credentialByLabel(t, runtime, sharedLedger, "value")
+		current, recipients := soleHead(t, runtime, sharedLedger, credentialID)
+		if !credential.IsPQRecordSet(recipients) {
+			t.Fatalf("ready add = %v", recipients)
+		}
+		if err := os.Remove(runtime.agePQIdentity); err != nil {
+			t.Fatal(err)
+		}
+		stderr := &strings.Builder{}
+		runtime.config.Stderr = stderr
+		runtime.config.Dispatcher = "/bin/true"
+		runKeys(t, runtime, "untrust", "@peer")
+		if !strings.Contains(stderr.String(), "[warn] this host cannot decrypt 1 credential(s), so each still lists "+peer.identity.ActorID+" as a recipient: "+credentialID) {
+			t.Fatalf("untrust warning = %q", stderr.String())
+		}
+		if head, _ := soleHead(t, runtime, sharedLedger, credentialID); head.RevisionID != current.RevisionID {
+			t.Fatalf("untrust without the key published %s", head.RevisionID)
+		}
+	})
 	t.Run("setup", func(t *testing.T) {
 		runtime, self := pqLedgerFixture(t)
 		runtime.consumers[0].Format = "rsa-private-key-with-settings"

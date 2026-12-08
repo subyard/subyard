@@ -124,6 +124,9 @@ every host that shares them can read them:
 - An existing host keeps its classic identity, recipient and actor. `yard update` (its key tools
   activation) or `yard init` adds `identity/age-pq.txt` and the host's signed statement; peers learn it on the next sync or trust,
   with no re-enrollment. Until then readiness shows it as drift and `yard keys status` as `pq=pending`.
+  The update waits at most `SUBYARD_KEYS_PEER_LOCK_SECONDS` for the ledger. If it cannot create the
+  identity, it warns and completes: the next update retries a failed attempt, and an existing
+  `age-pq.txt` that `yard init` refuses is left to `yard init`, which names the problem.
 - A new value (`add`, `import`, `rotate`, `rollback`, `resolve`, a setup change) is PQ when every
   recipient and every trusted peer has a PQ recipient, this host's own PQ identity is usable and no
   statement conflict involves them; otherwise it stays classic, and a statement conflict says so
@@ -131,7 +134,9 @@ every host that shares them can read them:
   revision (a successor of PQ heads, a rollback target, a `resolve --choose` revision, a merged PQ
   head) stays PQ: it is refused, not written classic, while a recipient has no PQ recipient or this
   host's own PQ identity is blocked, and a sync leaves such a merge to `yard keys resolve`. A
-  blocked identity does not stop `untrust`, which only drops recipients of an unchanged value. Rekeying
+  blocked identity does not stop `untrust`, which only drops recipients of an unchanged value.
+  Without its key this host cannot re-encrypt a PQ value, so `untrust` warns and lists every value
+  that still names the removed peer; restore the key and repeat, or rotate them on another host. Rekeying
   and revocation keep the class of an unchanged value.
 - Existing revisions are never re-encrypted: re-encrypting an unchanged value does not protect it
   from ciphertext recorded earlier. `yard keys status` shows `pq=yes|no` per peer and, once every

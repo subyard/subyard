@@ -1872,6 +1872,7 @@ func (runtime *Runtime) rekeyShared(ctx context.Context, actor string, trust boo
 		return err
 	}
 	credentials := credentialIDs(revisions)
+	var unreadable []string
 	for _, credentialID := range credentials {
 		heads := credential.Heads(revisions, credentialID)
 		if len(heads) != 1 {
@@ -1886,6 +1887,7 @@ func (runtime *Runtime) rekeyShared(ctx context.Context, actor string, trust boo
 		if head.State == "active" {
 			payload, err = runtime.decrypt(ctx, sharedLedger, head)
 			if err != nil {
+				unreadable = append(unreadable, credentialID)
 				continue
 			}
 		}
@@ -1900,6 +1902,14 @@ func (runtime *Runtime) rekeyShared(ctx context.Context, actor string, trust boo
 		if err != nil {
 			return err
 		}
+	}
+	if len(unreadable) != 0 {
+		change := "still lists " + actor + " as a recipient"
+		if trust {
+			change = "is not re-encrypted for " + actor
+		}
+		fmt.Fprintf(runtime.config.Stderr, "  [warn] this host cannot decrypt %d credential(s), so each %s: %s; restore this host's age keys and repeat, or rotate them on a host that can decrypt them\n",
+			len(unreadable), change, strings.Join(unreadable, " "))
 	}
 	return nil
 }

@@ -37,7 +37,52 @@ func (runtime *Runtime) PQIdentityPending() (bool, error) {
 // statement signed with the unchanged signing key. A stored statement is never
 // replaced, so a key that does not match it stays blocked in InspectPQIdentity.
 func (runtime *Runtime) ensurePQIdentity(ctx context.Context) error {
-	return runtime.withLock(ctx, func() error {
+	return runtime.ensurePQIdentityLocked(ctx, runtime.withLock)
+}
+
+// AddPQIdentity creates the pending PQ identity during yard update. It waits
+// for the ledger lock at most SUBYARD_KEYS_PEER_LOCK_SECONDS, so a stalled
+// sync cannot hang the update.
+func (runtime *Runtime) AddPQIdentity(ctx context.Context) error {
+	if err := runtime.assertBoundary(); err != nil {
+		return err
+	}
+	if err := runtime.requireTools(); err != nil {
+		return err
+	}
+	return runtime.ensurePQIdentityLocked(ctx, func(ctx context.Context, run func() error) error {
+		return runtime.withBoundedLock(ctx, ledgerBusy, run)
+	})
+}
+
+// PQIdentityCreatable reports a pending PQ identity that ensurePQIdentity can
+// still create: no age-pq.txt yet, or a private regular file that holds a
+// post-quantum key. A key file it would refuse is left to yard init, whose
+// refusal names the problem; readiness keeps reporting the pending identity.
+func (runtime *Runtime) PQIdentityCreatable(ctx context.Context) (bool, error) {
+	pending, err := runtime.PQIdentityPending()
+	if err != nil || !pending {
+		return false, err
+	}
+	info, err := os.Lstat(runtime.agePQIdentity)
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return false, nil
+	}
+	derived, err := runtime.run(ctx, runtime.ageKeygen, []string{"-y", runtime.agePQIdentity}, nil, nil)
+	if err != nil {
+		return false, nil
+	}
+	return credential.ValidatePQRecipient(strings.TrimSpace(string(derived))) == nil, nil
+}
+
+func (runtime *Runtime) ensurePQIdentityLocked(ctx context.Context, lock func(context.Context, func() error) error) error {
+	return lock(ctx, func() error {
 		pending, err := runtime.PQIdentityPending()
 		if err != nil || !pending {
 			return err
