@@ -237,13 +237,15 @@ def diagnostic_snapshot(output, destination, check, status, logs=None, evidence=
                              if line.startswith(b"check:")]
             except OSError:
                 pass
-        if len(batch) > 1:
+        # A batch marks each started check running until its result; an interrupted job keeps that row.
+        if len(batch) > 1 or any(result == b"running" for _, result in batch):
             capture(logs / "results.tsv", logs, Path("runner"))
             share = min(DIAGNOSTIC_FILE_BYTES, DIAGNOSTIC_BATCH_LOG_BYTES // len(batch))
             for name, result in batch:
                 log = re.sub(rb"[^a-zA-Z0-9_-]", b"-", name).decode() + ".log"
                 if (logs / log).exists():
-                    capture(logs / log, logs, Path("runner"), primary=result.startswith(b"fail("), limit=share)
+                    capture(logs / log, logs, Path("runner"), limit=share,
+                            primary=result.startswith(b"fail(") or result == b"running")
         # Nothing except failed-probe selection is opened before the check log.
         primary = [(path, output, Path("acceptance")) for path in sorted(output.glob(prefix + "*.log"))]
         if logs is not None and (logs / "check.log").exists():

@@ -898,7 +898,8 @@ The `pool`, `check` and Intel `nested` jobs use the bounded runner/P0 snapshots 
 tails [listed in hosted check diagnostics](reference/release-publication.md#exact-candidate-hosted-release-checks), uploaded on every outcome as `pool-diagnostics-ATTEMPT`,
 `diagnostics-JOB_INDEX-ATTEMPT` and `nested-diagnostics-JOB_INDEX-ATTEMPT`. Their `runner/check.log`
 contains check output, including native cleanup output (a batch keeps each check's output in
-`runner/check-ID.log`, and the lease events after the check started under the `ID-` prefix), and their broker event records survive
+`runner/check-ID.log`, and the lease events after the check started under the `ID-` prefix,
+or a note in `ID-events-scope.txt` when the broker sequence before it could not be read), and their broker event records survive
 interruption when final steps can run. Their redacted `runner/broker-state.log` adds the test
 yard broker's slot failure reasons, image build state, spool and Incus and broker journals.
 For nested VM failures, `dev/e2e/cpu-facts.sh` prints `cpu-facts` lines at each level: the
@@ -957,8 +958,9 @@ has a hard bound. A failed or timed-out check does not stop the next one; a slot
 become available skips the rest of the batch. A check starts only when its bound, the kill grace,
 its failure diagnostics and the slot wait all end 10 minutes before the step limit; otherwise it
 is recorded as not run. Any failed, skipped or unrun check fails the batch job; re-run it, or
-dispatch the failed IDs. The diagnostics artifact keeps the result table and a tail of every
-check's log before other files. A check whose median alone fills a runner keeps its own job.
+dispatch the failed IDs. A started check has a `running` row until its result, so an interrupted
+job shows which check it stopped in. The diagnostics artifact keeps the result table and a tail of
+every started check's log before other files. A check whose median alone fills a runner keeps its own job.
 `runner` checks keep a runner each, because a runner lease is single-use per job, and `vm`
 checks keep theirs. Batches never run in the Intel `nested` job, so Intel retries are unchanged.
 Update the medians when a member's duration changes materially or a check joins the group.

@@ -292,7 +292,8 @@ jobs:
           CHECK: pool-boundary
           STATUS: ${{ job.status }}
         run: |
-          bash dev/ci/periodic-e2e.sh diagnostics
+          # The reads have their own bounds; this one leaves the export most of a minute.
+          timeout -k 5s 75s bash dev/ci/periodic-e2e.sh diagnostics || true
           python3 -B dev/ci/release-vm.py --diagnostics --status "$STATUS" \
             --output "$RUNNER_TEMP/acceptance" --logs "$RUNNER_TEMP/hosted-logs" \
             --evidence "$HOME/.subyard/e2e" \
@@ -356,7 +357,8 @@ jobs:
           CHECK: ${{ matrix.id }}
           STATUS: ${{ job.status }}
         run: |
-          bash dev/ci/periodic-e2e.sh diagnostics
+          # The reads have their own bounds; this one leaves the export most of a minute.
+          timeout -k 5s 75s bash dev/ci/periodic-e2e.sh diagnostics || true
           python3 -B dev/ci/release-vm.py --diagnostics --status "$STATUS" \
             --output "$RUNNER_TEMP/acceptance" --logs "$RUNNER_TEMP/hosted-logs" \
             --evidence "$HOME/.subyard/e2e" \
@@ -490,7 +492,8 @@ jobs:
           CHECK: ${{ matrix.id }}
           STATUS: ${{ job.status }}
         run: |
-          bash dev/ci/periodic-e2e.sh diagnostics
+          # The reads have their own bounds; this one leaves the export most of a minute.
+          timeout -k 5s 75s bash dev/ci/periodic-e2e.sh diagnostics || true
           python3 -B dev/ci/release-vm.py --diagnostics --status "$STATUS" \
             --output "$RUNNER_TEMP/acceptance" --logs "$RUNNER_TEMP/hosted-logs" \
             --evidence "$HOME/.subyard/e2e" \

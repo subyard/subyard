@@ -8,7 +8,8 @@ umask 022
 RESULTS="${RUNNER_TEMP:-/var/tmp}/hosted-logs/results.tsv"
 LOGS="${RUNNER_TEMP:-/var/tmp}/hosted-logs"
 # A batch keeps each check's output in its own probe log, and its own lease events (those after
-# EVENT_MARK, the broker sequence read before it started) under its own prefix.
+# EVENT_MARK, the broker sequence read before it started) under its own prefix. When that
+# sequence could not be read, EVENT_MARK is unscoped and the check's lease events are omitted.
 CHECK_LOG="$LOGS/check.log"
 DIAGNOSTICS_PREFIX=''
 EVENT_MARK=0
@@ -21,6 +22,9 @@ DIAGNOSTICS_SECONDS=300
 SLOT_WAIT_SECONDS=1500
 SLOT_POLL_SECONDS=10
 READ_SECONDS=30
+# Failure diagnostics read both event routes and the broker state at once, so the whole snapshot
+# ends within the longer bound plus its kill grace.
+BROKER_STATE_SECONDS=50
 # Controllers attribute leases from the managed workspace path.
 WORKSPACE=/srv/workspaces/Subyard/src
 # Runners share egress addresses, so anonymous Docker Hub pulls in lane yards hit its rate limit.
@@ -330,17 +334,25 @@ run_check() {
   wait "$sampler_pid" || true
   # The runner is gone afterwards, and only these events hold a refusal's or quarantine's reason.
   # Checks lease through either the service route or the yard route, with separate histories.
-  [ "$status" = 0 ] || lease_events 50 | jq -c '.[]' \
-    || lease_events 50 --yard test-yard | jq -c '.[]' || true
-  [ "$status" = 0 ] || keep_diagnostics
+  if [ "$status" != 0 ]; then
+    if [ "$EVENT_MARK" = unscoped ]; then
+      printf '%s\n' "$UNSCOPED_EVENTS"
+    else
+      lease_events 50 | jq -c '.[]' || lease_events 50 --yard test-yard | jq -c '.[]' || true
+    fi
+    keep_diagnostics
+  fi
   return "$status"
 }
+
+UNSCOPED_EVENTS='Lease events omitted: the broker sequence before this check could not be read'
 
 # This controller's lease events from one route as the client prints them; after a positive
 # EVENT_MARK, only the events after that broker sequence.
 lease_events() {
   local count="$1" events
   shift
+  [ "$EVENT_MARK" != unscoped ] || { printf '%s\n' "$UNSCOPED_EVENTS" >&2; return 1; }
   events="$(timeout -k 5s "$READ_SECONDS" env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" \
     dev/agent-e2e.sh "$@" --logs --slot 1 -n "$count" --json </dev/null)" || return
   if [ "$EVENT_MARK" -gt 0 ]; then
@@ -350,33 +362,46 @@ lease_events() {
   fi
 }
 
-# The highest broker event sequence either route has shown this controller; without any history, 0.
+# The highest broker event sequence one route has shown this controller: 0 without any history,
+# and a failure when the read fails for any other reason.
+route_mark() {
+  local events
+  if events="$(EVENT_MARK=-1 lease_events 200 "$@" 2>&1)"; then
+    jq -er '[.[].sequence] | max // 0 | select(type == "number" and . >= 0 and floor == .)' <<<"$events"
+  else
+    grep -q 'no controller lease history' <<<"$events" && printf '0\n'
+  fi
+}
+
+# The highest sequence over both routes; it fails rather than mistake an unread route for none.
 event_mark() {
-  local mark=0 route sequence
-  for route in service yard; do
-    if [ "$route" = service ]; then
-      sequence="$(EVENT_MARK=-1 lease_events 200 | jq '[.[].sequence] | max // 0')" || continue
-    else
-      sequence="$(EVENT_MARK=-1 lease_events 200 --yard test-yard | jq '[.[].sequence] | max // 0')" || continue
-    fi
-    [ "$sequence" -le "$mark" ] || mark="$sequence"
-  done
-  printf '%s\n' "$mark"
+  local service yard
+  service="$(route_mark)" && yard="$(route_mark --yard test-yard)" || return
+  printf '%s\n' "$((service > yard ? service : yard))"
 }
 
 # Uploaded by the workflow after a failure: lease events of both routes after EVENT_MARK, including a
 # failed stop's console and Incus log tails. Never sweep private evidence trees or assets.
 keep_diagnostics() {
-  local output="$LOGS/$DIAGNOSTICS_PREFIX"
+  local output="$LOGS/$DIAGNOSTICS_PREFIX" readers=()
   install -d -m 0700 "$LOGS"
   # Broker sequence 0 selects the controller's whole history: a lone check, or no earlier events.
-  printf 'Lease events after broker sequence %s\n' "$EVENT_MARK" > "${output}events-scope.txt"
-  lease_events 200 > "${output}service-events.json" 2>&1 || true
-  lease_events 200 --yard test-yard > "${output}yard-events.json" 2>&1 || true
+  if [ "$EVENT_MARK" = unscoped ]; then
+    printf '%s\n' "$UNSCOPED_EVENTS" > "${output}events-scope.txt"
+  else
+    printf 'Lease events after broker sequence %s\n' "$EVENT_MARK" > "${output}events-scope.txt"
+    lease_events 200 > "${output}service-events.json" 2>&1 &
+    readers+=("$!")
+    lease_events 200 --yard test-yard > "${output}yard-events.json" 2>&1 &
+    readers+=("$!")
+  fi
   # Lease events can lack a quarantine's cause; the broker's own state and journals keep it.
   # This snapshot covers the whole pool at the time of the failure.
-  timeout -k 5s 60s sudo -n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- bash -s \
-    < "$(dirname "${BASH_SOURCE[0]}")/broker-state.sh" > "${output}broker-state.log" 2>&1 || true
+  timeout -k 5s "$BROKER_STATE_SECONDS" \
+    sudo -n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- bash -s \
+    < "$(dirname "${BASH_SOURCE[0]}")/broker-state.sh" > "${output}broker-state.log" 2>&1 &
+  readers+=("$!")
+  wait "${readers[@]}" || true
 }
 
 run_collector_selection() {
@@ -446,11 +471,15 @@ slot_ready() {
 # A check killed before its release leaves a lease that expires twenty minutes after its last
 # renewal, and a quarantined slot may recover; the wait ends by the batch deadline.
 slot_clean() {
-  local deadline=$((SECONDS + SLOT_WAIT_SECONDS))
+  local deadline=$((SECONDS + SLOT_WAIT_SECONDS)) ready
   [ "$deadline" -le "$BATCH_SECONDS" ] || deadline="$BATCH_SECONDS"
-  until slot_ready; do
-    [ "$SECONDS" -lt "$deadline" ] || { printf 'slot 1 is not available with an empty project\n' >&2; return 1; }
-    sleep "$SLOT_POLL_SECONDS"
+  while :; do
+    ready=0
+    slot_ready || ready=$?
+    # A poll that ended after the deadline does not count, even when it saw a clean slot.
+    [ "$SECONDS" -le "$deadline" ] || { printf 'slot 1 is not available with an empty project\n' >&2; return 1; }
+    [ "$ready" != 0 ] || return 0
+    sleep "$((deadline - SECONDS < SLOT_POLL_SECONDS ? deadline - SECONDS : SLOT_POLL_SECONDS))"
   done
 }
 
@@ -477,8 +506,13 @@ batch_probes() {
       continue
     fi
     [ "${command[0]:-}" = --image ] && [ -n "${command[1]:-}" ] || die "batch check $id has no image"
-    ! passed "$ready" || EVENT_MARK="$(event_mark)"
+    if passed "$ready"; then
+      EVENT_MARK="$(event_mark)" || EVENT_MARK=unscoped
+      # An interrupted job has no final row for its running check; the export keeps its log by this one.
+      printf '%s\trunning\t0\n' "check:$id" >> "$RESULTS"
+    fi
     SUBYARD_E2E_LEASE_IMAGE="${command[1]}" probe_after "$ready" "check:$id" run_check "${command[@]:2}"
+    { grep -vxF "check:$id"$'\trunning\t0' "$RESULTS" || true; } > "$RESULTS.next" && mv "$RESULTS.next" "$RESULTS"
     probe_after "$ready" "clean:$id" slot_clean
     ready="clean:$id"
   done
