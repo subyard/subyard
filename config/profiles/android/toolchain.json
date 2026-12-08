@@ -11,6 +11,12 @@
     "digest_algorithm": "sha256",
     "digest": "8b9b611d917e3dfd8419d3566b5949226f69b052fed7e109c1368add1dfe8711"
   },
+  "viewer_server": {
+    "version": "4.1",
+    "url": "https://github.com/Genymobile/scrcpy/releases/download/v4.1/scrcpy-server-v4.1",
+    "digest_algorithm": "sha256",
+    "digest": "deacb991ed2509715160ffdc7907e47b4160eb30d1566217e9047fd5b8850cae"
+  },
   "sdk": {
     "cmdline-tools;latest": {
       "version": "23.0.0",

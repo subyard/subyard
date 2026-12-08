@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Host-free lease conformance at the real profile owner/client boundary."""
+import base64
 import contextlib
 import importlib.util
 import io
@@ -18,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -31,7 +33,9 @@ def load(name):
     spec.loader.exec_module(module)
     return module
 
-poolmod, client = load('pool'), load('client')
+poolmod, client, web = load('pool'), load('client'), load('web')
+# client.py imports its sibling as a script does.
+sys.modules['web'] = web
 lifecycle = load('tests/e2e/android-pool-lifecycle')
 
 
@@ -3479,6 +3483,200 @@ class Share(unittest.TestCase):
         # The owner's socket directory and the yard's share directory end with the share.
         self.assertFalse(owner.exists())
         self.assertFalse(client.share_directory(lease).exists())
+
+
+class WebShare(unittest.TestCase):
+    """share --web: the owner route, refusals and the gateway's WebSocket session contract."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix='android-web-', dir='/tmp')
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def test_route_names_why_the_browser_link_is_unavailable(self):
+        route = self.root / 'emu-web.json'
+        with patch.object(web, 'ROUTE', str(route)):
+            self.assertIn('no browser viewer route', web.route()[1])
+            for value, problem in ((dict(version=1, unavailable='Tailscale is not running'),
+                                    'unavailable: Tailscale is not running'),
+                                   (dict(version=1, url='http://owner:1/'), 'invalid'),
+                                   (dict(version=1, url='https://owner:1/#x'), 'invalid'),
+                                   (dict(version=2, url='https://owner:1/'), 'invalid')):
+                route.write_text(json.dumps(value))
+                self.assertIn(problem, web.route()[1])
+            route.write_text(json.dumps(dict(version=1, url='https://owner.tailnet.ts.net:33222/')))
+            self.assertEqual(web.route(), ('https://owner.tailnet.ts.net:33222/', None))
+
+    def test_share_web_collects_its_refusals_without_the_ssh_route(self):
+        args = client.validate(['share', '--web', '--lease-file', str(self.root / 'lease.json')])
+        with patch.object(web, 'ROUTE', str(self.root / 'absent.json')), \
+             patch.object(client, 'OWNER_SSH_ROUTE', str(self.root / 'absent.json')), \
+             patch.dict(os.environ, SUBYARD_EMU_INSTANCE='l1', SUBYARD_EMU_PROJECT='p'):
+            with self.assertRaises(client.Error) as refused:
+                client.share(args)
+        message = str(refused.exception)
+        for problem in ('runs in the L1 yard', 'no browser viewer route', 'lease file is unreadable'):
+            self.assertIn(problem, message)
+        self.assertNotIn('owner SSH route', message)
+
+    def test_only_bounded_input_messages_reach_the_device(self):
+        touch, key, back, scroll = bytes([2]) + bytes(31), bytes([0]) + bytes(13), bytes([4, 0]), bytes([3]) + bytes(20)
+        text = bytes([1]) + struct.pack('>I', 3) + b'abc'
+        for message in (touch, key, back, scroll, text):
+            self.assertTrue(web.valid_control(message), message[:1])
+        for message in (b'', touch[:-1], key + b'x', bytes([9]) + bytes(1), bytes([10]) + bytes(5),
+                        bytes([1]) + struct.pack('>I', 4) + b'abc', bytes([1]) + struct.pack('>I', 301) + bytes(301)):
+            self.assertFalse(web.valid_control(message), message[:2])
+
+    def connect(self, port, secret):
+        stream = socket.create_connection(('127.0.0.1', port), timeout=5)
+        # RFC 6455's sample handshake: the base64 of this nonce and its expected accept value.
+        nonce = base64.b64encode(b'the sample nonce')
+        stream.sendall(b'GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                       b'Sec-WebSocket-Key: ' + nonce + b'\r\nSec-WebSocket-Version: 13\r\n\r\n')
+        response = b''
+        while b'\r\n\r\n' not in response:
+            response += stream.recv(1)
+        self.assertIn(b' 101 ', response)
+        self.assertIn(b's3pPLMBiTxaQ9kYGzzhZRbK+xOo=', response)
+        self.send(stream, secret.encode(), 1)
+        return stream
+
+    @staticmethod
+    def send(stream, payload, opcode=2):
+        mask = b'\x01\x02\x03\x04'
+        stream.sendall(bytes([0x80 | opcode, 0x80 | len(payload)]) + mask +
+                       bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    @staticmethod
+    def receive(stream):
+        """(opcode, payload) of the next unmasked server frame, or (None, b'') at end of stream."""
+        def exact(size):
+            data = b''
+            while len(data) < size:
+                part = stream.recv(size - len(data))
+                if not part:
+                    raise EOFError
+                data += part
+            return data
+        try:
+            first, second = exact(2)
+            size = second & 0x7f
+            if size == 126:
+                size = struct.unpack('>H', exact(2))[0]
+            return first & 0x0f, exact(size)
+        except (EOFError, OSError):
+            return None, b''
+
+    def test_gateway_authenticates_streams_input_and_the_newest_viewer_wins(self):
+        sessions = []
+
+        class Session:
+            def __init__(self, gateway):
+                self.closed, self.sent = False, []
+                self.device, self.video = socket.socketpair()
+                sessions.append(self)
+
+            def start(self):
+                # One session header and one media packet, as scrcpy-server sends them.
+                self.device.sendall(struct.pack('>III', 0x80000000, 720, 1280))
+                self.device.sendall(struct.pack('>QI', 1 << 62, 3) + b'cfg')
+                return self.video
+
+            packets = web.Session.packets
+
+            def send_control(self, message):
+                self.sent.append(message)
+
+            def close(self):
+                self.closed = True
+                for stream in (self.device, self.video):
+                    with contextlib.suppress(OSError):
+                        stream.shutdown(socket.SHUT_RDWR)
+
+        with patch.object(web, 'Session', Session):
+            gateway = web.Gateway('/nonexistent', 'emulator-5554', 'secret', True, 1024, port=0)
+            self.addCleanup(gateway.server_close)
+            self.addCleanup(gateway.shutdown)
+            port = gateway.http.server_address[1]
+            with urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=5) as page:
+                self.assertIn(b'VideoDecoder', page.read())
+                self.assertEqual(page.headers['Cache-Control'], 'no-store')
+            refused = self.connect(port, 'wrong')
+            self.assertEqual(self.receive(refused), (1, b'{"error":"this link is no longer valid"}'))
+            refused.close()
+            self.assertEqual(sessions, [])
+
+            first = self.connect(port, 'secret')
+            self.assertEqual(json.loads(self.receive(first)[1]), dict(state='starting', control=True))
+            self.assertEqual(self.receive(first), (2, struct.pack('>III', 0x80000000, 720, 1280)))
+            self.assertEqual(self.receive(first), (2, struct.pack('>QI', 1 << 62, 3) + b'cfg'))
+            touch = bytes([2]) + bytes(31)
+            self.send(first, touch)
+            self.send(first, bytes([2]) + bytes(5))
+            self.send(first, back := bytes([4, 1]))
+            deadline = time.monotonic() + 5
+            while len(sessions[0].sent) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(sessions[0].sent, [touch, back])
+
+            second = self.connect(port, 'secret')
+            self.assertEqual(json.loads(self.receive(second)[1])['state'], 'starting')
+            deadline = time.monotonic() + 5
+            while self.receive(first)[0] not in (8, None) and time.monotonic() < deadline:
+                pass
+            self.assertTrue(sessions[0].closed)
+            self.assertFalse(sessions[1].closed)
+            first.close()
+            second.close()
+
+    def test_unauthenticated_connections_are_capped_and_time_out(self):
+        with patch.object(web, 'UNAUTHENTICATED_LIMIT', 2), patch.object(web, 'UNAUTHENTICATED_TIMEOUT', 1), \
+             patch.object(web.Handler, 'timeout', 1):
+            gateway = web.Gateway('/nonexistent', 'emulator-5554', 'secret', True, 1024, port=0)
+            self.addCleanup(gateway.server_close)
+            self.addCleanup(gateway.shutdown)
+            port = gateway.http.server_address[1]
+            idle = [socket.create_connection(('127.0.0.1', port), timeout=5) for _ in range(2)]
+            for stream in idle:
+                self.addCleanup(stream.close)
+            time.sleep(0.2)
+            extra = socket.create_connection(('127.0.0.1', port), timeout=5)
+            self.addCleanup(extra.close)
+            self.assertEqual(extra.recv(1), b'')  # refused at once while both slots wait
+            for stream in idle:  # idle connections are dropped after the timeout
+                self.assertEqual(stream.recv(1), b'')
+            with urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=5) as page:
+                self.assertEqual(page.status, 200)
+
+    def test_every_viewer_session_copies_the_self_deleting_server(self):
+        pushes = []
+
+        def adb(session, *args, **kwargs):
+            pushes.append(args)
+            return SimpleNamespace(wait=lambda timeout: 0)
+
+        gateway = web.Gateway('/nonexistent', 'emulator-5554', 'secret', True, 1024, port=0)
+        self.addCleanup(gateway.server_close)
+        self.addCleanup(gateway.shutdown)
+        with patch.object(web.Session, 'adb', adb):
+            gateway.push()
+            gateway.push()
+        self.assertEqual(pushes, [('push', str(web.SERVER_JAR), web.DEVICE_JAR)] * 2)
+
+    def test_view_only_gateway_drops_input(self):
+        gateway = web.Gateway('/nonexistent', 'emulator-5554', 'secret', False, 1024, port=0)
+        self.addCleanup(gateway.server_close)
+        self.addCleanup(gateway.shutdown)
+        session = SimpleNamespace(sent=[], send_control=lambda message: session.sent.append(message),
+                                  close=lambda: None)
+        ours, theirs = socket.socketpair()
+        self.addCleanup(theirs.close)
+        WebShare.send(theirs, bytes([4, 0]))
+        theirs.shutdown(socket.SHUT_WR)
+        gateway.input(web.WebSocket(ours), session)
+        self.assertEqual(session.sent, [])
+
 
 if __name__ == '__main__':
     unittest.main()

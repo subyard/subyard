@@ -689,7 +689,8 @@ def parser():
                                      'To share your screen, acquire --lease-file ABSOLUTE_PATH and renew the lease while working; '
                                      'the operator opens yard -Y OWNER/YARD emu view --lease-file ABSOLUTE_PATH on their laptop. '
                                      'For a remote yard this path is inside the selected yard. Without Subyard on the laptop, '
-                                     'share --lease-file ABSOLUTE_PATH prints ssh and scrcpy commands for the operator.')
+                                     'share --web --control --lease-file ABSOLUTE_PATH prints a browser link for the operator, '
+                                     'and share without --web prints ssh and scrcpy commands.')
     commands = result.add_subparsers(dest='verb', required=True)
     commands.add_parser('catalog')
     commands.add_parser('status')
@@ -713,12 +714,15 @@ def parser():
             command.add_argument('command', nargs=argparse.REMAINDER)
     for name in ('renew', 'release'):
         commands.add_parser(name).add_argument('--lease-file', required=True)
-    share = commands.add_parser('share', help='print laptop commands that view this lease through the owner SSH route',
+    share = commands.add_parser('share', help='share this lease screen: a browser link or laptop SSH and scrcpy commands',
                                 description='Relay the leased screen to scrcpy on an operator laptop that can SSH '
-                                'to the owner. The share never renews the lease; it stops with release, expiry or unshare, '
-                                'and so does the printed SSH command. The newest viewer session replaces an earlier one.')
+                                'to the owner, or with --web to a browser link served over the owner HTTPS route. '
+                                'The share never renews the lease; it stops with release, expiry or unshare, '
+                                'and so do the printed SSH command and link. The newest viewer session replaces an earlier one.')
     share.add_argument('--lease-file', required=True)
-    share.add_argument('--control', action='store_true', help='print a viewer command with input (default view-only)')
+    share.add_argument('--web', action='store_true',
+                       help='print a browser link instead of laptop commands (container yards with owner Tailscale HTTPS)')
+    share.add_argument('--control', action='store_true', help='allow viewer input: taps, keys and text (default view-only)')
     share.add_argument('--max-size', type=int, default=SHARE_MAX_SIZE, metavar='PIXELS',
                        help=f'viewer resolution limit (default {SHARE_MAX_SIZE}; 0 keeps the device size)')
     commands.add_parser('unshare', help='stop sharing a lease screen').add_argument('--lease-file', required=True)
@@ -852,7 +856,8 @@ def stop_share(record):
         raise Error('transport', 'the shared viewer relay did not stop')
 
 
-def share_daemon(lease_file):
+def share_daemon(lease_file, options='{}'):
+    options = json.loads(options)
     lease = read_lease(lease_file)
     directory = share_directory(lease_file)
     record_path = share_record_path(lease_file)
@@ -876,6 +881,12 @@ def share_daemon(lease_file):
         relays.append(start_viewer_relay(sockets[0], lease['allocation']['android_serial'], ShareViewerRelay,
                                          str(sockets[2]), forward_port))
         os.chmod(sockets[2], 0o600)
+        web_secret = None
+        if options.get('web'):
+            import web
+            web_secret = secrets.token_urlsafe(24)
+            relays.append(web.Gateway(sockets[0], lease['allocation']['android_serial'], web_secret,
+                                      options['web']['control'], options['web']['max_size']))
         for path in sockets:
             info = path.lstat()
             owned[path] = (info.st_dev, info.st_ino)
@@ -883,7 +894,7 @@ def share_daemon(lease_file):
         laptop = 20000 + 2 * secrets.randbelow(5000)
         record = dict(pid=os.getpid(), start=requester_identity(os.getpid()), id=secrets.token_hex(4),
                       lease=lease_digest(lease['token']), laptop_adb=laptop, laptop_media=laptop + 1,
-                      forward_port=forward_port)
+                      forward_port=forward_port, web=options.get('web'), web_secret=web_secret)
         staged = directory / ('.record.' + secrets.token_hex(4))
         save_lease(staged, record)
         os.replace(staged, record_path)
@@ -967,6 +978,14 @@ def share_commands(route, allocation, record, args):
     return shlex.join(tunnel), ' '.join(viewer)
 
 
+def web_port_busy():
+    """Whether another lease's browser share already serves this yard's viewer port."""
+    import web
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(('127.0.0.1', web.PORT)) == 0
+
+
 def share(args):
     args.lease_file = str(Path(args.lease_file).absolute())
     refusals = []
@@ -975,17 +994,24 @@ def share(args):
     if not l1:
         refusals.append('share runs in the L1 yard, not in a project environment or on the owner; '
                         'give the operator the yard and lease path for yard -Y OWNER/YARD emu view --lease-file PATH')
-    route, problem = owner_route()
-    if problem:
-        refusals.append(problem)
     directory = share_directory(args.lease_file)
-    if not SHARE_PATH.fullmatch(args.lease_file):
-        refusals.append('the lease file path may contain only letters, digits and . _ + @ - for shared commands; '
-                        'choose another path')
+    route = web_url = None
+    if args.web:
+        import web
+        web_url, problem = web.route()
+        if problem:
+            refusals.append(problem)
+    else:
+        route, problem = owner_route()
+        if problem:
+            refusals.append(problem)
+        if not SHARE_PATH.fullmatch(args.lease_file):
+            refusals.append('the lease file path may contain only letters, digits and . _ + @ - for shared commands; '
+                            'choose another path')
+        if route and len(os.fsencode(owner_socket_directory(route, dict(id='0' * 8)) + '/media.sock')) >= 108:
+            refusals.append(f"the owner share socket path under {route['home']} exceeds 107 bytes; use yard emu view")
     if len(os.fsencode(directory / 'media.sock')) >= 108:
         refusals.append(f'the share socket path {directory}/media.sock exceeds 107 bytes; choose a shorter lease file path')
-    if route and len(os.fsencode(owner_socket_directory(route, dict(id='0' * 8)) + '/media.sock')) >= 108:
-        refusals.append(f"the owner share socket path under {route['home']} exceeds 107 bytes; use yard emu view")
     allocation = None
     try:
         lease = read_lease(args.lease_file)
@@ -1003,16 +1029,24 @@ def share(args):
                 refusals.append(f'lease is not active: {exc}')
     if refusals:
         raise Error('share', '; '.join(refusals))
+    wanted = dict(control=args.control, max_size=args.max_size) if args.web else None
     # Concurrent shares of one lease start one daemon.
     with share_lock(args.lease_file):
         record = live_share(args.lease_file)
-        if record is not None and record.get('lease') != lease_digest(lease['token']):
-            # A daemon of an earlier lease in this file never serves the new one.
+        if record is not None and (record.get('lease') != lease_digest(lease['token'])
+                                   or (wanted and record.get('web') != wanted)):
+            # A daemon of an earlier lease in this file never serves the new one; a changed
+            # browser view restarts the daemon, which ends its earlier link and sessions.
             stop_share(record)
             record = None
         if record is None:
+            busy = Error('share', 'the browser viewer port is in use: another lease in this yard is shared in a '
+                         'browser; its agent runs android-broker unshare first, or share this lease without --web')
+            if wanted and web_port_busy():
+                raise busy
             share_record_path(args.lease_file).unlink(missing_ok=True)
-            process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '_share', args.lease_file],
+            options = json.dumps(dict(web=wanted) if wanted else {})
+            process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '_share', args.lease_file, options],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                        start_new_session=True)
             deadline = time.monotonic() + 10
@@ -1021,7 +1055,17 @@ def share(args):
             if record is None or record['pid'] != process.pid:
                 with contextlib.suppress(ProcessLookupError):
                     process.terminate()
+                # The viewer port bind decides between concurrent shares of different leases.
+                if wanted and web_port_busy():
+                    raise busy
                 raise Error('transport', 'could not start the shared viewer relay')
+    if args.web:
+        print('Share this link with the operator; it opens the Android screen in a browser'
+              f"{' with input' if args.control else ' (view only)'}:\n"
+              f"   {web_url}#{record['web_secret']}\n"
+              'The newest browser tab replaces an earlier one. The link ends with the lease, release or unshare.\n'
+              f'Stop sharing: android-broker unshare --lease-file {args.lease_file}')
+        return 0
     tunnel, viewer = share_commands(route, allocation, record, args)
     print('Share this Android screen with an operator who can SSH to the owner. On their computer:\n'
           f'1. keep this running; it ends when sharing stops:\n   {tunnel}\n'
@@ -1315,7 +1359,7 @@ if __name__ == '__main__':
             relay_daemon(sys.argv[2], sys.argv[3])
             code = 0
         elif sys.argv[1:2] == ['_share']:
-            share_daemon(sys.argv[2])
+            share_daemon(*sys.argv[2:4])
             code = 0
         elif sys.argv[1:2] == ['_share-wait']:
             share_wait(sys.argv[2])

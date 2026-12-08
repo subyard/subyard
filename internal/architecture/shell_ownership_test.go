@@ -425,6 +425,8 @@ func productionShellContracts(t *testing.T) map[string]shellContract {
 	if err != nil {
 		t.Fatal(err)
 	}
+	declaredOwners := map[string]shellContract{}
+	addProfileShellOwnerManifests(t, root, declaredOwners)
 	for _, definition := range definitions {
 		declaration := filepath.ToSlash(filepath.Join("config", "profiles", definition.Name, "profile.json"))
 		if definition.Runtime != nil {
@@ -447,14 +449,24 @@ func productionShellContracts(t *testing.T) map[string]shellContract {
 		directory := filepath.ToSlash(filepath.Join("config", "profiles", definition.Name))
 		owner := directory + "/" + definition.OwnerService
 		contracts[owner] = shellContract{"profile", directory + "/profile.json", definition.OwnerService}
+		// An owner service ships provision.sh to the yard unless the profile's
+		// ownership manifest declares another owner for it.
 		provision := directory + "/provision.sh"
+		if _, declared := declaredOwners[provision]; declared {
+			continue
+		}
 		if _, err := os.Stat(filepath.Join(root, provision)); err == nil {
 			contracts[provision] = shellContract{"profile", owner, "provision.sh"}
 		} else if !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
 	}
-	addProfileShellOwnerManifests(t, root, contracts)
+	for path, contract := range declaredOwners {
+		if _, exists := contracts[path]; exists {
+			t.Fatalf("duplicate shell ownership contract for %s", path)
+		}
+		contracts[path] = contract
+	}
 	return contracts
 
 }

@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Android emulator</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #111; color: #ddd; font: 14px system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { max-width: 100%; max-height: 100%; touch-action: none; outline: none; background: #000; }
+  nav { display: flex; gap: 8px; align-items: center; justify-content: center; padding: 6px; }
+  button { background: #333; color: #eee; border: 0; border-radius: 6px; padding: 8px 16px; font: inherit; }
+  #status { min-width: 12em; text-align: center; color: #aaa; }
+</style>
+</head>
+<body>
+<main><canvas id="screen" tabindex="0" width="360" height="640"></canvas></main>
+<nav>
+  <button data-key="back" title="Back">&#9664;</button>
+  <button data-key="3" title="Home">&#9679;</button>
+  <button data-key="187" title="Recent apps">&#9632;</button>
+  <span id="status">Connecting…</span>
+</nav>
+<script>
+'use strict';
+const canvas = document.getElementById('screen');
+const context = canvas.getContext('2d');
+const status = document.getElementById('status');
+const stats = window.subyardStats = { frames: 0, firstFrameAt: 0, decodeErrors: 0, width: 0, height: 0, fps: 0, state: 'connecting' };
+const KEY_FRAME = 1n << 61n, CONFIG = 1n << 62n, PTS_MASK = (1n << 61n) - 1n;
+let control = false, decoder = null, configuredCodec = '', config = null, socket = null;
+let width = 0, height = 0, windowFrames = 0, windowStart = performance.now();
+
+function show(text) { status.textContent = stats.message = text; }
+if (!('VideoDecoder' in window)) {
+  stats.state = 'unsupported';
+  show('This browser cannot decode the stream (WebCodecs needed: current Chrome, Edge, Firefox or Safari over HTTPS).');
+  throw new Error('WebCodecs unavailable');
+}
+
+function codecString(annexB) {
+  // avc1.PPCCLL from the first SPS (NAL type 7) after a start code.
+  for (let i = 0; i + 7 < annexB.length; i++) {
+    if (annexB[i] === 0 && annexB[i + 1] === 0 && annexB[i + 2] === 1 && (annexB[i + 3] & 0x1f) === 7) {
+      return 'avc1.' + [annexB[i + 4], annexB[i + 5], annexB[i + 6]].map(v => v.toString(16).padStart(2, '0')).join('');
+    }
+  }
+  return 'avc1.42e01e';
+}
+
+function newDecoder() {
+  if (decoder && decoder.state !== 'closed') decoder.close();
+  configuredCodec = '';
+  decoder = new VideoDecoder({
+    output(frame) {
+      if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+        canvas.width = frame.displayWidth; canvas.height = frame.displayHeight;
+      }
+      context.drawImage(frame, 0, 0);
+      frame.close();
+      if (!stats.frames) { stats.firstFrameAt = performance.now(); stats.state = 'streaming'; }
+      stats.frames++; windowFrames++;
+      const now = performance.now();
+      if (now - windowStart >= 1000) {
+        stats.fps = Math.round(windowFrames * 10000 / (now - windowStart)) / 10;
+        windowFrames = 0; windowStart = now;
+        show(`${width}×${height} · ${stats.fps} fps${control ? '' : ' · view only'}`);
+      }
+    },
+    error() { stats.decodeErrors++; newDecoder(); },
+  });
+}
+
+function onPacket(buffer) {
+  const view = new DataView(buffer);
+  if (view.getUint8(0) & 0x80) {  // session header: a new size; a key frame follows
+    width = stats.width = view.getUint32(4); height = stats.height = view.getUint32(8);
+    newDecoder();
+    return;
+  }
+  const flags = view.getBigUint64(0);
+  const data = new Uint8Array(buffer, 12);
+  if (flags & CONFIG) { config = data.slice(); return; }
+  const key = (flags & KEY_FRAME) !== 0n;
+  if (!decoder || decoder.state === 'closed') newDecoder();
+  if (key) {
+    const codec = config ? codecString(config) : 'avc1.42e01e';
+    if (codec !== configuredCodec) { decoder.configure({ codec, optimizeForLatency: true }); configuredCodec = codec; }
+  } else if (!configuredCodec) {
+    return;  // wait for the next key frame
+  }
+  let chunk = data;
+  if (key && config) { chunk = new Uint8Array(config.length + data.length); chunk.set(config); chunk.set(data, config.length); }
+  try {
+    decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: Number(flags & PTS_MASK), data: chunk }));
+  } catch (error) {
+    stats.decodeErrors++; newDecoder();
+  }
+}
+
+function send(bytes) { if (control && socket && socket.readyState === WebSocket.OPEN) socket.send(bytes); }
+
+function touch(action, x, y) {
+  const message = new DataView(new ArrayBuffer(32));
+  message.setUint8(0, 2); message.setUint8(1, action);
+  message.setBigInt64(2, -2n);  // generic finger
+  message.setInt32(10, x); message.setInt32(14, y);
+  message.setUint16(18, width); message.setUint16(20, height);
+  message.setUint16(22, action === 1 ? 0 : 0xffff);
+  send(message.buffer);
+}
+
+function keycode(code) {
+  for (const action of [0, 1]) {
+    const message = new DataView(new ArrayBuffer(14));
+    message.setUint8(0, 0); message.setUint8(1, action); message.setInt32(2, code);
+    send(message.buffer);
+  }
+}
+
+function text(value) {
+  const bytes = new TextEncoder().encode(value).slice(0, 300);
+  const message = new Uint8Array(5 + bytes.length);
+  message[0] = 1; new DataView(message.buffer).setUint32(1, bytes.length); message.set(bytes, 5);
+  send(message.buffer);
+}
+
+function back() { for (const action of [0, 1]) send(new Uint8Array([4, action]).buffer); }
+
+function position(event) {
+  const box = canvas.getBoundingClientRect();
+  const x = Math.round((event.clientX - box.left) * width / box.width);
+  const y = Math.round((event.clientY - box.top) * height / box.height);
+  return [Math.max(0, Math.min(width - 1, x)), Math.max(0, Math.min(height - 1, y))];
+}
+
+let pressed = false;
+canvas.addEventListener('pointerdown', event => {
+  if (!width || event.button !== 0) return;
+  canvas.focus(); canvas.setPointerCapture(event.pointerId); pressed = true;
+  touch(0, ...position(event)); event.preventDefault();
+});
+canvas.addEventListener('pointermove', event => { if (pressed) touch(2, ...position(event)); });
+for (const name of ['pointerup', 'pointercancel']) {
+  canvas.addEventListener(name, event => { if (pressed) { pressed = false; touch(1, ...position(event)); } });
+}
+canvas.addEventListener('wheel', event => {
+  if (!width) return;
+  const [x, y] = position(event);
+  const message = new DataView(new ArrayBuffer(21));
+  message.setUint8(0, 3); message.setInt32(1, x); message.setInt32(5, y);
+  message.setUint16(9, width); message.setUint16(11, height);
+  const amount = Math.max(-1, Math.min(1, -event.deltaY / 100));
+  message.setInt16(15, Math.round(amount / 16 * 0x7fff));
+  send(message.buffer); event.preventDefault();
+}, { passive: false });
+canvas.addEventListener('contextmenu', event => { event.preventDefault(); back(); });
+
+const KEYS = { Enter: 66, Backspace: 67, Tab: 61, Delete: 112, ArrowUp: 19, ArrowDown: 20, ArrowLeft: 21, ArrowRight: 22 };
+canvas.addEventListener('keydown', event => {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === 'Escape') back();
+  else if (KEYS[event.key]) keycode(KEYS[event.key]);
+  else if (event.key.length === 1) text(event.key);
+  else return;
+  event.preventDefault();
+});
+canvas.addEventListener('paste', event => { text(event.clipboardData.getData('text')); event.preventDefault(); });
+for (const button of document.querySelectorAll('nav button')) {
+  button.addEventListener('click', () => { button.dataset.key === 'back' ? back() : keycode(Number(button.dataset.key)); canvas.focus(); });
+}
+
+function connect() {
+  const secret = location.hash.slice(1);
+  if (!secret) { stats.state = 'no-secret'; show('This link is incomplete: ask for a new one.'); return; }
+  socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  socket.binaryType = 'arraybuffer';
+  socket.onopen = () => socket.send(secret);
+  socket.onmessage = event => {
+    if (typeof event.data !== 'string') { onPacket(event.data); return; }
+    const message = JSON.parse(event.data);
+    if (message.error) { stats.state = 'refused'; show(message.error); socket.onclose = null; return; }
+    control = message.control;
+    show('Starting the device stream…');
+  };
+  socket.onclose = () => {
+    if (stats.state === 'refused') return;
+    stats.state = 'closed';
+    show('Disconnected: the share ended or another viewer opened it. Reload to take it back.');
+  };
+}
+connect();
+</script>
+</body>
+</html>

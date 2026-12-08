@@ -68,10 +68,13 @@ if [ "$check_only" -eq 1 ]; then
     && grep -Fxq "export PATH=\"$PUBLIC_ROOT/bin:$JDK_HOME/bin:$ANDROID_SDK_ROOT/platform-tools:$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:\$PATH\"" "$profile_env" \
     || changed=1
   install_root="$(rooted /usr/local/lib/subyard-android)"
-  for source in pool.py client.py runtime.sh toolchain.json toolchain-metadata.xml; do
+  for source in pool.py client.py web.py viewer.html runtime.sh toolchain.json toolchain-metadata.xml; do
     [ -f "$install_root/$source" ] && [ ! -L "$install_root/$source" ] \
       && cmp -s "$PROFILE_DIR/$source" "$install_root/$source" || changed=1
   done
+  IFS=$'\t' read -r _ viewer_digest <<< "$(python3 "$PROFILE_DIR/toolchain.py" viewer-server "$TOOLCHAIN_MANIFEST")"
+  [ -f "$install_root/scrcpy-server" ] && [ ! -L "$install_root/scrcpy-server" ] \
+    && [ "$(sha256sum < "$install_root/scrcpy-server" | cut -d' ' -f1)" = "$viewer_digest" ] || changed=1
   root_owner='0:0'
   [ -z "$root_prefix" ] || root_owner="$(id -u):$(id -g)"
   [ "$(stat -c '%u:%g' "$jdk_home" 2>/dev/null)" = "$root_owner" ] || changed=1
@@ -163,6 +166,15 @@ while IFS=$'\t' read -r component url; do
   python3 "$PROFILE_DIR/toolchain.py" install "$TOOLCHAIN_MANIFEST" "$component" "$tmp/archive"
   rm -f -- "$tmp/archive"
 done <<< "$toolchain_plan"
+# The browser viewer pushes this pinned scrcpy-server to leased devices.
+IFS=$'\t' read -r viewer_url viewer_digest <<< "$(python3 "$PROFILE_DIR/toolchain.py" viewer-server "$TOOLCHAIN_MANIFEST")"
+viewer_server=/usr/local/lib/subyard-android/scrcpy-server
+if [ "$(sha256sum < "$viewer_server" 2>/dev/null | cut -d' ' -f1)" != "$viewer_digest" ] || [ -L "$viewer_server" ]; then
+  android_download "$viewer_url" "$tmp/scrcpy-server" viewer-server
+  [ "$(sha256sum < "$tmp/scrcpy-server" | cut -d' ' -f1)" = "$viewer_digest" ] \
+    || { printf 'android provision: viewer server digest mismatch\n' >&2; exit 1; }
+  install -D -m 0644 -o root -g root "$tmp/scrcpy-server" "$viewer_server"
+fi
 # AGP sees archive-installed components on a read-only SDK only through package.xml; write the
 # SDK manager's metadata for the verified archives (and earlier profile defaults still on disk).
 python3 "$PROFILE_DIR/toolchain.py" metadata "$TOOLCHAIN_MANIFEST"

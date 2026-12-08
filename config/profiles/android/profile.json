@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "owner_service": "owner.sh",
   "settings": [
     {
       "name": "ADB_CONSOLE_EMULATOR_PORT",
@@ -63,6 +64,25 @@
       "minimum": 1,
       "maximum": 65535,
       "default": "15555",
+      "host_listener": true
+    },
+    {
+      "name": "ANDROID_WEB_HOST_PORT",
+      "type": "port",
+      "scopes": [
+        "shipped",
+        "host",
+        "yard",
+        "command"
+      ],
+      "application": "yard-init",
+      "syncable": true,
+      "minimum": 1024,
+      "maximum": 65535,
+      "default_from": {
+        "setting": "SSH_PORT",
+        "offset": 31000
+      },
       "host_listener": true
     },
     {
