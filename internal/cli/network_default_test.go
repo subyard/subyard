@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,6 +44,32 @@ func TestUpdatePlansDefaultIsolation(t *testing.T) {
 			}
 			if len(host.Events) != 0 {
 				t.Fatalf("planning wrote %v", host.Events)
+			}
+		})
+	}
+}
+
+// Status names why isolation stays off on a host whose opt-out an update or
+// a boot recorded because the host cannot isolate its yards.
+func TestStatusNamesWhyARecordedOptOutStaysOff(t *testing.T) {
+	for _, firewall := range []string{"nftables", "xtables"} {
+		t.Run(firewall, func(t *testing.T) {
+			fixture := newFixture(t)
+			const manifestPath = "config/commands.registry"
+			fixture.Write(manifestPath, fixture.Read(manifestPath)+"network||@network||local|mutate|dynamic|public|lifecycle|simple|network <command>|network|--json --yes --port --help|status link unlink isolation reconcile\n")
+			host := yardnetworktest.NewHost(yardnetwork.Snapshot{Firewall: firewall, Networks: map[string]yardnetwork.Network{
+				"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true, Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}}})
+			host.Stored.Policy.Schema, host.Stored.Choice = yardnetwork.SchemaVersion, yardnetwork.IsolationOff
+			var stdout, stderr bytes.Buffer
+			program := fixture.New(Options{Arguments: []string{"network", "status"}, Stdout: &stdout, Stderr: &stderr,
+				Incus: &testkit.Incus{}, NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}}})
+			program.env["INCUS_BRIDGE"] = "incusbr0"
+			if code := program.Run(context.Background()); code != 0 {
+				t.Fatalf("status exit=%d: %s", code, stderr.String())
+			}
+			named := strings.Contains(stdout.String(), `isolation stays off: the Incus firewall driver is "xtables", not nftables; fix it and run yard network isolation on`)
+			if named != (firewall == "xtables") {
+				t.Fatalf("status output: %s", stdout.String())
 			}
 		})
 	}

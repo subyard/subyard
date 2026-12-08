@@ -374,3 +374,61 @@ func TestStartBesideARunningPeerTellsTheOperator(t *testing.T) {
 		t.Fatalf("an isolated start noticed %q: %v", notices, err)
 	}
 }
+
+// A boot on a host that never chose isolation and no longer meets its
+// prerequisites records the opt-out and names the reason, so its yards keep
+// starting; a host that enabled isolation records nothing and fails closed.
+func TestBootRecordsTheOptOutWhereIsolationNoLongerWorks(t *testing.T) {
+	ctx := context.Background()
+	for _, test := range []struct {
+		name, firewall string
+		explicit       bool
+		optOut         bool
+	}{
+		{"supported", "nftables", false, false},
+		{"default", "xtables", false, true},
+		{"explicit", "xtables", true, false},
+	} {
+		h := defaultHost(t)
+		h.Snapshot.Firewall = test.firewall
+		if test.explicit {
+			h.Stored.Default = false
+		}
+		service := defaultService(h, true)
+		bridge := h.Snapshot.Yards[0].Network
+		var notices []string
+		err := service.ApplyBootEgress(ctx, []string{bridge}, func(notice string) { notices = append(notices, notice) })
+		if test.optOut {
+			if err != nil || len(notices) != 1 || !strings.Contains(notices[0], `"xtables"`) ||
+				!strings.HasSuffix(notices[0], "fix it and run yard network isolation on") ||
+				h.Stored.Policy.Isolation || h.Stored.Choice != IsolationOff {
+				t.Fatalf("%s: err=%v notices=%q policy=%+v choice=%q", test.name, err, notices, h.Stored.Policy, h.Stored.Choice)
+			}
+			if notice, err := service.OptOutNotice(ctx, bridge); err != nil || notice != notices[0] {
+				t.Fatalf("%s: status notice %q, %v; want %q", test.name, notice, err, notices[0])
+			}
+			continue
+		}
+		if len(notices) != 0 || !h.Stored.Policy.Isolation || h.Stored.Choice != "" {
+			t.Fatalf("%s: notices=%q policy=%+v choice=%q", test.name, notices, h.Stored.Policy, h.Stored.Choice)
+		}
+		if notice, err := service.OptOutNotice(ctx, bridge); err != nil || notice != "" {
+			t.Fatalf("%s: status notice %q, %v", test.name, notice, err)
+		}
+	}
+}
+
+// Several bridges also record the opt-out at boot, from the managed yards'
+// bridges alone.
+func TestBootRecordsTheOptOutForYardsOnSeveralBridges(t *testing.T) {
+	h := defaultHost(t)
+	bridge := h.Snapshot.Yards[0].Network
+	var notices []string
+	if err := defaultService(h, true).ApplyBootEgress(context.Background(), []string{bridge, "incusbr1"},
+		func(notice string) { notices = append(notices, notice) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "incusbr1") || h.Stored.Choice != IsolationOff {
+		t.Fatalf("notices=%q choice=%q", notices, h.Stored.Choice)
+	}
+}

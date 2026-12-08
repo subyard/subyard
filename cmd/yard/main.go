@@ -450,13 +450,9 @@ func main() {
 				},
 				EnsureNetworkLock: networkruntime.EnsureHostLock,
 				ApplyEgress: func(ctx context.Context, bridges []string) error {
-					// Isolation on by default binds no yard before its first
-					// start, so the yards' one bridge names the rules.
-					bridge := ""
-					if len(bridges) == 1 {
-						bridge = bridges[0]
-					}
-					return bootPolicy.ApplyEgress(ctx, bridge)
+					return bootPolicy.ApplyBootEgress(ctx, bridges, func(notice string) {
+						fmt.Fprintln(os.Stderr, "subyard-power: "+notice)
+					})
 				},
 				PowerLock:      networkruntime.HostLock{},
 				LocalAddresses: hostruntime.LocalAddresses,

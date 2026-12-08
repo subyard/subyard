@@ -2275,16 +2275,20 @@ that would add the yard to the ACL of a running link or pair peer, which restart
 starts it not isolated yet and names that peer and the reconcile that restarts it; with the
 peer stopped, the start isolates it and admits it to the peer. The boot reconciler
 isolates every stopped container yard it starts that is not isolated yet in one apply
-before it starts any, so a client and its broker admit each other at every boot. At boot, a yard whose isolation or host egress rules do not verify stays stopped,
-fail-closed like a managed start; `yard network reconcile` applies them, and
-`yard network isolation off` lets the yards start without isolation.
+before it starts any, so a client and its broker admit each other at every boot. When
+isolation is on only by default and the host no longer meets its prerequisites, the boot
+records the opt-out as an update does and starts the yards without isolation; `yard network
+status` says `isolation stays off: REASON; fix it and run yard network isolation on`. On a
+host that enabled isolation, a yard whose isolation or host egress rules do not verify at
+boot stays stopped, fail-closed like a managed start; `yard network reconcile` applies them,
+and `yard network isolation off` lets the yards start without isolation.
 `yard network isolation off` records an explicit opt-out in the default project's
 `user.subyard.network_isolation` key, which earlier releases ignore; `isolation on` removes
 it. A host that cannot isolate yards (a clustered or non-nftables Incus, a bridge with
 external interfaces, yards on more than one bridge, or no `nft`) refuses `yard init` while isolation is on only by default,
 naming every reason and the opt-out. An update records the opt-out on such a host itself
 and its confirmed plan says so: `isolation stays off: REASON; fix it and run yard network
-isolation on`. Links remain saved when isolation is disabled. Each link permits traffic in
+isolation on`, which `yard network status` repeats while the reason holds. Links remain saved when isolation is disabled. Each link permits traffic in
 both directions; the graph does not add transitive permissions. While isolation is off,
 links do not restrict traffic.
 

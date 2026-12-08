@@ -402,6 +402,15 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			status.Converged = false
 			status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+driftErr.Error(), "; ")
 		}
+		// A recorded opt-out on a host that cannot isolate its yards, as an
+		// update or a boot records it, names the reason.
+		notice, err := service.OptOutNotice(ctx, bridge)
+		if err != nil {
+			return err
+		}
+		if notice != "" {
+			status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+notice, "; ")
+		}
 		prepared.displayOnly = func() {
 			if jsonOutput {
 				_ = json.NewEncoder(prepared.CLI.options.Stdout).Encode(status)

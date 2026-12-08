@@ -383,6 +383,53 @@ func (s Service) OptOutUnsupported(ctx context.Context, bridge string) (string, 
 	return IsolationStaysOff(refusal), nil
 }
 
+// OptOutNotice tells why a host with a recorded opt-out cannot isolate the
+// yards on bridge; it is empty when the host can or isolation is not opted out.
+func (s Service) OptOutNotice(ctx context.Context, bridge string) (string, error) {
+	stored, err := s.Host.ReadPolicy(ctx)
+	if errors.Is(err, ErrPolicyStoreAbsent) || err == nil && (stored.Choice != IsolationOff || stored.Policy.Isolation) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	snapshot, err := s.Host.InspectNetwork(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	yardBridges, err := s.yardBridges(ctx)
+	if err != nil {
+		return "", err
+	}
+	if refusal := isolationRefusal(snapshot, bridge, yardBridges, s.Egress); refusal != nil {
+		return IsolationStaysOff(refusal), nil
+	}
+	return "", nil
+}
+
+// ApplyBootEgress applies the host egress rules at boot for the managed yards
+// on bridges. Isolation on by default binds no yard before its first start, so
+// the yards' one bridge names the rules. A host that never chose isolation and
+// no longer meets its prerequisites records the opt-out, as an update does,
+// and notifies the reason, so its yards keep starting; a host that enabled
+// isolation fails closed.
+func (s Service) ApplyBootEgress(ctx context.Context, bridges []string, notify func(string)) error {
+	bridge := ""
+	if len(bridges) == 1 {
+		bridge = bridges[0]
+	}
+	boot := s
+	boot.YardBridges = func(context.Context) ([]string, error) { return bridges, nil }
+	notice, err := boot.OptOutUnsupported(ctx, bridge)
+	if err != nil {
+		return err
+	}
+	if notice != "" && notify != nil {
+		notify(notice)
+	}
+	return boot.ApplyEgress(ctx, bridge)
+}
+
 // IsolationStaysOff is the notice of a recorded opt-out on a host that cannot
 // isolate yards.
 func IsolationStaysOff(refusal error) string {

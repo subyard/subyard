@@ -22,7 +22,8 @@
   LAN to every instance on the yard bridge at once and restarts no yard; each yard is isolated
   at its next start or `yard init`, or by `yard network reconcile`. `yard network isolation off`
   opts out. On a host that cannot isolate yards, the update keeps isolation off and says why,
-  and `yard init` of a new installation refuses until you opt out.
+  as does a boot after the host stops meeting the prerequisites; `yard network status` shows
+  the reason. `yard init` of a new installation refuses until you opt out.
 - `yard network link A B --port tcp/PORT` admits one directed yard pair under isolation, and
   profiles can declare pairs to a service yard.
 - With isolation enabled, saved pairs or yards that are not isolated yet make a rollback to
