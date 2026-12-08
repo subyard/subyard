@@ -140,6 +140,12 @@ only temporary synthetic peer ledgers, check that plaintext never enters them, d
 second peer and verify revoke materialization. They do not replace the real SSH
 peer/exclusive-handoff check.
 
+The post-quantum peers check (`--check pq-credential-peers`) also downloads the published v0.35.0
+bundle at the checksum in `dev/e2e/published-upgrade-baselines.tsv` and runs it as a peer over
+loopback OpenSSH. It covers trust refusal in both directions with that release and a new
+installation, a restore without `age-pq.txt`, trust order and gossip across three hosts, and two
+active peers that synchronize each other at the same time.
+
 If OpenSSH server is installed, a non-privileged loopback gate verifies the real SSH handshake,
 temporary host/client keys, strict host-key checking and the framed RPC stream without touching the
 system daemon. It also dispatches a native owner `settings.list` query and checks the selected
