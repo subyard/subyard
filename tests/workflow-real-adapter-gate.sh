@@ -960,6 +960,61 @@ else:
         check_output = [image, "Native collector aggregate exit: 0"] if collector else [image]
         assert (logs / "check-fixture.log").read_text().splitlines() == check_output + reports, evidence
         assert (logs / "check.log").exists() != collector, evidence
+# A batch runs every check after a failing, hanging or slot-leaking one and records each separately.
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    lane = Path(directory)
+    bundle = lane / "bundle"
+    bundle.touch()
+    wrapper = (root / "dev/ci/periodic-e2e.sh").read_text()
+    wrapper = wrapper.replace("WORKSPACE=/srv/workspaces/Subyard/src", 'WORKSPACE="$RUNNER_TEMP"')
+    assert re.search(r"(?m)^BATCH_MINUTES=330$", wrapper)
+    wrapper = wrapper.replace("\nrequire_runner\n", dedent("""
+        facts() { :; }
+        host_probes() { : > "$RESULTS"; }
+        pool_probes() { probe test-vms-service true; }
+        slot_empty() { [ ! -e "$WORKSPACE/occupied" ]; }
+        keep_diagnostics() { touch "$LOGS/${DIAGNOSTICS_PREFIX}service-events.json"; }
+        require_runner
+        """))
+    members = [
+        ("periodic:a", 1, ["--image", debian, "bash", "-c", 'echo "ran a on $SUBYARD_E2E_LEASE_IMAGE"']),
+        ("periodic:b", 1, ["--image", debian, "bash", "-c", "exit 3"]),
+        ("periodic:c", 1, ["--image", ubuntu, "timeout", "-k", "1s", "1s", "sleep", "30"]),
+        ("periodic:d", 400, ["--image", debian, "bash", "-c", "echo never"]),
+        ("periodic:e", 1, ["--image", debian, "bash", "-c", "touch occupied"]),
+        ("periodic:f", 1, ["--image", debian, "bash", "-c", "echo never"]),
+    ]
+    checks = json.dumps([{"id": name, "timeout_minutes": minutes, "command": command}
+                         for name, minutes, command in members])
+    result = subprocess.run(["timeout", "-k", "1s", "60s", "bash", "-c", wrapper, "periodic-e2e.sh", "batch",
+                             "batch:system-container/1", str(bundle), checks],
+                            env=dict(os.environ, RUNNER_TEMP=str(lane), GITHUB_ACTIONS="true",
+                                     RUNNER_ENVIRONMENT="github-hosted"), text=True, capture_output=True)
+    evidence = (result.returncode, result.stdout, result.stderr)
+    assert result.returncode == 1, evidence
+    logs = lane / "hosted-logs"
+    rows = [line.split("\t")[:2] for line in (logs / "results.tsv").read_text().splitlines()]
+    assert rows == [
+        ["test-vms-service", "pass"],
+        ["check:periodic:a", "pass"], ["clean:periodic:a", "pass"],
+        ["check:periodic:b", "fail(3)"], ["clean:periodic:b", "pass"],
+        ["check:periodic:c", "fail(124)"], ["clean:periodic:c", "pass"],
+        ["check:periodic:d", "fail(not run: batch time)"],
+        ["check:periodic:e", "pass"], ["clean:periodic:e", "fail(1)"],
+        ["check:periodic:f", "skip (needs clean:periodic:e)"], ["clean:periodic:f", "skip (needs clean:periodic:e)"],
+        ["facts-after", "pass"],
+    ], evidence
+    assert "ran a on debian-13" in (logs / "check-periodic-a.log").read_text()
+    assert not (logs / "check.log").exists()
+    assert sorted(path.name for path in logs.glob("*service-events.json")) == [
+        "periodic-b-service-events.json", "periodic-c-service-events.json"]
+    assert "::error title=check:periodic:d::not run" in result.stdout, evidence
+    refused = subprocess.run(["bash", "-c", wrapper, "periodic-e2e.sh", "batch", "batch:x/1", str(bundle),
+                              json.dumps([{"id": "periodic:a", "timeout_minutes": 1, "command": []}])],
+                             env=dict(os.environ, RUNNER_TEMP=str(lane), GITHUB_ACTIONS="true",
+                                      RUNNER_ENVIRONMENT="github-hosted"), text=True, capture_output=True)
+    assert refused.returncode == 2 and "usage: periodic-e2e.sh batch" in refused.stderr, refused.stderr
+print("ok: a batch records every check and leaves the slot clean between them")
 entries = {entry["id"]: entry["command"][2:] for group in default_plan.values() for entry in group["include"]}
 plan = {kind: {"include": [entry | {"command": entries[entry["id"]]} for entry in group["include"]]}
         for kind, group in default_plan.items()}
@@ -1067,6 +1122,9 @@ with patch.object(p.declarations, "load_core", return_value=without_added):
             for kind, group in default_plan.items()} == p.plan(root)
 # Execute the workflow's actual default/dispatch filtering, without running any VM commands.
 plan = default_plan
+def planned_ids(plan):
+    return {member["id"] for group in plan.values() for entry in group["include"]
+            for member in entry.get("checks", [entry])}
 selection = workflow.split('        id: plan\n', 1)[1].split('        run: |\n', 1)[1]
 selection = selection.split('          if [ -n "$RETRY" ]; then', 1)[0]
 # Init settings runs by default; dependencies runs only when named.
@@ -1149,10 +1207,66 @@ for other, expected in ((images[1], first_only), (images[2], first_only | lts_on
         selected = json.loads(subprocess.check_output(
             ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
             env=dict(os.environ, ONLY=only, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null", LEASE_IMAGE=other)))
-        ids = {entry["id"] for group in selected.values() for entry in group["include"]}
+        ids = planned_ids(selected)
         assert ids == (set(only.split()) if only else
                        {entry["id"] for group in other_plan.values() for entry in group["include"]} - expected)
 print("ok: periodic config sync runs by default and by dispatch, outside release acceptance")
+# Batches: the check group's short system-container checks share runners within the time budget.
+groups = json.loads((root / "dev/e2e/check-groups.json").read_text())["periodic_batches"]
+for image in images:
+    for only in ("", "profile:hermes p0:peer", "profile:hermes"):
+        try:
+            batched, single = p.plan(root, image, only, batch=True), p.plan(root, image, only)
+        except SystemExit:
+            assert only and image == images[2]  # Profile lanes need a name on the newest image.
+            continue
+        assert not any("checks" in entry for entry in batched["nested"]["include"])
+        assert planned_ids(batched) == planned_ids(single)
+        unbatched = {entry["id"]: entry for entry in single["checks"]["include"]}
+        packed = [entry for entry in batched["checks"]["include"] if "checks" in entry]
+        assert [entry for entry in batched["checks"]["include"] if "checks" not in entry] == [
+            entry for name, entry in unbatched.items() if name not in planned_ids({"": {"include": packed}})]
+        members = [entry["id"] for entry in single["checks"]["include"]
+                   if entry["tier"] == groups["tier"] and entry["id"] in groups["checks"]]
+        assert bool(packed) == (len(members) > 1), (image, only)
+        assert [entry["id"] for entry in packed] == [f"batch:system-container/{n}" for n in range(1, len(packed) + 1)]
+        for entry in packed:
+            assert entry.keys() == {"id", "tier", "checks"} and entry["tier"] == "system-container"
+            assert len(entry["checks"]) > 1
+            assert sum(groups["checks"][member["id"]] for member in entry["checks"]) + groups["setup_minutes"] \
+                <= groups["runner_minutes"]
+            for member in entry["checks"]:
+                original = unbatched[member["id"]]["command"]
+                declared_timeout = declared_checks[member["id"]]["timeout_seconds"]
+                # The shared launch builder bounds a check that declares no timeout of its own.
+                bound = [] if declared_timeout else ["timeout", "--signal=TERM", "--kill-after=600s",
+                                                     f"{groups['timeout_minutes']}m"]
+                assert member == {"id": member["id"], "timeout_minutes": (declared_timeout or groups["timeout_minutes"] * 60) // 60,
+                                  "command": [*original[:2], *bound, *original[2:]]}, member
+# Measured medians: two runners on debian-13, one on each Ubuntu image.
+for image, runners in zip(images, (2, 1, 1)):
+    packed = [entry for entry in p.plan(root, image, "", batch=True)["checks"]["include"] if "checks" in entry]
+    assert len(packed) == runners, (image, [entry["id"] for entry in packed])
+# The group lists declared checks of its tier with median minutes; every refusal is reported.
+with tempfile.TemporaryDirectory() as directory:
+    fixture = Path(directory)
+    path = fixture / p.declarations.CHECK_GROUPS
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"schema_version": 1, "periodic_batches": groups | {
+        "tier": "runner", "setup_minutes": 0,
+        "checks": {"profile:hermes": 0, "profile:typo": 5, "vm:incus-apparmor-probe": 3}}}))
+    try:
+        p.declarations.load_groups(fixture, declared_checks)
+    except ValueError as error:
+        message = str(error)
+        for problem in ("only system-container checks share a runner", "setup_minutes must be an integer",
+                        "profile:hermes: median minutes", "profile:typo: not a declared check",
+                        "vm:incus-apparmor-probe: declared tier vm is not runner"):
+            assert problem in message, message
+    else:
+        raise AssertionError("check groups accepted invalid batches")
+    assert p.declarations.load_groups(fixture / "missing", declared_checks) == {}
+print("ok: periodic batches pack short container checks by measured medians")
 # Periodic-only profile lanes are planned for Periodic E2E but are never release checks.
 periodic_only = {entry["id"] for entry in profile_checks if not entry["release"] and entry["schedule"] == "periodic"}
 assert periodic_only <= set(entries) and not periodic_only & set(commands)

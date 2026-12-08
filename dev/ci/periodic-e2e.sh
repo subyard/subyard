@@ -7,6 +7,11 @@ umask 022
 
 RESULTS="${RUNNER_TEMP:-/var/tmp}/hosted-logs/results.tsv"
 LOGS="${RUNNER_TEMP:-/var/tmp}/hosted-logs"
+# A batch keeps each check's output in its own probe log and its lease events under its own prefix.
+CHECK_LOG="$LOGS/check.log"
+DIAGNOSTICS_PREFIX=''
+# A batch starts no check that could outlast the workflow step's 340 minutes.
+BATCH_MINUTES=330
 # Controllers attribute leases from the managed workspace path.
 WORKSPACE=/srv/workspaces/Subyard/src
 # Runners share egress addresses, so anonymous Docker Hub pulls in lane yards hit its rate limit.
@@ -307,7 +312,7 @@ run_check() {
     if [ "${1:-}" = run_collector_selection ]; then
       SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" "$@" </dev/null
     else
-      controller_env "$@" </dev/null 2>&1 | tee "$LOGS/check.log"
+      controller_env "$@" </dev/null 2>&1 | tee "$CHECK_LOG"
     fi
   ) {sampler_fd}>&- {sampler_output}<&- || status=$?
   exec {sampler_fd}>&-
@@ -325,13 +330,13 @@ run_check() {
 # Uploaded by the workflow after a failure: full lease events of both routes, including a failed
 # stop's console and Incus log tails. Never sweep private evidence trees or assets.
 keep_diagnostics() {
-  local output="$LOGS"
-  install -d -m 0700 "$output"
-  timeout 20s env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" dev/agent-e2e.sh --logs --slot 1 -n 200 --json </dev/null > "$output/service-events.json" 2>&1 || true
-  timeout 20s env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" dev/agent-e2e.sh --yard test-yard --logs --slot 1 -n 200 --json </dev/null > "$output/yard-events.json" 2>&1 || true
+  local output="$LOGS/$DIAGNOSTICS_PREFIX"
+  install -d -m 0700 "$LOGS"
+  timeout 20s env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" dev/agent-e2e.sh --logs --slot 1 -n 200 --json </dev/null > "${output}service-events.json" 2>&1 || true
+  timeout 20s env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" dev/agent-e2e.sh --yard test-yard --logs --slot 1 -n 200 --json </dev/null > "${output}yard-events.json" 2>&1 || true
   # Lease events can lack a quarantine's cause; the broker's own state and journals keep it.
   timeout -k 5s 60s sudo -n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- bash -s \
-    < "$(dirname "${BASH_SOURCE[0]}")/broker-state.sh" > "$output/broker-state.log" 2>&1 || true
+    < "$(dirname "${BASH_SOURCE[0]}")/broker-state.sh" > "${output}broker-state.log" 2>&1 || true
 }
 
 run_collector_selection() {
@@ -358,24 +363,73 @@ run_collector_selection() {
     and .[0].selected_status == "passed"' "$output"/runs/*.json >/dev/null
 }
 
-check_probes() {
-  local id="$1"
-  BUNDLE="$2"
-  shift 2
+host_probes() {
   : > "$RESULTS"
   probe facts facts
   probe kvm-udev enable_kvm
   probe prepare-host prepare_host
   probe docker-removed drop_docker
   probe_after prepare-host candidate install_candidate "$BUNDLE"
+}
+
+pool_probes() {
+  probe_after candidate candidate-runtime install_runtime
+  probe_after candidate-runtime test-vms-service install_pool "$1"
+}
+
+check_probes() {
+  local id="$1"
+  BUNDLE="$2"
+  shift 2
+  host_probes
   if [ "${SUBYARD_E2E_TIER:-vm}" = runner ]; then
     probe_after candidate runner-host prepare_runner_host
     probe_after runner-host "check:$id" run_check "$@"
   else
-    probe_after candidate candidate-runtime install_runtime
-    probe_after candidate-runtime test-vms-service install_pool "$id"
+    pool_probes "$id"
     probe_after test-vms-service "check:$id" run_check "$@"
   fi
+  probe facts-after facts
+  write_summary
+}
+
+# Released leases leave the slot project empty. A check killed before its release leaves a lease
+# that expires twenty minutes after its last renewal; the next check needs the slot.
+slot_empty() {
+  local deadline=$((SECONDS + 1500))
+  until incus_root exec yard-test-yard --project subyard-test-yard -- \
+      incus list --project subyard-e2e-vms-slot-1 --format json | jq -e 'length == 0' >/dev/null; do
+    [ "$SECONDS" -lt "$deadline" ] || { printf 'slot 1 still holds a lease\n' >&2; return 1; }
+    sleep 10
+  done
+}
+
+# Each check leases its own fresh container from the one pool and must leave the slot empty. A
+# failed check does not stop the next one; a slot that stays occupied skips the rest.
+batch_probes() {
+  local name="$1" checks="$3" count index id minutes ready=test-vms-service
+  local -a command
+  BUNDLE="$2"
+  host_probes
+  pool_probes "$name"
+  CHECK_LOG=/dev/null
+  count="$(jq length <<<"$checks")"
+  for ((index = 0; index < count; index++)); do
+    id="$(jq -r ".[$index].id" <<<"$checks")"
+    minutes="$(jq -r ".[$index].timeout_minutes" <<<"$checks")"
+    mapfile -t command < <(jq -r ".[$index].command[]" <<<"$checks")
+    DIAGNOSTICS_PREFIX="${id//[^a-zA-Z0-9_-]/-}-"
+    # Each bound adds the ten minutes its timeout grants for cleanup after the signal.
+    if [ $((SECONDS + (minutes + 10) * 60)) -gt $((BATCH_MINUTES * 60)) ]; then
+      printf '%s\tfail(not run: batch time)\t0\n' "check:$id" >> "$RESULTS"
+      printf '::error title=check:%s::not run: the batch has no time left for its %s-minute bound\n' "$id" "$minutes"
+      continue
+    fi
+    [ "${command[0]:-}" = --image ] && [ -n "${command[1]:-}" ] || die "batch check $id has no image"
+    SUBYARD_E2E_LEASE_IMAGE="${command[1]}" probe_after "$ready" "check:$id" run_check "${command[@]:2}"
+    probe_after "$ready" "clean:$id" slot_empty
+    ready="clean:$id"
+  done
   probe facts-after facts
   write_summary
 }
@@ -397,6 +451,12 @@ case "${1:-}" in
     shift
     SUBYARD_E2E_LEASE_IMAGE="$4" check_probes "$1" "$2" "${@:5}"
     ;;
+  batch)
+    [ "$#" = 4 ] && jq -e 'type == "array" and length > 1 and all(.[]; (.id | type) == "string"
+        and (.timeout_minutes | type) == "number" and (.command | type) == "array")' <<<"$4" >/dev/null \
+      || die 'usage: periodic-e2e.sh batch NAME BUNDLE CHECKS_JSON'
+    batch_probes "$2" "$3" "$4"
+    ;;
   acceptance)
     [ "$#" = 5 ] || die 'usage: periodic-e2e.sh acceptance ID PREPARED OUTPUT VERSION'
     check_id="$2" prepared="$3" output="$4" version="$5"
@@ -412,5 +472,5 @@ case "${1:-}" in
     check_probes "$check_id" "$output/candidate-bundle.tar.gz" \
       run_collector_selection "$output" "$check_id"
     ;;
-  *) die 'usage: periodic-e2e.sh {check ID BUNDLE --image IMAGE COMMAND...|acceptance ID PREPARED OUTPUT VERSION}' ;;
+  *) die 'usage: periodic-e2e.sh {check ID BUNDLE --image IMAGE COMMAND...|batch NAME BUNDLE CHECKS_JSON|acceptance ID PREPARED OUTPUT VERSION}' ;;
 esac
