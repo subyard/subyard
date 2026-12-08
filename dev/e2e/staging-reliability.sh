@@ -1664,8 +1664,16 @@ pair_yard_config() {
     > "$OWNER_YARD_DIR/$name/config.env"
   chmod 0600 "$OWNER_YARD_DIR/$name/config.env"
   PAIR_YARDS+=("$name")
-  timeout --signal=TERM --kill-after=30 1800 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" init --yes \
-    || die "init of yard $name failed"
+  if ! timeout --signal=TERM --kill-after=30 1800 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" init --yes; then
+    # The owner image lives in the default project; like the owner project,
+    # a new yard project uses shared images once init created it empty.
+    incus project show "subyard-$name" >/dev/null 2>&1 \
+      && [ -z "$(incus list --project "subyard-$name" --format csv -c n)" ] \
+      || die "init of yard $name failed"
+    incus project set "subyard-$name" features.images=false
+    timeout --signal=TERM --kill-after=30 1800 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" init --yes \
+      || die "init of yard $name failed"
+  fi
 }
 verify_client_broker_pair() {
   local client=vms-client plain=vms-plain late=vms-late name broker_ip='' notice

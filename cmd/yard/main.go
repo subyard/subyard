@@ -429,13 +429,24 @@ func main() {
 
 		// The boot host reads a policy keyed by yard ID through the instance markers.
 		bootHost := yardnetwork.IDKeyedHost{Host: client, IDs: yardnetwork.InstanceYardIDs(ctx, client)}
+		bootGuard := hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState, AutomaticRetry: true}
 		bootPolicy := &yardnetwork.Service{Host: bootHost, Lock: networkruntime.HostLock{},
 			UseApprovedIngress: true, ClearStaleUDP: (hostruntime.ConntrackCleaner{}).Clear,
-			Egress: networkruntime.EgressFirewall{}}
+			Egress: networkruntime.EgressFirewall{},
+			// Boot applies the network settings of stopped yards, isolating
+			// pending ones or restoring them after a recorded opt-out, behind
+			// the same host network guard as its starts.
+			Guard: func(ctx context.Context) error {
+				instances, err := client.ListInstances(ctx)
+				if err != nil {
+					return err
+				}
+				return bootGuard.Check(ctx, yardnetwork.ManagedBridges(instances))
+			}}
 		os.Exit(cli.RunBootPower(ctx, os.Args[2:], os.Stdout, os.Stderr,
 			application.BootPowerReconciler{
 				Inventory: client, Instances: client, Power: client,
-				Network:       hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState, AutomaticRetry: true},
+				Network:       bootGuard,
 				NetworkPolicy: bootPolicy,
 				AfterStart:    bootPolicy.ClearBootStaleUDP,
 				ReconcilePublications: func(ctx context.Context, yard yardnetwork.Yard) ([]string, error) {

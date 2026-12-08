@@ -489,9 +489,16 @@ func TestBootOptsOutAHostIsolatedByDefaultThatLostAPrerequisite(t *testing.T) {
 		h.Snapshot.Yards[i].InstanceInfo.Status = "Stopped"
 	}
 	h.Snapshot.Firewall = "xtables"
+	// The restore changes yards' network settings behind the host guard,
+	// which the boot service therefore needs.
+	guarded := 0
+	service.Guard = func(context.Context) error { guarded++; return nil }
 	var notices []string
 	if err := service.ApplyBootEgress(ctx, []string{b.Network}, func(notice string) { notices = append(notices, notice) }); err != nil {
 		t.Fatalf("boot egress: %v", err)
+	}
+	if guarded == 0 {
+		t.Fatal("the boot restore ran without the host network guard")
 	}
 	if len(notices) != 1 || !strings.Contains(notices[0], `"xtables"`) || h.Stored.Choice != IsolationOff ||
 		h.Stored.Policy.Isolation || h.Stored.Policy.AppliedIsolation || len(h.Stored.Policy.Bindings) != 0 {

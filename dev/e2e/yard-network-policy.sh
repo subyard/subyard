@@ -1019,6 +1019,7 @@ if [ "$MODE" = resume ]; then
   done
   ! sudo -n systemctl is-active --quiet subyard-power-reconcile.service \
     || die 'the boot reconciler did not finish'
+  sudo -n journalctl -u subyard-power-reconcile.service -n 30 --no-pager -o cat >&2 || true
   [ "$(incus project get default user.subyard.network_isolation)" = off ] \
     || die 'the boot did not record the opt-out'
   optout_status="$(status_json)"
