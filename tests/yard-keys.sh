@@ -235,6 +235,11 @@ record_recipients() {
   jq -rs '[.[] as $r | select(([.[].parents // []] | flatten | index($r.revisionId)) == null) | $r.sops.age[].recipient] | .[]' \
     "$SUBYARD_KEYS_ROOT/$1/shared/records/$2"/*.json
 }
+# expect_materialized HOST ZONE VALUE: HOST decrypts the file consumer value of ZONE.
+expect_materialized() {
+  "$ROOT/bin/yard" -Y "$1" keys materialize "$2" --yes >/dev/null || fail "$1 cannot materialize $2"
+  [ "$(cat "$TMP/consumer-$1/staging/$2.env" 2>/dev/null)" = "$3" ] || fail "$1 did not decrypt the $2 value"
+}
 if grep -q '^age1pq1' <<<"$(record_recipients one "$shared_id")"; then
   fail 'a value went post-quantum while a peer has no post-quantum recipient'
 fi
@@ -383,6 +388,12 @@ printf 'pq-rotation' | yard_one keys rotate "$shared_id" --yes >/dev/null
 grep -vq '^age1pq1' <<<"$(record_recipients one "$shared_id")" && fail 'the rotation after the update stayed classic'
 yard_one keys sync @two --now --yes >/dev/null
 yard_two keys materialize canonical --yes >/dev/null || fail 'the peer cannot read the post-quantum value'
+printf 'TOKEN=pq-one-two' | yard_one keys add pq-one-two --consumer staging-env --zone pq-one-two --yes >/dev/null
+pq_one_two="$(yard_one keys list | awk -F '\t' '$8=="pq-one-two" {print $1}')"
+[ "$(record_recipients one "$pq_one_two" | grep -c '^age1pq1')" = 2 ] || fail 'the new value is not post-quantum for both hosts'
+yard_one keys sync @two --now --yes >/dev/null
+expect_materialized one pq-one-two TOKEN=pq-one-two
+expect_materialized two pq-one-two TOKEN=pq-one-two
 yard_one keys rollback "$shared_id" "$initial_revision" --yes >/dev/null
 grep -vq '^age1pq1' <<<"$(record_recipients one "$shared_id")" && fail 'rollback downgraded the post-quantum history'
 yard_one keys materialize canonical --yes >/dev/null || fail 'rollback to a classic revision is unreadable'
@@ -587,6 +598,12 @@ for host in alpha beta gamma; do
     || fail "$host does not hold the post-quantum value for three hosts"
   yard_host "$host" keys materialize canonical --yes >/dev/null || fail "$host cannot read the post-quantum value"
 done
+printf 'TOKEN=pq-three' | yard_host beta keys add pq-three --consumer staging-env --zone pq-three --yes >/dev/null
+yard_host alpha keys sync @beta --now --yes >/dev/null
+yard_host gamma keys sync @beta --now --yes >/dev/null
+for host in alpha beta gamma; do
+  expect_materialized "$host" pq-three TOKEN=pq-three
+done
 actor_alpha="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/alpha/identity.json")"
 actor_beta="$(jq -r '.actorId' "$SUBYARD_KEYS_ROOT/beta/identity.json")"
 beta_head="$(basename "$(find "$SUBYARD_KEYS_ROOT/beta/shared/records/$three_id" -name "$actor_beta-*.json" -print -quit)" .json)"
@@ -694,7 +711,11 @@ yard_host alpha keys sync @epsilon --now --yes >"$TMP/epsilon-sync.out" 2>&1 \
 listed="$(yard_host epsilon keys list)" || fail 'epsilon cannot read the ledger'
 grep -Fq three-host <<<"$listed" || fail 'the post-quantum credential did not reach the updated host'
 grep -q '^age1pq1' <<<"$(record_recipients epsilon "$three_id")" || fail 'the updated host did not receive the post-quantum head'
-yard_host epsilon keys materialize canonical --yes >/dev/null || fail 'the updated host cannot read the post-quantum value'
+printf 'TOKEN=pq-epsilon' | yard_host alpha keys add pq-epsilon --consumer staging-env --zone pq-epsilon --yes >/dev/null
+pq_epsilon="$(yard_host alpha keys list | awk -F '\t' '$8=="pq-epsilon" {print $1}')"
+yard_host alpha keys sync @epsilon --now --yes >/dev/null || fail 'alpha could not send the new value to the updated host'
+grep -vq '^age1pq1' <<<"$(record_recipients epsilon "$pq_epsilon")" && fail 'the value for the updated host is not post-quantum'
+expect_materialized epsilon pq-epsilon TOKEN=pq-epsilon
 
 # No failed/interrupted operation may leave plaintext in command output or the private temp root.
 assert_credential_outputs_private "$secret" "$blocked_prod" remote-wire-dummy
