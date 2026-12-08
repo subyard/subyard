@@ -100,6 +100,7 @@ func CaptureRollbackSupport(ctx context.Context, configuration Config, sourceRoo
 				if retained.Runtime != nil {
 					consumer.RetainedContract = sameRollbackFact(retained.Runtime.ActivationID == definition.Runtime.ActivationID)
 				}
+				consumer.Inert = consumer.RetainedContract == "absent" && definition.Runtime.InertForOlderReleases
 				for _, managed := range definition.ManagedPaths {
 					root := loaded.Context.Paths.DataHome
 					if managed.Root == "operator" {
@@ -124,7 +125,7 @@ func CaptureRollbackSupport(ctx context.Context, configuration Config, sourceRoo
 						UID, GID      uint32
 					}{info.Mode(), stat.Dev, stat.Ino, stat.Uid, stat.Gid}
 				}
-				if (consumer.RetainedContract != "same" || !owners[consumer.Owner]) && !consumer.ManagedPathsPresent && !(consumer.ManagedPaths == 0 && consumer.Selected) {
+				if !consumer.Inert && (consumer.RetainedContract != "same" || !owners[consumer.Owner]) && !consumer.ManagedPathsPresent && !(consumer.ManagedPaths == 0 && consumer.Selected) {
 					if configuration.ProfileRuntimeObservation == nil {
 						return result, errors.New("installed profile runtime observer is unavailable")
 					}

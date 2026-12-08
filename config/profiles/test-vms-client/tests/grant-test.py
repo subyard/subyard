@@ -16,7 +16,10 @@ with open(state / "calls", "a") as log:
     log.write(" ".join(args[:2]) + "\n")
 if args[:1] == ["list"]:
     power = (state / "power").read_text().strip()
-    print(json.dumps([] if power == "missing" else [{"status": power}]))
+    # Incus lists name matches by prefix; only the exact row counts.
+    print(args[1] + "-other,RUNNING")
+    if power != "missing":
+        print(args[1] + "," + power)
 elif args[:1] == ["query"]:
     devices = {"subyard-e2e-routes": {"type": "disk"}} if (state / "route").exists() else {}
     print(json.dumps({"devices": devices}))

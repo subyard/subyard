@@ -74,10 +74,13 @@ class Grant:
         return subprocess.run(["incus", *arguments], capture_output=True, text=True, check=True, timeout=120)
 
     def power(self):
-        listed = json.loads(self.incus("list", "^" + re.escape(self.instance) + "$", "--project", self.project, "--format=json").stdout)
-        if not listed:
-            return ""
-        return str(listed[0].get("status", "")).upper()
+        """The instance status, as lib-power.sh reads it; "" without the instance."""
+        rows = self.incus("list", self.instance, "--project", self.project, "-f", "csv", "-c", "ns").stdout
+        for row in rows.splitlines():
+            name, _, status = row.partition(",")
+            if name == self.instance:
+                return status.strip().upper()
+        return ""
 
     def route_mounted(self):
         instance = json.loads(self.incus("query", f"/1.0/instances/{self.instance}?project={self.project}").stdout)

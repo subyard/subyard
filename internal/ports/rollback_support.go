@@ -8,17 +8,20 @@ type RollbackSupport struct {
 }
 
 type RollbackConsumer struct {
-	Kind                string                  `json:"kind"`
-	Yard                string                  `json:"yard"`
-	Owner               string                  `json:"owner"`
-	Selected            bool                    `json:"selected"`
-	ManagedPaths        int                     `json:"managedPaths"`
-	ManagedPathsPresent bool                    `json:"managedPathsPresent"`
-	RetainedContract    string                  `json:"retainedContract"`
-	Observation         *RuntimeObservation     `json:"observation"`
-	RetainedPayload     string                  `json:"retainedPayload"`
-	RetainedSettings    string                  `json:"retainedSettings"`
-	Installed           []RollbackInstalledPart `json:"installed"`
+	Kind                string `json:"kind"`
+	Yard                string `json:"yard"`
+	Owner               string `json:"owner"`
+	Selected            bool   `json:"selected"`
+	ManagedPaths        int    `json:"managedPaths"`
+	ManagedPathsPresent bool   `json:"managedPathsPresent"`
+	RetainedContract    string `json:"retainedContract"`
+	// Inert marks a runtime the retained release does not have whose state is
+	// declared harmless to it; rollback ignores it.
+	Inert            bool                    `json:"inert"`
+	Observation      *RuntimeObservation     `json:"observation"`
+	RetainedPayload  string                  `json:"retainedPayload"`
+	RetainedSettings string                  `json:"retainedSettings"`
+	Installed        []RollbackInstalledPart `json:"installed"`
 }
 
 type RollbackInstalledPart struct {

@@ -3216,6 +3216,9 @@ below that anchor are rejected. Missing/stopped yards are absent/deferred withou
 A runtime that declares `observes_stopped: true` is also observed for a stopped yard and must
 report it `deferred`, or `absent` when it has nothing to disclose, which core keeps as `deferred`. Any `deferred` observation may add a `consequence` for work that waits for
 the yard's next init; release plans name its yards once per distinct text and apply nothing.
+A runtime that declares `inert_for_older_releases: true` states that its installed state is harmless
+to a release without a runtime of that activation ID: rollback to such a release leaves the state
+unused instead of refusing. It does not cover a retained release with another runtime for the profile.
 Hooks run in activation-ID order before integration project hooks; update and rollback inspect all local yards.
 Release activation reconciles the approved owners in one pass. Stale runtimes can provide
 validated configuration diagnostics when config status requests them.
