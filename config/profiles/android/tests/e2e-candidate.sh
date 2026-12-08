@@ -132,12 +132,16 @@ cmp "$tmp/expected-bootstrap" "$tmp/bootstrap"
 [ ! -e "$tmp/built" ]
 rc=0
 android_candidate_controller_install "$dev_root" "$tmp/no-owner" "$tmp/no-controller" > "$tmp/output" 2> "$tmp/error" || rc=$?
-[ "$rc" -eq 2 ] && [ ! -s "$tmp/output" ] && [ ! -e "$tmp/no-controller" ] && [ ! -e "$tmp/built" ]
+[ "$rc" -eq 2 ]
+[ ! -s "$tmp/output" ]
+[ ! -e "$tmp/no-controller" ]
+[ ! -e "$tmp/built" ]
 mkdir -p "$dev_root/.subyard-acceptance/release"
 printf '{}' > "$dev_root/.subyard-acceptance/candidate.json"
 rc=0
 android_candidate_owner "$dev_root" "$dev_state" > "$tmp/output" 2> "$tmp/error" || rc=$?
-[ "$rc" -eq 2 ] && [ ! -s "$tmp/output" ]
+[ "$rc" -eq 2 ]
+[ ! -s "$tmp/output" ]
 printf 'ok: Android remote controller reuses the owner release and retained helpers use its runtime\n'
 
 # Exercise the real controller context across installation command substitution,

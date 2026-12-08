@@ -1049,7 +1049,7 @@ manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "peri
                   "periodic:preview-acceptance/canonical", "periodic:preview-acceptance/codex-export",
                   "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
                   "periodic:operator-extras-upgrade", "profile:github/installed-worker", "profile:github/release-activation"}
-manual_runner = {"profile:android/recovery"}
+manual_runner = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch" and entry["tier"] == "runner"}
 manual_lanes = manual_regular | manual_nested
 profile_dispatch = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch"}
 assert not (manual_lanes | manual_runner) & set(commands)
@@ -1291,8 +1291,8 @@ runner_checks = {
     "profile:android/full", "profile:android/memory-lease", "profile:android/share",
     "vm:p0-yard-maintenance",
 }
-# Periodic-only and dispatch Android lanes are never release checks.
-runner_lanes = {"profile:android/viewer", "profile:android/recovery"}
+# Non-release runner lanes come from their profile declarations.
+runner_lanes = {entry["id"] for entry in profile_checks if not entry["release"] and entry["tier"] == "runner"}
 assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks | runner_lanes
 assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
            for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks | runner_lanes)

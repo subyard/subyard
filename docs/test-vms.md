@@ -505,7 +505,7 @@ and cleanup. It boots both phones across the restart sequence and skips viewer s
 installation. The diagnostics lane retains the owner, attached and standalone viewers before recovery.
 It skips the separate L2 builds, concurrent device lifecycle and expiry checks; retain their
 source-specific evidence when those paths are unchanged. Dispatch it on hosted runners as
-`profile:android/recovery`. The default remains the small SDK/build/removal gate. Android fixtures emit bounded `E2E_PHASE` durations and exit codes. Diagnostic lanes also emit
+`profile:android/recovery` with the `ubuntu-24.04` lease image. The default remains the small SDK/build/removal gate. Android fixtures emit bounded `E2E_PHASE` durations and exit codes. Diagnostic lanes also emit
 validated numeric tool versions, capture observations and read-only numeric monitor samples.
 The default SDK/build lane repeats provisioning and rejects another toolchain archive download.
 Image-bearing runtime lanes repeat API 36 preparation after verifying its catalog cache entry.
