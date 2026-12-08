@@ -98,7 +98,8 @@ class Inventory:
         if os.path.realpath(self.directory) != str(self.directory.absolute()):
             raise InventoryError("Discovery state directory changed")
         observed = []
-        for path in (self.path, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm")):
+        shm = Path(str(self.path) + "-shm")
+        for path in (self.path, Path(str(self.path) + "-wal"), shm):
             try:
                 info = path.stat(follow_symlinks=False)
             except FileNotFoundError:
@@ -107,8 +108,11 @@ class Inventory:
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                     or info.st_uid != os.getuid() or info.st_mode & 0o022):
                 raise InventoryError("Discovery database or journal is unsafe")
-            observed.append((info.st_dev, info.st_ino, info.st_mode, info.st_size,
-                             info.st_mtime_ns, info.st_ctime_ns))
+            snapshot = (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_gid)
+            # A read-only SQLite connection can update the WAL index through mmap.
+            if path != shm:
+                snapshot += (info.st_mtime_ns, info.st_ctime_ns)
+            observed.append(snapshot)
         for path in (self.directory, self.directory / "subyard-discovery.lock"):
             info = path.stat(follow_symlinks=False)
             observed.append((info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid))

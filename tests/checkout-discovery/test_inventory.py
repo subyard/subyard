@@ -4,12 +4,14 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from unittest import mock
 
-from support import init_git, project
+from support import LIBRARY, init_git, project
 from discovery import discover
 from inventory import Directory, Inventory, InventoryError
 
@@ -71,6 +73,41 @@ class InventoryTests(unittest.TestCase):
         with Inventory(self.state) as inventory:
             self.assertIn(str(self.root / "committed"), inventory.paths())
         self.assertEqual(before, {path.name for path in self.state.iterdir()})
+
+    def test_reads_committed_WAL_after_interrupted_writer(self):
+        committed = str(self.root / "committed")
+        subprocess.run([sys.executable, "-B", "-c", """
+import os
+import sys
+from inventory import Inventory
+
+with Inventory(sys.argv[1], apply=True) as inventory:
+    inventory.db.execute("INSERT INTO roots VALUES (?)", (sys.argv[2],))
+    inventory.db.commit()
+    os._exit(0)
+""", str(self.state), committed], cwd=LIBRARY, check=True)
+        # Distinguish the reader's mmap writes even within the same filesystem clock tick.
+        os.utime(self.state / "subyard-discovery.sqlite3-shm", ns=(0, 0))
+        with Inventory(self.state) as inventory:
+            self.assertEqual([committed], inventory.paths())
+
+    def test_readers_reject_changed_WAL_or_replaced_shared_memory(self):
+        self.advance()
+        connection = sqlite3.connect(self.state / "subyard-discovery.sqlite3")
+        self.addCleanup(connection.close)
+        connection.execute("INSERT INTO roots VALUES (?)", (str(self.root / "committed"),))
+        connection.commit()
+        with self.assertRaisesRegex(InventoryError, "changed during observation"):
+            with Inventory(self.state) as inventory:
+                inventory.paths()
+                os.utime(self.state / "subyard-discovery.sqlite3-wal", ns=(0, 0))
+        with self.assertRaisesRegex(InventoryError, "changed during observation"):
+            with Inventory(self.state) as inventory:
+                inventory.paths()
+                shm = self.state / "subyard-discovery.sqlite3-shm"
+                replacement = self.state / "replacement"
+                shutil.copyfile(shm, replacement)
+                replacement.replace(shm)
 
     def test_readers_reject_busy_writer_lock_with_bounded_wait(self):
         with Inventory(self.state, apply=True):
