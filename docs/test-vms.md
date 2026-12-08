@@ -1771,8 +1771,13 @@ the recipe staging or `base.sh`, the broker reads the VM's state, QMP and QEMU l
 before any restart, waits for Incus's restart or starts the VM itself, reads the reset boot's
 kernel journal, runs `dpkg --configure -a`, and runs the step once more. It prints the restart and
 records a `base_builder.guest_reset` event whose error holds the newest part of that evidence.
-A second reset in the same step, or an exit 255 without Incus's reset record, fails the build as
-before. The failed build's builder and slot incidents keep each reset's evidence in
+If the VM toolchain step fails with exit 255 and Incus reports no reset, the broker compares the
+guest's boot ID with the one it read before the step. A changed ID takes the reset recovery path.
+If the agent answers with the same ID, the broker records `base_builder.agent_reconnect` and reruns
+the step once. The install holds a guest-local `flock`, so a rerun waits for apt to finish and skips
+apt if the first install completed. Each step has one recovery rerun, and an exit 255 with neither
+reset nor same-boot evidence fails the build. The failed build's builder and slot incidents keep
+each reset's evidence in
 `guest_reset_N_*` sections, each its newest 16 KiB; `guest_reset_N_log_read` gives the time and
 VM state of the QMP and QEMU log reads, since Incus starts new logs when it starts the VM again.
 The builder sets the guest's console log level to warnings (`kernel.printk = 5 4 1 5`, kept in
