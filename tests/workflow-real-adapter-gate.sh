@@ -1235,6 +1235,34 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         ["test-vms-service", "pass"], ["check:periodic:a", "fail(3)"], ["clean:periodic:a", "pass"],
         ["check:periodic:b", "pass"], ["clean:periodic:b", "pass"], ["facts-after", "pass"]], (rows, result.stderr)
     assert (lane / "inode").read_text().strip() == str((logs / "results.tsv").stat().st_ino)
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    # The verdict is kept in memory: a passing check whose row cannot be written fails the batch,
+    # although the table then holds no failure.
+    lane = Path(directory)
+    wrapper = batch_wrapper("""
+        slot_clean() { chmod u+w "$RESULTS"; }
+        """)
+    result, rows, logs, _ = run_batch(lane, wrapper, [
+        ("periodic:a", 60, ["--image", debian, "bash", "-c", "chmod a-w hosted-logs/results.tsv"]),
+        ("periodic:b", 60, ["--image", debian, "true"])])
+    evidence = (result.returncode, rows, result.stdout, result.stderr)
+    assert result.returncode == 1 and not any("fail(" in row[1] for row in rows), evidence
+    assert ["check:periodic:b", "pass"] in rows and "check:periodic:a" not in (row[0] for row in rows), evidence
+    assert "Batch verdict: fail, 1 of 2 checks passed" in result.stdout, evidence
+    assert "periodic:a: failed, or its result row was not written" in result.stdout, evidence
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    # The export skips a line cut short by a failed write and keeps the other logs.
+    logs = Path(directory) / "logs"
+    logs.mkdir()
+    (logs / "results.tsv").write_text("check:periodic:a\tpass\t1\ncheck:periodic:b\n")
+    (logs / "running.tsv").write_text("check:periodic:c")
+    for name in ("a", "b", "c"):
+        (logs / f"check-periodic-{name}.log").write_text(f"log of {name}\n")
+    with contextlib.redirect_stdout(io.StringIO()):
+        module("malformed_export", "dev/ci/release-vm.py").diagnostic_snapshot(
+            Path(directory) / "absent", Path(directory) / "export", "batch:system-container/1", "failure", logs)
+    for name in ("a", "b", "c"):
+        assert (Path(directory) / f"export/runner/check-periodic-{name}.log").read_text() == f"log of {name}\n"
 print("ok: a batch records every check and leaves the slot clean between them")
 entries = {entry["id"]: entry["command"][2:] for group in default_plan.values() for entry in group["include"]}
 plan = {kind: {"include": [entry | {"command": entries[entry["id"]]} for entry in group["include"]]}

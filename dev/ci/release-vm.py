@@ -233,17 +233,17 @@ def diagnostic_snapshot(output, destination, check, status, logs=None, evidence=
         if logs is not None:
             try:
                 with (logs / "results.tsv").open("rb") as stream:
-                    batch = [line.split(b"\t")[:2] for line in stream.read().splitlines()
-                             if line.startswith(b"check:")]
+                    batch = [line.split(b"\t")[:2] for line in stream.read().splitlines()]
             except OSError:
                 pass
             # A batch names its started check in running.tsv until the check has its result row.
             try:
                 with (logs / "running.tsv").open("rb") as stream:
-                    batch += [line.split(b"\t")[:2] for line in stream.read().splitlines()
-                              if line.startswith(b"check:")]
+                    batch += [line.split(b"\t")[:2] for line in stream.read().splitlines()]
             except OSError:
                 pass
+            # These files only report; a line cut short by a failed write is skipped.
+            batch = [fields for fields in batch if len(fields) == 2 and fields[0].startswith(b"check:")]
         if len(batch) > 1 or any(result == b"running" for _, result in batch):
             capture(logs / "results.tsv", logs, Path("runner"))
             capture(logs / "running.tsv", logs, Path("runner"))

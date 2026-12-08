@@ -43,6 +43,7 @@ require_runner() {
 incus_root() { sudo -n /usr/bin/incus "$@" </dev/null; }
 
 # Each probe runs in its own subshell so one failure cannot hide the independent ones after it.
+# It returns the probe's status, or a failure when the passing row could not be recorded.
 probe() {
   local name="$1" start=$SECONDS rc=0 result=pass
   shift
@@ -52,8 +53,11 @@ probe() {
   wait "$!" || rc=$?
   printf '::endgroup::\n'
   [ "$rc" = 0 ] || { result="fail($rc)"; printf '::error title=%s::exit %s\n' "$name" "$rc"; }
-  printf '%s\t%s\t%s\n' "$name" "$result" "$((SECONDS - start))" >> "$RESULTS"
+  if ! printf '%s\t%s\t%s\n' "$name" "$result" "$((SECONDS - start))" >> "$RESULTS"; then
+    [ "$rc" != 0 ] || rc=74
+  fi
   printf '%s: %s in %ss\n' "$name" "$result" "$((SECONDS - start))"
+  return "$rc"
 }
 
 passed() { grep -q "^$1"$'\tpass\t' "$RESULTS" 2>/dev/null; }
@@ -487,12 +491,16 @@ slot_clean() {
 
 # Each check leases its own fresh container from the one pool and must leave the slot empty. A
 # failed check does not stop the next one; a slot that stays occupied skips the rest.
+# The verdict is kept here, never read back from the files: the batch passes only when every check
+# returned success and had its row recorded, and every marker write and slot wait succeeded.
 batch_probes() {
-  local name="$1" checks="$3" count index id seconds ready=test-vms-service
-  local -a command
+  local name="$1" checks="$3" count index id seconds needed=test-vms-service ready=1 passes=0 reason
+  local -a command failed=()
   BUNDLE="$2"
   host_probes
   pool_probes "$name"
+  # A wrong read of this gate can only skip checks, which fails the batch.
+  passed test-vms-service || ready=0
   CHECK_LOG=/dev/null
   # Lease reads and the slot check use the managed workspace's controller attribution.
   [ ! -d "$WORKSPACE" ] || cd "$WORKSPACE"
@@ -505,21 +513,33 @@ batch_probes() {
     if [ $((SECONDS + seconds + KILL_GRACE_SECONDS + DIAGNOSTICS_SECONDS + SLOT_WAIT_SECONDS)) -gt "$BATCH_SECONDS" ]; then
       printf '%s\tfail(not run: batch time)\t0\n' "check:$id" >> "$RESULTS"
       printf '::error title=check:%s::not run: the batch has no time left for its %s-second bound\n' "$id" "$seconds"
+      failed+=("$id: not run, no batch time left")
       continue
     fi
     [ "${command[0]:-}" = --image ] && [ -n "${command[1]:-}" ] || die "batch check $id has no image"
-    if passed "$ready"; then
-      EVENT_MARK="$(event_mark)" || EVENT_MARK=unscoped
-      # An interrupted job has no row for its running check; the export keeps its log by this one.
-      printf '%s\trunning\t0\n' "check:$id" > "$RUNNING"
+    if [ "$ready" = 0 ]; then
+      printf '%s\tskip (needs %s)\t0\n' "check:$id" "$needed" "clean:$id" "$needed" >> "$RESULTS"
+      failed+=("$id: skipped, needs $needed")
+      continue
     fi
-    SUBYARD_E2E_LEASE_IMAGE="${command[1]}" probe_after "$ready" "check:$id" run_check "${command[@]:2}"
-    : > "$RUNNING"
-    probe_after "$ready" "clean:$id" slot_clean
-    ready="clean:$id"
+    EVENT_MARK="$(event_mark)" || EVENT_MARK=unscoped
+    # An interrupted job has no row for its running check; the export keeps its log by this one.
+    printf '%s\trunning\t0\n' "check:$id" > "$RUNNING" || failed+=("$id: running marker not written")
+    SUBYARD_E2E_LEASE_IMAGE="${command[1]}" probe "check:$id" run_check "${command[@]:2}" \
+      && passes=$((passes + 1)) || failed+=("$id: failed, or its result row was not written")
+    : > "$RUNNING" || failed+=("$id: running marker not cleared")
+    probe "clean:$id" slot_clean || { ready=0; failed+=("$id: slot 1 not clean afterwards"); }
+    needed="clean:$id"
   done
   probe facts-after facts
-  write_summary
+  write_summary || true
+  if [ "$passes" = "$count" ] && [ "${#failed[@]}" = 0 ]; then
+    printf 'Batch verdict: pass, %s of %s checks\n' "$passes" "$count"
+    return 0
+  fi
+  printf 'Batch verdict: fail, %s of %s checks passed\n' "$passes" "$count"
+  for reason in "${failed[@]}"; do printf '::error title=%s::%s\n' "$name" "$reason"; done
+  return 1
 }
 
 require_runner
