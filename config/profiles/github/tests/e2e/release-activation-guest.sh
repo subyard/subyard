@@ -752,10 +752,7 @@ finally:
     os.close(source_fd)
 PY
 stage authentic-published-predecessor
-curl --fail --silent --show-error --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 \
-  "https://api.github.com/repos/Subyard/Subyard/releases/tags/v$BASELINE" > "$STATE/published-release.json"
-jq -e --arg pin "sha256:$BASELINE_INSTALLER_SHA" --arg tag "v$BASELINE" \
-  '.immutable==true and .tag_name==$tag and ([.assets[] | select(.name=="subyard-install.sh") | .digest] == [$pin])' "$STATE/published-release.json" >/dev/null
+install -m 0600 "$ROOT/.subyard-acceptance/published-release.json" "$STATE/published-release.json"
 curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 \
   "https://github.com/Subyard/Subyard/releases/download/v$BASELINE/subyard-install.sh" > "$STATE/baseline-install.sh"
 [ "$(hash "$STATE/baseline-install.sh")" = "$BASELINE_INSTALLER_SHA" ] || die 'published installer pin differs'

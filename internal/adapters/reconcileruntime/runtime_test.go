@@ -678,7 +678,7 @@ func TestPowerProbeSeparatesInstallFromFinalMetadata(t *testing.T) {
 set -eu
 case "$*" in
   _publication-contracts) printf '%s\n' '`+snapshot+`' ;;
-  "_network-lock ensure" | "_network-egress apply") ;;
+  "_network-lock ensure" | "_network-egress apply --opt-out-unsupported "*) ;;
   *) exit 64 ;;
 esac
 `, 0o700)

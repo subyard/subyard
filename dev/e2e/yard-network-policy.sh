@@ -516,6 +516,11 @@ cleanup() {
     done
   fi
   host_policy_empty || cleanup_failed=1
+  # The opt-out kept isolation off through reconcile and teardown; the host
+  # then returns to its default.
+  if [ "$mutation_armed" = 1 ]; then
+    incus project unset default user.subyard.network_isolation >/dev/null 2>&1 || cleanup_failed=1
+  fi
   incus network acl list --project default --format json 2>/dev/null | jq -e '
     [.[] | select(.config["user.subyard.managed"] == "true")] | length == 0
   ' >/dev/null 2>&1 || cleanup_failed=1
@@ -996,6 +1001,44 @@ if [ "$MODE" = resume ]; then
     ([.links[] | select(.a == $c or .b == $c)] | length == 0)
   ' >/dev/null || die 'isolated teardown left C in the applied policy'
 
+  info 'a host isolated by default that loses a prerequisite opts out at boot'
+  # The default marker is what a policy write leaves while isolation is on
+  # only by default; A and B stay isolated and desired running.
+  incus project set default user.subyard.network_isolation default
+  status_json | jq -e '.isolation == true and .converged == true' >/dev/null \
+    || die 'the default marker changed the isolated policy'
+  for name in "${YARDS[@]:0:2}"; do
+    incus stop "$(instance "$name")" --project "$(project "$name")"
+  done
+  sudo -n ip link add sybx"$token" type dummy
+  incus network set incusbr0 bridge.external_interfaces=sybx"$token"
+  sudo -n systemctl start subyard-power-reconcile.service
+  for _ in $(seq 1 180); do
+    sudo -n systemctl is-active --quiet subyard-power-reconcile.service || break
+    sleep 1
+  done
+  ! sudo -n systemctl is-active --quiet subyard-power-reconcile.service \
+    || die 'the boot reconciler did not finish'
+  sudo -n journalctl -u subyard-power-reconcile.service -n 30 --no-pager -o cat >&2 || true
+  [ "$(incus project get default user.subyard.network_isolation)" = off ] \
+    || die 'the boot did not record the opt-out'
+  optout_status="$(status_json)"
+  jq -e '.isolation == false and .appliedIsolation == false and
+    ((.bindings // []) | length == 0) and
+    (.diagnostic | test("isolation stays off: .*sybx.*fix it and run yard network isolation on"))' \
+    <<<"$optout_status" >/dev/null || die "status after the boot opt-out: $optout_status"
+  for name in "${YARDS[@]:0:2}"; do
+    [ "$(incus list "$(instance "$name")" --project "$(project "$name")" --format csv -c s)" = RUNNING ] \
+      || die "the boot opt-out left yard $name stopped"
+    [ -z "$(nic_acl "$name")" ] || die "the boot opt-out left yard $name isolated"
+    wait_guest "$name"
+  done
+  ! sudo -n nft list table inet subyard_egress >/dev/null 2>&1 \
+    || die 'the boot opt-out left the host egress table'
+  incus network unset incusbr0 bridge.external_interfaces
+  sudo -n ip link delete sybx"$token"
+  ok 'the boot recorded the opt-out, restored the yards and started them'
+
   network isolation off --yes
   yard "${YARDS[0]}" teardown --yes
   yard "${YARDS[1]}" teardown --yes
@@ -1015,11 +1058,22 @@ info 'installing the candidate and creating two normal local yards before isolat
 . "$ROOT/tests/helpers/release-candidate.sh"
 installed="$(release_candidate_install "$ROOT" "$STATE")" || die 'candidate installation failed'
 [ "$installed" = "$YARD_BIN" ] || die "candidate launcher is not $YARD_BIN"
-status_json | jq -e '
-  .isolation == false and .appliedIsolation == false and
+# A previous run's opt-out is the only isolation choice a retained VM keeps.
+incus project unset default user.subyard.network_isolation 2>/dev/null || true
+# Before any init the host egress rules are not applied yet, so the
+# default is on but not converged.
+default_status="$(status_json)" || die "network status failed before init: $default_status"
+jq -e '
+  .isolation == true and .appliedIsolation == false and
   ((.links // []) | length == 0) and ((.bindings // []) | length == 0) and
   ((.pendingStart // []) | length == 0) and ((.removing // []) | length == 0)
-' >/dev/null || die 'retained VM has a nonempty network policy'
+' <<<"$default_status" >/dev/null || die "a host that never chose isolation does not have it on by default: $default_status"
+# This lane checks enabling isolation explicitly, so it opts out first.
+network isolation off --yes
+[ "$(incus project get default user.subyard.network_isolation)" = off ] \
+  || die 'isolation off did not record the opt-out'
+status_json | jq -e '.isolation == false and .converged == true' >/dev/null \
+  || die 'the opt-out did not turn isolation off'
 incus network acl list --project default --format json | jq -e '
   [.[] | select(.config["user.subyard.managed"] == "true")] | length == 0
 ' >/dev/null || die 'retained VM has a foreign Subyard-managed network ACL'
@@ -1060,6 +1114,8 @@ done
 network isolation on --yes
 sudo -n nft list table inet subyard_egress >/dev/null \
   || die 'enabling isolation did not apply the host egress table'
+[ -z "$(incus project get default user.subyard.network_isolation)" ] \
+  || die 'enabling isolation kept the opt-out'
 for target in "$gateway" 192.168.77.2; do
   ! plain_reaches "$target" || die "isolation left the plain container on the bridge reaching $target"
 done

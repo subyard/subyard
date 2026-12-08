@@ -18,6 +18,7 @@ test-in-run:
 	bash tests/agent-skills.sh
 	umask 0022 && $(MAKE) build VERSION="$(TEST_VERSION)"
 	umask 0022 && $(GO) test -count=1 -timeout=20m ./cmd/... ./internal/...
+	umask 0022 && $(GO) -C keyanswer test -count=1 -timeout=20m ./...
 	bash dev/test-profiles.sh --after-permissions
 
 # Help generation uses its own engine so it never republishes the runtime under test.

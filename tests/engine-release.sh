@@ -651,11 +651,47 @@ NO_INSTALLATION_API
         boundary_config_before="$(directory_identity "$boundary_home/.config/subyard")"
       fi
     fi
-    if env "${boundary_env[@]}" HOME="$boundary_home" SUBYARD_HOME="$boundary_home/.subyard" \
-      SUBYARD_CONFIG_HOME="$boundary_home/.config/subyard" YARD_BIN_DIR="$boundary_bin" \
-      SHELL=/bin/bash ZDOTDIR="$boundary_home" YARD_SHELL_RC='' YARD_LOGIN_RC='' \
-      YARD_RELEASE_BASE_URL="file://$boundary_assets" YARD_RELEASE_VERSION=1.0.0-test \
-      "$release/subyard-install.sh" --yes > "$TMP/boundary-$boundary_case-$boundary_kind.log" 2>&1; then
+    boundary_command=(env "${boundary_env[@]}" HOME="$boundary_home" SUBYARD_HOME="$boundary_home/.subyard"
+      SUBYARD_CONFIG_HOME="$boundary_home/.config/subyard" YARD_BIN_DIR="$boundary_bin"
+      SHELL=/bin/bash ZDOTDIR="$boundary_home" YARD_SHELL_RC='' YARD_LOGIN_RC=''
+      YARD_RELEASE_BASE_URL="file://$boundary_assets" YARD_RELEASE_VERSION=1.0.0-test
+      "$release/subyard-install.sh")
+    boundary_log="$TMP/boundary-$boundary_case-$boundary_kind.log"
+    if [ "$boundary_case:$boundary_kind" = api:initial-absent ]; then
+      interrupt_log="$TMP/boundary-api-interrupt.log"
+      interrupt_result=0
+      timeout --kill-after=5 90 python3 - "${boundary_command[@]}" > "$interrupt_log" 2>&1 <<'PY' || interrupt_result=$?
+import os, pty, sys
+
+prompt = b"Proceed? [y/N] "
+transcript = bytearray()
+
+
+def interrupt_prompt(fd):
+    data = os.read(fd, 4096)
+    if prompt not in transcript:
+        transcript.extend(data)
+        if prompt in transcript:
+            os.write(fd, b"\x03")
+    return data
+
+
+status = pty.spawn(sys.argv[1:], interrupt_prompt, lambda _: b"")
+sys.exit(os.waitstatus_to_exitcode(status))
+PY
+      [ "$interrupt_result" = 130 ] && grep -Fq 'Proceed? [y/N]' "$interrupt_log" &&
+        ! grep -Eq 'Traceback|KeyboardInterrupt|channel=stable' "$interrupt_log" ||
+        fail 'legacy bootstrap did not exit quietly with status 130 on Ctrl+C'
+
+      printf -v boundary_terminal '%q ' "${boundary_command[@]}"
+      if printf 'ы\nн\nmaybe\nYeS\n' | SHELL=/bin/bash script --echo never -qefc "$boundary_terminal" /dev/null > "$boundary_log" 2>&1; then
+        fail 'legacy bootstrap accepted a release without the installation API'
+      fi
+      [ "$(grep -Fc 'Proceed? [y/N]' "$boundary_log")" = 4 ] &&
+        [ "$(grep -Fc 'Unrecognized answer; asking again.' "$boundary_log")" = 3 ] &&
+        grep -Fq 'channel=stable available=1.0.0-test' "$boundary_log" ||
+        fail 'legacy bootstrap did not retry unknown answers and proceed after an explicit yes'
+    elif "${boundary_command[@]}" --yes > "$boundary_log" 2>&1; then
       fail "full bootstrap accepted $boundary_case inventory API"
     fi
     case "$boundary_case" in
@@ -783,11 +819,15 @@ cp "$TMP/full-inventory.before" "$full_inventory"
   export SUBYARD_INCUS_SOCKET='' INCUS_SOCKET='' INCUS_DIR="$TMP/bootstrap-cold-incus-state"
   native_tools="$TMP/bootstrap-cold-tools"
   mkdir "$native_tools"
-  for tool in bash dirname uname jq sha256sum tar gzip cp chmod mv mktemp cut install readlink basename ln sed awk sort find env date id getent python3 cat head stat tr grep wc realpath flock rm cmp comm mkdir rmdir sync; do
+  for tool in bash dirname uname jq sha256sum tar gzip cp chmod mv mktemp cut install readlink basename ln sed awk sort find env date id getent python3 cat head stat tr grep wc realpath flock rm cmp comm mkdir rmdir sync script; do
     ln -s "$(command -v "$tool")" "$native_tools/$tool"
   done
   export PATH="$native_tools"
-  "$release/subyard-install.sh" --yes > "$TMP/bootstrap-cold.log" 2>&1
+  printf -v bootstrap_cmd '%q ' "$release/subyard-install.sh"
+  printf 'ы\nн\n' | SHELL=/bin/bash script --echo never -qefc "$bootstrap_cmd" /dev/null > "$TMP/bootstrap-cold.log" 2>&1
+  [ "$(grep -Fc 'Proceed? [y/N]' "$TMP/bootstrap-cold.log")" = 2 ] &&
+    [ "$(grep -Fc 'Unrecognized answer; asking again.' "$TMP/bootstrap-cold.log")" = 1 ] ||
+    fail 'cold bootstrap did not retry before accepting the layout answer'
   jq -e '.domains["power-metadata"] == {"epoch": 4, "applied": ["introduce-nm-device-guard-v4"]}' \
     "$SUBYARD_CONFIG_HOME/release-transition/v2/ledger.json" >/dev/null
   [ -x "$YARD_BIN_DIR/yard" ] || fail 'cold bootstrap did not publish entrypoints'

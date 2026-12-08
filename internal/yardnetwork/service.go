@@ -28,6 +28,16 @@ type Service struct {
 	// consults it: a start or removal enforces the saved pairs.
 	// A yard it does not find keeps its saved profile pairs.
 	PairSource func(Yard) (pairs []Pair, found bool, err error)
+	// Registered names the host's local yards. With a PairSource, Prepare
+	// observes them too, so a declared pair to a yard that isolation has
+	// not bound yet is saved.
+	Registered []Yard
+	// Notice receives what a start tells the operator: a yard that starts
+	// not isolated yet, and why.
+	Notice func(string)
+	// YardBridges reads the bridges of the host's managed yard instances; a
+	// default isolation refuses yards on more than one bridge.
+	YardBridges func(context.Context) ([]string, error)
 	// UseApprovedIngress verifies the exact previously applied ingress projection
 	// without reading yard settings. Boot restore and post-activation recovery use it.
 	UseApprovedIngress bool
@@ -41,8 +51,10 @@ type Service struct {
 
 type Status struct {
 	Policy
-	Converged  bool   `json:"converged"`
-	Diagnostic string `json:"diagnostic,omitempty"`
+	Converged bool `json:"converged"`
+	// Pending names the yards isolation covers but has not isolated yet.
+	Pending    []string `json:"pending,omitempty"`
+	Diagnostic string   `json:"diagnostic,omitempty"`
 }
 
 // Status retains the saved policy when the host cannot be reconciled or inspected.
@@ -53,7 +65,7 @@ var ErrPairsNotSaved = errors.New("network pairs declared by profiles are not sa
 func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 	plan, err := s.Prepare(ctx, yards, Change{})
 	if err == nil {
-		status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed}
+		status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed, Pending: plan.Pending}
 		if !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
 			status.Diagnostic = ErrPairsNotSaved.Error()
 		}
@@ -70,6 +82,9 @@ func (s Service) Prepare(ctx context.Context, yards []Yard, change Change) (Plan
 	stored, err := s.Host.ReadPolicy(ctx)
 	if err != nil {
 		return Plan{}, err
+	}
+	if s.PairSource != nil {
+		yards = append(slices.Clone(yards), s.Registered...)
 	}
 	yards, err = mergeYards(yards, stored.Policy)
 	if err != nil {
@@ -203,11 +218,16 @@ func (s Service) Apply(ctx context.Context, approved Plan) error {
 	if s.Lock == nil {
 		return errors.New("host network policy lock is required")
 	}
-	release, err := s.Lock.Acquire(ctx)
-	if err != nil {
-		return err
+	release, lockErr := s.Lock.Acquire(ctx)
+	// Before the first init creates the lock, a plan that only saves the
+	// policy, such as the opt-out, needs no lock: the ETag-checked write
+	// refuses a concurrent change, and nothing on the host changes.
+	if lockErr != nil && (!errors.Is(lockErr, ErrLockNotInitialized) || !policyOnly(approved)) {
+		return lockErr
 	}
-	defer release()
+	if lockErr == nil {
+		defer release()
+	}
 	current, err := s.Prepare(ctx, approved.Yards, approved.Change)
 	if err != nil {
 		return err
@@ -215,10 +235,22 @@ func (s Service) Apply(ctx context.Context, approved Plan) error {
 	if err := CheckApproved(approved, current); err != nil {
 		return err
 	}
+	if lockErr != nil && !policyOnly(current) {
+		return lockErr
+	}
 	if !current.Changed {
 		return nil
 	}
 	return s.applyLocked(ctx, current)
+}
+
+// ErrLockNotInitialized reports a host whose network policy lock the first
+// yard init has not created yet.
+var ErrLockNotInitialized = errors.New("host network policy lock is not initialized")
+
+// policyOnly reports a plan that changes only the saved policy.
+func policyOnly(plan Plan) bool {
+	return !plan.Physical && len(plan.Updates) == 0 && len(plan.Policy.Bindings) == 0 && len(plan.Policy.PendingStart) == 0
 }
 
 func (s Service) applyLocked(ctx context.Context, plan Plan) error {
@@ -428,7 +460,11 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 	if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation && stored.Policy.AppliedRevision == stored.Policy.Revision && len(stored.Policy.PendingStart) == 0 && len(stored.Policy.Removing) == 0 {
 		return nil
 	}
-	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
+	change, _, err := s.startChange(ctx, y)
+	if err != nil {
+		return err
+	}
+	plan, err := s.Prepare(ctx, []Yard{y}, change)
 	if err != nil {
 		return err
 	}
@@ -459,6 +495,11 @@ func (s *Service) PairChanges(ctx context.Context, y Yard) (added, removed []Pai
 	if err != nil {
 		return nil, nil, err
 	}
+	added, removed = pairDiff(plan, y)
+	return added, removed, nil
+}
+
+func pairDiff(plan Plan, y Yard) (added, removed []Pair) {
 	for _, pair := range plan.Policy.Pairs {
 		if pair.From == y.Name && !slices.Contains(plan.Before.Policy.Pairs, pair) {
 			added = append(added, pair)
@@ -469,7 +510,76 @@ func (s *Service) PairChanges(ctx context.Context, y Yard) (added, removed []Pai
 			removed = append(removed, pair)
 		}
 	}
-	return added, removed, nil
+	return added, removed
+}
+
+// PairPlan saves the pairs that one yard's profiles declare.
+type PairPlan struct {
+	Added, Removed []Pair
+	// Restarts names the running yards whose network ACL the saving changes.
+	Restarts []string
+	plan     Plan
+}
+
+// Empty reports that the saved pairs already match the declared ones.
+func (p PairPlan) Empty() bool { return len(p.Added) == 0 && len(p.Removed) == 0 }
+
+// Same reports that two plans save the same pairs and restart the same yards.
+func (p PairPlan) Same(other PairPlan) bool {
+	return slices.Equal(p.Added, other.Added) && slices.Equal(p.Removed, other.Removed) && slices.Equal(p.Restarts, other.Restarts)
+}
+
+// PreparePairs plans saving, under isolation, the pairs yard y's profiles
+// declare without isolating y. Other unapplied network changes belong to
+// yard network reconcile, so the plan refuses them.
+func (s Service) PreparePairs(ctx context.Context, y Yard) (PairPlan, error) {
+	if s.PairSource == nil {
+		return PairPlan{}, nil
+	}
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil || !stored.Policy.Isolation {
+		return PairPlan{}, err
+	}
+	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
+	if err != nil {
+		return PairPlan{}, err
+	}
+	result := PairPlan{plan: plan}
+	result.Added, result.Removed = pairDiff(plan, y)
+	if result.Empty() {
+		return PairPlan{}, nil
+	}
+	affected := []string{y.Name}
+	for _, pair := range append(slices.Clone(result.Added), result.Removed...) {
+		affected = append(affected, pair.To)
+	}
+	before := plan.Before.Policy
+	var refusals []error
+	if before.AppliedRevision != before.Revision || len(before.PendingStart) > 0 || len(before.Removing) > 0 {
+		refusals = append(refusals, errors.New("the saved network policy is not applied yet; run yard network reconcile first"))
+	}
+	for _, update := range plan.Updates {
+		if !slices.Contains(affected, update.Yard.Name) {
+			refusals = append(refusals, fmt.Errorf("network settings of yard %s differ from the policy; run yard network reconcile first", update.Yard.Name))
+			continue
+		}
+		if update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped") {
+			result.Restarts = append(result.Restarts, update.Yard.Name)
+		}
+	}
+	if err := domain.CollectRefusals(refusals...); err != nil {
+		return PairPlan{}, err
+	}
+	sort.Strings(result.Restarts)
+	return result, nil
+}
+
+// ApplyPairs saves the approved pairs and restarts the yards it names.
+func (s Service) ApplyPairs(ctx context.Context, approved PairPlan) error {
+	if approved.Empty() {
+		return nil
+	}
+	return s.Apply(ctx, approved.plan)
 }
 
 func (s Service) Ensure(ctx context.Context, y Yard) error {
@@ -480,11 +590,189 @@ func (s Service) Ensure(ctx context.Context, y Yard) error {
 	if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation && stored.Policy.AppliedRevision == stored.Policy.Revision && len(stored.Policy.PendingStart) == 0 && len(stored.Policy.Removing) == 0 {
 		return nil
 	}
-	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
+	plan, err := s.Prepare(ctx, []Yard{y}, Change{Bind: y.Name})
 	if err != nil {
 		return err
 	}
 	return s.Apply(ctx, plan)
+}
+
+// RestartsToIsolate reports a running yard that isolation covers but has not
+// isolated: yard init isolates it, which restarts it.
+func (s Service) RestartsToIsolate(ctx context.Context, y Yard) (bool, error) {
+	s.PairSource = nil
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil || !stored.Policy.Isolation {
+		return false, err
+	}
+	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
+	if err != nil || !slices.Contains(plan.Pending, y.Name) {
+		return false, err
+	}
+	for _, observed := range plan.Snapshot.Yards {
+		if observed.Yard == y {
+			return observed.InstanceFound && !strings.EqualFold(observed.InstanceInfo.Status, "stopped"), nil
+		}
+	}
+	return false, nil
+}
+
+// startChange isolates a pending yard at its start, never while it runs:
+// starts and publication retries also guard running yards, which yard init
+// or reconcile isolate. The boot reconciler verifies host ingress only
+// against approved routes, which a VM yard's published ports need from the
+// operator's contracts, so it starts a pending VM yard as it is.
+//
+// It also names the running link or pair peers that keep a pending yard
+// from being isolated at its start.
+func (s Service) startChange(ctx context.Context, y Yard) (Change, []string, error) {
+	observed, err := s.observe(ctx, y)
+	if err != nil || observed.InstanceFound && !strings.EqualFold(observed.InstanceInfo.Status, "stopped") {
+		return Change{}, nil, err
+	}
+	if s.UseApprovedIngress && (!observed.InstanceFound || observed.InstanceInfo.Type == domain.YardVM) {
+		return Change{}, nil, nil
+	}
+	change := Change{Bind: y.Name}
+	plan, err := s.Prepare(ctx, []Yard{y}, change)
+	if err != nil {
+		return Change{}, nil, err
+	}
+	// Incus updates no ACL that a NIC references, so admitting this yard
+	// into the ACL of a running link or pair peer restarts the peer, which
+	// only yard network reconcile or init discloses. Until then the yard
+	// starts pending.
+	if slices.ContainsFunc(plan.Before.Policy.Bindings, func(binding Binding) bool { return binding.Yard == y }) {
+		return change, nil, nil
+	}
+	var peers []string
+	for _, update := range plan.Updates {
+		if update.Yard.Yard != y && update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped") {
+			peers = append(peers, update.Yard.Name)
+		}
+	}
+	if len(peers) != 0 {
+		sort.Strings(peers)
+		return Change{}, peers, nil
+	}
+	return change, nil, nil
+}
+
+// noticePendingStart tells the operator when isolation leaves yard y
+// pending at its start because of running peers.
+func (s Service) noticePendingStart(ctx context.Context, y Yard) error {
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil || !stored.Policy.Isolation {
+		return err
+	}
+	s.PairSource = nil
+	_, peers, err := s.startChange(ctx, y)
+	if err == nil && len(peers) != 0 {
+		s.Notice(PendingStartNotice(y.Name, peers))
+	}
+	return err
+}
+
+// PendingStartNotice tells the operator that yard y started not isolated
+// yet because isolating it restarts the running peers.
+func PendingStartNotice(y string, peers []string) string {
+	return fmt.Sprintf("yard %s starts not isolated yet: isolating it restarts running yards %s, which it links or pairs with; yard network reconcile isolates it and restarts them",
+		y, strings.Join(peers, ", "))
+}
+
+// IsolateStopped isolates the stopped pending container yards among yards
+// in one apply before the boot reconciler starts any of them, so stopped
+// link and pair peers admit each other without a restart. It isolates
+// nothing when the saved policy is not applied or the apply would change a
+// running yard; each start then decides alone.
+func (s Service) IsolateStopped(ctx context.Context, yards []Yard) error {
+	if s.Lock == nil {
+		return errors.New("host network policy lock is required")
+	}
+	release, err := s.Lock.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	s.PairSource = nil
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil || !stored.Policy.Isolation {
+		return err
+	}
+	current, err := s.Prepare(ctx, yards, Change{})
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, observed := range current.Snapshot.Yards {
+		if slices.Contains(current.Pending, observed.Name) && slices.Contains(yards, observed.Yard) && observed.InstanceFound &&
+			strings.EqualFold(observed.InstanceInfo.Status, "stopped") && observed.InstanceInfo.Type != domain.YardVM {
+			names = append(names, observed.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	plan, err := s.Prepare(ctx, yards, Change{BindStopped: names})
+	if err != nil {
+		return err
+	}
+	before := plan.Before.Policy
+	if !plan.Changed || before.AppliedRevision != before.Revision || len(before.PendingStart) > 0 || len(before.Removing) > 0 {
+		return nil
+	}
+	for _, update := range plan.Updates {
+		if update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped") || update.RemoveACL ||
+			!slices.Contains(names, update.Yard.Name) && !update.addsIngressOnly() {
+			return nil
+		}
+	}
+	return s.applyLocked(ctx, plan)
+}
+
+// isolateStopped binds a stopped pending yard before its start, when the
+// saved policy is otherwise applied. Besides the yard's own settings, the
+// plan may only add ingress rules for it to the ACLs of stopped isolated
+// link and pair peers. The caller holds the host network lock.
+func (s Service) isolateStopped(ctx context.Context, y Yard) (bool, error) {
+	s.PairSource = nil
+	change, _, err := s.startChange(ctx, y)
+	if err != nil || change.Bind == "" {
+		return false, err
+	}
+	plan, err := s.Prepare(ctx, []Yard{y}, change)
+	if err != nil {
+		return false, err
+	}
+	before := plan.Before.Policy
+	if !plan.Changed || !plan.Policy.Isolation || before.AppliedRevision != before.Revision ||
+		len(before.PendingStart) > 0 || len(before.Removing) > 0 {
+		return false, nil
+	}
+	bound := func(policy Policy) bool {
+		return slices.ContainsFunc(policy.Bindings, func(binding Binding) bool { return binding.Yard == y })
+	}
+	if bound(before) || !bound(plan.Policy) {
+		return false, nil
+	}
+	own := 0
+	for _, update := range plan.Updates {
+		if update.Yard.Yard != y {
+			if !update.addsIngressOnly() || (update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped")) {
+				return false, nil
+			}
+			continue
+		}
+		own++
+		if update.RemoveACL || (update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped")) {
+			return false, nil
+		}
+	}
+	if own != 1 {
+		return false, nil
+	}
+	return true, s.applyLocked(ctx, plan)
 }
 
 func (s Service) WithStart(ctx context.Context, y Yard, start func() error) error {
@@ -515,8 +803,22 @@ func (s Service) WithStart(ctx context.Context, y Yard, start func() error) erro
 			err = s.Check(ctx, y)
 		}
 	}
+	if err == ErrNotConverged {
+		isolated, isolateErr := s.isolateStopped(ctx, y)
+		if isolateErr != nil {
+			return isolateErr
+		}
+		if isolated {
+			err = s.Check(ctx, y)
+		}
+	}
 	if err != nil {
 		return err
+	}
+	if s.Notice != nil {
+		if err := s.noticePendingStart(ctx, y); err != nil {
+			return err
+		}
 	}
 	return start()
 }

@@ -325,6 +325,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Fetch the activation predecessor release
+        if: matrix.id == 'profile:github/release-activation'
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          baseline="$(awk -F '\t' '$4 == "anchor" { print $1 }' dev/e2e/published-upgrade-baselines.tsv)"
+          [[ "$baseline" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api --hostname github.com "repos/Subyard/Subyard/releases/tags/v$baseline" > "$RUNNER_TEMP/published-release.json"
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -341,6 +350,7 @@ jobs:
           CHECK_COMMAND: ${{ toJSON(matrix.command) }}
           CHECK_BATCH: ${{ toJSON(matrix.checks) }}
           SUBYARD_E2E_TIER: ${{ matrix.tier }}
+          SUBYARD_E2E_PUBLISHED_RELEASE_JSON: ${{ runner.temp }}/published-release.json
         run: |
           if [ "$CHECK_BATCH" != null ]; then
             exec bash dev/ci/periodic-e2e.sh batch "$CHECK_ID" \

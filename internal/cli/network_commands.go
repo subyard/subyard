@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/networkruntime"
@@ -41,7 +42,8 @@ Links are bidirectional and apply only to yards on this host.
 With --port, the first yard may connect to that port of the second yard only;
 environment profiles may declare such pairs, which reconcile saves.
 Isolation requires all yards to share one managed Incus bridge.
-Isolation is disabled until explicitly enabled; saved links survive either mode.
+Isolation is on unless opted out with network isolation off; saved links survive either mode.
+A yard is isolated when it is created, at its next start or yard init, or by network reconcile.
 Applying isolation or links while isolation is enabled briefly restarts affected running yards
 and closes their active connections.
 While isolation is enabled, yards on the bridge reach the internet and the gateway's DNS/DHCP,
@@ -51,6 +53,50 @@ but not host, LAN or special-use addresses; applying these host rules needs sudo
 
 func networkYard(y domain.Context) yardnetwork.Yard {
 	return yardnetwork.Yard{Name: y.YardName, Project: y.IncusProject, Instance: y.YardInstanceName, Network: y.IncusBridge}
+}
+
+// defaultIsolationPlanned names what an update does on a host that never
+// chose yard isolation, which is on by default: it denies the host and LAN
+// without restarting any yard, or records the opt-out on a host that cannot
+// isolate yards. A host it cannot read plans nothing here.
+func (cli *CLI) defaultIsolationPlanned() []string {
+	// Only the host power helper applies the rules or the opt-out.
+	if applicability, err := inspectPowerActivationApplicability(cli.env); err != nil || !applicability.applies {
+		return nil
+	}
+	service := yardnetwork.Service{Egress: networkruntime.EgressFirewall{}}
+	if cli.options.NetworkPolicy != nil {
+		service = *cli.options.NetworkPolicy
+	} else {
+		incus, _ := cli.statusPorts()
+		host, ok := incus.(yardnetwork.Host)
+		if !ok {
+			return nil
+		}
+		service.Host = host
+		service.YardBridges = managedBridges(incus)
+	}
+	if service.Host == nil {
+		return nil
+	}
+	if keyed, ok := service.Host.(yardnetwork.IDKeyedHost); ok {
+		service.Host = keyed.Host
+	}
+	bridge := cli.env["INCUS_BRIDGE"]
+	if bridge == "" {
+		bridge = "incusbr0"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	byDefault, refusal, err := service.DefaultIsolationRefusal(ctx, bridge)
+	switch {
+	case err != nil || !byDefault:
+		return nil
+	case refusal != nil:
+		return []string{yardnetwork.IsolationStaysOff(refusal)}
+	}
+	return []string{"turn on yard isolation, which this host never chose: deny the host and LAN to every instance on bridge " + bridge +
+		" now without restarting it; each yard is isolated at its next start, yard init or yard network reconcile; opt out with yard network isolation off"}
 }
 
 // networkService is the host network policy of yards, always through the
@@ -75,7 +121,14 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 		}
 		service = &yardnetwork.Service{Host: host, Lock: networkruntime.HostLock{}, Guard: func(ctx context.Context) error {
 			return (hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState}).Check(ctx, bridges)
-		}, Egress: networkruntime.EgressFirewall{}}
+		}, Egress: networkruntime.EgressFirewall{}, YardBridges: managedBridges(incus)}
+	}
+	if service.Notice == nil {
+		service.Notice = func(text string) { fmt.Fprintln(cli.options.Stderr, text) }
+	}
+	service.Registered = nil
+	for _, y := range yards {
+		service.Registered = append(service.Registered, networkYard(y))
 	}
 	if _, keyed := service.Host.(yardnetwork.IDKeyedHost); !keyed {
 		configHome := ""
@@ -165,22 +218,29 @@ func (cli *CLI) networkYardLoader(yards []domain.Context) func(yardnetwork.Yard)
 // declaredPairs resolves the pairs that the profiles selected in yard from
 // declare, to each local yard registered for the named service.
 func (cli *CLI) declaredPairs(from string, loaded config.Loaded) ([]yardnetwork.Pair, error) {
+	pairs, _, err := cli.declaredPairServices(from, loaded)
+	return pairs, err
+}
+
+// declaredPairServices also names the services each target yard serves.
+func (cli *CLI) declaredPairServices(from string, loaded config.Loaded) ([]yardnetwork.Pair, map[string][]string, error) {
 	var pairs []yardnetwork.Pair
+	services := map[string][]string{}
 	targets := map[string][]string{}
 	for _, name := range strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"]) {
 		peers, err := config.ProfilePeers(loaded.Context.Paths.ConfigDir, name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, peer := range peers {
 			if _, resolved := targets[peer.Service]; !resolved {
 				home, _, owner, err := cli.servicePaths()
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				records, err := (ownerservice.Registry{Root: filepath.Join(home, "services")}).List(peer.Service)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				targets[peer.Service] = []string{}
 				for _, record := range records {
@@ -192,11 +252,14 @@ func (cli *CLI) declaredPairs(from string, loaded config.Loaded) ([]yardnetwork.
 			for _, to := range targets[peer.Service] {
 				if to != from {
 					pairs = append(pairs, yardnetwork.Pair{From: from, To: to, Protocol: peer.Protocol, Port: peer.Port, Profile: name})
+					if !slices.Contains(services[to], peer.Service) {
+						services[to] = append(services[to], peer.Service)
+					}
 				}
 			}
 		}
 	}
-	return pairs, nil
+	return pairs, services, nil
 }
 
 func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBootstrap) error {
@@ -234,6 +297,8 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		if len(args) != 1 {
 			return networkArgumentError("unexpected network arguments")
 		}
+		// Reconcile also isolates the yards isolation has not bound yet.
+		change.BindRunning = args[0] == "reconcile"
 	case "isolation":
 		if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
 			return networkArgumentError("usage: network isolation <on|off>")
@@ -308,8 +373,17 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		}
 	}
 	yards := []yardnetwork.Yard{}
+	bridges := []string{}
 	for _, y := range contexts {
 		yards = append(yards, networkYard(y))
+		if !slices.Contains(bridges, y.IncusBridge) {
+			bridges = append(bridges, y.IncusBridge)
+		}
+	}
+	// Before isolation binds a yard, the yards' one bridge names the rules.
+	bridge := ""
+	if len(bridges) == 1 {
+		bridge = bridges[0]
 	}
 	// Host egress rules need root; the command applies them through sudo
 	// when isolation toggles or the rules differ from the policy.
@@ -317,7 +391,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		if service.Egress == nil {
 			return nil
 		}
-		return service.CheckEgress(ctx, "")
+		return service.CheckEgress(ctx, bridge)
 	}
 	if args[0] == "status" {
 		status, err := service.Status(ctx, yards)
@@ -328,6 +402,15 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			status.Converged = false
 			status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+driftErr.Error(), "; ")
 		}
+		// A recorded opt-out on a host that cannot isolate its yards, as an
+		// update or a boot records it, names the reason.
+		notice, err := service.OptOutNotice(ctx, bridge)
+		if err != nil {
+			return err
+		}
+		if notice != "" {
+			status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+notice, "; ")
+		}
 		prepared.displayOnly = func() {
 			if jsonOutput {
 				_ = json.NewEncoder(prepared.CLI.options.Stdout).Encode(status)
@@ -337,6 +420,9 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			fmt.Fprintf(prepared.CLI.options.Stdout, "Isolation: desired=%t applied=%t; converged=%t (revision %d/%d)\n", p.Isolation, p.AppliedIsolation, status.Converged, p.AppliedRevision, p.Revision)
 			if status.Diagnostic != "" {
 				fmt.Fprintln(prepared.CLI.options.Stdout, "Diagnostic: "+status.Diagnostic)
+			}
+			if len(status.Pending) != 0 {
+				fmt.Fprintf(prepared.CLI.options.Stdout, "Not isolated yet: %s (isolated at their next start, yard init or yard network reconcile)\n", strings.Join(status.Pending, ", "))
 			}
 			for _, link := range p.Links {
 				fmt.Fprintf(prepared.CLI.options.Stdout, "  %s <-> %s\n", link.A, link.B)
@@ -360,7 +446,18 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
 	egressWork := func(ctx context.Context, p yardnetwork.Plan) bool {
-		return service.Egress != nil && egressApplyNeeded(args[0], p.Before.Policy.Isolation != p.Policy.Isolation, egressDrift(ctx))
+		if service.Egress == nil {
+			return false
+		}
+		toggled := p.Before.Policy.Isolation != p.Policy.Isolation
+		if toggled && !p.Policy.Isolation {
+			// Turning isolation off removes only rules a record says were
+			// applied; a host that never applied them, as before its first
+			// init, needs no root helper.
+			record, err := service.Egress.ReadEgress()
+			return err != nil || record != nil && record.Bridge != ""
+		}
+		return egressApplyNeeded(args[0], toggled, egressDrift(ctx))
 	}
 	egressPlanned := egressWork(ctx, plan)
 	if egressPlanned && plan.Policy.Isolation {
@@ -392,6 +489,9 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 				names = append(names, u.Yard.Name)
 			}
 			consequences = append(consequences, "affected yards: "+strings.Join(names, ", "))
+		}
+		if p.Policy.Isolation && len(p.Pending) != 0 {
+			consequences = append(consequences, "yards not isolated yet, each at its next start, yard init or yard network reconcile: "+strings.Join(p.Pending, ", "))
 		}
 		if !p.Changed {
 			consequences = nil
@@ -456,7 +556,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			return result, err
 		}
 		// The helper re-reads the stored policy, so it also covers a partial apply.
-		egressErr := prepared.CLI.applyEgressAsRoot(ctx)
+		egressErr := prepared.CLI.applyEgressAsRoot(ctx, bridge)
 		if egressErr == nil {
 			egressErr = egressDrift(ctx)
 		}
@@ -528,9 +628,12 @@ func egressApplyNeeded(command string, toggled bool, drift error) bool {
 
 // applyEgressAsRoot runs the engine's root egress helper, which re-reads
 // Incus itself rather than trusting rules from this process.
-func (cli *CLI) applyEgressAsRoot(ctx context.Context) error {
+func (cli *CLI) applyEgressAsRoot(ctx context.Context, bridge string) error {
 	engine := hostruntime.HelperEnginePath(cli.options.DispatcherPath)
 	arguments := []string{"_network-egress", "apply"}
+	if bridge != "" {
+		arguments = append(arguments, bridge)
+	}
 	command := exec.CommandContext(ctx, engine, arguments...)
 	if cli.effectiveUID() != 0 {
 		command = exec.CommandContext(ctx, "sudo", append([]string{"-n", "--", engine}, arguments...)...)
@@ -540,4 +643,16 @@ func (cli *CLI) applyEgressAsRoot(ctx context.Context) error {
 		return fmt.Errorf("apply host egress rules as root: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return nil
+}
+
+// managedBridges reads the bridges of the host's managed yard instances.
+func managedBridges(incus any) func(context.Context) ([]string, error) {
+	inventory, ok := incus.(ports.InstanceInventory)
+	if !ok {
+		return nil
+	}
+	return func(ctx context.Context) ([]string, error) {
+		instances, err := inventory.ListInstances(ctx)
+		return yardnetwork.ManagedBridges(instances), err
+	}
 }
