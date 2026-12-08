@@ -2264,7 +2264,7 @@ and physical postconditions still require runtime checks and behavioral tests.
 manage one physical host. Bare names and selectors qualified with the local HostID are
 accepted; cross-host links require a separate transport and are not supported.
 Isolation is opt-in and is never enabled by installation or upgrade. Links remain saved
-when isolation is disabled. Each pair permits traffic in both directions; the graph
+when isolation is disabled. Each link permits traffic in both directions; the graph
 does not add transitive permissions. While isolation is off, links do not restrict traffic.
 
 `link A B --port tcp/PORT` (or `udp/PORT`) saves a directed pair instead: A may open
