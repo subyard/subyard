@@ -33,6 +33,9 @@ wanted=0
 [ "${SUBYARD_PROFILE_SELECTED:-0}" = 1 ] && [ "$YARD_KIND" = container ] && wanted=1
 
 die() { printf 'android: %s\n' "$*" >&2; exit 2; }
+# The command to repeat after a failure; teardown and reset run --remove.
+retry='yard init'
+[ "$mode" != remove ] || retry='the teardown'
 
 # The owner viewer port: the ANDROID_WEB_HOST_PORT setting, by default the SSH port + 31000.
 viewer_port() {
@@ -53,7 +56,7 @@ viewer_port() {
 serve=''
 read_serve() {
   serve="$(tailscale serve status --json 2>/dev/null)" \
-    || die 'cannot read the owner Tailscale serve settings; start Tailscale and repeat yard init'
+    || die "cannot read the owner Tailscale serve settings; start Tailscale and repeat $retry"
   [ -n "$serve" ] || serve='{}'
   jq -e 'type == "object"' <<<"$serve" >/dev/null 2>&1 || die 'unreadable owner Tailscale serve settings'
 }
@@ -111,7 +114,8 @@ write_route_file() { # <content, empty to remove>
 state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" || exit 2
 if [ -z "$state" ]; then
   # Without the instance only the owner serve entry can remain.
-  if [ "$mode" = remove ] && port="$(viewer_port)"; then withdraw_serve "$port" 1; fi
+  # Only a yard that selects the route may claim an unrecorded entry on its derived port.
+  if [ "$mode" = remove ] && [ "$wanted" = 1 ] && port="$(viewer_port)"; then withdraw_serve "$port" 1; fi
   exit 0
 fi
 marker="$(incus config get "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" 2>/dev/null)" || exit 2
@@ -126,7 +130,7 @@ if [ "$mode" = remove ]; then
   # owner's serve entry is withdrawn here; the device, marker and route file go with it.
   if [ -n "$owned_port" ]; then
     withdraw_serve "$owned_port"
-  elif port="$(viewer_port)"; then
+  elif [ "$wanted" = 1 ] && port="$(viewer_port)"; then
     withdraw_serve "$port" 1
   fi
   exit 0

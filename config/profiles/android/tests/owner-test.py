@@ -273,6 +273,7 @@ class OwnerHook(unittest.TestCase):
                 result = self.hook(mode, selected=selected)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn('cannot read the owner Tailscale serve settings', result.stderr)
+                self.assertIn('repeat the teardown' if mode == '--remove' else 'repeat yard init', result.stderr)
                 self.assertEqual(self.published()[1], f'v1:{PORT}')
         # Nothing recorded as this yard's: teardown has nothing known to withdraw.
         self.update(lambda s: s.update(devices={}, config={}))
@@ -292,6 +293,20 @@ class OwnerHook(unittest.TestCase):
                     result = self.hook('--remove', SSH_PORT='2222')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIsNone(self.published()[2])
+
+    def test_teardown_of_a_yard_without_the_route_leaves_owner_entries_alone(self):
+        # The operator's own serve entry on the derived port, even with the same target.
+        entry = {'Handlers': {'/': {'Proxy': TARGET}}}
+        for power in ('RUNNING', ''):
+            for kind, selected in (('container', '0'), ('vm', '1')):
+                with self.subTest(power=power, kind=kind, selected=selected):
+                    self.update(lambda s, power=power: s.update(power=power, devices={}, config={}))
+                    self.update(lambda s: s['tailscale'].update(serve={'Web': {f'{DOMAIN}:{PORT}': entry}}))
+                    result = self.hook('--remove', kind=kind, selected=selected, SSH_PORT='2222')
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.published()[2], entry)
+        self.assertEqual(self.sudo_calls(), [])
+        self.assertEqual(self.read_state().get('reads', 0), 0)
 
     def test_viewer_port_setting_is_used(self):
         self.assertEqual(self.hook('--yes', ANDROID_WEB_HOST_PORT='40000').returncode, 0)
