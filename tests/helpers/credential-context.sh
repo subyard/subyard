@@ -22,14 +22,50 @@ setup_credential_context() { # <temp-root>
 [ "${1:-}" = --version ] && { echo 'age 1.3.1'; exit 0; }
 exit 2
 SH
+  # -pq writes a validly encoded synthetic hybrid recipient; FAKE_AGE_CLASSIC=1 makes it classic, as
+  # a store created by a release before post-quantum identities.
   cat > "$SUBYARD_KEYS_TOOLS_DIR/bin/age-keygen" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
+pq=0
+if [ "${1:-}" = -pq ]; then
+  shift
+  [ -n "${FAKE_AGE_CLASSIC:-}" ] || pq=1
+fi
+seed="$(printf '%s-%s-%s' "${2:-stdout}" "$$" "$RANDOM" | sha256sum | cut -c1-58)"
+recipient="age1$seed"
+if [ "$pq" = 1 ]; then
+  recipient="$(python3 -I -c '
+import hashlib, sys
+data = b"".join(hashlib.sha256(sys.argv[1].encode() + bytes([i])).digest() for i in range(38))[:1216]
+charset = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+values, acc, bits = [], 0, 0
+for byte in data:
+    acc, bits = acc << 8 | byte, bits + 8
+    while bits >= 5:
+        bits -= 5
+        values.append(acc >> bits & 31)
+if bits:
+    values.append(acc << (5 - bits) & 31)
+def polymod(items):
+    check = 1
+    for item in items:
+        top, check = check >> 25, (check & 0x1ffffff) << 5 ^ item
+        for i, g in enumerate((0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3)):
+            check ^= g if top >> i & 1 else 0
+    return check
+hrp = "age1pq"
+mod = polymod([ord(c) >> 5 for c in hrp] + [0] + [ord(c) & 31 for c in hrp] + values + [0] * 6) ^ 1
+print(hrp + "1" + "".join(charset[v] for v in values + [mod >> 5 * (5 - i) & 31 for i in range(6)]))
+' "$seed")"
+fi
 case "${1:-}" in
   --version) echo 'age-keygen 1.3.1' ;;
   -o)
-    recipient="age1$(printf '%s-%s-%s' "$2" "$$" "$RANDOM" | sha256sum | cut -c1-58)"
     printf 'FAKE:%s\n' "$recipient" > "$2"
+    printf 'Public key: %s\n' "$recipient" >&2 ;;
+  '') [ "$pq" = 1 ] || exit 2
+    printf 'FAKE:%s\n' "$recipient"
     printf 'Public key: %s\n' "$recipient" >&2 ;;
   -y) sed -n 's/^FAKE://p' "$2" ;;
   *) exit 2 ;;
@@ -59,6 +95,10 @@ case "$mode" in
       .sops={age:($recipients|split(",")|map({recipient:.,enc:"test-envelope"})),mac:"test-mac"}
     ' "$input" ;;
   decrypt)
+    # Like SOPS, decryption needs the key file of one of the record's recipients.
+    key="$(sed -n 's/^FAKE://p' "${SOPS_AGE_KEY_FILE:?}")"
+    jq -e --arg key "$key" 'any(.sops.age[]; .recipient == $key)' "$input" >/dev/null \
+      || { echo 'no identity matched any of the recipients' >&2; exit 1; }
     wrapped="$(jq -r '.payload' "$input")"
     case "$wrapped" in ENC\[*\]) ;; *) exit 1 ;; esac
     wrapped="${wrapped#ENC[}"; wrapped="${wrapped%]}"

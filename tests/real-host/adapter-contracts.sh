@@ -5,11 +5,11 @@ set -euo pipefail
 selected_check=all
 if [ "$#" -ne 0 ]; then
   if [ "$#" -ne 2 ] || [ "$1" != --check ]; then
-    printf 'adapter-contracts: usage: %s [--check credential-tools|ssh-rpc|ssh-credential-peer]\n' "$0" >&2
+    printf 'adapter-contracts: usage: %s [--check credential-tools|ssh-rpc|ssh-credential-peer|pq-credential-peers]\n' "$0" >&2
     exit 2
   fi
   case "$2" in
-    credential-tools|ssh-rpc|ssh-credential-peer) selected_check=$2 ;;
+    credential-tools|ssh-rpc|ssh-credential-peer|pq-credential-peers) selected_check=$2 ;;
     *) printf 'adapter-contracts: unknown check: %s\n' "$2" >&2; exit 2 ;;
   esac
 fi
@@ -72,6 +72,7 @@ case "$selected_check" in
     bash "$ROOT/tests/real-host/credential-tools.sh"
     bash "$ROOT/tests/real-host/ssh-rpc.sh"
     bash "$ROOT/tests/real-host/ssh-credential-peer.sh"
+    bash "$ROOT/tests/real-host/pq-credential-peers.sh"
     ;;
   credential-tools)
     prepare_key_tools
@@ -83,5 +84,9 @@ case "$selected_check" in
   ssh-credential-peer)
     prepare_key_tools
     bash "$ROOT/tests/real-host/ssh-credential-peer.sh"
+    ;;
+  pq-credential-peers)
+    prepare_key_tools
+    bash "$ROOT/tests/real-host/pq-credential-peers.sh"
     ;;
 esac

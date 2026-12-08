@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -417,7 +418,16 @@ func (runtime *Runtime) syncPreparedPeer(ctx context.Context, peer domain.Creden
 		}
 		return fmt.Errorf("peer %q is passive (respond-only)", peer.Name)
 	}
-	head, err := runtime.syncPeerOnce(ctx, peer)
+	head, pending, err := runtime.syncPeerOnce(ctx, peer)
+	if err == nil && pending {
+		// The history converged but the busy peer did not take the statements
+		// or refresh its checkout: not a full success, so it is retried soon.
+		if stateErr := runtime.writeState(peer.Name, false, deliveryPending, ""); stateErr != nil {
+			return stateErr
+		}
+		fmt.Fprintf(runtime.config.Stderr, "  [warn] credential ledger synchronized with %q; %s\n", peer.Name, deliveryPending)
+		return nil
+	}
 	if err == nil {
 		if stateErr := runtime.writeState(peer.Name, true, "", head); stateErr != nil {
 			return stateErr
@@ -435,35 +445,42 @@ func (runtime *Runtime) syncPreparedPeer(ctx context.Context, peer domain.Creden
 	return fmt.Errorf("credential sync with %q failed: %s", peer.Name, message)
 }
 
-func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.CredentialPeer) (string, error) {
+// deliveryPending is the sync state of a peer that was busy during a sync.
+const deliveryPending = "delivery pending: the peer was busy; the next sync retries"
+
+func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.CredentialPeer) (head string, pending bool, err error) {
 	url, err := runtime.peerGitURL(ctx, peer)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	ref := "refs/remotes/keys/" + peer.Name
 	if err := runtime.refreshShared(ctx); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if err := runtime.pullPQStatements(ctx, peer); err != nil {
-		return "", err
+		return "", false, err
+	}
+	pending, err = runtime.pushPQStatements(ctx, peer)
+	if err != nil {
+		return "", false, err
 	}
 	for attempt := 1; attempt <= 3; attempt++ {
 		if _, err := runtime.gitWithPeerEnvironment(ctx, peer, "fetch", "-q", "--no-tags", url,
 			"+refs/heads/main:"+ref); err != nil {
-			return "", err
+			return "", false, err
 		}
 		if err := runtime.validateFetched(ctx, peer, ref); err != nil {
-			return "", err
+			return "", false, err
 		}
 		if err := runtime.mergeFetched(ctx, ref); err != nil {
-			return "", err
+			return "", false, err
 		}
 		conflicts, err := runtime.reconcileShared(ctx)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if _, err := runtime.gitRun(ctx, runtime.shared, "push", "-q", "origin", "main"); err != nil {
-			return "", err
+			return "", false, err
 		}
 		if len(conflicts) != 0 {
 			fmt.Fprintf(runtime.config.Stderr, "  [warn] unresolved credential heads after sync: %s\n", strings.Join(conflicts, " "))
@@ -473,23 +490,26 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 				fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q advanced during sync; retrying (%d/3)\n", peer.Name, attempt)
 				continue
 			}
-			return "", fmt.Errorf("peer %q kept advancing; sync did not converge after 3 attempts", peer.Name)
+			return "", false, fmt.Errorf("peer %q kept advancing; sync did not converge after 3 attempts", peer.Name)
 		}
 		identity, err := runtime.Identity()
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "refresh", identity.ActorID}, nil); err != nil {
-			return "", err
+		if _, err := runtime.callPeer(ctx, peer, []string{"_keys-exchange", "refresh", identity.ActorID}, nil); peerBusy(err) {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q is busy; it applies the synchronized heads on its next sync\n", peer.Name)
+			pending = true
+		} else if err != nil {
+			return "", false, err
 		}
 		_ = runtime.materializeAll(ctx, "", true)
 		headBytes, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		return strings.TrimSpace(string(headBytes)), nil
+		return strings.TrimSpace(string(headBytes)), pending, nil
 	}
-	return "", errors.New("credential sync retry loop ended unexpectedly")
+	return "", false, errors.New("credential sync retry loop ended unexpectedly")
 }
 
 func (runtime *Runtime) validateFetched(ctx context.Context, peer domain.CredentialPeer, ref string) error {
@@ -766,6 +786,20 @@ func (runtime *Runtime) reconcileShared(ctx context.Context) ([]string, error) {
 		}
 		var payload []byte
 		if decision.State == "active" {
+			// A merge carries the heads' value; one from a post-quantum head is
+			// never re-encrypted classic, so it waits for an operator resolve
+			// while a recipient lacks a post-quantum recipient.
+			_, _, pqComplete, err := runtime.recipientSets(decision.Recipients, false)
+			if err != nil {
+				return nil, err
+			}
+			if !pqComplete && slices.ContainsFunc(heads, func(head domain.CredentialMetadata) bool {
+				recipients, err := recordRecipients(runtime.recordPath(sharedLedger, credentialID, head.RevisionID))
+				return err != nil || credential.IsPQRecordSet(recipients)
+			}) {
+				conflicts = append(conflicts, credentialID)
+				continue
+			}
 			payload, err = runtime.decrypt(ctx, sharedLedger, heads[0])
 			if err != nil {
 				return nil, err
@@ -774,6 +808,9 @@ func (runtime *Runtime) reconcileShared(ctx context.Context) ([]string, error) {
 		spec := specFromMetadata(decision.Template)
 		spec.State = decision.State
 		spec.Parents = decision.Parents
+		if decision.State == "active" {
+			spec.ValueFrom = decision.Parents
+		}
 		spec.RecipientActors = decision.Recipients
 		spec.Exclusive = decision.Exclusive
 		_, err = runtime.publish(ctx, sharedLedger, spec, payload)

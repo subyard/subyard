@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/credential"
@@ -443,6 +444,25 @@ func (runtime *Runtime) pullPQStatements(ctx context.Context, peer domain.Creden
 	return err
 }
 
+// pushPQStatements serves this host's statements to the peer before it pushes
+// history, so a passive peer can verify post-quantum records it receives. A
+// peer without the action predates statements and verifies classic records only.
+func (runtime *Runtime) pushPQStatements(ctx context.Context, peer domain.CredentialPeer) (busy bool, err error) {
+	payload, err := runtime.pqBundlePayload()
+	if err != nil {
+		return false, err
+	}
+	_, err = runtime.callPeer(ctx, peer, []string{"_keys-exchange", "pq-statements-import"}, bytes.NewReader(payload))
+	if peerBusy(err) {
+		fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q is busy; post-quantum statements are sent on a later sync\n", peer.Name)
+		return true, nil
+	}
+	if err != nil && !strings.Contains(err.Error(), `unknown keys exchange action "pq-statements-import"`) {
+		return false, fmt.Errorf("send post-quantum statements: %w", err)
+	}
+	return false, nil
+}
+
 // recordRecipients returns the ciphertext recipients of a stored record.
 func recordRecipients(path string) ([]string, error) {
 	envelope, err := readRecord(path)
@@ -464,31 +484,39 @@ func recordRecipients(path string) ([]string, error) {
 	return compactSorted(actual), nil
 }
 
-// refuseNonPQPeer refuses trust of an actor without a PQ recipient while
-// a shared head is post-quantum: rekeying it would downgrade the record.
-func (runtime *Runtime) refuseNonPQPeer(ctx context.Context, identity Identity, bundle []byte) error {
+// offeredPQ reports whether a trust candidate can receive post-quantum
+// records: a PQ-only identity, a stored statement, or a verified statement
+// for it in the bundle it offered.
+func (runtime *Runtime) offeredPQ(ctx context.Context, identity Identity, bundle []byte) (bool, error) {
 	keys := actorKeys{AgeRecipient: identity.AgeRecipient, SigningPublic: identity.SigningPublic}
-	if credential.IsPQRecipient(identity.AgeRecipient) {
-		return nil
-	}
-	if recipient, err := runtime.pqRecipient(identity.ActorID, keys); err != nil || recipient != "" {
-		return err
+	if capable, err := runtime.pqCapable(identity.ActorID, keys); err != nil || capable {
+		return capable, err
 	}
 	entries, err := decodePQBundle(bundle)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, entry := range entries {
 		statement, payload, signature, unknown, err := parsePQEntry(entry)
 		if !unknown && err == nil && statement.ActorID == identity.ActorID &&
 			runtime.verifyPQEntry(ctx, statement, payload, signature, keys) == nil {
-			return nil
+			return true, nil
 		}
+	}
+	return false, nil
+}
+
+// refuseNonPQPeer refuses trust of an actor without a PQ recipient while
+// a shared head is post-quantum: rekeying it would downgrade the record.
+func (runtime *Runtime) refuseNonPQPeer(ctx context.Context, identity Identity, bundle []byte) error {
+	if capable, err := runtime.offeredPQ(ctx, identity, bundle); err != nil || capable {
+		return err
 	}
 	revisions, err := runtime.records(ctx, sharedLedger)
 	if err != nil {
 		return err
 	}
+	var pq []string
 	for _, credentialID := range credentialIDs(revisions) {
 		for _, head := range credential.Heads(revisions, credentialID) {
 			recipients, err := recordRecipients(runtime.recordPath(sharedLedger, credentialID, head.RevisionID))
@@ -496,10 +524,14 @@ func (runtime *Runtime) refuseNonPQPeer(ctx context.Context, identity Identity, 
 				return err
 			}
 			if credential.IsPQRecordSet(recipients) {
-				return fmt.Errorf("credential %s is post-quantum and actor %s has no post-quantum age recipient; update that host first",
-					credentialID, identity.ActorID)
+				pq = append(pq, credentialID)
+				break
 			}
 		}
+	}
+	if len(pq) != 0 {
+		return fmt.Errorf("credential(s) %s are post-quantum and actor %s has no post-quantum age recipient; update that host if needed, then run yard keys sync or yard init there",
+			strings.Join(pq, ", "), identity.ActorID)
 	}
 	return nil
 }
@@ -595,6 +627,13 @@ func (runtime *Runtime) InspectPQIdentity(ctx context.Context) ([]string, error)
 	} else if statement.ActorID != identity.ActorID || statement.AgeRecipient != identity.AgeRecipient ||
 		statement.SigningPublic != identity.SigningPublic {
 		problems = append(problems, "own post-quantum statement does not match identity.json")
+	}
+	conflicts, conflictErr := runtime.pqConflicts()
+	failures = append(failures, conflictErr)
+	if slices.Contains(conflicts, identity.ActorID) {
+		problems = append(problems, "a peer holds a different post-quantum statement for this host (evidence in "+
+			filepath.Dir(runtime.pqEvidencePath(identity.ActorID))+"); restore "+runtime.agePQIdentity+
+			" and pq/"+identity.ActorID+"/ from a backup, or enroll this host again with a new identity")
 	}
 	switch {
 	case keyMissing:

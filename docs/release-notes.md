@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Post-quantum credentials
+
+- New credential values are encrypted to post-quantum age recipients once every host sharing them
+  is updated. An existing host adds its post-quantum identity at its first credential write or sync;
+  new installations are post-quantum only. Existing values stay classic until rotated. Backups taken before the
+  update lack `identity/age-pq.txt`. Rollback to 0.35.0 or older is refused.
+
 ### Yard identity
 
 - The network policy, network ACL labels, saved resource endpoints and exclusive credential

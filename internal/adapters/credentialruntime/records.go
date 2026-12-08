@@ -46,6 +46,12 @@ type revisionSpec struct {
 	AssignedYard    string
 	AssignmentEpoch int64
 	Parents         []string
+	// NewValue marks an operator-written value (add, rotate, rollback,
+	// resolve, setup), which may start post-quantum encryption. ValueFrom
+	// names the revisions whose value the successor carries (a rollback
+	// target, a chosen revision, merged heads). Neither is stored.
+	NewValue  bool
+	ValueFrom []string
 }
 
 type recordEnvelope struct {
@@ -255,7 +261,7 @@ func (runtime *Runtime) publish(ctx context.Context, scope ledgerScope, spec rev
 	if err := credential.ValidateRevisions(append(existing, metadata)); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
-	recipients, err := runtime.successorRecipients(scope, spec)
+	recipients, err := runtime.successorRecipients(ctx, scope, spec)
 	if err != nil {
 		return domain.CredentialMetadata{}, err
 	}
@@ -404,24 +410,75 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 	return actual, runtime.verifySignature(ctx, metadata.ActorID, signer, "subyard-keys", signature, file)
 }
 
-// successorRecipients keeps the record class: the post-quantum set only when
-// every parent is post-quantum; roots and classic histories stay classic.
-func (runtime *Runtime) successorRecipients(scope ledgerScope, spec revisionSpec) ([]string, error) {
+// successorRecipients picks the revision's recipient set. A value that comes
+// from a post-quantum revision stays post-quantum: it is refused rather than
+// re-encrypted classic, and refused while this host's own PQ identity is
+// blocked unless it only keeps or drops recipients of its parents. A new value goes post-quantum once the ledger is ready for it.
+func (runtime *Runtime) successorRecipients(ctx context.Context, scope ledgerScope, spec revisionSpec) ([]string, error) {
+	// An updated classic host gets its PQ identity at its first new value,
+	// before its own statement decides whether the recipient set is complete.
+	if spec.NewValue {
+		runtime.ensurePQIdentityBestEffort(ctx)
+	}
 	classic, pq, pqComplete, err := runtime.recipientSets(spec.RecipientActors, false)
 	if err != nil {
 		return nil, err
 	}
-	parentsPQ := make([]bool, 0, len(spec.Parents))
-	for _, parent := range spec.Parents {
-		recipients, err := recordRecipients(runtime.recordPath(scope, spec.CredentialID, parent))
-		if err != nil {
-			return nil, fmt.Errorf("read parent revision %s: %w", parent, err)
+	var parentRecipients []string
+	class := func(revisions []string, parents bool) ([]bool, error) {
+		result := make([]bool, 0, len(revisions))
+		for _, revision := range revisions {
+			recipients, err := recordRecipients(runtime.recordPath(scope, spec.CredentialID, revision))
+			if err != nil {
+				return nil, fmt.Errorf("read revision %s: %w", revision, err)
+			}
+			if parents {
+				parentRecipients = append(parentRecipients, recipients...)
+			}
+			result = append(result, credential.IsPQRecordSet(recipients))
 		}
-		parentsPQ = append(parentsPQ, credential.IsPQRecordSet(recipients))
+		return result, nil
 	}
-	usePQ, err := credential.SuccessorUsesPQ(parentsPQ, pqComplete)
-	if err != nil || !usePQ {
-		return classic, err
+	parentsPQ, err := class(spec.Parents, true)
+	if err != nil {
+		return nil, err
+	}
+	sourcesPQ, err := class(spec.ValueFrom, false)
+	if err != nil {
+		return nil, err
+	}
+	upgrade, conflicts := false, []string(nil)
+	if spec.NewValue && pqComplete {
+		if upgrade, conflicts, err = runtime.pqWriteReady(ctx, scope, spec.RecipientActors); err != nil {
+			return nil, err
+		}
+	}
+	usePQ, err := credential.SuccessorUsesPQ(parentsPQ, sourcesPQ, pqComplete, upgrade)
+	if err != nil {
+		return nil, err
+	}
+	if !usePQ {
+		if len(conflicts) != 0 {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] post-quantum statement conflict for %s: this value is written classic until it is resolved (yard keys status)\n",
+				strings.Join(conflicts, ", "))
+		}
+		return classic, nil
+	}
+	// An unchanged value whose successor only keeps or drops recipients a
+	// parent already had (untrust, reassignment) changes no key this host
+	// holds, so a blocked own identity does not stop removing a peer.
+	keepsRecipients := !spec.NewValue && !slices.ContainsFunc(pq, func(recipient string) bool {
+		return !slices.Contains(parentRecipients, recipient)
+	})
+	if !upgrade && spec.State == "active" && !keepsRecipients {
+		problems, err := runtime.InspectPQIdentity(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if len(problems) != 0 {
+			return nil, fmt.Errorf("this post-quantum value is not re-encrypted while this host's post-quantum identity is blocked: %s",
+				strings.Join(problems, "; "))
+		}
 	}
 	return pq, nil
 }
