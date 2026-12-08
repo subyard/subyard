@@ -413,28 +413,32 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 // successorRecipients picks the revision's recipient set. A value that comes
 // from a post-quantum revision stays post-quantum: it is refused rather than
 // re-encrypted classic, and refused while this host's own PQ identity is
-// blocked. A new value goes post-quantum once the ledger is ready for it.
+// blocked unless it only keeps or drops recipients of its parents. A new value goes post-quantum once the ledger is ready for it.
 func (runtime *Runtime) successorRecipients(ctx context.Context, scope ledgerScope, spec revisionSpec) ([]string, error) {
 	classic, pq, pqComplete, err := runtime.recipientSets(spec.RecipientActors, false)
 	if err != nil {
 		return nil, err
 	}
-	class := func(revisions []string) ([]bool, error) {
+	var parentRecipients []string
+	class := func(revisions []string, parents bool) ([]bool, error) {
 		result := make([]bool, 0, len(revisions))
 		for _, revision := range revisions {
 			recipients, err := recordRecipients(runtime.recordPath(scope, spec.CredentialID, revision))
 			if err != nil {
 				return nil, fmt.Errorf("read revision %s: %w", revision, err)
 			}
+			if parents {
+				parentRecipients = append(parentRecipients, recipients...)
+			}
 			result = append(result, credential.IsPQRecordSet(recipients))
 		}
 		return result, nil
 	}
-	parentsPQ, err := class(spec.Parents)
+	parentsPQ, err := class(spec.Parents, true)
 	if err != nil {
 		return nil, err
 	}
-	sourcesPQ, err := class(spec.ValueFrom)
+	sourcesPQ, err := class(spec.ValueFrom, false)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +459,13 @@ func (runtime *Runtime) successorRecipients(ctx context.Context, scope ledgerSco
 		}
 		return classic, nil
 	}
-	if !upgrade && spec.State == "active" {
+	// An unchanged value whose successor only keeps or drops recipients a
+	// parent already had (untrust, reassignment) changes no key this host
+	// holds, so a blocked own identity does not stop removing a peer.
+	keepsRecipients := !spec.NewValue && !slices.ContainsFunc(pq, func(recipient string) bool {
+		return !slices.Contains(parentRecipients, recipient)
+	})
+	if !upgrade && spec.State == "active" && !keepsRecipients {
 		problems, err := runtime.InspectPQIdentity(ctx)
 		if err != nil {
 			return nil, err

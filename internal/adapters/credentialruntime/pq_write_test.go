@@ -613,6 +613,19 @@ func TestPostQuantumSuccessorsNeedAUsableOwnIdentity(t *testing.T) {
 			if head, _ := soleHead(t, runtime, sharedLedger, credentialID); head.RevisionID != current.RevisionID {
 				t.Fatalf("%s published %s", arguments[0], head.RevisionID)
 			}
+		}		// Removing a compromised peer only drops a recipient and still works.
+		runtime.config.Dispatcher = "/bin/true"
+		runKeys(t, runtime, "untrust", "@peer")
+		head, recipients := soleHead(t, runtime, sharedLedger, credentialID)
+		if head.RevisionID == current.RevisionID || slices.Contains(head.RecipientActors, peer.identity.ActorID) || !credential.IsPQRecordSet(recipients) {
+			t.Fatalf("untrust with a blocked identity = %v %v", head.RecipientActors, recipients)
+		}
+		prepared, err := runtime.Prepare(ctx, "", []string{"rotate", credentialID, "--file", valueFile(t, "TOKEN=four\n")})
+		if err == nil {
+			err = prepared.Execute(ctx)
+		}
+		if err == nil || !strings.Contains(err.Error(), "post-quantum identity is blocked") {
+			t.Fatalf("rotate after untrust with a blocked identity = %v", err)
 		}
 	})
 	t.Run("setup", func(t *testing.T) {

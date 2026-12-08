@@ -100,8 +100,9 @@ read-only and reports each peer as `role=active` or `role=passive`, together wit
 attempt/success, errors, staleness, and unresolved heads. Only active peers initiate sync; passive
 peers accept the active side's exchange. A reachable automatic peer should not remain unsynchronized
 for 24 hours. Two active peers may sync each other at once: an exchange action a peer calls waits up
-to 10 seconds for this host's ledger, then the caller reports the peer as busy and that sync
-completes; the next sync delivers the statements and the refresh. Use `auto-sync pause|resume` for an active route's explicit policy change and
+to 10 seconds for this host's ledger, then the caller reports the peer as busy. That sync is
+recorded as `error=delivery pending` rather than a success and is retried after the first
+failure backoff; the retry delivers the statements and the refresh. Use `auto-sync pause|resume` for an active route's explicit policy change and
 `yard keys sync --now` for an immediate explicit attempt. Opening VS Code or a shell never starts
 credential synchronization.
 
@@ -129,7 +130,8 @@ every host that shares them can read them:
   when the value is written. Local-only values depend on this host alone. A value taken from a PQ
   revision (a successor of PQ heads, a rollback target, a `resolve --choose` revision, a merged PQ
   head) stays PQ: it is refused, not written classic, while a recipient has no PQ recipient or this
-  host's own PQ identity is blocked, and a sync leaves such a merge to `yard keys resolve`. Rekeying
+  host's own PQ identity is blocked, and a sync leaves such a merge to `yard keys resolve`. A
+  blocked identity does not stop `untrust`, which only drops recipients of an unchanged value. Rekeying
   and revocation keep the class of an unchanged value.
 - Existing revisions are never re-encrypted: re-encrypting an unchanged value does not protect it
   from ciphertext recorded earlier. `yard keys status` shows `pq=yes|no` per peer and, once every

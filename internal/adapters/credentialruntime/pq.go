@@ -447,20 +447,20 @@ func (runtime *Runtime) pullPQStatements(ctx context.Context, peer domain.Creden
 // pushPQStatements serves this host's statements to the peer before it pushes
 // history, so a passive peer can verify post-quantum records it receives. A
 // peer without the action predates statements and verifies classic records only.
-func (runtime *Runtime) pushPQStatements(ctx context.Context, peer domain.CredentialPeer) error {
+func (runtime *Runtime) pushPQStatements(ctx context.Context, peer domain.CredentialPeer) (busy bool, err error) {
 	payload, err := runtime.pqBundlePayload()
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, err = runtime.callPeer(ctx, peer, []string{"_keys-exchange", "pq-statements-import"}, bytes.NewReader(payload))
 	if peerBusy(err) {
 		fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q is busy; post-quantum statements are sent on a later sync\n", peer.Name)
-		return nil
+		return true, nil
 	}
 	if err != nil && !strings.Contains(err.Error(), `unknown keys exchange action "pq-statements-import"`) {
-		return fmt.Errorf("send post-quantum statements: %w", err)
+		return false, fmt.Errorf("send post-quantum statements: %w", err)
 	}
-	return nil
+	return false, nil
 }
 
 // recordRecipients returns the ciphertext recipients of a stored record.

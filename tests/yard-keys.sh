@@ -261,6 +261,8 @@ grep -Fq shared-file <<<"$peer_credentials" || fail 'shared credential did not r
 # Two mutually active peers that sync each other at once each hold their own ledger lock
 # while calling the other. A peer-invoked exchange action waits only a bounded time for the
 # lock, so the caller finishes and leaves the delivery to a later sync instead of hanging.
+printf 'busy-delivery-value' | yard_one keys add busy-delivery --zone busy-delivery --consumer none --yes >/dev/null
+rm -f "$SUBYARD_KEYS_ROOT/two/pq/$initial_actor_one/statement.json" "$SUBYARD_KEYS_ROOT/two/pq/$initial_actor_one/statement.json.sig"
 flock -o "$SUBYARD_KEYS_ROOT/two/ledger.lock" sleep 30 & lock_holder=$!
 for _ in $(seq 50); do
   if ! flock -n "$SUBYARD_KEYS_ROOT/two/ledger.lock" true; then break; fi
@@ -274,6 +276,23 @@ grep -Fq 'peer "two" is busy; post-quantum statements are sent on a later sync' 
   || fail 'busy peer statement push was not reported'
 grep -Fq 'peer "two" is busy; it applies the synchronized heads on its next sync' "$TMP/busy-peer.out" \
   || fail 'busy peer refresh was not reported'
+# Not a full success: status shows the pending delivery, and the peer's checkout lags its ledger.
+yard_one keys status >"$TMP/busy-status.out" 2>/dev/null
+grep -Eq 'peer +two .*error=delivery pending' "$TMP/busy-status.out" \
+  || fail "a sync with a busy peer was recorded as a full success: $(cat "$TMP/busy-status.out")"
+two_checkout_head() { git -C "$SUBYARD_KEYS_ROOT/two/shared" rev-parse HEAD; }
+two_ledger_head() { git -C "$SUBYARD_KEYS_ROOT/two/shared.git" rev-parse main; }
+[ "$(two_checkout_head)" != "$(two_ledger_head)" ] || fail 'the busy peer refreshed its checkout'
+[ ! -e "$SUBYARD_KEYS_ROOT/two/pq/$initial_actor_one/statement.json" ] || fail 'the busy peer imported statements'
+# The next sync delivers both.
+yard_one keys sync @two --now --yes >/dev/null || fail 'the sync after a busy peer failed'
+yard_one keys status >"$TMP/busy-status.out" 2>/dev/null
+grep -Eq 'peer +two .*last-success=[0-9]+[smhd]? ago' "$TMP/busy-status.out" && ! grep -Fq 'delivery pending' "$TMP/busy-status.out" \
+  || fail "the retried sync did not complete the delivery: $(cat "$TMP/busy-status.out")"
+[ "$(two_checkout_head)" = "$(two_ledger_head)" ] || fail 'the peer checkout did not catch up after the busy sync'
+cmp -s "$SUBYARD_KEYS_ROOT/one/pq/$initial_actor_one/statement.json" "$SUBYARD_KEYS_ROOT/two/pq/$initial_actor_one/statement.json" \
+  || fail 'the retried sync did not deliver the post-quantum statement'
+grep -Fq busy-delivery <<<"$(yard_two keys list)" || fail 'the value written before the busy sync did not reach the peer'
 if grep -Fq "$local_id" <<<"$peer_credentials"; then fail 'local-only credential reached peer'; fi
 
 # Same-value divergent rotations converge automatically.
@@ -674,6 +693,8 @@ yard_host alpha keys sync @epsilon --now --yes >"$TMP/epsilon-sync.out" 2>&1 \
   || fail "alpha could not sync the updated host: $(cat "$TMP/epsilon-sync.out")"
 listed="$(yard_host epsilon keys list)" || fail 'epsilon cannot read the ledger'
 grep -Fq three-host <<<"$listed" || fail 'the post-quantum credential did not reach the updated host'
+grep -q '^age1pq1' <<<"$(record_recipients epsilon "$three_id")" || fail 'the updated host did not receive the post-quantum head'
+yard_host epsilon keys materialize canonical --yes >/dev/null || fail 'the updated host cannot read the post-quantum value'
 
 # No failed/interrupted operation may leave plaintext in command output or the private temp root.
 assert_credential_outputs_private "$secret" "$blocked_prod" remote-wire-dummy
