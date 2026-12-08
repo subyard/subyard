@@ -651,11 +651,22 @@ NO_INSTALLATION_API
         boundary_config_before="$(directory_identity "$boundary_home/.config/subyard")"
       fi
     fi
-    if env "${boundary_env[@]}" HOME="$boundary_home" SUBYARD_HOME="$boundary_home/.subyard" \
-      SUBYARD_CONFIG_HOME="$boundary_home/.config/subyard" YARD_BIN_DIR="$boundary_bin" \
-      SHELL=/bin/bash ZDOTDIR="$boundary_home" YARD_SHELL_RC='' YARD_LOGIN_RC='' \
-      YARD_RELEASE_BASE_URL="file://$boundary_assets" YARD_RELEASE_VERSION=1.0.0-test \
-      "$release/subyard-install.sh" --yes > "$TMP/boundary-$boundary_case-$boundary_kind.log" 2>&1; then
+    boundary_command=(env "${boundary_env[@]}" HOME="$boundary_home" SUBYARD_HOME="$boundary_home/.subyard"
+      SUBYARD_CONFIG_HOME="$boundary_home/.config/subyard" YARD_BIN_DIR="$boundary_bin"
+      SHELL=/bin/bash ZDOTDIR="$boundary_home" YARD_SHELL_RC='' YARD_LOGIN_RC=''
+      YARD_RELEASE_BASE_URL="file://$boundary_assets" YARD_RELEASE_VERSION=1.0.0-test
+      "$release/subyard-install.sh")
+    boundary_log="$TMP/boundary-$boundary_case-$boundary_kind.log"
+    if [ "$boundary_case:$boundary_kind" = api:initial-absent ]; then
+      printf -v boundary_terminal '%q ' "${boundary_command[@]}"
+      if printf 'ы\nн\nmaybe\nYeS\n' | SHELL=/bin/bash script --echo never -qefc "$boundary_terminal" /dev/null > "$boundary_log" 2>&1; then
+        fail 'legacy bootstrap accepted a release without the installation API'
+      fi
+      [ "$(grep -Fc 'Proceed? [y/N]' "$boundary_log")" = 4 ] &&
+        [ "$(grep -Fc 'Unrecognized answer; asking again.' "$boundary_log")" = 3 ] &&
+        grep -Fq 'channel=stable available=1.0.0-test' "$boundary_log" ||
+        fail 'legacy bootstrap did not retry unknown answers and proceed after an explicit yes'
+    elif "${boundary_command[@]}" --yes > "$boundary_log" 2>&1; then
       fail "full bootstrap accepted $boundary_case inventory API"
     fi
     case "$boundary_case" in

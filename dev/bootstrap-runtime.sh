@@ -566,6 +566,21 @@ probe_engine() {
   python3 - "$probe_bundle" "$1" "$2" <<'PY'
 import errno, fcntl, os, shutil, subprocess, sys, tarfile
 
+
+def legacy_confirmation(tty):
+    while True:
+        tty.write(b"Proceed? [y/N] ")
+        line = tty.readline()
+        if not line.endswith(b"\n"):
+            return False
+        reply = line.strip().lower()
+        if reply in (b"y", b"yes"):
+            return True
+        if reply in (b"", b"n", b"no"):
+            return False
+        tty.write(b"\nUnrecognized answer; asking again.\n")
+
+
 try:
     with tarfile.open(sys.argv[1], "r:gz") as bundle:
         engines = [member for member in bundle.getmembers() if member.name in ("./bin/yard-engine", "bin/yard-engine")]
@@ -594,9 +609,10 @@ try:
             if sys.argv[3] != "terminal":
                 sys.exit(0)
             capability = subprocess.run([executable, "_confirm", "--supported"], **probe_options)
-            if capability.returncode or capability.stdout != b"terminal-confirmation-v1\n":
-                sys.exit(3)
             with open("/dev/tty", "r+b", buffering=0) as tty:
+                # Older releases support private drafts without a native confirmation reader.
+                if capability.returncode or capability.stdout != b"terminal-confirmation-v1\n":
+                    sys.exit(0 if legacy_confirmation(tty) else 4)
                 result = subprocess.run([executable, "_confirm", "n", "Proceed?"],
                                         stdin=tty, stdout=tty, **options)
             sys.exit(0 if result.returncode == 0 else 4)
@@ -615,15 +631,6 @@ describe_installation() {
   if [ -n "$SOURCE_INGRESS_ROOT" ]; then
     printf '  - assess the recognized source state with the selected release before continuing.\n'
   fi
-}
-
-legacy_confirmation() {
-  # Older explicitly selected releases have no native confirmation reader.
-  local reply
-  printf 'Proceed? [y/N] ' > /dev/tty
-  IFS= read -r reply < /dev/tty || reply=''
-  case "$reply" in y|Y|yes|YES|Yes) return 0 ;; esac
-  return 1
 }
 
 confirmation=none
@@ -650,7 +657,6 @@ probe_engine "$plan" "$confirmation" || probe_result=$?
 case "$probe_result" in
   0) ;;
   2) refuse_unsupported_bootstrap ;;
-  3) legacy_confirmation || probe_result=4 ;;
   4) ;;
   *) exit 1 ;;
 esac
