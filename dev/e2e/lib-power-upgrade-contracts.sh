@@ -295,23 +295,33 @@ assert_fixture_phase() {
     || die "fixture phase is $actual, expected $expected"
 }
 
+print_power_reconcile_journal() {
+  sudo -n journalctl --boot --unit subyard-power-reconcile.service --no-pager \
+    --output short-monotonic --lines 80 >&2 || true
+}
+
 # The unit is Type=exec: its start job completes once the reconciler process runs, so
-# boot completion and `systemctl start` both return before the attempt ends. Wait for
-# the attempt itself; systemd bounds it by RuntimeMaxSec, and a failed attempt parks
-# in auto-restart, which the caller's result check reports.
+# `systemctl start` returns, and a boot can finish, before the attempt ends. Wait for
+# an attempt of this boot to start and end; a failed attempt parks in auto-restart,
+# which the caller's result check reports. The budget covers a boot-time start behind
+# network-online.target plus one attempt (RuntimeMaxSec=120); it only guards against
+# a stuck unit, and each probe runs within it.
 wait_power_reconcile_settled() {
-  local state
-  # A start job queued behind network-online.target ends before the manager leaves starting.
-  sudo -n systemctl is-system-running --wait >/dev/null 2>&1 || true
-  while state="$(sudo -n systemctl show subyard-power-reconcile.service \
-    --property=ActiveState --property=SubState)"; do
-    if grep -Fxq 'SubState=auto-restart' <<<"$state" \
-      || ! grep -Eqx 'ActiveState=(active|activating|deactivating|reloading)' <<<"$state"; then
+  local deadline=$((SECONDS + 300)) remaining state='' started
+  while remaining=$((deadline - SECONDS)); (( remaining > 0 )); do
+    state="$(sudo -n timeout "$remaining" systemctl show subyard-power-reconcile.service \
+      --property=ActiveState --property=SubState --property=ExecMainStartTimestampMonotonic)" \
+      || die 'cannot observe the current power reconciler attempt'
+    started="$(sed -n 's/^ExecMainStartTimestampMonotonic=//p' <<<"$state")"
+    if grep -Fxq 'SubState=auto-restart' <<<"$state"; then return 0; fi
+    if [[ "$started" =~ ^[1-9][0-9]*$ ]] \
+      && ! grep -Eqx 'ActiveState=(active|activating|deactivating|reloading)' <<<"$state"; then
       return 0
     fi
     sleep 1
   done
-  die 'cannot observe the current power reconciler attempt'
+  print_power_reconcile_journal
+  die "power reconciler attempt did not end within 300 s: ${state//$'\n'/, }"
 }
 
 assert_post_reboot_candidate() {
@@ -349,8 +359,7 @@ assert_post_reboot_candidate() {
     && grep -Fxq 'Result=success' <<<"$manager_state" \
     && grep -Fxq 'ExecMainStatus=0' <<<"$manager_state" \
     && [[ "$started" =~ ^[1-9][0-9]*$ ]]; }; then
-    sudo -n journalctl --boot --unit subyard-power-reconcile.service --no-pager \
-      --output short-monotonic --lines 80 >&2 || true
+    print_power_reconcile_journal
     die "candidate did not reconcile successfully in the current boot: ${manager_state//$'\n'/, }"
   fi
   instance_state="$(incus list "$INSTANCE" --project "$PROJECT" --format csv -c s)"

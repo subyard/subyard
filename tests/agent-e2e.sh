@@ -6106,7 +6106,7 @@ set -e
 find "$cleanup_log" -delete
 
 assert_post_reboot_function="$ROOT/dev/e2e/lib-power-upgrade-contracts.sh"
-for evidence_scenario in success settling same-boot route-change manager-failure retrying yard-stopped; do
+for evidence_scenario in success settling queued same-boot route-change manager-failure retrying stuck yard-stopped; do
   set +e
   ASSERT_POST_REBOOT_FUNCTION="$assert_post_reboot_function" \
     EVIDENCE_SCENARIO="$evidence_scenario" bash -c '
@@ -6144,25 +6144,36 @@ for evidence_scenario in success settling same-boot route-change manager-failure
       }
       assert_candidate_state() { :; }
       assert_runtime_links() { :; }
-      sleep() { :; }
-      # settling: the attempt still runs for the first two observations.
+      # Each pause advances the fixture clock, so a stuck unit reaches the wait budget.
+      sleep() { SECONDS=$((SECONDS + 1)); }
+      # settling: the attempt still runs for the first two observations; queued: it has
+      # not started yet; stuck: it never leaves deactivating.
       sudo() {
         local observations
         case "$*" in
-          "-n systemctl is-system-running --wait") return 0 ;;
-          "-n systemctl show subyard-power-reconcile.service --property=ActiveState --property=SubState")
+          "-n timeout "[1-9]*" systemctl show subyard-power-reconcile.service --property=ActiveState --property=SubState --property=ExecMainStartTimestampMonotonic")
             printf x >> "$STATE_ROOT/observations"
             observations="$(wc -c < "$STATE_ROOT/observations")"
             if [ "$EVIDENCE_SCENARIO" = retrying ]; then
-              printf "%s\n" ActiveState=activating SubState=auto-restart
+              printf "%s\n" ActiveState=activating SubState=auto-restart ExecMainStartTimestampMonotonic=1000000
+            elif [ "$EVIDENCE_SCENARIO" = stuck ]; then
+              printf "%s\n" ActiveState=deactivating SubState=stop-sigterm ExecMainStartTimestampMonotonic=1000000
             elif [ "$EVIDENCE_SCENARIO" = settling ] && [ "$observations" -lt 3 ]; then
-              printf "%s\n" ActiveState=active SubState=running
+              printf "%s\n" ActiveState=active SubState=running ExecMainStartTimestampMonotonic=1000000
+            elif [ "$EVIDENCE_SCENARIO" = queued ] && [ "$observations" -lt 3 ]; then
+              printf "%s\n" ActiveState=inactive SubState=dead ExecMainStartTimestampMonotonic=0
             else
-              printf "%s\n" ActiveState=inactive SubState=dead
+              printf "%s\n" ActiveState=inactive SubState=dead ExecMainStartTimestampMonotonic=1000000
             fi
             return 0 ;;
+          "-n journalctl "*) return 0 ;;
         esac
-        if [ "$EVIDENCE_SCENARIO" = settling ] \
+        if [ "$EVIDENCE_SCENARIO" = queued ] \
+          && [ "$(wc -c < "$STATE_ROOT/observations")" -lt 3 ]; then
+          printf "%s\n" \
+            LoadState=loaded NeedDaemonReload=no ActiveState=inactive SubState=dead \
+            Result=success ExecMainStatus=0 ExecMainStartTimestampMonotonic=0
+        elif [ "$EVIDENCE_SCENARIO" = settling ] \
           && [ "$(wc -c < "$STATE_ROOT/observations")" -lt 3 ]; then
           printf "%s\n" \
             LoadState=loaded NeedDaemonReload=no ActiveState=active SubState=running \
@@ -6192,7 +6203,8 @@ for evidence_scenario in success settling same-boot route-change manager-failure
     ' >/dev/null 2>&1
   evidence_rc=$?
   set -e
-  if [ "$evidence_scenario" = success ] || [ "$evidence_scenario" = settling ]; then
+  if [ "$evidence_scenario" = success ] || [ "$evidence_scenario" = settling ] \
+    || [ "$evidence_scenario" = queued ]; then
     [ "$evidence_rc" = 0 ] \
       || fail 'valid power reconciler reboot evidence was rejected'
   else
