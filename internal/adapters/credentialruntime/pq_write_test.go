@@ -76,7 +76,7 @@ func expectValue(t *testing.T, runtime *Runtime, scope ledgerScope, head domain.
 	}
 }
 
-// A classic store updated in place: yard init adds its PQ identity, old
+// A classic store updated in place: its first write adds its PQ identity, old
 // records stay readable, new values go post-quantum only once every trusted
 // peer can receive it, and successors never downgrade a PQ history.
 func TestPostQuantumWritesFollowTheLedgerReadiness(t *testing.T) {
@@ -87,21 +87,19 @@ func TestPostQuantumWritesFollowTheLedgerReadiness(t *testing.T) {
 	actors := compactSorted([]string{self.identity.ActorID, peer.identity.ActorID})
 	classic := compactSorted([]string{self.identity.AgeRecipient, peer.identity.AgeRecipient})
 
-	// Before the update: classic records only.
+	if pending, err := runtime.PQIdentityPending(); err != nil || !pending {
+		t.Fatalf("classic store pending = %v %v", pending, err)
+	}
+	// The first write after the update adds the PQ identity; the peer has no
+	// statement yet, so the value stays classic.
 	runKeys(t, runtime, "add", "before", "--file", valueFile(t, "TOKEN=before\n"), "--consumer", "fixture-env", "--zone", "before")
 	before := credentialByLabel(t, runtime, sharedLedger, "before")
 	if head, recipients := soleHead(t, runtime, sharedLedger, before); !slices.Equal(recipients, classic) || !slices.Equal(head.RecipientActors, actors) {
 		t.Fatalf("pre-update record = %v %v", recipients, head.RecipientActors)
 	}
 
-	if pending, err := runtime.PQIdentityPending(); err != nil || !pending {
-		t.Fatalf("classic store pending = %v %v", pending, err)
-	}
-	if err := runtime.Initialize(ctx); err != nil {
-		t.Fatal(err)
-	}
 	if pending, err := runtime.PQIdentityPending(); err != nil || pending {
-		t.Fatalf("pending after init = %v %v", pending, err)
+		t.Fatalf("pending after the first write = %v %v", pending, err)
 	}
 	if problems, err := runtime.InspectPQIdentity(ctx); err != nil || len(problems) != 0 {
 		t.Fatalf("own PQ identity = %v %v", problems, err)
@@ -433,7 +431,6 @@ func TestStatusShowsPostQuantumStates(t *testing.T) {
 	ctx := context.Background()
 	runtime, _ := pqLedgerFixture(t)
 	peer := pqPeer(t, runtime, "host-peer", true)
-	runKeys(t, runtime, "add", "value", "--file", valueFile(t, "TOKEN=v\n"), "--consumer", "fixture-env", "--zone", "value")
 	stdout := runtime.config.Stdout.(*strings.Builder)
 	status := func() string {
 		t.Helper()
@@ -446,9 +443,7 @@ func TestStatusShowsPostQuantumStates(t *testing.T) {
 	if output := status(); !strings.Contains(output, " pq=pending\n") || !strings.Contains(output, "pq=no") || strings.Contains(output, "pq-classic") {
 		t.Fatalf("classic status = %s", output)
 	}
-	if err := runtime.Initialize(ctx); err != nil {
-		t.Fatal(err)
-	}
+	runKeys(t, runtime, "add", "value", "--file", valueFile(t, "TOKEN=v\n"), "--consumer", "fixture-env", "--zone", "value")
 	if output := status(); !strings.Contains(output, " pq=yes\n") || !strings.Contains(output, "pq=no") || strings.Contains(output, "pq-classic") {
 		t.Fatalf("updated host status = %s", output)
 	}
@@ -686,4 +681,44 @@ func TestPostQuantumSuccessorsNeedAUsableOwnIdentity(t *testing.T) {
 			t.Fatalf("setup published %s", after.RevisionID)
 		}
 	})
+}
+
+// An updated classic host gets its PQ identity at its first write. A failed
+// creation warns and the value is written classic; the next write retries.
+func TestFirstWriteAfterUpdateCreatesThePostQuantumIdentity(t *testing.T) {
+	runtime, _ := pqLedgerFixture(t)
+	real := runtime.ageKeygen + ".real"
+	if err := os.Rename(runtime.ageKeygen, real); err != nil {
+		t.Fatal(err)
+	}
+	writeCredentialFile(t, runtime.ageKeygen, "#!/bin/sh\n[ \"$1\" = -pq ] && { echo 'no entropy' >&2; exit 1; }\nexec '"+real+"' \"$@\"\n", 0o700)
+	stderr := &strings.Builder{}
+	runtime.config.Stderr = stderr
+	runKeys(t, runtime, "add", "value", "--file", valueFile(t, "TOKEN=one\n"), "--consumer", "fixture-env", "--zone", "value", "--local-only")
+	credentialID := credentialByLabel(t, runtime, localLedger, "value")
+	if _, recipients := soleHead(t, runtime, localLedger, credentialID); credential.IsPQRecordSet(recipients) {
+		t.Fatalf("write without a PQ identity = %v", recipients)
+	}
+	if !strings.Contains(stderr.String(), "[warn] the post-quantum age identity was not created: generate post-quantum age identity") {
+		t.Fatalf("creation failure warning = %q", stderr.String())
+	}
+	if pending, err := runtime.PQIdentityPending(); err != nil || !pending {
+		t.Fatalf("pending after a failed creation = %v %v", pending, err)
+	}
+	if err := os.Rename(real, runtime.ageKeygen); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	runKeys(t, runtime, "rotate", credentialID, "--file", valueFile(t, "TOKEN=two\n"))
+	if !strings.Contains(stderr.String(), "created the post-quantum age identity") {
+		t.Fatalf("retry output = %q", stderr.String())
+	}
+	if pending, err := runtime.PQIdentityPending(); err != nil || pending {
+		t.Fatalf("pending after the retry = %v %v", pending, err)
+	}
+	head, recipients := soleHead(t, runtime, localLedger, credentialID)
+	if !credential.IsPQRecordSet(recipients) {
+		t.Fatalf("write after the identity was created = %v", recipients)
+	}
+	expectValue(t, runtime, localLedger, head, "TOKEN=two\n")
 }

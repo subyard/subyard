@@ -416,12 +416,6 @@ const ledgerBusy = "credential ledger is busy"
 // would wait on each other forever with a blocking lock, so this one gives up
 // after SUBYARD_KEYS_PEER_LOCK_SECONDS (default 10).
 func (runtime *Runtime) withPeerLock(ctx context.Context, run func() error) error {
-	return runtime.withBoundedLock(ctx, ledgerBusy+"; it is applied on a later sync", run)
-}
-
-// withBoundedLock waits at most SUBYARD_KEYS_PEER_LOCK_SECONDS for the ledger
-// lock and then fails with busy, so a stalled holder cannot hang the caller.
-func (runtime *Runtime) withBoundedLock(ctx context.Context, busy string, run func() error) error {
 	if err := os.MkdirAll(runtime.config.Root, 0o700); err != nil {
 		return err
 	}
@@ -431,7 +425,7 @@ func (runtime *Runtime) withBoundedLock(ctx context.Context, busy string, run fu
 	lock, err := safefs.Lock(wait, runtime.lockFile, false, 50*time.Millisecond)
 	if err != nil {
 		if context.Cause(ctx) == nil && context.Cause(wait) != nil {
-			return errors.New(busy)
+			return fmt.Errorf("%s; it is applied on a later sync", ledgerBusy)
 		}
 		return err
 	}

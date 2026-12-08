@@ -952,6 +952,7 @@ func (runtime *Runtime) prepareSync(ctx context.Context, arguments []string) (Pr
 			if err := runtime.requireInitialized(); err != nil {
 				return err
 			}
+			runtime.ensurePQIdentityBestEffort(ctx)
 			currentHeads, err := runtime.headSnapshot(ctx)
 			if err != nil || !slices.Equal(currentHeads, expectedHeads) {
 				return fmt.Errorf("%w: credential heads changed while awaiting confirmation", domain.ErrPlanStale)
@@ -1813,7 +1814,12 @@ func (runtime *Runtime) prepareAutoWorker(arguments []string) (Prepared, error) 
 		if !changed {
 			return nil
 		}
-		return runtime.withLock(ctx, func() error { return runtime.syncAll(ctx, true) })
+		return runtime.withLock(ctx, func() error {
+			if runtime.Initialized() {
+				runtime.ensurePQIdentityBestEffort(ctx)
+			}
+			return runtime.syncAll(ctx, true)
+		})
 	}), nil
 }
 

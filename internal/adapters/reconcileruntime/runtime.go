@@ -105,9 +105,6 @@ type Runtime struct {
 	Environment               []string
 	// FromUpdate marks stages applied by yard update, so their next steps name the update.
 	FromUpdate bool
-	// skipPQIdentity verifies a key-tools activation whose post-quantum
-	// identity creation already failed and was reported.
-	skipPQIdentity bool
 	// AdoptLegacyIntegrations permits one initial, exact ownership adoption during
 	// a reviewed init plan. Ordinary integration commands leave it false.
 	AdoptLegacyIntegrations bool

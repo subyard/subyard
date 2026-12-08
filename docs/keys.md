@@ -121,12 +121,12 @@ every host that shares them can read them:
 
 - A new installation is PQ only: its `identity/age.txt` holds an `age-keygen -pq` identity and its
   `ageRecipient` is `age1pq1…`. It writes no statement.
-- An existing host keeps its classic identity, recipient and actor. `yard update` (its key tools
-  activation) or `yard init` adds `identity/age-pq.txt` and the host's signed statement; peers learn it on the next sync or trust,
-  with no re-enrollment. Until then readiness shows it as drift and `yard keys status` as `pq=pending`.
-  The update waits at most `SUBYARD_KEYS_PEER_LOCK_SECONDS` for the ledger. If it cannot create the
-  identity, it warns and completes: the next update retries a failed attempt, and an existing
-  `age-pq.txt` that `yard init` refuses is left to `yard init`, which names the problem.
+- An existing host keeps its classic identity, recipient and actor. Its first credential write
+  (a new value) or `yard keys sync` after the update, or `yard init`, adds `identity/age-pq.txt` and
+  the host's signed statement; `yard update` itself does not touch it. Peers learn it on the next
+  sync or trust, with no re-enrollment. Until then readiness shows it as drift and `yard keys status`
+  as `pq=pending`. If a write or sync cannot create it, it warns, the value is written classic, and
+  the next write or sync retries; `yard init` refuses with the problem.
 - A new value (`add`, `import`, `rotate`, `rollback`, `resolve`, a setup change) is PQ when every
   recipient and every trusted peer has a PQ recipient, this host's own PQ identity is usable and no
   statement conflict involves them; otherwise it stays classic, and a statement conflict says so

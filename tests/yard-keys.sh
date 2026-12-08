@@ -581,13 +581,16 @@ three_id="$(yard_host alpha keys list | awk -F '\t' '$8=="three-host" {print $1}
 yard_host alpha keys sync @beta --now --yes >/dev/null
 yard_host alpha keys sync @gamma --now --yes >/dev/null
 grep -vq '^age1pq1' <<<"$(record_recipients alpha "$three_id")" || fail 'a value went post-quantum before every host updated'
-# Alpha and gamma update; their syncs push the statements to passive beta, so beta's next value is
-# post-quantum and every host can verify and read it.
-bootstrap_keys alpha >/dev/null
-bootstrap_keys gamma >/dev/null
+# An updated classic host gets its post-quantum identity with its first write or sync, without
+# yard init: alpha's add created it; gamma has only trusted so far, and its first sync creates it.
+[ -e "$SUBYARD_KEYS_ROOT/alpha/identity/age-pq.txt" ] || fail 'the first write did not create the post-quantum identity'
+[ ! -e "$SUBYARD_KEYS_ROOT/gamma/identity/age-pq.txt" ] || fail 'trust created the post-quantum identity'
+# The syncs push the statements to passive beta, so beta's next value is post-quantum and every
+# host can verify and read it.
 yard_host alpha keys sync @beta --now --yes >/dev/null
 yard_host alpha keys sync @gamma --now --yes >/dev/null
 yard_host gamma keys sync @beta --now --yes >/dev/null
+[ -e "$SUBYARD_KEYS_ROOT/gamma/identity/age-pq.txt" ] || fail 'the first sync did not create the post-quantum identity'
 printf 'beta-rotation-dummy' | yard_host beta keys rotate "$three_id" --yes >/dev/null
 yard_host alpha keys sync @beta --now --yes >/dev/null
 yard_host gamma keys sync @beta --now --yes >/dev/null

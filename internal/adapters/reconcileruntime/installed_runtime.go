@@ -527,56 +527,8 @@ func (runtime Runtime) observeInstalledKeyRuntime(ctx context.Context) (ports.Ru
 		facts[leaf] = current
 		ready = ready && current
 	}
-	// An initialized classic ledger gets its post-quantum identity with the
-	// update while creation can still succeed. A key file it would refuse, a
-	// failed read or a failed attempt in this activation stays a readiness
-	// finding that points to yard init instead of blocking every update.
-	pending := !runtime.skipPQIdentity && runtime.keysPQIdentityCreatable(ctx)
-	facts["pq-identity-pending"] = pending
-	ready = ready && !pending
 	settings := runtime.installedRuntimeSettings("SUBYARD_AGE_VERSION", "SUBYARD_SOPS_VERSION", "SUBYARD_AGE_SHA256_AMD64", "SUBYARD_AGE_SHA256_ARM64", "SUBYARD_SOPS_SHA256_AMD64", "SUBYARD_SOPS_SHA256_ARM64", "SUBYARD_KEYS_ROOT", "SUBYARD_KEYS_TOOLS_DIR", "SUBYARD_KEYS_SYSTEMD_DIR", "SUBYARD_HOME", "SUBYARD_OPERATOR_HOME", "YARD_RUNTIME_ROOT")
 	return installedRuntimeObservation(ready, facts, struct{ Sources, Settings map[string]string }{sources, settings}), nil
-}
-
-// keysPQIdentityCreatable reports an initialized classic ledger whose
-// post-quantum identity this update can still create; an absent ledger or a
-// failed read is not pending here.
-func (runtime Runtime) keysPQIdentityCreatable(ctx context.Context) bool {
-	keys := runtime.environmentDefault("SUBYARD_KEYS_ROOT", filepath.Join(runtime.Yard.Paths.ConfigHome, "keys"))
-	if _, err := os.Lstat(filepath.Join(keys, "identity.json")); err != nil {
-		return false
-	}
-	credentials, err := runtime.credentialRuntime()
-	if err != nil || !credentials.Initialized() {
-		return false
-	}
-	creatable, err := credentials.PQIdentityCreatable(ctx)
-	return err == nil && creatable
-}
-
-// addKeysPQIdentity creates the pending post-quantum identity best effort:
-// a failure is a warning, and readiness keeps the pending identity as drift
-// that names yard init.
-func (runtime Runtime) addKeysPQIdentity(ctx context.Context) bool {
-	if !runtime.keysPQIdentityCreatable(ctx) {
-		return true
-	}
-	credentials, err := runtime.credentialRuntime()
-	if err == nil {
-		err = credentials.AddPQIdentity(ctx)
-	}
-	if err == nil {
-		return true
-	}
-	if cause := context.Cause(ctx); cause != nil {
-		err = cause
-	}
-	stderr := runtime.Stderr
-	if stderr == nil {
-		stderr = os.Stderr
-	}
-	fmt.Fprintf(stderr, "  [warn] the post-quantum age identity was not created: %v; credential values stay classic here until yard init creates it\n", err)
-	return false
 }
 
 func (runtime Runtime) installedKeyLeaves() []string {
@@ -640,12 +592,6 @@ func (runtime Runtime) applyInstalledRuntimeLeaves(ctx context.Context, id, oper
 			if err := runtime.runScriptEnvironment(ctx, runtime.Stderr, environment, script, arguments...); err != nil {
 				return err
 			}
-		}
-		if !runtime.addKeysPQIdentity(ctx) {
-			if err := context.Cause(ctx); err != nil {
-				return err
-			}
-			runtime.skipPQIdentity = true
 		}
 	}
 	verified, err := runtime.ObserveInstalledRuntime(ctx, id)

@@ -1,11 +1,9 @@
 package reconcileruntime
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,12 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/previewroute"
-	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
@@ -424,12 +420,10 @@ func projectedReleaseFixture(t *testing.T, runtime Runtime) Runtime {
 	return runtime
 }
 
-// An update gives an initialized classic ledger its post-quantum identity
-// through the key tools activation: it is stale until the identity exists.
-// classicKeyLedger returns a runtime whose key ledger a release before
-// post-quantum writes created, and installs keygen as its age-keygen.
-func classicKeyLedger(t *testing.T, environment ...string) (Runtime, string, func(string)) {
-	t.Helper()
+// yard update leaves the credential identity alone: a classic ledger without
+// its post-quantum identity keeps the key tools current, and the identity
+// appears at the host's first credential write or sync instead.
+func TestInstalledKeyRuntimeLeavesThePostQuantumIdentityAlone(t *testing.T) {
 	repository, root := testkit.TempDir(t), testkit.TempDir(t)
 	for _, name := range []string{"scripts/install-key-tools.sh", "scripts/install-keys-auto-sync.sh", "config/systemd/subyard-keys-sync.service.in", "config/systemd/subyard-keys-sync.timer.in"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(repository, name)), 0o700); err != nil {
@@ -442,30 +436,20 @@ func classicKeyLedger(t *testing.T, environment ...string) (Runtime, string, fun
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, filepath.Join(bin, "sops"), []byte("#!/bin/sh\nexit 1\n"), 0o755)
-	// keygen installs an age-keygen whose -pq key has recipient pq; "fail"
-	// makes key generation fail while -y still derives recipients.
-	keygen := func(pq string) {
-		generate := `printf 'FAKE:%s\n' "$recipient"`
-		if pq == "fail" {
-			generate = `echo "age-keygen: no entropy" >&2; exit 1`
-		}
-		testkit.WriteFile(t, filepath.Join(bin, "age-keygen"), []byte(`#!/bin/sh
-set -eu
+	// A classic age-keygen: the ledger is what a release before post-quantum writes created.
+	testkit.WriteFile(t, filepath.Join(bin, "age-keygen"), []byte(`#!/bin/sh
 case "$1" in
-  -pq) shift; recipient='`+pq+`' ;;
-  *) recipient=age1fixture ;;
+  -pq) shift ;;
 esac
 case "${1:-}" in
-  -o) printf 'FAKE:%s\n' "$recipient" > "$2" ;;
+  -o) echo FAKE:age1fixture > "$2" ;;
   -y) sed -n 's/^FAKE://p' "$2" ;;
-  *) `+generate+` ;;
+  *) echo FAKE:age1fixture ;;
 esac
 `), 0o755)
-	}
-	keygen("age1fixture")
-	runtime := Runtime{RepositoryRoot: repository, Stderr: io.Discard, Yard: domain.Context{YardName: "default", Paths: domain.RuntimePaths{
+	runtime := Runtime{RepositoryRoot: repository, Yard: domain.Context{YardName: "default", Paths: domain.RuntimePaths{
 		DataHome: root, OperatorHome: root, ConfigHome: filepath.Join(root, "config"), HostBase: filepath.Join(root, "host"),
-	}}, Environment: append([]string{"SUBYARD_KEYS_TOOLS_DIR=" + filepath.Join(root, "tools"), "PATH=" + os.Getenv("PATH")}, environment...)}
+	}}, Environment: []string{"SUBYARD_KEYS_TOOLS_DIR=" + filepath.Join(root, "tools"), "PATH=" + os.Getenv("PATH")}}
 	credentials, err := runtime.credentialRuntime()
 	if err != nil {
 		t.Fatal(err)
@@ -476,110 +460,11 @@ esac
 	if pending, err := credentials.PQIdentityPending(); err != nil || !pending {
 		t.Fatalf("classic ledger pending = %v %v", pending, err)
 	}
-	return runtime, filepath.Join(root, "config", "keys"), keygen
-}
-
-func TestInstalledKeyRuntimeCreatesThePostQuantumIdentity(t *testing.T) {
-	runtime, keys, keygen := classicKeyLedger(t)
-	keygen(testkit.SyntheticPQRecipient("update"))
-	stale, err := runtime.ObserveInstalledRuntime(context.Background(), "key-tools-runtime")
-	if err != nil || stale.State != ports.RuntimeStateStale {
-		t.Fatalf("a classic ledger without its PQ identity is current: %#v %v", stale, err)
+	observed, err := runtime.ObserveInstalledRuntime(context.Background(), "key-tools-runtime")
+	if err != nil || observed.State != ports.RuntimeStateCurrent {
+		t.Fatalf("a pending post-quantum identity made the key tools stale: %#v %v", observed, err)
 	}
-	if err := runtime.ApplyInstalledRuntime(context.Background(), "key-tools-runtime", "op-pq", stale.Actual, stale.Desired); err != nil {
-		t.Fatal(err)
+	if _, err := os.Lstat(filepath.Join(root, "config", "keys", "identity", "age-pq.txt")); !os.IsNotExist(err) {
+		t.Fatalf("the update touched age-pq.txt: %v", err)
 	}
-	if _, err := os.Lstat(filepath.Join(keys, "identity", "age-pq.txt")); err != nil {
-		t.Fatalf("the activation did not create age-pq.txt: %v", err)
-	}
-	current, err := runtime.ObserveInstalledRuntime(context.Background(), "key-tools-runtime")
-	if err != nil || current.State != ports.RuntimeStateCurrent {
-		t.Fatalf("activation did not converge: %#v %v", current, err)
-	}
-}
-
-func TestInstalledKeyRuntimeCompletesWhenThePostQuantumIdentityFails(t *testing.T) {
-	t.Run("key generation fails: warned, update completes, next update retries", func(t *testing.T) {
-		runtime, keys, keygen := classicKeyLedger(t)
-		keygen("fail")
-		var stderr bytes.Buffer
-		runtime.Stderr = &stderr
-		stale, err := runtime.ObserveInstalledRuntime(context.Background(), "key-tools-runtime")
-		if err != nil || stale.State != ports.RuntimeStateStale {
-			t.Fatalf("observe = %#v %v", stale, err)
-		}
-		if err := runtime.ApplyInstalledRuntime(context.Background(), "key-tools-runtime", "op-pq", stale.Actual, stale.Desired); err != nil {
-			t.Fatalf("a failed PQ identity blocked the update: %v", err)
-		}
-		if !strings.Contains(stderr.String(), "[warn] the post-quantum age identity was not created: generate post-quantum age identity") ||
-			!strings.Contains(stderr.String(), "until yard init creates it") {
-			t.Fatalf("warning = %q", stderr.String())
-		}
-		if _, err := os.Lstat(filepath.Join(keys, "identity", "age-pq.txt")); !os.IsNotExist(err) {
-			t.Fatalf("age-pq.txt after a failed generation: %v", err)
-		}
-		again, err := runtime.ObserveInstalledRuntime(context.Background(), "key-tools-runtime")
-		if err != nil || again.State != ports.RuntimeStateStale {
-			t.Fatalf("a creatable identity is no longer retried: %#v %v", again, err)
-		}
-	})
-	t.Run("refused key file: not stale, no error", func(t *testing.T) {
-		runtime, keys, keygen := classicKeyLedger(t)
-		keygen(testkit.SyntheticPQRecipient("update"))
-		for name, prepare := range map[string]func(string){
-			"group-readable": func(path string) {
-				testkit.WriteFile(t, path, []byte("FAKE:"+testkit.SyntheticPQRecipient("update")+"\n"), 0o640)
-			},
-			"classic key": func(path string) { testkit.WriteFile(t, path, []byte("FAKE:age1fixture\n"), 0o600) },
-			"symlink": func(path string) {
-				target := filepath.Join(filepath.Dir(path), "elsewhere")
-				testkit.WriteFile(t, target, []byte("FAKE:"+testkit.SyntheticPQRecipient("update")+"\n"), 0o600)
-				if err := os.Symlink(target, path); err != nil {
-					t.Fatal(err)
-				}
-			},
-		} {
-			path := filepath.Join(keys, "identity", "age-pq.txt")
-			if err := os.RemoveAll(path); err != nil {
-				t.Fatal(err)
-			}
-			prepare(path)
-			observed, err := runtime.ObserveInstalledRuntime(context.Background(), "key-tools-runtime")
-			if err != nil || observed.State != ports.RuntimeStateCurrent {
-				t.Fatalf("%s: a key file creation refuses keeps the update stale: %#v %v", name, observed, err)
-			}
-		}
-	})
-	t.Run("unreadable identity: observation succeeds", func(t *testing.T) {
-		runtime, keys, _ := classicKeyLedger(t)
-		testkit.WriteFile(t, filepath.Join(keys, "identity.json"), []byte("{"), 0o600)
-		if observed, err := runtime.ObserveInstalledRuntime(context.Background(), "key-tools-runtime"); err != nil || observed.State != ports.RuntimeStateCurrent {
-			t.Fatalf("a failed PQ read failed the observation: %#v %v", observed, err)
-		}
-	})
-	t.Run("held ledger lock: bounded wait, update completes", func(t *testing.T) {
-		runtime, keys, keygen := classicKeyLedger(t, "SUBYARD_KEYS_PEER_LOCK_SECONDS=1")
-		keygen(testkit.SyntheticPQRecipient("update"))
-		var stderr bytes.Buffer
-		runtime.Stderr = &stderr
-		lock, err := safefs.Lock(context.Background(), filepath.Join(keys, "ledger.lock"), false, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer lock.Release()
-		stale, err := runtime.ObserveInstalledRuntime(context.Background(), "key-tools-runtime")
-		if err != nil || stale.State != ports.RuntimeStateStale {
-			t.Fatalf("observe = %#v %v", stale, err)
-		}
-		started := time.Now()
-		if err := runtime.ApplyInstalledRuntime(context.Background(), "key-tools-runtime", "op-pq", stale.Actual, stale.Desired); err != nil {
-			t.Fatalf("a held ledger lock blocked the update: %v", err)
-		}
-		if elapsed := time.Since(started); elapsed > 5*time.Second {
-			t.Fatalf("the activation waited %s for the ledger lock", elapsed)
-		}
-		if !strings.Contains(stderr.String(), "credential ledger is busy") {
-			t.Fatalf("warning = %q", stderr.String())
-		}
-	})
 }

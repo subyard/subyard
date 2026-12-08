@@ -415,6 +415,11 @@ func (runtime *Runtime) verifyRecordRecipients(ctx context.Context, root, path s
 // re-encrypted classic, and refused while this host's own PQ identity is
 // blocked unless it only keeps or drops recipients of its parents. A new value goes post-quantum once the ledger is ready for it.
 func (runtime *Runtime) successorRecipients(ctx context.Context, scope ledgerScope, spec revisionSpec) ([]string, error) {
+	// An updated classic host gets its PQ identity at its first new value,
+	// before its own statement decides whether the recipient set is complete.
+	if spec.NewValue {
+		runtime.ensurePQIdentityBestEffort(ctx)
+	}
 	classic, pq, pqComplete, err := runtime.recipientSets(spec.RecipientActors, false)
 	if err != nil {
 		return nil, err

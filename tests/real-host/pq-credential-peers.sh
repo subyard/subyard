@@ -177,7 +177,7 @@ old_actor="$(jq -r .actorId "$TMP/old/keys/identity.json")"
 ok "trust between a post-quantum-only install and v$OLD_VERSION is refused in both directions"
 use_runtime old "$ROOT/.build/yard" "$TMP/runtime"
 on old _keys-init >/dev/null
-[ -f "$TMP/old/keys/identity/age-pq.txt" ] || fail 'the update did not create the post-quantum identity'
+[ -f "$TMP/old/keys/identity/age-pq.txt" ] || fail 'yard init did not create the post-quantum identity'
 on alpha keys trust @old --yes >"$TMP/trust-updated.out" 2>&1 || fail "the updated host was refused: $(cat "$TMP/trust-updated.out")"
 on alpha keys sync @old --now --yes >/dev/null
 expect_value old s1 TOKEN=s1

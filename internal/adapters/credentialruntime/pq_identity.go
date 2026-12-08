@@ -37,122 +37,90 @@ func (runtime *Runtime) PQIdentityPending() (bool, error) {
 // statement signed with the unchanged signing key. A stored statement is never
 // replaced, so a key that does not match it stays blocked in InspectPQIdentity.
 func (runtime *Runtime) ensurePQIdentity(ctx context.Context) error {
-	return runtime.ensurePQIdentityLocked(ctx, runtime.withLock)
+	return runtime.withLock(ctx, func() error { return runtime.ensurePQIdentityHeld(ctx) })
 }
 
-// AddPQIdentity creates the pending PQ identity during yard update. It waits
-// for the ledger lock at most SUBYARD_KEYS_PEER_LOCK_SECONDS, so a stalled
-// sync cannot hang the update.
-func (runtime *Runtime) AddPQIdentity(ctx context.Context) error {
-	if err := runtime.assertBoundary(); err != nil {
-		return err
+// ensurePQIdentityBestEffort gives an updated classic host its PQ identity at
+// its first write or sync, which already holds the ledger lock. A failure is a
+// warning: the write proceeds classic, the next one retries, and readiness and
+// yard init keep reporting it.
+func (runtime *Runtime) ensurePQIdentityBestEffort(ctx context.Context) {
+	if err := runtime.ensurePQIdentityHeld(ctx); err != nil {
+		fmt.Fprintf(runtime.config.Stderr, "  [warn] the post-quantum age identity was not created: %v; values stay classic here until it is (yard init names the problem)\n", err)
 	}
-	if err := runtime.requireTools(); err != nil {
-		return err
-	}
-	return runtime.ensurePQIdentityLocked(ctx, func(ctx context.Context, run func() error) error {
-		return runtime.withBoundedLock(ctx, ledgerBusy, run)
-	})
 }
 
-// PQIdentityCreatable reports a pending PQ identity that ensurePQIdentity can
-// still create: no age-pq.txt yet, or a private regular file that holds a
-// post-quantum key. A key file it would refuse is left to yard init, whose
-// refusal names the problem; readiness keeps reporting the pending identity.
-func (runtime *Runtime) PQIdentityCreatable(ctx context.Context) (bool, error) {
+// ensurePQIdentityHeld is ensurePQIdentity for a caller that holds the ledger lock.
+func (runtime *Runtime) ensurePQIdentityHeld(ctx context.Context) error {
 	pending, err := runtime.PQIdentityPending()
 	if err != nil || !pending {
-		return false, err
+		return err
+	}
+	identity, err := runtime.rawIdentity()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(runtime.agePQIdentity); errors.Is(err, fs.ErrNotExist) {
+		key, err := runtime.run(ctx, runtime.ageKeygen, []string{"-pq"}, nil, nil)
+		if err != nil {
+			return fmt.Errorf("generate post-quantum age identity: %w", err)
+		}
+		err = safefs.WriteFile(runtime.agePQIdentity, key, safefs.Options{
+			Mode: 0o600, ParentMode: 0o700, TempPattern: ".subyard-write-*", NoReplace: true,
+		})
+		clear(key)
+		if err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
 	}
 	info, err := os.Lstat(runtime.agePQIdentity)
-	if errors.Is(err, fs.ErrNotExist) {
-		return true, nil
-	}
 	if err != nil {
-		return false, err
+		return err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return false, nil
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("post-quantum age identity must be a regular file, not a symlink or special file: %s", runtime.agePQIdentity)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("post-quantum age identity must not be accessible by group or others: %s (mode %04o)",
+			runtime.agePQIdentity, info.Mode().Perm())
 	}
 	derived, err := runtime.run(ctx, runtime.ageKeygen, []string{"-y", runtime.agePQIdentity}, nil, nil)
 	if err != nil {
-		return false, nil
+		return fmt.Errorf("derive post-quantum recipient: %w", err)
 	}
-	return credential.ValidatePQRecipient(strings.TrimSpace(string(derived))) == nil, nil
-}
-
-func (runtime *Runtime) ensurePQIdentityLocked(ctx context.Context, lock func(context.Context, func() error) error) error {
-	return lock(ctx, func() error {
-		pending, err := runtime.PQIdentityPending()
-		if err != nil || !pending {
-			return err
-		}
-		identity, err := runtime.rawIdentity()
-		if err != nil {
-			return err
-		}
-		if _, err := os.Lstat(runtime.agePQIdentity); errors.Is(err, fs.ErrNotExist) {
-			key, err := runtime.run(ctx, runtime.ageKeygen, []string{"-pq"}, nil, nil)
-			if err != nil {
-				return fmt.Errorf("generate post-quantum age identity: %w", err)
-			}
-			err = safefs.WriteFile(runtime.agePQIdentity, key, safefs.Options{
-				Mode: 0o600, ParentMode: 0o700, TempPattern: ".subyard-write-*", NoReplace: true,
-			})
-			clear(key)
-			if err != nil {
-				return err
-			}
-		} else if err != nil {
-			return err
-		}
-		info, err := os.Lstat(runtime.agePQIdentity)
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("post-quantum age identity must be a regular file, not a symlink or special file: %s", runtime.agePQIdentity)
-		}
-		if info.Mode().Perm()&0o077 != 0 {
-			return fmt.Errorf("post-quantum age identity must not be accessible by group or others: %s (mode %04o)",
-				runtime.agePQIdentity, info.Mode().Perm())
-		}
-		derived, err := runtime.run(ctx, runtime.ageKeygen, []string{"-y", runtime.agePQIdentity}, nil, nil)
-		if err != nil {
-			return fmt.Errorf("derive post-quantum recipient: %w", err)
-		}
-		statement := credential.PQStatement{
-			SchemaVersion: 1, Kind: credential.PQStatementKind, ActorID: identity.ActorID,
-			AgeRecipient: identity.AgeRecipient, SigningPublic: identity.SigningPublic,
-			PQRecipient: strings.TrimSpace(string(derived)),
-		}
-		if err := credential.ValidatePQRecipient(statement.PQRecipient); err != nil {
-			return fmt.Errorf("%s does not hold a post-quantum age identity: %w", runtime.agePQIdentity, err)
-		}
-		payload, err := credential.CanonicalPQStatement(statement)
-		if err != nil {
-			return err
-		}
-		signature, err := runtime.signPQStatement(ctx, payload)
-		if err != nil {
-			return err
-		}
-		own := actorKeys{AgeRecipient: identity.AgeRecipient, SigningPublic: identity.SigningPublic, live: true}
-		if err := runtime.verifyPQEntry(ctx, statement, payload, signature, own); err != nil {
-			return fmt.Errorf("own post-quantum statement: %w", err)
-		}
-		path := runtime.pqStatementPath(identity.ActorID)
-		if err := atomicWrite(path+".sig", signature, 0o600); err != nil {
-			return err
-		}
-		if err := safefs.WriteFile(path, payload, safefs.Options{
-			Mode: 0o600, ParentMode: 0o700, TempPattern: ".subyard-write-*", NoReplace: true,
-		}); err != nil {
-			return err
-		}
-		fmt.Fprintf(runtime.config.Stderr, "  [ ok ] created the post-quantum age identity %s and its signed statement\n", runtime.agePQIdentity)
-		return nil
-	})
+	statement := credential.PQStatement{
+		SchemaVersion: 1, Kind: credential.PQStatementKind, ActorID: identity.ActorID,
+		AgeRecipient: identity.AgeRecipient, SigningPublic: identity.SigningPublic,
+		PQRecipient: strings.TrimSpace(string(derived)),
+	}
+	if err := credential.ValidatePQRecipient(statement.PQRecipient); err != nil {
+		return fmt.Errorf("%s does not hold a post-quantum age identity: %w", runtime.agePQIdentity, err)
+	}
+	payload, err := credential.CanonicalPQStatement(statement)
+	if err != nil {
+		return err
+	}
+	signature, err := runtime.signPQStatement(ctx, payload)
+	if err != nil {
+		return err
+	}
+	own := actorKeys{AgeRecipient: identity.AgeRecipient, SigningPublic: identity.SigningPublic, live: true}
+	if err := runtime.verifyPQEntry(ctx, statement, payload, signature, own); err != nil {
+		return fmt.Errorf("own post-quantum statement: %w", err)
+	}
+	path := runtime.pqStatementPath(identity.ActorID)
+	if err := atomicWrite(path+".sig", signature, 0o600); err != nil {
+		return err
+	}
+	if err := safefs.WriteFile(path, payload, safefs.Options{
+		Mode: 0o600, ParentMode: 0o700, TempPattern: ".subyard-write-*", NoReplace: true,
+	}); err != nil {
+		return err
+	}
+	fmt.Fprintf(runtime.config.Stderr, "  [ ok ] created the post-quantum age identity %s and its signed statement\n", runtime.agePQIdentity)
+	return nil
 }
 
 func (runtime *Runtime) signPQStatement(ctx context.Context, payload []byte) ([]byte, error) {

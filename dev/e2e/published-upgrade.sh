@@ -731,11 +731,15 @@ expect_pq_value() { # <label> <value>
   [ -n "$file" ] && [ "$(operator_env cat "$file")" = "$2" ] || die "$1: the post-quantum value did not decrypt"
 }
 verify_pq_credentials_on_candidate() {
-  operator_env test -f "$SETTINGS/keys/identity/age-pq.txt" || die 'the update did not create the post-quantum identity'
-  operator_yard keys status >"$STATE_ROOT/pq-status.log" 2>&1 && grep -Eq '^keys .* pq=yes$' "$STATE_ROOT/pq-status.log" \
-    || { cat "$STATE_ROOT/pq-status.log" >&2; die 'keys status does not show this host as post-quantum'; }
+  # The update leaves the identity alone; the first credential write after it creates it.
+  ! operator_env test -e "$SETTINGS/keys/identity/age-pq.txt" || die 'the update itself created the post-quantum identity'
+  operator_yard keys status >"$STATE_ROOT/pq-status.log" 2>&1 && grep -Eq '^keys .* pq=pending$' "$STATE_ROOT/pq-status.log" \
+    || { cat "$STATE_ROOT/pq-status.log" >&2; die 'keys status does not show the updated host as pending'; }
   printf 'TOKEN=pu-pq-1' | operator_yard keys add pu-pq --consumer staging-env --zone pu-pq --yes >"$STATE_ROOT/pq-add.log" 2>&1 \
     || { cat "$STATE_ROOT/pq-add.log" >&2; die 'adding a post-quantum value failed'; }
+  operator_env test -f "$SETTINGS/keys/identity/age-pq.txt" || die 'the first write did not create the post-quantum identity'
+  operator_yard keys status >"$STATE_ROOT/pq-status.log" 2>&1 && grep -Eq '^keys .* pq=yes$' "$STATE_ROOT/pq-status.log" \
+    || { cat "$STATE_ROOT/pq-status.log" >&2; die 'keys status does not show this host as post-quantum'; }
   PQ_CREDENTIAL="$(operator_yard keys list | awk -F '\t' '$8=="pu-pq" {print $1}')"
   [ -n "$PQ_CREDENTIAL" ] || die 'the post-quantum credential is not listed'
   expect_pq_head 'candidate add'
@@ -744,7 +748,7 @@ verify_pq_credentials_on_candidate() {
     || { cat "$STATE_ROOT/pq-rotate.log" >&2; die 'rotating the post-quantum value failed'; }
   expect_pq_head 'candidate rotate'
   expect_pq_value 'candidate rotate' TOKEN=pu-pq-2
-  ok 'the candidate created the post-quantum identity; new and rotated values are post-quantum and decrypt'
+  ok 'the first write after the update created the post-quantum identity; new and rotated values are post-quantum and decrypt'
 }
 
 # Cleanup removes the journal, so a failed update reports its stopping point first.
