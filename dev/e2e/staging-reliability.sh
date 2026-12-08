@@ -901,10 +901,10 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 6 {
-		panic("owner driver requires runtime, data home, CPU, fixture marker and recipes")
+	if len(os.Args) != 7 {
+		panic("owner driver requires runtime, data home, CPU, fixture marker, recipes and configuration home")
 	}
-	root, home, cpu, marker := os.Args[1], os.Args[2], os.Args[3], os.Args[4]
+	root, home, cpu, marker, configHome := os.Args[1], os.Args[2], os.Args[3], os.Args[4], os.Args[6]
 	runner := testvmsruntime.ProcessRunner{}
 	actual, _, err := runner.Run(context.Background(), "incus", []string{"project", "get", "subyard-test-yard", "user.subyard-e2e.image-cache"}, nil, nil)
 	if err != nil || string(actual) != marker+"\n" {
@@ -917,7 +917,7 @@ func main() {
 		}
 	}
 	backend := testvmsruntime.Backend{
-		RepositoryRoot: os.Args[5], DataHome: home, Dispatcher: root + "/bin/yard-engine",
+		RepositoryRoot: os.Args[5], DataHome: home, ConfigHome: configHome, Dispatcher: root + "/bin/yard-engine",
 		Project: "subyard-test-yard", Instance: "yard-test-yard", YardName: "test-yard", DesiredPower: "running", Output: os.Stderr,
 		Environment: map[string]string{"NESTED_E2E_VMS": "1", "DEV_USER": "dev", "E2E_VM_IMAGE": "images:debian/13/cloud",
 			"E2E_VM_CPU": cpu, "E2E_VM_MEMORY": "2GiB", "E2E_VM_DISK": "10GiB", "E2E_VM_SLOT_COUNT": "1", "E2E_VM_BOOT_TIMEOUT": "300", "E2E_DISK_RESERVE": "4GiB"},
@@ -978,7 +978,7 @@ GOSTAGINGOWNER
     sshd -t
     systemctl is-active --quiet ssh.service
   '
-  "$bootstrap/owner" "$SUBYARD_HOME/runtime/current" "$SUBYARD_HOME" "$diagnostic_cpu" "$MARKER" "$recipes" || bootstrap_rc=$?
+  "$bootstrap/owner" "$SUBYARD_HOME/runtime/current" "$SUBYARD_HOME" "$diagnostic_cpu" "$MARKER" "$recipes" "$OWNER_CONFIG_HOME" || bootstrap_rc=$?
   if [ "$bootstrap_rc" != 0 ]; then
     if verify_broker_installation; then BROKER_INSTALLED=1; fi
     return "$bootstrap_rc"
@@ -1167,8 +1167,10 @@ PYBASELINE
     python3 "$ROOT/dev/e2e/pty-answer.py" --transcript "$STATE_PARENT/live-work-declined.log" --live-work no -- \
     "$baseline_owner" update --version "$P0_OWNER_VERSION" --offline | tail -n 1)" \
     || die 'update that kept the live broker failed'
-  jq -e '.live_work_questions==1 and .exit_code==0' <<<"$summary" >/dev/null \
-    || die "update did not ask once about the broker's live work: $summary"
+  jq -e '.live_work_questions==1 and .exit_code==0' <<<"$summary" >/dev/null || {
+    tail -n 80 "$STATE_PARENT/live-work-declined.log" >&2 || true
+    die "update did not ask once about the broker's live work: $summary"
+  }
   [ "$(runtime_yard version)" = "yard $P0_OWNER_VERSION" ] || die 'candidate runtime was not activated'
   [ "$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")" = "$before_owner" ] \
     || die 'declined live work question recreated the broker'
