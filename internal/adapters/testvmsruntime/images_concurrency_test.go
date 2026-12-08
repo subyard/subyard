@@ -286,10 +286,10 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			if strings.HasSuffix(command, "-- cat /var/lib/subyard/base-manifest.sha256") {
 				return []byte(strings.Repeat("c", 64)), nil, nil
 			}
-			if strings.HasSuffix(command, "-- passwd --status dev") {
+			if strings.HasSuffix(command, " passwd --status dev") {
 				return []byte("dev P fixture"), nil, nil
 			}
-			if strings.HasSuffix(command, "-- sshd -T") {
+			if strings.HasSuffix(command, " sshd -T") {
 				return []byte("passwordauthentication no"), nil, nil
 			}
 		case strings.HasPrefix(command, "stop e2e-base-1 "):

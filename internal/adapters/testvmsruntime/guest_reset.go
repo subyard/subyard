@@ -107,6 +107,8 @@ type guestResetGuard struct {
 	recordReconnect func(error) error
 }
 
+// Boot tracking also enables same-boot recovery; those operations must reserve
+// exit 255 for Incus by using guestWithExecStatus.
 func (guard *guestResetGuard) run(ctx context.Context, step string, trackBoot bool, operation func() error) error {
 	var earlier []error
 	for rerun := 0; ; rerun++ {
@@ -120,8 +122,7 @@ func (guard *guestResetGuard) run(ctx context.Context, step string, trackBoot bo
 			return nil
 		}
 		failed := append([]error{err}, earlier...)
-		var native *CommandError
-		if !errors.As(err, &native) || native.ExitCode != 255 {
+		if !incusExecDisconnected(err) {
 			return errors.Join(failed...)
 		}
 		reset := guard.waitGuestReset(ctx, before)
@@ -162,6 +163,11 @@ func (guard *guestResetGuard) run(ctx context.Context, step string, trackBoot bo
 		}
 		earlier = append(earlier, evidence)
 	}
+}
+
+func incusExecDisconnected(err error) bool {
+	var native *CommandError
+	return errors.As(err, &native) && native.ExitCode == 255
 }
 
 // The vsock failure can reach the exec before Incus's reset record reaches the event stream.
@@ -263,7 +269,7 @@ func (guard *guestResetGuard) recover(ctx context.Context, evidence *guestResetE
 	}
 	if _, err := rt.guest(ctx, vm, []string{"DEBIAN_FRONTEND=noninteractive"},
 		"timeout", "--kill-after=10", fmt.Sprintf("%.0f", guestResetRepair.Seconds()),
-		"dpkg", "--force-confdef", "--force-confold", "--configure", "-a"); err != nil {
+		"sh", "-eu", "-c", guestRepairPackages); err != nil {
 		return fmt.Errorf("repair interrupted package configuration in %s: %w", vm, err)
 	}
 	return nil

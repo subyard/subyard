@@ -1774,8 +1774,11 @@ records a `base_builder.guest_reset` event whose error holds the newest part of 
 If the VM toolchain step fails with exit 255 and Incus reports no reset, the broker compares the
 guest's boot ID with the one it read before the step. A changed ID takes the reset recovery path.
 If the agent answers with the same ID, the broker records `base_builder.agent_reconnect` and reruns
-the step once. The install holds a guest-local `flock`, so a rerun waits for apt to finish and skips
-apt if the first install completed. Each step has one recovery rerun, and an exit 255 with neither
+the step once. The toolchain's exec wrapper reserves exit 255 for Incus and reports a guest
+command's own exit 255 as a command failure. The install holds a guest-local `flock`, so a rerun
+waits for apt to finish and skips apt if the first install completed. If the dpkg journal still
+has pending entries, the installer repairs the interrupted package configuration under that lock
+before it runs apt. Each step has one recovery rerun, and an exit 255 with neither
 reset nor same-boot evidence fails the build. The failed build's builder and slot incidents keep
 each reset's evidence in
 `guest_reset_N_*` sections, each its newest 16 KiB; `guest_reset_N_log_read` gives the time and
