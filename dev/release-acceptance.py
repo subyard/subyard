@@ -451,20 +451,11 @@ CI_HOSTED_CHECKS = frozenset({
     "profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client",
     # Runs on the hosted runner itself, see CI_HOSTED_RUNNER.
     "profile:android/share",
-    # Nested-VM checks: release-vm.yml runs them only on Intel runners, see CI_HOSTED_NESTED.
     "profile:amnezia", "profile:android/gradle", "profile:android/memory-lease",
     "profile:telemetry/local", "profile:telemetry/resources",
     "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
     "vm:staging-reliability", "vm:p0-yard-maintenance",
     "vm:p0-full",
-})
-# Hosted checks that boot a VM inside the leased VM: the Periodic E2E NESTED and SPLIT checks.
-# release-vm.yml runs them in copies on Intel runners only and reschedules those that found none.
-CI_HOSTED_NESTED = CI_HOSTED_CHECKS & frozenset({
-    "profile:amnezia", "profile:android/gradle", "profile:android/memory-lease",
-    "profile:telemetry/local", "profile:telemetry/resources",
-    "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
-    "vm:staging-reliability", "vm:p0-yard-maintenance", "vm:p0-full",
 })
 # Runner-tier hosted checks that keep their declared tier, as in Periodic E2E: the job's own
 # ubuntu-24.04 runner is the lease, so the emulator is not nested inside a leased VM. The share
@@ -508,6 +499,29 @@ def hosted_checks(root, version, inventory):
     if unknown:
         raise ValueError("unknown CI hosted checks: " + ",".join(unknown))
     return sorted(pinned & CI_HOSTED_CHECKS)
+
+
+def hosted_nested_checks(root, inventory):
+    entries = check_declarations(root, inventory)
+    nested = {name for name, entry in entries.items() if name in CI_HOSTED_CHECKS
+              and declarations.needs_nested_hosted_cpu(entry, resolve_tier(entry, "full", name))}
+    legacy = {name for name in entries.keys() & CI_HOSTED_CHECKS if "cpu" not in entries[name].get("lease", {})}
+    if not legacy:
+        return nested
+    # Frozen older candidates declared placement in their collector, before schema v3.
+    node = source_definition(root, "dev/release-acceptance.py", "CI_HOSTED_NESTED")
+    match node:
+        case ast.Assign(value=ast.BinOp(left=ast.Name(id="CI_HOSTED_CHECKS"), op=ast.BitAnd(),
+                                       right=ast.Call(func=ast.Name(id="frozenset"), args=[ast.Set(elts=items)], keywords=[]))) if all(
+                isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items):
+            return (nested - legacy) | (legacy & {item.value for item in items})
+        case None:
+            # Before the Intel gate existed, reserve known nested checks for local execution.
+            if root != ROOT:
+                nested |= legacy & hosted_nested_checks(ROOT, profile_inventory(ROOT))
+            return nested
+        case _:
+            raise ValueError("invalid pinned CI_HOSTED_NESTED declaration")
 
 
 def validate_hosted_binding(name, result, candidate, manifest):
@@ -3410,6 +3424,7 @@ def main():
     launch.add_argument("--image", choices=declarations.IMAGES)
     hosted_tier = sub.add_parser("hosted-tier", help="print the lease tier of a hosted release job: runner or vm")
     hosted_tier.add_argument("check")
+    hosted_tier.add_argument("--with-cpu", action="store_true", help="append the declared vCPU count when set")
     prep = sub.add_parser("prepare", help="retain an immutable source/artifact candidate")
     prep.add_argument("--version", required=True)
     prep.add_argument("--output", type=Path, required=True)
@@ -3465,7 +3480,12 @@ def main():
     if args.action == "hosted-tier":
         # A hosted job places its check at the full-level tier, the one source of the runner exception.
         declaration = check_declarations(ROOT, profile_inventory(ROOT)).get(args.check, {})
-        print("runner" if resolve_tier(declaration, "full", args.check) == "runner" else "vm")
+        tier = resolve_tier(declaration, "full", args.check)
+        cpu = declaration.get("lease", {}).get("cpu")
+        if args.with_cpu and cpu is not None:
+            print(tier, cpu)
+        else:
+            print(tier)
         return 0
     if args.action == "placement":
         entries = check_declarations(ROOT, {})

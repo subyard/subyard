@@ -347,6 +347,7 @@ jobs:
           CHECK_ID: ${{ matrix.id }}
           CHECK_COMMAND: ${{ toJSON(matrix.command) }}
           SUBYARD_E2E_TIER: ${{ matrix.tier }}
+          SUBYARD_E2E_POOL_CPU: ${{ matrix.cpu }}
           SUBYARD_E2E_PUBLISHED_RELEASE_JSON: ${{ runner.temp }}/published-release.json
         run: |
           mapfile -t command < <(jq -r '.[]' <<<"$CHECK_COMMAND")
@@ -482,6 +483,7 @@ jobs:
           CHECK_ID: ${{ matrix.id }}
           CHECK_COMMAND: ${{ toJSON(matrix.command) }}
           SUBYARD_E2E_TIER: ${{ matrix.tier }}
+          SUBYARD_E2E_POOL_CPU: ${{ matrix.cpu }}
         run: |
           mapfile -t command < <(jq -r '.[]' <<<"$CHECK_COMMAND")
           bash dev/ci/periodic-e2e.sh check "$CHECK_ID" \

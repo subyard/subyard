@@ -181,7 +181,7 @@ install_runtime() {
 # The documented path for a host without Incus: init installs it, then the service is registered.
 # This process predates the incus-admin group that init creates.
 install_pool() {
-  local check_id="$1" free_gib
+  local cpu="$1" free_gib
   install -d -m 0700 "$HOME/.config/subyard"
   cat >> "$HOME/.config/subyard/config.env" <<'CONFIG'
 CODING_TOOL_INTEGRATIONS=''
@@ -189,13 +189,9 @@ E2E_VM_SLOT_COUNT=1
 E2E_MEMORY_RESERVE=2GiB
 E2E_DISK_RESERVE=2GiB
 CONFIG
-  # Checks that boot the Android emulator. Its two vCPUs starve a 2-vCPU leased VM: the emulator's
-  # cgroup CPU pressure stays above the readiness limit and boots run into the 20-minute bound.
-  # A third vCPU lets them settle.
-  case "$check_id" in
-    profile:android/*|profile:telemetry/resources)
-      printf 'E2E_VM_CPU=3\n' >> "$HOME/.config/subyard/config.env" ;;
-  esac
+  if [ -n "$cpu" ]; then
+    printf 'E2E_VM_CPU=%s\n' "$cpu" >> "$HOME/.config/subyard/config.env"
+  fi
   # The default 20 GiB disk needs 62 GiB to build a base; the small runner disk has less.
   free_gib="$(df --output=avail -BG "$HOME" | tail -n 1 | tr -dc 0-9)"
   if [ "$free_gib" -lt 65 ]; then
@@ -362,6 +358,8 @@ check_probes() {
   local id="$1"
   BUNDLE="$2"
   shift 2
+  local cpu="${SUBYARD_E2E_POOL_CPU:-}"
+  [[ -z "$cpu" || "$cpu" =~ ^[1-9][0-9]*$ ]] || die 'pool CPU must be a positive integer'
   : > "$RESULTS"
   probe facts facts
   probe kvm-udev enable_kvm
@@ -373,7 +371,7 @@ check_probes() {
     probe_after runner-host "check:$id" run_check "$@"
   else
     probe_after candidate candidate-runtime install_runtime
-    probe_after candidate-runtime test-vms-service install_pool "$id"
+    probe_after candidate-runtime test-vms-service install_pool "$cpu"
     probe_after test-vms-service "check:$id" run_check "$@"
   fi
   probe facts-after facts
@@ -404,8 +402,8 @@ case "${1:-}" in
     # Source verification and profile inventory need tools before any VM setup.
     prepare_packages || exit $?
     python3 -B "$collector" prepare --prepared "$prepared" --output "$output" --version "$version" || exit $?
-    # A CI_HOSTED_RUNNER check leases this runner itself, as in Periodic E2E; the others lease a VM.
-    tier="$(python3 -B "$collector" hosted-tier "$check_id")" || exit $?
+    placement="$(python3 -B "$collector" hosted-tier "$check_id" --with-cpu)" || exit $?
+    read -r tier SUBYARD_E2E_POOL_CPU <<< "$placement"
     [ "$tier" != runner ] || export SUBYARD_E2E_TIER=runner
     # The collector is executed from the managed workspace so its lease attribution is ordinary.
     # Its aggregate exit remains incomplete while other checks are unrequested.

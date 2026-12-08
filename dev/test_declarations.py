@@ -294,6 +294,12 @@ def declared_tier(entry):
     return tier
 
 
+def needs_nested_hosted_cpu(entry, tier):
+    # The hosted nested job requires Intel and excludes the Xeon Platinum 8573C.
+    # On runner tier there is no leased VM between the workload and the hosted runner.
+    return tier == "vm" and "nested-vm" in entry.get("needs", [])
+
+
 def profile_inventory(root):
     rows = subprocess.check_output(["bash", "dev/test-profiles.sh", "--e2e", "--list"],
                                    cwd=root, text=True, stderr=subprocess.DEVNULL).splitlines()

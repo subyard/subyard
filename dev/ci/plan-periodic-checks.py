@@ -108,15 +108,14 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None):
         if tier == "runner" and image != declarations.RUNNER_IMAGE:
             continue
         check["tier"] = tier
+        if (cpu := entry.get("lease", {}).get("cpu")) is not None:
+            check["cpu"] = cpu
         if reason := entry.get("tier_reason"):
             check["tier_reason"] = declarations.TIER_REASONS[reason]
         if entry.get("schedule") == "dispatch" or image not in entry.get("images", declarations.IMAGES):
             check["manual"] = True
         check["command"] = ["--image", image, *check["command"]]
-        # VM-tier checks that boot a VM in the lease use the Intel-gated job; on runner tier
-        # the hosted machine itself provides the host and nothing nests.
-        nested = tier == "vm" and "nested-vm" in entry.get("needs", [])
-        available[check["id"]] = (check, nested)
+        available[check["id"]] = (check, declarations.needs_nested_hosted_cpu(entry, tier))
     requested = set((checks or "").split())
     # The workflow treats any non-empty input as a selected run, so such a run must name IDs.
     if checks and not requested:

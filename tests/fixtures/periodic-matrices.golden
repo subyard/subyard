@@ -158,10 +158,10 @@
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/release-vm-check.sh", "integration-selection/container", "--slot", "1"], "id": "vm:integration-selection/container", "tier": "vm", "tier_reason": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/release-vm-check.sh", "integration-selection/default", "--slot", "1"], "id": "vm:integration-selection/default", "tier": "vm", "tier_reason": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/release-vm-check.sh", "integration-selection/special", "--slot", "1"], "id": "vm:integration-selection/special", "tier": "vm", "tier_reason": "the test-vms role requires KVM and vsock devices unavailable in system-container leases"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "full", "--slot", "1"], "id": "profile:android/full", "tier": "runner"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "memory-lease", "--slot", "1"], "id": "profile:android/memory-lease", "tier": "runner"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "gradle", "--slot", "1"], "id": "profile:android/gradle", "tier": "runner"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "share", "--slot", "1"], "id": "profile:android/share", "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "full", "--slot", "1"], "cpu": 3, "id": "profile:android/full", "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "memory-lease", "--slot", "1"], "cpu": 3, "id": "profile:android/memory-lease", "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "gradle", "--slot", "1"], "cpu": 3, "id": "profile:android/gradle", "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "share", "--slot", "1"], "cpu": 3, "id": "profile:android/share", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/git-fetch/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:git-fetch", "tier": "system-container"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/github/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:github", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/herdr/tests/e2e/acceptance.sh", "--lane", "lifecycle", "--slot", "1"], "id": "profile:herdr/lifecycle", "tier": "vm"}
@@ -178,7 +178,7 @@
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "stuck-recovery", "--slot", "1"], "id": "profile:orca/stuck-recovery", "tier": "vm", "tier_reason": "the published baseline's route guard rejects the veth uplink of a system-container lease"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/subyard-dev/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:subyard-dev", "tier": "system-container"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--local", "--slot", "1"], "id": "profile:telemetry/local", "tier": "runner"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources", "--slot", "1"], "id": "profile:telemetry/resources", "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources", "--slot", "1"], "cpu": 3, "id": "profile:telemetry/resources", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--published-rollback", "--slot", "1"], "id": "profile:telemetry/published-rollback", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "full-uninstall", "--slot", "1"], "id": "profile:test-vms/full-uninstall", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms-client/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:test-vms-client", "tier": "vm"}
@@ -225,10 +225,10 @@
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/release-vm-check.sh", "integration-selection/container", "--slot", "1"], "id": "vm:integration-selection/container", "tier": "vm", "tier_reason": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/release-vm-check.sh", "integration-selection/default", "--slot", "1"], "id": "vm:integration-selection/default", "tier": "vm", "tier_reason": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted"}
 {"command": ["--image", "ubuntu-24.04", "bash", "dev/e2e/release-vm-check.sh", "integration-selection/special", "--slot", "1"], "id": "vm:integration-selection/special", "tier": "vm", "tier_reason": "the test-vms role requires KVM and vsock devices unavailable in system-container leases"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "full", "--slot", "1"], "id": "profile:android/full", "tier": "runner"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "memory-lease", "--slot", "1"], "id": "profile:android/memory-lease", "tier": "runner"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "gradle", "--slot", "1"], "id": "profile:android/gradle", "tier": "runner"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "share", "--slot", "1"], "id": "profile:android/share", "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "full", "--slot", "1"], "cpu": 3, "id": "profile:android/full", "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "memory-lease", "--slot", "1"], "cpu": 3, "id": "profile:android/memory-lease", "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "gradle", "--slot", "1"], "cpu": 3, "id": "profile:android/gradle", "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "share", "--slot", "1"], "cpu": 3, "id": "profile:android/share", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/git-fetch/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:git-fetch", "tier": "system-container"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/github/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:github", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/herdr/tests/e2e/acceptance.sh", "--lane", "lifecycle", "--slot", "1"], "id": "profile:herdr/lifecycle", "tier": "vm"}
@@ -245,7 +245,7 @@
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", "stuck-recovery", "--slot", "1"], "id": "profile:orca/stuck-recovery", "tier": "vm", "tier_reason": "the published baseline's route guard rejects the veth uplink of a system-container lease"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/subyard-dev/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:subyard-dev", "tier": "system-container"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--local", "--slot", "1"], "id": "profile:telemetry/local", "tier": "runner"}
-{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources", "--slot", "1"], "id": "profile:telemetry/resources", "tier": "runner"}
+{"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources", "--slot", "1"], "cpu": 3, "id": "profile:telemetry/resources", "tier": "runner"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--published-rollback", "--slot", "1"], "id": "profile:telemetry/published-rollback", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "full-uninstall", "--slot", "1"], "id": "profile:test-vms/full-uninstall", "tier": "vm"}
 {"command": ["--image", "ubuntu-24.04", "bash", "config/profiles/test-vms-client/tests/e2e/acceptance.sh", "--slot", "1"], "id": "profile:test-vms-client", "tier": "vm"}

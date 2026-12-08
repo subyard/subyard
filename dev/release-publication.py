@@ -1255,9 +1255,11 @@ def publish_remote(github, prepared, document, root):
     counted = sorted(name for name, result in document["checks"].items() if result.get("execution") == "ci-preparation")
     if counted and run["preparation_policy"] not in CI_COUNTED_POLICIES:
         raise ValueError("preparation workflow policy does not run the counted checks: " + ",".join(counted))
-    for name, result in document["checks"].items():
-        if result.get("execution") == "ci-hosted":
-            hosted_run_job(github, identity, name, result["ci_hosted"])
+    hosted = {name: result for name, result in document["checks"].items() if result.get("execution") == "ci-hosted"}
+    if hosted:
+        nested = a.hosted_nested_checks(root, a.profile_inventory(root))
+        for name, result in hosted.items():
+            hosted_run_job(github, identity, name, result["ci_hosted"], nested)
     report_unrun_checks(document, root)
     report_inherited_checks(document)
     report_ci_checks(document)
@@ -1441,7 +1443,7 @@ def hosted_copy_ran(job):
                for step in job.get("steps") or ())
 
 
-def hosted_run_job(github, identity, name, metadata):
+def hosted_run_job(github, identity, name, metadata, nested):
     """Recheck GitHub-owned execution facts, independently of artifact claims."""
     run_id, attempt = metadata["run_id"], metadata["run_attempt"]
     run = github.api(f"actions/runs/{run_id}/attempts/{attempt}")
@@ -1462,7 +1464,7 @@ def hosted_run_job(github, identity, name, metadata):
         # A copy counts only when it ran the check, every copy of the attempt finished and none
         # that ran it failed.
         copies = [job for job in jobs if hosted_job_check(job)[0] == name and hosted_job_check(job)[1] is not None]
-        if name not in a.CI_HOSTED_NESTED or not hosted_copy_ran(matches[0]):
+        if name not in nested or not hosted_copy_ran(matches[0]):
             raise ValueError("hosted check copy did not run the check")
         if any(job.get("status") != "completed" for job in copies):
             raise ValueError("another copy of the hosted check has not finished in the same attempt")
@@ -1488,10 +1490,11 @@ def start_ci_hosted(github, directory, identity, workflow_ref=None):
             for name in names:
                 print(f"CI-HOSTED-SKIP {name}: unknown hosted workflow policy", flush=True)
             return
+        nested = a.hosted_nested_checks(root, receipt["profiles"])
         dispatched = names
         if policy not in a.CI_HOSTED_NESTED_POLICIES:
             # Without the Intel gate a nested check cannot finish on hosted runners: it runs locally.
-            dispatched = [name for name in names if name not in a.CI_HOSTED_NESTED]
+            dispatched = [name for name in names if name not in nested]
             for name in sorted(set(names) - set(dispatched)):
                 print(f"CI-HOSTED-SKIP {name}: hosted workflow policy runs no nested VM checks", flush=True)
             if not dispatched:
@@ -1509,7 +1512,7 @@ def start_ci_hosted(github, directory, identity, workflow_ref=None):
         if dispatched != names:
             state["inventory"] = names
         if policy in a.CI_HOSTED_NESTED_POLICIES:
-            state["nested"] = [name for name in names if name in a.CI_HOSTED_NESTED]
+            state["nested"] = [name for name in names if name in nested]
         write_json(path, state)
     run_id, attempt = candidate_parts(identity["candidate_id"])
     nested = state.get("nested")
@@ -1725,7 +1728,7 @@ def collect_ci(github, directory, identity):
     nested = set(state.get("nested", ()))
     # Results are keyed by (position in the chain, run attempt), newest last.
     owned, succeeded, failed, decided = set(), {}, set(), set()
-    limit = len(a.CI_HOSTED_CHECKS) + (HOSTED_NESTED_COPIES - 1) * len(a.CI_HOSTED_NESTED) + 1
+    limit = len(a.CI_HOSTED_CHECKS) + (HOSTED_NESTED_COPIES - 1) * len(nested) + 1
     chain = []
     try:
         chain, broken = discover_chain(github, state["request"])
@@ -1774,6 +1777,7 @@ def collect_ci(github, directory, identity):
     root, receipt = a.load_bound(output)
     commands = a.commands(root, identity["version"], receipt["profiles"])
     tiers = a.receipt_tiers(root, receipt)
+    declared_nested = a.hosted_nested_checks(root, receipt["profiles"]) if nested else set()
     unavailable_artifacts = set()
     for name in state["checks"]:
         if a.STOP.is_set():
@@ -1844,7 +1848,7 @@ def collect_ci(github, directory, identity):
             policy = workflow_file_blob(github, ".github/workflows/release-vm.yml", identity["commit"])
             metadata = {"run_id": run_id, "run_attempt": attempt, "job_id": job["id"], "policy": policy,
                         "head_sha": identity["commit"], "candidate_sha256": identity_hash(identity)}
-            hosted_run_job(github, identity, name, metadata)
+            hosted_run_job(github, identity, name, metadata, declared_nested)
             checks = incoming.get("checks")
             if not isinstance(checks, dict) or not isinstance(checks.get(name), dict):
                 raise ValueError("matching hosted artifact check result is malformed")
