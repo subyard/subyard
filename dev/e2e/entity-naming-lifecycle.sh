@@ -52,9 +52,12 @@ copy_remote() {
   remote dd "of=$2" status=none < "$1"
 }
 cleanup() {
-  local name
+  local name native_name
   for name in live-b live-a demo; do
-    if [ "$(remote_dev incus config get "yard-$name" user.subyard.entity-fixture --project "subyard-$name" 2>/dev/null || true)" = "$RUN_ID" ]; then
+    native_name="$name"
+    # Renaming the registration leaves the existing native instance and project names in place.
+    [ "$name" != live-b ] || native_name=live-a
+    if [ "$(remote_dev incus config get "yard-$native_name" user.subyard.entity-fixture --project "subyard-$native_name" 2>/dev/null || true)" = "$RUN_ID" ]; then
       remote_dev env HOME="$REMOTE/home" SUBYARD_OPERATOR_HOME="$REMOTE/home" \
         SUBYARD_CONFIG_HOME="$REMOTE/config-home" SUBYARD_HOME="$REMOTE_DATA" \
         "$REMOTE/bin/yard" -Y "$name" teardown --yes >/dev/null 2>&1 || true
@@ -809,9 +812,11 @@ legacy_yard yards >"$LOCAL/legacy-adopt.out" 2>&1 || true
 grep -Fxq 'OWNER_YARD_NAME=live-a' "$LEGACY/config/yards/la/config.env" \
   && jq -e '.inventory.yards[] | select(.name == "live-a")' "$LEGACY/data/owner-inventory/owners/$HOST_ID.json" >/dev/null \
   || { cat "$LOCAL/legacy-adopt.out" >&2; fail 'the interrupted adoption replaced the alias or the previous snapshot'; }
+[ "$(cat "$LEGACY/data/owner-inventory/routing/$HOST_ID/live-b/projects/rename-routed" 2>/dev/null)" = routed ] \
+  || { cat "$LOCAL/legacy-adopt.out" >&2; fail 'the interrupted adoption did not move the routed project'; }
 chmod 0700 "$LEGACY/config/yards/la"
-legacy_yard host list >"$LOCAL/legacy-host-list.out" 2>&1 \
-  || { cat "$LOCAL/legacy-host-list.out" >&2; fail 'host list did not finish the adoption'; }
+legacy_yard yards >"$LOCAL/legacy-adopt-retry.out" 2>&1 \
+  || { cat "$LOCAL/legacy-adopt-retry.out" >&2; fail 'inventory refresh did not finish the adoption'; }
 # Keep what the adoption left in the lane log before any check or cleanup.
 {
   printf 'evidence: adopted alias config.env:\n'
@@ -826,7 +831,7 @@ legacy_yard host list >"$LOCAL/legacy-host-list.out" 2>&1 \
 # The adoption rewrites only OWNER_YARD_NAME, through the persistent
 # assignment editor, which quotes the value; untouched lines stay as written.
 grep -Fxq "OWNER_YARD_NAME='live-b'" "$LEGACY/config/yards/la/config.env" \
-  || fail 'the adoption did not point the alias at live-b'
+  || { cat "$LOCAL/legacy-adopt-retry.out" >&2; fail 'the adoption did not point the alias at live-b'; }
 grep -Fxq 'SSH_HOST=legacy-live' "$LEGACY/config/yards/la/config.env" \
   || fail 'the adoption changed another alias setting'
 legacy_yard update --rollback --yes >"$LOCAL/legacy-rollback.out" 2>&1 \
