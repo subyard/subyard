@@ -21,8 +21,7 @@ root="$1" state="$2" yard_name="$3" project="$4" instance="$5"
 # shellcheck disable=SC2034
 android_fixture=recovery
 android_phase_begin setup
-# Without a frozen candidate, android_candidate_install installed this checkout's runtime here.
-if YARD_BIN="$(release_candidate_prepare "$root")"; then unset YARD_ENGINE_PATH; else candidate_rc=$?; [ "$candidate_rc" = 1 ] || exit "$candidate_rc"; YARD_BIN="$state/runtime/current/bin/yard"; unset YARD_ENGINE_PATH; fi
+if YARD_BIN="$(release_candidate_prepare "$root")"; then unset YARD_ENGINE_PATH; else candidate_rc=$?; [ "$candidate_rc" = 1 ] || exit "$candidate_rc"; YARD_BIN="$root/.build/yard"; fi
 [[ "$root" = /* && "$state" = /* ]] || fail 'root and state must be absolute paths'
 for name in "$yard_name" "$project" "$instance"; do
   [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*$ ]] || fail 'invalid fixture identifier'
