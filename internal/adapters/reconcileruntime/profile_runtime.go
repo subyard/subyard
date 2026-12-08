@@ -414,7 +414,7 @@ func (runtime Runtime) applyProfileRuntimes(ctx context.Context) error {
 		case ports.RuntimeStateAbsent, ports.RuntimeStateCurrent:
 			continue
 		case ports.RuntimeStateDeferred:
-			runtime.reportProfileRuntimeDeferred(definition.Runtime.ActivationID)
+			runtime.reportProfileRuntimeDeferred(definition.Runtime.ActivationID, observation)
 			continue
 		case ports.RuntimeStateStale:
 		default:
@@ -702,10 +702,17 @@ func decodeProfileRuntimeObservation(payload []byte) (ports.RuntimeObservation, 
 	return observation, nil
 }
 
-func (runtime Runtime) reportProfileRuntimeDeferred(activationID string) {
-	if runtime.Stderr != nil {
-		fmt.Fprintf(runtime.Stderr, "  [ .. ] Profile runtime %s refresh deferred while the yard is stopped; it will be inspected after the yard starts\n", activationID)
+// reportProfileRuntimeDeferred names a deferred runtime. One that discloses
+// work of the yard's next init says that work instead: its yard may be running.
+func (runtime Runtime) reportProfileRuntimeDeferred(activationID string, observation ports.RuntimeObservation) {
+	if runtime.Stderr == nil {
+		return
 	}
+	if observation.Consequence != "" {
+		fmt.Fprintf(runtime.Stderr, "  [ .. ] Profile runtime %s: %s\n", activationID, observation.Consequence)
+		return
+	}
+	fmt.Fprintf(runtime.Stderr, "  [ .. ] Profile runtime %s refresh deferred while the yard is stopped; it will be inspected after the yard starts\n", activationID)
 }
 
 type profileRuntimeBoundedBuffer struct {

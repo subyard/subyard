@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -100,34 +101,26 @@ func ApplyGrants(path, payload string) error {
 
 // BuildGrants reads the owner host's key and every yard's grant record,
 // yards/NAME/test-vms-grant.json below the configuration root. The record
-// directory names the yard, so a renamed yard keeps its grant. An invalid or
-// duplicate entry is skipped and reported; only an unreadable yard directory
-// fails the build.
+// directory names the yard, so a renamed yard keeps its grant. An invalid
+// entry, and every holder of a shared key, is skipped and reported; only an
+// unreadable yard directory fails the build.
 func BuildGrants(configHome, dataHome string) (GrantList, error) {
 	if !filepath.IsAbs(configHome) || !filepath.IsAbs(dataHome) {
 		return GrantList{}, errors.New("test-VM grants require absolute configuration and data homes")
 	}
+	type grant struct{ grantee, label, key string }
 	var list GrantList
-	var lines []string
-	seen := map[string]string{}
-	add := func(grantee, key string) {
-		if owner, exists := seen[key]; exists {
-			list.Skipped = append(list.Skipped, fmt.Sprintf("yard %s: its client key is already granted to %s", grantee, owner))
-			return
-		}
-		if len(lines) == maxGrantLines {
-			list.Skipped = append(list.Skipped, fmt.Sprintf("yard %s: the grant list is full", grantee))
-			return
-		}
-		seen[key] = grantee
-		lines = append(lines, grantee+" "+key)
+	var grants []grant
+	holders := map[string][]string{}
+	add := func(grantee, label, key string) {
+		grants = append(grants, grant{grantee, label, key})
+		holders[key] = append(holders[key], label)
 	}
 	owner, err := safefs.ReadRegular(OwnerIdentityPath(dataHome)+".pub", safefs.ReadOptions{MaxBytes: 4096})
 	switch {
 	case err == nil:
 		if key, ok := ed25519Grant(string(owner)); ok {
-			add("owner host", key)
-			lines[len(lines)-1] = OwnerGrant + " " + key
+			add(OwnerGrant, "the owner host", key)
 		} else {
 			list.Skipped = append(list.Skipped, "owner host: its client identity is not an Ed25519 public key")
 		}
@@ -149,8 +142,22 @@ func BuildGrants(configHome, dataHome string) (GrantList, error) {
 		case err != nil:
 			list.Skipped = append(list.Skipped, fmt.Sprintf("yard %s: %v", yard, err))
 		default:
-			add(yard, key)
+			add(yard, "yard "+yard, key)
 		}
+	}
+	// A key that several holders share attributes to none of them.
+	var lines []string
+	for _, grant := range grants {
+		if shared := holders[grant.key]; len(shared) > 1 {
+			list.Skipped = append(list.Skipped, fmt.Sprintf("%s: its client key is shared with %s", grant.label,
+				strings.Join(slices.DeleteFunc(slices.Clone(shared), func(label string) bool { return label == grant.label }), ", ")))
+			continue
+		}
+		if len(lines) == maxGrantLines {
+			list.Skipped = append(list.Skipped, grant.label+": the grant list is full")
+			continue
+		}
+		lines = append(lines, grant.grantee+" "+grant.key)
 	}
 	if len(lines) != 0 {
 		list.Payload = strings.Join(lines, "\n") + "\n"

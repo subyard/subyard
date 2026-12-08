@@ -95,13 +95,14 @@ func TestBuildGrantsSkipsInvalidRecordsWithoutBlockingOthers(t *testing.T) {
 	}
 	list, err := BuildGrants(config, data)
 	key := strings.Join(strings.Fields(string(owner))[:2], " ")
-	if err != nil || list.Payload != "- "+key+"\nalpha "+alpha+"\ngamma "+gamma+"\n" {
+	if err != nil || list.Payload != "- "+key+"\ngamma "+gamma+"\n" {
 		t.Fatalf("grants = %q, %v", list.Payload, err)
 	}
 	want := []string{
 		"yard beta: its grant record has no valid Ed25519 key",
-		"yard delta: its client key is already granted to alpha",
 		"yard epsilon: its grant record is invalid",
+		"yard alpha: its client key is shared with yard delta",
+		"yard delta: its client key is shared with yard alpha",
 	}
 	if !slices.Equal(list.Skipped, want) {
 		t.Fatalf("skipped = %q", list.Skipped)
@@ -115,6 +116,13 @@ func TestBuildGrantsSkipsInvalidRecordsWithoutBlockingOthers(t *testing.T) {
 	}
 	if list, err := BuildGrants(config, data); err != nil || !strings.Contains(list.Payload, "omega "+gamma) || strings.Contains(list.Payload, "gamma ") {
 		t.Fatalf("renamed grants = %q, %v", list.Payload, err)
+	}
+	// Without the second holder the key attributes again.
+	if err := os.Remove(filepath.Join(config, "yards", "delta", GrantRecordName)); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := BuildGrants(config, data); err != nil || !strings.Contains(list.Payload, "alpha "+alpha) {
+		t.Fatalf("single holder grants = %q, %v", list.Payload, err)
 	}
 	// A record others may write is skipped, not trusted.
 	if err := os.Chmod(filepath.Join(config, "yards", "alpha", GrantRecordName), 0o666); err != nil {

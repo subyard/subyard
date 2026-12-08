@@ -1,8 +1,10 @@
 package reconcileruntime
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/config"
@@ -50,4 +52,26 @@ func (runtime Runtime) serviceRouteDevice(name string, device map[string]string)
 	return strings.HasPrefix(name, "subyard-") && strings.HasSuffix(name, "-routes") &&
 		device["type"] == "disk" && device["readonly"] == "true" &&
 		strings.HasPrefix(device["source"], runtime.Yard.Paths.DataHome+"/")
+}
+
+// RouteMountsRemoved names the route mounts that the instance stage removes
+// because no selected profile declares them, so the plan names each loss. A
+// yard without a readable instance names none; the stage itself reports why.
+func (runtime Runtime) RouteMountsRemoved(ctx context.Context) ([]string, error) {
+	routes, err := runtime.serviceRouteMounts()
+	if err != nil {
+		return nil, err
+	}
+	state, err := runtime.reconcileState(readOnlyProbeContext(ctx))
+	if err != nil || !state.InstanceFound {
+		return nil, nil
+	}
+	var names []string
+	for name, device := range state.Instance.LocalDevices {
+		if _, declared := routes[name]; !declared && runtime.serviceRouteDevice(name, device) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
 }

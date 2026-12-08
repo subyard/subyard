@@ -243,7 +243,7 @@ func (runtime Runtime) profileRuntimesConverged(observations map[string]ports.Ru
 	for _, activationID := range activationIDs {
 		observation := observations[activationID]
 		if observation.State == ports.RuntimeStateDeferred {
-			runtime.reportProfileRuntimeDeferred(activationID)
+			runtime.reportProfileRuntimeDeferred(activationID, observation)
 		}
 		if observation.State == ports.RuntimeStateStale {
 			return false

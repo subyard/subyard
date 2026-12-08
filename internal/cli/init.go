@@ -98,6 +98,8 @@ type initExecution struct {
 	hookProjects          []domain.ProjectRecord
 	// extrasDetach names the owned extras devices the extras stage detaches.
 	extrasDetach reconcileruntime.ExtrasDetach
+	// routeRemoval names the route mounts the instance stage removes.
+	routeRemoval []string
 	// networkPairs are the declared pairs the network-policy stage saves
 	// and removes under isolation.
 	networkPairs [2][]yardnetwork.Pair
@@ -558,6 +560,9 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 			execution.plan.Steps = append(execution.plan.Steps, step)
 		}
 		if err := execution.assessExtrasDetach(ctx, runtime); err != nil {
+			return err
+		}
+		if err := execution.assessRouteRemoval(ctx, runtime); err != nil {
 			return err
 		}
 		if err := execution.assessNetworkPairs(ctx, runtime); err != nil {

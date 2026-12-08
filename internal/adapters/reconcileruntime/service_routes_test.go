@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -58,6 +59,9 @@ func TestInstanceProbeMountsDeclaredServiceRoutes(t *testing.T) {
 	// instance stage removes it; another operator disk is not a route.
 	runtime.Environment = []string{"PATH=" + bin, "ENVIRONMENT_PROFILES="}
 	assertStageConverged(t, runtime, false, "undeclared route remains")
+	if removed, err := runtime.RouteMountsRemoved(context.Background()); err != nil || !slices.Equal(removed, []string{"subyard-pool-routes"}) {
+		t.Fatalf("removed routes = %v, %v", removed, err)
+	}
 	route["source"] = "/elsewhere/routes"
 	assertStageConverged(t, runtime, true, "foreign disk named like a route")
 

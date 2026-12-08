@@ -1,6 +1,7 @@
 package reconcileruntime
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -38,5 +39,21 @@ func TestStoppedYardRuntimeObservationIsDeferredDisclosureOnly(t *testing.T) {
 				t.Fatalf("observation = %#v, %v (ran %v)", observation, err, statErr == nil)
 			}
 		})
+	}
+}
+
+// A deferred runtime that discloses next-init work reports that work, not a
+// stopped yard: its yard may be running.
+func TestDeferredRuntimeReportNamesDisclosedWork(t *testing.T) {
+	var output bytes.Buffer
+	runtime := Runtime{Stderr: &output}
+	runtime.reportProfileRuntimeDeferred("sample-runtime", ports.RuntimeObservation{State: ports.RuntimeStateDeferred, Consequence: "loses pool access"})
+	if got := output.String(); got != "  [ .. ] Profile runtime sample-runtime: loses pool access\n" {
+		t.Fatalf("disclosure report = %q", got)
+	}
+	output.Reset()
+	runtime.reportProfileRuntimeDeferred("sample-runtime", ports.RuntimeObservation{State: ports.RuntimeStateDeferred})
+	if !strings.Contains(output.String(), "deferred while the yard is stopped") {
+		t.Fatalf("stopped report = %q", output.String())
 	}
 }

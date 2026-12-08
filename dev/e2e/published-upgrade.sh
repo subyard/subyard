@@ -674,12 +674,38 @@ verify_isolated_boot_reconcile() {
   verify_isolated_yards_on 'boot reconcile after rollback'
 }
 
+# A stopped yard of the published release that selects test-vms-client. The candidate grants pool
+# access by selection, so its update plan names this yard's access waiting for its next init and
+# the running isolated yards, which select nothing but carry the published route mount, losing it.
+POOL_YARD=pu-s
+seed_stopped_pool_yard() {
+  # shellcheck disable=SC2016 # The operator shell expands it.
+  operator_env bash -c 'install -d -m 0700 "$1/yards/$2" &&
+    printf "SSH_PORT=%s\nCODING_TOOL_INTEGRATIONS=\nENVIRONMENT_PROFILES=test-vms-client\nFORWARD_SSH_AGENT=0\n" "$3" > "$1/yards/$2/config.env" &&
+    chmod 0600 "$1/yards/$2/config.env"' _ "$SETTINGS" "$POOL_YARD" "$((25500 + TOKEN % 400))"
+  operator_yard -Y "$POOL_YARD" init --yes >"$STATE_ROOT/init-$POOL_YARD.log" 2>&1 \
+    || { cat "$STATE_ROOT/init-$POOL_YARD.log" >&2; die "init of yard $POOL_YARD failed"; }
+  incus project set "$(iso_project "$POOL_YARD")" user.p0-power-systemd="$MARKER"
+  operator_yard -Y "$POOL_YARD" stop --yes >"$STATE_ROOT/stop-$POOL_YARD.log" 2>&1 \
+    || { cat "$STATE_ROOT/stop-$POOL_YARD.log" >&2; die "stop of yard $POOL_YARD failed"; }
+}
+
+verify_update_plan_names_pool_access() { # <update log>
+  grep -E "yards? ([a-z0-9-]+, )*$POOL_YARD(,|:).*the yard is stopped; its test-VM pool access waits for its next init" "$1" >/dev/null \
+    || die "the update plan does not name the stopped yard $POOL_YARD that selects test-vms-client"
+  grep -E "yards? ([a-z0-9-]+, )*$ISO_A(,|:).*loses test-VM pool access; select test-vms-client to keep it" "$1" >/dev/null \
+    || die "the update plan does not name yard $ISO_A losing test-VM pool access"
+  operator_env test ! -e "$SETTINGS/yards/$POOL_YARD/test-vms-grant.json" \
+    || die "the update granted the stopped yard $POOL_YARD before its init"
+  ok 'the update plan named the stopped selecting yard and the running yard that loses pool access'
+}
+
 # Plain teardown deletes one yard; --full would remove the whole installation.
 retire_isolated_yards() {
   local name
   operator_yard -Y "$ISO_B" network isolation off --yes >"$STATE_ROOT/isolation-off.log" 2>&1 \
     || { cat "$STATE_ROOT/isolation-off.log" >&2; die 'isolation off failed'; }
-  for name in "$ISO_RENAMED" "$ISO_B"; do
+  for name in "$ISO_RENAMED" "$ISO_B" "$POOL_YARD"; do
     operator_yard -Y "$name" teardown --yes >"$STATE_ROOT/teardown-$name.log" 2>&1 \
       || { cat "$STATE_ROOT/teardown-$name.log" >&2; die "teardown of isolated yard $name failed"; }
   done
@@ -690,12 +716,12 @@ retire_isolated_yards() {
 published_extra_cleanup() {
   local name native acl failed=0
   operator_yard -Y "$ISO_B" network isolation off --yes >/dev/null 2>&1 || true
-  for name in "$ISO_RENAMED" "$ISO_A" "$ISO_B"; do
+  for name in "$ISO_RENAMED" "$ISO_A" "$ISO_B" "$POOL_YARD"; do
     if operator_env test -d "$SETTINGS/yards/$name"; then
       operator_yard -Y "$name" teardown --yes >/dev/null 2>&1 || true
     fi
   done
-  for native in "$ISO_A" "$ISO_B"; do
+  for native in "$ISO_A" "$ISO_B" "$POOL_YARD"; do
     (
       PROJECT="$(iso_project "$native")" INSTANCE="$(iso_instance "$native")"
       delete_owned_project
@@ -803,7 +829,7 @@ if [ "$CONFIG_WORKFLOW_CHECKS" = 1 ]; then
   verify_config_workflow 'published release'
 fi
 prepare_retained_git_settings
-[ "$RENAME_CHECKS" = 0 ] || { seed_historical_named_yard; seed_isolated_yards; }
+[ "$RENAME_CHECKS" = 0 ] || { seed_historical_named_yard; seed_isolated_yards; seed_stopped_pool_yard; }
 
 if [ "$PUBLISHED_MODE" != direct ]; then
   assert_source_refusal
@@ -814,7 +840,7 @@ fi
 info "updating to the frozen candidate $CANDIDATE_VERSION"
 # The published launcher starts the update, as it does for an operator.
 operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
-  "$OPERATOR_HOME/.local/bin/yard" update --yes \
+  "$OPERATOR_HOME/.local/bin/yard" update --yes 2>&1 | tee "$STATE_ROOT/candidate-update.log" \
   || {
     report_failed_transition
     die 'candidate update failed'
@@ -844,7 +870,11 @@ fi
 [ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'candidate update'
 ok 'update reached Ready with the same instance and guest data'
 verify_pq_credentials_on_candidate
-[ "$RENAME_CHECKS" = 0 ] || { verify_historical_yard_rename_refused; verify_isolated_yards_on_candidate; }
+[ "$RENAME_CHECKS" = 0 ] || {
+  verify_update_plan_names_pool_access "$STATE_ROOT/candidate-update.log"
+  verify_historical_yard_rename_refused
+  verify_isolated_yards_on_candidate
+}
 
 # The published release stays the candidate's rollback target unless the candidate
 # declares a refusing rollback boundary (any component but the agents notices) through its
