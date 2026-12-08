@@ -39,6 +39,9 @@ type backendState struct {
 	diskReserve     string
 	memoryReserve   string
 	vmOverhead      string
+	maxCPU          string
+	maxMemory       string
+	maxDisk         string
 	enabled         string
 	cpu             string
 	image           string
@@ -259,12 +262,16 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 		"E2E_DISK_RESERVE":   state.diskReserve,
 		"E2E_MEMORY_RESERVE": state.memoryReserve,
 		"E2E_VM_OVERHEAD":    state.vmOverhead,
+		"E2E_VM_MAX_CPU":     state.maxCPU,
+		"E2E_VM_MAX_MEMORY":  state.maxMemory,
+		"E2E_VM_MAX_DISK":    state.maxDisk,
 	}
 	arguments := []string{"exec", backend.Instance, "--project", backend.Project}
 	for _, name := range []string{
 		"E2E_DISK_BUDGET", "E2E_CACHE_BUDGET", "E2E_DISK_RESERVE", "E2E_MEMORY_RESERVE", "E2E_VM_OVERHEAD",
 		"NESTED_E2E_VMS", "DEV_USER", "E2E_VM_IMAGE", "E2E_VM_CPU", "E2E_VM_MEMORY",
 		"E2E_VM_DISK", "E2E_VM_SLOT_COUNT", "E2E_VM_BOOT_TIMEOUT", "E2E_BROKER_SOURCE",
+		"E2E_VM_MAX_CPU", "E2E_VM_MAX_MEMORY", "E2E_VM_MAX_DISK",
 	} {
 		value := backend.Environment[name]
 		if value == "" {
@@ -327,6 +334,9 @@ func (backend *Backend) state() (backendState, error) {
 		diskReserve:   value("E2E_DISK_RESERVE", config.DefaultTestVMDiskReserve),
 		memoryReserve: value("E2E_MEMORY_RESERVE", config.DefaultTestVMMemoryReserve),
 		vmOverhead:    value("E2E_VM_OVERHEAD", config.DefaultTestVMOverhead),
+		maxCPU:        value("E2E_VM_MAX_CPU", config.DefaultTestVMMaxCPU),
+		maxMemory:     value("E2E_VM_MAX_MEMORY", config.DefaultTestVMMaxMemory),
+		maxDisk:       value("E2E_VM_MAX_DISK", config.DefaultTestVMMaxDisk),
 
 		enabled: value("NESTED_E2E_VMS", "0"), cpu: value("E2E_VM_CPU", "4"),
 		image:           value("E2E_VM_IMAGE", "images:debian/13/cloud"),
@@ -377,6 +387,7 @@ func (backend *Backend) state() (backendState, error) {
 		state.enabled, hex.EncodeToString(revision[:]), state.image, state.cpu,
 		state.memory, state.disk, state.slotCount, state.bootTimeout,
 		state.brokerSource, state.diskBudget, state.cacheBudget, state.diskReserve, state.memoryReserve, state.vmOverhead,
+		state.maxCPU, state.maxMemory, state.maxDisk,
 	}, ":")
 	return state, nil
 }

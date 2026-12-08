@@ -31,19 +31,20 @@ func TestDisabledBackendPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := profile.Definition{Name: "test-vms", InstancePublication: data.InstancePublication}
-	environment := map[string]string{"NESTED_E2E_VMS": "0", "E2E_VM_IMAGE": "images:debian/13/cloud", "E2E_VM_CPU": "2", "E2E_VM_MEMORY": "4GiB", "E2E_VM_DISK": "20GiB", "E2E_VM_SLOT_COUNT": "2", "E2E_VM_BOOT_TIMEOUT": "300", "YARD_NAME": "default", "E2E_DISK_BUDGET": "0GiB", "E2E_CACHE_BUDGET": "24GiB", "E2E_DISK_RESERVE": "5GiB", "E2E_MEMORY_RESERVE": "4GiB", "E2E_VM_OVERHEAD": "512MiB"}
+	environment := map[string]string{"NESTED_E2E_VMS": "0", "E2E_VM_IMAGE": "images:debian/13/cloud", "E2E_VM_CPU": "2", "E2E_VM_MEMORY": "4GiB", "E2E_VM_DISK": "20GiB", "E2E_VM_SLOT_COUNT": "2", "E2E_VM_BOOT_TIMEOUT": "300", "YARD_NAME": "default", "E2E_DISK_BUDGET": "0GiB", "E2E_CACHE_BUDGET": "24GiB", "E2E_DISK_RESERVE": "5GiB", "E2E_MEMORY_RESERVE": "4GiB", "E2E_VM_OVERHEAD": "512MiB", "E2E_VM_MAX_CPU": "auto", "E2E_VM_MAX_MEMORY": "12GiB", "E2E_VM_MAX_DISK": "100GiB"}
 	// Exact constructor envelope published in v0.8.0 backend.state. The image
 	// colon is part of the setting, not a field boundary. Budget fields were
 	// absent in that disabled backend, not historically enforced.
 	old := "0:" + strings.Repeat("a", 64) + ":images:debian/13/cloud:2:4GiB:20GiB:2:300:default"
-	current := "0:" + strings.Repeat("b", 64) + ":images:debian/13/cloud:2:4GiB:20GiB:2:300:default:0GiB:24GiB:5GiB:4GiB:512MiB"
+	budgeted := "0:" + strings.Repeat("c", 64) + ":images:debian/13/cloud:2:4GiB:20GiB:2:300:default:0GiB:24GiB:5GiB:4GiB:512MiB"
+	current := "0:" + strings.Repeat("b", 64) + ":images:debian/13/cloud:2:4GiB:20GiB:2:300:default:0GiB:24GiB:5GiB:4GiB:512MiB:auto:12GiB:100GiB"
 	schemaKey, revisionKey := data.InstancePublication.SchemaKey, data.InstancePublication.RevisionKey
 	catalog, err := config.LoadCatalog("../../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"0", "1"} {
-		for _, recipe := range []string{old, current} {
+		for _, recipe := range []string{old, budgeted, current} {
 			t.Run("observed-mode-"+mode+"-"+strings.SplitN(recipe, ":", 3)[1][:1], func(t *testing.T) {
 				env := maps.Clone(environment)
 				env["NESTED_E2E_VMS"] = mode
@@ -95,9 +96,11 @@ func TestDisabledBackendPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal("native old producer refused", err)
 	}
-	after, err := project(current, environment)
-	if err != nil || !reflect.DeepEqual(before, after) {
-		t.Fatal("current producer changed stable settings", err)
+	for _, producer := range []string{budgeted, current} {
+		after, err := project(producer, environment)
+		if err != nil || !reflect.DeepEqual(before, after) {
+			t.Fatal("newer producer changed stable settings", err)
+		}
 	}
 	if before[schemaKey] != "1" || strings.Contains(before[revisionKey], strings.Repeat("a", 64)) {
 		t.Fatal("schema lost or release hash retained")

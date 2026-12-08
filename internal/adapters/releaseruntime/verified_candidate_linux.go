@@ -597,7 +597,7 @@ func (runtime *Runtime) runVerifiedCandidateRequest(
 	if grant != "" {
 		command.Env = append(command.Env, "SUBYARD_RELEASE_TRANSITION_GRANT_FD=3")
 	}
-	owner, borrowErr := uninstall.BorrowOwnerLock(runtime.ownerDataHome())
+	owner, borrowErr := uninstall.BorrowOwnerBarrier(runtime.ownerDataHome())
 	if borrowErr != nil {
 		return borrowErr
 	}
@@ -724,7 +724,8 @@ func (runtime *Runtime) pinCandidateRoot(candidate *verifiedPublishedCandidate) 
 
 // lockReleaseTransition serializes a release transition launch with owner
 // writers. An unauthorized launch from a journal gate or an installation
-// observation never waits: a held owner lock means release state is changing.
+// observation shares the barrier with other observations and never waits: a
+// writer holding it means release state is changing.
 func (runtime *Runtime) lockReleaseTransition(ctx context.Context, grant releasetransition.Authorization, request *releasetransition.ProcessRequest) (func(), error) {
 	readOnlyGate := grant == "" && (journalGateLaunch(ctx, request) != nil || observing(ctx))
 	unlock, err := runtime.lockReleaseSelection(ctx, readOnlyGate)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -236,5 +237,49 @@ func TestSSHHostKeyAssessmentDelegatesAliasesToIsolatedOpenSSH(t *testing.T) {
 	}
 	if !slices.Contains(process.Arguments, "configured-owner-alias") {
 		t.Fatalf("SSH alias was rewritten instead of delegated to OpenSSH: %#v", process.Arguments)
+	}
+}
+
+// OpenSSH transports keep the hybrid post-quantum key exchange first: Subyard
+// sets no KexAlgorithms, so an OpenSSH that offers mlkem768x25519-sha256
+// prefers it. Older OpenSSH without it is outside this contract.
+func TestSSHTransportsPreferPostQuantumKeyExchange(t *testing.T) {
+	supported, err := exec.Command("ssh", "-Q", "kex").Output()
+	if err != nil || !slices.Contains(strings.Fields(string(supported)), "mlkem768x25519-sha256") {
+		t.Skip("the installed OpenSSH has no mlkem768x25519-sha256")
+	}
+	knownHosts := filepath.Join(testkit.TempDir(t), "known_hosts")
+	testkit.WriteFile(t, knownHosts, nil, 0o600)
+	plain, err := SSH("", "dev@example.invalid", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := SSHPinned("", "dev@example.invalid", knownHosts, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yard, err := SSHYard("", "dev@example.invalid", "work", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, process := range map[string]Process{"plain": plain, "pinned": pinned, "yard": yard} {
+		target := slices.Index(process.Arguments, "dev@example.invalid")
+		if target < 0 {
+			t.Fatalf("%s: no target in %v", name, process.Arguments)
+		}
+		arguments := append([]string{"-G", "-F", "/dev/null"}, process.Arguments[:target+1]...)
+		output, err := exec.Command(process.Program, arguments...).Output()
+		if err != nil {
+			t.Fatalf("%s: ssh -G: %v", name, err)
+		}
+		var kex string
+		for _, line := range strings.Split(string(output), "\n") {
+			if value, found := strings.CutPrefix(line, "kexalgorithms "); found {
+				kex = value
+			}
+		}
+		if first, _, _ := strings.Cut(kex, ","); first != "mlkem768x25519-sha256" {
+			t.Fatalf("%s: key exchange preference = %q", name, kex)
+		}
 	}
 }

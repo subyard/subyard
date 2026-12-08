@@ -47,8 +47,14 @@ acquire_lease() {
   [ -z "$IMAGE_REQUESTED" ] || [ "$IMAGE_REQUESTED" = ubuntu-24.04 ] || die 'runner image must be ubuntu-24.04'
   [ -d "$LOCAL_TEMP" ] && [ -f "${SUBYARD_E2E_CANDIDATE_BUNDLE:-}" ] &&
     [[ "${SUBYARD_E2E_CANDIDATE_SHA256:-}" =~ ^[a-f0-9]{64}$ ]] || die 'runner lease requires the frozen candidate'
+  # The hosted machine has a fixed size: a disk request is a free-space floor only.
+  [ -z "$CPU_REQUESTED$MEMORY_REQUESTED" ] || die 'runner leases have a fixed CPU and memory size; omit --cpu and --memory'
   read -r disk_bytes free_bytes < <(df -B1 --output=size,avail /var/tmp | tail -1)
-  [ -z "$DISK_REQUESTED" ] || [ "$free_bytes" -ge "$((50*1024**3))" ] || die 'hosted runner has less than 50 GiB free'
+  if [ -n "$DISK_REQUESTED" ]; then
+    local requested_bytes=$((${DISK_REQUESTED%[MG]iB} * 1024**2))
+    [ "${DISK_REQUESTED%GiB}" = "$DISK_REQUESTED" ] || requested_bytes=$((requested_bytes * 1024))
+    [ "$free_bytes" -ge "$requested_bytes" ] || die "hosted runner has less than $DISK_REQUESTED free"
+  fi
   GRANT_DISK_PER_VM="$((disk_bytes/1024**3))GiB"
   GRANT_MEMORY_PER_VM="$(awk '/^MemTotal:/ {printf "%dGiB", $2/1048576}' /proc/meminfo)"
   GRANT_CPU_PER_VM="$(nproc)"

@@ -72,6 +72,18 @@
       {
         "name": "E2E_VM_OVERHEAD",
         "legacy_default": "512MiB"
+      },
+      {
+        "name": "E2E_VM_MAX_CPU",
+        "legacy_default": "auto"
+      },
+      {
+        "name": "E2E_VM_MAX_MEMORY",
+        "legacy_default": "12GiB"
+      },
+      {
+        "name": "E2E_VM_MAX_DISK",
+        "legacy_default": "100GiB"
       }
     ]
   }

@@ -61,6 +61,31 @@ if release_candidate_install "$root" "$TEST_CANDIDATE_STATE" > "$TMP/not-ready-l
 fi
 [ ! -s "$TMP/not-ready-launcher" ]
 
+# Codex Export adds its synthetic sync target before installing the release.
+(
+  STATE="$TMP/codex-export"
+  export CODEX_EXPORT=1
+  preview_source="$ROOT/dev/e2e/preview-lifecycle.sh"
+  mkdir -p "$root/config/profiles" "$root/dev"
+  cat > "$root/dev/package-engine.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1:$2:$3" = --version:1.0.0-candidate.e2e:--output-dir ]
+root="$(cd "$(dirname "$0")/.." && pwd)"
+profile="$root/config/profiles/codex-fixture/profile.conf"
+[ "$(stat -c %a "$profile")" = 644 ]
+grep -Fxq 'PROFILE_NAME=codex-fixture' "$profile"
+install -d "$4"
+sed 's/--version 1.2.3/--version 1.0.0-candidate.e2e/' \
+  "$root/.subyard-acceptance/release/subyard-install.sh" > "$4/subyard-install.sh"
+SH
+  chmod 0755 "$root/dev/package-engine.sh"
+  export TEST_CANDIDATE_STATE="$STATE" TEST_CANDIDATE_READY=ready
+  eval "$(sed -n '/^install_preview_candidate() {/,/^}/p' "$preview_source")"
+  ROOT="$root"
+  [ "$(install_preview_candidate)" = "$STATE/bin/yard" ]
+)
+
 # Platform children cannot refresh their parent's groups. Exercise the storage
 # fixture's actual bootstrap boundary with group-sensitive native consumers.
 (

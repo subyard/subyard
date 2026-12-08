@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/credential"
@@ -32,13 +33,17 @@ const (
 type actorKeys struct {
 	AgeRecipient, SigningPublic string
 	live                        bool
-	revisions                   map[string]string // Retired only: revision ID → record SHA-256.
+	retiredAt                   string // Retired only: ledger commit at retirement.
 }
 
-// retiredActor lists the exact revisions a retired actor signed before
-// retirement; its signature verifies those records and nothing else.
-// retiredFileLimit bounds retired/<actor>.json: about 130,000 listed revisions.
-const retiredFileLimit = 16 << 20
+// retiredActor keeps the public keys of an untrusted actor to verify its
+// history and retiredAt, the shared ledger commit at its retirement: its
+// revisions in that tree count. retiredFileLimit bounds retired/<actor>.json.
+// Schema 1 listed revision digests instead and is not read.
+const (
+	retiredSchema    = 2
+	retiredFileLimit = 64 << 10
+)
 
 type retiredCacheEntry struct {
 	info fs.FileInfo
@@ -46,11 +51,11 @@ type retiredCacheEntry struct {
 }
 
 type retiredActor struct {
-	SchemaVersion int               `json:"schemaVersion"`
-	ActorID       string            `json:"actorId"`
-	AgeRecipient  string            `json:"ageRecipient"`
-	SigningPublic string            `json:"signingPublic"`
-	Revisions     map[string]string `json:"revisions"`
+	SchemaVersion int    `json:"schemaVersion"`
+	ActorID       string `json:"actorId"`
+	AgeRecipient  string `json:"ageRecipient"`
+	SigningPublic string `json:"signingPublic"`
+	RetiredAt     string `json:"retiredAt"`
 }
 
 type pqBundleEntry struct {
@@ -64,6 +69,40 @@ type pqBundle struct {
 }
 
 type pqImportSummary struct{ Imported, Unchanged, Skipped, Unknown, Conflicts int }
+
+// preserveRetiredActor keeps the peer's public keys and the current shared
+// ledger commit before its live trust is removed.
+func (runtime *Runtime) preserveRetiredActor(ctx context.Context, peer domain.CredentialPeer) error {
+	head, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "--verify", "main^{commit}")
+	if err != nil {
+		return err
+	}
+	return runtime.writeRetired(retiredActor{SchemaVersion: retiredSchema, ActorID: peer.ActorID,
+		AgeRecipient: peer.AgeRecipient, SigningPublic: peer.SigningPublic, RetiredAt: strings.TrimSpace(string(head))})
+}
+
+// validRetired checks a retired entry's fields, not its actor ID derivation.
+func validRetired(entry retiredActor) bool {
+	return entry.SchemaVersion == retiredSchema && (len(entry.RetiredAt) == 40 || len(entry.RetiredAt) == 64) &&
+		strings.Trim(entry.RetiredAt, "0123456789abcdef") == "" &&
+		validateIdentity(Identity{SchemaVersion: credentialSchema, ActorID: entry.ActorID, IdentityScope: "host",
+			AgeRecipient: entry.AgeRecipient, SigningPublic: entry.SigningPublic}) == nil
+}
+
+func (runtime *Runtime) writeRetired(retired retiredActor) error {
+	payload, err := json.Marshal(retired)
+	if err != nil {
+		return err
+	}
+	runtime.retiredMutex.Lock()
+	defer runtime.retiredMutex.Unlock()
+	delete(runtime.retiredCache, retired.ActorID)
+	return atomicWrite(runtime.retiredPath(retired.ActorID), payload, 0o600)
+}
+
+func (runtime *Runtime) retiredPath(actor string) string {
+	return filepath.Join(runtime.config.Root, "retired", actor+".json")
+}
 
 // resolveActor looks an actor up as this host, then enrolled peers, then
 // retired actors when history is set.
@@ -88,7 +127,7 @@ func (runtime *Runtime) resolveActor(actor string, history bool) (actorKeys, boo
 // retiredKeys reads retired/<actor>.json once per file version: a history
 // verification pass resolves it for every record the actor signed.
 func (runtime *Runtime) retiredKeys(actor string) (actorKeys, bool, error) {
-	path := filepath.Join(runtime.config.Root, "retired", actor+".json")
+	path := runtime.retiredPath(actor)
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return actorKeys{}, false, nil
@@ -106,17 +145,10 @@ func (runtime *Runtime) retiredKeys(actor string) (actorKeys, bool, error) {
 	if err := readProtectedJSONLimit(path, &retired, retiredFileLimit); err != nil {
 		return actorKeys{}, false, fmt.Errorf("read retired actor %q: %w", actor, err)
 	}
-	if retired.SchemaVersion != 1 || retired.ActorID != actor ||
-		validateIdentity(Identity{SchemaVersion: credentialSchema, ActorID: actor, IdentityScope: "host",
-			AgeRecipient: retired.AgeRecipient, SigningPublic: retired.SigningPublic}) != nil {
+	if retired.ActorID != actor || !validRetired(retired) {
 		return actorKeys{}, false, fmt.Errorf("retired actor %q is invalid", actor)
 	}
-	for revision, digest := range retired.Revisions {
-		if !domain.SafeID(revision) || len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
-			return actorKeys{}, false, fmt.Errorf("retired actor %q lists an invalid revision", actor)
-		}
-	}
-	keys := actorKeys{retired.AgeRecipient, retired.SigningPublic, false, retired.Revisions}
+	keys := actorKeys{retired.AgeRecipient, retired.SigningPublic, false, retired.RetiredAt}
 	if runtime.retiredCache == nil {
 		runtime.retiredCache = map[string]retiredCacheEntry{}
 	}
@@ -412,6 +444,25 @@ func (runtime *Runtime) pullPQStatements(ctx context.Context, peer domain.Creden
 	return err
 }
 
+// pushPQStatements serves this host's statements to the peer before it pushes
+// history, so a passive peer can verify post-quantum records it receives. A
+// peer without the action predates statements and verifies classic records only.
+func (runtime *Runtime) pushPQStatements(ctx context.Context, peer domain.CredentialPeer) (busy bool, err error) {
+	payload, err := runtime.pqBundlePayload()
+	if err != nil {
+		return false, err
+	}
+	_, err = runtime.callPeer(ctx, peer, []string{"_keys-exchange", "pq-statements-import"}, bytes.NewReader(payload))
+	if peerBusy(err) {
+		fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q is busy; post-quantum statements are sent on a later sync\n", peer.Name)
+		return true, nil
+	}
+	if err != nil && !strings.Contains(err.Error(), `unknown keys exchange action "pq-statements-import"`) {
+		return false, fmt.Errorf("send post-quantum statements: %w", err)
+	}
+	return false, nil
+}
+
 // recordRecipients returns the ciphertext recipients of a stored record.
 func recordRecipients(path string) ([]string, error) {
 	envelope, err := readRecord(path)
@@ -433,31 +484,39 @@ func recordRecipients(path string) ([]string, error) {
 	return compactSorted(actual), nil
 }
 
-// refuseNonPQPeer refuses trust of an actor without a PQ recipient while
-// a shared head is post-quantum: rekeying it would downgrade the record.
-func (runtime *Runtime) refuseNonPQPeer(ctx context.Context, identity Identity, bundle []byte) error {
+// offeredPQ reports whether a trust candidate can receive post-quantum
+// records: a PQ-only identity, a stored statement, or a verified statement
+// for it in the bundle it offered.
+func (runtime *Runtime) offeredPQ(ctx context.Context, identity Identity, bundle []byte) (bool, error) {
 	keys := actorKeys{AgeRecipient: identity.AgeRecipient, SigningPublic: identity.SigningPublic}
-	if credential.IsPQRecipient(identity.AgeRecipient) {
-		return nil
-	}
-	if recipient, err := runtime.pqRecipient(identity.ActorID, keys); err != nil || recipient != "" {
-		return err
+	if capable, err := runtime.pqCapable(identity.ActorID, keys); err != nil || capable {
+		return capable, err
 	}
 	entries, err := decodePQBundle(bundle)
 	if err != nil {
-		return err
+		return false, err
 	}
 	for _, entry := range entries {
 		statement, payload, signature, unknown, err := parsePQEntry(entry)
 		if !unknown && err == nil && statement.ActorID == identity.ActorID &&
 			runtime.verifyPQEntry(ctx, statement, payload, signature, keys) == nil {
-			return nil
+			return true, nil
 		}
+	}
+	return false, nil
+}
+
+// refuseNonPQPeer refuses trust of an actor without a PQ recipient while
+// a shared head is post-quantum: rekeying it would downgrade the record.
+func (runtime *Runtime) refuseNonPQPeer(ctx context.Context, identity Identity, bundle []byte) error {
+	if capable, err := runtime.offeredPQ(ctx, identity, bundle); err != nil || capable {
+		return err
 	}
 	revisions, err := runtime.records(ctx, sharedLedger)
 	if err != nil {
 		return err
 	}
+	var pq []string
 	for _, credentialID := range credentialIDs(revisions) {
 		for _, head := range credential.Heads(revisions, credentialID) {
 			recipients, err := recordRecipients(runtime.recordPath(sharedLedger, credentialID, head.RevisionID))
@@ -465,10 +524,14 @@ func (runtime *Runtime) refuseNonPQPeer(ctx context.Context, identity Identity, 
 				return err
 			}
 			if credential.IsPQRecordSet(recipients) {
-				return fmt.Errorf("credential %s is post-quantum and actor %s has no post-quantum age recipient; update that host first",
-					credentialID, identity.ActorID)
+				pq = append(pq, credentialID)
+				break
 			}
 		}
+	}
+	if len(pq) != 0 {
+		return fmt.Errorf("credential(s) %s are post-quantum and actor %s has no post-quantum age recipient; update that host if needed, then run yard keys sync or yard init there",
+			strings.Join(pq, ", "), identity.ActorID)
 	}
 	return nil
 }
@@ -564,6 +627,13 @@ func (runtime *Runtime) InspectPQIdentity(ctx context.Context) ([]string, error)
 	} else if statement.ActorID != identity.ActorID || statement.AgeRecipient != identity.AgeRecipient ||
 		statement.SigningPublic != identity.SigningPublic {
 		problems = append(problems, "own post-quantum statement does not match identity.json")
+	}
+	conflicts, conflictErr := runtime.pqConflicts()
+	failures = append(failures, conflictErr)
+	if slices.Contains(conflicts, identity.ActorID) {
+		problems = append(problems, "a peer holds a different post-quantum statement for this host (evidence in "+
+			filepath.Dir(runtime.pqEvidencePath(identity.ActorID))+"); restore "+runtime.agePQIdentity+
+			" and pq/"+identity.ActorID+"/ from a backup, or enroll this host again with a new identity")
 	}
 	switch {
 	case keyMissing:

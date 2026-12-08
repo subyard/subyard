@@ -322,6 +322,12 @@ func (cli *CLI) inspectHost(ctx context.Context, loaded []config.Loaded) []domai
 			result = append(result, domain.Inspected{Key: fmt.Sprintf("credentials.pq-identity.%d", index), State: domain.InspectedBlocked,
 				Resource: "credentials", Message: problem})
 		}
+		pending, pendingErr := credentials.PQIdentityPending()
+		result = append(result, domain.InspectionRead("credentials.pq-identity.pending.read", "credentials", pendingErr)...)
+		if pending {
+			result = append(result, domain.Inspected{Key: "credentials.pq-identity.pending", State: domain.InspectedDrift, Resource: "credentials",
+				Installed: "classic", Desired: "post-quantum", Message: "this host has no signed post-quantum age identity yet; post-quantum credential records are unreadable here until its next credential write or sync, or yard init", Next: "yard init"})
+		}
 	}
 	return result
 }

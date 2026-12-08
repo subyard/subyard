@@ -368,6 +368,7 @@ func credentialActionDefinitions() []domain.ActionDefinition {
 		read("keys.exchange.bare-path", "Show shared credential ledger path"),
 		read("keys.exchange.yard-id", "Show the stable yard ID for credential assignment"),
 		read("keys.exchange.pq-statements", "Show post-quantum recipient statements"),
+		read("keys.exchange.retired-actors", "Show retired credential actors"),
 		mutation("keys.add", "Add encrypted credential", ledger, domain.RecoveryReversible),
 		mutation("keys.import", "Import encrypted credential", ledger, domain.RecoveryReversible),
 		mutation("keys.rotate", "Rotate encrypted credential", ledger, domain.RecoveryReversible),

@@ -2,7 +2,7 @@
 # Delivery into a real Hermes-preset yard on one leased VM, then a live shared-client
 # lease from an installed copy outside any Subyard checkout: acquire, root exec in two
 # separate processes of one lease, release, then the transport boundary through the
-# runner built on the same client. The three leases are sequential.
+# runner built on the same client, and a one-vCPU custom shape. The leases are sequential.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
 PROFILE="$ROOT/config/profiles/test-vms-client"
@@ -77,6 +77,20 @@ bash "$client" release "$handle"
 released="$handle"
 handle=''
 if bash "$client" exec "$released" -- true 2>/dev/null; then fail 'exec succeeded after release'; fi
+# A custom shape needs shape-v1. One vCPU stays within every pool's ceiling and memory.
+if bash "$client" status "${route[@]}" --json | jq -e '(.capabilities // []) | index("shape-v1") != null' >/dev/null; then
+  handle="$(bash "$client" acquire "${route[@]}" --slot "$slot" --purpose test-vms-client-shape --cpu 1)"
+  [ "$(bash "$client" exec "$handle" -- nproc)" = 1 ] || fail 'the leased VM did not get the requested vCPU count'
+  bash "$client" release "$handle"
+  handle=''
+  shape_result='custom shape applied'
+else
+  if bash "$client" acquire "${route[@]}" --slot "$slot" --purpose test-vms-client-shape --cpu 1 >/dev/null 2> "$work/shape"; then
+    fail 'a custom shape was acquired from a broker without shape-v1'
+  fi
+  grep -Fq 'shape-v1' "$work/shape" || fail 'the client did not name the missing shape-v1 capability'
+  shape_result='custom shape refused by an older broker'
+fi
 
 bash "$ROOT/dev/agent-e2e.sh" "${route[@]}" --slot "$slot" --vm-count 1 --purpose test-vms-client-boundary --verify-boundary
-printf 'ok: Hermes yard delivery and retirement; installed client checked error journal support, leased, ran root commands across calls, released; boundary verified\n'
+printf 'ok: Hermes yard delivery and retirement; installed client checked error journal support, leased, ran root commands across calls, released; %s; boundary verified\n' "$shape_result"

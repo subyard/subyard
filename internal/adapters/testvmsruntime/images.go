@@ -562,13 +562,21 @@ ssh_pwauth: false
 			return result, err
 		}
 	}
-	guard := &guestResetGuard{runtime: builder, vm: vm, events: events, record: func(evidence *guestResetEvidence) error {
+	recordRecovery := func(kind, operation, detail string) error {
 		slot := registry.Build.IncidentSlot
-		_, err := rt.eventRecorder().Record(BrokerEvent{Kind: "base_builder.guest_reset", SlotID: slot.SlotID,
-			ResourceGeneration: slot.ResourceGeneration, LeaseEpoch: slot.LeaseEpoch, Operation: "restart",
-			Error: evidence.summary()})
+		_, err := rt.eventRecorder().Record(BrokerEvent{Kind: kind, SlotID: slot.SlotID,
+			ResourceGeneration: slot.ResourceGeneration, LeaseEpoch: slot.LeaseEpoch, Operation: operation,
+			Error: detail})
 		return err
-	}}
+	}
+	guard := &guestResetGuard{runtime: builder, vm: vm, events: events,
+		record: func(evidence *guestResetEvidence) error {
+			return recordRecovery("base_builder.guest_reset", "restart", evidence.summary())
+		},
+		recordReconnect: func(evidence error) error {
+			return recordRecovery("base_builder.agent_reconnect", "", evidence.Error())
+		},
+	}
 	if !cfg.systemContainer() {
 		// Keep the console of the whole build: a guest reset loses the ring buffer and Incus's copy.
 		guard.console = builder.watchConsole(ctx, vm, builderConsolePoll)
@@ -580,14 +588,15 @@ ssh_pwauth: false
 	if err := builder.waitAgent(ctx, vm, nil, true); err != nil {
 		return result, err
 	}
-	// Each step is safe to run again on the restarted builder.
-	if err := guard.run(ctx, "guest toolchain installation", func() error {
-		return builder.ensureGuestTools(ctx, vm)
+	// The toolchain install lock also makes a same-boot VM rerun safe.
+	trackToolchainBoot := !cfg.systemContainer()
+	if err := guard.run(ctx, "guest toolchain installation", trackToolchainBoot, func() error {
+		return builder.ensureGuestTools(ctx, vm, trackToolchainBoot)
 	}); err != nil {
 		return result, err
 	}
 	archive := filepath.Join(rt.Config.RecipeRoot, "recipe.tar.gz")
-	if err := guard.run(ctx, "base recipe staging", func() error {
+	if err := guard.run(ctx, "base recipe staging", false, func() error {
 		if err := streamGuestFile(ctx, builder.Runner, cfg.Incus, cfg.Project, vm,
 			nil, archive, "/tmp/subyard-base-recipe.tar.gz", "", "", "no"); err != nil {
 			return err
@@ -601,7 +610,7 @@ sha256sum -c manifest.sha256 >/dev/null`)
 	}); err != nil {
 		return result, err
 	}
-	if err := guard.run(ctx, "base recipe", func() error {
+	if err := guard.run(ctx, "base recipe", false, func() error {
 		_, err := builder.guest(ctx, vm, []string{"SUBYARD_BASE_ENVIRONMENT=" + spec.Name},
 			"timeout", "--kill-after=10", "1800", "bash", "/opt/subyard-base-recipe/scripts/e2e-lab/base.sh")
 		return err

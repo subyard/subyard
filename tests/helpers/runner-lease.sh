@@ -39,6 +39,17 @@ if (acquire_lease) >/dev/null 2>&1; then exit 1; fi
 VM_COUNT_REQUESTED=1 IMAGE_REQUESTED=debian-13
 if (acquire_lease) >/dev/null 2>&1; then exit 1; fi
 test ! -e "$STATE/run/subyard-e2e-runner/used"
+IMAGE_REQUESTED=ubuntu-24.04
+# The hosted machine has a fixed CPU and memory size; a disk request is a free-space floor.
+for shape in CPU_REQUESTED=2 MEMORY_REQUESTED=8GiB DISK_REQUESTED=1048576GiB; do
+  if (export "${shape?}"; acquire_lease) >/dev/null 2>"$STATE/refusal"; then exit 1; fi
+  case "$shape" in
+    DISK_*) grep -Fq 'hosted runner has less than 1048576GiB free' "$STATE/refusal" ;;
+    *) grep -Fq 'runner leases have a fixed CPU and memory size' "$STATE/refusal" ;;
+  esac
+done
+test ! -e "$STATE/run/subyard-e2e-runner/used"
+DISK_REQUESTED=1MiB
 LEASE_PURPOSE=runner-test IMAGE_REQUESTED=ubuntu-24.04 SUBYARD_E2E_LANE=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 acquire_lease 2>"$STATE/evidence"
 grep -Fq "grant type=runner vms=1 base=$SUBYARD_E2E_CANDIDATE_SHA256 image=ubuntu-24.04 arch=amd64" "$STATE/evidence"

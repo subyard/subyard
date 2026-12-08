@@ -30,7 +30,21 @@ age recipients and signing identities, creating reciprocal cryptographic trust w
 either private identity. The side with the known local/SSH route is `active` and initiates automatic
 ciphertext sync unless `--manual-only` is selected. The reciprocal side is `passive` (`respond-only`)
 when it has no reverse route. If that side later enrolls its own route, both sides may be active; an
-inbound refresh never erases an existing active route.
+inbound refresh never erases an existing active route. A passive side verifies the history peers push
+into its ledger before it moves to it; a refusal keeps the new enrollment and names the hosts the
+passive side still has to trust.
+
+`yard keys untrust @peer` acts on this host and the removed peer only, so run it on every host that
+trusts that peer; it lists the other peers where it still has to run. It publishes successors without
+that recipient, keeps the peer's public keys and the shared ledger commit at its retirement, and asks
+the peer to drop its trust in this host, which keeps this host's keys and commit the same way. The
+peer's revisions in that commit keep counting. A revision not yet in this host's ledger when it ran
+untrust, written before or after, is ignored until a host that trusts its writer builds on it, for
+example when that host's own untrust re-encrypts it without the peer: until then it never becomes a
+head, is never materialized or merged, and `rollback` and `resolve --choose` refuse it. Untrust does
+not revoke secrets the peer already read: rotate them at their source. Hosts that untrusted a peer
+before this behavior existed recover with `yard keys trust @peer` followed by
+`yard keys untrust @peer`.
 
 ## Typical workflow
 
@@ -85,7 +99,10 @@ The user timer runs at least every six hours with boot catch-up and jitter. `yar
 read-only and reports each peer as `role=active` or `role=passive`, together with policy, last
 attempt/success, errors, staleness, and unresolved heads. Only active peers initiate sync; passive
 peers accept the active side's exchange. A reachable automatic peer should not remain unsynchronized
-for 24 hours. Use `auto-sync pause|resume` for an active route's explicit policy change and
+for 24 hours. Two active peers may sync each other at once: an exchange action a peer calls waits up
+to 10 seconds for this host's ledger, then the caller reports the peer as busy. That sync is
+recorded as `error=delivery pending` rather than a success and is retried after the first
+failure backoff; the retry delivers the statements and the refresh. Use `auto-sync pause|resume` for an active route's explicit policy change and
 `yard keys sync --now` for an immediate explicit attempt. Opening VS Code or a shell never starts
 credential synchronization.
 
@@ -97,20 +114,57 @@ Supported `yard staging start` fails closed without a fresh authority grant. Thi
 plane fencing; a manually kept-alive process on a compromised or partitioned host requires an external
 epoch-checking proxy or distinct pool identity.
 
+## Post-quantum encryption
+
+New values are encrypted to hybrid post-quantum (PQ) age recipients (ML-KEM-768 + X25519) once
+every host that shares them can read them:
+
+- A new installation is PQ only: its `identity/age.txt` holds an `age-keygen -pq` identity and its
+  `ageRecipient` is `age1pq1…`. It writes no statement.
+- An existing host keeps its classic identity, recipient and actor. Its first credential write
+  (a new value) or `yard keys sync` after the update, or `yard init`, adds `identity/age-pq.txt` and
+  the host's signed statement; `yard update` itself does not touch it. Peers learn it on the next
+  sync or trust, with no re-enrollment. Until then readiness shows it as drift and `yard keys status`
+  as `pq=pending`. If a write or sync cannot create it, it warns, the value is written classic, and
+  the next write or sync retries; `yard init` refuses with the problem.
+- A new value (`add`, `import`, `rotate`, `rollback`, `resolve`, a setup change) is PQ when every
+  recipient and every trusted peer has a PQ recipient, this host's own PQ identity is usable and no
+  statement conflict involves them; otherwise it stays classic, and a statement conflict says so
+  when the value is written. Local-only values depend on this host alone. A value taken from a PQ
+  revision (a successor of PQ heads, a rollback target, a `resolve --choose` revision, a merged PQ
+  head) stays PQ: it is refused, not written classic, while a recipient has no PQ recipient or this
+  host's own PQ identity is blocked, and a sync leaves such a merge to `yard keys resolve`. A
+  blocked identity does not stop `untrust`, which only drops recipients of an unchanged value.
+  Without its key this host cannot re-encrypt a PQ value, so `untrust` warns and lists every value
+  that still names the removed peer; restore the key and repeat, or rotate them on another host. Rekeying
+  and revocation keep the class of an unchanged value.
+- Existing revisions are never re-encrypted: re-encrypting an unchanged value does not protect it
+  from ciphertext recorded earlier. `yard keys status` shows `pq=yes|no` per peer and, once every
+  host is PQ, one `pq-classic credentials=N` line; rotate those values at their source and store
+  them with `yard keys rotate`.
+- A peer without a PQ recipient (an older release) keeps shared values classic and is shown as
+  `pq=no`. Trusting such a host while a shared head is PQ is refused in both directions, naming
+  the PQ credentials; that host needs the update and then `yard keys sync` or `yard init`.
+- Losing `age-pq.txt` loses access to PQ records as losing `age.txt` loses classic ones. Back up
+  `identity/` and `pq/` together. A restored `pq/` statement without its key stays blocked and new
+  values stay classic until the key is restored; if a peer holds a different statement for this host
+  (a key created again after a loss), readiness is blocked too. Without the original key, enroll
+  the host again with a new identity.
+
 ## Post-quantum recipient contract
 
-This release reads post-quantum (PQ) age records and exchanges PQ recipient statements; it never
-generates a PQ key, writes its own statement, or starts a PQ history. The formats below are fixed:
-a later release may add new names, but does not change these.
+The formats below are fixed: a later release may add new names, but does not change these.
 
 - **Recipient type.** An `age1pq1…` recipient (ML-KEM-768 + X25519) is post-quantum; any other
   `age1…` recipient is classic. A PQ recipient is lowercase bech32 with a valid checksum and exactly
   1959 characters (1216 data bytes); a test checks this against the pinned `age-keygen -pq` where it is installed.
 - **Own PQ identity.** `identity/age-pq.txt`, mode `0600`, one `age-keygen -pq` identity. Readiness
   derives its recipient with `age-keygen -y` and compares it with the own statement; an own statement
-  without the key, or with a different key, is blocked. `yard init` refuses an `age-pq.txt` left in an
-  uninitialized store, as it refuses an orphan `age.txt`. Losing `age-pq.txt` loses access to PQ
-  records like losing `age.txt` loses classic ones.
+  without the key, or with a different key, is blocked, as is a different statement for this host
+  that a peer sent. `yard init` creates the key with `age-keygen -pq` when absent, derives the
+  statement from it when it has none, and never replaces a stored statement; it refuses a key that
+  is a symlink or special file or is accessible by group or others. It refuses an
+  `age-pq.txt` left in an uninitialized store, as it refuses an orphan `age.txt`.
 - **Statement.** `pq/<actor>/statement.json` binds an actor's set-once PQ recipient to its unchanged
   classic recipient and signing key. Its only accepted bytes are one compact JSON line in this field
   order, without HTML escaping, ending in a newline:
@@ -137,20 +191,27 @@ a later release may add new names, but does not change these.
   `{"identity":{…identity.json…},"statements":<bundle>}`; the receiver verifies the initiator's own
   statement against that identity before it applies the trust refusal below and rekeys, and stores
   it after enrollment. A receiver without that action gets the plain `trust-import` identity. A sync pulls the peer's
-  bundle before it verifies fetched history; a peer that answers
-  `unknown keys exchange action "pq-statements"` has none. Only envelope violations (size, count,
+  bundle before it verifies fetched history and pushes its own with `pq-statements-import` before it
+  pushes history, so a passive peer can verify PQ records; a peer that answers
+  `unknown keys exchange action "pq-statements"` (or `"pq-statements-import"`) has none. Only envelope violations (size, count,
   JSON shape, unknown envelope fields) fail an import. Each invalid entry is skipped with a named
   diagnostic; an entry of an unknown `schemaVersion` or `kind` is counted and skipped.
 - **Records.** A record's ciphertext recipients equal either the classic recipients of its
   `recipientActors` or, when every actor has one, their PQ recipients; a mixed or unknown set is
-  rejected. Decryption uses `age-pq.txt` when the record names this host's stated PQ recipient. A
-  successor is PQ only when every parent is PQ and every recipient has a PQ recipient; a root stays
-  classic, and a successor of PQ parents is refused rather than downgraded, as is trust of a host
-  without a PQ recipient while a shared head is PQ. Record envelopes are unchanged.
-- **Retired actors.** `retired/<actor>.json`, mode `0600`, unsigned and local:
-  `{"schemaVersion":1,"actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …","revisions":{"<revisionId>":"<digest>"}}`,
-  where each digest is the lowercase hex SHA-256 of the exact `records/<credentialId>/<revisionId>.json`
-  bytes (without `.sig`). The file is at most 16 MiB (about 130,000 revisions).
+  rejected. Decryption uses `age-pq.txt` when the record names this host's stated PQ recipient. The
+  class of a new revision follows [post-quantum encryption](#post-quantum-encryption); a successor
+  of PQ parents is refused rather than downgraded, as is trust of a host without a PQ recipient
+  while a shared head is PQ. Record envelopes are unchanged.
+- **Retired actors.** `retired/<actor>.json`, mode `0600`, unsigned and local, at most 64 KiB:
+  `{"schemaVersion":2,"actorId":"…","ageRecipient":"age1…","signingPublic":"ssh-ed25519 …","retiredAt":"<commit>"}`,
+  where `retiredAt` is the shared ledger commit at retirement: the actor's revisions in its tree count.
+  Schema 2 replaces schema 1, which listed revision digests instead; no release wrote schema 1, and a
+  schema 1 file is refused.
   It is consulted after this host and enrolled peers, only to verify history: a retired actor's
-  signature is accepted only for a listed revision whose record bytes match the listed digest, and
-  it is never a recipient of new revisions. This release reads the file; no command writes it yet.
+  key verifies its records and commits, and the actor is never a recipient of new revisions.
+  `untrust` and the peer side of it write the file from the local peer entry and ledger. `yard keys trust @peer`
+  imports the peer's retired actors that are unknown here, with the peer's `retiredAt`, and never
+  exchanges them again on sync, so a host that enrolls later verifies their history; until that commit
+  arrives with the first sync, none of the actor's revisions count unless a trusted host built on them. An actor still trusted here keeps its live keys, and
+  the trust plan warns about it. An entry whose actor ID does not derive from its signing key, a
+  repeated entry, trailing data, or keys that differ from a local retired file are refused.

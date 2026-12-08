@@ -14,7 +14,7 @@ done
 [[ "$slot" =~ ^[1-9][0-9]*$ ]] || { printf 'acceptance: --slot N is required\n' >&2; exit 2; }
 case "$lane" in
   # The default run takes every manifest lane except those marked periodic-only.
-  full) mapfile -t lanes < <(jq -r '.lanes[] | select(.periodic_only != true) | .id' \
+  full) mapfile -t lanes < <(jq -r '.checks[] | select(.release) | .id | split("/") | last' \
           "$ROOT/config/profiles/orca/tests/e2e/acceptance-lanes.json") ;;
   bootstrap|existing-yard|resource|projects|ssh-agent|codex-permissions|codex-approvals|managed-agents|claude-recovery|identity-rename|stuck-recovery) lanes=("$lane") ;;
   *) printf 'acceptance: invalid lane: %s\n' "$lane" >&2; exit 2 ;;

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -43,6 +44,9 @@ type Config struct {
 	CPU                 int
 	Memory              string
 	Disk                string
+	MaxCPU              int
+	MaxMemory           string
+	MaxDisk             string
 	SlotCount           int
 	BootTimeout         time.Duration
 	DevUser             string
@@ -82,6 +86,12 @@ func ConfigFromValues(values map[string]string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	maxCPU := runtime.NumCPU()
+	if raw := value("E2E_VM_MAX_CPU", config.DefaultTestVMMaxCPU); raw != "auto" {
+		if maxCPU, err = positiveInt(raw, "E2E_VM_MAX_CPU"); err != nil {
+			return Config{}, err
+		}
+	}
 	slots, err := positiveInt(value("E2E_VM_SLOT_COUNT", "2"), "E2E_VM_SLOT_COUNT")
 	if err != nil {
 		return Config{}, err
@@ -102,6 +112,8 @@ func ConfigFromValues(values map[string]string) (Config, error) {
 		Network: value("E2E_VM_NETWORK", "incusbr0"),
 		Prefix:  value("E2E_VM_PREFIX", "e2e-vm"), Image: value("E2E_VM_IMAGE", "images:debian/13/cloud"),
 		CPU: cpu, Memory: value("E2E_VM_MEMORY", "4GiB"), Disk: value("E2E_VM_DISK", "20GiB"),
+		MaxCPU: maxCPU, MaxMemory: value("E2E_VM_MAX_MEMORY", config.DefaultTestVMMaxMemory),
+		MaxDisk:   value("E2E_VM_MAX_DISK", config.DefaultTestVMMaxDisk),
 		SlotCount: slots, BootTimeout: boot, DevUser: value("DEV_USER", "dev"),
 		StateDir:       value("E2E_VM_STATE_DIR", "/var/lib/subyard/test-vms"),
 		BrokerSource:   value("E2E_BROKER_SOURCE", "test-yard"),
@@ -121,7 +133,7 @@ func ConfigFromValues(values map[string]string) (Config, error) {
 }
 
 func (cfg Config) Validate() error {
-	for index, value := range []string{cfg.DiskBudget, cfg.CacheBudget, cfg.DiskReserve, cfg.MemoryReserve, cfg.VMOverhead} {
+	for index, value := range []string{cfg.DiskBudget, cfg.CacheBudget, cfg.DiskReserve, cfg.MemoryReserve, cfg.VMOverhead, cfg.MaxMemory, cfg.MaxDisk} {
 		if index == 0 && value == "0GiB" {
 			continue
 		}

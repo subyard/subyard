@@ -1892,6 +1892,100 @@ esac
 	}
 }
 
+// Parallel read-only gates, such as one per stream of a viewer session, share
+// the owner barrier; only a writer holding it refuses them.
+func TestParallelJournalGatesShareOwnerBarrier(t *testing.T) {
+	const observers = 4
+	for _, scenario := range []string{"no writer", "writer holds barrier"} {
+		t.Run(scenario, func(t *testing.T) {
+			fixture := newProtectedRuntimeTransitionFixture(t, releasetransition.JournalAuthorized)
+			runtime := New(Config{Inputs: fixtureCommandInputs(fixture.environment())})
+			t.Cleanup(func() { _ = runtime.Close() })
+			arrived := filepath.Join(filepath.Dir(fixture.runtimeRoot), "arrived")
+			if err := os.Mkdir(arrived, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// Each launch waits for all of them, so they all hold the barrier at once.
+			engine := fmt.Sprintf(`#!/bin/sh
+case "${1:-}" in
+  --version) printf 'yard-engine 1.2.3\n' ;;
+  _release-transition)
+    [ -n "$SUBYARD_OWNER_LOCK_FD" ] || exit 65
+    grep -q 'FLOCK *ADVISORY *READ' "/proc/self/fdinfo/$SUBYARD_OWNER_LOCK_FD" || exit 67
+    flock -n -E 77 %q true
+    [ "$?" -eq 77 ] || exit 66
+    : > %q/$$
+    tries=0
+    while [ "$(ls %q | wc -l)" -lt %d ]; do
+      tries=$((tries + 1)); [ "$tries" -lt 500 ] || exit 68
+      sleep 0.01
+    done
+    cat >/dev/null; printf '%%s\n' %q ;;
+  *) exit 64 ;;
+esac
+`, uninstall.OwnerLockPath(runtime.ownerDataHome()), arrived, arrived, observers, fixture.recoveringResponse())
+			writeProtectedRuntimeFixtureEngine(t, fixture, engine)
+			store, err := releasetransition.NewPOSIXV2Store(fixture.configHome)
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := store.ReadCurrentJournal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			journal, err := releasetransition.ParseJournal(snapshot.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := releasetransition.ProcessRequest{
+				SchemaVersion: releasetransition.ProcessProtocolSchemaV1, Mode: releasetransition.ProcessInspect,
+				RuntimeRoot: fixture.runtimeRoot, ConfigHome: fixture.configHome, Yard: "default",
+				Target: journal.Goal.Target, Direction: journal.Goal.Direction,
+				ArtifactDigest: journal.ArtifactDigest, RegistryDigest: journal.RegistryDigest,
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, journalGateInspectionKey{}, &journalGateInspection{request: request, fingerprint: snapshot.Fingerprint})
+			owner := publishedCandidate{release: request.Target, root: filepath.Dir(filepath.Dir(fixture.engine))}
+			if scenario != "no writer" {
+				_, unlock, err := uninstall.OwnerLock(ctx, runtime.ownerDataHome(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer unlock()
+			}
+			errs := make(chan error, observers)
+			for range observers {
+				go func() {
+					// Each stream is a separate process with its own runtime.
+					observer := New(Config{Inputs: fixtureCommandInputs(fixture.environment())})
+					defer observer.Close()
+					verified, err := observer.verifyPublishedCandidate(ctx, owner, request.RuntimeRoot, &journal.ArtifactDigest)
+					if err != nil {
+						errs <- err
+						return
+					}
+					defer verified.Close()
+					_, err = observer.invokeVerifiedCandidateTransition(ctx, verified, request, "")
+					errs <- err
+				}()
+			}
+			for range observers {
+				err := <-errs
+				if scenario == "no writer" && err != nil {
+					t.Errorf("a parallel read-only gate was refused: %v", err)
+				}
+				if scenario != "no writer" && (!errors.Is(err, domain.ErrPlanStale) || !strings.Contains(err.Error(), "release state is changing; retry")) {
+					t.Errorf("a read-only gate passed or waited while a writer held the barrier: %v", err)
+				}
+			}
+			if ctx.Err() != nil {
+				t.Fatal("read-only gates waited for the owner barrier")
+			}
+		})
+	}
+}
+
 func TestJournalOwnerLaunchRevalidatesInstalledEngine(t *testing.T) {
 	for _, sourceOwner := range []bool{false, true} {
 		name := "changed target registry"

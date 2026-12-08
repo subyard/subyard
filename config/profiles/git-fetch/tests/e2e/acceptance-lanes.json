@@ -1,5 +1,8 @@
 {
-  "schema_version": 1,
-  "tier": "system-container",
-  "needs": []
+  "schema_version": 3,
+  "checks": [
+    {"id": "profile:git-fetch", "tier": "system-container", "needs": [], "release": true, "schedule": "periodic",
+     "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04"],
+     "command": ["bash", "config/profiles/git-fetch/tests/e2e/acceptance.sh"]}
+  ]
 }

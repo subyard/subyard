@@ -136,9 +136,16 @@ fi
         self.assertIn("ci-pace: command not launched", result.stderr)
 
     def test_checkout_lock_serializes_queue_check_and_cooldown(self):
+        # Model the timed wait with a nonblocking attempt on the real lock.
+        self.fake("flock", """#!/usr/bin/env bash
+if [[ $1 == -E && $3 == -w ]]; then
+  set -- -E "$2" -n "$5"
+fi
+exec /usr/bin/flock "$@"
+""")
         with (self.root / ".git/ci-pace.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            result = self.check("ci-pace.sh", ["--timeout", "1", "--", "false"], [(queue, 0)], status=124)
+            result = self.check("ci-pace.sh", ["--", "false"], [(queue, 0)], status=124)
         self.assertIn("acquiring the checkout lock", result.stderr)
         self.fake("sleep", """#!/usr/bin/env bash
 if [[ $1 == 15 ]] && ! flock -n .git/ci-pace.lock true; then

@@ -133,6 +133,7 @@ def fixture(directory, lanes=(), external_required=None, inventory_entries=0, op
                 "sha256": m.a.digest(assets / artifact), "version": version, "sourceRevision": "a" * 40}))
     if optional_vms:
         shutil.copy2(ROOT / "dev/release-acceptance.py", root / "dev/release-acceptance.py")
+        shutil.copy2(ROOT / "dev/test_declarations.py", root / "dev/test_declarations.py")
     m.a.bundle(root, prepared / "source.tar.gz")
     identity = {"schema_version": 1, "candidate_id": "r123-a1", "repository": m.REPOSITORY,
         "version": version, "commit": "a" * 40, "source_fingerprint": m.a.source_fingerprint(root),

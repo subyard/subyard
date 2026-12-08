@@ -120,18 +120,28 @@ func TestRecipientSetsAndSuccessorClass(t *testing.T) {
 		t.Fatal("record class misclassified")
 	}
 	for _, test := range []struct {
-		parents  []bool
-		complete bool
-		pq, fail bool
+		parents, sources  []bool
+		complete, upgrade bool
+		pq, fail          bool
 	}{
-		{nil, true, false, false},
-		{[]bool{true, false}, true, false, false},
-		{[]bool{true, true}, true, true, false},
-		{[]bool{true}, false, false, true},
+		{nil, nil, true, false, false, false},
+		{nil, nil, true, true, true, false},
+		{nil, nil, false, true, false, false},
+		{[]bool{false}, nil, true, true, true, false},
+		{[]bool{true, false}, nil, true, false, false, false},
+		{[]bool{true, false}, nil, true, true, true, false},
+		{[]bool{true, false}, nil, false, true, false, false},
+		{[]bool{true, false}, []bool{true}, true, false, true, false},
+		{[]bool{true, false}, []bool{true}, false, true, false, true},
+		{[]bool{false, false}, []bool{false}, true, false, false, false},
+		{[]bool{false}, []bool{true}, false, false, false, true},
+		{[]bool{true, true}, nil, true, false, true, false},
+		{[]bool{true}, nil, false, false, false, true},
+		{[]bool{true}, nil, false, true, false, true},
 	} {
-		pq, err := SuccessorUsesPQ(test.parents, test.complete)
+		pq, err := SuccessorUsesPQ(test.parents, test.sources, test.complete, test.upgrade)
 		if pq != test.pq || (err != nil) != test.fail {
-			t.Fatalf("SuccessorUsesPQ(%v,%v)=%v,%v", test.parents, test.complete, pq, err)
+			t.Fatalf("SuccessorUsesPQ(%v,%v,%v,%v)=%v,%v", test.parents, test.sources, test.complete, test.upgrade, pq, err)
 		}
 	}
 }

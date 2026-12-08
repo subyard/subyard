@@ -342,7 +342,9 @@ run_collector_selection() {
   if [ -f "$catalog" ]; then
     while IFS= read -r required; do
       excluded+=(--exclude "$required")
-    done < <(jq -r --arg check "$check_id" '.checks[] | select("vm:" + .id == $check) | .requires[]? | "vm:" + .' "$catalog")
+    done < <(jq -r --arg check "$check_id" '
+      if .schema_version == 3 then .checks[] | select(.id == $check and .release) | .requires[]?
+      else .checks[] | select("vm:" + .id == $check) | .requires[]? | "vm:" + . end' "$catalog")
   fi
   # Hosted jobs have their own time limits; keep the capacity bound well inside them.
   # Release acceptance on hosted runners shares their Docker Hub egress, like Periodic lanes.

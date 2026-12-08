@@ -28,8 +28,10 @@ func timedLogRead(section string) bool {
 }
 
 // A builder step cut off by a guest reset runs once more on the restarted VM. The evidence is
-// read before the restart; a second reset, or an exit 255 without a reset, is a normal failure.
+// read before the restart. The toolchain can also rerun once after a proven same-boot reconnect.
 func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
+	const firstBoot = "6d1075af-ec8b-451e-a3bb-c6f24fe577b3"
+	const secondBoot = "61c4d2ec-abe3-485e-b69c-f0709e9a1fdf"
 	vsockReset := &CommandError{Name: "incus", ExitCode: 255,
 		Message: "Error: read vsock vm(4294967295):2391422879->vm(1447790895):8443: connection reset by peer"}
 	for _, tc := range []struct {
@@ -37,15 +39,18 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 		// resets lists, per step run, whether the run ends with a guest reset.
 		resets []bool
 		// exit is the failed run's native exit status; recorded says Incus logged the reset.
-		exit        int
-		recorded    bool
-		incusBoots  bool // Incus completes its own restart, so the VM comes back by itself.
-		noStream    bool
-		wantRuns    int
-		wantStarts  int
-		wantRecords int
-		wantErr     bool
-		wantResets  int
+		exit          int
+		recorded      bool
+		incusBoots    bool // Incus completes its own restart, so the VM comes back by itself.
+		noStream      bool
+		initialBoot   string
+		afterBoot     string
+		wantRuns      int
+		wantStarts    int
+		wantRecords   int
+		wantReconnect bool
+		wantErr       bool
+		wantResets    int
 	}{
 		{name: "Incus leaves the VM stopped", resets: []bool{true, false}, exit: 255, recorded: true,
 			wantRuns: 2, wantStarts: 1, wantRecords: 1, wantResets: 1},
@@ -54,7 +59,15 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 		{name: "second reset fails with evidence", resets: []bool{true, true}, exit: 255, recorded: true,
 			wantRuns: 2, wantStarts: 1, wantRecords: 1, wantErr: true, wantResets: 2},
 		{name: "exit 255 without a guest reset", resets: []bool{true}, exit: 255,
-			wantRuns: 1, wantErr: true},
+			initialBoot: firstBoot, wantRuns: 1, wantErr: true},
+		{name: "agent reconnects on the same boot", resets: []bool{true, false}, exit: 255, incusBoots: true,
+			initialBoot: firstBoot, afterBoot: firstBoot, wantRuns: 2, wantReconnect: true},
+		{name: "boot ID changes without a reset event", resets: []bool{true, false}, exit: 255, incusBoots: true,
+			initialBoot: firstBoot, afterBoot: secondBoot, wantRuns: 2, wantRecords: 1, wantResets: 1},
+		{name: "persistent exec failure", resets: []bool{true, true}, exit: 255, incusBoots: true,
+			initialBoot: firstBoot, afterBoot: firstBoot, wantRuns: 2, wantReconnect: true, wantErr: true},
+		{name: "apt exits with its own failure", resets: []bool{true}, exit: 100, incusBoots: true,
+			initialBoot: firstBoot, afterBoot: firstBoot, wantRuns: 1, wantErr: true},
 		{name: "other failure during a guest reset", resets: []bool{true}, exit: 1, recorded: true,
 			wantRuns: 1, wantErr: true},
 		{name: "no event stream", resets: []bool{true}, exit: 255, recorded: true, noStream: true,
@@ -68,6 +81,7 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 			now := time.Unix(1_796_557_700, 0)
 			var mu sync.Mutex
 			running, starts, repairs := true, 0, 0
+			bootID := tc.initialBoot
 			var commands []string
 			runner := &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
 				mu.Lock()
@@ -104,6 +118,8 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 						return nil, nil, &CommandError{Name: "incus", ExitCode: 1, Message: "agent unavailable"}
 					}
 					switch {
+					case strings.HasSuffix(command, "cat /proc/sys/kernel/random/boot_id"):
+						return []byte(bootID + "\n"), nil, nil
 					case strings.Contains(command, "cloud-init status"):
 						return []byte(`{"status":"done"}`), nil, nil
 					case strings.Contains(command, "journalctl -k -b -1"):
@@ -141,21 +157,29 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 			}
 			recorder := EventRecorder{StateDir: testkit.TempDir(t), Source: "test-yard"}
 			var recorded []*guestResetEvidence
+			var reconnects []error
 			guard := &guestResetGuard{runtime: rt, vm: vm, events: events, console: console,
 				record: func(evidence *guestResetEvidence) error {
 					recorded = append(recorded, evidence)
 					_, err := recorder.Record(BrokerEvent{Kind: "base_builder.guest_reset", SlotID: "slot-000",
 						Operation: "restart", Error: evidence.summary()})
 					return err
+				},
+				recordReconnect: func(evidence error) error {
+					reconnects = append(reconnects, evidence)
+					_, err := recorder.Record(BrokerEvent{Kind: "base_builder.agent_reconnect", SlotID: "slot-000",
+						Error: evidence.Error()})
+					return err
 				}}
 			runs := 0
-			err := guard.run(context.Background(), "guest toolchain installation", func() error {
+			err := guard.run(context.Background(), "guest toolchain installation", tc.initialBoot != "", func() error {
 				runs++
 				if runs > len(tc.resets) || !tc.resets[runs-1] {
 					return nil
 				}
 				mu.Lock()
 				running = tc.incusBoots
+				bootID = tc.afterBoot
 				mu.Unlock()
 				if tc.recorded {
 					if _, err := events.Write([]byte(guestResetRecord)); err != nil {
@@ -172,6 +196,21 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 			}
 			if repairs != tc.wantRecords {
 				t.Fatalf("package repairs = %d, want %d", repairs, tc.wantRecords)
+			}
+			if tc.wantReconnect {
+				if len(reconnects) != 1 || !strings.Contains(reconnects[0].Error(), "same boot ("+firstBoot+")") ||
+					!strings.Contains(reconnects[0].Error(), "exit_code=255") {
+					t.Fatalf("same-boot reconnect evidence = %v", reconnects)
+				}
+				if tc.wantErr && !errors.Is(err, reconnects[0]) {
+					t.Fatalf("persistent failure lost its reconnect evidence: %v", err)
+				}
+				batch, exportErr := recorder.Export()
+				if exportErr != nil || len(batch.Events) != 1 || batch.Events[0].Error != reconnects[0].Error() {
+					t.Fatalf("reconnect event = %+v %v", batch.Events, exportErr)
+				}
+			} else if len(reconnects) != 0 {
+				t.Fatalf("unexpected reconnect evidence: %v", reconnects)
 			}
 			// The native evidence is read before any restart.
 			if tc.wantStarts > 0 && (len(commands) < 2 || commands[0] != "qmp" || commands[1] != "start") {
@@ -202,6 +241,9 @@ func TestGuestResetGuardRerunsStepOnce(t *testing.T) {
 			}
 			if tc.wantRecords > 0 {
 				evidence := recorded[0].sections
+				if tc.afterBoot == secondBoot && evidence["guest_reset_1_boot_id"] != firstBoot+" -> "+secondBoot {
+					t.Fatalf("reset lost the changed boot IDs: %q", evidence)
+				}
 				wantRestart := "Incus left the VM STOPPED; started it again"
 				if tc.incusBoots {
 					wantRestart = "Incus restarted the VM"

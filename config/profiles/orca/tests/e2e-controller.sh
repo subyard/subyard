@@ -58,11 +58,12 @@ bash "$tmp/$controller" --slot 7 --lane full
 diff -u "$tmp/expected" "$PROFILE_CONTROLLER_CALLS"
 
 manifest="$ROOT/config/profiles/orca/tests/e2e/acceptance-lanes.json"
-jq -e '.schema_version == 1 and [.lanes[].id] ==
+jq -e 'def lane: .id | split("/") | last;
+  .schema_version == 3 and [.checks[] | lane] ==
   ["bootstrap", "existing-yard", "resource", "projects", "ssh-agent", "codex-permissions", "managed-agents", "identity-rename", "stuck-recovery"] and
-  all(.lanes[]; .arguments == ["--lane", .id]) and
-  [.lanes[] | select(.periodic_only == true) | .id] == ["stuck-recovery"]' "$manifest" > /dev/null
-jq -r '.lanes[].id' "$manifest" > "$tmp/lanes"
+  all(.checks[]; .command == ["bash", "config/profiles/orca/tests/e2e/acceptance.sh", "--lane", lane]) and
+  [.checks[] | select(.release == false and .schedule == "periodic") | lane] == ["stuck-recovery"]' "$manifest" > /dev/null
+jq -r '.checks[].id | split("/") | last' "$manifest" > "$tmp/lanes"
 index=0
 while IFS= read -r lane; do
   index=$((index + 1))

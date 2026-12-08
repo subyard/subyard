@@ -144,6 +144,37 @@ yard() {
 
 
 class ActivationIdentityTest(unittest.TestCase):
+    def test_controller_verifies_release_before_forwarding_metadata(self):
+        controller = GUEST.with_name('release-activation.sh').read_text()
+        verification = re.search(r'^verified_published_release\(\) \{\n.*?^}\n', controller, re.M | re.S).group()
+        release = {'immutable': True, 'tag_name': f'v{ANCHOR_VERSION}',
+                   'assets': [{'name': 'subyard-install.sh', 'digest': f'sha256:{INSTALLER_SHA}'}]}
+        valid = json.dumps(release)
+        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+            script = 'set -euo pipefail\n' + verification + '\nverified_published_release "$1" "$2" "$3"'
+            env = {key: value for key, value in os.environ.items() if key not in ('GH_TOKEN', 'GITHUB_TOKEN')}
+            for name, response, accepted in (
+                    ('valid', valid, True),
+                    ('missing', None, False),
+                    ('malformed', valid[:-1], False),
+                    ('multiple', valid + '\n' + valid, False),
+                    ('mutable', json.dumps(release | {'immutable': False}), False),
+                    ('wrong-tag', json.dumps(release | {'tag_name': 'v0.0.0'}), False),
+                    ('missing-asset', json.dumps(release | {'assets': []}), False),
+                    ('duplicate-asset', json.dumps(release | {'assets': release['assets'] * 2}), False),
+                    ('wrong-digest', valid.replace(INSTALLER_SHA, '0'*64), False)):
+                with self.subTest(name=name):
+                    metadata = Path(temporary)/name
+                    if response is not None:
+                        metadata.write_text(response)
+                    result = subprocess.run(['bash', '-c', script, 'fixture', str(metadata), ANCHOR_VERSION, INSTALLER_SHA],
+                        env=env, capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                    if accepted:
+                        self.assertEqual(json.loads(result.stdout), release)
+                    else:
+                        self.assertEqual(result.stdout, '')
+
     def test_controller_forwards_optional_native_wait_and_preserves_exit(self):
         controller = GUEST.with_name('release-activation.sh').read_text()
         parser = controller.split('for command in ', 1)[0]
@@ -575,6 +606,11 @@ cleanup_acceptance "$2"
                     self.assertFalse(attempted.exists(), 'local failure reached the broker')
 
     def test_installed_worker_mode_dispatches_to_owning_pair_and_preserves_exit(self):
+        manifest = json.loads(GUEST.with_name('acceptance-lanes.json').read_text())
+        lane = next(check for check in manifest['checks'] if check['id'] == 'profile:github/installed-worker')
+        requested = re.search(r'^VM_COUNT_REQUESTED=(\d+)$', GUEST.with_name('connection-sync.sh').read_text(), re.M)
+        self.assertEqual(lane['lease']['vms'], int(requested[1]))
+        self.assertEqual(lane['lease']['vms'], 2)
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
             directory = Path(temporary)/'config/profiles/github/tests/e2e'
             directory.mkdir(parents=True)

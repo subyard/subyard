@@ -10,24 +10,6 @@ for name in CodexOne CodexTwo; do
   git -C "$CODEX_SOURCES/$name" init -q
   printf '%s\n' "$name" > "$CODEX_SOURCES/$name/project.txt"
 done
-# A synthetic target records the L1 workspace without installing a shipped profile.
-[ ! -e "$FIXTURE_CONFIG_ROOT/profiles/codex-fixture" ] && [ ! -L "$FIXTURE_CONFIG_ROOT/profiles/codex-fixture" ] \
-  || fail 'synthetic Codex profile already exists'
-install -d -m 0755 "$FIXTURE_CONFIG_ROOT/profiles/codex-fixture"
-printf 'PROFILE_NAME=codex-fixture\n' > "$FIXTURE_CONFIG_ROOT/profiles/codex-fixture/profile.conf"
-chmod 0644 "$FIXTURE_CONFIG_ROOT/profiles/codex-fixture/profile.conf"
-peer bash -s -- "$STATE" "$RUN_ID" <<'EOS'
-set -euo pipefail
-state="$1" run="$2"
-[ "$(cat "$state/.marker")" = "subyard-preview-acceptance-v1:$run:2" ]
-root="$(dirname "$(dirname "$(readlink -f "$state/bin/yard")")")"
-case "$root" in "$state/runtime/"*) ;; *) exit 2 ;; esac
-[ ! -e "$root/config/profiles/codex-fixture" ] && [ ! -L "$root/config/profiles/codex-fixture" ]
-install -d -m 0755 "$root/config/profiles/codex-fixture"
-printf 'PROFILE_NAME=codex-fixture\n' > "$root/config/profiles/codex-fixture/profile.conf"
-chmod 0644 "$root/config/profiles/codex-fixture/profile.conf"
-EOS
-
 export CODEX_TEST_STATE="$STATE"
 cat > "$STATE/bin/xdg-open" <<'OPEN'
 #!/usr/bin/env bash

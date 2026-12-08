@@ -1,9 +1,9 @@
 {
-  "schema_version": 1,
-  "tier": "vm",
-  "needs": [],
+  "schema_version": 3,
   "preflight": ["bash", "config/profiles/herdr/tests/e2e/acceptance.sh", "--preflight"],
-  "lanes": [
-    {"id": "lifecycle", "arguments": ["--lane", "lifecycle"]}
+  "checks": [
+    {"id": "profile:herdr/lifecycle", "tier": "vm", "needs": [], "release": true, "schedule": "periodic",
+     "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04"],
+     "command": ["bash", "config/profiles/herdr/tests/e2e/acceptance.sh", "--lane", "lifecycle"]}
   ]
 }

@@ -75,6 +75,16 @@ slots are held, provisioning, draining or quarantined. Grants report the actual 
 | `android-test` | 1 | 8 GiB | 40 GiB |
 | `system-container` | 1 or 2 | Shared host memory | Shared pool space |
 
+The defaults stay the recommended sizes. VM types (`subyard-pair`, `android-test`) also accept
+a custom shape per VM: `--cpu N`, `--memory SIZE` and `--disk SIZE` (MiB or GiB), each optional.
+Each value must be at least the type default (1 vCPU for `--cpu`) and at most the broker ceiling:
+`E2E_VM_MAX_CPU` (default `auto`, the CPUs visible to the broker), `E2E_VM_MAX_MEMORY` (default
+12 GiB) and `E2E_VM_MAX_DISK` (default 100 GiB). vCPUs may be overcommitted across leases, as with
+the default sizes. Memory and disk pass the same admission as default sizes, so a large shape can
+get a `capacity` refusal while other leases hold the host. Out-of-policy values are refused before
+slot acquisition, with every refused value and its ceiling in one message. System containers accept
+no custom shape.
+
 System containers use the broker CPU limit and a 4096-process limit per guest.
 Their restricted project permits nesting with isolated ID maps. Autostart is
 disabled. Acquire pins the current container base built from the architecture-matched upstream image.
@@ -375,11 +385,13 @@ The owning preflight covers JSON separators and bounded observer diagnostics. Ad
 runs unrelated pressure, update/rollback or held-expiry checks.
 
 Explicit `--vm-count` requests additionally require `vm-count-v1`. The facade accepts
-`acquire-v3 TYPE client_id fingerprint yard project run purpose key_type key_blob slot_id [vm_count [disk_size]]`.
+`acquire-v3 TYPE client_id fingerprint yard project run purpose key_type key_blob slot_id [vm_count [disk_size|- [image|- [cpu|- [memory|-]]]]]`.
 The optional count is exactly `1` or `2`; Android supports only `1`. Unsupported counts are
 rejected before slot acquisition. Older requests omit the count and preserve their type default.
-Explicit disk requests require `disk-size-v1`, append the resolved count and exact `50GiB`
-preset, and verify the returned size. Other disk sizes are rejected before acquisition.
+Explicit disk requests require `disk-size-v1`, append the resolved count and size, and verify the
+returned size. The `50GiB` preset needs only `disk-size-v1`; other disk sizes, `cpu` and `memory`
+require `shape-v1`, and the client verifies each returned value. `-` keeps the type default.
+Values outside the shape policy return `invalid_request` with reason `invalid_shape`.
 An older broker without the relevant capability refuses explicit requests before acquisition; update
 and initialize it through the normal operator workflow before using the new acceptance controllers.
 
@@ -1072,8 +1084,12 @@ checksum-verified package and checks the engine identity. For a current candidat
 
 ```sh
 bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.28.0 --preflight
+published_release_json="$(mktemp)"
+subyard-github run --repo subyard/subyard -- \
+  gh api --hostname github.com repos/Subyard/Subyard/releases/tags/v0.28.0 > "$published_release_json" &&
 SUBYARD_E2E_CANDIDATE_BUNDLE=/absolute/path/to/candidate-bundle.tar.gz \
 SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
+SUBYARD_E2E_PUBLISHED_RELEASE_JSON="$published_release_json" \
   bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.28.0
 ```
 
@@ -1081,8 +1097,11 @@ SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
 
 The controller packages its explicitly synthetic compatible successor (the next patch version
 with an `activation-fixture` suffix) before lease acquisition; the original candidate's verified
-assets remain intact. The guest uses the actual TSV-pinned 0.28.0 installer/updater, verified
-against immutable published release metadata, two container yards and a config-only absent yard.
+assets remain intact. The authenticated `gh api` fetch supplies a public release JSON file. The
+controller checks the file's immutability flag, tag, and pinned installer digest without needing
+GitHub credentials. The guest receives the verified JSON in the bundle, checks the downloaded
+installer against the TSV pin, and uses that installer/updater with two container yards and a
+config-only absent yard.
 Normal invocation runs the same cheap local checks as `--preflight` before packaging/allocation;
 `--preflight` exits before allocation. A valid local shape alone does not authenticate an archive:
 normal execution still checks its actual bytes, architecture, engine version and pinned installer.
@@ -1759,8 +1778,16 @@ the recipe staging or `base.sh`, the broker reads the VM's state, QMP and QEMU l
 before any restart, waits for Incus's restart or starts the VM itself, reads the reset boot's
 kernel journal, runs `dpkg --configure -a`, and runs the step once more. It prints the restart and
 records a `base_builder.guest_reset` event whose error holds the newest part of that evidence.
-A second reset in the same step, or an exit 255 without Incus's reset record, fails the build as
-before. The failed build's builder and slot incidents keep each reset's evidence in
+If the VM toolchain step fails with exit 255 and Incus reports no reset, the broker compares the
+guest's boot ID with the one it read before the step. A changed ID takes the reset recovery path.
+If the agent answers with the same ID, the broker records `base_builder.agent_reconnect` and reruns
+the step once. The toolchain's exec wrapper reserves exit 255 for Incus and reports a guest
+command's own exit 255 as a command failure. The install holds a guest-local `flock`, so a rerun
+waits for apt to finish and skips apt if the first install completed. If the dpkg journal still
+has pending entries, the installer repairs the interrupted package configuration under that lock
+before it runs apt. Each step has one recovery rerun, and an exit 255 with neither
+reset nor same-boot evidence fails the build. The failed build's builder and slot incidents keep
+each reset's evidence in
 `guest_reset_N_*` sections, each its newest 16 KiB; `guest_reset_N_log_read` gives the time and
 VM state of the QMP and QEMU log reads, since Incus starts new logs when it starts the VM again.
 The builder sets the guest's console log level to warnings (`kernel.printk = 5 4 1 5`, kept in

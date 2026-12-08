@@ -197,8 +197,9 @@ die() {
   printf 'published-upgrade: %s: %s\n' "$OLD_VERSION" "$*" >&2
   local log
   for log in "$STATE_ROOT"/*.log; do
-    [ ! -f "$log" ] || tail -n 40 "$log" >&2
+    [ ! -f "$log" ] || tail -n 40 "$log" >&2 || true
   done
+  printf 'published-upgrade: %s: %s\n' "$OLD_VERSION" "$*" >&2
   exit 2
 }
 info() { printf '  [ .. ] %s\n' "$*"; }
@@ -710,6 +711,47 @@ published_extra_cleanup() {
   return "$failed"
 }
 
+# The first write after the update creates the post-quantum identity; new and rotated values
+# are post-quantum and decrypt with it. A rollback target with post-quantum read compatibility
+# (0.36.0) and the update after it keep reading them.
+pq_head_recipients() { # the age recipients of the credential's heads
+  # shellcheck disable=SC2016 # The operator shell expands it.
+  operator_env bash -c 'jq -rs "[.[] as \$r | select(([.[].parents // []] | flatten | index(\$r.revisionId)) == null) | \$r.sops.age[].recipient] | .[]" "$1/keys/shared/records/$2"/*.json' \
+    _ "$SETTINGS" "$PQ_CREDENTIAL"
+}
+expect_pq_head() { # <label>
+  local recipients
+  recipients="$(pq_head_recipients)" && [ -n "$recipients" ] || die "$1: the post-quantum credential has no readable head"
+  ! grep -vq '^age1pq1' <<<"$recipients" || die "$1: the credential head is not post-quantum: $recipients"
+}
+expect_pq_value() { # <label> <value>
+  local file
+  operator_yard keys materialize pu-pq --yes >"$STATE_ROOT/pq-materialize.log" 2>&1 \
+    || { cat "$STATE_ROOT/pq-materialize.log" >&2; die "$1: the post-quantum value does not materialize"; }
+  file="$(operator_env find "$SETTINGS" -path '*/staging/pu-pq.env' -print -quit)"
+  [ -n "$file" ] && [ "$(operator_env cat "$file")" = "$2" ] || die "$1: the post-quantum value did not decrypt"
+}
+verify_pq_credentials_on_candidate() {
+  # The update leaves the identity alone; the first credential write after it creates it.
+  ! operator_env test -e "$SETTINGS/keys/identity/age-pq.txt" || die 'the update itself created the post-quantum identity'
+  operator_yard keys status >"$STATE_ROOT/pq-status.log" 2>&1 && grep -Eq '^keys .* pq=pending$' "$STATE_ROOT/pq-status.log" \
+    || { cat "$STATE_ROOT/pq-status.log" >&2; die 'keys status does not show the updated host as pending'; }
+  printf 'TOKEN=pu-pq-1' | operator_yard keys add pu-pq --consumer staging-env --zone pu-pq --yes >"$STATE_ROOT/pq-add.log" 2>&1 \
+    || { cat "$STATE_ROOT/pq-add.log" >&2; die 'adding a post-quantum value failed'; }
+  operator_env test -f "$SETTINGS/keys/identity/age-pq.txt" || die 'the first write did not create the post-quantum identity'
+  operator_yard keys status >"$STATE_ROOT/pq-status.log" 2>&1 && grep -Eq '^keys .* pq=yes$' "$STATE_ROOT/pq-status.log" \
+    || { cat "$STATE_ROOT/pq-status.log" >&2; die 'keys status does not show this host as post-quantum'; }
+  PQ_CREDENTIAL="$(operator_yard keys list | awk -F '\t' '$8=="pu-pq" {print $1}')"
+  [ -n "$PQ_CREDENTIAL" ] || die 'the post-quantum credential is not listed'
+  expect_pq_head 'candidate add'
+  expect_pq_value 'candidate add' TOKEN=pu-pq-1
+  printf 'TOKEN=pu-pq-2' | operator_yard keys rotate "$PQ_CREDENTIAL" --yes >"$STATE_ROOT/pq-rotate.log" 2>&1 \
+    || { cat "$STATE_ROOT/pq-rotate.log" >&2; die 'rotating the post-quantum value failed'; }
+  expect_pq_head 'candidate rotate'
+  expect_pq_value 'candidate rotate' TOKEN=pu-pq-2
+  ok 'the first write after the update created the post-quantum identity; new and rotated values are post-quantum and decrypt'
+}
+
 # Cleanup removes the journal, so a failed update reports its stopping point first.
 report_failed_transition() {
   operator_env jq -c '{checkpoint, goal, steps: [.steps[] | {id, checkpoint}]}' "$V2_JOURNAL" >&2 || true
@@ -781,6 +823,8 @@ operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSI
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
+# Check the first credential write before reprovisioning can create the identity.
+verify_pq_credentials_on_candidate
 guest test ! -e /etc/apt/apt.conf.d/99force-ipv4 || die 'candidate kept the legacy APT IPv4 override'
 migrate_retained_git_settings
 disable_user_dotfiles
@@ -851,6 +895,8 @@ else
     && jq -e '(.outcome // .inspection.outcome).status == "ready"' "$STATE_ROOT/rollback-migrate-check.log" >/dev/null \
     || die 'published release does not report Ready after rollback'
   ok 'rollback to the published release kept migration history'
+  expect_pq_value 'rollback' TOKEN=pu-pq-2
+  ok "v$OLD_VERSION reads the post-quantum value the candidate wrote"
   [ "$RENAME_CHECKS" = 0 ] || {
     verify_historical_yard_on 'rollback'
     verify_isolated_yards_on 'rollback'
@@ -864,6 +910,12 @@ else
     || die 'update after rollback did not reactivate the candidate'
   assert_ready
   [ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'update after rollback'
+  expect_pq_value 'update after rollback' TOKEN=pu-pq-2
+  printf 'TOKEN=pu-pq-3' | operator_yard keys rotate "$PQ_CREDENTIAL" --yes >"$STATE_ROOT/pq-rotate.log" 2>&1 \
+    || { cat "$STATE_ROOT/pq-rotate.log" >&2; die 'rotating after the update after rollback failed'; }
+  expect_pq_head 'update after rollback'
+  expect_pq_value 'update after rollback' TOKEN=pu-pq-3
+  ok 'the update after rollback keeps reading and writing post-quantum values'
   [ "$RENAME_CHECKS" = 0 ] || {
     verify_historical_yard_on 'update after rollback'
     verify_isolated_yards_on 'update after rollback'

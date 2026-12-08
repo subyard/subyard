@@ -510,7 +510,7 @@ BROKER_REFUSAL_REASONS = (
     'slot provisioning failed', 'durable broker event failed', 'acquisition cancelled; cleanup required',
     'invalid broker configuration', 'requester identity unavailable', 'admission cancellation failed',
     'legacy_retirement_required', 'unsupported_environment', 'invalid_vm_count',
-    'invalid_disk_size', 'unsupported_image', 'invalid_slot', 'lease key must be Ed25519',
+    'invalid_disk_size', 'invalid_shape', 'unsupported_image', 'invalid_slot', 'lease key must be Ed25519',
 )
 
 

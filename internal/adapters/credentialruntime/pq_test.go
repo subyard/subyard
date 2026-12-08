@@ -3,9 +3,7 @@ package credentialruntime
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,14 +28,15 @@ type pqHost struct {
 }
 
 // pqLedgerFixture initializes a real signed ledger whose fake age-keygen
-// derives recipients from "FAKE:" identity files.
+// derives recipients from "FAKE:" identity files, as a classic store created
+// by a release before post-quantum writes, without its own PQ identity.
 func pqLedgerFixture(t *testing.T) (*Runtime, pqHost) {
 	t.Helper()
 	runtime := setupLedgerFixture(t)
-	writeCredentialFile(t, runtime.ageKeygen, "#!/bin/sh\ncase \"$1\" in\n-o) printf 'FAKE:age1fixture\\n' > \"$2\" ;;\n-y) sed -n 's/^FAKE://p' \"$2\" ;;\n*) exit 2 ;;\nesac\n", 0o700)
 	if err := runtime.Initialize(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	classicStore(t, runtime)
 	identity, err := runtime.Identity()
 	if err != nil {
 		t.Fatal(err)
@@ -248,12 +247,17 @@ func writePQRecord(t *testing.T, runtime *Runtime, metadata domain.CredentialMet
 
 func writePQRecordAt(t *testing.T, path string, metadata domain.CredentialMetadata, recipients []string, signer string) string {
 	t.Helper()
+	return writePQValueAt(t, path, metadata, recipients, signer, []byte("value"))
+}
+
+func writePQValueAt(t *testing.T, path string, metadata domain.CredentialMetadata, recipients []string, signer string, value []byte) string {
+	t.Helper()
 	age := make([]map[string]string, 0, len(recipients))
 	for _, recipient := range recipients {
 		age = append(age, map[string]string{"recipient": recipient, "enc": "fixture"})
 	}
 	sops, _ := json.Marshal(map[string]any{"age": age, "mac": "fixture"})
-	inner := base64.StdEncoding.EncodeToString([]byte("value"))
+	inner := base64.StdEncoding.EncodeToString(value)
 	payload, err := json.Marshal(recordEnvelope{CredentialMetadata: metadata,
 		Payload: "ENC[" + base64.StdEncoding.EncodeToString([]byte(inner)) + "]", SOPS: sops})
 	if err != nil {
@@ -271,11 +275,101 @@ func pqRevision(actor string, counter int64, recipients []string, parents ...str
 	return metadata
 }
 
+func TestUntrustPreservesSharedHistory(t *testing.T) {
+	ctx := context.Background()
+	for _, action := range []string{"untrust", "untrust-import"} {
+		t.Run(action, func(t *testing.T) {
+			runtime, self := pqLedgerFixture(t)
+			runtime.config.Dispatcher = "/bin/true"
+			removed := pqPeer(t, runtime, "host-removed", true)
+			remaining := pqPeer(t, runtime, "host-remaining", true)
+			peer, err := runtime.peer("remaining")
+			if err != nil {
+				t.Fatal(err)
+			}
+			actors := []string{self.identity.ActorID, removed.identity.ActorID, remaining.identity.ActorID}
+			root, err := runtime.publish(ctx, sharedLedger, revisionSpec{Label: "fixture", Kind: "token", Zone: "qa",
+				Consumer: "fixture-env", State: "active", RecipientActors: actors, Syncable: true}, []byte("value"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, host := range []pqHost{self, removed, remaining} {
+				if summary := importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, host, host.pq, host.key))); summary.Imported != 1 {
+					t.Fatalf("import PQ statement for %s: %+v", host.identity.ActorID, summary)
+				}
+			}
+			writeOwnPQKey(t, runtime, self)
+			old := pqRevision(removed.identity.ActorID, 1, actors, root.RevisionID)
+			old.CredentialID = root.CredentialID
+			writePQRecord(t, runtime, old, compactSorted([]string{self.pq, removed.pq, remaining.pq}), removed.key)
+			if err := runtime.commitRecord(ctx, sharedLedger, old); err != nil {
+				t.Fatal(err)
+			}
+			head, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := strings.TrimSpace(string(head))
+			if err := runtime.validateFetched(ctx, peer, ref); err != nil {
+				t.Fatalf("verify shared history before untrust: %v", err)
+			}
+			command, arguments := "", []string{"untrust", "@removed"}
+			if action == "untrust-import" {
+				command, arguments = "_exchange", []string{action, removed.identity.ActorID}
+			}
+			prepared, err := runtime.Prepare(ctx, command, arguments)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := prepared.Execute(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := runtime.validateFetched(ctx, peer, ref); err != nil {
+				t.Fatalf("verify shared history after untrust: %v", err)
+			}
+			// Only the initiator re-encrypts; the head the removed actor wrote before
+			// retirement keeps counting, and a later successor drops it as a recipient.
+			_, successor, err := runtime.singleHead(ctx, root.CredentialID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "untrust-import" {
+				if successor.RevisionID != old.RevisionID {
+					t.Fatalf("untrust-import changed the head: %v", successor.RevisionID)
+				}
+				spec := specFromMetadata(successor)
+				spec.Parents, spec.State = []string{successor.RevisionID}, "revoked"
+				if successor, err = runtime.publish(ctx, sharedLedger, spec, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !slices.Equal(successor.Parents, []string{old.RevisionID}) ||
+				!slices.Equal(successor.RecipientActors, compactSorted([]string{self.identity.ActorID, remaining.identity.ActorID})) {
+				t.Fatalf("successor has parents %v and recipients %v", successor.Parents, successor.RecipientActors)
+			}
+			if _, _, _, err := runtime.recipientSets(actors, false); err == nil {
+				t.Fatal("retired actor accepted as a new recipient")
+			}
+			if err := runtime.status(ctx); err != nil {
+				t.Fatal(err)
+			}
+			status := runtime.config.Stdout.(*strings.Builder).String()
+			if !strings.Contains(status, "peers=1") || !strings.Contains(status, "peer remaining") || strings.Contains(status, "peer removed") {
+				t.Fatalf("status includes the wrong peers: %s", status)
+			}
+			if signers := string(mustRead(t, runtime.allowedSigners)); strings.Contains(signers, removed.identity.ActorID+" ") {
+				t.Fatal("retired actor kept live signing trust")
+			}
+		})
+	}
+}
+
 func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	ctx := context.Background()
 	runtime, self := pqLedgerFixture(t)
 	peer := pqPeer(t, runtime, "host-peer", true)
 	importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, self, self.pq, self.key), pqEntry(t, peer, peer.pq, peer.key)))
+	writeOwnPQKey(t, runtime, self)
 	actors := []string{self.identity.ActorID, peer.identity.ActorID}
 	classic := compactSorted([]string{self.identity.AgeRecipient, peer.identity.AgeRecipient})
 	pq := compactSorted([]string{self.pq, peer.pq})
@@ -397,24 +491,22 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err == nil {
 		t.Fatal("record of an unknown actor verified")
 	}
-	digest := sha256.Sum256(mustRead(t, oldPath))
-	payload, _ := json.Marshal(retiredActor{SchemaVersion: 1, ActorID: retired.identity.ActorID,
-		AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic,
-		Revisions: map[string]string{old.RevisionID: hex.EncodeToString(digest[:])}})
+	payload, _ := json.Marshal(retiredActor{SchemaVersion: retiredSchema, ActorID: retired.identity.ActorID,
+		AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic, RetiredAt: ledgerHead(t, runtime)})
 	writeCredentialFile(t, filepath.Join(runtime.config.Root, "retired", retired.identity.ActorID+".json"), string(payload), 0o600)
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err != nil {
-		t.Fatalf("listed retired history rejected: %v", err)
+		t.Fatalf("retired history rejected: %v", err)
 	}
 	fetchedTree := testkit.TempDir(t)
 	fetchedPath := filepath.Join(fetchedTree, "records", old.CredentialID, old.RevisionID+".json")
 	writeCredentialFile(t, fetchedPath, string(mustRead(t, oldPath)), 0o600)
 	writeCredentialFile(t, fetchedPath+".sig", string(mustRead(t, oldPath+".sig")), 0o600)
 	if err := runtime.verifyRecord(ctx, fetchedTree, fetchedPath); err != nil {
-		t.Fatalf("fetched copy of listed retired history rejected: %v", err)
+		t.Fatalf("fetched copy of retired history rejected: %v", err)
 	}
 
-	// A peer that still trusts the retired actor pushes its new revision; the
-	// fast-forward lands it in the local ledger, where it is still refused.
+	// A peer that still trusts the retired actor pushes its new revision. It
+	// verifies by key and lands, but is ignored until a trusted actor builds on it.
 	pushed := pqRevision(retired.identity.ActorID, 2, []string{self.identity.ActorID, retired.identity.ActorID}, old.RevisionID)
 	pushed.CredentialID = old.CredentialID
 	clone := filepath.Join(testkit.TempDir(t), "clone")
@@ -430,18 +522,37 @@ func TestPQRecordsVerifyEitherSetKeepClassAndUseRetiredHistory(t *testing.T) {
 	relative := filepath.Join("records", pushed.CredentialID, pushed.RevisionID+".json")
 	writePQRecordAt(t, filepath.Join(clone, relative), pushed, compactSorted([]string{self.identity.AgeRecipient, retired.identity.AgeRecipient}), retired.key)
 	git("-C", clone, "add", "--", relative, relative+".sig")
-	git("-C", clone, "commit", "-q", "-m", "pushed by a peer")
+	git("-C", clone, "-c", "gpg.format=ssh", "-c", "user.signingkey="+retired.key, "commit", "-q", "-S", "-m", "pushed by a peer")
 	git("-C", clone, "push", "-q", "origin", "main")
 	if err := runtime.refreshShared(ctx); err != nil {
-		t.Fatal(err)
+		t.Fatalf("pushed revision of a retired actor refused the sync: %v", err)
 	}
-	pushedPath := runtime.recordPath(sharedLedger, pushed.CredentialID, pushed.RevisionID)
-	if err := runtime.verifyRecord(ctx, runtime.shared, pushedPath); err == nil || !strings.Contains(err.Error(), "retired actor") {
-		t.Fatalf("pushed revision of a retired actor = %v", err)
+	if err := runtime.verifyRecord(ctx, runtime.shared, runtime.recordPath(sharedLedger, pushed.CredentialID, pushed.RevisionID)); err != nil {
+		t.Fatalf("unlisted revision of a retired actor did not verify by key: %v", err)
+	}
+	if revisions, err = runtime.records(ctx, sharedLedger); err != nil || slices.ContainsFunc(revisions, func(revision domain.CredentialMetadata) bool {
+		return revision.CredentialID == pushed.CredentialID
+	}) {
+		t.Fatalf("unmerged revisions of a retired actor are visible: %v %v", revisions, err)
+	}
+	if _, _, err := runtime.singleHead(ctx, pushed.CredentialID); err == nil {
+		t.Fatal("unmerged revision of a retired actor became a head")
+	}
+	builder := pqPeer(t, runtime, "host-builder", false)
+	built := pqRevision(builder.identity.ActorID, 1, []string{self.identity.ActorID, builder.identity.ActorID}, pushed.RevisionID)
+	built.CredentialID = pushed.CredentialID
+	writePQRecord(t, runtime, built, compactSorted([]string{self.identity.AgeRecipient, builder.identity.AgeRecipient}), builder.key)
+	if _, head, err := runtime.singleHead(ctx, pushed.CredentialID); err != nil || head.RevisionID != built.RevisionID {
+		t.Fatalf("revision a trusted actor built on = %v %v", head.RevisionID, err)
+	}
+	if revisions, err = runtime.records(ctx, sharedLedger); err != nil || !slices.ContainsFunc(revisions, func(revision domain.CredentialMetadata) bool {
+		return revision.RevisionID == pushed.RevisionID
+	}) {
+		t.Fatalf("history a trusted actor built on is hidden: %v", err)
 	}
 	writeCredentialFile(t, oldPath, strings.Replace(string(mustRead(t, oldPath)), "fixture", "fixturf", 1), 0o600)
 	if err := runtime.verifyRecord(ctx, runtime.shared, oldPath); err == nil {
-		t.Fatal("altered listed revision of a retired actor verified")
+		t.Fatal("altered revision of a retired actor verified")
 	}
 	if _, _, _, err := runtime.recipientSets(old.RecipientActors, false); err == nil {
 		t.Fatal("retired actor became a recipient of new revisions")
@@ -568,16 +679,8 @@ func TestRetiredActorFileNearItsSizeLimit(t *testing.T) {
 	path := filepath.Join(runtime.config.Root, "retired", retired.identity.ActorID+".json")
 	write := func(size int) {
 		t.Helper()
-		revisions := map[string]string{}
-		digest := strings.Repeat("a", 64)
-		document := retiredActor{SchemaVersion: 1, ActorID: retired.identity.ActorID,
-			AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic, Revisions: revisions}
-		base, _ := json.Marshal(document)
-		entry := len(fmt.Sprintf(`"%s-%012d-00000000":"%s",`, retired.identity.ActorID, 0, digest))
-		for index := 0; len(base)+len(revisions)*entry < size-entry; index++ {
-			revisions[fmt.Sprintf("%s-%012d-00000000", retired.identity.ActorID, index)] = digest
-		}
-		payload, _ := json.Marshal(document)
+		payload, _ := json.Marshal(retiredActor{SchemaVersion: retiredSchema, ActorID: retired.identity.ActorID,
+			AgeRecipient: retired.identity.AgeRecipient, SigningPublic: retired.identity.SigningPublic, RetiredAt: strings.Repeat("a", 40)})
 		payload = append(payload, bytes.Repeat([]byte(" "), size-len(payload))...)
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)
@@ -585,9 +688,8 @@ func TestRetiredActorFileNearItsSizeLimit(t *testing.T) {
 		writeCredentialFile(t, path, string(payload), 0o600)
 	}
 	write(retiredFileLimit)
-	keys, found, err := runtime.resolveActor(retired.identity.ActorID, true)
-	if err != nil || !found || len(keys.revisions) < 100000 {
-		t.Fatalf("retired file at the limit = %d revisions, %v %v", len(keys.revisions), found, err)
+	if keys, found, err := runtime.resolveActor(retired.identity.ActorID, true); err != nil || !found || keys.SigningPublic != retired.identity.SigningPublic {
+		t.Fatalf("retired file at the limit = %v %v", found, err)
 	}
 	write(retiredFileLimit + 1)
 	if _, _, err := runtime.resolveActor(retired.identity.ActorID, true); err == nil {

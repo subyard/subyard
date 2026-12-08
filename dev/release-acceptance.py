@@ -27,6 +27,11 @@ import time
 import threading
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_declarations as declarations
+from test_declarations import CORE_VM_CATALOG, TIERS as TIERS, TIER_REASONS as TIER_REASONS
+from test_declarations import is_live, profile_inventory, runner_problem as runner_problem
+
 ROOT = Path(__file__).resolve().parent.parent
 EVENT_LOCK = threading.Lock()
 MANIFEST_LOCK = threading.Lock()
@@ -298,50 +303,11 @@ def bundle(root, destination, *extra_paths):
                     str(root), str(destination), *extra_paths], cwd=root, env=clean_environment(), check=True)
 
 
-def runner_problem(root, command):
-    """Why a profile command does not start with an executable runner and an interpreter's script, or None."""
-    runner = root / command[0] if "/" in command[0] else shutil.which(command[0])
-    if not runner or not Path(runner).is_file():
-        return f"runner {command[0]} not found"
-    if not os.access(runner, os.X_OK):
-        return f"runner {command[0]} is not executable"
-    if command[0] in ("bash", "sh", "python3") and (len(command) < 2 or not (root / command[1]).is_file()):
-        return f"{command[0]} script {command[1] if len(command) > 1 else '(none)'} not found"
-    return None
-
-
-TIERS = ("system-container", "runner", "vm")
-VM_NEEDS = {"reboot", "kernel", "host-network", "disk-quota", "distro"}
-RUNNER_NEEDS = {"kvm", "idmap-shift", "apparmor"}
-TIER_REASONS = {
-    "needs-agent-session-store": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted",
-    "needs-idmap-shift": "needs idmapped shift=true mounts unavailable in system-container leases",
-    "needs-apparmor": "the live AppArmor confinement probe requires shifted Incus mounts",
-    "needs-kvm-vsock": "the test-vms role requires KVM and vsock devices unavailable in system-container leases",
-    "legacy-route-guard": "the published baseline's route guard rejects the veth uplink of a system-container lease",
-}
-
-
 def resolve_tier(entry, level="ordinary", name=None):
-    tier, needs = entry.get("tier", "vm"), entry.get("needs", [])
-    if tier not in TIERS:
-        raise ValueError(f"unknown acceptance tier {tier!r}")
-    if "tier_reason" in entry:
-        reason = entry["tier_reason"]
-        if not isinstance(reason, str) or reason not in TIER_REASONS:
-            raise ValueError(f"unknown tier_reason code {reason!r}")
-    if (not isinstance(needs, list) or any(not isinstance(n, str) or n not in VM_NEEDS | RUNNER_NEEDS for n in needs)
-            or len(needs) != len(set(needs))):
-        raise ValueError(f"invalid acceptance needs {needs!r}")
-    if tier != "vm" and (VM_NEEDS.intersection(needs) or tier == "system-container" and needs):
-        raise ValueError(f"{tier} cannot provide declared needs {needs}")
-    lease = entry.get("lease", {})
-    if tier == "system-container" and isinstance(lease, dict) and lease.get("type") == "android-test":
-        raise ValueError("system-container cannot provide an android-test lease")
+    tier = declarations.declared_tier(entry)
     if level not in ("ordinary", "full"):
         raise ValueError("unknown release level")
-    # The full level requires a VM for every physical check except a declared runner-tier
-    # CI_HOSTED_RUNNER check, whose emulator UI needs a single nesting level.
+    # Full acceptance requires a VM except for the hosted emulator UI.
     return "vm" if level == "full" and not (tier == "runner" and name in CI_HOSTED_RUNNER) else tier
 
 
@@ -361,62 +327,10 @@ def local_lease_tier(tier):
 
 
 def check_declarations(root, inventory):
-    result = {"vm:" + entry["id"]: entry for entry in core_vm_catalog(root)}
-    for name, entry in inventory.items():
-        if "lanes" in entry:
-            for lane in entry["lanes"]:
-                result["profile:" + name + "/" + lane["id"]] = entry | lane
-        else:
-            result["profile:" + name] = entry
-    return result
-
-
-def profile_inventory(root):
-    rows = subprocess.check_output(["bash", "dev/test-profiles.sh", "--e2e", "--list"],
-                                   cwd=root, text=True, stderr=subprocess.DEVNULL).splitlines()
-    result = {}
-    for row in rows:
-        kind, name, path = row.split("\t")
-        if kind not in ("runner", "not-applicable") or name in result:
-            raise ValueError("invalid profile acceptance inventory")
-        result[name] = {"kind": kind, "path": path}
-        if kind == "not-applicable":
-            result[name]["reason"] = (root / path).read_text().strip()
-        manifest = (root / path).parent / "acceptance-lanes.json"
-        if manifest.exists():
-            document = json.loads(manifest.read_text())
-            lanes = document.get("lanes", [])
-            if (kind != "runner" or document.get("schema_version") != 1 or not isinstance(lanes, list)
-                or (not lanes and ("lanes" in document or not document.keys() & {"preflight", "tier", "needs"}))):
-                raise ValueError("invalid profile acceptance lanes")
-            resolve_tier(document)
-            result[name].update({key: document[key] for key in ("tier", "needs", "tier_reason") if key in document})
-            if "preflight" in document:
-                command = document["preflight"]
-                if (not isinstance(command, list) or not command
-                    or any(not isinstance(arg, str) or not arg or len(arg) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in arg) for arg in command)
-                    or "--slot" in command):
-                    raise ValueError("invalid profile acceptance preflight command")
-                if problem := runner_problem(root, command):
-                    raise ValueError(f"invalid profile acceptance preflight command for {name}: {problem}")
-                result[name]["preflight"] = command
-            ids = set()
-            for lane in lanes:
-                # An optional "periodic_only": true lane runs in Periodic E2E and never gates a release.
-                if (not isinstance(lane, dict) or set(lane) - {"periodic_only", "tier", "needs", "tier_reason"} != {"id", "arguments"}
-                    or lane.get("periodic_only", True) is not True
-                    or not isinstance(lane["id"], str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", lane["id"])
-                    or lane["id"] in ids or not isinstance(lane["arguments"], list)
-                    or any(not isinstance(arg, str) or len(arg) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in arg) for arg in lane["arguments"])
-                    or "--slot" in lane["arguments"]):
-                    raise ValueError("invalid or duplicate profile acceptance lane")
-                resolve_tier(result[name] | lane)
-                ids.add(lane["id"])
-            if lanes:
-                result[name]["lanes"] = lanes
-    if not result:
-        raise ValueError("empty profile acceptance inventory")
-    return result
+    core = declarations.core_checks(declarations.load_core(root))
+    profiles = (check for name, entry in inventory.items() for check in declarations.profile_checks(name, entry))
+    return ({entry["id"]: entry for entry in [*core, *profiles] if entry["release"]}
+            | {"profile:" + name: entry for name, entry in inventory.items() if entry["kind"] == "not-applicable"})
 
 
 def external_inventory(root):
@@ -674,18 +588,13 @@ def optional_vm_not_run(name, result):
     return name.startswith(("profile:", "vm:")) and result == OPTIONAL_VM_NOT_RUN
 
 
-SMOKE_IMAGES = {"p0-release-smoke": "debian-13", "vm:p0-release-smoke/ubuntu-24.04": "ubuntu-24.04",
-                "vm:p0-release-smoke/ubuntu-26.04": "ubuntu-26.04"}
+SMOKE_IMAGES = declarations.RELEASE_SMOKE_IMAGES
 GRANT_TIERS = {"subyard-pair": "vm", "android-test": "vm", "system-container": "system-container", "runner": "runner"}
-
-CORE_VM_CATALOG = "dev/e2e/release-vm-checks.json"
-CORE_VM_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}(?:/[a-z0-9][a-z0-9.-]{0,63})?")
-
 
 def tiered_catalog(root):
     path = root / CORE_VM_CATALOG
     document = json.loads(path.read_text()) if path.is_file() else {}
-    return isinstance(document, dict) and document.get("schema_version") == 2
+    return isinstance(document, dict) and document.get("schema_version") in (2, 3)
 
 
 def required_vm_checks(results, requirements):
@@ -725,54 +634,12 @@ def core_vm_requirements(root):
 
 
 def core_vm_catalog(root):
-    path = root / CORE_VM_CATALOG
-    if not path.is_file():
-        return []
-    document = json.loads(path.read_text())
-    entries = document.get("checks") if isinstance(document, dict) else None
-    if not isinstance(document, dict) or set(document) != {"schema_version", "checks"} or document["schema_version"] not in (1, 2) \
-            or not isinstance(entries, list) or not entries:
-        raise ValueError("invalid core VM check catalog")
-    refusals = []
-    for index, entry in enumerate(entries):
-        label = entry.get("id") if isinstance(entry, dict) and isinstance(entry.get("id"), str) else f"entry {index}"
-        lease = entry.get("lease", {}) if isinstance(entry, dict) else None
-        if (not isinstance(entry, dict) or set(entry) - {"id", "lease", "timeout_seconds", "command", "requires", "tier", "needs", "tier_reason"}
-                or not isinstance(entry.get("id"), str) or not CORE_VM_ID.fullmatch(entry["id"])):
-            refusals.append(f"{label}: invalid identity or fields")
-            continue
-        try:
-            resolve_tier(entry)
-        except ValueError as err:
-            refusals.append(f"{label}: {err}")
-        if type(entry.get("timeout_seconds")) is not int or not 60 <= entry["timeout_seconds"] <= 86400:
-            refusals.append(f"{label}: timeout_seconds must be an integer from 60 to 86400")
-        command = entry.get("command")
-        if (not isinstance(command, list) or len(command) < 2 or command[0] != "bash"
-                or any(not isinstance(item, str) or not item or any(ord(c) < 32 for c in item) for item in command)
-                or not re.fullmatch(r"(?:dev|config/profiles)/[A-Za-z0-9_./-]+\.sh", command[1]) or ".." in command[1].split("/")):
-            refusals.append(f"{label}: command must run a repository shell script with bash")
-        if not isinstance(lease, dict) or set(lease) - {"type"} or (
-                "type" in lease and (not isinstance(lease["type"], str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,63}", lease["type"]))):
-            refusals.append(f"{label}: lease accepts only an environment type")
-    ids = [entry["id"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)]
-    refusals += [f"{name}: duplicate check" for name in sorted({name for name in ids if ids.count(name) > 1})]
-    for entry in entries:
-        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
-            continue
-        requires = entry.get("requires")
-        split = isinstance(entry.get("command"), list) and "--split-covered" in entry["command"]
-        if requires is None:
-            if split:
-                refusals.append(f"{entry['id']}: --split-covered needs the checks that run its split lanes in requires")
-        elif (not isinstance(requires, list) or not requires or len(set(map(str, requires))) != len(requires)
-              or any(not isinstance(name, str) or name == entry["id"] or name not in ids for name in requires)):
-            refusals.append(f"{entry['id']}: requires must list distinct other catalog checks")
-        elif not split:
-            refusals.append(f"{entry['id']}: requires applies only to a --split-covered full P0 run")
-    if refusals:
-        raise ValueError("invalid core VM check catalog: " + "; ".join(refusals))
-    return entries
+    """Project the catalog onto the release wrapper's existing launch inputs."""
+    catalog = declarations.load_core(root)
+    if catalog and catalog["schema_version"] == 3:
+        return [declarations.release_vm_entry(entry) for entry in catalog["checks"]
+                if entry["release"] and entry["id"].startswith("vm:")]
+    return catalog.get("checks", [])
 
 
 def transfer_target_open(name, result):
@@ -831,24 +698,32 @@ def commands(root, version, inventory, periodic=False):
         "process-coverage": ["bash", "dev/process-coverage.sh"],
         "local-adapters": ["bash", "tests/real-host/adapter-contracts.sh"],
         "compatibility": ["python3", "dev/verify-release-upgrades.py", "--release-dir", str(release), "--version", version],
-        "p0-release-smoke": ["bash", "dev/e2e/p0-acceptance.sh"],
     }
-    if tiered_catalog(root) and not periodic:
+    catalog = declarations.load_core(root)
+    smoke = declarations.RELEASE_SMOKE
+    if catalog.get("schema_version") == 3:
+        for entry in catalog["checks"]:
+            if entry["release"] and not entry["id"].startswith("vm:"):
+                if entry["id"] in result:
+                    raise ValueError(f"{entry['id']}: core check duplicates a host-free gate")
+                result[entry["id"]] = declarations.release_command(entry)
+    else:
+        result[smoke] = ["bash", "dev/e2e/p0-acceptance.sh"]
+    if catalog.get("schema_version") in (2, 3) and not periodic and smoke in result:
         for name, image in SMOKE_IMAGES.items():
             if name not in result:
-                result[name] = ["bash", "dev/e2e/p0-acceptance.sh", "--image", image]
-    for check in core_vm_checks(root):
-        result["vm:" + check] = ["bash", "dev/e2e/release-vm-check.sh", check]
+                result[name] = [*result[smoke], "--image", image]
+    for entry in declarations.core_checks(catalog):
+        if entry["release"] and entry["id"].startswith("vm:"):
+            result[entry["id"]] = declarations.release_command(entry)
     for name, entry in inventory.items():
         if "preflight" in entry:
             result["profile-preflight:" + name] = entry["preflight"]
-        if "lanes" in entry:
-            for lane in entry["lanes"]:
-                if lane.get("periodic_only") and not periodic:
-                    continue
-                result["profile:" + name + "/" + lane["id"]] = ["bash", entry["path"], *lane["arguments"]]
-        else:
-            result["profile:" + name] = ["bash", entry["path"]] if entry["kind"] == "runner" else None
+        if entry["kind"] == "not-applicable":
+            result["profile:" + name] = None
+        for check in declarations.profile_checks(name, entry):
+            if check["release"] or periodic and check["schedule"] == "periodic":
+                result[check["id"]] = declarations.release_command(check)
     return result
 
 
@@ -992,7 +867,7 @@ class Invocation:
 
 def execute(name, command, root, output, env, slot=None):
     log = output / (name.replace(":", "-").replace("/", "-") + "-" + uuid.uuid4().hex[:8] + ".log")
-    argv = command + (["--slot", str(slot)] if slot else [])
+    argv = declarations.slot_command(command, slot) if slot else command
     print(f"RUN {name}" + (f" slot={slot}" if slot else ""), flush=True)
     start = time.monotonic()
     event(output, "check-start", check=name, slot=slot)
@@ -1622,10 +1497,6 @@ def select_checks(checks, selectors):
             raise ValueError("unknown check selection")
         selected.update(children)
     return selected
-
-
-def is_live(name):
-    return name == "p0-release-smoke" or name.startswith(("profile:", "vm:"))
 
 
 def preflight(output=None, only=(), exclude=(), broker_status=None, external_readiness=None, slots=SLOT_COUNTS, types=(), with_vms=False):
@@ -3532,6 +3403,11 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     placement = sub.add_parser("placement", help="resolve a core catalog check's local lease tier")
     placement.add_argument("check")
+    launch = sub.add_parser("launch-check", prog="release-vm-check",
+                            help="launch one declared release check on its assigned slot")
+    launch.add_argument("check")
+    launch.add_argument("--slot", required=True, action=SlotSelection)
+    launch.add_argument("--image", choices=declarations.IMAGES)
     hosted_tier = sub.add_parser("hosted-tier", help="print the lease tier of a hosted release job: runner or vm")
     hosted_tier.add_argument("check")
     prep = sub.add_parser("prepare", help="retain an immutable source/artifact candidate")
@@ -3592,12 +3468,26 @@ def main():
         print("runner" if resolve_tier(declaration, "full", args.check) == "runner" else "vm")
         return 0
     if args.action == "placement":
-        declarations = check_declarations(ROOT, {})
-        if args.check not in declarations:
+        entries = check_declarations(ROOT, {})
+        if args.check not in entries:
             parser.error("unknown core check")
-        tier = resolve_tier(declarations[args.check])
+        tier = resolve_tier(entries[args.check])
         print(local_lease_tier(tier))
         return 0
+    if args.action == "launch-check":
+        if not re.fullmatch(r"[1-9][0-9]{0,2}", args.slot):
+            launch.error("slot must be an integer from 1 to 999")
+        inventory = profile_inventory(ROOT) if args.check.startswith("profile:") else {}
+        entry = check_declarations(ROOT, inventory).get(args.check)
+        if not entry or "command" not in entry:
+            launch.error(f"unknown check {args.check!r}")
+        env = os.environ.copy()
+        if not env.get("SUBYARD_E2E_TIER"):
+            env["SUBYARD_E2E_TIER"] = local_lease_tier(resolve_tier(entry))
+        token = f"{int(time.time())}{args.slot}"
+        command = declarations.launch_command(entry, int(args.slot), release=True, token=token, image=args.image)
+        os.chdir(ROOT)
+        os.execvpe(command[0], command, env)
     if args.action == "preflight":
         report = preflight(args.output.resolve() if args.output else None, args.only, args.exclude,
                            args.broker_status, args.external_readiness, selected_slots(args), args.types, args.with_vms)

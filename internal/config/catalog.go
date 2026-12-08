@@ -155,6 +155,12 @@ var catalog = map[string]SettingDefinition{
 		scopes(ScopeShipped, ScopeShared, ScopeHost, ScopeYard, ScopeCommand)),
 	"E2E_VM_MEMORY": scalar("test-vms", SettingSize, SettingNextCommand, true,
 		scopes(ScopeShipped, ScopeShared, ScopeHost, ScopeYard, ScopeCommand)),
+	"E2E_VM_MAX_CPU": scalar("test-vms", SettingInteger, SettingNextCommand, true,
+		scopes(ScopeShipped, ScopeShared, ScopeHost, ScopeYard, ScopeCommand), numberRange(1, 1<<20-1)),
+	"E2E_VM_MAX_DISK": scalar("test-vms", SettingSize, SettingNextCommand, true,
+		scopes(ScopeShipped, ScopeShared, ScopeHost, ScopeYard, ScopeCommand)),
+	"E2E_VM_MAX_MEMORY": scalar("test-vms", SettingSize, SettingNextCommand, true,
+		scopes(ScopeShipped, ScopeShared, ScopeHost, ScopeYard, ScopeCommand)),
 	"E2E_VM_SLOT_COUNT": scalar("test-vms", SettingInteger, SettingYardInit, true,
 		scopes(ScopeShipped, ScopeShared, ScopeHost, ScopeYard, ScopeCommand), numberRange(1, 1<<20-1)),
 	"FORWARD_SSH_AGENT": scalar("yard-security", SettingBoolean, SettingYardInit, true,
@@ -546,7 +552,7 @@ func validateSettingValue(definition SettingDefinition, value string) error {
 			return errors.New("must be 0 or 1")
 		}
 	case SettingInteger, SettingPort:
-		if definition.Name == "E2E_VM_CPU" && value == "auto" {
+		if (definition.Name == "E2E_VM_CPU" || definition.Name == "E2E_VM_MAX_CPU") && value == "auto" {
 			return nil
 		}
 		number, err := strconv.Atoi(value)

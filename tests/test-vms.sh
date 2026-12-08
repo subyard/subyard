@@ -87,7 +87,7 @@ EOF
 budget_fixture=(NESTED_E2E_VMS=1 DEV_USER=dev E2E_DISK_BUDGET=120GiB
   E2E_CACHE_BUDGET=20GiB E2E_DISK_RESERVE=6GiB E2E_MEMORY_RESERVE=3GiB E2E_VM_OVERHEAD=768MiB
   E2E_VM_IMAGE=images:debian/13/cloud E2E_VM_CPU=4 E2E_VM_MEMORY=4GiB E2E_VM_DISK=20GiB
-  E2E_VM_SLOT_COUNT=2 E2E_VM_BOOT_TIMEOUT=300 E2E_VM_STATE_DIR=/var/lib/subyard/test-vms
+  E2E_VM_SLOT_COUNT=2 E2E_VM_BOOT_TIMEOUT=300 E2E_VM_MAX_CPU=6 E2E_VM_MAX_MEMORY=16GiB E2E_VM_STATE_DIR=/var/lib/subyard/test-vms
   E2E_BROKER_SOURCE=test-yard E2E_AGENT_USER=subyard-e2e-agent E2E_AGENT_HOME=/var/lib/subyard/e2e-agent
   E2E_AGENT_PUBLIC_KEY=)
 config_command='. "$1"; prepare_test_vm_config "$2"; cat "$config_candidate"'
@@ -107,6 +107,9 @@ E2E_VM_MEMORY=4GiB
 E2E_VM_DISK=20GiB
 E2E_VM_SLOT_COUNT=2
 E2E_VM_BOOT_TIMEOUT=300
+E2E_VM_MAX_CPU=6
+E2E_VM_MAX_MEMORY=16GiB
+E2E_VM_MAX_DISK=100GiB
 E2E_VM_STATE_DIR=/var/lib/subyard/test-vms
 E2E_BROKER_SOURCE=test-yard
 E2E_AGENT_USER=subyard-e2e-agent
@@ -117,6 +120,12 @@ cmp "$TMP/config-expected" "$TMP/config-output" || fail 'config serialization ch
 env "${budget_fixture[@]}" E2E_DISK_BUDGET=0GiB bash -c "$config_command" \
   bash "$PROVISION" "$TMP/config" > "$TMP/unlimited-config"
 grep -Fxq E2E_DISK_BUDGET=0GiB "$TMP/unlimited-config" || fail 'unlimited disk budget was lost'
+for ceiling in E2E_VM_MAX_CPU=0 E2E_VM_MAX_CPU=many E2E_VM_MAX_MEMORY=16G E2E_VM_MAX_DISK=0GiB; do
+  expect_failure env "${budget_fixture[@]}" "$ceiling" bash -c "$config_command" bash "$PROVISION" "$TMP/config"
+  grep -Fxq "invalid ${ceiling%%=*}" "$TMP/refusal" || fail "wrong shape ceiling refusal: $ceiling"
+done
+env "${budget_fixture[@]}" E2E_VM_MAX_CPU= bash -c "$config_command" bash "$PROVISION" "$TMP/config" > "$TMP/auto-config"
+grep -Fxq E2E_VM_MAX_CPU=auto "$TMP/auto-config" || fail 'unset CPU ceiling did not default to auto'
 for budget_name in E2E_CACHE_BUDGET E2E_DISK_RESERVE E2E_MEMORY_RESERVE E2E_VM_OVERHEAD; do
   expect_failure env "${budget_fixture[@]}" "$budget_name=0GiB" bash -c "$config_command" bash "$PROVISION" "$TMP/config"
   grep -Fxq "invalid $budget_name" "$TMP/refusal" || fail "wrong zero-budget refusal: $budget_name"

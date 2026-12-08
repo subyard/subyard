@@ -1,5 +1,8 @@
 {
-  "schema_version": 1,
-  "tier": "vm",
-  "needs": []
+  "schema_version": 3,
+  "checks": [
+    {"id": "profile:user-skills", "tier": "vm", "needs": [], "release": true, "schedule": "periodic",
+     "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04"],
+     "command": ["bash", "config/profiles/user-skills/tests/e2e/acceptance.sh"]}
+  ]
 }

@@ -654,8 +654,9 @@ func TestFacadeRequestedDisk(t *testing.T) {
 		valid                         bool
 	}{
 		{EnvironmentPair, "1", "50GiB", "20GiB", true}, {EnvironmentPair, "2", "50GiB", "20GiB", true},
-		{EnvironmentAndroid, "1", "50GiB", "20GiB", true}, {EnvironmentPair, "1", "51GiB", "20GiB", false},
-		{EnvironmentPair, "1", "50000MiB", "20GiB", false}, {EnvironmentPair, "1", "50GiB", "60GiB", false},
+		{EnvironmentAndroid, "1", "50GiB", "20GiB", true}, {EnvironmentPair, "1", "51GiB", "20GiB", true},
+		{EnvironmentPair, "1", "50000MiB", "20GiB", true}, {EnvironmentPair, "1", "50GiB", "60GiB", false},
+		{EnvironmentPair, "1", "101GiB", "20GiB", false}, {EnvironmentPair, "1", "50gib", "20GiB", false},
 	} {
 		t.Run(tc.name+"/"+tc.count+"/"+tc.disk+"/"+tc.configured, func(t *testing.T) {
 			store := LeaseStore{Path: filepath.Join(testkit.TempDir(t), "leases.json"), SlotCount: 1}
@@ -674,10 +675,10 @@ func TestFacadeRequestedDisk(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.valid {
-				if !called || response.Grant == nil || response.Grant.Environment.Disk != "50GiB" {
+				if !called || response.Grant == nil || response.Grant.Environment.Disk != tc.disk {
 					t.Fatalf("grant: %s", output.String())
 				}
-			} else if called || response.Reason != "invalid_disk_size" {
+			} else if called || response.Reason != "invalid_shape" {
 				t.Fatalf("invalid request reached acquisition: %s", output.String())
 			}
 		})

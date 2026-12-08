@@ -1830,6 +1830,10 @@ func (runtime Runtime) keysConverged(ctx context.Context) (bool, error) {
 	if err != nil || !credentials.Initialized() {
 		return false, err
 	}
+	// A classic host converges once it has its post-quantum identity.
+	if pending, err := credentials.PQIdentityPending(); err != nil || pending {
+		return false, err
+	}
 	for _, command := range [][]string{
 		{"install-key-tools.sh", "--check"},
 		{"install-keys-auto-sync.sh", "--check"},
