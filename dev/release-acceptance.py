@@ -486,12 +486,12 @@ CI_HOSTED_POLICIES = frozenset({
     # Nested checks run in Intel-only copies; the reschedule job dispatches the next run.
     "f7f01b7da3478cabd211ea7459ae206d609267b2",
     # Nested checks also skip the Xeon 6973P-C.
-    "0252b0c2cdd2a97e0587600456ad977a67c2e212",
+    "b81f9e1d69f798ae2b418bb6552449bc77b30aab",
 })
 # release-vm.yml blobs that accept the nested and attempt inputs.
 CI_HOSTED_NESTED_POLICIES = frozenset({
     "f7f01b7da3478cabd211ea7459ae206d609267b2",
-    "0252b0c2cdd2a97e0587600456ad977a67c2e212",
+    "b81f9e1d69f798ae2b418bb6552449bc77b30aab",
 })
 
 

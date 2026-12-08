@@ -155,7 +155,7 @@ jobs:
             GenuineIntel:*8573[Cc]*)
               title='Rescheduled%2C nested VMs corrupt memory on the Xeon Platinum 8573C'
               reason="Not run on this $model runner: nested VMs intermittently corrupt memory on this CPU model. The check is rescheduled on another runner." ;;
-            GenuineIntel:*6973[Pp]-[Cc]*)
+            GenuineIntel:*' 6973'[Pp]-[Cc] | GenuineIntel:*' 6973'[Pp]-[Cc]' '*)
               title='Rescheduled%2C nested VMs corrupt memory on the Xeon 6973P-C'
               reason="Not run on this $model runner: nested VMs intermittently corrupt memory on this CPU model. The check is rescheduled on another runner." ;;
             GenuineIntel:*)

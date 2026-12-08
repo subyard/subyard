@@ -647,14 +647,17 @@ assert workflow.count(cpu_name) == 2 and f'.name == "{cpu_name}" and .conclusion
 cpu_script = dedent(cpu_step.split("        run: |\n", 1)[1])
 assert cpu_script.count("/proc/cpuinfo") == 2
 
-def exercise_cpu(vendor, model):
+release_cpu_script = dedent(re.split(r"(?m)^      - ", hosted["nested"])[1].split("        run: |\n", 1)[1])
+assert release_cpu_script.count("/proc/cpuinfo") == 2
+
+def exercise_cpu(vendor, model, script=cpu_script):
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         cpuinfo, output, summary = (Path(directory) / name for name in ("cpuinfo", "output", "summary"))
         cpuinfo.write_text(f"processor\t: 0\nvendor_id\t: {vendor}\nmodel name\t: {model}\n\n"
                            "processor\t: 1\nvendor_id\t: OtherVendor\nmodel name\t: Other\n")
         output.touch()
         summary.touch()
-        result = subprocess.run(["bash", "-euo", "pipefail", "-c", cpu_script.replace("/proc/cpuinfo", str(cpuinfo))],
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", script.replace("/proc/cpuinfo", str(cpuinfo))],
                                 cwd=root, capture_output=True, text=True,
                                 env=dict(os.environ, CHECK_ID="p0-release-smoke", GITHUB_OUTPUT=str(output),
                                          GITHUB_STEP_SUMMARY=str(summary)))
@@ -662,24 +665,33 @@ def exercise_cpu(vendor, model):
         warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
         return output.read_text(), warnings, summary.read_text()
 
-for model in ("INTEL(R) XEON(R) PLATINUM 6975P-C", "Intel(R) Xeon(R) 6975P-C", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"):
-    assert exercise_cpu("GenuineIntel", model) == ("run=true\n", [], ""), model
-assert exercise_cpu("GenuineIntel", "Intel(R) Xeon(R) Platinum 8573c")[0] == "run=false\n"
-ran, warnings, summary = exercise_cpu("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C")
-assert ran == "run=false\n" and len(warnings) == 1, warnings
-assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs corrupt memory on the Xeon Platinum 8573C::")
-assert summary.startswith("### p0-release-smoke\nNot run on this INTEL(R) XEON(R) PLATINUM 8573C runner.")
-assert "corrupted memory" in summary and "rescheduled on another runner" in summary
-assert exercise_cpu("GenuineIntel", "Intel(R) Xeon(R) 6973p-c")[0] == "run=false\n"
-ran, warnings, summary = exercise_cpu("GenuineIntel", "Intel(R) Xeon(R) 6973P-C")
-assert ran == "run=false\n" and len(warnings) == 1, warnings
-assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs corrupt memory on the Xeon 6973P-C::")
-assert summary.startswith("### p0-release-smoke\nNot run on this Intel(R) Xeon(R) 6973P-C runner.")
-assert "corrupted memory" in summary and "rescheduled on another runner" in summary
-ran, warnings, summary = exercise_cpu("AuthenticAMD", "AMD EPYC 7763 64-Core Processor")
-assert ran == "run=false\n" and len(warnings) == 1, warnings
-assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs are too slow on AMD::")
-assert summary.startswith("### p0-release-smoke\nNot run on this AMD EPYC 7763 64-Core Processor runner.")
+# The Periodic and the Release VM CPU steps share one table: vendor, model and the skip title, or
+# None where the check runs. Only the complete model token is excluded.
+corrupt = "Rescheduled%2C nested VMs corrupt memory on the Xeon "
+cpu_table = [
+    ("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 6975P-C", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6973P-CX", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 16973P-C", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) Platinum 8573c", corrupt + "Platinum 8573C"),
+    ("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C", corrupt + "Platinum 8573C"),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6973p-c", corrupt + "6973P-C"),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6973P-C", corrupt + "6973P-C"),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6973P-C CPU @ 2.10GHz", corrupt + "6973P-C"),
+    ("AuthenticAMD", "AMD EPYC 7763 64-Core Processor", "Rescheduled%2C nested VMs are too slow on AMD"),
+]
+for script in (cpu_script, release_cpu_script):
+    for vendor, model, title in cpu_table:
+        ran, warnings, summary = exercise_cpu(vendor, model, script)
+        if title is None:
+            assert (ran, warnings, summary) == ("run=true\n", [], ""), model
+            continue
+        assert ran == "run=false\n" and len(warnings) == 1, (model, warnings)
+        assert warnings[0].startswith(f"::warning title={title}::"), (model, warnings)
+        assert summary.startswith(f"### p0-release-smoke\nNot run on this {model} runner"), (model, summary)
+        assert "rescheduled on another runner" in summary, summary
+        assert "corrupt" in summary or "AMD" in summary, summary
 
 # A later Intel copy leaves the check to an earlier copy that already checked out the source.
 copy_step = next(step for step in nested_steps if step.startswith("name: Leave the check to an earlier copy"))
@@ -782,7 +794,6 @@ print("ok: nested VM checks skip AMD, the Xeon Platinum 8573C and the Xeon 6973P
 # Release VM: the same CPU gate, and a reschedule that keeps the request, commit and candidate inputs,
 # refuses a moved branch and stops after NESTED_ATTEMPTS.
 assert cpu_name in hosted["nested"]
-assert dedent(re.split(r"(?m)^      - ", hosted["nested"])[1].split("        run: |\n", 1)[1]).count("/proc/cpuinfo") == 2
 find_script, dispatch_script = (dedent(step.split("        run: |\n", 1)[1])
                                 for step in re.split(r"(?m)^      - ", reschedule)[1:])
 release_actions = r"""

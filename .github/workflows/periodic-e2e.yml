@@ -426,8 +426,9 @@ jobs:
               # Workflow command properties split on commas, so the title escapes them.
               title='Rescheduled%2C nested VMs corrupt memory on the Xeon Platinum 8573C'
               reason="Not run on this $model runner. On this CPU model a VM inside the leased VM intermittently ran with corrupted memory with the current Incus OVMF firmware: an invalid opcode in the firmware, once a guest kernel fault. The check is rescheduled on another runner." ;;
-            # See the job comment: nested VMs intermittently corrupt memory on this model.
-            GenuineIntel:*6973[Pp]-[Cc]*)
+            # See the job comment: nested VMs intermittently corrupt memory on this model. The model
+            # is matched as a whole word.
+            GenuineIntel:*' 6973'[Pp]-[Cc] | GenuineIntel:*' 6973'[Pp]-[Cc]' '*)
               title='Rescheduled%2C nested VMs corrupt memory on the Xeon 6973P-C'
               reason="Not run on this $model runner. On this CPU model a VM inside the leased VM intermittently ran with corrupted memory: a guest kernel page fault, once a guest heap corruption while a shell in the leased VM crashed. The check is rescheduled on another runner." ;;
             GenuineIntel:*)
