@@ -1284,6 +1284,9 @@ for suffix in ('', '; runtime was stopped'):
     summary = viewer.capture_summary(memory_error + suffix, 1)
     assert summary['capacity'] == expected_capacity and viewer.valid_viewer_summary(summary)
     assert viewer.safe_memory_refusal(summary)
+# A declared-total refusal reports its total headroom with the same deficit evidence.
+summary = viewer.capture_summary(memory_error.replace('source=cgroup', 'source=total'), 1)
+assert summary['capacity'] == dict(expected_capacity, limiting_source='total') and viewer.safe_memory_refusal(summary)
 # Only a bounded, failed, non-rendering memory refusal with a real deficit is expected.
 for raw, code in ((memory_error, 0), (memory_error, 124),
                   (memory_error + '\nINFO: Texture: 640x360', 1),

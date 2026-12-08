@@ -183,30 +183,30 @@ def live_identity(identity):
 
 
 MEMORY_CEILING = '''
-import importlib.util, json, pathlib, re, subprocess, sys
-action, previous = sys.argv[1:]
-def set_maximum(value):
+import importlib.util, json, pathlib, subprocess, sys
+def current():
+    return subprocess.check_output(['systemctl', 'show', 'system.slice', '-p', 'MemoryMax', '--value'],
+                                   text=True, timeout=30).strip()
+def maximum(value):
     subprocess.run(['systemctl', 'set-property', '--runtime', 'system.slice', 'MemoryMax=' + value],
                    check=True, timeout=30, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
-if action == 'restore':
-    if not re.fullmatch(r'infinity|[1-9][0-9]{0,19}', previous):
-        raise SystemExit('invalid previous memory ceiling')
-    set_maximum(previous)
-    raise SystemExit
-spec = importlib.util.spec_from_file_location('android_pool', '/usr/local/lib/subyard-android/pool.py')
-pool = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(pool)
-runtime = pool.Runtime(json.loads(pathlib.Path('/etc/subyard-android.json').read_text()))
-required = runtime.budget({'device': 'phone'})
-previous = subprocess.check_output(['systemctl', 'show', 'system.slice', '-p', 'MemoryMax', '--value'],
-                                   text=True, timeout=30).strip()
-if not re.fullmatch(r'infinity|[1-9][0-9]{0,19}', previous):
-    raise SystemExit('invalid current memory ceiling')
-used = int((runtime.CGROUP_ROOT / 'system.slice/memory.current').read_text())
-# Leave the borrowed phone half a budget to grow; a second phone needs a whole one plus the reserve.
-headroom = pool.MEMORY_RESERVE + required // 2
-set_maximum(str(used + headroom))
-print(json.dumps(dict(previous=previous, required_bytes=required, headroom_bytes=headroom)))
+action = sys.argv[1]
+if action == 'check':
+    # Never raise an existing ceiling: clearing restores only the unlimited default.
+    if current() != 'infinity':
+        raise SystemExit('system.slice already has a memory ceiling')
+elif action == 'clear':
+    maximum('infinity')
+else:
+    spec = importlib.util.spec_from_file_location('android_pool', '/usr/local/lib/subyard-android/pool.py')
+    pool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pool)
+    runtime = pool.Runtime(json.loads(pathlib.Path('/etc/subyard-android.json').read_text()))
+    required = runtime.budget({'device': 'phone'})
+    # The declared total then holds the borrowed phone but never a second one.
+    cap = 2 * required + pool.MEMORY_RESERVE - 1024**2
+    maximum(str(cap))
+    print(json.dumps(dict(cap_bytes=cap, required_bytes=required)))
 '''
 
 
@@ -343,11 +343,11 @@ def main():
     launcher = Path(yard_bin).resolve(strict=True)
     viewer_executables = {launcher, launcher.parent / 'yard-engine'}
 
-    def memory_ceiling(action, previous=''):
-        # Admission takes the smallest of the visible, physical and system.slice headroom. A hosted
-        # runner's memory admits a second phone, so cap system.slice below one phone's budget.
+    def memory_ceiling(action):
+        # A hosted runner's memory admits a second phone; a static system.slice cap makes
+        # the declared total refuse it whatever the measured headroom does.
         result = subprocess.run(
-            [*incus, '--project', project, 'exec', instance, '--', 'python3', '-c', MEMORY_CEILING, action, previous],
+            [*incus, '--project', project, 'exec', instance, '--', 'python3', '-c', MEMORY_CEILING, action],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         require(result.returncode == 0, f'system.slice memory ceiling {action} failed')
         return json.loads(result.stdout) if action == 'set' else None
@@ -526,13 +526,16 @@ def main():
         print('android-pool-remote idle-display=asleep deep=IDLE forced=true borrowed=held cpuinfo=' +
               json.dumps(dict(before=sleeping['cpu_before'], after=sleeping['cpu_after']), sort_keys=True), flush=True)
         report_capacity('before-standalone')
-        ceiling = memory_ceiling('set')
+        memory_ceiling('check')
         try:
+            ceiling = memory_ceiling('set')
+            total = guest('capacity')['total_bytes']
+            require(type(total) is int and total <= ceiling['cap_bytes'], 'system.slice memory ceiling was not applied')
             print('android-pool-remote memory-ceiling=' + json.dumps(ceiling, sort_keys=True), flush=True)
             view(['--device', 'phone', '--api', '36', '--purpose', 'remote-viewer-acceptance'],
                  'capacity-refusal', capacity_refusal=True)
         finally:
-            memory_ceiling('restore', ceiling['previous'])
+            memory_ceiling('clear')
     finally:
         original_error = sys.exc_info()[0] is not None
         try:

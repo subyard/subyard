@@ -833,10 +833,14 @@ class Runtime:
                       if item['state'] != 'held' and 'ready_at' not in item)
         committed = sum(self.budget(item['request']) for item in reserved)
         required = self.budget(request)
-        require(required + committed + MEMORY_RESERVE <= capacity['total_bytes']
-                and required + pending + MEMORY_RESERVE <= capacity['available_bytes'], 'capacity',
-                f'insufficient memory: required={required} available={capacity["available_bytes"]} '
-                f'reserve={MEMORY_RESERVE} pending={pending} source={capacity["limiting_source"]}; no slot was preempted')
+        # The declared total less held budgets bounds admission like the measured headroom.
+        held = committed - pending
+        available, source = capacity['available_bytes'], capacity['limiting_source']
+        if capacity['total_bytes'] - held < available:
+            available, source = max(0, capacity['total_bytes'] - held), 'total'
+        require(required + pending + MEMORY_RESERVE <= available, 'capacity',
+                f'insufficient memory: required={required} available={available} '
+                f'reserve={MEMORY_RESERVE} pending={pending} source={source}; no slot was preempted')
 
     def broker_memory(self, process='self'):
         try:
