@@ -1160,7 +1160,10 @@ for only in ("", "\u00a0p0:init-settings\u202f", "p0:init-settings",
                  for kind, group in plan.items()} if requested else
                 {kind: {"include": [entry for entry in group["include"] if not entry.get("manual")]}
                  for kind, group in plan.items()})
-    assert selected == expected
+    # The workflow packs the selection into batches; one selected check runs alone as before.
+    assert selected == p.plan(root, debian, only, batch=True)
+    assert planned_ids(selected) == planned_ids(expected)
+    assert selected == expected or not requested
 for image in images:
     selected = json.loads(subprocess.check_output(
         ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
@@ -1213,6 +1216,10 @@ for other, expected in ((images[1], first_only), (images[2], first_only | lts_on
 print("ok: periodic config sync runs by default and by dispatch, outside release acceptance")
 # Batches: the check group's short system-container checks share runners within the time budget.
 groups = json.loads((root / "dev/e2e/check-groups.json").read_text())["periodic_batches"]
+run_step = workflow.split("      - name: Run the check\n", 1)[1].split("      - name:", 1)[0]
+assert "CHECK_BATCH: ${{ toJSON(matrix.checks) }}" in run_step
+assert 'periodic-e2e.sh batch "$CHECK_ID"' in run_step
+assert '--checks="$ONLY" --batch)"' in selection
 for image in images:
     for only in ("", "profile:hermes p0:peer", "profile:hermes"):
         try:
