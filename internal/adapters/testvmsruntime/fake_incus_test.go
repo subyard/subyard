@@ -182,6 +182,9 @@ func (fake *fakeIncus) project(args []string) (string, error) {
 	case "set":
 		project.config[args[3]] = args[4]
 		return "", nil
+	case "unset":
+		delete(project.config, args[3])
+		return "", nil
 	case "show":
 		return fakeJSON(project.config), nil
 	case "delete":
