@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -162,8 +163,12 @@ func CompleteRegisteredDiskTmp(ctx context.Context, runtime reconcileruntime.Run
 			return fmt.Errorf("%s: %w", action, err)
 		}
 	}
-	// The guest leaf returns when systemd finishes the boot jobs, which bound themselves.
-	if err := run(ctx, "wait-boot"); err != nil {
+	// The guest leaf waits for systemd to finish the boot jobs under its own 900 s
+	// hang guard; this deadline only bounds a guest that stops answering exec.
+	wait, cancel := context.WithTimeout(ctx, 960*time.Second)
+	err = run(wait, "wait-boot")
+	cancel()
+	if err != nil {
 		return err
 	}
 	if err := run(ctx, "check"); err != nil {

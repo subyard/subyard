@@ -61,10 +61,16 @@ printf '%s\n' "$filesystem"
 		"systemd-tmpfiles": `printf '%s\n' "$*" >> "$FIXTURE_ROOT/calls"
 case "$1" in --create) mkdir -p "$FIXTURE_ROOT/tmp/subyard-disposable"; chmod 1777 "$FIXTURE_ROOT/tmp/subyard-disposable" ;; esac`,
 		"sleep": `:`,
+		// Record the hang guard and optionally shrink it so a test can reach it.
+		"timeout": `printf '%s %s\n' "$1" "$2" >> "$FIXTURE_ROOT/timeouts"
+duration=$2
+shift 2
+exec /usr/bin/timeout --kill-after=1 "${BOOT_BUDGET:-$duration}" "$@"`,
 		"systemctl": `case "$1" in
   is-system-running)
     count=$(cat "$FIXTURE_ROOT/count" 2>/dev/null || echo 0); count=$((count + 1)); echo "$count" > "$FIXTURE_ROOT/count"
     if [ "${BOOT_WAIT:-0}" = 1 ] && [ "$count" -lt 3 ]; then echo offline; exit 1; fi
+    if [ -n "${BOOT_OFFLINE:-}" ]; then echo offline; exit 1; fi
     if [ -n "${BOOT_GATE:-}" ]; then
       [ "${2:-}" = --wait ] || { echo starting; exit 1; }
       : > "$BOOT_GATE.waiting"
@@ -308,6 +314,27 @@ func TestDiskTmpPolicyWaitsForGuestBoot(t *testing.T) {
 	}
 }
 
+// A manager that never answers, or a boot job that never ends, reaches the hang guard.
+func TestDiskTmpPolicyBootHangGuard(t *testing.T) {
+	for name, environment := range map[string]string{"offline": "BOOT_OFFLINE=1", "blocked": "BOOT_GATE=never"} {
+		t.Run(name, func(t *testing.T) {
+			root, _, run := diskTmpFixture(t)
+			if environment == "BOOT_GATE=never" {
+				environment = "BOOT_GATE=" + filepath.Join(root, "never")
+			}
+			if output, err := run("apply", environment, "BOOT_BUDGET=1"); err == nil || !strings.Contains(string(output), "guest boot did not complete") {
+				t.Fatalf("hung boot: %v %s", err, output)
+			}
+			if data, err := os.ReadFile(filepath.Join(root, "timeouts")); err != nil || string(data) != "--kill-after=5 900\n" {
+				t.Fatalf("hang guard: %q %v", data, err)
+			}
+			if _, err := os.Lstat(filepath.Join(root, "etc/systemd/system/tmp.mount")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("apply masked tmp.mount without a finished boot", err)
+			}
+		})
+	}
+}
+
 // A slow boot holds apply in systemd's own wait instead of reaching a deadline.
 func TestDiskTmpPolicyBlocksUntilBootJobsFinish(t *testing.T) {
 	root, script, _ := diskTmpFixture(t)
@@ -319,15 +346,21 @@ func TestDiskTmpPolicyBlocksUntilBootJobsFinish(t *testing.T) {
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- command.Wait() }()
+	var waitErr error
+	reaped := make(chan struct{})
+	go func() { waitErr = command.Wait(); close(reaped) }()
+	// Release a child still held at the gate and reap it on every exit path.
+	t.Cleanup(func() {
+		_ = os.WriteFile(gate, nil, 0600)
+		<-reaped
+	})
 	for {
 		if _, err := os.Stat(gate + ".waiting"); err == nil {
 			break
 		}
 		select {
-		case err := <-done:
-			t.Fatalf("apply finished before boot jobs: %v %s", err, output.String())
+		case <-reaped:
+			t.Fatalf("apply finished before boot jobs: %v %s", waitErr, output.String())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -335,8 +368,9 @@ func TestDiskTmpPolicyBlocksUntilBootJobsFinish(t *testing.T) {
 		t.Fatal("apply masked tmp.mount during boot", err)
 	}
 	testkit.WriteFile(t, gate, nil, 0600)
-	if err := <-done; err != nil {
-		t.Fatalf("apply after boot: %v %s", err, output.String())
+	<-reaped
+	if waitErr != nil {
+		t.Fatalf("apply after boot: %v %s", waitErr, output.String())
 	}
 	if target, err := os.Readlink(filepath.Join(root, "etc/systemd/system/tmp.mount")); err != nil || target != "/dev/null" {
 		t.Fatalf("apply did not mask tmp.mount after boot: %q %v", target, err)
