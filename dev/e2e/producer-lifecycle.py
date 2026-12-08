@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("producer", ROOT / "scripts/lib/producer-run.py")
@@ -40,7 +41,7 @@ def wait_for(predicate):
 assert os.getuid() == 0 and os.environ.get("SUBYARD_E2E_VM") == "1"
 with tempfile.TemporaryDirectory(prefix="producer-lifecycle-", dir="/var/tmp") as temporary:
     fixture = Path(temporary)
-    name = "producer-" + fixture.name.rsplit("-", 1)[1]
+    name = "producer-" + uuid.uuid4().hex
     call("incus", "launch", "images:debian/13/cloud", name, "-c", "security.nesting=true",
          "-c", "limits.memory=1GiB", "-c", "user.subyard-producer-fixture=" + name)
     def guest(*command):

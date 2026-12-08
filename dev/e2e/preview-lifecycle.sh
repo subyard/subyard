@@ -349,9 +349,20 @@ trap 'exit 143' TERM
 # Commit the isolated release baseline before any real yard initialization.
 # shellcheck source=tests/helpers/release-candidate.sh
 . "$ROOT/tests/helpers/release-candidate.sh"
-YARD_BIN="$(release_candidate_install "$ROOT" "$STATE")"
-FIXTURE_CONFIG_ROOT="$(dirname "$(dirname "$(readlink -f "$YARD_BIN")")")/config"
-case "$FIXTURE_CONFIG_ROOT" in "$YARD_RUNTIME_ROOT/"*/config) ;; *) fail 'fixture launcher is outside the owned installed runtime' ;; esac
+install_preview_candidate() {
+  local profile="$ROOT/config/profiles/codex-fixture"
+  local -a install_mode=()
+  if [ "$CODEX_EXPORT" = 1 ]; then
+    # Both guests have private copies of the candidate source. Seal the
+    # synthetic target into each release through the ordinary packager.
+    mkdir -m 0755 -- "$profile" || fail 'could not create the synthetic Codex profile'
+    printf 'PROFILE_NAME=codex-fixture\n' | install -m 0644 /dev/stdin "$profile/profile.conf" || return
+    install_mode=(--from-source)
+  fi
+  release_candidate_install "$ROOT" "$STATE" "${install_mode[@]}"
+}
+YARD_BIN="$(install_preview_candidate)"
+case "$(readlink -f "$YARD_BIN")" in "$YARD_RUNTIME_ROOT/"*/bin/yard) ;; *) fail 'fixture launcher is outside the owned installed runtime' ;; esac
 printf 'preview candidate release-preflight=PASS\n'
 
 if [ "$KIND" = vm ]; then
@@ -367,12 +378,13 @@ INCUS
 fi
 
 setup_yard() {
-  local name="$1" port preview_port config instance project platform marker temporary
+  local name="$1" port preview_port config instance project platform marker temporary profiles=''
   if [ "$name" = default ]; then instance=yard; project=subyard; else instance="yard-$name"; project="subyard-$name"; fi
   ! incus info "$instance" --project "$project" >/dev/null 2>&1 || fail 'fixture target already exists'
   read -r port preview_port < <(python3 -c 'import socket; a=socket.socket(); b=socket.socket(); a.bind(("127.0.0.1",0)); b.bind(("127.0.0.1",0)); print(a.getsockname()[1], b.getsockname()[1])')
   install -d -m 0700 "$SUBYARD_CONFIG_HOME/yards/$name"
   config="$SUBYARD_CONFIG_HOME/yards/$name/config.env"
+  [ "$CODEX_EXPORT" = 0 ] || profiles=codex-fixture
   cat > "$config" <<EOF
 # $MARKER
 SSH_PORT=$port
@@ -383,7 +395,7 @@ WEB_PREVIEW_HOST_PORT=$preview_port
 HOST_BASE=$STATE/host-$name
 RESTRICTED_DISK_PATHS=$STATE/host-$name
 CODING_TOOL_INTEGRATIONS=''
-ENVIRONMENT_PROFILES=
+ENVIRONMENT_PROFILES=$profiles
 FORWARD_SSH_AGENT=0
 EOF
   if [ "$KIND" = vm ]; then

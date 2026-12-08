@@ -7,5 +7,8 @@
     {"id": "broker-cold-upgrade", "needs": ["kvm"], "arguments": ["--lane", "broker-cold-upgrade"]},
     {"id": "full-uninstall", "needs": ["reboot"], "arguments": ["--lane", "full-uninstall"]},
     {"id": "memory-boundary", "needs": ["kvm"], "arguments": ["--lane", "memory-boundary"]}
+  ],
+  "dispatch_lanes": [
+    {"id": "service-container", "arguments": ["--lane", "service-container"], "timeout_minutes": 120, "needs": ["kvm"]}
   ]
 }

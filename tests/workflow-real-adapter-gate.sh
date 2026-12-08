@@ -740,10 +740,10 @@ def exercise_reschedule(jobs, api_exit="", shell=("bash", "-euo", "pipefail", "-
                                          GITHUB_STEP_SUMMARY=str(summary)))
         return result.returncode, trace.read_text().splitlines(), summary.read_text()
 
-# Copy 1 skipped on a Xeon Platinum 8573C and copy 2 on AMD; p0:release ran on one copy.
-code, dispatched, _ = exercise_reschedule([nested_job("p0-release-smoke #1", False), nested_job("p0-release-smoke #2", False),
+# The selected real-Incus lane skipped on two excluded CPUs; p0:release ran on one copy.
+code, dispatched, _ = exercise_reschedule([nested_job("p0:real-incus #1", False), nested_job("p0:real-incus #2", False),
                                            nested_job("p0:release #1", True), nested_job("p0:release #2", False)])
-assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0-release-smoke -f origin=10 -f attempt=1 -f image={debian}"])
+assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0:real-incus -f origin=10 -f attempt=1 -f image={debian}"])
 code, dispatched, summary = exercise_reschedule([nested_job("p0:release #1", True)])
 assert (code, dispatched) == (0, []) and summary == "Every nested VM check ran on a supported Intel runner.\n"
 # A failed jobs read fails the step without dispatching, also under GitHub's default shell, which
@@ -1016,10 +1016,39 @@ assert plan["checks"]["include"].count(container_pool) == 1
 assert container_pool["id"] not in commands
 assert plan["checks"]["include"].count(incus_group) == 1
 assert incus_group["id"] not in commands
+manual_nested = {"p0:real-incus", "periodic:yard-adoption", "periodic:broker-storage-contract",
+                 "profile:test-vms/service-container"}
+manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "periodic:preview-acceptance",
+                  "periodic:preview-acceptance/canonical", "periodic:preview-acceptance/codex-export",
+                  "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
+                  "periodic:operator-extras-upgrade", "profile:github/installed-worker", "profile:github/release-activation"}
+manual_lanes = manual_regular | manual_nested
+profile_inventory = a.profile_inventory(root)
+profile_dispatch = {f"profile:{name}/{lane['id']}" for name, profile in profile_inventory.items()
+                    for lane in profile.get("dispatch_lanes", [])}
+assert not manual_lanes & set(commands)
+assert profile_dispatch == {name for name in manual_lanes if name.startswith("profile:")}
+for kind, expected in (("checks", manual_regular), ("nested", manual_nested)):
+    assert {entry["id"] for entry in plan[kind]["include"] if entry["id"] in manual_lanes
+            and entry.get("manual") and entry["tier"] == "vm"} == expected
+assert entries["p0:real-incus"] == [
+    "timeout", "--signal=TERM", "--kill-after=600s", "90m",
+    "bash", "dev/e2e/p0-acceptance.sh", "--lane", "real-incus", "--slot", "1",
+]
+assert entries["periodic:entity-naming-acceptance"] == [
+    "timeout", "--signal=TERM", "--kill-after=600s", "60m",
+    "bash", "dev/e2e/entity-naming-acceptance.sh", "--slot", "1",
+]
+assert entries["periodic:integration-remote"] == [
+    "timeout", "--signal=TERM", "--kill-after=600s", "60m",
+    "env", "-u", "SUBYARD_E2E_CANDIDATE_BUNDLE", "-u", "SUBYARD_E2E_CANDIDATE_SHA256",
+    "dev/agent-e2e.sh", "--slot", "1", "--vm-count", "1", "--vm", "1",
+    "--purpose", "integration-remote", "--", "bash", "dev/e2e/integration-remote.sh",
+]
 # Adding periodic-only checks must preserve every existing matrix entry.
 periodic_only_checks, p.PERIODIC_ONLY = p.PERIODIC_ONLY, []
 added_ids = {config_sync["id"], apparmor_id, container_pool["id"], incus_group["id"], *guest_vms, *controllers,
-             *(entry["id"] for entry in nm_checks)}
+             *(entry["id"] for entry in nm_checks)} | (manual_lanes - profile_dispatch)
 nested_ids = p.NESTED
 p.NESTED = nested_ids - added_ids
 assert {kind: {"include": [entry for entry in group["include"] if entry["id"] not in added_ids]}
@@ -1036,7 +1065,7 @@ assert next(entry for entry in plan["checks"]["include"] if entry["id"] == "p0:d
     "command": ["--image", "debian-13", "bash", "dev/e2e/p0-acceptance.sh", "--lane", "dependencies", "--slot", "1"],
 }
 assert {entry["id"] for group in plan.values() for entry in group["include"] if entry.get("manual")} == {
-    "p0:dependencies", incus_group["id"]}
+    "p0:dependencies", incus_group["id"]} | manual_lanes
 # A checks input that names no IDs is refused: the title, concurrency group and supersede job
 # already treat any non-empty input as a run of selected checks.
 for blank in (" ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0\u202f "):
@@ -1053,7 +1082,7 @@ for blank in (" ", "\t\r\n ", "\u00a0", "\u202f", "\u00a0\u202f "):
         raise AssertionError(f"planner accepted a checks input without IDs: {blank!r}")
 for only in ("", "\u00a0p0:init-settings\u202f", "p0:init-settings",
              "p0:dependencies", config_sync["id"], container_pool["id"], incus_group["id"],
-             *guest_vms, *controllers, *(entry["id"] for entry in nm_checks)):
+             *guest_vms, *controllers, *(entry["id"] for entry in nm_checks), *sorted(manual_lanes)):
     selected = json.loads(subprocess.check_output(
         ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
         env=dict(os.environ, ONLY=only, LEASE_IMAGE=debian, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null")))
@@ -1093,18 +1122,19 @@ first_only = {"vm:published-upgrade/anchor", "periodic:zabbly-download-smoke",
               *(entry["id"] for group in plan.values() for entry in group["include"] if entry["id"].startswith("published:"))}
 assert len(first_only) == 5
 # Profile service lanes skip the newest image; test-VM pool and nested profile lanes keep it.
-lts_only = {entry["id"] for entry in plan["checks"]["include"]
-            if entry["id"].startswith("profile:") and not entry["id"].startswith("profile:test-vms")}
+lts_only = {entry["id"] for entry in plan["checks"]["include"] if not entry.get("manual")
+            and entry["id"].startswith("profile:") and not entry["id"].startswith("profile:test-vms")}
 # Runner-tier lanes such as profile:android/full exist only in the ubuntu-24.04 plan.
 assert {"profile:orca/bootstrap", "profile:hermes", "profile:openclaw"} <= lts_only and len(lts_only) >= 15
 assert {entry["id"] for entry in plan["nested"]["include"] if entry["id"].startswith("profile:")}.isdisjoint(lts_only)
-always_manual = {"p0:dependencies", incus_group["id"]}
+always_manual = {"p0:dependencies", incus_group["id"]} | manual_lanes
 for other, expected in ((images[1], first_only), (images[2], first_only | lts_only)):
     other_plan = json.loads(subprocess.check_output(planner + ["--image", other], cwd=root, text=True))
     assert {entry["id"] for group in other_plan.values() for entry in group["include"]
             if entry.get("manual")} == expected | always_manual
     expected |= always_manual
-    for only in ("", "published:0.29.0 periodic:zabbly-download-smoke profile:hermes"):
+    for only in ("", "published:0.29.0 periodic:zabbly-download-smoke profile:hermes",
+                 " ".join(sorted(manual_lanes))):
         selected = json.loads(subprocess.check_output(
             ["bash", "-euc", selection + '\nprintf "%s\\n" "$plan"'], cwd=root, text=True,
             env=dict(os.environ, ONLY=only, MATRIX="true", GITHUB_STEP_SUMMARY="/dev/null", LEASE_IMAGE=other)))
@@ -1138,6 +1168,30 @@ for lane in ("power-systemd", "legacy-continuation"):
     assert entries["p0:" + lane] == ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, "--slot", "1"]
 import subprocess
 from unittest.mock import patch
+# An inventory without the owning profiles can still be planned and refuses their explicit IDs.
+owners = {name.split(":", 1)[1].split("/", 1)[0] for name in profile_dispatch}
+without_owners = {name: profile for name, profile in profile_inventory.items() if name not in owners}
+with patch.object(p, "collector", return_value=a), patch.object(a, "profile_inventory", return_value=without_owners):
+    remaining = p.plan(root, debian)
+    assert not profile_dispatch.intersection(item["id"] for matrix in remaining.values() for item in matrix["include"])
+    try:
+        p.plan(root, debian, " ".join(profile_dispatch))
+    except SystemExit as error:
+        assert all(f"unknown check {name}" in str(error) for name in profile_dispatch)
+    else:
+        raise AssertionError("planner accepted dispatch checks without owning profiles")
+# Moving a dispatch-only P0 lane into the full inventory must expose the collision
+# even when the dispatch selects unrelated checks.
+p0_lanes = subprocess.check_output(["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"], cwd=root, text=True)
+with patch.object(p, "subprocess") as inventory_runner:
+    inventory_runner.check_output.return_value = re.sub(r"(?m)^full\t.+$", r"\g<0> reboot-verify real-incus", p0_lanes)
+    for selected in (None, "", "p0:peer"):
+        try:
+            p.plan(root, debian, selected)
+        except SystemExit as error:
+            assert str(error) == "plan-periodic-checks: duplicate check IDs: p0:real-incus p0:reboot-verify"
+        else:
+            raise AssertionError("planner accepted duplicate P0 checks")
 declared = a.check_declarations(root, a.profile_inventory(root))
 assert declared["profile:openclaw"]["tier_reason"] == "needs-idmap-shift"
 openclaw = next(item for item in ubuntu_plan["checks"]["include"] if item["id"] == "profile:openclaw")
@@ -1172,7 +1226,7 @@ assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
 } | {container_pool["id"], incus_group["id"], config_sync["id"],
      "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
-    name for name in p.NESTED if actual_tiers[name] == "vm"} | {maintenance}
+    name for name in p.NESTED if actual_tiers[name] == "vm"} | manual_nested | {maintenance}
 runner_checks = {
     "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
     "profile:android/full", "profile:android/memory-lease", "profile:android/share",

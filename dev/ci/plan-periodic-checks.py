@@ -6,6 +6,7 @@ import json
 import pathlib
 import subprocess
 import sys
+from collections import Counter
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SLOT = ["--slot", "1"]
@@ -14,29 +15,33 @@ RUNNER_IMAGE = "ubuntu-24.04"
 YARD_MAINTENANCE = "vm:p0-yard-maintenance"
 
 
-def leased_guest(name, duration, *guest_env, **placement):
+def leased_guest(name, duration, *guest_command, source_only=False, **placement):
+    # Rebundle the source unpacked from the frozen candidate without its release assets.
+    bundle_env = (["env", "-u", "SUBYARD_E2E_CANDIDATE_BUNDLE", "-u", "SUBYARD_E2E_CANDIDATE_SHA256"]
+                  if source_only else [])
     return {"id": "periodic:" + name,
             **placement,
-            "command": ["timeout", "--signal=TERM", "--kill-after=600s", duration,
+            "command": ["timeout", "--signal=TERM", "--kill-after=600s", duration, *bundle_env,
                         "dev/agent-e2e.sh", *SLOT, "--vm-count", "1", "--vm", "1",
-                        "--purpose", name, "--", *guest_env, "bash", f"dev/e2e/{name}.sh"]}
+                        "--purpose", name, "--", *(guest_command or ("bash", f"dev/e2e/{name}.sh"))]}
 
 
-def controller(name, duration, **placement):
-    return {"id": "periodic:" + name,
+def controller(check_id, duration, script, *args, **placement):
+    return {"id": check_id,
             **placement,
             "command": ["timeout", "--signal=TERM", "--kill-after=600s", duration,
-                        "bash", f"dev/e2e/{name}.sh", *SLOT]}
+                        "bash", script, *args, *SLOT]}
 
 
 # Checks that boot a VM inside the leased VM. On AMD hosted runners such a VM boots far too slowly
 # under the runner's hypervisor for these checks to finish, so on the vm tier they run only on Intel
 # runners, and not on the Xeon Platinum 8573C (see the nested job in periodic-e2e.yml). On the
 # runner tier the hosted job itself is the host and nothing nests.
-NESTED = {"p0-release-smoke", "p0:release", "p0:nested-teardown", "profile:amnezia",
+NESTED = {"p0-release-smoke", "p0:release", "p0:nested-teardown", "p0:real-incus", "profile:amnezia",
           "profile:telemetry/local", "profile:telemetry/resources",
           "profile:android/gradle", "profile:android/memory-lease", "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
           "vm:staging-reliability", "periodic:disk-tmp-acceptance",
+          "periodic:yard-adoption", "periodic:broker-storage-contract",
           YARD_MAINTENANCE}
 # The release catalog runs the full P0 matrix as one check; here its lanes run on separate runners.
 SPLIT = {"vm:p0-full"}
@@ -82,13 +87,16 @@ PERIODIC_ONLY = [{"id": "periodic:config-sync", "tier": "system-container",
                               "--purpose", "apparmor-probe", "--", "bash", "dev/e2e/incus-apparmor-probe.sh"]},
                  leased_guest("cleanup-acceptance", "60m", "env",
                               "SUBYARD_E2E_CLEANUP_CACHE_HELPER=config/profiles/subyard-dev/tests/e2e/cleanup-cache.sh",
+                              "bash", "dev/e2e/cleanup-acceptance.sh",
                               needs=["idmap-shift"], tier_reason="needs-idmap-shift"),
                  # Guest /tmp policy: container and nested VM creation, reboot, ageing and rollback.
                  leased_guest("disk-tmp-acceptance", "60m", tier="vm", needs=["kvm", "reboot"]),
                  # Same-host links, isolation, spoofing and host reboot with real yards.
-                 controller("yard-network-policy", "90m", tier="vm", needs=["host-network", "reboot"]),
+                 controller("periodic:yard-network-policy", "90m", "dev/e2e/yard-network-policy.sh",
+                            tier="vm", needs=["host-network", "reboot"]),
                  # The power service waiting for a delayed proxy address across a real reboot.
-                 controller("proxy-address-boot", "60m", tier="vm", needs=["reboot"]),
+                 controller("periodic:proxy-address-boot", "60m", "dev/e2e/proxy-address-boot.sh",
+                            tier="vm", needs=["reboot"]),
                  leased_guest("sudo-terminal-ownership", "45m", needs=["idmap-shift"],
                               tier_reason="needs-idmap-shift"),
                  leased_guest("zabbly-download-smoke", "15m", tier="system-container"),
@@ -102,6 +110,32 @@ PERIODIC_ONLY += [{"id": f"periodic:nm-guard/{lane}", "needs": ["host-network", 
                                "bash", "dev/e2e/nm-admin-uplink.sh", *SLOT,
                                "--lane", lane]}
                   for lane in ("fresh", "upgrade")]
+
+# Standalone leased-VM checks keep the same entry points and use the workflow's candidate bundle.
+PERIODIC_ONLY += [
+    controller("p0:real-incus", "90m", "dev/e2e/p0-acceptance.sh", "--lane", "real-incus",
+               manual=True, needs=["kvm"]),
+    controller("p0:reboot-verify", "90m", "dev/e2e/p0-acceptance.sh", "--lane", "reboot-verify",
+               manual=True, needs=["reboot"]),
+    controller("periodic:entity-naming-acceptance", "60m", "dev/e2e/entity-naming-acceptance.sh", manual=True),
+    controller("periodic:preview-acceptance", "90m", "dev/e2e/preview-acceptance.sh", "--tailnet", manual=True),
+    controller("periodic:preview-acceptance/canonical", "90m", "dev/e2e/preview-acceptance.sh",
+               "--remote-only", "--canonical", manual=True),
+    controller("periodic:preview-acceptance/codex-export", "90m", "dev/e2e/preview-acceptance.sh",
+               "--codex-export", manual=True),
+    leased_guest("status-fast-acceptance", "45m", "bash", "-ec",
+                 "bash dev/build-engine.sh && "
+                 "exec sudo -n --preserve-env=SUBYARD_E2E_RUN_ID,SUBYARD_E2E_VM bash dev/e2e/status-fast-acceptance.sh",
+                 manual=True),
+    # Allow 30m for lease and base setup beyond the documented 90m guest budget.
+    leased_guest("producer-lifecycle", "120m", manual=True),
+    leased_guest("yard-adoption", "60m", manual=True, needs=["kvm", "idmap-shift"]),
+    # The fixture builds a runtime with its own synthetic profile.
+    leased_guest("integration-remote", "60m", source_only=True, manual=True, tier_reason="needs-agent-session-store"),
+    leased_guest("operator-extras-upgrade", "60m", manual=True, needs=["kvm"],
+                 tier_reason="legacy-route-guard"),
+    leased_guest("broker-storage-contract", "45m", manual=True, needs=["kvm"]),
+]
 
 
 def collector():
@@ -173,10 +207,28 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
                  "command": ["bash", "dev/e2e/p0-acceptance.sh", "--lane", lane, *SLOT]}
                 for lane in ("init-settings", "dependencies")]
     include.extend(check.copy() for check in PERIODIC_ONLY)
+    nested_ids = {name for name in NESTED
+                  if not name.startswith("profile:") or name.removeprefix("profile:").split("/", 1)[0] in inventory}
+    for name, profile in inventory.items():
+        for lane in profile.get("dispatch_lanes", []):
+            check_id = f"profile:{name}/{lane['id']}"
+            declaration = profile | lane
+            declarations[check_id] = declaration
+            script = pathlib.Path(profile["path"]).with_name(lane.get("script", "acceptance.sh"))
+            needs = declaration.get("needs", [])
+            placement = {"needs": needs} if needs else {}
+            include.append(controller(check_id, f"{lane['timeout_minutes']}m", str(script),
+                                      *lane["arguments"], manual=True, **placement))
+            if "kvm" in needs:
+                nested_ids.add(check_id)
+    check_ids = Counter(check["id"] for check in include)
+    duplicates = sorted(name for name, count in check_ids.items() if count > 1)
+    if duplicates:
+        raise SystemExit("plan-periodic-checks: duplicate check IDs: " + " ".join(duplicates))
     missing = sorted(SPLIT - set(declared))
     if missing:
         raise SystemExit("plan-periodic-checks: split checks left the collector: " + " ".join(missing))
-    unknown = sorted(NESTED - {check["id"] for check in include})
+    unknown = sorted(nested_ids - check_ids.keys())
     if unknown:
         raise SystemExit("plan-periodic-checks: unknown nested checks: " + " ".join(unknown))
     # Every planned command leases through the hosted controller. Its image flag
@@ -204,8 +256,7 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
         raise SystemExit("Periodic checks: the checks input names no check IDs; "
                          "leave it empty to run the default checks")
     if unavailable := requested - available.keys():
-        known = {check["id"] for check in include}
-        reasons = [f"{name} runs on {RUNNER_IMAGE}" if name in known else f"unknown check {name}"
+        reasons = [f"{name} runs on {RUNNER_IMAGE}" if name in check_ids else f"unknown check {name}"
                    for name in sorted(unavailable)]
         raise SystemExit(f"Periodic checks unavailable for {image}: " + "; ".join(reasons))
     include = list(available.values())
@@ -214,7 +265,7 @@ def plan(root=ROOT, image=IMAGES[0], checks=None):
     elif checks is not None:
         # A dispatch with no IDs uses the default matrix. Catalog listings include manual checks.
         include = [check for check in include if not check.get("manual")]
-    nested = [check for check in include if check["id"] in NESTED and check["tier"] == "vm"]
+    nested = [check for check in include if check["id"] in nested_ids and check["tier"] == "vm"]
     return {"checks": {"include": [c for c in include if c not in nested]},
             "nested": {"include": nested}}
 

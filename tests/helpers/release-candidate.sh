@@ -44,9 +44,15 @@ PY
 
 # Bootstrap a fresh fixture through the public installer before any yard effects.
 # The caller supplies its isolated SUBYARD_CONFIG_HOME and SUBYARD_HOME.
+# Use --from-source when the fixture adds inputs to its private source tree.
 release_candidate_install() {
-  local root="$1" state="$2" release version runtime_file arch candidate_rc launcher
-  if release_candidate_prepare "$root" >/dev/null; then
+  local root="$1" state="$2" release version runtime_file arch candidate_rc=1 launcher
+  case "${3:-}" in
+    '') candidate_rc=0; release_candidate_prepare "$root" >/dev/null || candidate_rc=$? ;;
+    --from-source) ;;
+    *) printf 'unknown release candidate install mode\n' >&2; return 2 ;;
+  esac
+  if [ "$candidate_rc" = 0 ]; then
     release="$root/.subyard-acceptance/release"
     read -r version runtime_file < <(jq -er '[.version, .runtime_file] |
       select(all(.[]; type == "string")) | @tsv' "$root/.subyard-acceptance/candidate.json") \
@@ -62,7 +68,6 @@ release_candidate_install() {
     [ "$runtime_file" = "subyard-$version-linux-$arch.tar.gz" ] \
       || { printf 'release candidate archive differs from the bootstrap selection\n' >&2; return 2; }
   else
-    candidate_rc=$?
     [ "$candidate_rc" = 1 ] || return "$candidate_rc"
     release="$state/release"
     version=1.0.0-candidate.e2e

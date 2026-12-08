@@ -47,6 +47,26 @@ func TestRealIncusNetworkACLContract(t *testing.T) {
 	}
 	power := func(action string) {
 		t.Helper()
+		if action == "stop" {
+			// Incus reports Running before the guest can handle graceful shutdown.
+			bootCtx, cancel := context.WithTimeout(ctx, 95*time.Second)
+			defer cancel()
+			result, err := client.Exec(bootCtx, project, instance, ports.InstanceExecRequest{
+				Command: []string{"sh", "-c", `
+					for attempt in $(seq 30); do
+						state=$(timeout 1 systemctl is-system-running 2>&1) || :
+						case "$state" in running|degraded) exit 0 ;; esac
+						sleep 2
+					done
+					printf '%s\n' "$state" >&2
+					exit 1
+				`},
+			})
+			if err != nil || result.ExitCode != 0 {
+				t.Fatalf("ACL fixture boot readiness: state=%q stderr=%q exit=%d: %v",
+					result.Stdout, result.Stderr, result.ExitCode, err)
+			}
+		}
 		if err := client.NetworkPower(ctx, yard, action); err != nil {
 			t.Fatalf("%s: %v", action, err)
 		}
