@@ -445,7 +445,6 @@ cleanup() {
   if [ "$mutation_armed" = 1 ] && [ "${#YARDS[@]}" -gt 0 ] \
     && [ -x "$YARD_BIN" ]; then
     network isolation off --yes >/dev/null 2>&1 || cleanup_failed=1
-    incus project unset default user.subyard.network_isolation >/dev/null 2>&1 || cleanup_failed=1
     network reconcile --yes >/dev/null 2>&1 || cleanup_failed=1
   fi
   for name in "${YARDS[@]}"; do
@@ -517,6 +516,11 @@ cleanup() {
     done
   fi
   host_policy_empty || cleanup_failed=1
+  # The opt-out kept isolation off through reconcile and teardown; the host
+  # then returns to its default.
+  if [ "$mutation_armed" = 1 ]; then
+    incus project unset default user.subyard.network_isolation >/dev/null 2>&1 || cleanup_failed=1
+  fi
   incus network acl list --project default --format json 2>/dev/null | jq -e '
     [.[] | select(.config["user.subyard.managed"] == "true")] | length == 0
   ' >/dev/null 2>&1 || cleanup_failed=1

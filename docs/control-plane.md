@@ -2270,11 +2270,16 @@ no yard, and the host egress rules below cover every instance on the bridge at o
 then `yard network status` lists the yard as not isolated yet, other yards still reach it,
 and a link from it takes effect when it is isolated. The boot reconciler isolates such a
 stopped container yard before starting it; it starts a VM yard as it is, because the VM's
-published ports need the operator's contracts, and its next start isolates it.
+published ports need the operator's contracts, and its next start isolates it. A start
+that would add the yard to the ACL of a running link or pair peer, which restarts the peer,
+starts it not isolated yet; with the peer stopped, the start isolates it and admits it to
+the peer. At boot, a yard whose isolation or host egress rules do not verify stays stopped,
+fail-closed like a managed start; `yard network reconcile` applies them, and
+`yard network isolation off` lets the yards start without isolation.
 `yard network isolation off` records an explicit opt-out in the default project's
 `user.subyard.network_isolation` key, which earlier releases ignore; `isolation on` removes
 it. A host that cannot isolate yards (a clustered or non-nftables Incus, a bridge with
-external interfaces, or no `nft`) refuses `yard init` while isolation is on only by default,
+external interfaces, yards on more than one bridge, or no `nft`) refuses `yard init` while isolation is on only by default,
 naming every reason and the opt-out. An update records the opt-out on such a host itself
 and its confirmed plan says so: `isolation stays off: REASON; fix it and run yard network
 isolation on`. Links remain saved when isolation is disabled. Each link permits traffic in
