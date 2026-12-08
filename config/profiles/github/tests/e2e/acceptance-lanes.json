@@ -6,7 +6,7 @@
      "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04"],
      "command": ["bash", "config/profiles/github/tests/e2e/acceptance.sh"]},
     {"id": "profile:github/installed-worker", "tier": "vm", "needs": [], "release": false, "schedule": "dispatch",
-     "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": 7200, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
+     "lease": {"type": null, "vms": 2, "cpu": null, "driver": "controller"}, "timeout_seconds": 7200, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
      "command": ["bash", "config/profiles/github/tests/e2e/acceptance.sh", "--installed-worker"]},
     {"id": "profile:github/release-activation", "tier": "vm", "needs": [], "release": false, "schedule": "dispatch",
      "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": 7200, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],

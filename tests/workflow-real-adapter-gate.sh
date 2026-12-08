@@ -451,6 +451,8 @@ workflow = (root / ".github/workflows/periodic-e2e.yml").read_text()
 planner = ["python3", "-B", "dev/ci/plan-periodic-checks.py"]
 default_plan = json.loads(subprocess.check_output(planner, cwd=root, text=True))
 assert default_plan == p.plan(root)
+matrices = module("matrices", "tests/test-lane-matrices.py")
+assert matrices.planner_id_literals('"p0:peer p0:transport".split()', default_plan) == ["p0:peer", "p0:transport"]
 images = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
 assert f"        type: choice\n        default: {images[0]}\n        options:\n" + "".join(
     f"          - {image}\n" for image in images
@@ -1186,6 +1188,25 @@ with patch.object(p.declarations, "profile_inventory", return_value=without_owne
         assert all(f"unknown check {name}" in str(error) for name in profile_dispatch)
     else:
         raise AssertionError("planner accepted dispatch checks without owning profiles")
+# A present runner cannot disappear from Periodic merely because its manifest is absent or older.
+name = "user-dotfiles"
+profile_id = "profile:" + name
+profile_path = profile_inventory[name]["path"]
+for manifest in (None, {"schema_version": 1, "tier": "vm"}):
+    with tempfile.TemporaryDirectory() as directory:
+        fixture = Path(directory)
+        (fixture / profile_path).parent.mkdir(parents=True)
+        (fixture / profile_path).touch()
+        (fixture / "dev").mkdir()
+        (fixture / "dev/test-profiles.sh").write_text(f"printf '%s\\n' 'runner\t{name}\t{profile_path}'\n")
+        if manifest is not None:
+            (fixture / profile_path).with_name("acceptance-lanes.json").write_text(json.dumps(manifest))
+        inventory = a.profile_inventory(fixture)
+        release_command = a.commands(root, "0.0.0", inventory)[profile_id]
+        with patch.object(p.declarations, "profile_inventory", return_value=inventory):
+            planned = p.plan(root, debian, "")
+        check = next(item for item in planned["checks"]["include"] if item["id"] == profile_id)
+        assert check["command"] == ["--image", debian, *release_command, "--slot", "1"]
 # Moving a dispatch-only P0 lane into the full inventory must expose the collision
 # even when the dispatch selects unrelated checks.
 p0_lanes = subprocess.check_output(["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"], cwd=root, text=True)

@@ -11,6 +11,9 @@ CORE_VM_CATALOG = "dev/e2e/release-vm-checks.json"
 CORE_VM_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}(?:/[a-z0-9][a-z0-9.-]{0,63})?")
 IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
 RUNNER_IMAGE = "ubuntu-24.04"
+RELEASE_SMOKE = "p0-release-smoke"
+CORE_PREFIXES = ("vm:", "p0:", "periodic:", "published:")
+RELEASE_WRAPPER = "dev/e2e/release-vm-check.sh"
 
 
 def load_core(root):
@@ -38,10 +41,67 @@ def release_vm_entry(entry):
     return projected
 
 
-def core_release_command(entry):
-    if entry["id"].startswith("vm:"):
-        return ["bash", "dev/e2e/release-vm-check.sh", entry["id"].removeprefix("vm:")]
+def core_checks(catalog):
+    if catalog.get("schema_version") == 3:
+        return catalog["checks"]
+    checks = []
+    for entry in catalog.get("checks", []):
+        lease_type = entry.get("lease", {}).get("type")
+        # Older typed leases let the broker choose the count for the selected type.
+        lease = {"driver": "guest" if "lease" in entry else "controller",
+                 "type": lease_type, "vms": None if lease_type else 1}
+        checks.append(entry | {"id": "vm:" + entry["id"], "release": True, "lease": lease})
+    return checks
+
+
+def release_command(entry):
+    """Keep the command identity recorded by the collector, with the slot supplied later."""
+    name = entry["id"]
+    if (name.startswith("vm:") or entry["lease"]["driver"] == "guest"
+            or entry["timeout_seconds"] is not None or "slot_index" in entry):
+        return ["bash", RELEASE_WRAPPER, name.removeprefix("vm:")]
     return entry["command"]
+
+
+def slot_command(command, slot, index=None):
+    index = len(command) if index is None else index
+    return [*command[:index], "--slot", str(slot), *command[index:]]
+
+
+def launch_command(entry, slot, *, release=False, token=None, image=None):
+    """Build the physical invocation, preserving the existing release and Periodic timeout boundaries."""
+    command = entry["command"]
+    if token is not None:
+        command = [arg.replace("@TOKEN@", token) for arg in command]
+    lease = entry["lease"]
+    guest = lease["driver"] == "guest"
+    timeout = []
+    if seconds := entry["timeout_seconds"]:
+        duration = f"{seconds // 60}m" if not release and seconds % 60 == 0 else str(seconds)
+        grace = ("60" if guest else "120") if release else "600s"
+        timeout = ["timeout", "--signal=TERM", "--kill-after=" + grace, duration]
+    image_args = ["--image", image] if image else []
+    if not guest:
+        return [*timeout, *slot_command([*command, *image_args], slot, entry.get("slot_index"))]
+
+    lease_args = []
+    if lease["type"]:
+        lease_args.extend(["--type", lease["type"]])
+    if lease["vms"] is not None:
+        lease_args.extend(["--vm-count", str(lease["vms"])])
+    purpose = entry["id"].split(":", 1)[-1].replace("/", "-")
+    if release:
+        purpose = "release-" + purpose
+    launcher = [*slot_command(["dev/agent-e2e.sh"], slot), *lease_args, *image_args, "--vm", "1",
+                "--purpose", entry.get("purpose", purpose), "--"]
+    if entry.get("source_only"):
+        # Rebundle the source unpacked from the frozen candidate without its release assets.
+        launcher = ["env", "-u", "SUBYARD_E2E_CANDIDATE_BUNDLE", "-u", "SUBYARD_E2E_CANDIDATE_SHA256", *launcher]
+    return [*launcher, *timeout, *command] if release else [*timeout, *launcher, *command]
+
+
+def is_live(name):
+    return name == RELEASE_SMOKE or name.startswith(("profile:", *CORE_PREFIXES))
 
 
 CHECK_FIELDS = {"id", "command", "tier", "needs", "lease", "timeout_seconds", "images", "release", "schedule"}
@@ -60,6 +120,7 @@ def validate_checks(root, path, document, profile=None):
         raise ValueError(f"{path.relative_to(root)}: invalid check declaration document")
     refusals = []
     ids = Counter()
+    release_ids = set()
     prefix = f"profile:{profile}" if profile else None
     for index, entry in enumerate(checks):
         if not isinstance(entry, dict):
@@ -69,10 +130,12 @@ def validate_checks(root, path, document, profile=None):
         valid_id = isinstance(name, str) and CHECK_ID.fullmatch(name)
         label = name if valid_id else f"entry {index}"
         if (not valid_id or (prefix and name != prefix and not name.startswith(prefix + "/"))
-                or (not profile and name.startswith("profile:"))):
+                or (not profile and not (name == RELEASE_SMOKE or name.startswith(CORE_PREFIXES)))):
             refusals.append(f"{label}: invalid check ID for this owner")
         else:
             ids[name] += 1
+            if entry.get("release") is True:
+                release_ids.add(name)
         fields = CHECK_FIELDS | {"tier_reason"} | (set() if profile else CORE_FIELDS)
         if entry.keys() - fields or CHECK_FIELDS - entry.keys():
             refusals.append(f"{label}: unexpected or missing check fields")
@@ -84,9 +147,7 @@ def validate_checks(root, path, document, profile=None):
                 profile_preflight(root, profile, document["preflight"])
             except ValueError as error:
                 refusals.append(str(error))
-        if prefix in ids and any(name.startswith(prefix + "/") and item.get("release") is True
-                                 for item in checks if isinstance(item, dict)
-                                 and isinstance(name := item.get("id"), str)):
+        if prefix in release_ids and release_ids - {prefix}:
             refusals.append(f"{prefix}: a profile cannot declare both aggregate and lane release checks")
     else:
         excluded = document.get("p0_excluded", [])
@@ -292,6 +353,32 @@ def profile_preflight(root, name, command):
     if problem := runner_problem(root, command):
         raise ValueError(f"invalid profile acceptance preflight command for {name}: {problem}")
     return command
+
+
+def profile_checks(name, profile):
+    """Give both consumers the same checks without rewriting a legacy profile receipt."""
+    if "checks" in profile:
+        return profile["checks"]
+    if profile["kind"] != "runner":
+        return []
+    checks = []
+    for lanes, dispatch in ((profile.get("lanes", [{}]), False), (profile.get("dispatch_lanes", []), True)):
+        for lane in lanes:
+            placement = profile | lane
+            needs = placement.get("needs", [])
+            if dispatch and "kvm" in needs:
+                needs = [*needs, "nested-vm"]
+            command = Path(profile["path"])
+            if dispatch:
+                command = command.with_name(lane.get("script", "acceptance.sh"))
+            suffix = "/" + lane["id"] if "id" in lane else ""
+            checks.append({"id": "profile:" + name + suffix, "command": ["bash", str(command), *lane.get("arguments", [])],
+                           "tier": placement.get("tier", "vm"), "needs": needs,
+                           "lease": {"driver": "controller"}, "timeout_seconds": lane["timeout_minutes"] * 60 if dispatch else None,
+                           "release": not dispatch and not lane.get("periodic_only"), "schedule": "dispatch" if dispatch else "periodic",
+                           "images": IMAGES if dispatch else IMAGES[:2],
+                           **({"tier_reason": placement["tier_reason"]} if "tier_reason" in placement else {})})
+    return checks
 
 
 def requirement_refusals(entries):

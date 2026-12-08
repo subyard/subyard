@@ -30,7 +30,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_declarations as declarations
 from test_declarations import CORE_VM_CATALOG, TIERS as TIERS, TIER_REASONS as TIER_REASONS
-from test_declarations import profile_inventory, runner_problem as runner_problem
+from test_declarations import is_live, profile_inventory, runner_problem as runner_problem
 
 ROOT = Path(__file__).resolve().parent.parent
 EVENT_LOCK = threading.Lock()
@@ -327,20 +327,10 @@ def local_lease_tier(tier):
 
 
 def check_declarations(root, inventory):
-    catalog = declarations.load_core(root)
-    if catalog.get("schema_version") == 3:
-        result = {entry["id"]: entry for entry in catalog["checks"] if entry["release"]}
-    else:
-        result = {"vm:" + entry["id"]: entry for entry in catalog.get("checks", [])}
-    for name, entry in inventory.items():
-        if "checks" in entry:
-            result.update((check["id"], check) for check in entry["checks"] if check["release"])
-        elif "lanes" in entry:
-            for lane in entry["lanes"]:
-                result["profile:" + name + "/" + lane["id"]] = entry | lane
-        else:
-            result["profile:" + name] = entry
-    return result
+    core = declarations.core_checks(declarations.load_core(root))
+    profiles = (check for name, entry in inventory.items() for check in declarations.profile_checks(name, entry))
+    return ({entry["id"]: entry for entry in [*core, *profiles] if entry["release"]}
+            | {"profile:" + name: entry for name, entry in inventory.items() if entry["kind"] == "not-applicable"})
 
 
 def external_inventory(root):
@@ -711,34 +701,30 @@ def commands(root, version, inventory, periodic=False):
         "compatibility": ["python3", "dev/verify-release-upgrades.py", "--release-dir", str(release), "--version", version],
     }
     catalog = declarations.load_core(root)
-    smoke = "p0-release-smoke"
+    smoke = declarations.RELEASE_SMOKE
     if catalog.get("schema_version") == 3:
         for entry in catalog["checks"]:
             if entry["release"] and not entry["id"].startswith("vm:"):
                 if entry["id"] in result:
                     raise ValueError(f"{entry['id']}: core check duplicates a host-free gate")
-                result[entry["id"]] = entry["command"]
+                result[entry["id"]] = declarations.release_command(entry)
     else:
         result[smoke] = ["bash", "dev/e2e/p0-acceptance.sh"]
     if catalog.get("schema_version") in (2, 3) and not periodic and smoke in result:
         for name, image in SMOKE_IMAGES.items():
             if name not in result:
                 result[name] = [*result[smoke], "--image", image]
-    for check in core_vm_checks(root):
-        result["vm:" + check] = ["bash", "dev/e2e/release-vm-check.sh", check]
+    for entry in declarations.core_checks(catalog):
+        if entry["release"] and entry["id"].startswith("vm:"):
+            result[entry["id"]] = declarations.release_command(entry)
     for name, entry in inventory.items():
         if "preflight" in entry:
             result["profile-preflight:" + name] = entry["preflight"]
-        if "checks" in entry:
-            result.update((check["id"], check["command"]) for check in entry["checks"]
-                          if check["release"] or periodic and check["schedule"] == "periodic")
-        elif "lanes" in entry:
-            for lane in entry["lanes"]:
-                if lane.get("periodic_only") and not periodic:
-                    continue
-                result["profile:" + name + "/" + lane["id"]] = ["bash", entry["path"], *lane["arguments"]]
-        else:
-            result["profile:" + name] = ["bash", entry["path"]] if entry["kind"] == "runner" else None
+        if entry["kind"] == "not-applicable":
+            result["profile:" + name] = None
+        for check in declarations.profile_checks(name, entry):
+            if check["release"] or periodic and check["schedule"] == "periodic":
+                result[check["id"]] = declarations.release_command(check)
     return result
 
 
@@ -882,7 +868,7 @@ class Invocation:
 
 def execute(name, command, root, output, env, slot=None):
     log = output / (name.replace(":", "-").replace("/", "-") + "-" + uuid.uuid4().hex[:8] + ".log")
-    argv = command + (["--slot", str(slot)] if slot else [])
+    argv = declarations.slot_command(command, slot) if slot else command
     print(f"RUN {name}" + (f" slot={slot}" if slot else ""), flush=True)
     start = time.monotonic()
     event(output, "check-start", check=name, slot=slot)
@@ -1512,10 +1498,6 @@ def select_checks(checks, selectors):
             raise ValueError("unknown check selection")
         selected.update(children)
     return selected
-
-
-def is_live(name):
-    return name == "p0-release-smoke" or name.startswith(("profile:", "vm:"))
 
 
 def preflight(output=None, only=(), exclude=(), broker_status=None, external_readiness=None, slots=SLOT_COUNTS, types=(), with_vms=False):
@@ -3422,6 +3404,11 @@ def main():
     sub = parser.add_subparsers(dest="action", required=True)
     placement = sub.add_parser("placement", help="resolve a core catalog check's local lease tier")
     placement.add_argument("check")
+    launch = sub.add_parser("launch-check", prog="release-vm-check",
+                            help="launch one declared release check on its assigned slot")
+    launch.add_argument("check")
+    launch.add_argument("--slot", required=True)
+    launch.add_argument("--image", choices=declarations.IMAGES)
     hosted_tier = sub.add_parser("hosted-tier", help="print the lease tier of a hosted release job: runner or vm")
     hosted_tier.add_argument("check")
     prep = sub.add_parser("prepare", help="retain an immutable source/artifact candidate")
@@ -3482,12 +3469,27 @@ def main():
         print("runner" if resolve_tier(declaration, "full", args.check) == "runner" else "vm")
         return 0
     if args.action == "placement":
-        declarations = check_declarations(ROOT, {})
-        if args.check not in declarations:
+        entries = check_declarations(ROOT, {})
+        if args.check not in entries:
             parser.error("unknown core check")
-        tier = resolve_tier(declarations[args.check])
+        tier = resolve_tier(entries[args.check])
         print(local_lease_tier(tier))
         return 0
+    if args.action == "launch-check":
+        if not re.fullmatch(r"[1-9][0-9]{0,2}", args.slot):
+            launch.error("slot must be an integer from 1 to 999")
+        inventory = profile_inventory(ROOT) if args.check.startswith("profile:") else {}
+        entries = check_declarations(ROOT, inventory)
+        entry = entries.get(args.check) or entries.get("vm:" + args.check)
+        if not entry or "command" not in entry:
+            launch.error(f"unknown check {args.check!r}")
+        env = os.environ.copy()
+        if not env.get("SUBYARD_E2E_TIER"):
+            env["SUBYARD_E2E_TIER"] = local_lease_tier(resolve_tier(entry))
+        token = f"{int(time.time())}{args.slot}"
+        command = declarations.launch_command(entry, int(args.slot), release=True, token=token, image=args.image)
+        os.chdir(ROOT)
+        os.execvpe(command[0], command, env)
     if args.action == "preflight":
         report = preflight(args.output.resolve() if args.output else None, args.only, args.exclude,
                            args.broker_status, args.external_readiness, selected_slots(args), args.types, args.with_vms)

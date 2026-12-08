@@ -11,29 +11,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "dev"))
 import test_declarations as declarations
 
-SLOT = ["--slot", "1"]
+SLOT = 1
 P0_SCRIPT = ["bash", "dev/e2e/p0-acceptance.sh", "--lane"]
-
-
-def launch(entry):
-    command = entry["command"]
-    lease = entry["lease"]
-    if lease["driver"] == "guest":
-        purpose = entry.get("purpose", entry["id"].split(":", 1)[-1].replace("/", "-"))
-        command = ["dev/agent-e2e.sh", *SLOT, "--vm-count", str(lease["vms"]), "--vm", "1",
-                   "--purpose", purpose, "--", *command]
-        if lease["type"]:
-            command[3:3] = ["--type", lease["type"]]
-        if entry.get("source_only"):
-            # Rebundle the source unpacked from the frozen candidate without its release assets.
-            command = ["env", "-u", "SUBYARD_E2E_CANDIDATE_BUNDLE", "-u", "SUBYARD_E2E_CANDIDATE_SHA256", *command]
-    else:
-        slot_index = entry.get("slot_index", len(command))
-        command = [*command[:slot_index], *SLOT, *command[slot_index:]]
-    if seconds := entry["timeout_seconds"]:
-        duration = f"{seconds // 60}m" if seconds % 60 == 0 else str(seconds)
-        command = ["timeout", "--signal=TERM", "--kill-after=600s", duration, *command]
-    return command
 
 
 def p0_lanes(root, catalog):
@@ -67,10 +46,10 @@ def p0_lanes(root, catalog):
         if lane not in catalog.get("p0_excluded", []):
             name = "p0:" + lane
             entry = placements.get(name, {})
-            if entry and not entry["release"]:
-                lanes.append(matrix_check(entry, launch(entry)))
+            if entry.get("p0_full"):
+                lanes.append(matrix_check(entry, declarations.launch_command(entry, SLOT)))
             else:
-                lanes.append((entry, {"id": name, "command": [*P0_SCRIPT, lane, *SLOT]}))
+                lanes.append((entry, {"id": name, "command": declarations.slot_command([*P0_SCRIPT, lane], SLOT)}))
     return lanes, split_owners.keys() | set().union(*split_owners.values())
 
 
@@ -89,7 +68,7 @@ def published_lanes(root, core):
         if tuple(map(int, version.split("."))) < (0, 34, 0):
             placement["tier_reason"] = "legacy-route-guard"
         yield placement, {"id": "published:" + version,
-                          "command": ["dev/agent-e2e.sh", *SLOT, "--purpose", "published-upgrade",
+                          "command": [*declarations.slot_command(["dev/agent-e2e.sh"], SLOT), "--purpose", "published-upgrade",
                                       "--vm-count", "1", "--vm", "1", "--", "bash", "dev/e2e/published-upgrade.sh",
                                       version, agents]}
 
@@ -105,16 +84,17 @@ def matrix_check(entry, command):
 def plan(root=ROOT, image=declarations.IMAGES[0], checks=None):
     core = declarations.load_core(root)
     profiles = declarations.profile_inventory(root)
-    profile_checks = [entry for profile in profiles.values() for entry in profile.get("checks", [])]
+    profile_checks = [entry for name, profile in profiles.items() for entry in declarations.profile_checks(name, profile)]
     p0, split = p0_lanes(root, core)
-    include = [matrix_check(entry, [*declarations.core_release_command(entry), *SLOT])
-               for entry in core["checks"] if entry["release"] and entry["id"] not in split]
-    include.extend(matrix_check(entry, launch(entry)) for entry in profile_checks if entry["schedule"] == "periodic")
+    include = [matrix_check(entry, declarations.slot_command(declarations.release_command(entry), SLOT)
+                            if entry["id"].startswith("vm:") else declarations.launch_command(entry, SLOT))
+               for entry in core["checks"] if entry["release"] and entry["id"] not in split and not entry.get("p0_full")]
+    include.extend(matrix_check(entry, declarations.launch_command(entry, SLOT)) for entry in profile_checks if entry["schedule"] == "periodic")
     include.extend(p0)
     include.extend(published_lanes(root, core))
-    include.extend(matrix_check(entry, launch(entry)) for entry in core["checks"]
+    include.extend(matrix_check(entry, declarations.launch_command(entry, SLOT)) for entry in core["checks"]
                    if not entry["release"] and not entry.get("p0_full"))
-    include.extend(matrix_check(entry, launch(entry)) for entry in profile_checks if entry["schedule"] == "dispatch")
+    include.extend(matrix_check(entry, declarations.launch_command(entry, SLOT)) for entry in profile_checks if entry["schedule"] == "dispatch")
 
     check_ids = Counter(check["id"] for _, check in include)
     duplicates = sorted(name for name, count in check_ids.items() if count > 1)

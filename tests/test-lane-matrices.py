@@ -16,23 +16,22 @@ FIXTURES = ROOT / "tests/fixtures"
 IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
 
 
-def check_planner_literals(catalog):
-    source = ROOT / "dev/ci/plan-periodic-checks.py"
+def planner_id_literals(source, catalog):
     ids = {entry["id"] for matrix in catalog.values() for entry in matrix["include"]}
-    literals = {node.value for node in ast.walk(ast.parse(source.read_text())) if isinstance(node, ast.Constant)
-                and isinstance(node.value, str)}
-    misplaced = sorted(value for value in literals if value in ids or
+    tokens = {token for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Constant)
+              and isinstance(node.value, str) for token in node.value.split()}
+    return sorted(value for value in tokens if value in ids or
                        re.fullmatch(r"(?:vm|p0|periodic|profile|published):[\w.-]+(?:/[\w.-]+)?", value))
-    if misplaced:
-        raise SystemExit("Periodic planner contains check ID literals: " + ", ".join(misplaced))
 
 
 def periodic_sections():
+    source = (ROOT / "dev/ci/plan-periodic-checks.py").read_text()
     for image in IMAGES:
         planner = [sys.executable, "-B", "dev/ci/plan-periodic-checks.py", "--image", image]
         default = json.loads(subprocess.check_output([*planner, "--checks="], cwd=ROOT))
         catalog = json.loads(subprocess.check_output(planner, cwd=ROOT))
-        check_planner_literals(catalog)
+        if misplaced := planner_id_literals(source, catalog):
+            raise SystemExit("Periodic planner contains check ID literals: " + ", ".join(misplaced))
         ids = " ".join(entry["id"] for matrix in catalog.values() for entry in matrix["include"])
         full = json.loads(subprocess.check_output([*planner, "--checks", ids], cwd=ROOT))
         if full != catalog:
