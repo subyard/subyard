@@ -32,8 +32,12 @@ func CaptureRollbackSupport(ctx context.Context, configuration Config, sourceRoo
 		return result, err
 	}
 	targets := map[string]profile.Definition{}
+	targetRuntimes := map[string]bool{}
 	for _, definition := range target {
 		targets[definition.Name] = definition
+		if definition.Runtime != nil {
+			targetRuntimes[definition.Runtime.ActivationID] = true
+		}
 	}
 	owners := map[string]bool{}
 	for _, owner := range targetOwners {
@@ -100,7 +104,9 @@ func CaptureRollbackSupport(ctx context.Context, configuration Config, sourceRoo
 				if retained.Runtime != nil {
 					consumer.RetainedContract = sameRollbackFact(retained.Runtime.ActivationID == definition.Runtime.ActivationID)
 				}
-				consumer.Inert = consumer.RetainedContract == "absent" && definition.Runtime.InertForOlderReleases
+				// Inert covers only a runtime the target has under no profile at all.
+				consumer.Inert = definition.Runtime.InertForOlderReleases && consumer.RetainedContract == "absent" &&
+					!targetRuntimes[definition.Runtime.ActivationID]
 				for _, managed := range definition.ManagedPaths {
 					root := loaded.Context.Paths.DataHome
 					if managed.Root == "operator" {

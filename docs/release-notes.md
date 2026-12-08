@@ -44,7 +44,8 @@
   default; enable it in a named yard with `yard -Y NAME profile enable test-vms-client`. The
   update plan names the yards that lose access and the stopped yards that get it at their next
   `yard -Y NAME init`. A broker of an earlier release, also after a rollback, admits every key
-  until it is updated.
+  until it is updated; a broker this release updated that a rollback does not revert, such as a
+  stopped or foreign one, keeps its last grant list until `yard service update test-vms`.
 
 ## 0.36.0
 

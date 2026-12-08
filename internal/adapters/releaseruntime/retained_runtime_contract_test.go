@@ -387,7 +387,8 @@ func TestApprovedRollbackSurvivesCredentialIdentityTimestampChange(t *testing.T)
 
 // A runtime that declares its state harmless to older releases does not block
 // a rollback to a release without that runtime, whatever it installed; the
-// declaration does not cover a retained release whose runtime differs.
+// declaration does not cover a retained release whose runtime differs or that
+// has the activation ID under another profile.
 func TestRetainedReleaseIgnoresInertIntroducedRuntime(t *testing.T) {
 	runtime, active, target, home, installed := retainedRuntimeFixture(t)
 	testkit.WriteFile(t, installed, []byte("public owned service"), 0700)
@@ -408,6 +409,20 @@ func TestRetainedReleaseIgnoresInertIntroducedRuntime(t *testing.T) {
 	testkit.WriteFile(t, filepath.Join(target, "config/profiles/sample/profile.json"), []byte(`{"schema_version":1,"runtime":{"activation_id":"older-runtime","handler":"runtime.sh"}}`), 0600)
 	if _, err := runtime.retainedRuntimeBinding(context.Background(), active, target, home, nil); err == nil || !strings.Contains(err.Error(), "cannot activate") {
 		t.Fatalf("inert declaration covered a different retained runtime: %v", err)
+	}
+	// A target that has the activation ID under a renamed profile still owns it.
+	testkit.WriteFile(t, filepath.Join(target, "config/profiles/sample/profile.json"), []byte(`{"schema_version":1}`), 0600)
+	renamed := filepath.Join(target, "config/profiles/renamed")
+	if err := os.MkdirAll(renamed, 0700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(renamed, "runtime.sh"), []byte("#!/bin/sh\n"), 0700)
+	testkit.WriteFile(t, filepath.Join(renamed, "profile.json"), []byte(`{"schema_version":1,"runtime":{"activation_id":"sample-runtime","handler":"runtime.sh"}}`), 0600)
+	if _, err := runtime.retainedRuntimeBinding(context.Background(), active, target, home, map[string]bool{}); err == nil || !strings.Contains(err.Error(), "cannot activate") {
+		t.Fatalf("inert declaration covered an activation ID the target has under another profile: %v", err)
+	}
+	if err := os.RemoveAll(renamed); err != nil {
+		t.Fatal(err)
 	}
 	// Without the declaration the same installation refuses.
 	testkit.WriteFile(t, filepath.Join(target, "config/profiles/sample/profile.json"), []byte(`{"schema_version":1}`), 0600)
