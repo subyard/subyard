@@ -1001,6 +1001,43 @@ if [ "$MODE" = resume ]; then
     ([.links[] | select(.a == $c or .b == $c)] | length == 0)
   ' >/dev/null || die 'isolated teardown left C in the applied policy'
 
+  info 'a host isolated by default that loses a prerequisite opts out at boot'
+  # The default marker is what a policy write leaves while isolation is on
+  # only by default; A and B stay isolated and desired running.
+  incus project set default user.subyard.network_isolation default
+  status_json | jq -e '.isolation == true and .converged == true' >/dev/null \
+    || die 'the default marker changed the isolated policy'
+  for name in "${YARDS[@]:0:2}"; do
+    incus stop "$(instance "$name")" --project "$(project "$name")"
+  done
+  sudo -n ip link add sybx"$token" type dummy
+  incus network set incusbr0 bridge.external_interfaces=sybx"$token"
+  sudo -n systemctl start subyard-power-reconcile.service
+  for _ in $(seq 1 180); do
+    sudo -n systemctl is-active --quiet subyard-power-reconcile.service || break
+    sleep 1
+  done
+  ! sudo -n systemctl is-active --quiet subyard-power-reconcile.service \
+    || die 'the boot reconciler did not finish'
+  [ "$(incus project get default user.subyard.network_isolation)" = off ] \
+    || die 'the boot did not record the opt-out'
+  optout_status="$(status_json)"
+  jq -e '.isolation == false and .appliedIsolation == false and
+    ((.bindings // []) | length == 0) and
+    (.diagnostic | test("isolation stays off: .*sybx.*fix it and run yard network isolation on"))' \
+    <<<"$optout_status" >/dev/null || die "status after the boot opt-out: $optout_status"
+  for name in "${YARDS[@]:0:2}"; do
+    [ "$(incus list "$(instance "$name")" --project "$(project "$name")" --format csv -c s)" = RUNNING ] \
+      || die "the boot opt-out left yard $name stopped"
+    [ -z "$(nic_acl "$name")" ] || die "the boot opt-out left yard $name isolated"
+    wait_guest "$name"
+  done
+  ! sudo -n nft list table inet subyard_egress >/dev/null 2>&1 \
+    || die 'the boot opt-out left the host egress table'
+  incus network unset incusbr0 bridge.external_interfaces
+  sudo -n ip link delete sybx"$token"
+  ok 'the boot recorded the opt-out, restored the yards and started them'
+
   network isolation off --yes
   yard "${YARDS[0]}" teardown --yes
   yard "${YARDS[1]}" teardown --yes

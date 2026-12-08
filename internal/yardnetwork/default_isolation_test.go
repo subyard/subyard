@@ -69,7 +69,8 @@ func TestStartIsolatesOnlyTheStartedPendingYard(t *testing.T) {
 	if err != nil || !started {
 		t.Fatalf("start of pending b: isolated=%t err=%v", started, err)
 	}
-	if !slices.Equal(bound(h), []string{"b"}) || !h.Stored.Policy.Isolation || !h.Stored.Policy.AppliedIsolation || h.Stored.Choice != "" {
+	if !slices.Equal(bound(h), []string{"b"}) || !h.Stored.Policy.Isolation || !h.Stored.Policy.AppliedIsolation ||
+		h.Stored.Choice != IsolationDefault || !h.Stored.Default {
 		t.Fatalf("policy after start = %+v choice=%q", h.Stored.Policy, h.Stored.Choice)
 	}
 	if slices.ContainsFunc(h.Events, func(event string) bool { return event == "stop:a" || event == "start:a" }) {
@@ -466,5 +467,97 @@ func TestOptOutBeforeTheFirstInitNeedsNoLock(t *testing.T) {
 	}
 	if h.Stored.Choice != IsolationOff || len(h.Stored.Policy.Bindings) != 0 {
 		t.Fatalf("refused plan wrote %+v choice=%q", h.Stored.Policy, h.Stored.Choice)
+	}
+}
+
+// A host that isolated yards by default and then loses a prerequisite still
+// counts as default at boot: the boot records the opt-out, restores the
+// stopped yards' network settings and starts them.
+func TestBootOptsOutAHostIsolatedByDefaultThatLostAPrerequisite(t *testing.T) {
+	ctx := context.Background()
+	h := defaultHost(t)
+	service := defaultService(h, true)
+	b := h.Snapshot.Yards[1]
+	if err := service.WithStart(ctx, b.Yard, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(bound(h), []string{"b"}) || h.Stored.Choice != IsolationDefault {
+		t.Fatalf("isolation by default: bound=%v choice=%q", bound(h), h.Stored.Choice)
+	}
+	// The host reboots: every yard is stopped, and the firewall changed.
+	for i := range h.Snapshot.Yards {
+		h.Snapshot.Yards[i].InstanceInfo.Status = "Stopped"
+	}
+	h.Snapshot.Firewall = "xtables"
+	var notices []string
+	if err := service.ApplyBootEgress(ctx, []string{b.Network}, func(notice string) { notices = append(notices, notice) }); err != nil {
+		t.Fatalf("boot egress: %v", err)
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], `"xtables"`) || h.Stored.Choice != IsolationOff ||
+		h.Stored.Policy.Isolation || h.Stored.Policy.AppliedIsolation || len(h.Stored.Policy.Bindings) != 0 {
+		t.Fatalf("boot opt-out: notices=%q policy=%+v choice=%q", notices, h.Stored.Policy, h.Stored.Choice)
+	}
+	if acl := h.Snapshot.Yards[1].ProfileDevices["eth0"]["security.acls"]; acl != "" {
+		t.Fatalf("boot left b isolated: %q", acl)
+	}
+	for _, index := range []int{0, 1, 2} {
+		if err := service.WithStart(ctx, h.Snapshot.Yards[index].Yard, func() error { return nil }); err != nil {
+			t.Fatalf("boot start of %s after the opt-out: %v", h.Snapshot.Yards[index].Name, err)
+		}
+	}
+	if notice, err := service.OptOutNotice(ctx, b.Network); err != nil || notice != notices[0] {
+		t.Fatalf("status notice %q, %v", notice, err)
+	}
+}
+
+// Isolation the operator enabled explicitly is a choice: a host that loses a
+// prerequisite records no opt-out at boot and fails closed.
+func TestExplicitIsolationRemovesTheDefaultMarker(t *testing.T) {
+	ctx := context.Background()
+	h := defaultHost(t)
+	service := memoryService(h)
+	on := true
+	plan, err := service.Prepare(ctx, fixtureYards(h), Change{Isolation: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Apply(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if h.Stored.Choice != "" || h.Stored.Default || !h.Stored.Policy.Isolation {
+		t.Fatalf("explicit isolation: choice=%q default=%t", h.Stored.Choice, h.Stored.Default)
+	}
+	h.Snapshot.Firewall = "xtables"
+	var notices []string
+	_ = defaultService(h, true).ApplyBootEgress(ctx, []string{h.Snapshot.Yards[0].Network}, func(notice string) { notices = append(notices, notice) })
+	if len(notices) != 0 || h.Stored.Choice != "" || !h.Stored.Policy.Isolation {
+		t.Fatalf("explicit host opted out at boot: %q choice=%q", notices, h.Stored.Choice)
+	}
+}
+
+// A 0.36 policy that enabled isolation, without the key, stays explicit, and
+// the default marker decodes as isolation on by default.
+func TestIsolationKeyDecodesTheDefaultMarker(t *testing.T) {
+	for _, test := range []struct {
+		content, choice     string
+		isolation, defaults bool
+	}{
+		{`{"schema":1,"isolation":true,"revision":1,"appliedRevision":1,"appliedIsolation":true}`, "", true, false},
+		{`{"schema":1,"isolation":true,"revision":1,"appliedRevision":1,"appliedIsolation":true}`, IsolationDefault, true, true},
+		{`{"schema":1,"isolation":false,"revision":0,"appliedRevision":0,"appliedIsolation":false}`, "", true, true},
+		{`{"schema":1,"isolation":false,"revision":0,"appliedRevision":0,"appliedIsolation":false}`, IsolationOff, false, false},
+	} {
+		policy, byDefault, err := DecodeStored([]byte(test.content), nil, []byte(test.choice))
+		if err != nil || policy.Isolation != test.isolation || byDefault != test.defaults || policy.ByDefault != test.defaults {
+			t.Errorf("%s + %q: isolation=%t default=%t err=%v", test.content, test.choice, policy.Isolation, byDefault, err)
+			continue
+		}
+		_, _, choice, err := EncodeStored(policy)
+		if want := map[bool]string{true: IsolationDefault, false: test.choice}[test.defaults]; err != nil || string(choice) != want && !(test.choice == "" && !test.defaults) {
+			t.Errorf("%s + %q: encoded choice %q, %v", test.content, test.choice, choice, err)
+		}
+	}
+	if _, _, err := DecodeStored(nil, nil, []byte("on")); err == nil {
+		t.Error("an unknown isolation choice decoded")
 	}
 }

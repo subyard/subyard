@@ -75,6 +75,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	if err != nil {
 		return Plan{}, err
 	}
+	p.ByDefault = stored.Policy.ByDefault
 	var captured Snapshot
 	capturedBytes, err := json.Marshal(snapshot)
 	if err != nil {
@@ -136,7 +137,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 		return Plan{}, err
 	}
 	if change.Isolation != nil {
-		p.Isolation = *change.Isolation
+		p.Isolation, p.ByDefault = *change.Isolation, false
 		change.BindRunning = change.BindRunning || p.Isolation
 	}
 	for _, name := range p.Removing {
@@ -144,7 +145,9 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 		p.forgetPairs(name)
 	}
 	if p.Isolation || len(p.Bindings) > 0 {
-		if snapshot.Clustered || snapshot.Firewall != "nftables" {
+		// Disabling isolation restores the yards' own settings, which needs no
+		// nftables, so a host whose firewall changed can still opt out.
+		if snapshot.Clustered || p.Isolation && snapshot.Firewall != "nftables" {
 			return Plan{}, errors.New("yard isolation requires a standalone Incus host using nftables")
 		}
 		if plan.Pending, err = planBindings(&p, snapshot, change); err != nil {
@@ -236,7 +239,8 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	// Isolation on by default binds nothing until a yard is isolated, so
 	// there is nothing to apply before then.
 	activation := p.AppliedIsolation != p.Isolation && !(stored.Default && p.Isolation && !plan.Physical)
-	plan.Changed = plan.Physical || string(content) != string(encoded) || p.AppliedRevision != p.Revision || activation || len(p.PendingStart) > 0 || len(p.Removing) > 0
+	plan.Changed = plan.Physical || string(content) != string(encoded) || p.AppliedRevision != p.Revision || activation || len(p.PendingStart) > 0 || len(p.Removing) > 0 ||
+		p.ByDefault != stored.Policy.ByDefault
 	if plan.Changed {
 		plan.Policy.Revision++
 		if plan.Policy.Revision == 0 {

@@ -211,7 +211,7 @@ prepare_smoke() {
     info 'removing the host egress rules earlier phases left'
     sudo -n nft delete table inet subyard_egress
   fi
-  sudo -n find /run/lock/subyard-network -maxdepth 1 -name egress.json -type f -delete 2>/dev/null || true
+  sudo -n rm -f /run/lock/subyard-network/egress.json
   info "installing published baseline $OLD_VERSION"
   curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 \
     "https://github.com/Subyard/Subyard/releases/download/v$OLD_VERSION/subyard-install.sh" \

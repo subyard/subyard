@@ -56,7 +56,9 @@ func Clone[T any](v T) T {
 }
 
 func (h *Host) ReadPolicy(context.Context) (yardnetwork.StoredPolicy, error) {
-	return Clone(h.Stored), nil
+	stored := Clone(h.Stored)
+	stored.Policy.ByDefault = stored.Default
+	return stored, nil
 }
 
 func (h *Host) WritePolicy(_ context.Context, old yardnetwork.StoredPolicy, p yardnetwork.Policy) (yardnetwork.StoredPolicy, error) {
@@ -72,9 +74,14 @@ func (h *Host) WritePolicy(_ context.Context, old yardnetwork.StoredPolicy, p ya
 	if err != nil {
 		return yardnetwork.StoredPolicy{}, err
 	}
-	h.Stored = yardnetwork.StoredPolicy{Policy: Clone(p), Content: string(content), Pairs: string(pairs), Choice: string(choice), ETag: fmt.Sprint(h.version)}
+	_, byDefault, err := yardnetwork.DecodeStored(content, pairs, choice)
+	if err != nil {
+		return yardnetwork.StoredPolicy{}, err
+	}
+	p.ByDefault = byDefault
+	h.Stored = yardnetwork.StoredPolicy{Policy: Clone(p), Content: string(content), Pairs: string(pairs), Choice: string(choice), Default: byDefault, ETag: fmt.Sprint(h.version)}
 	h.Events = append(h.Events, "policy")
-	return h.Stored, nil
+	return h.ReadPolicy(context.Background())
 }
 
 func (h *Host) InspectNetwork(context.Context, []yardnetwork.Yard) (yardnetwork.Snapshot, error) {

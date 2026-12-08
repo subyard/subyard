@@ -376,7 +376,7 @@ func (s Service) OptOutUnsupported(ctx context.Context, bridge string) (string, 
 		return "", nil
 	}
 	policy := stored.Policy
-	policy.Isolation = false
+	policy.Isolation, policy.ByDefault = false, false
 	if _, err := s.Host.WritePolicy(ctx, stored, policy); err != nil {
 		return "", err
 	}
@@ -427,7 +427,43 @@ func (s Service) ApplyBootEgress(ctx context.Context, bridges []string, notify f
 	if notice != "" && notify != nil {
 		notify(notice)
 	}
+	if err := boot.releaseStopped(ctx); err != nil {
+		return err
+	}
 	return boot.ApplyEgress(ctx, bridge)
+}
+
+// releaseStopped restores the network settings of stopped isolated yards on a
+// host whose isolation is off but still applied, as after a boot records the
+// opt-out, so they start without isolation. With a running yard to restore,
+// it leaves the change to yard network reconcile.
+func (s Service) releaseStopped(ctx context.Context) error {
+	if s.Lock == nil {
+		return errors.New("host network policy lock is required")
+	}
+	release, err := s.Lock.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	stored, err := s.Host.ReadPolicy(ctx)
+	if errors.Is(err, ErrPolicyStoreAbsent) || err == nil && (stored.Policy.Isolation || !stored.Policy.AppliedIsolation) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.PairSource = nil
+	plan, err := s.Prepare(ctx, nil, Change{})
+	if err != nil || !plan.Changed {
+		return err
+	}
+	for _, update := range plan.Updates {
+		if update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped") {
+			return nil
+		}
+	}
+	return s.applyLocked(ctx, plan)
 }
 
 // IsolationStaysOff is the notice of a recorded opt-out on a host that cannot

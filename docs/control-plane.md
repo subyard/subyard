@@ -2277,14 +2277,16 @@ peer stopped, the start isolates it and admits it to the peer. The boot reconcil
 isolates every stopped container yard it starts that is not isolated yet in one apply
 before it starts any, so a client and its broker admit each other at every boot. When
 isolation is on only by default and the host no longer meets its prerequisites, the boot
-records the opt-out as an update does and starts the yards without isolation; `yard network
-status` says `isolation stays off: REASON; fix it and run yard network isolation on`. On a
+records the opt-out as an update does, restores the network settings of the stopped isolated
+yards in one apply and starts them without isolation; `yard network status` says `isolation stays off: REASON; fix it and run yard network isolation on`. On a
 host that enabled isolation, a yard whose isolation or host egress rules do not verify at
 boot stays stopped, fail-closed like a managed start; `yard network reconcile` applies them,
 and `yard network isolation off` lets the yards start without isolation.
 `yard network isolation off` records an explicit opt-out in the default project's
 `user.subyard.network_isolation` key, which earlier releases ignore; `isolation on` removes
-it. A host that cannot isolate yards (a clustered or non-nftables Incus, a bridge with
+it. A policy write while isolation is on only by default stores `default` in that key, so a
+host stays on by default after its first yard is isolated; a policy that enabled isolation
+without the key, as 0.36.0 writes it, is an explicit choice. A host that cannot isolate yards (a clustered or non-nftables Incus, a bridge with
 external interfaces, yards on more than one bridge, or no `nft`) refuses `yard init` while isolation is on only by default,
 naming every reason and the opt-out. An update records the opt-out on such a host itself
 and its confirmed plan says so: `isolation stays off: REASON; fix it and run yard network
@@ -2326,7 +2328,9 @@ converged and refuses managed starts until `yard network reconcile` removes them
 enabled, saved pairs or yards that are not isolated yet make a rollback to 0.36.0 start no
 yard, including at boot, until `yard network reconcile`, which isolates and restarts every
 running yard. Before rolling back, run `yard network isolation off`; after rolling back, run
-`yard network reconcile`. The opt-out survives the rollback. `internal/adapters/incusclient/network.go` performs exact,
+`yard network reconcile`. The opt-out survives the rollback, and so does the `default` marker:
+a host that turns isolation on in 0.36.0 while the marker remains counts as on by default again
+after the next update, so that boot records the opt-out if the host cannot isolate yards. `internal/adapters/incusclient/network.go` performs exact,
 ETag-checked Incus operations. It preserves unrelated project and profile fields.
 
 The supported topology is a standalone Incus host using nftables, restricted per-yard

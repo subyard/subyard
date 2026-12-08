@@ -24,11 +24,14 @@ const (
 	// PairsKey holds the directed pairs beside the policy, whose strict
 	// decoding in earlier releases refuses fields it does not know.
 	PairsKey = "user.subyard.network_pairs"
-	// IsolationKey records an explicit opt-out ("off"). Without it, a policy
-	// that never enabled isolation still has isolation on by default.
-	IsolationKey  = "user.subyard.network_isolation"
-	IsolationOff  = "off"
-	MaxPolicySize = 1 << 20
+	// IsolationKey records an explicit opt-out ("off") or isolation that only
+	// the default turned on ("default"), which earlier releases ignore. Without
+	// it, a policy that never enabled isolation still has isolation on by
+	// default, and one that enabled it chose it.
+	IsolationKey     = "user.subyard.network_isolation"
+	IsolationOff     = "off"
+	IsolationDefault = "default"
+	MaxPolicySize    = 1 << 20
 )
 
 type Link struct {
@@ -72,6 +75,9 @@ type Policy struct {
 	AppliedIsolation bool      `json:"appliedIsolation"`
 	PendingStart     []string  `json:"pendingStart,omitempty"`
 	Removing         []string  `json:"removing,omitempty"`
+	// ByDefault reports isolation that only the default turns on; IsolationKey
+	// stores it, since earlier releases refuse unknown policy fields.
+	ByDefault bool `json:"-"`
 }
 
 // Binding retains the original settings so disabling isolation restores them.
@@ -183,13 +189,16 @@ func Encode(policy Policy) ([]byte, error) {
 // EncodeStored splits a policy into the content of PolicyKey, of PairsKey,
 // which is empty without pairs, and of IsolationKey: a stored policy without
 // isolation is an explicit opt-out, since a host that never chose decodes
-// with isolation on.
+// with isolation on, and isolation on by default keeps the default marker.
 func EncodeStored(policy Policy) (content, pairs, choice []byte, err error) {
 	if _, err = Encode(policy); err != nil {
 		return nil, nil, nil, err
 	}
-	if !policy.Isolation {
+	switch {
+	case !policy.Isolation:
 		choice = []byte(IsolationOff)
+	case policy.ByDefault:
+		choice = []byte(IsolationDefault)
 	}
 	stored := slices.Clone(policy.Pairs)
 	sortPairs(stored)
@@ -202,20 +211,20 @@ func EncodeStored(policy Policy) (content, pairs, choice []byte, err error) {
 }
 
 // DecodeStored reads the policy from the contents of PolicyKey, PairsKey and
-// IsolationKey. A policy that neither enables isolation nor is opted out
-// decodes with isolation on, and byDefault reports it. A policy an earlier
-// release enabled overrides a stale opt-out.
+// IsolationKey. A policy that neither enables isolation nor is opted out, or
+// that carries the default marker, decodes with isolation on, and byDefault
+// reports it. A policy an earlier release enabled overrides a stale opt-out.
 func DecodeStored(content, pairs, choice []byte) (policy Policy, byDefault bool, err error) {
-	if len(choice) != 0 && string(choice) != IsolationOff {
-		return Policy{}, false, fmt.Errorf("network isolation choice %q is not %q", choice, IsolationOff)
+	if len(choice) != 0 && string(choice) != IsolationOff && string(choice) != IsolationDefault {
+		return Policy{}, false, fmt.Errorf("network isolation choice %q is not %q or %q", choice, IsolationOff, IsolationDefault)
 	}
 	if policy, err = decodeStoredPairs(content, pairs); err != nil {
 		return Policy{}, false, err
 	}
-	if !policy.Isolation && len(choice) == 0 {
-		policy.Isolation, byDefault = true, true
+	if !policy.Isolation && len(choice) == 0 || string(choice) == IsolationDefault {
+		policy.Isolation, policy.ByDefault = true, true
 	}
-	return policy, byDefault, nil
+	return policy, policy.ByDefault, nil
 }
 
 func decodeStoredPairs(content, pairs []byte) (Policy, error) {
