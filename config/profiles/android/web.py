@@ -28,6 +28,9 @@ GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 # scrcpy control messages a viewer may send: type -> exact size, or None for injected text.
 CONTROL_SIZES = {0: 14, 1: None, 2: 32, 3: 21, 4: 2}
 TEXT_LIMIT = 300
+# Connections that have not sent the share secret: how many, and for how long.
+UNAUTHENTICATED_LIMIT = 8
+UNAUTHENTICATED_TIMEOUT = 10
 
 
 class Refused(Exception):
@@ -217,6 +220,7 @@ class WebSocket:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    timeout = UNAUTHENTICATED_TIMEOUT  # a viewer's stream lifts it once authenticated
     server_version = 'subyard-emu'
     sys_version = ''
 
@@ -255,9 +259,33 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Server(ThreadingHTTPServer):
+    """Serves at most UNAUTHENTICATED_LIMIT connections that have not sent the share secret."""
     daemon_threads = True
     block_on_close = False
     allow_reuse_address = True
+
+    def server_bind(self):
+        super().server_bind()
+        self.pending = threading.BoundedSemaphore(UNAUTHENTICATED_LIMIT)
+        self.local = threading.local()
+
+    def process_request(self, request, client_address):
+        if not self.pending.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        self.local.pending = True
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.authenticated()
+
+    def authenticated(self):
+        if getattr(self.local, 'pending', False):
+            self.local.pending = False
+            self.pending.release()
 
 
 class Gateway:
@@ -291,7 +319,7 @@ class Gateway:
             previous[1].close()
 
     def serve(self, websocket):
-        websocket.stream.settimeout(10)
+        websocket.stream.settimeout(UNAUTHENTICATED_TIMEOUT)
         try:
             opcode, payload = websocket.receive()
         except (OSError, EOFError):
@@ -301,6 +329,7 @@ class Gateway:
             websocket.close()
             return
         websocket.stream.settimeout(None)
+        self.http.authenticated()
         session = Session(self)
         self.replace((websocket, session))
         reader = threading.Thread(target=self.input, args=(websocket, session), daemon=True)

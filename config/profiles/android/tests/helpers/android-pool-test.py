@@ -3630,6 +3630,25 @@ class WebShare(unittest.TestCase):
             first.close()
             second.close()
 
+    def test_unauthenticated_connections_are_capped_and_time_out(self):
+        with patch.object(web, 'UNAUTHENTICATED_LIMIT', 2), patch.object(web, 'UNAUTHENTICATED_TIMEOUT', 1), \
+             patch.object(web.Handler, 'timeout', 1):
+            gateway = web.Gateway('/nonexistent', 'emulator-5554', 'secret', True, 1024, port=0)
+            self.addCleanup(gateway.server_close)
+            self.addCleanup(gateway.shutdown)
+            port = gateway.http.server_address[1]
+            idle = [socket.create_connection(('127.0.0.1', port), timeout=5) for _ in range(2)]
+            for stream in idle:
+                self.addCleanup(stream.close)
+            time.sleep(0.2)
+            extra = socket.create_connection(('127.0.0.1', port), timeout=5)
+            self.addCleanup(extra.close)
+            self.assertEqual(extra.recv(1), b'')  # refused at once while both slots wait
+            for stream in idle:  # idle connections are dropped after the timeout
+                self.assertEqual(stream.recv(1), b'')
+            with urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=5) as page:
+                self.assertEqual(page.status, 200)
+
     def test_every_viewer_session_copies_the_self_deleting_server(self):
         pushes = []
 

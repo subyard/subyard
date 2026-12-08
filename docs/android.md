@@ -411,8 +411,10 @@ click (Back), the wheel and the keyboard act on the device while the screen has 
 
 `yard init` publishes the route once per yard, as part of the Android profile's owner service: an
 owner loopback Incus proxy device `subyard-emu-web` to the yard's port 8766 and a `tailscale serve`
-HTTPS entry for the same owner port, which is the yard's SSH port plus 31000, wrapping into
-`1024..65535` like the [preview port](workflows.md#static-web-previews). Init records the link
+HTTPS entry for the same owner port. The port is the `ANDROID_WEB_HOST_PORT` setting, by default
+the yard's SSH port plus 31000 wrapped into `1024..65535` like the
+[preview port](workflows.md#static-web-previews); settings refuse a port that another host listener
+setting uses. Init records the link
 origin in `/etc/subyard/emu-web.json` in the yard, or why there is none: no `tailscale` command,
 Tailscale not running or not logged in, HTTPS certificates not enabled for the tailnet (Tailscale
 admin console, DNS page), the owner port in use, or a `tailscale serve` handler on that port that
@@ -421,7 +423,9 @@ fixing it. Enabling HTTPS certificates publishes the owner's tailnet machine nam
 Certificate Transparency logs. VM yards and yards that deselect the profile get no route, and init
 withdraws an earlier one; `yard teardown` withdraws the serve entry with the yard. Init changes the
 owner's Tailscale serve settings with elevated rights and never replaces a serve handler it did not
-create.
+create; it reads them without elevated rights and fails rather than guess when it cannot read them
+while the yard records a published route. After a rollback to a release without this route, the
+owner keeps the serve entry; remove it on the owner with `sudo tailscale serve --https=PORT off`.
 
 The yard serves the page and its WebSocket on loopback only while a lease is shared with `--web`.
 The secret in the link fragment is never sent in an HTTP request; the page sends it as its first
@@ -432,7 +436,8 @@ link. The newest browser tab replaces an earlier one, and the share ends with re
 `share --web` is refused until that share ends. For each viewer, the yard pushes the pinned
 scrcpy-server from the profile's toolchain to the device and starts it with H.264 video, no audio
 and the `--max-size` limit (default 1024). Anyone holding the link has the shared screen and, with
-`--control`, input on that device; treat it like the lease's ADB access.
+`--control`, input on that device; treat it like the lease's ADB access. Browsers share cookies
+among all HTTPS services on the owner's tailnet name; the viewer page sets and reads none.
 
 ### Share a leased screen over the owner's SSH
 

@@ -1040,9 +1040,10 @@ def share(args):
             stop_share(record)
             record = None
         if record is None:
+            busy = Error('share', 'the browser viewer port is in use: another lease in this yard is shared in a '
+                         'browser; its agent runs android-broker unshare first, or share this lease without --web')
             if wanted and web_port_busy():
-                raise Error('share', 'another lease in this yard is shared in a browser; its agent runs '
-                            'android-broker unshare first, or share this lease without --web')
+                raise busy
             share_record_path(args.lease_file).unlink(missing_ok=True)
             options = json.dumps(dict(web=wanted) if wanted else {})
             process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '_share', args.lease_file, options],
@@ -1054,6 +1055,9 @@ def share(args):
             if record is None or record['pid'] != process.pid:
                 with contextlib.suppress(ProcessLookupError):
                     process.terminate()
+                # The viewer port bind decides between concurrent shares of different leases.
+                if wanted and web_port_busy():
+                    raise busy
                 raise Error('transport', 'could not start the shared viewer relay')
     if args.web:
         print('Share this link with the operator; it opens the Android screen in a browser'

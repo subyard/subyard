@@ -23,7 +23,8 @@ if '--project' in args:
 def save():
     json.dump(state, open(path, 'w'))
 if args[:1] == ['list']:
-    print(f"{args[1]},{state['power']}")
+    if state['power']:
+        print(f"{args[1]},{state['power']}")
 elif args[:4] == ['config', 'device', 'get', args[3] if len(args) > 3 else '']:
     name, key = args[4], args[5]
     if name == 'ssh':
@@ -66,8 +67,10 @@ tailnet = state['tailscale']
 if args == ['status', '--json']:
     print(json.dumps(tailnet['status']))
 elif args == ['serve', 'status', '--json']:
-    if os.environ.get('FAKE_ROOT') != '1':
-        sys.exit('serve config needs root')
+    state['reads'] = state.get('reads', 0) + 1
+    json.dump(state, open(path, 'w'))
+    if tailnet.get('serve_read') == 'fail':
+        sys.exit('failed to connect to local tailscaled')
     print(json.dumps(tailnet['serve']))
 elif args[:1] == ['serve'] and os.environ.get('FAKE_ROOT') == '1':
     port = next(a.split('=', 1)[1] for a in args if a.startswith('--https='))
@@ -95,7 +98,9 @@ class OwnerHook(unittest.TestCase):
         self.write_state(power='RUNNING', devices={}, config={}, log=[], tailscale=dict(
             status=dict(BackendState='Running', Self=dict(DNSName=DOMAIN + '.'), CertDomains=[DOMAIN]), serve={}))
         for name, body in (('incus', FAKE_INCUS), ('tailscale', FAKE_TAILSCALE),
-                           ('sudo', '#!/bin/sh\n[ "$1" = -- ] && shift\nFAKE_ROOT=1 exec "$@"\n'),
+                           ('sudo', '#!/bin/sh\necho "$*" >> "$FAKE_SUDO_LOG"\n'
+                                    '[ -z "${FAKE_SUDO_FAIL:-}" ] || { echo "a password is required" >&2; exit 1; }\n'
+                                    '[ "$1" = -- ] && shift\nFAKE_ROOT=1 exec "$@"\n'),
                            ('ss', '#!/bin/sh\nfor l in ${FAKE_LISTENERS:-}; do echo "LISTEN 0 4096 $l 0.0.0.0:*"; done\n')):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
@@ -111,12 +116,13 @@ class OwnerHook(unittest.TestCase):
         change(state)
         self.state.write_text(json.dumps(state))
 
-    def hook(self, mode, kind='container', selected='1', listeners='', tailscale=True):
+    def hook(self, mode, kind='container', selected='1', listeners='', tailscale=True, sudo_fails=False, **settings):
         path = [str(self.bin), '/usr/bin', '/bin']
         if not tailscale:
             (self.bin / 'tailscale').unlink(missing_ok=True)
         environment = dict(
             PATH=':'.join(path), HOME=str(self.root), FAKE_STATE=str(self.state), FAKE_LISTENERS=listeners,
+            FAKE_SUDO_LOG=str(self.root / 'sudo.log'), FAKE_SUDO_FAIL='1' if sudo_fails else '', **settings,
             SUBYARD_ENGINE_CONTEXT='1', SUBYARD_ENGINE_CONTEXT_SCHEMA='1', SUBYARD_PROFILE_SELECTED=selected,
             YARD_KIND=kind, YARD_INSTANCE_NAME='yard-demo', INCUS_PROJECT='subyard', DEV_USER='dev', DEV_UID='1000',
             DEV_SUDO='no', **{name: '' for name in (
@@ -223,6 +229,102 @@ class OwnerHook(unittest.TestCase):
         self.assertEqual(self.hook('--yes').returncode, 0)
         self.assertEqual(self.hook('--check').returncode, 0)
         self.assertEqual(self.read_state()['log'], [])
+
+    def sudo_calls(self):
+        log = self.root / 'sudo.log'
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_checks_never_use_sudo_and_skip_tailscale_for_other_yards(self):
+        # Yards without this route read nothing from Tailscale and never ask for sudo.
+        for kind, selected in (('vm', '1'), ('container', '0')):
+            with self.subTest(kind=kind, selected=selected):
+                self.assertEqual(self.hook('--check', kind=kind, selected=selected).returncode, 0)
+                self.assertEqual(self.hook('--yes', kind=kind, selected=selected).returncode, 0)
+        self.assertEqual(self.hook('--check', tailscale=False).returncode, 1)
+        self.assertEqual(self.read_state().get('reads', 0), 0)
+        self.assertEqual(self.sudo_calls(), [])
+        # A published route is checked without sudo.
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        published = len(self.sudo_calls())
+        self.assertEqual(self.hook('--check', sudo_fails=True).returncode, 0)
+        self.assertEqual(len(self.sudo_calls()), published)
+
+    def test_failed_sudo_keeps_the_marker_until_the_serve_entry_is_gone(self):
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        self.update(lambda s: s['tailscale']['status'].update(CertDomains=[]))
+        for mode in ('--yes', '--remove'):
+            with self.subTest(mode=mode):
+                result = self.hook(mode, sudo_fails=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f'could not withdraw owner Tailscale HTTPS port {PORT}', result.stderr)
+                device, marker, handler = self.published()
+                self.assertEqual((marker, handler), (f'v1:{PORT}', {'Handlers': {'/': {'Proxy': TARGET}}}))
+                self.assertIsNotNone(device)
+        self.assertEqual(self.hook('--check', sudo_fails=True).returncode, 1)
+        result = self.hook('--yes', sudo_fails=True, selected='0')
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.published()[1], f'v1:{PORT}')
+
+    def test_unreadable_serve_settings_fail_instead_of_looking_empty(self):
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        self.update(lambda s: s['tailscale'].update(serve_read='fail'))
+        for mode, selected in (('--check', '1'), ('--yes', '1'), ('--remove', '1'), ('--yes', '0')):
+            with self.subTest(mode=mode, selected=selected):
+                result = self.hook(mode, selected=selected)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('cannot read the owner Tailscale serve settings', result.stderr)
+                self.assertEqual(self.published()[1], f'v1:{PORT}')
+        # Nothing recorded as this yard's: teardown has nothing known to withdraw.
+        self.update(lambda s: s.update(devices={}, config={}))
+        self.assertEqual(self.hook('--remove').returncode, 0)
+        self.assertEqual(self.hook('--yes', selected='0').returncode, 0)
+
+    def test_teardown_without_marker_or_instance_withdraws_the_derived_port(self):
+        for case in ('marker', 'instance'):
+            with self.subTest(case=case):
+                self.update(lambda s: s.update(power='RUNNING'))
+                self.assertEqual(self.hook('--yes').returncode, 0)
+                if case == 'marker':
+                    self.update(lambda s: s.update(devices={}, config={}))
+                    result = self.hook('--remove')
+                else:
+                    self.update(lambda s: s.update(power=''))
+                    result = self.hook('--remove', SSH_PORT='2222')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIsNone(self.published()[2])
+
+    def test_viewer_port_setting_is_used(self):
+        self.assertEqual(self.hook('--yes', ANDROID_WEB_HOST_PORT='40000').returncode, 0)
+        self.assertEqual(self.route(), dict(version=1, url=f'https://{DOMAIN}:40000/'))
+        self.assertIsNone(self.published()[2])  # nothing on the derived port
+        self.assertEqual(self.read_state()['config']['user.subyard.emu_web'], 'v1:40000')
+        # Moving the port withdraws the earlier entry.
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        self.assertNotIn(f'{DOMAIN}:40000', self.read_state()['tailscale']['serve'].get('Web', {}))
+        self.assertEqual(self.published()[1], f'v1:{PORT}')
+
+    def test_stopped_deselected_yard_reports_drift_and_withdraws(self):
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        self.update(lambda s: s.update(power='STOPPED'))
+        self.assertEqual(self.hook('--check', selected='0').returncode, 1)
+        self.assertEqual(self.hook('--yes', selected='0').returncode, 0)
+        self.assertEqual(self.published(), (None, None, None))
+        self.assertEqual(self.hook('--check', selected='0').returncode, 0)
+
+    def test_every_independent_reason_is_recorded(self):
+        self.update(lambda s: s['tailscale']['status'].update(CertDomains=[]))
+        self.update(lambda s: s['tailscale']['serve'].update(TCP={str(PORT): {'TCPForward': '127.0.0.1:22'}}))
+        self.assertEqual(self.hook('--yes', listeners=f'127.0.0.1:{PORT}').returncode, 0)
+        reason = self.route()['unavailable']
+        for part in ('HTTPS certificates are not enabled', 'already serves something else', f'owner port {PORT} is in use'):
+            self.assertIn(part, reason)
+
+    def test_foreground_serve_session_is_foreign(self):
+        self.update(lambda s: s['tailscale']['serve'].update(Foreground={'session': {
+            'Web': {f'{DOMAIN}:{PORT}': {'Handlers': {'/': {'Proxy': TARGET}}}}}}))
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        self.assertIn('already serves something else', self.route()['unavailable'])
+        self.assertEqual(self.sudo_calls(), [])
 
 
 if __name__ == '__main__':

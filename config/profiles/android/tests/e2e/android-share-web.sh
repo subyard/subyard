@@ -61,7 +61,8 @@ if os.getuid() == 0:  # Only root may record; status reads run as the operator.
     with open('/var/lib/subyard-lane-tailscale.log', 'a') as log:
         log.write(json.dumps(dict(uid=0, args=args)) + '\n')
 if args == ['status', '--json']:
-    print(json.dumps(dict(BackendState='Running', Self=dict(DNSName='$domain.'), CertDomains=['$domain'])))
+    backend = 'NeedsLogin' if os.path.exists('/var/lib/subyard-lane-tailscale.logged-out') else 'Running'
+    print(json.dumps(dict(BackendState=backend, Self=dict(DNSName='$domain.'), CertDomains=['$domain'])))
 elif args == ['serve', 'status', '--json']:
     print(json.dumps(config))
 elif args[:1] == ['serve'] and os.getuid() == 0:
@@ -143,18 +144,18 @@ yard_dev test ! -e "$lease.share" || fail 'the yard kept the share directory aft
 yard_dev env "${agent_environment[@]}" sh -euc '[ "$(adb -s "$ANDROID_SERIAL" get-state)" = device ]' \
   || fail 'the agent lost its device after unshare'
 
-# --- deselecting the route: without Tailscale, init withdraws the serve entry and the device.
-cp /usr/local/bin/tailscale "$work/tailscale"
-sudo -n ln -sf /bin/false /usr/local/bin/tailscale
+# --- a logged-out Tailscale: init withdraws the serve entry and the device.
+sudo -n touch /var/lib/subyard-lane-tailscale.logged-out
 phase reinit-offline yard init --yes
+python3 -c 'import json, sys; sys.exit(1 if json.load(open(sys.argv[1])).get("Web") else 0)' \
+  /var/lib/subyard-lane-tailscale.json || fail 'init kept the serve entry of an unavailable route'
 yard_root grep -F 'not running or not logged in' /etc/subyard/emu-web.json >/dev/null || fail 'init kept a stale route'
 ! "${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen >/dev/null 2>&1 \
   || fail 'init kept the viewer device of an unavailable route'
 
 # --- publish again: the lane's teardown then confirms the instance with the route's device and
 # must withdraw the owner serve entry without changing the confirmed instance.
-sudo -n rm -f /usr/local/bin/tailscale
-sudo -n install -m 0755 "$work/tailscale" /usr/local/bin/tailscale
+sudo -n rm -f /var/lib/subyard-lane-tailscale.logged-out
 phase republish yard init --yes
 "${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen >/dev/null \
   || fail 'init did not publish the route again'
