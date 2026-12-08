@@ -569,9 +569,9 @@ func TestIsolationKeyDecodesTheDefaultMarker(t *testing.T) {
 	}
 }
 
-// A link saved while a pending yard runs leaves it pending, so its next start
-// beside the running isolated peer names that peer instead of isolating it.
-func TestLinkToARunningPendingYardKeepsItPending(t *testing.T) {
+// A link from a pending yard to a running isolated peer leaves it pending,
+// running or stopped, so its next start names that peer instead of isolating it.
+func TestLinkOfAPendingYardToARunningPeerKeepsItPending(t *testing.T) {
 	ctx := context.Background()
 	h := defaultHost(t)
 	service := defaultService(h, false)
@@ -580,6 +580,7 @@ func TestLinkToARunningPendingYardKeepsItPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.Snapshot.Yards[1].InstanceInfo.Status = "Running"
+	h.Snapshot.Yards[0].InstanceInfo.Status = "Stopped"
 	plan, err := service.Prepare(ctx, fixtureYards(h), Change{Link: &Link{A: a.Name, B: b.Name}})
 	if err != nil {
 		t.Fatal(err)
@@ -588,9 +589,8 @@ func TestLinkToARunningPendingYardKeepsItPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(bound(h), []string{"b"}) || slices.ContainsFunc(h.Events, func(event string) bool { return strings.HasPrefix(event, "stop:") }) {
-		t.Fatalf("link of running pending a: bound=%v events=%v", bound(h), h.Events)
+		t.Fatalf("link of stopped pending a: bound=%v events=%v", bound(h), h.Events)
 	}
-	h.Snapshot.Yards[0].InstanceInfo.Status = "Stopped"
 	var notices []string
 	service.Notice = func(notice string) { notices = append(notices, notice) }
 	if err := service.WithStart(ctx, a.Yard, func() error { return nil }); err != nil {
