@@ -19,8 +19,8 @@ Test selection still follows the skill's risk-based policy.
 
 ## Static checks and dependency audits
 
-`make lint` runs golangci-lint with a curated gosec rule set over the Go code in `cmd`, `internal`
-and `config`, actionlint (including ShellCheck on workflow `run:` blocks),
+`make lint` runs golangci-lint with a curated gosec rule set over the Go code in `cmd`, `internal`,
+`config`, and `keyanswer`, actionlint (including ShellCheck on workflow `run:` blocks),
 offline zizmor over `.github/workflows`, and Ruff's `F` rules over every tracked Python file.
 Zizmor runs its regular audit plus medium and high severity auditor findings, including
 references to secrets from jobs without an environment.
