@@ -93,6 +93,7 @@ class Inventory:
         self.db = None
         self.lock = None
         self.observed = None
+        self.observed_version = None
 
     def _snapshot(self):
         if os.path.realpath(self.directory) != str(self.directory.absolute()):
@@ -193,6 +194,9 @@ class Inventory:
                         turn INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT UNIQUE, project TEXT,
                         device INTEGER, inode INTEGER, cookie INTEGER NOT NULL DEFAULT 0);
                 """)
+            else:
+                # Another SQLite connection can publish already-written WAL frames.
+                self.observed_version = self.db.execute("PRAGMA data_version").fetchone()[0]
             return self
         except (OSError, sqlite3.Error, InventoryError):
             self.__exit__(None, None, None)
@@ -200,10 +204,16 @@ class Inventory:
 
     def __exit__(self, *_):
         try:
+            version_changed = False
             if self.db is not None:
-                self.db.close()
-                self.db = None
-            if self.observed is not None and self._snapshot() != self.observed:
+                try:
+                    if self.observed_version is not None:
+                        version_changed = self.db.execute("PRAGMA data_version").fetchone()[0] != self.observed_version
+                finally:
+                    self.db.close()
+                    self.db = None
+                    self.observed_version = None
+            if (self.observed is not None and self._snapshot() != self.observed) or version_changed:
                 raise InventoryError("Discovery database or journal changed during observation")
         except (OSError, sqlite3.Error):
             raise InventoryError("Discovery state changed or became unavailable during observation") from None

@@ -109,6 +109,27 @@ with Inventory(sys.argv[1], apply=True) as inventory:
                 shutil.copyfile(shm, replacement)
                 replacement.replace(shm)
 
+    def test_readers_reject_commit_between_queries_with_unchanged_file_snapshot(self):
+        with Inventory(self.state, apply=True) as inventory:
+            inventory.db.execute("INSERT INTO roots VALUES ('old')")
+            inventory.db.commit()
+        writer = sqlite3.connect(inventory.path)
+        self.addCleanup(writer.close)
+        writer.execute("SELECT path FROM roots").fetchall()
+        reader = Inventory(self.state)
+        # Model publication after all WAL frames have already been written.
+        with mock.patch.object(reader, "_snapshot", return_value=reader._snapshot()):
+            with self.assertRaisesRegex(InventoryError, "changed during observation"):
+                with reader:
+                    self.assertEqual(["old"], reader.paths())
+                    writer.executescript("""
+                        BEGIN;
+                        INSERT INTO roots VALUES ('new');
+                        INSERT INTO metadata VALUES ('generation', '1');
+                        COMMIT;
+                    """)
+                    self.assertEqual(1, reader.progress()["generation"])
+
     def test_readers_reject_busy_writer_lock_with_bounded_wait(self):
         with Inventory(self.state, apply=True):
             with mock.patch("inventory.time.monotonic", side_effect=[0, 11]):
