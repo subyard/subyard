@@ -658,6 +658,31 @@ NO_INSTALLATION_API
       "$release/subyard-install.sh")
     boundary_log="$TMP/boundary-$boundary_case-$boundary_kind.log"
     if [ "$boundary_case:$boundary_kind" = api:initial-absent ]; then
+      interrupt_log="$TMP/boundary-api-interrupt.log"
+      interrupt_result=0
+      timeout --kill-after=5 90 python3 - "${boundary_command[@]}" > "$interrupt_log" 2>&1 <<'PY' || interrupt_result=$?
+import os, pty, sys
+
+prompt = b"Proceed? [y/N] "
+transcript = bytearray()
+
+
+def interrupt_prompt(fd):
+    data = os.read(fd, 4096)
+    if prompt not in transcript:
+        transcript.extend(data)
+        if prompt in transcript:
+            os.write(fd, b"\x03")
+    return data
+
+
+status = pty.spawn(sys.argv[1:], interrupt_prompt, lambda _: b"")
+sys.exit(os.waitstatus_to_exitcode(status))
+PY
+      [ "$interrupt_result" = 130 ] && grep -Fq 'Proceed? [y/N]' "$interrupt_log" &&
+        ! grep -Eq 'Traceback|KeyboardInterrupt|channel=stable' "$interrupt_log" ||
+        fail 'legacy bootstrap did not exit quietly with status 130 on Ctrl+C'
+
       printf -v boundary_terminal '%q ' "${boundary_command[@]}"
       if printf 'ы\nн\nmaybe\nYeS\n' | SHELL=/bin/bash script --echo never -qefc "$boundary_terminal" /dev/null > "$boundary_log" 2>&1; then
         fail 'legacy bootstrap accepted a release without the installation API'

@@ -616,6 +616,8 @@ try:
                 result = subprocess.run([executable, "_confirm", "n", "Proceed?"],
                                         stdin=tty, stdout=tty, **options)
             sys.exit(0 if result.returncode == 0 else 4)
+except KeyboardInterrupt:
+    sys.exit(130)
 except (OSError, tarfile.TarError, subprocess.TimeoutExpired):
     sys.exit("bootstrap-runtime: could not query the verified release engine")
 PY
@@ -658,6 +660,7 @@ case "$probe_result" in
   0) ;;
   2) refuse_unsupported_bootstrap ;;
   4) ;;
+  130) exit 130 ;;
   *) exit 1 ;;
 esac
 if [ "$probe_result" = 4 ]; then
