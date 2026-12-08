@@ -366,12 +366,7 @@ func (runtime Runtime) ApplyStage(ctx context.Context, stage ports.ReconcileStag
 	case ports.ReconcileStageProfileServices:
 		return runtime.runScript(ctx, runtime.Stderr, "profile-services.sh", "--yes")
 	case ports.ReconcileStageSSH:
-		endpoint, err := runtime.ownerSSHEndpoint(ctx)
-		if err != nil {
-			return err
-		}
-		return runtime.runScriptEnvironment(ctx, runtime.Stderr,
-			map[string]string{"SUBYARD_OWNER_SSH_ENDPOINT": string(endpoint)}, "07-ssh-access.sh", "--yes")
+		return runtime.runScript(ctx, runtime.Stderr, "07-ssh-access.sh", "--yes")
 	case ports.ReconcileStageProvision:
 		if err := runtime.ProvisionBase(ctx); err != nil {
 			return err
@@ -2117,17 +2112,16 @@ func (runtime Runtime) sshConverged(ctx context.Context) (bool, error) {
 	if result.ExitCode != 0 || err != nil {
 		return false, err
 	}
-	endpoint, err := runtime.ownerSSHEndpoint(ctx)
-	if err != nil {
-		return false, err
-	}
+	// Releases 0.35 and 0.36 published an owner SSH route that nothing reads any more.
 	result, err = runtime.Executor.Exec(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName,
-		ports.InstanceExecRequest{Command: []string{"sh", "-eu", "-c", ownerSSHEndpointCheck}})
+		ports.InstanceExecRequest{Command: []string{"sh", "-eu", "-c", retiredOwnerSSHRouteCheck}})
 	if result.ExitCode != 0 {
 		return false, nil
 	}
-	return err == nil && string(result.Stdout) == string(endpoint), err
+	return err == nil, err
 }
+
+const retiredOwnerSSHRouteCheck = `[ ! -e /etc/subyard/ssh.json ] && [ ! -L /etc/subyard/ssh.json ]`
 
 func (runtime Runtime) vmSSHRelayConverged(ctx context.Context, address, port string) bool {
 	unitDir := runtime.environmentDefault("SUBYARD_SSH_RELAY_UNIT_DIR", "/etc/systemd/system")

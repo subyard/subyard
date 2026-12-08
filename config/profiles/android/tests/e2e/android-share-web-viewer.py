@@ -25,9 +25,9 @@ FIRST_FRAME_SECONDS = 60
 TAPS, TAPS_DELIVERED, TAP_WINDOW_SECONDS, TAP_MEDIAN_SECONDS = 8, 4, 5, 3
 READY_SECONDS, FOCUS_CHANGE_SECONDS, MEASURE_SECONDS = 180, 30, 1100
 SETTINGS = 'com.android.settings'
-native = importlib.util.spec_from_file_location('native_viewer', Path(__file__).with_name('android-share-viewer.py'))
-native_viewer = importlib.util.module_from_spec(native)
-native.loader.exec_module(native_viewer)
+ui_spec = importlib.util.spec_from_file_location('share_ui', Path(__file__).with_name('android-share-ui.py'))
+share_ui = importlib.util.module_from_spec(ui_spec)
+ui_spec.loader.exec_module(share_ui)
 # A page-side digest of the shown frame, sampled every 16 ms; changes are page timestamps.
 SAMPLER = '''(() => {
   const source = document.getElementById('screen'), sample = document.createElement('canvas');
@@ -128,7 +128,7 @@ def measure(args, result, browser):
                 if shell('getprop sys.boot_completed', check=False).strip() == '1':
                     current = focus()
                     if 'Application Not Responding' in shell('dumpsys window', check=False) and len(anr_waits) < 5:
-                        button = native_viewer.anr_wait_button(ui_dump())
+                        button = share_ui.anr_wait_button(ui_dump())
                         if button:
                             shell(f'input tap {button[0]} {button[1]}', check=False)
                             anr_waits.append(round(time.monotonic() - finish + MEASURE_SECONDS, 1))
@@ -138,7 +138,7 @@ def measure(args, result, browser):
                               if home is None else current == home)
                     if wanted:
                         try:
-                            entries = native_viewer.clickable_entries(ui_dump(), width, height)
+                            entries = share_ui.clickable_entries(ui_dump(), width, height)
                         except ElementTree.ParseError:
                             entries = []
                         if entries and focus() == current:
@@ -251,7 +251,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--chromium', required=True)
     parser.add_argument('--adb', required=True, help='an adb command bound to the shared lease')
-    parser.add_argument('url', help='the link printed by android-broker share --web, on an owner loopback origin')
+    parser.add_argument('url', help='the link printed by android-broker share, on an owner loopback origin')
     args = parser.parse_args()
     result = dict(errors=[])
     browser = None

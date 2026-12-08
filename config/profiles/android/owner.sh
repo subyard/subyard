@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publish a container yard's browser viewer port over the owner's Tailscale HTTPS.
-# The route serves only while an agent shares a lease with `android-broker share --web`;
+# The route serves only while an agent shares a lease with `android-broker share`;
 # the yard learns its URL, or why it is unavailable, from /etc/subyard/emu-web.json.
 # Reads never need elevated rights; only `tailscale serve` changes run through host_sudo.
 set -euo pipefail
@@ -158,7 +158,7 @@ expected_device="$(jq -cnS --arg port "$port" --arg guest "$guest_port" \
 # The route this yard should publish, or every independent reason it is unavailable.
 reasons=() url='' domain='' current_handler=''
 if ! command -v tailscale >/dev/null 2>&1; then
-  reasons+=('the owner has no Tailscale; use android-broker share without --web')
+  reasons+=('the owner has no Tailscale')
 else
   status="$(tailscale status --json 2>/dev/null)" || status=''
   [ -n "$status" ] || status='{}'

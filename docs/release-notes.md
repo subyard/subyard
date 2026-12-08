@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Android emulators
+
+- `android-broker share --lease-file PATH` prints a browser link to the agent's leased screen
+  instead of `ssh` and `scrcpy` commands. The link needs a container yard whose owner runs
+  Tailscale with HTTPS certificates; otherwise `share` refuses and says why. `yard init` removes
+  `/etc/subyard/ssh.json` from the yard, and `OWNER_SSH_HOST` and `OWNER_SSH_PORT` are ignored.
+
 ### Post-quantum credentials
 
 - New credential values are encrypted to post-quantum age recipients once every host sharing them

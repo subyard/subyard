@@ -1245,6 +1245,9 @@ func isRetiredSetting(name string) bool {
 	switch name {
 	case "CODEX_VERSION", "CODEX_SHA256_AMD64", "CODEX_SHA256_ARM64":
 		return true
+	case "OWNER_SSH_HOST", "OWNER_SSH_PORT":
+		// The owner SSH route for printed laptop commands is gone; viewers use the browser link.
+		return true
 	default:
 		if profile.RetiredInstructionSetting(name) {
 			// Host instruction files are no longer copied; a user-dotfiles install provides them.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Android web share lane: yard init publishes the yard's browser viewer route through the owner's
 # Tailscale HTTPS (a recording stand-in for the tailscale CLI here), an agent shares its explicit
-# lease with `android-broker share --web --control`, and headless Chromium on the owner opens the
+# lease with `android-broker share --control`, and headless Chromium on the owner opens the
 # printed link on the route's owner loopback origin. tailscaled's own HTTPS proxy is not exercised.
 set -euo pipefail
 fail() { printf 'android-share-web: %s\n' "$*" >&2; exit 1; }
@@ -44,7 +44,7 @@ phase() {
   return "$result"
 }
 
-# --- without Tailscale the route is unavailable and share --web says why.
+# --- without Tailscale the route is unavailable and share says why.
 command -v tailscale >/dev/null && fail 'the lane expects an owner without the tailscale CLI'
 phase init-offline yard init --yes
 yard_root cat /etc/subyard/emu-web.json | grep -F 'no Tailscale' >/dev/null \
@@ -106,8 +106,8 @@ printf 'android-share-web: lease acquired in %ss\n' "$((SECONDS - started))"
 (while sleep 240; do yard_dev android-broker renew --lease-file "$lease" >/dev/null 2>&1 || true; done) &
 pids+=("$!")
 oom_before="$(yard_root sh -c 'cat /sys/fs/cgroup/system.slice/subyard-android-slot-*[0-9].service/memory.events' | awk '$1 == "oom_kill" {s += $2} END {print s + 0}')"
-yard_dev android-broker share --web --control --lease-file "$lease" > "$work/share.txt"
-yard_dev android-broker share --web --control --lease-file "$lease" | cmp -s - "$work/share.txt" || fail 'repeated share printed another link'
+yard_dev android-broker share --control --lease-file "$lease" > "$work/share.txt"
+yard_dev android-broker share --control --lease-file "$lease" | cmp -s - "$work/share.txt" || fail 'repeated share printed another link'
 link="$(grep -o "https://$domain:$port/#[A-Za-z0-9_-]*" "$work/share.txt")" || { cat "$work/share.txt" >&2; fail 'share did not print the link'; }
 sed "s/#.*/#<secret>/" "$work/share.txt"
 # The operator's browser reaches the route through tailscaled; the lane uses its owner loopback origin.
