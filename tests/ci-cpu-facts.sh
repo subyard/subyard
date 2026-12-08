@@ -172,3 +172,67 @@ sudo() {
 output="$(set +e; facts 2>&1)"
 grep -Fxq 'cpu-facts host=runner model_name: Long' <<<"$output" || fail "runner facts lack the CPU facts: $output"
 printf 'ok: nested VM failures record CPU, KVM, Incus, QEMU and OVMF facts of the runner, leased VM and nested VMs\n'
+
+# A failed check prints the leased VM's kernel faults: crashed processes, oopses and warnings,
+# bounded to the newest 40 lines of 300 bytes, and a fixed line when none or the log is unreadable.
+FAULTS="$ROOT/dev/e2e/kernel-faults.sh"
+kernel_log="$TMP/kernel.log"
+{ printf '[   12.000000] systemd[1]: Started ssh.service\n'
+  printf '[   21.077352] cloud-init[316]: double free or corruption (out)\n'
+  printf '[  250.100000] traps: bash[4242] general protection fault ip:55d0 sp:7ffd error:0 in bash[5000+e8000]\n'
+  printf '[  251.200000] bash[4243]: segfault at 10 ip 000055d0 sp 00007ffd error 4 in bash[5000+e8000]\n'
+  printf '[  252.300000] BUG: unable to handle page fault for address: ffffffff9bb54ec0\n'
+  printf '[  252.300100] Oops: 0003 [#1] PREEMPT SMP NOPTI\n'
+  printf '[  253.400000] WARNING: CPU: 1 PID: 316 at mm/slub.c:100 free_to_partial_list+0x1/0x2\n'; } > "$kernel_log"
+output="$(SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" || fail "kernel faults failed: $output"
+[ "$output" = 'kernel-faults host=lease: [  250.100000] traps: bash[4242] general protection fault ip:55d0 sp:7ffd error:0 in bash[5000+e8000]
+kernel-faults host=lease: [  251.200000] bash[4243]: segfault at 10 ip 000055d0 sp 00007ffd error 4 in bash[5000+e8000]
+kernel-faults host=lease: [  252.300000] BUG: unable to handle page fault for address: ffffffff9bb54ec0
+kernel-faults host=lease: [  252.300100] Oops: 0003 [#1] PREEMPT SMP NOPTI
+kernel-faults host=lease: [  253.400000] WARNING: CPU: 1 PID: 316 at mm/slub.c:100 free_to_partial_list+0x1/0x2' ] \
+  || fail "unexpected kernel faults: $output"
+prefix='kernel-faults host=lease: '
+for index in $(seq 1 60); do printf '[ %d.0] WARNING: %s\n' "$index" "$(printf 'w%.0s' {1..400})"; done > "$kernel_log"
+output="$(SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" || fail 'bounded kernel faults failed'
+[ "$(wc -l <<<"$output")" = 40 ] && [[ "$(head -n 1 <<<"$output")" == 'kernel-faults host=lease: [ 21.0] WARNING: '* ]] \
+  && [ "$(awk '{print length($0)}' <<<"$output" | sort -n | tail -n 1)" = "$((300 + ${#prefix}))" ] \
+  || fail "kernel faults were not bounded: $(head -c 400 <<<"$output")"
+printf '[ 1.0] systemd[1]: Started ssh.service\n' > "$kernel_log"
+[ "$(SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" = 'kernel-faults host=lease: none' ] \
+  || fail 'a clean kernel log did not print none'
+[ "$(SUBYARD_KERNEL_FAULTS_LOG="$TMP/missing.log" bash "$FAULTS" lease)" = 'kernel-faults host=lease: unavailable' ] \
+  || fail 'an unreadable kernel log did not print unavailable'
+for label in '' Lease 'a b'; do
+  if bash "$FAULTS" "$label" >/dev/null 2>&1; then fail "kernel faults accepted level label '$label'"; fi
+done
+
+# Only a failed check on a hosted run asks the leased VM for them.
+eval "$(function_source "$ROOT/dev/agent-e2e.sh" show_guest_kernel_faults)"
+rm -f "$TMP/guest-calls"
+show_guest_kernel_faults 1 /var/tmp/subyard-worktree.a
+[ ! -e "$TMP/guest-calls" ] || fail 'printed kernel faults outside hosted runs'
+export SUBYARD_E2E_CPU_FACTS=1
+show_guest_kernel_faults 1 /var/tmp/subyard-worktree.a
+failed="$(show_guest_kernel_faults 2 /var/tmp/subyard-worktree.c)" || fail 'unavailable kernel faults failed the run'
+[ "$failed" = 'agent-e2e: VM2 kernel faults unavailable' ] || fail "unavailable kernel faults: $failed"
+[ "$(cat "$TMP/guest-calls")" = '60|1 sudo -n bash /var/tmp/subyard-worktree.a/src/dev/e2e/kernel-faults.sh lease
+60|2 sudo -n bash /var/tmp/subyard-worktree.c/src/dev/e2e/kernel-faults.sh lease' ] \
+  || fail "guest kernel fault calls: $(cat "$TMP/guest-calls")"
+# A guest check keeps its exit status; only a failed one asks for kernel faults.
+eval "$(function_source "$ROOT/dev/agent-e2e.sh" run_guest)"
+phase_start() { :; }
+phase_end() { :; }
+prepare_guest() { PREPARED_DIRECTORY=/var/tmp/subyard-worktree.d; }
+show_guest_cpu_facts() { :; }
+write_guest_command() { :; }
+normalize_terminal_progress() { cat; }
+show_guest_kernel_faults() { printf 'faults %s %s\n' "$1" "$2"; }
+guest() { case "$2" in */run.sh) return "$CHECK_RC" ;; esac; }
+output="$(CHECK_RC=0 run_guest 1 bundle hash check)" || fail 'a passing guest check failed'
+! grep -q '^faults' <<<"$output" || fail "a passing guest check printed kernel faults: $output"
+rc=0
+output="$(CHECK_RC=7 run_guest 1 bundle hash check)" || rc=$?
+[ "$rc" = 7 ] && grep -Fxq 'faults 1 /var/tmp/subyard-worktree.d' <<<"$output" \
+  || fail "a failed guest check: rc=$rc output=$output"
+unset SUBYARD_E2E_CPU_FACTS
+printf 'ok: a failed nested check records the leased VM kernel faults, bounded\n'

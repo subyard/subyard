@@ -476,6 +476,15 @@ show_guest_cpu_facts() {
     || printf 'agent-e2e: VM%s CPU facts unavailable\n' "$vm"
 }
 
+# Hosted runs also print a leased VM's kernel faults after its check failed, so a process that
+# crashed there, for example on memory corrupted by nested virtualization, is named.
+show_guest_kernel_faults() {
+  local vm="$1" directory="$2"
+  [ "${SUBYARD_E2E_CPU_FACTS:-}" = 1 ] || return 0
+  E2E_GUEST_TIMEOUT=60 guest "$vm" sudo -n bash "$directory/src/dev/e2e/kernel-faults.sh" lease </dev/null 2>&1 \
+    || printf 'agent-e2e: VM%s kernel faults unavailable\n' "$vm"
+}
+
 run_guest() {
   local vm="$1" bundle="$2" expected_hash="$3" directory rc=0; shift 3
   phase_start transport "$vm"
@@ -493,6 +502,7 @@ run_guest() {
   guest "$vm" "$directory/run.sh" </dev/null 2>&1 | normalize_terminal_progress
   rc=$?
   phase_end "$rc"
+  [ "$rc" = 0 ] || show_guest_kernel_faults "$vm" "$directory"
   return "$rc"
 }
 
