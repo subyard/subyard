@@ -16,6 +16,7 @@ ERRORS = {
     'owner-adb': rb'remote owner ADB did not report SDK 36',
     'shared-library': rb'error while loading shared libraries',
     'release-readiness': rb'release transition|dependency-unavailable',
+    'ssh-account-locked': rb'not allowed because account is locked',
     'ssh-transport': rb'Connection refused|Permission denied \(publickey\)|Host key verification failed',
     'confirmation': rb'confirmation required|non-interactive',
 }

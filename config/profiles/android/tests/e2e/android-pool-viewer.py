@@ -57,14 +57,14 @@ def valid_capacity_evidence(value):
         return value['kind'] in CAPACITY_DISK_ERRORS.values()
     numbers = {'required_bytes', 'available_bytes', 'reserve_bytes', 'pending_bytes'}
     return (set(value) == numbers | {'kind', 'limiting_source'} and value['kind'] == 'memory'
-            and value['limiting_source'] in ('visible', 'physical', 'cgroup')
+            and value['limiting_source'] in ('visible', 'physical', 'cgroup', 'total')
             and all(type(value[key]) is int and 0 <= value[key] <= 1 << 60 for key in numbers))
 
 
 def capacity_evidence(line):
     memory = re.fullmatch(
         r'Android capacity: insufficient memory: required=([0-9]{1,19}) available=([0-9]{1,19}) '
-        r'reserve=([0-9]{1,19}) pending=([0-9]{1,19}) source=(visible|physical|cgroup); no slot was preempted'
+        r'reserve=([0-9]{1,19}) pending=([0-9]{1,19}) source=(visible|physical|cgroup|total); no slot was preempted'
         r'(?:; runtime was stopped)?', line)
     if memory:
         value = dict(kind='memory', limiting_source=memory[5],
