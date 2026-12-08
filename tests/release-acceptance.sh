@@ -331,7 +331,8 @@ exit "$COLLECTOR_EXIT"
                    "TRACE": str(directory / "calls"), "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
             result = subprocess.run(["bash", str(runner), "diagnostics"], env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual((directory / "calls").read_text().splitlines(), [
+            # The two routes are read at once, in either order.
+            self.assertEqual(sorted((directory / "calls").read_text().splitlines()), [
                 "--logs --slot 1 -n 200 --json", "--yard test-yard --logs --slot 1 -n 200 --json"])
             for route in ("service", "yard"):
                 self.assertEqual(json.loads((directory / f"hosted-logs/{route}-events.json").read_text()),
