@@ -295,6 +295,25 @@ assert_fixture_phase() {
     || die "fixture phase is $actual, expected $expected"
 }
 
+# The unit is Type=exec: its start job completes once the reconciler process runs, so
+# boot completion and `systemctl start` both return before the attempt ends. Wait for
+# the attempt itself; systemd bounds it by RuntimeMaxSec, and a failed attempt parks
+# in auto-restart, which the caller's result check reports.
+wait_power_reconcile_settled() {
+  local state
+  # A start job queued behind network-online.target ends before the manager leaves starting.
+  sudo -n systemctl is-system-running --wait >/dev/null 2>&1 || true
+  while state="$(sudo -n systemctl show subyard-power-reconcile.service \
+    --property=ActiveState --property=SubState)"; do
+    if grep -Fxq 'SubState=auto-restart' <<<"$state" \
+      || ! grep -Eqx 'ActiveState=(active|activating|deactivating|reloading)' <<<"$state"; then
+      return 0
+    fi
+    sleep 1
+  done
+  die 'cannot observe the current power reconciler attempt'
+}
+
 assert_post_reboot_candidate() {
   local previous_boot current_boot current_route manager_state started instance_state
   previous_boot="$(read_fixture_value "$BOOT_ID_STATE")"
@@ -316,20 +335,24 @@ assert_post_reboot_candidate() {
   load_release_targets
   assert_candidate_state
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
+  wait_power_reconcile_settled
   manager_state="$(sudo -n systemctl show subyard-power-reconcile.service \
     --property=LoadState --property=NeedDaemonReload \
     --property=ActiveState --property=SubState --property=Result \
     --property=ExecMainStatus --property=ExecMainStartTimestampMonotonic)" \
     || die 'cannot observe current-boot power reconciler result'
   started="$(sed -n 's/^ExecMainStartTimestampMonotonic=//p' <<<"$manager_state")"
-  grep -Fxq 'LoadState=loaded' <<<"$manager_state" \
+  if ! { grep -Fxq 'LoadState=loaded' <<<"$manager_state" \
     && grep -Fxq 'NeedDaemonReload=no' <<<"$manager_state" \
     && grep -Fxq 'ActiveState=inactive' <<<"$manager_state" \
     && grep -Fxq 'SubState=dead' <<<"$manager_state" \
     && grep -Fxq 'Result=success' <<<"$manager_state" \
     && grep -Fxq 'ExecMainStatus=0' <<<"$manager_state" \
-    && [[ "$started" =~ ^[1-9][0-9]*$ ]] \
-    || die "candidate did not reconcile successfully in the current boot: ${manager_state//$'\n'/, }"
+    && [[ "$started" =~ ^[1-9][0-9]*$ ]]; }; then
+    sudo -n journalctl --boot --unit subyard-power-reconcile.service --no-pager \
+      --output short-monotonic --lines 80 >&2 || true
+    die "candidate did not reconcile successfully in the current boot: ${manager_state//$'\n'/, }"
+  fi
   instance_state="$(incus list "$INSTANCE" --project "$PROJECT" --format csv -c s)"
   [ "$instance_state" = RUNNING ] \
     || die "desired-running yard is $instance_state after reboot"

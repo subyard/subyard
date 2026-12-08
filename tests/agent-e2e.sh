@@ -6106,7 +6106,7 @@ set -e
 find "$cleanup_log" -delete
 
 assert_post_reboot_function="$ROOT/dev/e2e/lib-power-upgrade-contracts.sh"
-for evidence_scenario in success same-boot route-change manager-failure yard-stopped; do
+for evidence_scenario in success settling same-boot route-change manager-failure retrying yard-stopped; do
   set +e
   ASSERT_POST_REBOOT_FUNCTION="$assert_post_reboot_function" \
     EVIDENCE_SCENARIO="$evidence_scenario" bash -c '
@@ -6120,6 +6120,7 @@ for evidence_scenario in success same-boot route-change manager-failure yard-sto
       PROJECT=subyard
       INSTANCE=yard
       printf "default via 192.0.2.1 dev eth0\n" > "$DEFAULT_ROUTE_STATE"
+      : > "$STATE_ROOT/observations"
       trap '\''find "$STATE_ROOT" -depth -delete'\'' EXIT
       die() { exit 2; }
       read_fixture_value() { printf "old-boot\n"; }
@@ -6143,10 +6144,36 @@ for evidence_scenario in success same-boot route-change manager-failure yard-sto
       }
       assert_candidate_state() { :; }
       assert_runtime_links() { :; }
+      sleep() { :; }
+      # settling: the attempt still runs for the first two observations.
       sudo() {
-        if [ "$EVIDENCE_SCENARIO" = manager-failure ]; then
+        local observations
+        case "$*" in
+          "-n systemctl is-system-running --wait") return 0 ;;
+          "-n systemctl show subyard-power-reconcile.service --property=ActiveState --property=SubState")
+            printf x >> "$STATE_ROOT/observations"
+            observations="$(wc -c < "$STATE_ROOT/observations")"
+            if [ "$EVIDENCE_SCENARIO" = retrying ]; then
+              printf "%s\n" ActiveState=activating SubState=auto-restart
+            elif [ "$EVIDENCE_SCENARIO" = settling ] && [ "$observations" -lt 3 ]; then
+              printf "%s\n" ActiveState=active SubState=running
+            else
+              printf "%s\n" ActiveState=inactive SubState=dead
+            fi
+            return 0 ;;
+        esac
+        if [ "$EVIDENCE_SCENARIO" = settling ] \
+          && [ "$(wc -c < "$STATE_ROOT/observations")" -lt 3 ]; then
+          printf "%s\n" \
+            LoadState=loaded NeedDaemonReload=no ActiveState=active SubState=running \
+            Result=success ExecMainStatus=0 ExecMainStartTimestampMonotonic=1000000
+        elif [ "$EVIDENCE_SCENARIO" = manager-failure ]; then
           printf "%s\n" \
             LoadState=loaded NeedDaemonReload=no ActiveState=failed SubState=failed \
+            Result=exit-code ExecMainStatus=75 ExecMainStartTimestampMonotonic=1000000
+        elif [ "$EVIDENCE_SCENARIO" = retrying ]; then
+          printf "%s\n" \
+            LoadState=loaded NeedDaemonReload=no ActiveState=activating SubState=auto-restart \
             Result=exit-code ExecMainStatus=75 ExecMainStartTimestampMonotonic=1000000
         else
           printf "%s\n" \
@@ -6165,7 +6192,7 @@ for evidence_scenario in success same-boot route-change manager-failure yard-sto
     ' >/dev/null 2>&1
   evidence_rc=$?
   set -e
-  if [ "$evidence_scenario" = success ]; then
+  if [ "$evidence_scenario" = success ] || [ "$evidence_scenario" = settling ]; then
     [ "$evidence_rc" = 0 ] \
       || fail 'valid power reconciler reboot evidence was rejected'
   else
