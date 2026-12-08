@@ -1178,7 +1178,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     assert sorted(path.name for path in (lane / "hosted-logs").iterdir()) == [
         "broker-state.log", "events-scope.txt", "service-events.json", "yard-events.json"]
 with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-    # An interrupted batch keeps a running row for its started check, and the export keeps its log.
+    # An interrupted batch names its started check in running.tsv, and the export keeps its log.
     lane, bin_dir = broker_lane(directory)
     (lane / "bundle").touch()
     members = json.dumps([{"id": name, "timeout_seconds": 60, "command": ["--image", debian, *command]}
@@ -1202,12 +1202,26 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         os.killpg(process.pid, 9)
         process.wait()
     rows = [line.split("\t")[:2] for line in (logs / "results.tsv").read_text().splitlines()]
-    assert rows == [["test-vms-service", "pass"], ["check:periodic:a", "pass"], ["clean:periodic:a", "pass"],
-                    ["check:periodic:b", "running"]], rows
+    assert rows == [["test-vms-service", "pass"], ["check:periodic:a", "pass"], ["clean:periodic:a", "pass"]], rows
+    assert (logs / "running.tsv").read_text() == "check:periodic:b\trunning\t0\n"
+    (logs / "periodic-b-events-scope.txt").write_text("Lease events omitted\n")
     export_module = module("interrupted_export", "dev/ci/release-vm.py")
     with contextlib.redirect_stdout(io.StringIO()) as printed:
         export_module.diagnostic_snapshot(lane / "absent", lane / "export", "batch:system-container/1", "cancelled", logs)
     assert "started b" in (lane / "export/runner/check-periodic-b.log").read_text()
+    assert (lane / "export/runner/running.tsv").read_text() == "check:periodic:b\trunning\t0\n"
+    assert (lane / "export/runner/periodic-b-events-scope.txt").read_text() == "Lease events omitted\n"
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    # The result table is only appended: a failing marker write cannot drop a failed check's row.
+    lane, bin_dir = broker_lane(directory)
+    (lane / "hosted-logs/running.tsv").mkdir(parents=True)
+    result, rows, logs, _ = run_batch(lane, batch_wrapper(**fast, SLOT_WAIT_SECONDS=5), [
+        ("periodic:a", 60, ["--image", debian, "bash", "-c", "stat -c %i hosted-logs/results.tsv > inode; exit 3"]),
+        ("periodic:b", 60, ["--image", debian, "true"])], bin_dir)
+    assert result.returncode == 1 and rows == [
+        ["test-vms-service", "pass"], ["check:periodic:a", "fail(3)"], ["clean:periodic:a", "pass"],
+        ["check:periodic:b", "pass"], ["clean:periodic:b", "pass"], ["facts-after", "pass"]], (rows, result.stderr)
+    assert (lane / "inode").read_text().strip() == str((logs / "results.tsv").stat().st_ino)
 print("ok: a batch records every check and leaves the slot clean between them")
 entries = {entry["id"]: entry["command"][2:] for group in default_plan.values() for entry in group["include"]}
 plan = {kind: {"include": [entry | {"command": entries[entry["id"]]} for entry in group["include"]]}
@@ -1466,9 +1480,9 @@ with tempfile.TemporaryDirectory() as directory:
     for index in range(8):
         (logs / f"aaa-{index}.log").write_bytes(b"y" * (2 << 20))
     # Ten checks ended; the eleventh was still running when the job was cancelled.
-    (logs / "results.tsv").write_text("".join(
-        f"check:{name}\t{'running' if index == 10 else 'fail(1)' if index < 8 else 'pass'}\t1\n"
-        for index, name in enumerate(members)))
+    (logs / "results.tsv").write_text("".join(f"check:{name}\t{'fail(1)' if index < 8 else 'pass'}\t1\n"
+                                              for index, name in enumerate(members[:10])))
+    (logs / "running.tsv").write_text(f"check:{members[10]}\trunning\t0\n")
     with contextlib.redirect_stdout(io.StringIO()):
         hosted_export.diagnostic_snapshot(Path(directory) / "absent", destination, "batch:system-container/1",
                                           "failure", logs)

@@ -6,6 +6,8 @@ set -uo pipefail
 umask 022
 
 RESULTS="${RUNNER_TEMP:-/var/tmp}/hosted-logs/results.tsv"
+# A batch names its started check here until that check's row is in RESULTS, which is only appended.
+RUNNING="${RUNNER_TEMP:-/var/tmp}/hosted-logs/running.tsv"
 LOGS="${RUNNER_TEMP:-/var/tmp}/hosted-logs"
 # A batch keeps each check's output in its own probe log, and its own lease events (those after
 # EVENT_MARK, the broker sequence read before it started) under its own prefix. When that
@@ -508,11 +510,11 @@ batch_probes() {
     [ "${command[0]:-}" = --image ] && [ -n "${command[1]:-}" ] || die "batch check $id has no image"
     if passed "$ready"; then
       EVENT_MARK="$(event_mark)" || EVENT_MARK=unscoped
-      # An interrupted job has no final row for its running check; the export keeps its log by this one.
-      printf '%s\trunning\t0\n' "check:$id" >> "$RESULTS"
+      # An interrupted job has no row for its running check; the export keeps its log by this one.
+      printf '%s\trunning\t0\n' "check:$id" > "$RUNNING"
     fi
     SUBYARD_E2E_LEASE_IMAGE="${command[1]}" probe_after "$ready" "check:$id" run_check "${command[@]:2}"
-    { grep -vxF "check:$id"$'\trunning\t0' "$RESULTS" || true; } > "$RESULTS.next" && mv "$RESULTS.next" "$RESULTS"
+    : > "$RUNNING"
     probe_after "$ready" "clean:$id" slot_clean
     ready="clean:$id"
   done

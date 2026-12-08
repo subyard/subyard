@@ -958,7 +958,7 @@ has a hard bound. A failed or timed-out check does not stop the next one; a slot
 become available skips the rest of the batch. A check starts only when its bound, the kill grace,
 its failure diagnostics and the slot wait all end 10 minutes before the step limit; otherwise it
 is recorded as not run. Any failed, skipped or unrun check fails the batch job; re-run it, or
-dispatch the failed IDs. A started check has a `running` row until its result, so an interrupted
+dispatch the failed IDs. `runner/running.tsv` names the check in progress, so an interrupted
 job shows which check it stopped in. The diagnostics artifact keeps the result table and a tail of
 every started check's log before other files. A check whose median alone fills a runner keeps its own job.
 `runner` checks keep a runner each, because a runner lease is single-use per job, and `vm`

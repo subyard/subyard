@@ -237,9 +237,16 @@ def diagnostic_snapshot(output, destination, check, status, logs=None, evidence=
                              if line.startswith(b"check:")]
             except OSError:
                 pass
-        # A batch marks each started check running until its result; an interrupted job keeps that row.
+            # A batch names its started check in running.tsv until the check has its result row.
+            try:
+                with (logs / "running.tsv").open("rb") as stream:
+                    batch += [line.split(b"\t")[:2] for line in stream.read().splitlines()
+                              if line.startswith(b"check:")]
+            except OSError:
+                pass
         if len(batch) > 1 or any(result == b"running" for _, result in batch):
             capture(logs / "results.tsv", logs, Path("runner"))
+            capture(logs / "running.tsv", logs, Path("runner"))
             share = min(DIAGNOSTIC_FILE_BYTES, DIAGNOSTIC_BATCH_LOG_BYTES // len(batch))
             for name, result in batch:
                 log = re.sub(rb"[^a-zA-Z0-9_-]", b"-", name).decode() + ".log"
@@ -268,7 +275,7 @@ def diagnostic_snapshot(output, destination, check, status, logs=None, evidence=
         if evidence is not None:
             sources += [(evidence, "**/evidence/p0-*.failure.log", Path("p0"))]
         if logs is not None:
-            sources += [(logs, pattern, Path("runner")) for pattern in ("*.json", "results.tsv", "*.log")]
+            sources += [(logs, pattern, Path("runner")) for pattern in ("*.json", "results.tsv", "*-events-scope.txt", "events-scope.txt", "*.log")]
         sources += [(output, "*.log", Path("acceptance"))]
         for source, pattern, folder in sources:
             try:
