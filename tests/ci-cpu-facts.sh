@@ -174,52 +174,66 @@ grep -Fxq 'cpu-facts host=runner model_name: Long' <<<"$output" || fail "runner 
 printf 'ok: nested VM failures record CPU, KVM, Incus, QEMU and OVMF facts of the runner, leased VM and nested VMs\n'
 
 # A failed check prints the leased VM's kernel faults: crashed processes, oopses and warnings,
-# only the fault signature at the start of a kernel message, bounded to the newest 40 lines of 300
-# bytes, and a fixed line when none or the log is unreadable.
+# as the fault kind and fixed parsed fields only, never message text, for the newest 40 faults,
+# and a fixed line when there are none or the log or its filter fails.
 FAULTS="$ROOT/dev/e2e/kernel-faults.sh"
 kernel_log="$TMP/kernel.log"
 { printf '[   12.000000] systemd[1]: Started ssh.service\n'
   printf '[   21.077352] cloud-init[316]: double free or corruption (out)\n'
   printf '[  250.100000] traps: bash[4242] general protection fault ip:55d0 sp:7ffd error:0 in bash[5000+e8000]\n'
   printf '[  251.200000] lease-host kernel: bash[4243]: segfault at 10 ip 000055d0 sp 00007ffd error 4 in bash[5000+e8000]\n'
+  printf '[  251.300000] GC Thread#0[123]: segfault at 0 ip 00007f00 sp 00007ffe error 6 in libjvm.so[7f00+100]\n'
+  printf '[  251.400000] traps: tab\tname"q[77] trap invalid opcode ip:1 sp:2 error:0\n'
   printf '[  252.300000] BUG: unable to handle page fault for address: ffffffff9bb54ec0\n'
-  printf '[  252.300100] Oops: 0003 [#1] PREEMPT SMP NOPTI\n'
+  printf '[  252.300100] Oops: Oops: 0003 [#1] PREEMPT SMP NOPTI\n'
+  printf '[  252.300200] Oops: general protection fault, probably for non-canonical address 0xdead: 0000 [#2] SMP\n'
   printf '[  253.400000] WARNING: CPU: 1 PID: 316 at mm/slub.c:100 free_to_partial_list+0x1/0x2\n'
-  # Unrelated records that contain the signatures elsewhere, or carry other text after them.
+  # Fault records that carry other text, and unrelated records that contain the signatures.
+  printf '[  253.500000] WARNING: CPU: 2 PID: 9 at drivers/x.c:1 x_probe+0x5/0x9 authorization: fixture-canary\n'
+  printf '[  253.600000] BUG: kernel NULL pointer dereference, authorization: fixture-canary\n'
+  printf '[  253.700000] Oops: authorization fixture-canary\n'
   printf '[  260.000000] driver: DEBUG: password=fixture-canary\n'
   printf '[  260.100000] audit: type=1400 name="/srv/Oops: fixture-canary"\n'
-  printf '[  260.200000] audit: comm="x" bash[1]: segfault at 10 ip 1 sp 1 error 4 fixture-canary\n'
   printf '[  260.300000] traps:bash[1] general protection fault fixture-canary\n'
-  printf '[  260.400000] BUG: token=fixture-canary\n'
-  printf '[  260.500000] Oops: "fixture-canary"\n'
   printf '[  260.600000] WARNING: fixture-canary\n'
   printf 'BUG: unstamped fixture-canary\n'; } > "$kernel_log"
 output="$(SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" || fail "kernel faults failed: $output"
-[ "$output" = 'kernel-faults host=lease: [  250.100000] traps: bash[4242] general protection fault ip:55d0 sp:7ffd error:0
-kernel-faults host=lease: [  251.200000] bash[4243]: segfault at 10 ip 000055d0 sp 00007ffd error 4
-kernel-faults host=lease: [  252.300000] BUG: unable to handle page fault for address: ffffffff9bb54ec0
-kernel-faults host=lease: [  252.300100] Oops: 0003 [#1] PREEMPT SMP NOPTI
-kernel-faults host=lease: [  253.400000] WARNING: CPU: 1 PID: 316 at mm/slub.c:100 free_to_partial_list+0x1/0x2' ] \
+[ "$output" = 'kernel-faults host=lease: [  250.100000] kind=trap comm="bash" pid=4242
+kernel-faults host=lease: [  251.200000] kind=segfault comm="bash" pid=4243 at=10 error=4
+kernel-faults host=lease: [  251.300000] kind=segfault comm="GC Thread#0" pid=123 at=0 error=6
+kernel-faults host=lease: [  251.400000] kind=trap comm="tab?name?q" pid=77
+kernel-faults host=lease: [  252.300000] kind=bug
+kernel-faults host=lease: [  252.300100] kind=oops code=0003 die=1
+kernel-faults host=lease: [  252.300200] kind=oops code=0000 die=2
+kernel-faults host=lease: [  253.400000] kind=warning cpu=1 pid=316 at=free_to_partial_list+0x1/0x2
+kernel-faults host=lease: [  253.500000] kind=warning cpu=2 pid=9 at=x_probe+0x5/0x9
+kernel-faults host=lease: [  253.600000] kind=bug
+kernel-faults host=lease: [  253.700000] kind=oops' ] \
   || fail "unexpected kernel faults: $output"
-prefix='kernel-faults host=lease: '
+# The newest 40 faults; a comm is cut to 32 characters.
 for index in $(seq 1 60); do
-  printf '[ %d.0] WARNING: CPU: 1 PID: %d at %s\n' "$index" "$index" "$(printf 'w%.0s' {1..400})"
+  printf '[ %d.0] %s[%d]: segfault at 1 ip 2 sp 3 error 4\n' "$index" "$(printf 'c%.0s' {1..400})" "$index"
 done > "$kernel_log"
 output="$(SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" || fail 'bounded kernel faults failed'
-[ "$(wc -l <<<"$output")" = 40 ] && [[ "$(head -n 1 <<<"$output")" == 'kernel-faults host=lease: [ 21.0] WARNING: CPU: 1 PID: 21 at '* ]] \
-  && [ "$(awk '{print length($0)}' <<<"$output" | sort -n | tail -n 1)" = "$((300 + ${#prefix}))" ] \
+[ "$(wc -l <<<"$output")" = 40 ] \
+  && [ "$(head -n 1 <<<"$output")" = "kernel-faults host=lease: [ 21.0] kind=segfault comm=\"$(printf 'c%.0s' {1..32})\" pid=21 at=1 error=4" ] \
   || fail "kernel faults were not bounded: $(head -c 400 <<<"$output")"
 # A boot log larger than the address-space limit is streamed: the newest fault is still printed.
 { awk 'BEGIN { for (i = 0; i < 460000; i++) print "[ 1.0] systemd[1]: a long unrelated kernel record that the filter streams past" }'
   printf '[ 9.0] BUG: kernel NULL pointer dereference, address: 0000000000000008\n'; } > "$kernel_log"
 output="$(ulimit -v 24576; SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" || fail 'large kernel log failed'
-[ "$output" = 'kernel-faults host=lease: [ 9.0] BUG: kernel NULL pointer dereference, address: 0000000000000008' ] \
-  || fail "large kernel log: $output"
+[ "$output" = 'kernel-faults host=lease: [ 9.0] kind=bug' ] || fail "large kernel log: $output"
 printf '[ 1.0] systemd[1]: Started ssh.service\n' > "$kernel_log"
 [ "$(SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" = 'kernel-faults host=lease: none' ] \
   || fail 'a clean kernel log did not print none'
 [ "$(SUBYARD_KERNEL_FAULTS_LOG="$TMP/missing.log" bash "$FAULTS" lease)" = 'kernel-faults host=lease: unavailable' ] \
   || fail 'an unreadable kernel log did not print unavailable'
+# A failing filter is not a clean log.
+install -d -m 0700 "$TMP/awk-fails"
+printf '#!/bin/sh\ncat >/dev/null\nexit 2\n' > "$TMP/awk-fails/awk"
+chmod 0700 "$TMP/awk-fails/awk"
+[ "$(PATH="$TMP/awk-fails:$PATH" SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" = 'kernel-faults host=lease: unavailable' ] \
+  || fail 'a failing kernel fault filter did not print unavailable'
 for label in '' Lease 'a b'; do
   if bash "$FAULTS" "$label" >/dev/null 2>&1; then fail "kernel faults accepted level label '$label'"; fi
 done
