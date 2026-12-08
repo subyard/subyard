@@ -457,7 +457,8 @@ def main():
     require(before['state'] == 'held' and before['uid'] == 1000 and before['mode'] == 0o600,
             'attached lease ownership or permissions differ')
     no_wires()
-    view(['--lease-file', lease], 'attached')
+    # Control adds a second scrcpy stream: each stream's owner wire passes the release gate at once.
+    view(['--lease-file', lease, '--control'], 'attached')
     require(guest('allocation') == before, 'remote attached viewer changed its borrowed lease')
     print('android-pool-remote attached-view=PASS lease=unchanged yard-path=PASS', flush=True)
 
