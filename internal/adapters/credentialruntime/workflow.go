@@ -1772,6 +1772,14 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 		}
 		return runtime.mutation("keys.exchange.refresh", true, []string{"refresh encrypted credential heads and materialization"}, func(ctx context.Context) error {
 			return runtime.withPeerLock(ctx, func() error {
+				// A passive host never runs a sync of its own: its PQ identity
+				// comes with the refresh a peer's sync calls. It stays quiet,
+				// because the caller reports this stderr as the refresh failure;
+				// status and readiness here keep reporting a pending identity.
+				stderr := runtime.config.Stderr
+				runtime.config.Stderr = io.Discard
+				_ = runtime.ensurePQIdentityHeld(ctx)
+				runtime.config.Stderr = stderr
 				if sourceActor != "" {
 					if peer, found, err := runtime.peerByActor(sourceActor); err != nil {
 						return err

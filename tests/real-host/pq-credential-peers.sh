@@ -168,7 +168,7 @@ add_value alpha s1 TOKEN=s1
 s1="$(credential_id alpha s1)"
 expect_pq alpha "$s1"
 if on alpha keys trust @old --yes >"$TMP/trust-old.out" 2>&1; then fail 'the post-quantum ledger trusted a pre-read-compat host'; fi
-grep -Fq "$s1" "$TMP/trust-old.out" && grep -Fq 'update that host first' "$TMP/trust-old.out" \
+grep -Fq "$s1" "$TMP/trust-old.out" && grep -Fq 'yard keys sync or yard init there' "$TMP/trust-old.out" \
   || fail "trust refusal of the older host was unclear: $(cat "$TMP/trust-old.out")"
 [ ! -e "$TMP/alpha/keys/peers/old.json" ] || fail 'the refused trust enrolled the older host'
 if on old keys trust @alpha --yes >"$TMP/trust-from-old.out" 2>&1; then fail 'the older host enrolled into a post-quantum ledger'; fi

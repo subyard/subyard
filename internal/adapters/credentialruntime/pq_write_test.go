@@ -174,7 +174,7 @@ func TestPostQuantumWritesFollowTheLedgerReadiness(t *testing.T) {
 	// credential is named.
 	late := pqPeer(t, runtime, "host-late", false)
 	err = runtime.refuseNonPQPeer(ctx, late.identity, nil)
-	if err == nil || !strings.Contains(err.Error(), before) || !strings.Contains(err.Error(), fresh) || !strings.Contains(err.Error(), "update that host first") {
+	if err == nil || !strings.Contains(err.Error(), before) || !strings.Contains(err.Error(), fresh) || !strings.Contains(err.Error(), "yard keys sync or yard init there") {
 		t.Fatalf("trust of a classic host = %v", err)
 	}
 	offered := pqBundleBytes(t, pqEntry(t, late, late.pq, late.key))
@@ -721,4 +721,27 @@ func TestFirstWriteAfterUpdateCreatesThePostQuantumIdentity(t *testing.T) {
 		t.Fatalf("write after the identity was created = %v", recipients)
 	}
 	expectValue(t, runtime, localLedger, head, "TOKEN=two\n")
+}
+
+// A passive host runs no sync of its own: the refresh a peer's sync calls
+// gives it its PQ identity.
+func TestPeerRefreshCreatesThePassiveHostsPostQuantumIdentity(t *testing.T) {
+	ctx := context.Background()
+	runtime, _ := pqLedgerFixture(t)
+	if pending, err := runtime.PQIdentityPending(); err != nil || !pending {
+		t.Fatalf("classic store pending = %v %v", pending, err)
+	}
+	prepared, err := runtime.Prepare(ctx, "_exchange", []string{"refresh"})
+	if err == nil {
+		err = prepared.Execute(ctx)
+	}
+	if err != nil {
+		t.Fatalf("refresh = %v", err)
+	}
+	if pending, err := runtime.PQIdentityPending(); err != nil || pending {
+		t.Fatalf("pending after a peer refresh = %v %v", pending, err)
+	}
+	if problems, err := runtime.InspectPQIdentity(ctx); err != nil || len(problems) != 0 {
+		t.Fatalf("identity after a peer refresh = %v %v", problems, err)
+	}
 }

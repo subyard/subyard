@@ -144,7 +144,7 @@ every host that shares them can read them:
   them with `yard keys rotate`.
 - A peer without a PQ recipient (an older release) keeps shared values classic and is shown as
   `pq=no`. Trusting such a host while a shared head is PQ is refused in both directions, naming
-  the PQ credentials; update that host first.
+  the PQ credentials; that host needs the update and then `yard keys sync` or `yard init`.
 - Losing `age-pq.txt` loses access to PQ records as losing `age.txt` loses classic ones. Back up
   `identity/` and `pq/` together. A restored `pq/` statement without its key stays blocked and new
   values stay classic until the key is restored; if a peer holds a different statement for this host

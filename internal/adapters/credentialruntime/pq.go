@@ -530,7 +530,7 @@ func (runtime *Runtime) refuseNonPQPeer(ctx context.Context, identity Identity, 
 		}
 	}
 	if len(pq) != 0 {
-		return fmt.Errorf("credential(s) %s are post-quantum and actor %s has no post-quantum age recipient; update that host first",
+		return fmt.Errorf("credential(s) %s are post-quantum and actor %s has no post-quantum age recipient; update that host if needed, then run yard keys sync or yard init there",
 			strings.Join(pq, ", "), identity.ActorID)
 	}
 	return nil
