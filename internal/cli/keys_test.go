@@ -169,17 +169,22 @@ func TestYardStatusShowsPostQuantumRotationHint(t *testing.T) {
 		peerRecipient string
 		headRecipient string
 		wantHint      bool
+		wantUnknown   bool
 	}{
-		{"classic shared head", pqRecipient, pqRecipient, "age1fixture", true},
-		{"classic peer", pqRecipient, "age1fixture", "age1fixture", false},
-		{"pending local identity", "age1fixture", pqRecipient, "age1fixture", false},
-		{"post-quantum shared head", pqRecipient, pqRecipient, pqRecipient, false},
+		{"classic shared head", pqRecipient, pqRecipient, "age1fixture", true, false},
+		{"classic peer", pqRecipient, "age1fixture", "age1fixture", false, false},
+		{"pending local identity", "age1fixture", pqRecipient, "age1fixture", false, false},
+		{"post-quantum shared head", pqRecipient, pqRecipient, pqRecipient, false, false},
+		{"malformed shared ledger", pqRecipient, pqRecipient, "age1fixture", false, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			keysRoot := filepath.Join(testkit.TempDir(t), "keys")
 			fixture := newFixture(t, withEnv("SUBYARD_KEYS_ROOT="+keysRoot))
 			installCLICredentialStoreWithRecipient(t, keysRoot, test.hostRecipient)
-			writeCLICredentialRecordWithRecipient(t, keysRoot, "active", test.headRecipient)
+			record := writeCLICredentialRecordWithRecipient(t, keysRoot, "active", test.headRecipient)
+			if test.wantUnknown {
+				testkit.WriteFile(t, record, []byte("{"), 0o600)
+			}
 			peer, err := json.Marshal(domain.CredentialPeer{
 				SchemaVersion: 1, Name: "peer", ActorID: "actor-b", AgeRecipient: test.peerRecipient,
 				SigningPublic: cliCredentialPublicKey, Transport: "inbound", ManualOnly: true, Trusted: true,
@@ -203,13 +208,51 @@ func TestYardStatusShowsPostQuantumRotationHint(t *testing.T) {
 				}
 				output := stdout.String()
 				count := strings.Count(output, "yard keys rotate")
-				if test.wantHint {
-					if count != 1 || !strings.Contains(output, "pq-classic credentials=1 ") {
-						t.Fatalf("%v want one rotation hint, got %q", arguments, output)
-					}
-				} else if count != 0 || strings.Contains(output, "rotation readiness unknown") {
-					t.Fatalf("%v want no rotation hint, got %q", arguments, output)
+				unknown := strings.Contains(output, "rotation readiness unknown (run: yard keys status)")
+				if (count == 1) != test.wantHint || count > 1 || unknown != test.wantUnknown ||
+					(test.wantHint && !strings.Contains(output, "pq-classic credentials=1 ")) {
+					t.Fatalf("%v want hint=%t unknown=%t, got %q", arguments, test.wantHint, test.wantUnknown, output)
 				}
+			}
+		})
+	}
+}
+
+func TestYardStatusRotationCommandsSelectTheCredentialYard(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		arguments   []string
+		malformed   bool
+		wantCommand string
+	}{
+		{"default ledger", []string{"status"}, false, ""},
+		{"rotation", []string{"-Y", "demo", "status"}, false, "yard -Y demo keys rotate <id>"},
+		{"unreadable ledger", []string{"-Y", "demo", "status"}, true, "yard -Y demo keys status"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newFixture(t)
+			keysRoot := filepath.Join(testkit.TempDir(t), "demo-keys")
+			fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "demo.env"), "SUBYARD_KEYS_ROOT="+keysRoot+"\n")
+			installCLICredentialStoreWithRecipient(t, keysRoot, testkit.SyntheticPQRecipient("demo"))
+			record := writeCLICredentialRecord(t, keysRoot, "active")
+			if test.malformed {
+				testkit.WriteFile(t, record, []byte("{"), 0o600)
+			}
+			incus := lifecycleIncus()
+			demo := lifecycleIncus().Instances["subyard/yard"]
+			demo.Name, demo.Project = "yard-demo", "subyard-demo"
+			demo.Config["user.subyard.name"] = "demo"
+			incus.Instances["subyard-demo/yard-demo"] = demo
+			var stdout, stderr bytes.Buffer
+			program := fixture.New(Options{Arguments: test.arguments, Incus: incus, Executor: incus,
+				StatusFacts: statusFactsStub{}, Stdout: &stdout, Stderr: &stderr})
+			if code := program.Run(context.Background()); code != 0 || stderr.Len() != 0 {
+				t.Fatalf("status exit=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
+			}
+			output := stdout.String()
+			if test.wantCommand != "" && !strings.Contains(output, test.wantCommand) ||
+				test.wantCommand == "" && strings.Contains(output, "keys rotate") {
+				t.Fatalf("want command %q, got %q", test.wantCommand, output)
 			}
 		})
 	}

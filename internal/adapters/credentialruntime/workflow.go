@@ -1982,14 +1982,13 @@ func (runtime *Runtime) status(ctx context.Context) error {
 		}
 	}
 	identity, identityErr := runtime.Identity()
-	pqConflicts, conflictErr := runtime.pqConflicts()
 	pq := runtime.inspectPQStatus(ctx)
 	if identityErr == nil && sharedErr == nil && localErr == nil && pq.peersErr == nil {
 		fmt.Fprintf(runtime.config.Stdout, "keys     host=%s yard=%s root=%s peers=%d conflicts=%d pq=%s\n",
 			identity.ActorID, runtime.config.Context, runtime.config.Root, len(pq.peers), conflicts, pq.own)
 	}
 	now := time.Now().Unix()
-	failures := []error{identityErr, conflictErr}
+	failures := []error{identityErr}
 	if sharedErr != nil {
 		failures = append(failures, fmt.Errorf("read shared credential ledger: %w", sharedErr))
 	}
@@ -2054,7 +2053,7 @@ func (runtime *Runtime) status(ctx context.Context) error {
 			fmt.Fprintln(runtime.config.Stdout, "  "+hint)
 		}
 	}
-	for _, actor := range pqConflicts {
+	for _, actor := range pq.conflicts {
 		fmt.Fprintf(runtime.config.Stdout, "  pq-conflict actor=%s evidence=%s (once the losing hosts removed pq/%s/, remove this evidence directory on hosts that keep the stored statement)\n",
 			actor, filepath.Join(runtime.quarantine, "pq", actor), actor)
 	}

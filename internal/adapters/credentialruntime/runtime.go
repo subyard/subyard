@@ -45,6 +45,7 @@ type Config struct {
 	ToolsDirectory string
 	HostBase       string
 	Context        string
+	YardCommand    string // Command prefix for suggestions in this yard.
 	// ContextID is the yard's stable ID. Exclusive credentials are assigned
 	// to HostID/ContextID when the yard has one, so they stay assigned to it
 	// across a rename; consumers also accept HostID/Context.

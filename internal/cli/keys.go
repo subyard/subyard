@@ -62,6 +62,7 @@ func (cli *CLI) credentialRuntimeWithStreams(
 		ToolsDirectory:    loaded.Environment["SUBYARD_KEYS_TOOLS_DIR"],
 		HostBase:          loaded.Context.Paths.HostBase,
 		Context:           loaded.Context.YardName,
+		YardCommand:       cli.yardHint(loaded.Context),
 		ContextID:         localYardID(loaded.Context),
 		Dispatcher:        cli.options.DispatcherPath,
 		Environment:       environmentList(cli.env, loaded.Environment),
@@ -97,7 +98,7 @@ func (cli *CLI) printCredentialRotationHint(ctx context.Context, loaded config.L
 		hint, err = runtime.PQRotationHint(bounded)
 	}
 	if err != nil {
-		hint = "keys     post-quantum rotation readiness unknown (run: yard keys status)"
+		hint = fmt.Sprintf("keys     post-quantum rotation readiness unknown (run: %s keys status)", cli.yardHint(loaded.Context))
 	}
 	if hint != "" {
 		fmt.Fprintln(cli.options.Stdout, indent+hint)

@@ -451,8 +451,14 @@ func TestStatusShowsPostQuantumStates(t *testing.T) {
 	if output := status(); strings.Contains(output, "pq=no") || strings.Count(output, "pq-classic credentials=1 ") != 1 {
 		t.Fatalf("all-PQ status = %s", output)
 	}
-	// Read failures are collected; the remaining PQ lines still print.
 	importPQ(t, runtime, pqBundleBytes(t, pqEntry(t, peer, testkit.SyntheticPQRecipient("other"), peer.key)))
+	if output := status(); !strings.Contains(output, "pq-conflict actor="+peer.identity.ActorID) || strings.Contains(output, "pq-classic") {
+		t.Fatalf("status with a peer PQ conflict = %s", output)
+	}
+	if hint, err := runtime.PQRotationHint(ctx); err != nil || hint != "" {
+		t.Fatalf("yard status hint with a peer PQ conflict = %q, %v", hint, err)
+	}
+	// Read failures are collected; the remaining PQ lines still print.
 	credentialID := credentialByLabel(t, runtime, sharedLedger, "value")
 	head, _ := soleHead(t, runtime, sharedLedger, credentialID)
 	record := runtime.recordPath(sharedLedger, credentialID, head.RevisionID)
