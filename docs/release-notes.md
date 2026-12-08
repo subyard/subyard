@@ -9,8 +9,7 @@
   Tailscale with HTTPS certificates; otherwise `share` refuses and says why. For a VM yard,
   `yard init` installs an owner socket unit that reaches the yard over its SSH alias. `yard init` removes
   `/etc/subyard/ssh.json` from the yard, and `OWNER_SSH_HOST` and `OWNER_SSH_PORT` are ignored.
-  After a rollback to 0.36, these `subyard-emu-web-PORT` units stay installed; disable them with
-  `systemctl disable --now subyard-emu-web-PORT.socket` as root and delete both unit files.
+  Units left behind by a rollback are cleaned on the next update.
 
 ### Post-quantum credentials
 

@@ -179,6 +179,40 @@ remove_units() { # <port>
     host_sudo systemctl daemon-reload || die "could not remove the owner viewer units on port $1"
 }
 
+# Marked units whose yard is gone or no longer holds the route on their port, such as units
+# left by a rollback to a release without them. A failed read keeps the unit.
+unit_mark='^# subyard-emu-web v1 ([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)$'
+stale_units() {
+  local path name unit_port first project instance unit_state unit_marker
+  for path in "$unit_dir"/subyard-emu-web-*; do
+    [ -f "$path" ] && [ ! -L "$path" ] || continue
+    name="${path##*/}"
+    [[ "$name" =~ ^subyard-emu-web-([1-9][0-9]{3,4})(\.socket|@\.service)$ ]] || continue
+    unit_port="${BASH_REMATCH[1]}"
+    IFS= read -r first < "$path" || first=''
+    [[ "$first" =~ $unit_mark ]] || continue
+    project="${BASH_REMATCH[1]}" instance="${BASH_REMATCH[2]}"
+    unit_state="$(power_state "$project" "$instance")" || continue
+    if [ -n "$unit_state" ]; then
+      unit_marker="$(incus config get "$instance" "$marker_key" --project "$project" 2>/dev/null)" || continue
+      [ "$unit_marker" != "v1:$unit_port" ] || continue
+    fi
+    printf '%s\n' "$path"
+  done
+}
+
+remove_stale_units() {
+  local stale path name
+  stale="$(stale_units)"
+  [ -n "$stale" ] || return 0
+  while IFS= read -r path; do
+    name="${path##*/}"
+    [[ "$name" != *.socket ]] || host_sudo systemctl disable --now "$name" >/dev/null 2>&1 || :
+    host_sudo rm -f "$path" || die "could not remove the stale owner viewer unit $name"
+  done <<<"$stale"
+  host_sudo systemctl daemon-reload || die 'could not reload the owner units after removing stale viewer units'
+}
+
 # Withdraw an earlier route: the serve entry first, so the marker stays until it is gone.
 withdraw_route() {
   withdraw_serve "$owned_port"
@@ -206,6 +240,13 @@ write_route_file() { # <content, empty to remove>
     incus exec "$YARD_INSTANCE_NAME" "${PROJ[@]}" -- rm -f "$route_file" || exit 2
   fi
 }
+
+# Any yard's run cleans stale marked units first, so they never block a port as foreign.
+if [ "$mode" = check ]; then
+  [ -z "$(stale_units)" ] || exit 1
+else
+  remove_stale_units
+fi
 
 state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" || exit 2
 if [ -z "$state" ]; then

@@ -18,13 +18,24 @@ import json, os, sys
 path = os.environ['FAKE_STATE']
 state = json.load(open(path))
 args = [a for a in sys.argv[1:]]
+project = 'subyard'
 if '--project' in args:
-    index = args.index('--project'); del args[index:index + 2]
+    index = args.index('--project'); project = args[index + 1]; del args[index:index + 2]
 def save():
     json.dump(state, open(path, 'w'))
+# Other yards: {"project/instance": {"power": ..., "config": {...}}}; any other name is absent.
+others = state.get('others', {})
+def other(name):
+    return others.get(f'{project}/{name}')
 if args[:1] == ['list']:
-    if state['power']:
+    if other(args[1]) is not None:
+        print(f"{args[1]},{other(args[1])['power']}")
+    elif args[1] == 'yard-demo' and project == 'subyard' and state['power']:
         print(f"{args[1]},{state['power']}")
+elif args[:2] == ['config', 'get'] and args[2] != 'yard-demo':
+    if other(args[2]) is None:
+        sys.exit('Error: Instance not found')
+    print(other(args[2])['config'].get(args[3], ''))
 elif args[:4] == ['config', 'device', 'get', args[3] if len(args) > 3 else '']:
     name, key = args[4], args[5]
     if name == 'ssh':
@@ -449,6 +460,51 @@ class OwnerHook(unittest.TestCase):
         self.assertEqual(self.hook('--yes', kind='vm', listeners=f'127.0.0.1:{PORT}').returncode, 0)
         self.assertIn(f'owner port {PORT} is in use', self.route()['unavailable'])
         self.assertEqual(self.unit_files(), {})
+
+    def test_stale_marked_units_are_cleaned_by_any_yard(self):
+        def units(port, yard, active=True):
+            mark = f'# subyard-emu-web v1 {yard}\n' if yard else '# another service\n'
+            for name in (f'subyard-emu-web-{port}.socket', f'subyard-emu-web-{port}@.service'):
+                (self.units / name).write_text(mark + '[Unit]\n')
+            self.update(lambda s: s.setdefault('units', {}).update(
+                {f'subyard-emu-web-{port}.socket': dict(enabled=active, active=active)}))
+        # A removed yard holds the viewer port of this yard; a deselected yard lost its marker;
+        # a live yard and an unmarked service keep theirs.
+        units(PORT, 'subyard/yard-gone')
+        units(40001, 'subyard/yard-deselected')
+        units(40002, 'subyard/yard-live')
+        units(40003, 'other/yard-moved')
+        units(40004, None)
+        self.update(lambda s: s.update(others={
+            'subyard/yard-deselected': dict(power='RUNNING', config={}),
+            'subyard/yard-live': dict(power='STOPPED', config={'user.subyard.emu_web': 'v1:40002'}),
+            'other/yard-moved': dict(power='RUNNING', config={'user.subyard.emu_web': 'v1:40009'})}))
+        kept = {name: text for name, text in self.unit_files().items() if '40002' in name or '40004' in name}
+        self.assertEqual(self.hook('--check', kind='vm', sudo_fails=True).returncode, 1)
+        result = self.hook('--yes', kind='vm')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.route(), dict(version=1, url=f'https://{DOMAIN}:{PORT}/'))
+        files = self.unit_files()
+        self.assertTrue(files.pop(SOCKET).startswith('# subyard-emu-web v1 subyard/yard-demo\n'))
+        self.assertTrue(files.pop(SERVICE).startswith('# subyard-emu-web v1 subyard/yard-demo\n'))
+        self.assertEqual(files, kept)
+        log = self.read_state()['log']
+        for port in (PORT, 40001, 40003):
+            self.assertIn(f'systemctl disable --now subyard-emu-web-{port}.socket', log)
+        self.assertEqual(self.hook('--check', kind='vm').returncode, 0)
+        # A container yard and a yard without the profile clean them too; a failed read keeps them.
+        for kind, selected in (('container', '1'), ('vm', '0')):
+            with self.subTest(kind=kind, selected=selected):
+                units(40001, 'subyard/yard-deselected')
+                self.assertEqual(self.hook('--yes', kind=kind, selected=selected).returncode, 0)
+                self.assertNotIn('subyard-emu-web-40001.socket', self.unit_files())
+        units(40001, 'subyard/yard-deselected')
+        self.update(lambda s: s['others'].pop('subyard/yard-deselected'))
+        (self.bin / 'incus').write_text((self.bin / 'incus').read_text().replace(
+            "if args[:1] == ['list']:", "if args[:1] == ['list'] and args[1] == 'yard-deselected':\n    sys.exit(1)\n"
+            "if args[:1] == ['list']:", 1))
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.assertIn('subyard-emu-web-40001.socket', self.unit_files())
 
     def test_vm_route_without_a_usable_ssh_alias_is_unavailable(self):
         result = self.hook('--yes', kind='vm', SSH_HOST='bad alias')

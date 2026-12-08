@@ -425,7 +425,9 @@ Subyard did not create. `share` refuses with that reason; repeat `yard -Y NAME i
 fixing it. Enabling HTTPS certificates publishes the owner's tailnet machine name in the public
 Certificate Transparency logs. Yards that deselect the profile get no route, and init withdraws
 an earlier one; `yard teardown` withdraws the serve entry and a VM yard's socket units with the
-yard. Init leaves socket units on the port that another yard or program owns. Init changes the
+yard. Init of any yard removes marked socket units whose yard is gone or no longer publishes the
+route on their port, such as units left by a rollback, and leaves socket units on the port that
+another yard or program owns. Init changes the
 owner's Tailscale serve settings and socket units with elevated rights and never replaces a serve handler it did not
 create; it reads them without elevated rights and fails rather than guess when it cannot read them
 while the yard records a published route. After a rollback to a release without this route, the
