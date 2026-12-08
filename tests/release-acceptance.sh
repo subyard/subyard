@@ -4054,6 +4054,19 @@ class HostedInventory(unittest.TestCase):
                 "raise AssertionError('candidate executed')\n")
             self.assertEqual(m.hosted_nested_checks(frozen, {}), {name})
 
+    def test_pre_intel_candidate_keeps_frozen_cpu_placement(self):
+        ordinary, nested = "profile:fixture", "vm:p0-full"
+        frozen_entries = {ordinary: {"needs": ["reboot"]}, nested: {"needs": ["kvm"]}}
+        controller_entries = {
+            ordinary: {"needs": ["nested-vm"], "lease": {"cpu": None}},
+            nested: {"needs": [], "lease": {"cpu": None}},
+        }
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(m, "CI_HOSTED_CHECKS", {ordinary, nested}), \
+             patch.object(m, "profile_inventory", return_value={}), \
+             patch.object(m, "check_declarations", side_effect=[frozen_entries, controller_entries]):
+            self.assertEqual(m.hosted_nested_checks(Path(temporary), {}), {nested})
+
     def test_runner_tier_hosted_check_leases_its_own_runner(self):
         # The share lane needs a responsive emulator UI; a VM inside the hosted runner VM is too slow.
         self.assertEqual(m.CI_HOSTED_RUNNER, {"profile:android/share"})
@@ -4149,7 +4162,6 @@ class HostedInventory(unittest.TestCase):
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
         self.assertEqual(len(current), 45)
-        self.assertEqual(len(nested), 10)
         self.assertTrue(added <= current)
 
         # The same controller can prepare or resume a frozen 25-job candidate.

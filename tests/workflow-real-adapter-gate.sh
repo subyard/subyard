@@ -496,6 +496,10 @@ assert workflow.count('tar.gz" "${command[@]}"') == 2
 
 # Run both read/cancel steps with fake GitHub metadata and the real jq filters.
 periodic_jobs = dict(workflow_jobs(workflow))
+for name in ("check", "nested"):
+    run = next(step for _, _, step in workflow_steps(periodic_jobs[name])
+               if step.startswith("        name: Run the check\n"))
+    assert literal(run, "SUBYARD_E2E_POOL_CPU", "${{ matrix.cpu }}"), f"{name} must pass the matrix CPU to the pool"
 gh = r'''
 gh() {
   case "$1 $2" in

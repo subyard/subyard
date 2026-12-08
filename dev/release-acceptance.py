@@ -516,10 +516,11 @@ def hosted_nested_checks(root, inventory):
                 isinstance(item, ast.Constant) and isinstance(item.value, str) for item in items):
             return (nested - legacy) | (legacy & {item.value for item in items})
         case None:
-            # Before the Intel gate existed, reserve known nested checks for local execution.
-            if root != ROOT:
-                nested |= legacy & hosted_nested_checks(ROOT, profile_inventory(ROOT))
-            return nested
+            # Pre-Intel candidates need a fixed compatibility rule for checks that stay local.
+            legacy_nested = declarations.LEGACY_NESTED_PROFILES | {
+                "vm:staging-reliability", "vm:p0-yard-maintenance", "vm:p0-full",
+            }
+            return nested | (legacy & legacy_nested)
         case _:
             raise ValueError("invalid pinned CI_HOSTED_NESTED declaration")
 
