@@ -375,7 +375,7 @@ func TestEnsureGuestToolsReconcilesShellToolsOnRetainedVM(t *testing.T) {
 	runtime := &Runtime{
 		Config: cfg, Runner: runner, Stdout: io.Discard, Now: time.Now,
 	}
-	if err := runtime.ensureGuestTools(context.Background(), "e2e-vm-2"); err != nil {
+	if err := runtime.ensureGuestTools(context.Background(), "e2e-vm-2", false); err != nil {
 		t.Fatal(err)
 	}
 	if !checkedZsh || !installedZsh || !usedCurrentRevision {
@@ -462,7 +462,7 @@ func TestEnsureGuestToolsRepairsHostKeysBeforeSSHReadiness(t *testing.T) {
 				return nil, nil, nil
 			}}
 			runtime := &Runtime{Config: fixtureConfig(t), Runner: runner, Stdout: io.Discard, Now: time.Now}
-			err := runtime.ensureGuestTools(context.Background(), "e2e-vm-1")
+			err := runtime.ensureGuestTools(context.Background(), "e2e-vm-1", false)
 			if fixture.repairFails {
 				if !errors.Is(err, repairError) || readiness {
 					t.Fatalf("failed host-key repair reached readiness: err=%v readiness=%t", err, readiness)

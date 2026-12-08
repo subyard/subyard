@@ -434,10 +434,10 @@ chmod 0644 "$temp"
 mv -f "$temp" /var/lib/subyard/e2e-dependencies.revision
 trap - EXIT`
 
-func (runtime *Runtime) ensureGuestTools(ctx context.Context, vm string) error {
+func (runtime *Runtime) ensureGuestTools(ctx context.Context, vm string, returnProbeDisconnect bool) error {
 	dependencyEnvironment := []string{"DEPENDENCY_REVISION=" + guestDependencyRevision}
 	if err := runtime.checkGuestTools(ctx, vm); err != nil {
-		if incusExecDisconnected(err) {
+		if returnProbeDisconnect && incusExecDisconnected(err) {
 			return &guestToolchainError{cause: err}
 		}
 		var failedOutput string

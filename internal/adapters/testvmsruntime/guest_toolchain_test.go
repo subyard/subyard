@@ -15,6 +15,66 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
+func TestProvisionPairRechecksToolchainAfterProbeDisconnect(t *testing.T) {
+	f := newBrokerPoolFixture(t, 1)
+	child := f.prepareSlot(1, fixturePublicKey(t))
+	cfg := child.Config
+	spec, err := cfg.EnvironmentSpec(EnvironmentPair)
+	brokerMust(t, err)
+	spec.Count = 1
+	child.Config = cfg.withEnvironment(spec)
+	child.allocation = &LeaseIdentity{SlotID: "slot-001", ResourceGeneration: 1, LeaseEpoch: 1}
+	f.incus.accounts[cfg.AgentUser] = cfg.AgentHome
+	testkit.WriteFile(t, cfg.keyPath(), []byte("fixture worker identity"), 0o600)
+	testkit.WriteFile(t, cfg.keyRevision(), nil, 0o600)
+	vm := cfg.vm(1)
+	brokerMust(t, child.initVM(f.ctx, vm))
+	instance := f.incus.projects[cfg.Project].instances[vm]
+	instance.status, instance.ip = "RUNNING", "192.0.2.11"
+
+	probes, lockedChecks, smokeChecks := 0, 0, 0
+	f.incus.handler = func(name string, args, env []string, stdin io.Reader) ([]byte, []byte, error) {
+		switch name {
+		case "ssh-keyscan":
+			return []byte(instance.ip + " " + f.incus.hostKey + "\n"), nil, nil
+		case "ssh":
+			smokeChecks++
+			return nil, nil, nil
+		case "incus":
+			if args[0] == "exec" {
+				command := args[slices.Index(args, "--")+1:]
+				joined := strings.Join(command, " ")
+				switch {
+				case slices.Contains(command, guestToolchainCheck):
+					probes++
+					if probes == 1 {
+						return nil, nil, &CommandError{Name: "incus", ExitCode: 255, Message: "connection reset by peer"}
+					}
+					return nil, nil, nil
+				case slices.Contains(command, guestToolchainInstall):
+					lockedChecks++
+					return nil, nil, nil // The reconnected guest already has the toolchain.
+				case strings.HasSuffix(joined, "passwd --status dev"):
+					return []byte("dev P fixture\n"), nil, nil
+				case strings.HasSuffix(joined, "sshd -T"):
+					return []byte("passwordauthentication no\n"), nil, nil
+				case strings.Contains(joined, "cloud-init status --wait"):
+					return []byte(`{"status":"done"}`), nil, nil
+				case joined == "true", slices.Contains(command, guestExecStatus):
+					return nil, nil, nil
+				}
+			}
+		}
+		return f.incus.run(name, args, env, stdin)
+	}
+	if err := child.provisionPair(f.ctx); err != nil {
+		t.Fatalf("provisioning failed after one transient toolchain probe: %v", err)
+	}
+	if probes != 1 || lockedChecks != 1 || smokeChecks != 1 {
+		t.Fatalf("probes=%d locked rechecks=%d SSH smoke checks=%d, want one each", probes, lockedChecks, smokeChecks)
+	}
+}
+
 func TestGuestToolchainDoesNotRerunGuestExit255(t *testing.T) {
 	sshAttempts, reconnects := 0, 0
 	runner := &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
@@ -42,7 +102,7 @@ func TestGuestToolchainDoesNotRerunGuestExit255(t *testing.T) {
 		return nil
 	}}
 	ctx := context.Background()
-	err := guard.run(ctx, "guest toolchain installation", true, func() error { return rt.ensureGuestTools(ctx, guard.vm) })
+	err := guard.run(ctx, "guest toolchain installation", true, func() error { return rt.ensureGuestTools(ctx, guard.vm, true) })
 	var native *CommandError
 	if sshAttempts != 1 || reconnects != 0 || !errors.As(err, &native) || native.ExitCode == 255 ||
 		!strings.Contains(native.Message, "sshd: invalid configuration") ||

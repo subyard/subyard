@@ -589,8 +589,9 @@ ssh_pwauth: false
 		return result, err
 	}
 	// The toolchain install lock also makes a same-boot VM rerun safe.
-	if err := guard.run(ctx, "guest toolchain installation", !cfg.systemContainer(), func() error {
-		return builder.ensureGuestTools(ctx, vm)
+	trackToolchainBoot := !cfg.systemContainer()
+	if err := guard.run(ctx, "guest toolchain installation", trackToolchainBoot, func() error {
+		return builder.ensureGuestTools(ctx, vm, trackToolchainBoot)
 	}); err != nil {
 		return result, err
 	}
