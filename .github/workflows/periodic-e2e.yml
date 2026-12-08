@@ -376,23 +376,24 @@ jobs:
           if-no-files-found: error
 
   # Checks that boot a VM inside the leased VM, which runs inside the runner's VM. Hosted runners
-  # are Azure Hyper-V VMs on either Intel or AMD CPUs, and the runner label cannot choose one. On
-  # AMD, virtualization nested this deep under Hyper-V is so slow that these checks cannot finish:
-  # the innermost VM's firmware alone takes 1.5 to over 4 minutes, and its guest agent did not
-  # start within 5 to 15 minutes; on Intel it starts in 1.5 to 3.5 minutes. So these checks run only
-  # on Intel. On AMD the job explains the skip, and the reschedule job runs the check again on new
-  # runners until one is Intel.
-  # The Intel Xeon Platinum 8573C is treated like AMD. With the edk2-stable202611 OVMF of the
-  # Zabbly Incus 6.0.7 builds, a VM inside the leased VM intermittently ran with corrupted memory on
-  # it: firmware invalid opcode (#UD) on a corrupted function pointer, once a guest kernel fault on
-  # a corrupted slab list. That was 2 of 19 such jobs, none of 71 with the previous OVMF and none
-  # of 1129 on the Xeon 6975P-C. Drop the condition once the CPU facts in the diagnostics show a
-  # fixed upstream build.
-  # The Intel Xeon 6973P-C is treated like AMD too. A VM inside the leased VM ran with corrupted
-  # memory on it: a guest kernel page fault on a kernel address, and once a heap corruption in the
-  # guest while the shell that held the lease in the leased VM died of a segmentation fault. That
-  # was 2 of 11 such jobs, against none of 515 on the Xeon 6975P-C. Its runners hide their
-  # microcode version (0xffffffff). Drop the condition once the CPU facts show a fixed host.
+  # are VMs under Azure Hyper-V (lscpu "Hypervisor vendor: Microsoft") or under KVM, on Intel or
+  # AMD CPUs, and the runner label cannot choose one. Since 2026-11-15 every AMD runner seen (227
+  # of 227 sampled jobs, EPYC 7763, 9V74 and 9V45) and the Intel Xeon Platinum 8573C, 8370C and
+  # 6973P-C run under Hyper-V; the Intel Xeon 6975P-C runs under KVM.
+  # AMD is skipped because nested SVM under Hyper-V is too slow: in the 2026-11-06 layer probe the
+  # innermost VM's firmware was not reached in 241 s on an EPYC 7763 and took 74 s on an EPYC
+  # 9V45, and neither guest agent started in 300 s, against 9 s and 97 s on an Intel 8370C on the
+  # same hypervisor. AMD under KVM was never measured and has not been seen, so it stays skipped
+  # with AMD; revisit if CPU facts show AMD runners under KVM.
+  # Intel under Hyper-V is skipped because KVM nested twice under Hyper-V intermittently corrupts
+  # the memory of the innermost guest: a firmware invalid opcode on a corrupted function pointer,
+  # guest kernel faults on corrupted slab lists and kernel addresses, a guest heap corruption, and
+  # a process in the leased VM dying of a segmentation fault. Since 2026-12-01 nested jobs had such
+  # crashes in 4 of 27 under Hyper-V against none of 554 under KVM, on several CPU models (8573C,
+  # 6973P-C, 8370C), so it is the hypervisor and not a CPU model. Hyper-V reports microcode
+  # 0xffffffff on all of them. Drop this condition once CPU facts show nested guests intact there.
+  # A skipped copy explains why, and the reschedule job runs the check again on new runners until
+  # one is Intel under another hypervisor.
   nested:
     name: "${{ matrix.copy && format('{0} #{1}', matrix.id, matrix.copy) || matrix.id }}"
     needs: [candidate, pool]
@@ -416,27 +417,23 @@ jobs:
         run: |
           vendor="$(awk -F': *' '/^vendor_id/ {print $2; exit}' /proc/cpuinfo)"
           model="$(awk -F': *' '/^model name/ {print $2; exit}' /proc/cpuinfo)"
-          printf 'cpu: %s (%s)\n' "$model" "$vendor"
-          printf 'This check boots a VM inside the leased VM, inside this Hyper-V runner VM. On AMD that\n'
-          printf 'nested virtualization is too slow for the check to finish, and on the Xeon Platinum 8573C\n'
-          printf 'and the Xeon 6973P-C nested VMs corrupt memory, so it runs only on other Intel CPUs.\n'
-          case "$vendor:$model" in
-            # See the job comment: nested VMs intermittently corrupt memory on this model.
-            GenuineIntel:*8573[Cc]*)
+          hypervisor="$(lscpu 2>/dev/null | awk -F': *' '/^Hypervisor vendor:/ {print $2; exit}' || true)"
+          printf 'cpu: %s (%s), hypervisor: %s\n' "$model" "$vendor" "${hypervisor:-unknown}"
+          printf 'This check boots a VM inside the leased VM, inside this runner VM. On AMD that nested\n'
+          printf 'virtualization is too slow for the check to finish, and under Hyper-V nested VMs corrupt\n'
+          printf 'memory, so it runs only on Intel runners under another hypervisor.\n'
+          case "$vendor:$hypervisor" in
+            # See the job comment: VMs nested twice under Hyper-V intermittently corrupt memory.
+            GenuineIntel:Microsoft)
               # Workflow command properties split on commas, so the title escapes them.
-              title='Rescheduled%2C nested VMs corrupt memory on the Xeon Platinum 8573C'
-              reason="Not run on this $model runner. On this CPU model a VM inside the leased VM intermittently ran with corrupted memory with the current Incus OVMF firmware: an invalid opcode in the firmware, once a guest kernel fault. The check is rescheduled on another runner." ;;
-            # See the job comment: nested VMs intermittently corrupt memory on this model. The model
-            # is matched as a whole word.
-            GenuineIntel:*' 6973'[Pp]-[Cc] | GenuineIntel:*' 6973'[Pp]-[Cc]' '*)
-              title='Rescheduled%2C nested VMs corrupt memory on the Xeon 6973P-C'
-              reason="Not run on this $model runner. On this CPU model a VM inside the leased VM intermittently ran with corrupted memory: a guest kernel page fault, once a guest heap corruption while a shell in the leased VM crashed. The check is rescheduled on another runner." ;;
+              title='Rescheduled%2C nested VMs corrupt memory under Hyper-V'
+              reason="Not run on this $model runner under Hyper-V. A VM inside the leased VM, which is KVM nested twice under Hyper-V, intermittently ran with corrupted memory: firmware invalid opcodes, guest kernel faults and a guest heap corruption, on several CPU models. The check is rescheduled on another runner." ;;
             GenuineIntel:*)
               printf 'run=true\n' >> "$GITHUB_OUTPUT"
               exit 0 ;;
             *)
               title='Rescheduled%2C nested VMs are too slow on AMD'
-              reason="Not run on this $model runner. On AMD hosted runners a VM inside the leased VM boots far too slowly under the runner's Hyper-V for this check to finish: its firmware alone takes 1.5 to over 4 minutes, and its guest agent did not start within 5 to 15 minutes. The check is rescheduled on another runner." ;;
+              reason="Not run on this $model runner. On AMD hosted runners a VM inside the leased VM boots far too slowly for this check to finish: its firmware alone takes 1.5 to over 4 minutes, and its guest agent did not start within 5 to 15 minutes. The check is rescheduled on another runner." ;;
           esac
           printf 'run=false\n' >> "$GITHUB_OUTPUT"
           printf '::warning title=%s::%s\n' "$title" "$reason"

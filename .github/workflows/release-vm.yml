@@ -124,9 +124,9 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  # Hosted runners are Azure Hyper-V VMs on Intel or AMD CPUs, and the label cannot choose one. On
-  # AMD, and on the Intel Xeon Platinum 8573C and Xeon 6973P-C, a VM inside the leased VM cannot run these checks;
-  # see the nested job in periodic-e2e.yml. Like Periodic E2E, the first run has one copy of each
+  # Hosted runners are VMs on Intel or AMD CPUs, under Azure Hyper-V or KVM, and the label cannot
+  # choose one. On AMD, and on Intel under Hyper-V, a VM inside the leased VM cannot run these
+  # checks; see the nested job in periodic-e2e.yml. Like Periodic E2E, the first run has one copy of each
   # check and each retry three; a copy on such a CPU skips the check and the reschedule job runs
   # it again on new runners until one is Intel.
   nested:
@@ -150,14 +150,12 @@ jobs:
         run: |
           vendor="$(awk -F': *' '/^vendor_id/ {print $2; exit}' /proc/cpuinfo)"
           model="$(awk -F': *' '/^model name/ {print $2; exit}' /proc/cpuinfo)"
-          printf 'cpu: %s (%s)\n' "$model" "$vendor"
-          case "$vendor:$model" in
-            GenuineIntel:*8573[Cc]*)
-              title='Rescheduled%2C nested VMs corrupt memory on the Xeon Platinum 8573C'
-              reason="Not run on this $model runner: nested VMs intermittently corrupt memory on this CPU model. The check is rescheduled on another runner." ;;
-            GenuineIntel:*' 6973'[Pp]-[Cc] | GenuineIntel:*' 6973'[Pp]-[Cc]' '*)
-              title='Rescheduled%2C nested VMs corrupt memory on the Xeon 6973P-C'
-              reason="Not run on this $model runner: nested VMs intermittently corrupt memory on this CPU model. The check is rescheduled on another runner." ;;
+          hypervisor="$(lscpu 2>/dev/null | awk -F': *' '/^Hypervisor vendor:/ {print $2; exit}' || true)"
+          printf 'cpu: %s (%s), hypervisor: %s\n' "$model" "$vendor" "${hypervisor:-unknown}"
+          case "$vendor:$hypervisor" in
+            GenuineIntel:Microsoft)
+              title='Rescheduled%2C nested VMs corrupt memory under Hyper-V'
+              reason="Not run on this $model runner under Hyper-V: VMs nested twice under Hyper-V intermittently corrupt memory. The check is rescheduled on another runner." ;;
             GenuineIntel:*)
               printf 'run=true\n' >> "$GITHUB_OUTPUT"
               exit 0 ;;
