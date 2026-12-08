@@ -654,6 +654,8 @@ def parser():
                                 'The share never renews the lease; it stops with release, expiry or unshare, '
                                 'and so does the link. The newest browser tab replaces an earlier one.')
     share.add_argument('--lease-file', required=True)
+    # Agents of earlier releases asked for the link with --web; the link is the only share now.
+    share.add_argument('--web', action='store_true', help=argparse.SUPPRESS)
     share.add_argument('--control', action='store_true', help='allow viewer input: taps, keys and text (default view-only)')
     share.add_argument('--max-size', type=int, default=SHARE_MAX_SIZE, metavar='PIXELS',
                        help=f'viewer resolution limit (default {SHARE_MAX_SIZE}; 0 keeps the device size)')

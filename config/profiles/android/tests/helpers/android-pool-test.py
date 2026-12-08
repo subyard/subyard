@@ -3149,7 +3149,8 @@ class Share(unittest.TestCase):
         with socket.socket() as probe:
             probe.bind(('127.0.0.1', 0))
             port = probe.getsockname()[1]
-        for patcher in (patch.dict(os.environ, ANDROID_PUBLIC_ROOT=str(self.root), SUBYARD_ANDROID_WEB_PORT=str(port)),
+        for patcher in (patch.dict(os.environ, ANDROID_PUBLIC_ROOT=str(self.root), SUBYARD_ANDROID_WEB_TEST='1',
+                                   SUBYARD_ANDROID_WEB_PORT=str(port)),
                         patch.object(client, 'CONTROL', str(self.root / 'control.sock')),
                         patch.object(web, 'ROUTE', str(route)), patch.object(web, 'PORT', port),
                         patch.object(client, 'POOL_CONFIG', str(route))):
@@ -3254,7 +3255,7 @@ class Share(unittest.TestCase):
 
 
 class WebShare(unittest.TestCase):
-    """share --web: the owner route, refusals and the gateway's WebSocket session contract."""
+    """share: the owner route, refusals and the gateway's WebSocket session contract."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix='android-web-', dir='/tmp')
@@ -3276,7 +3277,8 @@ class WebShare(unittest.TestCase):
             self.assertEqual(web.route(), ('https://owner.tailnet.ts.net:33222/', None))
 
     def test_share_collects_its_refusals(self):
-        args = client.validate(['share', '--lease-file', str(self.root / 'lease.json')])
+        # --web of earlier releases still parses and asks for the same link.
+        args = client.validate(['share', '--web', '--lease-file', str(self.root / 'lease.json')])
         with patch.object(web, 'ROUTE', str(self.root / 'absent.json')), \
              patch.dict(os.environ, SUBYARD_EMU_INSTANCE='l1', SUBYARD_EMU_PROJECT='p'):
             with self.assertRaises(client.Error) as refused:

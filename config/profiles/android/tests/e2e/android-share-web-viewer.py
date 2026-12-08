@@ -3,8 +3,11 @@
 
 Opens the printed link in headless Chromium over the DevTools protocol and gates on a first decoded
 frame within 60 s and on input: at least 4 of 8 clicks on the page must change the device's focused
-window and the page within 5 s, with a median click-to-frame time of at most 3 s. Scroll frame rates
-are logged only. The device side (Settings readiness, focus) is read through the agent's lease adb.
+window and the page within 5 s, with a median click-to-frame time of at most 3 s. With --slow-input
+(an emulator in a VM yard inside the runner VM, which does not accept UI input in time) one click
+that changes the focused window and the page within 30 s is enough and latencies are logged only.
+Scroll frame rates are logged only. The device side (Settings readiness, focus) is read through the
+agent's lease adb.
 """
 import argparse
 import importlib.util
@@ -186,6 +189,7 @@ def measure(args, result, browser):
     result['scroll_fps'] = round(changes / seconds, 1)
     result['decoder_fps_last'] = decoded.get('fps')
 
+    taps_delivered, tap_window = (1, FOCUS_CHANGE_SECONDS) if args.slow_input else (TAPS_DELIVERED, TAP_WINDOW_SECONDS)
     latencies, delivered, attempts = [], 0, []
     result['attempts'] = attempts
     for _attempt in range(TAPS):
@@ -197,7 +201,7 @@ def measure(args, result, browser):
         moment = browser.evaluate('performance.now()')
         browser.click(*target)
         changed = None
-        wait_until = time.monotonic() + TAP_WINDOW_SECONDS
+        wait_until = time.monotonic() + tap_window
         while changed is None and time.monotonic() < wait_until:
             changed = browser.evaluate(f'window.laneChanges.find(t => t > {moment}) ?? null')
             time.sleep(0.02)
@@ -222,10 +226,10 @@ def measure(args, result, browser):
     if latencies:
         result['tap_latency_median_ms'] = round(statistics.median(latencies) * 1000)
     result['decode_errors'] = browser.stats().get('decodeErrors')
-    if delivered < TAPS_DELIVERED:
+    if delivered < taps_delivered:
         raise RuntimeError(f'only {delivered} of {TAPS} clicks changed the focused device window and the page '
-                           f'within {TAP_WINDOW_SECONDS}s')
-    if statistics.median(latencies) > TAP_MEDIAN_SECONDS:
+                           f'within {tap_window}s')
+    if not args.slow_input and statistics.median(latencies) > TAP_MEDIAN_SECONDS:
         raise RuntimeError(f'median click-to-frame time {result["tap_latency_median_ms"]} ms exceeds {TAP_MEDIAN_SECONDS}s')
 
     # A link without the share secret is refused; the newest valid viewer then takes the share back.
@@ -251,6 +255,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--chromium', required=True)
     parser.add_argument('--adb', required=True, help='an adb command bound to the shared lease')
+    parser.add_argument('--slow-input', action='store_true',
+                        help='require only that one click takes effect: the emulator runs in a nested VM yard')
     parser.add_argument('url', help='the link printed by android-broker share, on an owner loopback origin')
     args = parser.parse_args()
     result = dict(errors=[])

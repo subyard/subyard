@@ -551,8 +551,10 @@ the device when Tailscale stops. Each click waits up to 180 seconds for the Sett
 focused with a clickable entry in its UI dump and targets that entry; while waiting it presses Wait
 on up to five System UI "isn't responding" dialogs and lists when in `anr_waits`. Scroll frame
 rates are logged. tailscaled's own HTTPS proxy and certificate are not part of the lane. The optional
-`share-vm` lane runs the same checks from a VM yard, where the link reaches the yard through the
-owner socket unit and the yard SSH alias, and requires teardown to remove the unit. Release
+`share-vm` lane, dispatched on demand, runs the same checks from a VM yard, where the link reaches
+the yard through the owner socket unit and the yard SSH alias, and requires teardown to remove the
+unit. Because the emulator then runs in a VM inside the runner VM, it requires only one click that
+changes the focused window and the page within 30 seconds and logs click latencies. Release
 acceptance runs `share` on the GitHub-hosted ubuntu-24.04 runner itself, as Periodic E2E does,
 because an emulator in a VM inside the runner VM does not accept UI input in time. This applies at
 the full release level too, where the other Android lanes require a VM.

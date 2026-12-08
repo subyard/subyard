@@ -20,7 +20,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 # The yard's loopback viewer port, which the owner route forwards to; host-free tests use another.
-PORT = int(os.environ.get('SUBYARD_ANDROID_WEB_PORT') or 8766)
+PORT = int(os.environ['SUBYARD_ANDROID_WEB_PORT']) if os.environ.get('SUBYARD_ANDROID_WEB_TEST') == '1' else 8766
 ROUTE = '/etc/subyard/emu-web.json'
 SERVER_JAR = HERE / 'scrcpy-server'
 DEVICE_JAR = '/data/local/tmp/subyard-scrcpy-server.jar'

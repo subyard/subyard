@@ -438,11 +438,17 @@ class OwnerHook(unittest.TestCase):
         self.assertEqual(self.hook('--yes', kind='vm', listeners=f'127.0.0.1:{PORT}').returncode, 0)
         self.assertIn(f'owner port {PORT} is in use', self.route()['unavailable'])
         self.assertEqual(self.unit_files(), {})
-        # Its own listening socket never makes the port busy for this yard.
+        # Its own active socket never makes the port busy while its unit files change.
         self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
-        self.update(lambda s: s['units'][SOCKET].update(active=False))
+        (self.units / SERVICE).write_text((self.units / SERVICE).read_text().replace('BatchMode', 'Batch'))
         self.assertEqual(self.hook('--yes', kind='vm', listeners=f'127.0.0.1:{PORT}').returncode, 0)
         self.assertIn('url', self.route())
+        self.assertIn('BatchMode', (self.units / SERVICE).read_text())
+        # An inactive socket of this yard does not explain another listener on the port.
+        self.update(lambda s: s['units'][SOCKET].update(active=False))
+        self.assertEqual(self.hook('--yes', kind='vm', listeners=f'127.0.0.1:{PORT}').returncode, 0)
+        self.assertIn(f'owner port {PORT} is in use', self.route()['unavailable'])
+        self.assertEqual(self.unit_files(), {})
 
     def test_vm_route_without_a_usable_ssh_alias_is_unavailable(self):
         result = self.hook('--yes', kind='vm', SSH_HOST='bad alias')

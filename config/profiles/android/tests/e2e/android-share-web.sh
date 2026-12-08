@@ -139,9 +139,11 @@ for _ in $(seq 42); do
 done
 printf 'android-share-web: guest_load1=%s\n' "$load"
 
+viewer_input=()
+[ "$kind" != vm ] || viewer_input=(--slow-input)
 viewer_status=0
 timeout --kill-after=10 1500 python3 "$here/android-share-web-viewer.py" --chromium "$chromium" --adb "$work/adb" \
-  "$local_link" > "$work/result.json" || viewer_status=$?
+  "${viewer_input[@]}" "$local_link" > "$work/result.json" || viewer_status=$?
 oom_after="$(yard_root sh -c 'cat /sys/fs/cgroup/system.slice/subyard-android-slot-*[0-9].service/memory.events' | awk '$1 == "oom_kill" {s += $2} END {print s + 0}')"
 [ "$oom_after" = "$oom_before" ] || fail "emulator slot OOM kills during sharing: $((oom_after - oom_before))"
 [ "$viewer_status" = 0 ] || fail 'the browser showed no frame or input did not reach the device'

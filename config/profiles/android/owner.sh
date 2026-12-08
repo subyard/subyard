@@ -293,8 +293,11 @@ if [ "$YARD_KIND" = vm ] && [ "$(units_owner "$port")" = foreign ]; then
 fi
 if [ "$current_device" != "$expected_device" ] || [ "$units_ready" != 1 ]; then
   listeners="$(ss -H -ltn "sport = :$port" 2>/dev/null | awk '{print $4}')"
-  # This yard's own socket unit may already listen while its files change.
-  if [ "$(units_owner "$port")" != ours ] && grep -Eq "^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]):$port\$" <<<"$listeners"; then
+  # Only this yard's own active socket unit may already listen while its files change.
+  own_listener=0
+  [ "$YARD_KIND" != vm ] || [ "$(units_owner "$port")" != ours ] ||
+    ! systemctl is-active --quiet "$(socket_unit "$port")" 2>/dev/null || own_listener=1
+  if [ "$own_listener" != 1 ] && grep -Eq "^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]):$port\$" <<<"$listeners"; then
     reasons+=("owner port $port is in use")
   fi
 fi
