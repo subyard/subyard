@@ -75,6 +75,7 @@ const (
 	ConfigSyncManifestUnsupported
 	ConfigConflictingCommandSettings
 	ConfigProfileUnsupportedPeers
+	ConfigProfileUnsupportedRoutes
 )
 
 const (
@@ -92,6 +93,7 @@ var configRefusalTexts = map[ConfigRefusalCode]struct{ template, next string }{
 	ConfigProfileUnsupportedScope:        {"profile %q has an unsupported PROVISION_SCOPE", "restore the shipped profile package"},
 	ConfigProfileUnsupportedHostAccess:   {"profile %q has an unsupported REQUIRES_HOST_ACCESS", "restore the shipped profile package"},
 	ConfigProfileUnsupportedPeers:        {"profile %q has an unsupported YARD_PEERS", "restore the shipped profile package"},
+	ConfigProfileUnsupportedRoutes:       {"profile %q has an unsupported SERVICE_ROUTES", "restore the shipped profile package"},
 	ConfigRoleForbidsSetting:             {"selected yard role forbids non-empty %s", roleNext},
 	ConfigRoleRequiresDisabled:           {"selected yard role requires %s=0", roleNext},
 	ConfigVMFeaturesRequireVM:            {"VM page reporting, CPU weight, IPv4 pinning and block storage require YARD_KIND=vm", "clear those settings or use a VM yard"},
@@ -215,6 +217,7 @@ var configRefusalNames = map[ConfigRefusalCode]string{
 	ConfigSyncManifestUnsupported:        "sync-manifest-unsupported",
 	ConfigConflictingCommandSettings:     "conflicting-command-settings",
 	ConfigProfileUnsupportedPeers:        "profile-unsupported-peers",
+	ConfigProfileUnsupportedRoutes:       "profile-unsupported-service-routes",
 }
 
 // Name is the code's stable wire name, or empty for a code outside the closed set.

@@ -53,8 +53,10 @@ type Runtime struct {
 	Config            Config
 	ConfigPath        string
 	Runner            CommandRunner
+	Stdin             io.Reader
 	Stdout            io.Writer
 	Stderr            io.Writer
+	GrantsPath        string // Host-free tests replace the broker grant list.
 	Now               func() time.Time
 	Sleep             func(context.Context, time.Duration) error
 	AvailableBytes    func(string) (uint64, error)
@@ -177,6 +179,24 @@ func (runtime *Runtime) Run(ctx context.Context, arguments []string, environment
 	}
 	if action == "doctor" {
 		return runtime.doctor(ctx, environment)
+	}
+	// The grant list is independent of the pool configuration.
+	if action == "grants-apply" {
+		if !yes {
+			return errors.New("confirmation required (re-run with --yes for automation)")
+		}
+		if runtime.Stdin == nil {
+			return errors.New("grant list input is unavailable")
+		}
+		payload, err := io.ReadAll(io.LimitReader(runtime.Stdin, maxGrantBytes+1))
+		if err != nil {
+			return err
+		}
+		path := runtime.GrantsPath
+		if path == "" {
+			path = GrantsPath
+		}
+		return ApplyGrants(path, string(payload))
 	}
 	if err := runtime.Config.Validate(); err != nil {
 		return err

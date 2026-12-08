@@ -248,7 +248,13 @@ func main() {
 		if configPath == "" {
 			configPath = testvmsruntime.DefaultConfigPath
 		}
-		cfg, err := testvmsruntime.LoadConfig(configPath)
+		// The broker's authorized-keys command names the granted yard; the
+		// owner host's own key and an earlier command name none.
+		grantee, err := testvmsruntime.FacadeGrantee(os.Args[2:])
+		var cfg testvmsruntime.Config
+		if err == nil {
+			cfg, err = testvmsruntime.LoadConfig(configPath)
+		}
 		if err == nil && cfg.Enabled {
 			err = testvmsruntime.EnterBrokerMemoryScope(configPath)
 		}
@@ -265,7 +271,7 @@ func main() {
 				Path: cfg.LeaseStatePath(), SlotCount: cfg.SlotCount,
 			}
 			err = (testvmsruntime.Facade{
-				Context: ctx, Input: os.Stdin,
+				Context: ctx, Input: os.Stdin, Grantee: grantee,
 				OnObserve: func(slots []testvmsruntime.LeaseSlot) []testvmsruntime.ResourceObservation {
 					return runtime.Observe(ctx, slots)
 				},
@@ -317,6 +323,7 @@ func main() {
 			err = testvmsruntime.EnterBrokerMemoryScope(configPath)
 		}
 		if err == nil {
+			runtime.Stdin = os.Stdin
 			runtime.ExecutablePath, err = os.Executable()
 		}
 		if err == nil {
