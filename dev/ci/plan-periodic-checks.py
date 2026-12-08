@@ -76,7 +76,8 @@ def published_lanes(root, core):
 def matrix_check(entry, command):
     check = {"id": entry["id"], "command": command}
     # Keep the existing matrix fields while the declarations also describe nested placement.
-    if not entry["release"] and (needs := [need for need in entry["needs"] if need != "nested-vm"]):
+    profile_periodic = entry["id"].startswith("profile:") and entry["schedule"] == "periodic"
+    if not entry["release"] and not profile_periodic and (needs := [need for need in entry["needs"] if need != "nested-vm"]):
         check["needs"] = needs
     return entry, check
 

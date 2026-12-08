@@ -12,6 +12,7 @@ CORE_VM_ID = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}(?:/[a-z0-9][a-z0-9.-]{0,63})?
 IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
 RUNNER_IMAGE = "ubuntu-24.04"
 RELEASE_SMOKE = "p0-release-smoke"
+RELEASE_SMOKE_IMAGES = {RELEASE_SMOKE: IMAGES[0], **{f"vm:{RELEASE_SMOKE}/{image}": image for image in IMAGES[1:]}}
 CORE_PREFIXES = ("vm:", "p0:", "periodic:", "published:")
 RELEASE_WRAPPER = "dev/e2e/release-vm-check.sh"
 
@@ -59,6 +60,8 @@ def release_command(entry):
     name = entry["id"]
     if (name.startswith("vm:") or entry["lease"]["driver"] == "guest"
             or entry["timeout_seconds"] is not None or "slot_index" in entry):
+        if name == RELEASE_SMOKE:
+            return ["python3", "-B", "dev/release-acceptance.py", "launch-check", name]
         return ["bash", RELEASE_WRAPPER, name.removeprefix("vm:")]
     return entry["command"]
 
@@ -150,6 +153,11 @@ def validate_checks(root, path, document, profile=None):
         if prefix in release_ids and release_ids - {prefix}:
             refusals.append(f"{prefix}: a profile cannot declare both aggregate and lane release checks")
     else:
+        for name in sorted(ids):
+            if name.startswith("vm:") and name.removeprefix("vm:") in ids:
+                refusals.append(f"{name}: bare selector collides with another declared check")
+        for name in sorted(ids.keys() & (RELEASE_SMOKE_IMAGES.keys() - {RELEASE_SMOKE})):
+            refusals.append(f"{name}: reserved for a release smoke image")
         excluded = document.get("p0_excluded", [])
         if (not isinstance(excluded, list) or any(not isinstance(lane, str) or not LEASE_NAME.fullmatch(lane) for lane in excluded)
                 or len(excluded) != len(set(excluded))):
@@ -355,6 +363,14 @@ def profile_preflight(root, name, command):
     return command
 
 
+# These rules apply to inventories from before profiles declared nested placement and images.
+LEGACY_NESTED_PROFILES = {
+    "profile:amnezia", "profile:telemetry/local", "profile:telemetry/resources",
+    "profile:android/gradle", "profile:android/memory-lease",
+    "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
+}
+
+
 def profile_checks(name, profile):
     """Give both consumers the same checks without rewriting a legacy profile receipt."""
     if "checks" in profile:
@@ -365,18 +381,22 @@ def profile_checks(name, profile):
     for lanes, dispatch in ((profile.get("lanes", [{}]), False), (profile.get("dispatch_lanes", []), True)):
         for lane in lanes:
             placement = profile | lane
+            suffix = "/" + lane["id"] if "id" in lane else ""
+            check_id = "profile:" + name + suffix
+            tier = placement.get("tier", "vm")
             needs = placement.get("needs", [])
-            if dispatch and "kvm" in needs:
+            legacy_nested = check_id in LEGACY_NESTED_PROFILES
+            if tier != "system-container" and (legacy_nested or dispatch and "kvm" in needs) and "nested-vm" not in needs:
                 needs = [*needs, "nested-vm"]
+            images = IMAGES if legacy_nested or name.startswith("test-vms") else IMAGES[:2]
             command = Path(profile["path"])
             if dispatch:
                 command = command.with_name(lane.get("script", "acceptance.sh"))
-            suffix = "/" + lane["id"] if "id" in lane else ""
-            checks.append({"id": "profile:" + name + suffix, "command": ["bash", str(command), *lane.get("arguments", [])],
-                           "tier": placement.get("tier", "vm"), "needs": needs,
+            checks.append({"id": check_id, "command": ["bash", str(command), *lane.get("arguments", [])],
+                           "tier": tier, "needs": needs,
                            "lease": {"driver": "controller"}, "timeout_seconds": lane["timeout_minutes"] * 60 if dispatch else None,
                            "release": not dispatch and not lane.get("periodic_only"), "schedule": "dispatch" if dispatch else "periodic",
-                           "images": IMAGES if dispatch else IMAGES[:2],
+                           "images": images,
                            **({"tier_reason": placement["tier_reason"]} if "tier_reason" in placement else {})})
     return checks
 

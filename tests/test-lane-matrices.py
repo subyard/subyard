@@ -19,7 +19,7 @@ IMAGES = ("debian-13", "ubuntu-24.04", "ubuntu-26.04")
 def planner_id_literals(source, catalog):
     ids = {entry["id"] for matrix in catalog.values() for entry in matrix["include"]}
     tokens = {token for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Constant)
-              and isinstance(node.value, str) for token in node.value.split()}
+              and isinstance(node.value, str) for token in re.findall(r"[\w./:-]+", node.value)}
     return sorted(value for value in tokens if value in ids or
                        re.fullmatch(r"(?:vm|p0|periodic|profile|published):[\w.-]+(?:/[\w.-]+)?", value))
 

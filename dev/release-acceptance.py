@@ -588,8 +588,7 @@ def optional_vm_not_run(name, result):
     return name.startswith(("profile:", "vm:")) and result == OPTIONAL_VM_NOT_RUN
 
 
-SMOKE_IMAGES = {"p0-release-smoke": "debian-13", "vm:p0-release-smoke/ubuntu-24.04": "ubuntu-24.04",
-                "vm:p0-release-smoke/ubuntu-26.04": "ubuntu-26.04"}
+SMOKE_IMAGES = declarations.RELEASE_SMOKE_IMAGES
 GRANT_TIERS = {"subyard-pair": "vm", "android-test": "vm", "system-container": "system-container", "runner": "runner"}
 
 def tiered_catalog(root):
@@ -3407,7 +3406,7 @@ def main():
     launch = sub.add_parser("launch-check", prog="release-vm-check",
                             help="launch one declared release check on its assigned slot")
     launch.add_argument("check")
-    launch.add_argument("--slot", required=True)
+    launch.add_argument("--slot", required=True, action=SlotSelection)
     launch.add_argument("--image", choices=declarations.IMAGES)
     hosted_tier = sub.add_parser("hosted-tier", help="print the lease tier of a hosted release job: runner or vm")
     hosted_tier.add_argument("check")
@@ -3479,8 +3478,7 @@ def main():
         if not re.fullmatch(r"[1-9][0-9]{0,2}", args.slot):
             launch.error("slot must be an integer from 1 to 999")
         inventory = profile_inventory(ROOT) if args.check.startswith("profile:") else {}
-        entries = check_declarations(ROOT, inventory)
-        entry = entries.get(args.check) or entries.get("vm:" + args.check)
+        entry = check_declarations(ROOT, inventory).get(args.check)
         if not entry or "command" not in entry:
             launch.error(f"unknown check {args.check!r}")
         env = os.environ.copy()

@@ -3536,11 +3536,14 @@ while True: time.sleep(1)
                 {"id": "own", "tier": "system-container", "timeout_seconds": 60, "command": ["bash", "dev/e2e/fixture.sh", "--lane", "x"]},
                 {"id": "group/leased", "lease": {}, "timeout_seconds": 90, "command": ["bash", "dev/e2e/fixture.sh", "run", "@TOKEN@"]},
                 {"id": "typed", "lease": {"type": "android-test"}, "timeout_seconds": 120, "command": ["bash", "dev/e2e/fixture.sh"]}]}))
-            def run(*arguments):
+            def invoke(command):
                 record.unlink(missing_ok=True)
-                result = subprocess.run(["bash", str(checkout / "dev/e2e/release-vm-check.sh"), *arguments],
+                result = subprocess.run(command, cwd=checkout,
                                         env={**os.environ, "RECORD": str(record)}, capture_output=True, text=True)
                 return result.returncode, record.read_text().splitlines() if record.exists() else [], result.stderr
+
+            def run(*arguments):
+                return invoke(["bash", m.declarations.RELEASE_WRAPPER, *arguments])
             fixture = checkout / "dev/e2e/fixture.sh"
             fixture.write_text(fixture.read_text() + '[ "$SUBYARD_E2E_TIER" = system-container ]\n')
             code, argv, _ = run("own", "--slot", "7")
@@ -3553,7 +3556,8 @@ while True: time.sleep(1)
             self.assertRegex(argv[17], r"^[0-9]{11,13}$")
             code, argv, _ = run("typed", "--slot", "3")
             self.assertEqual((code, argv[3:7]), (0, ["--type", "android-test", "--vm", "1"]))
-            for arguments in (("missing", "--slot", "1"), ("own", "--slot", "0"), ("own", "--slot", "01"), ("own",)):
+            for arguments in (("missing", "--slot", "1"), ("own", "--slot", "0"), ("own", "--slot", "01"), ("own",),
+                              ("own", "--slot", "2", "--slot", "7")):
                 code, argv, error = run(*arguments)
                 self.assertEqual((code, argv), (2, []), arguments)
                 self.assertIn("release-vm-check:", error)
@@ -3567,7 +3571,29 @@ while True: time.sleep(1)
                       for entry in old_checks]
             checks.append(checks[0] | {"id": "vm:dispatch-only", "release": False, "schedule": "dispatch"})
             checks.append(checks[2] | {"id": "vm:typed-standard", "lease": checks[2]["lease"] | {"type": "subyard-pair"}})
-            checks.append(checks[0] | {"id": m.declarations.RELEASE_SMOKE})
+            smoke = checks[0] | {"id": m.declarations.RELEASE_SMOKE}
+            qualified_smoke = smoke | {"id": "vm:" + smoke["id"], "command": ["bash", "dev/e2e/fixture.sh", "--lane", "other"]}
+            launch = [sys.executable, "-B", "dev/release-acceptance.py", "launch-check"]
+            catalog.write_text(json.dumps({"schema_version": 3, "checks": [*checks, qualified_smoke]}))
+            code, argv, _ = run(smoke["id"], "--slot", "7")
+            self.assertEqual((code, argv[1:]), (0, ["--lane", "other", "--slot", "7"]))
+            code, argv, _ = invoke([*launch, qualified_smoke["id"], "--slot", "7"])
+            self.assertEqual((code, argv[1:]), (0, ["--lane", "other", "--slot", "7"]))
+            code, argv, error = invoke([*launch, smoke["id"], "--slot", "7"])
+            self.assertEqual((code, argv), (2, []))
+            self.assertIn("unknown check", error)
+            catalog.write_text(json.dumps({"schema_version": 3, "checks": [*checks, smoke, qualified_smoke]}))
+            with self.assertRaisesRegex(ValueError, "vm:p0-release-smoke: bare selector collides"):
+                m.declarations.load_core(checkout)
+            code, argv, error = run(smoke["id"], "--slot", "7")
+            self.assertEqual((code, argv), (2, []))
+            self.assertIn("bare selector collides", error)
+            reserved = qualified_smoke | {"id": qualified_smoke["id"] + "/ubuntu-26.04"}
+            catalog.write_text(json.dumps({"schema_version": 3, "checks": [*checks, smoke, reserved]}))
+            with self.assertRaisesRegex(ValueError, "reserved for a release smoke image"):
+                m.declarations.load_core(checkout)
+
+            checks.append(smoke)
             catalog.write_text(json.dumps({"schema_version": 3, "checks": checks}))
             code, argv, _ = run("own", "--slot", "7")
             self.assertEqual((code, argv[1:]), (0, ["--lane", "x", "--slot", "7"]))
@@ -3575,7 +3601,8 @@ while True: time.sleep(1)
             self.assertEqual((code, argv[3:9]), (0, ["--type", "android-test", "--vm-count", "1", "--vm", "1"]))
             code, argv, _ = run("typed-standard", "--slot", "3")
             self.assertEqual((code, argv[3:9]), (0, ["--type", "subyard-pair", "--vm-count", "1", "--vm", "1"]))
-            code, argv, _ = run(m.declarations.RELEASE_SMOKE, "--image", "ubuntu-26.04", "--slot", "7")
+            command = m.commands(checkout, "test", {})["vm:p0-release-smoke/ubuntu-26.04"]
+            code, argv, _ = invoke([*command, "--slot", "7"])
             self.assertEqual((code, argv[1:]), (0, ["--lane", "x", "--image", "ubuntu-26.04", "--slot", "7"]))
             code, argv, error = run("dispatch-only", "--slot", "7")
             self.assertEqual((code, argv), (2, []))
@@ -3594,16 +3621,18 @@ while True: time.sleep(1)
             (checkout / core["command"][1]).write_text(lease)
             (checkout / no_lease["command"][1]).write_text("exit 0\n")
 
-            name = "test-vms"
-            profile_path = "config/profiles/test-vms/tests/e2e/acceptance.sh"
+            name = "fixture-owner"
+            profile_path = f"config/profiles/{name}/tests/e2e/acceptance.sh"
             (checkout / "dev/test-profiles.sh").write_text(f"printf '%s\\n' 'runner\t{name}\t{profile_path}'\n")
             (checkout / profile_path).parent.mkdir(parents=True)
             (checkout / profile_path).write_text(lease)
-            inventory = m.profile_inventory(root)
-            service = next(entry for entry in inventory[name]["checks"] if entry["id"].endswith("/service-container"))
-            guest = service | {"id": "profile:test-vms/guest", "release": True,
+            service = {"id": f"profile:{name}/service-container", "command": ["bash", profile_path],
+                       "tier": "vm", "needs": ["kvm", "nested-vm"], "release": False, "schedule": "dispatch",
+                       "images": list(m.declarations.IMAGES), "timeout_seconds": 7200,
+                       "lease": {"driver": "controller", "type": None, "vms": 1, "cpu": None}}
+            guest = service | {"id": f"profile:{name}/guest", "release": True,
                                "lease": {"driver": "guest", "type": "subyard-pair", "vms": 1, "cpu": None}}
-            aggregate = service | {"id": "profile:test-vms"}
+            aggregate = service | {"id": f"profile:{name}"}
             profile_checks = [aggregate, service | {"release": True}, guest]
             manifest = (checkout / profile_path).with_name("acceptance-lanes.json")
             manifest.write_text(json.dumps({"schema_version": 3, "checks": profile_checks}))
