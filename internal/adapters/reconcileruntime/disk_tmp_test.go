@@ -64,7 +64,12 @@ case "$1" in --create) mkdir -p "$FIXTURE_ROOT/tmp/subyard-disposable"; chmod 17
 		"systemctl": `case "$1" in
   is-system-running)
     count=$(cat "$FIXTURE_ROOT/count" 2>/dev/null || echo 0); count=$((count + 1)); echo "$count" > "$FIXTURE_ROOT/count"
-    if [ "${BOOT_WAIT:-0}" = 1 ] && [ "$count" -lt 3 ]; then echo starting; exit 1; fi
+    if [ "${BOOT_WAIT:-0}" = 1 ] && [ "$count" -lt 3 ]; then echo offline; exit 1; fi
+    if [ -n "${BOOT_GATE:-}" ]; then
+      [ "${2:-}" = --wait ] || { echo starting; exit 1; }
+      : > "$BOOT_GATE.waiting"
+      while [ ! -e "$BOOT_GATE" ]; do /usr/bin/sleep 0.01; done
+    fi
     echo "${SYSTEM_STATE:-running}"; [ "${SYSTEM_STATE:-running}" = running ] ;;
   show)
     case "$*" in
@@ -299,11 +304,42 @@ func TestDiskTmpPolicyWaitsForGuestBoot(t *testing.T) {
 			if output, err := run("apply", "SYSTEM_STATE=maintenance"); err == nil || !strings.Contains(string(output), "state=maintenance") {
 				t.Fatalf("terminal boot: %v %s", err, output)
 			}
-			testkit.WriteFile(t, filepath.Join(root, "bin/timeout"), []byte("#!/bin/sh\nexit 124\n"), 0700)
-			if output, err := run("apply"); err == nil || !strings.Contains(string(output), "guest boot did not complete") {
-				t.Fatalf("boot deadline: %v %s", err, output)
-			}
 		})
+	}
+}
+
+// A slow boot holds apply in systemd's own wait instead of reaching a deadline.
+func TestDiskTmpPolicyBlocksUntilBootJobsFinish(t *testing.T) {
+	root, script, _ := diskTmpFixture(t)
+	gate := filepath.Join(root, "boot-finished")
+	command := exec.Command("sh", script, "apply")
+	command.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":/usr/bin:/bin", "FIXTURE_ROOT="+root, "BOOT_GATE="+gate)
+	var output strings.Builder
+	command.Stdout, command.Stderr = &output, &output
+	if err := command.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- command.Wait() }()
+	for {
+		if _, err := os.Stat(gate + ".waiting"); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("apply finished before boot jobs: %v %s", err, output.String())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(root, "etc/systemd/system/tmp.mount")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("apply masked tmp.mount during boot", err)
+	}
+	testkit.WriteFile(t, gate, nil, 0600)
+	if err := <-done; err != nil {
+		t.Fatalf("apply after boot: %v %s", err, output.String())
+	}
+	if target, err := os.Readlink(filepath.Join(root, "etc/systemd/system/tmp.mount")); err != nil || target != "/dev/null" {
+		t.Fatalf("apply did not mask tmp.mount after boot: %q %v", target, err)
 	}
 }
 

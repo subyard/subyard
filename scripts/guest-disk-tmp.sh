@@ -428,18 +428,17 @@ wait_boot() {
   # Incus exec works before a new container's system bus and boot mounts are
   # ready. Finish boot before masking (which reloads the manager) or deciding
   # whether the active filesystem needs a restart. Degraded is a completed boot.
-  timeout --kill-after=5 120 sh -c '
-    while :; do
-      rc=0
-      state=$(systemctl is-system-running 2>/dev/null) || rc=$?
-      case "$state:$rc" in
-        running:0|degraded:1) exit 0 ;;
-        :1|unknown:1|offline:1|initializing:1|starting:1) ;;
-        *) echo "guest boot readiness failed: state=$state exit=$rc" >&2; exit 1 ;;
-      esac
-      sleep 1
-    done
-  ' || { echo 'guest boot did not complete before temporary storage setup' >&2; exit 1; }
+  # --wait returns when the manager finishes its boot jobs, which bound themselves;
+  # poll only while the manager cannot be reached yet.
+  while :; do
+    rc=0
+    state=$(systemctl is-system-running --wait 2>/dev/null) || rc=$?
+    case "$state:$rc" in
+      running:0|degraded:1) return 0 ;;
+      :1|unknown:1|offline:1) sleep 1 ;;
+      *) echo "guest boot readiness failed: state=$state exit=$rc" >&2; exit 1 ;;
+    esac
+  done
 }
 
 case "${1:-}" in
