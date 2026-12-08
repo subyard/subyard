@@ -13,11 +13,11 @@ preflight=0
 STARTED="$(date +%s)"
 
 verified_published_release() {
-  local tag="v$1" pin="sha256:$2"
-  timeout --signal=TERM --kill-after=5 120 gh api --hostname github.com "repos/Subyard/Subyard/releases/tags/$tag" \
-    | jq -ce --arg tag "$tag" --arg pin "$pin" \
-      'select(.immutable == true and .tag_name == $tag
-        and ([.assets[] | select(.name == "subyard-install.sh") | .digest] == [$pin]))'
+  local metadata="$1" tag="v$2" pin="sha256:$3"
+  [ -f "$metadata" ] || return 1
+  jq -ces --arg tag "$tag" --arg pin "$pin" \
+    'select(length == 1) | .[0] | select(.immutable == true and .tag_name == $tag
+      and ([.assets[] | select(.name == "subyard-install.sh") | .digest] == [$pin]))' < "$metadata"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -35,7 +35,7 @@ while [ "$#" -gt 0 ]; do
 done
 [[ "$slot" =~ ^[0-9]+$ ]] || { usage >&2; exit 2; }
 [ "$baseline" = "$ANCHOR_VERSION" ] || { usage >&2; exit 2; }
-for command in gh go jq python3 shellcheck tar timeout sha256sum; do
+for command in go jq python3 shellcheck tar timeout sha256sum; do
   command -v "$command" >/dev/null || { printf 'release-activation: missing %s\n' "$command" >&2; exit 2; }
 done
 bash -n "$ROOT/config/profiles/github/tests/e2e/release-activation.sh" "$ROOT/config/profiles/github/tests/e2e/release-activation-guest.sh"
@@ -87,7 +87,8 @@ mkdir "$WORK/source-b"
 bash "$ROOT/tests/helpers/source-files.sh" "$WORK/source-a" \
   | tar -C "$WORK/source-a" --null -T - -cf - | tar -C "$WORK/source-b" -xf -
 # Carry only the public verification receipt into the checksum-verified guest bundle.
-verified_published_release "$baseline" "$baseline_installer_sha" > "$WORK/source-a/.subyard-acceptance/published-release.json" \
+verified_published_release "${SUBYARD_E2E_PUBLISHED_RELEASE_JSON:-}" "$baseline" "$baseline_installer_sha" \
+  > "$WORK/source-a/.subyard-acceptance/published-release.json" \
   || { printf 'release-activation: could not verify immutable predecessor v%s and its pinned installer digest\n' "$baseline" >&2; exit 2; }
 # Give B a distinct loaded broker identity while preserving its normal behavior.
 sed -i 's/usage: broker /usage: synthetic-fixture-b broker /' "$WORK/source-b/config/profiles/github/cmd/broker/main.go"

@@ -149,33 +149,31 @@ class ActivationIdentityTest(unittest.TestCase):
         verification = re.search(r'^verified_published_release\(\) \{\n.*?^}\n', controller, re.M | re.S).group()
         release = {'immutable': True, 'tag_name': f'v{ANCHOR_VERSION}',
                    'assets': [{'name': 'subyard-install.sh', 'digest': f'sha256:{INSTALLER_SHA}'}]}
+        valid = json.dumps(release)
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
-            gh = Path(temporary)/'gh'
-            gh.write_text('''#!/bin/sh
-[ "$GH_TOKEN" = fixture-token ] && [ "$#" = 4 ] && [ "$1" = api ] \
-  && [ "$2" = --hostname ] && [ "$3" = github.com ] \
-  && [ "$4" = "repos/Subyard/Subyard/releases/tags/v$ANCHOR_VERSION" ] || exit 99
-cat
-exit "$API_EXIT"
-''')
-            gh.chmod(0o700)
-            script = 'set -euo pipefail\n' + verification + '\nverified_published_release "$1" "$2"'
-            for changes, api_exit, accepted in (
-                    ({}, 0, True),
-                    ({}, 1, False),
-                    ({'immutable': False}, 0, False),
-                    ({'tag_name': 'v0.0.0'}, 0, False),
-                    ({'assets': []}, 0, False),
-                    ({'assets': release['assets'] * 2}, 0, False),
-                    ({'assets': [{'name': 'subyard-install.sh', 'digest': 'sha256:' + '0'*64}]}, 0, False)):
-                with self.subTest(changes=changes, api_exit=api_exit):
-                    result = subprocess.run(['bash', '-c', script, 'fixture', ANCHOR_VERSION, INSTALLER_SHA],
-                        env=dict(os.environ, PATH=temporary+':'+os.environ['PATH'], GH_TOKEN='fixture-token',
-                                 ANCHOR_VERSION=ANCHOR_VERSION, API_EXIT=str(api_exit)),
-                        input=json.dumps(release | changes), capture_output=True, text=True, timeout=5)
+            script = 'set -euo pipefail\n' + verification + '\nverified_published_release "$1" "$2" "$3"'
+            env = {key: value for key, value in os.environ.items() if key not in ('GH_TOKEN', 'GITHUB_TOKEN')}
+            for name, response, accepted in (
+                    ('valid', valid, True),
+                    ('missing', None, False),
+                    ('malformed', valid[:-1], False),
+                    ('multiple', valid + '\n' + valid, False),
+                    ('mutable', json.dumps(release | {'immutable': False}), False),
+                    ('wrong-tag', json.dumps(release | {'tag_name': 'v0.0.0'}), False),
+                    ('missing-asset', json.dumps(release | {'assets': []}), False),
+                    ('duplicate-asset', json.dumps(release | {'assets': release['assets'] * 2}), False),
+                    ('wrong-digest', valid.replace(INSTALLER_SHA, '0'*64), False)):
+                with self.subTest(name=name):
+                    metadata = Path(temporary)/name
+                    if response is not None:
+                        metadata.write_text(response)
+                    result = subprocess.run(['bash', '-c', script, 'fixture', str(metadata), ANCHOR_VERSION, INSTALLER_SHA],
+                        env=env, capture_output=True, text=True, timeout=5)
                     self.assertEqual(result.returncode == 0, accepted, result.stderr)
                     if accepted:
                         self.assertEqual(json.loads(result.stdout), release)
+                    else:
+                        self.assertEqual(result.stdout, '')
 
     def test_controller_forwards_optional_native_wait_and_preserves_exit(self):
         controller = GUEST.with_name('release-activation.sh').read_text()
