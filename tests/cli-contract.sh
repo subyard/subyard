@@ -193,9 +193,9 @@ printf 'ok: CLI help, globals and profile completion contract\n'
 
 # Shell adapters use the same terminal reader as native commands.
 printf -v shell_prompt '%q ' bash -c '. "$1"; confirm "Proceed?" "$2"' bash "$ROOT/scripts/lib/ui.sh"
-printf 'ы\nн\n' | ASSUME_YES=0 SHELL=/bin/bash script --echo never -qefc "$shell_prompt n" /dev/null > "$CLI_TMP/shell-confirm"
-[ "$(grep -Fc 'Proceed? [y/N]' "$CLI_TMP/shell-confirm")" = 2 ] &&
-  [ "$(grep -Fc 'Unrecognized answer; asking again.' "$CLI_TMP/shell-confirm")" = 1 ] ||
+printf 'ы\n\245\nн\n' | LC_ALL=C ASSUME_YES=0 SHELL=/bin/bash script --echo never -qefc "$shell_prompt n" /dev/null > "$CLI_TMP/shell-confirm"
+[ "$(grep -Fc 'Proceed? [y/N]' "$CLI_TMP/shell-confirm")" = 3 ] &&
+  [ "$(grep -Fc 'Unrecognized answer; asking again.' "$CLI_TMP/shell-confirm")" = 2 ] ||
   fail 'shell confirmation did not retry before accepting the layout answer'
 if printf 'т\n' | ASSUME_YES=0 SHELL=/bin/bash script --echo never -qefc "$shell_prompt y" /dev/null > "$CLI_TMP/shell-decline"; then
   fail 'shell confirmation accepted a negative layout answer'

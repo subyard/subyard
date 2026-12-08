@@ -18,7 +18,7 @@ var layouts = [...]struct{ yes, no string }{
 
 // Answer trims whitespace and recognizes English yes/no words and single
 // characters that have one meaning across the supported layouts.
-// Empty, unrecognized and ambiguous input returns false for all three results.
+// Empty, malformed, unrecognized and ambiguous input returns false for all three results.
 func Answer(input string) (yes, no, ok bool) {
 	input = strings.TrimSpace(input)
 	switch strings.ToLower(input) {
@@ -27,12 +27,13 @@ func Answer(input string) (yes, no, ok bool) {
 	case "no":
 		return false, true, true
 	}
-	if utf8.RuneCountInString(input) != 1 {
+	key, size := utf8.DecodeRuneInString(input)
+	if key == utf8.RuneError || size != len(input) {
 		return false, false, false
 	}
 	for _, layout := range layouts {
-		yes = yes || strings.Contains(layout.yes, input)
-		no = no || strings.Contains(layout.no, input)
+		yes = yes || strings.ContainsRune(layout.yes, key)
+		no = no || strings.ContainsRune(layout.no, key)
 	}
 	if yes == no {
 		return false, false, false

@@ -20,6 +20,10 @@ func TestAnswer(t *testing.T) {
 		{input: "maybe"},
 		{input: "нт"},
 		{input: "ы"},
+		{input: "\x85"},
+		{input: "\x98"},
+		{input: "\xa5"},
+		{input: "\xcf"},
 	} {
 		yes, no, ok := Answer(test.input)
 		if yes != test.yes || no != test.no || ok != (test.yes || test.no) {

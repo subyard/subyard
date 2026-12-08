@@ -130,16 +130,19 @@ func TestStreamPromptDeclinesExplicitNo(t *testing.T) {
 }
 
 func TestStreamPromptRetriesInvalidInteractiveInput(t *testing.T) {
-	var output bytes.Buffer
-	accepted, err := (streamPrompt{
-		input: strings.NewReader("ы\nн\n"), output: &output, interactive: func() bool { return true },
-	}).Confirm(context.Background(), domain.ConfirmationRequest{
-		Summary: "Update configuration", Default: domain.ConfirmationDefaultYes,
-	})
-	if !accepted || err != nil || strings.Count(output.String(), "Proceed?") != 2 ||
-		!strings.Contains(output.String(), "Unrecognized answer; asking again.\n") ||
-		strings.Count(output.String(), "Unrecognized answer; asking again.") != 1 {
-		t.Fatalf("invalid retry accepted=%v err=%v output=%q", accepted, err, output.String())
+	for name, invalid := range map[string]string{"unknown": "ы", "malformed UTF-8": "\xa5"} {
+		t.Run(name, func(t *testing.T) {
+			var output bytes.Buffer
+			accepted, err := (streamPrompt{
+				input: strings.NewReader(invalid + "\nн\n"), output: &output, interactive: func() bool { return true },
+			}).Confirm(context.Background(), domain.ConfirmationRequest{
+				Summary: "Update configuration", Default: domain.ConfirmationDefaultNo,
+			})
+			if !accepted || err != nil || strings.Count(output.String(), "Proceed?") != 2 ||
+				strings.Count(output.String(), "Unrecognized answer; asking again.\n") != 1 {
+				t.Fatalf("invalid retry accepted=%v err=%v output=%q", accepted, err, output.String())
+			}
+		})
 	}
 }
 
