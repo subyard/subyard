@@ -182,6 +182,9 @@ func (fake *fakeIncus) project(args []string) (string, error) {
 	case "set":
 		project.config[args[3]] = args[4]
 		return "", nil
+	case "unset":
+		delete(project.config, args[3])
+		return "", nil
 	case "show":
 		return fakeJSON(project.config), nil
 	case "delete":
@@ -207,8 +210,12 @@ func (fake *fakeIncus) instance(project *fakeIncusProject, args []string) (strin
 	case "info", "console":
 		return vm.status, nil
 	case "config":
-		if args[1] == "get" {
+		switch args[1] {
+		case "get":
 			return vm.config[args[3]], nil
+		case "set":
+			vm.config[args[3]] = args[4]
+			return "", nil
 		}
 	case "start":
 		vm.status = "RUNNING"

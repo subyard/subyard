@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -94,7 +95,7 @@ func guestResetSections(err error) map[string]string {
 	return sections
 }
 
-// guestResetGuard runs the builder's idempotent steps and reruns a step once after a guest reset.
+// guestResetGuard runs the builder's idempotent steps with at most one recovery rerun per step.
 type guestResetGuard struct {
 	runtime *Runtime
 	vm      string
@@ -102,23 +103,52 @@ type guestResetGuard struct {
 	console *consoleWatch
 	resets  int
 	// record stores the evidence of a reset the guard recovered from.
-	record func(*guestResetEvidence) error
+	record          func(*guestResetEvidence) error
+	recordReconnect func(error) error
 }
 
-func (guard *guestResetGuard) run(ctx context.Context, step string, operation func() error) error {
+// Boot tracking also enables same-boot recovery; those operations must reserve
+// exit 255 for Incus by using guestWithExecStatus.
+func (guard *guestResetGuard) run(ctx context.Context, step string, trackBoot bool, operation func() error) error {
 	var earlier []error
 	for rerun := 0; ; rerun++ {
 		before := guard.events.guestResetCount()
+		var bootID string
+		if trackBoot {
+			bootID = guard.bootID(ctx)
+		}
 		err := operation()
 		if err == nil {
 			return nil
 		}
-		if !guard.guestReset(ctx, err, before) {
-			return errors.Join(append([]error{err}, earlier...)...)
+		failed := append([]error{err}, earlier...)
+		if !incusExecDisconnected(err) {
+			return errors.Join(failed...)
+		}
+		reset := guard.waitGuestReset(ctx, before)
+		var currentBootID string
+		if !reset && bootID != "" && ctx.Err() == nil {
+			currentBootID = guard.bootID(ctx)
+			reset = guard.events.guestResetCount() != before || (currentBootID != "" && currentBootID != bootID)
+		}
+		if !reset {
+			if currentBootID == "" || ctx.Err() != nil || rerun >= guestResetReruns {
+				return errors.Join(failed...)
+			}
+			evidence := fmt.Errorf("%s Incus agent answered on the same boot (%s) after %s failed (%s)",
+				guard.vm, bootID, step, readinessProbeMetadata(err))
+			if err := guard.recordReconnect(evidence); err != nil {
+				return errors.Join(append(failed, evidence, fmt.Errorf("record Incus agent reconnect: %w", err))...)
+			}
+			fmt.Fprintf(guard.runtime.Stdout, "  [warn] %s; running the step again\n", evidence)
+			earlier = append(earlier, evidence)
+			continue
 		}
 		guard.resets++
 		evidence := guard.capture(ctx, step)
-		failed := append([]error{err}, earlier...)
+		if currentBootID != "" && currentBootID != bootID {
+			evidence.sections[evidence.prefix()+"boot_id"] = bootID + " -> " + currentBootID
+		}
 		failed = append(failed, evidence)
 		if rerun >= guestResetReruns {
 			return errors.Join(failed...)
@@ -135,11 +165,14 @@ func (guard *guestResetGuard) run(ctx context.Context, step string, operation fu
 	}
 }
 
-// guestReset says whether err is a guest command cut off by a reset of the guest. The vsock
-// failure can reach the exec before Incus's record of the reset reaches the event stream.
-func (guard *guestResetGuard) guestReset(ctx context.Context, err error, before int) bool {
+func incusExecDisconnected(err error) bool {
 	var native *CommandError
-	if !errors.As(err, &native) || native.ExitCode != 255 || !guard.events.streaming() {
+	return errors.As(err, &native) && native.ExitCode == 255
+}
+
+// The vsock failure can reach the exec before Incus's reset record reaches the event stream.
+func (guard *guestResetGuard) waitGuestReset(ctx context.Context, before int) bool {
+	if !guard.events.streaming() {
 		return false
 	}
 	rt := guard.runtime
@@ -150,6 +183,19 @@ func (guard *guestResetGuard) guestReset(ctx context.Context, err error, before 
 		}
 	}
 	return true
+}
+
+var guestBootID = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+func (guard *guestResetGuard) bootID(ctx context.Context) string {
+	probeCtx, cancel := context.WithTimeout(ctx, guestResetProbe)
+	defer cancel()
+	output, err := guard.runtime.guest(probeCtx, guard.vm, nil, "cat", "/proc/sys/kernel/random/boot_id")
+	id := strings.TrimSpace(output)
+	if err != nil || probeCtx.Err() != nil || !guestBootID.MatchString(id) {
+		return ""
+	}
+	return id
 }
 
 // capture reads the VM's native state, QMP and QEMU logs and console before any restart.
@@ -223,7 +269,7 @@ func (guard *guestResetGuard) recover(ctx context.Context, evidence *guestResetE
 	}
 	if _, err := rt.guest(ctx, vm, []string{"DEBIAN_FRONTEND=noninteractive"},
 		"timeout", "--kill-after=10", fmt.Sprintf("%.0f", guestResetRepair.Seconds()),
-		"dpkg", "--force-confdef", "--force-confold", "--configure", "-a"); err != nil {
+		"sh", "-eu", "-c", guestRepairPackages); err != nil {
 		return fmt.Errorf("repair interrupted package configuration in %s: %w", vm, err)
 	}
 	return nil

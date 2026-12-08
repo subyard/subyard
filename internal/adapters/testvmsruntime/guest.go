@@ -290,11 +290,26 @@ func (runtime *Runtime) waitAgent(ctx context.Context, vm string, stopConsole fu
 	return nil
 }
 
+// Reserve exit 255 for Incus. A command in the guest can also exit 255, so report
+// its status on stderr and return a different failure code to the exec client.
+const guestExecStatus = `"$@"
+status=$?
+if [ "$status" -eq 255 ]; then
+  printf 'guest command exited with status 255\n' >&2
+  exit 254
+fi
+exit "$status"`
+
+func (runtime *Runtime) guestWithExecStatus(ctx context.Context, vm string, environment []string, arguments ...string) (string, error) {
+	command := append([]string{"sh", "-c", guestExecStatus, "sh"}, arguments...)
+	return runtime.guest(ctx, vm, environment, command...)
+}
+
 func (runtime *Runtime) configureGuestSSH(ctx context.Context, vm string) error {
-	if _, err := runtime.guest(ctx, vm, nil, "usermod", "--password", "x", "dev"); err != nil {
+	if _, err := runtime.guestWithExecStatus(ctx, vm, nil, "usermod", "--password", "x", "dev"); err != nil {
 		return err
 	}
-	account, err := runtime.guest(ctx, vm, nil, "passwd", "--status", "dev")
+	account, err := runtime.guestWithExecStatus(ctx, vm, nil, "passwd", "--status", "dev")
 	if err != nil {
 		return err
 	}
@@ -307,10 +322,10 @@ printf "dev ALL=(ALL) NOPASSWD:ALL\n" > "$temp"
 chmod 0440 "$temp"
 visudo -cf "$temp"
 mv -f "$temp" "$target"`
-	if _, err := runtime.guest(ctx, vm, nil, "sh", "-eu", "-c", sudoPolicy); err != nil {
+	if _, err := runtime.guestWithExecStatus(ctx, vm, nil, "sh", "-eu", "-c", sudoPolicy); err != nil {
 		return err
 	}
-	if _, err := runtime.guest(ctx, vm, nil,
+	if _, err := runtime.guestWithExecStatus(ctx, vm, nil,
 		"runuser", "-u", "dev", "--", "sudo", "-n", "true"); err != nil {
 		return fmt.Errorf("%s passwordless sudo is not available: %w", vm, err)
 	}
@@ -347,25 +362,24 @@ install -d -m 0755 /run/sshd
 sshd -t
 # Socket-activated installations can have no running sshd yet.
 systemctl reload-or-restart ssh.service`
-	if _, err := runtime.guest(ctx, vm, nil, "sh", "-eu", "-c", sshPolicy); err != nil {
+	if _, err := runtime.guestWithExecStatus(ctx, vm, nil, "sh", "-eu", "-c", sshPolicy); err != nil {
 		return err
 	}
-	sshdConfig, err := runtime.guest(ctx, vm, nil, "sshd", "-T")
+	sshdConfig, err := runtime.guestWithExecStatus(ctx, vm, nil, "sshd", "-T")
 	if err != nil {
 		return err
 	}
 	if !linePresent(sshdConfig, "passwordauthentication no") {
 		return fmt.Errorf("%s SSH password authentication is not disabled", vm)
 	}
-	if _, err := runtime.guest(ctx, vm, nil, "systemctl", "is-active", "--quiet", "ssh"); err != nil {
+	if _, err := runtime.guestWithExecStatus(ctx, vm, nil, "systemctl", "is-active", "--quiet", "ssh"); err != nil {
 		return err
 	}
 	fmt.Fprintf(runtime.Stdout, "  [ ok ] %s cloud-init and SSH service are ready\n", vm)
 	return nil
 }
 
-func (runtime *Runtime) checkGuestTools(ctx context.Context, vm string) error {
-	const check = `test "$(cat /var/lib/subyard/e2e-dependencies.revision 2>/dev/null)" = "$DEPENDENCY_REVISION" &&
+const guestToolchainCheck = `test "$(cat /var/lib/subyard/e2e-dependencies.revision 2>/dev/null)" = "$DEPENDENCY_REVISION" &&
 command -v git >/dev/null &&
 command -v curl >/dev/null &&
 command -v jq >/dev/null &&
@@ -377,7 +391,9 @@ command -v sshd >/dev/null &&
 command -v sudo >/dev/null &&
 command -v sg >/dev/null &&
 command -v zsh >/dev/null`
-	_, err := runtime.guest(ctx, vm, []string{"DEPENDENCY_REVISION=" + guestDependencyRevision}, "sh", "-c", check)
+
+func (runtime *Runtime) checkGuestTools(ctx context.Context, vm string) error {
+	_, err := runtime.guestWithExecStatus(ctx, vm, []string{"DEPENDENCY_REVISION=" + guestDependencyRevision}, "sh", "-c", guestToolchainCheck)
 	return err
 }
 
@@ -389,29 +405,47 @@ type guestToolchainError struct {
 func (err *guestToolchainError) Error() string { return err.cause.Error() }
 func (err *guestToolchainError) Unwrap() error { return err.cause }
 
-func (runtime *Runtime) ensureGuestTools(ctx context.Context, vm string) error {
-	dependencyEnvironment := []string{"DEPENDENCY_REVISION=" + guestDependencyRevision}
-	if err := runtime.checkGuestTools(ctx, vm); err != nil {
-		var failedOutput string
-		if err := runtime.progress(ctx, "installing test toolchain in "+vm, func() error {
-			const install = `export DEBIAN_FRONTEND=noninteractive
+const guestRepairPackages = "dpkg --force-confdef --force-confold --configure -a"
+
+// The previous exec can leave apt running. Its descendants inherit the lock,
+// and the revision marker becomes valid only once the install finishes.
+const guestToolchainInstall = `install -d -m 0755 /var/lib/subyard
+exec 9>/var/lib/subyard/.e2e-toolchain.lock
+flock 9
+if ` + guestToolchainCheck + `; then exit 0; fi
+rm -f -- /var/lib/subyard/e2e-dependencies.revision
+export DEBIAN_FRONTEND=noninteractive
+# APT refuses to proceed while the dpkg journal has a numeric entry.
+for update in /var/lib/dpkg/updates/[0-9]*; do
+  case "${update##*/}" in *[!0-9]*) continue ;; esac
+  ` + guestRepairPackages + `
+  break
+done
 apt_options='Acquire::Retries=5'
 group_tools=''
 if ! command -v sg >/dev/null 2>&1; then group_tools=util-linux-extra; fi
 apt-get -o "$apt_options" -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq
 apt-get -o "$apt_options" -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install -y -qq --no-install-recommends \
   build-essential ca-certificates curl expect git golang-go jq make openssh-client openssh-server ripgrep shellcheck sudo tar xz-utils zsh $group_tools
-install -d -m 0755 /var/lib/subyard
 temp="$(mktemp /var/lib/subyard/.e2e-dependencies.XXXXXX)"
 trap 'rm -f "$temp"' EXIT
 printf '%s\n' "$DEPENDENCY_REVISION" > "$temp"
 chmod 0644 "$temp"
 mv -f "$temp" /var/lib/subyard/e2e-dependencies.revision
 trap - EXIT`
+
+func (runtime *Runtime) ensureGuestTools(ctx context.Context, vm string, returnProbeDisconnect bool) error {
+	dependencyEnvironment := []string{"DEPENDENCY_REVISION=" + guestDependencyRevision}
+	if err := runtime.checkGuestTools(ctx, vm); err != nil {
+		if returnProbeDisconnect && incusExecDisconnected(err) {
+			return &guestToolchainError{cause: err}
+		}
+		var failedOutput string
+		if err := runtime.progress(ctx, "installing test toolchain in "+vm, func() error {
 			command := guestToolchainCommand(
-				install, guestToolchainTimeout, guestToolchainKillAfter,
+				guestToolchainInstall, guestToolchainTimeout, guestToolchainKillAfter,
 			)
-			output, err := runtime.guest(ctx, vm, dependencyEnvironment, command...)
+			output, err := runtime.guestWithExecStatus(ctx, vm, dependencyEnvironment, command...)
 			if err != nil {
 				var native *CommandError
 				if errors.As(err, &native) && native.Message != strings.TrimSpace(output) {
@@ -437,7 +471,7 @@ for variant in minimal cloud; do
   incus image list "$alias" --project default --format json | jq -e --arg fp "$fingerprint" \
     'length == 1 and .[0].fingerprint == $fp and .[0].type == "container"' >/dev/null
 done`
-		if _, err := runtime.guest(ctx, vm, nil, "sh", "-c", seed); err != nil {
+		if _, err := runtime.guestWithExecStatus(ctx, vm, nil, "sh", "-c", seed); err != nil {
 			return err
 		}
 	}

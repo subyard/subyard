@@ -985,7 +985,7 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 					if strings.Contains(command, "cloud-init status --wait") {
 						return []byte(`{"status":"done"}`), nil, nil
 					}
-					if strings.HasSuffix(command, "-- passwd --status dev") {
+					if strings.HasSuffix(command, " passwd --status dev") {
 						return []byte("dev P fixture"), nil, nil
 					}
 					return nil, nil, nil
