@@ -173,6 +173,7 @@ PY_PROVENANCE
 '''.replace("ARCH", {"x86_64": "amd64", "aarch64": "arm64"}[m.platform.machine()]))
     if optional_vms:
         shutil.copy2(root / "dev/release-acceptance.py", checkout / "dev/release-acceptance.py")
+        shutil.copy2(root / "dev/test_declarations.py", checkout / "dev/test_declarations.py")
     return checkout
 
 
@@ -407,7 +408,7 @@ exit "$COLLECTOR_EXIT"
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
             directory = Path(temporary)
             checkout = fixture_checkout(directory)
-            for name in ('dev/release-acceptance.py', 'config/profiles/github/tests/run.sh'):
+            for name in ('dev/release-acceptance.py', 'dev/test_declarations.py', 'config/profiles/github/tests/run.sh'):
                 target = checkout/name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(root/name, target)
@@ -436,7 +437,7 @@ exit "$COLLECTOR_EXIT"
             directory = Path(temporary)
             checkout = fixture_checkout(directory)
             runners = [f"config/profiles/{profile}/tests/run.sh" for profile in ("github", "test-vms")]
-            for name in ["dev/release-acceptance.py", ".github/workflows/release.yml", *runners]:
+            for name in ["dev/release-acceptance.py", "dev/test_declarations.py", ".github/workflows/release.yml", *runners]:
                 target = checkout / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(root / name, target)
@@ -3421,8 +3422,11 @@ while True: time.sleep(1)
                 m.core_vm_checks(source)
 
     def test_shipped_core_vm_catalog_names_existing_scripts(self):
-        catalog = json.loads((root / m.CORE_VM_CATALOG).read_text())
-        self.assertEqual(m.core_vm_checks(root), [entry["id"] for entry in catalog["checks"]])
+        catalog = {"checks": m.core_vm_catalog(root)}
+        declarations = json.loads((root / m.CORE_VM_CATALOG).read_text())
+        self.assertEqual(declarations["schema_version"], 3)
+        self.assertEqual(m.core_vm_checks(root), [entry["id"].removeprefix("vm:") for entry in declarations["checks"]
+                                                 if entry["release"] and entry["id"].startswith("vm:")])
         default = next(entry for entry in catalog["checks"] if entry["id"] == "integration-selection/default")
         self.assertEqual(default["command"], ["bash", "dev/e2e/integration-selection.sh", "default"])
         self.assertEqual(default["lease"], {})
@@ -3507,7 +3511,7 @@ while True: time.sleep(1)
                 "cannot parse the update boundaries in internal/adapters/releaseruntime/source_policy.go"])
 
     def test_previous_release_requires_direct_row_and_all_agent_check(self):
-        catalog = json.loads((root / m.CORE_VM_CATALOG).read_text())
+        catalog = {"checks": m.core_vm_catalog(root)}
         self.assertEqual(published_baseline_refusals(root, catalog, "99.0.0"), [
             "previous release 99.0.0: expected direct baseline",
             "previous release 99.0.0: missing catalog check with all agents"])
@@ -3523,6 +3527,7 @@ while True: time.sleep(1)
             (checkout / "dev/e2e").mkdir(parents=True)
             shutil.copy2(root / "dev/e2e/release-vm-check.sh", checkout / "dev/e2e/release-vm-check.sh")
             shutil.copy2(root / "dev/release-acceptance.py", checkout / "dev/release-acceptance.py")
+            shutil.copy2(root / "dev/test_declarations.py", checkout / "dev/test_declarations.py")
             record = checkout / "argv"
             for name in ("dev/agent-e2e.sh", "dev/e2e/fixture.sh"):
                 (checkout / name).write_text('#!/bin/bash\nprintf "%s\\n" "$0" "$@" >> "$RECORD"\n')
@@ -3531,11 +3536,14 @@ while True: time.sleep(1)
                 {"id": "own", "tier": "system-container", "timeout_seconds": 60, "command": ["bash", "dev/e2e/fixture.sh", "--lane", "x"]},
                 {"id": "group/leased", "lease": {}, "timeout_seconds": 90, "command": ["bash", "dev/e2e/fixture.sh", "run", "@TOKEN@"]},
                 {"id": "typed", "lease": {"type": "android-test"}, "timeout_seconds": 120, "command": ["bash", "dev/e2e/fixture.sh"]}]}))
-            def run(*arguments):
+            def invoke(command):
                 record.unlink(missing_ok=True)
-                result = subprocess.run(["bash", str(checkout / "dev/e2e/release-vm-check.sh"), *arguments],
+                result = subprocess.run(command, cwd=checkout,
                                         env={**os.environ, "RECORD": str(record)}, capture_output=True, text=True)
                 return result.returncode, record.read_text().splitlines() if record.exists() else [], result.stderr
+
+            def run(*arguments):
+                return invoke(["bash", m.declarations.RELEASE_WRAPPER, *arguments])
             fixture = checkout / "dev/e2e/fixture.sh"
             fixture.write_text(fixture.read_text() + '[ "$SUBYARD_E2E_TIER" = system-container ]\n')
             code, argv, _ = run("own", "--slot", "7")
@@ -3548,10 +3556,132 @@ while True: time.sleep(1)
             self.assertRegex(argv[17], r"^[0-9]{11,13}$")
             code, argv, _ = run("typed", "--slot", "3")
             self.assertEqual((code, argv[3:7]), (0, ["--type", "android-test", "--vm", "1"]))
-            for arguments in (("missing", "--slot", "1"), ("own", "--slot", "0"), ("own",)):
+            for arguments in (("missing", "--slot", "1"), ("own", "--slot", "0"), ("own", "--slot", "01"), ("own",),
+                              ("own", "--slot", "2", "--slot", "7")):
                 code, argv, error = run(*arguments)
                 self.assertEqual((code, argv), (2, []), arguments)
                 self.assertIn("release-vm-check:", error)
+
+            catalog = checkout / m.CORE_VM_CATALOG
+            old_checks = json.loads(catalog.read_text())["checks"]
+            checks = [{**entry, "id": "vm:" + entry["id"], "release": True, "schedule": "periodic",
+                       "images": ["debian-13"], "needs": [], "tier": entry.get("tier", "vm"),
+                       "lease": {"type": entry.get("lease", {}).get("type"), "vms": 1, "cpu": None,
+                                 "driver": "guest" if "lease" in entry else "controller"}}
+                      for entry in old_checks]
+            checks.append(checks[0] | {"id": "vm:dispatch-only", "release": False, "schedule": "dispatch"})
+            checks.append(checks[2] | {"id": "vm:typed-standard", "lease": checks[2]["lease"] | {"type": "subyard-pair"}})
+            smoke = checks[0] | {"id": m.declarations.RELEASE_SMOKE}
+            qualified_smoke = smoke | {"id": "vm:" + smoke["id"], "command": ["bash", "dev/e2e/fixture.sh", "--lane", "other"]}
+            launch = [sys.executable, "-B", "dev/release-acceptance.py", "launch-check"]
+            catalog.write_text(json.dumps({"schema_version": 3, "checks": [*checks, qualified_smoke]}))
+            code, argv, _ = run(smoke["id"], "--slot", "7")
+            self.assertEqual((code, argv[1:]), (0, ["--lane", "other", "--slot", "7"]))
+            code, argv, _ = invoke([*launch, qualified_smoke["id"], "--slot", "7"])
+            self.assertEqual((code, argv[1:]), (0, ["--lane", "other", "--slot", "7"]))
+            code, argv, error = invoke([*launch, smoke["id"], "--slot", "7"])
+            self.assertEqual((code, argv), (2, []))
+            self.assertIn("unknown check", error)
+            catalog.write_text(json.dumps({"schema_version": 3, "checks": [*checks, smoke, qualified_smoke]}))
+            with self.assertRaisesRegex(ValueError, "vm:p0-release-smoke: bare selector collides"):
+                m.declarations.load_core(checkout)
+            code, argv, error = run(smoke["id"], "--slot", "7")
+            self.assertEqual((code, argv), (2, []))
+            self.assertIn("bare selector collides", error)
+            reserved = qualified_smoke | {"id": qualified_smoke["id"] + "/ubuntu-26.04"}
+            catalog.write_text(json.dumps({"schema_version": 3, "checks": [*checks, smoke, reserved]}))
+            with self.assertRaisesRegex(ValueError, "reserved for a release smoke image"):
+                m.declarations.load_core(checkout)
+
+            checks.append(smoke)
+            catalog.write_text(json.dumps({"schema_version": 3, "checks": checks}))
+            code, argv, _ = run("own", "--slot", "7")
+            self.assertEqual((code, argv[1:]), (0, ["--lane", "x", "--slot", "7"]))
+            code, argv, _ = run("typed", "--slot", "3")
+            self.assertEqual((code, argv[3:9]), (0, ["--type", "android-test", "--vm-count", "1", "--vm", "1"]))
+            code, argv, _ = run("typed-standard", "--slot", "3")
+            self.assertEqual((code, argv[3:9]), (0, ["--type", "subyard-pair", "--vm-count", "1", "--vm", "1"]))
+            command = m.commands(checkout, "test", {})["vm:p0-release-smoke/ubuntu-26.04"]
+            code, argv, _ = invoke([*command, "--slot", "7"])
+            self.assertEqual((code, argv[1:]), (0, ["--lane", "x", "--image", "ubuntu-26.04", "--slot", "7"]))
+            code, argv, error = run("dispatch-only", "--slot", "7")
+            self.assertEqual((code, argv), (2, []))
+            self.assertIn("unknown check", error)
+
+    def test_promoted_checks_use_live_dispatch_and_the_declared_launch(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+            directory = Path(temporary)
+            checkout = fixture_checkout(directory, optional_vms=True)
+            shutil.copy2(root / m.declarations.RELEASE_WRAPPER, checkout / m.declarations.RELEASE_WRAPPER)
+            core = next(entry for entry in m.declarations.load_core(root)["checks"] if entry["id"] == "periodic:config-sync")
+            no_lease = core | {"id": "periodic:no-lease", "release": True, "command": ["bash", "dev/e2e/no-lease.sh"]}
+            (checkout / m.CORE_VM_CATALOG).write_text(json.dumps({"schema_version": 3, "checks": [core | {"release": True}, no_lease]}))
+            lease = LANE_CONTROLLER.replace("record grant type=subyard-pair vms=2 base=$(printf %064d 0)",
+                                            "record grant type=subyard-pair vms=1 base=$(printf %064d 0) image=debian-13 arch=amd64")
+            (checkout / core["command"][1]).write_text(lease)
+            (checkout / no_lease["command"][1]).write_text("exit 0\n")
+
+            name = "fixture-owner"
+            profile_path = f"config/profiles/{name}/tests/e2e/acceptance.sh"
+            (checkout / "dev/test-profiles.sh").write_text(f"printf '%s\\n' 'runner\t{name}\t{profile_path}'\n")
+            (checkout / profile_path).parent.mkdir(parents=True)
+            (checkout / profile_path).write_text(lease)
+            service = {"id": f"profile:{name}/service-container", "command": ["bash", profile_path],
+                       "tier": "vm", "needs": ["kvm", "nested-vm"], "release": False, "schedule": "dispatch",
+                       "images": list(m.declarations.IMAGES), "timeout_seconds": 7200,
+                       "lease": {"driver": "controller", "type": None, "vms": 1, "cpu": None}}
+            guest = service | {"id": f"profile:{name}/guest", "release": True,
+                               "lease": {"driver": "guest", "type": "subyard-pair", "vms": 1, "cpu": None}}
+            aggregate = service | {"id": f"profile:{name}"}
+            profile_checks = [aggregate, service | {"release": True}, guest]
+            manifest = (checkout / profile_path).with_name("acceptance-lanes.json")
+            manifest.write_text(json.dumps({"schema_version": 3, "checks": profile_checks}))
+            inventory = m.profile_inventory(checkout)
+            with self.assertRaisesRegex(ValueError, "both aggregate and lane release checks"):
+                manifest.write_text(json.dumps({"schema_version": 3, "checks": [aggregate | {"release": True}, *profile_checks[1:]]}))
+                m.profile_inventory(checkout)
+            manifest.write_text(json.dumps({"schema_version": 3, "checks": profile_checks}))
+
+            agent = checkout / "dev/agent-e2e.sh"
+            agent.write_text('#!/bin/bash\nprintf "guest arg=%s\\n" "$@"\nset -- "$2"\n' + lease)
+            tools = checkout / "bin"
+            tools.mkdir()
+            timeout = tools / "timeout"
+            timeout.write_text('#!/bin/bash\nprintf "timeout seconds=%s\\n" "$3"\nshift 3\nexec "$@"\n')
+            timeout.chmod(0o700)
+            commands = m.commands(checkout, "test", inventory)
+            physical = {entry["id"] for entry in (core, no_lease, service, guest)}
+            self.assertNotIn(aggregate["id"], commands)
+            self.assertEqual(set(commands) & physical, physical)
+            output = directory / "candidate"
+            output.mkdir()
+            receipt = {"version": "test", "profiles": inventory, "source_fingerprint": "a" * 64,
+                       "candidate_bundle_sha256": "b" * 64,
+                       "external_obligations": {}, "checks": {key: {"status": "pending" if key in physical else "passed"}
+                                                              for key in commands}}
+            with patch.object(m, "load_bound", return_value=(checkout, receipt)), \
+                 patch.object(m, "execution_environment", return_value={}), \
+                 patch.object(m, "source_fingerprint", return_value=receipt["source_fingerprint"]), \
+                 patch.object(m, "completed_attempt", return_value={"id": "a" * 32, "sha256": "b" * 64}), \
+                 patch.dict(os.environ, {"PATH": str(tools) + os.pathsep + os.environ["PATH"]}):
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    report = m.preflight(output, only=sorted(physical))
+                self.assertEqual({item["id"] for item in report["checks"] if item["physical"]}, physical)
+                self.assertEqual(m.run_checks(output, [2], sorted(physical), False), 1)
+
+            for entry in (core, service, guest, no_lease):
+                with self.subTest(check=entry["id"]):
+                    result = receipt["checks"][entry["id"]]
+                    self.assertEqual(result["slot"], 2)
+                    self.assertEqual(result["command"], commands[entry["id"]])
+                    self.assertEqual(result["status"], "failed" if entry == no_lease else "passed")
+                    self.assertEqual(result["environment_evidence"], "unknown" if entry == no_lease else "recorded")
+                    log = (output / result["log"]).read_text()
+                    if entry == guest:
+                        self.assertIn("guest arg=--vm-count\nguest arg=1\n", log)
+                        self.assertIn("guest arg=--kill-after=60\nguest arg=7200\n", log)
+                    else:
+                        self.assertIn(f"timeout seconds={entry['timeout_seconds']}\n", log)
 
     def test_live_failure_reuses_slot_after_broker_confirmation(self):
         # This scheduler fixture supplies synthetic receipts; immutable evidence has separate real fixtures.
@@ -3640,13 +3770,13 @@ class FullSplitRequirement(unittest.TestCase):
         # Independent of the collector: the P0 script's split lanes and the raw catalog commands.
         lanes = subprocess.check_output(["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"], cwd=root, text=True)
         split = next(line.split("\t", 1)[1].split() for line in lanes.splitlines() if line.startswith("split-covered\t"))
-        catalog = json.loads((root / "dev/e2e/release-vm-checks.json").read_text())["checks"]
+        catalog = [entry for entry in json.loads((root / m.CORE_VM_CATALOG).read_text())["checks"] if entry["release"]]
         owner = [entry["id"] for entry in catalog if "--split-covered" in entry["command"]]
         lane_checks = {entry["command"][3]: entry["id"] for entry in catalog
                        if entry["command"][1:3] == ["dev/e2e/p0-acceptance.sh", "--lane"] and len(entry["command"]) == 4}
         self.assertEqual(len(owner), 1)
         self.assertEqual({name: set(required) for name, required in m.core_vm_requirements(root).items()},
-                         {"vm:" + owner[0]: {"vm:" + lane_checks[lane] for lane in split}})
+                         {owner[0]: {lane_checks[lane] for lane in split}})
 
     def test_periodic_physical_diagnostics_are_outside_release_acceptance(self):
         names = {"cleanup-acceptance", "sudo-terminal-ownership", "zabbly-download-smoke"}

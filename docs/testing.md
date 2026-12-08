@@ -871,8 +871,9 @@ Known limits:
 A red check is a finding to fix early. Periodic E2E
 is separate from [release acceptance](reference/release-publication.md#one-release-candidate).
 
-`dev/ci/plan-periodic-checks.py` takes the checks from their existing owners: the release collector's
-profile lanes, smoke check and core VM catalog (`dev/e2e/release-vm-checks.json`). Published upgrades
+`dev/ci/plan-periodic-checks.py` and the release collector share the loader for the
+[core and profile check declarations](reference/release-publication.md#one-release-candidate).
+Published upgrades
 use the TSV's `direct`/`refusal` expectation (`anchor` and `hop` rows are direct) and the catalog's
 exact agent selection; uncatalogued direct rows run agent-free and refusal rows run the refusal
 scenario as `published:VERSION`. The catalog's full P0 check runs as its separate lanes,

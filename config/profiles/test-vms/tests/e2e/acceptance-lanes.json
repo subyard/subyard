@@ -1,14 +1,18 @@
 {
-  "schema_version": 1,
-  "tier": "vm",
-  "needs": [],
+  "schema_version": 3,
   "preflight": ["bash", "config/profiles/test-vms/tests/run.sh", "--preflight"],
-  "lanes": [
-    {"id": "broker-cold-upgrade", "needs": ["kvm"], "arguments": ["--lane", "broker-cold-upgrade"]},
-    {"id": "full-uninstall", "needs": ["reboot"], "arguments": ["--lane", "full-uninstall"]},
-    {"id": "memory-boundary", "needs": ["kvm"], "arguments": ["--lane", "memory-boundary"]}
-  ],
-  "dispatch_lanes": [
-    {"id": "service-container", "arguments": ["--lane", "service-container"], "timeout_minutes": 120, "needs": ["kvm"]}
+  "checks": [
+    {"id": "profile:test-vms/broker-cold-upgrade", "tier": "vm", "needs": ["kvm", "nested-vm"], "release": true, "schedule": "periodic",
+     "lease": {"type": "android-test", "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
+     "command": ["bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "broker-cold-upgrade"]},
+    {"id": "profile:test-vms/full-uninstall", "tier": "vm", "needs": ["reboot"], "release": true, "schedule": "periodic",
+     "lease": {"type": "android-test", "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
+     "command": ["bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "full-uninstall"]},
+    {"id": "profile:test-vms/memory-boundary", "tier": "vm", "needs": ["kvm", "nested-vm"], "release": true, "schedule": "periodic",
+     "lease": {"type": "android-test", "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
+     "command": ["bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "memory-boundary"]},
+    {"id": "profile:test-vms/service-container", "tier": "vm", "needs": ["kvm", "nested-vm"], "release": false, "schedule": "dispatch",
+     "lease": {"type": "android-test", "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": 7200, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
+     "command": ["bash", "config/profiles/test-vms/tests/e2e/acceptance.sh", "--lane", "service-container"]}
   ]
 }

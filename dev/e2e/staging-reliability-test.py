@@ -819,10 +819,13 @@ actor_context = exported.stdout.splitlines(); assert len(actor_context) == 4
 # Release acceptance runs this fixture through the core VM catalog wrapper,
 # which derives the lease purpose from the catalog id.
 catalog = json.loads(pathlib.Path('dev/e2e/release-vm-checks.json').read_text())
-release_ids = [entry['id'] for entry in catalog['checks'] if entry['command'][1:2] == ['dev/e2e/staging-reliability.sh']]
-assert release_ids == ['staging-reliability'], release_ids
-assert '--purpose "release-${id//\\//-}"' in pathlib.Path('dev/e2e/release-vm-check.sh').read_text()
-release_purpose = 'release-' + release_ids[0].replace('/', '-')
+release_entries = [entry for entry in catalog['checks']
+                   if entry['release'] and entry['command'][1:2] == ['dev/e2e/staging-reliability.sh']]
+assert [entry['id'] for entry in release_entries] == ['vm:staging-reliability'], release_entries
+launch = runpy.run_path(str(REPO/'dev/test_declarations.py'))['launch_command']
+command = launch(release_entries[0], 1, release=True)
+release_purpose = command[command.index('--purpose') + 1]
+assert release_purpose == 'release-staging-reliability'
 with tempfile.TemporaryDirectory(prefix='subyard-apt-index-', dir='/tmp') as directory:
     root = pathlib.Path(directory)
     for scope,failed in [('owner_container',case) for case in ('','symlink','busy','linked','linked-lock','special','config')]+[('outer_vm',case) for case in ('','lease','project','run','slot','purpose','marker','marker-mode','lease-link','lease-symlink','du-timeout','du-invalid','supported-purpose','release-purpose','foreign-matching-purpose',

@@ -575,6 +575,11 @@ cleanup_acceptance "$2"
                     self.assertFalse(attempted.exists(), 'local failure reached the broker')
 
     def test_installed_worker_mode_dispatches_to_owning_pair_and_preserves_exit(self):
+        manifest = json.loads(GUEST.with_name('acceptance-lanes.json').read_text())
+        lane = next(check for check in manifest['checks'] if check['id'] == 'profile:github/installed-worker')
+        requested = re.search(r'^VM_COUNT_REQUESTED=(\d+)$', GUEST.with_name('connection-sync.sh').read_text(), re.M)
+        self.assertEqual(lane['lease']['vms'], int(requested[1]))
+        self.assertEqual(lane['lease']['vms'], 2)
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
             directory = Path(temporary)/'config/profiles/github/tests/e2e'
             directory.mkdir(parents=True)

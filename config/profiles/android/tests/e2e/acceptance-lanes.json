@@ -1,11 +1,17 @@
 {
-  "schema_version": 1,
-  "tier": "runner",
-  "needs": ["kvm"],
-  "lanes": [
-    {"id": "full", "arguments": ["--lane", "full"]},
-    {"id": "memory-lease", "arguments": ["--lane", "memory-lease"]},
-    {"id": "gradle", "arguments": ["--lane", "gradle"]},
-    {"id": "share", "arguments": ["--lane", "share"]}
+  "schema_version": 3,
+  "checks": [
+    {"id": "profile:android/full", "tier": "runner", "needs": ["kvm"], "release": true, "schedule": "periodic",
+     "lease": {"type": "android-test", "vms": 1, "cpu": 3, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04"],
+     "command": ["bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "full"]},
+    {"id": "profile:android/memory-lease", "tier": "runner", "needs": ["kvm", "nested-vm"], "release": true, "schedule": "periodic",
+     "lease": {"type": "android-test", "vms": 1, "cpu": 3, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
+     "command": ["bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "memory-lease"]},
+    {"id": "profile:android/gradle", "tier": "runner", "needs": ["kvm", "nested-vm"], "release": true, "schedule": "periodic",
+     "lease": {"type": "android-test", "vms": 1, "cpu": 3, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
+     "command": ["bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "gradle"]},
+    {"id": "profile:android/share", "tier": "runner", "needs": ["kvm"], "release": true, "schedule": "periodic",
+     "lease": {"type": "android-test", "vms": 1, "cpu": 3, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04"],
+     "command": ["bash", "config/profiles/android/tests/e2e/acceptance.sh", "--lane", "share"]}
   ]
 }

@@ -572,7 +572,7 @@ Tiered candidates select all release lanes by default. For older candidates,
 `--with-vms` requests the optional VM lanes. Use `run --only p0-release-smoke --slots slot-1` for one check. Local VM execution uses slots 1–4
 by default. Select an exact set with `--slots slot-2,slot-4` or the first N slots with
 `--slot-count N` (1–4).
-Core VM checks are the lanes in `dev/e2e/release-vm-checks.json`
+Core VM checks are the release-selected lanes in `dev/e2e/release-vm-checks.json`
 (full P0 and its split lanes, uninstall, published-baseline upgrades and other release lanes), recorded as `vm:<id>`
 and run by `dev/e2e/release-vm-check.sh ID --slot N` with the frozen candidate; `--only vm:published-upgrade`
 selects one family. A catalog entry's optional `requires` lists sibling checks that must also pass
@@ -626,20 +626,23 @@ This is a separate continuation run: retry the blocked check after conditions ch
 its original attempt logs/events and applicable PASS results from the same candidate.
 Planning insufficiency is distinct from an actual typed broker refusal recorded as `blocked` with
 `capacity_memory`, `capacity_disk` or `capacity_slot`. These leave required physical acceptance incomplete.
-Profiles may declare independent checks in `tests/e2e/acceptance-lanes.json` with schema version 1
-and ordered `lanes` entries containing `id` and runner `arguments`. A lane marked
-`"periodic_only": true` runs only in Periodic E2E: it is not a release check, so release
-acceptance neither runs nor requires it.
-A profile may also declare `dispatch_lanes` for explicitly named Periodic E2E runs when the
-candidate ships that profile. Each entry uses the same `id`, `arguments`, and placement fields
-as a regular lane and requires a `timeout_minutes` controller budget. An optional `script`
-names a sibling Bash script in the profile's `tests/e2e/` directory. The default script is
-`acceptance.sh`.
+Core and profile owners use the same schema version 3 and ordered `checks` list.
+Profile declarations live alongside their entry points in `tests/e2e/acceptance-lanes.json`.
+Each entry declares its full `id`, `command`, `tier`, physical `needs`, `lease`,
+`timeout_seconds`, default `images`, `release` selection, and `schedule`.
+Commands name the owner entry point. The launcher supplies the slot, image and any outer timeout.
+A `lease` declares its `type`, VM count (`vms`), CPU count (`cpu`), and `driver`.
+A `controller` entry point acquires its own lease. A `guest` command runs through the launcher
+inside a lease. A null lease type or CPU count leaves the existing default in effect.
+A null timeout leaves the existing controller or workflow budget in effect.
+`needs: ["nested-vm"]` selects the Intel-gated Periodic job at the VM tier.
+Release acceptance selects `release: true`. Periodic runs checks with `schedule: "periodic"`
+on their default images. A dispatch can explicitly name checks with `schedule: "dispatch"`
+or select a check on an image outside its defaults, subject to runner-tier image availability.
+The collector still reads the older catalog formats when binding historical candidates.
 A host-free `preflight` array starts with an executable runner, run from the source root. An interpreter
 such as `bash` is followed by its script path.
-A profile can also declare `tier` and a list of physical `needs`, with individual lane overrides.
-A preflight-only declaration preserves the unsplit profile acceptance check. Full collector runs
-execute declared preflights after successful local gates and collect results in profile-name order
+Full collector runs execute declared preflights after successful local gates and collect results in profile-name order
 before live dispatch. Recorded failed, blocked, interrupted, incomplete, or unfinished `running`
 preflights prevent live dispatch, including targeted continuation. Untouched pending preflights
 remain exempt for fresh targeted jobs, whose explicit selections remain unchanged. Tiered catalogs select every runnable release lane by default. `--only profile:NAME/ID` requests one release lane and refuses a

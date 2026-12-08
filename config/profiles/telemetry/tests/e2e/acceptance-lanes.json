@@ -1,10 +1,14 @@
 {
-  "schema_version": 1,
-  "tier": "vm",
-  "needs": [],
-  "lanes": [
-    {"id": "local", "tier": "runner", "needs": ["kvm"], "arguments": ["--local"]},
-    {"id": "resources", "tier": "runner", "needs": ["kvm"], "arguments": ["--resources"]},
-    {"id": "published-rollback", "arguments": ["--published-rollback"]}
+  "schema_version": 3,
+  "checks": [
+    {"id": "profile:telemetry/local", "tier": "runner", "needs": ["kvm", "nested-vm"], "release": true, "schedule": "periodic",
+     "lease": {"type": "android-test", "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
+     "command": ["bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--local"]},
+    {"id": "profile:telemetry/resources", "tier": "runner", "needs": ["kvm", "nested-vm"], "release": true, "schedule": "periodic",
+     "lease": {"type": "android-test", "vms": 1, "cpu": 3, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
+     "command": ["bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--resources"]},
+    {"id": "profile:telemetry/published-rollback", "tier": "vm", "needs": [], "release": true, "schedule": "periodic",
+     "lease": {"type": null, "vms": 1, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04"],
+     "command": ["bash", "config/profiles/telemetry/tests/e2e/acceptance.sh", "--published-rollback"]}
   ]
 }

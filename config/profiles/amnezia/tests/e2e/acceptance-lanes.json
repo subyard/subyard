@@ -1,5 +1,8 @@
 {
-  "schema_version": 1,
-  "tier": "vm",
-  "needs": ["kvm", "reboot"]
+  "schema_version": 3,
+  "checks": [
+    {"id": "profile:amnezia", "tier": "vm", "needs": ["kvm", "reboot", "nested-vm"], "release": true, "schedule": "periodic",
+     "lease": {"type": null, "vms": 2, "cpu": null, "driver": "controller"}, "timeout_seconds": null, "images": ["debian-13", "ubuntu-24.04", "ubuntu-26.04"],
+     "command": ["bash", "config/profiles/amnezia/tests/e2e/acceptance.sh"]}
+  ]
 }
