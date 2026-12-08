@@ -1022,11 +1022,14 @@ installed="$(release_candidate_install "$ROOT" "$STATE")" || die 'candidate inst
 [ "$installed" = "$YARD_BIN" ] || die "candidate launcher is not $YARD_BIN"
 # A previous run's opt-out is the only isolation choice a retained VM keeps.
 incus project unset default user.subyard.network_isolation 2>/dev/null || true
-status_json | jq -e '
-  .isolation == true and .appliedIsolation == false and .converged == true and
+# Before any init the host egress rules are not applied yet, so the
+# default is on but not converged.
+default_status="$(status_json)" || die "network status failed before init: $default_status"
+jq -e '
+  .isolation == true and .appliedIsolation == false and
   ((.links // []) | length == 0) and ((.bindings // []) | length == 0) and
   ((.pendingStart // []) | length == 0) and ((.removing // []) | length == 0)
-' >/dev/null || die 'a host that never chose isolation does not have it on by default'
+' <<<"$default_status" >/dev/null || die "a host that never chose isolation does not have it on by default: $default_status"
 # This lane checks enabling isolation explicitly, so it opts out first.
 network isolation off --yes
 [ "$(incus project get default user.subyard.network_isolation)" = off ] \

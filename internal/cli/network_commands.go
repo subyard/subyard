@@ -437,7 +437,18 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
 	egressWork := func(ctx context.Context, p yardnetwork.Plan) bool {
-		return service.Egress != nil && egressApplyNeeded(args[0], p.Before.Policy.Isolation != p.Policy.Isolation, egressDrift(ctx))
+		if service.Egress == nil {
+			return false
+		}
+		toggled := p.Before.Policy.Isolation != p.Policy.Isolation
+		if toggled && !p.Policy.Isolation {
+			// Turning isolation off removes only rules a record says were
+			// applied; a host that never applied them, as before its first
+			// init, needs no root helper.
+			record, err := service.Egress.ReadEgress()
+			return err != nil || record != nil && record.Bridge != ""
+		}
+		return egressApplyNeeded(args[0], toggled, egressDrift(ctx))
 	}
 	egressPlanned := egressWork(ctx, plan)
 	if egressPlanned && plan.Policy.Isolation {

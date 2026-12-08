@@ -119,6 +119,51 @@ func TestNetworkIsolationAppliesHostEgressThroughRootHelper(t *testing.T) {
 	}
 }
 
+func TestIsolationOffBeforeAnyEgressRulesNeedsNoRootHelper(t *testing.T) {
+	fixture := newFixture(t, withCommands("sudo", "nft"))
+	fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{})
+	fixture.Exec().On(testkit.Match{Tool: "sudo", Contains: []string{"_network-egress", "apply"}},
+		testkit.Reply{Script: "echo 'host network policy lock is not initialized' >&2; exit 1"})
+	host := yardnetworktest.NewHost(yardnetwork.Snapshot{})
+	// A host that never chose has isolation on by default.
+	host.Stored.Policy.Isolation, host.Stored.Default = true, true
+	service := &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{},
+		Guard: func(context.Context) error { return nil }}
+	program := fixture.New(Options{Incus: &testkit.Incus{}, DispatcherPath: "/engine/yard", NetworkPolicy: service})
+	program.effectiveUID = func() int { return 1000 }
+	program.operatorTerminal = func() bool { return false }
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge := loaded.Context.IncusBridge
+	host.Snapshot = yardnetwork.Snapshot{Firewall: "nftables", Networks: map[string]yardnetwork.Network{
+		bridge: {Name: bridge, Type: "bridge", Managed: true, Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}}}
+	// No helper ever applied rules on this host, as before its first init.
+	service.Egress = markerEgress{marker: filepath.Join(testkit.TempDir(t), "applied"), bridge: bridge}
+	definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal,
+		Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
+	prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(),
+		prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: []string{"isolation", "off"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Close()
+	orchestrator := program.operationOrchestrator(prepared.Plan.OperationID, loaded, nil, &definition)
+	if _, err = prepared.Confirm(context.Background(), orchestrator, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = prepared.Execute(context.Background(), orchestrator, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(fixture.Exec().Calls(), func(call testkit.Call) bool { return slices.Contains(call.Args, "_network-egress") }) {
+		t.Fatalf("isolation off ran the root egress helper with no rules applied: %#v", fixture.Exec().Calls())
+	}
+	if host.Stored.Policy.Isolation || host.Stored.Choice != yardnetwork.IsolationOff {
+		t.Fatalf("isolation off was not recorded: %+v", host.Stored)
+	}
+}
+
 func TestOnlyReconcileAppliesChangedHostNetworks(t *testing.T) {
 	stale := fmt.Errorf("%w: gateway changed", yardnetwork.ErrEgressNotConverged)
 	for _, test := range []struct {

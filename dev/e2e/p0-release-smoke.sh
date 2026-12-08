@@ -194,6 +194,18 @@ prepare_smoke() {
   "$ROOT/dev/package-engine.sh" --output-dir "$RETIRED_RELEASE_ROOT" --version "$RETIRED_VERSION" \
     --release-transition-registry "$RETIRED_REGISTRY" --release-rollback-declaration "$RETIRED_DECLARATION" >/dev/null
   chmod -R a+rX "$RETIRED_RELEASE_ROOT"
+  # Earlier phases on this VM ran newer releases under default isolation, whose
+  # ID-keyed network policy the published baseline predates. The baseline
+  # starts from a host without one, as a host it was published for.
+  local leftover
+  leftover="$(incus project get default user.subyard.network_policy)" \
+    || die 'read the host network policy left by earlier phases'
+  if [ -n "$leftover" ]; then
+    info "clearing the host network policy earlier phases left: $leftover"
+    incus project unset default user.subyard.network_policy
+    [ -z "$(incus project get default user.subyard.network_pairs)" ] \
+      || incus project unset default user.subyard.network_pairs
+  fi
   info "installing published baseline $OLD_VERSION"
   curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 \
     "https://github.com/Subyard/Subyard/releases/download/v$OLD_VERSION/subyard-install.sh" \
