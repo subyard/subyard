@@ -444,6 +444,11 @@ func (runtime Runtime) legacyInstancePolicy(ctx context.Context, state ports.Rec
 		"subyard-e2e-routes": {"type": "disk", "source": filepath.Join(runtime.Yard.Paths.DataHome, "e2e", "routes"), "path": "/var/lib/subyard/e2e-routes", "readonly": "true"},
 		"ssh":                {"type": "proxy", "bind": "host", "listen": "tcp:127.0.0.1:" + strconv.Itoa(runtime.Yard.SSHPort), "connect": "tcp:127.0.0.1:22"},
 	}
+	// The route mount now follows the profile selection: init removes it from a
+	// yard whose profiles do not declare the service.
+	if _, mounted := instance.LocalDevices["subyard-e2e-routes"]; !mounted {
+		delete(desired, "subyard-e2e-routes")
+	}
 	if adopt {
 		if runtime.environmentValue("SRV_VOLUME_TYPE") == "block" {
 			delete(desired["srv"], "path")

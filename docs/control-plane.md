@@ -2281,6 +2281,12 @@ may be the broker: other yards' sessions through it, such as test-VM leases, end
 --port` refuses a pair a profile declares; deselect the profile instead. Pairs are IPv4 only:
 yards under isolation have no IPv6 path to each other, so an IPv6 connection fails closed.
 
+A profile mounts a service's route registry with `SERVICE_ROUTES="<service id>"` in its
+`profile.conf`. The service profile names the registry as `infrastructure_service.route_root`
+below the data root; a yard that selects the profile gets it read-only at
+`/var/lib/subyard/<route_root with / replaced by ->`, and the instance stage of `yard init`
+removes the mount from a yard whose profiles no longer declare it.
+
 ```sh
 yard network link alpha beta
 yard network link alpha gamma --port tcp/22

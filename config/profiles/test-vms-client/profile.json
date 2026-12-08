@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "default_yards": ["default"],
+  "disabled_when": {"NESTED_E2E_VMS": "1"},
+  "owner_service": "owner.sh",
+  "runtime": {"activation_id": "test-vms-client-runtime", "handler": "runtime.sh"}
+}

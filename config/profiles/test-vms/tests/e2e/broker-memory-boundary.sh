@@ -1237,6 +1237,8 @@ holder_broker_snapshot() {
 printf '  [ .. ] preparing marker-owned broker on disposable VM1\n'
 prepare_owner_go_cache
 STATE_PARENT="$OWNER_ROOT/memory-boundary"
+# Per-client controller state authenticates with the owner host's granted client key.
+export SUBYARD_E2E_BASTION_IDENTITY="${SUBYARD_HOME:-$HOME/.subyard}/e2e/id_ed25519"
 p0_capacity_prepare_subtree "$STATE_PARENT"
 if [ "$TELEMETRY_ONLY" = 0 ]; then
   YARD_BUILD_VERSION="$P0_OWNER_VERSION" dev/build-engine.sh --force >/dev/null

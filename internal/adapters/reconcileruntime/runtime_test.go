@@ -2131,8 +2131,6 @@ func TestInstanceLimitsDetectDriftForContainersAndVMs(t *testing.T) {
 						},
 						LocalDevices: map[string]map[string]string{
 							"srv": {"source": "yard-srv", "path": "/srv", "pool": "default"},
-							"subyard-e2e-routes": {"type": "disk", "source": "/data/e2e/routes",
-								"path": "/var/lib/subyard/e2e-routes", "readonly": "true"},
 						},
 					},
 				},
@@ -2184,10 +2182,6 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 				LocalConfig: map[string]string{"security.nesting": "true"},
 				LocalDevices: map[string]map[string]string{
 					"srv": {"source": "yard-srv", "path": "/srv", "pool": "default"},
-					"subyard-e2e-routes": {
-						"type": "disk", "source": filepath.Join(deviceRoot, "e2e", "routes"),
-						"path": "/var/lib/subyard/e2e-routes", "readonly": "true",
-					},
 				},
 			},
 		},
@@ -2248,10 +2242,6 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 	assertStageConverged(t, runtime, false, "stale restored-Incus AppArmor mask")
 	delete(incus.Reconcile.Instance.LocalDevices, "subyard-docker-apparmor")
 	assertStageConverged(t, runtime, true, "restored Incus AppArmor")
-	incus.Reconcile.Instance.LocalDevices["subyard-e2e-routes"]["path"] = "/run/subyard/e2e-routes"
-	assertStageConverged(t, runtime, false, "boot-hidden route mount")
-	incus.Reconcile.Instance.LocalDevices["subyard-e2e-routes"]["path"] =
-		"/var/lib/subyard/e2e-routes"
 	incus.Reconcile.Instance.Status = "Stopped"
 	incus.Reconcile.Instance.Config["user.subyard.managed"] = "true"
 	incus.Reconcile.Instance.Config["user.subyard.initialized"] = "true"
@@ -2284,10 +2274,6 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 	incus.Reconcile.Instance.LocalConfig = nil
 	incus.Reconcile.Instance.LocalDevices = map[string]map[string]string{
 		"srv": {"source": "yard-srv", "path": "/srv", "pool": "default"},
-		"subyard-e2e-routes": {
-			"type": "disk", "source": filepath.Join(deviceRoot, "e2e", "routes"),
-			"path": "/var/lib/subyard/e2e-routes", "readonly": "true",
-		},
 	}
 	incus.Reconcile.Instance.Devices = map[string]map[string]string{"eth0": {"ipv4.address": "10.0.0.2"}}
 	assertStageConverged(t, runtime, true, "VM volume")

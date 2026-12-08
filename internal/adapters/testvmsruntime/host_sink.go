@@ -84,11 +84,18 @@ func (sink *HostSink) Sync(ctx context.Context) error {
 		}
 		return instances[i].Project < instances[j].Project
 	})
-	var result error
+	// The sink also keeps every running broker's grant list current, so a grant
+	// changed while a broker was stopped reaches it within one timer period.
+	grants, granted, result := GrantsPayload(sink.DataHome)
 	for _, instance := range instances {
 		if !strings.EqualFold(instance.Status, "running") ||
 			!supportedBrokerSpoolSchema(instance.testVMSpoolSchema()) {
 			continue
+		}
+		if granted {
+			if err := PushGrants(ctx, sink.Runner, sink.Incus, instance.Project, instance.Name, grants); err != nil {
+				result = errors.Join(result, err)
+			}
 		}
 		batch, fetchErr := sink.fetch(ctx, instance)
 		if fetchErr != nil {

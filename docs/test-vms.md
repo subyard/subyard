@@ -51,12 +51,26 @@ for ownership checks and recovery. Service update reconciles the broker against 
 runtime; ordinary runtime update installs releases. Acquisition never starts a stopped outer yard
 or changes its desired power state.
 
-Client delivery: the opt-in `test-vms-client` profile delivers the client and the `subyard-test-vms`
-skill without a Subyard checkout or coding-tool integration; owner-side `yard -Y NAME provision
-test-vms-client` adds it to the yard's local selection, and a role with `ALLOWS_HOST_ACCESS=false`
-refuses it. Client and skill live in `/usr/local/share/subyard/skills/subyard-test-vms/`; static
-skill refresh updates their discovery links, and removing the profile from `ENVIRONMENT_PROFILES`
-and reconciling the yard retires them (a held lease's keeper still releases it after the idle limit).
+Client delivery: the `test-vms-client` profile delivers the client and the `subyard-test-vms`
+skill without a Subyard checkout or coding-tool integration. It is selected by default in the
+`default` yard and opt-in for named yards; owner-side `yard -Y NAME provision test-vms-client` adds
+it to the yard's local selection, and a role with `ALLOWS_HOST_ACCESS=false` refuses it. Client and
+skill live in `/usr/local/share/subyard/skills/subyard-test-vms/`; static skill refresh updates
+their discovery links, and removing the profile from `ENVIRONMENT_PROFILES` and reconciling the
+yard retires them (a held lease's keeper still releases it after the idle limit).
+
+Pool access: selecting `test-vms-client` is the yard's grant. The yard mounts the broker route
+registry, gets its SSH pair to the broker, and its client key `~/.subyard/e2e/id_ed25519.pub` is
+recorded on the owner host in `yards/NAME/test-vms-grant.json` below the configuration root. The
+broker admits only granted keys and attributes each lease to the granted yard, not to the yard the
+client reports. Release activation and `yard init` read the key from a running yard; a stopped
+yard gets access at its next `yard -Y NAME init`, and the update plan names it. Host-side clients
+use the owner key `$SUBYARD_HOME/e2e/id_ed25519`, which the broker reconciler creates and grants;
+a client with its own state directory points `SUBYARD_E2E_BASTION_IDENTITY` at that key.
+Deselecting the profile revokes the key and removes the route mount at the yard's next init;
+held leases end at their normal expiry. The broker reconciler, the host sink (every minute) and
+the profile hook deliver the grant list to running brokers. A client refused by the broker
+prints how to enable the profile.
 
 For use from any yard without a checkout, see the
 [`subyard-test-vms` skill](../config/profiles/test-vms-client/skills/subyard-test-vms/SKILL.md).

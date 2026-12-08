@@ -269,9 +269,14 @@ render_facade_host() {
     || printf '    HostKeyAlias %s\n' "$BASTION_HOST_KEY_ALIAS"
 }
 
+# The broker admits a granted key: the yard's (or owner host's) default client
+# identity. A per-client state directory keeps its own controller identity;
+# SUBYARD_E2E_BASTION_IDENTITY then names the granted key that authenticates it.
+bastion_identity() { printf '%s\n' "${SUBYARD_E2E_BASTION_IDENTITY:-$IDENTITY}"; }
+
 render_client_config() {
   local selector alias
-  render_facade_host subyard-e2e-bastion "$BASTION_USER" "$IDENTITY"
+  render_facade_host subyard-e2e-bastion "$BASTION_USER" "$(bastion_identity)"
   if [ -n "$DATA_USER" ]; then
     printf '\n'
     render_facade_host subyard-e2e-data "$DATA_USER" "$GUEST_IDENTITY"
@@ -458,6 +463,8 @@ resolve_vm_count() {
 facade_request() {
   local command="$1" bootstrap rc=0
   ensure_identity
+  [ -z "${SUBYARD_E2E_BASTION_IDENTITY:-}" ] || [ -s "$SUBYARD_E2E_BASTION_IDENTITY" ] \
+    || die "SUBYARD_E2E_BASTION_IDENTITY names no client identity: $SUBYARD_E2E_BASTION_IDENTITY"
   resolve_bastion_route
   bootstrap="$(mktemp "$STATE_ROOT/.facade-config.XXXXXX")"
   VM_IP=(); VM_HOST_KEY=()
@@ -471,7 +478,17 @@ facade_request() {
     ssh -F "$bootstrap" -T subyard-e2e-bastion -- "$command" </dev/null || rc=$?
   fi
   rm -f "$bootstrap"
+  [ "$rc" != 255 ] || facade_access_hint
   return "$rc"
+}
+
+# SSH exits 255 for transport and authentication failures alike.
+facade_access_hint() {
+  local yard
+  yard="$(client_attribution 2>/dev/null | cut -f1)" || yard=''
+  case "$yard" in '' | unknown) yard=NAME ;; esac
+  printf '%s\n' "test-vms: if SSH reported 'Permission denied', this yard has no access to the test-VM pool;" \
+    "  on the owner host run: yard -Y $yard profile enable test-vms-client (a new grant reaches the pool within a minute)" >&2
 }
 
 

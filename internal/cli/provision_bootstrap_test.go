@@ -47,6 +47,8 @@ func TestSelectedNamedProvisionAssessesOnlyItsNativePrerequisites(t *testing.T) 
 			fixture.Write("state/config.env", "ENVIRONMENT_PROFILES='sample other'\n")
 			runtime, incus := legacyContinuationFixture(t)
 			runtime.RepositoryRoot = root
+			// Neither profile uses the test-VM service, so init removed the route mount.
+			removeServiceRoute(incus.Reconcile.Instance)
 			runtime.Environment = append(runtime.Environment, "ENVIRONMENT_PROFILES=sample other")
 			// An unrelated selected profile needs native work. The named guest hook
 			// must not acquire its prerequisites or execute its provision hook.
@@ -179,6 +181,8 @@ func TestSelectedProvisionReusesLimitedContinuation(t *testing.T) {
 	runtime.Environment = environmentList(loaded.Environment, nil)
 	runtime.HostDeviceRoot = testkit.TempDir(t)
 	canonicalLegacyInstanceFixture(runtime, incus)
+	// The selection does not use the test-VM service; init removed its route mount.
+	removeServiceRoute(incus.Reconcile.Instance)
 	execution.loaded, execution.platform = loaded, runtime
 	if err := program.prepareLegacyContinuation(context.Background(), execution, initArguments{mode: initReconcile, continueLegacy: true}); err != nil {
 		t.Fatal(err)
@@ -417,4 +421,9 @@ func TestProvisionActivationKeepsGitOnlyYardSettingsAsFallback(t *testing.T) {
 	if err != nil || string(cached) != original {
 		t.Fatalf("profile activation changed Git fallback: %q, %v", cached, err)
 	}
+}
+
+func removeServiceRoute(instance ports.InstanceInfo) {
+	delete(instance.LocalDevices, "subyard-e2e-routes")
+	delete(instance.Devices, "subyard-e2e-routes")
 }

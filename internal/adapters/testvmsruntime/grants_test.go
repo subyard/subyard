@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,5 +125,41 @@ func TestFacadeAttributesLeaseToGrantedYard(t *testing.T) {
 	if err := json.Unmarshal(output.Bytes(), &acquired); err != nil || acquired.Grant == nil ||
 		acquired.Grant.Context == nil || acquired.Grant.Context.Yard != "alpha" {
 		t.Fatalf("granted yard was not attributed: %s, %v", output.Bytes(), err)
+	}
+}
+
+func TestHostSinkDeliversGrantsToRunningBrokers(t *testing.T) {
+	data := testkit.TempDir(t)
+	alpha := fixturePublicKey(t)
+	if err := os.MkdirAll(filepath.Dir(YardGrantsPath(data)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, YardGrantsPath(data), []byte("alpha "+alpha+"\n"), 0o644)
+	delivered := map[string]string{}
+	runner := &fakeRunner{handler: func(name string, arguments, _ []string, stdin io.Reader) ([]byte, []byte, error) {
+		joined := strings.Join(arguments, " ")
+		switch {
+		case joined == "list --all-projects --format=json":
+			return []byte(`[{"name":"current","project":"p","status":"Running","expanded_config":{"user.subyard.test_vms_spool_schema":"1"}},
+				{"name":"earlier","project":"p","status":"Running","expanded_config":{"user.subyard.test_vms_spool_schema":"1"}},
+				{"name":"stopped","project":"p","status":"Stopped","expanded_config":{"user.subyard.test_vms_spool_schema":"1"}},
+				{"name":"ordinary","project":"p","status":"Running"}]`), nil, nil
+		case strings.HasSuffix(joined, "_test-vms-worker grants-apply --yes"):
+			if arguments[1] == "earlier" {
+				return nil, nil, &CommandError{Name: name, Args: arguments, ExitCode: 1, Message: `test-vms: unknown test-vms worker command "grants-apply"`}
+			}
+			payload, _ := io.ReadAll(stdin)
+			delivered[arguments[1]] = string(payload)
+			return nil, nil, nil
+		case strings.Contains(joined, "spool-export"):
+			return []byte(`{"schema_version":1}`), nil, nil
+		}
+		return nil, nil, errors.New("unexpected host sink call: " + joined)
+	}}
+	if err := (&HostSink{DataHome: data, Runner: runner, OperatorGID: -1}).Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(delivered) != 1 || delivered["current"] != "alpha "+alpha+"\n" {
+		t.Fatalf("delivered grants = %v", delivered)
 	}
 }

@@ -293,6 +293,18 @@ func (backend *Backend) apply(ctx context.Context, state backendState) (err erro
 		return runErr
 	}
 	if state.enabled == "1" {
+		// The provisioned broker admits only granted keys: deliver the grant
+		// list, including the owner host's own client key, before publication.
+		if err := EnsureOwnerIdentity(ctx, backend.DataHome); err != nil {
+			return err
+		}
+		grants, _, err := GrantsPayload(backend.DataHome)
+		if err != nil {
+			return err
+		}
+		if err := PushGrants(ctx, backend.Runner, "incus", backend.Project, backend.Instance, grants); err != nil {
+			return err
+		}
 		if err := backend.publishRoute(ctx, state); err != nil {
 			return err
 		}

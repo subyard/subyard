@@ -32,6 +32,14 @@
   the operator pairs and deselect the profiles that declare pairs); after rolling back, run
   `yard network reconcile`.
 
+### Test-VM pool access
+
+- Only yards that select `test-vms-client` reach the test-VM pool: the broker admits their client
+  keys and attributes leases to the granted yard. The `default` yard selects the profile by
+  default; enable it in a named yard with `yard -Y NAME profile enable test-vms-client`. Other
+  yards lose the route mount at their next `yard init`. A stopped yard with the profile gets
+  access at its next `yard -Y NAME init`; the update plan names it.
+
 ## 0.36.0
 
 ### Update and rollback

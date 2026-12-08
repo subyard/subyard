@@ -1267,6 +1267,8 @@ PYBASELINE
 
 prepare_owner_go_cache
 STATE_PARENT="$OWNER_ROOT/staging-reliability"
+# Per-client controller state authenticates with the owner host's granted client key.
+export SUBYARD_E2E_BASTION_IDENTITY="${SUBYARD_HOME:-$HOME/.subyard}/e2e/id_ed25519"
 p0_capacity_prepare_subtree "$STATE_PARENT"
 YARD_BUILD_VERSION="$P0_OWNER_VERSION" dev/build-engine.sh --force >/dev/null
 [ -f "$ROOT/.build/yard" ] && [ ! -L "$ROOT/.build/yard" ] && [ -O "$ROOT/.build/yard" ] \

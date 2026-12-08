@@ -740,13 +740,17 @@ func (runtime Runtime) instanceConverged(ctx context.Context, diagnostics *[]str
 			return false, err
 		}
 	}
-	if runtime.environmentValue("ALLOWS_HOST_ACCESS") != "false" {
-		routeSource := filepath.Join(runtime.Yard.Paths.DataHome, "e2e", "routes")
-		routeMount := devices["subyard-e2e-routes"]
-		if routeMount["type"] != "disk" ||
-			routeMount["source"] != routeSource ||
-			routeMount["path"] != "/var/lib/subyard/e2e-routes" ||
-			routeMount["readonly"] != "true" {
+	routes, err := runtime.serviceRouteMounts()
+	if err != nil {
+		return false, err
+	}
+	for name, want := range routes {
+		if !maps.Equal(devices[name], want) {
+			return false, nil
+		}
+	}
+	for name, device := range devices {
+		if _, declared := routes[name]; !declared && runtime.serviceRouteDevice(name, device) {
 			return false, nil
 		}
 	}
@@ -1345,6 +1349,16 @@ func (runtime Runtime) applyInstanceStage(ctx context.Context) error {
 			appArmor = "disabled"
 		}
 	}
+	routes, err := runtime.serviceRouteMounts()
+	if err != nil {
+		return err
+	}
+	roots := make([]string, 0, len(routes))
+	for _, device := range routes {
+		roots = append(roots, strings.TrimPrefix(device["source"], runtime.Yard.Paths.DataHome+"/"))
+	}
+	slices.Sort(roots)
+	routeRoots := strings.Join(roots, " ")
 	desired := application.InitialPower(runtime.Yard)
 	vmWeight := runtime.environmentValue("VM_CPU_WEIGHT")
 	instance, err := runtime.Incus.Instance(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName)
@@ -1377,7 +1391,7 @@ func (runtime Runtime) applyInstanceStage(ctx context.Context) error {
 				return err
 			}
 		}
-		environment := map[string]string{"SUBYARD_POWER_DESIRED": string(desired), "SUBYARD_PREPARED_INCUS_APPARMOR": appArmor, "VM_CPU_WEIGHT": vmWeight}
+		environment := map[string]string{"SUBYARD_POWER_DESIRED": string(desired), "SUBYARD_PREPARED_INCUS_APPARMOR": appArmor, "VM_CPU_WEIGHT": vmWeight, "SUBYARD_SERVICE_ROUTES": routeRoots}
 		return runtime.runScriptEnvironment(ctx, runtime.Stderr, environment, "03-create-subyard.sh", "--yes")
 	}); err != nil {
 		return err
