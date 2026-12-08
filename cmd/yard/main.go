@@ -71,6 +71,10 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Shell adapters and the standalone installer use this before repository admission.
+	if len(os.Args) > 1 && os.Args[1] == "_confirm" {
+		os.Exit(cli.RunTerminalConfirmation(ctx, os.Args[2:], os.Stdin, os.Stdout))
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "_test-vms-facade" || os.Args[1] == "_test-vms-worker") {
 		if err := testvmsruntime.RestoreBrokerMemoryInputs(); err != nil {
 			fmt.Fprintf(os.Stderr, "test-vms: %v\n", err)
