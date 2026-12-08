@@ -690,13 +690,18 @@ seed_stopped_pool_yard() {
     || { cat "$STATE_ROOT/stop-$POOL_YARD.log" >&2; die "stop of yard $POOL_YARD failed"; }
 }
 
-verify_update_plan_names_pool_access() { # <update log>
-  grep -E "yards? ([a-z0-9-]+, )*$POOL_YARD(,|:).*the yard is stopped; its test-VM pool access waits for its next init" "$1" >/dev/null \
-    || die "the update plan does not name the stopped yard $POOL_YARD that selects test-vms-client"
-  grep -E "yards? ([a-z0-9-]+, )*$ISO_A(,|:).*loses test-VM pool access; select test-vms-client to keep it" "$1" >/dev/null \
-    || die "the update plan does not name yard $ISO_A losing test-VM pool access"
-  operator_env test ! -e "$SETTINGS/yards/$POOL_YARD/test-vms-grant.json" \
-    || die "the update granted the stopped yard $POOL_YARD before its init"
+# The candidate's confirmation, declined on a terminal, names both before anything changes.
+verify_update_plan_names_pool_access() {
+  local log="$STATE_ROOT/candidate-decline.log" command rc=0
+  printf -v command '%q ' "$OPERATOR_HOME/.local/bin/yard" update
+  printf 'n\n' | operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
+    script -q -e -c "$command" /dev/null >"$log" 2>&1 || rc=$?
+  [ "$rc" != 0 ] && grep -Fq 'operation declined' "$log" || { cat "$log" >&2; die 'the candidate update was not declined'; }
+  grep -E "yards? ([a-z0-9-]+, )*$POOL_YARD(,|:).*the yard is stopped; its test-VM pool access waits for its next init" "$log" >/dev/null \
+    || { cat "$log" >&2; die "the update plan does not name the stopped yard $POOL_YARD that selects test-vms-client"; }
+  grep -E "yards? ([a-z0-9-]+, )*$ISO_A(,|:).*loses test-VM pool access; select test-vms-client to keep it" "$log" >/dev/null \
+    || { cat "$log" >&2; die "the update plan does not name yard $ISO_A losing test-VM pool access"; }
+  [ "$(operator_yard --version)" = "yard $OLD_VERSION" ] || die 'the declined update changed the active release'
   ok 'the update plan named the stopped selecting yard and the running yard that loses pool access'
 }
 
@@ -837,10 +842,11 @@ if [ "$PUBLISHED_MODE" != direct ]; then
   exit 0
 fi
 
+[ "$RENAME_CHECKS" = 0 ] || verify_update_plan_names_pool_access
 info "updating to the frozen candidate $CANDIDATE_VERSION"
 # The published launcher starts the update, as it does for an operator.
 operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
-  "$OPERATOR_HOME/.local/bin/yard" update --yes 2>&1 | tee "$STATE_ROOT/candidate-update.log" \
+  "$OPERATOR_HOME/.local/bin/yard" update --yes \
   || {
     report_failed_transition
     die 'candidate update failed'
@@ -871,7 +877,8 @@ fi
 ok 'update reached Ready with the same instance and guest data'
 verify_pq_credentials_on_candidate
 [ "$RENAME_CHECKS" = 0 ] || {
-  verify_update_plan_names_pool_access "$STATE_ROOT/candidate-update.log"
+  operator_env test ! -e "$SETTINGS/yards/$POOL_YARD/test-vms-grant.json" \
+    || die "the update granted the stopped yard $POOL_YARD before its init"
   verify_historical_yard_rename_refused
   verify_isolated_yards_on_candidate
 }

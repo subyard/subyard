@@ -13,7 +13,8 @@ import (
 )
 
 // A runtime that observes stopped yards may disclose the work of their next
-// init; any other state from a stopped yard is refused, and a runtime without
+// init or report nothing (kept deferred); any other state from a stopped yard
+// is refused, and a runtime without
 // the declaration is deferred without running.
 func TestStoppedYardRuntimeObservationIsDeferredDisclosureOnly(t *testing.T) {
 	for _, test := range []struct {
@@ -24,6 +25,7 @@ func TestStoppedYardRuntimeObservationIsDeferredDisclosureOnly(t *testing.T) {
 		{"not declared", "", `{"state":"stale"}`, ports.RuntimeObservation{State: ports.RuntimeStateDeferred}, false, true},
 		{"disclosure", `,"observes_stopped":true`, `{"state":"deferred","consequence":"its access waits for its next init"}`,
 			ports.RuntimeObservation{State: ports.RuntimeStateDeferred, Consequence: "its access waits for its next init"}, true, true},
+		{"nothing to disclose", `,"observes_stopped":true`, `{"state":"absent"}`, ports.RuntimeObservation{State: ports.RuntimeStateDeferred}, true, true},
 		{"not deferred", `,"observes_stopped":true`, `{"state":"stale","desired":"` + strings.Repeat("b", 64) + `"}`, ports.RuntimeObservation{}, true, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

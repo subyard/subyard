@@ -361,6 +361,11 @@ func (runtime Runtime) observeProfileRuntimesWith(
 			refusals = append(refusals, runtime.profileObservationFailure(definition.Runtime.ActivationID, "invalid-schema", errors.New("unexpected runtime diagnostics")))
 			continue
 		}
+		// A stopped yard stays deferred, as for runtimes that do not observe it;
+		// absent only says the runtime has nothing to disclose for it.
+		if stopped && observation.State == ports.RuntimeStateAbsent {
+			observation = ports.RuntimeObservation{State: ports.RuntimeStateDeferred}
+		}
 		if stopped && observation.State != ports.RuntimeStateDeferred {
 			refusals = append(refusals, runtime.profileObservationFailure(definition.Runtime.ActivationID, "invalid-schema", errors.New("a stopped yard's runtime observation is not deferred")))
 			continue
