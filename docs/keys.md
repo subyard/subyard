@@ -139,9 +139,12 @@ every host that shares them can read them:
   that still names the removed peer; restore the key and repeat, or rotate them on another host. Rekeying
   and revocation keep the class of an unchanged value.
 - Existing revisions are never re-encrypted: re-encrypting an unchanged value does not protect it
-  from ciphertext recorded earlier. `yard keys status` shows `pq=yes|no` per peer and, once every
-  host is PQ, one `pq-classic credentials=N` line; rotate those values at their source and store
-  them with `yard keys rotate`.
+  from ciphertext recorded earlier. `yard keys status` shows `pq=yes|no` per peer. Once the local
+  host and every trusted credential peer support PQ and have no active PQ statement conflicts,
+  both `yard keys status` and `yard status` show a `pq-classic credentials=N` hint if any active
+  shared credentials still use classic encryption. Rotate those values at their source and store
+  them with the suggested `yard -Y NAME keys rotate` command.
+  The `yard status --all` summary checks each distinct local ledger once.
 - A peer without a PQ recipient (an older release) keeps shared values classic and is shown as
   `pq=no`. Trusting such a host while a shared head is PQ is refused in both directions, naming
   the PQ credentials; that host needs the update and then `yard keys sync` or `yard init`.
