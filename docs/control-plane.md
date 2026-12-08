@@ -3183,6 +3183,9 @@ Pending source migrations hide the step from the preflight, so apply then asks o
 Core bounds execution and output, checks the assessment before apply, and verifies the resulting
 state separately. Hook paths retain the updater's pinned directory descriptor; symbolic links
 below that anchor are rejected. Missing/stopped yards are absent/deferred without starting them.
+A runtime that declares `observes_stopped: true` is also observed for a stopped yard and must
+report it `deferred`. Any `deferred` observation may add a `consequence` for work that waits for
+the yard's next init; release plans name its yards once per distinct text and apply nothing.
 Hooks run in activation-ID order before integration project hooks; update and rollback inspect all local yards.
 Release activation reconciles the approved owners in one pass. Stale runtimes can provide
 validated configuration diagnostics when config status requests them.

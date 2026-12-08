@@ -315,13 +315,20 @@ func (runtime Runtime) observeProfileRuntimesWith(
 		}
 		return observations, nil
 	}
-	if strings.EqualFold(instance.Status, "stopped") || never {
+	// A stopped yard is deferred; a runtime that observes stopped yards may
+	// disclose what waits for the yard's next init.
+	stopped := strings.EqualFold(instance.Status, "stopped")
+	if stopped || never {
+		observed := definitions[:0:0]
 		for _, definition := range definitions {
+			if stopped && !never && definition.Runtime.ObservesStopped && action == profileRuntimeRefresh.observe {
+				observed = append(observed, definition)
+				continue
+			}
 			observations[definition.Runtime.ActivationID] = ports.RuntimeObservation{State: ports.RuntimeStateDeferred}
 		}
-		return observations, nil
-	}
-	if !strings.EqualFold(instance.Status, "running") {
+		definitions = observed
+	} else if !strings.EqualFold(instance.Status, "running") {
 		return nil, fmt.Errorf("cannot inspect profile runtimes while yard state is %q", instance.Status)
 	}
 	outputs := make([][]byte, len(definitions))
@@ -352,6 +359,10 @@ func (runtime Runtime) observeProfileRuntimesWith(
 		}
 		if observation.Diagnostics != nil && !runtime.profileDiagnostics {
 			refusals = append(refusals, runtime.profileObservationFailure(definition.Runtime.ActivationID, "invalid-schema", errors.New("unexpected runtime diagnostics")))
+			continue
+		}
+		if stopped && observation.State != ports.RuntimeStateDeferred {
+			refusals = append(refusals, runtime.profileObservationFailure(definition.Runtime.ActivationID, "invalid-schema", errors.New("a stopped yard's runtime observation is not deferred")))
 			continue
 		}
 		observations[definition.Runtime.ActivationID] = observation
@@ -643,7 +654,7 @@ func decodeProfileRuntimeObservation(payload []byte) (ports.RuntimeObservation, 
 	if observation.OwnershipAbsent && observation.State != ports.RuntimeStateCurrent {
 		return ports.RuntimeObservation{}, errors.New("runtime ownership absence requires current state")
 	}
-	if observation.Consequence != "" && (observation.State != ports.RuntimeStateStale ||
+	if observation.Consequence != "" && (observation.State != ports.RuntimeStateStale && observation.State != ports.RuntimeStateDeferred ||
 		len(observation.Consequence) > profileRuntimeConsequenceBytes || !profileRuntimeConsequence.MatchString(observation.Consequence) ||
 		strings.HasSuffix(observation.Consequence, " ")) {
 		return ports.RuntimeObservation{}, errors.New("runtime observation has an invalid consequence")

@@ -40,6 +40,9 @@ type RuntimeHook struct {
 	// before a rollback to a release whose runtime has that format.
 	Format             RuntimeFormat `json:"format,omitempty"`
 	PreparesRollbackTo RuntimeFormat `json:"prepares_rollback_to,omitempty"`
+	// ObservesStopped runs observe for a stopped yard too. Its observation
+	// stays deferred and may only disclose what waits for the yard's next init.
+	ObservesStopped bool `json:"observes_stopped,omitempty"`
 }
 
 // RuntimeFormat is a declared runtime state format. A declaration is a
