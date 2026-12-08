@@ -237,11 +237,11 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 					if rebootPolls < 3 {
 						return nil, nil, errors.New("agent reconnecting")
 					}
-				case strings.Contains(command, "command -v git"):
-					return nil, nil, errors.New("toolchain missing")
 				case strings.Contains(command, "apt-get"):
 					return []byte(strings.Repeat("x", 70<<10) + "\napt unpacking package\n"), nil,
 						&CommandError{Name: "incus", ExitCode: 255, Message: "vsock reset"}
+				case strings.Contains(command, "command -v git"):
+					return nil, nil, errors.New("toolchain missing")
 				}
 			}
 			if restartedAfterRecipe && strings.HasSuffix(command, "-- true") {
@@ -286,10 +286,10 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			if strings.HasSuffix(command, "-- cat /var/lib/subyard/base-manifest.sha256") {
 				return []byte(strings.Repeat("c", 64)), nil, nil
 			}
-			if strings.HasSuffix(command, "-- passwd --status dev") {
+			if strings.HasSuffix(command, " passwd --status dev") {
 				return []byte("dev P fixture"), nil, nil
 			}
-			if strings.HasSuffix(command, "-- sshd -T") {
+			if strings.HasSuffix(command, " sshd -T") {
 				return []byte("passwordauthentication no"), nil, nil
 			}
 		case strings.HasPrefix(command, "stop e2e-base-1 "):

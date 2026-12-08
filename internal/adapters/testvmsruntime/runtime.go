@@ -448,7 +448,7 @@ func (runtime *Runtime) provisionPair(ctx context.Context) (err error) {
 		if err = runtime.waitAgent(ctx, vm, consoles[vm], true); err != nil {
 			return err
 		}
-		if err = runtime.ensureGuestTools(ctx, vm); err != nil {
+		if err = runtime.ensureGuestTools(ctx, vm, false); err != nil {
 			return err
 		}
 		if err = runtime.installManagedGuestKeys(ctx, vm); err != nil {

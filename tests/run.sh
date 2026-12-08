@@ -106,7 +106,7 @@ check_syntax() {
 }
 
 check_format() {
-  mapfile -t unformatted < <(gofmt -l "$ROOT/cmd" "$ROOT/internal")
+  mapfile -t unformatted < <(gofmt -l "$ROOT/cmd" "$ROOT/internal" "$ROOT/keyanswer")
   [ "${#unformatted[@]}" -eq 0 ] \
     || { printf 'FAIL: gofmt required: %s\n' "${unformatted[*]}" >&2; exit 1; }
 }
@@ -137,7 +137,7 @@ check_manifests() {
 
 check_go_race() {
   printf 'Go race tests: full suite umask=0022\n'
-  (umask 0022; go -C "$ROOT" test -race -count=1 -timeout=30m ./cmd/... ./internal/...)
+  (umask 0022; go -C "$ROOT" test -race -count=1 -timeout=30m ./cmd/... ./internal/... github.com/Subyard/Subyard/keyanswer/...)
   # Actual publication/private-mode contracts, including public 0644/0755 outputs.
   # Fixtures that chmod their inputs retain coverage in the full suite above.
   bash "$ROOT/tests/helpers/go-permission-umasks.sh" "$ROOT" \
@@ -177,7 +177,7 @@ if [ "$selection" != shell ]; then
   CURRENT_SUITE=go
   printf 'SUITE go\n'
   run_check gofmt check_format
-  run_check go-vet go -C "$ROOT" vet ./cmd/... ./internal/...
+  run_check go-vet go -C "$ROOT" vet ./cmd/... ./internal/... github.com/Subyard/Subyard/keyanswer/...
 fi
 run_check build make -C "$ROOT" build VERSION="${SUBYARD_TEST_BUILD_VERSION:-0.29.0-test}"
 if [ "$selection" != shell ]; then

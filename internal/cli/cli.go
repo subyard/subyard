@@ -57,6 +57,7 @@ import (
 	"github.com/Subyard/Subyard/internal/state"
 	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
+	"github.com/Subyard/Subyard/keyanswer"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -3242,6 +3243,33 @@ type streamPrompt struct {
 	output           io.Writer
 	interactive      func() bool
 	omitConsequences map[string]bool
+	question         string
+}
+
+// RunTerminalConfirmation lets shell scripts use the native confirmation reader.
+func RunTerminalConfirmation(ctx context.Context, args []string, input io.Reader, output io.Writer) int {
+	if len(args) == 1 && args[0] == "--supported" {
+		fmt.Fprintln(output, "terminal-confirmation-v1")
+		return 0
+	}
+	if len(args) != 2 || (args[0] != "y" && args[0] != "n") || args[1] == "" {
+		fmt.Fprintln(output, "usage: _confirm y|n QUESTION")
+		return 2
+	}
+	defaultValue := domain.ConfirmationDefaultNo
+	if args[0] == "y" {
+		defaultValue = domain.ConfirmationDefaultYes
+	}
+	prompt := streamPrompt{input: input, output: output, question: args[1],
+		interactive: func() bool { return terminalStream(input) }}
+	accepted, err := prompt.Confirm(ctx, domain.ConfirmationRequest{Default: defaultValue})
+	if accepted && err == nil {
+		return 0
+	}
+	if err != nil && !errors.Is(err, domain.ErrOperationDeclined) {
+		fmt.Fprintf(output, "\n%v\n", err)
+	}
+	return 1
 }
 
 func (prompt streamPrompt) Confirm(ctx context.Context, request domain.ConfirmationRequest) (bool, error) {
@@ -3329,14 +3357,19 @@ func (input *promptDescriptorInput) Read(buffer []byte) (int, error) {
 
 func (prompt streamPrompt) confirmInput(ctx context.Context, request domain.ConfirmationRequest, label string, input io.Reader) (bool, error) {
 	reader := bufio.NewReader(promptLineInput{input})
-	for {
+	question := prompt.question
+	if question == "" {
 		fmt.Fprintf(prompt.output, "\n%s\nThis will:\n", request.Summary)
 		for _, consequence := range request.Consequences {
 			if !prompt.omitConsequences[consequence] {
 				fmt.Fprintf(prompt.output, "  - %s\n", consequence)
 			}
 		}
-		fmt.Fprintf(prompt.output, "\nProceed? %s ", label)
+		fmt.Fprintln(prompt.output)
+		question = "Proceed?"
+	}
+	for {
+		fmt.Fprintf(prompt.output, "%s %s ", question, label)
 		answer, err := reader.ReadString('\n')
 		if cancelled := ctx.Err(); cancelled != nil {
 			return false, cancelled
@@ -3347,17 +3380,15 @@ func (prompt streamPrompt) confirmInput(ctx context.Context, request domain.Conf
 			}
 			return false, err
 		}
-		switch strings.ToLower(strings.TrimSpace(answer)) {
-		case "":
-			if request.Default == domain.ConfirmationDefaultYes {
-				return true, nil
-			}
-			return false, domain.ErrOperationDeclined
-		case "y", "yes":
+		answer = strings.TrimSpace(answer)
+		yes, no, _ := keyanswer.Answer(answer)
+		if yes || (answer == "" && request.Default == domain.ConfirmationDefaultYes) {
 			return true, nil
-		case "n", "no":
+		}
+		if no || answer == "" {
 			return false, domain.ErrOperationDeclined
 		}
+		fmt.Fprintln(prompt.output, "\nUnrecognized answer; asking again.")
 	}
 }
 

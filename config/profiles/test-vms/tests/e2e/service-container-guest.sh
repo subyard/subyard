@@ -33,6 +33,29 @@ INSTALL_ATTEMPTED=0
 die() { printf 'service-container: %s\n' "$*" >&2; exit 2; }
 fixture_yard() { "$SUBYARD_HOME/runtime/current/bin/yard" "$@"; }
 outer_exec() { incus exec "$INSTANCE" --project "$PROJECT" -- "$@"; }
+print_holder_failure() {
+  local id incident
+  printf 'service-container: nested holder.log tail\n' >&2
+  tail -n 80 "$STATE_PARENT/holder.log" >&2
+  if id=$(timeout --kill-after=1s 10s incus exec "$INSTANCE" --project "$PROJECT" -- sh -eu -s <<'INCIDENT'
+state=/var/lib/subyard/test-vms
+jq -er '.build.incident_id // empty' "$state/images.json" ||
+  /usr/local/libexec/subyard/test-vms-inner _test-vms-worker status |
+    jq -er '.pool.slots[] | select(.slot_id == "slot-001") | .incident_id // empty'
+INCIDENT
+  ) && [[ "$id" =~ ^[0-9]{20}-[0-9a-f]{16}$ ]]
+  then
+    # The host sink archives the incident before acknowledging and removing the spool copy.
+    if { incident=$(timeout --kill-after=1s 10s incus exec "$INSTANCE" --project "$PROJECT" -- \
+      cat "/var/lib/subyard/test-vms/spool/incidents/$id.json" 2>/dev/null) ||
+      incident=$(cat "$SUBYARD_HOME/logs/test-vms-broker-incidents/$id.json" 2>/dev/null); } &&
+      jq -ec --arg id "$id" 'select(.incident_id == $id) | {incident_id, slot_id, failure_reason,
+        diagnostics: (.diagnostics // {} | with_entries(.value |= .[-4096:]))}' <<<"$incident" >&2; then
+      return
+    fi
+  fi
+  printf 'service-container: nested incident unavailable\n' >&2
+}
 reexec_with_incus_group() {
   local command
   printf -v command 'exec bash %q %q' "$ROOT/config/profiles/test-vms/tests/e2e/service-container-guest.sh" "$TOKEN"
@@ -45,6 +68,9 @@ cleanup() {
   if [ -n "$HOLDER_PID" ]; then
     : > "$STATE_PARENT/holder.release"
     stop_holder_child "$HOLDER_PID" || rc=3
+  fi
+  if [ "$rc" -ne 0 ] && [ -n "$STATE_PARENT" ] && [ -f "$STATE_PARENT/holder.log" ]; then
+    print_holder_failure
   fi
   if [ "$INSTALL_ATTEMPTED" = 1 ]; then
     local generated="$OWNER_YARD_DIR/test-yard/config.env"

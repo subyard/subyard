@@ -64,7 +64,7 @@ func allowBootNetworkPolicy(_ context.Context, _ yardnetwork.Yard, start func() 
 
 func ensureBootNetworkLock() error { return nil }
 
-func applyBootEgress(context.Context) error { return nil }
+func applyBootEgress(context.Context, []string) error { return nil }
 
 func managedPowerInstance(project, name, status string, desired domain.DesiredPower) ports.InstanceInfo {
 	return ports.InstanceInfo{
@@ -684,5 +684,56 @@ func TestBootPowerReconcilerBoundsBlockedIncusInventory(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("blocked Incus inventory outlived its readiness budget")
+	}
+}
+
+type batchBootPolicy struct {
+	bootNetworkPolicyFunc
+	events *[]string
+	err    error
+}
+
+func (policy batchBootPolicy) IsolateStopped(_ context.Context, yards []yardnetwork.Yard) error {
+	names := []string{}
+	for _, yard := range yards {
+		names = append(names, yard.Name)
+	}
+	*policy.events = append(*policy.events, "isolate "+strings.Join(names, ","))
+	return policy.err
+}
+
+// Before it starts any yard, the boot reconciler isolates the stopped yards
+// it starts together; a failure stops the running yards and starts none.
+func TestBootPowerIsolatesStartingYardsTogetherBeforeAnyStart(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		fake := &testkit.Incus{Instances: map[string]ports.InstanceInfo{
+			"p/broker": managedPowerInstance("p", "broker", "Stopped", domain.PowerRunning),
+			"p/client": managedPowerInstance("p", "client", "Stopped", domain.PowerRunning),
+			"p/off":    managedPowerInstance("p", "off", "Stopped", domain.PowerStopped),
+		}}
+		var events []string
+		policy := batchBootPolicy{events: &events}
+		policy.bootNetworkPolicyFunc = func(_ context.Context, yard yardnetwork.Yard, start func() error) error {
+			events = append(events, "start "+yard.Name)
+			return start()
+		}
+		if fail {
+			policy.err = errors.New("apply failed")
+		}
+		reconciler := BootPowerReconciler{
+			Inventory: fake, Instances: fake, Power: fake, NetworkPolicy: policy,
+			EnsureNetworkLock: ensureBootNetworkLock, ApplyEgress: applyBootEgress,
+			Network: networkGuardFunc(func(context.Context, []string) error { return nil }),
+		}
+		_, err := reconciler.Run(context.Background())
+		if fail {
+			if err == nil || !strings.Contains(err.Error(), "apply failed") || len(events) != 1 || len(fake.PowerUpdates) != 0 {
+				t.Fatalf("failed batch isolation: err=%v events=%v updates=%v", err, events, fake.PowerUpdates)
+			}
+			continue
+		}
+		if err != nil || len(events) != 3 || events[0] != "isolate broker,client" && events[0] != "isolate client,broker" {
+			t.Fatalf("boot order: err=%v events=%v", err, events)
+		}
 	}
 }

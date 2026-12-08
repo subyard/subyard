@@ -29,6 +29,8 @@ Makefile  fixtures and tools
 docs/*  documentation
 *.md  documentation
 LICENSE  documentation
+keyanswer/LICENSE  documentation
+keyanswer/*  product
 cmd/*  product
 internal/*  product
 scripts/*  product

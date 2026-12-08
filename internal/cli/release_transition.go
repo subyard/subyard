@@ -542,6 +542,9 @@ func (cli *CLI) powerActivationReconciler(
 	return &activationStageReconciler{
 		configuration: cli,
 		id:            "host-power", stage: ports.ReconcileStagePower,
+		// The host power helper applies the host egress rules and, on a host
+		// that cannot isolate yards, records the isolation opt-out.
+		planned: cli.defaultIsolationPlanned,
 		inspectApplicability: func(context.Context) (activationApplicability, error) {
 			return inspectPowerActivationApplicability(cli.env)
 		},

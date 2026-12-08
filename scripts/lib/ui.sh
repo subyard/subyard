@@ -37,14 +37,10 @@ yard_cmd_hint() {
 
 confirm() {
   [ "$ASSUME_YES" = 1 ] && return 0
-  local question="$1" default="${2:-n}" answer hint
-  case "$default" in [yY]*) hint='[Y/n]' ;; *) hint='[y/N]' ;; esac
-  if [ -t 0 ]; then
-    read -r -p "  $question $hint " answer
-    [ -n "$answer" ] || answer="$default"
-    case "$answer" in [yY] | [yY][eE][sS]) return 0 ;; esac
-  fi
-  return 1
+  [ -t 0 ] || return 1
+  local question="$1" default="${2:-n}"
+  case "$default" in [yY]*) default=y ;; *) default=n ;; esac
+  "${SUBYARD_DISPATCHER_PATH:-${BASH_SOURCE[0]%/*}/../../bin/yard}" _confirm "$default" "  $question" >&2
 }
 
 announce() {

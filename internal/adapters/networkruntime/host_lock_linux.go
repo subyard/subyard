@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Subyard/Subyard/internal/operatoraccess"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"golang.org/x/sys/unix"
 )
 
@@ -240,7 +241,7 @@ func flockHostLock(ctx context.Context, lockFD int) error {
 }
 
 func hostLockNotInitialized(err error) error {
-	return fmt.Errorf("host network policy lock is not initialized; run 'yard init': %w", err)
+	return fmt.Errorf("%w; run 'yard init': %w", yardnetwork.ErrLockNotInitialized, err)
 }
 
 func openHostLockDirectory(directory string, ownerUID int, create bool) (int, bool, error) {

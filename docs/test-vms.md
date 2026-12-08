@@ -1102,8 +1102,12 @@ checksum-verified package and checks the engine identity. For a current candidat
 
 ```sh
 bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.28.0 --preflight
+published_release_json="$(mktemp)"
+subyard-github run --repo subyard/subyard -- \
+  gh api --hostname github.com repos/Subyard/Subyard/releases/tags/v0.28.0 > "$published_release_json" &&
 SUBYARD_E2E_CANDIDATE_BUNDLE=/absolute/path/to/candidate-bundle.tar.gz \
 SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
+SUBYARD_E2E_PUBLISHED_RELEASE_JSON="$published_release_json" \
   bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.28.0
 ```
 
@@ -1111,8 +1115,11 @@ SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
 
 The controller packages its explicitly synthetic compatible successor (the next patch version
 with an `activation-fixture` suffix) before lease acquisition; the original candidate's verified
-assets remain intact. The guest uses the actual TSV-pinned 0.28.0 installer/updater, verified
-against immutable published release metadata, two container yards and a config-only absent yard.
+assets remain intact. The authenticated `gh api` fetch supplies a public release JSON file. The
+controller checks the file's immutability flag, tag, and pinned installer digest without needing
+GitHub credentials. The guest receives the verified JSON in the bundle, checks the downloaded
+installer against the TSV pin, and uses that installer/updater with two container yards and a
+config-only absent yard.
 Normal invocation runs the same cheap local checks as `--preflight` before packaging/allocation;
 `--preflight` exits before allocation. A valid local shape alone does not authenticate an archive:
 normal execution still checks its actual bytes, architecture, engine version and pinned installer.
@@ -1789,8 +1796,16 @@ the recipe staging or `base.sh`, the broker reads the VM's state, QMP and QEMU l
 before any restart, waits for Incus's restart or starts the VM itself, reads the reset boot's
 kernel journal, runs `dpkg --configure -a`, and runs the step once more. It prints the restart and
 records a `base_builder.guest_reset` event whose error holds the newest part of that evidence.
-A second reset in the same step, or an exit 255 without Incus's reset record, fails the build as
-before. The failed build's builder and slot incidents keep each reset's evidence in
+If the VM toolchain step fails with exit 255 and Incus reports no reset, the broker compares the
+guest's boot ID with the one it read before the step. A changed ID takes the reset recovery path.
+If the agent answers with the same ID, the broker records `base_builder.agent_reconnect` and reruns
+the step once. The toolchain's exec wrapper reserves exit 255 for Incus and reports a guest
+command's own exit 255 as a command failure. The install holds a guest-local `flock`, so a rerun
+waits for apt to finish and skips apt if the first install completed. If the dpkg journal still
+has pending entries, the installer repairs the interrupted package configuration under that lock
+before it runs apt. Each step has one recovery rerun, and an exit 255 with neither
+reset nor same-boot evidence fails the build. The failed build's builder and slot incidents keep
+each reset's evidence in
 `guest_reset_N_*` sections, each its newest 16 KiB; `guest_reset_N_log_read` gives the time and
 VM state of the QMP and QEMU log reads, since Incus starts new logs when it starts the VM again.
 The builder sets the guest's console log level to warnings (`kernel.printk = 5 4 1 5`, kept in

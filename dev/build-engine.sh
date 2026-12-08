@@ -21,7 +21,8 @@ engine_stale() {
   [ -x "$OUTPUT" ] || return 0
   [ "$("$OUTPUT" --version 2>/dev/null)" = "$(basename "$OUTPUT") $VERSION" ] || return 0
   [ "$REPO/go.mod" -nt "$OUTPUT" ] || [ "$REPO/go.sum" -nt "$OUTPUT" ] || \
-    find "$REPO/cmd" "$REPO/internal" -type f -name '*.go' ! -name '*_test.go' \
+    [ "$REPO/keyanswer/go.mod" -nt "$OUTPUT" ] || \
+    find "$REPO/cmd" "$REPO/internal" "$REPO/keyanswer" -type f -name '*.go' ! -name '*_test.go' \
       -newer "$OUTPUT" -print -quit | grep >/dev/null .
 }
 

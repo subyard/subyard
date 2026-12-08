@@ -43,6 +43,17 @@ func (firewall EgressFirewall) path() string {
 	return filepath.Join(directory, egressRecordName)
 }
 
+// Available reports whether nft is installed to apply the rules.
+func (firewall EgressFirewall) Available() error {
+	if firewall.NFT != nil {
+		return nil
+	}
+	if _, found := hostruntime.FindNFT(); !found {
+		return errors.New("nft is not installed; install nftables")
+	}
+	return nil
+}
+
 func (firewall EgressFirewall) nft(ctx context.Context, script string) error {
 	if firewall.NFT != nil {
 		return firewall.NFT(ctx, script)
