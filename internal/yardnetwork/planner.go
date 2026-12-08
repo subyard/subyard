@@ -37,6 +37,9 @@ type Change struct {
 	BindRunning bool `json:",omitempty"`
 	// Bind isolates this pending yard: its start or yard init.
 	Bind string `json:",omitempty"`
+	// BindStopped isolates these stopped pending yards together: the boot
+	// reconciler before it starts any of them.
+	BindStopped []string `json:",omitempty"`
 }
 
 type Update struct {
@@ -439,7 +442,7 @@ func planBindings(p *Policy, s Snapshot, change Change) ([]string, error) {
 		if nic["security.acls"] != "" {
 			return nil, fmt.Errorf("yard %s has foreign NIC ACLs", y.Name)
 		}
-		if !change.BindRunning && change.Bind != y.Name {
+		if !change.BindRunning && change.Bind != y.Name && !slices.Contains(change.BindStopped, y.Name) {
 			pending = append(pending, y.Name)
 			continue
 		}

@@ -2272,8 +2272,10 @@ and a link from it takes effect when it is isolated. The boot reconciler isolate
 stopped container yard before starting it; it starts a VM yard as it is, because the VM's
 published ports need the operator's contracts, and its next start isolates it. A start
 that would add the yard to the ACL of a running link or pair peer, which restarts the peer,
-starts it not isolated yet; with the peer stopped, the start isolates it and admits it to
-the peer. At boot, a yard whose isolation or host egress rules do not verify stays stopped,
+starts it not isolated yet and names that peer and the reconcile that restarts it; with the
+peer stopped, the start isolates it and admits it to the peer. The boot reconciler
+isolates every stopped container yard it starts that is not isolated yet in one apply
+before it starts any, so a client and its broker admit each other at every boot. At boot, a yard whose isolation or host egress rules do not verify stays stopped,
 fail-closed like a managed start; `yard network reconcile` applies them, and
 `yard network isolation off` lets the yards start without isolation.
 `yard network isolation off` records an explicit opt-out in the default project's

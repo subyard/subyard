@@ -19,6 +19,14 @@ type BootNetworkPolicy interface {
 	WithStart(context.Context, yardnetwork.Yard, func() error) error
 }
 
+// bootIsolator isolates the stopped yards that isolation has not bound yet
+// together, before the boot reconciler starts any of them: a yard started
+// first would otherwise keep its stopped link and pair peers from being
+// isolated at their starts without restarting it.
+type bootIsolator interface {
+	IsolateStopped(context.Context, []yardnetwork.Yard) error
+}
+
 type BootPowerResult struct {
 	Started            []string
 	Stopped            []string
@@ -144,6 +152,19 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 	}
 	if len(instances) == 0 {
 		return result, nil
+	}
+	if isolator, ok := reconciler.NetworkPolicy.(bootIsolator); ok {
+		var starting []yardnetwork.Yard
+		for _, listed := range instances {
+			if !instanceUninitialized(listed) && parsePowerMetadata(listed).Desired.Value == domain.PowerRunning {
+				starting = append(starting, bootNetworkYard(listed))
+			}
+		}
+		if len(starting) != 0 {
+			if err := isolator.IsolateStopped(ctx, starting); err != nil {
+				return result, reconciler.stopRunningFailClosed(ctx, err)
+			}
+		}
 	}
 	for _, observed := range instances {
 		instance, err := reconciler.Instances.Instance(ctx, observed.Project, observed.Name)

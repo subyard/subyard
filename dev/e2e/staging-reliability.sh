@@ -1668,7 +1668,7 @@ pair_yard_config() {
     || die "init of yard $name failed"
 }
 verify_client_broker_pair() {
-  local client=vms-client plain=vms-plain late=vms-late name broker_ip
+  local client=vms-client plain=vms-plain late=vms-late name broker_ip='' notice
   # A yard created before isolation, as after an update from a release
   # without it: created under the opt-out, then the host never chose.
   runtime_yard network isolation off --yes || die 'isolation off failed'
@@ -1691,14 +1691,29 @@ verify_client_broker_pair() {
   runtime_yard network status --json | jq -e --arg late "$late" '
     any(.pairs[]?; .from == $late and .to == "test-yard" and .port == 22 and .profile == "test-vms-client")
   ' >/dev/null || die 'provision did not save the client pair'
-  runtime_yard network reconcile --yes || die 'reconcile did not isolate the broker and pending yards'
-  wait_state available 300 >/dev/null
-  broker_ip="$(runtime_yard network status --json | jq -er '.bindings[] | select(.yard.name == "test-yard") | .ipv4')" \
-    || die 'the broker yard is not isolated'
   broker_ssh() {
     timeout --signal=TERM --kill-after=10 30 incus exec "yard-$1" --project "subyard-$1" -- \
       timeout 5 bash -c "exec 3<>/dev/tcp/$broker_ip/22" >/dev/null 2>&1
   }
+  # The broker's own start isolates it; the pending client stays as it is.
+  runtime_yard -Y test-yard stop --yes || die 'stop of the broker yard failed'
+  runtime_yard -Y test-yard start --yes || die 'start of the broker yard failed'
+  wait_state available 300 >/dev/null
+  broker_ip="$(runtime_yard network status --json | jq -er '.bindings[] | select(.yard.name == "test-yard") | .ipv4')" \
+    || die 'the broker start did not isolate it'
+  broker_ssh "$client" || die 'the isolated client could not reach the isolated broker SSH'
+  # A start beside the running isolated broker leaves the client not
+  # isolated and says which reconcile restarts the broker.
+  runtime_yard -Y "$late" stop --yes || die "stop of $late failed"
+  notice="$(runtime_yard -Y "$late" start --yes 2>&1)" || die "start of pending client $late failed: $notice"
+  grep -Fq "yard $late starts not isolated yet: isolating it restarts running yards test-yard" <<<"$notice" \
+    || die "start of $late did not name the running broker: $notice"
+  runtime_yard network status --json | jq -e --arg late "$late" '.pending | index($late)' >/dev/null \
+    || die "yard $late is not reported pending"
+  runtime_yard network reconcile --yes || die 'reconcile did not isolate the pending yards'
+  wait_state available 300 >/dev/null
+  broker_ip="$(runtime_yard network status --json | jq -er '.bindings[] | select(.yard.name == "test-yard") | .ipv4')" \
+    || die 'the broker yard is not isolated'
   broker_ssh "$client" || die 'the test-vms-client yard could not reach the broker SSH'
   broker_ssh "$late" || die 'the provisioned client yard could not reach the broker SSH'
   ! broker_ssh "$plain" || die 'a yard without the profile reached the broker SSH'
@@ -1706,7 +1721,7 @@ verify_client_broker_pair() {
   runtime_yard -Y "$late" start --yes || die "start of isolated client $late failed"
   broker_ssh "$late" || die 'the restarted client yard could not reach the broker SSH'
   pair_yards_cleanup || die 'teardown of the client-broker yards failed'
-  printf 'STAGING_CLIENT_BROKER_PAIR={"client_reaches_broker_ssh":true,"provisioned_client_reaches_broker_ssh":true,"restarted_client_reaches_broker_ssh":true,"plain_yard_blocked":true}\n'
+  printf 'STAGING_CLIENT_BROKER_PAIR={"client_reaches_broker_ssh":true,"provisioned_client_reaches_broker_ssh":true,"restarted_client_reaches_broker_ssh":true,"pending_start_notice":true,"plain_yard_blocked":true}\n'
 }
 verify_client_broker_pair
 printf 'STAGING_DIAGNOSIS={"cold_validation":true,"first_boot":true,"second_boot":true,"causal_result":"inconclusive_no_stall_observed"}\n'

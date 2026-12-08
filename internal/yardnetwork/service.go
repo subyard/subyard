@@ -32,6 +32,9 @@ type Service struct {
 	// observes them too, so a declared pair to a yard that isolation has
 	// not bound yet is saved.
 	Registered []Yard
+	// Notice receives what a start tells the operator: a yard that starts
+	// not isolated yet, and why.
+	Notice func(string)
 	// YardBridges reads the bridges of the host's managed yard instances; a
 	// default isolation refuses yards on more than one bridge.
 	YardBridges func(context.Context) ([]string, error)
@@ -440,7 +443,7 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 	if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation && stored.Policy.AppliedRevision == stored.Policy.Revision && len(stored.Policy.PendingStart) == 0 && len(stored.Policy.Removing) == 0 {
 		return nil
 	}
-	change, err := s.startChange(ctx, y)
+	change, _, err := s.startChange(ctx, y)
 	if err != nil {
 		return err
 	}
@@ -602,30 +605,113 @@ func (s Service) RestartsToIsolate(ctx context.Context, y Yard) (bool, error) {
 // or reconcile isolate. The boot reconciler verifies host ingress only
 // against approved routes, which a VM yard's published ports need from the
 // operator's contracts, so it starts a pending VM yard as it is.
-func (s Service) startChange(ctx context.Context, y Yard) (Change, error) {
+//
+// It also names the running link or pair peers that keep a pending yard
+// from being isolated at its start.
+func (s Service) startChange(ctx context.Context, y Yard) (Change, []string, error) {
 	observed, err := s.observe(ctx, y)
 	if err != nil || observed.InstanceFound && !strings.EqualFold(observed.InstanceInfo.Status, "stopped") {
-		return Change{}, err
+		return Change{}, nil, err
 	}
 	if s.UseApprovedIngress && (!observed.InstanceFound || observed.InstanceInfo.Type == domain.YardVM) {
-		return Change{}, nil
+		return Change{}, nil, nil
 	}
 	change := Change{Bind: y.Name}
 	plan, err := s.Prepare(ctx, []Yard{y}, change)
 	if err != nil {
-		return Change{}, err
+		return Change{}, nil, err
 	}
 	// Incus updates no ACL that a NIC references, so admitting this yard
 	// into the ACL of a running link or pair peer restarts the peer, which
 	// only yard network reconcile or init discloses. Until then the yard
 	// starts pending.
+	if slices.ContainsFunc(plan.Before.Policy.Bindings, func(binding Binding) bool { return binding.Yard == y }) {
+		return change, nil, nil
+	}
+	var peers []string
 	for _, update := range plan.Updates {
-		if update.Yard.Yard != y && update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped") &&
-			!slices.ContainsFunc(plan.Before.Policy.Bindings, func(binding Binding) bool { return binding.Yard == y }) {
-			return Change{}, nil
+		if update.Yard.Yard != y && update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped") {
+			peers = append(peers, update.Yard.Name)
 		}
 	}
-	return change, nil
+	if len(peers) != 0 {
+		sort.Strings(peers)
+		return Change{}, peers, nil
+	}
+	return change, nil, nil
+}
+
+// noticePendingStart tells the operator when isolation leaves yard y
+// pending at its start because of running peers.
+func (s Service) noticePendingStart(ctx context.Context, y Yard) error {
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil || !stored.Policy.Isolation {
+		return err
+	}
+	s.PairSource = nil
+	_, peers, err := s.startChange(ctx, y)
+	if err == nil && len(peers) != 0 {
+		s.Notice(PendingStartNotice(y.Name, peers))
+	}
+	return err
+}
+
+// PendingStartNotice tells the operator that yard y started not isolated
+// yet because isolating it restarts the running peers.
+func PendingStartNotice(y string, peers []string) string {
+	return fmt.Sprintf("yard %s starts not isolated yet: isolating it restarts running yards %s, which it links or pairs with; yard network reconcile isolates it and restarts them",
+		y, strings.Join(peers, ", "))
+}
+
+// IsolateStopped isolates the stopped pending container yards among yards
+// in one apply before the boot reconciler starts any of them, so stopped
+// link and pair peers admit each other without a restart. It isolates
+// nothing when the saved policy is not applied or the apply would change a
+// running yard; each start then decides alone.
+func (s Service) IsolateStopped(ctx context.Context, yards []Yard) error {
+	if s.Lock == nil {
+		return errors.New("host network policy lock is required")
+	}
+	release, err := s.Lock.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	s.PairSource = nil
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil || !stored.Policy.Isolation {
+		return err
+	}
+	current, err := s.Prepare(ctx, yards, Change{})
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, observed := range current.Snapshot.Yards {
+		if slices.Contains(current.Pending, observed.Name) && slices.Contains(yards, observed.Yard) && observed.InstanceFound &&
+			strings.EqualFold(observed.InstanceInfo.Status, "stopped") && observed.InstanceInfo.Type != domain.YardVM {
+			names = append(names, observed.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	sort.Strings(names)
+	plan, err := s.Prepare(ctx, yards, Change{BindStopped: names})
+	if err != nil {
+		return err
+	}
+	before := plan.Before.Policy
+	if !plan.Changed || before.AppliedRevision != before.Revision || len(before.PendingStart) > 0 || len(before.Removing) > 0 {
+		return nil
+	}
+	for _, update := range plan.Updates {
+		if update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped") || update.RemoveACL ||
+			!slices.Contains(names, update.Yard.Name) && !update.addsIngressOnly() {
+			return nil
+		}
+	}
+	return s.applyLocked(ctx, plan)
 }
 
 // isolateStopped binds a stopped pending yard before its start, when the
@@ -634,7 +720,7 @@ func (s Service) startChange(ctx context.Context, y Yard) (Change, error) {
 // link and pair peers. The caller holds the host network lock.
 func (s Service) isolateStopped(ctx context.Context, y Yard) (bool, error) {
 	s.PairSource = nil
-	change, err := s.startChange(ctx, y)
+	change, _, err := s.startChange(ctx, y)
 	if err != nil || change.Bind == "" {
 		return false, err
 	}
@@ -711,6 +797,11 @@ func (s Service) WithStart(ctx context.Context, y Yard, start func() error) erro
 	}
 	if err != nil {
 		return err
+	}
+	if s.Notice != nil {
+		if err := s.noticePendingStart(ctx, y); err != nil {
+			return err
+		}
 	}
 	return start()
 }

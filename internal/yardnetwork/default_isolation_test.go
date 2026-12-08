@@ -296,3 +296,81 @@ func TestBootWithoutManagedYardsKeepsTheAppliedBridge(t *testing.T) {
 		t.Fatalf("boot egress without a bridge: %+v %v", egress.Record, err)
 	}
 }
+
+// After an update, the boot reconciler isolates the stopped pending yards in
+// one apply before it starts any: a client and its broker, or a broker that
+// is isolated and stopped, admit each other without a restart, and the
+// client never meets a running broker at its own start.
+func TestBootIsolatesStoppedPendingPeersTogether(t *testing.T) {
+	pair := Pair{From: "c", To: "b", Protocol: "tcp", Port: 22, Profile: "client"}
+	for _, brokerBound := range []bool{false, true} {
+		ctx := context.Background()
+		h := defaultHost(t)
+		h.Stored.Policy.Pairs = []Pair{pair}
+		for _, index := range []int{1, 2} {
+			h.Snapshot.Yards[index].InstanceInfo.Type = domain.YardContainer
+		}
+		b, c := h.Snapshot.Yards[1].Yard, h.Snapshot.Yards[2].Yard
+		if brokerBound {
+			if err := defaultService(h, false).WithStart(ctx, b, func() error { return nil }); err != nil || !slices.Equal(bound(h), []string{"b"}) {
+				t.Fatalf("isolating the broker: %v %v", bound(h), err)
+			}
+		}
+		h.Events = nil
+		boot := defaultService(h, true)
+		if err := boot.IsolateStopped(ctx, []Yard{b, c}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(bound(h), []string{"b", "c"}) {
+			t.Fatalf("broker bound=%t: boot isolated %v", brokerBound, bound(h))
+		}
+		for _, event := range h.Events {
+			if strings.HasPrefix(event, "start:") || strings.HasPrefix(event, "stop:") {
+				t.Fatalf("batch isolation powered a yard: %v", h.Events)
+			}
+		}
+		for _, index := range []int{1, 2} {
+			y := h.Snapshot.Yards[index].Yard
+			if err := boot.WithStart(ctx, y, func() error {
+				h.Snapshot.Yards[index].InstanceInfo.Status = "Running"
+				return nil
+			}); err != nil {
+				t.Fatalf("boot start of %s: %v", y.Name, err)
+			}
+		}
+		var client string
+		for _, binding := range h.Stored.Policy.Bindings {
+			if binding.Yard.Name == "c" {
+				client = binding.IPv4 + "/32"
+			}
+		}
+		if !slices.ContainsFunc(h.Snapshot.Yards[1].ACL.Ingress, func(rule Rule) bool { return rule.Source == client && rule.DestinationPort == "22" }) {
+			t.Fatalf("the broker does not admit the client: %+v", h.Snapshot.Yards[1].ACL.Ingress)
+		}
+	}
+}
+
+// A manual start that leaves a yard not isolated names the running peer and
+// the reconcile that restarts it.
+func TestStartBesideARunningPeerTellsTheOperator(t *testing.T) {
+	ctx := context.Background()
+	h := defaultHost(t)
+	h.Stored.Policy.Pairs = []Pair{{From: "b", To: "a", Protocol: "tcp", Port: 22, Profile: "client"}}
+	if err := defaultService(h, false).Ensure(ctx, h.Snapshot.Yards[0].Yard); err != nil {
+		t.Fatal(err)
+	}
+	var notices []string
+	service := defaultService(h, false)
+	service.Notice = func(text string) { notices = append(notices, text) }
+	if err := service.WithStart(ctx, h.Snapshot.Yards[1].Yard, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) != 1 || notices[0] != PendingStartNotice("b", []string{"a"}) ||
+		!strings.Contains(notices[0], "yard network reconcile isolates it and restarts them") {
+		t.Fatalf("notices = %q", notices)
+	}
+	notices = nil
+	if err := service.WithStart(ctx, h.Snapshot.Yards[2].Yard, func() error { return nil }); err != nil || len(notices) != 0 {
+		t.Fatalf("an isolated start noticed %q: %v", notices, err)
+	}
+}

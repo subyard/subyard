@@ -123,6 +123,9 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 			return (hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState}).Check(ctx, bridges)
 		}, Egress: networkruntime.EgressFirewall{}, YardBridges: managedBridges(incus)}
 	}
+	if service.Notice == nil {
+		service.Notice = func(text string) { fmt.Fprintln(cli.options.Stderr, text) }
+	}
 	service.Registered = nil
 	for _, y := range yards {
 		service.Registered = append(service.Registered, networkYard(y))
