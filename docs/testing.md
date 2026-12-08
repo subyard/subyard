@@ -898,7 +898,7 @@ The `pool`, `check` and Intel `nested` jobs use the bounded runner/P0 snapshots 
 tails [listed in hosted check diagnostics](reference/release-publication.md#exact-candidate-hosted-release-checks), uploaded on every outcome as `pool-diagnostics-ATTEMPT`,
 `diagnostics-JOB_INDEX-ATTEMPT` and `nested-diagnostics-JOB_INDEX-ATTEMPT`. Their `runner/check.log`
 contains check output, including native cleanup output (a batch keeps each check's output in
-`runner/check-ID.log` and its broker events under the `ID-` prefix), and their broker event records survive
+`runner/check-ID.log`, and the lease events after the check started under the `ID-` prefix), and their broker event records survive
 interruption when final steps can run. Their redacted `runner/broker-state.log` adds the test
 yard broker's slot failure reasons, image build state, spool and Incus and broker journals.
 For nested VM failures, `dev/e2e/cpu-facts.sh` prints `cpu-facts` lines at each level: the
@@ -950,11 +950,15 @@ counting `setup_minutes` for the pool. Full runs and dispatches of several such 
 batch; one selected check runs alone. A batch job, named `batch:system-container/N`, installs
 the candidate pool once and then runs its checks in turn. Each check leases its own fresh
 container, has its own result row, log and annotation, and runs under its declared timeout or
-the group's `timeout_minutes`. After each check the job waits up to 25 minutes for the slot
-project to be empty, which covers the expiry of a lease that a killed check could not release.
-A failed or timed-out check does not stop the next one; a slot that stays occupied skips the rest
-of the batch, and a check whose bound no longer fits in the job is recorded as not run. Any
-failed, skipped or unrun check fails the batch job; re-run it, or dispatch the failed IDs.
+the group's `timeout_minutes`. After each check the job waits up to 25 minutes until the broker
+reports slot 1 available and its project is empty, which covers the expiry of a lease that a
+killed check could not release and a quarantined slot that recovers. Every broker and Incus read
+has a hard bound. A failed or timed-out check does not stop the next one; a slot that does not
+become available skips the rest of the batch. A check starts only when its bound, the kill grace,
+its failure diagnostics and the slot wait all end 10 minutes before the step limit; otherwise it
+is recorded as not run. Any failed, skipped or unrun check fails the batch job; re-run it, or
+dispatch the failed IDs. The diagnostics artifact keeps the result table and a tail of every
+check's log before other files. A check whose median alone fills a runner keeps its own job.
 `runner` checks keep a runner each, because a runner lease is single-use per job, and `vm`
 checks keep theirs. Batches never run in the Intel `nested` job, so Intel retries are unchanged.
 Update the medians when a member's duration changes materially or a check joins the group.

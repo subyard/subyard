@@ -7,11 +7,20 @@ umask 022
 
 RESULTS="${RUNNER_TEMP:-/var/tmp}/hosted-logs/results.tsv"
 LOGS="${RUNNER_TEMP:-/var/tmp}/hosted-logs"
-# A batch keeps each check's output in its own probe log and its lease events under its own prefix.
+# A batch keeps each check's output in its own probe log, and its own lease events (those after
+# EVENT_MARK, the broker sequence read before it started) under its own prefix.
 CHECK_LOG="$LOGS/check.log"
 DIAGNOSTICS_PREFIX=''
-# A batch starts no check that could outlast the workflow step's 340 minutes.
-BATCH_MINUTES=330
+EVENT_MARK=0
+# A batch starts a check only when its whole lifecycle ends by this deadline, 10 minutes before
+# the workflow step's 340: its bound, the timeout's kill grace, the failure diagnostics and the
+# wait for its slot. Every broker or Incus read has a hard bound.
+BATCH_SECONDS=19800
+KILL_GRACE_SECONDS=600
+DIAGNOSTICS_SECONDS=300
+SLOT_WAIT_SECONDS=1500
+SLOT_POLL_SECONDS=10
+READ_SECONDS=30
 # Controllers attribute leases from the managed workspace path.
 WORKSPACE=/srv/workspaces/Subyard/src
 # Runners share egress addresses, so anonymous Docker Hub pulls in lane yards hit its rate limit.
@@ -321,20 +330,46 @@ run_check() {
   wait "$sampler_pid" || true
   # The runner is gone afterwards, and only these events hold a refusal's or quarantine's reason.
   # Checks lease through either the service route or the yard route, with separate histories.
-  [ "$status" = 0 ] || controller_env dev/agent-e2e.sh --logs --slot 1 -n 50 </dev/null \
-    || controller_env dev/agent-e2e.sh --yard test-yard --logs --slot 1 -n 50 </dev/null || true
+  [ "$status" = 0 ] || lease_events 50 | jq -c '.[]' \
+    || lease_events 50 --yard test-yard | jq -c '.[]' || true
   [ "$status" = 0 ] || keep_diagnostics
   return "$status"
 }
 
-# Uploaded by the workflow after a failure: full lease events of both routes, including a failed
-# stop's console and Incus log tails. Never sweep private evidence trees or assets.
+# This controller's lease events after EVENT_MARK from one route, as a JSON array.
+lease_events() {
+  local count="$1"
+  shift
+  timeout -k 5s "$READ_SECONDS" env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" \
+    dev/agent-e2e.sh "$@" --logs --slot 1 -n "$count" --json </dev/null \
+    | jq -ce --argjson mark "$EVENT_MARK" 'map(select(.sequence > $mark))'
+}
+
+# The highest broker event sequence either route has shown this controller; without any history, 0.
+event_mark() {
+  local mark=0 route sequence
+  for route in service yard; do
+    if [ "$route" = service ]; then
+      sequence="$(EVENT_MARK=-1 lease_events 200 | jq '[.[].sequence] | max // 0')" || continue
+    else
+      sequence="$(EVENT_MARK=-1 lease_events 200 --yard test-yard | jq '[.[].sequence] | max // 0')" || continue
+    fi
+    [ "$sequence" -le "$mark" ] || mark="$sequence"
+  done
+  printf '%s\n' "$mark"
+}
+
+# Uploaded by the workflow after a failure: lease events of both routes after EVENT_MARK, including a
+# failed stop's console and Incus log tails. Never sweep private evidence trees or assets.
 keep_diagnostics() {
   local output="$LOGS/$DIAGNOSTICS_PREFIX"
   install -d -m 0700 "$LOGS"
-  timeout 20s env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" dev/agent-e2e.sh --logs --slot 1 -n 200 --json </dev/null > "${output}service-events.json" 2>&1 || true
-  timeout 20s env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" dev/agent-e2e.sh --yard test-yard --logs --slot 1 -n 200 --json </dev/null > "${output}yard-events.json" 2>&1 || true
+  # Broker sequence 0 selects the controller's whole history: a lone check, or no earlier events.
+  printf 'Lease events after broker sequence %s\n' "$EVENT_MARK" > "${output}events-scope.txt"
+  lease_events 200 > "${output}service-events.json" 2>&1 || true
+  lease_events 200 --yard test-yard > "${output}yard-events.json" 2>&1 || true
   # Lease events can lack a quarantine's cause; the broker's own state and journals keep it.
+  # This snapshot covers the whole pool at the time of the failure.
   timeout -k 5s 60s sudo -n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- bash -s \
     < "$(dirname "${BASH_SOURCE[0]}")/broker-state.sh" > "${output}broker-state.log" 2>&1 || true
 }
@@ -393,41 +428,53 @@ check_probes() {
   write_summary
 }
 
-# Released leases leave the slot project empty. A check killed before its release leaves a lease
-# that expires twenty minutes after its last renewal; the next check needs the slot.
-slot_empty() {
-  local deadline=$((SECONDS + 1500))
-  until incus_root exec yard-test-yard --project subyard-test-yard -- \
-      incus list --project subyard-e2e-vms-slot-1 --format json | jq -e 'length == 0' >/dev/null; do
-    [ "$SECONDS" -lt "$deadline" ] || { printf 'slot 1 still holds a lease\n' >&2; return 1; }
-    sleep 10
+# The next check can lease slot 1 when the broker reports it available and its project is empty.
+# An empty project alone can belong to a quarantined slot.
+slot_ready() {
+  timeout -k 5s "$READ_SECONDS" env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" \
+    dev/agent-e2e.sh --status --json </dev/null \
+    | jq -e 'any(.pool.slots[]; .slot_id == "slot-001" and .state == "available")' >/dev/null \
+    && timeout -k 5s "$READ_SECONDS" sudo -n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- \
+      incus list --project subyard-e2e-vms-slot-1 --format json </dev/null | jq -e 'length == 0' >/dev/null
+}
+
+# A check killed before its release leaves a lease that expires twenty minutes after its last
+# renewal, and a quarantined slot may recover; the wait ends by the batch deadline.
+slot_clean() {
+  local deadline=$((SECONDS + SLOT_WAIT_SECONDS))
+  [ "$deadline" -le "$BATCH_SECONDS" ] || deadline="$BATCH_SECONDS"
+  until slot_ready; do
+    [ "$SECONDS" -lt "$deadline" ] || { printf 'slot 1 is not available with an empty project\n' >&2; return 1; }
+    sleep "$SLOT_POLL_SECONDS"
   done
 }
 
 # Each check leases its own fresh container from the one pool and must leave the slot empty. A
 # failed check does not stop the next one; a slot that stays occupied skips the rest.
 batch_probes() {
-  local name="$1" checks="$3" count index id minutes ready=test-vms-service
+  local name="$1" checks="$3" count index id seconds ready=test-vms-service
   local -a command
   BUNDLE="$2"
   host_probes
   pool_probes "$name"
   CHECK_LOG=/dev/null
+  # Lease reads and the slot check use the managed workspace's controller attribution.
+  [ ! -d "$WORKSPACE" ] || cd "$WORKSPACE"
   count="$(jq length <<<"$checks")"
   for ((index = 0; index < count; index++)); do
     id="$(jq -r ".[$index].id" <<<"$checks")"
-    minutes="$(jq -r ".[$index].timeout_minutes" <<<"$checks")"
+    seconds="$(jq -r ".[$index].timeout_seconds" <<<"$checks")"
     mapfile -t command < <(jq -r ".[$index].command[]" <<<"$checks")
     DIAGNOSTICS_PREFIX="${id//[^a-zA-Z0-9_-]/-}-"
-    # Each bound adds the ten minutes its timeout grants for cleanup after the signal.
-    if [ $((SECONDS + (minutes + 10) * 60)) -gt $((BATCH_MINUTES * 60)) ]; then
+    if [ $((SECONDS + seconds + KILL_GRACE_SECONDS + DIAGNOSTICS_SECONDS + SLOT_WAIT_SECONDS)) -gt "$BATCH_SECONDS" ]; then
       printf '%s\tfail(not run: batch time)\t0\n' "check:$id" >> "$RESULTS"
-      printf '::error title=check:%s::not run: the batch has no time left for its %s-minute bound\n' "$id" "$minutes"
+      printf '::error title=check:%s::not run: the batch has no time left for its %s-second bound\n' "$id" "$seconds"
       continue
     fi
     [ "${command[0]:-}" = --image ] && [ -n "${command[1]:-}" ] || die "batch check $id has no image"
+    ! passed "$ready" || EVENT_MARK="$(event_mark)"
     SUBYARD_E2E_LEASE_IMAGE="${command[1]}" probe_after "$ready" "check:$id" run_check "${command[@]:2}"
-    probe_after "$ready" "clean:$id" slot_empty
+    probe_after "$ready" "clean:$id" slot_clean
     ready="clean:$id"
   done
   probe facts-after facts
@@ -453,7 +500,7 @@ case "${1:-}" in
     ;;
   batch)
     [ "$#" = 4 ] && jq -e 'type == "array" and length > 1 and all(.[]; (.id | type) == "string"
-        and (.timeout_minutes | type) == "number" and (.command | type) == "array")' <<<"$4" >/dev/null \
+        and (.timeout_seconds | type) == "number" and (.command | type) == "array")' <<<"$4" >/dev/null \
       || die 'usage: periodic-e2e.sh batch NAME BUNDLE CHECKS_JSON'
     batch_probes "$2" "$3" "$4"
     ;;

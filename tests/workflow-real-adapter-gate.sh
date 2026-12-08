@@ -173,7 +173,9 @@ grep -Fq "select(now - (.startedAt // .createdAt | fromdateiso8601) > 24 * 3600)
   && grep -Fq "[.databaseId, .workflowName, .headBranch, .startedAt // .createdAt]" "$STALE_WORKFLOW" \
   || fail 'Stale runs must measure age from the latest attempt start'
 PYTHONDONTWRITEBYTECODE=1 python3 -B - "$ROOT" <<'PY'
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -961,39 +963,58 @@ else:
         assert (logs / "check-fixture.log").read_text().splitlines() == check_output + reports, evidence
         assert (logs / "check.log").exists() != collector, evidence
 # A batch runs every check after a failing, hanging or slot-leaking one and records each separately.
-with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-    lane = Path(directory)
-    bundle = lane / "bundle"
-    bundle.touch()
-    wrapper = (root / "dev/ci/periodic-e2e.sh").read_text()
-    wrapper = wrapper.replace("WORKSPACE=/srv/workspaces/Subyard/src", 'WORKSPACE="$RUNNER_TEMP"')
-    assert re.search(r"(?m)^BATCH_MINUTES=330$", wrapper)
-    wrapper = wrapper.replace("\nrequire_runner\n", dedent("""
+batch_source = (root / "dev/ci/periodic-e2e.sh").read_text()
+batch_limits = dict(re.findall(r"(?m)^(BATCH_SECONDS|KILL_GRACE_SECONDS|DIAGNOSTICS_SECONDS|SLOT_WAIT_SECONDS|SLOT_POLL_SECONDS|READ_SECONDS)=([0-9]+)$", batch_source))
+assert len(batch_limits) == 6, batch_limits
+# The batch deadline leaves the step time to write the summary after the last lifecycle.
+batch_step = workflow.split("  check:\n", 1)[1].split("      - name: Run the check\n", 1)[1]
+assert int(batch_limits["BATCH_SECONDS"]) + 600 <= int(re.search(r"timeout-minutes: ([0-9]+)", batch_step)[1]) * 60
+assert int(batch_limits["KILL_GRACE_SECONDS"]) == 600  # The launch builder's --kill-after.
+
+def batch_wrapper(stubs="", **limits):
+    text = batch_source.replace("WORKSPACE=/srv/workspaces/Subyard/src", 'WORKSPACE="$RUNNER_TEMP"')
+    for name, value in limits.items():
+        text, count = re.subn(rf"(?m)^{name}=[0-9]+$", f"{name}={value}", text)
+        assert count == 1, name
+    return text.replace("\nrequire_runner\n", dedent("""
         facts() { :; }
         host_probes() { : > "$RESULTS"; }
         pool_probes() { probe test-vms-service true; }
-        slot_empty() { [ ! -e "$WORKSPACE/occupied" ]; }
-        keep_diagnostics() { touch "$LOGS/${DIAGNOSTICS_PREFIX}service-events.json"; }
-        require_runner
-        """))
-    members = [
-        ("periodic:a", 1, ["--image", debian, "bash", "-c", 'echo "ran a on $SUBYARD_E2E_LEASE_IMAGE"']),
-        ("periodic:b", 1, ["--image", debian, "bash", "-c", "exit 3"]),
-        ("periodic:c", 1, ["--image", ubuntu, "timeout", "-k", "1s", "1s", "sleep", "30"]),
-        ("periodic:d", 400, ["--image", debian, "bash", "-c", "echo never"]),
-        ("periodic:e", 1, ["--image", debian, "bash", "-c", "touch occupied"]),
-        ("periodic:f", 1, ["--image", debian, "bash", "-c", "echo never"]),
-    ]
-    checks = json.dumps([{"id": name, "timeout_minutes": minutes, "command": command}
-                         for name, minutes, command in members])
+        """) + stubs + "\nrequire_runner\n")
+
+def run_batch(lane, wrapper, members, path=None):
+    bundle = lane / "bundle"
+    bundle.touch()
+    checks = json.dumps([{"id": name, "timeout_seconds": seconds, "command": command}
+                         for name, seconds, command in members])
+    env = dict(os.environ, RUNNER_TEMP=str(lane), GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted")
+    if path:
+        env["PATH"] = f"{path}:{env['PATH']}"
+    started = time.monotonic()
     result = subprocess.run(["timeout", "-k", "1s", "60s", "bash", "-c", wrapper, "periodic-e2e.sh", "batch",
                              "batch:system-container/1", str(bundle), checks],
-                            env=dict(os.environ, RUNNER_TEMP=str(lane), GITHUB_ACTIONS="true",
-                                     RUNNER_ENVIRONMENT="github-hosted"), text=True, capture_output=True)
-    evidence = (result.returncode, result.stdout, result.stderr)
-    assert result.returncode == 1, evidence
+                            env=env, text=True, capture_output=True)
     logs = lane / "hosted-logs"
     rows = [line.split("\t")[:2] for line in (logs / "results.tsv").read_text().splitlines()]
+    return result, rows, logs, time.monotonic() - started
+
+import time
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    lane = Path(directory)
+    wrapper = batch_wrapper(dedent("""
+        slot_clean() { [ ! -e "$WORKSPACE/occupied" ]; }
+        keep_diagnostics() { touch "$LOGS/${DIAGNOSTICS_PREFIX}service-events.json"; }
+        """))
+    result, rows, logs, _ = run_batch(lane, wrapper, [
+        ("periodic:a", 60, ["--image", debian, "bash", "-c", 'echo "ran a on $SUBYARD_E2E_LEASE_IMAGE"']),
+        ("periodic:b", 60, ["--image", debian, "bash", "-c", "exit 3"]),
+        ("periodic:c", 60, ["--image", ubuntu, "timeout", "-k", "1s", "1s", "sleep", "30"]),
+        ("periodic:d", 99999, ["--image", debian, "bash", "-c", "echo never"]),
+        ("periodic:e", 60, ["--image", debian, "bash", "-c", "touch occupied"]),
+        ("periodic:f", 60, ["--image", debian, "bash", "-c", "echo never"]),
+    ])
+    evidence = (result.returncode, result.stdout, result.stderr)
+    assert result.returncode == 1, evidence
     assert rows == [
         ["test-vms-service", "pass"],
         ["check:periodic:a", "pass"], ["clean:periodic:a", "pass"],
@@ -1009,11 +1030,100 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     assert sorted(path.name for path in logs.glob("*service-events.json")) == [
         "periodic-b-service-events.json", "periodic-c-service-events.json"]
     assert "::error title=check:periodic:d::not run" in result.stdout, evidence
-    refused = subprocess.run(["bash", "-c", wrapper, "periodic-e2e.sh", "batch", "batch:x/1", str(bundle),
-                              json.dumps([{"id": "periodic:a", "timeout_minutes": 1, "command": []}])],
+    refused = subprocess.run(["bash", "-c", wrapper, "periodic-e2e.sh", "batch", "batch:x/1", str(lane / "bundle"),
+                              json.dumps([{"id": "periodic:a", "timeout_seconds": 60, "command": []}])],
                              env=dict(os.environ, RUNNER_TEMP=str(lane), GITHUB_ACTIONS="true",
                                       RUNNER_ENVIRONMENT="github-hosted"), text=True, capture_output=True)
     assert refused.returncode == 2 and "usage: periodic-e2e.sh batch" in refused.stderr, refused.stderr
+
+# The real slot check and event reads against a fake broker client and Incus: the slot must be
+# available as well as empty, every read is bounded, and each check keeps only its own lease events.
+FAKE_AGENT = r"""#!/bin/bash
+cd "$(dirname "$0")/.."
+case " $* " in
+  *" --status "*)
+    state="$(cat state)"
+    if [ -s recover ]; then
+      left="$(cat recover)"
+      if [ "$left" -gt 0 ]; then echo "$((left - 1))" > recover; else state=available; echo available > state; fi
+    fi
+    jq -cn --arg state "$state" '{pool: {slots: [{slot_id: "slot-001", state: $state}]}}' ;;
+  *" --logs "*)
+    [ -s events.json ] || { echo 'no controller lease history' >&2; exit 2; }
+    cat events.json ;;
+  *) exit 64 ;;
+esac
+"""
+FAKE_SUDO = r"""#!/bin/bash
+[ ! -e "$RUNNER_TEMP/stall" ] || exec sleep 60
+echo '[]'
+"""
+def broker_lane(directory, state="available"):
+    lane = Path(directory)
+    (lane / "dev").mkdir()
+    agent = lane / "dev/agent-e2e.sh"
+    agent.write_text(FAKE_AGENT)
+    agent.chmod(0o700)
+    bin_dir = lane / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "sudo").write_text(FAKE_SUDO)
+    (bin_dir / "sudo").chmod(0o700)
+    (lane / "state").write_text(state + "\n")
+    return lane, bin_dir
+
+def lease_event(sequence):
+    return f'{{\\"sequence\\": {sequence}, \\"kind\\": \\"lease.granted\\"}}'
+
+fast = {"READ_SECONDS": 1, "SLOT_POLL_SECONDS": 0, "KILL_GRACE_SECONDS": 0, "DIAGNOSTICS_SECONDS": 0}
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    lane, bin_dir = broker_lane(directory)
+    # b fails after its own lease and leaves a quarantined slot that recovers on the third status read.
+    result, rows, logs, _ = run_batch(lane, batch_wrapper(**fast, SLOT_WAIT_SECONDS=20), [
+        ("periodic:a", 60, ["--image", debian, "bash", "-c", f'echo "[{lease_event(1)},{lease_event(2)}]" > events.json']),
+        ("periodic:b", 60, ["--image", debian, "bash", "-c",
+                            f'echo "[{lease_event(1)},{lease_event(2)},{lease_event(3)}]" > events.json; '
+                            'echo quarantined > state; echo 2 > recover; exit 1']),
+        ("periodic:c", 60, ["--image", debian, "bash", "-c", "test \"$(cat state)\" = available"]),
+    ], bin_dir)
+    evidence = (result.returncode, result.stdout, result.stderr)
+    assert rows == [["test-vms-service", "pass"],
+                    ["check:periodic:a", "pass"], ["clean:periodic:a", "pass"],
+                    ["check:periodic:b", "fail(1)"], ["clean:periodic:b", "pass"],
+                    ["check:periodic:c", "pass"], ["clean:periodic:c", "pass"],
+                    ["facts-after", "pass"]], evidence
+    assert json.loads((logs / "periodic-b-service-events.json").read_text()) == [
+        {"sequence": 3, "kind": "lease.granted"}], evidence
+    assert (logs / "periodic-b-events-scope.txt").read_text() == "Lease events after broker sequence 2\n"
+    assert '{"sequence":3,"kind":"lease.granted"}' in (logs / "check-periodic-b.log").read_text()
+    assert '"sequence":1' not in (logs / "check-periodic-b.log").read_text()
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    # An empty project in a slot that stays quarantined is not clean.
+    lane, bin_dir = broker_lane(directory, "quarantined")
+    result, rows, _, elapsed = run_batch(lane, batch_wrapper(**fast, SLOT_WAIT_SECONDS=2), [
+        ("periodic:a", 60, ["--image", debian, "true"]), ("periodic:b", 60, ["--image", debian, "true"])], bin_dir)
+    assert result.returncode == 1 and rows[1:4] == [
+        ["check:periodic:a", "pass"], ["clean:periodic:a", "fail(1)"],
+        ["check:periodic:b", "skip (needs clean:periodic:a)"]], (rows, result.stderr)
+    assert "slot 1 is not available with an empty project" in result.stdout
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    # A stalled Incus read ends at its bound, so the wait still ends on time and the summary is written.
+    lane, bin_dir = broker_lane(directory)
+    (lane / "stall").touch()
+    result, rows, _, elapsed = run_batch(lane, batch_wrapper(**fast, SLOT_WAIT_SECONDS=2), [
+        ("periodic:a", 60, ["--image", debian, "true"]), ("periodic:b", 60, ["--image", debian, "true"])], bin_dir)
+    assert result.returncode == 1 and rows[2] == ["clean:periodic:a", "fail(1)"] and rows[-1] == ["facts-after", "pass"]
+    assert elapsed < 20, elapsed
+    assert "| clean:periodic:a | fail(1) |" in result.stdout
+with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+    # Near the deadline a check starts only if its run, grace, diagnostics and slot wait all fit.
+    lane, bin_dir = broker_lane(directory)
+    result, rows, _, elapsed = run_batch(lane, batch_wrapper(**fast, BATCH_SECONDS=7, SLOT_WAIT_SECONDS=3), [
+        ("periodic:a", 2, ["--image", debian, "sleep", "3"]),
+        ("periodic:b", 2, ["--image", debian, "true"])], bin_dir)
+    assert result.returncode == 1 and rows == [
+        ["test-vms-service", "pass"], ["check:periodic:a", "pass"], ["clean:periodic:a", "pass"],
+        ["check:periodic:b", "fail(not run: batch time)"], ["facts-after", "pass"]], (rows, result.stderr)
+    assert elapsed < 7, elapsed
 print("ok: a batch records every check and leaves the slot clean between them")
 entries = {entry["id"]: entry["command"][2:] for group in default_plan.values() for entry in group["include"]}
 plan = {kind: {"include": [entry | {"command": entries[entry["id"]]} for entry in group["include"]]}
@@ -1248,12 +1358,37 @@ for image in images:
                 # The shared launch builder bounds a check that declares no timeout of its own.
                 bound = [] if declared_timeout else ["timeout", "--signal=TERM", "--kill-after=600s",
                                                      f"{groups['timeout_minutes']}m"]
-                assert member == {"id": member["id"], "timeout_minutes": (declared_timeout or groups["timeout_minutes"] * 60) // 60,
+                assert member == {"id": member["id"], "timeout_seconds": declared_timeout or groups["timeout_minutes"] * 60,
                                   "command": [*original[:2], *bound, *original[2:]]}, member
 # Measured medians: two runners on debian-13, one on each Ubuntu image.
 for image, runners in zip(images, (2, 1, 1)):
     packed = [entry for entry in p.plan(root, image, "", batch=True)["checks"]["include"] if "checks" in entry]
     assert len(packed) == runners, (image, [entry["id"] for entry in packed])
+# A check that alone fills a runner keeps its own job; the rest still share one.
+oversized = groups | {"checks": {**groups["checks"], "p0:peer": groups["runner_minutes"] - groups["setup_minutes"] + 1}}
+with patch.object(p.declarations, "load_groups", return_value={"periodic_batches": oversized}):
+    planned = p.plan(root, images[2], "", batch=True)["checks"]["include"]
+assert [entry["id"] for entry in planned if entry["id"] == "p0:peer" or "checks" in entry] == ["batch:system-container/1", "p0:peer"]
+assert [member["id"] for entry in planned if "checks" in entry for member in entry["checks"]] == [
+    "p0:transport", "periodic:config-sync", "periodic:container-pool"]
+# A batch export keeps the result table and a tail of every check's log ahead of other files.
+hosted_export = module("hosted_export", "dev/ci/release-vm.py")
+with tempfile.TemporaryDirectory() as directory:
+    logs, destination = Path(directory) / "logs", Path(directory) / "export"
+    logs.mkdir()
+    members = [f"profile:m{index}" for index in range(11)]
+    for index, name in enumerate(members):
+        (logs / f"check-profile-m{index}.log").write_bytes(b"x" * (2 << 20) + f"\nend of {name}\n".encode())
+    for index in range(8):
+        (logs / f"aaa-{index}.log").write_bytes(b"y" * (2 << 20))
+    (logs / "results.tsv").write_text("".join(f"check:{name}\t{'fail(1)' if index < 8 else 'pass'}\t1\n"
+                                              for index, name in enumerate(members)))
+    with contextlib.redirect_stdout(io.StringIO()):
+        hosted_export.diagnostic_snapshot(Path(directory) / "absent", destination, "batch:system-container/1",
+                                          "failure", logs)
+    assert (destination / "runner/results.tsv").read_text() == (logs / "results.tsv").read_text()
+    for index, name in enumerate(members):
+        assert (destination / f"runner/check-profile-m{index}.log").read_bytes().endswith(f"end of {name}\n".encode())
 # The group lists declared checks of its tier with median minutes; every refusal is reported.
 with tempfile.TemporaryDirectory() as directory:
     fixture = Path(directory)

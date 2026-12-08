@@ -6,7 +6,6 @@ import pathlib
 import subprocess
 import sys
 from collections import Counter
-from math import ceil
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "dev"))
@@ -86,8 +85,9 @@ def matrix_check(entry, command):
 def pack(include, image, batches, declared):
     """Run short checks of one tier one after another on a shared pool, a runner's worth per batch."""
     minutes = batches["checks"]
+    # A check that alone fills a runner keeps its own job; the others still share runners.
     members = [check for check, nested in include if not nested and check["tier"] == batches["tier"]
-               and check["id"] in minutes]
+               and check["id"] in minutes and minutes[check["id"]] + batches["setup_minutes"] <= batches["runner_minutes"]]
     if len(members) < 2:
         return include
     order = {check["id"]: index for index, check in enumerate(members)}
@@ -114,7 +114,7 @@ def pack(include, image, batches, declared):
             command = check["command"]
             if not entry["timeout_seconds"]:
                 command = ["--image", image, *declarations.launch_command(entry | {"timeout_seconds": seconds}, SLOT)]
-            batch.append({"id": check["id"], "command": command, "timeout_minutes": ceil(seconds / 60)})
+            batch.append({"id": check["id"], "command": command, "timeout_seconds": seconds})
         first[checks[0]["id"]] = {"id": f"batch:{batches['tier']}/{number}", "tier": batches["tier"],
                                   "checks": batch}
     return [(first[check["id"]], nested) if check["id"] in first else (check, nested)
