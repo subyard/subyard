@@ -342,8 +342,8 @@ def module(name, path):
     result = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(result)
     return result
-# Token access is limited to these step-scoped transport/control uses. VM and
-# diagnostic steps must never receive repository secrets or github.token.
+# Token access is limited to these runner steps. Guests and diagnostic steps
+# must never receive repository secrets or github.token.
 token_sites = {
     "release-vm.yml": {
         ("check", "actions/download-artifact", "github-token: ${{ github.token }}"),
@@ -354,6 +354,7 @@ token_sites = {
     "periodic-e2e.yml": {
         ("changes", "Compare with the last finished run", "GH_TOKEN: ${{ github.token }}"),
         ("supersede", "Replace earlier runs on this branch", "GH_TOKEN: ${{ github.token }}"),
+        ("check", "Run the check", "GH_TOKEN: ${{ matrix.id == 'profile:github/release-activation' && github.token || '' }}"),
         # Reads sibling jobs before the source is checked out on this runner.
         ("nested", "Leave the check to an earlier copy on Intel", "GH_TOKEN: ${{ github.token }}"),
         ("reschedule", "Retry nested VM checks that landed on an excluded CPU", "GH_TOKEN: ${{ github.token }}"),

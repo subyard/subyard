@@ -338,6 +338,7 @@ jobs:
           CHECK_ID: ${{ matrix.id }}
           CHECK_COMMAND: ${{ toJSON(matrix.command) }}
           SUBYARD_E2E_TIER: ${{ matrix.tier }}
+          GH_TOKEN: ${{ matrix.id == 'profile:github/release-activation' && github.token || '' }}
         run: |
           mapfile -t command < <(jq -r '.[]' <<<"$CHECK_COMMAND")
           bash dev/ci/periodic-e2e.sh check "$CHECK_ID" \

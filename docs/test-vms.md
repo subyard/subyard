@@ -1086,15 +1086,18 @@ checksum-verified package and checks the engine identity. For a current candidat
 bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.28.0 --preflight
 SUBYARD_E2E_CANDIDATE_BUNDLE=/absolute/path/to/candidate-bundle.tar.gz \
 SUBYARD_E2E_CANDIDATE_SHA256=<bundle-sha256> \
-  bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.28.0
+  subyard-github run --repo subyard/subyard -- \
+    bash config/profiles/github/tests/e2e/release-activation.sh --slot "$slot" --baseline 0.28.0
 ```
 
 `SUBYARD_E2E_ROLLOUT_YARD=NAME` passes the same explicit outer route as the test-vms lanes.
 
 The controller packages its explicitly synthetic compatible successor (the next patch version
 with an `activation-fixture` suffix) before lease acquisition; the original candidate's verified
-assets remain intact. The guest uses the actual TSV-pinned 0.28.0 installer/updater, verified
-against immutable published release metadata, two container yards and a config-only absent yard.
+assets remain intact. The controller checks the predecessor's immutable release metadata and
+installer digest with authenticated `gh api`. The guest receives the verified JSON in the bundle,
+checks the downloaded installer against the TSV pin, and uses that installer/updater with two
+container yards and a config-only absent yard.
 Normal invocation runs the same cheap local checks as `--preflight` before packaging/allocation;
 `--preflight` exits before allocation. A valid local shape alone does not authenticate an archive:
 normal execution still checks its actual bytes, architecture, engine version and pinned installer.
