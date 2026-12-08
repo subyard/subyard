@@ -657,13 +657,21 @@ def exercise_cpu(vendor, model, hypervisor, script=cpu_script):
                            "processor\t: 1\nvendor_id\t: OtherVendor\nmodel name\t: Other\n")
         output.touch()
         summary.touch()
-        # lscpu as on a runner: a missing hypervisor line on bare metal, or lscpu failing.
+        # lscpu as on a runner: a missing hypervisor line on bare metal, field names translated
+        # outside the C locale, or lscpu failing after part of its output.
         lscpu = Path(directory) / "bin" / "lscpu"
         lscpu.parent.mkdir()
+        name = hypervisor.split(":")[-1]
         lines = f"Architecture:  x86_64\nModel name:    {model}\n"
-        if hypervisor:
-            lines += f"Hypervisor vendor:                       {hypervisor}\nVirtualization type:     full\n"
-        lscpu.write_text("#!/bin/sh\n" + (f"printf '%s' '{lines}'\n" if hypervisor != "fails" else "exit 1\n"))
+        if name:
+            lines += f"Hypervisor vendor:                       {name}\nVirtualization type:     full\n"
+        script_text = f"printf '%s' '{lines}'\n"
+        if hypervisor.startswith("de:"):
+            german = lines.replace("Hypervisor vendor:", "Hypervisor-Anbieter:")
+            script_text = f'[ "$LC_ALL" = C ] || {{ printf \'%s\' \'{german}\'; exit 0; }}\n' + script_text
+        if hypervisor.startswith("fails:"):
+            script_text += "exit 1\n"
+        lscpu.write_text("#!/bin/sh\n" + script_text)
         lscpu.chmod(0o700)
         result = subprocess.run(["bash", "-euo", "pipefail", "-c", script.replace("/proc/cpuinfo", str(cpuinfo))],
                                 cwd=root, capture_output=True, text=True,
@@ -685,7 +693,8 @@ cpu_table = [
     ("GenuineIntel", "Intel(R) Xeon(R) 6973P-C", "KVM", None),
     ("GenuineIntel", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz", "KVM", None),
     ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", "", None),
-    ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", "fails", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", "fails:Microsoft", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6973P-C", "de:Microsoft", hyperv),
     ("GenuineIntel", "Intel(R) Xeon(R) 6973P-C", "Microsoft", hyperv),
     ("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C", "Microsoft", hyperv),
     ("GenuineIntel", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz", "Microsoft", hyperv),
@@ -703,7 +712,10 @@ for script in (cpu_script, release_cpu_script):
         assert warnings[0].startswith(f"::warning title={title}::"), (model, hypervisor, warnings)
         assert summary.startswith(f"### p0-release-smoke\nNot run on this {model} runner"), (model, summary)
         assert "rescheduled on another runner" in summary, summary
-        assert ("Hyper-V" in summary) == (title == hyperv) and ("AMD" in summary) == (title == amd), summary
+        if title == hyperv:
+            assert "Hyper-V" in summary and "4 of 27" in summary and "AMD" not in summary, summary
+        else:
+            assert "Hyper-V" in summary and "AMD under KVM is unmeasured" in summary, summary
 
 # A later Intel copy leaves the check to an earlier copy that already checked out the source.
 copy_step = next(step for step in nested_steps if step.startswith("name: Leave the check to an earlier copy"))

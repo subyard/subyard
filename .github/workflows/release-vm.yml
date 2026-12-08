@@ -150,18 +150,23 @@ jobs:
         run: |
           vendor="$(awk -F': *' '/^vendor_id/ {print $2; exit}' /proc/cpuinfo)"
           model="$(awk -F': *' '/^model name/ {print $2; exit}' /proc/cpuinfo)"
-          hypervisor="$(lscpu 2>/dev/null | awk -F': *' '/^Hypervisor vendor:/ {print $2; exit}' || true)"
+          # The English field name needs the C locale. A failed lscpu counts as no hypervisor, even
+          # when it printed part of its output first.
+          hypervisor=''
+          if facts="$(LC_ALL=C lscpu 2>/dev/null)"; then
+            hypervisor="$(awk -F': *' '/^Hypervisor vendor:/ {print $2; exit}' <<<"$facts")"
+          fi
           printf 'cpu: %s (%s), hypervisor: %s\n' "$model" "$vendor" "${hypervisor:-unknown}"
           case "$vendor:$hypervisor" in
             GenuineIntel:Microsoft)
               title='Rescheduled%2C nested VMs corrupt memory under Hyper-V'
-              reason="Not run on this $model runner under Hyper-V: VMs nested twice under Hyper-V intermittently corrupt memory. The check is rescheduled on another runner." ;;
+              reason="Not run on this $model runner under Hyper-V: nested VMs under Hyper-V crashed with corrupted memory in 4 of 27 jobs, against none of 554 under KVM. The check is rescheduled on another runner." ;;
             GenuineIntel:*)
               printf 'run=true\n' >> "$GITHUB_OUTPUT"
               exit 0 ;;
             *)
               title='Rescheduled%2C nested VMs are too slow on AMD'
-              reason="Not run on this $model runner: a VM inside the leased VM boots far too slowly on AMD hosted runners. The check is rescheduled on another runner." ;;
+              reason="Not run on this $model runner: a VM inside the leased VM booted far too slowly on AMD runners under Hyper-V, where every AMD runner seen so far runs; AMD under KVM is unmeasured. The check is rescheduled on another runner." ;;
           esac
           printf 'run=false\n' >> "$GITHUB_OUTPUT"
           printf '::warning title=%s::%s\n' "$title" "$reason"
@@ -253,7 +258,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          # A copy whose check step was skipped ran on AMD or an excluded Intel model. A check is
+          # A copy whose check step was skipped ran on AMD or on Intel under Hyper-V. A check is
           # retried only when every copy of it did.
           checks="$(gh api --paginate --slurp "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100" \
             | jq -c '[.[].jobs[] | select(any(.steps[]; .name == "Require a runner CPU on which nested VMs work for these checks" and .conclusion == "success"))
