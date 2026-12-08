@@ -36,7 +36,6 @@ fi
 runuser -u "$user" -- head -c 4096 "$key.pub"
 '''
 REGISTERS = "registers this yard's test-VM client key with the pool"
-REMOVES = "removes this yard's test-VM pool access"
 WAITS = "the yard is stopped; its test-VM pool access waits for its next init"
 REMOVED_AT_INIT = "its test-VM pool access is removed at its next init"
 DELIVERY_SECONDS = 20
@@ -154,12 +153,9 @@ class Grant:
             return "absent", ""
         recorded = self.recorded_key()
         if not selected:
+            # The owner service's retirement at the yard's next init removes the grant.
             if recorded is not None:
-                if power != "RUNNING":
-                    return "deferred", REMOVED_AT_INIT
-                if apply:
-                    self.remove_record()
-                return "stale", REMOVES
+                return "deferred", REMOVED_AT_INIT
             return ("deferred", LOSES) if self.route_mounted() else ("absent", "")
         if power != "RUNNING":
             return "deferred", "" if recorded else WAITS
@@ -222,6 +218,11 @@ def owner(arguments, environment):
         grant.remove_record()
         return 0
     selected = environment.get("SUBYARD_PROFILE_SELECTED") == "1"
+    if not selected:
+        if action == "--yes":
+            grant.remove_record()
+            return 0
+        return 0 if grant.recorded_key() is None else 1
     state, _ = grant.assess(selected, action == "--yes")
     # A stopped yard waits for its next init; its check does not start it.
     return 0 if action == "--yes" or state != "stale" else 1

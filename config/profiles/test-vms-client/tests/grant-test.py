@@ -126,14 +126,16 @@ def main():
         (state / "engine").write_text("ok\n")
         deliveries()
 
-        # Deselection revokes a running yard; a stopped one waits for its init.
-        (state / "power").write_text("STOPPED\n")
-        check(observe(selected=False) == {"state": "deferred", "consequence": "its test-VM pool access is removed at its next init"},
-              "a stopped deselected yard is not disclosed")
-        (state / "power").write_text("RUNNING\n")
+        # Deselection is revoked by the owner retirement at the yard's next init.
+        for power in ("STOPPED", "RUNNING"):
+            (state / "power").write_text(power + "\n")
+            check(observe(selected=False) == {"state": "deferred", "consequence": "its test-VM pool access is removed at its next init"},
+                  f"a {power} deselected yard is not disclosed")
         check(run("--check", selected=False).returncode == 1, "a deselected grant was converged")
-        check(observe(selected=False)["consequence"].startswith("removes"), "revocation is not disclosed")
         (state / "calls").write_text("")
+        check(run("--yes", selected=False).returncode == 0 and not record.exists() and deliveries() == 1, "deselection kept the grant")
+        check(run("--check", selected=False).returncode == 0, "a revoked grant drifted")
+        record.write_text(json.dumps({"key": yard_key, "schema_version": 1, "types": "*"}))
         check(run("--remove").returncode == 0 and not record.exists() and deliveries() == 1, "removal kept the grant")
         check("exec yard" not in (state / "calls").read_text(), "revocation entered the guest")
 

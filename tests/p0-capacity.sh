@@ -240,7 +240,7 @@ export P0_FAKE_SINK_SERVICE=subyard-p0-122-test-vms-host-sink.service
 export P0_FAKE_SINK_EXEC=/usr/local/libexec/subyard/subyard-p0-122-test-vms-host-sink
 export P0_FAKE_SINK_LOG="$TMP/sink.log"
 export P0_FAKE_SINK_FIXTURE="$HOME/.cache/subyard-p0-122"
-for sink_case in matching foreign legacy-matching legacy-foreign unsafe-command unsafe-override unsafe-quoted-home; do
+for sink_case in matching config-matching foreign legacy-matching legacy-foreign unsafe-command unsafe-override unsafe-quoted-home; do
   install -d -m 0700 "$P0_FAKE_SINK_FIXTURE/owner/subyard"
   printf 'subyard-p0-122\n' > "$P0_FAKE_SINK_FIXTURE/.subyard-p0-marker"
   export P0_FAKE_SINK_SERVICE=subyard-p0-122-test-vms-host-sink.service
@@ -251,6 +251,8 @@ for sink_case in matching foreign legacy-matching legacy-foreign unsafe-command 
   : > "$P0_FAKE_SINK_LOG"
   case "$sink_case" in
     foreign) P0_FAKE_SINK_HOME="$TMP/foreign" ;;
+    config-matching)
+      P0_FAKE_SINK_ENV="SUBYARD_HOME=$P0_FAKE_SINK_HOME SUBYARD_CONFIG_HOME=$P0_FAKE_SINK_FIXTURE/owner/config SUBYARD_OPERATOR_GID=1000" ;;
     legacy-matching|legacy-foreign)
       P0_FAKE_SINK_SERVICE=subyard-test-vms-host-sink.service
       P0_FAKE_SINK_EXEC=/usr/local/libexec/subyard/test-vms-host-sink
@@ -272,7 +274,7 @@ for sink_case in matching foreign legacy-matching legacy-foreign unsafe-command 
   fi
   p0_capacity_recover_stale_roots >/dev/null
   [ ! -e "$P0_FAKE_SINK_FIXTURE" ] || fail "$sink_case fixture survived cleanup"
-  if [ "$sink_case" = matching ] || [ "$sink_case" = legacy-matching ]; then
+  if [[ "$sink_case" = *matching ]]; then
     [ "$(cat "$P0_FAKE_SINK_LOG")" = "$(printf 'disable --now %s.timer\nstop %s\n' "${P0_FAKE_SINK_SERVICE%.service}" "$P0_FAKE_SINK_SERVICE")" ] \
       || fail 'matching sink was not retired in order before fixture removal'
   else
