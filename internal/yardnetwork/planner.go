@@ -352,6 +352,23 @@ func ownedPublicIngress(y ObservedYard, binding Binding, contract resource.Proxy
 		y.InstanceInfo.LocalConfig[contract.OwnershipKey()] == contract.OwnershipValue(device)
 }
 
+// addsIngressOnly reports an update of an isolated yard that only adds ACL
+// ingress rules: admitting a newly isolated link or pair peer.
+func (u Update) addsIngressOnly() bool {
+	y := u.Yard
+	if u.RemoveACL || !y.ACL.Exists || !y.ProfileFound || !maps.Equal(y.ProfileDevices["eth0"], u.NIC) ||
+		!y.ProjectFound || y.ProjectConfig["restricted.networks.access"] != u.Access ||
+		!maps.Equal(y.ACL.Config, u.ACL.Config) || !reflect.DeepEqual(y.ACL.Egress, u.ACL.Egress) {
+		return false
+	}
+	for _, rule := range y.ACL.Ingress {
+		if !slices.Contains(u.ACL.Ingress, rule) {
+			return false
+		}
+	}
+	return true
+}
+
 func sameACL(a, b ACL) bool {
 	return a.Exists && maps.Equal(a.Config, b.Config) && reflect.DeepEqual(a.Ingress, b.Ingress) && reflect.DeepEqual(a.Egress, b.Egress)
 }

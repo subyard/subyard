@@ -74,6 +74,7 @@ func (cli *CLI) defaultIsolationPlanned() []string {
 			return nil
 		}
 		service.Host = host
+		service.YardBridges = managedBridges(incus)
 	}
 	if service.Host == nil {
 		return nil
@@ -120,7 +121,7 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 		}
 		service = &yardnetwork.Service{Host: host, Lock: networkruntime.HostLock{}, Guard: func(ctx context.Context) error {
 			return (hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState}).Check(ctx, bridges)
-		}, Egress: networkruntime.EgressFirewall{}}
+		}, Egress: networkruntime.EgressFirewall{}, YardBridges: managedBridges(incus)}
 	}
 	service.Registered = nil
 	for _, y := range yards {
@@ -619,4 +620,16 @@ func (cli *CLI) applyEgressAsRoot(ctx context.Context, bridge string) error {
 		return fmt.Errorf("apply host egress rules as root: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return nil
+}
+
+// managedBridges reads the bridges of the host's managed yard instances.
+func managedBridges(incus any) func(context.Context) ([]string, error) {
+	inventory, ok := incus.(ports.InstanceInventory)
+	if !ok {
+		return nil
+	}
+	return func(ctx context.Context) ([]string, error) {
+		instances, err := inventory.ListInstances(ctx)
+		return yardnetwork.ManagedBridges(instances), err
+	}
 }

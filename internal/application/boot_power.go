@@ -55,8 +55,9 @@ type BootPowerReconciler struct {
 	ReconcilePublications func(context.Context, yardnetwork.Yard) ([]string, error)
 	EnsureNetworkLock     func() error
 	// ApplyEgress replaces the host egress rules of yard isolation for the
-	// bound bridge, else the one bridge of the managed yards, before any power
-	// change; a failure starts no yard.
+	// bound bridge, else the one bridge of the managed yards, else the bridge
+	// the rules last covered, before any power change; a failure starts no
+	// yard.
 	ApplyEgress func(context.Context, []string) error
 	// PowerLock is the host network policy lock that NetworkPolicy.WithStart
 	// takes and that init holds while it marks a yard uninitialized. A stop

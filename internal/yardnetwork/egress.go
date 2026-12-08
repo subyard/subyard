@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 )
 
 // EgressTable is the host nftables table that denies new connections from the
@@ -249,9 +250,20 @@ func PrepareEgress(policy Policy, networks map[string]Network) error {
 // egressAvailability reports whether the host can apply egress rules.
 type egressAvailability interface{ Available() error }
 
-// isolationRefusal collects why this host cannot isolate the yards on bridge.
-func isolationRefusal(snapshot Snapshot, bridge string, egress EgressHost) error {
+// isolationRefusal collects why this host cannot isolate the yards on bridge;
+// yardBridges are the bridges of its other yards.
+func isolationRefusal(snapshot Snapshot, bridge string, yardBridges []string, egress EgressHost) error {
 	var refusals []error
+	bridges := []string{}
+	for _, name := range append([]string{bridge}, yardBridges...) {
+		if name != "" && !slices.Contains(bridges, name) {
+			bridges = append(bridges, name)
+		}
+	}
+	if len(bridges) > 1 {
+		slices.Sort(bridges)
+		refusals = append(refusals, fmt.Errorf("yards use bridges %s, but isolation needs all yards on one managed bridge", strings.Join(bridges, ", ")))
+	}
 	if snapshot.Clustered {
 		refusals = append(refusals, errors.New("Incus is clustered"))
 	}
@@ -285,7 +297,40 @@ func (s Service) DefaultIsolationRefusal(ctx context.Context, bridge string) (by
 	if err != nil {
 		return true, nil, err
 	}
-	return true, isolationRefusal(snapshot, bridge, s.Egress), nil
+	yardBridges, err := s.yardBridges(ctx)
+	if err != nil {
+		return true, nil, err
+	}
+	return true, isolationRefusal(snapshot, bridge, yardBridges, s.Egress), nil
+}
+
+// yardBridges names the bridges of the host's yards: the registered ones and
+// the managed instances YardBridges reads.
+func (s Service) yardBridges(ctx context.Context) ([]string, error) {
+	var bridges []string
+	for _, y := range s.Registered {
+		bridges = append(bridges, y.Network)
+	}
+	if s.YardBridges != nil {
+		read, err := s.YardBridges(ctx)
+		if err != nil {
+			return nil, err
+		}
+		bridges = append(bridges, read...)
+	}
+	return bridges, nil
+}
+
+// ManagedBridges names the bridges of managed yard instances.
+func ManagedBridges(instances []ports.InstanceInfo) []string {
+	var bridges []string
+	for _, instance := range instances {
+		bridge := instance.Config["user.subyard.bridge"]
+		if instance.Config["user.subyard.managed"] == "true" && bridge != "" && !slices.Contains(bridges, bridge) {
+			bridges = append(bridges, bridge)
+		}
+	}
+	return bridges
 }
 
 // DefaultIsolation reports whether isolation is on only by default for the
@@ -322,7 +367,11 @@ func (s Service) OptOutUnsupported(ctx context.Context, bridge string) (string, 
 	if err != nil {
 		return "", err
 	}
-	refusal := isolationRefusal(snapshot, bridge, s.Egress)
+	yardBridges, err := s.yardBridges(ctx)
+	if err != nil {
+		return "", err
+	}
+	refusal := isolationRefusal(snapshot, bridge, yardBridges, s.Egress)
 	if refusal == nil {
 		return "", nil
 	}
@@ -367,12 +416,22 @@ func (s Service) ApplyEgress(ctx context.Context, bridge string) error {
 	if bridge, err = egressBridge(stored.Policy, bridge); err != nil {
 		return err
 	}
+	// Without a bound or requested bridge, as at a boot without managed
+	// yards, the rules keep covering the bridge they were last applied to,
+	// so plain instances on it stay denied the host and LAN.
+	if bridge == "" && egressActive(stored.Policy) && previous != nil {
+		bridge = previous.Bridge
+	}
 	if stored.Default && bridge != "" {
 		snapshot, err := s.Host.InspectNetwork(ctx, nil)
 		if err != nil {
 			return err
 		}
-		if refusal := isolationRefusal(snapshot, bridge, s.Egress); refusal != nil {
+		yardBridges, err := s.yardBridges(ctx)
+		if err != nil {
+			return err
+		}
+		if refusal := isolationRefusal(snapshot, bridge, yardBridges, s.Egress); refusal != nil {
 			return fmt.Errorf("%w: %w; fix it or opt out with yard network isolation off", ErrIsolationUnsupported, refusal)
 		}
 	}

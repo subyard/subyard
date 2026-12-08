@@ -32,6 +32,9 @@ type Service struct {
 	// observes them too, so a declared pair to a yard that isolation has
 	// not bound yet is saved.
 	Registered []Yard
+	// YardBridges reads the bridges of the host's managed yard instances; a
+	// default isolation refuses yards on more than one bridge.
+	YardBridges func(context.Context) ([]string, error)
 	// UseApprovedIngress verifies the exact previously applied ingress projection
 	// without reading yard settings. Boot restore and post-activation recovery use it.
 	UseApprovedIngress bool
@@ -607,12 +610,28 @@ func (s Service) startChange(ctx context.Context, y Yard) (Change, error) {
 	if s.UseApprovedIngress && (!observed.InstanceFound || observed.InstanceInfo.Type == domain.YardVM) {
 		return Change{}, nil
 	}
-	return Change{Bind: y.Name}, nil
+	change := Change{Bind: y.Name}
+	plan, err := s.Prepare(ctx, []Yard{y}, change)
+	if err != nil {
+		return Change{}, err
+	}
+	// Incus updates no ACL that a NIC references, so admitting this yard
+	// into the ACL of a running link or pair peer restarts the peer, which
+	// only yard network reconcile or init discloses. Until then the yard
+	// starts pending.
+	for _, update := range plan.Updates {
+		if update.Yard.Yard != y && update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped") &&
+			!slices.ContainsFunc(plan.Before.Policy.Bindings, func(binding Binding) bool { return binding.Yard == y }) {
+			return Change{}, nil
+		}
+	}
+	return change, nil
 }
 
 // isolateStopped binds a stopped pending yard before its start, when the
-// saved policy is otherwise applied and nothing else changes. The caller
-// holds the host network lock.
+// saved policy is otherwise applied. Besides the yard's own settings, the
+// plan may only add ingress rules for it to the ACLs of stopped isolated
+// link and pair peers. The caller holds the host network lock.
 func (s Service) isolateStopped(ctx context.Context, y Yard) (bool, error) {
 	s.PairSource = nil
 	change, err := s.startChange(ctx, y)
@@ -625,14 +644,29 @@ func (s Service) isolateStopped(ctx context.Context, y Yard) (bool, error) {
 	}
 	before := plan.Before.Policy
 	if !plan.Changed || !plan.Policy.Isolation || before.AppliedRevision != before.Revision ||
-		len(before.PendingStart) > 0 || len(before.Removing) > 0 || len(plan.Updates) != 1 {
+		len(before.PendingStart) > 0 || len(before.Removing) > 0 {
 		return false, nil
 	}
 	bound := func(policy Policy) bool {
 		return slices.ContainsFunc(policy.Bindings, func(binding Binding) bool { return binding.Yard == y })
 	}
-	update := plan.Updates[0]
-	if bound(before) || !bound(plan.Policy) || update.Yard.Yard != y || update.RemoveACL || (update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped")) {
+	if bound(before) || !bound(plan.Policy) {
+		return false, nil
+	}
+	own := 0
+	for _, update := range plan.Updates {
+		if update.Yard.Yard != y {
+			if !update.addsIngressOnly() || (update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped")) {
+				return false, nil
+			}
+			continue
+		}
+		own++
+		if update.RemoveACL || (update.Yard.InstanceFound && !strings.EqualFold(update.Yard.InstanceInfo.Status, "stopped")) {
+			return false, nil
+		}
+	}
+	if own != 1 {
 		return false, nil
 	}
 	return true, s.applyLocked(ctx, plan)

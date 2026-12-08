@@ -3,11 +3,13 @@ package yardnetwork_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/ports"
 	. "github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
 )
@@ -188,5 +190,109 @@ func TestUpdateRecordsTheOptOutOnlyWhereIsolationCannotWork(t *testing.T) {
 		if notice, err = service.OptOutUnsupported(ctx, bridge); err != nil || notice != "" {
 			t.Fatalf("second update: %q %v", notice, err)
 		}
+	}
+}
+
+// A pending yard linked or paired to an isolated peer starts: with the peer
+// stopped, the start admits the yard into the peer's ACL and isolates it;
+// with the peer running, whose ACL change would restart it, the yard starts
+// pending until yard network reconcile or init.
+func TestStartOfAPendingYardWithAnIsolatedPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		declare   func(*Policy)
+		peerState string
+	}{
+		{"link to running peer", func(p *Policy) { p.Links = []Link{{A: "a", B: "b"}} }, "Running"},
+		{"pair to running peer", func(p *Policy) { p.Pairs = []Pair{{From: "b", To: "a", Protocol: "tcp", Port: 22}} }, "Running"},
+		{"link to stopped peer", func(p *Policy) { p.Links = []Link{{A: "a", B: "b"}} }, "Stopped"},
+		{"pair to stopped peer", func(p *Policy) { p.Pairs = []Pair{{From: "b", To: "a", Protocol: "tcp", Port: 22}} }, "Stopped"},
+	} {
+		for _, boot := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s boot=%t", tc.name, boot), func(t *testing.T) {
+				ctx := context.Background()
+				h := defaultHost(t)
+				h.Snapshot.Yards[1].InstanceInfo.Type = domain.YardContainer
+				tc.declare(&h.Stored.Policy)
+				if err := defaultService(h, false).Ensure(ctx, h.Snapshot.Yards[0].Yard); err != nil {
+					t.Fatal(err)
+				}
+				h.Snapshot.Yards[0].InstanceInfo.Status = tc.peerState
+				h.Events = nil
+				b := h.Snapshot.Yards[1].Yard
+				started := false
+				if err := defaultService(h, boot).WithStart(ctx, b, func() error { started = true; return nil }); err != nil || !started {
+					t.Fatalf("start of pending b: started=%t err=%v", started, err)
+				}
+				if slices.ContainsFunc(h.Events, func(event string) bool { return strings.HasSuffix(event, ":a") }) {
+					t.Fatalf("starting b restarted peer a: %v", h.Events)
+				}
+				status, err := memoryService(h).Status(ctx, fixtureYards(h))
+				if err != nil || !status.Converged {
+					t.Fatalf("status = %+v, %v", status, err)
+				}
+				if tc.peerState == "Running" {
+					if !slices.Equal(bound(h), []string{"a"}) || !slices.Contains(status.Pending, "b") {
+						t.Fatalf("b was isolated with running peer a: bound=%v pending=%v", bound(h), status.Pending)
+					}
+					return
+				}
+				if !slices.Equal(bound(h), []string{"a", "b"}) {
+					t.Fatalf("b was not isolated with stopped peer a: %v", bound(h))
+				}
+				var bIPv4 string
+				for _, binding := range h.Stored.Policy.Bindings {
+					if binding.Yard.Name == "b" {
+						bIPv4 = binding.IPv4
+					}
+				}
+				if !slices.ContainsFunc(h.Snapshot.Yards[0].ACL.Ingress, func(rule Rule) bool { return rule.Source == bIPv4+"/32" }) {
+					t.Fatalf("peer a does not admit b: %+v", h.Snapshot.Yards[0].ACL.Ingress)
+				}
+			})
+		}
+	}
+}
+
+// Isolation needs every yard on one managed bridge: a default isolation with
+// yards on two bridges refuses init and records the opt-out at update.
+func TestDefaultIsolationRefusesYardsOnMoreThanOneBridge(t *testing.T) {
+	ctx := context.Background()
+	h := defaultHost(t)
+	service := defaultService(h, false)
+	bridge := h.Snapshot.Yards[0].Network
+	service.YardBridges = func(context.Context) ([]string, error) { return []string{bridge, "otherbr0"}, nil }
+	if _, err := service.DefaultIsolation(ctx, bridge); !errors.Is(err, ErrIsolationUnsupported) ||
+		!strings.Contains(err.Error(), "bridges otherbr0, "+bridge) && !strings.Contains(err.Error(), "bridges "+bridge+", otherbr0") ||
+		!strings.Contains(err.Error(), "yard network isolation off") {
+		t.Fatalf("init with yards on two bridges: %v", err)
+	}
+	notice, err := service.OptOutUnsupported(ctx, bridge)
+	if err != nil || !strings.Contains(notice, "one managed bridge") || h.Stored.Policy.Isolation || h.Stored.Choice != IsolationOff {
+		t.Fatalf("update with yards on two bridges: notice=%q err=%v choice=%q", notice, err, h.Stored.Choice)
+	}
+	if bridges := ManagedBridges([]ports.InstanceInfo{
+		{Config: map[string]string{"user.subyard.managed": "true", "user.subyard.bridge": "a"}},
+		{Config: map[string]string{"user.subyard.managed": "true", "user.subyard.bridge": "a"}},
+		{Config: map[string]string{"user.subyard.bridge": "b"}},
+	}); !slices.Equal(bridges, []string{"a"}) {
+		t.Fatalf("managed bridges = %v", bridges)
+	}
+}
+
+// A boot without managed yards names no bridge: the rules keep covering the
+// bridge they were last applied to, so plain instances stay denied.
+func TestBootWithoutManagedYardsKeepsTheAppliedBridge(t *testing.T) {
+	ctx := context.Background()
+	h := defaultHost(t)
+	egress := &yardnetworktest.Egress{}
+	service := memoryService(h)
+	service.Egress = egress
+	bridge := h.Snapshot.Yards[0].Network
+	if err := service.ApplyEgress(ctx, bridge); err != nil || egress.Record == nil || egress.Record.Bridge != bridge {
+		t.Fatalf("update egress: %+v %v", egress.Record, err)
+	}
+	if err := service.ApplyEgress(ctx, ""); err != nil || egress.Record.Bridge != bridge || !strings.Contains(egress.Script, `iifname "`+bridge+`" jump`) {
+		t.Fatalf("boot egress without a bridge: %+v %v", egress.Record, err)
 	}
 }
