@@ -52,9 +52,16 @@ var ErrPairsNotSaved = errors.New("network pairs declared by profiles are not sa
 
 func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 	plan, err := s.Prepare(ctx, yards, Change{})
+	// With isolation off, pairs restrict nothing and yard init leaves the
+	// declared ones unsaved, so they are not drift.
+	off := err == nil && !plan.Before.Policy.Isolation && !plan.Before.Policy.AppliedIsolation
+	if off && !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
+		s.PairSource = nil
+		plan, err = s.Prepare(ctx, yards, Change{})
+	}
 	if err == nil {
 		status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed}
-		if !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
+		if !off && !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
 			status.Diagnostic = ErrPairsNotSaved.Error()
 		}
 		return status, nil

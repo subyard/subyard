@@ -23,6 +23,16 @@
   next inventory refresh. A running isolated yard whose network ACL still carries its name is
   refused until it restarts.
 
+### Yard network isolation
+
+- With isolation enabled, yards on the bridge no longer reach the host, LAN, tailnet or
+  special-use addresses, apart from the gateway's DNS and DHCP. `yard update` applies this at
+  once and cuts open yard connections to them. It covers every Incus instance on the bridge,
+  including ones Subyard does not manage. `yard network isolation on|off`, and `reconcile`
+  when these host rules drifted, ask for `sudo` to apply them.
+- A rollback leaves these host rules in place until reboot. Before rolling back a host with
+  isolation enabled, run `yard network isolation off`.
+
 ### Yard network pairs
 
 - `yard network link A B --port tcp/PORT` admits one directed yard pair under isolation, and

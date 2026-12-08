@@ -2321,8 +2321,9 @@ Egress from the bridge is limited by the host nftables table `inet subyard_egres
 matches the bridge interface, so it covers every Incus instance on the bridge, and it only
 drops. On input it accepts replies to host-initiated connections, DHCP to the IPv4
 gateway or broadcast, DHCPv6, DNS to the bridge gateway or its link-local address, and
-ICMPv6 neighbor discovery, and drops every other new connection to any host address,
-including LAN and tailnet addresses. On forward it accepts replies and drops special-use
+ICMPv6 neighbor discovery, and drops all other traffic to any host address, including LAN
+and tailnet addresses. Only reply packets pass, so connections that yards opened before the
+table applied are cut as well. On forward it accepts replies and drops special-use
 IPv4 destinations (private, CGNAT, loopback, link-local, documentation, benchmark,
 multicast and reserved ranges), the NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`,
 `fc00::/7`, `fe80::/10` and `ff00::/8`, and the host's connected prefixes: the prefixes
@@ -2340,7 +2341,8 @@ before any power change (a failure starts no yard), and `yard network` commands 
 The table applies at once, without restarting yards. Each apply replaces the table in one
 transaction and records its bridge, its digest and the digest of the rules without host
 prefixes in the root-owned `/run/lock/subyard-network/egress.json`; both live until
-reboot, and a release rollback leaves the table until then. A managed start under
+reboot, and a release rollback leaves the table until then: before rolling back a host with
+isolation enabled, run `yard network isolation off`. A managed start under
 isolation refuses when the record does not match the policy and the bridge's current
 gateway addresses. Changed host prefixes, for example after the host joins another
 network, do not refuse a start: `yard network status` reports that host networks changed,
