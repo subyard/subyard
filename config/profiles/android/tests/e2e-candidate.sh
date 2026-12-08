@@ -106,6 +106,43 @@ printf '%s\n' "file://$release" "$tmp/state/runtime" "$tmp/state/releases" \
 cmp "$tmp/expected-bootstrap" "$tmp/bootstrap"
 printf 'ok: Android candidate build errors and invalid supplied assets fail closed\n'
 printf 'ok: Android supplied candidate binds host archive and bootstrap identity\n'
+[ "$(android_candidate_owner "$root" "$tmp/state")" = "$root/.subyard-acceptance/runtime/bin/yard-engine" ]
+
+# Without a frozen candidate, retained-fixture helpers use the owner's installed runtime and
+# the remote controller installs that same release; neither packages a second one.
+dev_root="$tmp/dev-root" dev_state="$tmp/dev-state"
+mkdir -p "$dev_root/dev" "$dev_root/tests/helpers" "$dev_state/release"
+cp "$ROOT/tests/helpers/release-candidate.sh" "$dev_root/tests/helpers/release-candidate.sh"
+printf '#!/bin/sh\ntouch "$ANDROID_CANDIDATE_TEST_BUILD_MARKER"\nexit 1\n' > "$dev_root/dev/package-engine.sh"
+chmod 0755 "$dev_root/dev/package-engine.sh"
+cat > "$dev_state/release/subyard-install.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$YARD_RELEASE_BASE_URL" "$YARD_RUNTIME_ROOT" "$@" > "$ANDROID_CANDIDATE_TEST_BOOTSTRAP_MARKER"
+install -d "$YARD_RUNTIME_ROOT/current/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "{\\"outcome\\":{\\"status\\":\\"ready\\"}}"\n' > "$YARD_RUNTIME_ROOT/current/bin/yard"
+chmod 0755 "$YARD_RUNTIME_ROOT/current/bin/yard"
+SH
+[ "$(android_candidate_owner "$dev_root" "$dev_state")" = "$dev_state/runtime/current/bin/yard" ]
+[ "$(android_candidate_controller_install "$dev_root" "$dev_state" "$tmp/controller")" \
+  = "$tmp/controller/runtime/current/bin/yard" ]
+printf '%s\n' "file://$dev_state/release" "$tmp/controller/runtime" \
+  --version "$(cat "$tmp/fallback-version")" --yes > "$tmp/expected-bootstrap"
+cmp "$tmp/expected-bootstrap" "$tmp/bootstrap"
+[ ! -e "$tmp/built" ]
+rc=0
+android_candidate_controller_install "$dev_root" "$tmp/no-owner" "$tmp/no-controller" > "$tmp/output" 2> "$tmp/error" || rc=$?
+[ "$rc" -eq 2 ]
+[ ! -s "$tmp/output" ]
+[ ! -e "$tmp/no-controller" ]
+[ ! -e "$tmp/built" ]
+mkdir -p "$dev_root/.subyard-acceptance/release"
+printf '{}' > "$dev_root/.subyard-acceptance/candidate.json"
+rc=0
+android_candidate_owner "$dev_root" "$dev_state" > "$tmp/output" 2> "$tmp/error" || rc=$?
+[ "$rc" -eq 2 ]
+[ ! -s "$tmp/output" ]
+printf 'ok: Android remote controller reuses the owner release and retained helpers use its runtime\n'
 
 # Exercise the real controller context across installation command substitution,
 # later yard commands and its actual telemetry callback dispatch.
