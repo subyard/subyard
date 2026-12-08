@@ -23,6 +23,23 @@ for arguments in '--slot' '--slot 0' '--slot 7 --lane' '--slot 7 --lane unknown'
   read -r -a argv <<< "$arguments"
   assert_controller_rejects 2 "${argv[@]}"
 done
+# The viewer lane, with the remote --control relay, runs in default Periodic E2E on the runner
+# image; recovery runs only when a dispatch names it.
+python3 -B - "$ROOT" <<'PY'
+import json, pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+planner = [sys.executable, '-B', 'dev/ci/plan-periodic-checks.py']
+def planned(image, *arguments):
+    plan = json.loads(subprocess.check_output([*planner, '--image', image, *arguments], cwd=root))
+    return {entry['id']: entry for matrix in plan.values() for entry in matrix['include']}
+default, catalog = planned('ubuntu-24.04', '--checks='), planned('ubuntu-24.04')
+assert 'profile:android/viewer' in default and 'profile:android/recovery' not in default
+assert not catalog['profile:android/viewer'].get('manual') and catalog['profile:android/recovery']['manual']
+for lane in ('viewer', 'recovery'):
+    assert catalog['profile:android/' + lane]['command'][-4:] == ['--lane', lane, '--slot', '1']
+for image in ('debian-13', 'ubuntu-26.04'):
+    assert not {'profile:android/viewer', 'profile:android/recovery'} & set(planned(image))
+PY
 python3 -B "$ROOT/config/profiles/android/tests/helpers/android-e2e-evidence-test.py"
 python3 -B "$ROOT/config/profiles/android/tests/helpers/scrcpy-view-window-test.py"
 printf 'ok: Android lane dispatch, arity, failure and cleanup contracts\n'

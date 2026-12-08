@@ -848,6 +848,29 @@ class Leases(unittest.TestCase):
             with self.assertRaisesRegex(poolmod.PoolError, 'insufficient memory'):
                 runtime.preflight(dict(device='tablet'), [dict(request=dict(device='tablet'), state='held')], dict(slot_id='001'))
 
+    def test_declared_total_refusal_reports_total_headroom(self):
+        sdk = self.root / 'sdk'
+        (sdk / 'emulator').mkdir(parents=True)
+        (sdk / 'emulator/emulator').touch()
+        runtime = poolmod.Runtime(dict(state_root=str(self.root / 'runtime'), sdk_root=str(sdk),
+                                       runtime_user='subyard-android', gpu='software'))
+        phone = dict(device='phone')
+        budget = runtime.budget(phone)
+        held = [dict(request=phone, state='held', ready_at=1)]
+        # Ample measured headroom, but the declared total fits only one more phone minus 1 MiB.
+        total = 2 * budget + poolmod.MEMORY_RESERVE - 1024**2
+        def capacity(total_bytes):
+            return dict(available_bytes=64 * 1024**3, total_bytes=total_bytes, limiting_source='cgroup')
+        with patch.object(runtime, 'memory_capacity', return_value=capacity(total)):
+            with self.assertRaises(poolmod.PoolError) as refused:
+                runtime.check_capacity(phone, held)
+        self.assertEqual(refused.exception.code, 'capacity')
+        self.assertIn(f'insufficient memory: required={budget} available={total - budget} '
+                      f'reserve={poolmod.MEMORY_RESERVE} pending=0 source=total; no slot was preempted',
+                      str(refused.exception))
+        with patch.object(runtime, 'memory_capacity', return_value=capacity(total + 1024**2)):
+            runtime.check_capacity(phone, held)
+
     def test_memory_bounds_exclude_broker_ceiling_and_reject_unsafe_physical_source(self):
         proc, cgroups = self.root / 'proc', self.root / 'cgroups'
         (proc / 'self').mkdir(parents=True)

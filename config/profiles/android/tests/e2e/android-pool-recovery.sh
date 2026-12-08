@@ -14,14 +14,16 @@ case "$#:${6:-}" in
   *) fail 'usage: script ROOT STATE YARD PROJECT INSTANCE [--viewer-only|--recovery-only|--viewer-native-debug]' ;;
 esac
 root="$1" state="$2" yard_name="$3" project="$4" instance="$5"
-. "$root/tests/helpers/release-candidate.sh"
+# shellcheck source=config/profiles/android/tests/e2e/android-candidate.sh
+. "$root/config/profiles/android/tests/e2e/android-candidate.sh"
 # shellcheck source=config/profiles/android/tests/e2e/android-pool-phases.sh
 . "$root/config/profiles/android/tests/e2e/android-pool-phases.sh"
 # Used by the sourced phase recorder.
 # shellcheck disable=SC2034
 android_fixture=recovery
 android_phase_begin setup
-if YARD_BIN="$(release_candidate_prepare "$root")"; then unset YARD_ENGINE_PATH; else candidate_rc=$?; [ "$candidate_rc" = 1 ] || exit "$candidate_rc"; YARD_BIN="$root/.build/yard"; fi
+YARD_BIN="$(android_candidate_owner "$root" "$state")" || exit
+unset YARD_ENGINE_PATH
 [[ "$root" = /* && "$state" = /* ]] || fail 'root and state must be absolute paths'
 for name in "$yard_name" "$project" "$instance"; do
   [[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*$ ]] || fail 'invalid fixture identifier'

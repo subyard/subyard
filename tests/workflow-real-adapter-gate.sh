@@ -1081,10 +1081,11 @@ manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "peri
                   "periodic:preview-acceptance/canonical", "periodic:preview-acceptance/codex-export",
                   "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
                   "periodic:operator-extras-upgrade", "profile:github/installed-worker", "profile:github/release-activation"}
+manual_runner = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch" and entry["tier"] == "runner"}
 manual_lanes = manual_regular | manual_nested
 profile_dispatch = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch"}
-assert not manual_lanes & set(commands)
-assert profile_dispatch == {name for name in manual_lanes if name.startswith("profile:")}
+assert not (manual_lanes | manual_runner) & set(commands)
+assert profile_dispatch == {name for name in manual_lanes | manual_runner if name.startswith("profile:")}
 for kind, expected in (("checks", manual_regular), ("nested", manual_nested)):
     assert {entry["id"] for entry in plan[kind]["include"] if entry["id"] in manual_lanes
             and entry.get("manual") and entry["tier"] == "vm"} == expected
@@ -1184,7 +1185,8 @@ lts_only = {entry["id"] for entry in plan["checks"]["include"] if not entry.get(
 assert {"profile:orca/bootstrap", "profile:hermes", "profile:openclaw"} <= lts_only and len(lts_only) >= 15
 assert {entry["id"] for entry in plan["nested"]["include"] if entry["id"].startswith("profile:")}.isdisjoint(lts_only)
 always_manual = {"p0:dependencies", incus_group["id"]} | manual_lanes
-for other, expected in ((images[1], first_only), (images[2], first_only | lts_only)):
+# Runner-tier dispatch lanes are planned only on the runner image, ubuntu-24.04.
+for other, expected in ((images[1], first_only | manual_runner), (images[2], first_only | lts_only)):
     other_plan = json.loads(subprocess.check_output(planner + ["--image", other], cwd=root, text=True))
     assert {entry["id"] for group in other_plan.values() for entry in group["include"]
             if entry.get("manual")} == expected | always_manual
@@ -1200,7 +1202,9 @@ for other, expected in ((images[1], first_only), (images[2], first_only | lts_on
 print("ok: periodic config sync runs by default and by dispatch, outside release acceptance")
 # Periodic-only profile lanes are planned for Periodic E2E but are never release checks.
 periodic_only = {entry["id"] for entry in profile_checks if not entry["release"] and entry["schedule"] == "periodic"}
-assert periodic_only <= set(entries) and not periodic_only & set(commands)
+runner_plan = json.loads(subprocess.check_output(planner + ["--image", ubuntu], cwd=root, text=True))
+runner_entries = {entry["id"] for group in runner_plan.values() for entry in group["include"] if not entry.get("manual")}
+assert periodic_only <= set(entries) | runner_entries and not periodic_only & set(commands)
 assert entries["vm:integration-selection/default"] == commands["vm:integration-selection/default"] + ["--slot", "1"]
 for name, command in commands.items():
     if name.startswith("vm:published-upgrade/"):
@@ -1308,7 +1312,8 @@ for name, entry in declared.items():
 assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
     name for name, entry in declared.items() if name in actual_tiers and a.resolve_tier(entry) != "vm"
 } | {container_pool["id"], incus_group["id"], config_sync["id"],
-     "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"}
+     "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"} | {
+    entry["id"] for entry in profile_checks if not entry["release"] and entry["tier"] == "runner"}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
     entry["id"] for entry in [*core["checks"], *profile_checks]
     if "nested-vm" in entry["needs"] and entry["id"] in entries
@@ -1318,9 +1323,11 @@ runner_checks = {
     "profile:android/full", "profile:android/memory-lease", "profile:android/share",
     "vm:p0-yard-maintenance",
 }
-assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks
+# Non-release runner lanes come from their profile declarations.
+runner_lanes = {entry["id"] for entry in profile_checks if not entry["release"] and entry["tier"] == "runner"}
+assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks | runner_lanes
 assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
-           for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks)
+           for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks | runner_lanes)
 # At the full level only the CI_HOSTED_RUNNER checks keep the runner tier.
 assert {name for name in runner_checks if a.resolve_tier(declared[name], "full", name) != "vm"} == {"profile:android/share"}
 overrides = {"vm:p0-legacy-continuation": {"tier": "runner", "needs": ["kvm"]},

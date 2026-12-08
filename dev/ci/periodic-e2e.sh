@@ -207,7 +207,9 @@ CONFIG
 
 prepare_runner_host() {
   # Match the disposable broker guest's operator and dependency-only Incus installation.
-  sudo -n useradd --create-home --shell /bin/bash dev
+  # No password, but not locked: sshd without PAM refuses even key logins to a `!` account,
+  # and fixtures start loopback sshd daemons for this operator as on the broker guest.
+  sudo -n useradd --create-home --shell /bin/bash --password '*' dev
   sudo -n chmod 0711 /home/dev
   printf '%s\n' 'dev ALL=(ALL) NOPASSWD:ALL' | sudo -n tee /etc/sudoers.d/90-subyard-e2e-dev >/dev/null
   sudo -n chmod 0440 /etc/sudoers.d/90-subyard-e2e-dev

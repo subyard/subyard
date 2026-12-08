@@ -14,9 +14,10 @@ fail() { printf 'android-pool-remote: %s\n' "$*" >&2; exit 1; }
 [ "$#" -eq 5 ] || [ "$#" -eq 6 ] || [ "$#" -eq 8 ] || [ "$#" -eq 9 ] \
   || fail 'usage: script ROOT STATE YARD PROJECT INSTANCE [OWNER_ADB [--viewer TOOLS YARD_LEASE|--standalone-viewer TOOLS]]'
 root="$1" state="$2" yard_name="$3" project="$4" instance="$5"
-. "$root/tests/helpers/release-candidate.sh"
+# shellcheck source=config/profiles/android/tests/e2e/android-candidate.sh
 . "$root/config/profiles/android/tests/e2e/android-candidate.sh"
-if YARD_BIN="$(release_candidate_prepare "$root")"; then unset YARD_ENGINE_PATH; else candidate_rc=$?; [ "$candidate_rc" = 1 ] || exit "$candidate_rc"; YARD_BIN="$root/.build/yard"; fi
+YARD_BIN="$(android_candidate_owner "$root" "$state")" || exit
+unset YARD_ENGINE_PATH
 owner_adb="${6:-}"
 viewer_tools="${8:-}" viewer_lease="${9:-}"
 if [ -n "$viewer_tools" ]; then
@@ -140,9 +141,9 @@ chmod 0600 "$work/controller-config/yards/remote/config.env"
 if [ "$remote_mode" != read ]; then
   remote_stage=controller-bootstrap
   controller_bin="$(controller_context bash -c '
-      . "$1/tests/helpers/release-candidate.sh"
-      release_candidate_install "$1" "$2"
-    ' _ "$root" "$work/controller-data")" 2> "$work/controller-bootstrap.err"
+      . "$1/config/profiles/android/tests/e2e/android-candidate.sh"
+      android_candidate_controller_install "$1" "$2" "$3"
+    ' _ "$root" "$state" "$work/controller-data")" 2> "$work/controller-bootstrap.err"
 fi
 remote_stage=payload
 run_payload=''
@@ -237,7 +238,8 @@ AllowAgentForwarding no
 X11Forwarding no
 PermitTTY yes
 ForceCommand $work/owner-command
-LogLevel ERROR
+# INFO names refused accounts; evidence reports only closed labels.
+LogLevel INFO
 CONFIG
 sudo -n /usr/sbin/sshd -t -f "$work/sshd_config"
 # shellcheck disable=SC2024
