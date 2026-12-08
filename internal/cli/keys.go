@@ -93,21 +93,23 @@ func (cli *CLI) credentialRuntimeWithStreams(
 }
 
 func (cli *CLI) printSummaryCredentialRotationHint(ctx context.Context, loaded config.Loaded) {
-	names, err := config.YardNames(loaded.Context.Paths.ConfigHome)
-	if err != nil {
-		return
-	}
+	// Inventory reporting owns registration errors. Usable names can still be checked.
+	names, _ := config.YardNames(loaded.Context.Paths.ConfigHome)
 	seenRoots := make(map[string]struct{})
 	for _, name := range names {
 		local, err := cli.loadInventoryLoaded(name, loaded)
 		if err != nil || local.Context.AccessKind != domain.AccessLocal {
 			continue
 		}
-		root := filepath.Clean(credentialKeysRoot(local))
-		if _, seen := seenRoots[root]; seen {
+		root := credentialKeysRoot(local)
+		resolved, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			resolved = filepath.Clean(root)
+		}
+		if _, seen := seenRoots[resolved]; seen {
 			continue
 		}
-		seenRoots[root] = struct{}{}
+		seenRoots[resolved] = struct{}{}
 		cli.printCredentialRotationHint(ctx, local, "")
 	}
 }

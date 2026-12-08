@@ -279,7 +279,11 @@ func TestYardStatusSummaryRotationHintsIgnoreSelector(t *testing.T) {
 		installCLICredentialStoreWithRecipient(t, root, testkit.SyntheticPQRecipient("summary"))
 		writeCLICredentialRecord(t, root, "active")
 	}
-	for yard, root := range map[string]string{"default": defaultKeys, "demo": demoKeys, "another": defaultKeys + "/."} {
+	aliasKeys := filepath.Join(ledgers, "alias")
+	if err := os.Symlink(defaultKeys, aliasKeys); err != nil {
+		t.Fatal(err)
+	}
+	for yard, root := range map[string]string{"default": defaultKeys, "demo": demoKeys, "another": aliasKeys} {
 		fixture.Write(filepath.Join(fixture.ConfigHome, "yards", yard, "config.env"), "SUBYARD_KEYS_ROOT="+root+"\n")
 	}
 	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "peer", "config.env"),
@@ -308,6 +312,26 @@ func TestYardStatusSummaryRotationHintsIgnoreSelector(t *testing.T) {
 		} else if output != summary {
 			t.Fatalf("%v output=%q, want bare summary %q", arguments, output, summary)
 		}
+	}
+}
+
+func TestYardStatusSummaryShowsRotationHintWithRegistrationError(t *testing.T) {
+	keysRoot := filepath.Join(testkit.TempDir(t), "keys")
+	fixture := newFixture(t, withEnv("SUBYARD_KEYS_ROOT="+keysRoot))
+	installCLICredentialStoreWithRecipient(t, keysRoot, testkit.SyntheticPQRecipient("summary"))
+	writeCLICredentialRecord(t, keysRoot, "active")
+	flat, nested := "yards/broken.env", "yards/broken/config.env"
+	fixture.Write(filepath.Join(fixture.ConfigHome, flat), "")
+	fixture.Write(filepath.Join(fixture.ConfigHome, nested), "")
+
+	var stdout, stderr bytes.Buffer
+	program := fixture.New(Options{Arguments: []string{"status", "--all"}, Incus: lifecycleIncus(),
+		RemoteControl: &remoteControlStub{}, Stdout: &stdout, Stderr: &stderr})
+	code := program.Run(context.Background())
+	if code != 1 || !strings.Contains(stderr.String(), "Warning: owner inventory refresh:") ||
+		!strings.Contains(stderr.String(), flat) || !strings.Contains(stderr.String(), nested) ||
+		!strings.Contains(stdout.String(), "yard -Y default keys rotate <id>") {
+		t.Fatalf("want registration error and rotation hint, got exit=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
 	}
 }
 
