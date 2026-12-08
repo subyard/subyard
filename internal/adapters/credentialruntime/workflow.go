@@ -1960,51 +1960,47 @@ func (runtime *Runtime) list(ctx context.Context) error {
 }
 
 func (runtime *Runtime) status(ctx context.Context) error {
-	if !runtime.Initialized() {
-		fmt.Fprintln(runtime.config.Stdout, "credential ledger is not initialized (run: yard init)")
-		return nil
-	}
-	all, err := runtime.allRecords(ctx)
+	missing, err := runtime.InspectInitialization()
 	if err != nil {
 		return err
 	}
+	if len(missing) != 0 {
+		fmt.Fprintln(runtime.config.Stdout, "credential ledger is not initialized (run: yard init)")
+		return nil
+	}
+	if err := runtime.assertBoundary(); err != nil {
+		return err
+	}
+	shared, sharedErr := runtime.records(ctx, sharedLedger)
+	local, localErr := runtime.records(ctx, localLedger)
 	conflicts := 0
-	for _, revisions := range all {
+	for _, revisions := range [][]domain.CredentialMetadata{shared, local} {
 		for _, credentialID := range credentialIDs(revisions) {
 			if len(credential.Heads(revisions, credentialID)) > 1 {
 				conflicts++
 			}
 		}
 	}
-	identity, err := runtime.Identity()
-	if err != nil {
-		return err
-	}
-	peers, err := runtime.peers()
-	if err != nil {
-		return err
-	}
+	identity, identityErr := runtime.Identity()
 	pqConflicts, conflictErr := runtime.pqConflicts()
-	problems, identityErr := runtime.InspectPQIdentity(ctx)
-	pending, pendingErr := runtime.PQIdentityPending()
-	peerPQ, peerPQErr := runtime.pqPeerStates(peers)
-	ownPQ := "yes"
-	switch {
-	case identityErr != nil || pendingErr != nil:
-		ownPQ = "unknown"
-	case len(problems) != 0:
-		ownPQ = "blocked"
-	case pending:
-		ownPQ = "pending"
+	pq := runtime.inspectPQStatus(ctx)
+	if identityErr == nil && sharedErr == nil && localErr == nil && pq.peersErr == nil {
+		fmt.Fprintf(runtime.config.Stdout, "keys     host=%s yard=%s root=%s peers=%d conflicts=%d pq=%s\n",
+			identity.ActorID, runtime.config.Context, runtime.config.Root, len(pq.peers), conflicts, pq.own)
 	}
-	fmt.Fprintf(runtime.config.Stdout, "keys     host=%s yard=%s root=%s peers=%d conflicts=%d pq=%s\n",
-		identity.ActorID, runtime.config.Context, runtime.config.Root, len(peers), conflicts, ownPQ)
-	allPQ := ownPQ == "yes"
 	now := time.Now().Unix()
-	for _, peer := range peers {
+	failures := []error{identityErr, conflictErr}
+	if sharedErr != nil {
+		failures = append(failures, fmt.Errorf("read shared credential ledger: %w", sharedErr))
+	}
+	if localErr != nil {
+		failures = append(failures, fmt.Errorf("read local credential ledger: %w", localErr))
+	}
+	for _, peer := range pq.peers {
 		role, err := peerRole(peer)
 		if err != nil {
-			return err
+			failures = append(failures, err)
+			continue
 		}
 		policy := "automatic"
 		if role == "passive" {
@@ -2012,8 +2008,7 @@ func (runtime *Runtime) status(ctx context.Context) error {
 		} else if peer.ManualOnly {
 			policy = "manual"
 		}
-		peerState := peerPQ[peer.Name]
-		allPQ = allPQ && peerState == "yes"
+		peerState := pq.peerStates[peer.Name]
 		if role == "passive" {
 			fmt.Fprintf(runtime.config.Stdout,
 				"  peer %-16s role=%-7s policy=%-12s last-success=n/a last-attempt=n/a next-retry=n/a pq=%s\n",
@@ -2022,7 +2017,8 @@ func (runtime *Runtime) status(ctx context.Context) error {
 		}
 		state, err := runtime.readState(peer.Name)
 		if err != nil {
-			return err
+			failures = append(failures, err)
+			continue
 		}
 		lastSuccess := "never"
 		if state.LastSuccess > 0 {
@@ -2050,22 +2046,22 @@ func (runtime *Runtime) status(ctx context.Context) error {
 	if conflicts != 0 {
 		fmt.Fprintf(runtime.config.Stderr, "  [warn] %d credential(s) need explicit resolve before materialization\n", conflicts)
 	}
-	var classicErr error
-	if allPQ {
-		var classic int
-		classic, classicErr = runtime.classicActiveHeads(all[sharedLedger])
-		if classicErr == nil && classic != 0 {
-			fmt.Fprintf(runtime.config.Stdout, "  pq-classic credentials=%d (every host is post-quantum now; yard keys rotate <id> protects a value, re-encrypting an unchanged value does not)\n", classic)
+	hintErr := pq.err
+	if sharedErr == nil {
+		var hint string
+		hint, hintErr = runtime.pqRotationHint(ctx, pq, shared)
+		if hint != "" {
+			fmt.Fprintln(runtime.config.Stdout, "  "+hint)
 		}
 	}
 	for _, actor := range pqConflicts {
 		fmt.Fprintf(runtime.config.Stdout, "  pq-conflict actor=%s evidence=%s (once the losing hosts removed pq/%s/, remove this evidence directory on hosts that keep the stored statement)\n",
 			actor, filepath.Join(runtime.quarantine, "pq", actor), actor)
 	}
-	for _, problem := range problems {
+	for _, problem := range pq.problems {
 		fmt.Fprintf(runtime.config.Stdout, "  pq-identity blocked: %s\n", problem)
 	}
-	return domain.CollectRefusals(conflictErr, identityErr, pendingErr, peerPQErr, classicErr)
+	return domain.CollectRefusals(append(failures, hintErr)...)
 }
 
 // classicActiveHeads counts shared credentials with an active classic head.

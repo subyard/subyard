@@ -14,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/profile"
 )
 
 type credentialAdapter struct{ prepared credentialruntime.Prepared }
@@ -85,6 +86,22 @@ func (cli *CLI) credentialRuntimeWithStreams(
 			return credentialruntime.Target{Name: name, Transport: "local"}, nil
 		},
 	})
+}
+
+func (cli *CLI) printCredentialRotationHint(ctx context.Context, loaded config.Loaded, indent string) {
+	runtime, err := cli.credentialRuntimeWithStreams(loaded, nil, io.Discard, io.Discard)
+	var hint string
+	if err == nil {
+		bounded, cancel := context.WithTimeout(ctx, profile.ReadinessTimeout)
+		defer cancel()
+		hint, err = runtime.PQRotationHint(bounded)
+	}
+	if err != nil {
+		hint = "keys     post-quantum rotation readiness unknown (run: yard keys status)"
+	}
+	if hint != "" {
+		fmt.Fprintln(cli.options.Stdout, indent+hint)
+	}
 }
 
 func publicKeysCommandName(arguments []string) string {

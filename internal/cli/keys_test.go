@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +161,60 @@ func TestKeysReadOperationSkipsConfirmation(t *testing.T) {
 	}
 }
 
+func TestYardStatusShowsPostQuantumRotationHint(t *testing.T) {
+	pqRecipient := testkit.SyntheticPQRecipient("status")
+	for _, test := range []struct {
+		name          string
+		hostRecipient string
+		peerRecipient string
+		headRecipient string
+		wantHint      bool
+	}{
+		{"classic shared head", pqRecipient, pqRecipient, "age1fixture", true},
+		{"classic peer", pqRecipient, "age1fixture", "age1fixture", false},
+		{"pending local identity", "age1fixture", pqRecipient, "age1fixture", false},
+		{"post-quantum shared head", pqRecipient, pqRecipient, pqRecipient, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			keysRoot := filepath.Join(testkit.TempDir(t), "keys")
+			fixture := newFixture(t, withEnv("SUBYARD_KEYS_ROOT="+keysRoot))
+			installCLICredentialStoreWithRecipient(t, keysRoot, test.hostRecipient)
+			writeCLICredentialRecordWithRecipient(t, keysRoot, "active", test.headRecipient)
+			peer, err := json.Marshal(domain.CredentialPeer{
+				SchemaVersion: 1, Name: "peer", ActorID: "actor-b", AgeRecipient: test.peerRecipient,
+				SigningPublic: cliCredentialPublicKey, Transport: "inbound", ManualOnly: true, Trusted: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			peersRoot := filepath.Join(keysRoot, "peers")
+			if err := os.Mkdir(peersRoot, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, filepath.Join(peersRoot, "peer.json"), peer, 0o600)
+
+			for _, arguments := range [][]string{{"status"}, {"-Y", "default", "status"}} {
+				var stdout, stderr bytes.Buffer
+				incus := lifecycleIncus()
+				program := fixture.New(Options{Arguments: arguments, Incus: incus, Executor: incus,
+					StatusFacts: statusFactsStub{}, Stdout: &stdout, Stderr: &stderr})
+				if code := program.Run(context.Background()); code != 0 || stderr.Len() != 0 {
+					t.Fatalf("%v exit=%d, stdout=%q, stderr=%q", arguments, code, stdout.String(), stderr.String())
+				}
+				output := stdout.String()
+				count := strings.Count(output, "yard keys rotate")
+				if test.wantHint {
+					if count != 1 || !strings.Contains(output, "pq-classic credentials=1 ") {
+						t.Fatalf("%v want one rotation hint, got %q", arguments, output)
+					}
+				} else if count != 0 || strings.Contains(output, "rotation readiness unknown") {
+					t.Fatalf("%v want no rotation hint, got %q", arguments, output)
+				}
+			}
+		})
+	}
+}
+
 func TestRPCKeysPrepareBuildsOwnerPlanWithoutReadingProtectedInput(t *testing.T) {
 	input := &credentialInputProbe{reader: strings.NewReader("protected-value")}
 	program, loaded, _, _ := credentialCLIFixture(t, input, &testkit.Prompt{}, true)
@@ -290,11 +345,16 @@ func credentialCLIFixture(
 
 func installCLICredentialStore(t *testing.T, keysRoot string) {
 	t.Helper()
+	installCLICredentialStoreWithRecipient(t, keysRoot, "age1fixture")
+}
+
+func installCLICredentialStoreWithRecipient(t *testing.T, keysRoot, recipient string) {
+	t.Helper()
 	identity := map[string]any{
 		"schemaVersion": 1,
 		"actorId":       "actor-a",
 		"identityScope": "host",
-		"ageRecipient":  "age1fixture",
+		"ageRecipient":  recipient,
 		"signingPublic": cliCredentialPublicKey,
 	}
 	payload, err := json.Marshal(identity)
@@ -316,6 +376,11 @@ func installCLICredentialStore(t *testing.T, keysRoot string) {
 }
 
 func writeCLICredentialRecord(t *testing.T, keysRoot, state string) string {
+	t.Helper()
+	return writeCLICredentialRecordWithRecipient(t, keysRoot, state, "age1fixture")
+}
+
+func writeCLICredentialRecordWithRecipient(t *testing.T, keysRoot, state, recipient string) string {
 	t.Helper()
 	metadata := domain.CredentialMetadata{
 		SchemaVersion: 1,
@@ -342,7 +407,7 @@ func writeCLICredentialRecord(t *testing.T, keysRoot, state string) string {
 	}{
 		CredentialMetadata: metadata,
 		Payload:            "encrypted-fixture",
-		SOPS:               json.RawMessage(`{"age":[{"recipient":"age1fixture"}]}`),
+		SOPS:               json.RawMessage(`{"age":[{"recipient":` + strconv.Quote(recipient) + `}]}`),
 	}
 	payload, err := json.Marshal(envelope)
 	if err != nil {

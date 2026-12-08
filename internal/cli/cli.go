@@ -1529,6 +1529,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 	if yardScoped {
 		fmt.Fprintln(cli.options.Stdout, localGate.releaseLine())
 	}
+	cli.printCredentialRotationHint(ctx, loaded, "")
 	code := 0
 	first := true
 	for index, result := range results {
@@ -1687,6 +1688,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 	}
 	fmt.Fprintf(cli.options.Stdout, "  space    %s\n", status.Facts.Space)
 	printIgnoredAssignments(cli.options.Stdout, "  ", "", loaded)
+	cli.printCredentialRotationHint(ctx, loaded, "  ")
 	readiness := cli.releaseReadiness(ctx)
 	if gate, ok := cli.statusYardGate(ctx, readiness); ok {
 		fmt.Fprintln(cli.options.Stdout, "  "+gate.releaseLine())
