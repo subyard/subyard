@@ -51,26 +51,24 @@ type Status struct {
 var ErrPairsNotSaved = errors.New("network pairs declared by profiles are not saved; run yard network reconcile")
 
 func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
-	plan, err := s.Prepare(ctx, yards, Change{})
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil {
+		return Status{}, err
+	}
 	// With isolation off, pairs restrict nothing and yard init leaves the
-	// declared ones unsaved, so they are not drift.
-	off := err == nil && !plan.Before.Policy.Isolation && !plan.Before.Policy.AppliedIsolation
-	if off && !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
+	// declared ones unsaved, so status neither resolves nor reports them.
+	if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation {
 		s.PairSource = nil
-		plan, err = s.Prepare(ctx, yards, Change{})
 	}
-	if err == nil {
-		status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed}
-		if !off && !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
-			status.Diagnostic = ErrPairsNotSaved.Error()
-		}
-		return status, nil
+	plan, err := s.prepare(ctx, stored, yards, Change{})
+	if err != nil {
+		return Status{Policy: stored.Policy, Diagnostic: err.Error()}, nil
 	}
-	stored, readErr := s.Host.ReadPolicy(ctx)
-	if readErr != nil {
-		return Status{}, readErr
+	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed}
+	if s.PairSource != nil && !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
+		status.Diagnostic = ErrPairsNotSaved.Error()
 	}
-	return Status{Policy: stored.Policy, Diagnostic: err.Error()}, nil
+	return status, nil
 }
 
 func (s Service) Prepare(ctx context.Context, yards []Yard, change Change) (Plan, error) {
@@ -78,7 +76,12 @@ func (s Service) Prepare(ctx context.Context, yards []Yard, change Change) (Plan
 	if err != nil {
 		return Plan{}, err
 	}
-	yards, err = mergeYards(yards, stored.Policy)
+	return s.prepare(ctx, stored, yards, change)
+}
+
+// prepare plans the change against the policy the caller read.
+func (s Service) prepare(ctx context.Context, stored StoredPolicy, yards []Yard, change Change) (Plan, error) {
+	yards, err := mergeYards(yards, stored.Policy)
 	if err != nil {
 		return Plan{}, err
 	}

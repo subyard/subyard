@@ -166,7 +166,18 @@ func TestDeclaredPairsReplaceOnlyTheirSourceYardsProfilePairs(t *testing.T) {
 	if !slices.Equal(plan.Policy.Pairs, want) {
 		t.Fatalf("pairs=%+v, want %+v", plan.Policy.Pairs, want)
 	}
+	// Reconcile saves the declared pairs with isolation off as well.
+	if err = s.Apply(context.Background(), plan); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(h.Stored.Policy.Pairs, want) {
+		t.Fatalf("saved pairs=%+v, want %+v", h.Stored.Policy.Pairs, want)
+	}
 	s.PairSource = func(Yard) ([]Pair, bool, error) { return nil, false, errors.New("registry unreadable") }
+	// With isolation off, status does not resolve profile pairs at all.
+	if status, err = s.Status(context.Background(), fixtureYards(h)); err != nil || !status.Converged || status.Diagnostic != "" {
+		t.Fatalf("isolation-off status depended on the pair source: %+v, %v", status, err)
+	}
 	if _, err = s.Prepare(context.Background(), fixtureYards(h), Change{}); err == nil || !strings.Contains(err.Error(), "registry unreadable") {
 		t.Fatalf("pair source failure did not stop planning: %v", err)
 	}

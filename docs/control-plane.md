@@ -2272,8 +2272,9 @@ connections to that port of B, and B gets no access to A. `unlink A B --port tcp
 removes it. An environment profile declares pairs from every yard that selects it in its
 `profile.conf`, for example `YARD_PEERS="tcp/22@service:test-vms"`: the yards that this
 owner registered for that infrastructure service are the targets. `test-vms-client` declares
-SSH to the test-VM broker this way. `yard network status` reports declared pairs that are
-not saved yet; `yard network reconcile` or another network command saves them. Under isolation,
+SSH to the test-VM broker this way. Under isolation, `yard network status` reports declared
+pairs that are not saved yet; `yard network reconcile` or another network command saves them,
+with isolation off as well. Under isolation,
 `yard init` of a yard, including its creation, saves the pairs that yard's profiles declare, and
 its confirmed plan names each pair and the target it restarts. A yard start enforces only the
 saved pairs. Saving a pair changes the target's ACL, so the apply restarts the target, which
@@ -2322,8 +2323,8 @@ matches the bridge interface, so it covers every Incus instance on the bridge, a
 drops. On input it accepts replies to host-initiated connections, DHCP to the IPv4
 gateway or broadcast, DHCPv6, DNS to the bridge gateway or its link-local address, and
 ICMPv6 neighbor discovery, and drops all other traffic to any host address, including LAN
-and tailnet addresses. Only reply packets pass, so connections that yards opened before the
-table applied are cut as well. On forward it accepts replies and drops special-use
+and tailnet addresses. The deny also drops packets on connections that yards opened to
+these destinations before the table applied. On forward it accepts replies and drops special-use
 IPv4 destinations (private, CGNAT, loopback, link-local, documentation, benchmark,
 multicast and reserved ranges), the NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`,
 `fc00::/7`, `fe80::/10` and `ff00::/8`, and the host's connected prefixes: the prefixes

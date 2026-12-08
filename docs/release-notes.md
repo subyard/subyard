@@ -25,11 +25,13 @@
 
 ### Yard network isolation
 
-- With isolation enabled, yards on the bridge no longer reach the host, LAN, tailnet or
-  special-use addresses, apart from the gateway's DNS and DHCP. `yard update` applies this at
-  once and cuts open yard connections to them. It covers every Incus instance on the bridge,
-  including ones Subyard does not manage. `yard network isolation on|off`, and `reconcile`
-  when these host rules drifted, ask for `sudo` to apply them.
+- With isolation enabled, yards on the bridge no longer reach host addresses (apart from the
+  gateway's DNS and DHCP), special-use ranges, or the prefixes of the host's interface
+  addresses; a LAN the host holds only a `/128` of stays reachable beyond that address.
+  `yard update` applies this at once and cuts open yard connections to them. It covers every
+  Incus instance on the bridge, including ones Subyard does not manage. A `yard network`
+  command that changes these host rules or finds them missing or stale asks for `sudo`; when
+  only the host's networks changed, only `reconcile` does.
 - A rollback leaves these host rules in place until reboot. Before rolling back a host with
   isolation enabled, run `yard network isolation off`.
 
