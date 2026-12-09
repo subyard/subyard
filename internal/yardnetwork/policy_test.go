@@ -166,33 +166,3 @@ func TestStoredPolicyRejectsCollidingBindings(t *testing.T) {
 		})
 	}
 }
-
-func TestIsolationIsOnUnlessExplicitlyOff(t *testing.T) {
-	for _, tc := range []struct {
-		name, content, choice string
-		isolation, byDefault  bool
-	}{
-		{name: "fresh host", isolation: true, byDefault: true},
-		{name: "never enabled", content: `{"schema":1,"isolation":false,"revision":1,"appliedRevision":1,"appliedIsolation":false}`, isolation: true, byDefault: true},
-		{name: "opted out", content: `{"schema":1,"isolation":false,"revision":2,"appliedRevision":2,"appliedIsolation":false}`, choice: IsolationOff},
-		{name: "enabled by an earlier release after the opt-out", content: `{"schema":1,"isolation":true,"revision":3,"appliedRevision":3,"appliedIsolation":true}`, choice: IsolationOff, isolation: true},
-	} {
-		policy, byDefault, err := DecodeStored([]byte(tc.content), nil, []byte(tc.choice))
-		if err != nil || policy.Isolation != tc.isolation || byDefault != tc.byDefault {
-			t.Errorf("%s: isolation=%t default=%t err=%v", tc.name, policy.Isolation, byDefault, err)
-		}
-	}
-	if _, _, err := DecodeStored(nil, nil, []byte("on")); err == nil {
-		t.Fatal("an unknown isolation choice was accepted")
-	}
-	for isolation, want := range map[bool]string{true: "", false: IsolationOff} {
-		content, _, choice, err := EncodeStored(Policy{Schema: SchemaVersion, Isolation: isolation})
-		if err != nil || string(choice) != want {
-			t.Fatalf("isolation %t stored choice %q, %v", isolation, choice, err)
-		}
-		// An earlier release reads the policy key alone.
-		if _, err := Decode(content); err != nil {
-			t.Fatal(err)
-		}
-	}
-}

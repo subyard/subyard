@@ -23,17 +23,12 @@ type StoredPolicy struct {
 	Content string
 	// Pairs is the content of PairsKey.
 	Pairs string
-	// Choice is the content of IsolationKey.
-	Choice string
-	// Default reports isolation that only the default turns on: the host
-	// never enabled it and never opted out.
-	Default bool
-	ETag    string
+	ETag  string
 }
 
 // SameContent reports whether both observations hold the same stored policy.
 func (stored StoredPolicy) SameContent(other StoredPolicy) bool {
-	return stored.Content == other.Content && stored.Pairs == other.Pairs && stored.Choice == other.Choice
+	return stored.Content == other.Content && stored.Pairs == other.Pairs
 }
 
 type Rule struct {

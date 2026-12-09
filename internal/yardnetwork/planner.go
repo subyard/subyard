@@ -32,14 +32,6 @@ type Change struct {
 	Pair      *Pair `json:",omitempty"`
 	Unpair    *Pair `json:",omitempty"`
 	Isolation *bool
-	// BindRunning isolates every pending yard and restarts the running ones:
-	// an explicit isolation on or reconcile.
-	BindRunning bool `json:",omitempty"`
-	// Bind isolates this pending yard: its start or yard init.
-	Bind string `json:",omitempty"`
-	// BindStopped isolates these stopped pending yards together: the boot
-	// reconciler before it starts any of them.
-	BindStopped []string `json:",omitempty"`
 }
 
 type Update struct {
@@ -60,10 +52,7 @@ type Plan struct {
 	Fingerprint string
 	Change      Change
 	Yards       []Yard
-	// Pending names yards that isolation covers but has not bound: each is
-	// isolated at its next start, yard init or reconcile.
-	Pending  []string `json:",omitempty"`
-	Snapshot Snapshot `json:"-"`
+	Snapshot    Snapshot `json:"-"`
 }
 
 func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, error) {
@@ -75,7 +64,6 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	if err != nil {
 		return Plan{}, err
 	}
-	p.ByDefault = stored.Policy.ByDefault
 	var captured Snapshot
 	capturedBytes, err := json.Marshal(snapshot)
 	if err != nil {
@@ -137,20 +125,17 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 		return Plan{}, err
 	}
 	if change.Isolation != nil {
-		p.Isolation, p.ByDefault = *change.Isolation, false
-		change.BindRunning = change.BindRunning || p.Isolation
+		p.Isolation = *change.Isolation
 	}
 	for _, name := range p.Removing {
 		p.Links = slices.DeleteFunc(p.Links, func(link Link) bool { return link.A == name || link.B == name })
 		p.forgetPairs(name)
 	}
 	if p.Isolation || len(p.Bindings) > 0 {
-		// Disabling isolation restores the yards' own settings, which needs no
-		// nftables, so a host whose firewall changed can still opt out.
-		if snapshot.Clustered || p.Isolation && snapshot.Firewall != "nftables" {
+		if snapshot.Clustered || snapshot.Firewall != "nftables" {
 			return Plan{}, errors.New("yard isolation requires a standalone Incus host using nftables")
 		}
-		if plan.Pending, err = planBindings(&p, snapshot, change); err != nil {
+		if err = planBindings(&p, snapshot); err != nil {
 			return Plan{}, err
 		}
 		if p.Isolation {
@@ -236,11 +221,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	if err != nil {
 		return Plan{}, err
 	}
-	// Isolation on by default binds nothing until a yard is isolated, so
-	// there is nothing to apply before then.
-	activation := p.AppliedIsolation != p.Isolation && !(stored.Default && p.Isolation && !plan.Physical)
-	plan.Changed = plan.Physical || string(content) != string(encoded) || p.AppliedRevision != p.Revision || activation || len(p.PendingStart) > 0 || len(p.Removing) > 0 ||
-		p.ByDefault != stored.Policy.ByDefault
+	plan.Changed = plan.Physical || string(content) != string(encoded) || p.AppliedRevision != p.Revision || p.AppliedIsolation != p.Isolation || len(p.PendingStart) > 0 || len(p.Removing) > 0
 	if plan.Changed {
 		plan.Policy.Revision++
 		if plan.Policy.Revision == 0 {
@@ -359,32 +340,11 @@ func ownedPublicIngress(y ObservedYard, binding Binding, contract resource.Proxy
 		y.InstanceInfo.LocalConfig[contract.OwnershipKey()] == contract.OwnershipValue(device)
 }
 
-// addsIngressOnly reports an update of an isolated yard that only adds ACL
-// ingress rules: admitting a newly isolated link or pair peer.
-func (u Update) addsIngressOnly() bool {
-	y := u.Yard
-	if u.RemoveACL || !y.ACL.Exists || !y.ProfileFound || !maps.Equal(y.ProfileDevices["eth0"], u.NIC) ||
-		!y.ProjectFound || y.ProjectConfig["restricted.networks.access"] != u.Access ||
-		!maps.Equal(y.ACL.Config, u.ACL.Config) || !reflect.DeepEqual(y.ACL.Egress, u.ACL.Egress) {
-		return false
-	}
-	for _, rule := range y.ACL.Ingress {
-		if !slices.Contains(u.ACL.Ingress, rule) {
-			return false
-		}
-	}
-	return true
-}
-
 func sameACL(a, b ACL) bool {
 	return a.Exists && maps.Equal(a.Config, b.Config) && reflect.DeepEqual(a.Ingress, b.Ingress) && reflect.DeepEqual(a.Egress, b.Egress)
 }
 
-// planBindings binds the yards isolation covers. A yard without a binding
-// stays pending unless the change binds it, so isolation on by default
-// restarts no yard: its next start, yard init or reconcile isolates it.
-func planBindings(p *Policy, s Snapshot, change Change) ([]string, error) {
-	var pending []string
+func planBindings(p *Policy, s Snapshot) error {
 	bindings := map[string]Binding{}
 	reserved := map[string]map[string]bool{}
 	for network, claims := range s.ReservationClaims {
@@ -403,11 +363,11 @@ func planBindings(p *Policy, s Snapshot, change Change) ([]string, error) {
 	for _, y := range s.Yards {
 		removing := slices.Contains(p.Removing, y.Name)
 		if p.Isolation && !removing && y.ProjectConfig["features.networks"] == "true" {
-			return nil, fmt.Errorf("yard %s must use the default project's managed bridge namespace", y.Name)
+			return fmt.Errorf("yard %s must use the default project's managed bridge namespace", y.Name)
 		}
 		if b, ok := bindings[y.Name]; ok {
 			if b.Yard != y.Yard {
-				return nil, fmt.Errorf("yard %s identity changed; reconcile its registration before changing isolation", y.Name)
+				return fmt.Errorf("yard %s identity changed; reconcile its registration before changing isolation", y.Name)
 			}
 			// Teardown retires the approved binding as a whole. Preserve it
 			// until removal completes, even after its live ingress is gone.
@@ -417,11 +377,11 @@ func planBindings(p *Policy, s Snapshot, change Change) ([]string, error) {
 			if p.Isolation {
 				prefix, err := bridgePrefix(s.Networks[y.Network])
 				if err != nil {
-					return nil, fmt.Errorf("yard %s: %w", y.Name, err)
+					return fmt.Errorf("yard %s: %w", y.Name, err)
 				}
 				ip, _ := netip.ParseAddr(b.IPv4)
 				if !prefix.Contains(ip) || ip == prefix.Addr() || ip == prefix.Masked().Addr() || !prefix.Contains(ip.Next()) {
-					return nil, fmt.Errorf("yard %s fixed IPv4 no longer belongs to its bridge", y.Name)
+					return fmt.Errorf("yard %s fixed IPv4 no longer belongs to its bridge", y.Name)
 				}
 			}
 			for index := range p.Bindings {
@@ -437,18 +397,14 @@ func planBindings(p *Policy, s Snapshot, change Change) ([]string, error) {
 		}
 		prefix, err := bridgePrefix(s.Networks[y.Network])
 		if err != nil {
-			return nil, fmt.Errorf("yard %s needs a managed IPv4 bridge with DHCP and usable addresses", y.Name)
+			return fmt.Errorf("yard %s needs a managed IPv4 bridge with DHCP and usable addresses", y.Name)
 		}
 		if !y.ProfileFound {
-			return nil, fmt.Errorf("yard %s default profile is missing", y.Name)
+			return fmt.Errorf("yard %s default profile is missing", y.Name)
 		}
 		nic := y.ProfileDevices["eth0"]
 		if nic["security.acls"] != "" {
-			return nil, fmt.Errorf("yard %s has foreign NIC ACLs", y.Name)
-		}
-		if !change.BindRunning && change.Bind != y.Name && !slices.Contains(change.BindStopped, y.Name) {
-			pending = append(pending, y.Name)
-			continue
+			return fmt.Errorf("yard %s has foreign NIC ACLs", y.Name)
 		}
 		if reserved[y.Network] == nil {
 			reserved[y.Network] = map[string]bool{}
@@ -470,7 +426,7 @@ func planBindings(p *Policy, s Snapshot, change Change) ([]string, error) {
 		}
 		address, err := netip.ParseAddr(ip)
 		if err != nil || !address.Is4() || !prefix.Contains(address) || address == prefix.Addr() || address == prefix.Masked().Addr() || !prefix.Contains(address.Next()) {
-			return nil, fmt.Errorf("yard %s has no usable fixed IPv4 address", y.Name)
+			return fmt.Errorf("yard %s has no usable fixed IPv4 address", y.Name)
 		}
 		mac := nic["hwaddr"]
 		if mac == "" {
@@ -482,24 +438,23 @@ func planBindings(p *Policy, s Snapshot, change Change) ([]string, error) {
 		}
 		parsed, err := net.ParseMAC(mac)
 		if err != nil || len(parsed) != 6 || parsed[0]&1 != 0 {
-			return nil, fmt.Errorf("yard %s has an invalid NIC MAC address", y.Name)
+			return fmt.Errorf("yard %s has an invalid NIC MAC address", y.Name)
 		}
 		b := Binding{Yard: y.Yard, IPv4: ip, MAC: strings.ToLower(mac), OriginalNIC: maps.Clone(nic), OriginalAccess: y.ProjectConfig["restricted.networks.access"]}
 		b.ApprovedIngress = approvedPublicIngress(y, b)
 		if err = validateYard(y, b); err != nil {
-			return nil, err
+			return err
 		}
 		for _, other := range p.Bindings {
 			if other.Yard.Network == y.Network && (other.IPv4 == b.IPv4 || other.MAC == b.MAC) {
-				return nil, fmt.Errorf("yard %s network identity collides with %s", y.Name, other.Yard.Name)
+				return fmt.Errorf("yard %s network identity collides with %s", y.Name, other.Yard.Name)
 			}
 		}
 		p.Bindings = append(p.Bindings, b)
 		reserved[y.Network][ip] = true
 	}
 	sort.Slice(p.Bindings, func(i, j int) bool { return p.Bindings[i].Yard.Name < p.Bindings[j].Yard.Name })
-	sort.Strings(pending)
-	return pending, nil
+	return nil
 }
 
 func validateYard(y ObservedYard, b Binding) error {

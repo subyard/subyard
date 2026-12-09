@@ -264,9 +264,6 @@ cleanup() {
     fi
   fi
   if [ "$owner_cleanup_allowed" = 1 ]; then
-    if [ -n "${PAIR_YARDS[*]:-}" ] || [ "${PAIR_OPT_OUT:-0}" = 1 ]; then
-      pair_yards_cleanup || cleanup_rc=3
-    fi
     retire_minimal_owner || { cleanup_rc=3; owner_cleanup_allowed=0; }
   fi
   [ "$rc" != 0 ] || rc="$cleanup_rc"
@@ -1634,104 +1631,4 @@ if [ "$SUPPORTED_UPGRADE" = 1 ]; then
   exit 0
 fi
 verify_singleton_recovery
-
-# Isolation is on by default. A yard that init creates with test-vms-client
-# saves the profile's pair to the broker yard and reaches its SSH; a yard
-# without the profile does not. Reconcile isolates the manually provisioned
-# broker yard, which restarts it, after every lease is released.
-# Yards the client-broker step creates; cleanup tears down the marker-owned ones.
-PAIR_YARDS=()
-PAIR_OPT_OUT=0
-pair_yards_cleanup() {
-  local name rc=0
-  if [ "$PAIR_OPT_OUT" = 1 ]; then
-    incus project unset default user.subyard.network_isolation || rc=1
-  fi
-  for name in "${PAIR_YARDS[@]}"; do
-    grep -Fqx "# $MARKER" "$OWNER_YARD_DIR/$name/config.env" 2>/dev/null || continue
-    timeout --signal=TERM --kill-after=30 900 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" teardown --yes || rc=1
-  done
-  PAIR_YARDS=()
-  return "$rc"
-}
-pair_yard_config() {
-  local name="$1" port="$2" profiles="$3"
-  [ ! -e "$OWNER_YARD_DIR/$name" ] && [ ! -L "$OWNER_YARD_DIR/$name" ] \
-    || die "yard $name registration already exists"
-  install -d -m 0700 "$OWNER_YARD_DIR/$name"
-  printf '# %s\nSSH_PORT=%s\nCODING_TOOL_INTEGRATIONS=\nENVIRONMENT_PROFILES=%s\nDEV_UID=%s\nBASE_IMAGE=%s\nBASE_IMAGE_FALLBACK=%s\n' \
-    "$MARKER" "$port" "$profiles" "$OWNER_DIAGNOSTIC_DEV_UID" "$OWNER_BASE_IMAGE" "$OWNER_BASE_IMAGE" \
-    > "$OWNER_YARD_DIR/$name/config.env"
-  chmod 0600 "$OWNER_YARD_DIR/$name/config.env"
-  PAIR_YARDS+=("$name")
-  if ! timeout --signal=TERM --kill-after=30 1800 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" init --yes; then
-    # The owner image lives in the default project; like the owner project,
-    # a new yard project uses shared images once init created it empty.
-    incus project show "subyard-$name" >/dev/null 2>&1 \
-      && [ -z "$(incus list --project "subyard-$name" --format csv -c n)" ] \
-      || die "init of yard $name failed"
-    incus project set "subyard-$name" features.images=false
-    timeout --signal=TERM --kill-after=30 1800 "$SUBYARD_HOME/runtime/current/bin/yard" -Y "$name" init --yes \
-      || die "init of yard $name failed"
-  fi
-}
-verify_client_broker_pair() {
-  local client=vms-client plain=vms-plain late=vms-late name broker_ip='' notice
-  # A yard created before isolation, as after an update from a release
-  # without it: created under the opt-out, then the host never chose.
-  runtime_yard network isolation off --yes || die 'isolation off failed'
-  PAIR_OPT_OUT=1
-  pair_yard_config "$late" 2233 ''
-  incus project unset default user.subyard.network_isolation || die 'could not clear the opt-out'
-  PAIR_OPT_OUT=0
-  runtime_yard network status --json | jq -e --arg late "$late" '
-    .isolation and (.pending | index($late)) and ([.bindings[]?.yard.name] | index($late) | not)
-  ' >/dev/null || die "yard $late is not pending isolation"
-  pair_yard_config "$client" 2231 test-vms-client
-  pair_yard_config "$plain" 2232 ''
-  runtime_yard network status --json | jq -e --arg client "$client" --arg plain "$plain" '
-    .isolation and ([.bindings[].yard.name] | index($client) and index($plain)) and
-    any(.pairs[]?; .from == $client and .to == "test-yard" and .protocol == "tcp" and .port == 22 and .profile == "test-vms-client") and
-    ([.pairs[]? | select(.from == $plain)] | length == 0)
-  ' >/dev/null || die 'init did not isolate the new yards and save only the client pair'
-  # The running isolated peer of the pending client is the plain yard, linked
-  # to it: a start beside it leaves the client not isolated and says which
-  # reconcile restarts the peer. New named yards stay stopped after init;
-  # the plain yard starts as it is, and the link leaves the stopped client
-  # pending. Provision then isolates the client, as yard init does.
-  runtime_yard -Y "$plain" start --yes || die "start of isolated plain yard $plain failed"
-  runtime_yard network link "$late" "$plain" --yes || die "link of $late and $plain failed"
-  runtime_yard network status --json | jq -e --arg late "$late" '.pending | index($late)' >/dev/null \
-    || die "the link isolated pending client $late"
-  notice="$(runtime_yard -Y "$late" start --yes 2>&1)" || die "start of pending client $late failed: $notice"
-  grep -Fq "yard $late starts not isolated yet: isolating it restarts running yards $plain" <<<"$notice" \
-    || die "start of $late did not name the running isolated peer: $notice"
-  runtime_yard network status --json | jq -e --arg late "$late" '.pending | index($late)' >/dev/null \
-    || die "yard $late is not reported pending"
-  # Provision into the existing yard saves the profile's pair, as init does.
-  runtime_yard -Y "$late" provision test-vms-client --yes || die "provision of test-vms-client into $late failed"
-  runtime_yard network status --json | jq -e --arg late "$late" '
-    any(.pairs[]?; .from == $late and .to == "test-yard" and .port == 22 and .profile == "test-vms-client")
-  ' >/dev/null || die 'provision did not save the client pair'
-  broker_ssh() {
-    timeout --signal=TERM --kill-after=10 30 incus exec "yard-$1" --project "subyard-$1" -- \
-      timeout 5 bash -c "exec 3<>/dev/tcp/$broker_ip/22" >/dev/null 2>&1
-  }
-  # The fixture broker never ran yard init, so yard start refuses it and only
-  # reconcile isolates it.
-  runtime_yard -Y "$client" start --yes || die "start of isolated client $client failed"
-  runtime_yard network reconcile --yes || die 'reconcile did not isolate the pending yards'
-  wait_state available 300 >/dev/null
-  broker_ip="$(runtime_yard network status --json | jq -er '.bindings[] | select(.yard.name == "test-yard") | .ipv4')" \
-    || die 'the broker yard is not isolated'
-  broker_ssh "$client" || die 'the test-vms-client yard could not reach the broker SSH'
-  broker_ssh "$late" || die 'the provisioned client yard could not reach the broker SSH'
-  ! broker_ssh "$plain" || die 'a yard without the profile reached the broker SSH'
-  runtime_yard -Y "$late" stop --yes || die "stop of $late failed"
-  runtime_yard -Y "$late" start --yes || die "start of isolated client $late failed"
-  broker_ssh "$late" || die 'the restarted client yard could not reach the broker SSH'
-  pair_yards_cleanup || die 'teardown of the client-broker yards failed'
-  printf 'STAGING_CLIENT_BROKER_PAIR={"client_reaches_broker_ssh":true,"provisioned_client_reaches_broker_ssh":true,"restarted_client_reaches_broker_ssh":true,"pending_start_notice":true,"plain_yard_blocked":true}\n'
-}
-verify_client_broker_pair
 printf 'STAGING_DIAGNOSIS={"cold_validation":true,"first_boot":true,"second_boot":true,"causal_result":"inconclusive_no_stall_observed"}\n'

@@ -489,10 +489,6 @@ prepare_proxy() {
   write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" \
     "$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
   printf '%s\n' "$MARKER" > "$PROJECT_MUTATION_ARMED"
-  # The fixture adds instances to the yard's project, whose isolated profile
-  # NIC would give them the yard's fixed MAC; this lane checks boot address
-  # waits, so the disposable host opts out of yard isolation.
-  operator_yard network isolation off --yes
   operator_yard init --yes
   incus project set "$PROJECT" user.p0-power-systemd="$MARKER"
   operator_yard start --yes
