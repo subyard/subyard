@@ -37,8 +37,11 @@ timeout() {
   fi
 }
 "$SUBYARD_TELEMETRY_COLLECTOR" prepare --data-dir "$SUBYARD_TELEMETRY_DATA_DIR"
+# Per-client controller state authenticates to the bastion with a separately granted key.
+export SUBYARD_E2E_BASTION_IDENTITY="$tmp/granted/id_ed25519"
 telemetry_correlation held
-python3 -B - "$tmp/data" "$ROOT/config/profiles/telemetry" <<'PY'
+unset SUBYARD_E2E_BASTION_IDENTITY
+python3 -B - "$tmp/data" "$ROOT/config/profiles/telemetry" "$tmp/granted/id_ed25519" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -51,6 +54,12 @@ binding = config['associations']['12345678']
 assert binding['agent_run_id'] == 'fixture-agent-run'
 assert binding['resource_generation'] == 2 and binding['lease_epoch'] == 3
 assert next((root / 'sources').glob('*.json')).stat().st_mode & 0o777 == 0o600
+# The observer runs outside the controller environment: the route carries the granted key.
+calls = []
+sources.command_page = lambda command, request=None, environment=None: calls.append(environment) or {
+    'schema_version': 1, 'status': 'ok', 'observation': {}}
+sources.fetch(dict(config, transport=sources.read_transport(root, config['route_id'])))
+assert calls[0]['SUBYARD_E2E_BASTION_IDENTITY'] == sys.argv[3], 'observer lost the granted bastion identity'
 PY
 # An unavailable observer cannot replace native controller success.
 SUBYARD_TELEMETRY_DATA_DIR="$tmp/unavailable/file"

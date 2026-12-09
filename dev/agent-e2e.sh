@@ -112,8 +112,10 @@ telemetry_correlation() {
     --arg script "$REPO_ROOT/dev/agent-e2e.sh" --arg state "$STATE_BASE" --arg yard_state "$STATE_ROOT" \
     --arg identity "$IDENTITY" --arg route "$BASTION_ROUTE" \
     --arg route_config "${SUBYARD_E2E_ROUTE_CONFIG:-$HOME/.ssh/config}" \
+    --arg bastion_identity "${SUBYARD_E2E_BASTION_IDENTITY:-}" \
     '{kind:"vm",phase:$phase,owner_id:$owner,yard_id:$yard,project_id:$project,correlation_id:$run,
-      slot_id:$slot,resource_generation:$generation,lease_epoch:$epoch,transport:{script:$script,yard:$owner,state_dir:$state,yard_state_dir:$yard_state,identity:$identity,route:$route,route_config:$route_config}}' \
+      slot_id:$slot,resource_generation:$generation,lease_epoch:$epoch,transport:({script:$script,yard:$owner,state_dir:$state,yard_state_dir:$yard_state,identity:$identity,route:$route,route_config:$route_config}
+        + if $bastion_identity == "" then {} else {bastion_identity:$bastion_identity} end)}' \
     | timeout 1 python3 -B "$helper" >/dev/null 2>&1 || true
 }
 
