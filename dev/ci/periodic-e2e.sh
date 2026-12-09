@@ -92,24 +92,32 @@ incus_builds() {
 }
 
 write_summary() {
-  local failed=0 name result seconds
+  local expected="${1:-0}" rows=0 failed=0 name result seconds
   {
     printf '| Step | Result | Seconds |\n| --- | --- | ---: |\n'
     while IFS=$'\t' read -r name result seconds; do
       printf '| %s | %s | %s |\n' "$name" "$result" "$seconds"
+      [[ "$result" != fail\(* ]] || failed=1
+      if [[ -n "$name" && -n "$result" && "$seconds" =~ ^[0-9]+$ ]]; then
+        rows=$((rows + 1))
+      fi
     done < "$RESULTS"
     printf '\n'
     # Recorded once the pool exists, since a check may remove the test yard.
     cat "$LOGS/incus-builds.log" 2>/dev/null || incus_builds
+    if (( expected && rows != expected )); then
+      printf '::error::Incomplete periodic results: expected %s complete rows, found %s\n' "$expected" "$rows" >&2
+      failed=1
+    fi
+    return "$failed"
   } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
-  grep -q $'\tfail(' "$RESULTS" && failed=1
-  return "$failed"
 }
 
 facts() {
   local module
   uname -a
-  . /etc/os-release && printf 'os: %s\n' "$PRETTY_NAME"
+  . /etc/os-release
+  printf 'os: %s\n' "$PRETTY_NAME"
   printf 'cpus: %s\n' "$(nproc)"
   lscpu | grep -E '^(Model name|Virtualization|Hypervisor vendor)' || true
   # The runner level of nested VM failures; leased VMs print theirs through SUBYARD_E2E_CPU_FACTS.
@@ -134,7 +142,8 @@ enable_kvm() {
   sudo -n udevadm control --reload-rules
   sudo -n udevadm trigger --name-match=kvm
   udevadm settle --timeout=30 || true
-  [ -r /dev/kvm ] && [ -w /dev/kvm ]
+  [[ -r /dev/kvm && -w /dev/kvm ]]
+  [ "$?" = 0 ] || return 1
   ls -l /dev/kvm
 }
 
@@ -155,7 +164,8 @@ prepare_host() {
   # The test-vms host check requires these nodes; nothing has loaded their modules yet.
   sudo -n modprobe vsock
   sudo -n modprobe vhost_vsock
-  [ -c /dev/vsock ] && [ -c /dev/vhost-vsock ]
+  [[ -c /dev/vsock && -c /dev/vhost-vsock ]]
+  [ "$?" = 0 ] || return 1
   free_disk
 }
 
@@ -246,9 +256,11 @@ prepare_runner_host() {
 }
 
 controller_env() {
+  local candidate_sha
+  candidate_sha="$(sha256sum "$BUNDLE" | awk '{print $1}')" || return
   env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" \
     SUBYARD_E2E_CANDIDATE_BUNDLE="$BUNDLE" \
-    SUBYARD_E2E_CANDIDATE_SHA256="$(sha256sum "$BUNDLE" | awk '{print $1}')" \
+    SUBYARD_E2E_CANDIDATE_SHA256="$candidate_sha" \
     SUBYARD_E2E_CONTROLLER_WORKSPACE="$WORKSPACE" \
     SUBYARD_E2E_DOCKER_MIRROR="$DOCKER_MIRROR" SUBYARD_E2E_CPU_FACTS=1 \
     PYTHONDONTWRITEBYTECODE=1 "$@"
@@ -411,16 +423,17 @@ keep_diagnostics() {
 }
 
 run_collector_selection() {
-  local output="$1" check_id="$2" native_status=0 required excluded=()
+  local output="$1" check_id="$2" native_status=0 required_checks required excluded=()
   local catalog="$WORKSPACE/dev/e2e/release-vm-checks.json"
   # A selection also runs the catalog checks it requires, such as vm:p0-full its split checks.
   # Those have their own hosted jobs, and this job certifies exactly one selected check.
   if [ -f "$catalog" ]; then
-    while IFS= read -r required; do
-      excluded+=(--exclude "$required")
-    done < <(jq -r --arg check "$check_id" '
+    required_checks="$(jq -r --arg check "$check_id" '
       if .schema_version == 3 then .checks[] | select(.id == $check and .release) | .requires[]?
-      else .checks[] | select("vm:" + .id == $check) | .requires[]? | "vm:" + . end' "$catalog")
+      else .checks[] | select("vm:" + .id == $check) | .requires[]? | "vm:" + . end' "$catalog")" || return
+    while IFS= read -r required; do
+      [ -z "$required" ] || excluded+=(--exclude "$required")
+    done <<< "$required_checks"
   fi
   # Hosted jobs have their own time limits; keep the capacity bound well inside them.
   # Release acceptance on hosted runners shares their Docker Hub egress, like Periodic lanes.
@@ -437,7 +450,7 @@ run_collector_selection() {
 # Both fail when any of their probes failed; a skipped probe follows a failed one.
 host_probes() {
   local status=0
-  : > "$RESULTS"
+  : > "$RESULTS" || status=1
   probe facts facts; [ "$?" = 0 ] || status=1
   probe kvm-udev enable_kvm; [ "$?" = 0 ] || status=1
   probe prepare-host prepare_host; [ "$?" = 0 ] || status=1
@@ -457,18 +470,21 @@ check_probes() {
   local id="$1"
   BUNDLE="$2"
   shift 2
-  local cpu="${SUBYARD_E2E_POOL_CPU:-}"
+  # Five host rows, one runner or two pool rows, then the check and final facts.
+  local cpu="${SUBYARD_E2E_POOL_CPU:-}" status=0 expected=9
   [[ -z "$cpu" || "$cpu" =~ ^[1-9][0-9]*$ ]] || die 'pool CPU must be a positive integer'
-  host_probes
+  host_probes; [ "$?" = 0 ] || status=1
   if [ "${SUBYARD_E2E_TIER:-vm}" = runner ]; then
-    probe_after candidate runner-host prepare_runner_host
-    probe_after runner-host "check:$id" run_check "$@"
+    expected=8
+    probe_after candidate runner-host prepare_runner_host; [ "$?" = 0 ] || status=1
+    probe_after runner-host "check:$id" run_check "$@"; [ "$?" = 0 ] || status=1
   else
-    pool_probes "$cpu"
-    probe_after test-vms-service "check:$id" run_check "$@"
+    pool_probes "$cpu"; [ "$?" = 0 ] || status=1
+    probe_after test-vms-service "check:$id" run_check "$@"; [ "$?" = 0 ] || status=1
   fi
-  probe facts-after facts
-  write_summary
+  probe facts-after facts; [ "$?" = 0 ] || status=1
+  write_summary "$expected" || status=1
+  return "$status"
 }
 
 # The next check can lease slot 1 when the broker reports it available and its project is empty.
@@ -512,7 +528,7 @@ batch_probes() {
   CHECK_LOG=/dev/null
   # Lease reads and the slot check use the managed workspace's controller attribution.
   [ ! -d "$WORKSPACE" ] || cd "$WORKSPACE"
-  count="$(jq length <<<"$checks")"
+  count="$(jq length <<<"$checks")" || { failed+=("could not count batch checks"); count=0; }
   for ((index = 0; index < count; index++)); do
     if ! member="$(jq -r --argjson index "$index" '.[$index] | .id, .timeout_seconds, .command[]' <<<"$checks")"; then
       failed+=("check $((index + 1)) could not be read")
