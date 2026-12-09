@@ -143,6 +143,40 @@ sys.exit(0 if records.emit(sys.argv[2], 'gap', {}, broker=True) else 1)
             child.stdout.close()
             self.assertEqual(len(list(spooled(root))), 1)
 
+    def test_registration_waits_for_the_spool_lock_holder(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root = prepare(Path(directory))
+            # A holder that outlasts the hook budget refuses an ordinary emit, but a registration
+            # waits until the holder's work ends.
+            script = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import records
+sleep = time.sleep
+def waiting(seconds):
+    if not waiting.told:
+        waiting.told = True
+        print('waiting', flush=True)
+    sleep(seconds)
+waiting.told = False
+time.sleep = waiting
+registered = records.emit(sys.argv[2], 'run', {'agent_run_id': 'registration', 'state': 'starting'},
+                          lock_wait=records.REGISTRATION_LOCK_WAIT)
+sys.exit(0 if registered else 1)
+"""
+            with records.directory_lock(root/'spool', fcntl.LOCK_EX):
+                self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'hook', 'state': 'starting'}))
+                child = subprocess.Popen([sys.executable, '-B', '-c', script, str(Path(records.__file__).parent), directory],
+                                         stdout=subprocess.PIPE, text=True)
+                try:
+                    self.assertEqual(child.stdout.readline(), 'waiting\n')
+                except BaseException:
+                    child.kill()
+                    raise
+            self.assertEqual(child.wait(timeout=30), 0)
+            child.stdout.close()
+            self.assertEqual([frame['body']['agent_run_id'] for frame in spooled(root)], ['registration'])
+
     def test_loss_falls_back_when_reason_ledger_is_unavailable(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:
             root = prepare(Path(directory))

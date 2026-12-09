@@ -38,6 +38,10 @@ SEGMENT_BYTES = 256*1024
 MARKER_SLOT = 4096
 SPOOL_VERSION = b'subyard-spool/1'
 LOCK_WAIT = 0.05
+# A required run registration gates the native command, so it waits for the lock holders'
+# bounded work (a segment fsync or a policy publish) instead of the hook budget above.
+# The bound only guards against a stuck holder.
+REGISTRATION_LOCK_WAIT = 10
 LOSS_LEDGERS = {
     'producer_spool_capacity': 'spool-loss',
     'producer_spool_lock_contention': 'spool-loss-lock-contention',
@@ -398,7 +402,8 @@ def note_loss(directory, run, reason):
     write_loss_marker(directory/'spool-loss', run)
 
 
-def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, *, broker=False, on_refusal=None):
+def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, *, broker=False, on_refusal=None,
+         lock_wait=None):
     directory = Path(data_dir)
     run = None
     try:
@@ -411,7 +416,8 @@ def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, 
         policy['schema'] = settings['policy_version']
         record = sanitize_state('record', {'record': record, 'policy': policy})
         frame = compact_json(record)+b'\n'
-        with directory_lock(directory, fcntl.LOCK_SH, time.monotonic()+LOCK_WAIT):
+        deadline = time.monotonic()+(LOCK_WAIT if lock_wait is None else lock_wait)
+        with directory_lock(directory, fcntl.LOCK_SH, deadline):
             if read_producer_state(directory) != state:
                 raise ValueError('telemetry producer state changed')
             if not broker:
@@ -419,7 +425,7 @@ def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, 
             stream = hashlib.sha256(run.encode()).hexdigest()[:32] if run else 'broker'
             if len(frame) > FRAME_BYTES:
                 raise ValueError('telemetry frame too large')
-            return append_frame(directory/'spool', stream, frame, run=run)
+            return append_frame(directory/'spool', stream, frame, None if lock_wait is None else deadline, run=run)
     except LockBusy:
         reason = 'producer_spool_lock_contention'
     except OSError as error:
