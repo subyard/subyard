@@ -220,7 +220,9 @@ with tempfile.TemporaryDirectory(prefix="producer-test-", dir=ROOT / ".build") a
     old_recovery = recovery.replace(helper=LEGACY)
     for invocation in (old_recovery, recovery, old_recovery):
         result = invocation.run()
-        assert result.returncode == 7, result
+        # Unprivileged runs map root in a user namespace; Ubuntu's AppArmor restriction denies it.
+        hint = "kernel.apparmor_restrict_unprivileged_userns must be 0" if b"/uid_map" in result.stderr else ""
+        assert result.returncode == 7, (result, hint)
     for cancellation in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
         with (root / "out").open("wb") as out, (root / "err").open("wb") as err:
             process = command.start(stdout=out, stderr=err)
