@@ -36,7 +36,7 @@ assert_controller_failure() { # [arguments...]
 }
 
 assert_owner_yard_sg_arguments() ( # <owner script>
-  local group_mode sg_log="$tmp/sg-invocations"
+  local group_mode actual sg_log="$tmp/sg-invocations"
   # The extracted yard function calls these stubs.
   # shellcheck disable=SC2317
   id() {
@@ -65,8 +65,10 @@ SH
   for group_mode in current stale; do
     : > "$sg_log"
     # shellcheck disable=SC2016
-    [ "$(yard shell -- sh -c "$script" 'literal $(false)')" = 'literal $(false)' ] \
-      || { printf 'yard changed command arguments with %s membership\n' "$group_mode" >&2; return 1; }
+    actual="$(yard shell -- sh -c "$script" 'literal $(false)')" || :
+    # shellcheck disable=SC2016
+    [ "$actual" = 'literal $(false)' ] \
+      || { printf 'yard changed command arguments with %s membership: got %q\n' "$group_mode" "$actual" >&2; return 1; }
     if [ "$group_mode" = current ]; then
       [ ! -s "$sg_log" ] || { printf 'yard unexpectedly ran sg\n' >&2; return 1; }
     else

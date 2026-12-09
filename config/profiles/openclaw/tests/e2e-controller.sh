@@ -15,9 +15,37 @@ grep -Fxq -- '--slot 7 --vm-count 1 --purpose openclaw-provision --vm 1 -- bash 
 assert_controller_failure --slot 7
 printf 'ok: OpenClaw acceptance dispatch, slot requirement and failure propagation\n'
 
+# Report the failed expectation and the evidence it was checked against.
+fail() { # <message> [evidence file...]
+  local file
+  printf 'FAIL: %s\n' "$1" >&2
+  shift
+  for file in "$@"; do
+    printf -- '--- %s\n' "$file" >&2
+    if [ -e "$file" ]; then cat -v -- "$file" >&2; else printf '(missing)\n' >&2; fi
+  done
+  exit 1
+}
+expect_rc() { # <what> <actual> <expected> [evidence file...]
+  [ "$2" = "$3" ] || fail "$1: exit $2, expected $3" "${@:4}"
+}
+expect_text() { # <file> <text> <what>
+  grep -Fq -- "$2" "$1" || fail "$3: missing '$2'" "$1"
+}
+expect_line() { # <file> <line> <what>
+  grep -Fxq -- "$2" "$1" || fail "$3: missing line '$2'" "$1"
+}
+expect_no_text() { # <file> <text> <what>
+  ! grep -Fq -- "$2" "$1" || fail "$3: unexpected '$2'" "$1"
+}
+expect_removed() { # <path> <what> [evidence file...]
+  [ ! -e "$1" ] || fail "$2: $1 still exists" "${@:3}"
+}
+
 # Capture must precede cleanup and contain only fixed labels, even on native failure.
 owner="$ROOT/config/profiles/openclaw/tests/e2e/owner.sh"
-assert_owner_yard_sg_arguments "$owner"
+assert_owner_yard_sg_arguments "$owner" > "$tmp/owner-sg.out" 2>&1 \
+  || fail 'owner yard function changed arguments or membership refresh' "$tmp/owner-sg.out" "$tmp/sg-invocations"
 diagnostic_fixture="$tmp/subyard-openclaw.failure"
 install -d -m 0700 "$diagnostic_fixture"
 printf 'openclaw-profile-e2e-v1\n' > "$diagnostic_fixture/.marker"
@@ -32,43 +60,49 @@ printf 'openclaw-profile-e2e-v1\n' > "$diagnostic_fixture/.marker"
 sudo() { shift; "$@"; }
 trap cleanup EXIT
 enable_staging_capture
-[ "$(stat -c %a "$STAGING_TRACE_DIR")" = 700 ]
-[ "$(stat -c %a "$STAGING_TRACE_DIR/step")" = 600 ]
+mode="$(stat -c %a "$STAGING_TRACE_DIR")"
+[ "$mode" = 700 ] || { printf 'FAIL: trace directory mode %s, expected 700\n' "$mode" >&2; exit 1; }
+mode="$(stat -c %a "$STAGING_TRACE_DIR/step")"
+[ "$mode" = 600 ] || { printf 'FAIL: trace step mode %s, expected 600\n' "$mode" >&2; exit 1; }
 yard() { printf 'synthetic-secret-must-not-leak\n'; return 42; }
 staging_step first-start "$STATE/staging-start.out" start --yes
 FAILURE_FIXTURE
 } > "$tmp/failure.sh"
-if bash "$tmp/failure.sh" > "$tmp/failure.out" 2>&1; then
-  printf 'FAIL: diagnostic fixture concealed the native failure\n' >&2; exit 1
-else
-  [ "$?" = 42 ] || { cat "$tmp/failure.out" >&2; exit 1; }
-fi
-[ ! -d "$diagnostic_fixture" ]
-grep -Fq 'openclaw_e2e_failure original_rc=42 last_step=first-start step_state=start' "$tmp/failure.out"
-grep -Fq 'native_match=unknown capture_rc=0' "$tmp/failure.out"
-grep -Fq 'original_rc=42 capture_rc=0 cleanup_rc=0' "$tmp/failure.out"
-! grep -Fq synthetic-secret "$tmp/failure.out"
+rc=0
+bash "$tmp/failure.sh" > "$tmp/failure.out" 2>&1 || rc=$?
+expect_rc 'native failure fixture must keep the native status' "$rc" 42 "$tmp/failure.out"
+expect_removed "$diagnostic_fixture" 'native failure cleanup' "$tmp/failure.out"
+expect_text "$tmp/failure.out" 'openclaw_e2e_failure original_rc=42 last_step=first-start step_state=start' 'native failure capture'
+expect_text "$tmp/failure.out" 'native_match=unknown capture_rc=0' 'native failure capture'
+expect_text "$tmp/failure.out" 'original_rc=42 capture_rc=0 cleanup_rc=0' 'native failure result'
+expect_no_text "$tmp/failure.out" synthetic-secret 'native failure redaction'
 install -d -m 0700 "$diagnostic_fixture"
 printf 'openclaw-profile-e2e-v1\n' > "$diagnostic_fixture/.marker"
 sed 's/return 42/return 0/' "$tmp/failure.sh" > "$tmp/success.sh"
-bash "$tmp/success.sh" > "$tmp/success.out" 2>&1
-[ ! -d "$diagnostic_fixture" ]
-grep -Fq 'original_rc=0 capture_rc=0 cleanup_rc=0' "$tmp/success.out"
-! grep -Fq openclaw_e2e_failure "$tmp/success.out"
-! grep -Fq synthetic-secret "$tmp/success.out"
+rc=0
+bash "$tmp/success.sh" > "$tmp/success.out" 2>&1 || rc=$?
+expect_rc 'native success fixture' "$rc" 0 "$tmp/success.out"
+expect_removed "$diagnostic_fixture" 'native success cleanup' "$tmp/success.out"
+expect_text "$tmp/success.out" 'original_rc=0 capture_rc=0 cleanup_rc=0' 'native success result'
+expect_no_text "$tmp/success.out" openclaw_e2e_failure 'native success capture'
+expect_no_text "$tmp/success.out" synthetic-secret 'native success redaction'
 # A capture failure is reported separately and cannot replace the original failure.
 install -d -m 0700 "$diagnostic_fixture"
 printf 'openclaw-profile-e2e-v1\n' > "$diagnostic_fixture/.marker"
 sed '/staging_step first-start/i printf "invalid\\n" > "$STAGING_TRACE_DIR/probe.0"; chmod 0644 "$STAGING_TRACE_DIR/probe.0"' \
   "$tmp/failure.sh" > "$tmp/capture-failure.sh"
-if bash "$tmp/capture-failure.sh" > "$tmp/capture-failure.out" 2>&1; then exit 1; else [ "$?" = 42 ]; fi
-[ ! -d "$diagnostic_fixture" ]
-grep -Fq 'original_rc=42 capture_rc=2 cleanup_rc=0' "$tmp/capture-failure.out"
+rc=0
+bash "$tmp/capture-failure.sh" > "$tmp/capture-failure.out" 2>&1 || rc=$?
+expect_rc 'capture failure fixture must keep the native status' "$rc" 42 "$tmp/capture-failure.out"
+expect_removed "$diagnostic_fixture" 'capture failure cleanup' "$tmp/capture-failure.out"
+expect_text "$tmp/capture-failure.out" 'original_rc=42 capture_rc=2 cleanup_rc=0' 'capture failure result'
 install -d -m 0700 "$diagnostic_fixture"
 printf 'openclaw-profile-e2e-v1\n' > "$diagnostic_fixture/.marker"
 sed 's/sudo() { shift; "$@"; }/sudo() { return 1; }/' "$tmp/failure.sh" > "$tmp/cleanup-failure.sh"
-if bash "$tmp/cleanup-failure.sh" > "$tmp/cleanup-failure.out" 2>&1; then exit 1; else [ "$?" = 42 ]; fi
-grep -Fq 'original_rc=42 capture_rc=0 cleanup_rc=3' "$tmp/cleanup-failure.out"
+rc=0
+bash "$tmp/cleanup-failure.sh" > "$tmp/cleanup-failure.out" 2>&1 || rc=$?
+expect_rc 'cleanup failure fixture must keep the native status' "$rc" 42 "$tmp/cleanup-failure.out"
+expect_text "$tmp/cleanup-failure.out" 'original_rc=42 capture_rc=0 cleanup_rc=3' 'cleanup failure result'
 
 # A fatal ownership refusal leaves the foreign tree intact and still tears down the owned yard.
 install -d -m 0700 "$tmp/subyard-p0-project-foreign" "$diagnostic_fixture/config/yards/owned"
@@ -92,12 +126,13 @@ REFUSED_CLEANUP
 } > "$tmp/refused-cleanup.sh"
 rc=0
 bash "$tmp/refused-cleanup.sh" > "$tmp/refused-cleanup.out" 2>&1 || rc=$?
-[ "$rc" = 42 ]
-[ -d "$tmp/subyard-p0-project-foreign" ]
-[ ! -d "$diagnostic_fixture" ]
-grep -Fxq 'teardown --yes' "$tmp/owned-teardown"
-grep -Fxq 'refusing to clean an unmarked project fixture' "$tmp/refused-cleanup.out"
-grep -Fq 'original_rc=42 capture_rc=0 cleanup_rc=3' "$tmp/refused-cleanup.out"
+expect_rc 'refused cleanup fixture must keep the native status' "$rc" 42 "$tmp/refused-cleanup.out"
+[ -d "$tmp/subyard-p0-project-foreign" ] \
+  || fail 'refused cleanup removed the unmarked foreign project tree' "$tmp/refused-cleanup.out"
+expect_removed "$diagnostic_fixture" 'refused cleanup must still remove the owned state' "$tmp/refused-cleanup.out"
+expect_line "$tmp/owned-teardown" 'teardown --yes' 'refused cleanup must still tear down the owned yard'
+expect_line "$tmp/refused-cleanup.out" 'refusing to clean an unmarked project fixture' 'refused cleanup diagnostic'
+expect_text "$tmp/refused-cleanup.out" 'original_rc=42 capture_rc=0 cleanup_rc=3' 'refused cleanup result'
 
 # Each launch gets one attempt, and a busy refusal is accepted only alongside a success.
 (
@@ -124,18 +159,26 @@ grep -Fq 'original_rc=42 capture_rc=0 cleanup_rc=3' "$tmp/refused-cleanup.out"
   for scenario in two-successes one-busy both-busy other-failure; do
     case_dir="$tmp/pair-$scenario"
     mkdir "$case_dir"
+    : > "$case_dir/launches"
     rc=0
     copies="$(project_contract_sync_pair "$case_dir" sync_once 2>"$case_dir/stderr")" || rc=$?
-    [ "$(wc -l < "$case_dir/launches")" = 2 ]
+    launches="$(wc -l < "$case_dir/launches")"
+    [ "$launches" = 2 ] || fail "sync pair $scenario: $launches launches, expected 2" "$case_dir/stderr"
+    if [ -f "$case_dir/success-finished" ]; then finished=yes
+    elif [ ! -e "$case_dir/success-finished" ]; then finished=no
+    else finished=not-a-file; fi
     case "$scenario" in
-      two-successes) [ "$rc:$copies" = 0:2 ] || exit 1 ;;
-      one-busy) [ "$rc:$copies" = 0:1 ] || exit 1 ;;
-      both-busy) [ "$rc:$copies" = 1: ] && [ ! -e "$case_dir/success-finished" ] || exit 1 ;;
-      other-failure) [ "$rc:$copies" = 42: ] && [ -f "$case_dir/success-finished" ] || exit 1 ;;
+      two-successes) expected=0:2:yes ;;
+      one-busy) expected=0:1:yes ;;
+      both-busy) expected=1::no ;;
+      other-failure) expected=42::yes ;;
     esac
+    [ "$rc:$copies:$finished" = "$expected" ] \
+      || fail "sync pair $scenario: exit:copies:success-finished $rc:$copies:$finished, expected $expected" \
+        "$case_dir/stderr"
   done
-  grep -Fxq 'concurrent project sync failed (exits=1,1)' "$tmp/pair-both-busy/stderr"
-  grep -Fxq 'yard: a different plan-stale refusal' "$tmp/pair-other-failure/stderr"
+  expect_line "$tmp/pair-both-busy/stderr" 'concurrent project sync failed (exits=1,1)' 'sync pair both-busy'
+  expect_line "$tmp/pair-other-failure/stderr" 'yard: a different plan-stale refusal' 'sync pair other-failure'
 )
 
 # The delegate itself must preserve bytes, exit and process-group cancellation.
@@ -150,8 +193,9 @@ grep -Fq 'original_rc=42 capture_rc=0 cleanup_rc=3' "$tmp/refused-cleanup.out"
   cat > "$tmp/native" <<'NATIVE_FIXTURE'
 #!/usr/bin/env bash
 if [ "${1:-}" = cancel ]; then
-  printf '%s\n' "$$" > "$MOCK_NATIVE_ROOT/child.pid"
-  exec sleep 60
+  # Report readiness on the inherited descriptor, which the native process keeps open until it exits.
+  printf '%s\n' "$$" >&3
+  exec sleep 300
 fi
 printf '%s\0' "$@" > "$MOCK_NATIVE_ROOT/argv"
 cat > "$MOCK_NATIVE_ROOT/stdin"
@@ -165,38 +209,56 @@ NATIVE_FIXTURE
   export MOCK_NATIVE_ROOT="$tmp"
   printf 'synthetic-secret-input\000bytes\n' > "$tmp/input"
   printf '%s\0' exec fixture -- docker inspect synthetic-secret-argument > "$tmp/argv.expected"
-  if "$STAGING_TRACE_DIR/bin/incus" exec fixture -- docker inspect synthetic-secret-argument \
-    < "$tmp/input" > "$tmp/stdout" 2> "$tmp/stderr"; then exit 1; else [ "$?" = 31 ]; fi
-  cmp "$tmp/argv.expected" "$tmp/argv"
-  cmp "$tmp/input" "$tmp/stdin"
-  printf 'native-output\000bytes\n' | cmp - "$tmp/stdout"
-  printf 'native-error\000bytes\n' | cmp - "$tmp/stderr"
+  rc=0
+  "$STAGING_TRACE_DIR/bin/incus" exec fixture -- docker inspect synthetic-secret-argument \
+    < "$tmp/input" > "$tmp/stdout" 2> "$tmp/stderr" || rc=$?
+  expect_rc 'delegate must keep the native status' "$rc" 31 "$tmp/stdout" "$tmp/stderr"
+  cmp "$tmp/argv.expected" "$tmp/argv" || fail 'delegate changed native arguments' "$tmp/argv.expected" "$tmp/argv"
+  cmp "$tmp/input" "$tmp/stdin" || fail 'delegate changed native stdin' "$tmp/input" "$tmp/stdin"
+  printf 'native-output\000bytes\n' | cmp - "$tmp/stdout" || fail 'delegate changed native stdout' "$tmp/stdout"
+  printf 'native-error\000bytes\n' | cmp - "$tmp/stderr" || fail 'delegate changed native stderr' "$tmp/stderr"
   # Exercise reuse of the fixed slots without growing the trace or changing native status.
   for ((probe=0; probe<140; probe++)); do
-    if "$STAGING_TRACE_DIR/bin/incus" info </dev/null >/dev/null 2>&1; then exit 1; else [ "$?" = 31 ]; fi
+    rc=0
+    "$STAGING_TRACE_DIR/bin/incus" info </dev/null >"$tmp/probe.out" 2>"$tmp/probe.err" || rc=$?
+    expect_rc "delegate probe $probe must keep the native status" "$rc" 31 "$tmp/probe.out" "$tmp/probe.err"
   done
-  [ "$(find "$STAGING_TRACE_DIR" -name 'probe.*' -type f | wc -l)" -le 128 ]
-  [ "$(find "$STAGING_TRACE_DIR" -name 'probe.*' ! -perm 0600 | wc -l)" = 0 ]
-  [ "$(find "$STAGING_TRACE_DIR" -name 'probe.*' -size +256c | wc -l)" = 0 ]
-  ! grep -Fq synthetic-secret "$STAGING_TRACE_DIR"/probe.*
+  find "$STAGING_TRACE_DIR" -name 'probe.*' -printf '%m %s %p\n' | sort > "$tmp/probes"
+  slots="$(wc -l < "$tmp/probes")"
+  [ "$slots" -le 128 ] || fail "delegate trace grew to $slots probe slots, expected at most 128" "$tmp/probes"
+  [ "$(awk '$1 != 600' "$tmp/probes" | wc -l)" = 0 ] || fail 'delegate probe slot mode is not 0600' "$tmp/probes"
+  [ "$(awk '$2 > 256' "$tmp/probes" | wc -l)" = 0 ] || fail 'delegate probe slot exceeds 256 bytes' "$tmp/probes"
+  ! grep -Fl synthetic-secret "$STAGING_TRACE_DIR"/probe.* > "$tmp/leaked-probes" \
+    || fail 'delegate probe slots recorded native arguments or input' "$tmp/leaked-probes"
   (
-    setsid "$STAGING_TRACE_DIR/bin/incus" cancel </dev/null > "$tmp/cancel.out" 2>&1 &
+    mkfifo -m 0600 "$tmp/cancel.ready"
+    setsid "$STAGING_TRACE_DIR/bin/incus" cancel </dev/null > "$tmp/cancel.out" 2>&1 3> "$tmp/cancel.ready" &
     group=$!
     trap 'kill -KILL -- "-$group" 2>/dev/null || true' EXIT
-    for ((probe=0; probe<100; probe++)); do [ ! -f "$tmp/child.pid" ] || break; sleep .01; done
-    [ -f "$tmp/child.pid" ]
-    child="$(cat "$tmp/child.pid")"
-    kill -KILL -- "-$group"
-    wait "$group" 2>/dev/null && exit 1
-    if state="$(cat "/proc/$child/stat" 2>/dev/null)"; then
-      state="${state##*) }"
-      [ "${state%% *}" = Z ] || [ "${state%% *}" = X ]
+    # Every process of the cancelled group holds the write end, so EOF proves that all of them exited.
+    exec 4< "$tmp/cancel.ready"
+    # The bounds below only turn a stalled or escaped native process into a failure instead of a hang.
+    child=
+    if ! read -r -t 60 child <&4 || ! [[ "$child" =~ ^[0-9]+$ ]]; then
+      fail "native cancel fixture did not report readiness (read '$child')" "$tmp/cancel.out"
     fi
+    stat="$(cat "/proc/$child/stat" 2>/dev/null)" || fail "native process $child exited before cancellation" "$tmp/cancel.out"
+    read -r _ _ child_group _ <<<"${stat##*) }"
+    [ "$child_group" = "$group" ] \
+      || fail "native process $child runs in process group $child_group, expected $group" "$tmp/cancel.out"
+    kill -KILL -- "-$group" || fail "could not cancel process group $group" "$tmp/cancel.out"
+    rc=0
+    wait "$group" 2>/dev/null || rc=$?
+    [ "$rc" != 0 ] || fail 'cancelled delegate exited 0' "$tmp/cancel.out"
+    timeout 60 cat <&4 >/dev/null \
+      || fail "a process of native $child kept the readiness descriptor after group cancellation" "$tmp/cancel.out"
   )
   # shellcheck disable=SC2034 # consumed by the extracted capture helper
   STAGING_STEP=first-start STAGING_STEP_STATE=start
-  capture_staging_failure 137 > "$tmp/cancel-capture.out"
-  grep -Fq 'native_match=pending' "$tmp/cancel-capture.out"
-  ! grep -Fq synthetic-secret "$tmp/cancel-capture.out"
+  rc=0
+  capture_staging_failure 137 > "$tmp/cancel-capture.out" || rc=$?
+  expect_rc 'cancelled delegate capture' "$rc" 0 "$tmp/cancel-capture.out"
+  expect_text "$tmp/cancel-capture.out" 'native_match=pending' 'cancelled delegate capture'
+  expect_no_text "$tmp/cancel-capture.out" synthetic-secret 'cancelled delegate capture redaction'
 )
 printf 'ok: OpenClaw pre-cleanup diagnostics preserve native behavior and bounded redacted evidence\n'
