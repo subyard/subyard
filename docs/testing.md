@@ -940,7 +940,10 @@ Only the `reschedule` job may
 start runs, and the `supersede` job cancels replaced ones; neither checks out code.
 
 Each matrix entry carries the tier its catalog declares; periodic-only checks declare their own.
-A `vm` or `system-container` check leases from the candidate pool on its runner. Periodic schedules
+A `vm` or `system-container` check leases from the candidate pool on its runner. The planner copies
+`lease.cpu` to the matrix's `cpu` field when present, and the hosted wrapper uses it to size the
+pool's VMs. The resolved VM tier and a declared `nested-vm` need select the Intel job and its CPU
+exclusions and retries. Periodic schedules
 `runner` checks only in the `ubuntu-24.04` plan. The OS-dependent `vm:p0-yard-maintenance` also
 runs on the `vm` tier for `debian-13` and `ubuntu-26.04`, with Intel scheduling.
 `dev/ci/runner-lease.sh` grants the hosted job itself as the single guest. These jobs skip the pool

@@ -76,11 +76,12 @@ Hosted jobs lease a VM for every check except those in `CI_HOSTED_RUNNER`, curre
 and leases the ubuntu-24.04 runner itself at the check's declared runner tier, as Periodic E2E
 does. This holds at the full release level too: the share lane drives emulator UI, which
 needs a single nesting level, so `profile:android/share` keeps its runner tier there while every
-other physical check requires a VM.
+other physical check requires a VM. Hosted jobs with a pool set its vCPU count from
+the candidate check's `lease.cpu` when declared.
 
-The 10 checks in `CI_HOSTED_NESTED` boot a VM inside the leased VM, so they need an Intel runner:
-the hosted Periodic E2E `NESTED` and `SPLIT` checks, `vm:p0-full` included. They go in the `nested`
-input, which `prepare` sends only when the candidate's `release-vm.yml` blob is in
+Hosted checks that declare `needs: ["nested-vm"]` and resolve to the VM tier at the full
+release level need a supported Intel runner. They go in the `nested` input, which `prepare`
+sends only when the candidate's `release-vm.yml` blob is in
 `CI_HOSTED_NESTED_POLICIES`; with an older blob they stay local. Like the
 [Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each runs as job `CHECK #1` in
 the first run and as `CHECK #1` to `CHECK #3` in each retry; a copy on AMD or on an Intel runner under Hyper-V skips the check and leaves no

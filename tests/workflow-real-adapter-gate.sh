@@ -425,8 +425,8 @@ p = module("periodic", "dev/ci/plan-periodic-checks.py")
 # Hosted release work that needs nested VMs uses the Intel-gated job, including the split-covered run.
 release_declarations = a.check_declarations(root, a.profile_inventory(root))
 hosted_nested = {name for name, entry in release_declarations.items()
-                 if "nested-vm" in entry.get("needs", []) or "requires" in entry} & a.CI_HOSTED_CHECKS
-assert a.CI_HOSTED_NESTED == hosted_nested, sorted(hosted_nested ^ a.CI_HOSTED_NESTED)
+                 if "nested-vm" in entry.get("needs", [])} & a.CI_HOSTED_CHECKS
+assert a.hosted_nested_checks(root, a.profile_inventory(root)) == hosted_nested
 publication = module("publication", "dev/release-publication.py")
 hosted = dict(workflow_jobs((root / ".github/workflows/release-vm.yml").read_text()))
 assert "    if: ${{ inputs.checks != '[]' }}\n" in hosted["check"]
@@ -497,6 +497,10 @@ assert workflow.count('tar.gz" "${command[@]}"') == 2
 
 # Run both read/cancel steps with fake GitHub metadata and the real jq filters.
 periodic_jobs = dict(workflow_jobs(workflow))
+for name in ("check", "nested"):
+    run = next(step for _, _, step in workflow_steps(periodic_jobs[name])
+               if step.startswith("        name: Run the check\n"))
+    assert literal(run, "SUBYARD_E2E_POOL_CPU", "${{ matrix.cpu }}"), f"{name} must pass the matrix CPU to the pool"
 gh = r'''
 gh() {
   case "$1 $2" in
@@ -897,6 +901,34 @@ for image in images:
 for group in default_plan.values():
     assert all(entry["command"][:2] == ["--image", debian]
                for entry in group["include"])
+
+# The matrix CPU reaches the actual pool config, and a missing field leaves the default intact.
+wrapper = (root / "dev/ci/periodic-e2e.sh").read_text()
+pool_probes = "\n".join(re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", wrapper)[0]
+                        for name in ("install_pool", "check_probes")).replace("$HOME", "$FIXTURE_HOME")
+pool_probes += dedent("""\
+
+    probe() { :; }
+    probe_after() { if [ "$2" = test-vms-service ]; then "$3" "${@:4}"; fi; }
+    incus_root() { :; }
+    incus_builds() { :; }
+    sg() { :; }
+    write_summary() { :; }
+    check_probes profile:fixture/cpu bundle
+    """)
+for cpu in ("", "5"):
+    with tempfile.TemporaryDirectory() as directory:
+        fixture = Path(directory)
+        yard = fixture / ".local/bin/yard"
+        yard.parent.mkdir(parents=True)
+        yard.write_text("#!/bin/sh\nexit 0\n")
+        yard.chmod(0o700)
+        subprocess.run(["bash", "-eu", "-c", pool_probes], check=True,
+                       env=dict(os.environ, FIXTURE_HOME=directory, LOGS=directory,
+                                RESULTS=str(fixture / "results"), SUBYARD_E2E_TIER="vm", SUBYARD_E2E_POOL_CPU=cpu))
+        config = (fixture / ".config/subyard/config.env").read_text().splitlines()
+        assert [line for line in config if line.startswith("E2E_VM_CPU=")] == ([f"E2E_VM_CPU={cpu}"] if cpu else [])
+
 # Exercise both hosted check paths through the real probe and its log pipeline.
 def write_proc_sample(proc, available, swap_free, avgs, totals, kills, swap_out, with_psi):
     proc.mkdir()
@@ -1348,7 +1380,7 @@ assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
 # At the full level only the CI_HOSTED_RUNNER checks keep the runner tier.
 assert {name for name in runner_checks if a.resolve_tier(declared[name], "full", name) != "vm"} == {"profile:android/share"}
 overrides = {"vm:p0-legacy-continuation": {"tier": "runner", "needs": ["kvm"]},
-             maintenance: {"tier": "vm"}}
+             maintenance: {"tier": "vm", "lease": declared[maintenance]["lease"] | {"cpu": 5}}}
 moved_core = core | {"checks": [entry | overrides.get(entry["id"], {}) for entry in core["checks"]]}
 with patch.object(p.declarations, "load_core", return_value=moved_core):
     moved = p.plan(root, ubuntu)
@@ -1357,6 +1389,7 @@ with patch.object(p.declarations, "load_core", return_value=moved_core):
     # A check restored to the VM tier also resumes its Intel scheduling.
     nested = {item["id"] for item in moved["nested"]["include"]}
     assert {"vm:p0-yard-maintenance", "vm:staging-reliability"} <= nested
+    assert next(item["cpu"] for item in moved["nested"]["include"] if item["id"] == maintenance) == 5
     runner = [item for item in moved["checks"]["include"] if item["id"] == "p0:legacy-continuation"]
     assert runner[0]["command"][:2] == ["--image", "ubuntu-24.04"]
 lanes_command = ["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"]

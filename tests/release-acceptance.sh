@@ -223,7 +223,7 @@ class TestAcceptance(unittest.TestCase):
             # Replace only the opaque VM boundary; execute the real dispatch and
             # package helper with unavailable tools until the mocked install.
             script, count = re.subn(r"(?ms)^check_probes\(\) \{.*?^\}",
-                'check_probes() { printf "probes %s\\\\n" "${SUBYARD_E2E_TIER:-vm}" >> "$TRACE"; }', script, count=1)
+                'check_probes() { printf "probes %s cpu=%s\\\\n" "${SUBYARD_E2E_TIER:-vm}" "${SUBYARD_E2E_POOL_CPU:-}" >> "$TRACE"; }', script, count=1)
             self.assertEqual(count, 1)
             runner = directory / "runner.sh"
             runner.write_text(script)
@@ -258,7 +258,7 @@ printf '%s:\\n  Candidate: 1.0-1\\n' "$3"
 ''')
             (tools / "python3").write_text('''#!/bin/bash
 [ -f "$READY" ] || exit 127
-if [ "$1" = -B ] && [ "$3" = hosted-tier ]; then printf '%s\\n' "$HOSTED_TIER"; exit 0; fi
+if [ "$1" = -B ] && [ "$3" = hosted-tier ] && [ "$5" = --with-cpu ]; then printf '%s\\n' "$HOSTED_TIER"; exit 0; fi
 [ "$1" = -B ] && [ "$3" = prepare ] && [ "$4" = --prepared ] || exit 97
 printf 'collector\\n' >> "$TRACE"
 exit "$COLLECTOR_EXIT"
@@ -267,8 +267,8 @@ exit "$COLLECTOR_EXIT"
                 tool.chmod(0o700)
             # A CI_HOSTED_RUNNER check runs its probes on this runner at the runner tier.
             for update, install, collector, expected, trace, hosted in (
-                (0, 0, 0, 0, ["update", "install", "collector", "probes vm"], "vm"),
-                (0, 0, 0, 0, ["update", "install", "collector", "probes runner"], "runner"),
+                (0, 0, 0, 0, ["update", "install", "collector", "probes vm cpu=5"], "vm 5"),
+                (0, 0, 0, 0, ["update", "install", "collector", "probes runner cpu="], "runner"),
                 (23, 0, 0, 23, ["update"], "vm"),
                 (0, 24, 0, 24, ["update", "install"], "vm"),
                 (0, 0, 25, 25, ["update", "install", "collector"], "vm"),
@@ -4034,10 +4034,42 @@ class LiveRetry(unittest.TestCase):
 
 
 class HostedInventory(unittest.TestCase):
+    def test_nested_cpu_placement_follows_candidate_declarations(self):
+        name = "profile:fixture"
+        pinned = (name, "profile:android/share")
+        entry = {"tier": "runner", "needs": ["nested-vm"], "lease": {"cpu": None}}
+        with patch.object(m, "CI_HOSTED_CHECKS", frozenset(pinned)), \
+             patch.object(m, "check_declarations", return_value=dict.fromkeys(pinned, entry)):
+            self.assertEqual(m.hosted_nested_checks(root, {}), {name})
+            entry["needs"] = []
+            self.assertEqual(m.hosted_nested_checks(root, {}), set())
+        # Older frozen candidates declared the same policy with a literal set in the collector.
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(m, "CI_HOSTED_CHECKS", frozenset(pinned)), \
+             patch.object(m, "check_declarations", return_value={name: {}}):
+            frozen = Path(temporary)
+            (frozen / "dev").mkdir()
+            (frozen / "dev/release-acceptance.py").write_text(
+                f"CI_HOSTED_NESTED = CI_HOSTED_CHECKS & frozenset({{ {name!r} }})\n"
+                "raise AssertionError('candidate executed')\n")
+            self.assertEqual(m.hosted_nested_checks(frozen, {}), {name})
+
+    def test_pre_intel_candidate_keeps_frozen_cpu_placement(self):
+        ordinary, nested = "profile:fixture", "vm:p0-full"
+        frozen_entries = {ordinary: {"needs": ["reboot"]}, nested: {"needs": ["kvm"]}}
+        controller_entries = {
+            ordinary: {"needs": ["nested-vm"], "lease": {"cpu": None}},
+            nested: {"needs": [], "lease": {"cpu": None}},
+        }
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.object(m, "CI_HOSTED_CHECKS", {ordinary, nested}), \
+             patch.object(m, "profile_inventory", return_value={}), \
+             patch.object(m, "check_declarations", side_effect=[frozen_entries, controller_entries]):
+            self.assertEqual(m.hosted_nested_checks(Path(temporary), {}), {nested})
+
     def test_runner_tier_hosted_check_leases_its_own_runner(self):
         # The share lane needs a responsive emulator UI; a VM inside the hosted runner VM is too slow.
         self.assertEqual(m.CI_HOSTED_RUNNER, {"profile:android/share"})
-        self.assertFalse(m.CI_HOSTED_RUNNER & m.CI_HOSTED_NESTED)
         hosted = ("SUBYARD_E2E_TIER", "GITHUB_ACTIONS", "RUNNER_ENVIRONMENT")
         environment = {key: value for key, value in os.environ.items() if key not in hosted}
         broker = []
@@ -4068,6 +4100,7 @@ class HostedInventory(unittest.TestCase):
         self.assertEqual(m.resolve_tier(runner, "full", "profile:android/share"), "runner")
         self.assertEqual(m.resolve_tier({}, "full", "profile:android/share"), "vm")
         inventory = m.profile_inventory(m.ROOT)
+        self.assertFalse(m.CI_HOSTED_RUNNER & m.hosted_nested_checks(m.ROOT, inventory))
         full = m.placement_tiers(m.ROOT, inventory, "full")
         self.assertEqual({name for name, tier in full.items() if tier != "vm"}, {"profile:android/share"})
         self.assertEqual(m.placement_tiers(m.ROOT, inventory, "ordinary")["profile:android/share"], "runner")
@@ -4076,6 +4109,11 @@ class HostedInventory(unittest.TestCase):
                  redirect_stdout(io.StringIO()) as printed:
                 self.assertEqual(m.main(), 0)
             self.assertEqual(printed.getvalue(), tier + "\n")
+        for check, placement in (("profile:android/full", "vm 3"), ("vm:p0-full", "vm")):
+            with patch.object(sys, "argv", ["release-acceptance.py", "hosted-tier", check, "--with-cpu"]), \
+                 redirect_stdout(io.StringIO()) as printed:
+                self.assertEqual(m.main(), 0)
+            self.assertEqual(printed.getvalue(), placement + "\n")
 
     def test_runner_tier_hosted_run_needs_no_broker(self):
         # The hosted share job has no test-VM service: a broker status call fails there.
@@ -4114,16 +4152,16 @@ class HostedInventory(unittest.TestCase):
         self.assertEqual(started, [(name, 1, "runner")])
 
     def test_hosted_inventory_uses_exact_commands_reviewed_for_controller_and_candidate(self):
+        inventory = m.profile_inventory(root)
+        nested = m.hosted_nested_checks(root, inventory)
         added = {
             "vm:integration-selection/default", "profile:user-dotfiles", "profile:user-skills",
             "vm:published-upgrade/0.34.0", "vm:published-upgrade/0.35.0", "vm:published-upgrade/0.36.0",
-            "profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client", *m.CI_HOSTED_NESTED,
+            "profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client", *nested,
         }
-        inventory = m.profile_inventory(root)
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
         self.assertEqual(len(current), 45)
-        self.assertEqual(len(m.CI_HOSTED_NESTED), 10)
         self.assertTrue(added <= current)
 
         # The same controller can prepare or resume a frozen 25-job candidate.
@@ -4138,7 +4176,7 @@ class HostedInventory(unittest.TestCase):
             self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(previous))
             # An older candidate's pinned list never sends checks it lacks, nested or not.
             self.assertFalse({"profile:android/full", "profile:herdr/lifecycle", "profile:test-vms-client",
-                              *m.CI_HOSTED_NESTED} & set(m.hosted_checks(frozen, "0.0.0", inventory)))
+                              *nested} & set(m.hosted_checks(frozen, "0.0.0", inventory)))
             # A runnable command outside the controller's reviewed set stays local.
             with patch.object(m, "CI_HOSTED_CHECKS", current - {"profile:github"}):
                 self.assertEqual(m.hosted_checks(frozen, "0.0.0", inventory), sorted(previous - {"profile:github"}))
