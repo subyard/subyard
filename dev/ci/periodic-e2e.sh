@@ -43,7 +43,9 @@ require_runner() {
 incus_root() { sudo -n /usr/bin/incus "$@" </dev/null; }
 
 # Each probe runs in its own subshell so one failure cannot hide the independent ones after it.
-# It returns the probe's status, or a failure when the passing row could not be recorded.
+# It returns the probe's status, or a failure when the passing row could not be recorded. Callers
+# read that status from $? after a plain call: under `||`, `&&` or `if`, Bash ignores errexit
+# throughout the probe, and a failing setup command would no longer fail it.
 probe() {
   local name="$1" start=$SECONDS rc=0 result=pass
   shift
@@ -436,18 +438,18 @@ run_collector_selection() {
 host_probes() {
   local status=0
   : > "$RESULTS"
-  probe facts facts || status=1
-  probe kvm-udev enable_kvm || status=1
-  probe prepare-host prepare_host || status=1
-  probe docker-removed drop_docker || status=1
-  probe_after prepare-host candidate install_candidate "$BUNDLE" || status=1
+  probe facts facts; [ "$?" = 0 ] || status=1
+  probe kvm-udev enable_kvm; [ "$?" = 0 ] || status=1
+  probe prepare-host prepare_host; [ "$?" = 0 ] || status=1
+  probe docker-removed drop_docker; [ "$?" = 0 ] || status=1
+  probe_after prepare-host candidate install_candidate "$BUNDLE"; [ "$?" = 0 ] || status=1
   return "$status"
 }
 
 pool_probes() {
   local status=0
-  probe_after candidate candidate-runtime install_runtime || status=1
-  probe_after candidate-runtime test-vms-service install_pool "$1" || status=1
+  probe_after candidate candidate-runtime install_runtime; [ "$?" = 0 ] || status=1
+  probe_after candidate-runtime test-vms-service install_pool "$1"; [ "$?" = 0 ] || status=1
   return "$status"
 }
 
@@ -502,9 +504,9 @@ batch_probes() {
   local name="$1" checks="$3" count index id seconds needed=test-vms-service ready=1 passes=0 reason member
   local -a command failed=()
   BUNDLE="$2"
-  host_probes || failed+=("runner setup failed")
+  host_probes; [ "$?" = 0 ] || failed+=("runner setup failed")
   # Batch members declare no pool CPU, so the pool keeps its default.
-  pool_probes "" || failed+=("pool setup failed")
+  pool_probes ""; [ "$?" = 0 ] || failed+=("pool setup failed")
   # A wrong read of this gate can only skip checks, which fails the batch.
   passed test-vms-service || ready=0
   CHECK_LOG=/dev/null
@@ -533,13 +535,17 @@ batch_probes() {
     EVENT_MARK="$(event_mark)" || EVENT_MARK=unscoped
     # An interrupted job has no row for its running check; the export keeps its log by this one.
     printf '%s\trunning\t0\n' "check:$id" > "$RUNNING" || failed+=("$id: running marker not written")
-    SUBYARD_E2E_LEASE_IMAGE="${command[1]}" probe "check:$id" run_check "${command[@]:2}" \
-      && passes=$((passes + 1)) || failed+=("$id: failed, or its result row was not written")
+    SUBYARD_E2E_LEASE_IMAGE="${command[1]}" probe "check:$id" run_check "${command[@]:2}"
+    if [ "$?" = 0 ]; then
+      passes=$((passes + 1))
+    else
+      failed+=("$id: failed, or its result row was not written")
+    fi
     : > "$RUNNING" || failed+=("$id: running marker not cleared")
-    probe "clean:$id" slot_clean || { ready=0; failed+=("$id: slot 1 not clean afterwards"); }
+    probe "clean:$id" slot_clean; [ "$?" = 0 ] || { ready=0; failed+=("$id: slot 1 not clean afterwards"); }
     needed="clean:$id"
   done
-  probe facts-after facts || failed+=("facts-after failed")
+  probe facts-after facts; [ "$?" = 0 ] || failed+=("facts-after failed")
   write_summary || true
   if [ "$passes" = "$count" ] && [ "${#failed[@]}" = 0 ]; then
     printf 'Batch verdict: pass, %s of %s checks\n' "$passes" "$count"

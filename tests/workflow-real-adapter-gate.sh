@@ -1325,7 +1325,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     wrapper = batch_wrapper("""
         host_probes() { : > "$RESULTS"; probe candidate true; }
         install_runtime() { :; }
-        install_pool() { return 1; }
+        install_pool() { false; :; }
         """)
     assert wrapper.count(stub) == 1
     result, rows, _, _ = run_batch(lane, wrapper.replace(stub, ""), [
@@ -1382,7 +1382,8 @@ with tempfile.TemporaryDirectory(dir="/tmp") as directory:
     # A failed runner probe fails the batch, while the checks it does not gate still run.
     lane = Path(directory)
     result, rows, _, _ = run_batch(lane, batch_wrapper("""
-        host_probes() { : > "$RESULTS"; probe kvm-udev false; }
+        host_probes() { : > "$RESULTS"; probe kvm-udev kvm_setup; }
+        kvm_setup() { false; :; }
         slot_clean() { :; }
         """), [("periodic:a", 60, ["--image", debian, "true"]), ("periodic:b", 60, ["--image", debian, "true"])])
     evidence = (result.returncode, rows, result.stdout, result.stderr)
@@ -1627,7 +1628,7 @@ for image in images:
         assert [entry for entry in batched["checks"]["include"] if "checks" not in entry] == [
             entry for name, entry in unbatched.items() if name not in planned_ids({"": {"include": packed}})]
         members = [entry["id"] for entry in single["checks"]["include"]
-                   if entry["tier"] == groups["tier"] and entry["id"] in groups["checks"]]
+                   if entry["tier"] == groups["tier"] and entry["id"] in groups["checks"] and "cpu" not in entry]
         assert bool(packed) == (len(members) > 1), (image, only)
         assert [entry["id"] for entry in packed] == [f"batch:system-container/{n}" for n in range(1, len(packed) + 1)]
         for entry in packed:
