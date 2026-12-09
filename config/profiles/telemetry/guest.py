@@ -501,18 +501,26 @@ class Runtime:
         exactly as ours gets the developer account and no_new_privs from those loaded
         properties before its target runs. Any other process, including one that
         predates the loaded definition, is judged by the kernel.
+
+        The two /proc reads are separate and a starting process only moves forward: when
+        the main process left that start path after the status read, the kernel judges it
+        again in its current stage, and an exited one runs nothing.
         """
         if self.running_no_new_privs(fields):
             return True
-        if fields.get('NeedDaemonReload') != 'no' or not self.loaded_as(unit, fields, self.starts[unit]):
-            return False
         try:
-            executable = os.readlink(f'/proc/{int(fields.get("MainPID", "0"))}/exe')
+            pid = int(fields.get('MainPID', '0'))
+            if pid <= 1:
+                return False
+            # An upgraded systemd leaves its running executable unlinked until re-exec.
+            executable = os.readlink(f'/proc/{pid}/exe').removesuffix(' (deleted)')
+        except FileNotFoundError:
+            return True
         except (OSError, ValueError):
             return False
-        # An upgraded systemd leaves its running executable unlinked until re-exec.
-        executable = executable.removesuffix(' (deleted)')
-        return Path(executable).name in STARTING_EXECUTABLES or executable == self.starts[unit].split()[0]
+        if Path(executable).name not in STARTING_EXECUTABLES and executable != self.starts[unit].split()[0]:
+            return self.running_no_new_privs(fields)
+        return fields.get('NeedDaemonReload') == 'no' and self.loaded_as(unit, fields, self.starts[unit])
 
     def unit_states(self):
         """Loaded unit fields and whether each active main process is unprivileged."""
