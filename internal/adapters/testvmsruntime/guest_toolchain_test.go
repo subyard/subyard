@@ -170,7 +170,8 @@ printf '%s repair\n' "$ATTEMPT" >> "$FIXTURE/calls"
 `), 0o700)
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			script := strings.NewReplacer("/var/lib/subyard", subyard, "/var/lib/dpkg/updates", dpkg).Replace(guestToolchainInstall)
+			script := strings.NewReplacer("/var/lib/subyard", subyard, "/var/lib/dpkg/updates", dpkg,
+				"/etc/apt/sources.list.d/ubuntu.sources", filepath.Join(root, "ubuntu.sources")).Replace(guestToolchainInstall)
 			command := guestToolchainCommand(script, 15*time.Second, time.Second)
 			environment := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "FIXTURE=" + root, "REAL_FLOCK=" + flock,
 				"DEPENDENCY_REVISION=" + guestDependencyRevision, "INTERRUPTED=no"}
@@ -227,5 +228,61 @@ printf '%s repair\n' "$ATTEMPT" >> "$FIXTURE/calls"
 				t.Fatalf("completed revision = %q (err=%v)", marker, err)
 			}
 		})
+	}
+}
+
+func TestGuestToolchainAddsUbuntuSecurityFallback(t *testing.T) {
+	const stock = "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates noble-backports\n\n" +
+		"Types: deb\nURIs: http://security.ubuntu.com/ubuntu/\nSuites: noble-security\n"
+	const fallback = "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu/\nSuites: noble noble-updates noble-backports\n\n" +
+		"Types: deb\nURIs: http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/\nSuites: noble-security\n"
+	const custom = "Types: deb\nURIs: http://mirror.example/ubuntu/\nSuites: noble-security\n"
+	for _, test := range []struct{ name, before, after string }{
+		{"stock", stock, fallback},
+		{"without trailing slash", strings.Replace(stock, "ubuntu.com/ubuntu/\nSuites: noble-security", "ubuntu.com/ubuntu\nSuites: noble-security", 1), fallback},
+		{"already added", fallback, fallback},
+		{"other mirror", custom, custom},
+		{"missing", "", ""},
+		{"symlink", stock, stock},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := testkit.TempDir(t)
+			sources := filepath.Join(directory, "ubuntu.sources")
+			if test.before != "" {
+				target := sources
+				if test.name == "symlink" {
+					target = filepath.Join(directory, "target.sources")
+					if err := os.Symlink(target, sources); err != nil {
+						t.Fatal(err)
+					}
+				}
+				testkit.WriteFile(t, target, []byte(test.before), 0o644)
+			}
+			before, _ := os.Lstat(sources)
+			script := strings.ReplaceAll(guestUbuntuSecurityFallback, "/etc/apt/sources.list.d/ubuntu.sources", sources)
+			if output, err := exec.Command("sh", "-eu", "-c", script).CombinedOutput(); err != nil {
+				t.Fatalf("fallback failed: %v: %s", err, output)
+			}
+			got, err := os.ReadFile(sources)
+			if test.before == "" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("fallback created %s (err=%v)", sources, err)
+				}
+				return
+			}
+			if err != nil || string(got) != test.after {
+				t.Fatalf("sources = %q, want %q (err=%v)", got, test.after, err)
+			}
+			// A file the fallback leaves alone keeps its inode, and a symlink stays a symlink.
+			after, err := os.Lstat(sources)
+			if err != nil || (test.before == test.after && !os.SameFile(before, after)) ||
+				before.Mode().Type() != after.Mode().Type() {
+				t.Fatalf("fallback replaced %s (err=%v)", sources, err)
+			}
+		})
+	}
+	fallbackAt := strings.Index(guestToolchainInstall, guestUbuntuSecurityFallback)
+	if fallbackAt < 0 || fallbackAt > strings.Index(guestToolchainInstall, " update -qq") {
+		t.Fatal("toolchain install must add the security fallback before apt-get update")
 	}
 }

@@ -657,6 +657,17 @@ raise SystemExit(23)
                 self.assertIn(f'reason=run_registration category={category}\n', stderr.getvalue())
                 self.assertNotIn('private-fixture', stderr.getvalue())
 
+    def test_required_registration_waits_for_lock_holders(self):
+        with tempfile.TemporaryDirectory() as name:
+            args = types.SimpleNamespace(command=['private-fixture-command'], data_dir=name,
+                agent='other', agent_version='fixture', scope_mode='require',
+                task_id=None, project_id=None, worktree_id=None, yard_id=None, host_id=None)
+            with contextlib.redirect_stderr(io.StringIO()), patch.object(launcher, 'gated_child') as child, \
+                    patch.object(records, 'emit', return_value=False) as emit:
+                self.assertEqual(launcher.launch(args), 2)
+            child.assert_not_called()
+            self.assertEqual(emit.call_args_list[0].kwargs['lock_wait'], records.REGISTRATION_LOCK_WAIT)
+
     def test_unregistered_run_exports_without_run_context(self):
         # The receiver answers 503 to exports naming an unregistered run.
         for agent in ('claude', 'codex'):

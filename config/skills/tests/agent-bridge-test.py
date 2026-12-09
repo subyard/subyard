@@ -437,7 +437,8 @@ if scenario == 'pending' and os.environ.get('BRIDGE_TEST_DESCENDANT'):
 def process_alive(pid):
     try:
         return (Path('/proc') / str(pid) / 'stat').read_text().rsplit(') ', 1)[1].split()[0] != 'Z'
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # A task reaped between open() and read() fails the read with ESRCH.
         return False
 
 

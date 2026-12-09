@@ -48,7 +48,8 @@ def release_sections():
     spec = importlib.util.spec_from_file_location("release_acceptance", ROOT / "dev/release-acceptance.py")
     collector = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(collector)
-    commands = collector.commands(ROOT, "0.0.0", collector.profile_inventory(ROOT))
+    inventory = collector.profile_inventory(ROOT)
+    commands = collector.commands(ROOT, "0.0.0", inventory)
     yield "collector commands", (
         {"id": name, "command": collector.command_identity(command, ROOT) if command is not None else None}
         for name, command in commands.items()
@@ -58,6 +59,11 @@ def release_sections():
     yield "core VM launch inputs", (
         {key: value for key, value in entry.items() if key in launch_fields}
         for entry in collector.core_vm_catalog(ROOT)
+    )
+    nested = collector.hosted_nested_checks(ROOT, inventory)
+    yield "hosted release assignments", (
+        {"id": name, "job": "nested" if name in nested else "check"}
+        for name in collector.hosted_checks(ROOT, "0.0.0", inventory)
     )
 
 

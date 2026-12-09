@@ -3520,7 +3520,7 @@ class HostedChecks(unittest.TestCase):
     def nested_chain(self, retries, dispatched=True, dispatched_at=None):
         """The main run and `retries` nested retry runs, every copy on AMD, each run but the last
         with a successful reschedule dispatch. Returns the retry runs, oldest first."""
-        patch.object(m.a, "CI_HOSTED_NESTED", frozenset({"profile:sample"})).start()
+        self.enterContext(patch.object(m.a, "hosted_nested_checks", return_value={"profile:sample"}))
         self.state["nested"] = ["profile:sample"]
         m.write_json(self.directory / "ci-hosted.json", self.state)
         self.artifacts = []
@@ -3581,10 +3581,10 @@ class HostedChecks(unittest.TestCase):
         metadata = {"run_id": 501, "run_attempt": 1, "job_id": 5011, "policy": self.policy,
                     "head_sha": self.identity["commit"], "candidate_sha256": m.identity_hash(self.identity)}
         with self.assertRaisesRegex(ValueError, "another copy of the hosted check failed"):
-            m.hosted_run_job(self.github, self.identity, "profile:sample", metadata)
+            m.hosted_run_job(self.github, self.identity, "profile:sample", metadata, {"profile:sample"})
         # A copy that skipped the check on AMD is never the counted job.
         with self.assertRaisesRegex(ValueError, "did not run the check"):
-            m.hosted_run_job(self.github, self.identity, "profile:sample", {**metadata, "job_id": 5013})
+            m.hosted_run_job(self.github, self.identity, "profile:sample", {**metadata, "job_id": 5013}, {"profile:sample"})
 
     def test_live_nested_chain_owns_its_checks_and_a_dead_one_falls_back(self):
         old = "2026-01-01T00:00:00Z"
@@ -3628,7 +3628,7 @@ class HostedChecks(unittest.TestCase):
         for nested_policy in (True, False):
             with self.subTest(nested_policy=nested_policy), \
                  patch.object(m.a, "hosted_checks", return_value=names), \
-                 patch.object(m.a, "CI_HOSTED_NESTED", frozenset({"profile:nested"})), \
+                 patch.object(m.a, "hosted_nested_checks", return_value={"profile:nested"}), \
                  patch.object(m.a, "CI_HOSTED_NESTED_POLICIES", frozenset({self.policy} if nested_policy else ())), \
                  patch.object(m, "dispatch", return_value=self.run) as dispatch, redirect_stdout(io.StringIO()) as report:
                 m.start_ci_hosted(self.github, self.directory, self.identity)
@@ -3660,7 +3660,7 @@ class HostedChecks(unittest.TestCase):
         metadata = {"run_id": 501, "run_attempt": 1, "job_id": 5011, "policy": self.policy,
                     "head_sha": self.identity["commit"], "candidate_sha256": m.identity_hash(self.identity)}
         with self.assertRaisesRegex(ValueError, "has not finished"):
-            m.hosted_run_job(self.github, self.identity, "profile:sample", metadata)
+            m.hosted_run_job(self.github, self.identity, "profile:sample", metadata, {"profile:sample"})
         # Once the attempt completed with both copies passing, the first copy counts.
         retries[0].update(status="completed", conclusion="success")
         self.chain_jobs[(501, 1)][1] = self.copy_job(5012, 2)
