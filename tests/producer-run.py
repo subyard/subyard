@@ -203,6 +203,17 @@ with tempfile.TemporaryDirectory(prefix="producer-bridge-", dir="/tmp") as tempo
                 os.close(fd)
 
 
+def userns_hint(result):
+    """Name Ubuntu's AppArmor restriction when it is on and the unprivileged root mapping failed."""
+    try:
+        enabled = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").read_text().strip() != "0"
+    except OSError:
+        return ""
+    if os.getuid() and enabled and b"/uid_map: Operation not permitted" in result.stderr:
+        return "kernel.apparmor_restrict_unprivileged_userns is enabled and may deny the user namespace mapping"
+    return ""
+
+
 with tempfile.TemporaryDirectory(prefix="producer-test-", dir=ROOT / ".build") as temporary:
     root = Path(temporary)
     # VM transports put the checkout below /var/tmp, which producers hide.
@@ -220,7 +231,7 @@ with tempfile.TemporaryDirectory(prefix="producer-test-", dir=ROOT / ".build") a
     old_recovery = recovery.replace(helper=LEGACY)
     for invocation in (old_recovery, recovery, old_recovery):
         result = invocation.run()
-        assert result.returncode == 7, result
+        assert result.returncode == 7, (result, userns_hint(result))
     for cancellation in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
         with (root / "out").open("wb") as out, (root / "err").open("wb") as err:
             process = command.start(stdout=out, stderr=err)
