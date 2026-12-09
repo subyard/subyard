@@ -151,7 +151,8 @@ StandardError=journal"
 
 # Whether the units on PORT are the rendered ones, enabled and listening.
 units_current() { # <port>
-  local socket="$unit_dir/$(socket_unit "$1")" service="$unit_dir/$(service_unit "$1")"
+  local socket service
+  socket="$unit_dir/$(socket_unit "$1")" service="$unit_dir/$(service_unit "$1")"
   [ -n "$expected_socket" ] && [ -f "$socket" ] && [ -f "$service" ] &&
     [ "$(cat "$socket")" = "$expected_socket" ] && [ "$(cat "$service")" = "$expected_service" ] &&
     systemctl is-enabled --quiet "$(socket_unit "$1")" 2>/dev/null &&
