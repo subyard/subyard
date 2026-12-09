@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Android web share lane: yard init publishes the yard's browser viewer route through the owner's
 # Tailscale HTTPS (a recording stand-in for the tailscale CLI here), an agent shares its explicit
-# lease with `android-broker share --web --control`, and headless Chromium on the owner opens the
-# printed link on the route's owner loopback origin. tailscaled's own HTTPS proxy is not exercised.
+# lease with `android-broker share --web --control`, and a headless Chromium-based browser in this
+# leased VM, the owner, opens the printed link on the route's owner loopback origin. tailscaled's
+# own HTTPS proxy is not exercised.
 set -euo pipefail
 fail() { printf 'android-share-web: %s\n' "$*" >&2; exit 1; }
 [ "$#" -eq 4 ] || fail 'usage: YARD_BIN=PATH YARD_NAME=NAME script ROOT STATE PROJECT INSTANCE'
@@ -88,15 +89,49 @@ grep -F "\"--https=$port\"" /var/lib/subyard-lane-tailscale.log | grep -F '"uid"
 yard init --yes > "$work/reinit.log" 2>&1 || { cat "$work/reinit.log" >&2; fail 'repeated init failed'; }
 [ "$(grep -c '"serve", "--bg"' /var/lib/subyard-lane-tailscale.log)" = 1 ] || fail 'repeated init reconfigured tailscale serve'
 
-# --- browser dependencies.
+# --- browser dependencies. The viewer runs here, in the leased VM. Debian ships a native chromium
+# package. Ubuntu's chromium is a snap that refuses this lane's user ("cannot run snap
+# applications"), so Ubuntu installs Google Chrome from Google's signed apt repository.
+apt_install() {
+  sudo -n env DEBIAN_FRONTEND=noninteractive timeout 600 \
+    apt-get -o Acquire::Retries=3 install -y -qq "$@" >/dev/null
+}
+# Primary key of "Google Inc. (Linux Packages Signing Authority)"; the repository signs with its subkeys.
+google_signing_key=EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
+install_google_chrome() {
+  local key="$work/google-signing-key.asc" keyring="$work/google-chrome.gpg" primary
+  [ "$(dpkg --print-architecture)" = amd64 ] \
+    || fail "Google Chrome has no Linux package for $(dpkg --print-architecture)"
+  apt_install ca-certificates curl gnupg || fail 'could not install the Google key verification tools'
+  curl -fsSL --proto '=https' --retry 3 https://dl.google.com/linux/linux_signing_key.pub -o "$key" \
+    || fail 'could not download the Google Linux package signing key'
+  mkdir -m 0700 "$work/gnupg"
+  primary="$(GNUPGHOME="$work/gnupg" gpg --batch --show-keys --with-colons "$key" \
+    | awk -F: '$1 == "pub" {pub++; want = 1; next} want && $1 == "fpr" {print $10; want = 0} END {if (pub != 1) exit 1}')" \
+    || fail 'the downloaded Google signing key is not exactly one OpenPGP key'
+  [ "$primary" = "$google_signing_key" ] \
+    || fail "the downloaded Google signing key is ${primary:-unreadable}, expected $google_signing_key"
+  GNUPGHOME="$work/gnupg" gpg --batch --dearmor < "$key" > "$keyring" \
+    || fail 'could not convert the Google signing key'
+  sudo -n install -D -m 0644 "$keyring" /etc/apt/keyrings/subyard-lane-google-chrome.gpg
+  printf 'deb [arch=amd64 signed-by=/etc/apt/keyrings/subyard-lane-google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main\n' \
+    | sudo -n tee /etc/apt/sources.list.d/subyard-lane-google-chrome.list >/dev/null
+  sudo -n env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::Retries=3 update -qq \
+    || fail 'could not read the signed Google Chrome repository'
+  apt_install google-chrome-stable || fail 'could not install google-chrome-stable'
+}
 phase packages-update sudo -n env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get -o Acquire::Retries=3 update -qq
-# Hosted Ubuntu runners ship Google Chrome; Debian VMs install Chromium.
-chromium="$(command -v google-chrome || command -v chromium || :)"
-packages=(python3-websocket)
-[ -n "$chromium" ] || packages+=(chromium)
-phase packages-install sudo -n env DEBIAN_FRONTEND=noninteractive timeout 600 \
-  apt-get -o Acquire::Retries=3 install -y -qq "${packages[@]}" >/dev/null
-chromium="${chromium:-$(command -v chromium)}"
+phase packages-install apt_install python3-websocket
+# shellcheck source=/dev/null
+distribution="$(. /etc/os-release && printf '%s' "$ID")"
+case "$distribution" in
+  ubuntu) command -v google-chrome >/dev/null || phase google-chrome install_google_chrome
+    chromium="$(command -v google-chrome)" ;;
+  debian) command -v chromium >/dev/null || phase chromium apt_install chromium
+    chromium="$(command -v chromium)" ;;
+  *) fail "no supported headless browser source for $distribution" ;;
+esac
+case "$(readlink -f "$chromium")" in /snap/*) fail "$chromium is a snap, which this lane's user cannot run" ;; esac
 
 # --- agent: explicit lease, renewed while working, then shared in a browser.
 started=$SECONDS
