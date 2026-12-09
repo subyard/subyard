@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs Ubuntu packages on a disposable GitHub-hosted runner. Runner images ship a
 # packages.microsoft.com source that no job installs from, so its outages must not block a job.
-# A runner whose image left no active apt source gets the Ubuntu archive sources restored.
+# A runner whose image left no binary package source gets the Ubuntu archive sources restored.
 # Apt uses the runner's default route and retries individual downloads.
 # Any other apt failure stops this script, so the step that needs the packages fails at once.
 set -euo pipefail
@@ -70,29 +70,41 @@ for source in "$sources"/*.list "$sources"/*.sources; do
   printf 'apt-install: disabled unused runner source %s\n' "$source"
 done
 
-# APT itself reads the sources and prints the indexes an update would fetch, without fetching or
-# locking anything. No binary package index among them means no active source.
-has_active_source() {
-  local listing
-  listing="$(LC_ALL=C apt-get -o Debug::NoLocking=1 -o Dir::Etc::SourceList="$main_list" \
-    -o Dir::Etc::SourceParts="$sources" -o Dir::State::Lists="$lists" --print-uris update 2>&1)" \
-    || die "apt cannot read the configured sources: $listing"
+list_sources() {
+  local source
+  for source in "$main_list" "$sources"/*.list "$sources"/*.sources; do
+    if [ -f "$source" ]; then printf '  %s bytes %s\n' "$(wc -c < "$source")" "$source" >&2; fi
+  done
+}
+
+# APT itself reads the sources, with the update's privileges, and prints the indexes an update
+# would fetch, without fetching or locking anything. Packages are installed from binary indexes
+# only, so a source without one is not usable. APT's own output can name mirror credentials and
+# is never printed.
+has_binary_source() {
+  local listing rc=0
+  listing="$(sudo -n apt-get -o Debug::NoLocking=1 -o Dir::Etc::SourceList="$main_list" \
+    -o Dir::Etc::SourceParts="$sources" -o Dir::State::Lists="$lists" --print-uris update 2>/dev/null)" \
+    || rc=$?
+  if [ "$rc" != 0 ]; then
+    say "apt cannot read the configured sources (apt-get exited $rc); source files:" >&2
+    list_sources
+    exit 2
+  fi
   grep -Eq "^'[^']+' [^ ]+_Packages " <<<"$listing"
 }
 
 # A hosted runner can start with its Ubuntu source file left without any entry, so that every
 # update fetches nothing. The runner is disposable: restore the distribution's own archive.
-if ! has_active_source; then
-  printf '::warning title=APT sources missing::The runner image has no active apt source; restoring the Ubuntu archive sources\n'
-  say 'the runner image has no active apt source; source files and their sizes:' >&2
-  for source in "$main_list" "$sources"/*.list "$sources"/*.sources; do
-    if [ -f "$source" ]; then printf '  %s bytes %s\n' "$(wc -c < "$source")" "$source" >&2; fi
-  done
+if ! has_binary_source; then
+  printf '::warning title=APT sources missing::The runner image has no binary package source; restoring the Ubuntu archive sources\n'
+  say 'the runner image has no binary package source; source files and their sizes:' >&2
+  list_sources
   os_release="${SUBYARD_CI_OS_RELEASE:-/etc/os-release}"
   distribution="$(sed -n 's/^ID=//p' "$os_release" | tr -d '"')"
   codename="$(sed -n 's/^VERSION_CODENAME=//p' "$os_release" | tr -d '"')"
   if [ "$distribution" != ubuntu ] || ! [[ "$codename" =~ ^[a-z]+$ ]]; then
-    die "no active apt source, and $os_release names no Ubuntu release to restore (ID=$distribution, VERSION_CODENAME=$codename)"
+    die "no binary package source, and $os_release names no Ubuntu release to restore (ID=$distribution, VERSION_CODENAME=$codename)"
   fi
   architecture="${SUBYARD_CI_APT_ARCH:-$(dpkg --print-architecture)}"
   case "$architecture" in
@@ -104,7 +116,7 @@ if ! has_active_source; then
   esac
   keyring="${SUBYARD_CI_APT_KEYRING:-/usr/share/keyrings/ubuntu-archive-keyring.gpg}"
   [ -f "$keyring" ] \
-    || die "no active apt source, and the Ubuntu archive keyring $keyring that would sign restored sources is missing"
+    || die "no binary package source, and the Ubuntu archive keyring $keyring that would sign restored sources is missing"
   restored="$sources/subyard-ci-ubuntu.sources"
   sudo -n install -d -m 0755 "$sources"
   printf '%s\n' 'Types: deb' "URIs: $archive" "Suites: $codename $codename-updates $codename-backports" \

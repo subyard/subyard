@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-apt-", dir="/tmp") as tempor
 [ "$1" = -n ] || exit 99
 shift
 case "$1" in
-  install|mv|timeout) exec "$@" ;;
+  install|mv|timeout|apt-get) exec "$@" ;;
 esac
 exit 98
 """)
@@ -220,8 +220,8 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         assert result.returncode == 0, (result.returncode, result.stderr)
         assert calls == [stop, "apt-get update -q", "apt-get install -y jq ripgrep"], calls
 
-    # A runner whose image left no active apt source gets the Ubuntu archive back before the update.
-    # APT decides what is active: disabled stanzas, comments, source-only entries and the
+    # A runner whose image left no binary package source gets the Ubuntu archive back before the
+    # update. APT decides what is active: disabled stanzas, comments, source-only entries and the
     # third-party source the helper disables do not count.
     os_release = fixture / "os-release"
     os_release.write_text('NAME="Ubuntu"\nID=ubuntu\nVERSION_CODENAME=noble\n')
@@ -234,6 +234,11 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
             ("amd64", ["http://archive.ubuntu.com/ubuntu/",
                        "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"], {}),
             ("arm64", ["http://ports.ubuntu.com/ubuntu-ports/"] * 2, {}),
+            # Source packages alone cannot be installed.
+            ("amd64", ["http://archive.ubuntu.com/ubuntu/",
+                       "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"],
+             dict(ubuntu_sources=entry.replace("Types: deb", "Types: deb-src"),
+                  universe="deb-src http://archive.ubuntu.com/ubuntu noble universe\n")),
             # A runner without the sources directory gets it created.
             ("amd64", ["http://archive.ubuntu.com/ubuntu/",
                        "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"], dict(sources_dir=False))):
@@ -245,19 +250,30 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         assert re.findall(r"(?m)^URIs: (.*)$", restored) == uris, restored
         assert re.findall(r"(?m)^Suites: (.*)$", restored) == ["noble noble-updates noble-backports", "noble-security"]
         assert re.findall(r"(?m)^Signed-By: (.*)$", restored) == [str(keyring)] * 2, restored
-        assert "::warning title=APT sources missing::" in result.stdout, result.stdout
+        assert ("::warning title=APT sources missing::The runner image has no binary package source; "
+                "restoring the Ubuntu archive sources") in result.stdout, result.stdout
         assert "bytes " in result.stderr, result.stderr
     # Without an Ubuntu release or its archive keyring it stops before apt runs and says why.
     os_release.write_text("ID=debian\nVERSION_CODENAME=trixie\n")
     result, calls, left, _ = run(**empty, extra_env=restore_env)
     assert result.returncode == 2 and calls == [stop], (result.returncode, calls)
-    assert "no active apt source" in result.stderr and "ID=debian" in result.stderr, result.stderr
+    assert "no binary package source" in result.stderr and "ID=debian" in result.stderr, result.stderr
     assert "subyard-ci-ubuntu.sources" not in left, left
     os_release.write_text('ID=ubuntu\nVERSION_CODENAME=noble\n')
     result, calls, left, _ = run(**empty, extra_env=dict(restore_env, SUBYARD_CI_APT_KEYRING=str(fixture / "missing.gpg")))
     assert result.returncode == 2 and calls == [stop], (result.returncode, calls)
     assert "archive keyring" in result.stderr and "missing.gpg" in result.stderr, result.stderr
     assert "subyard-ci-ubuntu.sources" not in left, left
+    # Sources APT cannot read stop the helper with a fixed message, APT's status and the source file
+    # names; APT's own output, which can name mirror credentials, is not shown.
+    result, calls, left, _ = run(ubuntu_sources="Types: deb\nURIs: https://ci-user:probe-secret@mirror.example/ubuntu\n",
+                                 extra_env=restore_env)
+    assert result.returncode == 2 and calls == [stop], (result.returncode, calls)
+    assert re.search(r"apt cannot read the configured sources \(apt-get exited [1-9][0-9]*\); source files:",
+                     result.stderr), result.stderr
+    assert "bytes " in result.stderr and "ubuntu.sources" in result.stderr, result.stderr
+    assert "probe-secret" not in result.stderr + result.stdout and "mirror.example" not in result.stderr, result.stderr
+    assert "index-secret" not in result.stderr + result.stdout and "Malformed" not in result.stderr, result.stderr
     # Any entry APT reads as active leaves the sources untouched, in whatever spelling.
     for active in (dict(main="deb http://archive.ubuntu.com/ubuntu noble main\n"),
                    dict(universe="deb http://archive.ubuntu.com/ubuntu noble universe\n"),
