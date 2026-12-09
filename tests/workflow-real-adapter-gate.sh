@@ -418,8 +418,9 @@ assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
                                 "bf7eea8d8a2ddc4073a7fe7d4be8a6ce6475a13e",
                                 "dcccabd1926c795ef9749c89e770a89875eeaf50",
                                 "db009feebe6cca65e065ad05f8c1f7a7deeeca56",
+                                "f7f01b7da3478cabd211ea7459ae206d609267b2",
                                 hosted_blob}
-assert a.CI_HOSTED_NESTED_POLICIES == {hosted_blob}
+assert a.CI_HOSTED_NESTED_POLICIES == {"f7f01b7da3478cabd211ea7459ae206d609267b2", hosted_blob}
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
 # Hosted release work that needs nested VMs uses the Intel-gated job, including the split-covered run.
 release_declarations = a.check_declarations(root, a.profile_inventory(root))
@@ -636,7 +637,7 @@ assert exercise_step("supersede", debian, legacy_runs, {}, run_id=20) == (0, "",
 assert exercise_step("supersede", ubuntu, legacy_runs, {}, run_id=20) == (0, "", [])
 print("ok: periodic schedule tracks commit coverage and supersedes full-run retries per lease image")
 
-# A nested check runs only on Intel models other than the Xeon Platinum 8573C. Reschedule retries
+# A nested check runs only on Intel runners outside Hyper-V. Reschedule retries
 # each check whose copies all skipped it, found by the CPU step's exact name.
 nested_steps = re.split(r"(?m)^      - ", periodic_jobs["nested"])
 cpu_step = next(step for step in nested_steps if step.startswith("name: Require a runner CPU"))
@@ -646,33 +647,75 @@ assert workflow.count(cpu_name) == 2 and f'.name == "{cpu_name}" and .conclusion
 cpu_script = dedent(cpu_step.split("        run: |\n", 1)[1])
 assert cpu_script.count("/proc/cpuinfo") == 2
 
-def exercise_cpu(vendor, model):
+release_cpu_script = dedent(re.split(r"(?m)^      - ", hosted["nested"])[1].split("        run: |\n", 1)[1])
+assert release_cpu_script.count("/proc/cpuinfo") == 2
+
+def exercise_cpu(vendor, model, hypervisor, script=cpu_script):
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         cpuinfo, output, summary = (Path(directory) / name for name in ("cpuinfo", "output", "summary"))
         cpuinfo.write_text(f"processor\t: 0\nvendor_id\t: {vendor}\nmodel name\t: {model}\n\n"
                            "processor\t: 1\nvendor_id\t: OtherVendor\nmodel name\t: Other\n")
         output.touch()
         summary.touch()
-        result = subprocess.run(["bash", "-euo", "pipefail", "-c", cpu_script.replace("/proc/cpuinfo", str(cpuinfo))],
+        # lscpu as on a runner: a missing hypervisor line on bare metal, field names translated
+        # outside the C locale, or lscpu failing after part of its output.
+        lscpu = Path(directory) / "bin" / "lscpu"
+        lscpu.parent.mkdir()
+        name = hypervisor.split(":")[-1]
+        lines = f"Architecture:  x86_64\nModel name:    {model}\n"
+        if name:
+            lines += f"Hypervisor vendor:                       {name}\nVirtualization type:     full\n"
+        script_text = f"printf '%s' '{lines}'\n"
+        if hypervisor.startswith("de:"):
+            german = lines.replace("Hypervisor vendor:", "Hypervisor-Anbieter:")
+            script_text = f'[ "$LC_ALL" = C ] || {{ printf \'%s\' \'{german}\'; exit 0; }}\n' + script_text
+        if hypervisor.startswith("fails:"):
+            script_text += "exit 1\n"
+        lscpu.write_text("#!/bin/sh\n" + script_text)
+        lscpu.chmod(0o700)
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", script.replace("/proc/cpuinfo", str(cpuinfo))],
                                 cwd=root, capture_output=True, text=True,
                                 env=dict(os.environ, CHECK_ID="p0-release-smoke", GITHUB_OUTPUT=str(output),
-                                         GITHUB_STEP_SUMMARY=str(summary)))
+                                         GITHUB_STEP_SUMMARY=str(summary),
+                                         PATH=f"{lscpu.parent}:{os.environ['PATH']}"))
         assert result.returncode == 0, result.stderr
         warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
         return output.read_text(), warnings, summary.read_text()
 
-for model in ("INTEL(R) XEON(R) PLATINUM 6975P-C", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"):
-    assert exercise_cpu("GenuineIntel", model) == ("run=true\n", [], ""), model
-assert exercise_cpu("GenuineIntel", "Intel(R) Xeon(R) Platinum 8573c")[0] == "run=false\n"
-ran, warnings, summary = exercise_cpu("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C")
-assert ran == "run=false\n" and len(warnings) == 1, warnings
-assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs corrupt memory on the Xeon Platinum 8573C::")
-assert summary.startswith("### p0-release-smoke\nNot run on this INTEL(R) XEON(R) PLATINUM 8573C runner.")
-assert "corrupted memory" in summary and "rescheduled on another runner" in summary
-ran, warnings, summary = exercise_cpu("AuthenticAMD", "AMD EPYC 7763 64-Core Processor")
-assert ran == "run=false\n" and len(warnings) == 1, warnings
-assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs are too slow on AMD::")
-assert summary.startswith("### p0-release-smoke\nNot run on this AMD EPYC 7763 64-Core Processor runner.")
+# The Periodic and the Release VM CPU steps share one table: vendor, model, hypervisor vendor and
+# the skip title, or None where the check runs. Intel under Hyper-V skips on every CPU model; the
+# CPU models formerly excluded run under KVM.
+hyperv = "Rescheduled%2C nested VMs corrupt memory under Hyper-V"
+amd = "Rescheduled%2C nested VMs are too slow on AMD"
+cpu_table = [
+    ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", "KVM", None),
+    ("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C", "KVM", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6973P-C", "KVM", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz", "KVM", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", "", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", "fails:Microsoft", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6973P-C", "de:Microsoft", hyperv),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6973P-C", "Microsoft", hyperv),
+    ("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C", "Microsoft", hyperv),
+    ("GenuineIntel", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz", "Microsoft", hyperv),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", "Microsoft", hyperv),
+    ("AuthenticAMD", "AMD EPYC 7763 64-Core Processor", "Microsoft", amd),
+    ("AuthenticAMD", "AMD EPYC 9V74 80-Core Processor", "KVM", amd),
+]
+for script in (cpu_script, release_cpu_script):
+    for vendor, model, hypervisor, title in cpu_table:
+        ran, warnings, summary = exercise_cpu(vendor, model, hypervisor, script)
+        if title is None:
+            assert (ran, warnings, summary) == ("run=true\n", [], ""), (model, hypervisor)
+            continue
+        assert ran == "run=false\n" and len(warnings) == 1, (model, hypervisor, warnings)
+        assert warnings[0].startswith(f"::warning title={title}::"), (model, hypervisor, warnings)
+        assert summary.startswith(f"### p0-release-smoke\nNot run on this {model} runner"), (model, summary)
+        assert "rescheduled on another runner" in summary, summary
+        if title == hyperv:
+            assert "Hyper-V" in summary and "4 of 27" in summary and "AMD" not in summary, summary
+        else:
+            assert "Hyper-V" in summary and "AMD under KVM is unmeasured" in summary, summary
 
 # A later Intel copy leaves the check to an earlier copy that already checked out the source.
 copy_step = next(step for step in nested_steps if step.startswith("name: Leave the check to an earlier copy"))
@@ -770,12 +813,11 @@ for shell in (("bash", "-e", "-c"), ("bash", "--noprofile", "--norc", "-eo", "pi
     assert code != 0 and dispatched == [] and summary == "", (shell, code, dispatched, summary)
 code, dispatched, _ = exercise_reschedule([nested_job("p0:release #1", False)], shell=("bash", "-e", "-c"))
 assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0:release -f origin=10 -f attempt=1 -f image={debian}"])
-print("ok: nested VM checks skip AMD and the Xeon Platinum 8573C and reschedule on other runners")
+print("ok: nested VM checks skip AMD and Intel under Hyper-V and reschedule on other runners")
 
 # Release VM: the same CPU gate, and a reschedule that keeps the request, commit and candidate inputs,
 # refuses a moved branch and stops after NESTED_ATTEMPTS.
 assert cpu_name in hosted["nested"]
-assert dedent(re.split(r"(?m)^      - ", hosted["nested"])[1].split("        run: |\n", 1)[1]).count("/proc/cpuinfo") == 2
 find_script, dispatch_script = (dedent(step.split("        run: |\n", 1)[1])
                                 for step in re.split(r"(?m)^      - ", reschedule)[1:])
 release_actions = r"""

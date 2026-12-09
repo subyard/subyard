@@ -919,12 +919,18 @@ The `published:0.28.1` lane seeds an
 explicitly synthetic retained schema-1 Git settings manifest on the supported hop,
 checks that candidate update preserves it, then migrates it with `config sync`.
 
-Checks that boot a VM inside the leased VM run only on Intel runners. Hosted runners are Azure
-Hyper-V VMs on Intel or AMD CPUs, and the runner label cannot choose one. On AMD, virtualization
-nested this deep is so slow that these checks cannot finish. The Intel Xeon Platinum 8573C is
-treated like AMD: with the edk2-stable202611 OVMF of the Zabbly Incus 6.0.7 builds, VMs nested
-there intermittently ran with corrupted memory (a firmware invalid opcode, once a guest kernel
-fault). On an AMD or 8573C runner the job explains the
+Checks that boot a VM inside the leased VM run only on Intel runners outside Hyper-V. Hosted
+runners are VMs under Azure Hyper-V (lscpu `Hypervisor vendor: Microsoft`) or KVM, on Intel or AMD
+CPUs, and the runner label cannot choose either. Every AMD runner seen since 2026-11-15 runs under
+Hyper-V, and there nested SVM is too slow for these checks: in the 2026-11-06 layer probe the
+innermost VM's firmware took 74 s or was not reached in 241 s, and no guest agent started in
+300 s, against 9 s and 97 s on Intel under the same hypervisor. AMD under KVM was never seen or
+measured, so AMD stays skipped. Intel runners under Hyper-V are skipped too, as a scheduling
+decision: nested guests there crashed with corrupted memory (firmware invalid opcodes, guest kernel
+faults, a guest heap corruption, a crashed process in the leased VM). Since 2026-12-01 such crashes
+hit 4 of 27 nested jobs under Hyper-V and none of 554 under KVM, on several CPU models. They follow
+the hypervisor rather than a CPU model, but the cause is not isolated: every Intel runner under KVM
+was a Xeon 6975P-C. On an AMD or Hyper-V runner the job explains the
 skip, and a `reschedule` job dispatches runs at the branch's latest commit with titles starting
 with `Nested VM checks on Intel, attempt N, for run X`. A retry runs each check on three runners
 at once and is repeated up to 30 times; checks that never reached Intel fail that last run as not run.
