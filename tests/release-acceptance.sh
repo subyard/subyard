@@ -297,7 +297,7 @@ exit "$COLLECTOR_EXIT"
             directory = Path(temporary)
             script = (root / "dev/ci/periodic-e2e.sh").read_text().split("\nrequire_runner\n")[0]
             script += '\ninstall -d -m 0700 "$LOGS"\n: > "$RESULTS"\n'
-            script += "probe fixture bash -c 'echo fixture failure; exit 23'\nwrite_summary\n"
+            script += "probe fixture bash -c 'echo fixture failure; exit 23'\nwrite_summary fixture\n"
             # Exact Incus builds come from dpkg on the runner and inside the test yard.
             tools = directory / "bin"
             tools.mkdir()
