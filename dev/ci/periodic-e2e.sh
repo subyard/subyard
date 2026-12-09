@@ -97,6 +97,11 @@ write_summary() {
   local index=0 incomplete=0 failed=0 row='' name result seconds
   {
     printf '| Step | Result | Seconds |\n| --- | --- | ---: |\n'
+    # Bash drops NUL bytes when reading newline-delimited rows.
+    if (( $# )) && IFS= read -r -d '' row 2>/dev/null < "$RESULTS"; then
+      printf '::error::Periodic results contain a NUL byte\n' >&2
+      failed=1
+    fi
     while IFS= read -r row; do
       IFS=$'\t' read -r name result seconds <<< "$row"
       printf '| %s | %s | %s |\n' "$name" "$result" "$seconds"

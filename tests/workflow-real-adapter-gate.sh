@@ -1080,12 +1080,16 @@ for case, stub, replacement, expected, message in (
     ("kvm", "enable_kvm", "udevadm() { :; }; ls() { :; }", 1, "kvm-udev: fail("),
     ("vsock", "prepare_host", "sysctl() { return 1; }; free_disk() { :; }", 1, "prepare-host: fail("),
     ("package-path", "prepare_packages", dedent('''
-        prepare_host() { prepare_packages; }
         dirname() { printf '.\\n'; return 7; }
         bash() { :; }
-        '''), 1, "prepare-host: fail(7)"),
+        python3() { touch "$WORKSPACE/collector-ran"; return 8; }
+        '''), 7, ""),
     ("candidate-owner", "install_candidate", 'id() { printf "fixture\\n"; return 7; }; tar() { :; }',
      1, "candidate: fail(7)"),
+    ("candidate-group", "install_candidate", dedent('''
+        id() { printf 'fixture\\n'; if [ "$1" = -gn ]; then return 7; fi; }
+        tar() { :; }
+        '''), 1, "candidate: fail(7)"),
     ("checksum", "", 'sha256sum() { return 7; }', 1, "check:fixture: fail(7)"),
     ("probe-status", "", dedent('''
         drop_docker() { return 7; }
@@ -1111,6 +1115,9 @@ for case, stub, replacement, expected, message in (
         '''), 1, "facts-after: pass"),
     ("wrong-probe", "", 'facts() { if [ -s "$RESULTS" ]; then sed -i "s/^check:fixture/candidate/" "$RESULTS"; fi; }',
      1, "Incomplete periodic results"),
+    ("nul-results", "", dedent(r'''
+        facts() { if [ -s "$RESULTS" ]; then sed -i 's/^check:fixture/check:\x00fixture/' "$RESULTS"; fi; }
+        '''), 1, "Periodic results contain a NUL byte"),
     ("wrong-tier", "", 'facts() { if [ -s "$RESULTS" ]; then sed -i "s/^runner-host/test-vms-service/" "$RESULTS"; fi; }',
      1, "Incomplete periodic results"),
     ("wrong-status", "", dedent('''
@@ -1153,7 +1160,7 @@ for case, stub, replacement, expected, message in (
             nested.parent.mkdir(parents=True)
             nested.write_text("1\n")
             script = script.replace("/sys/module/", f"{lane}/")
-        if case == "candidate-owner":
+        if case in ("candidate-owner", "candidate-group"):
             manifest = lane / ".subyard-acceptance/candidate.json"
             manifest.parent.mkdir()
             manifest.write_text('{"version": "1.0.0"}\n')
@@ -1163,6 +1170,7 @@ for case, stub, replacement, expected, message in (
             catalog = lane / "dev/e2e/release-vm-checks.json"
             catalog.parent.mkdir(parents=True)
             catalog.write_text("{}\n")
+        if case in ("catalog", "package-path"):
             args = ["acceptance", "vm:p0-full", str(lane / "prepared"), str(lane / "output"), "1.0.0"]
         elif case.startswith("diagnostics-"):
             (lane / "dev").mkdir()
@@ -1176,7 +1184,7 @@ for case, stub, replacement, expected, message in (
                                          RUNNER_ENVIRONMENT="github-hosted", GITHUB_STEP_SUMMARY=str(lane / "summary"),
                                          SUBYARD_E2E_POOL_CPU="", SUBYARD_E2E_TIER="runner" if case in ("runner", "wrong-tier") else "vm"),
                                 text=True, capture_output=True, timeout=10)
-        expects_facts = args[0] != "diagnostics" and case != "log-dir"
+        expects_facts = args[0] != "diagnostics" and case not in ("log-dir", "package-path")
         if (result.returncode != expected or message not in result.stdout + result.stderr
                 or ("facts-after:" in result.stdout) != expects_facts
                 or (lane / "collector-ran").exists()
@@ -1184,6 +1192,8 @@ for case, stub, replacement, expected, message in (
             standalone_failures.append((case, result.returncode, result.stdout, result.stderr))
         if case == "missing-results":
             assert not (lane / "hosted-logs/results.tsv").exists()
+        if case == "nul-results":
+            assert b"check:\x00fixture\tpass\t" in (lane / "hosted-logs/results.tsv").read_bytes()
         if case in ("probe-status", "skipped-prerequisite"):
             assert all(row.split("\t")[1] == "pass" for row in (lane / "hosted-logs/results.tsv").read_text().splitlines())
 
@@ -1245,11 +1255,16 @@ for case, stub, message in (
     ("batch workspace", "cd() { return 76; }", "could not enter managed workspace"),
 ):
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        lane = Path(directory)
         wrapper = batch_wrapper(stub + '\nslot_clean() { :; }\nrun_check() { "$@"; }\n')
-        result, rows, _, _ = run_batch(Path(directory), wrapper, [
-            ("periodic:a", 60, ["--image", debian, "true"]), ("periodic:b", 60, ["--image", debian, "true"])])
+        members = [(f"periodic:{name}", 60, ["--image", debian, "touch", str(lane / name)]) for name in ("a", "b")]
+        result, rows, _, _ = run_batch(lane, wrapper, members)
         if result.returncode != 1 or message not in result.stdout:
             standalone_failures.append((case, result.returncode, result.stdout, result.stderr))
+        if case == "batch workspace":
+            skips = [[f"check:{name}", "skip (needs managed-workspace)"] for name, *_ in members]
+            started = [name for name, _, command in members if Path(command[-1]).exists()]
+            assert all(row in rows for row in skips) and not started, (rows, started)
 assert not standalone_failures, standalone_failures
 
 with tempfile.TemporaryDirectory(dir="/tmp") as directory:
