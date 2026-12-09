@@ -85,9 +85,11 @@ def matrix_check(entry, command):
 def pack(include, image, batches, declared):
     """Run short checks of one tier one after another on a shared pool, a runner's worth per batch."""
     minutes = batches["checks"]
-    # A check that alone fills a runner keeps its own job; the others still share runners.
+    # A check that alone fills a runner keeps its own job; the others still share runners. A check
+    # that declares its pool CPU keeps its own job too, since a job installs one pool.
     members = [check for check, nested in include if not nested and check["tier"] == batches["tier"]
-               and check["id"] in minutes and minutes[check["id"]] + batches["setup_minutes"] <= batches["runner_minutes"]]
+               and "cpu" not in check and check["id"] in minutes
+               and minutes[check["id"]] + batches["setup_minutes"] <= batches["runner_minutes"]]
     if len(members) < 2:
         return include
     order = {check["id"]: index for index, check in enumerate(members)}
@@ -150,15 +152,14 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False):
         if tier == "runner" and image != declarations.RUNNER_IMAGE:
             continue
         check["tier"] = tier
+        if (cpu := entry.get("lease", {}).get("cpu")) is not None:
+            check["cpu"] = cpu
         if reason := entry.get("tier_reason"):
             check["tier_reason"] = declarations.TIER_REASONS[reason]
         if entry.get("schedule") == "dispatch" or image not in entry.get("images", declarations.IMAGES):
             check["manual"] = True
         check["command"] = ["--image", image, *check["command"]]
-        # VM-tier checks that boot a VM in the lease use the Intel-gated job; on runner tier
-        # the hosted machine itself provides the host and nothing nests.
-        nested = tier == "vm" and "nested-vm" in entry.get("needs", [])
-        available[check["id"]] = (check, nested)
+        available[check["id"]] = (check, declarations.needs_nested_hosted_cpu(entry, tier))
     requested = set((checks or "").split())
     # The workflow treats any non-empty input as a selected run, so such a run must name IDs.
     if checks and not requested:

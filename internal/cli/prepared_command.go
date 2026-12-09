@@ -1061,14 +1061,6 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 	for _, note := range notes {
 		fmt.Fprintln(prepared.CLI.options.Stderr, note)
 	}
-	// Under yard isolation, provision saves the pairs that the yard's
-	// selected profiles declare, as init does; a yard that init still
-	// creates saves them in its network-policy stage.
-	if bootstrap == nil || bootstrap.init == nil {
-		if execution.pairs, err = prepared.CLI.prepareProvisionPairs(prepared.Loaded); err != nil {
-			return err
-		}
-	}
 	prepared.policy = execution.policy(prepared.Definition, prepared.Loaded.Context)
 	prepared.assess = func(ctx context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		if err := bootstrap.refresh(ctx, prepared.CLI); err != nil {
@@ -1082,9 +1074,6 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 		} else {
 			err = prepared.CLI.observeProvisionExecution(ctx, prepared.Loaded, prepared.Definition, execution)
 		}
-		if err == nil {
-			err = execution.pairs.assess(ctx)
-		}
 		if err != nil {
 			return "", domain.ActionDelta{}, err
 		}
@@ -1092,10 +1081,7 @@ func (prepared *preparedCommand) prepareProvision(ctx context.Context, _ *initBo
 		assessment := bootstrap.augment(domain.ActionAssessment{Changed: delta.Changed, Consequences: delta.Consequences})
 		delta.Changed, delta.Consequences = assessment.Changed, assessment.Consequences
 		if prepared.exactState == "" {
-			prepared.exactState = operationStateDigest(struct {
-				Inputs, Provision, Bootstrap string
-				Pairs                        any
-			}{inputs.binding(), execution.stateBinding(), bootstrap.stateBinding(), execution.pairs.stateBinding()})
+			prepared.exactState = operationStateDigest(struct{ Inputs, Provision, Bootstrap string }{inputs.binding(), execution.stateBinding(), bootstrap.stateBinding()})
 		}
 		return action, delta, err
 	}

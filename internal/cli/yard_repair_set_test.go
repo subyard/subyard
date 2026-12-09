@@ -1518,9 +1518,9 @@ func TestShellIntoARepairOnlyYardNeedsNoInstalledTooling(t *testing.T) {
 }
 
 // A network policy plan acts on every yard it stops or starts, not only the
-// yards named: a reconcile that starts a pending yard that needs repair, and
-// isolation on that isolates and restarts a drifted yard or a yard with
-// pending configuration, are refused before consent, naming that yard.
+// yards named: a reconcile that starts a pending yard that needs repair, and a
+// link under isolation that restarts a drifted third yard or a pending
+// endpoint, are refused before consent, naming that yard.
 func TestNetworkPlansAreGatedByEveryYardTheyRestart(t *testing.T) {
 	t.Run("reconcile starting a yard that needs repair", func(t *testing.T) {
 		harness := newRepairHarness(t)
@@ -1532,7 +1532,7 @@ func TestNetworkPlansAreGatedByEveryYardTheyRestart(t *testing.T) {
 			t.Fatalf("reconcile starting a yard that needs repair: code=%d writes=%d\n%s", code, host.writes, output)
 		}
 	})
-	t.Run("isolation restarting a drifted third yard", func(t *testing.T) {
+	t.Run("link restarting a drifted third yard", func(t *testing.T) {
 		harness := newRepairHarness(t)
 		third := filepath.Join(harness.scenario.request.ConfigHome, "yards", "third", "config.env")
 		if err := os.MkdirAll(filepath.Dir(third), 0o700); err != nil {
@@ -1542,12 +1542,12 @@ func TestNetworkPlansAreGatedByEveryYardTheyRestart(t *testing.T) {
 		code, output, host := networkRunWith(t, harness.scenario, func(host *networkCLIHost) {
 			host.ready = true
 			host.policy.Isolation = true
-		}, "-Y", "default", "network", "isolation", "on")
+		}, "-Y", "default", "network", "link", "default", "third")
 		if code == 0 || host.writes != 0 || !strings.Contains(output, "yard named needs repair first") {
-			t.Fatalf("isolation restarting a drifted yard that needs repair: code=%d writes=%d\n%s", code, host.writes, output)
+			t.Fatalf("link restarting a drifted yard that needs repair: code=%d writes=%d\n%s", code, host.writes, output)
 		}
 	})
-	t.Run("isolation restarting a yard with pending configuration", func(t *testing.T) {
+	t.Run("link restarting a pending endpoint", func(t *testing.T) {
 		scenario := newYardFailureScenario(t, true, true, "default", "named")
 		inspect := scenario.replayReleaseEngine(t)
 		scenario.runtime.failing(t, "named", true)
@@ -1556,9 +1556,9 @@ func TestNetworkPlansAreGatedByEveryYardTheyRestart(t *testing.T) {
 		code, output, host := networkRunWith(t, scenario, func(host *networkCLIHost) {
 			host.ready = true
 			host.policy.Isolation = true
-		}, "-Y", "default", "network", "isolation", "on")
+		}, "-Y", "default", "network", "link", "default", "named")
 		if code == 0 || host.writes != 0 || !strings.Contains(output, "yard named has pending configuration") {
-			t.Fatalf("isolation restarting a yard with pending configuration: code=%d writes=%d\n%s", code, host.writes, output)
+			t.Fatalf("link restarting a pending endpoint: code=%d writes=%d\n%s", code, host.writes, output)
 		}
 	})
 }

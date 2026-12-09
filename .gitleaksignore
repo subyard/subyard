@@ -50,3 +50,6 @@ release-owner/tests/fixtures/operation_peer.go:generic-api-key:222
 
 # Shell variable names for temporary files and host key fingerprints.
 scripts/reconcile-test-vms.sh:generic-api-key:57
+
+# A public OpenPGP key fingerprint pins the Google Chrome apt signing key in the share-web lane.
+config/profiles/android/tests/e2e/android-share-web.sh:generic-api-key:100

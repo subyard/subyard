@@ -27,7 +27,7 @@ func TestBootAppliesEgressBeforeAnyPowerChange(t *testing.T) {
 			reconciler := BootPowerReconciler{
 				Inventory: fake, Instances: fake, Power: fake,
 				NetworkPolicy: bootNetworkPolicyFunc(allowBootNetworkPolicy), EnsureNetworkLock: ensureBootNetworkLock,
-				ApplyEgress: func(context.Context, []string) error {
+				ApplyEgress: func(context.Context) error {
 					applied++
 					return test.failure
 				},
