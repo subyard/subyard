@@ -407,6 +407,14 @@ func (err *guestToolchainError) Unwrap() error { return err.cause }
 
 const guestRepairPackages = "dpkg --force-confdef --force-confold --configure -a"
 
+// A security.ubuntu.com backend can serve an index that lists files it does
+// not have yet, which fails the install with 404. archive.ubuntu.com carries the
+// same pool, and apt fetches a file one URI misses from the next URI of the entry.
+const guestUbuntuSecurityFallback = `ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+if [ -f "$ubuntu_sources" ]; then
+  sed -i 's#^URIs: http://security\.ubuntu\.com/ubuntu/\{0,1\}$#URIs: http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/#' "$ubuntu_sources"
+fi`
+
 // The previous exec can leave apt running. Its descendants inherit the lock,
 // and the revision marker becomes valid only once the install finishes.
 const guestToolchainInstall = `install -d -m 0755 /var/lib/subyard
@@ -421,6 +429,7 @@ for update in /var/lib/dpkg/updates/[0-9]*; do
   ` + guestRepairPackages + `
   break
 done
+` + guestUbuntuSecurityFallback + `
 apt_options='Acquire::Retries=5'
 group_tools=''
 if ! command -v sg >/dev/null 2>&1; then group_tools=util-linux-extra; fi
