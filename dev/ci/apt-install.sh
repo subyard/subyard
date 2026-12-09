@@ -70,21 +70,14 @@ for source in "$sources"/*.list "$sources"/*.sources; do
   printf 'apt-install: disabled unused runner source %s\n' "$source"
 done
 
-# An active entry is a deb line in a one-line source file or a deb822 stanza with URIs that is
-# not disabled. Comments and blank or emptied files configure nothing.
+# APT itself reads the sources and prints the indexes an update would fetch, without fetching or
+# locking anything. No binary package index among them means no active source.
 has_active_source() {
-  local source
-  for source in "$main_list" "$sources"/*.list; do
-    [ -f "$source" ] && grep -Eq '^[[:space:]]*deb(-src)?[[:space:]]' "$source" && return 0
-  done
-  for source in "$sources"/*.sources; do
-    awk 'BEGIN { enabled = 1 }
-      /^[[:space:]]*$/ { if (uris && enabled) found = 1; uris = 0; enabled = 1; next }
-      /^URIs:[[:space:]]*[^[:space:]]/ { uris = 1 }
-      tolower($0) ~ /^enabled:[[:space:]]*no[[:space:]]*$/ { enabled = 0 }
-      END { if (uris && enabled) found = 1; exit !found }' "$source" && return 0
-  done
-  return 1
+  local listing
+  listing="$(LC_ALL=C apt-get -o Debug::NoLocking=1 -o Dir::Etc::SourceList="$main_list" \
+    -o Dir::Etc::SourceParts="$sources" -o Dir::State::Lists="$lists" --print-uris update 2>&1)" \
+    || die "apt cannot read the configured sources: $listing"
+  grep -Eq "^'[^']+' [^ ]+_Packages " <<<"$listing"
 }
 
 # A hosted runner can start with its Ubuntu source file left without any entry, so that every
@@ -109,14 +102,15 @@ if ! has_active_source; then
       security="http://security.ubuntu.com/ubuntu/ $archive" ;;
     *) archive=http://ports.ubuntu.com/ubuntu-ports/ security="$archive" ;;
   esac
-  signed_by=()
-  keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
-  [ ! -f "$keyring" ] || signed_by=("Signed-By: $keyring")
+  keyring="${SUBYARD_CI_APT_KEYRING:-/usr/share/keyrings/ubuntu-archive-keyring.gpg}"
+  [ -f "$keyring" ] \
+    || die "no active apt source, and the Ubuntu archive keyring $keyring that would sign restored sources is missing"
   restored="$sources/subyard-ci-ubuntu.sources"
+  sudo -n install -d -m 0755 "$sources"
   printf '%s\n' 'Types: deb' "URIs: $archive" "Suites: $codename $codename-updates $codename-backports" \
-    'Components: main restricted universe multiverse' "${signed_by[@]}" '' \
+    'Components: main restricted universe multiverse' "Signed-By: $keyring" '' \
     'Types: deb' "URIs: $security" "Suites: $codename-security" \
-    'Components: main restricted universe multiverse' "${signed_by[@]}" \
+    'Components: main restricted universe multiverse' "Signed-By: $keyring" \
     | sudo -n install -m 0644 /dev/stdin "$restored"
   say "restored Ubuntu $codename archive sources in $restored"
 fi

@@ -411,7 +411,9 @@ const guestRepairPackages = "dpkg --force-confdef --force-confold --configure -a
 // not have yet, which fails the install with 404. archive.ubuntu.com carries the
 // same pool, and apt fetches a file one URI misses from the next URI of the entry.
 const guestUbuntuSecurityFallback = `ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
-if [ -f "$ubuntu_sources" ]; then
+# Only a regular file that still has the stock line is edited; sed -i would replace a symlink.
+if [ -f "$ubuntu_sources" ] && [ ! -L "$ubuntu_sources" ] &&
+  grep -Eqx 'URIs: http://security\.ubuntu\.com/ubuntu/?' "$ubuntu_sources"; then
   sed -i 's#^URIs: http://security\.ubuntu\.com/ubuntu/\{0,1\}$#URIs: http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/#' "$ubuntu_sources"
 fi`
 

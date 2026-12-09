@@ -243,12 +243,22 @@ func TestGuestToolchainAddsUbuntuSecurityFallback(t *testing.T) {
 		{"already added", fallback, fallback},
 		{"other mirror", custom, custom},
 		{"missing", "", ""},
+		{"symlink", stock, stock},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			sources := filepath.Join(testkit.TempDir(t), "ubuntu.sources")
+			directory := testkit.TempDir(t)
+			sources := filepath.Join(directory, "ubuntu.sources")
 			if test.before != "" {
-				testkit.WriteFile(t, sources, []byte(test.before), 0o644)
+				target := sources
+				if test.name == "symlink" {
+					target = filepath.Join(directory, "target.sources")
+					if err := os.Symlink(target, sources); err != nil {
+						t.Fatal(err)
+					}
+				}
+				testkit.WriteFile(t, target, []byte(test.before), 0o644)
 			}
+			before, _ := os.Lstat(sources)
 			script := strings.ReplaceAll(guestUbuntuSecurityFallback, "/etc/apt/sources.list.d/ubuntu.sources", sources)
 			if output, err := exec.Command("sh", "-eu", "-c", script).CombinedOutput(); err != nil {
 				t.Fatalf("fallback failed: %v: %s", err, output)
@@ -262,6 +272,12 @@ func TestGuestToolchainAddsUbuntuSecurityFallback(t *testing.T) {
 			}
 			if err != nil || string(got) != test.after {
 				t.Fatalf("sources = %q, want %q (err=%v)", got, test.after, err)
+			}
+			// A file the fallback leaves alone keeps its inode, and a symlink stays a symlink.
+			after, err := os.Lstat(sources)
+			if err != nil || (test.before == test.after && !os.SameFile(before, after)) ||
+				before.Mode().Type() != after.Mode().Type() {
+				t.Fatalf("fallback replaced %s (err=%v)", sources, err)
 			}
 		})
 	}

@@ -43,7 +43,9 @@ exit 98
 printf 'systemctl %s\\n' "$*" >> "$TRACE"
 exit "$STOP_EXIT"
 """)
+    # The source probe is APT's own reading of the fixture sources.
     (tools / "apt-get").write_text("""#!/bin/bash
+[[ " $* " != *" --print-uris update "* ]] || exec /usr/bin/apt-get "$@"
 [ -f "$CONF" ] || exit 97
 [ "$DEBIAN_FRONTEND" = noninteractive ] || exit 96
 printf 'apt-get %s\\n' "$*" >> "$TRACE"
@@ -77,6 +79,8 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         (tools / tool).chmod(0o700)
 
     conf = fixture / "apt.conf.d/80-subyard-ci-network"
+    keyring = fixture / "ubuntu-archive-keyring.gpg"
+    keyring.write_bytes(b"fixture keyring")
 
     main_list = fixture / "sources.list"
     main_text = ("# Ubuntu sources moved to ubuntu.sources\n"
@@ -88,8 +92,8 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
 
     def run(update=0, install=0, hosted=True, args=("jq", "ripgrep"), stop=0, hang="", ready_after=1,
             unavailable="", unknown="", update_output="", long_policy="", extra_env=None,
-            ubuntu_sources="Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\n",
-            universe="deb http://archive.ubuntu.com/ubuntu noble universe\n", main=None):
+            ubuntu_sources="Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble\nComponents: main\n",
+            universe="deb http://archive.ubuntu.com/ubuntu noble universe\n", main=None, sources_dir=True):
         sources, disabled, trace = fixture / "sources", fixture / "disabled", fixture / "trace"
         aptconf = fixture / "apt.conf.d"
         trace.unlink(missing_ok=True)
@@ -111,6 +115,10 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         # Only a comment mentions the host; the active entry is the Ubuntu archive.
         (sources / "universe.list").write_text("# deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n"
                                                + universe)
+        if not sources_dir:
+            for entry in sources.iterdir():
+                entry.unlink()
+            sources.rmdir()
         env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TRACE=str(trace),
                    UPDATE_EXIT=str(update), INSTALL_EXIT=str(install), STOP_EXIT=str(stop), HANG=hang,
                    READY_AFTER=str(ready_after), UNAVAILABLE=unavailable, UNKNOWN=unknown,
@@ -119,7 +127,7 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
                    SUBYARD_CI_APT_LISTS=str(package_lists), LONG_POLICY=long_policy, RUNNER_TEMP=str(fixture),
                    SUBYARD_CI_APT_UPDATE_TIMEOUT="2", SUBYARD_CI_APT_INSTALL_TIMEOUT="2",
                    SUBYARD_CI_APT_SOURCES=str(sources), SUBYARD_CI_APT_DISABLED=str(disabled),
-                   SUBYARD_CI_APT_CONF=str(aptconf), CONF=str(conf))
+                   SUBYARD_CI_APT_CONF=str(aptconf), CONF=str(conf), SUBYARD_CI_APT_KEYRING=str(keyring))
         env.pop("GITHUB_ACTIONS", None)
         env.pop("RUNNER_ENVIRONMENT", None)
         if hosted:
@@ -127,7 +135,7 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         env.update(extra_env or {})
         result = subprocess.run(["bash", str(helper), *args], env=env, capture_output=True, text=True)
         calls = trace.read_text().splitlines() if trace.exists() else []
-        left = sorted(entry.name for entry in sources.iterdir())
+        left = sorted(entry.name for entry in sources.iterdir()) if sources.exists() else []
         moved = sorted(entry.name for entry in disabled.iterdir()) if disabled.exists() else []
         return result, calls, left, moved
 
@@ -213,37 +221,52 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         assert calls == [stop, "apt-get update -q", "apt-get install -y jq ripgrep"], calls
 
     # A runner whose image left no active apt source gets the Ubuntu archive back before the update.
-    # Disabled or URI-less stanzas, comments and the third-party source it disables do not count.
+    # APT decides what is active: disabled stanzas, comments, source-only entries and the
+    # third-party source the helper disables do not count.
     os_release = fixture / "os-release"
     os_release.write_text('NAME="Ubuntu"\nID=ubuntu\nVERSION_CODENAME=noble\n')
+    entry = "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble\nComponents: main\n"
     empty = dict(main="# Ubuntu sources moved to ubuntu.sources\n", universe="",
-                 ubuntu_sources="Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nEnabled: no\n\n"
-                                "# URIs: http://archive.ubuntu.com/ubuntu\nTypes: deb\n")
-    for architecture, uris in (("amd64", ["http://archive.ubuntu.com/ubuntu/",
-                                          "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"]),
-                               ("arm64", ["http://ports.ubuntu.com/ubuntu-ports/"] * 2)):
-        result, calls, left, _ = run(**empty, extra_env=dict(SUBYARD_CI_OS_RELEASE=str(os_release),
-                                                               SUBYARD_CI_APT_ARCH=architecture))
-        assert result.returncode == 0, (architecture, result.stderr)
+                 ubuntu_sources=entry + "Enabled: no\n\n" + entry.replace("Types: deb", "Types: deb-src") + "\n"
+                                + entry + "Enabled: false\n\n" + entry + "Enabled: 0\n\n# " + entry.replace("\n", "\n# "))
+    restore_env = dict(SUBYARD_CI_OS_RELEASE=str(os_release))
+    for architecture, uris, extra in (
+            ("amd64", ["http://archive.ubuntu.com/ubuntu/",
+                       "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"], {}),
+            ("arm64", ["http://ports.ubuntu.com/ubuntu-ports/"] * 2, {}),
+            # A runner without the sources directory gets it created.
+            ("amd64", ["http://archive.ubuntu.com/ubuntu/",
+                       "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"], dict(sources_dir=False))):
+        result, calls, left, _ = run(**{**empty, **extra}, extra_env=dict(restore_env, SUBYARD_CI_APT_ARCH=architecture))
+        assert result.returncode == 0, (architecture, extra, result.stderr)
         assert calls == [stop, "apt-get update -q", "apt-get install -y jq ripgrep"], calls
         assert "subyard-ci-ubuntu.sources" in left, left
         restored = (fixture / "sources/subyard-ci-ubuntu.sources").read_text()
         assert re.findall(r"(?m)^URIs: (.*)$", restored) == uris, restored
         assert re.findall(r"(?m)^Suites: (.*)$", restored) == ["noble noble-updates noble-backports", "noble-security"]
+        assert re.findall(r"(?m)^Signed-By: (.*)$", restored) == [str(keyring)] * 2, restored
         assert "::warning title=APT sources missing::" in result.stdout, result.stdout
-        assert "bytes " in result.stderr and "ubuntu.sources" in result.stderr, result.stderr
-    # Without an Ubuntu release to restore it stops before apt runs and says why.
+        assert "bytes " in result.stderr, result.stderr
+    # Without an Ubuntu release or its archive keyring it stops before apt runs and says why.
     os_release.write_text("ID=debian\nVERSION_CODENAME=trixie\n")
-    result, calls, left, _ = run(**empty, extra_env=dict(SUBYARD_CI_OS_RELEASE=str(os_release)))
+    result, calls, left, _ = run(**empty, extra_env=restore_env)
     assert result.returncode == 2 and calls == [stop], (result.returncode, calls)
     assert "no active apt source" in result.stderr and "ID=debian" in result.stderr, result.stderr
     assert "subyard-ci-ubuntu.sources" not in left, left
-    # A single active entry in any form leaves the sources untouched.
+    os_release.write_text('ID=ubuntu\nVERSION_CODENAME=noble\n')
+    result, calls, left, _ = run(**empty, extra_env=dict(restore_env, SUBYARD_CI_APT_KEYRING=str(fixture / "missing.gpg")))
+    assert result.returncode == 2 and calls == [stop], (result.returncode, calls)
+    assert "archive keyring" in result.stderr and "missing.gpg" in result.stderr, result.stderr
+    assert "subyard-ci-ubuntu.sources" not in left, left
+    # Any entry APT reads as active leaves the sources untouched, in whatever spelling.
     for active in (dict(main="deb http://archive.ubuntu.com/ubuntu noble main\n"),
-                   dict(universe="  deb-src http://archive.ubuntu.com/ubuntu noble universe\n"),
-                   dict(ubuntu_sources="Types: deb\nEnabled: no\nURIs: http://a.example/\n\n"
-                                       "Types: deb\nURIs: mirror+file:/etc/apt/apt-mirrors.txt\n")):
-        result, calls, left, _ = run(**{**empty, **active})
+                   dict(universe="deb http://archive.ubuntu.com/ubuntu noble universe\n"),
+                   dict(ubuntu_sources=entry.lower()),
+                   dict(ubuntu_sources=entry.replace("URIs: ", "URIs:\n ")),
+                   dict(ubuntu_sources=entry + "Enabled: yes\n"),
+                   dict(ubuntu_sources=entry.replace("http://archive.ubuntu.com/ubuntu",
+                                                     "mirror+file:/etc/apt/apt-mirrors.txt"))):
+        result, calls, left, _ = run(**{**empty, **active}, extra_env=restore_env)
         assert result.returncode == 0 and "subyard-ci-ubuntu.sources" not in left, (active, result.stderr, left)
         assert "APT sources missing" not in result.stdout, active
 
