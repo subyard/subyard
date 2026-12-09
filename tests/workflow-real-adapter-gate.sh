@@ -418,14 +418,15 @@ assert a.CI_HOSTED_POLICIES == {"911e6588dded3367817a8c21c5a849dd5b945b2e",
                                 "bf7eea8d8a2ddc4073a7fe7d4be8a6ce6475a13e",
                                 "dcccabd1926c795ef9749c89e770a89875eeaf50",
                                 "db009feebe6cca65e065ad05f8c1f7a7deeeca56",
+                                "f7f01b7da3478cabd211ea7459ae206d609267b2",
                                 hosted_blob}
-assert a.CI_HOSTED_NESTED_POLICIES == {hosted_blob}
+assert a.CI_HOSTED_NESTED_POLICIES == {"f7f01b7da3478cabd211ea7459ae206d609267b2", hosted_blob}
 p = module("periodic", "dev/ci/plan-periodic-checks.py")
 # Hosted release work that needs nested VMs uses the Intel-gated job, including the split-covered run.
 release_declarations = a.check_declarations(root, a.profile_inventory(root))
 hosted_nested = {name for name, entry in release_declarations.items()
-                 if "nested-vm" in entry.get("needs", []) or "requires" in entry} & a.CI_HOSTED_CHECKS
-assert a.CI_HOSTED_NESTED == hosted_nested, sorted(hosted_nested ^ a.CI_HOSTED_NESTED)
+                 if "nested-vm" in entry.get("needs", [])} & a.CI_HOSTED_CHECKS
+assert a.hosted_nested_checks(root, a.profile_inventory(root)) == hosted_nested
 publication = module("publication", "dev/release-publication.py")
 hosted = dict(workflow_jobs((root / ".github/workflows/release-vm.yml").read_text()))
 assert "    if: ${{ inputs.checks != '[]' }}\n" in hosted["check"]
@@ -496,6 +497,10 @@ assert workflow.count('tar.gz" "${command[@]}"') == 2
 
 # Run both read/cancel steps with fake GitHub metadata and the real jq filters.
 periodic_jobs = dict(workflow_jobs(workflow))
+for name in ("check", "nested"):
+    run = next(step for _, _, step in workflow_steps(periodic_jobs[name])
+               if step.startswith("        name: Run the check\n"))
+    assert literal(run, "SUBYARD_E2E_POOL_CPU", "${{ matrix.cpu }}"), f"{name} must pass the matrix CPU to the pool"
 gh = r'''
 gh() {
   case "$1 $2" in
@@ -636,7 +641,7 @@ assert exercise_step("supersede", debian, legacy_runs, {}, run_id=20) == (0, "",
 assert exercise_step("supersede", ubuntu, legacy_runs, {}, run_id=20) == (0, "", [])
 print("ok: periodic schedule tracks commit coverage and supersedes full-run retries per lease image")
 
-# A nested check runs only on Intel models other than the Xeon Platinum 8573C. Reschedule retries
+# A nested check runs only on Intel runners outside Hyper-V. Reschedule retries
 # each check whose copies all skipped it, found by the CPU step's exact name.
 nested_steps = re.split(r"(?m)^      - ", periodic_jobs["nested"])
 cpu_step = next(step for step in nested_steps if step.startswith("name: Require a runner CPU"))
@@ -646,33 +651,75 @@ assert workflow.count(cpu_name) == 2 and f'.name == "{cpu_name}" and .conclusion
 cpu_script = dedent(cpu_step.split("        run: |\n", 1)[1])
 assert cpu_script.count("/proc/cpuinfo") == 2
 
-def exercise_cpu(vendor, model):
+release_cpu_script = dedent(re.split(r"(?m)^      - ", hosted["nested"])[1].split("        run: |\n", 1)[1])
+assert release_cpu_script.count("/proc/cpuinfo") == 2
+
+def exercise_cpu(vendor, model, hypervisor, script=cpu_script):
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         cpuinfo, output, summary = (Path(directory) / name for name in ("cpuinfo", "output", "summary"))
         cpuinfo.write_text(f"processor\t: 0\nvendor_id\t: {vendor}\nmodel name\t: {model}\n\n"
                            "processor\t: 1\nvendor_id\t: OtherVendor\nmodel name\t: Other\n")
         output.touch()
         summary.touch()
-        result = subprocess.run(["bash", "-euo", "pipefail", "-c", cpu_script.replace("/proc/cpuinfo", str(cpuinfo))],
+        # lscpu as on a runner: a missing hypervisor line on bare metal, field names translated
+        # outside the C locale, or lscpu failing after part of its output.
+        lscpu = Path(directory) / "bin" / "lscpu"
+        lscpu.parent.mkdir()
+        name = hypervisor.split(":")[-1]
+        lines = f"Architecture:  x86_64\nModel name:    {model}\n"
+        if name:
+            lines += f"Hypervisor vendor:                       {name}\nVirtualization type:     full\n"
+        script_text = f"printf '%s' '{lines}'\n"
+        if hypervisor.startswith("de:"):
+            german = lines.replace("Hypervisor vendor:", "Hypervisor-Anbieter:")
+            script_text = f'[ "$LC_ALL" = C ] || {{ printf \'%s\' \'{german}\'; exit 0; }}\n' + script_text
+        if hypervisor.startswith("fails:"):
+            script_text += "exit 1\n"
+        lscpu.write_text("#!/bin/sh\n" + script_text)
+        lscpu.chmod(0o700)
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", script.replace("/proc/cpuinfo", str(cpuinfo))],
                                 cwd=root, capture_output=True, text=True,
                                 env=dict(os.environ, CHECK_ID="p0-release-smoke", GITHUB_OUTPUT=str(output),
-                                         GITHUB_STEP_SUMMARY=str(summary)))
+                                         GITHUB_STEP_SUMMARY=str(summary),
+                                         PATH=f"{lscpu.parent}:{os.environ['PATH']}"))
         assert result.returncode == 0, result.stderr
         warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
         return output.read_text(), warnings, summary.read_text()
 
-for model in ("INTEL(R) XEON(R) PLATINUM 6975P-C", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz"):
-    assert exercise_cpu("GenuineIntel", model) == ("run=true\n", [], ""), model
-assert exercise_cpu("GenuineIntel", "Intel(R) Xeon(R) Platinum 8573c")[0] == "run=false\n"
-ran, warnings, summary = exercise_cpu("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C")
-assert ran == "run=false\n" and len(warnings) == 1, warnings
-assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs corrupt memory on the Xeon Platinum 8573C::")
-assert summary.startswith("### p0-release-smoke\nNot run on this INTEL(R) XEON(R) PLATINUM 8573C runner.")
-assert "corrupted memory" in summary and "rescheduled on another runner" in summary
-ran, warnings, summary = exercise_cpu("AuthenticAMD", "AMD EPYC 7763 64-Core Processor")
-assert ran == "run=false\n" and len(warnings) == 1, warnings
-assert warnings[0].startswith("::warning title=Rescheduled%2C nested VMs are too slow on AMD::")
-assert summary.startswith("### p0-release-smoke\nNot run on this AMD EPYC 7763 64-Core Processor runner.")
+# The Periodic and the Release VM CPU steps share one table: vendor, model, hypervisor vendor and
+# the skip title, or None where the check runs. Intel under Hyper-V skips on every CPU model; the
+# CPU models formerly excluded run under KVM.
+hyperv = "Rescheduled%2C nested VMs corrupt memory under Hyper-V"
+amd = "Rescheduled%2C nested VMs are too slow on AMD"
+cpu_table = [
+    ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", "KVM", None),
+    ("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C", "KVM", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6973P-C", "KVM", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz", "KVM", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", "", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", "fails:Microsoft", None),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6973P-C", "de:Microsoft", hyperv),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6973P-C", "Microsoft", hyperv),
+    ("GenuineIntel", "INTEL(R) XEON(R) PLATINUM 8573C", "Microsoft", hyperv),
+    ("GenuineIntel", "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz", "Microsoft", hyperv),
+    ("GenuineIntel", "Intel(R) Xeon(R) 6975P-C", "Microsoft", hyperv),
+    ("AuthenticAMD", "AMD EPYC 7763 64-Core Processor", "Microsoft", amd),
+    ("AuthenticAMD", "AMD EPYC 9V74 80-Core Processor", "KVM", amd),
+]
+for script in (cpu_script, release_cpu_script):
+    for vendor, model, hypervisor, title in cpu_table:
+        ran, warnings, summary = exercise_cpu(vendor, model, hypervisor, script)
+        if title is None:
+            assert (ran, warnings, summary) == ("run=true\n", [], ""), (model, hypervisor)
+            continue
+        assert ran == "run=false\n" and len(warnings) == 1, (model, hypervisor, warnings)
+        assert warnings[0].startswith(f"::warning title={title}::"), (model, hypervisor, warnings)
+        assert summary.startswith(f"### p0-release-smoke\nNot run on this {model} runner"), (model, summary)
+        assert "rescheduled on another runner" in summary, summary
+        if title == hyperv:
+            assert "Hyper-V" in summary and "4 of 27" in summary and "AMD" not in summary, summary
+        else:
+            assert "Hyper-V" in summary and "AMD under KVM is unmeasured" in summary, summary
 
 # A later Intel copy leaves the check to an earlier copy that already checked out the source.
 copy_step = next(step for step in nested_steps if step.startswith("name: Leave the check to an earlier copy"))
@@ -770,12 +817,11 @@ for shell in (("bash", "-e", "-c"), ("bash", "--noprofile", "--norc", "-eo", "pi
     assert code != 0 and dispatched == [] and summary == "", (shell, code, dispatched, summary)
 code, dispatched, _ = exercise_reschedule([nested_job("p0:release #1", False)], shell=("bash", "-e", "-c"))
 assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0:release -f origin=10 -f attempt=1 -f image={debian}"])
-print("ok: nested VM checks skip AMD and the Xeon Platinum 8573C and reschedule on other runners")
+print("ok: nested VM checks skip AMD and Intel under Hyper-V and reschedule on other runners")
 
 # Release VM: the same CPU gate, and a reschedule that keeps the request, commit and candidate inputs,
 # refuses a moved branch and stops after NESTED_ATTEMPTS.
 assert cpu_name in hosted["nested"]
-assert dedent(re.split(r"(?m)^      - ", hosted["nested"])[1].split("        run: |\n", 1)[1]).count("/proc/cpuinfo") == 2
 find_script, dispatch_script = (dedent(step.split("        run: |\n", 1)[1])
                                 for step in re.split(r"(?m)^      - ", reschedule)[1:])
 release_actions = r"""
@@ -855,6 +901,34 @@ for image in images:
 for group in default_plan.values():
     assert all(entry["command"][:2] == ["--image", debian]
                for entry in group["include"])
+
+# The matrix CPU reaches the actual pool config, and a missing field leaves the default intact.
+wrapper = (root / "dev/ci/periodic-e2e.sh").read_text()
+pool_probes = "\n".join(re.search(rf"(?ms)^{name}\(\) \{{.*?^\}}", wrapper)[0]
+                        for name in ("install_pool", "check_probes")).replace("$HOME", "$FIXTURE_HOME")
+pool_probes += dedent("""\
+
+    probe() { :; }
+    probe_after() { if [ "$2" = test-vms-service ]; then "$3" "${@:4}"; fi; }
+    incus_root() { :; }
+    incus_builds() { :; }
+    sg() { :; }
+    write_summary() { :; }
+    check_probes profile:fixture/cpu bundle
+    """)
+for cpu in ("", "5"):
+    with tempfile.TemporaryDirectory() as directory:
+        fixture = Path(directory)
+        yard = fixture / ".local/bin/yard"
+        yard.parent.mkdir(parents=True)
+        yard.write_text("#!/bin/sh\nexit 0\n")
+        yard.chmod(0o700)
+        subprocess.run(["bash", "-eu", "-c", pool_probes], check=True,
+                       env=dict(os.environ, FIXTURE_HOME=directory, LOGS=directory,
+                                RESULTS=str(fixture / "results"), SUBYARD_E2E_TIER="vm", SUBYARD_E2E_POOL_CPU=cpu))
+        config = (fixture / ".config/subyard/config.env").read_text().splitlines()
+        assert [line for line in config if line.startswith("E2E_VM_CPU=")] == ([f"E2E_VM_CPU={cpu}"] if cpu else [])
+
 # Exercise both hosted check paths through the real probe and its log pipeline.
 def write_proc_sample(proc, available, swap_free, avgs, totals, kills, swap_out, with_psi):
     proc.mkdir()
@@ -1049,10 +1123,11 @@ manual_regular = {"p0:reboot-verify", "periodic:entity-naming-acceptance", "peri
                   "periodic:preview-acceptance/canonical", "periodic:preview-acceptance/codex-export",
                   "periodic:status-fast-acceptance", "periodic:producer-lifecycle", "periodic:integration-remote",
                   "periodic:operator-extras-upgrade", "profile:github/installed-worker", "profile:github/release-activation"}
+manual_runner = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch" and entry["tier"] == "runner"}
 manual_lanes = manual_regular | manual_nested
 profile_dispatch = {entry["id"] for entry in profile_checks if entry["schedule"] == "dispatch"}
-assert not manual_lanes & set(commands)
-assert profile_dispatch == {name for name in manual_lanes if name.startswith("profile:")}
+assert not (manual_lanes | manual_runner) & set(commands)
+assert profile_dispatch == {name for name in manual_lanes | manual_runner if name.startswith("profile:")}
 for kind, expected in (("checks", manual_regular), ("nested", manual_nested)):
     assert {entry["id"] for entry in plan[kind]["include"] if entry["id"] in manual_lanes
             and entry.get("manual") and entry["tier"] == "vm"} == expected
@@ -1152,7 +1227,8 @@ lts_only = {entry["id"] for entry in plan["checks"]["include"] if not entry.get(
 assert {"profile:orca/bootstrap", "profile:hermes", "profile:openclaw"} <= lts_only and len(lts_only) >= 15
 assert {entry["id"] for entry in plan["nested"]["include"] if entry["id"].startswith("profile:")}.isdisjoint(lts_only)
 always_manual = {"p0:dependencies", incus_group["id"]} | manual_lanes
-for other, expected in ((images[1], first_only), (images[2], first_only | lts_only)):
+# Runner-tier dispatch lanes are planned only on the runner image, ubuntu-24.04.
+for other, expected in ((images[1], first_only | manual_runner), (images[2], first_only | lts_only)):
     other_plan = json.loads(subprocess.check_output(planner + ["--image", other], cwd=root, text=True))
     assert {entry["id"] for group in other_plan.values() for entry in group["include"]
             if entry.get("manual")} == expected | always_manual
@@ -1168,7 +1244,9 @@ for other, expected in ((images[1], first_only), (images[2], first_only | lts_on
 print("ok: periodic config sync runs by default and by dispatch, outside release acceptance")
 # Periodic-only profile lanes are planned for Periodic E2E but are never release checks.
 periodic_only = {entry["id"] for entry in profile_checks if not entry["release"] and entry["schedule"] == "periodic"}
-assert periodic_only <= set(entries) and not periodic_only & set(commands)
+runner_plan = json.loads(subprocess.check_output(planner + ["--image", ubuntu], cwd=root, text=True))
+runner_entries = {entry["id"] for group in runner_plan.values() for entry in group["include"] if not entry.get("manual")}
+assert periodic_only <= set(entries) | runner_entries and not periodic_only & set(commands)
 assert entries["vm:integration-selection/default"] == commands["vm:integration-selection/default"] + ["--slot", "1"]
 for name, command in commands.items():
     if name.startswith("vm:published-upgrade/"):
@@ -1276,7 +1354,8 @@ for name, entry in declared.items():
 assert {name for name, tier in actual_tiers.items() if tier != "vm"} == {
     name for name, entry in declared.items() if name in actual_tiers and a.resolve_tier(entry) != "vm"
 } | {container_pool["id"], incus_group["id"], config_sync["id"],
-     "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"}
+     "periodic:zabbly-download-smoke", "p0:dependencies", "p0:peer", "p0:transport"} | {
+    entry["id"] for entry in profile_checks if not entry["release"] and entry["tier"] == "runner"}
 assert {item["id"] for item in default_plan["nested"]["include"]} == {
     entry["id"] for entry in [*core["checks"], *profile_checks]
     if "nested-vm" in entry["needs"] and entry["id"] in entries
@@ -1286,13 +1365,15 @@ runner_checks = {
     "profile:android/full", "profile:android/memory-lease", "profile:android/share",
     "vm:p0-yard-maintenance",
 }
-assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks
+# Non-release runner lanes come from their profile declarations.
+runner_lanes = {entry["id"] for entry in profile_checks if not entry["release"] and entry["tier"] == "runner"}
+assert {name for name, tier in actual_tiers.items() if tier == "runner"} == runner_checks | runner_lanes
 assert all(item["command"][:2] == ["--image", "ubuntu-24.04"]
-           for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks)
+           for item in ubuntu_plan["checks"]["include"] if item["id"] in runner_checks | runner_lanes)
 # At the full level only the CI_HOSTED_RUNNER checks keep the runner tier.
 assert {name for name in runner_checks if a.resolve_tier(declared[name], "full", name) != "vm"} == {"profile:android/share"}
 overrides = {"vm:p0-legacy-continuation": {"tier": "runner", "needs": ["kvm"]},
-             maintenance: {"tier": "vm"}}
+             maintenance: {"tier": "vm", "lease": declared[maintenance]["lease"] | {"cpu": 5}}}
 moved_core = core | {"checks": [entry | overrides.get(entry["id"], {}) for entry in core["checks"]]}
 with patch.object(p.declarations, "load_core", return_value=moved_core):
     moved = p.plan(root, ubuntu)
@@ -1301,6 +1382,7 @@ with patch.object(p.declarations, "load_core", return_value=moved_core):
     # A check restored to the VM tier also resumes its Intel scheduling.
     nested = {item["id"] for item in moved["nested"]["include"]}
     assert {"vm:p0-yard-maintenance", "vm:staging-reliability"} <= nested
+    assert next(item["cpu"] for item in moved["nested"]["include"] if item["id"] == maintenance) == 5
     runner = [item for item in moved["checks"]["include"] if item["id"] == "p0:legacy-continuation"]
     assert runner[0]["command"][:2] == ["--image", "ubuntu-24.04"]
 lanes_command = ["bash", "dev/e2e/p0-acceptance.sh", "--list-lanes"]

@@ -393,6 +393,52 @@ with the viewer; it does not publish the emulator's private ports. As with norma
 the invoking environment must be trusted while its local viewer is open.
 GUI sockets are not mounted into agent environments.
 
+### Share a leased screen in a browser
+
+In a container yard whose owner runs Tailscale, an agent can give the operator a link that opens its
+leased screen in a browser, with taps, swipes, keys and text when it passes `--control`:
+
+```sh
+android-broker share --web --control --lease-file /tmp/my-android-lease.json
+android-broker unshare --lease-file /tmp/my-android-lease.json
+```
+
+`share --web` prints one `https://OWNER.TAILNET.ts.net:PORT/#SECRET` link. The operator opens it on
+any device in the tailnet with a current Chrome, Edge, Firefox or Safari; nothing is installed or
+run on that device. The page decodes the H.264 stream with WebCodecs, which browsers offer only on
+HTTPS pages. It is view-only without `--control`. The Back, Home and Recent apps buttons, a right
+click (Back), the wheel and the keyboard act on the device while the screen has focus.
+
+`yard init` publishes the route once per yard, as part of the Android profile's owner service: an
+owner loopback Incus proxy device `subyard-emu-web` to the yard's port 8766 and a `tailscale serve`
+HTTPS entry for the same owner port. The port is the `ANDROID_WEB_HOST_PORT` setting, by default
+the yard's SSH port plus 31000 wrapped into `1024..65535` like the
+[preview port](workflows.md#static-web-previews); settings refuse a port that another host listener
+setting uses. Init records the link
+origin in `/etc/subyard/emu-web.json` in the yard, or why there is none: no `tailscale` command,
+Tailscale not running or not logged in, HTTPS certificates not enabled for the tailnet (Tailscale
+admin console, DNS page), the owner port in use, or a `tailscale serve` handler on that port that
+Subyard did not create. `share --web` refuses with that reason; repeat `yard -Y NAME init` after
+fixing it. Enabling HTTPS certificates publishes the owner's tailnet machine name in the public
+Certificate Transparency logs. VM yards and yards that deselect the profile get no route, and init
+withdraws an earlier one; `yard teardown` withdraws the serve entry with the yard. Init changes the
+owner's Tailscale serve settings with elevated rights and never replaces a serve handler it did not
+create; it reads them without elevated rights and fails rather than guess when it cannot read them
+while the yard records a published route. After a rollback to a release without this route, the
+owner keeps the serve entry; remove it on the owner with `sudo tailscale serve --https=PORT off`.
+
+The yard serves the page and its WebSocket on loopback only while a lease is shared with `--web`.
+The secret in the link fragment is never sent in an HTTP request; the page sends it as its first
+WebSocket message, and a viewer without it gets no device stream. Each `share --web` relay start
+creates a new secret, so earlier links stop working; repeating the same `share --web` keeps the
+link. The newest browser tab replaces an earlier one, and the share ends with release, expiry or
+`unshare`, like the SSH share below. A yard serves one browser share at a time: another lease's
+`share --web` is refused until that share ends. For each viewer, the yard pushes the pinned
+scrcpy-server from the profile's toolchain to the device and starts it with H.264 video, no audio
+and the `--max-size` limit (default 1024). Anyone holding the link has the shared screen and, with
+`--control`, input on that device; treat it like the lease's ADB access. Browsers share cookies
+among all HTTPS services on the owner's tailnet name; the viewer page sets and reads none.
+
 ### Share a leased screen over the owner's SSH
 
 When the operator cannot run Subyard on the viewing computer, an agent in an L1 yard can share its
@@ -561,6 +607,19 @@ tests run the printed commands verbatim through an unprivileged local sshd. Rele
 runs `share` on the GitHub-hosted ubuntu-24.04 runner itself, as Periodic E2E does, because an
 emulator in a VM inside the runner VM does not accept UI input in time. This applies at the full
 release level too, where the other Android lanes require a VM.
+
+The same lane then checks the browser share; `--lane share-web` runs only that part. Without a
+`tailscale` command on the owner, `yard init` must record the unavailable route. With a recording
+stand-in for the Tailscale CLI, init must publish a root-made `tailscale serve` entry, the
+`subyard-emu-web` device and a root-owned `/etc/subyard/emu-web.json`, and a repeated init must not
+change the serve entry. The agent shares its lease with `share --web --control`, and headless
+Chrome or Chromium opens the printed link on the route's owner loopback origin, which is a secure
+context like HTTPS. It requires a decoded frame within 60 seconds, at least 4 of 8 clicks on the
+page that change the device's focused window and the page within 5 seconds, a median
+click-to-frame time of at most 3 seconds, a refused wrong secret, a reopened link that streams
+again, no emulator OOM kill, a link that stops answering after `unshare` while the lease keeps its
+device, and an init that withdraws the device when Tailscale stops. Scroll frame rates are logged.
+tailscaled's own HTTPS proxy and certificate are not part of the lane.
 
 ## Agent guidance
 

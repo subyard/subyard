@@ -208,34 +208,21 @@ func main() {
 		return
 	}
 	if len(os.Args) > 1 && os.Args[1] == "_network-egress" {
-		// An update passes --opt-out-unsupported: a host that never chose
-		// isolation and cannot isolate yards keeps them starting.
-		arguments := os.Args[2:]
-		optOut := len(arguments) > 1 && arguments[0] == "apply" && arguments[1] == "--opt-out-unsupported"
-		if optOut {
-			arguments = append([]string{"apply"}, arguments[2:]...)
-		}
 		bridge := ""
-		if len(arguments) == 2 {
-			bridge = arguments[1]
+		if len(os.Args) == 4 {
+			bridge = os.Args[3]
 		}
-		if len(arguments) < 1 || len(arguments) > 2 || arguments[0] != "apply" && arguments[0] != "check" ||
-			len(arguments) == 2 && !domain.SafeName(bridge) {
-			fmt.Fprintln(os.Stderr, "usage: _network-egress <apply [--opt-out-unsupported]|check> [BRIDGE]")
+		if len(os.Args) < 3 || len(os.Args) > 4 || os.Args[2] != "apply" && os.Args[2] != "check" ||
+			len(os.Args) == 4 && !domain.SafeName(bridge) {
+			fmt.Fprintln(os.Stderr, "usage: _network-egress <apply|check> [BRIDGE]")
 			os.Exit(2)
 		}
 		service := yardnetwork.Service{Host: incusclient.New(os.Getenv("SUBYARD_INCUS_SOCKET"), "projects"),
 			Lock: networkruntime.HostLock{}, Egress: networkruntime.EgressFirewall{}}
 		var err error
-		if optOut {
-			var notice string
-			if notice, err = service.OptOutUnsupported(ctx, bridge); notice != "" {
-				fmt.Println(notice)
-			}
-		}
-		if err == nil && arguments[0] == "apply" {
+		if os.Args[2] == "apply" {
 			err = service.ApplyEgress(ctx, bridge)
-		} else if err == nil {
+		} else {
 			err = service.CheckEgress(ctx, bridge)
 		}
 		if err != nil {
@@ -455,24 +442,13 @@ func main() {
 
 		// The boot host reads a policy keyed by yard ID through the instance markers.
 		bootHost := yardnetwork.IDKeyedHost{Host: client, IDs: yardnetwork.InstanceYardIDs(ctx, client)}
-		bootGuard := hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState, AutomaticRetry: true}
 		bootPolicy := &yardnetwork.Service{Host: bootHost, Lock: networkruntime.HostLock{},
 			UseApprovedIngress: true, ClearStaleUDP: (hostruntime.ConntrackCleaner{}).Clear,
-			Egress: networkruntime.EgressFirewall{},
-			// Boot applies the network settings of stopped yards, isolating
-			// pending ones or restoring them after a recorded opt-out, behind
-			// the same host network guard as its starts.
-			Guard: func(ctx context.Context) error {
-				instances, err := client.ListInstances(ctx)
-				if err != nil {
-					return err
-				}
-				return bootGuard.Check(ctx, yardnetwork.ManagedBridges(instances))
-			}}
+			Egress: networkruntime.EgressFirewall{}}
 		os.Exit(cli.RunBootPower(ctx, os.Args[2:], os.Stdout, os.Stderr,
 			application.BootPowerReconciler{
 				Inventory: client, Instances: client, Power: client,
-				Network:       bootGuard,
+				Network:       hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState, AutomaticRetry: true},
 				NetworkPolicy: bootPolicy,
 				AfterStart:    bootPolicy.ClearBootStaleUDP,
 				ReconcilePublications: func(ctx context.Context, yard yardnetwork.Yard) ([]string, error) {
@@ -486,13 +462,9 @@ func main() {
 					return err
 				},
 				EnsureNetworkLock: networkruntime.EnsureHostLock,
-				ApplyEgress: func(ctx context.Context, bridges []string) error {
-					return bootPolicy.ApplyBootEgress(ctx, bridges, func(notice string) {
-						fmt.Fprintln(os.Stderr, "subyard-power: "+notice)
-					})
-				},
-				PowerLock:      networkruntime.HostLock{},
-				LocalAddresses: hostruntime.LocalAddresses,
+				ApplyEgress:       func(ctx context.Context) error { return bootPolicy.ApplyEgress(ctx, "") },
+				PowerLock:         networkruntime.HostLock{},
+				LocalAddresses:    hostruntime.LocalAddresses,
 			}))
 	}
 	root, err := repositoryRoot()

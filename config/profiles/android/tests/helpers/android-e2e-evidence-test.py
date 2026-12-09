@@ -770,6 +770,13 @@ sudo() {
             assert observed['error'] == 'ssh-command-refused'
         if cleanup_exit == 0:
             assert not work.exists()
+# A locked operator account is named before the generic transport refusal it causes.
+with tempfile.TemporaryDirectory(prefix='android-remote-locked-', dir='/tmp') as directory:
+    (Path(directory) / 'remote-catalog.err').write_text('dev@127.0.0.1: Permission denied (publickey).\n')
+    (Path(directory) / 'sshd.log').write_text('User dev not allowed because account is locked\n')
+    assert remote_evidence.record('remote-catalog', 'read', 1, 255, directory)['error'] == 'ssh-account-locked'
+    (Path(directory) / 'sshd.log').unlink()
+    assert remote_evidence.record('remote-catalog', 'read', 1, 255, directory)['error'] == 'ssh-transport'
 with tempfile.TemporaryDirectory(prefix='android-remote-invalid-', dir='/tmp') as directory:
     diagnostic = Path(directory) / 'invalid.log'
     diagnostic.write_text(remote_evidence.PREFIX + '{"stage":"private-diagnostic-canary"}\n')
@@ -912,9 +919,16 @@ with tempfile.TemporaryDirectory(prefix='android-host-cgroup-') as temporary:
         assert 'private-token' not in output.getvalue()
 
 # A fast boot must still leave enough rendered time for an owned viewer heartbeat.
-for heartbeat, renew in ((300, True), (300, False), (True, True), (0, True), (1201, True)):
+# The installed launcher execs its engine as `yard`; only that executable identifies the viewer.
+for heartbeat, renew, foreign in ((300, True, False), (300, False, False), (True, True, False), (0, True, False),
+                                  (1201, True, False), (300, True, True)):
     with tempfile.TemporaryDirectory(prefix='android-remote-renewal-') as temporary:
         clock, process_state = [0], {}
+        launcher = Path(temporary, 'runtime/releases/1.0.0/bin/yard')
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text('#!/bin/sh\n')
+        Path(temporary, 'runtime/current').symlink_to('releases/1.0.0')
+        engine = Path('/elsewhere/yard-engine') if foreign else launcher.parent / 'yard-engine'
         def remote_run(arguments, **kwargs):
             if arguments[1:3] == ['host', 'add']:
                 return SimpleNamespace(returncode=0, stdout=b'')
@@ -954,7 +968,7 @@ for heartbeat, renew in ((300, True), (300, False), (True, True), (0, True), (12
         def remote_descendants(owned, *capture):
             owned.update({pid: remote_identity(pid) for pid in (12346, 12347, 12348)})
         def remote_arguments(pid):
-            return {12346: [b'/candidate/yard', b'-Y', b'fixture-owner/owner', b'emu', b'view'],
+            return {12346: [b'yard', b'-Y', b'fixture-owner/owner', b'emu', b'view'],
                     12347: [b'/controller/tools/subyard-e2e-scrcpy/scrcpy'],
                     12348: [b'/controller/tools/platform-tools/adb']}.get(pid, [])
         def remote_signal(identity, number):
@@ -963,7 +977,7 @@ for heartbeat, renew in ((300, True), (300, False), (True, True), (0, True), (12
                 assert process_state['runs'] == 1 and clock[0] >= heartbeat
                 process_state['cancelled'] = True
                 process_state['ends'] = clock[0]
-        with patch.object(sys, 'argv', ['remote-viewer', '/candidate/yard', temporary,
+        with patch.object(sys, 'argv', ['remote-viewer', str(Path(temporary, 'runtime/current/bin/yard')), temporary,
                                        '/controller/tools', 'owner', 'project', 'instance', '']), \
                 patch.object(remote_viewer.subprocess, 'run', side_effect=remote_run), \
                 patch.object(remote_viewer.subprocess, 'Popen', side_effect=remote_process), \
@@ -973,7 +987,7 @@ for heartbeat, renew in ((300, True), (300, False), (True, True), (0, True), (12
                 patch.object(remote_viewer, 'observe_descendants', side_effect=remote_descendants), \
                 patch.object(remote_viewer, 'process_arguments', side_effect=remote_arguments), \
                 patch.object(remote_viewer, 'process_executable', side_effect=lambda pid:
-                             Path('/controller/tools/platform-tools/adb') if pid == 12348 else None), \
+                             {12346: engine, 12348: Path('/controller/tools/platform-tools/adb')}.get(pid)), \
                 patch.object(remote_viewer, 'signal_owned', side_effect=remote_signal), \
                 patch.object(remote_viewer.signal, 'signal'), \
                 patch.object(remote_viewer.time, 'monotonic', side_effect=lambda: clock[0]), \
@@ -981,14 +995,17 @@ for heartbeat, renew in ((300, True), (300, False), (True, True), (0, True), (12
                 contextlib.redirect_stdout(io.StringIO()) as output:
             try:
                 remote_viewer.main()
-                assert type(heartbeat) is int and 1 <= heartbeat <= 1200 and renew
+                assert type(heartbeat) is int and 1 <= heartbeat <= 1200 and renew and not foreign
             except RuntimeError as exc:
-                expected = ('remote standalone viewer did not acquire and renew its own lease'
+                expected = ('could not identify the public viewer for cancellation' if foreign else
+                            'remote standalone viewer did not acquire and renew its own lease'
                             if type(heartbeat) is int and 1 <= heartbeat <= 1200 else 'invalid public heartbeat interval')
-                assert str(exc) == expected and (not renew or type(heartbeat) is not int or not 1 <= heartbeat <= 1200)
-        assert ('standalone-view=PASS lease=renewed-released' in output.getvalue()) is (heartbeat == 300 and renew)
-        assert ('standalone-cancellation=PASS' in output.getvalue()) is (heartbeat == 300 and renew)
-        if heartbeat == 300 and renew:
+                assert str(exc) == expected and (foreign or not renew or type(heartbeat) is not int
+                                                 or not 1 <= heartbeat <= 1200)
+        passed = heartbeat == 300 and renew and not foreign
+        assert ('standalone-view=PASS lease=renewed-released' in output.getvalue()) is passed
+        assert ('standalone-cancellation=PASS' in output.getvalue()) is passed
+        if passed:
             assert process_state['runs'] == 1, 'renewal and cancellation must share one emulator boot'
 
 # One emulator has a primary and an egress unit; idle cleanup requires neither.
@@ -1274,6 +1291,9 @@ for suffix in ('', '; runtime was stopped'):
     summary = viewer.capture_summary(memory_error + suffix, 1)
     assert summary['capacity'] == expected_capacity and viewer.valid_viewer_summary(summary)
     assert viewer.safe_memory_refusal(summary)
+# A declared-total refusal reports its total headroom with the same deficit evidence.
+summary = viewer.capture_summary(memory_error.replace('source=cgroup', 'source=total'), 1)
+assert summary['capacity'] == dict(expected_capacity, limiting_source='total') and viewer.safe_memory_refusal(summary)
 # Only a bounded, failed, non-rendering memory refusal with a real deficit is expected.
 for raw, code in ((memory_error, 0), (memory_error, 124),
                   (memory_error + '\nINFO: Texture: 640x360', 1),

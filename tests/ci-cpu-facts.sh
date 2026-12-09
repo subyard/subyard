@@ -172,3 +172,118 @@ sudo() {
 output="$(set +e; facts 2>&1)"
 grep -Fxq 'cpu-facts host=runner model_name: Long' <<<"$output" || fail "runner facts lack the CPU facts: $output"
 printf 'ok: nested VM failures record CPU, KVM, Incus, QEMU and OVMF facts of the runner, leased VM and nested VMs\n'
+
+# A failed check prints the leased VM's kernel faults: crashed processes, oopses and warnings,
+# as the fault kind and fixed parsed fields only, never message text, for the newest 40 faults,
+# and a fixed line when there are none or the log or its filter fails.
+FAULTS="$ROOT/dev/e2e/kernel-faults.sh"
+kernel_log="$TMP/kernel.log"
+{ printf '[   12.000000] systemd[1]: Started ssh.service\n'
+  printf '[   21.077352] cloud-init[316]: double free or corruption (out)\n'
+  printf '[  250.100000] traps: bash[4242] general protection fault ip:55d0 sp:7ffd error:0 in bash[5000+e8000]\n'
+  printf '[  251.200000] lease-host kernel: bash[4243]: segfault at 10 ip 000055d0 sp 00007ffd error 4 in bash[5000+e8000]\n'
+  printf '[  251.300000] GC Thread#0[123]: segfault at 0 ip 00007f00 sp 00007ffe error 6 in libjvm.so[7f00+100]\n'
+  printf '[  251.400000] traps: kworker/u8:1[77] trap invalid opcode ip:1 sp:2 error:0\n'
+  printf '[  252.300000] BUG: unable to handle page fault for address: ffffffff9bb54ec0\n'
+  printf '[  252.300100] Oops: Oops: 0003 [#1] PREEMPT SMP NOPTI\n'
+  printf '[  252.300200] Oops: general protection fault, probably for non-canonical address 0xdead: 0000 [#2] SMP\n'
+  # A valid task name outside the printable set keeps the record without its name.
+  printf '[  251.500000] c++filt[42]: segfault at 8 ip 00401000 sp 7ffc error 4 in c++filt[400000+1000]\n'
+  printf '[  251.600000] worker[1] task[123]: segfault at 10 ip 1 sp 1 error 4\n'
+  printf '[  251.700000] traps: worker[1] task[124] trap invalid opcode ip:1 sp:2 error:0\n'
+  printf '[  251.800000] traps: tab\tname[77] trap invalid opcode ip:1 sp:2 error:0\n'
+  printf '[  251.900000] quote"name[78]: segfault at 10 ip 1 sp 1 error 4\n'
+  printf '[  253.400000] WARNING: CPU: 1 PID: 316 at mm/slub.c:100 free_to_partial_list+0x1/0x2\n'
+  # Fault records that carry other text, and unrelated records that contain the signatures.
+  printf '[  253.500000] WARNING: CPU: 2 PID: 9 at drivers/x.c:1 x_probe+0x5/0x9 authorization: fixture-canary\n'
+  printf '[  253.550000] WARNING: CPU: 3 PID: 8 at drivers/y.c:1 %s+0x1/0x2\n' "$(printf 's%.0s' {1..800})"
+  printf '[  253.600000] BUG: kernel NULL pointer dereference, authorization: fixture-canary\n'
+  printf '[  253.700000] Oops: authorization fixture-canary\n'
+  printf '[  254.000000] audit: token=fixture-canary bash[123]: segfault at 10 ip 1 sp 1 error 4\n'
+  printf '[  254.300000] a-task-name-of-16[5]: segfault at 10 ip 1 sp 1 error 4\n'
+  printf '[  260.000000] driver: DEBUG: password=fixture-canary\n'
+  printf '[  260.100000] audit: type=1400 name="/srv/Oops: fixture-canary"\n'
+  printf '[  260.300000] traps:bash[1] general protection fault fixture-canary\n'
+  printf '[  260.600000] WARNING: fixture-canary\n'
+  printf 'BUG: unstamped fixture-canary\n'; } > "$kernel_log"
+output="$(SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" || fail "kernel faults failed: $output"
+[ "$output" = "kernel-faults host=lease: [  250.100000] kind=trap comm=\"bash\" pid=4242
+kernel-faults host=lease: [  251.200000] kind=segfault comm=\"bash\" pid=4243 at=10 error=4
+kernel-faults host=lease: [  251.300000] kind=segfault comm=\"GC Thread#0\" pid=123 at=0 error=6
+kernel-faults host=lease: [  251.400000] kind=trap comm=\"kworker/u8:1\" pid=77
+kernel-faults host=lease: [  252.300000] kind=bug
+kernel-faults host=lease: [  252.300100] kind=oops code=0003 die=1
+kernel-faults host=lease: [  252.300200] kind=oops code=0000 die=2
+kernel-faults host=lease: [  251.500000] kind=segfault pid=42 at=8 error=4
+kernel-faults host=lease: [  251.600000] kind=segfault pid=123 at=10 error=4
+kernel-faults host=lease: [  251.700000] kind=trap pid=124
+kernel-faults host=lease: [  251.800000] kind=trap pid=77
+kernel-faults host=lease: [  251.900000] kind=segfault pid=78 at=10 error=4
+kernel-faults host=lease: [  253.400000] kind=warning cpu=1 pid=316 at=free_to_partial_list+0x1/0x2
+kernel-faults host=lease: [  253.500000] kind=warning cpu=2 pid=9 at=x_probe+0x5/0x9
+kernel-faults host=lease: [  253.550000] kind=warning cpu=3 pid=8 at=$(printf 's%.0s' {1..96})
+kernel-faults host=lease: [  253.600000] kind=bug
+kernel-faults host=lease: [  253.700000] kind=oops" ] \
+  || fail "unexpected kernel faults: $output"
+# The newest 40 faults, each at most 200 bytes.
+for index in $(seq 1 60); do
+  printf '[ %d.0] bash[%d]: segfault at %s ip 1 sp 1 error 4\n' "$index" "$index" "$(printf 'f%.0s' {1..400})"
+done > "$kernel_log"
+output="$(SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" || fail 'bounded kernel faults failed'
+prefix='kernel-faults host=lease: '
+record="[ 21.0] kind=segfault comm=\"bash\" pid=21 at=$(printf 'f%.0s' {1..400})"
+[ "$(wc -l <<<"$output")" = 40 ] && [ "$(head -n 1 <<<"$output")" = "${prefix}${record:0:200}" ] \
+  && [ "$(awk '{print length($0)}' <<<"$output" | sort -n | uniq)" = "$((200 + ${#prefix}))" ] \
+  || fail "kernel faults were not bounded: $(head -c 400 <<<"$output")"
+# A boot log larger than the address-space limit is streamed: the newest fault is still printed.
+{ awk 'BEGIN { for (i = 0; i < 460000; i++) print "[ 1.0] systemd[1]: a long unrelated kernel record that the filter streams past" }'
+  printf '[ 9.0] BUG: kernel NULL pointer dereference, address: 0000000000000008\n'; } > "$kernel_log"
+output="$(ulimit -v 24576; SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" || fail 'large kernel log failed'
+[ "$output" = 'kernel-faults host=lease: [ 9.0] kind=bug' ] || fail "large kernel log: $output"
+printf '[ 1.0] systemd[1]: Started ssh.service\n' > "$kernel_log"
+[ "$(SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" = 'kernel-faults host=lease: none' ] \
+  || fail 'a clean kernel log did not print none'
+[ "$(SUBYARD_KERNEL_FAULTS_LOG="$TMP/missing.log" bash "$FAULTS" lease)" = 'kernel-faults host=lease: unavailable' ] \
+  || fail 'an unreadable kernel log did not print unavailable'
+# A failing filter is not a clean log.
+install -d -m 0700 "$TMP/awk-fails"
+printf '#!/bin/sh\ncat >/dev/null\nexit 2\n' > "$TMP/awk-fails/awk"
+chmod 0700 "$TMP/awk-fails/awk"
+[ "$(PATH="$TMP/awk-fails:$PATH" SUBYARD_KERNEL_FAULTS_LOG="$kernel_log" bash "$FAULTS" lease)" = 'kernel-faults host=lease: unavailable' ] \
+  || fail 'a failing kernel fault filter did not print unavailable'
+for label in '' Lease 'a b'; do
+  if bash "$FAULTS" "$label" >/dev/null 2>&1; then fail "kernel faults accepted level label '$label'"; fi
+done
+
+# Only a failed check on a hosted run asks the leased VM for them.
+eval "$(function_source "$ROOT/dev/agent-e2e.sh" show_guest_kernel_faults)"
+rm -f "$TMP/guest-calls"
+show_guest_kernel_faults 1 /var/tmp/subyard-worktree.a
+[ ! -e "$TMP/guest-calls" ] || fail 'printed kernel faults outside hosted runs'
+export SUBYARD_E2E_CPU_FACTS=1
+show_guest_kernel_faults 1 /var/tmp/subyard-worktree.a
+failed="$(show_guest_kernel_faults 2 /var/tmp/subyard-worktree.c)" || fail 'unavailable kernel faults failed the run'
+[ "$failed" = 'agent-e2e: VM2 kernel faults unavailable' ] || fail "unavailable kernel faults: $failed"
+[ "$(cat "$TMP/guest-calls")" = '60|1 sudo -n bash /var/tmp/subyard-worktree.a/src/dev/e2e/kernel-faults.sh lease
+60|2 sudo -n bash /var/tmp/subyard-worktree.c/src/dev/e2e/kernel-faults.sh lease' ] \
+  || fail "guest kernel fault calls: $(cat "$TMP/guest-calls")"
+# A guest check keeps its exit status; only a failed one asks for kernel faults.
+eval "$(function_source "$ROOT/dev/agent-e2e.sh" run_guest)"
+phase_start() { :; }
+phase_end() { :; }
+# shellcheck disable=SC2034 # read by the evaluated run_guest
+prepare_guest() { PREPARED_DIRECTORY=/var/tmp/subyard-worktree.d; }
+write_guest_command() { :; }
+normalize_terminal_progress() { cat; }
+# Through eval, so shellcheck does not take these stubs for the helpers called above.
+eval 'show_guest_cpu_facts() { :; }
+show_guest_kernel_faults() { printf "faults %s %s\n" "$1" "$2"; }'
+guest() { case "$2" in */run.sh) return "$CHECK_RC" ;; esac; }
+output="$(CHECK_RC=0 run_guest 1 bundle hash check)" || fail 'a passing guest check failed'
+! grep -q '^faults' <<<"$output" || fail "a passing guest check printed kernel faults: $output"
+rc=0
+output="$(CHECK_RC=7 run_guest 1 bundle hash check)" || rc=$?
+[ "$rc" = 7 ] && grep -Fxq 'faults 1 /var/tmp/subyard-worktree.d' <<<"$output" \
+  || fail "a failed guest check: rc=$rc output=$output"
+unset SUBYARD_E2E_CPU_FACTS
+printf 'ok: a failed nested check records the leased VM kernel faults, bounded\n'

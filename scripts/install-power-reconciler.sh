@@ -136,9 +136,7 @@ exec {publication_engine_fd}<&-
 # Managed starts and teardown must work before the next host reboot.
 "$RECONCILER_PATH" _network-lock ensure \
   || die "could not initialize the host network policy lock"
-# A host that never chose yard isolation and cannot isolate yards records the
-# opt-out, so the update keeps its yards starting.
-"$RECONCILER_PATH" _network-egress apply --opt-out-unsupported "${INCUS_BRIDGE:-${INCUS_NETWORK:-incusbr0}}" \
+"$RECONCILER_PATH" _network-egress apply \
   || die "could not apply the host egress rules of yard isolation"
 
 tmp="$(mktemp)"

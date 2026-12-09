@@ -295,6 +295,41 @@ assert_fixture_phase() {
     || die "fixture phase is $actual, expected $expected"
 }
 
+print_power_reconcile_journal() {
+  # Best-effort diagnostics must not hold the failure they explain.
+  sudo -n timeout --kill-after=5 30 journalctl --boot --unit subyard-power-reconcile.service \
+    --no-pager --output short-monotonic --lines 80 >&2 || true
+}
+
+# The unit is Type=exec: its start job completes once the reconciler process runs, so
+# `systemctl start` returns, and a boot can finish, before the attempt ends. Wait for
+# an attempt of this boot to start and end; a failed attempt parks in auto-restart,
+# which the caller's result check reports. The budget covers a boot-time start behind
+# network-online.target plus one attempt (RuntimeMaxSec=120); it only guards against
+# a stuck unit, and each probe runs within it.
+wait_power_reconcile_settled() {
+  local deadline=$((SECONDS + 300)) remaining state='' started rc
+  while remaining=$((deadline - SECONDS)); (( remaining > 0 )); do
+    rc=0
+    state="$(sudo -n timeout "$remaining" systemctl show subyard-power-reconcile.service \
+      --property=ActiveState --property=SubState --property=ExecMainStartTimestampMonotonic)" \
+      || rc=$?
+    if [ "$rc" != 0 ]; then
+      print_power_reconcile_journal
+      die "cannot observe the current power reconciler attempt: systemctl show exited $rc"
+    fi
+    started="$(sed -n 's/^ExecMainStartTimestampMonotonic=//p' <<<"$state")"
+    if grep -Fxq 'SubState=auto-restart' <<<"$state"; then return 0; fi
+    if [[ "$started" =~ ^[1-9][0-9]*$ ]] \
+      && ! grep -Eqx 'ActiveState=(active|activating|deactivating|reloading)' <<<"$state"; then
+      return 0
+    fi
+    sleep 1
+  done
+  print_power_reconcile_journal
+  die "power reconciler attempt did not end within 300 s: ${state//$'\n'/, }"
+}
+
 assert_post_reboot_candidate() {
   local previous_boot current_boot current_route manager_state started instance_state
   previous_boot="$(read_fixture_value "$BOOT_ID_STATE")"
@@ -316,20 +351,23 @@ assert_post_reboot_candidate() {
   load_release_targets
   assert_candidate_state
   assert_runtime_links "$CANDIDATE_RELEASE_TARGET" "$OLD_RELEASE_TARGET"
+  wait_power_reconcile_settled
   manager_state="$(sudo -n systemctl show subyard-power-reconcile.service \
     --property=LoadState --property=NeedDaemonReload \
     --property=ActiveState --property=SubState --property=Result \
     --property=ExecMainStatus --property=ExecMainStartTimestampMonotonic)" \
     || die 'cannot observe current-boot power reconciler result'
   started="$(sed -n 's/^ExecMainStartTimestampMonotonic=//p' <<<"$manager_state")"
-  grep -Fxq 'LoadState=loaded' <<<"$manager_state" \
+  if ! { grep -Fxq 'LoadState=loaded' <<<"$manager_state" \
     && grep -Fxq 'NeedDaemonReload=no' <<<"$manager_state" \
     && grep -Fxq 'ActiveState=inactive' <<<"$manager_state" \
     && grep -Fxq 'SubState=dead' <<<"$manager_state" \
     && grep -Fxq 'Result=success' <<<"$manager_state" \
     && grep -Fxq 'ExecMainStatus=0' <<<"$manager_state" \
-    && [[ "$started" =~ ^[1-9][0-9]*$ ]] \
-    || die "candidate did not reconcile successfully in the current boot: ${manager_state//$'\n'/, }"
+    && [[ "$started" =~ ^[1-9][0-9]*$ ]]; }; then
+    print_power_reconcile_journal
+    die "candidate did not reconcile successfully in the current boot: ${manager_state//$'\n'/, }"
+  fi
   instance_state="$(incus list "$INSTANCE" --project "$PROJECT" --format csv -c s)"
   [ "$instance_state" = RUNNING ] \
     || die "desired-running yard is $instance_state after reboot"

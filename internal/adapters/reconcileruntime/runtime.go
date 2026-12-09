@@ -51,27 +51,6 @@ type networkPairPlanner interface {
 	PairChanges(context.Context, yardnetwork.Yard) (added, removed []yardnetwork.Pair, err error)
 }
 
-// networkIsolationPlanner reports how the network-policy stage isolates the yard.
-type networkIsolationPlanner interface {
-	RestartsToIsolate(context.Context, yardnetwork.Yard) (bool, error)
-	DefaultIsolation(context.Context, string) (bool, error)
-}
-
-// NetworkIsolation reports whether the network-policy stage restarts this
-// running yard to isolate it. It refuses a host that cannot isolate yards
-// while isolation is on only by default.
-func (runtime Runtime) NetworkIsolation(ctx context.Context) (restarts bool, err error) {
-	planner, ok := runtime.NetworkPolicy.(networkIsolationPlanner)
-	if !ok {
-		return false, nil
-	}
-	yard := runtime.networkPolicyYard()
-	if _, err := planner.DefaultIsolation(ctx, yard.Network); err != nil {
-		return false, err
-	}
-	return planner.RestartsToIsolate(ctx, yard)
-}
-
 // NetworkPairChanges reports the pairs that the network-policy stage saves
 // for this yard under isolation, each restarting its target.
 func (runtime Runtime) NetworkPairChanges(ctx context.Context) (added, removed []yardnetwork.Pair, err error) {
@@ -202,13 +181,6 @@ func (runtime Runtime) CheckStage(ctx context.Context, stage ports.ReconcileStag
 		drift, routeErr := runtime.previewRouteDrift(ctx, runtime.previewHost(ctx))
 		if err != nil || drift || routeErr != nil {
 			return false, routeErr
-		}
-		// Init isolates its running yard, which no start check does.
-		if planner, ok := runtime.NetworkPolicy.(networkIsolationPlanner); ok {
-			restarts, restartErr := planner.RestartsToIsolate(ctx, runtime.networkPolicyYard())
-			if restartErr != nil || restarts {
-				return false, restartErr
-			}
 		}
 		added, removed, pairErr := runtime.NetworkPairChanges(ctx)
 		return len(added)+len(removed) == 0, pairErr

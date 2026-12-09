@@ -275,7 +275,7 @@ cat > "$TEMPORARY/fixture-engine" <<FIXTURE_ENGINE
 set -eu
 case "\$#:\${1-}:\${2-}" in
   1:_publication-contracts:|2:_network-lock:ensure) exec "$INSTALL_ROOT/runtime/current/bin/yard-engine" "\$@" ;;
-  1:_power-reconcile:|4:_network-egress:apply) exit 0 ;;
+  1:_power-reconcile:|2:_network-egress:apply) exit 0 ;;
   *) exit 2 ;;
 esac
 FIXTURE_ENGINE

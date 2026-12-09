@@ -38,8 +38,7 @@ func TestNetworkPolicyUsesDefaultProjectETagAndPreservesForeignConfig(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A host that never enabled isolation and never opted out has it on by default.
-	if stored.ETag != "project-v1" || stored.Policy.Revision != 1 || !stored.Policy.Isolation || !stored.Default {
+	if stored.ETag != "project-v1" || stored.Policy.Revision != 1 || stored.Policy.Isolation {
 		t.Fatalf("unexpected stored policy: %+v", stored)
 	}
 	desired := yardnetwork.Policy{
@@ -63,34 +62,6 @@ func TestNetworkPolicyUsesDefaultProjectETagAndPreservesForeignConfig(t *testing
 	if project.Description != "Default project" || project.Config["features.profiles"] != "true" ||
 		project.Config[yardnetwork.PolicyKey] != wantContent {
 		t.Fatalf("project update lost foreign fields: %+v", project)
-	}
-}
-
-// The opt-out is its own key in the same ETag update; enabling isolation
-// removes it.
-func TestNetworkIsolationOptOutUsesItsOwnKey(t *testing.T) {
-	fake := newNetworkIncusServer(t)
-	fake.projects["default"] = fakeProject{ETag: "project-v1", Config: map[string]string{}}
-	client := New(fake.socket, "projects")
-	stored, err := client.ReadPolicy(context.Background())
-	if err != nil || !stored.Default {
-		t.Fatalf("fresh host: %+v %v", stored, err)
-	}
-	off := yardnetwork.Policy{Schema: yardnetwork.SchemaVersion, Revision: 1, AppliedRevision: 1}
-	if stored, err = client.WritePolicy(context.Background(), stored, off); err != nil {
-		t.Fatal(err)
-	}
-	if stored.Policy.Isolation || stored.Default || stored.Choice != yardnetwork.IsolationOff ||
-		fake.projects["default"].Config[yardnetwork.IsolationKey] != yardnetwork.IsolationOff {
-		t.Fatalf("opt-out not stored: %+v", stored)
-	}
-	on := off
-	on.Isolation, on.Revision = true, 2
-	if stored, err = client.WritePolicy(context.Background(), stored, on); err != nil {
-		t.Fatal(err)
-	}
-	if _, found := fake.projects["default"].Config[yardnetwork.IsolationKey]; found || !stored.Policy.Isolation || stored.Default {
-		t.Fatalf("enabling isolation kept the opt-out: %+v", stored)
 	}
 }
 

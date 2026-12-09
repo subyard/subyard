@@ -31,8 +31,6 @@ type provisionExecution struct {
 	startupSeedDeferred bool
 	requiresPowerCycle  bool
 	list                bool
-	// pairs saves the network pairs that the selected profiles declare.
-	pairs *provisionPairs
 }
 
 type provisionReporter struct{ output io.Writer }
@@ -170,7 +168,6 @@ func (execution *provisionExecution) policy(
 	for _, definition := range execution.startupSeeds {
 		consequences = append(consequences, "arm first-start activation of "+definition.Command+" after provisioning; no public ingress is opened yet")
 	}
-	consequences = append(consequences, execution.pairs.consequences()...)
 	return domain.CommandPolicy{
 		Name: definition.Name, Effect: domain.CommandEffect(definition.Effect),
 		RemotePolicy: domain.RemotePolicy(definition.Remote), Consequences: consequences,
@@ -184,7 +181,7 @@ func (execution *provisionExecution) actionPlan(
 	if execution == nil || execution.list {
 		return "", domain.ActionDelta{}, errors.New("provision execution is required")
 	}
-	changed := execution.requiresPowerCycle || len(execution.changedProfiles) != 0 || execution.endpoint != nil || len(execution.startupSeeds) != 0 || execution.pairs.changed()
+	changed := execution.requiresPowerCycle || len(execution.changedProfiles) != 0 || execution.endpoint != nil || len(execution.startupSeeds) != 0
 	delta := domain.ActionDelta{Changed: changed}
 	if changed {
 		delta.Consequences = execution.policy(definition, yard).Consequences
@@ -326,7 +323,7 @@ func (cli *CLI) executeProvision(
 		return domain.AdapterResult{
 			Schema: shelladapter.ProtocolSchema, OperationID: plan.OperationID, Status: "ok",
 			Output: map[string]any{"profiles": 0},
-		}, execution.pairs.apply(ctx)
+		}, nil
 	}
 	incusPort, _ := cli.statusPorts()
 	instance, err := incusPort.Instance(ctx, loaded.Context.IncusProject, loaded.Context.YardInstanceName)
@@ -404,9 +401,6 @@ func (cli *CLI) executeProvision(
 					break
 				}
 			}
-		}
-		if err == nil {
-			err = execution.pairs.apply(ctx)
 		}
 	}
 	return result, err

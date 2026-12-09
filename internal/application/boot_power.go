@@ -19,14 +19,6 @@ type BootNetworkPolicy interface {
 	WithStart(context.Context, yardnetwork.Yard, func() error) error
 }
 
-// bootIsolator isolates the stopped yards that isolation has not bound yet
-// together, before the boot reconciler starts any of them: a yard started
-// first would otherwise keep its stopped link and pair peers from being
-// isolated at their starts without restarting it.
-type bootIsolator interface {
-	IsolateStopped(context.Context, []yardnetwork.Yard) error
-}
-
 type BootPowerResult struct {
 	Started            []string
 	Stopped            []string
@@ -63,10 +55,8 @@ type BootPowerReconciler struct {
 	ReconcilePublications func(context.Context, yardnetwork.Yard) ([]string, error)
 	EnsureNetworkLock     func() error
 	// ApplyEgress replaces the host egress rules of yard isolation for the
-	// bound bridge, else the one bridge of the managed yards, else the bridge
-	// the rules last covered, before any power change; a failure starts no
-	// yard.
-	ApplyEgress func(context.Context, []string) error
+	// bound bridge before any power change; a failure starts no yard.
+	ApplyEgress func(context.Context) error
 	// PowerLock is the host network policy lock that NetworkPolicy.WithStart
 	// takes and that init holds while it marks a yard uninitialized. A stop
 	// holds it without the policy check, so a policy failure never blocks a
@@ -105,16 +95,16 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 	// Egress rules cover every instance on the isolated bridge, so they are
 	// applied even when no managed yard is left to start. A yard on another
 	// bridge does not take part: its own start check refuses it.
-	// The network guard powers nothing: it covers the bridges of every
-	// managed yard, including those left to their init, and its failure
-	// stops every running one, even when only such yards exist.
-	bridges := managedBridges(append(slices.Clone(instances), uninitializedBridges(uninitialized)...))
-	if err := reconciler.ApplyEgress(ctx, bridges); err != nil {
+	if err := reconciler.ApplyEgress(ctx); err != nil {
 		return result, reconciler.stopRunningFailClosed(ctx, fmt.Errorf("apply host egress rules: %w", err))
 	}
 	if len(instances)+len(uninitialized) == 0 {
 		return result, nil
 	}
+	// The network guard powers nothing: it covers the bridges of every
+	// managed yard, including those left to their init, and its failure
+	// stops every running one, even when only such yards exist.
+	bridges := managedBridges(append(slices.Clone(instances), uninitializedBridges(uninitialized)...))
 	for _, listed := range instances {
 		desired := parsePowerMetadata(listed).Desired.Value
 		if desired != domain.PowerStopped {
@@ -152,19 +142,6 @@ func (reconciler BootPowerReconciler) Run(ctx context.Context) (BootPowerResult,
 	}
 	if len(instances) == 0 {
 		return result, nil
-	}
-	if isolator, ok := reconciler.NetworkPolicy.(bootIsolator); ok {
-		var starting []yardnetwork.Yard
-		for _, listed := range instances {
-			if !instanceUninitialized(listed) && parsePowerMetadata(listed).Desired.Value == domain.PowerRunning {
-				starting = append(starting, bootNetworkYard(listed))
-			}
-		}
-		if len(starting) != 0 {
-			if err := isolator.IsolateStopped(ctx, starting); err != nil {
-				return result, reconciler.stopRunningFailClosed(ctx, err)
-			}
-		}
 	}
 	for _, observed := range instances {
 		instance, err := reconciler.Instances.Instance(ctx, observed.Project, observed.Name)
