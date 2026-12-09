@@ -72,6 +72,7 @@ probe_after() {
     probe "$name" "$@"
   else
     printf '%s\tskip (needs %s)\t0\n' "$name" "$needed" >> "$RESULTS"
+    return 1
   fi
 }
 
@@ -92,21 +93,27 @@ incus_builds() {
 }
 
 write_summary() {
-  local expected="${1:-0}" rows=0 failed=0 name result seconds
+  local -a expected=("$@")
+  local index=0 incomplete=0 failed=0 row='' name result seconds
   {
     printf '| Step | Result | Seconds |\n| --- | --- | ---: |\n'
-    while IFS=$'\t' read -r name result seconds; do
+    while IFS= read -r row; do
+      IFS=$'\t' read -r name result seconds <<< "$row"
       printf '| %s | %s | %s |\n' "$name" "$result" "$seconds"
-      [[ "$result" != fail\(* ]] || failed=1
-      if [[ -n "$name" && -n "$result" && "$seconds" =~ ^[0-9]+$ ]]; then
-        rows=$((rows + 1))
+      # Only standalone callers supply expected rows. Batch results are diagnostic.
+      if (( $# )); then
+        [[ "$result" == pass ]] || failed=1
+        if [[ "$row" != "${expected[index]:-}"$'\t'"$result"$'\t'"$seconds" || ! "$seconds" =~ ^[0-9]+$ ]]; then
+          incomplete=1
+        fi
+        index=$((index + 1))
       fi
-    done < "$RESULTS"
+    done < "$RESULTS" || incomplete=1
     printf '\n'
     # Recorded once the pool exists, since a check may remove the test yard.
     cat "$LOGS/incus-builds.log" 2>/dev/null || incus_builds
-    if (( expected && rows != expected )); then
-      printf '::error::Incomplete periodic results: expected %s complete rows, found %s\n' "$expected" "$rows" >&2
+    if (( $# )) && [[ "$index" != "$#" || "$incomplete" = 1 || -n "$row" ]]; then
+      printf '::error::Incomplete periodic results: expected these probe rows in order: %s\n' "${expected[*]}" >&2
       failed=1
     fi
     return "$failed"
@@ -114,11 +121,12 @@ write_summary() {
 }
 
 facts() {
-  local module
+  local cpu_count module nested
   uname -a
   . /etc/os-release
   printf 'os: %s\n' "$PRETTY_NAME"
-  printf 'cpus: %s\n' "$(nproc)"
+  cpu_count="$(nproc)" || return
+  printf 'cpus: %s\n' "$cpu_count"
   lscpu | grep -E '^(Model name|Virtualization|Hypervisor vendor)' || true
   # The runner level of nested VM failures; leased VMs print theirs through SUBYARD_E2E_CPU_FACTS.
   sudo -n bash "$(dirname "${BASH_SOURCE[0]}")/../e2e/cpu-facts.sh" runner || true
@@ -126,8 +134,10 @@ facts() {
   df -h / /mnt /var/tmp 2>/dev/null || true
   ls -l /dev/kvm 2>&1 || true
   for module in kvm_intel kvm_amd; do
-    [ ! -r "/sys/module/$module/parameters/nested" ] \
-      || printf '%s nested: %s\n' "$module" "$(cat "/sys/module/$module/parameters/nested")"
+    if [ -r "/sys/module/$module/parameters/nested" ]; then
+      nested="$(cat "/sys/module/$module/parameters/nested")" || return
+      printf '%s nested: %s\n' "$module" "$nested"
+    fi
   done
   systemctl is-active docker || true
   sudo -n iptables -S FORWARD 2>&1 | sed -n '1,5p' || true
@@ -148,7 +158,9 @@ enable_kvm() {
 }
 
 prepare_packages() {
-  bash "$(dirname "${BASH_SOURCE[0]}")/apt-install.sh" -qq --no-install-recommends "${PACKAGES[@]}"
+  local script_dir
+  script_dir="$(dirname "${BASH_SOURCE[0]}")" || return
+  bash "$script_dir/apt-install.sh" -qq --no-install-recommends "${PACKAGES[@]}"
 }
 
 prepare_host() {
@@ -198,8 +210,10 @@ drop_docker() {
 }
 
 install_candidate() {
-  local bundle="$1"
-  sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 0755 /srv/workspaces /srv/workspaces/Subyard "$WORKSPACE"
+  local bundle="$1" owner group
+  owner="$(id -un)" || return
+  group="$(id -gn)" || return
+  sudo -n install -d -o "$owner" -g "$group" -m 0755 /srv/workspaces /srv/workspaces/Subyard "$WORKSPACE"
   tar -xzf "$bundle" -C "$WORKSPACE"
   [ -f "$WORKSPACE/.subyard-acceptance/candidate.json" ]
   jq -er .version "$WORKSPACE/.subyard-acceptance/candidate.json"
@@ -358,7 +372,7 @@ run_check() {
     else
       lease_events 50 | jq -c '.[]' || lease_events 50 --yard test-yard | jq -c '.[]' || true
     fi
-    keep_diagnostics
+    keep_diagnostics || true
   fi
   return "$status"
 }
@@ -402,7 +416,7 @@ event_mark() {
 # failed stop's console and Incus log tails. Never sweep private evidence trees or assets.
 keep_diagnostics() {
   local output="$LOGS/$DIAGNOSTICS_PREFIX" readers=()
-  install -d -m 0700 "$LOGS"
+  install -d -m 0700 "$LOGS" || return
   # Broker sequence 0 selects the controller's whole history: a lone check, or no earlier events.
   if [ "$EVENT_MARK" = unscoped ]; then
     printf '%s\n' "$UNSCOPED_EVENTS" > "${output}events-scope.txt"
@@ -470,20 +484,21 @@ check_probes() {
   local id="$1"
   BUNDLE="$2"
   shift 2
-  # Five host rows, one runner or two pool rows, then the check and final facts.
-  local cpu="${SUBYARD_E2E_POOL_CPU:-}" status=0 expected=9
+  local cpu="${SUBYARD_E2E_POOL_CPU:-}" status=0
+  local -a expected=(facts kvm-udev prepare-host docker-removed candidate)
   [[ -z "$cpu" || "$cpu" =~ ^[1-9][0-9]*$ ]] || die 'pool CPU must be a positive integer'
   host_probes; [ "$?" = 0 ] || status=1
   if [ "${SUBYARD_E2E_TIER:-vm}" = runner ]; then
-    expected=8
+    expected+=(runner-host)
     probe_after candidate runner-host prepare_runner_host; [ "$?" = 0 ] || status=1
     probe_after runner-host "check:$id" run_check "$@"; [ "$?" = 0 ] || status=1
   else
+    expected+=(candidate-runtime test-vms-service)
     pool_probes "$cpu"; [ "$?" = 0 ] || status=1
     probe_after test-vms-service "check:$id" run_check "$@"; [ "$?" = 0 ] || status=1
   fi
   probe facts-after facts; [ "$?" = 0 ] || status=1
-  write_summary "$expected" || status=1
+  write_summary "${expected[@]}" "check:$id" facts-after || status=1
   return "$status"
 }
 
@@ -527,7 +542,10 @@ batch_probes() {
   passed test-vms-service || ready=0
   CHECK_LOG=/dev/null
   # Lease reads and the slot check use the managed workspace's controller attribution.
-  [ ! -d "$WORKSPACE" ] || cd "$WORKSPACE"
+  if [ -d "$WORKSPACE" ] && ! cd "$WORKSPACE"; then
+    failed+=("could not enter managed workspace")
+    ready=0 needed=managed-workspace
+  fi
   count="$(jq length <<<"$checks")" || { failed+=("could not count batch checks"); count=0; }
   for ((index = 0; index < count; index++)); do
     if ! member="$(jq -r --argjson index "$index" '.[$index] | .id, .timeout_seconds, .command[]' <<<"$checks")"; then
@@ -573,13 +591,13 @@ batch_probes() {
 }
 
 require_runner
-install -d -m 0700 "$LOGS"
+install -d -m 0700 "$LOGS" || exit $?
 case "${1:-}" in
   diagnostics)
     # A separate always() step also runs after interruption; the original shell's
     # failure handler need not have completed. Read broker events only, no lease.
     [ -d "$WORKSPACE" ] && [ -f "$WORKSPACE/dev/agent-e2e.sh" ] || exit 0
-    cd "$WORKSPACE"
+    cd "$WORKSPACE" || exit $?
     BUNDLE=''
     keep_diagnostics
     ;;

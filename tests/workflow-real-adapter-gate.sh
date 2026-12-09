@@ -1066,17 +1066,27 @@ standalone_stubs = dedent("""
     lease_events() { printf '[]\\n'; }
     incus_builds() { :; }
     sudo() { :; }
-    run_check() { "$@"; }
+    sample_runner_margin() { printf '\\n'; cat >/dev/null; }
     """)
 standalone_failures = []
 for case, stub, replacement, expected, message in (
     ("vm", "", "", 0, "check:fixture: pass"),
     ("runner", "", "", 0, "runner-host: pass"),
     ("os-release", "facts", "", 1, "facts: fail("),
+    ("cpu-count", "facts", "nproc() { return 7; }", 1, "facts: fail(7)"),
+    ("nested-kvm", "facts", dedent('''
+        cat() { if [[ "${1:-}" == */parameters/nested ]]; then return 7; fi; command cat "$@"; }
+        '''), 1, "facts: fail(7)"),
     ("kvm", "enable_kvm", "udevadm() { :; }; ls() { :; }", 1, "kvm-udev: fail("),
     ("vsock", "prepare_host", "sysctl() { return 1; }; free_disk() { :; }", 1, "prepare-host: fail("),
-    ("checksum", "", 'run_check() { controller_env "$@"; }; sha256sum() { return 7; }',
-     1, "check:fixture: fail(7)"),
+    ("package-path", "prepare_packages", dedent('''
+        prepare_host() { prepare_packages; }
+        dirname() { printf '.\\n'; return 7; }
+        bash() { :; }
+        '''), 1, "prepare-host: fail(7)"),
+    ("candidate-owner", "install_candidate", 'id() { printf "fixture\\n"; return 7; }; tar() { :; }',
+     1, "candidate: fail(7)"),
+    ("checksum", "", 'sha256sum() { return 7; }', 1, "check:fixture: fail(7)"),
     ("probe-status", "", dedent('''
         drop_docker() { return 7; }
         facts() { if [ -s "$RESULTS" ]; then sed -i 's/fail(7)/pass/' "$RESULTS"; fi; }
@@ -1091,6 +1101,31 @@ for case, stub, replacement, expected, message in (
         '''), 1, "Incomplete periodic results"),
     ("partial-results", "", 'facts() { if [ -s "$RESULTS" ]; then : > "$RESULTS"; fi; }',
      1, "Incomplete periodic results"),
+    ("skipped-prerequisite", "", dedent('''
+        grep() {
+          if [[ "$2" == '^test-vms-service'* ]]; then return 2; fi
+          command grep "$@"
+        }
+        # Keep the table complete and all-pass so only the saved probe status can fail the job.
+        facts() { if [ -s "$RESULTS" ]; then sed -i 's/skip (needs test-vms-service)/pass/' "$RESULTS"; fi; }
+        '''), 1, "facts-after: pass"),
+    ("wrong-probe", "", 'facts() { if [ -s "$RESULTS" ]; then sed -i "s/^check:fixture/candidate/" "$RESULTS"; fi; }',
+     1, "Incomplete periodic results"),
+    ("wrong-tier", "", 'facts() { if [ -s "$RESULTS" ]; then sed -i "s/^runner-host/test-vms-service/" "$RESULTS"; fi; }',
+     1, "Incomplete periodic results"),
+    ("wrong-status", "", dedent('''
+        facts() { if [ -s "$RESULTS" ]; then sed -i '/^check:fixture/s/pass/skip (needs test-vms-service)/' "$RESULTS"; fi; }
+        '''), 1, "skip (needs test-vms-service)"),
+    ("log-dir", "", 'install() { return 73; }', 73, ""),
+    ("diagnostics-workspace", "", 'cd() { return 76; }', 76, ""),
+    ("diagnostics-log-dir", "keep_diagnostics", dedent('''
+        install() {
+          if [ "${made_logs:-}" ]; then return 73; fi
+          made_logs=1
+          command install "$@"
+        }
+        timeout() { :; }
+        '''), 73, ""),
     ("catalog", "", dedent('''
         python3() {
           case "$3" in
@@ -1111,25 +1146,46 @@ for case, stub, replacement, expected, message in (
         script = standalone_source.replace("\nrequire_runner\n", stubs + replacement + "\nrequire_runner\n")
         for path in ("/etc/os-release", "/dev/kvm", "/dev/vsock", "/dev/vhost-vsock"):
             script = script.replace(path, str(lane / Path(path).name))
+        if case != "os-release":
+            (lane / "os-release").write_text("PRETTY_NAME=fixture\n")
+        if case == "nested-kvm":
+            nested = lane / "kvm_intel/parameters/nested"
+            nested.parent.mkdir(parents=True)
+            nested.write_text("1\n")
+            script = script.replace("/sys/module/", f"{lane}/")
+        if case == "candidate-owner":
+            manifest = lane / ".subyard-acceptance/candidate.json"
+            manifest.parent.mkdir()
+            manifest.write_text('{"version": "1.0.0"}\n')
+        if case == "log-dir":
+            (lane / "hosted-logs").mkdir()
         if case == "catalog":
             catalog = lane / "dev/e2e/release-vm-checks.json"
             catalog.parent.mkdir(parents=True)
             catalog.write_text("{}\n")
             args = ["acceptance", "vm:p0-full", str(lane / "prepared"), str(lane / "output"), "1.0.0"]
+        elif case.startswith("diagnostics-"):
+            (lane / "dev").mkdir()
+            (lane / "dev/agent-e2e.sh").touch()
+            (lane / "broker-state.sh").touch()
+            args = ["diagnostics"]
         else:
-            args = ["check", "fixture", str(bundle), "--image", debian, "true"]
+            args = ["check", "fixture", str(bundle), "--image", debian, "touch", str(lane / "controller-ran")]
         result = subprocess.run(["bash", "-c", script, "periodic-e2e.sh", *args], cwd=lane,
                                 env=dict(os.environ, RUNNER_TEMP=directory, GITHUB_ACTIONS="true",
-                                         RUNNER_ENVIRONMENT="github-hosted", SUBYARD_E2E_POOL_CPU="",
-                                         SUBYARD_E2E_TIER="runner" if case == "runner" else "vm"),
+                                         RUNNER_ENVIRONMENT="github-hosted", GITHUB_STEP_SUMMARY=str(lane / "summary"),
+                                         SUBYARD_E2E_POOL_CPU="", SUBYARD_E2E_TIER="runner" if case in ("runner", "wrong-tier") else "vm"),
                                 text=True, capture_output=True, timeout=10)
+        expects_facts = args[0] != "diagnostics" and case != "log-dir"
         if (result.returncode != expected or message not in result.stdout + result.stderr
-                or "facts-after:" not in result.stdout or (lane / "collector-ran").exists()):
+                or ("facts-after:" in result.stdout) != expects_facts
+                or (lane / "collector-ran").exists()
+                or (case in ("log-dir", "checksum", "skipped-prerequisite") and (lane / "controller-ran").exists())):
             standalone_failures.append((case, result.returncode, result.stdout, result.stderr))
         if case == "missing-results":
             assert not (lane / "hosted-logs/results.tsv").exists()
-        if case == "probe-status" and result.returncode == expected:
-            assert "fail(" not in (lane / "hosted-logs/results.tsv").read_text()
+        if case in ("probe-status", "skipped-prerequisite"):
+            assert all(row.split("\t")[1] == "pass" for row in (lane / "hosted-logs/results.tsv").read_text().splitlines())
 
 # A batch runs every check after a failing, hanging or slot-leaking one and records each separately.
 batch_source = (root / "dev/ci/periodic-e2e.sh").read_text()
@@ -1179,19 +1235,21 @@ def run_batch(lane, wrapper, members, path=None):
     return result, rows, logs, time.monotonic() - started
 
 import time
-with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-    wrapper = batch_wrapper(dedent("""
+for case, stub, message in (
+    ("batch count", dedent("""
         jq() {
           command jq "$@" || return
           if [ "$1" = length ]; then return 7; fi
         }
-        slot_clean() { :; }
-        run_check() { "$@"; }
-        """))
-    result, rows, _, _ = run_batch(Path(directory), wrapper, [
-        ("periodic:a", 60, ["--image", debian, "true"]), ("periodic:b", 60, ["--image", debian, "true"])])
-    if result.returncode != 1 or "could not count batch checks" not in result.stdout:
-        standalone_failures.append(("batch count", result.returncode, result.stdout, result.stderr))
+        """), "could not count batch checks"),
+    ("batch workspace", "cd() { return 76; }", "could not enter managed workspace"),
+):
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        wrapper = batch_wrapper(stub + '\nslot_clean() { :; }\nrun_check() { "$@"; }\n')
+        result, rows, _, _ = run_batch(Path(directory), wrapper, [
+            ("periodic:a", 60, ["--image", debian, "true"]), ("periodic:b", 60, ["--image", debian, "true"])])
+        if result.returncode != 1 or message not in result.stdout:
+            standalone_failures.append((case, result.returncode, result.stdout, result.stderr))
 assert not standalone_failures, standalone_failures
 
 with tempfile.TemporaryDirectory(dir="/tmp") as directory:
