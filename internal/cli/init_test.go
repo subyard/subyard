@@ -1882,3 +1882,21 @@ func TestInitRefreshesProfilesOnEveryInitAsWarningOnly(t *testing.T) {
 		t.Fatalf("init --configs: code=%d refreshes=%d", code, platform.profileRefreshes)
 	}
 }
+
+// The init plan names each route mount the pending instance stage removes, and
+// why a VM yard restarts for it.
+func TestInitPlanDisclosesRouteMountRemoval(t *testing.T) {
+	instance := application.ReconcileStage{ID: ports.ReconcileStageInstance, Label: "yard instance"}
+	execution := &initExecution{mode: initReconcile, loaded: config.Loaded{Context: domain.Context{YardName: "box", YardKind: domain.YardVM, IncusProject: "subyard-box", YardInstanceName: "yard-box"}}}
+	execution.plan = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: instance}}}
+	execution.routeRemoval = []string{"subyard-e2e-routes"}
+	steps := execution.operationSteps()
+	index := slices.IndexFunc(steps, func(step domain.OperationStep) bool { return step.ID == "init.stage.instance" })
+	if index < 0 || steps[index].Consequence != "yard instance. yard box: removes route mounts no selected profile declares: subyard-e2e-routes; a running VM yard restarts to remove them" {
+		t.Fatalf("instance step = %#v", steps)
+	}
+	execution.loaded.Context.YardKind = domain.YardContainer
+	if step := execution.operationSteps()[index]; strings.Contains(step.Consequence, "restarts") || !strings.Contains(step.Consequence, "subyard-e2e-routes") {
+		t.Fatalf("container instance step = %#v", step)
+	}
+}

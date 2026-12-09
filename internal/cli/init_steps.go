@@ -185,6 +185,13 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 		} else if native.Stage.ID == ports.ReconcileStageExtras && len(detach.Devices) != 0 {
 			consequence = boundedStepList(fmt.Sprintf("yard %s: detaches devices no selected profile requests: ", yard.YardName), detach.Devices, " ", "devices")
 		}
+		if native.Stage.ID == ports.ReconcileStageInstance && len(execution.routeRemoval) != 0 {
+			removal := boundedStepList(fmt.Sprintf("yard %s: removes route mounts no selected profile declares: ", yard.YardName), execution.routeRemoval, " ", "devices")
+			if yard.YardKind == domain.YardVM {
+				removal += "; a running VM yard restarts to remove them"
+			}
+			consequence += ". " + removal
+		}
 		appendStep("init.stage."+string(native.Stage.ID), scope, desired,
 			"native VerifyStage "+string(native.Stage.ID)+" returns converged", consequence, native.Converged, native.Conditional)
 		if native.Converged && native.Diagnostic != "" {
@@ -381,6 +388,23 @@ func (execution *initExecution) assessExtrasDetach(ctx context.Context, runtime 
 		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageExtras, err)
 	}
 	execution.extrasDetach = detach
+	return nil
+}
+
+// assessRouteRemoval records the route mounts that the pending instance stage
+// removes, so the plan names them and a VM yard's restart for them.
+func (execution *initExecution) assessRouteRemoval(ctx context.Context, runtime reconcileruntime.Runtime) error {
+	execution.routeRemoval = nil
+	if execution.mode == initReset || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
+		return step.Stage.ID == ports.ReconcileStageInstance && !step.Converged
+	}) {
+		return nil
+	}
+	removal, err := runtime.RouteMountsRemoved(ctx)
+	if err != nil {
+		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageInstance, err)
+	}
+	execution.routeRemoval = removal
 	return nil
 }
 

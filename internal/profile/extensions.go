@@ -40,6 +40,13 @@ type RuntimeHook struct {
 	// before a rollback to a release whose runtime has that format.
 	Format             RuntimeFormat `json:"format,omitempty"`
 	PreparesRollbackTo RuntimeFormat `json:"prepares_rollback_to,omitempty"`
+	// ObservesStopped runs observe for a stopped yard too. Its observation
+	// stays deferred and may only disclose what waits for the yard's next init.
+	ObservesStopped bool `json:"observes_stopped,omitempty"`
+	// InertForOlderReleases declares that this runtime's installed state is
+	// harmless to a release without a runtime of that activation ID: rollback
+	// to such a release leaves the state in place, unused, instead of refusing.
+	InertForOlderReleases bool `json:"inert_for_older_releases,omitempty"`
 }
 
 // RuntimeFormat is a declared runtime state format. A declaration is a

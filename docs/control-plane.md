@@ -2282,6 +2282,12 @@ may be the broker: other yards' sessions through it, such as test-VM leases, end
 --port` refuses a pair a profile declares; deselect the profile instead. Pairs are IPv4 only:
 yards under isolation have no IPv6 path to each other, so an IPv6 connection fails closed.
 
+A profile mounts a service's route registry with `SERVICE_ROUTES="<service id>"` in its
+`profile.conf`. The service profile names the registry as `infrastructure_service.route_root`
+below the data root; a yard that selects the profile gets it read-only at
+`/var/lib/subyard/<route_root with / replaced by ->`, and the instance stage of `yard init`
+removes the mount from a yard whose profiles no longer declare it.
+
 ```sh
 yard network link alpha beta
 yard network link alpha gamma --port tcp/22
@@ -3180,6 +3186,12 @@ Pending source migrations hide the step from the preflight, so apply then asks o
 Core bounds execution and output, checks the assessment before apply, and verifies the resulting
 state separately. Hook paths retain the updater's pinned directory descriptor; symbolic links
 below that anchor are rejected. Missing/stopped yards are absent/deferred without starting them.
+A runtime that declares `observes_stopped: true` is also observed for a stopped yard and must
+report it `deferred`, or `absent` when it has nothing to disclose, which core keeps as `deferred`. Any `deferred` observation may add a `consequence` for work that waits for
+the yard's next init; release plans name its yards once per distinct text and apply nothing.
+A runtime that declares `inert_for_older_releases: true` states that its installed state is harmless
+to a release without a runtime of that activation ID: rollback to such a release leaves the state
+unused instead of refusing. It does not cover a retained release with another runtime for the profile.
 Hooks run in activation-ID order before integration project hooks; update and rollback inspect all local yards.
 Release activation reconciles the approved owners in one pass. Stale runtimes can provide
 validated configuration diagnostics when config status requests them.

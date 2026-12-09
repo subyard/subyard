@@ -31,7 +31,11 @@ configure_yard_scope
 grep -Fq 'SUBYARD_E2E_ROUTE_REGISTRY:-/var/lib/subyard/e2e-routes' \
   "$ROOT/config/profiles/test-vms-client/skills/subyard-test-vms/client.sh" \
   || fail 'shared client does not use the boot-stable product route registry'
-grep -Fq 'target=/var/lib/subyard/e2e-routes' "$ROOT/scripts/03-create-subyard.sh" \
+# The client declares the service route; the yard mounts its route_root at
+# /var/lib/subyard/ with slashes flattened.
+grep -Fxq 'SERVICE_ROUTES="test-vms"' "$ROOT/config/profiles/test-vms-client/profile.conf" \
+  && [ "$(jq -r '.infrastructure_service.route_root' "$ROOT/config/profiles/test-vms/profile.json")" = e2e/routes ] \
+  && grep -Fq 'target="/var/lib/subyard/${root//\//-}"' "$ROOT/scripts/03-create-subyard.sh" \
   || fail 'yard route mount and runner registry path diverged'
 
 # Workload, signal and timeout outcomes survive an independently failing cleanup.

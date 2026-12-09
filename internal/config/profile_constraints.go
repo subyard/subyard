@@ -23,6 +23,15 @@ type profileConstraintDeclaration struct {
 	scope              string
 	requiresHostAccess bool
 	peers              []ProfilePeer
+	serviceRoutes      []string
+}
+
+// ProfileServiceRoutes reads the SERVICE_ROUTES declaration of a profile: the
+// infrastructure services whose read-only route registry each yard selecting
+// it mounts.
+func ProfileServiceRoutes(configDir, name string) ([]string, error) {
+	declaration, err := profileDeclaration(configDir, name)
+	return declaration.serviceRoutes, err
 }
 
 // ProfilePeer is a network pair that a profile declares from each yard
@@ -93,6 +102,13 @@ func profileDeclaration(configDir, name string) (profileConstraintDeclaration, e
 	var valid bool
 	if declaration.peers, valid = parseProfilePeers(values["YARD_PEERS"]); !valid {
 		problems = append(problems, namedRefusal(domain.ConfigProfileUnsupportedPeers, domain.ConfigProfileName, name))
+	}
+	for _, service := range strings.Fields(values["SERVICE_ROUTES"]) {
+		if !domain.SafeName(service) {
+			problems = append(problems, namedRefusal(domain.ConfigProfileUnsupportedRoutes, domain.ConfigProfileName, name))
+			break
+		}
+		declaration.serviceRoutes = append(declaration.serviceRoutes, service)
 	}
 	return declaration, domain.CollectRefusals(problems...)
 }

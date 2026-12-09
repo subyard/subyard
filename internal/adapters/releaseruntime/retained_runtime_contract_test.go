@@ -384,3 +384,50 @@ func TestApprovedRollbackSurvivesCredentialIdentityTimestampChange(t *testing.T)
 		t.Fatalf("replacement identity file admitted: effects=%d err=%v", effects, err)
 	}
 }
+
+// A runtime that declares its state harmless to older releases does not block
+// a rollback to a release without that runtime, whatever it installed; the
+// declaration does not cover a retained release whose runtime differs or that
+// has the activation ID under another profile.
+func TestRetainedReleaseIgnoresInertIntroducedRuntime(t *testing.T) {
+	runtime, active, target, home, installed := retainedRuntimeFixture(t)
+	testkit.WriteFile(t, installed, []byte("public owned service"), 0700)
+	testkit.WriteFile(t, filepath.Join(home, "config.env"), []byte("ENVIRONMENT_PROFILES=sample\n"), 0600)
+	inert := `{"schema_version":1,"default_yards":["default"],"runtime":{"activation_id":"sample-runtime","handler":"runtime.sh","inert_for_older_releases":true},"managed_paths":[{"root":"data","path":"service/{yard}"}]}`
+	testkit.WriteFile(t, filepath.Join(active, "config/profiles/sample/profile.json"), []byte(inert), 0600)
+	runtime.config.ProfileRuntimeObservation = func(context.Context, string, config.Loaded, string) (ports.RuntimeObservation, error) {
+		t.Fatal("an inert runtime was observed for rollback")
+		return ports.RuntimeObservation{}, nil
+	}
+	testkit.WriteFile(t, filepath.Join(target, "config/profiles/sample/profile.json"), []byte(`{"schema_version":1}`), 0600)
+	for _, owners := range []map[string]bool{nil, {}} {
+		if _, err := runtime.retainedRuntimeBinding(context.Background(), active, target, home, owners); err != nil {
+			t.Fatalf("inert introduced runtime refused rollback: %v", err)
+		}
+	}
+	// A retained runtime of another activation ID still needs ownership.
+	testkit.WriteFile(t, filepath.Join(target, "config/profiles/sample/profile.json"), []byte(`{"schema_version":1,"runtime":{"activation_id":"older-runtime","handler":"runtime.sh"}}`), 0600)
+	if _, err := runtime.retainedRuntimeBinding(context.Background(), active, target, home, nil); err == nil || !strings.Contains(err.Error(), "cannot activate") {
+		t.Fatalf("inert declaration covered a different retained runtime: %v", err)
+	}
+	// A target that has the activation ID under a renamed profile still owns it.
+	testkit.WriteFile(t, filepath.Join(target, "config/profiles/sample/profile.json"), []byte(`{"schema_version":1}`), 0600)
+	renamed := filepath.Join(target, "config/profiles/renamed")
+	if err := os.MkdirAll(renamed, 0700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(renamed, "runtime.sh"), []byte("#!/bin/sh\n"), 0700)
+	testkit.WriteFile(t, filepath.Join(renamed, "profile.json"), []byte(`{"schema_version":1,"runtime":{"activation_id":"sample-runtime","handler":"runtime.sh"}}`), 0600)
+	if _, err := runtime.retainedRuntimeBinding(context.Background(), active, target, home, map[string]bool{}); err == nil || !strings.Contains(err.Error(), "cannot activate") {
+		t.Fatalf("inert declaration covered an activation ID the target has under another profile: %v", err)
+	}
+	if err := os.RemoveAll(renamed); err != nil {
+		t.Fatal(err)
+	}
+	// Without the declaration the same installation refuses.
+	testkit.WriteFile(t, filepath.Join(target, "config/profiles/sample/profile.json"), []byte(`{"schema_version":1}`), 0600)
+	testkit.WriteFile(t, filepath.Join(active, "config/profiles/sample/profile.json"), []byte(strings.Replace(inert, `,"inert_for_older_releases":true`, "", 1)), 0600)
+	if _, err := runtime.retainedRuntimeBinding(context.Background(), active, target, home, nil); err == nil || !strings.Contains(err.Error(), "cannot activate") {
+		t.Fatalf("undeclared introduced runtime accepted: %v", err)
+	}
+}

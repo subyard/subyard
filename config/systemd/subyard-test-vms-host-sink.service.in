@@ -6,6 +6,7 @@ Requires=incus.service
 [Service]
 Type=oneshot
 Environment="SUBYARD_HOME=@SUBYARD_HOME@"
+Environment="SUBYARD_CONFIG_HOME=@SUBYARD_CONFIG_HOME@"
 Environment="SUBYARD_OPERATOR_GID=@SUBYARD_OPERATOR_GID@"
 ExecStart=@SUBYARD_TEST_VMS_HOST_SINK@ _test-vms-host-sink sync
 User=root

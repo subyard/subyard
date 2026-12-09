@@ -69,6 +69,9 @@ func (runtime *Runtime) retainedRuntimeBinding(ctx context.Context, activeRoot, 
 	}
 	for _, consumer := range support.Consumers {
 		if consumer.Kind == "profile" {
+			if consumer.Inert {
+				continue
+			}
 			loses := consumer.RetainedContract != "same" || targetOwners != nil && !targetOwners[consumer.Owner]
 			if loses && (consumer.ManagedPathsPresent || consumer.ManagedPaths == 0 && consumer.Selected) {
 				return "", fmt.Errorf("retained release cannot activate installed profile runtime %s", consumer.Owner)

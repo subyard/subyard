@@ -187,3 +187,24 @@ func TestProfilePeersDeclareServicePairs(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileServiceRoutesDeclareRouteRegistries(t *testing.T) {
+	root := testkit.TempDir(t)
+	for name, body := range map[string]string{
+		"client": "SERVICE_ROUTES=\"pool dns\"\n",
+		"broken": "SERVICE_ROUTES=\"../pool\"\nYARD_PEERS=\"tcp/22@pool\"\n",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, "profiles", name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(root, "profiles", name, "profile.conf"), []byte(body), 0o644)
+	}
+	routes, err := ProfileServiceRoutes(root, "client")
+	if err != nil || !reflect.DeepEqual(routes, []string{"pool", "dns"}) {
+		t.Fatalf("routes=%v err=%v", routes, err)
+	}
+	err = validateProfileConstraints(root, "named", environment{"ENVIRONMENT_PROFILES": "broken"})
+	if err == nil || !strings.Contains(err.Error(), "unsupported SERVICE_ROUTES") || !strings.Contains(err.Error(), "unsupported YARD_PEERS") {
+		t.Fatalf("invalid declarations were not all reported: %v", err)
+	}
+}

@@ -138,22 +138,32 @@ reconcile_agent_sshd_policy() {
   local helper="${1:-/usr/local/libexec/subyard/test-vms-authorized-key}"
   local sudoers="${2:-/etc/sudoers.d/subyard-test-vms-facade}"
   local policy="${3:-/etc/ssh/sshd_config.d/90-subyard-e2e-agent.conf}"
-  cat > "$helper" <<'EOF'
-#!/bin/sh
-set -eu
+  local grants="${4:-/var/lib/subyard/test-vms-grants}"
+  # Only keys in the owner's grant list authenticate; the forced facade
+  # attributes the lease to the granted yard ("-" is the owner host).
+  {
+    printf "#!/bin/sh\nset -eu\ngrants='%s'\n" "$grants"
+    cat <<'EOF'
 user="${1:-}"
 key_type="${2:-}"
 key_blob="${3:-}"
 [ "$user" = "${E2E_AGENT_USER:-subyard-e2e-agent}" ] || exit 0
 [ "$key_type" = ssh-ed25519 ] || exit 0
 case "$key_blob" in '' | *[!A-Za-z0-9+/=]*) exit 0 ;; esac
-printf 'restrict,command="sudo -n /usr/local/libexec/subyard/test-vms-inner _test-vms-facade" %s %s\n' \
-  "$key_type" "$key_blob"
+[ -f "$grants" ] || exit 0
+while read -r grantee type blob; do
+  [ "$type" = "$key_type" ] && [ "$blob" = "$key_blob" ] || continue
+  case "$grantee" in -) ;; '' | [!a-z0-9]* | *[!a-z0-9_-]*) exit 0 ;; esac
+  printf 'restrict,command="sudo -n /usr/local/libexec/subyard/test-vms-inner _test-vms-facade %s" %s %s\n' \
+    "$grantee" "$key_type" "$key_blob"
+  exit 0
+done < "$grants"
 EOF
+  } > "$helper"
   chmod 0755 "$helper"
   cat > "$sudoers" <<'EOF'
 Defaults:subyard-e2e-agent env_keep += "SSH_ORIGINAL_COMMAND"
-subyard-e2e-agent ALL=(root) NOPASSWD: /usr/local/libexec/subyard/test-vms-inner _test-vms-facade
+subyard-e2e-agent ALL=(root) NOPASSWD: /usr/local/libexec/subyard/test-vms-inner _test-vms-facade *
 EOF
   chmod 0440 "$sudoers"
   visudo -cf "$sudoers" >/dev/null

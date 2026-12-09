@@ -209,4 +209,21 @@ case "$cgroup" in /subyardvm-*.scope) ;; *) die 'VM is outside its CPU scope' ;;
 update_candidate --check --offline --json > "$STATE_ROOT/retried.json"
 jq -e '.outcome.status=="ready" and .outcome.reachedGoal' "$STATE_ROOT/retried.json" >/dev/null || die 'retry did not finish ready'
 operator_env jq -e '.checkpoint=="complete"' "$V2_JOURNAL" >/dev/null || die 'retry journal incomplete'
+# The anchor mounted the shared E2E route registry into every host-access yard. A VM yard that
+# selects no test-VM pool access keeps it until its init, whose confirmation names the removal
+# and the restart; the init removes it with one restart and keeps identity and data.
+route_mounted() { incus config device list "$(instance_for z-last)" --project "$(project_for z-last)" | grep -Fx subyard-e2e-routes >/dev/null; }
+route_mounted || die 'the anchor did not mount the shared E2E routes into the VM yard'
+printf -v init_command '%q ' "$OPERATOR_HOME/.local/bin/yard" -Y z-last init
+rc=0
+printf 'n\n' | operator_env script -q -e -c "$init_command" /dev/null > "$STATE_ROOT/route-init-plan.log" 2>&1 || rc=$?
+[ "$rc" != 0 ] && grep -Fq 'operation declined' "$STATE_ROOT/route-init-plan.log" || { cat "$STATE_ROOT/route-init-plan.log" >&2; die 'route init was not declined'; }
+grep -Fq 'yard z-last: removes route mounts no selected profile declares: subyard-e2e-routes; a running VM yard restarts to remove them' "$STATE_ROOT/route-init-plan.log" \
+  || { cat "$STATE_ROOT/route-init-plan.log" >&2; die 'the init plan did not name the route removal and VM restart'; }
+route_mounted && [ "$(yard_boot z-last)" = "${BOOT[z-last]}" ] || die 'the declined init changed the VM yard'
+operator_yard -Y z-last init --yes > "$STATE_ROOT/route-init.log" 2>&1 || { rc=$?; tail -c 16384 "$STATE_ROOT/route-init.log" >&2; exit "$rc"; }
+! route_mounted || die 'init kept the undeclared route mount'
+[ "$(yard_boot z-last)" != "${BOOT[z-last]}" ] && [ "$(yard_uuid z-last)" = "${UUID[z-last]}" ] \
+  && [ "$(yard_guest z-last cat /var/lib/yard-maintenance-canary)" = "$MARKER-z-last" ] \
+  && [ "$(incus list yard-z-last --project subyard-z-last --format csv -c s)" = RUNNING ] || die 'route removal lost the VM restart, identity or data'
 printf 'ok: one upfront confirmation, isolated pending yard and marker-only selective retry\n'

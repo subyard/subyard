@@ -127,7 +127,8 @@ p0_capacity_retire_fixture_sink() {
     timer="subyard-p0-$2-test-vms-host-sink.timer"
     sink="/usr/local/libexec/subyard/subyard-p0-$2-test-vms-host-sink"
   fi
-  local environment_pattern='^SUBYARD_HOME=(/[A-Za-z0-9_./-]+) SUBYARD_OPERATOR_GID=[0-9]+$'
+  # Releases before the grant records carry no configuration root.
+  local environment_pattern='^SUBYARD_HOME=(/[A-Za-z0-9_./-]+) (SUBYARD_CONFIG_HOME=/[A-Za-z0-9_./-]+ )?SUBYARD_OPERATOR_GID=[0-9]+$'
   local command_pattern='^\{ path=/usr/local/libexec/subyard/test-vms-host-sink ; argv\[\]=/usr/local/libexec/subyard/test-vms-host-sink _test-vms-host-sink sync ; ignore_errors=no ; [^{}]* \}$'
   command -v systemctl >/dev/null 2>&1 || return 0
   state="$(systemctl show "$service" -p LoadState --value)" \

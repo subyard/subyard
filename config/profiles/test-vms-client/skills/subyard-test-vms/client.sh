@@ -269,9 +269,14 @@ render_facade_host() {
     || printf '    HostKeyAlias %s\n' "$BASTION_HOST_KEY_ALIAS"
 }
 
+# The broker admits a granted key: the yard's (or owner host's) default client
+# identity. A per-client state directory keeps its own controller identity;
+# SUBYARD_E2E_BASTION_IDENTITY then names the granted key that authenticates it.
+bastion_identity() { printf '%s\n' "${SUBYARD_E2E_BASTION_IDENTITY:-$IDENTITY}"; }
+
 render_client_config() {
   local selector alias
-  render_facade_host subyard-e2e-bastion "$BASTION_USER" "$IDENTITY"
+  render_facade_host subyard-e2e-bastion "$BASTION_USER" "$(bastion_identity)"
   if [ -n "$DATA_USER" ]; then
     printf '\n'
     render_facade_host subyard-e2e-data "$DATA_USER" "$GUEST_IDENTITY"
@@ -458,6 +463,8 @@ resolve_vm_count() {
 facade_request() {
   local command="$1" bootstrap rc=0
   ensure_identity
+  [ -z "${SUBYARD_E2E_BASTION_IDENTITY:-}" ] || [ -s "$SUBYARD_E2E_BASTION_IDENTITY" ] \
+    || die "SUBYARD_E2E_BASTION_IDENTITY names no client identity: $SUBYARD_E2E_BASTION_IDENTITY"
   resolve_bastion_route
   bootstrap="$(mktemp "$STATE_ROOT/.facade-config.XXXXXX")"
   VM_IP=(); VM_HOST_KEY=()
@@ -471,7 +478,22 @@ facade_request() {
     ssh -F "$bootstrap" -T subyard-e2e-bastion -- "$command" </dev/null || rc=$?
   fi
   rm -f "$bootstrap"
+  [ "$rc" != 255 ] || facade_access_hint
   return "$rc"
+}
+
+# SSH exits 255 for transport and authentication failures alike. The profile
+# installs the client, so a yard with the installed client selects the profile
+# but has no grant yet, such as one stopped during the update: init grants it.
+facade_access_hint() {
+  local yard fix installed=/usr/local/share/subyard/skills/subyard-test-vms/client.sh
+  [ "${SUBYARD_E2E_TEST_MODE:-0}" != 1 ] || installed="${SUBYARD_E2E_TEST_INSTALLED_CLIENT:-$installed}"
+  yard="$(client_attribution 2>/dev/null | cut -f1)" || yard=''
+  case "$yard" in '' | unknown) yard=NAME ;; esac
+  fix="yard -Y $yard profile enable test-vms-client"
+  [ ! -e "$installed" ] || fix="yard -Y $yard init"
+  printf '%s\n' "test-vms: if SSH reported 'Permission denied', this yard has no access to the test-VM pool;" \
+    "  on the owner host run: $fix (a new grant reaches the pool within a minute)" >&2
 }
 
 

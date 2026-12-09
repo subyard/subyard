@@ -35,10 +35,6 @@ exit "${PROBE_EXIT:-0}"
 		LocalConfig: map[string]string{"security.nesting": "true"},
 		LocalDevices: map[string]map[string]string{
 			"srv": {"source": "yard-srv", "path": "/srv", "pool": "default"},
-			"subyard-e2e-routes": {
-				"type": "disk", "source": filepath.Join(root, "e2e", "routes"),
-				"path": "/var/lib/subyard/e2e-routes", "readonly": "true",
-			},
 		},
 	}
 	if mask {
@@ -107,7 +103,7 @@ func TestAppArmorProbeConvergence(t *testing.T) {
 }
 
 func TestAppArmorFailurePrecedesInstanceDrift(t *testing.T) {
-	for _, drift := range []string{"none", "instance", "volume", "status", "srv", "routes", "nesting"} {
+	for _, drift := range []string{"none", "instance", "volume", "status", "srv", "nesting"} {
 		t.Run(drift, func(t *testing.T) {
 			runtime, incus := appArmorRuntime(t, "", true)
 			runtime.Environment = append(runtime.Environment, "PROBE_EXIT=1")
@@ -120,8 +116,6 @@ func TestAppArmorFailurePrecedesInstanceDrift(t *testing.T) {
 				incus.Reconcile.Instance.Status = "Stopped"
 			case "srv":
 				delete(incus.Reconcile.Instance.LocalDevices, "srv")
-			case "routes":
-				delete(incus.Reconcile.Instance.LocalDevices, "subyard-e2e-routes")
 			case "nesting":
 				delete(incus.Reconcile.Instance.LocalConfig, "security.nesting")
 			}

@@ -204,15 +204,20 @@ done
   visudo() { [ "$*" = "-cf $TMP/policy/sudoers" ]; }
   sshd() { [ "$*" = -t ]; }
   systemctl() { [ "$*" = 'reload ssh.service' ]; }
-  reconcile_agent_sshd_policy "$TMP/policy/helper" "$TMP/policy/sudoers" "$TMP/policy/ssh.conf"
-  expected='restrict,command="sudo -n /usr/local/libexec/subyard/test-vms-inner _test-vms-facade" ssh-ed25519 AAAA+/=='
-  [ "$("$TMP/policy/helper" subyard-e2e-agent ssh-ed25519 AAAA+/==)" = "$expected" ] || fail 'controller helper lost forced facade'
-  for arguments in 'dev ssh-ed25519 AAAA' 'subyard-e2e-agent ssh-rsa AAAA' \
+  reconcile_agent_sshd_policy "$TMP/policy/helper" "$TMP/policy/sudoers" "$TMP/policy/ssh.conf" "$TMP/policy/grants"
+  # Without a grant list no key authenticates.
+  [ -z "$("$TMP/policy/helper" subyard-e2e-agent ssh-ed25519 AAAA+/==)" ] || fail 'controller helper admitted a key without grants'
+  printf '%s\n' 'alpha ssh-ed25519 AAAA+/==' '- ssh-ed25519 BBBB' > "$TMP/policy/grants"
+  expected='restrict,command="sudo -n /usr/local/libexec/subyard/test-vms-inner _test-vms-facade alpha" ssh-ed25519 AAAA+/=='
+  [ "$("$TMP/policy/helper" subyard-e2e-agent ssh-ed25519 AAAA+/==)" = "$expected" ] || fail 'controller helper lost granted facade'
+  expected='restrict,command="sudo -n /usr/local/libexec/subyard/test-vms-inner _test-vms-facade -" ssh-ed25519 BBBB'
+  [ "$("$TMP/policy/helper" subyard-e2e-agent ssh-ed25519 BBBB)" = "$expected" ] || fail 'controller helper lost owner grant'
+  for arguments in 'dev ssh-ed25519 AAAA+/==' 'subyard-e2e-agent ssh-rsa AAAA+/==' 'subyard-e2e-agent ssh-ed25519 CCCC' \
     'subyard-e2e-agent ssh-ed25519 bad;blob' 'subyard-e2e-agent ssh-ed25519'; do
     read -r -a helper_arguments <<< "$arguments"
     [ -z "$("$TMP/policy/helper" "${helper_arguments[@]}")" ] || fail 'controller helper admitted invalid key'
   done
-  grep -Fxq 'subyard-e2e-agent ALL=(root) NOPASSWD: /usr/local/libexec/subyard/test-vms-inner _test-vms-facade' "$TMP/policy/sudoers" || fail 'facade sudo admission changed'
+  grep -Fxq 'subyard-e2e-agent ALL=(root) NOPASSWD: /usr/local/libexec/subyard/test-vms-inner _test-vms-facade *' "$TMP/policy/sudoers" || fail 'facade sudo admission changed'
   for expected in 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' '    AuthorizedKeysFile none' \
     '    AuthorizedKeysCommand /usr/local/libexec/subyard/test-vms-authorized-key %u %t %k' \
     '    AuthorizedKeysCommandUser nobody'; do
@@ -397,6 +402,7 @@ EOF
     && [ "$(stat -c '%a' "$SUBYARD_TEST_VMS_SINK_SERVICE_PATH")" = 644 ] \
     && [ "$(stat -c '%a' "$SUBYARD_TEST_VMS_SINK_TIMER_PATH")" = 644 ] || fail 'sink installation modes changed'
   grep -Fxq "ExecStart=$SUBYARD_TEST_VMS_SINK_PATH _test-vms-host-sink sync" "$SUBYARD_TEST_VMS_SINK_SERVICE_PATH" || fail 'sink service lost engine entrypoint'
+  grep -Fxq "Environment=\"SUBYARD_CONFIG_HOME=$SUBYARD_CONFIG_HOME\"" "$SUBYARD_TEST_VMS_SINK_SERVICE_PATH" || fail 'sink service lacks the grant root'
 )
 
 mkdir -p "$TMP/invoke-bin"

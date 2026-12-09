@@ -92,24 +92,58 @@ incus_apparmor_state() {
   printf '%s\n' "$state"
 }
 
-reconcile_e2e_route_mount() {
+# A selected profile declares the infrastructure service routes it uses
+# (SERVICE_ROUTES); the engine passes their data-root-relative registries.
+service_route_device() { printf 'subyard-%s\n' "${1//\//-}"; }
+
+reconcile_service_route_mount() {
   # Do not mount below /run: systemd mounts its tmpfs there during container
   # boot and would hide an Incus disk device attached before startup.
-  local source="$SUBYARD_HOME/e2e/routes" target=/var/lib/subyard/e2e-routes
+  local root="$1" device source target
+  device="$(service_route_device "$root")"
+  source="$SUBYARD_HOME/$root" target="/var/lib/subyard/${root//\//-}"
   install -d -m 0755 "$source"
-  if device_exists subyard-e2e-routes; then
-    if [ "$(device_get subyard-e2e-routes type)" = disk ] \
-      && [ "$(device_get subyard-e2e-routes source)" = "$source" ] \
-      && [ "$(device_get subyard-e2e-routes path)" = "$target" ] \
-      && [ "$(device_get subyard-e2e-routes readonly)" = true ]; then
-      ok "shared E2E routes → $target unchanged"
+  if device_exists "$device"; then
+    if [ "$(device_get "$device" type)" = disk ] \
+      && [ "$(device_get "$device" source)" = "$source" ] \
+      && [ "$(device_get "$device" path)" = "$target" ] \
+      && [ "$(device_get "$device" readonly)" = true ]; then
+      ok "service routes → $target unchanged"
       return
     fi
-    incus config device remove "$YARD_INSTANCE_NAME" subyard-e2e-routes "${PROJ[@]}" >/dev/null
+    incus config device remove "$YARD_INSTANCE_NAME" "$device" "${PROJ[@]}" >/dev/null
   fi
-  incus config device add "$YARD_INSTANCE_NAME" subyard-e2e-routes disk "${PROJ[@]}" \
+  incus config device add "$YARD_INSTANCE_NAME" "$device" disk "${PROJ[@]}" \
     source="$source" path="$target" readonly=true
-  ok "shared E2E routes → $target (read-only)"
+  ok "service routes → $target (read-only)"
+}
+
+# Route mounts that no selected profile declares any longer.
+undeclared_service_routes() {
+  local root wanted=() name names
+  for root in ${SUBYARD_SERVICE_ROUTES:-}; do
+    case "$root" in '' | /* | *..* | *[!a-z0-9/_-]*) die "unsafe service route root '$root'" ;; esac
+    wanted+=("$(service_route_device "$root")")
+  done
+  names="$(incus config device list "$YARD_INSTANCE_NAME" "${PROJ[@]}")" || die 'could not list yard devices'
+  while IFS= read -r name; do
+    case "$name" in subyard-*-routes) ;; *) continue ;; esac
+    [[ " ${wanted[*]} " == *" $name "* ]] && continue
+    [ "$(device_get "$name" type)" = disk ] && [ "$(device_get "$name" readonly)" = true ] || continue
+    case "$(device_get "$name" source)" in "$SUBYARD_HOME"/*) printf '%s\n' "$name" ;; esac
+  done <<<"$names"
+}
+
+reconcile_service_routes() {
+  local root name undeclared
+  undeclared="$(undeclared_service_routes)" || exit 1
+  for root in ${SUBYARD_SERVICE_ROUTES:-}; do
+    reconcile_service_route_mount "$root"
+  done
+  for name in $undeclared; do
+    incus config device remove "$YARD_INSTANCE_NAME" "$name" "${PROJ[@]}" >/dev/null
+    ok "service routes $name removed"
+  done
 }
 
 created=0 created_uuid=''
@@ -232,8 +266,11 @@ if [ "$YARD_KIND" = vm ]; then
     settings_drift=1
   fi
 fi
-if [ "${ALLOWS_HOST_ACCESS:-true}" = false ]; then
-  device_exists subyard-e2e-routes && settings_drift=1
+# A role without host access, and a VM, leave an undeclared route mount only
+# while stopped.
+if [ "${ALLOWS_HOST_ACCESS:-true}" = false ] || [ "$YARD_KIND" = vm ]; then
+  undeclared_routes="$(undeclared_service_routes)" || exit 1
+  [ -z "$undeclared_routes" ] || settings_drift=1
 fi
 if [ "$settings_drift" = 1 ]; then
   state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" \
@@ -278,13 +315,8 @@ if [ -n "${VM_CPU_WEIGHT:-}" ]; then
       || die 'could not persist VM host CPU weight'
   fi
 fi
-if [ "${ALLOWS_HOST_ACCESS:-true}" = false ] && device_exists subyard-e2e-routes; then
-  incus config device remove "$YARD_INSTANCE_NAME" subyard-e2e-routes "${PROJ[@]}" >/dev/null
-fi
-if [ "${ALLOWS_HOST_ACCESS:-true}" != false ]; then
-  # Ordinary yards receive the non-secret route/host-key registry.
-  reconcile_e2e_route_mount
-fi
+# Yards whose profiles use a service receive its non-secret route/host-key registry.
+reconcile_service_routes
 
 # When the Incus daemon deliberately has AppArmor disabled, an unprivileged yard still sees the
 # host kernel's AppArmor indicator but cannot read its securityfs profile inventory. Docker then

@@ -252,7 +252,13 @@ func main() {
 		if configPath == "" {
 			configPath = testvmsruntime.DefaultConfigPath
 		}
-		cfg, err := testvmsruntime.LoadConfig(configPath)
+		// The broker's authorized-keys command names the granted yard; the
+		// owner host's own key and an earlier command name none.
+		grantee, err := testvmsruntime.FacadeGrantee(os.Args[2:])
+		var cfg testvmsruntime.Config
+		if err == nil {
+			cfg, err = testvmsruntime.LoadConfig(configPath)
+		}
 		if err == nil && cfg.Enabled {
 			err = testvmsruntime.EnterBrokerMemoryScope(configPath)
 		}
@@ -269,7 +275,7 @@ func main() {
 				Path: cfg.LeaseStatePath(), SlotCount: cfg.SlotCount,
 			}
 			err = (testvmsruntime.Facade{
-				Context: ctx, Input: os.Stdin,
+				Context: ctx, Input: os.Stdin, Grantee: grantee,
 				OnObserve: func(slots []testvmsruntime.LeaseSlot) []testvmsruntime.ResourceObservation {
 					return runtime.Observe(ctx, slots)
 				},
@@ -321,6 +327,7 @@ func main() {
 			err = testvmsruntime.EnterBrokerMemoryScope(configPath)
 		}
 		if err == nil {
+			runtime.Stdin = os.Stdin
 			runtime.ExecutablePath, err = os.Executable()
 		}
 		if err == nil {
@@ -350,6 +357,7 @@ func main() {
 		if err == nil {
 			err = (&testvmsruntime.HostSink{
 				DataHome:    os.Getenv("SUBYARD_HOME"),
+				ConfigHome:  os.Getenv("SUBYARD_CONFIG_HOME"),
 				Incus:       os.Getenv("SUBYARD_INCUS"),
 				Output:      os.Stdout,
 				OperatorGID: operatorGID,
@@ -357,6 +365,19 @@ func main() {
 		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "test-vms host sink: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// The test-vms-client owner hook delivers a changed grant list at once.
+	if len(os.Args) > 1 && os.Args[1] == "_test-vms-grants" {
+		if len(os.Args) != 3 || os.Args[2] != "deliver" {
+			fmt.Fprintln(os.Stderr, "usage: _test-vms-grants deliver")
+			os.Exit(2)
+		}
+		if err := testvmsruntime.DeliverGrants(ctx, testvmsruntime.ProcessRunner{}, "incus",
+			os.Getenv("SUBYARD_CONFIG_HOME"), os.Getenv("SUBYARD_HOME"), os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "test-vms grants: %v\n", err)
 			os.Exit(1)
 		}
 		return

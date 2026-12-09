@@ -22,15 +22,18 @@ class SinkOwnershipTests(unittest.TestCase):
     def test_route_namespace_removes_empty_producer_ancestors_and_preserves_peers(self):
         declaration = json.loads((PROFILE / "profile.json").read_bytes())
         script = (owner.ROOT / "scripts/03-create-subyard.sh").read_text()
-        start = script.index("reconcile_e2e_route_mount() {")
-        producer = script[start:script.index("\n}\n", start) + 3]
+        start = script.index("service_route_device() {")
+        producer = script[start:script.index("\n", start) + 1]
+        start = script.index("reconcile_service_route_mount() {")
+        producer += script[start:script.index("\n}\n", start) + 3]
+        route_root = declaration["infrastructure_service"]["route_root"]
         for mode in ("empty", "foreign"):
             with self.subTest(mode=mode):
                 home = self.root / mode
                 home.mkdir(mode=0o700)
                 # Execute the actual producer function with only its Incus/logging
                 # boundaries doubled; do not copy its mkdir or mount implementation.
-                subprocess.run(["bash", "-eu", "-c", "PROJ=(--project fixture); device_exists() { return 1; }; incus() { :; }; ok() { :; };\n" + producer + "\nreconcile_e2e_route_mount"],
+                subprocess.run(["bash", "-eu", "-c", "PROJ=(--project fixture); device_exists() { return 1; }; incus() { :; }; ok() { :; };\n" + producer + "\nreconcile_service_route_mount " + shlex.quote(route_root)],
                                env=dict(os.environ, SUBYARD_HOME=str(home), YARD_INSTANCE_NAME="fixture"), check=True, capture_output=True)
                 route = home / "e2e/routes/default"
                 if mode != "empty":

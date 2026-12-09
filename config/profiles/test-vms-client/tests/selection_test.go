@@ -11,8 +11,9 @@ import (
 	"github.com/Subyard/Subyard/internal/testkit"
 )
 
-// The shipped client profile is opt-in for any yard, including the Hermes preset
-// without coding-tool integrations, and refuses yard roles without host access.
+// The shipped client profile is selected by default in the default yard, like
+// github, and opt-in for named yards, including the Hermes preset without
+// coding-tool integrations; it refuses yard roles without host access.
 func TestClientProfileSelectionFollowsHostAccess(t *testing.T) {
 	root := filepath.Clean(filepath.Join("..", "..", "..", ".."))
 	read := func(path string) string {
@@ -31,7 +32,9 @@ func TestClientProfileSelectionFollowsHostAccess(t *testing.T) {
 		selected            bool
 		refusals            []string
 	}{
-		{name: "not selected by default", yard: "work", content: "SSH_PORT=2230\n"},
+		{name: "default yard", yard: "default", content: "SSH_PORT=2230\n", selected: true},
+		{name: "default yard without the profile", yard: "default", content: "ENVIRONMENT_PROFILES=github\n"},
+		{name: "not selected by default in a named yard", yard: "work", content: "SSH_PORT=2230\n"},
 		{name: "ordinary yard", yard: "work", content: "ENVIRONMENT_PROFILES=test-vms-client\n", selected: true},
 		{name: "hermes without integrations", yard: "hermes", content: hermes,
 			command: map[string]string{"ENVIRONMENT_PROFILES": "hermes github test-vms-client"}, selected: true},

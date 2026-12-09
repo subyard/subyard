@@ -14,6 +14,9 @@ import (
 )
 
 type Facade struct {
+	// Grantee is the yard whose granted key authenticated this request. When
+	// set, it replaces the yard that the client reports in an acquire.
+	Grantee         string
 	Context         context.Context
 	Input           io.Reader
 	OnStatus        func(LeasePool) ResourceStatus
@@ -47,6 +50,18 @@ type facadeResponse struct {
 	Events        *[]BrokerEvent      `json:"events,omitempty"`
 	Incident      *IncidentArtifact   `json:"incident,omitempty"`
 	Errors        *[]JournalRecord    `json:"errors,omitempty"`
+}
+
+// FacadeGrantee reads the optional granted yard that the broker's forced
+// command passes; "-" is the owner host, which keeps its reported yard.
+func FacadeGrantee(arguments []string) (string, error) {
+	if len(arguments) == 0 || (len(arguments) == 1 && arguments[0] == OwnerGrant) {
+		return "", nil
+	}
+	if len(arguments) != 1 || !domain.SafeName(arguments[0]) {
+		return "", errors.New("invalid facade grantee")
+	}
+	return arguments[0], nil
 }
 
 func (facade Facade) Run(originalCommand string) (runErr error) {
@@ -251,7 +266,11 @@ func (facade Facade) Run(originalCommand string) (runErr error) {
 			}
 			facade.Store.AcquireOwner = &owner
 		}
-		grant, err := facade.Store.AcquireV3Slot(spec, fields[2], fields[3], fields[4], fields[5], fields[6], fields[7], fields[10])
+		yard := fields[4]
+		if facade.Grantee != "" {
+			yard = facade.Grantee
+		}
+		grant, err := facade.Store.AcquireV3Slot(spec, fields[2], fields[3], yard, fields[5], fields[6], fields[7], fields[10])
 		if err != nil {
 			var unavailable *SlotUnavailableError
 			if errors.As(err, &unavailable) {

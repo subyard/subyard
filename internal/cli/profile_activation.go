@@ -267,6 +267,7 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 	// converged with a pending finding; any other stale yard is unconverged.
 	var pendingYards []releasetransition.V2PendingConfiguration
 	disclosed, order := map[string][]string{}, []string{}
+	deferredNotes, deferredOrder := map[string][]string{}, []string{}
 	// A yard whose own configuration is invalid is reported by each yard-scoped
 	// owner; host key tools address only the yards that load.
 	if yardRefusals != nil && reconciler.id != "key-tools-runtime" {
@@ -314,6 +315,13 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 			}
 			reconciler.rootCommands[target.Name] = state.RootCommand
 		}
+		// A deferred yard's disclosure is planned work of its next init.
+		if state.State == ports.RuntimeStateDeferred && state.Consequence != "" {
+			if _, seen := deferredNotes[state.Consequence]; !seen {
+				deferredOrder = append(deferredOrder, state.Consequence)
+			}
+			deferredNotes[state.Consequence] = append(deferredNotes[state.Consequence], target.Name)
+		}
 		if state.State == "stale" && state.Consequence != "" {
 			if _, seen := disclosed[state.Consequence]; !seen {
 				order = append(order, state.Consequence)
@@ -336,7 +344,11 @@ func (reconciler *profileRuntimeActivationReconciler) Observe(
 	if reconciler.id == "key-tools-runtime" {
 		yards = nil // one host installation: its drift is never one yard's
 	}
-	return releasetransition.V2ActivationObservation{Actual: actualDigest, Desired: desiredDigest, Converged: converged, Consequences: runtimeConsequences(order, disclosed), Warnings: warnings, Pending: pendingYards, Yards: yards}, err
+	var plannedNotes []string
+	if len(deferredOrder) != 0 {
+		plannedNotes = runtimeConsequences(deferredOrder, deferredNotes)
+	}
+	return releasetransition.V2ActivationObservation{Actual: actualDigest, Desired: desiredDigest, Converged: converged, Consequences: runtimeConsequences(order, disclosed), Planned: plannedNotes, Warnings: warnings, Pending: pendingYards, Yards: yards}, err
 }
 
 // runtimeConsequences states each owner consequence once with its yards, within the

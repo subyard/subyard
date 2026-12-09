@@ -29,6 +29,8 @@ export MOCK_AGENT_READY_AFTER=1
 export MOCK_AGENT_EXIT=0 MOCK_REPORTING_EXIT=0
 export MOCK_VM_POLICY="$ROOT/scripts/lib-vm-page-reporting.sh"
 export LIMITS_CPU=2 LIMITS_MEMORY=4GiB
+# A test-vms client yard keeps its declared service route mount.
+export SUBYARD_SERVICE_ROUTES=e2e/routes
 install -d -m 0700 "$TMP/bin" "$MOCK_STATE_DIR"
 
 cat > "$TMP/bin/systemctl" <<'MOCK'
@@ -97,6 +99,7 @@ case "${1:-} ${2:-} ${3:-}" in
       *) exit 90 ;;
     esac ;;
   'config unset yard') ;;
+  'config device remove') [ "$5" = subyard-e2e-routes ] || exit 90 ;;
   'profile get default') [ "$4" != raw.qemu.conf ] || printf '%s' "${MOCK_PROFILE_RAW:-}" ;;
   'exec yard --project')
     case "$*" in
@@ -185,6 +188,18 @@ for YARD_KIND in container vm; do
   run_create
   assert_no_limit_writes
   ! grep -Eq '^(start|stop) ' "$MOCK_INCUS_LOG" || fail "$YARD_KIND restarted an already matching yard"
+  ! grep -Eq '^config device (add|remove) ' "$MOCK_INCUS_LOG" || fail "$YARD_KIND remounted a declared route"
+  # A yard whose profiles no longer use the service loses its route mount.
+  : > "$MOCK_INCUS_LOG"
+  SUBYARD_SERVICE_ROUTES='' run_create
+  grep -Fxq 'config device remove yard subyard-e2e-routes --project subyard' "$MOCK_INCUS_LOG" \
+    || fail "$YARD_KIND kept an undeclared service route"
+  # A container drops it while running; a VM only while stopped.
+  if [ "$YARD_KIND" = vm ]; then
+    [ "$(grep -c '^stop ' "$MOCK_INCUS_LOG")" = 1 ] || fail 'VM removed a route mount while running'
+  else
+    ! grep -q '^stop ' "$MOCK_INCUS_LOG" || fail 'container stopped to remove a route mount'
+  fi
 
   # Change one limit without rewriting the matching one.
   reset_state RUNNING 1 4GiB

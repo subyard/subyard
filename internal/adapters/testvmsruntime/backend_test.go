@@ -44,7 +44,7 @@ func fixtureBackend(t *testing.T) *Backend {
 	}
 	client := filepath.Join(root, "client")
 	return &Backend{
-		RepositoryRoot: root, Dispatcher: dispatcher, Project: "subyard-test",
+		RepositoryRoot: root, Dispatcher: dispatcher, Project: "subyard-test", DataHome: filepath.Join(root, "data"), ConfigHome: filepath.Join(root, "config"),
 		Instance: "yard-test", YardName: "test-yard", DesiredPower: "stopped",
 		Environment: map[string]string{
 			"NESTED_E2E_VMS": "1", "DEV_USER": "dev",
@@ -76,6 +76,7 @@ func TestBackendApplyInstallsCurrentEngineAndPublishesRoute(t *testing.T) {
 	recipesInstalled := false
 	memory := backendMemoryFixture(false)
 	memoryValidated := false
+	grants := ""
 	backend.Start = func(context.Context) error {
 		power = append(power, "start")
 		return nil
@@ -146,7 +147,18 @@ func TestBackendApplyInstallsCurrentEngineAndPublishesRoute(t *testing.T) {
 				return nil, nil, fmt.Errorf("default-open admission retained a static controller key")
 			}
 			return nil, nil, nil
+		case joined == "exec yard-test --project subyard-test --mode=non-interactive -- "+
+			DefaultInstalledPath+" _test-vms-worker grants-apply --yes":
+			payload, err := io.ReadAll(stdin)
+			if err != nil {
+				return nil, nil, err
+			}
+			grants = string(payload)
+			return nil, nil, nil
 		case joined == "exec yard-test --project subyard-test -- ip -4 -o route show default":
+			if grants == "" {
+				return nil, nil, errors.New("route published before grant delivery")
+			}
 			return []byte("default via 10.10.0.1 dev eth0\n"), nil, nil
 		case joined == "exec yard-test --project subyard-test -- ip -4 -o address show dev eth0 scope global":
 			return []byte("2: eth0 inet 10.10.0.5/24 scope global eth0\n"), nil, nil
@@ -169,6 +181,12 @@ func TestBackendApplyInstallsCurrentEngineAndPublishesRoute(t *testing.T) {
 	}
 	if strings.Join(power, ",") != "start,stop" {
 		t.Fatalf("temporary power = %v", power)
+	}
+	// The broker admits the owner host's client key, created on first apply.
+	owner, err := os.ReadFile(OwnerIdentityPath(backend.DataHome) + ".pub")
+	if err != nil || !strings.HasPrefix(grants, "- ssh-ed25519 ") ||
+		!strings.Contains(string(owner), strings.Fields(grants)[2]) {
+		t.Fatalf("grants = %q, owner = %q, %v", grants, owner, err)
 	}
 	current, err := PublishedRouteDirectory(
 		backend.Environment["SUBYARD_E2E_CLIENT_EXPORT_DIR"],

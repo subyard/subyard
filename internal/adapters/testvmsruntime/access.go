@@ -284,15 +284,16 @@ func (runtime *Runtime) doctorChecks(ctx context.Context, want map[string]string
 	}
 	commandPayload, err := os.ReadFile(command)
 	if err != nil || !strings.Contains(string(commandPayload),
-		`restrict,command="sudo -n /usr/local/libexec/subyard/test-vms-inner _test-vms-facade"`) {
-		return doctorCheck("default-open forced facade differs", nil)
+		`restrict,command="sudo -n /usr/local/libexec/subyard/test-vms-inner _test-vms-facade %s"`) ||
+		!strings.Contains(string(commandPayload), "grants='"+GrantsPath+"'") {
+		return doctorCheck("granted forced facade differs", nil)
 	}
 	if !fileContains("/etc/ssh/sshd_config.d/90-subyard-e2e-agent.conf",
 		"AuthorizedKeysCommand "+command+" %u %t %k") {
 		return doctorCheck("controller AuthorizedKeysCommand differs", nil)
 	}
 	if !fileContains("/etc/sudoers.d/subyard-test-vms-facade",
-		`subyard-e2e-agent ALL=(root) NOPASSWD: /usr/local/libexec/subyard/test-vms-inner _test-vms-facade`) {
+		`subyard-e2e-agent ALL=(root) NOPASSWD: /usr/local/libexec/subyard/test-vms-inner _test-vms-facade *`) {
 		return doctorCheck("bounded facade sudo policy differs", nil)
 	}
 	return nil

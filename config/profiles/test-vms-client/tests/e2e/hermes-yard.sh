@@ -197,6 +197,8 @@ YARD_NAME="tvr-e2e-$token"
   || die 'the rename replaced or did not relabel the client yard instance'
 profiles="$(yard config show ENVIRONMENT_PROFILES | sed -n 's/^effective: //p')"
 case " $profiles " in *' test-vms-client '*) ;; *) die "the rename lost the profile selection: $profiles" ;; esac
+grant="$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/test-vms-grant.json"
+[ -f "$grant" ] || die 'the renamed yard lost its test-VM pool grant'
 yard init --yes
 yard start --yes
 [ "$(as_dev sha256sum "$SKILL/client.sh")" = "$skill_digest" ] || die 'the renamed yard lost its delivered client'
@@ -225,6 +227,7 @@ done
 '
 incus exec "$instance" --project "$project" -- test ! -e /var/lib/subyard/agent-skills/profile-test-vms-client.json \
   || die 'the provider receipt survived deselection'
+[ ! -e "$grant" ] || die 'deselection and init kept the test-VM pool grant'
 printf '  [ ok ] deselection and init retired the client, skill and links\n'
 
 # The shipped role without host access refuses the profile before any guest effect.

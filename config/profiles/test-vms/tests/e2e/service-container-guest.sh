@@ -90,6 +90,8 @@ trap 'exit 143' TERM
 
 prepare_owner_go_cache
 STATE_PARENT="$OWNER_ROOT/service-container"
+# Per-client controller state authenticates with the owner host's granted client key.
+export SUBYARD_E2E_BASTION_IDENTITY="${SUBYARD_HOME:-$HOME/.subyard}/e2e/id_ed25519"
 p0_capacity_prepare_subtree "$STATE_PARENT"
 # Install the exact verified frozen artifact, without rebuilding another version.
 # shellcheck source=tests/helpers/release-candidate.sh

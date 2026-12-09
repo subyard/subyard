@@ -930,6 +930,7 @@ func TestTestVMHostSinkProbeRequiresSelectedEngineUnitAndTimer(t *testing.T) {
 	if err := os.WriteFile(service, []byte(
 		"[Service]\n"+
 			`Environment="SUBYARD_HOME=/data"`+"\n"+
+			`Environment="SUBYARD_CONFIG_HOME=/config"`+"\n"+
 			"ExecStart="+sink+" _test-vms-host-sink sync\n",
 	), 0o600); err != nil {
 		t.Fatal(err)
@@ -945,7 +946,7 @@ func TestTestVMHostSinkProbeRequiresSelectedEngineUnitAndTimer(t *testing.T) {
 		t.Fatal(err)
 	}
 	runtime := Runtime{
-		Yard: domain.Context{Paths: domain.RuntimePaths{DataHome: "/data"}},
+		Yard: domain.Context{Paths: domain.RuntimePaths{DataHome: "/data", ConfigHome: "/config"}},
 		Environment: []string{
 			"PATH=" + bin,
 			"SUBYARD_DISPATCHER_PATH=" + engine,
@@ -960,6 +961,12 @@ func TestTestVMHostSinkProbeRequiresSelectedEngineUnitAndTimer(t *testing.T) {
 	if err := os.WriteFile(sink, []byte("stale runtime\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// A unit from before grants lacks the configuration root.
+	runtime.Yard.Paths.ConfigHome = "/other"
+	if runtime.testVMHostSinkConverged(context.Background()) {
+		t.Fatal("a host sink without the grant root was accepted")
+	}
+	runtime.Yard.Paths.ConfigHome = "/config"
 	if runtime.testVMHostSinkConverged(context.Background()) {
 		t.Fatal("stale test-vms host sink runtime was accepted")
 	}
@@ -2131,8 +2138,6 @@ func TestInstanceLimitsDetectDriftForContainersAndVMs(t *testing.T) {
 						},
 						LocalDevices: map[string]map[string]string{
 							"srv": {"source": "yard-srv", "path": "/srv", "pool": "default"},
-							"subyard-e2e-routes": {"type": "disk", "source": "/data/e2e/routes",
-								"path": "/var/lib/subyard/e2e-routes", "readonly": "true"},
 						},
 					},
 				},
@@ -2184,10 +2189,6 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 				LocalConfig: map[string]string{"security.nesting": "true"},
 				LocalDevices: map[string]map[string]string{
 					"srv": {"source": "yard-srv", "path": "/srv", "pool": "default"},
-					"subyard-e2e-routes": {
-						"type": "disk", "source": filepath.Join(deviceRoot, "e2e", "routes"),
-						"path": "/var/lib/subyard/e2e-routes", "readonly": "true",
-					},
 				},
 			},
 		},
@@ -2248,10 +2249,6 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 	assertStageConverged(t, runtime, false, "stale restored-Incus AppArmor mask")
 	delete(incus.Reconcile.Instance.LocalDevices, "subyard-docker-apparmor")
 	assertStageConverged(t, runtime, true, "restored Incus AppArmor")
-	incus.Reconcile.Instance.LocalDevices["subyard-e2e-routes"]["path"] = "/run/subyard/e2e-routes"
-	assertStageConverged(t, runtime, false, "boot-hidden route mount")
-	incus.Reconcile.Instance.LocalDevices["subyard-e2e-routes"]["path"] =
-		"/var/lib/subyard/e2e-routes"
 	incus.Reconcile.Instance.Status = "Stopped"
 	incus.Reconcile.Instance.Config["user.subyard.managed"] = "true"
 	incus.Reconcile.Instance.Config["user.subyard.initialized"] = "true"
@@ -2284,10 +2281,6 @@ printf '%s\n' "${INCUS_SERVICE_ENV:-}"
 	incus.Reconcile.Instance.LocalConfig = nil
 	incus.Reconcile.Instance.LocalDevices = map[string]map[string]string{
 		"srv": {"source": "yard-srv", "path": "/srv", "pool": "default"},
-		"subyard-e2e-routes": {
-			"type": "disk", "source": filepath.Join(deviceRoot, "e2e", "routes"),
-			"path": "/var/lib/subyard/e2e-routes", "readonly": "true",
-		},
 	}
 	incus.Reconcile.Instance.Devices = map[string]map[string]string{"eth0": {"ipv4.address": "10.0.0.2"}}
 	assertStageConverged(t, runtime, true, "VM volume")
