@@ -292,7 +292,8 @@ FORWARD_SSH_AGENT=0
 SSH_PORT=$ssh_port
 EOF
 # share-vm shares from a VM yard: the owner reaches its loopback viewer over the yard SSH alias.
-[ "$lane" != share-vm ] || printf 'YARD_KIND=vm\nLIMITS_CPU=3\nLIMITS_MEMORY=6GiB\nHOST_MOUNTS=\nHOST_LINKS=\n' \
+# The emulator image cache lives on the root disk, which needs room to download and unpack it.
+[ "$lane" != share-vm ] || printf 'YARD_KIND=vm\nLIMITS_CPU=3\nLIMITS_MEMORY=6GiB\nROOT_DISK_SIZE=32GiB\nHOST_MOUNTS=\nHOST_LINKS=\n' \
   >> "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
 init_attempted=1
