@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Android emulators
+
+- `android-broker share --lease-file PATH` prints a browser link to the agent's leased screen
+  instead of `ssh` and `scrcpy` commands, also in VM yards. The link needs an owner that runs
+  Tailscale with HTTPS certificates; otherwise `share` refuses and says why. For a VM yard,
+  `yard init` installs an owner socket unit that reaches the yard over its SSH alias. `yard init` removes
+  `/etc/subyard/ssh.json` from the yard, and `OWNER_SSH_HOST` and `OWNER_SSH_PORT` are ignored.
+  Disabling the profile removes the route completely, so disable it before a rollback; a
+  teardown after a rollback leaves the yard's serve entry and socket unit on the owner, and
+  `docs/android.md` lists the commands that remove them.
+
 ### Post-quantum credentials
 
 - New credential values are encrypted to post-quantum age recipients once every host sharing them

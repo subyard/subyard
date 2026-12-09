@@ -10,6 +10,7 @@ import queue
 import re
 import secrets
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -26,13 +27,11 @@ TTL = 1200
 HEARTBEAT = 300
 VIEWER_START_TIMEOUT = 60
 ADB_PREFLIGHT_TIMEOUT = 30
+# share asks the pool for the lease and its device within one short deadline.
+SHARE_PREFLIGHT_TIMEOUT = 10
 SDK_INSTALL_TIMEOUT = 1800
-OWNER_SSH_ROUTE = '/etc/subyard/ssh.json'
 POOL_CONFIG = '/etc/subyard-android.json'
 SHARE_MAX_SIZE = 1024
-# Printed commands carry these paths and names; everything else is refused before sharing.
-SHARE_PATH = re.compile(r'(/[A-Za-z0-9._+@-]+)+')
-SHARE_NAME = re.compile(r'[A-Za-z0-9._][A-Za-z0-9._+@-]*')
 
 
 class Error(Exception):
@@ -246,8 +245,6 @@ class TcpRelay(socketserver.ThreadingTCPServer):
 
 
 class RelayHandler(socketserver.BaseRequestHandler):
-    prefix = b''
-
     def handle(self):
         channel = None
         try:
@@ -255,10 +252,6 @@ class RelayHandler(socketserver.BaseRequestHandler):
             response(channel)
             if isinstance(channel, socket.socket):
                 channel.settimeout(None)
-                channel.sendall(self.prefix)
-            elif self.prefix:
-                channel.stdin.write(self.prefix)
-                channel.stdin.flush()
             bridge(self.request, channel)
             channel = None
         except (Error, OSError, ValueError):
@@ -289,38 +282,9 @@ def adb_request(stream, command):
         raise Error('transport', 'viewer ADB request failed')
 
 
-def server_kill(service):
-    """ADB server services that stop the shared server rather than reach the device."""
-    return re.fullmatch(r'host(?:-serial:.+|-transport-id:[0-9]+|-usb|-local)?:kill', service) is not None
-
-
-class ShareAdbHandler(RelayHandler):
-    """Keep the lease's ADB server alive when a laptop adb of another version sends host:kill.
-
-    This protects against a mismatched adb restarting the shared server; it is not a security
-    boundary. Anyone who can reach this socket already has the lease's full ADB access."""
-
-    def handle(self):
-        try:
-            self.request.settimeout(30)
-            header = adb_read(self.request, 4)
-            service = adb_read(self.request, int(header, 16))
-            if server_kill(service.decode(errors='replace')):
-                message = b'shared Android ADB server cannot be stopped; use adb with server protocol 41'
-                self.request.sendall(b'FAIL' + f'{len(message):04x}'.encode() + message)
-                return
-            self.request.settimeout(None)
-        except (Error, OSError, ValueError):
-            return
-        self.prefix = header + service
-        super().handle()
-
-
-class ViewerSessions:
-    """scrcpy media relay state shared by the loopback viewer and the Unix-socket share."""
+class ViewerRelay(socketserver.ThreadingTCPServer):
     daemon_threads = True
     block_on_close = False
-    exclusive = False
 
     def __init__(self, *args, **kwargs):
         self.clients, self.clients_lock = set(), threading.Lock()
@@ -365,10 +329,6 @@ class ViewerSessions:
             self.setup_order.notify_all()
 
 
-class ViewerRelay(ViewerSessions, socketserver.ThreadingTCPServer):
-    pass
-
-
 class ViewerHandler(socketserver.BaseRequestHandler):
     def handle(self):
         channel = None
@@ -382,17 +342,16 @@ class ViewerHandler(socketserver.BaseRequestHandler):
             # TCP connect returns before this handler runs. scrcpy may remove the
             # forward after opening audio/control, so retain the first verified target.
             with self.server.setup_turn(self.request):
-                if self.server.exclusive and self.server.target is not None:
-                    # A new scrcpy session registers its own forward before connecting. The newest
-                    # session wins, so a half-open one left by a sleeping laptop never locks it out.
-                    if any(target != self.server.target for target in self.forward_targets()):
-                        with self.server.clients_lock:
-                            for stream in self.server.clients - {self.request}:
-                                with contextlib.suppress(OSError):
-                                    stream.shutdown(socket.SHUT_RDWR)
-                        self.server.target, self.server.media_started = None, False
                 if self.server.target is None:
-                    targets = self.forward_targets()
+                    with socket.socket(socket.AF_UNIX) as query:
+                        query.settimeout(10)
+                        query.connect(self.server.endpoint)
+                        adb_request(query, 'host:list-forward')
+                        rows = adb_read(query, int(adb_read(query, 4), 16)).decode().splitlines()
+                    prefix = [self.server.serial, f'tcp:{self.server.server_address[1]}']
+                    targets = [parts[2] for row in rows if len(parts := row.split()) == 3
+                               and parts[:2] == prefix
+                               and re.fullmatch(r'localabstract:scrcpy_[0-9a-f]{8}', parts[2])]
                     if len(targets) != 1:
                         raise Error('transport', 'viewer forward was not found')
                     self.server.target = targets[0]
@@ -449,31 +408,11 @@ class ViewerHandler(socketserver.BaseRequestHandler):
                 close(channel)
             with self.server.clients_lock:
                 self.server.clients.discard(self.request)
-                if self.server.exclusive and not self.server.clients:
-                    self.server.target, self.server.media_started = None, False
-
-    def forward_targets(self):
-        with socket.socket(socket.AF_UNIX) as query:
-            query.settimeout(10)
-            query.connect(self.server.endpoint)
-            adb_request(query, 'host:list-forward')
-            rows = adb_read(query, int(adb_read(query, 4), 16)).decode().splitlines()
-        prefix = [self.server.serial, f'tcp:{self.server.forward_port}']
-        return [parts[2] for row in rows if len(parts := row.split()) == 3
-                and parts[:2] == prefix
-                and re.fullmatch(r'localabstract:scrcpy_[0-9a-f]{8}', parts[2])]
 
 
-class ShareViewerRelay(ViewerSessions, socketserver.ThreadingUnixStreamServer):
-    """A private socket reached over SSH; each laptop scrcpy session gets a fresh target."""
-    exclusive = True
-
-
-def start_viewer_relay(endpoint, serial, server_class=ViewerRelay, address=('127.0.0.1', 0), forward_port=None):
-    server = server_class(address, ViewerHandler)
+def start_viewer_relay(endpoint, serial):
+    server = ViewerRelay(('127.0.0.1', 0), ViewerHandler)
     server.endpoint, server.serial = str(endpoint), serial
-    # scrcpy's adb forward names this port; a loopback relay listens on the same one.
-    server.forward_port = forward_port or server.server_address[1]
     server.target = None
     server.media_started = False
     server.failure = None
@@ -686,11 +625,9 @@ def parser():
     result = argparse.ArgumentParser(description='Exclusive Android emulators; profile defaults: phone, API 36, google_apis/x86_64. '
                                      f'Heartbeat {HEARTBEAT}s; lease TTL {TTL}s. See catalog/status for configured defaults.',
                                      epilog='Agents: use run -- COMMAND for automatic renewal and release. '
-                                     'To share your screen, acquire --lease-file ABSOLUTE_PATH and renew the lease while working; '
-                                     'the operator opens yard -Y OWNER/YARD emu view --lease-file ABSOLUTE_PATH on their laptop. '
-                                     'For a remote yard this path is inside the selected yard. Without Subyard on the laptop, '
-                                     'share --web --control --lease-file ABSOLUTE_PATH prints a browser link for the operator, '
-                                     'and share without --web prints ssh and scrcpy commands.')
+                                     'To show your screen to the operator, acquire --lease-file ABSOLUTE_PATH, renew the lease '
+                                     'while working, run share --control --lease-file ABSOLUTE_PATH in this yard and give the '
+                                     'operator the printed link.')
     commands = result.add_subparsers(dest='verb', required=True)
     commands.add_parser('catalog')
     commands.add_parser('status')
@@ -714,14 +651,13 @@ def parser():
             command.add_argument('command', nargs=argparse.REMAINDER)
     for name in ('renew', 'release'):
         commands.add_parser(name).add_argument('--lease-file', required=True)
-    share = commands.add_parser('share', help='share this lease screen: a browser link or laptop SSH and scrcpy commands',
-                                description='Relay the leased screen to scrcpy on an operator laptop that can SSH '
-                                'to the owner, or with --web to a browser link served over the owner HTTPS route. '
+    share = commands.add_parser('share', help='print a browser link that shows this lease screen',
+                                description='Serve the leased screen to a browser link over the owner HTTPS route. '
                                 'The share never renews the lease; it stops with release, expiry or unshare, '
-                                'and so do the printed SSH command and link. The newest viewer session replaces an earlier one.')
+                                'and so does the link. The newest browser tab replaces an earlier one.')
     share.add_argument('--lease-file', required=True)
-    share.add_argument('--web', action='store_true',
-                       help='print a browser link instead of laptop commands (container yards with owner Tailscale HTTPS)')
+    # Agents of earlier releases asked for the link with --web; the link is the only share now.
+    share.add_argument('--web', action='store_true', help=argparse.SUPPRESS)
     share.add_argument('--control', action='store_true', help='allow viewer input: taps, keys and text (default view-only)')
     share.add_argument('--max-size', type=int, default=SHARE_MAX_SIZE, metavar='PIXELS',
                        help=f'viewer resolution limit (default {SHARE_MAX_SIZE}; 0 keeps the device size)')
@@ -791,7 +727,8 @@ def live_share(lease_file):
     return record if alive else None
 
 
-SHARE_SOCKETS = ('pool.sock', 'adb.sock', 'media.sock')
+SHARE_SOCKET = 'pool.sock'
+
 
 
 @contextlib.contextmanager
@@ -839,7 +776,8 @@ def clear_share(lease_file):
         record = live_share(lease_file)
         if record is not None:
             stop_share(record)
-        for name in ('record.json', *SHARE_SOCKETS):
+        # adb.sock and media.sock remain from an SSH share of an earlier release.
+        for name in ('record.json', SHARE_SOCKET, 'adb.sock', 'media.sock'):
             (directory / name).unlink(missing_ok=True)
         (directory / 'lock').unlink()
         with contextlib.suppress(OSError):
@@ -856,7 +794,8 @@ def stop_share(record):
         raise Error('transport', 'the shared viewer relay did not stop')
 
 
-def share_daemon(lease_file, options='{}'):
+def share_daemon(lease_file, options):
+    import web
     options = json.loads(options)
     lease = read_lease(lease_file)
     directory = share_directory(lease_file)
@@ -865,36 +804,19 @@ def share_daemon(lease_file, options='{}'):
         raise SystemExit(128 + signum)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
-    sockets = [directory / name for name in SHARE_SOCKETS]
+    endpoint = directory / SHARE_SOCKET
     relays = []
-    owned = {}
+    owned = None
     try:
-        for path in sockets:
-            path.unlink(missing_ok=True)
-        relays.append(start_relay(lease['token'], sockets[0]))
-        adb = Relay(str(sockets[1]), ShareAdbHandler)
-        adb.token = lease['token']
-        os.chmod(sockets[1], 0o600)
-        threading.Thread(target=adb.serve_forever, daemon=True).start()
-        relays.append(adb)
-        forward_port = 27183
-        relays.append(start_viewer_relay(sockets[0], lease['allocation']['android_serial'], ShareViewerRelay,
-                                         str(sockets[2]), forward_port))
-        os.chmod(sockets[2], 0o600)
-        web_secret = None
-        if options.get('web'):
-            import web
-            web_secret = secrets.token_urlsafe(24)
-            relays.append(web.Gateway(sockets[0], lease['allocation']['android_serial'], web_secret,
-                                      options['web']['control'], options['web']['max_size']))
-        for path in sockets:
-            info = path.lstat()
-            owned[path] = (info.st_dev, info.st_ino)
-        # Laptop ports differ per share so a still-open tunnel of an earlier share never collides.
-        laptop = 20000 + 2 * secrets.randbelow(5000)
-        record = dict(pid=os.getpid(), start=requester_identity(os.getpid()), id=secrets.token_hex(4),
-                      lease=lease_digest(lease['token']), laptop_adb=laptop, laptop_media=laptop + 1,
-                      forward_port=forward_port, web=options.get('web'), web_secret=web_secret)
+        endpoint.unlink(missing_ok=True)
+        relays.append(start_relay(lease['token'], endpoint))
+        info = endpoint.lstat()
+        owned = (info.st_dev, info.st_ino)
+        web_secret = secrets.token_urlsafe(24)
+        relays.append(web.Gateway(endpoint, lease['allocation']['android_serial'], web_secret,
+                                  options['control'], options['max_size']))
+        record = dict(pid=os.getpid(), start=requester_identity(os.getpid()), lease=lease_digest(lease['token']),
+                      web=options, web_secret=web_secret)
         staged = directory / ('.record.' + secrets.token_hex(4))
         save_lease(staged, record)
         os.replace(staged, record_path)
@@ -913,69 +835,47 @@ def share_daemon(lease_file, options='{}'):
         with contextlib.suppress(OSError, ValueError, KeyError, Error):
             if read_lease(record_path)['pid'] == os.getpid():
                 record_path.unlink()
-        # A successor daemon may already serve new sockets at these paths; remove only this daemon's.
-        for path, identity in owned.items():
-            with contextlib.suppress(OSError):
-                info = path.lstat()
-                if (info.st_dev, info.st_ino) == identity:
-                    path.unlink()
+        # A successor daemon may already serve a new socket at this path; remove only this daemon's.
+        with contextlib.suppress(OSError):
+            info = endpoint.lstat()
+            if (info.st_dev, info.st_ino) == owned:
+                endpoint.unlink()
 
 
-def share_wait(lease_file):
-    """The owner's second SSH hop runs this; the hop and the laptop tunnel end with the share."""
-    while live_share(lease_file) is not None:
-        time.sleep(1)
-
-
-def owner_route():
-    """The owner SSH route published by yard setup; refusals name the supported alternative."""
-    yard = os.environ.get('SUBYARD_YARD_NAME') or os.environ.get('YARD_NAME')
-    repair = f'yard -Y {yard} init' if yard and re.fullmatch(r'[a-z0-9][a-z0-9-]*', yard) else 'yard init'
+def device_state(token, serial, timeout=10):
+    """The leased device's state from the allocation's ADB server, through the lease tunnel."""
+    channel = connection(dict(operation='tunnel', token=token), timeout=timeout)
     try:
-        route = json.loads(Path(OWNER_SSH_ROUTE).read_text())
-    except FileNotFoundError:
-        return None, f'this yard has no owner SSH route; run {repair} on the owner, or use yard emu view'
-    except (OSError, ValueError):
-        return None, f'the owner SSH route in {OWNER_SSH_ROUTE} is unreadable; run {repair} on the owner'
-    if (not isinstance(route, dict) or route.get('version') != 1 or type(route.get('port')) is not int
-            or not 0 < route['port'] < 65536 or not all(isinstance(route.get(key), str) for key in ('user', 'alias', 'home'))
-            or not isinstance(route.get('host', ''), str) or not re.fullmatch(r'|[A-Za-z0-9][A-Za-z0-9.:-]*', route.get('host', ''))):
-        return None, f'the owner SSH route in {OWNER_SSH_ROUTE} is invalid; run {repair} on the owner'
-    unusable = [f'{key} {route[key]!r}' for key, pattern in (('user', SHARE_NAME), ('alias', SHARE_NAME), ('home', SHARE_PATH))
-                if not pattern.fullmatch(route[key])]
-    if unusable:
-        return None, ('the owner ' + ', '.join(unusable) + ' cannot form share socket paths and commands; '
-                      'use yard emu view')
-    if not route.get('host'):
-        return None, ('the owner has no Tailscale or private address; set OWNER_SSH_HOST and run '
-                      f'{repair} on the owner, or use yard emu view')
-    return route, None
+        response(channel)
+        adb_request(channel, f'host-serial:{serial}:get-state')
+        return adb_read(channel, int(adb_read(channel, 4), 16)).decode()
+    finally:
+        close(channel)
 
 
-def owner_socket_directory(route, record):
-    return f"{route['home']}/.cache/subyard-emu/{record['id']}"
+def share_preflight(token):
+    """The lease's allocation and, while it is held, its device state, both within one deadline:
+    a pool that trickles its answers cannot extend it read by read."""
+    result = {}
 
+    def probe():
+        try:
+            allocation = rpc('allocation', timeout=SHARE_PREFLIGHT_TIMEOUT, token=token)
+            result['allocation'] = allocation
+            if allocation['state'] == 'held':
+                result['device'] = device_state(token, allocation.get('android_serial') or 'emulator-5554',
+                                                SHARE_PREFLIGHT_TIMEOUT)
+        except Exception as exc:  # re-raised in the caller
+            result['error'] = exc
 
-def share_commands(route, allocation, record, args):
-    import shlex
-    owner = owner_socket_directory(route, record)
-    socket_dir = share_directory(args.lease_file)
-    wait = shlex.join(['python3', str(Path(__file__).resolve()), '_share-wait', args.lease_file])
-    # The owner's socket directory lives only as long as the hop.
-    remove = shlex.join(['rm', '-f', f'{owner}/adb.sock', f'{owner}/media.sock']) + '; ' + shlex.join(['rmdir', owner])
-    hop = shlex.join(['sh', '-c', 'umask 077 && ' + shlex.join(['mkdir', '-p', owner]) + ' || exit 1; '
-                      + 'trap ' + shlex.quote(remove) + " EXIT; trap 'exit 129' HUP INT TERM; " + shlex.join(
-        ['ssh', '-t', '-o', 'ControlPath=none', '-o', 'ExitOnForwardFailure=yes', '-o', 'StreamLocalBindUnlink=yes',
-         '-L', f'{owner}/adb.sock:{socket_dir}/adb.sock', '-L', f'{owner}/media.sock:{socket_dir}/media.sock',
-         route['alias'], wait])])
-    tunnel = ['ssh', '-t', '-o', 'ControlPath=none', '-o', 'ExitOnForwardFailure=yes', '-p', str(route['port']),
-              '-L', f"127.0.0.1:{record['laptop_adb']}:{owner}/adb.sock",
-              '-L', f"127.0.0.1:{record['laptop_media']}:{owner}/media.sock",
-              f"{route['user']}@{route['host']}", hop]
-    viewer = [f"ANDROID_ADB_SERVER_PORT={record['laptop_adb']}", 'scrcpy', '--serial=' + allocation['android_serial'],
-              '--no-audio', f'--max-size={args.max_size}', *([] if args.control else ['--no-control']),
-              f"--port={record['forward_port']}", '--tunnel-host=127.0.0.1', f"--tunnel-port={record['laptop_media']}"]
-    return shlex.join(tunnel), ' '.join(viewer)
+    worker = threading.Thread(target=probe, daemon=True)
+    worker.start()
+    worker.join(SHARE_PREFLIGHT_TIMEOUT)
+    if worker.is_alive():
+        raise TimeoutError('timed out')
+    if 'error' in result:
+        raise result['error']
+    return result['allocation'], result.get('device')
 
 
 def web_port_busy():
@@ -987,32 +887,20 @@ def web_port_busy():
 
 
 def share(args):
+    import web
     args.lease_file = str(Path(args.lease_file).absolute())
     refusals = []
-    # Positive L1 detection: only the yard holds the pool configuration and the owner route.
+    # Positive L1 detection: only the yard holds the pool configuration and the viewer route.
     l1 = transport() is None and Path(POOL_CONFIG).is_file()
     if not l1:
         refusals.append('share runs in the L1 yard, not in a project environment or on the owner; '
-                        'give the operator the yard and lease path for yard -Y OWNER/YARD emu view --lease-file PATH')
+                        'run share there with the lease file and give the operator the printed link')
     directory = share_directory(args.lease_file)
-    route = web_url = None
-    if args.web:
-        import web
-        web_url, problem = web.route()
-        if problem:
-            refusals.append(problem)
-    else:
-        route, problem = owner_route()
-        if problem:
-            refusals.append(problem)
-        if not SHARE_PATH.fullmatch(args.lease_file):
-            refusals.append('the lease file path may contain only letters, digits and . _ + @ - for shared commands; '
-                            'choose another path')
-        if route and len(os.fsencode(owner_socket_directory(route, dict(id='0' * 8)) + '/media.sock')) >= 108:
-            refusals.append(f"the owner share socket path under {route['home']} exceeds 107 bytes; use yard emu view")
-    if len(os.fsencode(directory / 'media.sock')) >= 108:
-        refusals.append(f'the share socket path {directory}/media.sock exceeds 107 bytes; choose a shorter lease file path')
-    allocation = None
+    web_url, problem = web.route()
+    if problem:
+        refusals.append(problem)
+    if len(os.fsencode(directory / SHARE_SOCKET)) >= 108:
+        refusals.append(f'the share socket path {directory}/{SHARE_SOCKET} exceeds 107 bytes; choose a shorter lease file path')
     try:
         lease = read_lease(args.lease_file)
     except Error as exc:
@@ -1022,31 +910,36 @@ def share(args):
     else:
         if l1:
             try:
-                allocation = rpc('allocation', token=lease['token'])
+                allocation, device = share_preflight(lease['token'])
                 if allocation['state'] != 'held':
                     refusals.append('lease is not ready for a viewer')
+                elif device != 'device':
+                    refusals.append('the leased emulator is not running; release the lease and acquire a new one')
+            except AdbFailure:
+                refusals.append('the leased emulator is not running; release the lease and acquire a new one')
             except Error as exc:
                 refusals.append(f'lease is not active: {exc}')
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                refusals.append(f'the Android pool did not answer: {exc}')
     if refusals:
         raise Error('share', '; '.join(refusals))
-    wanted = dict(control=args.control, max_size=args.max_size) if args.web else None
+    wanted = dict(control=args.control, max_size=args.max_size)
     # Concurrent shares of one lease start one daemon.
     with share_lock(args.lease_file):
         record = live_share(args.lease_file)
-        if record is not None and (record.get('lease') != lease_digest(lease['token'])
-                                   or (wanted and record.get('web') != wanted)):
+        if record is not None and (record.get('lease') != lease_digest(lease['token']) or record.get('web') != wanted):
             # A daemon of an earlier lease in this file never serves the new one; a changed
             # browser view restarts the daemon, which ends its earlier link and sessions.
             stop_share(record)
             record = None
         if record is None:
             busy = Error('share', 'the browser viewer port is in use: another lease in this yard is shared in a '
-                         'browser; its agent runs android-broker unshare first, or share this lease without --web')
-            if wanted and web_port_busy():
+                         'browser; its agent runs android-broker unshare first')
+            if web_port_busy():
                 raise busy
             share_record_path(args.lease_file).unlink(missing_ok=True)
-            options = json.dumps(dict(web=wanted) if wanted else {})
-            process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '_share', args.lease_file, options],
+            process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '_share', args.lease_file,
+                                        json.dumps(wanted)],
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                        start_new_session=True)
             deadline = time.monotonic() + 10
@@ -1056,21 +949,14 @@ def share(args):
                 with contextlib.suppress(ProcessLookupError):
                     process.terminate()
                 # The viewer port bind decides between concurrent shares of different leases.
-                if wanted and web_port_busy():
+                if web_port_busy():
                     raise busy
                 raise Error('transport', 'could not start the shared viewer relay')
-    if args.web:
-        print('Share this link with the operator; it opens the Android screen in a browser'
-              f"{' with input' if args.control else ' (view only)'}:\n"
-              f"   {web_url}#{record['web_secret']}\n"
-              'The newest browser tab replaces an earlier one. The link ends with the lease, release or unshare.\n'
-              f'Stop sharing: android-broker unshare --lease-file {args.lease_file}')
-        return 0
-    tunnel, viewer = share_commands(route, allocation, record, args)
-    print('Share this Android screen with an operator who can SSH to the owner. On their computer:\n'
-          f'1. keep this running; it ends when sharing stops:\n   {tunnel}\n'
-          f'2. in another terminal (scrcpy 2.0 or newer):\n   {viewer}\n'
-          f'Stop sharing: android-broker unshare --lease-file {args.lease_file}')
+    print('Share this link with the operator; it opens the Android screen in a browser'
+          f"{' with input' if args.control else ' (view only)'}:\n"
+          f"   {web_url}#{record['web_secret']}\n"
+          'The newest browser tab replaces an earlier one. The link ends with the lease, release or unshare.\n'
+          f"Stop sharing: {shlex.join(['android-broker', 'unshare', '--lease-file', args.lease_file])}")
     return 0
 
 
@@ -1360,9 +1246,6 @@ if __name__ == '__main__':
             code = 0
         elif sys.argv[1:2] == ['_share']:
             share_daemon(*sys.argv[2:4])
-            code = 0
-        elif sys.argv[1:2] == ['_share-wait']:
-            share_wait(sys.argv[2])
             code = 0
         else:
             code = main()

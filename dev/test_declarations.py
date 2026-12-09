@@ -307,7 +307,7 @@ def runner_problem(root, command):
 
 TIERS = ("system-container", "runner", "vm")
 VM_NEEDS = {"reboot", "kernel", "host-network", "disk-quota", "distro"}
-RUNNER_NEEDS = {"kvm", "idmap-shift", "apparmor", "nested-vm"}
+RUNNER_NEEDS = {"kvm", "idmap-shift", "apparmor", "nested-vm", "nested-kvm"}
 TIER_REASONS = {
     "needs-agent-session-store": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted",
     "needs-idmap-shift": "needs idmapped shift=true mounts unavailable in system-container leases",
@@ -338,8 +338,10 @@ def declared_tier(entry):
 
 def needs_nested_hosted_cpu(entry, tier):
     # The hosted nested job requires Intel and excludes the Xeon Platinum 8573C.
-    # On runner tier there is no leased VM between the workload and the hosted runner.
-    return tier == "vm" and "nested-vm" in entry.get("needs", [])
+    # On runner tier there is no leased VM between the workload and the hosted runner,
+    # unless the check runs KVM inside a VM on the runner (nested-kvm).
+    needs = entry.get("needs", [])
+    return tier == "vm" and "nested-vm" in needs or tier == "runner" and "nested-kvm" in needs
 
 
 def profile_inventory(root):

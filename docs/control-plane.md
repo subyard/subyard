@@ -2196,15 +2196,9 @@ IPv4, otherwise the private RFC1918 IPv4 source address of the default route. Pu
 and wildcard addresses are not published. Both container and VM yards use the same selection.
 The owner port defaults to the SSH host port plus 30000, wrapping into `1024..65535`
 (`2222` gives `32222`), with `WEB_PREVIEW_HOST_PORT` as the override.
-The SSH access stage installs root-owned mode `0644` owner route metadata at
-`/etc/subyard/ssh.json`: version `1`, the owner `host` (`OWNER_SSH_HOST`, otherwise the preview
-host; omitted when none qualifies), the owner sshd `port`, the setup account's `user` and `home`,
-and the yard's SSH `alias` on the owner, which all belong to that account. The port is
-`OWNER_SSH_PORT`, otherwise 22 when `Port` lines in the owner's `sshd_config` or
-`sshd_config.d/*.conf` list it or list none, otherwise their first port. An invalid
-`OWNER_SSH_HOST` or `OWNER_SSH_PORT` is reported by value. SSH-stage convergence compares the
-file's bytes and metadata. In-yard tools use it to print
-commands for an operator who can already log in to the owner; it grants no access.
+The SSH access stage removes `/etc/subyard/ssh.json`, the owner SSH route that releases 0.35
+and 0.36 published, and its convergence requires the path to be absent. Those releases'
+`OWNER_SSH_HOST` and `OWNER_SSH_PORT` settings load and are ignored.
 
 Container proxy devices forward to guest loopback. VM proxies use `nat=true` and a pinned primary
 IPv4; the helper additionally binds that exact guest address, retaining loopback for manual tunnels.
@@ -3069,6 +3063,13 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
 - `owner_service` names an executable Bash hook. Core invokes it only with prepared engine context,
   passing `SUBYARD_PROFILE_SELECTED=0|1`, including unselected profiles so they can clean up.
   `--check` inspects convergence; `--yes` reconciles; `--remove` removes owned service state.
+  Every `--remove` carries `SUBYARD_PROFILE_REMOVE_SCOPE`, which no other action sees. `yard`
+  marks the unscoped removal inside teardown, which deletes the bound instance next: the hook
+  removes only state outside the instance and leaves instance config and devices alone.
+  `profile` marks the scoped removal of profile disable and yard rename, which keep the yard:
+  the hook leaves nothing on the owner, in the instance config or in the guest, so `--check`
+  with `SUBYARD_PROFILE_SELECTED=0` converges and a later `--yes`, also under a new yard name,
+  starts clean. Hooks that do not read the variable are unaffected.
   `--pause` writes exactly `paused` when it stops an active service, otherwise nothing;
   `--resume` restores that service. Core retains the paused profile IDs and restores earlier
   services if a later pause fails. Hooks own their service-specific identity and recovery guards.
@@ -3094,8 +3095,9 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
   code is not shown. Scoped status prints `warning: CODE: REMEDIATION` and adds it to
   the JSON `warnings` list, and `yard status` lists a `warning` shared row named by
   the code with the remediation as its hint.
-  Scoped disable invokes only that profile's `--remove`, carrying metadata bindings for its declared
-  managed paths so replacement artifacts fail stale guards before deletion.
+  Scoped disable and yard rename invoke only that profile's `--remove` with scope `profile`,
+  carrying metadata bindings for its declared managed paths so replacement artifacts fail stale
+  guards before deletion.
 - `init_refresh: true` (requires `owner_service`) asks for a best-effort refresh on every
   `yard init` except `--configs`: after the reconcile stages are applied, or without them when
   init is converged, including a no-op init. Core runs `--init-refresh` once per

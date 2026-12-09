@@ -6,10 +6,10 @@ lane=full
 if [ "$#" -eq 2 ] && [ "$1" = --lane ]; then
   lane="$2"
 elif [ "$#" -ne 0 ]; then
-  printf 'usage: android-pool-runtime.sh [--lane full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share|share-web]\n' >&2
+  printf 'usage: android-pool-runtime.sh [--lane full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share|share-vm]\n' >&2
   exit 2
 fi
-case "$lane" in full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share|share-web) ;; *) printf 'invalid Android test lane\n' >&2; exit 2 ;; esac
+case "$lane" in full|skills|diagnostics|projects|recovery|viewer|viewer-native-debug|sdk-images|memory-budget|memory-lease|gradle|share|share-vm) ;; *) printf 'invalid Android test lane\n' >&2; exit 2 ;; esac
 
 [ "${SUBYARD_E2E_VM:-}" = 1 ] || { printf 'android-pool-runtime: requires VM1\n' >&2; exit 1; }
 [ -r /run/subyard-e2e-lease.json ] || { printf 'android-pool-runtime: missing E2E lease guard\n' >&2; exit 1; }
@@ -36,14 +36,11 @@ hold_seconds=$((10#$hold_seconds))
 state="$(mktemp -d /var/tmp/subyard-android-pool-runtime.XXXXXX)"
 printf '%s\n' subyard-android-pool-runtime-v1 > "$state/.marker"
 token="$(printf '%s' "${state##*.}" | tr '[:upper:]' '[:lower:]')"; YARD_NAME="android-e2e-$token"
-# The share lane's laptop logs in as the setup account, whose own ~/.ssh must hold the yard alias.
-operator_home="$state/operator-home"
-[ "${lane:-}" = share ] && operator_home="$HOME"
-export SUBYARD_OPERATOR_HOME="$operator_home" SUBYARD_CONFIG_HOME="$state/config" SUBYARD_HOME="$state/data"
+export SUBYARD_OPERATOR_HOME="$state/operator-home" SUBYARD_CONFIG_HOME="$state/config" SUBYARD_HOME="$state/data"
 export STORAGE_PATH="$HOME/.cache/subyard-e2e-platform/incus/incus/storage" SUBYARD_NO_AUDIT=1 SUBYARD_KEYS_SYSTEMD_SKIP_ENABLE=1 MIN_DISK_GIB=1
 # Migration reloads settings, so isolate their defaults through the operator home.
 unset SUBYARD_KEYS_SYSTEMD_DIR
-[ "$operator_home" = "$HOME" ] || install -d -m 0700 "$SUBYARD_OPERATOR_HOME"
+install -d -m 0700 "$SUBYARD_OPERATOR_HOME"
 incus() {
   if [ -S /var/lib/incus/unix.socket ] && [ ! -w /var/lib/incus/unix.socket ]; then
     sudo -n /usr/bin/incus "$@"
@@ -235,8 +232,14 @@ if any(item["name"] == pool for item in json.load(sys.stdin)):
         fi
       fi
     fi
-    # The web share lanes leave a published route for teardown, which withdraws its serve entry.
-    if { [ "$lane" = share ] || [ "$lane" = share-web ]; } && [ -f /var/lib/subyard-lane-tailscale.json ]; then
+    # The share lanes leave a published route for teardown, which withdraws its serve entry
+    # and a VM yard's owner socket units.
+    if [ "$lane" = share-vm ] && compgen -G '/etc/systemd/system/subyard-emu-web-*' >/dev/null; then
+      printf 'android teardown kept the owner viewer units\n' >&2
+      cleanup_status=3
+      [ "$status" -ne 0 ] || status=3
+    fi
+    if { [ "$lane" = share ] || [ "$lane" = share-vm ]; } && [ -f /var/lib/subyard-lane-tailscale.json ]; then
       if python3 -c 'import json, sys; sys.exit(1 if json.load(open(sys.argv[1])).get("Web") else 0)' \
         /var/lib/subyard-lane-tailscale.json; then
         printf 'android teardown: owner serve entry withdrawn=PASS\n'
@@ -288,6 +291,10 @@ CODING_TOOL_INTEGRATIONS=
 FORWARD_SSH_AGENT=0
 SSH_PORT=$ssh_port
 EOF
+# share-vm shares from a VM yard: the owner reaches its loopback viewer over the yard SSH alias.
+# The emulator image cache lives on the root disk, which needs room to download and unpack it.
+[ "$lane" != share-vm ] || printf 'YARD_KIND=vm\nLIMITS_CPU=3\nLIMITS_MEMORY=6GiB\nROOT_DISK_SIZE=32GiB\nHOST_MOUNTS=\nHOST_LINKS=\n' \
+  >> "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
 chmod 0600 "$SUBYARD_CONFIG_HOME/yards/$YARD_NAME/config.env"
 init_attempted=1
 yard init --yes
@@ -653,20 +660,13 @@ if [ "$catalog_failed" -ne 0 ]; then
   exit 1
 fi
 android_phase_end 0
-# share runs the SSH and the browser share; share-web only the browser share.
-if [ "$lane" = share ] || [ "$lane" = share-web ]; then
+if [ "$lane" = share ] || [ "$lane" = share-vm ]; then
   android_phase_begin images
   sdk_api=36
   yard emu cache prepare --api 36
   android_phase_end 0
-  if [ "$lane" = share ]; then
-    android_phase_begin share
-    timeout --foreground --kill-after=60 3600 bash "$root/config/profiles/android/tests/e2e/android-share.sh" \
-      "$root" "$state" "$project" "$instance"
-    android_phase_end 0
-  fi
   android_phase_begin share-web
-  YARD_BIN="$YARD_BIN" YARD_NAME="$YARD_NAME" timeout --foreground --kill-after=60 3600 \
+  YARD_BIN="$YARD_BIN" YARD_NAME="$YARD_NAME" ANDROID_SHARE_YARD_KIND="$([ "$lane" = share-vm ] && echo vm || echo container)" timeout --foreground --kill-after=60 3600 \
     bash "$root/config/profiles/android/tests/e2e/android-share-web.sh" "$root" "$state" "$project" "$instance"
   android_phase_end 0
   exit 0

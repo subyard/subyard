@@ -3,8 +3,11 @@
 
 Opens the printed link in headless Chromium over the DevTools protocol and gates on a first decoded
 frame within 60 s and on input: at least 4 of 8 clicks on the page must change the device's focused
-window and the page within 5 s, with a median click-to-frame time of at most 3 s. Scroll frame rates
-are logged only. The device side (Settings readiness, focus) is read through the agent's lease adb.
+window and the page within 5 s, with a median click-to-frame time of at most 3 s. With --slow-input
+(an emulator in a VM yard inside the runner VM, which does not accept UI input in time) one click
+that changes the focused window and the page within 30 s is enough and latencies are logged only.
+Scroll frame rates are logged only. The device side (Settings readiness, focus) is read through the
+agent's lease adb.
 """
 import argparse
 import importlib.util
@@ -25,9 +28,9 @@ FIRST_FRAME_SECONDS = 60
 TAPS, TAPS_DELIVERED, TAP_WINDOW_SECONDS, TAP_MEDIAN_SECONDS = 8, 4, 5, 3
 READY_SECONDS, FOCUS_CHANGE_SECONDS, MEASURE_SECONDS = 180, 30, 1100
 SETTINGS = 'com.android.settings'
-native = importlib.util.spec_from_file_location('native_viewer', Path(__file__).with_name('android-share-viewer.py'))
-native_viewer = importlib.util.module_from_spec(native)
-native.loader.exec_module(native_viewer)
+ui_spec = importlib.util.spec_from_file_location('share_ui', Path(__file__).with_name('android-share-ui.py'))
+share_ui = importlib.util.module_from_spec(ui_spec)
+ui_spec.loader.exec_module(share_ui)
 # A page-side digest of the shown frame, sampled every 16 ms; changes are page timestamps.
 SAMPLER = '''(() => {
   const source = document.getElementById('screen'), sample = document.createElement('canvas');
@@ -112,8 +115,8 @@ def measure(args, result, browser):
 
     finish = time.monotonic() + MEASURE_SECONDS
 
-    def focus():
-        lines = re.findall(r'mCurrentFocus=.*', shell('dumpsys window', check=False))
+    def focus(timeout=60):
+        lines = re.findall(r'mCurrentFocus=.*', shell('dumpsys window', check=False, timeout=timeout))
         return ' '.join(match.group(0) for line in lines if (match := re.search(r'[\w.]+/[\w.$]+', line)))
 
     def ui_dump():
@@ -132,7 +135,7 @@ def measure(args, result, browser):
                 if shell('getprop sys.boot_completed', check=False).strip() == '1':
                     current = focus()
                     if 'Application Not Responding' in shell('dumpsys window', check=False) and len(anr_waits) < 5:
-                        button = native_viewer.anr_wait_button(ui_dump())
+                        button = share_ui.anr_wait_button(ui_dump())
                         if button:
                             shell(f'input tap {button[0]} {button[1]}', check=False)
                             anr_waits.append(round(time.monotonic() - finish + MEASURE_SECONDS, 1))
@@ -142,7 +145,7 @@ def measure(args, result, browser):
                               if home is None else current == home)
                     if wanted:
                         try:
-                            entries = native_viewer.clickable_entries(ui_dump(), width, height)
+                            entries = share_ui.clickable_entries(ui_dump(), width, height)
                         except ElementTree.ParseError:
                             entries = []
                         if entries and focus() == current:
@@ -190,6 +193,7 @@ def measure(args, result, browser):
     result['scroll_fps'] = round(changes / seconds, 1)
     result['decoder_fps_last'] = decoded.get('fps')
 
+    taps_delivered, tap_window = (1, FOCUS_CHANGE_SECONDS) if args.slow_input else (TAPS_DELIVERED, TAP_WINDOW_SECONDS)
     latencies, delivered, attempts = [], 0, []
     result['attempts'] = attempts
     for _attempt in range(TAPS):
@@ -199,21 +203,19 @@ def measure(args, result, browser):
         box = json.loads(browser.evaluate('JSON.stringify(document.getElementById("screen").getBoundingClientRect())'))
         target = (box['left'] + device_x * box['width'] / width, box['top'] + device_y * box['height'] / height)
         moment = browser.evaluate('performance.now()')
+        # The windows start before the click is dispatched.
+        wait_until, focus_until = share_ui.click_deadlines(time.monotonic(), tap_window, FOCUS_CHANGE_SECONDS,
+                                                           args.slow_input)
         browser.click(*target)
         changed = None
-        wait_until = time.monotonic() + TAP_WINDOW_SECONDS
         while changed is None and time.monotonic() < wait_until:
             changed = browser.evaluate(f'window.laneChanges.find(t => t > {moment}) ?? null')
             time.sleep(0.02)
         latency = None if changed is None else (changed - moment) / 1000
-        after, deadline, reached = before, time.monotonic() + FOCUS_CHANGE_SECONDS, False
-        while not reached and time.monotonic() < deadline:
-            time.sleep(0.5)
-            try:
-                after = focus()
-            except subprocess.TimeoutExpired:
-                continue
-            reached = bool(after) and after != before
+        if latency is not None and latency > tap_window:
+            latency = None  # a frame found after its window is not counted
+        changed_focus, after = share_ui.focus_change(before, focus_until, focus, time.monotonic, time.sleep)
+        reached = changed_focus is not None
         counted = reached and latency is not None
         delivered += counted
         if counted:
@@ -226,10 +228,10 @@ def measure(args, result, browser):
     if latencies:
         result['tap_latency_median_ms'] = round(statistics.median(latencies) * 1000)
     result['decode_errors'] = browser.stats().get('decodeErrors')
-    if delivered < TAPS_DELIVERED:
+    if delivered < taps_delivered:
         raise RuntimeError(f'only {delivered} of {TAPS} clicks changed the focused device window and the page '
-                           f'within {TAP_WINDOW_SECONDS}s')
-    if statistics.median(latencies) > TAP_MEDIAN_SECONDS:
+                           f'within {tap_window}s')
+    if not args.slow_input and statistics.median(latencies) > TAP_MEDIAN_SECONDS:
         raise RuntimeError(f'median click-to-frame time {result["tap_latency_median_ms"]} ms exceeds {TAP_MEDIAN_SECONDS}s')
 
     # A link without the share secret is refused; the newest valid viewer then takes the share back.
@@ -255,7 +257,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--chromium', required=True)
     parser.add_argument('--adb', required=True, help='an adb command bound to the shared lease')
-    parser.add_argument('url', help='the link printed by android-broker share --web, on an owner loopback origin')
+    parser.add_argument('--slow-input', action='store_true',
+                        help='require only that one click takes effect: the emulator runs in a nested VM yard')
+    parser.add_argument('url', help='the link printed by android-broker share, on an owner loopback origin')
     args = parser.parse_args()
     result = dict(errors=[])
     browser = None

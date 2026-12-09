@@ -144,6 +144,27 @@ func TestScopedProfileServiceObservationRetainsOneBoundedCheck(t *testing.T) {
 	}
 }
 
+func TestApplyProfileServiceRemovesOnlyTheNamedProfileWithItsArtifacts(t *testing.T) {
+	root := testkit.TempDir(t)
+	script := filepath.Join(root, "scripts/profile-services.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	events := filepath.Join(root, "events")
+	testkit.WriteFile(t, script, []byte("#!/bin/bash\nprintf '%s|%s\\n' \"$*\" \"${SUBYARD_TEARDOWN_ARTIFACTS-unset}\" >> \"$EVENTS\"\n"), 0o700)
+	runtime := Runtime{RepositoryRoot: root, Environment: []string{"PATH=" + os.Getenv("PATH"), "EVENTS=" + events}, Stderr: &bytes.Buffer{}}
+	if err := runtime.ApplyProfileService(context.Background(), "sample", []ports.TeardownArtifact{{Path: "/synthetic/sample.json"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.ApplyProfileService(context.Background(), "sample", nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(events)
+	if err != nil || !strings.HasPrefix(string(data), "--remove sample|[{") || !strings.Contains(string(data), "/synthetic/sample.json") || !strings.HasSuffix(string(data), "\n--yes sample|unset\n") {
+		t.Fatalf("profile service applies: %q %v", data, err)
+	}
+}
+
 func TestRefreshProfilesRunsTheInitRefreshAction(t *testing.T) {
 	root := testkit.TempDir(t)
 	script := filepath.Join(root, "scripts/profile-services.sh")
@@ -1041,9 +1062,6 @@ func TestFinalizeMapsDesiredPowerToLifecycleAction(t *testing.T) {
 }
 
 func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
-	// The owner route in the probe uses no live network or owner sshd configuration.
-	previewLoopbackFixture(t)
-	hermeticOwnerSSHD(t, "")
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	subyardHome := filepath.Join(root, "subyard")
@@ -1188,20 +1206,13 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 	if converged, err := runtime.CheckStage(context.Background(), ports.ReconcileStageSSH); converged || !errors.Is(err, transport) {
 		t.Fatalf("keepalive transport failure: converged=%v err=%v", converged, err)
 	}
-	endpoint, err := runtime.ownerSSHEndpoint(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	published := testkit.IncusExecStep{Result: ports.InstanceExecResult{Stdout: endpoint}}
-	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {Result: ports.InstanceExecResult{Stdout: []byte("{}\n")}}}
-	assertStage(t, runtime, "ssh", false, "drifted owner SSH route")
 	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {Result: ports.InstanceExecResult{ExitCode: 1}}}
-	assertStage(t, runtime, "ssh", false, "missing owner SSH route")
-	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, published}
+	assertStage(t, runtime, "ssh", false, "retained owner SSH route of an earlier release")
+	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {}}
 	assertStage(t, runtime, "ssh", true, "guest authorizes canonical public key")
 	routeProbe := incus.ExecCalls[len(incus.ExecCalls)-1].Request
 	if strings.Join(routeProbe.Command[:3], " ") != "sh -eu -c" || !strings.Contains(routeProbe.Command[3], "/etc/subyard/ssh.json") {
-		t.Fatalf("owner SSH route probe = %q", routeProbe.Command)
+		t.Fatalf("retired owner SSH route probe = %q", routeProbe.Command)
 	}
 	keepaliveProbe := incus.ExecCalls[len(incus.ExecCalls)-2].Request
 	if strings.Join(keepaliveProbe.Command, " ") != "sh -eu -s -- check" || !strings.Contains(string(keepaliveProbe.Stdin), "ClientAliveInterval 30") {
@@ -1231,11 +1242,11 @@ func TestSSHProbeOwnsProxyAndClientConfig(t *testing.T) {
 		t.Fatalf("profile guest environment probe = %#v", profileProbe)
 	}
 	testkit.WriteFile(t, guestHook, []byte("exit 0\n"), 0o700)
-	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {}, published}
+	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {}, {}}
 	assertStage(t, runtime, "ssh", true, "converged profile guest environment")
 	runtime.Profiles = []profile.Definition{}
 	runtime.Yard.NestedE2EVMs = true
-	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, published}
+	incus.ExecSteps = []testkit.IncusExecStep{{}, {}, {}, {}}
 	assertStage(t, runtime, "ssh", true, "nested guest authorizes restricted canonical key")
 	last = incus.ExecCalls[len(incus.ExecCalls)-4].Request.Command
 	if len(last) < 4 || !strings.HasPrefix(last[3], `from="127.0.0.1,::1" ssh-ed25519 `) {

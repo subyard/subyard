@@ -1,6 +1,9 @@
 {
   "schema_version": 1,
   "owner_service": "owner.sh",
+  "managed_paths": [
+    {"root": "data", "path": "android-viewer/{yard}.json"}
+  ],
   "settings": [
     {
       "name": "ADB_CONSOLE_EMULATOR_PORT",

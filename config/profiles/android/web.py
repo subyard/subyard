@@ -19,7 +19,8 @@ import threading
 import time
 
 HERE = Path(__file__).resolve().parent
-PORT = 8766
+# The yard's loopback viewer port, which the owner route forwards to; host-free tests use another.
+PORT = int(os.environ['SUBYARD_ANDROID_WEB_PORT']) if os.environ.get('SUBYARD_ANDROID_WEB_TEST') == '1' else 8766
 ROUTE = '/etc/subyard/emu-web.json'
 SERVER_JAR = HERE / 'scrcpy-server'
 DEVICE_JAR = '/data/local/tmp/subyard-scrcpy-server.jar'
@@ -43,7 +44,7 @@ def route():
         value = json.loads(Path(ROUTE).read_text())
     except FileNotFoundError:
         return None, ('this yard has no browser viewer route; the operator enables it with yard init on the owner '
-                      '(container yards with Tailscale HTTPS only)')
+                      '(owners with Tailscale HTTPS only)')
     except (OSError, ValueError):
         return None, f'the browser viewer route in {ROUTE} is unreadable; the operator repeats yard init'
     if not isinstance(value, dict) or value.get('version') != 1:

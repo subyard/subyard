@@ -77,7 +77,7 @@ def matrix_check(entry, command):
     check = {"id": entry["id"], "command": command}
     # Keep the existing matrix fields while the declarations also describe nested placement.
     profile_periodic = entry["id"].startswith("profile:") and entry["schedule"] == "periodic"
-    if not entry["release"] and not profile_periodic and (needs := [need for need in entry["needs"] if need != "nested-vm"]):
+    if not entry["release"] and not profile_periodic and (needs := [need for need in entry["needs"] if need not in ("nested-vm", "nested-kvm")]):
         check["needs"] = needs
     return entry, check
 

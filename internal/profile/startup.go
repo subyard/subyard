@@ -73,7 +73,7 @@ func checkStartupReadiness(ctx context.Context, root string, definition Definiti
 	command := exec.CommandContext(ctx, "bash", filepath.Join(definition.Root, definition.StartupReadiness), "--startup-check")
 	command.Dir = root
 	for name, value := range environment {
-		if name != "SUBYARD_PROFILE_SELECTED" && name != StartupRemainingEnvironment {
+		if name != "SUBYARD_PROFILE_SELECTED" && name != StartupRemainingEnvironment && name != RemoveScopeEnvironment {
 			command.Env = append(command.Env, name+"="+value)
 		}
 	}

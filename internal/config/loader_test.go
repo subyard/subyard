@@ -684,10 +684,6 @@ func TestPersistentSettingsValidationFailsClosed(t *testing.T) {
 		{"unknown name too long", "config.env", strings.Repeat("F", 129) + "=1\n", "name is too long"},
 		{"wrong shared scope", "overrides/shared/config.env", "DEV_UID=1000\n", "not allowed in shared scope"},
 		{"wrong type", "config.env", "SSH_PORT=70000\n", "must be in range"},
-		{"owner route host and port together", "config.env",
-			"OWNER_SSH_HOST=owner;evil\nOWNER_SSH_PORT=0\n", "invalid host value"},
-		{"owner route port with host", "config.env",
-			"OWNER_SSH_HOST=-owner\nOWNER_SSH_PORT=70000\n", "OWNER_SSH_PORT"},
 		{"bad mount", "config.env", "HOST_MOUNTS=../escape:/mnt/cache:rw:0755\n", "invalid mount"},
 		{"secret-like", "config.env", "YARD_IMAGE=password=hidden\n", "secret material"},
 	} {
@@ -907,15 +903,15 @@ func TestLegacyEmptyCommandSelection(t *testing.T) {
 	}
 }
 
-func TestLoadIgnoresRetiredCodexReleasePins(t *testing.T) {
+func TestLoadIgnoresRetiredCodexPinsAndOwnerSSHRoute(t *testing.T) {
 	for _, yard := range []string{"default", "named"} {
 		t.Run(yard, func(t *testing.T) {
 			operatorHome := testkit.TempDir(t)
 			configHome := filepath.Join(operatorHome, ".config", "subyard")
 			hostFile := filepath.Join(configHome, "config.env")
 			yardFile := filepath.Join(configHome, "yards", yard, "config.env")
-			hostContent := "CODING_TOOL_INTEGRATIONS=codex\nCODEX_VERSION=0.147.0\nCODEX_SHA256_AMD64=" + strings.Repeat("a", 64) + "\nCODEX_SHA256_ARM64=" + strings.Repeat("b", 64) + "\n"
-			yardContent := "SSH_PORT=2231\nCODEX_VERSION=latest\nCODEX_SHA256_AMD64=\nCODEX_SHA256_ARM64=\n"
+			hostContent := "CODING_TOOL_INTEGRATIONS=codex\nCODEX_VERSION=0.147.0\nCODEX_SHA256_AMD64=" + strings.Repeat("a", 64) + "\nCODEX_SHA256_ARM64=" + strings.Repeat("b", 64) + "\nOWNER_SSH_HOST=owner.example\n"
+			yardContent := "SSH_PORT=2231\nCODEX_VERSION=latest\nCODEX_SHA256_AMD64=\nCODEX_SHA256_ARM64=\nOWNER_SSH_PORT=2200\n"
 			writeFixture(t, hostFile, hostContent)
 			writeFixture(t, yardFile, yardContent)
 			loaded, err := Load(LoadOptions{
@@ -927,12 +923,12 @@ func TestLoadIgnoresRetiredCodexReleasePins(t *testing.T) {
 				},
 			})
 			if err != nil {
-				t.Fatalf("legacy persisted Codex pins blocked load: %v", err)
+				t.Fatalf("legacy persisted settings blocked load: %v", err)
 			}
 			if loaded.Context.SSHPort != 2231 || loaded.Environment["CODING_TOOL_INTEGRATIONS"] != "codex" {
 				t.Fatalf("ordinary host and yard settings did not load: %#v", loaded.Context)
 			}
-			for _, name := range []string{"CODEX_VERSION", "CODEX_SHA256_AMD64", "CODEX_SHA256_ARM64"} {
+			for _, name := range []string{"CODEX_VERSION", "CODEX_SHA256_AMD64", "CODEX_SHA256_ARM64", "OWNER_SSH_HOST", "OWNER_SSH_PORT"} {
 				if _, exists := loaded.Environment[name]; exists {
 					t.Errorf("retired %s remains effective", name)
 				}

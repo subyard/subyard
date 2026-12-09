@@ -636,7 +636,9 @@ A `lease` declares its `type`, VM count (`vms`), CPU count (`cpu`), and `driver`
 A `controller` entry point acquires its own lease. A `guest` command runs through the launcher
 inside a lease. A null lease type or CPU count leaves the existing default in effect.
 A null timeout leaves the existing controller or workflow budget in effect.
-`needs: ["nested-vm"]` selects the Intel-gated Periodic job at the VM tier.
+`needs: ["nested-vm"]` selects the Intel-gated Periodic job at the VM tier; at the runner tier,
+`needs: ["nested-kvm"]` does so for a check that runs KVM inside a VM on the runner, such as an
+emulator in a VM yard.
 Release acceptance selects `release: true`. Periodic runs checks with `schedule: "periodic"`
 on their default images. A dispatch can explicitly name checks with `schedule: "dispatch"`
 or select a check on an image outside its defaults, subject to runner-tier image availability.

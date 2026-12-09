@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Android web share lane: yard init publishes the yard's browser viewer route through the owner's
 # Tailscale HTTPS (a recording stand-in for the tailscale CLI here), an agent shares its explicit
-# lease with `android-broker share --web --control`, and a headless Chromium-based browser in this
+# lease with `android-broker share --control`, and a headless Chromium-based browser in this
 # leased VM, the owner, opens the printed link on the route's owner loopback origin. tailscaled's
 # own HTTPS proxy is not exercised.
 set -euo pipefail
@@ -22,6 +22,17 @@ yard_dev() {
     env PATH=/srv/cache/android-sdk/.subyard/bin:/srv/cache/android-sdk/platform-tools:/usr/bin:/bin "$@"
 }
 work="$(mktemp -d -p /var/tmp subyard-share-web.XXXXXX)"
+kind="${ANDROID_SHARE_YARD_KIND:-container}"
+# The owner side of the route: a loopback proxy device, or for a VM yard the yard's owner socket
+# unit that runs ssh -W through the yard SSH alias per connection.
+route_listener() {
+  if [ "$kind" = vm ]; then
+    sudo -n systemctl is-active --quiet "subyard-emu-web-$YARD_NAME.socket"
+  else
+    "${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen 2>/dev/null |
+      grep -Fx "tcp:127.0.0.1:$port" >/dev/null
+  fi
+}
 lease=/home/dev/share-web-lease.json
 domain=owner.lane-tailnet.ts.net
 pids=()
@@ -45,7 +56,7 @@ phase() {
   return "$result"
 }
 
-# --- without Tailscale the route is unavailable and share --web says why.
+# --- without Tailscale the route is unavailable and share says why.
 command -v tailscale >/dev/null && fail 'the lane expects an owner without the tailscale CLI'
 phase init-offline yard init --yes
 yard_root cat /etc/subyard/emu-web.json | grep -F 'no Tailscale' >/dev/null \
@@ -84,8 +95,7 @@ port="$(printf '%s' "$route" | python3 -c "import json,sys; u=json.load(sys.stdi
   || fail "unexpected route $route"
 grep -F "\"--https=$port\"" /var/lib/subyard-lane-tailscale.log | grep -F '"uid": 0' >/dev/null \
   || fail 'tailscale serve was not configured as root'
-"${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen | grep -Fx "tcp:127.0.0.1:$port" >/dev/null \
-  || fail 'the owner loopback viewer device is missing'
+route_listener || fail "the owner loopback viewer route of the $kind yard is missing"
 yard init --yes > "$work/reinit.log" 2>&1 || { cat "$work/reinit.log" >&2; fail 'repeated init failed'; }
 [ "$(grep -c '"serve", "--bg"' /var/lib/subyard-lane-tailscale.log)" = 1 ] || fail 'repeated init reconfigured tailscale serve'
 
@@ -141,8 +151,8 @@ printf 'android-share-web: lease acquired in %ss\n' "$((SECONDS - started))"
 (while sleep 240; do yard_dev android-broker renew --lease-file "$lease" >/dev/null 2>&1 || true; done) &
 pids+=("$!")
 oom_before="$(yard_root sh -c 'cat /sys/fs/cgroup/system.slice/subyard-android-slot-*[0-9].service/memory.events' | awk '$1 == "oom_kill" {s += $2} END {print s + 0}')"
-yard_dev android-broker share --web --control --lease-file "$lease" > "$work/share.txt"
-yard_dev android-broker share --web --control --lease-file "$lease" | cmp -s - "$work/share.txt" || fail 'repeated share printed another link'
+yard_dev android-broker share --control --lease-file "$lease" > "$work/share.txt"
+yard_dev android-broker share --control --lease-file "$lease" | cmp -s - "$work/share.txt" || fail 'repeated share printed another link'
 link="$(grep -o "https://$domain:$port/#[A-Za-z0-9_-]*" "$work/share.txt")" || { cat "$work/share.txt" >&2; fail 'share did not print the link'; }
 sed "s/#.*/#<secret>/" "$work/share.txt"
 # The operator's browser reaches the route through tailscaled; the lane uses its owner loopback origin.
@@ -164,9 +174,11 @@ for _ in $(seq 42); do
 done
 printf 'android-share-web: guest_load1=%s\n' "$load"
 
+viewer_input=()
+[ "$kind" != vm ] || viewer_input=(--slow-input)
 viewer_status=0
 timeout --kill-after=10 1500 python3 "$here/android-share-web-viewer.py" --chromium "$chromium" --adb "$work/adb" \
-  "$local_link" > "$work/result.json" || viewer_status=$?
+  "${viewer_input[@]}" "$local_link" > "$work/result.json" || viewer_status=$?
 oom_after="$(yard_root sh -c 'cat /sys/fs/cgroup/system.slice/subyard-android-slot-*[0-9].service/memory.events' | awk '$1 == "oom_kill" {s += $2} END {print s + 0}')"
 [ "$oom_after" = "$oom_before" ] || fail "emulator slot OOM kills during sharing: $((oom_after - oom_before))"
 [ "$viewer_status" = 0 ] || fail 'the browser showed no frame or input did not reach the device'
@@ -185,13 +197,11 @@ phase reinit-offline yard init --yes
 python3 -c 'import json, sys; sys.exit(1 if json.load(open(sys.argv[1])).get("Web") else 0)' \
   /var/lib/subyard-lane-tailscale.json || fail 'init kept the serve entry of an unavailable route'
 yard_root grep -F 'not running or not logged in' /etc/subyard/emu-web.json >/dev/null || fail 'init kept a stale route'
-! "${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen >/dev/null 2>&1 \
-  || fail 'init kept the viewer device of an unavailable route'
+! route_listener || fail 'init kept the owner viewer route of an unavailable link'
 
 # --- publish again: the lane's teardown then confirms the instance with the route's device and
 # must withdraw the owner serve entry without changing the confirmed instance.
 sudo -n rm -f /var/lib/subyard-lane-tailscale.logged-out
 phase republish yard init --yes
-"${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen >/dev/null \
-  || fail 'init did not publish the route again'
+route_listener || fail 'init did not publish the route again'
 printf 'android_share_web=PASS\n'

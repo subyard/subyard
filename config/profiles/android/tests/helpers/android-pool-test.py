@@ -8,11 +8,9 @@ import json
 import os
 from pathlib import Path
 import secrets
-import shutil
 import signal
 import socket
 import socketserver
-import stat
 import struct
 import subprocess
 import sys
@@ -3070,7 +3068,9 @@ class FakePool:
     def __init__(self, root):
         self.root = Path(root)
         self.state = 'held'
+        self.device = 'device'
         self.requests = []
+        self.released = threading.Event()
         pool = self
 
         class Handler(socketserver.StreamRequestHandler):
@@ -3082,6 +3082,18 @@ class FakePool:
                         reply = dict(ok=True, result=dict(state='held', android_serial='emulator-5554'))
                     elif pool.state == 'outage':
                         return
+                    elif pool.state == 'stall':
+                        # Accepts the request and never answers.
+                        pool.released.wait()
+                        return
+                    elif pool.state == 'trickle':
+                        # Answers one byte at a time, each well within a per-read timeout.
+                        for byte in b'{"ok": true, "result": {"state": "held"}}':
+                            if pool.released.wait(0.2):
+                                return
+                            handler.wfile.write(bytes([byte]))
+                            handler.wfile.flush()
+                        return
                     else:
                         reply = dict(ok=False, error=pool.state, message='lease is no longer active')
                     handler.wfile.write(json.dumps(reply).encode() + b'\n')
@@ -3092,6 +3104,11 @@ class FakePool:
                         service = handler.rfile.read(int(header, 16))
                         if service == b'host:version':
                             handler.wfile.write(b'OKAY00040029')
+                        elif service.endswith(b':get-state'):
+                            if pool.device is None:
+                                handler.wfile.write(b'FAIL0010device not found')
+                            else:
+                                handler.wfile.write(b'OKAY%04x%s' % (len(pool.device), pool.device.encode()))
                         else:
                             handler.wfile.write(b'OKAY')
                             handler.wfile.flush()
@@ -3101,6 +3118,7 @@ class FakePool:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self):
+        self.released.set()
         self.server.shutdown()
         self.server.server_close()
 
@@ -3109,7 +3127,7 @@ class ShareViewerFixture(unittest.TestCase):
     """The share lane clicks a Settings row the device reports as clickable, never a fixed point."""
 
     def test_clickable_entries_are_settings_list_rows(self):
-        viewer = load('tests/e2e/android-share-viewer')
+        viewer = load('tests/e2e/android-share-ui')
         dump = (
             '<hierarchy><node package="com.android.settings" clickable="true" enabled="true" '
             'resource-id="com.android.settings:id/search_action_bar" bounds="[0,200][1080,330]"/>'
@@ -3123,8 +3141,45 @@ class ShareViewerFixture(unittest.TestCase):
         self.assertEqual(viewer.clickable_entries(dump, 1080, 2400), [('Network & internet', 540, 1000)])
         self.assertEqual(viewer.clickable_entries('<hierarchy/>', 1080, 2400), [])
 
+    def test_slow_input_counts_a_click_only_within_one_window_from_the_click(self):
+        viewer = load('tests/e2e/android-share-ui')
+        self.assertEqual(viewer.click_deadlines(100, 30, 30, True), (130, 130))
+        self.assertEqual(viewer.click_deadlines(100, 5, 30, False), (105, 135))
+
+    def test_a_focus_change_counts_only_when_read_within_its_window(self):
+        viewer = load('tests/e2e/android-share-ui')
+        clock = [100.0]
+        def advance(seconds):
+            clock[0] += seconds
+        def reader(results, duration):
+            timeouts = []
+            def read(timeout):
+                timeouts.append(timeout)
+                if duration > timeout:
+                    advance(timeout)
+                    raise subprocess.TimeoutExpired('adb', timeout)
+                advance(duration)
+                return results.pop(0)
+            return read, timeouts
+        # A change read in time counts; each read gets at most the remaining window.
+        read, timeouts = reader(['a', 'a', 'b'], 2)
+        self.assertEqual(viewer.focus_change('a', 130, read, lambda: clock[0], advance), ('b', 'b'))
+        self.assertTrue(all(0 < timeout <= 130 - 100 for timeout in timeouts))
+        # A slow read is cut at the deadline and does not count.
+        clock[0] = 100.0
+        read, timeouts = reader(['b'], 60)
+        self.assertEqual(viewer.focus_change('a', 130, read, lambda: clock[0], advance), (None, 'a'))
+        self.assertEqual(timeouts, [29.5])
+        self.assertLessEqual(clock[0], 130)
+        # A read that returns after the deadline does not count.
+        clock[0] = 100.0
+        def late(timeout):
+            advance(timeout + 1)
+            return 'b'
+        self.assertEqual(viewer.focus_change('a', 130, late, lambda: clock[0], advance), (None, 'a'))
+
     def test_anr_dialog_wait_button(self):
-        viewer = load('tests/e2e/android-share-viewer')
+        viewer = load('tests/e2e/android-share-ui')
         dialog = ('<hierarchy><node package="android" text="System UI isn\'t responding" bounds="[60,900][1020,1000]"/>'
                   '<node package="android" resource-id="android:id/aerr_close" clickable="true" text="Close app" '
                   'bounds="[60,1100][1020,1200]"/>'
@@ -3140,174 +3195,50 @@ class Share(unittest.TestCase):
         self.addCleanup(sockets.cleanup)
         self.root = Path(sockets.name)
 
-    def serve(self, server):
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        def stop():
-            server.shutdown()
-            server.server_close()
-        self.addCleanup(stop)
-        return server
-
-    def test_adb_relay_refuses_server_kill_and_replays_other_requests(self):
-        for service in ('host:kill', 'host-serial:emulator-5554:kill', 'host-local:kill', 'host-usb:kill',
-                        'host-transport-id:3:kill'):
-            self.assertTrue(client.server_kill(service), service)
-        for service in ('host:version', 'host:transport:emulator-5554', 'host:kill-forward-all', 'host:list-forward'):
-            self.assertFalse(client.server_kill(service), service)
-        upstream, pool_side = socket.socketpair()
-        self.addCleanup(pool_side.close)
-        path = str(self.root / 'adb.sock')
-        with patch.object(client, 'connection', return_value=upstream) as opened, patch.object(client, 'response'):
-            relay = client.Relay(path, client.ShareAdbHandler)
-            relay.token = 'token'
-            self.serve(relay)
-            with socket.socket(socket.AF_UNIX) as kill:
-                kill.connect(path)
-                kill.settimeout(3)
-                kill.sendall(b'0009host:kill')
-                self.assertTrue(kill.recv(4096).startswith(b'FAIL'))
-                self.assertEqual(kill.recv(1), b'')
-            opened.assert_not_called()
-            with socket.socket(socket.AF_UNIX) as version:
-                version.connect(path)
-                version.settimeout(3)
-                version.sendall(b'000chost:version')
-                pool_side.settimeout(3)
-                self.assertEqual(pool_side.recv(64), b'000chost:version')
-                pool_side.sendall(b'OKAY00040029')
-                self.assertEqual(version.recv(64), b'OKAY00040029')
-            opened.assert_called_once()
-
-    def test_viewer_relay_newest_session_replaces_a_half_open_one(self):
-        endpoint = str(self.root / 'adb.sock')
-        rows, opened = [], set()
-
-        def read(stream, size):
-            data = b''
-            while len(data) < size:
-                part = stream.recv(size - len(data))
-                if not part:
-                    raise ConnectionError
-                data += part
-            return data
-
-        class Adb(socketserver.BaseRequestHandler):
-            def handle(handler):
-                try:
-                    first = read(handler.request, int(read(handler.request, 4), 16)).decode()
-                    if first == 'host:list-forward':
-                        payload = '\n'.join(rows).encode()
-                        handler.request.sendall(b'OKAY' + f'{len(payload):04x}'.encode() + payload)
-                        return
-                    handler.request.sendall(b'OKAY')
-                    target = read(handler.request, int(read(handler.request, 4), 16))
-                    # scrcpy's server writes its dummy byte only on a session's first socket.
-                    handler.request.sendall(b'OKAY' + (b'\0' if target not in opened else b''))
-                    opened.add(target)
-                    while data := handler.request.recv(65536):
-                        handler.request.sendall(data)
-                except (ConnectionError, OSError):
-                    pass
-
-        adb = socketserver.ThreadingUnixStreamServer(endpoint, Adb)
-        adb.daemon_threads = True
-        self.serve(adb)
-        media = str(self.root / 'media.sock')
-        relay = client.start_viewer_relay(endpoint, 'emulator-5554', client.ShareViewerRelay, media, 27183)
-        self.addCleanup(relay.server_close)
-        self.addCleanup(relay.shutdown)
-        def forward(name):
-            rows[:] = [f'emulator-5554 tcp:27183 localabstract:scrcpy_{name}']
-        def stream(initial):
-            peer = socket.socket(socket.AF_UNIX)
-            peer.connect(media)
-            peer.settimeout(3)
-            if initial:
-                self.assertEqual(peer.recv(1), b'\0')
-            peer.sendall(b'ping')
-            self.assertEqual(peer.recv(4), b'ping')
-            return peer
-        forward('aaaaaaaa')
-        video, control = stream(True), stream(False)
-        self.addCleanup(video.close)
-        self.addCleanup(control.close)
-        forward('bbbbbbbb')
-        newer = stream(True)
-        self.addCleanup(newer.close)
-        self.assertEqual(relay.target, 'localabstract:scrcpy_bbbbbbbb')
-        for old in (video, control):
-            self.assertEqual(old.recv(1), b'')
-        newer.sendall(b'pong')
-        self.assertEqual(newer.recv(4), b'pong')
-        newer.close()
-        deadline = time.monotonic() + 3
-        while relay.target is not None and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.assertIsNone(relay.target)
-
-    def test_share_reports_independent_refusals_and_prints_owner_route(self):
-        lease = self.root / 'lease.json'
-        args = client.validate(['share', '--lease-file', str(lease)])
-        with patch.object(client, 'OWNER_SSH_ROUTE', str(self.root / 'absent.json')), \
-             patch.dict(os.environ, SUBYARD_EMU_INSTANCE='l1', SUBYARD_EMU_PROJECT='p', SUBYARD_YARD_NAME='demo'):
-            with self.assertRaises(client.Error) as refused:
-                client.share(args)
-        for problem in ('runs in the L1 yard', 'no owner SSH route; run yard -Y demo init', 'lease file is unreadable'):
-            self.assertIn(problem, str(refused.exception))
-        route = self.root / 'ssh.json'
-        valid = dict(version=1, host='100.64.0.1', port=22, user='op', home='/home/op', alias='yard')
-        for change, problem in ((dict(host=''), 'set OWNER_SSH_HOST'), (dict(user='op;x'), "user 'op;x' cannot form"),
-                                (dict(home='/home/op x'), "home '/home/op x' cannot form"), (dict(port='22'), 'invalid')):
-            route.write_text(json.dumps(dict(valid, **change)))
-            with patch.object(client, 'OWNER_SSH_ROUTE', str(route)):
-                self.assertIn(problem, client.owner_route()[1])
-        route.write_text(json.dumps(dict(valid, user='first.last@corp', home='/home/first.last@corp')))
-        with patch.object(client, 'OWNER_SSH_ROUTE', str(route)):
-            self.assertIsNone(client.owner_route()[1])
-        route.write_text(json.dumps(valid))
-        with patch.object(client, 'OWNER_SSH_ROUTE', str(route)):
-            resolved, problem = client.owner_route()
-        self.assertIsNone(problem)
-        record = dict(id='0123abcd', laptop_adb=21000, laptop_media=21001, forward_port=27183)
-        tunnel, viewer = client.share_commands(resolved, dict(android_serial='emulator-5554'), record, args)
-        owner, yard = '/home/op/.cache/subyard-emu/0123abcd', f'{lease}.share'
-        wait = f'python3 {Path(client.__file__).resolve()} _share-wait {lease}'
-        words = __import__('shlex').split(tunnel)
-        self.assertEqual(words[:-1], ['ssh', '-t', '-o', 'ControlPath=none', '-o', 'ExitOnForwardFailure=yes', '-p', '22',
-                                      '-L', f'127.0.0.1:21000:{owner}/adb.sock', '-L', f'127.0.0.1:21001:{owner}/media.sock',
-                                      'op@100.64.0.1'])
-        self.assertEqual(__import__('shlex').split(words[-1]), [
-            'sh', '-c', f"umask 077 && mkdir -p {owner} || exit 1; "
-            f"trap 'rm -f {owner}/adb.sock {owner}/media.sock; rmdir {owner}' EXIT; trap 'exit 129' HUP INT TERM; "
-            "ssh -t -o ControlPath=none -o ExitOnForwardFailure=yes "
-            f"-o StreamLocalBindUnlink=yes -L {owner}/adb.sock:{yard}/adb.sock "
-            f"-L {owner}/media.sock:{yard}/media.sock yard '{wait}'"])
-        self.assertEqual(viewer, 'ANDROID_ADB_SERVER_PORT=21000 scrcpy --serial=emulator-5554 --no-audio '
-                         '--max-size=1024 --no-control --port=27183 --tunnel-host=127.0.0.1 --tunnel-port=21001')
-
     def shared(self):
         """A lease shared through the real share() and daemon, against a fake pool."""
         pool = FakePool(self.root)
         self.addCleanup(pool.close)
-        route = self.root / 'ssh.json'
-        route.write_text(json.dumps(dict(version=1, host='100.64.0.1', port=22, user='op',
-                                         home='/home/op', alias='yard')))
+        route = self.root / 'emu-web.json'
+        route.write_text(json.dumps(dict(version=1, url='https://owner.tailnet.ts.net:33222/')))
         lease = self.root / 'lease.json'
         client.save_lease(lease, dict(token='t' * 64, allocation=dict(android_serial='emulator-5554')))
-        for patcher in (patch.dict(os.environ, ANDROID_PUBLIC_ROOT=str(self.root)),
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]
+        for patcher in (patch.dict(os.environ, ANDROID_PUBLIC_ROOT=str(self.root), SUBYARD_ANDROID_WEB_TEST='1',
+                                   SUBYARD_ANDROID_WEB_PORT=str(port)),
                         patch.object(client, 'CONTROL', str(self.root / 'control.sock')),
-                        patch.object(client, 'OWNER_SSH_ROUTE', str(route)),
+                        patch.object(web, 'ROUTE', str(route)), patch.object(web, 'PORT', port),
                         patch.object(client, 'POOL_CONFIG', str(route))):
             patcher.start()
             self.addCleanup(patcher.stop)
-        def share():
-            client.share(client.validate(['share', '--lease-file', str(lease)]))
+        def share(*options):
+            client.share(client.validate(['share', *options, '--lease-file', str(lease)]))
             return client.live_share(lease)
         def cleanup():
             with contextlib.redirect_stdout(io.StringIO()):
                 client.unshare(client.validate(['unshare', '--lease-file', str(lease)]))
         self.addCleanup(cleanup)
         return pool, lease, share
+
+    def test_share_prints_one_link_until_the_view_changes(self):
+        _pool, lease, share = self.shared()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            record = share('--control')
+            self.assertEqual(share('--control'), record)
+        link = f"https://owner.tailnet.ts.net:33222/#{record['web_secret']}"
+        self.assertEqual(output.getvalue().count(link), 2)
+        self.assertIn('with input', output.getvalue())
+        with urllib.request.urlopen(f'http://127.0.0.1:{web.PORT}/', timeout=5) as page:
+            self.assertEqual(page.status, 200)
+        # A view-only share restarts the relay with a new secret, which ends the earlier link.
+        with contextlib.redirect_stdout(io.StringIO()):
+            view_only = share()
+        self.assertTrue(self.wait_gone(record, 1))
+        self.assertNotEqual(view_only['web_secret'], record['web_secret'])
+        self.assertEqual(view_only['web'], dict(control=False, max_size=client.SHARE_MAX_SIZE))
 
     def wait_gone(self, record, seconds=10):
         deadline = time.monotonic() + seconds
@@ -3339,13 +3270,54 @@ class Share(unittest.TestCase):
         directory = client.share_directory(lease)
         successor = socket.socket(socket.AF_UNIX)
         self.addCleanup(successor.close)
-        (directory / 'adb.sock').unlink()
-        successor.bind(str(directory / 'adb.sock'))
+        (directory / 'pool.sock').unlink()
+        successor.bind(str(directory / 'pool.sock'))
         pool.state = 'stale'
         self.assertTrue(self.wait_gone(record))
-        self.assertEqual(sorted(path.name for path in directory.iterdir()), ['adb.sock', 'lock'])
+        self.assertEqual(sorted(path.name for path in directory.iterdir()), ['lock', 'pool.sock'])
         client.clear_share(str(lease))
         self.assertFalse(directory.exists())
+
+    def test_share_refuses_a_lease_whose_emulator_is_gone_with_every_other_reason(self):
+        pool, lease, share = self.shared()
+        for device in (None, 'offline'):
+            with self.subTest(device=device):
+                pool.device = device
+                with self.assertRaisesRegex(client.Error, 'the leased emulator is not running'):
+                    share()
+        # A broker that does not answer is a refusal next to the route problem, not a crash.
+        pool.close()
+        (self.root / 'control.sock').unlink()
+        (self.root / 'emu-web.json').write_text(json.dumps(dict(version=1, unavailable='Tailscale is not running')))
+        with self.assertRaises(client.Error) as refused:
+            share()
+        for problem in ('the Android pool did not answer', 'unavailable: Tailscale is not running'):
+            self.assertIn(problem, str(refused.exception))
+
+    def test_share_refuses_a_pool_that_never_answers_within_its_deadline(self):
+        pool, _lease, share = self.shared()
+        (self.root / 'emu-web.json').write_text(json.dumps(dict(version=1, unavailable='Tailscale is not running')))
+        # The deadline covers the whole preflight, not each read.
+        for state in ('stall', 'trickle'):
+            with self.subTest(state=state):
+                pool.state = state
+                started = time.monotonic()
+                with patch.object(client, 'SHARE_PREFLIGHT_TIMEOUT', 1), self.assertRaises(client.Error) as refused:
+                    share()
+                self.assertLess(time.monotonic() - started, 2.5)
+                for problem in ('the Android pool did not answer', 'unavailable: Tailscale is not running'):
+                    self.assertIn(problem, str(refused.exception))
+
+    def test_share_prints_a_copyable_unshare_command(self):
+        _pool, lease, share = self.shared()
+        spaced = lease.with_name('my lease.json')
+        lease.rename(spaced)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            client.share(client.validate(['share', '--lease-file', str(spaced)]))
+        self.addCleanup(lambda: client.clear_share(str(spaced)))
+        self.assertIn(f"Stop sharing: android-broker unshare --lease-file '{spaced}'", output.getvalue())
+        self.assertNotIn('emu view', client.parser().format_help())
 
     def test_share_directory_that_is_not_a_directory_is_a_clear_refusal(self):
         _pool, lease, _share = self.shared()
@@ -3379,137 +3351,9 @@ class Share(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertNotEqual(share()['pid'], records[0]['pid'])
 
-    def test_unsafe_paths_are_refused_and_hop_arguments_are_quoted(self):
-        lease = self.root / 'x y$HOME' / 'lease.json'
-        with patch.object(client, 'OWNER_SSH_ROUTE', str(self.root / 'absent.json')):
-            with self.assertRaises(client.Error) as refused:
-                client.share(client.validate(['share', '--lease-file', str(lease)]))
-        self.assertIn('lease file path may contain only', str(refused.exception))
-        long_lease = self.root / ('l' * 100) / 'lease.json'
-        with patch.object(client, 'OWNER_SSH_ROUTE', str(self.root / 'absent.json')):
-            with self.assertRaises(client.Error) as refused:
-                client.share(client.validate(['share', '--lease-file', str(long_lease)]))
-        self.assertIn('exceeds 107 bytes; choose a shorter lease file path', str(refused.exception))
-        # Even unvalidated text stays one argument per word through the owner shell.
-        route = dict(host='100.64.0.1', port=22, user='op', home='/home/o p$x', alias='yard')
-        args = SimpleNamespace(lease_file=str(lease), max_size=1024, control=False)
-        record = dict(id='0123abcd', laptop_adb=21000, laptop_media=21001, forward_port=27183)
-        tunnel, _ = client.share_commands(route, dict(android_serial='emulator-5554'), record, args)
-        hop = __import__('shlex').split(tunnel)[-1]
-        bin_dir = self.root / 'bin'
-        bin_dir.mkdir()
-        (bin_dir / 'sh').symlink_to('/bin/sh')
-        for name in ('mkdir', 'ssh', 'rm', 'rmdir'):
-            (bin_dir / name).write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
-            (bin_dir / name).chmod(0o755)
-        output = subprocess.run(['/bin/sh', '-c', hop], env=dict(PATH=str(bin_dir)), capture_output=True, text=True, check=True)
-        owner = '/home/o p$x/.cache/subyard-emu/0123abcd'
-        wait = __import__('shlex').join(['python3', str(Path(client.__file__).resolve()), '_share-wait', str(lease)])
-        self.assertEqual(output.stdout.splitlines(), [
-            '-p', owner, '-t', '-o', 'ControlPath=none', '-o', 'ExitOnForwardFailure=yes', '-o', 'StreamLocalBindUnlink=yes',
-            '-L', f'{owner}/adb.sock:{lease}.share/adb.sock', '-L', f'{owner}/media.sock:{lease}.share/media.sock',
-            'yard', wait, '-f', f'{owner}/adb.sock', f'{owner}/media.sock', owner])
-
-    @unittest.skipUnless(Path('/usr/sbin/sshd').is_file() and shutil.which('ssh') and shutil.which('script'),
-                         'requires OpenSSH client/server and util-linux script')
-    def test_printed_commands_run_verbatim_through_an_owner_sshd(self):
-        # One unprivileged sshd plays both the owner and the yard; a PATH wrapper gives
-        # every ssh hop the test's client configuration, so the printed text runs unchanged.
-        root = self.root
-        bin_dir, home = root / 'bin', root / 'home'
-        bin_dir.mkdir()
-        home.mkdir(mode=0o700)
-        for name in ('host', 'client'):
-            subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(root / name)], check=True)
-        (root / 'authorized_keys').write_text((root / 'client.pub').read_text())
-        with socket.socket() as probe:
-            probe.bind(('127.0.0.1', 0))
-            port = probe.getsockname()[1]
-        (root / 'sshd_config').write_text(
-            f'ListenAddress 127.0.0.1:{port}\nHostKey {root}/host\nAuthorizedKeysFile {root}/authorized_keys\n'
-            f'PidFile {root}/sshd.pid\nStrictModes no\nUsePAM no\nSetEnv PATH={bin_dir}:/usr/bin:/bin\n')
-        (root / 'ssh_config').write_text(
-            f'Host yard-test\n  HostName 127.0.0.1\n  Port {port}\nHost *\n  IdentityFile {root}/client\n'
-            f'  IdentitiesOnly yes\n  BatchMode yes\n  StrictHostKeyChecking no\n  UserKnownHostsFile {root}/known_hosts\n'
-            '  LogLevel ERROR\n')
-        wrapper = bin_dir / 'ssh'
-        wrapper.write_text(f'#!/bin/sh\nexec /usr/bin/ssh -F {root}/ssh_config "$@"\n')
-        wrapper.chmod(0o755)
-        sshd = subprocess.Popen(['/usr/sbin/sshd', '-D', '-e', '-f', str(root / 'sshd_config')],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(sshd.wait)
-        self.addCleanup(sshd.terminate)
-        pool = FakePool(root)
-        self.addCleanup(pool.close)
-        route = root / 'ssh.json'
-        route.write_text(json.dumps(dict(version=1, host='127.0.0.1', port=port,
-                                         user=os.environ.get('USER') or subprocess.check_output(['id', '-un'], text=True).strip(),
-                                         home=str(home), alias='yard-test')))
-        lease = root / 'lease.json'
-        client.save_lease(lease, dict(token='t' * 64, allocation=dict(android_serial='emulator-5554')))
-        environment = dict(os.environ, ANDROID_PUBLIC_ROOT=str(root), PATH=f'{bin_dir}:{os.environ["PATH"]}')
-        output = io.StringIO()
-        with patch.dict(os.environ, ANDROID_PUBLIC_ROOT=str(root)), patch.object(client, 'CONTROL', str(root / 'control.sock')), \
-             patch.object(client, 'OWNER_SSH_ROUTE', str(route)), patch.object(client, 'POOL_CONFIG', str(route)), \
-             contextlib.redirect_stdout(output):
-            client.share(client.validate(['share', '--lease-file', str(lease)]))
-        def unshare():
-            with contextlib.redirect_stdout(io.StringIO()):
-                client.unshare(client.validate(['unshare', '--lease-file', str(lease)]))
-        self.addCleanup(unshare)
-        lines = output.getvalue().splitlines()
-        tunnel = lines[lines.index(next(line for line in lines if line.startswith('1.'))) + 1].strip()
-        viewer = lines[lines.index(next(line for line in lines if line.startswith('2.'))) + 1].strip()
-        adb_port = int(viewer.split()[0].split('=')[1])
-        media_port = int(viewer.rsplit('=', 1)[1])
-        def start():
-            process = subprocess.Popen(['script', '-qfec', tunnel, '/dev/null'], env=environment, cwd=root,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                       start_new_session=True)
-            self.addCleanup(process.stdout.close)
-            return process
-        laptop = start()
-        self.addCleanup(lambda: laptop.poll() is None and os.killpg(laptop.pid, signal.SIGKILL))
-        deadline = time.monotonic() + 20
-        reply = b''
-        while time.monotonic() < deadline and laptop.poll() is None:
-            with contextlib.suppress(OSError):
-                with socket.create_connection(('127.0.0.1', adb_port), timeout=5) as stream:
-                    stream.sendall(b'000chost:version')
-                    stream.settimeout(5)
-                    reply = stream.recv(12)
-                if reply:
-                    break
-            time.sleep(0.2)
-        self.assertEqual(reply, b'OKAY00040029', laptop.stdout.read1(4096) if laptop.poll() is not None else '')
-        with socket.create_connection(('127.0.0.1', adb_port), timeout=5) as stream:
-            stream.sendall(b'0009host:kill')
-            stream.settimeout(5)
-            self.assertEqual(stream.recv(4), b'FAIL')
-        owner = Path(home, '.cache/subyard-emu', client.live_share(lease)['id'])
-        for name in ('adb.sock', 'media.sock'):
-            self.assertEqual(stat.S_IMODE(os.stat(owner / name).st_mode) & 0o077, 0)
-            self.assertEqual(stat.S_IMODE(os.stat(client.share_directory(lease) / name).st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(owner).st_mode), 0o700)
-        # A port that is already in use stops the laptop command instead of half-forwarding.
-        busy = start()
-        self.assertNotEqual(busy.wait(20), 0)
-        self.assertIsNone(laptop.poll())
-        with socket.create_connection(('127.0.0.1', media_port), timeout=5):
-            pass
-        with contextlib.redirect_stdout(io.StringIO()):
-            client.unshare(client.validate(['unshare', '--lease-file', str(lease)]))
-        # The owner hop waits on the share; both hops and the laptop forwards end with it.
-        laptop.wait(20)
-        with self.assertRaises(OSError):
-            socket.create_connection(('127.0.0.1', adb_port), timeout=2).close()
-        # The owner's socket directory and the yard's share directory end with the share.
-        self.assertFalse(owner.exists())
-        self.assertFalse(client.share_directory(lease).exists())
-
 
 class WebShare(unittest.TestCase):
-    """share --web: the owner route, refusals and the gateway's WebSocket session contract."""
+    """share: the owner route, refusals and the gateway's WebSocket session contract."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix='android-web-', dir='/tmp')
@@ -3530,17 +3374,20 @@ class WebShare(unittest.TestCase):
             route.write_text(json.dumps(dict(version=1, url='https://owner.tailnet.ts.net:33222/')))
             self.assertEqual(web.route(), ('https://owner.tailnet.ts.net:33222/', None))
 
-    def test_share_web_collects_its_refusals_without_the_ssh_route(self):
+    def test_share_collects_its_refusals(self):
+        # --web of earlier releases still parses and asks for the same link.
         args = client.validate(['share', '--web', '--lease-file', str(self.root / 'lease.json')])
         with patch.object(web, 'ROUTE', str(self.root / 'absent.json')), \
-             patch.object(client, 'OWNER_SSH_ROUTE', str(self.root / 'absent.json')), \
              patch.dict(os.environ, SUBYARD_EMU_INSTANCE='l1', SUBYARD_EMU_PROJECT='p'):
             with self.assertRaises(client.Error) as refused:
                 client.share(args)
-        message = str(refused.exception)
         for problem in ('runs in the L1 yard', 'no browser viewer route', 'lease file is unreadable'):
-            self.assertIn(problem, message)
-        self.assertNotIn('owner SSH route', message)
+            self.assertIn(problem, str(refused.exception))
+        long_lease = self.root / ('l' * 100) / 'lease.json'
+        with patch.object(web, 'ROUTE', str(self.root / 'absent.json')):
+            with self.assertRaises(client.Error) as refused:
+                client.share(client.validate(['share', '--lease-file', str(long_lease)]))
+        self.assertIn('exceeds 107 bytes; choose a shorter lease file path', str(refused.exception))
 
     def test_only_bounded_input_messages_reach_the_device(self):
         touch, key, back, scroll = bytes([2]) + bytes(31), bytes([0]) + bytes(13), bytes([4, 0]), bytes([3]) + bytes(20)

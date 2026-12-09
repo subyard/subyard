@@ -395,106 +395,61 @@ GUI sockets are not mounted into agent environments.
 
 ### Share a leased screen in a browser
 
-In a container yard whose owner runs Tailscale, an agent can give the operator a link that opens its
+In a container or VM yard whose owner runs Tailscale, an agent can give the operator a link that opens its
 leased screen in a browser, with taps, swipes, keys and text when it passes `--control`:
 
 ```sh
-android-broker share --web --control --lease-file /tmp/my-android-lease.json
+android-broker share --control --lease-file /tmp/my-android-lease.json
 android-broker unshare --lease-file /tmp/my-android-lease.json
 ```
 
-`share --web` prints one `https://OWNER.TAILNET.ts.net:PORT/#SECRET` link. The operator opens it on
+`share` prints one `https://OWNER.TAILNET.ts.net:PORT/#SECRET` link. The operator opens it on
 any device in the tailnet with a current Chrome, Edge, Firefox or Safari; nothing is installed or
 run on that device. The page decodes the H.264 stream with WebCodecs, which browsers offer only on
 HTTPS pages. It is view-only without `--control`. The Back, Home and Recent apps buttons, a right
 click (Back), the wheel and the keyboard act on the device while the screen has focus.
 
 `yard init` publishes the route once per yard, as part of the Android profile's owner service: an
-owner loopback Incus proxy device `subyard-emu-web` to the yard's port 8766 and a `tailscale serve`
-HTTPS entry for the same owner port. The port is the `ANDROID_WEB_HOST_PORT` setting, by default
+owner loopback listener for the yard's port 8766 and a `tailscale serve` HTTPS entry for the same
+owner port. A container yard gets the loopback Incus proxy device `subyard-emu-web`. A VM yard
+gets the owner socket unit `subyard-emu-web-YARD.socket`: for each connection it runs
+`ssh -W 127.0.0.1:8766` as the setup account through the yard's SSH alias, so no network policy
+or kernel setting changes. The port is the `ANDROID_WEB_HOST_PORT` setting, by default
 the yard's SSH port plus 31000 wrapped into `1024..65535` like the
 [preview port](workflows.md#static-web-previews); settings refuse a port that another host listener
 setting uses. Init records the link
 origin in `/etc/subyard/emu-web.json` in the yard, or why there is none: no `tailscale` command,
 Tailscale not running or not logged in, HTTPS certificates not enabled for the tailnet (Tailscale
-admin console, DNS page), the owner port in use, or a `tailscale serve` handler on that port that
-Subyard did not create. `share --web` refuses with that reason; repeat `yard -Y NAME init` after
+admin console, DNS page), the owner port in use or recorded for another yard, which the reason
+names, or a `tailscale serve` handler or socket unit that the yard's record does not list. `share` refuses with that reason; repeat `yard -Y NAME init` after
 fixing it. Enabling HTTPS certificates publishes the owner's tailnet machine name in the public
-Certificate Transparency logs. VM yards and yards that deselect the profile get no route, and init
-withdraws an earlier one; `yard teardown` withdraws the serve entry with the yard. Init changes the
-owner's Tailscale serve settings with elevated rights and never replaces a serve handler it did not
-create; it reads them without elevated rights and fails rather than guess when it cannot read them
-while the yard records a published route. After a rollback to a release without this route, the
-owner keeps the serve entry; remove it on the owner with `sudo tailscale serve --https=PORT off`.
+Certificate Transparency logs. The owner records what it published for each yard in
+`$SUBYARD_HOME/android-viewer/YARD.json`, and only that record makes a serve entry, socket unit
+or device the yard's. Yards that deselect the profile get no route, and init withdraws an earlier
+one. `yard profile disable android` and `yard rename` withdraw everything, the serve entry first, including
+the container device and the route file in a running yard; disabling the profile before a rollback
+leaves nothing behind. `yard teardown` withdraws the serve entry and a VM yard's socket units, and
+the device goes with the instance. Init adopts an unrecorded device of exactly the yard's own
+shape, such as one left by an interrupted teardown. Init changes the owner's Tailscale serve settings and socket units with
+elevated rights; it reads them without elevated rights and refuses, before changing anything,
+when it cannot read them while a record exists or when a recorded unit file lacks the yard's mark.
+After a rollback to a release without this route, the owner keeps the serve entry, a VM yard's
+socket unit and the record, also through a later teardown; remove them on the owner with
+`sudo tailscale serve --https=PORT off` and `sudo systemctl disable --now subyard-emu-web-YARD.socket`,
+then delete `/etc/systemd/system/subyard-emu-web-YARD.socket`,
+`/etc/systemd/system/subyard-emu-web-YARD@.service` and `$SUBYARD_HOME/android-viewer/YARD.json`.
 
-The yard serves the page and its WebSocket on loopback only while a lease is shared with `--web`.
+The yard serves the page and its WebSocket on loopback only while a lease is shared.
 The secret in the link fragment is never sent in an HTTP request; the page sends it as its first
-WebSocket message, and a viewer without it gets no device stream. Each `share --web` relay start
-creates a new secret, so earlier links stop working; repeating the same `share --web` keeps the
+WebSocket message, and a viewer without it gets no device stream. Each `share` relay start
+creates a new secret, so earlier links stop working; repeating the same `share` keeps the
 link. The newest browser tab replaces an earlier one, and the share ends with release, expiry or
-`unshare`, like the SSH share below. A yard serves one browser share at a time: another lease's
-`share --web` is refused until that share ends. For each viewer, the yard pushes the pinned
+`unshare`. A yard serves one browser share at a time: another lease's `share` is refused until
+that share ends. For each viewer, the yard pushes the pinned
 scrcpy-server from the profile's toolchain to the device and starts it with H.264 video, no audio
 and the `--max-size` limit (default 1024). Anyone holding the link has the shared screen and, with
 `--control`, input on that device; treat it like the lease's ADB access. Browsers share cookies
 among all HTTPS services on the owner's tailnet name; the viewer page sets and reads none.
-
-### Share a leased screen over the owner's SSH
-
-When the operator cannot run Subyard on the viewing computer, an agent in an L1 yard can share its
-explicit lease with any computer that has `ssh`, `adb` and `scrcpy` 2.0 or newer and can already
-log in to the owner over SSH:
-
-```sh
-android-broker share --lease-file /tmp/my-android-lease.json
-android-broker unshare --lease-file /tmp/my-android-lease.json
-```
-
-`share` prints two complete commands for that computer, always in the same shape:
-
-```sh
-ssh -t -o ControlPath=none -o ExitOnForwardFailure=yes -p OWNER_PORT \
-  -L 127.0.0.1:LAPTOP_ADB:OWNER_HOME/.cache/subyard-emu/ID/adb.sock \
-  -L 127.0.0.1:LAPTOP_MEDIA:OWNER_HOME/.cache/subyard-emu/ID/media.sock OWNER_USER@OWNER_HOST \
-  'sh -c '\''umask 077 && mkdir -p ... || exit 1; trap ... EXIT; ...; ssh -t ... YARD_ALIAS ... _share-wait LEASE_FILE'\'''
-ANDROID_ADB_SERVER_PORT=LAPTOP_ADB scrcpy --serial=SERIAL --no-audio --max-size=1024 --no-control \
-  --port=27183 --tunnel-host=127.0.0.1 --tunnel-port=LAPTOP_MEDIA
-```
-
-The first opens one SSH session to the owner. There, a second hop through the owner's existing
-yard SSH alias forwards two private sockets in the owner home to the share's mode-0600 sockets in
-the yard and waits on the share, so both hops and the laptop forwards end when sharing stops.
-No key, account or network listener is added: access requires the operator's own owner login.
-Laptop ports are chosen per share, so a tunnel left open by an earlier share never collides.
-Repeating `share` keeps the same ports; if another program holds one of them, the first command
-stops with a forwarding error, and `unshare` followed by `share` prints new ports.
-The second command starts `scrcpy`. It is limited to 1024 pixels; `--max-size` changes that
-(`0` keeps the device size). `--no-control` is the default printed choice and `--control` drops
-it; this only shapes the printed command, because the forwarded ADB port already gives a device
-shell. While the first command runs, any process on that computer can use its loopback ADB port.
-
-Core setup publishes this owner route in the yard's `/etc/subyard/ssh.json`
-([metadata](control-plane.md)). Set `OWNER_SSH_HOST` or `OWNER_SSH_PORT` for
-the yard, for example to the operator's own SSH alias for the owner, then run `yard -Y NAME init`;
-an explicit value wins over detection. The printed `-p PORT USER@HOST` override `Port` and `User`
-of an SSH alias used as `OWNER_SSH_HOST`; the user is always the setup account that owns the yard
-alias. With Tailscale SSH enabled on the owner, Unix-socket forwarding may not work; point
-`OWNER_SSH_HOST` and `OWNER_SSH_PORT` at a plain sshd instead. An owner without a Tailscale or private address and without
-`OWNER_SSH_HOST` publishes no host, and `share` refers to `yard emu view` instead. Yards set up by
-an older release have no route until `yard -Y NAME init`; `share` names that command. The owner
-sshd must allow its default TCP and Unix-socket forwarding.
-
-The share runs only in the L1 yard, as a detached relay owned by the lease holder, in the private
-directory named after the lease file with a `.share` suffix. It never renews or releases the lease;
-it stops at release, expiry, `unshare` or when the pool cannot confirm the lease, like the lease's
-own ADB relay. `unshare` and `release` remove that directory, and the owner hop removes its
-`subyard-emu/ID` socket directory when it ends. Repeating `share`, also concurrently, keeps one relay and prints the same commands;
-a lease file acquired again gets a new relay. The lease file path may contain only letters,
-digits and `. _ + @ -`, and the share socket path must fit in 107 bytes. Its ADB relay refuses requests to stop the shared ADB server, so a
-viewer adb with a different server protocol fails instead of disconnecting the agent; this guards
-against a mismatched adb, not against the viewer, which already has the lease's ADB access. The newest
-viewer session replaces an earlier one, such as a session left half-open by a sleeping laptop.
-`yard emu view` is unaffected.
 
 ```sh
 android-broker cache prepare --api 35
@@ -590,36 +545,27 @@ diagnostics: `--lane diagnostics` runs the former broad sequence; `recovery`, `v
 `viewer-native-debug` and `sdk-images` select focused diagnostics. They use the same
 controller and fresh disposable allocation. Run them when changes need those physical contracts.
 
-The `share` lane runs the commands printed by `android-broker share --control` verbatim from a separate
-local account that has only `ssh`, `adb` and pinned portable `scrcpy`, through the owner's SSH and
-yard alias. It requires root-owned `/etc/subyard/ssh.json`, an owner sshd that forwards and listens
-on the published port, an unchanged repeated `share`, a refused `host:kill`, a first frame within
-60 seconds, at least 4 of 8 clicks that change the device's focused window, no emulator OOM kill,
-and that `unshare` ends the laptop command while the agent's lease keeps its device. Each click
-waits up to 180 seconds for the Settings homepage to be focused with a clickable entry in its UI
-dump, targets that entry, and waits up to 30 seconds for another component to take focus; all
-viewer waits share a 1100-second budget. The result in the lane log lists the focus before and
-after each click; a failure adds the focused window and the clickable entries with their bounds,
-and the lane keeps the UI dump and a screenshot in `~/.subyard/e2e/android-share/` of the account
-that runs it. While waiting it presses Wait on up to five System UI "isn't responding" dialogs
-and lists when in `anr_waits`. Click latency and scroll frame rates are logged only. Host-free
-tests run the printed commands verbatim through an unprivileged local sshd. Release acceptance
-runs `share` on the GitHub-hosted ubuntu-24.04 runner itself, as Periodic E2E does, because an
-emulator in a VM inside the runner VM does not accept UI input in time. This applies at the full
-release level too, where the other Android lanes require a VM.
-
-The same lane then checks the browser share; `--lane share-web` runs only that part. Without a
-`tailscale` command on the owner, `yard init` must record the unavailable route. With a recording
-stand-in for the Tailscale CLI, init must publish a root-made `tailscale serve` entry, the
-`subyard-emu-web` device and a root-owned `/etc/subyard/emu-web.json`, and a repeated init must not
-change the serve entry. The agent shares its lease with `share --web --control`, and headless
-Chrome or Chromium opens the printed link on the route's owner loopback origin, which is a secure
-context like HTTPS. It requires a decoded frame within 60 seconds, at least 4 of 8 clicks on the
-page that change the device's focused window and the page within 5 seconds, a median
-click-to-frame time of at most 3 seconds, a refused wrong secret, a reopened link that streams
-again, no emulator OOM kill, a link that stops answering after `unshare` while the lease keeps its
-device, and an init that withdraws the device when Tailscale stops. Scroll frame rates are logged.
-tailscaled's own HTTPS proxy and certificate are not part of the lane.
+The `share` lane checks the browser share. Without a `tailscale` command on the owner, `yard init`
+must record the unavailable route. With a recording stand-in for the Tailscale CLI, init must
+publish a root-made `tailscale serve` entry, the `subyard-emu-web` device and a root-owned
+`/etc/subyard/emu-web.json`, and a repeated init must not change the serve entry. The agent shares
+its lease with `share --control`, and headless Chrome or Chromium opens the printed link on the
+route's owner loopback origin, which is a secure context like HTTPS. It requires an unchanged
+repeated `share`, a decoded frame within 60 seconds, at least 4 of 8 clicks on the page that change
+the device's focused window and the page within 5 seconds, a median click-to-frame time of at most
+3 seconds, a refused wrong secret, a reopened link that streams again, no emulator OOM kill, a link
+that stops answering after `unshare` while the lease keeps its device, and an init that withdraws
+the device when Tailscale stops. Each click waits up to 180 seconds for the Settings homepage to be
+focused with a clickable entry in its UI dump and targets that entry; while waiting it presses Wait
+on up to five System UI "isn't responding" dialogs and lists when in `anr_waits`. Scroll frame
+rates are logged. tailscaled's own HTTPS proxy and certificate are not part of the lane. The optional
+`share-vm` lane, dispatched on demand, runs the same checks from a VM yard, where the link reaches
+the yard through the owner socket unit and the yard SSH alias, and requires teardown to remove the
+unit. Because the emulator then runs in a VM inside the runner VM, it requires only one click that
+changes the focused window and the page within 30 seconds and logs click latencies. Release
+acceptance runs `share` on the GitHub-hosted ubuntu-24.04 runner itself, as Periodic E2E does,
+because an emulator in a VM inside the runner VM does not accept UI input in time. This applies at
+the full release level too, where the other Android lanes require a VM.
 
 ## Agent guidance
 

@@ -6,7 +6,6 @@ import (
 	"maps"
 	"net/netip"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -46,7 +45,6 @@ const (
 	SettingVersion         SettingValueType = "version"
 	SettingIPv4            SettingValueType = "ipv4"
 	SettingInterface       SettingValueType = "interface"
-	SettingHost            SettingValueType = "host"
 )
 
 type SettingScope string
@@ -249,11 +247,6 @@ var catalog = map[string]SettingDefinition{
 		scopes(ScopeHost, ScopeYard, ScopeCommand), optional()),
 	"OWNER_YARD_NAME": scalar("remote-connection", SettingName, SettingNextCommand, false,
 		scopes(ScopeHost, ScopeYard, ScopeCommand), optional()),
-	// Owner SSH route published in the yard; explicit values win over detection.
-	"OWNER_SSH_HOST": scalar("owner-ssh-route", SettingHost, SettingYardInit, true,
-		scopes(ScopeHost, ScopeYard, ScopeCommand), optional()),
-	"OWNER_SSH_PORT": scalar("owner-ssh-route", SettingPort, SettingYardInit, true,
-		scopes(ScopeHost, ScopeYard, ScopeCommand), optionalRange(1, 65535)),
 }
 
 type definitionOption func(*SettingDefinition)
@@ -531,10 +524,6 @@ func validateSettingValue(definition SettingDefinition, value string) error {
 				return errors.New("must be one network interface name")
 			}
 		}
-	case SettingHost:
-		if !ValidHost(value) {
-			return errors.New("must be a host name or IP address")
-		}
 	case SettingString, SettingMultiline:
 		if controlCharacter(value, definition.Type == SettingMultiline) {
 			return errors.New("contains unsafe control characters")
@@ -760,11 +749,4 @@ func (definition SettingDefinition) Clone() SettingDefinition {
 		definition.DefaultFrom = &value
 	}
 	return definition
-}
-
-var hostPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.:-]*$`)
-
-// ValidHost accepts a host name or IP address that is safe to place in ssh commands.
-func ValidHost(value string) bool {
-	return len(value) <= 253 && hostPattern.MatchString(value)
 }
