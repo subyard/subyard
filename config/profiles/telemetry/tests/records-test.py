@@ -143,39 +143,55 @@ sys.exit(0 if records.emit(sys.argv[2], 'gap', {}, broker=True) else 1)
             child.stdout.close()
             self.assertEqual(len(list(spooled(root))), 1)
 
-    def test_registration_waits_for_the_spool_lock_holder(self):
-        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
-            root = prepare(Path(directory))
-            # A holder that outlasts the hook budget refuses an ordinary emit, but a registration
-            # waits until the holder's work ends.
-            script = """
+    # A registration that reports when its spool contention outlasts twice the hook budget.
+    REGISTRATION = """
 import sys, time
 sys.path.insert(0, sys.argv[1])
 import records
 sleep = time.sleep
 def waiting(seconds):
-    if not waiting.told:
+    waiting.since = waiting.since or time.monotonic()
+    if not waiting.told and time.monotonic()-waiting.since > 2*records.LOCK_WAIT:
         waiting.told = True
-        print('waiting', flush=True)
+        print('contended', flush=True)
     sleep(seconds)
-waiting.told = False
+waiting.since, waiting.told = None, False
 time.sleep = waiting
-registered = records.emit(sys.argv[2], 'run', {'agent_run_id': 'registration', 'state': 'starting'},
+registered = records.emit(sys.argv[2], 'run', {'agent_run_id': sys.argv[3], 'state': 'starting'},
                           lock_wait=records.REGISTRATION_LOCK_WAIT)
 sys.exit(0 if registered else 1)
 """
+
+    def start_registrations(self, directory, runs):
+        children = [subprocess.Popen([sys.executable, '-B', '-c', self.REGISTRATION, str(Path(records.__file__).parent),
+                                      directory, run], stdout=subprocess.PIPE, text=True) for run in runs]
+        self.addCleanup(lambda: [child.stdout.close() for child in children])
+        self.addCleanup(lambda: [child.kill() for child in children if child.poll() is None])
+        for child in children:
+            self.assertEqual(child.stdout.readline(), 'contended\n')
+        return children
+
+    def test_registration_waits_for_the_spool_lock_holder(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root = prepare(Path(directory))
             with records.directory_lock(root/'spool', fcntl.LOCK_EX):
+                # An ordinary emit refuses after the hook budget; a registration still waits after it.
                 self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'hook', 'state': 'starting'}))
-                child = subprocess.Popen([sys.executable, '-B', '-c', script, str(Path(records.__file__).parent), directory],
-                                         stdout=subprocess.PIPE, text=True)
-                try:
-                    self.assertEqual(child.stdout.readline(), 'waiting\n')
-                except BaseException:
-                    child.kill()
-                    raise
+                [child] = self.start_registrations(directory, ['registration'])
             self.assertEqual(child.wait(timeout=30), 0)
-            child.stdout.close()
             self.assertEqual([frame['body']['agent_run_id'] for frame in spooled(root)], ['registration'])
+
+    def test_waiting_registrations_leave_policy_publication_to_the_collector(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root = prepare(Path(directory))
+            runs = [f'registration-{index}' for index in range(12)]
+            with records.directory_lock(root/'spool', fcntl.LOCK_EX):
+                children = self.start_registrations(directory, runs)
+                # The collector publishes its policy under an exclusive data-dir lock with a 500 ms deadline.
+                subprocess.run([records.collector_binary(), 'prepare', '--data-dir', directory], check=True, timeout=30)
+            for child in children:
+                self.assertEqual(child.wait(timeout=30), 0)
+            self.assertEqual(sorted(frame['body']['agent_run_id'] for frame in spooled(root)), sorted(runs))
 
     def test_loss_falls_back_when_reason_ledger_is_unavailable(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:
