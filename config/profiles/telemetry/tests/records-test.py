@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -143,39 +144,113 @@ sys.exit(0 if records.emit(sys.argv[2], 'gap', {}, broker=True) else 1)
             child.stdout.close()
             self.assertEqual(len(list(spooled(root))), 1)
 
-    def test_registration_waits_for_the_spool_lock_holder(self):
+    def test_hook_budget_starts_after_sanitizing(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:
             root = prepare(Path(directory))
-            # A holder that outlasts the hook budget refuses an ordinary emit, but a registration
-            # waits until the holder's work ends.
-            script = """
+            sanitize, lock, left = records.sanitize_state, records.directory_lock, []
+            def slow(*args, **kwargs):
+                time.sleep(3*records.LOCK_WAIT)
+                return sanitize(*args, **kwargs)
+            def measured(path, mode, deadline=None):
+                left.append(deadline-time.monotonic())
+                return lock(path, mode, deadline)
+            with patch.object(records, 'sanitize_state', slow), patch.object(records, 'directory_lock', measured):
+                self.assertTrue(records.emit(root, 'gap', {}, broker=True))
+            self.assertGreater(left[0], 0.8*records.LOCK_WAIT)
+
+    def registration_under_held_spool(self, root, during_wait=None):
+        """Registers a run while the spool lock is held until the registration has waited longer than
+        the hook budget. Returns the result, sanitizer calls and refusals."""
+        sanitize, sleep, calls, refusals = records.sanitize_state, time.sleep, [], []
+        spool = os.open(root/'spool', os.O_RDONLY | os.O_DIRECTORY)
+        data = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, spool)
+        self.addCleanup(os.close, data)
+        fcntl.flock(spool, fcntl.LOCK_EX)
+        state = {'since': None, 'sleeps': 0}
+        def counted(*args, **kwargs):
+            calls.append(args[0])
+            return sanitize(*args, **kwargs)
+        def waiting(seconds):
+            # The wait holds no lock: the collector could take the data directory exclusively now.
+            fcntl.flock(data, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(data, fcntl.LOCK_UN)
+            state['since'] = state['since'] or time.monotonic()
+            state['sleeps'] += 1
+            if state['sleeps'] == 1 and during_wait:
+                during_wait()
+            if time.monotonic()-state['since'] > 2*records.LOCK_WAIT:
+                fcntl.flock(spool, fcntl.LOCK_UN)
+            sleep(seconds)
+        with patch.object(records, 'sanitize_state', counted), patch.object(records.time, 'sleep', waiting):
+            registered = records.emit(root, 'run', {'agent_run_id': 'registration', 'state': 'starting'},
+                                      on_refusal=refusals.append, lock_wait=records.REGISTRATION_LOCK_WAIT)
+        self.assertGreater(state['sleeps'], 1)
+        return registered, calls, refusals
+
+    def test_registration_waits_for_the_spool_holding_nothing(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root = prepare(Path(directory))
+            # An ordinary emit refuses after the hook budget.
+            with records.directory_lock(root/'spool', fcntl.LOCK_EX):
+                self.assertFalse(records.emit(root, 'gap', {}, broker=True))
+            ledgers = {path.name: path.read_bytes() for path in root.glob('spool-loss*')}
+            registered, calls, refusals = self.registration_under_held_spool(root)
+            self.assertTrue(registered)
+            self.assertEqual(calls, ['producer_state', 'record'])
+            self.assertEqual(refusals, [])
+            self.assertEqual({path.name: path.read_bytes() for path in root.glob('spool-loss*')}, ledgers)
+            self.assertEqual([frame['body']['agent_run_id'] for frame in spooled(root)], ['registration'])
+
+    def test_registration_applies_a_policy_changed_while_waiting(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root = prepare(Path(directory))
+            def change_policy():
+                policy = records.read_private(root/'spool-policy.json')
+                policy['attributes'] = [name for name in policy['attributes'] if name != 'agent.version']
+                with records.directory_lock(root, fcntl.LOCK_EX):
+                    records.atomic_json(root/'spool-policy.json', policy)
+            registered, calls, refusals = self.registration_under_held_spool(root, change_policy)
+            self.assertTrue(registered)
+            self.assertEqual(calls, ['producer_state', 'record']*2)
+            self.assertEqual(refusals, [])
+
+    # A registration that reports when its spool contention outlasts twice the hook budget.
+    REGISTRATION = """
 import sys, time
 sys.path.insert(0, sys.argv[1])
 import records
 sleep = time.sleep
 def waiting(seconds):
-    if not waiting.told:
+    waiting.since = waiting.since or time.monotonic()
+    if not waiting.told and time.monotonic()-waiting.since > 2*records.LOCK_WAIT:
         waiting.told = True
-        print('waiting', flush=True)
+        print('contended', flush=True)
     sleep(seconds)
-waiting.told = False
+waiting.since, waiting.told = None, False
 time.sleep = waiting
-registered = records.emit(sys.argv[2], 'run', {'agent_run_id': 'registration', 'state': 'starting'},
+registered = records.emit(sys.argv[2], 'run', {'agent_run_id': sys.argv[3], 'state': 'starting'},
                           lock_wait=records.REGISTRATION_LOCK_WAIT)
 sys.exit(0 if registered else 1)
 """
+
+    def test_waiting_registrations_leave_policy_publication_to_the_collector(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root = prepare(Path(directory))
+            runs = [f'registration-{index}' for index in range(12)]
             with records.directory_lock(root/'spool', fcntl.LOCK_EX):
-                self.assertFalse(records.emit(root, 'run', {'agent_run_id': 'hook', 'state': 'starting'}))
-                child = subprocess.Popen([sys.executable, '-B', '-c', script, str(Path(records.__file__).parent), directory],
-                                         stdout=subprocess.PIPE, text=True)
-                try:
-                    self.assertEqual(child.stdout.readline(), 'waiting\n')
-                except BaseException:
-                    child.kill()
-                    raise
-            self.assertEqual(child.wait(timeout=30), 0)
-            child.stdout.close()
-            self.assertEqual([frame['body']['agent_run_id'] for frame in spooled(root)], ['registration'])
+                children = [subprocess.Popen([sys.executable, '-B', '-c', self.REGISTRATION,
+                                              str(Path(records.__file__).parent), directory, run],
+                                             stdout=subprocess.PIPE, text=True) for run in runs]
+                self.addCleanup(lambda: [child.stdout.close() for child in children])
+                self.addCleanup(lambda: [child.kill() for child in children if child.poll() is None])
+                for child in children:
+                    self.assertEqual(child.stdout.readline(), 'contended\n')
+                # The collector publishes its policy under an exclusive data-dir lock with a 500 ms deadline.
+                subprocess.run([records.collector_binary(), 'prepare', '--data-dir', directory], check=True, timeout=30)
+            for child in children:
+                self.assertEqual(child.wait(timeout=30), 0)
+            self.assertEqual(sorted(frame['body']['agent_run_id'] for frame in spooled(root)), sorted(runs))
 
     def test_loss_falls_back_when_reason_ledger_is_unavailable(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:

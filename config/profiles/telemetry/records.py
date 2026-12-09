@@ -402,30 +402,71 @@ def note_loss(directory, run, reason):
     write_loss_marker(directory/'spool-loss', run)
 
 
+class StateChanged(ValueError):
+    pass
+
+
+def frame_for(state, fields):
+    """Validate the producer state and sanitize one record under its policy, holding no lock."""
+    settings = validate_producer_state(state)
+    record = dict(schema=SCHEMA, origin_id=settings['origin_id'], source_id=fields['source_id'] or settings['source_id'],
+                  event_id=fields['event_id'], source_version='1', source_time=fields['source_time'],
+                  kind=fields['kind'], body=fields['body'])
+    policy = {field: settings[field] for field in ('attributes', 'span_names', 'event_names')}
+    policy['schema'] = settings['policy_version']
+    record = sanitize_state('record', {'record': record, 'policy': policy})
+    return record, compact_json(record)+b'\n'
+
+
+def append_current(directory, state, record, frame, broker, seen, spool_deadline=None):
+    with directory_lock(directory, fcntl.LOCK_SH, time.monotonic()+LOCK_WAIT):
+        if read_producer_state(directory) != state:
+            raise StateChanged('telemetry producer state changed')
+        if not broker:
+            seen['run'] = record['body'].get('agent_run_id')
+        run = seen['run']
+        stream = hashlib.sha256(run.encode()).hexdigest()[:32] if run else 'broker'
+        if len(frame) > FRAME_BYTES:
+            raise ValueError('telemetry frame too large')
+        return append_frame(directory/'spool', stream, frame, spool_deadline, run=run)
+
+
 def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, *, broker=False, on_refusal=None,
          lock_wait=None):
+    """Append one record. With lock_wait, a required run registration waits up to that many seconds
+    for spool lock holders instead of refusing after the hook budget."""
     directory = Path(data_dir)
-    run = None
+    seen = {'run': None}
+    fields = dict(source_id=source_id, event_id=event_id or str(uuid.uuid4()), source_time=source_time or now(),
+                  kind=kind, body=body)
     try:
-        state = read_producer_state(directory)
-        settings = validate_producer_state(state)
-        record = dict(schema=SCHEMA, origin_id=settings['origin_id'], source_id=source_id or settings['source_id'],
-                      event_id=event_id or str(uuid.uuid4()), source_version='1', source_time=source_time or now(),
-                      kind=kind, body=body)
-        policy = {field: settings[field] for field in ('attributes', 'span_names', 'event_names')}
-        policy['schema'] = settings['policy_version']
-        record = sanitize_state('record', {'record': record, 'policy': policy})
-        frame = compact_json(record)+b'\n'
-        deadline = time.monotonic()+(LOCK_WAIT if lock_wait is None else lock_wait)
-        with directory_lock(directory, fcntl.LOCK_SH, deadline):
-            if read_producer_state(directory) != state:
-                raise ValueError('telemetry producer state changed')
-            if not broker:
-                run = record['body'].get('agent_run_id')
-            stream = hashlib.sha256(run.encode()).hexdigest()[:32] if run else 'broker'
-            if len(frame) > FRAME_BYTES:
-                raise ValueError('telemetry frame too large')
-            return append_frame(directory/'spool', stream, frame, None if lock_wait is None else deadline, run=run)
+        if lock_wait is None:
+            state = read_producer_state(directory)
+            record, frame = frame_for(state, fields)
+            return append_current(directory, state, record, frame, broker, seen)
+        # The record is sanitized once per producer state. Each try holds the shared data-dir lock
+        # only for one non-blocking spool attempt, and the wait between tries holds nothing, so the
+        # collector's exclusive policy publication proceeds. A changed state is read and applied.
+        deadline = time.monotonic()+lock_wait
+        pause, prepared = 0.005, None
+        while True:
+            if prepared is None:
+                # The collector replaces the state files under its exclusive lock.
+                with directory_lock(directory, fcntl.LOCK_SH, deadline):
+                    state = read_producer_state(directory)
+                prepared = (state, *frame_for(state, fields))
+            try:
+                return append_current(directory, *prepared, broker, seen, spool_deadline=time.monotonic())
+            except StateChanged:
+                if time.monotonic() >= deadline:
+                    raise
+                prepared = None
+            except LockBusy:
+                remaining = deadline-time.monotonic()
+                if remaining <= 0:
+                    raise
+                time.sleep(min(pause, remaining))
+                pause = min(2*pause, 0.05)
     except LockBusy:
         reason = 'producer_spool_lock_contention'
     except OSError as error:
@@ -434,7 +475,7 @@ def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, 
     except (ValueError, KeyError, TypeError):
         reason = 'producer_spool_unavailable'
     try:
-        note_loss(directory, run, reason)
+        note_loss(directory, seen['run'], reason)
     except (OSError, ValueError, KeyError, TypeError):
         print('Telemetry coverage gap could not be saved', file=sys.stderr, flush=True)
     if on_refusal is not None:
