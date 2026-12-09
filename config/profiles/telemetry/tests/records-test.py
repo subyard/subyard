@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -201,6 +202,45 @@ sys.exit(0 if records.emit(sys.argv[2], 'gap', {}, broker=True) else 1)
             self.assertEqual(refusals, [])
             self.assertEqual({path.name: path.read_bytes() for path in root.glob('spool-loss*')}, ledgers)
             self.assertEqual([frame['body']['agent_run_id'] for frame in spooled(root)], ['registration'])
+
+    def test_registration_reads_a_consistent_producer_state(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as directory:
+            root = prepare(Path(directory))
+            read, frame_for, published, refusals = records.read_private, records.frame_for, [], []
+            done = threading.Event()
+            def publish():
+                # A publication replaces both state files with a new origin under the exclusive lock.
+                with records.directory_lock(root, fcntl.LOCK_EX):
+                    origin = uuid.uuid4().hex
+                    for name in ('producer.json', 'spool-policy.json'):
+                        records.atomic_json(root/name, {**read(root/name), 'origin_id': origin})
+                published.append(origin)
+                done.set()
+            def after_publication(*args):
+                # Prepared outside the lock, after the waiting publication ran.
+                self.assertTrue(done.wait(10))
+                return frame_for(*args)
+            def publishing(path):
+                value = read(path)
+                if Path(path).name == 'producer.json' and not published:
+                    # The publication starts between the registration's two state reads.
+                    data = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        fcntl.flock(data, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(data, fcntl.LOCK_UN)
+                        publish()
+                    except BlockingIOError:
+                        waiter = threading.Thread(target=publish)
+                        waiter.start()
+                        self.addCleanup(waiter.join)
+                    finally:
+                        os.close(data)
+                return value
+            with patch.object(records, 'read_private', publishing), patch.object(records, 'frame_for', after_publication):
+                self.assertTrue(records.emit(root, 'run', {'agent_run_id': 'registration', 'state': 'starting'},
+                                             on_refusal=refusals.append, lock_wait=records.REGISTRATION_LOCK_WAIT))
+            self.assertEqual(refusals, [])
+            self.assertEqual([frame['origin_id'] for frame in spooled(root)], published)
 
     def test_registration_applies_a_policy_changed_while_waiting(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as directory:
