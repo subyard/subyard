@@ -1360,13 +1360,19 @@ assert {item["id"] for item in default_plan["nested"]["include"]} == {
     entry["id"] for entry in [*core["checks"], *profile_checks]
     if "nested-vm" in entry["needs"] and entry["id"] in entries
     and (entry["tier"] == "vm" or entry.get("tier_by_image", {}).get(debian) == "vm")}
-# Runner-tier checks reach the Intel-gated job only with nested-kvm, never with nested-vm alone.
+# A runner-tier check reaches the Intel-gated job only with nested-kvm, never with nested-vm alone;
+# the VM tier keeps nested-vm.
+nested_cpu = p.declarations.needs_nested_hosted_cpu
+assert nested_cpu({"needs": ["kvm", "nested-vm", "nested-kvm"]}, "runner")
+assert not nested_cpu({"needs": ["kvm", "nested-vm"]}, "runner")
+assert nested_cpu({"needs": ["nested-vm"]}, "vm") and not nested_cpu({"needs": ["nested-kvm"]}, "vm")
+assert not nested_cpu({"needs": ["nested-kvm"]}, "system-container")
+# The planner places every declared runner-tier nested-kvm check in the nested job.
 runner_nested = {entry["id"] for entry in profile_checks if entry["tier"] == "runner" and "nested-kvm" in entry["needs"]}
-assert runner_nested == {"profile:android/share-vm"}
-selected_plan = p.plan(root, ubuntu, " ".join(sorted(runner_nested | {"profile:android/memory-lease"})))
-assert {item["id"] for item in selected_plan["nested"]["include"]} == runner_nested
-assert {item["id"] for item in selected_plan["checks"]["include"]} == {"profile:android/memory-lease"}
-assert all(item["tier"] == "runner" for item in selected_plan["nested"]["include"])
+if runner_nested:
+    selected_plan = p.plan(root, ubuntu, " ".join(sorted(runner_nested)))
+    assert {item["id"] for item in selected_plan["nested"]["include"]} == runner_nested
+    assert not selected_plan["checks"]["include"]
 runner_checks = {
     "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
     "profile:android/full", "profile:android/memory-lease", "profile:android/share",

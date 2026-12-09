@@ -24,10 +24,26 @@ if '--project' in args:
 def save():
     json.dump(state, open(path, 'w'))
 # Other yards: {"project/instance": {"power": ..., "config": {...}}}; any other name is absent.
+# A project exists when this yard or another uses it, or state lists it; reads of others fail.
 others = state.get('others', {})
+projects = {'subyard', *(key.split('/')[0] for key in others), *state.get('projects', [])}
 def other(name):
     return others.get(f'{project}/{name}')
-if args[:1] == ['list']:
+if args[:2] == ['project', 'list']:
+    if state.get('project_list') == 'fail':
+        sys.exit('Error: cannot reach the daemon')
+    print(json.dumps([dict(name=name) for name in sorted(projects)]))
+elif args[:1] == ['list'] and project not in projects:
+    sys.exit('Error: Project not found')
+elif args[:1] == ['query'] and args[1].startswith('/1.0/instances?'):
+    if state.get('instances_query') == 'fail':
+        sys.exit('Error: cannot reach the daemon')
+    rows = [dict(name=key.split('/')[1], project=key.split('/')[0], config=value['config'])
+            for key, value in others.items()]
+    if state['power']:
+        rows.append(dict(name='yard-demo', project='subyard', config=state['config']))
+    print(json.dumps(rows))
+elif args[:1] == ['list']:
     if other(args[1]) is not None:
         print(f"{args[1]},{other(args[1])['power']}")
     elif args[1] == 'yard-demo' and project == 'subyard' and state['power']:
@@ -113,6 +129,8 @@ if args[0] == 'enable':
 elif args[0] == 'restart':
     units.setdefault(args[1], {})['active'] = True
 elif args[0] == 'disable':
+    if units.get(args[1], {}).get('stuck'):
+        sys.exit('Failed to stop ' + args[1])
     units[args[1]] = dict(enabled=False, active=False)
 elif args[0] != 'daemon-reload':
     sys.exit('unexpected systemctl call: ' + ' '.join(sys.argv[1:]))
@@ -505,6 +523,91 @@ class OwnerHook(unittest.TestCase):
             "if args[:1] == ['list']:", 1))
         self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
         self.assertIn('subyard-emu-web-40001.socket', self.unit_files())
+
+    def test_vm_units_belong_to_this_yard_only_when_both_files_do(self):
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        foreign = '# another service\n[Service]\nExecStart=/bin/true\n'
+        (self.units / SERVICE).write_text(foreign)
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.assertIn(f'owner viewer units for port {PORT} belong to something else', self.route()['unavailable'])
+        self.assertEqual(self.unit_files()[SERVICE], foreign)
+        # With the route withdrawn, this yard's leftover socket is stale; the foreign file stays.
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.assertEqual(self.unit_files(), {SERVICE: foreign})
+        self.assertEqual(self.hook('--remove', kind='vm').returncode, 0)
+        self.assertEqual(self.unit_files(), {SERVICE: foreign})
+
+    def test_teardown_leaves_a_port_another_yard_records(self):
+        other = dict(power='RUNNING', config={'user.subyard.emu_web': f'v1:{PORT}'})
+        handler = {'Handlers': {'/': {'Proxy': TARGET}}}
+        for power in ('RUNNING', ''):
+            for change in (lambda s: s.update(others={'subyard/yard-other': other}),
+                           lambda s: s.update(others={}, instances_query='fail')):
+                with self.subTest(power=power):
+                    self.update(lambda s: s.update(power=power, config={}, others={}, instances_query=None))
+                    self.update(lambda s: s['tailscale']['serve'].update(Web={f'{DOMAIN}:{PORT}': handler}))
+                    self.update(change)
+                    result = self.hook('--remove', kind='vm', SSH_PORT='2222')
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.published()[2], handler)
+        # Without another claim the unrecorded entry on the derived port is withdrawn.
+        self.update(lambda s: s.update(power='RUNNING', others={}, instances_query=None))
+        self.assertEqual(self.hook('--remove', kind='vm', SSH_PORT='2222').returncode, 0)
+        self.assertIsNone(self.published()[2])
+
+    def test_a_socket_that_does_not_stop_keeps_its_files(self):
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.update(lambda s: s['units'][SOCKET].update(stuck=True))
+        self.update(lambda s: s['tailscale']['status'].update(CertDomains=[]))
+        result = self.hook('--yes', kind='vm')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(f'could not stop the owner viewer socket on port {PORT}', result.stderr)
+        self.assertEqual(sorted(self.unit_files()), sorted([SERVICE, SOCKET]))
+        # A stuck stale socket keeps both of its files and fails the run once this yard is done.
+        self.update(lambda s: s['units'][SOCKET].update(stuck=False))
+        self.update(lambda s: s['tailscale']['status'].update(CertDomains=[DOMAIN]))
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        for port, stuck in ((40001, True), (40002, False)):
+            for name in (f'subyard-emu-web-{port}.socket', f'subyard-emu-web-{port}@.service'):
+                (self.units / name).write_text('# subyard-emu-web v1 subyard/yard-gone\n[Unit]\n')
+            self.update(lambda s, port=port, stuck=stuck: s['units'].update(
+                {f'subyard-emu-web-{port}.socket': dict(enabled=True, active=True, stuck=stuck)}))
+        result = self.hook('--yes', kind='vm')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('could not stop the stale owner viewer socket subyard-emu-web-40001.socket', result.stderr)
+        self.assertIn('url', self.route())
+        self.assertEqual(sorted(self.unit_files()), sorted(
+            [SERVICE, SOCKET, 'subyard-emu-web-40001.socket', 'subyard-emu-web-40001@.service']))
+
+    def test_units_of_a_yard_whose_project_is_gone_are_stale(self):
+        for name in ('subyard-emu-web-40001.socket', 'subyard-emu-web-40001@.service'):
+            (self.units / name).write_text('# subyard-emu-web v1 removed-project/yard-old\n[Unit]\n')
+        # An unreadable project list keeps them; a listing without their project removes them.
+        self.update(lambda s: s.update(project_list='fail'))
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.assertIn('subyard-emu-web-40001.socket', self.unit_files())
+        self.update(lambda s: s.update(project_list=None))
+        self.assertEqual(self.hook('--check', kind='vm').returncode, 1)
+        self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
+        self.assertEqual(sorted(self.unit_files()), sorted([SERVICE, SOCKET]))
+        self.assertEqual(self.hook('--check', kind='vm').returncode, 0)
+
+    def test_refusals_come_before_stale_cleanup(self):
+        for name in ('subyard-emu-web-40001.socket', 'subyard-emu-web-40001@.service'):
+            (self.units / name).write_text('# subyard-emu-web v1 subyard/yard-gone\n[Unit]\n')
+        self.update(lambda s: s.update(config={'user.subyard.emu_web': 'v2:1'},
+                                       devices={'subyard-emu-web': dict(type='proxy')}))
+        for mode in ('--check', '--yes'):
+            with self.subTest(mode=mode):
+                result = self.hook(mode, kind='vm')
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('invalid viewer route ownership marker', result.stderr)
+                self.assertIn('android: ', result.stderr)
+                self.assertIn('subyard-emu-web-40001.socket', self.unit_files())
+        self.update(lambda s: s.update(config={}))
+        result = self.hook('--check', kind='vm')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('refusing to replace a foreign subyard-emu-web device', result.stderr)
 
     def test_vm_route_without_a_usable_ssh_alias_is_unavailable(self):
         result = self.hook('--yes', kind='vm', SSH_HOST='bad alias')

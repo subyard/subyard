@@ -10,6 +10,7 @@ import queue
 import re
 import secrets
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -622,10 +623,9 @@ def parser():
     result = argparse.ArgumentParser(description='Exclusive Android emulators; profile defaults: phone, API 36, google_apis/x86_64. '
                                      f'Heartbeat {HEARTBEAT}s; lease TTL {TTL}s. See catalog/status for configured defaults.',
                                      epilog='Agents: use run -- COMMAND for automatic renewal and release. '
-                                     'To share your screen, acquire --lease-file ABSOLUTE_PATH and renew the lease while working; '
-                                     'the operator opens yard -Y OWNER/YARD emu view --lease-file ABSOLUTE_PATH on their laptop. '
-                                     'For a remote yard this path is inside the selected yard. Without Subyard on the laptop, '
-                                     'share --control --lease-file ABSOLUTE_PATH prints a browser link for the operator.')
+                                     'To show your screen to the operator, acquire --lease-file ABSOLUTE_PATH, renew the lease '
+                                     'while working, run share --control --lease-file ABSOLUTE_PATH in this yard and give the '
+                                     'operator the printed link.')
     commands = result.add_subparsers(dest='verb', required=True)
     commands.add_parser('catalog')
     commands.add_parser('status')
@@ -840,6 +840,17 @@ def share_daemon(lease_file, options):
                 endpoint.unlink()
 
 
+def device_state(token, serial):
+    """The leased device's state from the allocation's ADB server, through the lease tunnel."""
+    channel = connection(dict(operation='tunnel', token=token), timeout=10)
+    try:
+        response(channel)
+        adb_request(channel, f'host-serial:{serial}:get-state')
+        return adb_read(channel, int(adb_read(channel, 4), 16)).decode()
+    finally:
+        close(channel)
+
+
 def web_port_busy():
     """Whether another lease's browser share already serves this yard's viewer port."""
     import web
@@ -856,7 +867,7 @@ def share(args):
     l1 = transport() is None and Path(POOL_CONFIG).is_file()
     if not l1:
         refusals.append('share runs in the L1 yard, not in a project environment or on the owner; '
-                        'give the operator the yard and lease path for yard -Y OWNER/YARD emu view --lease-file PATH')
+                        'run share there with the lease file and give the operator the printed link')
     directory = share_directory(args.lease_file)
     web_url, problem = web.route()
     if problem:
@@ -872,10 +883,17 @@ def share(args):
     else:
         if l1:
             try:
-                if rpc('allocation', token=lease['token'])['state'] != 'held':
+                allocation = rpc('allocation', token=lease['token'])
+                if allocation['state'] != 'held':
                     refusals.append('lease is not ready for a viewer')
+                elif device_state(lease['token'], allocation.get('android_serial') or 'emulator-5554') != 'device':
+                    refusals.append('the leased emulator is not running; release the lease and acquire a new one')
+            except AdbFailure:
+                refusals.append('the leased emulator is not running; release the lease and acquire a new one')
             except Error as exc:
                 refusals.append(f'lease is not active: {exc}')
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                refusals.append(f'the Android pool did not answer: {exc}')
     if refusals:
         raise Error('share', '; '.join(refusals))
     wanted = dict(control=args.control, max_size=args.max_size)
@@ -911,7 +929,7 @@ def share(args):
           f"{' with input' if args.control else ' (view only)'}:\n"
           f"   {web_url}#{record['web_secret']}\n"
           'The newest browser tab replaces an earlier one. The link ends with the lease, release or unshare.\n'
-          f'Stop sharing: android-broker unshare --lease-file {args.lease_file}')
+          f"Stop sharing: {shlex.join(['android-broker', 'unshare', '--lease-file', args.lease_file])}")
     return 0
 
 

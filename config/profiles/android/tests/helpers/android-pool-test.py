@@ -3068,6 +3068,7 @@ class FakePool:
     def __init__(self, root):
         self.root = Path(root)
         self.state = 'held'
+        self.device = 'device'
         self.requests = []
         pool = self
 
@@ -3090,6 +3091,11 @@ class FakePool:
                         service = handler.rfile.read(int(header, 16))
                         if service == b'host:version':
                             handler.wfile.write(b'OKAY00040029')
+                        elif service.endswith(b':get-state'):
+                            if pool.device is None:
+                                handler.wfile.write(b'FAIL0010device not found')
+                            else:
+                                handler.wfile.write(b'OKAY%04x%s' % (len(pool.device), pool.device.encode()))
                         else:
                             handler.wfile.write(b'OKAY')
                             handler.wfile.flush()
@@ -3120,6 +3126,11 @@ class ShareViewerFixture(unittest.TestCase):
             '</hierarchy>')
         self.assertEqual(viewer.clickable_entries(dump, 1080, 2400), [('Network & internet', 540, 1000)])
         self.assertEqual(viewer.clickable_entries('<hierarchy/>', 1080, 2400), [])
+
+    def test_slow_input_counts_a_click_only_within_one_window_from_the_click(self):
+        viewer = load('tests/e2e/android-share-ui')
+        self.assertEqual(viewer.click_deadlines(100, 30, 30, True), (130, 130))
+        self.assertEqual(viewer.click_deadlines(100, 5, 30, False), (105, 135))
 
     def test_anr_dialog_wait_button(self):
         viewer = load('tests/e2e/android-share-ui')
@@ -3220,6 +3231,33 @@ class Share(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in directory.iterdir()), ['lock', 'pool.sock'])
         client.clear_share(str(lease))
         self.assertFalse(directory.exists())
+
+    def test_share_refuses_a_lease_whose_emulator_is_gone_with_every_other_reason(self):
+        pool, lease, share = self.shared()
+        for device in (None, 'offline'):
+            with self.subTest(device=device):
+                pool.device = device
+                with self.assertRaisesRegex(client.Error, 'the leased emulator is not running'):
+                    share()
+        # A broker that does not answer is a refusal next to the route problem, not a crash.
+        pool.close()
+        (self.root / 'control.sock').unlink()
+        (self.root / 'emu-web.json').write_text(json.dumps(dict(version=1, unavailable='Tailscale is not running')))
+        with self.assertRaises(client.Error) as refused:
+            share()
+        for problem in ('the Android pool did not answer', 'unavailable: Tailscale is not running'):
+            self.assertIn(problem, str(refused.exception))
+
+    def test_share_prints_a_copyable_unshare_command(self):
+        _pool, lease, share = self.shared()
+        spaced = lease.with_name('my lease.json')
+        lease.rename(spaced)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            client.share(client.validate(['share', '--lease-file', str(spaced)]))
+        self.addCleanup(lambda: client.clear_share(str(spaced)))
+        self.assertIn(f"Stop sharing: android-broker unshare --lease-file '{spaced}'", output.getvalue())
+        self.assertNotIn('emu view', client.parser().format_help())
 
     def test_share_directory_that_is_not_a_directory_is_a_clear_refusal(self):
         _pool, lease, _share = self.shared()

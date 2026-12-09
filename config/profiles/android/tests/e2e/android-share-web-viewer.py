@@ -205,12 +205,13 @@ def measure(args, result, browser):
         moment = browser.evaluate('performance.now()')
         browser.click(*target)
         changed = None
-        wait_until = time.monotonic() + tap_window
+        wait_until, focus_until = share_ui.click_deadlines(time.monotonic(), tap_window, FOCUS_CHANGE_SECONDS,
+                                                           args.slow_input)
         while changed is None and time.monotonic() < wait_until:
             changed = browser.evaluate(f'window.laneChanges.find(t => t > {moment}) ?? null')
             time.sleep(0.02)
         latency = None if changed is None else (changed - moment) / 1000
-        after, deadline, reached = before, time.monotonic() + FOCUS_CHANGE_SECONDS, False
+        after, deadline, reached = before, focus_until, False
         while not reached and time.monotonic() < deadline:
             time.sleep(0.5)
             try:

@@ -39,6 +39,12 @@ for lane in ('viewer', 'recovery'):
     assert catalog['profile:android/' + lane]['command'][-4:] == ['--lane', lane, '--slot', '1']
 for image in ('debian-13', 'ubuntu-26.04'):
     assert not {'profile:android/viewer', 'profile:android/recovery'} & set(planned(image))
+# share-vm runs its emulator in a VM yard on the runner, so only it takes the Intel-gated nested job.
+selected = json.loads(subprocess.check_output(
+    [*planner, '--image', 'ubuntu-24.04', '--checks', 'profile:android/share-vm profile:android/share'], cwd=root))
+assert [entry['id'] for entry in selected['nested']['include']] == ['profile:android/share-vm']
+assert [entry['id'] for entry in selected['checks']['include']] == ['profile:android/share']
+assert 'profile:android/share-vm' in catalog and catalog['profile:android/share-vm']['manual']
 PY
 python3 -B "$ROOT/config/profiles/android/tests/helpers/android-e2e-evidence-test.py"
 python3 -B "$ROOT/config/profiles/android/tests/helpers/scrcpy-view-window-test.py"

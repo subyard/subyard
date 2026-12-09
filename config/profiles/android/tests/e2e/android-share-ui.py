@@ -7,6 +7,14 @@ SETTINGS = 'com.android.settings'
 BOUNDS = re.compile(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]')
 
 
+def click_deadlines(clicked, frame_window, focus_window, slow_input):
+    """Monotonic deadlines for a click's page frame and focused-window change. With slow input
+    both must happen within one window measured from the click."""
+    if slow_input:
+        return clicked + frame_window, clicked + frame_window
+    return clicked + frame_window, clicked + frame_window + focus_window
+
+
 def anr_wait_button(dump):
     """Centre of the Wait button of an "isn't responding" dialog, or None."""
     for node in ElementTree.fromstring(dump).iter('node'):

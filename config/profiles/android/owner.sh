@@ -95,18 +95,18 @@ identity="# subyard-emu-web v1 $INCUS_PROJECT/$YARD_INSTANCE_NAME"
 socket_unit() { printf 'subyard-emu-web-%s.socket\n' "$1"; }
 service_unit() { printf 'subyard-emu-web-%s@.service\n' "$1"; }
 
-# This yard's units on PORT: "absent", "ours" or "foreign".
+# This yard's units on PORT: "absent", "ours" when every present file carries this yard's
+# mark, or "foreign" when any does not.
 units_owner() { # <port>
-  local first path
+  local first path owner=absent
   for path in "$unit_dir/$(socket_unit "$1")" "$unit_dir/$(service_unit "$1")"; do
     [ -e "$path" ] || [ -L "$path" ] || continue
     [ -f "$path" ] && [ ! -L "$path" ] || { echo foreign; return; }
     IFS= read -r first < "$path" || first=''
     [ "$first" = "$identity" ] || { echo foreign; return; }
-    printf 'ours\n'
-    return
+    owner=ours
   done
-  echo absent
+  printf '%s\n' "$owner"
 }
 
 # The unit files for PORT, or why the yard's SSH alias cannot form them.
@@ -172,17 +172,50 @@ install_units() { # <port>
   rm -r "$staged"
 }
 
+# Stop a socket unit and confirm it no longer listens; its files stay until then.
+stop_socket() { # <unit file name>
+  host_sudo systemctl disable --now "$1" >/dev/null 2>&1 && ! systemctl is-active --quiet "$1" 2>/dev/null
+}
+
 # Stop and remove this yard's units on PORT; foreign units stay.
 remove_units() { # <port>
   [ "$(units_owner "$1")" = ours ] || return 0
-  host_sudo systemctl disable --now "$(socket_unit "$1")" >/dev/null 2>&1 || :
+  if [ -e "$unit_dir/$(socket_unit "$1")" ]; then
+    stop_socket "$(socket_unit "$1")" || die "could not stop the owner viewer socket on port $1; repeat $retry"
+  fi
   host_sudo rm -f "$unit_dir/$(socket_unit "$1")" "$unit_dir/$(service_unit "$1")" &&
     host_sudo systemctl daemon-reload || die "could not remove the owner viewer units on port $1"
 }
 
+# Whether another instance records the viewer route on PORT. A failed read counts as claimed,
+# so an unrecorded serve entry is withdrawn only when no other yard can own it.
+claimed_elsewhere() { # <port>
+  local instances found=0
+  instances="$(incus query '/1.0/instances?recursion=1&all-projects=true' 2>/dev/null)" || return 0
+  jq -e --arg key "$marker_key" --arg value "v1:$1" --arg project "$INCUS_PROJECT" --arg name "$YARD_INSTANCE_NAME" \
+    'type == "array" and any(.[]; (.config[$key] // "") == $value and (.project != $project or .name != $name))' \
+    <<<"$instances" >/dev/null 2>&1 || found=$?
+  [ "$found" != 1 ]
+}
+
+# Withdraw an unrecorded route on this yard's derived PORT: its serve entry unless another
+# yard records that port, and this yard's own units.
+withdraw_unrecorded() { # <port>
+  claimed_elsewhere "$1" || withdraw_serve "$1" 1
+  remove_units "$1"
+}
+
 # Marked units whose yard is gone or no longer holds the route on their port, such as units
-# left by a rollback to a release without them. A failed read keeps the unit.
+# left by a rollback to a release without them. A yard is gone when its project or instance is
+# missing from a successful listing; a failed read keeps the unit.
 unit_mark='^# subyard-emu-web v1 ([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)$'
+projects=''
+project_missing() { # <project>
+  if [ -z "$projects" ]; then
+    projects="$(incus project list -f json 2>/dev/null | jq -er 'map(.name) | join("\n") | . + "\n"')" || { projects=''; return 1; }
+  fi
+  ! grep -Fxq -- "$1" <<<"$projects"
+}
 stale_units() {
   local path name unit_port first project instance unit_state unit_marker
   for path in "$unit_dir"/subyard-emu-web-*; do
@@ -193,7 +226,10 @@ stale_units() {
     IFS= read -r first < "$path" || first=''
     [[ "$first" =~ $unit_mark ]] || continue
     project="${BASH_REMATCH[1]}" instance="${BASH_REMATCH[2]}"
-    unit_state="$(power_state "$project" "$instance")" || continue
+    if ! unit_state="$(power_state "$project" "$instance")"; then
+      project_missing "$project" || continue
+      unit_state=''
+    fi
     if [ -n "$unit_state" ]; then
       unit_marker="$(incus config get "$instance" "$marker_key" --project "$project" 2>/dev/null)" || continue
       [ "$unit_marker" != "v1:$unit_port" ] || continue
@@ -202,17 +238,53 @@ stale_units() {
   done
 }
 
+# A socket that does not stop keeps its files and its port's service file, so a later init can
+# identify and retry it; the failure fails this run after the yard's own route is reconciled.
+stale_failures=()
 remove_stale_units() {
-  local stale path name
+  local stale path name kept=() removed=0
   stale="$(stale_units)"
   [ -n "$stale" ] || return 0
   while IFS= read -r path; do
     name="${path##*/}"
-    [[ "$name" != *.socket ]] || host_sudo systemctl disable --now "$name" >/dev/null 2>&1 || :
-    host_sudo rm -f "$path" || die "could not remove the stale owner viewer unit $name"
+    [[ "$name" == *.socket ]] || continue
+    if stop_socket "$name"; then
+      host_sudo rm -f "$path" && removed=1 || stale_failures+=("could not remove the stale owner viewer unit $name")
+    else
+      kept+=("${name%.socket}")
+      stale_failures+=("could not stop the stale owner viewer socket $name")
+    fi
   done <<<"$stale"
-  host_sudo systemctl daemon-reload || die 'could not reload the owner units after removing stale viewer units'
+  while IFS= read -r path; do
+    name="${path##*/}"
+    [[ "$name" == *@.service ]] || continue
+    [[ " ${kept[*]} " != *" ${name%@.service} "* ]] || continue
+    host_sudo rm -f "$path" && removed=1 || stale_failures+=("could not remove the stale owner viewer unit $name")
+  done <<<"$stale"
+  [ "$removed" = 0 ] || host_sudo systemctl daemon-reload ||
+    stale_failures+=('could not reload the owner units after removing stale viewer units')
 }
+
+# Stale units are checked or cleaned after this yard's own reads refuse or pass. In --check their
+# drift turns a converged result into drift; a cleanup failure fails an otherwise successful run.
+stale_drift=0
+reconcile_stale() {
+  if [ "$mode" = check ]; then
+    [ -z "$(stale_units)" ] || stale_drift=1
+  else
+    remove_stale_units
+  fi
+}
+finish() {
+  local status=$?
+  [ "$status" = 0 ] || return "$status"
+  if [ "${#stale_failures[@]}" != 0 ]; then
+    printf 'android: %s; repeat %s\n' "$(printf '%s; ' "${stale_failures[@]}" | sed 's/; $//')" "$retry" >&2
+    exit 2
+  fi
+  [ "$stale_drift" = 0 ] || exit 1
+}
+trap finish EXIT
 
 # Withdraw an earlier route: the serve entry first, so the marker stays until it is gone.
 withdraw_route() {
@@ -242,29 +314,26 @@ write_route_file() { # <content, empty to remove>
   fi
 }
 
-# Any yard's run cleans stale marked units first, so they never block a port as foreign.
-if [ "$mode" = check ]; then
-  [ -z "$(stale_units)" ] || exit 1
-else
-  remove_stale_units
-fi
-
 state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" || exit 2
 if [ -z "$state" ]; then
+  # Any yard's run cleans stale marked units before its own, so they never block a port as foreign.
+  reconcile_stale
   # Without the instance only the owner serve entry and VM units can remain.
   # Only a yard that selects the route may claim an unrecorded entry on its derived port.
   if [ "$mode" = remove ] && [ "$wanted" = 1 ] && port="$(viewer_port)"; then
-    withdraw_serve "$port" 1
-    remove_units "$port"
+    withdraw_unrecorded "$port"
   fi
   exit 0
 fi
 marker="$(incus config get "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" 2>/dev/null)" || exit 2
-[ -z "$marker" ] || [[ "$marker" =~ ^v1:[1-9][0-9]{3,4}$ ]] || die 'invalid viewer route ownership marker'
-owned_port="${marker#v1:}"
 current_device="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" |
   jq -cS --arg name "$device" '.devices[$name] // null')" || exit 2
-[ "$current_device" = null ] || [ -n "$marker" ] || die "refusing to replace a foreign $device device"
+refusals=()
+[ -z "$marker" ] || [[ "$marker" =~ ^v1:[1-9][0-9]{3,4}$ ]] || refusals+=('invalid viewer route ownership marker')
+[ "$current_device" = null ] || [ -n "$marker" ] || refusals+=("refusing to replace a foreign $device device")
+[ "${#refusals[@]}" = 0 ] || die "$(printf '%s; ' "${refusals[@]}" | sed 's/; $//')"
+owned_port="${marker#v1:}"
+reconcile_stale
 
 if [ "$mode" = remove ]; then
   # Teardown and reset run --remove after confirming the instance they delete: the owner's
@@ -273,8 +342,7 @@ if [ "$mode" = remove ]; then
     withdraw_serve "$owned_port"
     remove_units "$owned_port"
   elif [ "$wanted" = 1 ] && port="$(viewer_port)"; then
-    withdraw_serve "$port" 1
-    remove_units "$port"
+    withdraw_unrecorded "$port"
   fi
   exit 0
 fi
