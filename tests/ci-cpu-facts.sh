@@ -271,11 +271,13 @@ failed="$(show_guest_kernel_faults 2 /var/tmp/subyard-worktree.c)" || fail 'unav
 eval "$(function_source "$ROOT/dev/agent-e2e.sh" run_guest)"
 phase_start() { :; }
 phase_end() { :; }
+# shellcheck disable=SC2034 # read by the evaluated run_guest
 prepare_guest() { PREPARED_DIRECTORY=/var/tmp/subyard-worktree.d; }
-show_guest_cpu_facts() { :; }
 write_guest_command() { :; }
 normalize_terminal_progress() { cat; }
-show_guest_kernel_faults() { printf 'faults %s %s\n' "$1" "$2"; }
+# Through eval, so shellcheck does not take these stubs for the helpers called above.
+eval 'show_guest_cpu_facts() { :; }
+show_guest_kernel_faults() { printf "faults %s %s\n" "$1" "$2"; }'
 guest() { case "$2" in */run.sh) return "$CHECK_RC" ;; esac; }
 output="$(CHECK_RC=0 run_guest 1 bundle hash check)" || fail 'a passing guest check failed'
 ! grep -q '^faults' <<<"$output" || fail "a passing guest check printed kernel faults: $output"
