@@ -235,6 +235,11 @@ class TestAcceptance(unittest.TestCase):
             (tools / "sudo").write_text('''#!/bin/bash
 [ "$1" = -n ] || exit 99
 if [ "$2" = install ]; then shift; exec "$@"; fi
+# The source probe finds the runner's binary package index.
+if [ "$2" = apt-get ] && [ "${*: -2}" = "--print-uris update" ]; then
+  printf "'http://archive.example/ubuntu/dists/noble/main/binary-amd64/Packages.xz' archive.example_ubuntu_dists_noble_main_binary-amd64_Packages 0 \\\\n"
+  exit 0
+fi
 [ "$2" = timeout ] || exit 99
 shift 2
 [ "${1#--kill-after=}" = "$1" ] || shift
