@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "periodic_batches": {
+    "tier": "system-container",
+    "runner_minutes": 90,
+    "setup_minutes": 7,
+    "timeout_minutes": 40,
+    "checks": {
+      "p0:peer": 11,
+      "p0:transport": 4,
+      "periodic:config-sync": 6,
+      "periodic:container-pool": 9,
+      "periodic:zabbly-download-smoke": 3,
+      "profile:git-fetch": 6,
+      "profile:hermes": 6,
+      "profile:orca/bootstrap": 8,
+      "profile:orca/identity-rename": 9,
+      "profile:orca/resource": 9,
+      "profile:orca/ssh-agent": 8,
+      "profile:subyard-dev": 5
+    }
+  }
+}

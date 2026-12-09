@@ -6,7 +6,27 @@ set -uo pipefail
 umask 022
 
 RESULTS="${RUNNER_TEMP:-/var/tmp}/hosted-logs/results.tsv"
+# A batch names its started check here until that check's row is in RESULTS, which is only appended.
+RUNNING="${RUNNER_TEMP:-/var/tmp}/hosted-logs/running.tsv"
 LOGS="${RUNNER_TEMP:-/var/tmp}/hosted-logs"
+# A batch keeps each check's output in its own probe log, and its own lease events (those after
+# EVENT_MARK, the broker sequence read before it started) under its own prefix. When that
+# sequence could not be read, EVENT_MARK is unscoped and the check's lease events are omitted.
+CHECK_LOG="$LOGS/check.log"
+DIAGNOSTICS_PREFIX=''
+EVENT_MARK=0
+# A batch starts a check only when its whole lifecycle ends by this deadline, 10 minutes before
+# the workflow step's 340: its bound, the timeout's kill grace, the failure diagnostics and the
+# wait for its slot. Every broker or Incus read has a hard bound.
+BATCH_SECONDS=19800
+KILL_GRACE_SECONDS=600
+DIAGNOSTICS_SECONDS=300
+SLOT_WAIT_SECONDS=1500
+SLOT_POLL_SECONDS=10
+READ_SECONDS=30
+# Failure diagnostics read both event routes and the broker state at once, so the whole snapshot
+# ends within the longer bound plus its kill grace.
+BROKER_STATE_SECONDS=50
 # Controllers attribute leases from the managed workspace path.
 WORKSPACE=/srv/workspaces/Subyard/src
 # Runners share egress addresses, so anonymous Docker Hub pulls in lane yards hit its rate limit.
@@ -23,6 +43,9 @@ require_runner() {
 incus_root() { sudo -n /usr/bin/incus "$@" </dev/null; }
 
 # Each probe runs in its own subshell so one failure cannot hide the independent ones after it.
+# It returns the probe's status, or a failure when the passing row could not be recorded. Callers
+# read that status from $? after a plain call: under `||`, `&&` or `if`, Bash ignores errexit
+# throughout the probe, and a failing setup command would no longer fail it.
 probe() {
   local name="$1" start=$SECONDS rc=0 result=pass
   shift
@@ -32,8 +55,11 @@ probe() {
   wait "$!" || rc=$?
   printf '::endgroup::\n'
   [ "$rc" = 0 ] || { result="fail($rc)"; printf '::error title=%s::exit %s\n' "$name" "$rc"; }
-  printf '%s\t%s\t%s\n' "$name" "$result" "$((SECONDS - start))" >> "$RESULTS"
+  if ! printf '%s\t%s\t%s\n' "$name" "$result" "$((SECONDS - start))" >> "$RESULTS"; then
+    [ "$rc" != 0 ] || rc=74
+  fi
   printf '%s: %s in %ss\n' "$name" "$result" "$((SECONDS - start))"
+  return "$rc"
 }
 
 passed() { grep -q "^$1"$'\tpass\t' "$RESULTS" 2>/dev/null; }
@@ -305,7 +331,7 @@ run_check() {
     if [ "${1:-}" = run_collector_selection ]; then
       SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" "$@" </dev/null
     else
-      controller_env "$@" </dev/null 2>&1 | tee "$LOGS/check.log"
+      controller_env "$@" </dev/null 2>&1 | tee "$CHECK_LOG"
     fi
   ) {sampler_fd}>&- {sampler_output}<&- || status=$?
   exec {sampler_fd}>&-
@@ -314,22 +340,74 @@ run_check() {
   wait "$sampler_pid" || true
   # The runner is gone afterwards, and only these events hold a refusal's or quarantine's reason.
   # Checks lease through either the service route or the yard route, with separate histories.
-  [ "$status" = 0 ] || controller_env dev/agent-e2e.sh --logs --slot 1 -n 50 </dev/null \
-    || controller_env dev/agent-e2e.sh --yard test-yard --logs --slot 1 -n 50 </dev/null || true
-  [ "$status" = 0 ] || keep_diagnostics
+  if [ "$status" != 0 ]; then
+    if [ "$EVENT_MARK" = unscoped ]; then
+      printf '%s\n' "$UNSCOPED_EVENTS"
+    else
+      lease_events 50 | jq -c '.[]' || lease_events 50 --yard test-yard | jq -c '.[]' || true
+    fi
+    keep_diagnostics
+  fi
   return "$status"
 }
 
-# Uploaded by the workflow after a failure: full lease events of both routes, including a failed
-# stop's console and Incus log tails. Never sweep private evidence trees or assets.
+UNSCOPED_EVENTS='Lease events omitted: the broker sequence before this check could not be read'
+
+# This controller's lease events from one route as the client prints them; after a positive
+# EVENT_MARK, only the events after that broker sequence.
+lease_events() {
+  local count="$1" events
+  shift
+  [ "$EVENT_MARK" != unscoped ] || { printf '%s\n' "$UNSCOPED_EVENTS" >&2; return 1; }
+  events="$(timeout -k 5s "$READ_SECONDS" env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" \
+    dev/agent-e2e.sh "$@" --logs --slot 1 -n "$count" --json </dev/null)" || return
+  if [ "$EVENT_MARK" -gt 0 ]; then
+    jq -ce --argjson mark "$EVENT_MARK" 'map(select(.sequence > $mark))' <<<"$events"
+  else
+    printf '%s\n' "$events"
+  fi
+}
+
+# The highest broker event sequence one route has shown this controller: 0 without any history,
+# and a failure when the read fails for any other reason.
+route_mark() {
+  local events
+  if events="$(EVENT_MARK=-1 lease_events 200 "$@" 2>&1)"; then
+    jq -er '[.[].sequence] | max // 0 | select(type == "number" and . >= 0 and floor == .)' <<<"$events"
+  else
+    grep -q 'no controller lease history' <<<"$events" && printf '0\n'
+  fi
+}
+
+# The highest sequence over both routes; it fails rather than mistake an unread route for none.
+event_mark() {
+  local service yard
+  service="$(route_mark)" && yard="$(route_mark --yard test-yard)" || return
+  printf '%s\n' "$((service > yard ? service : yard))"
+}
+
+# Uploaded by the workflow after a failure: lease events of both routes after EVENT_MARK, including a
+# failed stop's console and Incus log tails. Never sweep private evidence trees or assets.
 keep_diagnostics() {
-  local output="$LOGS"
-  install -d -m 0700 "$output"
-  timeout 20s env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" dev/agent-e2e.sh --logs --slot 1 -n 200 --json </dev/null > "$output/service-events.json" 2>&1 || true
-  timeout 20s env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" dev/agent-e2e.sh --yard test-yard --logs --slot 1 -n 200 --json </dev/null > "$output/yard-events.json" 2>&1 || true
+  local output="$LOGS/$DIAGNOSTICS_PREFIX" readers=()
+  install -d -m 0700 "$LOGS"
+  # Broker sequence 0 selects the controller's whole history: a lone check, or no earlier events.
+  if [ "$EVENT_MARK" = unscoped ]; then
+    printf '%s\n' "$UNSCOPED_EVENTS" > "${output}events-scope.txt"
+  else
+    printf 'Lease events after broker sequence %s\n' "$EVENT_MARK" > "${output}events-scope.txt"
+    lease_events 200 > "${output}service-events.json" 2>&1 &
+    readers+=("$!")
+    lease_events 200 --yard test-yard > "${output}yard-events.json" 2>&1 &
+    readers+=("$!")
+  fi
   # Lease events can lack a quarantine's cause; the broker's own state and journals keep it.
-  timeout -k 5s 60s sudo -n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- bash -s \
-    < "$(dirname "${BASH_SOURCE[0]}")/broker-state.sh" > "$output/broker-state.log" 2>&1 || true
+  # This snapshot covers the whole pool at the time of the failure.
+  timeout -k 5s "$BROKER_STATE_SECONDS" \
+    sudo -n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- bash -s \
+    < "$(dirname "${BASH_SOURCE[0]}")/broker-state.sh" > "${output}broker-state.log" 2>&1 &
+  readers+=("$!")
+  wait "${readers[@]}" || true
 }
 
 run_collector_selection() {
@@ -356,28 +434,126 @@ run_collector_selection() {
     and .[0].selected_status == "passed"' "$output"/runs/*.json >/dev/null
 }
 
+# Both fail when any of their probes failed; a skipped probe follows a failed one.
+host_probes() {
+  local status=0
+  : > "$RESULTS"
+  probe facts facts; [ "$?" = 0 ] || status=1
+  probe kvm-udev enable_kvm; [ "$?" = 0 ] || status=1
+  probe prepare-host prepare_host; [ "$?" = 0 ] || status=1
+  probe docker-removed drop_docker; [ "$?" = 0 ] || status=1
+  probe_after prepare-host candidate install_candidate "$BUNDLE"; [ "$?" = 0 ] || status=1
+  return "$status"
+}
+
+pool_probes() {
+  local status=0
+  probe_after candidate candidate-runtime install_runtime; [ "$?" = 0 ] || status=1
+  probe_after candidate-runtime test-vms-service install_pool "$1"; [ "$?" = 0 ] || status=1
+  return "$status"
+}
+
 check_probes() {
   local id="$1"
   BUNDLE="$2"
   shift 2
   local cpu="${SUBYARD_E2E_POOL_CPU:-}"
   [[ -z "$cpu" || "$cpu" =~ ^[1-9][0-9]*$ ]] || die 'pool CPU must be a positive integer'
-  : > "$RESULTS"
-  probe facts facts
-  probe kvm-udev enable_kvm
-  probe prepare-host prepare_host
-  probe docker-removed drop_docker
-  probe_after prepare-host candidate install_candidate "$BUNDLE"
+  host_probes
   if [ "${SUBYARD_E2E_TIER:-vm}" = runner ]; then
     probe_after candidate runner-host prepare_runner_host
     probe_after runner-host "check:$id" run_check "$@"
   else
-    probe_after candidate candidate-runtime install_runtime
-    probe_after candidate-runtime test-vms-service install_pool "$cpu"
+    pool_probes "$cpu"
     probe_after test-vms-service "check:$id" run_check "$@"
   fi
   probe facts-after facts
   write_summary
+}
+
+# The next check can lease slot 1 when the broker reports it available and its project is empty.
+# An empty project alone can belong to a quarantined slot.
+slot_ready() {
+  timeout -k 5s "$READ_SECONDS" env SUBYARD_E2E_ROUTE_REGISTRY="$HOME/.subyard/e2e/routes" \
+    dev/agent-e2e.sh --status --json </dev/null \
+    | jq -e 'any(.pool.slots[]; .slot_id == "slot-001" and .state == "available")' >/dev/null \
+    && timeout -k 5s "$READ_SECONDS" sudo -n /usr/bin/incus exec yard-test-yard --project subyard-test-yard -- \
+      incus list --project subyard-e2e-vms-slot-1 --format json </dev/null | jq -e 'length == 0' >/dev/null
+}
+
+# A check killed before its release leaves a lease that expires twenty minutes after its last
+# renewal, and a quarantined slot may recover; the wait ends by the batch deadline.
+slot_clean() {
+  local deadline=$((SECONDS + SLOT_WAIT_SECONDS)) ready
+  [ "$deadline" -le "$BATCH_SECONDS" ] || deadline="$BATCH_SECONDS"
+  while :; do
+    ready=0
+    slot_ready || ready=$?
+    # A poll that ended after the deadline does not count, even when it saw a clean slot.
+    [ "$SECONDS" -le "$deadline" ] || { printf 'slot 1 is not available with an empty project\n' >&2; return 1; }
+    [ "$ready" != 0 ] || return 0
+    sleep "$((deadline - SECONDS < SLOT_POLL_SECONDS ? deadline - SECONDS : SLOT_POLL_SECONDS))"
+  done
+}
+
+# Each check leases its own fresh container from the one pool and must leave the slot empty. A
+# failed check does not stop the next one; a slot that stays occupied skips the rest.
+# The verdict is kept here, never read back from the files: the batch passes only when every check
+# returned success and had its row recorded, and every marker write and slot wait succeeded.
+batch_probes() {
+  local name="$1" checks="$3" count index id seconds needed=test-vms-service ready=1 passes=0 reason member
+  local -a command failed=()
+  BUNDLE="$2"
+  host_probes; [ "$?" = 0 ] || failed+=("runner setup failed")
+  # Batch members declare no pool CPU, so the pool keeps its default.
+  pool_probes ""; [ "$?" = 0 ] || failed+=("pool setup failed")
+  # A wrong read of this gate can only skip checks, which fails the batch.
+  passed test-vms-service || ready=0
+  CHECK_LOG=/dev/null
+  # Lease reads and the slot check use the managed workspace's controller attribution.
+  [ ! -d "$WORKSPACE" ] || cd "$WORKSPACE"
+  count="$(jq length <<<"$checks")"
+  for ((index = 0; index < count; index++)); do
+    if ! member="$(jq -r --argjson index "$index" '.[$index] | .id, .timeout_seconds, .command[]' <<<"$checks")"; then
+      failed+=("check $((index + 1)) could not be read")
+      continue
+    fi
+    mapfile -t command <<<"$member"
+    id="${command[0]}" seconds="${command[1]}" command=("${command[@]:2}")
+    DIAGNOSTICS_PREFIX="${id//[^a-zA-Z0-9_-]/-}-"
+    if [ $((SECONDS + seconds + KILL_GRACE_SECONDS + DIAGNOSTICS_SECONDS + SLOT_WAIT_SECONDS)) -gt "$BATCH_SECONDS" ]; then
+      printf '%s\tfail(not run: batch time)\t0\n' "check:$id" >> "$RESULTS"
+      printf '::error title=check:%s::not run: the batch has no time left for its %s-second bound\n' "$id" "$seconds"
+      failed+=("$id: not run, no batch time left")
+      continue
+    fi
+    if [ "$ready" = 0 ]; then
+      printf '%s\tskip (needs %s)\t0\n' "check:$id" "$needed" "clean:$id" "$needed" >> "$RESULTS"
+      failed+=("$id: skipped, needs $needed")
+      continue
+    fi
+    EVENT_MARK="$(event_mark)" || EVENT_MARK=unscoped
+    # An interrupted job has no row for its running check; the export keeps its log by this one.
+    printf '%s\trunning\t0\n' "check:$id" > "$RUNNING" || failed+=("$id: running marker not written")
+    SUBYARD_E2E_LEASE_IMAGE="${command[1]}" probe "check:$id" run_check "${command[@]:2}"
+    if [ "$?" = 0 ]; then
+      passes=$((passes + 1))
+    else
+      failed+=("$id: failed, or its result row was not written")
+    fi
+    : > "$RUNNING" || failed+=("$id: running marker not cleared")
+    probe "clean:$id" slot_clean; [ "$?" = 0 ] || { ready=0; failed+=("$id: slot 1 not clean afterwards"); }
+    needed="clean:$id"
+  done
+  probe facts-after facts; [ "$?" = 0 ] || failed+=("facts-after failed")
+  write_summary || true
+  if [ "$passes" = "$count" ] && [ "${#failed[@]}" = 0 ]; then
+    printf 'Batch verdict: pass, %s of %s checks\n' "$passes" "$count"
+    return 0
+  fi
+  printf 'Batch verdict: fail, %s of %s checks passed\n' "$passes" "$count"
+  for reason in "${failed[@]}"; do printf '::error title=%s::%s\n' "$name" "$reason"; done
+  return 1
 }
 
 require_runner
@@ -397,6 +573,16 @@ case "${1:-}" in
     shift
     SUBYARD_E2E_LEASE_IMAGE="$4" check_probes "$1" "$2" "${@:5}"
     ;;
+  batch)
+    # Each command is --image IMAGE EXECUTABLE [ARGUMENTS...], one line per element.
+    [ "$#" = 4 ] && jq -e 'def line: type == "string" and length > 0 and (test("\n") | not);
+        type == "array" and length > 1 and all(.[]; (.id | line)
+        and (.timeout_seconds | type == "number" and . > 0 and . == floor)
+        and (.command | type == "array" and length > 2 and .[0] == "--image" and all(.[]; line)))' \
+        <<<"$4" >/dev/null \
+      || die 'usage: periodic-e2e.sh batch NAME BUNDLE CHECKS_JSON'
+    batch_probes "$2" "$3" "$4"
+    ;;
   acceptance)
     [ "$#" = 5 ] || die 'usage: periodic-e2e.sh acceptance ID PREPARED OUTPUT VERSION'
     check_id="$2" prepared="$3" output="$4" version="$5"
@@ -412,5 +598,5 @@ case "${1:-}" in
     check_probes "$check_id" "$output/candidate-bundle.tar.gz" \
       run_collector_selection "$output" "$check_id"
     ;;
-  *) die 'usage: periodic-e2e.sh {check ID BUNDLE --image IMAGE COMMAND...|acceptance ID PREPARED OUTPUT VERSION}' ;;
+  *) die 'usage: periodic-e2e.sh {check ID BUNDLE --image IMAGE COMMAND...|batch NAME BUNDLE CHECKS_JSON|acceptance ID PREPARED OUTPUT VERSION}' ;;
 esac

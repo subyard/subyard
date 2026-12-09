@@ -28,7 +28,8 @@ def periodic_sections():
     source = (ROOT / "dev/ci/plan-periodic-checks.py").read_text()
     for image in IMAGES:
         planner = [sys.executable, "-B", "dev/ci/plan-periodic-checks.py", "--image", image]
-        default = json.loads(subprocess.check_output([*planner, "--checks="], cwd=ROOT))
+        # The workflow's default plan, with short container checks packed into batches.
+        default = json.loads(subprocess.check_output([*planner, "--checks=", "--batch"], cwd=ROOT))
         catalog = json.loads(subprocess.check_output(planner, cwd=ROOT))
         if misplaced := planner_id_literals(source, catalog):
             raise SystemExit("Periodic planner contains check ID literals: " + ", ".join(misplaced))

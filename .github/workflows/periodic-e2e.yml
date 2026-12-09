@@ -227,7 +227,8 @@ jobs:
           RETRY: ${{ inputs.origin }}
           MATRIX: ${{ needs.changes.outputs.matrix }}
         run: |
-          plan="$(python3 -B dev/ci/plan-periodic-checks.py --image "$LEASE_IMAGE" --checks="$ONLY")"
+          # Short container checks share runners in batches; each keeps its own result row and log.
+          plan="$(python3 -B dev/ci/plan-periodic-checks.py --image "$LEASE_IMAGE" --checks="$ONLY" --batch)"
           if [ "$MATRIX" != true ]; then
             plan="$(jq -c 'map_values(.include = [])' <<<"$plan")"
             echo 'Covered commit: only candidate and pool run' >> "$GITHUB_STEP_SUMMARY"
@@ -244,7 +245,7 @@ jobs:
           {
             printf 'Lease image: %s\n' "$LEASE_IMAGE"
             echo '### Checks'
-            jq -r '.checks.include[].id' <<<"$plan"
+            jq -r '.checks.include[] | if .checks then "\(.id): \([.checks[].id] | join(" "))" else .id end' <<<"$plan"
             echo '### Nested VM checks, only on Intel runners'
             jq -r '.nested.include[].id' <<<"$plan" | uniq
           } >> "$GITHUB_STEP_SUMMARY"
@@ -291,7 +292,8 @@ jobs:
           CHECK: pool-boundary
           STATUS: ${{ job.status }}
         run: |
-          bash dev/ci/periodic-e2e.sh diagnostics
+          # The reads have their own bounds; this one leaves the export most of a minute.
+          timeout -k 5s 75s bash dev/ci/periodic-e2e.sh diagnostics || true
           python3 -B dev/ci/release-vm.py --diagnostics --status "$STATUS" \
             --output "$RUNNER_TEMP/acceptance" --logs "$RUNNER_TEMP/hosted-logs" \
             --evidence "$HOME/.subyard/e2e" \
@@ -346,10 +348,15 @@ jobs:
         env:
           CHECK_ID: ${{ matrix.id }}
           CHECK_COMMAND: ${{ toJSON(matrix.command) }}
+          CHECK_BATCH: ${{ toJSON(matrix.checks) }}
           SUBYARD_E2E_TIER: ${{ matrix.tier }}
           SUBYARD_E2E_POOL_CPU: ${{ matrix.cpu }}
           SUBYARD_E2E_PUBLISHED_RELEASE_JSON: ${{ runner.temp }}/published-release.json
         run: |
+          if [ "$CHECK_BATCH" != null ]; then
+            exec bash dev/ci/periodic-e2e.sh batch "$CHECK_ID" \
+              "$RUNNER_TEMP/candidate/candidate-bundle.tar.gz" "$CHECK_BATCH"
+          fi
           mapfile -t command < <(jq -r '.[]' <<<"$CHECK_COMMAND")
           bash dev/ci/periodic-e2e.sh check "$CHECK_ID" \
             "$RUNNER_TEMP/candidate/candidate-bundle.tar.gz" "${command[@]}"
@@ -361,7 +368,8 @@ jobs:
           CHECK: ${{ matrix.id }}
           STATUS: ${{ job.status }}
         run: |
-          bash dev/ci/periodic-e2e.sh diagnostics
+          # The reads have their own bounds; this one leaves the export most of a minute.
+          timeout -k 5s 75s bash dev/ci/periodic-e2e.sh diagnostics || true
           python3 -B dev/ci/release-vm.py --diagnostics --status "$STATUS" \
             --output "$RUNNER_TEMP/acceptance" --logs "$RUNNER_TEMP/hosted-logs" \
             --evidence "$HOME/.subyard/e2e" \
@@ -509,7 +517,8 @@ jobs:
           CHECK: ${{ matrix.id }}
           STATUS: ${{ job.status }}
         run: |
-          bash dev/ci/periodic-e2e.sh diagnostics
+          # The reads have their own bounds; this one leaves the export most of a minute.
+          timeout -k 5s 75s bash dev/ci/periodic-e2e.sh diagnostics || true
           python3 -B dev/ci/release-vm.py --diagnostics --status "$STATUS" \
             --output "$RUNNER_TEMP/acceptance" --logs "$RUNNER_TEMP/hosted-logs" \
             --evidence "$HOME/.subyard/e2e" \

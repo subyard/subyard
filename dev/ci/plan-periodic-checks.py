@@ -82,7 +82,51 @@ def matrix_check(entry, command):
     return entry, check
 
 
-def plan(root=ROOT, image=declarations.IMAGES[0], checks=None):
+def pack(include, image, batches, declared):
+    """Run short checks of one tier one after another on a shared pool, a runner's worth per batch."""
+    minutes = batches["checks"]
+    # A check that alone fills a runner keeps its own job; the others still share runners. A check
+    # that declares its pool CPU keeps its own job too, since a job installs one pool.
+    members = [check for check, nested in include if not nested and check["tier"] == batches["tier"]
+               and "cpu" not in check and check["id"] in minutes
+               and minutes[check["id"]] + batches["setup_minutes"] <= batches["runner_minutes"]]
+    if len(members) < 2:
+        return include
+    order = {check["id"]: index for index, check in enumerate(members)}
+    # Longest checks first, each onto the least loaded runner; add runners until each fits.
+    for count in range(1, len(members) + 1):
+        loads, bins = [0] * count, [[] for _ in range(count)]
+        for check in sorted(members, key=lambda check: (-minutes[check["id"]], order[check["id"]])):
+            index = loads.index(min(loads))
+            loads[index] += minutes[check["id"]]
+            bins[index].append(check)
+        if max(loads) + batches["setup_minutes"] <= batches["runner_minutes"]:
+            break
+    first, number = {}, 0
+    for checks in sorted((sorted(checks, key=lambda check: order[check["id"]]) for checks in bins),
+                         key=lambda checks: order[checks[0]["id"]]):
+        if len(checks) == 1:
+            first[checks[0]["id"]] = checks[0]
+            continue
+        batch, number = [], number + 1
+        for check in checks:
+            entry = declared[check["id"]]
+            # A check without its own bound gets the batch bound, so one hang cannot hold the others.
+            seconds = entry["timeout_seconds"] or batches["timeout_minutes"] * 60
+            command = check["command"]
+            if not entry["timeout_seconds"]:
+                command = ["--image", image, *declarations.launch_command(entry | {"timeout_seconds": seconds}, SLOT)]
+            elif command[2:3] != ["timeout"]:
+                # A declared bound that the command does not apply, as for a P0 lane outside p0_full.
+                command = [*command[:2], "timeout", "--signal=TERM", "--kill-after=600s", f"{seconds}s", *command[2:]]
+            batch.append({"id": check["id"], "command": command, "timeout_seconds": seconds})
+        first[checks[0]["id"]] = {"id": f"batch:{batches['tier']}/{number}", "tier": batches["tier"],
+                                  "checks": batch}
+    return [(first[check["id"]], nested) if check["id"] in first else (check, nested)
+            for check, nested in include if check["id"] in first or check["id"] not in order]
+
+
+def plan(root=ROOT, image=declarations.IMAGES[0], checks=None, batch=False):
     core = declarations.load_core(root)
     profiles = declarations.profile_inventory(root)
     profile_checks = [entry for name, profile in profiles.items() for entry in declarations.profile_checks(name, profile)]
@@ -130,6 +174,10 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None):
         include = [item for item in include if item[0]["id"] in requested]
     elif checks is not None:
         include = [item for item in include if not item[0].get("manual")]
+    if batch:
+        declared = {entry["id"]: entry for entry in [*core["checks"], *profile_checks]}
+        if groups := declarations.load_groups(root, declared):
+            include = pack(include, image, groups["periodic_batches"], declared)
     return {"checks": {"include": [check for check, nested in include if not nested]},
             "nested": {"include": [check for check, nested in include if nested]}}
 
@@ -138,6 +186,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", choices=declarations.IMAGES, default=declarations.IMAGES[0])
     parser.add_argument("--checks", help="space-separated dispatch check IDs; empty selects default checks")
+    parser.add_argument("--batch", action="store_true", help="pack the check group's short checks into shared runners")
     args = parser.parse_args()
-    json.dump(plan(image=args.image, checks=args.checks), sys.stdout, separators=(",", ":"))
+    json.dump(plan(image=args.image, checks=args.checks, batch=args.batch), sys.stdout, separators=(",", ":"))
     print()

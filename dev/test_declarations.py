@@ -29,6 +29,48 @@ def load_core(root):
     return document
 
 
+CHECK_GROUPS = "dev/e2e/check-groups.json"
+BATCH_FIELDS = {"tier", "runner_minutes", "setup_minutes", "timeout_minutes", "checks"}
+
+
+def load_groups(root, declared):
+    """Load the check selections; a batch lists declared checks of its tier with their median minutes."""
+    path = root / CHECK_GROUPS
+    if not path.is_file():
+        return {}
+    document = json.loads(path.read_text())
+    batches = document.get("periodic_batches") if isinstance(document, dict) else None
+    if (not isinstance(document, dict) or document.get("schema_version") != 1
+            or set(document) != {"schema_version", "periodic_batches"}
+            or not isinstance(batches, dict) or set(batches) != BATCH_FIELDS):
+        raise ValueError(f"{CHECK_GROUPS}: invalid check group document")
+    refusals = []
+    # Runner leases are single-use per hosted job and VM checks keep a runner each.
+    if batches["tier"] != "system-container":
+        refusals.append("periodic_batches: only system-container checks share a runner")
+    for field in ("runner_minutes", "setup_minutes", "timeout_minutes"):
+        if type(batches[field]) is not int or not 1 <= batches[field] <= 300:
+            refusals.append(f"periodic_batches: {field} must be an integer from 1 to 300")
+    if (type(batches["runner_minutes"]) is int and type(batches["setup_minutes"]) is int
+            and batches["setup_minutes"] >= batches["runner_minutes"]):
+        refusals.append("periodic_batches: setup_minutes must leave runner time for checks")
+    checks = batches["checks"]
+    if not isinstance(checks, dict) or not checks:
+        refusals.append("periodic_batches: checks must map check IDs to median minutes")
+        checks = {}
+    for name, minutes in checks.items():
+        entry = declared.get(name)
+        if entry is None:
+            refusals.append(f"{name}: not a declared check")
+        elif entry.get("tier") != batches["tier"]:
+            refusals.append(f"{name}: declared tier {entry.get('tier', 'vm')} is not {batches['tier']}")
+        if type(minutes) is not int or not 1 <= minutes <= 300:
+            refusals.append(f"{name}: median minutes must be an integer from 1 to 300")
+    if refusals:
+        raise ValueError(f"{CHECK_GROUPS}: " + "; ".join(refusals))
+    return document
+
+
 def release_vm_entry(entry):
     """Keep the original wrapper IDs and launch inputs for release VM checks."""
     projected = {key: entry[key] for key in ("command", "timeout_seconds", "tier", "needs", "tier_reason")

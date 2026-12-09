@@ -54,6 +54,8 @@ def export(output, destination, check):
 DIAGNOSTIC_FILE_BYTES = 2 << 20
 DIAGNOSTIC_TOTAL_BYTES = 16 << 20
 DIAGNOSTIC_FILES = 128
+# A batch job keeps its result table and a tail of every check's log before other diagnostics.
+DIAGNOSTIC_BATCH_LOG_BYTES = 8 << 20
 
 
 SECRET_NAME = re.compile(r"(?<![A-Z0-9])(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?|COOKIE|API_KEY|PRIVATE_KEY|ACCESS_KEY|SIGNING_KEY)(?![A-Z0-9])", re.I)
@@ -181,7 +183,7 @@ def diagnostic_snapshot(output, destination, check, status, logs=None, evidence=
         summary["omitted"] += 1
         summary["skipped"].append({"path": str(path), "reason": reason})
 
-    def capture(path, source, folder, primary=False):
+    def capture(path, source, folder, primary=False, limit=DIAGNOSTIC_FILE_BYTES):
         nonlocal remaining, print_bytes, print_lines
         relative = folder / path.relative_to(source)
         if relative in seen:
@@ -198,7 +200,7 @@ def diagnostic_snapshot(output, destination, check, status, logs=None, evidence=
                 skip(relative, "not a regular file or symlink path")
                 return
             with path.open("rb") as stream:
-                data, truncated = capture_tail(stream, min(remaining, DIAGNOSTIC_FILE_BYTES), redactor)
+                data, truncated = capture_tail(stream, min(remaining, limit), redactor)
             target = destination / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
@@ -227,6 +229,30 @@ def diagnostic_snapshot(output, destination, check, status, logs=None, evidence=
             skip(relative, type(error).__name__ + (f" errno={error.errno}" if isinstance(error, OSError) else ""))
 
     try:
+        batch = []
+        if logs is not None:
+            try:
+                with (logs / "results.tsv").open("rb") as stream:
+                    batch = [line.split(b"\t")[:2] for line in stream.read().splitlines()]
+            except OSError:
+                pass
+            # A batch names its started check in running.tsv until the check has its result row.
+            try:
+                with (logs / "running.tsv").open("rb") as stream:
+                    batch += [line.split(b"\t")[:2] for line in stream.read().splitlines()]
+            except OSError:
+                pass
+            # These files only report; a line cut short by a failed write is skipped.
+            batch = [fields for fields in batch if len(fields) == 2 and fields[0].startswith(b"check:")]
+        if check.startswith("batch:") and logs is not None:
+            capture(logs / "results.tsv", logs, Path("runner"))
+            capture(logs / "running.tsv", logs, Path("runner"))
+            share = min(DIAGNOSTIC_FILE_BYTES, DIAGNOSTIC_BATCH_LOG_BYTES // max(len(batch), 1))
+            for name, result in batch:
+                log = re.sub(rb"[^a-zA-Z0-9_-]", b"-", name).decode() + ".log"
+                if (logs / log).exists():
+                    capture(logs / log, logs, Path("runner"), limit=share,
+                            primary=result.startswith(b"fail(") or result == b"running")
         # Nothing except failed-probe selection is opened before the check log.
         primary = [(path, output, Path("acceptance")) for path in sorted(output.glob(prefix + "*.log"))]
         if logs is not None and (logs / "check.log").exists():
@@ -249,7 +275,7 @@ def diagnostic_snapshot(output, destination, check, status, logs=None, evidence=
         if evidence is not None:
             sources += [(evidence, "**/evidence/p0-*.failure.log", Path("p0"))]
         if logs is not None:
-            sources += [(logs, pattern, Path("runner")) for pattern in ("*.json", "results.tsv", "*.log")]
+            sources += [(logs, pattern, Path("runner")) for pattern in ("*.json", "results.tsv", "*-events-scope.txt", "events-scope.txt", "*.log")]
         sources += [(output, "*.log", Path("acceptance"))]
         for source, pattern, folder in sources:
             try:

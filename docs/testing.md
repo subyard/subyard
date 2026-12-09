@@ -880,8 +880,8 @@ exact agent selection; uncatalogued direct rows run agent-free and refusal rows 
 scenario as `published:VERSION`. The catalog's full P0 check runs as its separate lanes,
 except `boundary` and `cleanup`; a lane that the catalog also declares as its own check (the
 `split-covered` line of `--list-lanes`) keeps this `p0:` run instead of a duplicate `vm:` check. The `pool` job first installs the candidate's `test-vms` service on a
-runner and holds one real lease; each check then runs on its own fresh runner through
-`dev/ci/periodic-e2e.sh`, which refuses to run anywhere but a disposable hosted runner. The runner
+runner and holds one real lease; each check or batch of checks then runs on its own
+fresh runner through `dev/ci/periodic-e2e.sh`, which refuses to run anywhere but a disposable hosted runner. The runner
 becomes an ordinary owner with the packaged candidate. A dispatch can select
 `image=debian-13`, `image=ubuntu-24.04` or `image=ubuntu-26.04`. Manual dispatches default
 to Debian 13, which is also the image used by `ci-probe/**` pushes. The planner passes
@@ -898,7 +898,9 @@ lanes that pull images add it to their test yard's Docker before the first pull
 The `pool`, `check` and Intel `nested` jobs use the bounded runner/P0 snapshots and failed-log
 tails [listed in hosted check diagnostics](reference/release-publication.md#exact-candidate-hosted-release-checks), uploaded on every outcome as `pool-diagnostics-ATTEMPT`,
 `diagnostics-JOB_INDEX-ATTEMPT` and `nested-diagnostics-JOB_INDEX-ATTEMPT`. Their `runner/check.log`
-contains check output, including native cleanup output, and their broker event records survive
+contains check output, including native cleanup output (a batch keeps each check's output in
+`runner/check-ID.log`, and the lease events after the check started under the `ID-` prefix,
+or a note in `ID-events-scope.txt` when the broker sequence before it could not be read), and their broker event records survive
 interruption when final steps can run. Their redacted `runner/broker-state.log` adds the test
 yard broker's slot failure reasons, image build state, spool and Incus and broker journals.
 For nested VM failures, `dev/e2e/cpu-facts.sh` prints `cpu-facts` lines at each level: the
@@ -950,7 +952,32 @@ runs on the `vm` tier for `debian-13` and `ubuntu-26.04`, with Intel scheduling.
 `dev/ci/runner-lease.sh` grants the hosted job itself as the single guest. These jobs skip the pool
 and Intel retry scheduling. `periodic:container-pool`
 proves a system-container lease on the candidate pool (acquire, SSH, release, empty slot project)
-as its own job, so a container defect does not skip the VM checks behind the `pool` gate.
+outside the `pool` gate, so a container defect does not skip the VM checks behind it.
+
+Short `system-container` checks share runners in batches. `dev/e2e/check-groups.json` lists them with
+their measured median minutes; the workflow plans with `--batch`, and the planner packs the
+selected members, longest first, onto as few runners as keep each one within `runner_minutes`,
+counting `setup_minutes` for the pool. Full runs and dispatches of several such checks both
+batch; one selected check runs alone. A batch job, named `batch:system-container/N`, installs
+the candidate pool once and then runs its checks in turn. Each check leases its own fresh
+container, has its own result row, log and annotation, and runs under its declared timeout or
+the group's `timeout_minutes`. After each check the job waits up to 25 minutes until the broker
+reports slot 1 available and its project is empty, which covers the expiry of a lease that a
+killed check could not release and a quarantined slot that recovers. Every broker and Incus read
+has a hard bound. A failed or timed-out check does not stop the next one; a slot that does not
+become available skips the rest of the batch. A check starts only when its bound, the kill grace,
+its failure diagnostics and the slot wait all end 10 minutes before the step limit; otherwise it
+is recorded as not run. Any failed, skipped or unrun check fails the batch job; re-run it, or
+dispatch the failed IDs. The job keeps its verdict in memory and prints it last: it passes only
+when the runner and pool setup succeeded and every check succeeded with its result row, the
+in-progress marker and the slot wait. The result table, logs and markers only report; a check can write to them, and they
+are never read back for the verdict. A killed job records no verdict and fails, and after a
+failed write its export may lack that row or log. `runner/running.tsv` names the check in progress, so an interrupted
+job shows which check it stopped in. The diagnostics artifact keeps the result table and a tail of
+every started check's log before other files. A check whose median alone fills a runner keeps its own job.
+`runner` checks keep a runner each, because a runner lease is single-use per job, and `vm`
+checks keep theirs. Batches never run in the Intel `nested` job, so Intel retries are unchanged.
+Update the medians when a member's duration changes materially or a check joins the group.
 
 When a placement needs an explanation, set `tier_reason` to a code from `TIER_REASONS` in
 [`dev/release-acceptance.py`](../dev/release-acceptance.py). Inventory and Periodic planning
