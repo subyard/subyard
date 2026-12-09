@@ -53,3 +53,4 @@ scripts/reconcile-test-vms.sh:generic-api-key:57
 
 # A public OpenPGP key fingerprint pins the Google Chrome apt signing key in the share-web lane.
 config/profiles/android/tests/e2e/android-share-web.sh:generic-api-key:100
+config/profiles/android/tests/e2e/android-share-web.sh:generic-api-key:110
