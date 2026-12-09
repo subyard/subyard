@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs Ubuntu packages on a disposable GitHub-hosted runner. Runner images ship a
 # packages.microsoft.com source that no job installs from, so its outages must not block a job.
+# A runner whose image left no active apt source gets the Ubuntu archive sources restored.
 # Apt uses the runner's default route and retries individual downloads.
 # Any other apt failure stops this script, so the step that needs the packages fails at once.
 set -euo pipefail
@@ -68,6 +69,57 @@ for source in "$sources"/*.list "$sources"/*.sources; do
   sudo -n mv -- "$source" "$disabled/"
   printf 'apt-install: disabled unused runner source %s\n' "$source"
 done
+
+# An active entry is a deb line in a one-line source file or a deb822 stanza with URIs that is
+# not disabled. Comments and blank or emptied files configure nothing.
+has_active_source() {
+  local source
+  for source in "$main_list" "$sources"/*.list; do
+    [ -f "$source" ] && grep -Eq '^[[:space:]]*deb(-src)?[[:space:]]' "$source" && return 0
+  done
+  for source in "$sources"/*.sources; do
+    awk 'BEGIN { enabled = 1 }
+      /^[[:space:]]*$/ { if (uris && enabled) found = 1; uris = 0; enabled = 1; next }
+      /^URIs:[[:space:]]*[^[:space:]]/ { uris = 1 }
+      tolower($0) ~ /^enabled:[[:space:]]*no[[:space:]]*$/ { enabled = 0 }
+      END { if (uris && enabled) found = 1; exit !found }' "$source" && return 0
+  done
+  return 1
+}
+
+# A hosted runner can start with its Ubuntu source file left without any entry, so that every
+# update fetches nothing. The runner is disposable: restore the distribution's own archive.
+if ! has_active_source; then
+  printf '::warning title=APT sources missing::The runner image has no active apt source; restoring the Ubuntu archive sources\n'
+  say 'the runner image has no active apt source; source files and their sizes:' >&2
+  for source in "$main_list" "$sources"/*.list "$sources"/*.sources; do
+    if [ -f "$source" ]; then printf '  %s bytes %s\n' "$(wc -c < "$source")" "$source" >&2; fi
+  done
+  os_release="${SUBYARD_CI_OS_RELEASE:-/etc/os-release}"
+  distribution="$(sed -n 's/^ID=//p' "$os_release" | tr -d '"')"
+  codename="$(sed -n 's/^VERSION_CODENAME=//p' "$os_release" | tr -d '"')"
+  if [ "$distribution" != ubuntu ] || ! [[ "$codename" =~ ^[a-z]+$ ]]; then
+    die "no active apt source, and $os_release names no Ubuntu release to restore (ID=$distribution, VERSION_CODENAME=$codename)"
+  fi
+  architecture="${SUBYARD_CI_APT_ARCH:-$(dpkg --print-architecture)}"
+  case "$architecture" in
+    # The security suite also lists the archive, which serves the same pool when the security
+    # host lacks a file its index names.
+    amd64 | i386) archive=http://archive.ubuntu.com/ubuntu/
+      security="http://security.ubuntu.com/ubuntu/ $archive" ;;
+    *) archive=http://ports.ubuntu.com/ubuntu-ports/ security="$archive" ;;
+  esac
+  signed_by=()
+  keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+  [ ! -f "$keyring" ] || signed_by=("Signed-By: $keyring")
+  restored="$sources/subyard-ci-ubuntu.sources"
+  printf '%s\n' 'Types: deb' "URIs: $archive" "Suites: $codename $codename-updates $codename-backports" \
+    'Components: main restricted universe multiverse' "${signed_by[@]}" '' \
+    'Types: deb' "URIs: $security" "Suites: $codename-security" \
+    'Components: main restricted universe multiverse' "${signed_by[@]}" \
+    | sudo -n install -m 0644 /dev/stdin "$restored"
+  say "restored Ubuntu $codename archive sources in $restored"
+fi
 
 # The update's output streams to the log and is kept for the diagnostics below; the runner's
 # temporary directory is discarded with the runner.
