@@ -521,7 +521,8 @@ def launch(args):
     refusals = []
     registered = records.emit(data_dir, 'run', {**run, 'state': 'starting',
         'environment': {name: value for name, value in os.environ.items() if len(value) <= 4096},
-        'command_line': command}, on_refusal=refusals.append)
+        'command_line': command}, on_refusal=refusals.append,
+        lock_wait=records.REGISTRATION_LOCK_WAIT if args.scope_mode == 'require' else None)
     if not registered and args.scope_mode == 'require':
         category = f' category={refusals[0]}' if refusals else ''
         print('Managed telemetry registration failed; native command was not started; reason=run_registration'+category,

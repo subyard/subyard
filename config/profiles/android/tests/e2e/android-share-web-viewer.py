@@ -50,15 +50,19 @@ SAMPLER = '''(() => {
 
 class Browser:
     def __init__(self, chromium, directory):
-        self.process = subprocess.Popen(
-            [chromium, '--headless=new', '--no-sandbox', '--no-first-run', '--remote-debugging-port=0',
-             f'--user-data-dir={directory}', '--window-size=1000,1400', 'about:blank'],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        log = Path(directory) / 'browser.log'
+        with log.open('wb') as output:
+            self.process = subprocess.Popen(
+                [chromium, '--headless=new', '--no-sandbox', '--no-first-run', '--remote-debugging-port=0',
+                 f'--user-data-dir={directory}', '--window-size=1000,1400', 'about:blank'],
+                stdout=output, stderr=subprocess.STDOUT)
         port_file = Path(directory) / 'DevToolsActivePort'
-        deadline = time.monotonic() + 30
+        # The browser writes the port file once DevTools listens; the lane's outer timeout bounds a hang.
         while not port_file.exists() or not port_file.read_text().strip():
-            if time.monotonic() > deadline or self.process.poll() is not None:
-                raise RuntimeError('Chromium did not start its DevTools endpoint')
+            if self.process.poll() is not None:
+                tail = log.read_text(errors='replace').strip().splitlines()[-20:]
+                raise RuntimeError(f'{chromium} exited with {self.process.returncode} before its DevTools '
+                                   'endpoint started:\n' + '\n'.join(tail))
             time.sleep(0.1)
         port = port_file.read_text().split()[0]
         pages = json.load(urllib.request.urlopen(f'http://127.0.0.1:{port}/json', timeout=10))
@@ -270,6 +274,7 @@ def main():
                 browser.close()
     except Exception as exc:  # Report the partial numbers with the reason.
         result['errors'].append(repr(exc)[:300])
+        print(f'android-share-web-viewer: {exc}', file=sys.stderr, flush=True)
         passed = False
     result['passed'] = passed
     print(json.dumps(result, sort_keys=True), flush=True)

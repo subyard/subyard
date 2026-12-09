@@ -163,7 +163,9 @@ func CompleteRegisteredDiskTmp(ctx context.Context, runtime reconcileruntime.Run
 			return fmt.Errorf("%s: %w", action, err)
 		}
 	}
-	wait, cancel := context.WithTimeout(ctx, 150*time.Second)
+	// The guest leaf waits for systemd to finish the boot jobs under its own 900 s
+	// hang guard; this deadline only bounds a guest that stops answering exec.
+	wait, cancel := context.WithTimeout(ctx, 960*time.Second)
 	err = run(wait, "wait-boot")
 	cancel()
 	if err != nil {

@@ -34,8 +34,10 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-apt-", dir="/tmp") as tempor
     (tools / "sudo").write_text("""#!/bin/bash
 [ "$1" = -n ] || exit 99
 shift
+# Elevated apt calls are recorded apart from the apt trace.
+[ "$1" != apt-get ] || printf 'elevated %s\\n' "$*" >> "$TRACE.elevated"
 case "$1" in
-  install|mv|timeout) exec "$@" ;;
+  install|mv|timeout|apt-get) exec "$@" ;;
 esac
 exit 98
 """)
@@ -43,7 +45,9 @@ exit 98
 printf 'systemctl %s\\n' "$*" >> "$TRACE"
 exit "$STOP_EXIT"
 """)
+    # The source probe is APT's own reading of the fixture sources.
     (tools / "apt-get").write_text("""#!/bin/bash
+[[ " $* " != *" --print-uris update "* ]] || exec /usr/bin/apt-get "$@"
 [ -f "$CONF" ] || exit 97
 [ "$DEBIAN_FRONTEND" = noninteractive ] || exit 96
 printf 'apt-get %s\\n' "$*" >> "$TRACE"
@@ -77,20 +81,26 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         (tools / tool).chmod(0o700)
 
     conf = fixture / "apt.conf.d/80-subyard-ci-network"
+    keyring = fixture / "ubuntu-archive-keyring.gpg"
+    keyring.write_bytes(b"fixture keyring")
 
     main_list = fixture / "sources.list"
-    main_list.write_text("# Ubuntu sources moved to ubuntu.sources\n"
-                         "deb https://ci-user:index-secret@mirror.example/ubuntu noble main\n")
+    main_text = ("# Ubuntu sources moved to ubuntu.sources\n"
+                 "deb https://ci-user:index-secret@mirror.example/ubuntu noble main\n")
     package_lists = fixture / "lists"
     package_lists.mkdir()
     (package_lists / "mirror.example_ubuntu_dists_noble_main_binary-amd64_Packages").write_text("Package: jq\n")
     (package_lists / "lock").write_text("")
 
     def run(update=0, install=0, hosted=True, args=("jq", "ripgrep"), stop=0, hang="", ready_after=1,
-            unavailable="", unknown="", update_output="", long_policy="", extra_env=None):
+            unavailable="", unknown="", update_output="", long_policy="", extra_env=None,
+            ubuntu_sources="Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble\nComponents: main\n",
+            universe="deb http://archive.ubuntu.com/ubuntu noble universe\n", main=None, sources_dir=True,
+            unreadable=False):
         sources, disabled, trace = fixture / "sources", fixture / "disabled", fixture / "trace"
         aptconf = fixture / "apt.conf.d"
         trace.unlink(missing_ok=True)
+        Path(f"{trace}.elevated").unlink(missing_ok=True)
         conf.unlink(missing_ok=True)
         aptconf.mkdir(exist_ok=True)
         for directory in (sources, disabled):
@@ -103,11 +113,20 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
             "deb [arch=amd64] https://packages.microsoft.com/ubuntu/24.04/prod noble main\n")
         (sources / "microsoft-edge.sources").write_text(
             "Types: deb\nURIs: https://packages.microsoft.com/repos/edge\nSuites: stable\n")
-        (sources / "ubuntu.sources").write_text("Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\n")
+        (sources / "ubuntu.sources").write_text(ubuntu_sources)
+        main_list.write_text(main if main is not None else main_text)
         (sources / "notes.txt").write_text("https://packages.microsoft.com/ is not an apt source\n")
         # Only a comment mentions the host; the active entry is the Ubuntu archive.
         (sources / "universe.list").write_text("# deb https://packages.microsoft.com/ubuntu/24.04/prod noble main\n"
-                                               "deb http://archive.ubuntu.com/ubuntu noble universe\n")
+                                               + universe)
+        if unreadable:
+            private = sources / "private.list"
+            private.write_text("deb http://archive.ubuntu.com/ubuntu noble main\n")
+            private.chmod(0)
+        if not sources_dir:
+            for entry in sources.iterdir():
+                entry.unlink()
+            sources.rmdir()
         env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", TRACE=str(trace),
                    UPDATE_EXIT=str(update), INSTALL_EXIT=str(install), STOP_EXIT=str(stop), HANG=hang,
                    READY_AFTER=str(ready_after), UNAVAILABLE=unavailable, UNKNOWN=unknown,
@@ -116,7 +135,7 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
                    SUBYARD_CI_APT_LISTS=str(package_lists), LONG_POLICY=long_policy, RUNNER_TEMP=str(fixture),
                    SUBYARD_CI_APT_UPDATE_TIMEOUT="2", SUBYARD_CI_APT_INSTALL_TIMEOUT="2",
                    SUBYARD_CI_APT_SOURCES=str(sources), SUBYARD_CI_APT_DISABLED=str(disabled),
-                   SUBYARD_CI_APT_CONF=str(aptconf), CONF=str(conf))
+                   SUBYARD_CI_APT_CONF=str(aptconf), CONF=str(conf), SUBYARD_CI_APT_KEYRING=str(keyring))
         env.pop("GITHUB_ACTIONS", None)
         env.pop("RUNNER_ENVIRONMENT", None)
         if hosted:
@@ -124,7 +143,7 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         env.update(extra_env or {})
         result = subprocess.run(["bash", str(helper), *args], env=env, capture_output=True, text=True)
         calls = trace.read_text().splitlines() if trace.exists() else []
-        left = sorted(entry.name for entry in sources.iterdir())
+        left = sorted(entry.name for entry in sources.iterdir()) if sources.exists() else []
         moved = sorted(entry.name for entry in disabled.iterdir()) if disabled.exists() else []
         return result, calls, left, moved
 
@@ -208,6 +227,85 @@ awk 'BEGIN { for (i = 0; i < 200000; i++) print "     1.0-1 500 http://mirror.ex
         result, calls, _, _ = run(long_policy="1")
         assert result.returncode == 0, (result.returncode, result.stderr)
         assert calls == [stop, "apt-get update -q", "apt-get install -y jq ripgrep"], calls
+
+    # A runner whose image left no binary package source gets the Ubuntu archive back before the
+    # update. APT decides what is active: disabled stanzas, comments, source-only entries and the
+    # third-party source the helper disables do not count.
+    os_release = fixture / "os-release"
+    os_release.write_text('NAME="Ubuntu"\nID=ubuntu\nVERSION_CODENAME=noble\n')
+    entry = "Types: deb\nURIs: http://archive.ubuntu.com/ubuntu\nSuites: noble\nComponents: main\n"
+    empty = dict(main="# Ubuntu sources moved to ubuntu.sources\n", universe="",
+                 ubuntu_sources=entry + "Enabled: no\n\n" + entry.replace("Types: deb", "Types: deb-src") + "\n"
+                                + entry + "Enabled: false\n\n" + entry + "Enabled: 0\n\n# " + entry.replace("\n", "\n# "))
+    restore_env = dict(SUBYARD_CI_OS_RELEASE=str(os_release))
+    for architecture, uris, extra in (
+            ("amd64", ["http://archive.ubuntu.com/ubuntu/",
+                       "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"], {}),
+            ("arm64", ["http://ports.ubuntu.com/ubuntu-ports/"] * 2, {}),
+            # Source packages alone cannot be installed.
+            ("amd64", ["http://archive.ubuntu.com/ubuntu/",
+                       "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"],
+             dict(ubuntu_sources=entry.replace("Types: deb", "Types: deb-src"),
+                  universe="deb-src http://archive.ubuntu.com/ubuntu noble universe\n")),
+            # A runner without the sources directory gets it created.
+            ("amd64", ["http://archive.ubuntu.com/ubuntu/",
+                       "http://security.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/"], dict(sources_dir=False))):
+        result, calls, left, _ = run(**{**empty, **extra}, extra_env=dict(restore_env, SUBYARD_CI_APT_ARCH=architecture))
+        assert result.returncode == 0, (architecture, extra, result.stderr)
+        assert calls == [stop, "apt-get update -q", "apt-get install -y jq ripgrep"], calls
+        assert "subyard-ci-ubuntu.sources" in left, left
+        restored = (fixture / "sources/subyard-ci-ubuntu.sources").read_text()
+        assert re.findall(r"(?m)^URIs: (.*)$", restored) == uris, restored
+        assert re.findall(r"(?m)^Suites: (.*)$", restored) == ["noble noble-updates noble-backports", "noble-security"]
+        assert re.findall(r"(?m)^Signed-By: (.*)$", restored) == [str(keyring)] * 2, restored
+        assert ("::warning title=APT sources missing::The runner image has no binary package source; "
+                "restoring the Ubuntu archive sources") in result.stdout, result.stdout
+        assert "bytes " in result.stderr, result.stderr
+    # Without an Ubuntu release or its archive keyring it stops before apt runs and says why.
+    os_release.write_text("ID=debian\nVERSION_CODENAME=trixie\n")
+    result, calls, left, _ = run(**empty, extra_env=restore_env)
+    assert result.returncode == 2 and calls == [stop], (result.returncode, calls)
+    assert "no binary package source" in result.stderr and "ID=debian" in result.stderr, result.stderr
+    assert "subyard-ci-ubuntu.sources" not in left, left
+    os_release.write_text('ID=ubuntu\nVERSION_CODENAME=noble\n')
+    result, calls, left, _ = run(**empty, extra_env=dict(restore_env, SUBYARD_CI_APT_KEYRING=str(fixture / "missing.gpg")))
+    assert result.returncode == 2 and calls == [stop], (result.returncode, calls)
+    assert "archive keyring" in result.stderr and "missing.gpg" in result.stderr, result.stderr
+    assert "subyard-ci-ubuntu.sources" not in left, left
+    # Sources APT cannot read stop the helper with a fixed message, APT's status and the source file
+    # names; APT's own output, which can name mirror credentials, is not shown.
+    result, calls, left, _ = run(ubuntu_sources="Types: deb\nURIs: https://ci-user:probe-secret@mirror.example/ubuntu\n",
+                                 extra_env=restore_env)
+    assert result.returncode == 2 and calls == [stop], (result.returncode, calls)
+    assert re.search(r"apt cannot read the configured sources \(apt-get exited [1-9][0-9]*\); source files:",
+                     result.stderr), result.stderr
+    assert "bytes " in result.stderr and "ubuntu.sources" in result.stderr, result.stderr
+    assert "probe-secret" not in result.stderr + result.stdout and "mirror.example" not in result.stderr, result.stderr
+    assert "index-secret" not in result.stderr + result.stdout and "Malformed" not in result.stderr, result.stderr
+    # The probe reads the sources with the update's privileges, so a source only root can read
+    # counts. This fixture cannot elevate: unprivileged, APT skips the file, the sources are restored
+    # and the unreadable file's size is still reported.
+    result, calls, left, _ = run(**empty, unreadable=True, extra_env=restore_env)
+    probes = Path(f"{fixture / 'trace'}.elevated").read_text().splitlines()
+    assert len(probes) == 1 and probes[0].startswith("elevated apt-get -o Debug::NoLocking=1 ") \
+        and probes[0].endswith(" --print-uris update"), probes
+    assert result.returncode == 0, result.stderr
+    if os.geteuid() != 0:
+        assert "subyard-ci-ubuntu.sources" in left, left
+        assert f"  48 bytes {fixture / 'sources/private.list'}" in result.stderr, result.stderr
+    else:
+        assert "subyard-ci-ubuntu.sources" not in left, left
+    # Any entry APT reads as active leaves the sources untouched, in whatever spelling.
+    for active in (dict(main="deb http://archive.ubuntu.com/ubuntu noble main\n"),
+                   dict(universe="deb http://archive.ubuntu.com/ubuntu noble universe\n"),
+                   dict(ubuntu_sources=entry.lower()),
+                   dict(ubuntu_sources=entry.replace("URIs: ", "URIs:\n ")),
+                   dict(ubuntu_sources=entry + "Enabled: yes\n"),
+                   dict(ubuntu_sources=entry.replace("http://archive.ubuntu.com/ubuntu",
+                                                     "mirror+file:/etc/apt/apt-mirrors.txt"))):
+        result, calls, left, _ = run(**{**empty, **active}, extra_env=restore_env)
+        assert result.returncode == 0 and "subyard-ci-ubuntu.sources" not in left, (active, result.stderr, left)
+        assert "APT sources missing" not in result.stdout, active
 
     # Invalid retry settings and arguments the name parser cannot read stop before anything runs.
     for env, message in ((dict(SUBYARD_CI_APT_UPDATE_ATTEMPTS="0"), "must be a positive integer, got '0'"),
