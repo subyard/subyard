@@ -402,55 +402,30 @@ def note_loss(directory, run, reason):
     write_loss_marker(directory/'spool-loss', run)
 
 
-class StateChanged(ValueError):
-    pass
-
-
-def emit_attempt(directory, record, broker, lock_deadline, spool_deadline, outcome):
-    state = read_producer_state(directory)
-    settings = validate_producer_state(state)
-    record = dict(schema=SCHEMA, origin_id=settings['origin_id'], source_id=record['source_id'] or settings['source_id'],
-                  **{field: record[field] for field in ('event_id', 'source_version', 'source_time', 'kind', 'body')})
-    policy = {field: settings[field] for field in ('attributes', 'span_names', 'event_names')}
-    policy['schema'] = settings['policy_version']
-    record = sanitize_state('record', {'record': record, 'policy': policy})
-    frame = compact_json(record)+b'\n'
-    with directory_lock(directory, fcntl.LOCK_SH, lock_deadline):
-        if read_producer_state(directory) != state:
-            raise StateChanged('telemetry producer state changed')
-        if not broker:
-            outcome['run'] = record['body'].get('agent_run_id')
-        run = outcome['run']
-        stream = hashlib.sha256(run.encode()).hexdigest()[:32] if run else 'broker'
-        if len(frame) > FRAME_BYTES:
-            raise ValueError('telemetry frame too large')
-        return append_frame(directory/'spool', stream, frame, spool_deadline, run=run)
-
-
 def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, *, broker=False, on_refusal=None,
          lock_wait=None):
-    """Append one record. lock_wait, for a required run registration, retries contention until
-    that many seconds pass instead of refusing after the hook budget."""
     directory = Path(data_dir)
-    outcome = {'run': None}
-    record = dict(source_id=source_id, event_id=event_id or str(uuid.uuid4()), source_version='1',
-                  source_time=source_time or now(), kind=kind, body=body)
+    run = None
     try:
-        if lock_wait is None:
-            deadline = time.monotonic()+LOCK_WAIT
-            return emit_attempt(directory, record, broker, deadline, deadline, outcome)
-        # Each attempt tries the spool once and holds the shared data-dir lock only for that try,
-        # so the collector's exclusive policy publication is never starved by waiting registrations.
-        # A later attempt rereads the producer state and applies the policy it finds.
-        retry_until = time.monotonic()+lock_wait
-        while True:
-            try:
-                return emit_attempt(directory, record, broker, retry_until, time.monotonic(), outcome)
-            except (LockBusy, StateChanged):
-                remaining = retry_until-time.monotonic()
-                if remaining <= 0:
-                    raise
-                time.sleep(min(0.005, remaining))
+        state = read_producer_state(directory)
+        settings = validate_producer_state(state)
+        record = dict(schema=SCHEMA, origin_id=settings['origin_id'], source_id=source_id or settings['source_id'],
+                      event_id=event_id or str(uuid.uuid4()), source_version='1', source_time=source_time or now(),
+                      kind=kind, body=body)
+        policy = {field: settings[field] for field in ('attributes', 'span_names', 'event_names')}
+        policy['schema'] = settings['policy_version']
+        record = sanitize_state('record', {'record': record, 'policy': policy})
+        frame = compact_json(record)+b'\n'
+        deadline = time.monotonic()+(LOCK_WAIT if lock_wait is None else lock_wait)
+        with directory_lock(directory, fcntl.LOCK_SH, deadline):
+            if read_producer_state(directory) != state:
+                raise ValueError('telemetry producer state changed')
+            if not broker:
+                run = record['body'].get('agent_run_id')
+            stream = hashlib.sha256(run.encode()).hexdigest()[:32] if run else 'broker'
+            if len(frame) > FRAME_BYTES:
+                raise ValueError('telemetry frame too large')
+            return append_frame(directory/'spool', stream, frame, None if lock_wait is None else deadline, run=run)
     except LockBusy:
         reason = 'producer_spool_lock_contention'
     except OSError as error:
@@ -459,7 +434,7 @@ def emit(data_dir, kind, body, source_id=None, source_time=None, event_id=None, 
     except (ValueError, KeyError, TypeError):
         reason = 'producer_spool_unavailable'
     try:
-        note_loss(directory, outcome['run'], reason)
+        note_loss(directory, run, reason)
     except (OSError, ValueError, KeyError, TypeError):
         print('Telemetry coverage gap could not be saved', file=sys.stderr, flush=True)
     if on_refusal is not None:
