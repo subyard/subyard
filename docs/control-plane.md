@@ -3054,6 +3054,13 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
 - `owner_service` names an executable Bash hook. Core invokes it only with prepared engine context,
   passing `SUBYARD_PROFILE_SELECTED=0|1`, including unselected profiles so they can clean up.
   `--check` inspects convergence; `--yes` reconciles; `--remove` removes owned service state.
+  Every `--remove` carries `SUBYARD_PROFILE_REMOVE_SCOPE`, which no other action sees. `yard`
+  marks the unscoped removal inside teardown, which deletes the bound instance next: the hook
+  removes only state outside the instance and leaves instance config and devices alone.
+  `profile` marks the scoped removal of profile disable and yard rename, which keep the yard:
+  the hook leaves nothing on the owner, in the instance config or in the guest, so `--check`
+  with `SUBYARD_PROFILE_SELECTED=0` converges and a later `--yes`, also under a new yard name,
+  starts clean. Hooks that do not read the variable are unaffected.
   `--pause` writes exactly `paused` when it stops an active service, otherwise nothing;
   `--resume` restores that service. Core retains the paused profile IDs and restores earlier
   services if a later pause fails. Hooks own their service-specific identity and recovery guards.
@@ -3079,8 +3086,9 @@ Unknown fields, unsupported versions, unsafe relative paths and duplicate consum
   code is not shown. Scoped status prints `warning: CODE: REMEDIATION` and adds it to
   the JSON `warnings` list, and `yard status` lists a `warning` shared row named by
   the code with the remediation as its hint.
-  Scoped disable invokes only that profile's `--remove`, carrying metadata bindings for its declared
-  managed paths so replacement artifacts fail stale guards before deletion.
+  Scoped disable and yard rename invoke only that profile's `--remove` with scope `profile`,
+  carrying metadata bindings for its declared managed paths so replacement artifacts fail stale
+  guards before deletion.
 - `init_refresh: true` (requires `owner_service`) asks for a best-effort refresh on every
   `yard init` except `--configs`: after the reconcile stages are applied, or without them when
   init is converged, including a no-op init. Core runs `--init-refresh` once per

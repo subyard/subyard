@@ -130,10 +130,19 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 	}
 	paused := []Definition{}
 	yard := serviceYard(environment)
+	// A scoped removal keeps the yard; an unscoped one runs inside teardown, which deletes
+	// the bound instance next.
+	removeScope := "yard"
+	if len(arguments) == 2 {
+		removeScope = "profile"
+	}
 	run := func(definition Definition, action string, output io.Writer) error {
 		command := exec.CommandContext(ctx, "bash", filepath.Join(definition.Root, definition.OwnerService), action)
 		command.Dir = root
 		command.Env = serviceEnvironment(definition, yard, environment)
+		if action == "--remove" {
+			command.Env = append(command.Env, RemoveScopeEnvironment+"="+removeScope)
+		}
 		command.Stdout = output
 		command.Stderr = stderr
 		var diagnostic serviceReadinessBuffer
@@ -217,6 +226,10 @@ func RunServices(ctx context.Context, root string, arguments []string, environme
 	return domain.CollectRefusals(resumeFailures...)
 }
 
+// RemoveScopeEnvironment tells an owner hook's --remove what stays: "yard" inside
+// teardown, which deletes the instance next, or "profile" when the yard stays.
+const RemoveScopeEnvironment = "SUBYARD_PROFILE_REMOVE_SCOPE"
+
 // InitRefreshTimeout bounds one profile's best-effort refresh after init.
 const InitRefreshTimeout = 5 * time.Minute
 
@@ -231,7 +244,7 @@ func serviceYard(environment map[string]string) string {
 func serviceEnvironment(definition Definition, yard string, environment map[string]string) []string {
 	env := make([]string, 0, len(environment))
 	for key, value := range environment {
-		if key != "SUBYARD_PROFILE_SELECTED" {
+		if key != "SUBYARD_PROFILE_SELECTED" && key != RemoveScopeEnvironment {
 			env = append(env, key+"="+value)
 		}
 	}

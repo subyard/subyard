@@ -426,8 +426,11 @@ fixing it. Enabling HTTPS certificates publishes the owner's tailnet machine nam
 Certificate Transparency logs. The owner records what it published for each yard in
 `$SUBYARD_HOME/android-viewer/YARD.json`, and only that record makes a serve entry, socket unit
 or device the yard's. Yards that deselect the profile get no route, and init withdraws an earlier
-one; `yard teardown` withdraws the serve entry and a VM yard's socket units with the yard, the
-serve entry first. Init changes the owner's Tailscale serve settings and socket units with
+one. `yard profile disable android` and `yard rename` withdraw everything, the serve entry first, including
+the container device and the route file in a running yard; disabling the profile before a rollback
+leaves nothing behind. `yard teardown` withdraws the serve entry and a VM yard's socket units, and
+the device goes with the instance. Init adopts an unrecorded device of exactly the yard's own
+shape, such as one left by an interrupted teardown. Init changes the owner's Tailscale serve settings and socket units with
 elevated rights; it reads them without elevated rights and refuses, before changing anything,
 when it cannot read them while a record exists or when a recorded unit file lacks the yard's mark.
 After a rollback to a release without this route, the owner keeps the serve entry, a VM yard's

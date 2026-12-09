@@ -3086,6 +3086,14 @@ class FakePool:
                         # Accepts the request and never answers.
                         pool.released.wait()
                         return
+                    elif pool.state == 'trickle':
+                        # Answers one byte at a time, each well within a per-read timeout.
+                        for byte in b'{"ok": true, "result": {"state": "held"}}':
+                            if pool.released.wait(0.2):
+                                return
+                            handler.wfile.write(bytes([byte]))
+                            handler.wfile.flush()
+                        return
                     else:
                         reply = dict(ok=False, error=pool.state, message='lease is no longer active')
                     handler.wfile.write(json.dumps(reply).encode() + b'\n')
@@ -3288,14 +3296,17 @@ class Share(unittest.TestCase):
 
     def test_share_refuses_a_pool_that_never_answers_within_its_deadline(self):
         pool, _lease, share = self.shared()
-        pool.state = 'stall'
         (self.root / 'emu-web.json').write_text(json.dumps(dict(version=1, unavailable='Tailscale is not running')))
-        started = time.monotonic()
-        with patch.object(client, 'SHARE_PREFLIGHT_TIMEOUT', 0.5), self.assertRaises(client.Error) as refused:
-            share()
-        self.assertLess(time.monotonic() - started, 5)
-        for problem in ('the Android pool did not answer', 'unavailable: Tailscale is not running'):
-            self.assertIn(problem, str(refused.exception))
+        # The deadline covers the whole preflight, not each read.
+        for state in ('stall', 'trickle'):
+            with self.subTest(state=state):
+                pool.state = state
+                started = time.monotonic()
+                with patch.object(client, 'SHARE_PREFLIGHT_TIMEOUT', 1), self.assertRaises(client.Error) as refused:
+                    share()
+                self.assertLess(time.monotonic() - started, 2.5)
+                for problem in ('the Android pool did not answer', 'unavailable: Tailscale is not running'):
+                    self.assertIn(problem, str(refused.exception))
 
     def test_share_prints_a_copyable_unshare_command(self):
         _pool, lease, share = self.shared()

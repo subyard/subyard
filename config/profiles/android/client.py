@@ -853,6 +853,31 @@ def device_state(token, serial, timeout=10):
         close(channel)
 
 
+def share_preflight(token):
+    """The lease's allocation and, while it is held, its device state, both within one deadline:
+    a pool that trickles its answers cannot extend it read by read."""
+    result = {}
+
+    def probe():
+        try:
+            allocation = rpc('allocation', timeout=SHARE_PREFLIGHT_TIMEOUT, token=token)
+            result['allocation'] = allocation
+            if allocation['state'] == 'held':
+                result['device'] = device_state(token, allocation.get('android_serial') or 'emulator-5554',
+                                                SHARE_PREFLIGHT_TIMEOUT)
+        except Exception as exc:  # re-raised in the caller
+            result['error'] = exc
+
+    worker = threading.Thread(target=probe, daemon=True)
+    worker.start()
+    worker.join(SHARE_PREFLIGHT_TIMEOUT)
+    if worker.is_alive():
+        raise TimeoutError('timed out')
+    if 'error' in result:
+        raise result['error']
+    return result['allocation'], result.get('device')
+
+
 def web_port_busy():
     """Whether another lease's browser share already serves this yard's viewer port."""
     import web
@@ -885,15 +910,10 @@ def share(args):
     else:
         if l1:
             try:
-                deadline = time.monotonic() + SHARE_PREFLIGHT_TIMEOUT
-                allocation = rpc('allocation', timeout=SHARE_PREFLIGHT_TIMEOUT, token=lease['token'])
-                remaining = deadline - time.monotonic()
+                allocation, device = share_preflight(lease['token'])
                 if allocation['state'] != 'held':
                     refusals.append('lease is not ready for a viewer')
-                elif remaining <= 0:
-                    raise TimeoutError('timed out')
-                elif device_state(lease['token'], allocation.get('android_serial') or 'emulator-5554',
-                                  remaining) != 'device':
+                elif device != 'device':
                     refusals.append('the leased emulator is not running; release the lease and acquire a new one')
             except AdbFailure:
                 refusals.append('the leased emulator is not running; release the lease and acquire a new one')

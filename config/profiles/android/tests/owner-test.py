@@ -54,6 +54,8 @@ elif args[:3] == ['config', 'device', 'add']:
     state['devices'][args[4]] = dict([item.split('=', 1) for item in args[6:]], type=args[5]); save()
     state['log'].append('device-add'); save()
 elif args[:3] == ['config', 'device', 'remove']:
+    if state.get('device_remove_fails'):
+        sys.exit('Error: failed to remove the device')
     del state['devices'][args[4]]; state['log'].append('device-remove'); save()
 elif args[:1] == ['exec']:
     command = args[args.index('--') + 1:]
@@ -195,14 +197,19 @@ class OwnerHook(unittest.TestCase):
 
     def hook(self, mode, kind='container', selected='1', listeners='', tailscale=True, sudo_fails=False, **settings):
         settings.setdefault('SSH_HOST', 'yard-demo-alias')
-        settings.setdefault('SUBYARD_TEARDOWN_ARTIFACTS', json.dumps([dict(Path=str(self.records / 'demo.json'))]))
+        yard = settings.setdefault('SUBYARD_YARD', 'demo')
+        settings.setdefault('SUBYARD_TEARDOWN_ARTIFACTS', json.dumps([dict(Path=str(self.records / f'{yard}.json'))]))
+        # Teardown by default; disable and rename pass "profile".
+        if mode == '--remove':
+            settings.setdefault('SUBYARD_PROFILE_REMOVE_SCOPE', 'yard')
+        settings = {key: value for key, value in settings.items() if value is not None}
         path = [str(self.bin), '/usr/bin', '/bin']
         if not tailscale:
             (self.bin / 'tailscale').unlink(missing_ok=True)
         environment = dict(
             PATH=':'.join(path), HOME=str(self.root), FAKE_STATE=str(self.state), FAKE_LISTENERS=listeners,
             FAKE_SUDO_LOG=str(self.root / 'sudo.log'), FAKE_SUDO_FAIL='1' if sudo_fails else '',
-            SUBYARD_DISPATCHER_PATH=str(self.bin / 'yard'), SUBYARD_YARD='demo', **settings,
+            SUBYARD_DISPATCHER_PATH=str(self.bin / 'yard'), **settings,
             SUBYARD_ENGINE_CONTEXT='1', SUBYARD_ENGINE_CONTEXT_SCHEMA='1', SUBYARD_PROFILE_SELECTED=selected,
             YARD_KIND=kind, YARD_INSTANCE_NAME='yard-demo', INCUS_PROJECT='subyard', DEV_USER='dev', DEV_UID='1000',
             DEV_SUDO='no', YARD_NAME='demo', SUBYARD_HOME=str(self.home),
@@ -750,6 +757,147 @@ class OwnerHook(unittest.TestCase):
         self.assertEqual(self.hook('--yes', kind='vm').returncode, 0)
         self.assertEqual(self.route(), dict(version=1, url=f'https://{DOMAIN}:{PORT}/'))
         self.assertEqual(self.hook('--check', kind='vm').returncode, 0)
+
+    # --- Removal scope: teardown leaves the instance's own state to its deletion; disable and
+    # rename keep the yard, so nothing of the route stays.
+
+    def remove_profile(self, **options):
+        return self.hook('--remove', SUBYARD_PROFILE_REMOVE_SCOPE='profile', **options)
+
+    def assert_nothing_left(self):
+        self.assertEqual(self.published(), (None, None, None))
+        self.assertIsNone(self.route())
+        self.assertEqual(sorted(self.records.glob('*.json')) if self.records.exists() else [], [])
+        self.assertEqual(self.unit_files(), {})
+
+    def test_disabling_the_profile_leaves_nothing_behind(self):
+        for kind in ('container', 'vm'):
+            with self.subTest(kind=kind):
+                self.assertEqual(self.hook('--yes', kind=kind).returncode, 0)
+                result = self.remove_profile(kind=kind, selected='0')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_nothing_left()
+                self.assertEqual(self.hook('--check', kind=kind, selected='0').returncode, 0)
+                elevated, log = len(self.sudo_calls()), self.log()
+                self.assertEqual(self.hook('--yes', kind=kind, selected='0').returncode, 0)
+                self.assertEqual((len(self.sudo_calls()), self.log()), (elevated, log))
+                result = self.hook('--yes', kind=kind)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.route(), dict(version=1, url=f'https://{DOMAIN}:{PORT}/'))
+                self.assertEqual(self.remove_profile(kind=kind, selected='0').returncode, 0)
+
+    def test_a_renamed_yard_starts_clean_and_a_rollback_republishes(self):
+        for kind, target in (('container', 'renamed'), ('vm', 'renamed'), ('container', 'demo')):
+            with self.subTest(kind=kind, target=target):
+                self.assertEqual(self.hook('--yes', kind=kind).returncode, 0)
+                # Rename keeps the selection.
+                result = self.remove_profile(kind=kind, selected='1')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_nothing_left()
+                result = self.hook('--yes', kind=kind, SUBYARD_YARD=target)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                units = [f'subyard-emu-web-{target}.socket', f'subyard-emu-web-{target}@.service'] if kind == 'vm' else []
+                self.assertEqual(self.record(target), dict(version=1, instance='subyard/yard-demo', port=PORT, units=units))
+                self.assertEqual(sorted(path.name for path in self.records.glob('*.json')), [f'{target}.json'])
+                self.assertEqual(sorted(self.unit_files()), sorted(units))
+                self.assertEqual(self.route(), dict(version=1, url=f'https://{DOMAIN}:{PORT}/'))
+                self.assertEqual(self.hook('--check', kind=kind, SUBYARD_YARD=target).returncode, 0)
+                self.assertEqual(self.remove_profile(kind=kind, SUBYARD_YARD=target).returncode, 0)
+                self.assert_nothing_left()
+
+    def test_an_unknown_removal_scope_refuses_with_every_other_refusal(self):
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        (self.records / 'broken.json').write_text('not json')
+        before, elevated = self.snapshot(), len(self.sudo_calls())
+        for scope in (None, '', 'instance'):
+            with self.subTest(scope=scope):
+                result = self.hook('--remove', SUBYARD_PROFILE_REMOVE_SCOPE=scope)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("unknown profile removal scope", result.stderr)
+                self.assertIn(f'invalid owner viewer record {self.records}/broken.json', result.stderr)
+                self.assertEqual(result.stderr.count('android: '), 1)
+                self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(self.sudo_calls()), elevated)
+
+    def test_a_failed_profile_removal_keeps_the_record_until_a_repeat_completes(self):
+        for failure in ('sudo', 'device'):
+            with self.subTest(failure=failure):
+                self.assertEqual(self.hook('--yes').returncode, 0)
+                if failure == 'device':
+                    self.update(lambda s: s.update(device_remove_fails=True))
+                result = self.remove_profile(sudo_fails=failure == 'sudo')
+                self.assertEqual(result.returncode, 2)
+                self.assertIsNotNone(self.record())
+                self.assertIsNotNone(self.published()[0])
+                self.update(lambda s: s.update(device_remove_fails=False))
+                result = self.remove_profile()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_nothing_left()
+        # A route file left after the record went is removed by a repeat.
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        (self.records / 'demo.json').unlink()
+        self.update(lambda s: s.update(devices={}))
+        self.assertIsNotNone(self.route())
+        self.assertEqual(self.remove_profile().returncode, 0)
+        self.assertIsNone(self.route())
+
+    def test_an_unrecorded_device_is_adopted_only_in_its_exact_shape(self):
+        expected = dict(type='proxy', bind='host', listen=f'tcp:127.0.0.1:{PORT}', connect='tcp:127.0.0.1:8766')
+        self.update(lambda s: s.update(devices={'subyard-emu-web': dict(expected)}))
+        before = self.snapshot()
+        result = self.remove_profile()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('refusing to replace a foreign subyard-emu-web device', result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        # Teardown leaves the device to the instance deletion.
+        self.assertEqual(self.hook('--remove').returncode, 0)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.hook('--check').returncode, 1)
+        # An aborted teardown's device: init adopts it, recording it before any change.
+        result = self.hook('--yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.record(), dict(version=1, instance='subyard/yard-demo', port=PORT, units=[]))
+        self.assertEqual(self.published(), (expected, None, HANDLER))
+        self.assertEqual(self.log(), [f'serve --bg --https={PORT} {TARGET}'])
+        self.assertEqual(self.hook('--check').returncode, 0)
+        # Without a route, an adopted device goes and nothing is recorded.
+        self.assertEqual(self.remove_profile().returncode, 0)
+        self.update(lambda s: s.update(devices={'subyard-emu-web': dict(expected)}))
+        self.update(lambda s: s['tailscale']['status'].update(CertDomains=[]))
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        self.assertIn('HTTPS certificates are not enabled', self.route()['unavailable'])
+        self.assertEqual(self.published(), (None, None, None))
+        self.assertIsNone(self.record())
+        # Any other shape stays foreign.
+        self.update(lambda s: s['tailscale']['status'].update(CertDomains=[DOMAIN]))
+        self.update(lambda s: s.update(devices={'subyard-emu-web': dict(expected, listen='tcp:127.0.0.1:40000')}))
+        before = self.snapshot()
+        result = self.hook('--yes')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('refusing to replace a foreign subyard-emu-web device', result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_profile_removal_of_a_stopped_yard_and_of_a_legacy_marker(self):
+        self.assertEqual(self.hook('--yes').returncode, 0)
+        self.update(lambda s: s.update(power='STOPPED'))
+        result = self.remove_profile(selected='0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.published(), (None, None, None))
+        self.assertIsNone(self.record())
+        # The guest is not running, so its route file waits for the next init of the started yard.
+        self.assertIsNotNone(self.route())
+        self.assertEqual(self.hook('--check', selected='0').returncode, 0)
+        self.update(lambda s: s.update(power='RUNNING'))
+        self.assertEqual(self.hook('--check', selected='0').returncode, 1)
+        self.assertEqual(self.hook('--yes', selected='0').returncode, 0)
+        self.assert_nothing_left()
+        # A route an earlier build marked on the instance is withdrawn like a record.
+        self.update(lambda s: s.update(config={'user.subyard.emu_web': f'v1:{PORT}'}, devices={'subyard-emu-web': dict(
+            type='proxy', bind='host', listen=f'tcp:127.0.0.1:{PORT}', connect='tcp:127.0.0.1:8766')}))
+        self.update(lambda s: s['tailscale'].update(serve={'Web': {f'{DOMAIN}:{PORT}': HANDLER}}))
+        result = self.remove_profile()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_nothing_left()
 
 
 if __name__ == '__main__':

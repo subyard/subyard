@@ -144,6 +144,27 @@ func TestScopedProfileServiceObservationRetainsOneBoundedCheck(t *testing.T) {
 	}
 }
 
+func TestApplyProfileServiceRemovesOnlyTheNamedProfileWithItsArtifacts(t *testing.T) {
+	root := testkit.TempDir(t)
+	script := filepath.Join(root, "scripts/profile-services.sh")
+	if err := os.MkdirAll(filepath.Dir(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	events := filepath.Join(root, "events")
+	testkit.WriteFile(t, script, []byte("#!/bin/bash\nprintf '%s|%s\\n' \"$*\" \"${SUBYARD_TEARDOWN_ARTIFACTS-unset}\" >> \"$EVENTS\"\n"), 0o700)
+	runtime := Runtime{RepositoryRoot: root, Environment: []string{"PATH=" + os.Getenv("PATH"), "EVENTS=" + events}, Stderr: &bytes.Buffer{}}
+	if err := runtime.ApplyProfileService(context.Background(), "sample", []ports.TeardownArtifact{{Path: "/synthetic/sample.json"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.ApplyProfileService(context.Background(), "sample", nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(events)
+	if err != nil || !strings.HasPrefix(string(data), "--remove sample|[{") || !strings.Contains(string(data), "/synthetic/sample.json") || !strings.HasSuffix(string(data), "\n--yes sample|unset\n") {
+		t.Fatalf("profile service applies: %q %v", data, err)
+	}
+}
+
 func TestRefreshProfilesRunsTheInitRefreshAction(t *testing.T) {
 	root := testkit.TempDir(t)
 	script := filepath.Join(root, "scripts/profile-services.sh")

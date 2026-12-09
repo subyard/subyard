@@ -214,3 +214,25 @@ func TestResumeTriesEveryOwnerAndRemovalNamesRemovedOwners(t *testing.T) {
 		t.Fatalf("scoped removal changed its output: err=%v stdout=%q", err, stdout.String())
 	}
 }
+
+func TestRemovalTellsOwnersWhetherTheYardStays(t *testing.T) {
+	root := testkit.TempDir(t)
+	log := filepath.Join(root, "calls.log")
+	owner := fmt.Sprintf("#!/bin/bash\nprintf '%%s %%s\\n' \"$1\" \"${%s-unset}\" >>%q\n", RemoveScopeEnvironment, log)
+	fixture(t, root, "a-owner", owner, Definition{DefaultYards: []string{"default"}})
+	// An inherited value never reaches an owner hook.
+	env := map[string]string{"SUBYARD_ENGINE_CONTEXT": "1", "SUBYARD_ENGINE_CONTEXT_SCHEMA": "1", RemoveScopeEnvironment: "inherited"}
+	for _, arguments := range [][]string{{"--check"}, {"--yes"}, {"--pause"}, {"--resume"}, {"--remove"}, {"--remove", "a-owner"}, {"--yes", "a-owner"}} {
+		if err := RunServices(context.Background(), root, arguments, env, io.Discard, io.Discard); err != nil {
+			t.Fatalf("%v: %v", arguments, err)
+		}
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "--check unset\n--yes unset\n--pause unset\n--resume unset\n--remove yard\n--remove profile\n--yes unset\n"
+	if string(data) != want {
+		t.Fatalf("owner hooks saw removal scopes %q, want %q", data, want)
+	}
+}

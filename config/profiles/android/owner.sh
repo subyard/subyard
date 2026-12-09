@@ -41,9 +41,14 @@ wanted=0
 [ "${SUBYARD_PROFILE_SELECTED:-0}" = 1 ] && wanted=1
 
 die() { printf 'android: %s\n' "$*" >&2; exit 2; }
-# The command to repeat after a failure; teardown and reset run --remove.
+# What --remove may leave: teardown (scope "yard") deletes the instance next, so only owner
+# state goes; disable and rename (scope "profile") keep the yard, so nothing of the route stays.
+scope="${SUBYARD_PROFILE_REMOVE_SCOPE:-}" gone=0
+[ "$mode" != remove ] || [ "$scope" != yard ] || gone=1
+# The command to repeat after a failure.
 retry='yard init'
-[ "$mode" != remove ] || retry='the teardown'
+[ "$mode" != remove ] || retry='the profile disable or rename'
+[ "$gone" != 1 ] || retry='the teardown'
 
 yard="${SUBYARD_YARD:-default}"
 case "$yard" in ''|*[!a-zA-Z0-9_-]*) die 'invalid yard name' ;; esac
@@ -187,13 +192,18 @@ write_route_file() { # <content, empty to remove>
 
 write_record() { # <record>
   local staged
-  install -d -m 0700 "$state_dir" || die "could not create $state_dir"
+  install -d -m 0700 "$state_dir" && chmod 0700 "$state_dir" || die "could not create $state_dir"
   staged="$(mktemp "$state_dir/.$yard.XXXXXX")" || die "could not write $record_file"
   printf '%s\n' "$1" > "$staged" && mv -f -- "$staged" "$record_file" || { rm -f -- "$staged"; die "could not write $record_file"; }
 }
 
 # --- Reads: the same for every mode, without elevated rights.
 refusals=()
+scope_known=1
+if [ "$mode" = remove ] && [ "$scope" != yard ] && [ "$scope" != profile ]; then
+  scope_known=0
+  refusals+=("unknown profile removal scope '${scope}'; expected yard or profile")
+fi
 record='' record_port='' record_units=() legacy=0
 if [ -L "$state_dir" ] || [ -L "$record_file" ] || { [ -e "$record_file" ] && [ ! -f "$record_file" ]; }; then
   refusals+=("unsafe owner viewer record $record_file")
@@ -274,8 +284,18 @@ if [ -n "$record" ]; then
   done
 fi
 # Teardown deletes the instance with whatever device it has; other modes would replace it.
-[ "$mode" = remove ] || [ "$instance_read" = 0 ] || [ "$current_device" = null ] || [ -n "$record" ] ||
-  refusals+=("refusing to replace a foreign $device device")
+# A wanted container yard adopts an unrecorded device of exactly its own shape, such as one an
+# aborted teardown left after it removed the record.
+adopt=0
+if [ "$gone" != 1 ] && [ "$scope_known" = 1 ] && [ "$instance_read" = 1 ] && [ "$current_device" != null ] && [ -z "$record" ]; then
+  if [ "$mode" != remove ] && [ "$wanted" = 1 ] && [ "$YARD_KIND" != vm ] && early_port="$(viewer_port)" &&
+    [ "$current_device" = "$(jq -cnS --arg port "$early_port" --arg guest "$guest_port" \
+      '{type:"proxy",bind:"host",listen:("tcp:127.0.0.1:"+$port),connect:("tcp:127.0.0.1:"+$guest)}')" ]; then
+    adopt=1
+  else
+    refusals+=("refusing to replace a foreign $device device")
+  fi
+fi
 [ "${#refusals[@]}" = 0 ] || die "$(printf '%s; ' "${refusals[@]}" | sed 's/; $//')"
 
 # --- The only mutation path for a recorded route: the serve entry first, then the socket, then
@@ -310,7 +330,7 @@ withdraw() {
     host_sudo rm -f -- "${files[@]}" && host_sudo systemctl daemon-reload ||
       die "could not remove the owner viewer units of yard $yard; repeat $retry"
   fi
-  if [ "$mode" != remove ] && [ -n "$state" ]; then
+  if [ "$gone" != 1 ] && [ -n "$state" ]; then
     if [ "$current_device" != null ]; then
       incus config device remove "$YARD_INSTANCE_NAME" "$device" "${PROJ[@]}" >/dev/null || exit 2
       current_device=null
@@ -330,23 +350,25 @@ withdraw() {
   record='' record_port='' record_units=() legacy=0
 }
 
-if [ "$mode" = remove ]; then
-  # Teardown, reset and profile removal withdraw what the record lists; the instance's device,
-  # marker and route file go with the instance. Without a record nothing on the owner is this yard's.
+if [ "$gone" = 1 ]; then
+  # Teardown withdraws what the record lists; the instance's device, marker and route file go
+  # with the instance. Without a record nothing on the owner is this yard's.
   [ -n "$record" ] || exit 0
   if [ -e "$record_file" ]; then teardown_guard guard-artifact "$record_file" || exit 75; fi
   withdraw
   exit 0
 fi
 
-if [ -z "$state" ] || [ "$wanted" != 1 ]; then
-  # A deselected profile, or a yard without its instance, keeps nothing of this route.
+if [ -z "$state" ] || [ "$wanted" != 1 ] || [ "$mode" = remove ]; then
+  # A deselected or removed profile, or a yard without its instance, keeps nothing of this route.
+  # A removal that keeps the yard runs here whatever the selection, which a rename keeps.
   current_file=''
   [ "$state" != RUNNING ] || read_route_file
   if [ "$mode" = check ]; then
     [ -z "$record" ] && [ -z "$marker" ] && [ "$current_device" = null ] && [ -z "$current_file" ] || exit 1
     exit 0
   fi
+  if [ "$mode" = remove ] && [ -e "$record_file" ]; then teardown_guard guard-artifact "$record_file" || exit 75; fi
   [ -z "$record" ] || withdraw
   if [ -n "$marker" ]; then
     incus config unset "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" >/dev/null || exit 2
@@ -444,6 +466,11 @@ fi
 
 if [ -n "$record" ] && { [ -z "$url" ] || [ "$record" != "$desired_record" ]; }; then
   withdraw
+fi
+if [ "$adopt" = 1 ] && [ -z "$url" ]; then
+  # An adopted device without a route goes; with one, the record below makes it this yard's.
+  incus config device remove "$YARD_INSTANCE_NAME" "$device" "${PROJ[@]}" >/dev/null || exit 2
+  current_device=null
 fi
 if [ -n "$url" ]; then
   # The record comes before the first host change, so a failed run leaves it for the repeat.
