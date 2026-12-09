@@ -5,6 +5,8 @@
 # the yard's SSH alias as the setup account; no network policy or kernel setting changes.
 # The route serves only while an agent shares a lease with `android-broker share`;
 # the yard learns its URL, or why it is unavailable, from /etc/subyard/emu-web.json.
+# The owner records what it published for each yard in $SUBYARD_HOME/android-viewer/YARD.json;
+# only that record makes a serve entry, socket unit or device this yard's.
 # Reads never need elevated rights; `tailscale serve` and unit changes run through host_sudo.
 set -euo pipefail
 profile="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,6 +45,19 @@ die() { printf 'android: %s\n' "$*" >&2; exit 2; }
 retry='yard init'
 [ "$mode" != remove ] || retry='the teardown'
 
+yard="${SUBYARD_YARD:-default}"
+case "$yard" in ''|*[!a-zA-Z0-9_-]*) die 'invalid yard name' ;; esac
+state_dir="$SUBYARD_HOME/android-viewer"
+record_file="$state_dir/$yard.json"
+instance_id="$INCUS_PROJECT/$YARD_INSTANCE_NAME"
+identity="# subyard-emu-web v1 $instance_id"
+socket_unit="subyard-emu-web-$yard.socket"
+service_unit="subyard-emu-web-$yard@.service"
+valid_record='type == "object" and (keys == ["instance", "port", "units", "version"]) and .version == 1
+  and (.instance | type == "string")
+  and (.port | type == "number" and . == floor and . >= 1024 and . <= 65535)
+  and (.units | type == "array" and all(.[]; type == "string" and test("^subyard-emu-web-[A-Za-z0-9_-]+(\\.socket|@\\.service)$")))'
+
 # The owner viewer port: the ANDROID_WEB_HOST_PORT setting, by default the SSH port + 31000.
 viewer_port() {
   local port="${ANDROID_WEB_HOST_PORT:-}" ssh="${SSH_PORT:-}"
@@ -60,11 +75,13 @@ viewer_port() {
 
 # The owner's serve settings; a failed read is an error, never an empty configuration.
 serve=''
-read_serve() {
-  serve="$(tailscale serve status --json 2>/dev/null)" \
-    || die "cannot read the owner Tailscale serve settings; start Tailscale and repeat $retry"
+try_read_serve() {
+  serve="$(tailscale serve status --json 2>/dev/null)" || return 1
   [ -n "$serve" ] || serve='{}'
-  jq -e 'type == "object"' <<<"$serve" >/dev/null 2>&1 || die 'unreadable owner Tailscale serve settings'
+  jq -e 'type == "object"' <<<"$serve" >/dev/null 2>&1
+}
+read_serve() {
+  try_read_serve || die "cannot read the owner Tailscale serve settings; start Tailscale and repeat $retry"
 }
 
 # What serves the owner's HTTPS PORT: this kind of proxy target, "other", or nothing.
@@ -76,40 +93,21 @@ handler() { # <port>
     ([(.Foreground // {})[] | at(.) | select(. != null) | "other"] | first) // at(.) // empty' <<<"$serve"
 }
 
-# Turn off this yard's serve entry on PORT and confirm it is gone. Without a recorded
-# marker (BEST_EFFORT=1) an unreadable configuration has nothing known to withdraw.
-withdraw_serve() { # <port> [best-effort]
-  command -v tailscale >/dev/null 2>&1 || return 0
-  if [ "${2:-0}" = 1 ]; then
-    tailscale serve status --json >/dev/null 2>&1 || return 0
-  fi
-  read_serve
-  [ "$(handler "$1")" = "http://127.0.0.1:$1" ] || return 0
-  host_sudo tailscale serve --https="$1" off >/dev/null || die "could not withdraw owner Tailscale HTTPS port $1"
-  read_serve
-  [ "$(handler "$1")" != "http://127.0.0.1:$1" ] || die "owner Tailscale HTTPS port $1 still serves this yard"
+listening() { # <port>
+  local listeners
+  listeners="$(ss -H -ltn "sport = :$1" 2>/dev/null | awk '{print $4}')"
+  grep -Eq "^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]):$1\$" <<<"$listeners"
 }
 
-# --- VM yards: owner socket units named after the viewer port, marked with this yard.
-identity="# subyard-emu-web v1 $INCUS_PROJECT/$YARD_INSTANCE_NAME"
-socket_unit() { printf 'subyard-emu-web-%s.socket\n' "$1"; }
-service_unit() { printf 'subyard-emu-web-%s@.service\n' "$1"; }
-
-# This yard's units on PORT: "absent", "ours" when every present file carries this yard's
-# mark, or "foreign" when any does not.
-units_owner() { # <port>
-  local first path owner=absent
-  for path in "$unit_dir/$(socket_unit "$1")" "$unit_dir/$(service_unit "$1")"; do
-    [ -e "$path" ] || [ -L "$path" ] || continue
-    [ -f "$path" ] && [ ! -L "$path" ] || { echo foreign; return; }
-    IFS= read -r first < "$path" || first=''
-    [ "$first" = "$identity" ] || { echo foreign; return; }
-    owner=ours
-  done
-  printf '%s\n' "$owner"
+# --- VM yards: owner socket units named after the yard, marked with its instance.
+unit_marked() { # <unit file name>
+  local path="$unit_dir/$1" first
+  [ -f "$path" ] && [ ! -L "$path" ] || return 1
+  IFS= read -r first < "$path" || first=''
+  [ "$first" = "$identity" ]
 }
 
-# The unit files for PORT, or why the yard's SSH alias cannot form them.
+# The unit files, or why the yard's SSH alias cannot form them.
 unit_reasons=()
 expected_socket='' expected_service=''
 render_units() { # <port>
@@ -149,153 +147,26 @@ StandardOutput=socket
 StandardError=journal"
 }
 
-# Whether the units on PORT are the rendered ones, enabled and listening.
-units_current() { # <port>
-  local socket service
-  socket="$unit_dir/$(socket_unit "$1")" service="$unit_dir/$(service_unit "$1")"
+# Whether the units are the rendered ones, enabled and listening.
+units_current() {
+  local socket="$unit_dir/$socket_unit" service="$unit_dir/$service_unit"
   [ -n "$expected_socket" ] && [ -f "$socket" ] && [ -f "$service" ] &&
     [ "$(cat "$socket")" = "$expected_socket" ] && [ "$(cat "$service")" = "$expected_service" ] &&
-    systemctl is-enabled --quiet "$(socket_unit "$1")" 2>/dev/null &&
-    systemctl is-active --quiet "$(socket_unit "$1")" 2>/dev/null
+    systemctl is-enabled --quiet "$socket_unit" 2>/dev/null &&
+    systemctl is-active --quiet "$socket_unit" 2>/dev/null
 }
 
-install_units() { # <port>
+install_units() {
   local staged
   staged="$(mktemp -d)"
   printf '%s\n' "$expected_socket" > "$staged/socket"
   printf '%s\n' "$expected_service" > "$staged/service"
-  host_sudo install -m 0644 "$staged/socket" "$unit_dir/$(socket_unit "$1")" &&
-    host_sudo install -m 0644 "$staged/service" "$unit_dir/$(service_unit "$1")" &&
+  host_sudo install -m 0644 "$staged/socket" "$unit_dir/$socket_unit" &&
+    host_sudo install -m 0644 "$staged/service" "$unit_dir/$service_unit" &&
     host_sudo systemctl daemon-reload &&
-    host_sudo systemctl enable "$(socket_unit "$1")" >/dev/null 2>&1 &&
-    host_sudo systemctl restart "$(socket_unit "$1")" || { rm -r "$staged"; die "could not install the owner viewer units on port $1"; }
+    host_sudo systemctl enable "$socket_unit" >/dev/null 2>&1 &&
+    host_sudo systemctl restart "$socket_unit" || { rm -r "$staged"; die "could not install the owner viewer units of yard $yard; repeat $retry"; }
   rm -r "$staged"
-}
-
-# Stop a socket unit and confirm it no longer listens; its files stay until then.
-stop_socket() { # <unit file name>
-  host_sudo systemctl disable --now "$1" >/dev/null 2>&1 && ! systemctl is-active --quiet "$1" 2>/dev/null
-}
-
-# Stop and remove this yard's units on PORT; foreign units stay.
-remove_units() { # <port>
-  [ "$(units_owner "$1")" = ours ] || return 0
-  if [ -e "$unit_dir/$(socket_unit "$1")" ]; then
-    stop_socket "$(socket_unit "$1")" || die "could not stop the owner viewer socket on port $1; repeat $retry"
-  fi
-  host_sudo rm -f "$unit_dir/$(socket_unit "$1")" "$unit_dir/$(service_unit "$1")" &&
-    host_sudo systemctl daemon-reload || die "could not remove the owner viewer units on port $1"
-}
-
-# Whether another instance records the viewer route on PORT. A failed read counts as claimed,
-# so an unrecorded serve entry is withdrawn only when no other yard can own it.
-claimed_elsewhere() { # <port>
-  local instances found=0
-  instances="$(incus query '/1.0/instances?recursion=1&all-projects=true' 2>/dev/null)" || return 0
-  jq -e --arg key "$marker_key" --arg value "v1:$1" --arg project "$INCUS_PROJECT" --arg name "$YARD_INSTANCE_NAME" \
-    'type == "array" and any(.[]; (.config[$key] // "") == $value and (.project != $project or .name != $name))' \
-    <<<"$instances" >/dev/null 2>&1 || found=$?
-  [ "$found" != 1 ]
-}
-
-# Withdraw an unrecorded route on this yard's derived PORT: its serve entry unless another
-# yard records that port, and this yard's own units.
-withdraw_unrecorded() { # <port>
-  claimed_elsewhere "$1" || withdraw_serve "$1" 1
-  remove_units "$1"
-}
-
-# Marked units whose yard is gone or no longer holds the route on their port, such as units
-# left by a rollback to a release without them. A yard is gone when its project or instance is
-# missing from a successful listing; a failed read keeps the unit.
-unit_mark='^# subyard-emu-web v1 ([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)$'
-projects=''
-project_missing() { # <project>
-  if [ -z "$projects" ]; then
-    projects="$(incus project list -f json 2>/dev/null | jq -er 'map(.name) | join("\n") | . + "\n"')" || { projects=''; return 1; }
-  fi
-  ! grep -Fxq -- "$1" <<<"$projects"
-}
-stale_units() {
-  local path name unit_port first project instance unit_state unit_marker
-  for path in "$unit_dir"/subyard-emu-web-*; do
-    [ -f "$path" ] && [ ! -L "$path" ] || continue
-    name="${path##*/}"
-    [[ "$name" =~ ^subyard-emu-web-([1-9][0-9]{3,4})(\.socket|@\.service)$ ]] || continue
-    unit_port="${BASH_REMATCH[1]}"
-    IFS= read -r first < "$path" || first=''
-    [[ "$first" =~ $unit_mark ]] || continue
-    project="${BASH_REMATCH[1]}" instance="${BASH_REMATCH[2]}"
-    if ! unit_state="$(power_state "$project" "$instance")"; then
-      project_missing "$project" || continue
-      unit_state=''
-    fi
-    if [ -n "$unit_state" ]; then
-      unit_marker="$(incus config get "$instance" "$marker_key" --project "$project" 2>/dev/null)" || continue
-      [ "$unit_marker" != "v1:$unit_port" ] || continue
-    fi
-    printf '%s\n' "$path"
-  done
-}
-
-# A socket that does not stop keeps its files and its port's service file, so a later init can
-# identify and retry it; the failure fails this run after the yard's own route is reconciled.
-stale_failures=()
-remove_stale_units() {
-  local stale path name kept=() removed=0
-  stale="$(stale_units)"
-  [ -n "$stale" ] || return 0
-  while IFS= read -r path; do
-    name="${path##*/}"
-    [[ "$name" == *.socket ]] || continue
-    if stop_socket "$name"; then
-      host_sudo rm -f "$path" && removed=1 || stale_failures+=("could not remove the stale owner viewer unit $name")
-    else
-      kept+=("${name%.socket}")
-      stale_failures+=("could not stop the stale owner viewer socket $name")
-    fi
-  done <<<"$stale"
-  while IFS= read -r path; do
-    name="${path##*/}"
-    [[ "$name" == *@.service ]] || continue
-    [[ " ${kept[*]} " != *" ${name%@.service} "* ]] || continue
-    host_sudo rm -f "$path" && removed=1 || stale_failures+=("could not remove the stale owner viewer unit $name")
-  done <<<"$stale"
-  [ "$removed" = 0 ] || host_sudo systemctl daemon-reload ||
-    stale_failures+=('could not reload the owner units after removing stale viewer units')
-}
-
-# Stale units are checked or cleaned after this yard's own reads refuse or pass. In --check their
-# drift turns a converged result into drift; a cleanup failure fails an otherwise successful run.
-stale_drift=0
-reconcile_stale() {
-  if [ "$mode" = check ]; then
-    [ -z "$(stale_units)" ] || stale_drift=1
-  else
-    remove_stale_units
-  fi
-}
-finish() {
-  local status=$?
-  [ "$status" = 0 ] || return "$status"
-  if [ "${#stale_failures[@]}" != 0 ]; then
-    printf 'android: %s; repeat %s\n' "$(printf '%s; ' "${stale_failures[@]}" | sed 's/; $//')" "$retry" >&2
-    exit 2
-  fi
-  [ "$stale_drift" = 0 ] || exit 1
-}
-trap finish EXIT
-
-# Withdraw an earlier route: the serve entry first, so the marker stays until it is gone.
-withdraw_route() {
-  withdraw_serve "$owned_port"
-  remove_units "$owned_port"
-  if [ "$current_device" != null ]; then
-    incus config device remove "$YARD_INSTANCE_NAME" "$device" "${PROJ[@]}" >/dev/null || exit 2
-    current_device=null
-  fi
-  incus config unset "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" >/dev/null || exit 2
-  marker='' owned_port=''
 }
 
 read_route_file() {
@@ -314,48 +185,172 @@ write_route_file() { # <content, empty to remove>
   fi
 }
 
-state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" || exit 2
-if [ -z "$state" ]; then
-  # Any yard's run cleans stale marked units before its own, so they never block a port as foreign.
-  reconcile_stale
-  # Without the instance only the owner serve entry and VM units can remain.
-  # Only a yard that selects the route may claim an unrecorded entry on its derived port.
-  if [ "$mode" = remove ] && [ "$wanted" = 1 ] && port="$(viewer_port)"; then
-    withdraw_unrecorded "$port"
-  fi
-  exit 0
-fi
-marker="$(incus config get "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" 2>/dev/null)" || exit 2
-current_device="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" |
-  jq -cS --arg name "$device" '.devices[$name] // null')" || exit 2
+write_record() { # <record>
+  local staged
+  install -d -m 0700 "$state_dir" || die "could not create $state_dir"
+  staged="$(mktemp "$state_dir/.$yard.XXXXXX")" || die "could not write $record_file"
+  printf '%s\n' "$1" > "$staged" && mv -f -- "$staged" "$record_file" || { rm -f -- "$staged"; die "could not write $record_file"; }
+}
+
+# --- Reads: the same for every mode, without elevated rights.
 refusals=()
-[ -z "$marker" ] || [[ "$marker" =~ ^v1:[1-9][0-9]{3,4}$ ]] || refusals+=('invalid viewer route ownership marker')
-[ "$current_device" = null ] || [ -n "$marker" ] || refusals+=("refusing to replace a foreign $device device")
+record='' record_port='' record_units=() legacy=0
+if [ -L "$state_dir" ] || [ -L "$record_file" ] || { [ -e "$record_file" ] && [ ! -f "$record_file" ]; }; then
+  refusals+=("unsafe owner viewer record $record_file")
+elif [ -e "$record_file" ]; then
+  if ! record="$(jq -cS "select($valid_record)" "$record_file" 2>/dev/null)" || [ -z "$record" ]; then
+    record=''
+    refusals+=("invalid owner viewer record $record_file")
+  elif [ "$(jq -r .instance <<<"$record")" != "$instance_id" ]; then
+    refusals+=("the owner viewer record $record_file names another instance, $(jq -r .instance <<<"$record")")
+    record=''
+  fi
+fi
+
+# Ports that other yards' records hold, as "YARD PORT" lines.
+held=''
+for path in "$state_dir"/*.json; do
+  [ -e "$path" ] || [ -L "$path" ] || continue
+  name="${path##*/}" name="${name%.json}"
+  [ "$name" != "$yard" ] || continue
+  if [ -f "$path" ] && [ ! -L "$path" ] && other="$(jq -er "select($valid_record) | .port" "$path" 2>/dev/null)"; then
+    held+="$name $other"$'\n'
+  else
+    refusals+=("invalid owner viewer record $path")
+  fi
+done
+holder() { awk -v port="$1" '$2 == port { print $1; exit }' <<<"$held"; }
+
+state='' marker='' current_device=null instance_read=1
+own_project_absent() {
+  local projects
+  projects="$(incus project list -f json 2>/dev/null)" &&
+    jq -e --arg project "$INCUS_PROJECT" 'type == "array" and all(.[]; .name != $project)' <<<"$projects" >/dev/null 2>&1
+}
+if ! state="$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")"; then
+  # A teardown whose project is already gone withdraws what the record lists.
+  state=''
+  if [ "$mode" != remove ] || ! own_project_absent; then
+    instance_read=0
+    refusals+=("cannot read the yard instance $instance_id")
+  fi
+fi
+if [ -n "$state" ]; then
+  marker="$(incus config get "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" 2>/dev/null)" ||
+    { instance_read=0; refusals+=("cannot read the yard instance $instance_id"); }
+  if [ "$instance_read" = 1 ]; then
+    current_device="$(incus query "/1.0/instances/$YARD_INSTANCE_NAME?project=$INCUS_PROJECT" 2>/dev/null |
+      jq -cS --arg name "$device" '.devices[$name] // null')" ||
+      { current_device=null instance_read=0; refusals+=("cannot read the yard instance $instance_id"); }
+  fi
+fi
+
+# A route marked on the instance by an earlier development build counts as this yard's record
+# while no record exists and no other yard records its port; init replaces it with a record.
+if [ -n "$marker" ]; then
+  if ! [[ "$marker" =~ ^v1:([1-9][0-9]{3,4})$ ]] || [ "${BASH_REMATCH[1]}" -gt 65535 ]; then
+    refusals+=('invalid viewer route ownership marker')
+  elif [ ! -e "$record_file" ] && [ ! -L "$record_file" ] && [ -z "$(holder "${BASH_REMATCH[1]}")" ]; then
+    legacy_units='[]'
+    [ "$YARD_KIND" != vm ] ||
+      legacy_units="[\"subyard-emu-web-${BASH_REMATCH[1]}.socket\",\"subyard-emu-web-${BASH_REMATCH[1]}@.service\"]"
+    record="$(jq -cnS --arg instance "$instance_id" --argjson port "${BASH_REMATCH[1]}" --argjson units "$legacy_units" \
+      '{version:1,instance:$instance,port:$port,units:$units}')"
+    legacy=1
+  fi
+fi
+
+if [ -n "$record" ]; then
+  record_port="$(jq -r .port <<<"$record")"
+  mapfile -t record_units < <(jq -r '.units[]' <<<"$record")
+  other="$(holder "$record_port")"
+  [ -z "$other" ] || refusals+=("owner viewer port $record_port is also recorded by yard $other")
+  if command -v tailscale >/dev/null 2>&1 && ! try_read_serve; then
+    refusals+=("cannot read the owner Tailscale serve settings; start Tailscale and repeat $retry")
+  fi
+  for unit in "${record_units[@]}"; do
+    [ -e "$unit_dir/$unit" ] || [ -L "$unit_dir/$unit" ] || continue
+    unit_marked "$unit" || refusals+=("refusing to remove unmanaged owner unit $unit_dir/$unit")
+  done
+fi
+# Teardown deletes the instance with whatever device it has; other modes would replace it.
+[ "$mode" = remove ] || [ "$instance_read" = 0 ] || [ "$current_device" = null ] || [ -n "$record" ] ||
+  refusals+=("refusing to replace a foreign $device device")
 [ "${#refusals[@]}" = 0 ] || die "$(printf '%s; ' "${refusals[@]}" | sed 's/; $//')"
-owned_port="${marker#v1:}"
-reconcile_stale
+
+# --- The only mutation path for a recorded route: the serve entry first, then the socket, then
+# its files and the device, and the record last, so a failed step keeps what a repeat needs.
+withdraw() {
+  local target="http://127.0.0.1:$record_port" unit listened=0 files=()
+  if command -v tailscale >/dev/null 2>&1 && [ "$(handler "$record_port")" = "$target" ]; then
+    host_sudo tailscale serve --https="$record_port" off >/dev/null ||
+      die "could not withdraw owner Tailscale HTTPS port $record_port; repeat $retry"
+    read_serve
+    [ "$(handler "$record_port")" != "$target" ] || die "owner Tailscale HTTPS port $record_port still serves this yard; repeat $retry"
+  fi
+  for unit in "${record_units[@]}"; do
+    [[ "$unit" == *.socket ]] || continue
+    # Only a socket that was listening explains a listener on the port.
+    ! systemctl is-active --quiet "$unit" 2>/dev/null || listened=1
+    if [ -e "$unit_dir/$unit" ]; then
+      host_sudo systemctl disable --now "$unit" >/dev/null 2>&1 || die "could not stop the owner viewer socket $unit; repeat $retry"
+    elif systemctl is-active --quiet "$unit" 2>/dev/null; then
+      host_sudo systemctl stop "$unit" >/dev/null 2>&1 || die "could not stop the owner viewer socket $unit; repeat $retry"
+    fi
+    # Accepted connections run as instances of the service template and outlive the socket.
+    host_sudo systemctl stop "${unit%.socket}@*.service" >/dev/null 2>&1 ||
+      die "could not stop the owner viewer connections of $unit; repeat $retry"
+    ! systemctl is-active --quiet "$unit" 2>/dev/null || die "the owner viewer socket $unit is still active; repeat $retry"
+  done
+  [ "$listened" = 0 ] || ! listening "$record_port" || die "owner port $record_port still listens after its viewer socket stopped; repeat $retry"
+  for unit in "${record_units[@]}"; do
+    [ ! -e "$unit_dir/$unit" ] || files+=("$unit_dir/$unit")
+  done
+  if [ "${#files[@]}" != 0 ]; then
+    host_sudo rm -f -- "${files[@]}" && host_sudo systemctl daemon-reload ||
+      die "could not remove the owner viewer units of yard $yard; repeat $retry"
+  fi
+  if [ "$mode" != remove ] && [ -n "$state" ]; then
+    if [ "$current_device" != null ]; then
+      incus config device remove "$YARD_INSTANCE_NAME" "$device" "${PROJ[@]}" >/dev/null || exit 2
+      current_device=null
+    fi
+    if [ -n "$marker" ]; then
+      incus config unset "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" >/dev/null || exit 2
+      marker=''
+    fi
+  fi
+  if [ -e "$record_file" ]; then
+    if [ "$mode" = remove ]; then
+      teardown_guard remove-artifact "$record_file" || exit 75
+    else
+      rm -f -- "$record_file" || die "could not remove $record_file"
+    fi
+  fi
+  record='' record_port='' record_units=() legacy=0
+}
 
 if [ "$mode" = remove ]; then
-  # Teardown and reset run --remove after confirming the instance they delete: the owner's
-  # serve entry and VM units are withdrawn here; the device, marker and route file go with it.
-  if [ -n "$owned_port" ]; then
-    withdraw_serve "$owned_port"
-    remove_units "$owned_port"
-  elif [ "$wanted" = 1 ] && port="$(viewer_port)"; then
-    withdraw_unrecorded "$port"
-  fi
+  # Teardown, reset and profile removal withdraw what the record lists; the instance's device,
+  # marker and route file go with the instance. Without a record nothing on the owner is this yard's.
+  [ -n "$record" ] || exit 0
+  if [ -e "$record_file" ]; then teardown_guard guard-artifact "$record_file" || exit 75; fi
+  withdraw
   exit 0
 fi
 
-if [ "$wanted" != 1 ]; then
-  # A deselected profile keeps nothing of this route, even while stopped.
+if [ -z "$state" ] || [ "$wanted" != 1 ]; then
+  # A deselected profile, or a yard without its instance, keeps nothing of this route.
   current_file=''
   [ "$state" != RUNNING ] || read_route_file
   if [ "$mode" = check ]; then
-    [ -z "$marker" ] && [ "$current_device" = null ] && [ -z "$current_file" ] || exit 1
+    [ -z "$record" ] && [ -z "$marker" ] && [ "$current_device" = null ] && [ -z "$current_file" ] || exit 1
     exit 0
   fi
-  [ -z "$marker" ] || withdraw_route
+  [ -z "$record" ] || withdraw
+  if [ -n "$marker" ]; then
+    incus config unset "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" >/dev/null || exit 2
+  fi
   [ -z "$current_file" ] || write_route_file ''
   exit 0
 fi
@@ -363,16 +358,21 @@ case "$state" in RUNNING) ;; STOPPED) exit 0 ;; *) exit 2 ;; esac
 
 port="$(viewer_port)" || die 'the yard has no viewer port (ANDROID_WEB_HOST_PORT or an SSH endpoint)'
 target="http://127.0.0.1:$port"
-expected_device=null
-units_ready=1
+expected_device=null units='[]' units_ready=1
 if [ "$YARD_KIND" = vm ]; then
   render_units "$port"
+  units="[\"$socket_unit\",\"$service_unit\"]"
   units_ready=0
-  ! units_current "$port" || units_ready=1
+  ! units_current || units_ready=1
 else
   expected_device="$(jq -cnS --arg port "$port" --arg guest "$guest_port" \
     '{type:"proxy",bind:"host",listen:("tcp:127.0.0.1:"+$port),connect:("tcp:127.0.0.1:"+$guest)}')"
 fi
+desired_record="$(jq -cnS --arg instance "$instance_id" --argjson port "$port" --argjson units "$units" \
+  '{version:1,instance:$instance,port:$port,units:$units}')"
+# This yard's record holds the port: its serve entry, units and listener are this yard's.
+own_port=0
+[ "$record_port" != "$port" ] || own_port=1
 
 # The route this yard should publish, or every independent reason it is unavailable.
 reasons=("${unit_reasons[@]}") url='' domain='' current_handler=''
@@ -393,21 +393,32 @@ else
     fi
     read_serve
     current_handler="$(handler "$port")"
-    if [ -n "$current_handler" ] && [ "$current_handler" != "$target" ]; then
+    # Only this yard's record makes a handler on the port this yard's.
+    if [ -n "$current_handler" ] && { [ "$own_port" != 1 ] || [ "$current_handler" != "$target" ]; }; then
       reasons+=("owner Tailscale HTTPS port $port already serves something else")
     fi
   fi
 fi
-if [ "$YARD_KIND" = vm ] && [ "$(units_owner "$port")" = foreign ]; then
-  reasons+=("owner viewer units for port $port belong to something else")
+other="$(holder "$port")"
+[ -z "$other" ] || reasons+=("owner port $port is recorded for the viewer of yard $other")
+if [ "$YARD_KIND" = vm ]; then
+  for unit in "$socket_unit" "$service_unit"; do
+    [ -e "$unit_dir/$unit" ] || [ -L "$unit_dir/$unit" ] || continue
+    # Unit files exist without this yard's record of them: another program, or another
+    # installation's yard of the same name.
+    [[ " ${record_units[*]} " == *" $unit "* ]] ||
+      reasons+=("owner unit $unit_dir/$unit belongs to something else")
+  done
 fi
 if [ "$current_device" != "$expected_device" ] || [ "$units_ready" != 1 ]; then
-  listeners="$(ss -H -ltn "sport = :$port" 2>/dev/null | awk '{print $4}')"
-  # Only this yard's own active socket unit may already listen while its files change.
+  # Only this yard's own recorded active socket may already listen while its units change.
   own_listener=0
-  [ "$YARD_KIND" != vm ] || [ "$(units_owner "$port")" != ours ] ||
-    ! systemctl is-active --quiet "$(socket_unit "$port")" 2>/dev/null || own_listener=1
-  if [ "$own_listener" != 1 ] && grep -Eq "^(127\.0\.0\.1|0\.0\.0\.0|\*|\[::\]):$port\$" <<<"$listeners"; then
+  if [ "$own_port" = 1 ]; then
+    for unit in "${record_units[@]}"; do
+      [[ "$unit" != *.socket ]] || ! systemctl is-active --quiet "$unit" 2>/dev/null || own_listener=1
+    done
+  fi
+  if [ "$own_listener" != 1 ] && listening "$port"; then
     reasons+=("owner port $port is in use")
   fi
 fi
@@ -421,33 +432,44 @@ read_route_file
 
 if [ "$mode" = check ]; then
   [ "$current_file" = "$desired_file" ] || exit 1
+  [ -z "$marker" ] || exit 1
   if [ -n "$url" ]; then
-    [ "$current_device" = "$expected_device" ] && [ "$units_ready" = 1 ] && [ "$marker" = "v1:$port" ] &&
-      [ "$current_handler" = "$target" ] || exit 1
+    [ "$legacy" = 0 ] && [ "$record" = "$desired_record" ] && [ "$current_device" = "$expected_device" ] &&
+      [ "$units_ready" = 1 ] && [ "$current_handler" = "$target" ] || exit 1
   else
-    [ "$current_device" = null ] && [ -z "$marker" ] || exit 1
+    [ -z "$record" ] && [ "$current_device" = null ] || exit 1
   fi
   exit 0
 fi
 
-if [ -n "$owned_port" ] && { [ -z "$url" ] || [ "$owned_port" != "$port" ]; }; then
-  withdraw_route
+if [ -n "$record" ] && { [ -z "$url" ] || [ "$record" != "$desired_record" ]; }; then
+  withdraw
 fi
 if [ -n "$url" ]; then
+  # The record comes before the first host change, so a failed run leaves it for the repeat.
+  [ "$legacy" = 0 ] && [ "$record" = "$desired_record" ] || write_record "$desired_record"
+  record="$desired_record" legacy=0
+  if [ -n "$marker" ]; then
+    incus config unset "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" >/dev/null || exit 2
+    marker=''
+  fi
   if [ "$current_device" != null ] && [ "$current_device" != "$expected_device" ]; then
     incus config device remove "$YARD_INSTANCE_NAME" "$device" "${PROJ[@]}" >/dev/null || exit 2
     current_device=null
   fi
-  [ "$marker" = "v1:$port" ] || incus config set "$YARD_INSTANCE_NAME" "$marker_key" "v1:$port" "${PROJ[@]}" >/dev/null || exit 2
   if [ "$YARD_KIND" = vm ]; then
-    [ "$units_ready" = 1 ] || install_units "$port"
+    [ "$units_ready" = 1 ] || install_units
   elif [ "$current_device" = null ]; then
     incus config device add "$YARD_INSTANCE_NAME" "$device" proxy "${PROJ[@]}" bind=host \
       "listen=tcp:127.0.0.1:$port" "connect=tcp:127.0.0.1:$guest_port" >/dev/null || exit 2
   fi
+  for _ in $(seq 50); do listening "$port" && break; sleep 0.1; done
+  listening "$port" || die "the owner viewer listener on port $port did not start; repeat $retry"
   read_serve
   if [ "$(handler "$port")" != "$target" ]; then
     host_sudo tailscale serve --bg --https="$port" "$target" >/dev/null || die "could not publish owner Tailscale HTTPS port $port"
   fi
+elif [ -n "$marker" ]; then
+  incus config unset "$YARD_INSTANCE_NAME" "$marker_key" "${PROJ[@]}" >/dev/null || exit 2
 fi
 [ "$current_file" = "$desired_file" ] || write_route_file "$desired_file"

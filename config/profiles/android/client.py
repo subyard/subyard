@@ -27,6 +27,8 @@ TTL = 1200
 HEARTBEAT = 300
 VIEWER_START_TIMEOUT = 60
 ADB_PREFLIGHT_TIMEOUT = 30
+# share asks the pool for the lease and its device within one short deadline.
+SHARE_PREFLIGHT_TIMEOUT = 10
 SDK_INSTALL_TIMEOUT = 1800
 POOL_CONFIG = '/etc/subyard-android.json'
 SHARE_MAX_SIZE = 1024
@@ -840,9 +842,9 @@ def share_daemon(lease_file, options):
                 endpoint.unlink()
 
 
-def device_state(token, serial):
+def device_state(token, serial, timeout=10):
     """The leased device's state from the allocation's ADB server, through the lease tunnel."""
-    channel = connection(dict(operation='tunnel', token=token), timeout=10)
+    channel = connection(dict(operation='tunnel', token=token), timeout=timeout)
     try:
         response(channel)
         adb_request(channel, f'host-serial:{serial}:get-state')
@@ -883,10 +885,15 @@ def share(args):
     else:
         if l1:
             try:
-                allocation = rpc('allocation', token=lease['token'])
+                deadline = time.monotonic() + SHARE_PREFLIGHT_TIMEOUT
+                allocation = rpc('allocation', timeout=SHARE_PREFLIGHT_TIMEOUT, token=lease['token'])
+                remaining = deadline - time.monotonic()
                 if allocation['state'] != 'held':
                     refusals.append('lease is not ready for a viewer')
-                elif device_state(lease['token'], allocation.get('android_serial') or 'emulator-5554') != 'device':
+                elif remaining <= 0:
+                    raise TimeoutError('timed out')
+                elif device_state(lease['token'], allocation.get('android_serial') or 'emulator-5554',
+                                  remaining) != 'device':
                     refusals.append('the leased emulator is not running; release the lease and acquire a new one')
             except AdbFailure:
                 refusals.append('the leased emulator is not running; release the lease and acquire a new one')

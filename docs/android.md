@@ -412,7 +412,7 @@ click (Back), the wheel and the keyboard act on the device while the screen has 
 `yard init` publishes the route once per yard, as part of the Android profile's owner service: an
 owner loopback listener for the yard's port 8766 and a `tailscale serve` HTTPS entry for the same
 owner port. A container yard gets the loopback Incus proxy device `subyard-emu-web`. A VM yard
-gets the owner socket unit `subyard-emu-web-PORT.socket`: for each connection it runs
+gets the owner socket unit `subyard-emu-web-YARD.socket`: for each connection it runs
 `ssh -W 127.0.0.1:8766` as the setup account through the yard's SSH alias, so no network policy
 or kernel setting changes. The port is the `ANDROID_WEB_HOST_PORT` setting, by default
 the yard's SSH port plus 31000 wrapped into `1024..65535` like the
@@ -420,18 +420,21 @@ the yard's SSH port plus 31000 wrapped into `1024..65535` like the
 setting uses. Init records the link
 origin in `/etc/subyard/emu-web.json` in the yard, or why there is none: no `tailscale` command,
 Tailscale not running or not logged in, HTTPS certificates not enabled for the tailnet (Tailscale
-admin console, DNS page), the owner port in use, or a `tailscale serve` handler on that port that
-Subyard did not create. `share` refuses with that reason; repeat `yard -Y NAME init` after
+admin console, DNS page), the owner port in use or recorded for another yard, which the reason
+names, or a `tailscale serve` handler or socket unit that the yard's record does not list. `share` refuses with that reason; repeat `yard -Y NAME init` after
 fixing it. Enabling HTTPS certificates publishes the owner's tailnet machine name in the public
-Certificate Transparency logs. Yards that deselect the profile get no route, and init withdraws
-an earlier one; `yard teardown` withdraws the serve entry and a VM yard's socket units with the
-yard. Init of any yard removes marked socket units whose yard is gone or no longer publishes the
-route on their port, such as units left by a rollback, and leaves socket units on the port that
-another yard or program owns. Init changes the
-owner's Tailscale serve settings and socket units with elevated rights and never replaces a serve handler it did not
-create; it reads them without elevated rights and fails rather than guess when it cannot read them
-while the yard records a published route. After a rollback to a release without this route, the
-owner keeps the serve entry; remove it on the owner with `sudo tailscale serve --https=PORT off`.
+Certificate Transparency logs. The owner records what it published for each yard in
+`$SUBYARD_HOME/android-viewer/YARD.json`, and only that record makes a serve entry, socket unit
+or device the yard's. Yards that deselect the profile get no route, and init withdraws an earlier
+one; `yard teardown` withdraws the serve entry and a VM yard's socket units with the yard, the
+serve entry first. Init changes the owner's Tailscale serve settings and socket units with
+elevated rights; it reads them without elevated rights and refuses, before changing anything,
+when it cannot read them while a record exists or when a recorded unit file lacks the yard's mark.
+After a rollback to a release without this route, the owner keeps the serve entry, a VM yard's
+socket unit and the record, also through a later teardown; remove them on the owner with
+`sudo tailscale serve --https=PORT off` and `sudo systemctl disable --now subyard-emu-web-YARD.socket`,
+then delete `/etc/systemd/system/subyard-emu-web-YARD.socket`,
+`/etc/systemd/system/subyard-emu-web-YARD@.service` and `$SUBYARD_HOME/android-viewer/YARD.json`.
 
 The yard serves the page and its WebSocket on loopback only while a lease is shared.
 The secret in the link fragment is never sent in an HTTP request; the page sends it as its first

@@ -9,7 +9,8 @@
   Tailscale with HTTPS certificates; otherwise `share` refuses and says why. For a VM yard,
   `yard init` installs an owner socket unit that reaches the yard over its SSH alias. `yard init` removes
   `/etc/subyard/ssh.json` from the yard, and `OWNER_SSH_HOST` and `OWNER_SSH_PORT` are ignored.
-  Units left behind by a rollback are cleaned on the next update.
+  A teardown after a rollback leaves the yard's serve entry and socket unit on the owner;
+  `docs/android.md` lists the commands that remove them.
 
 ### Post-quantum credentials
 

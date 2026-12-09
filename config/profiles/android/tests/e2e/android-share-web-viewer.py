@@ -115,8 +115,8 @@ def measure(args, result, browser):
 
     finish = time.monotonic() + MEASURE_SECONDS
 
-    def focus():
-        lines = re.findall(r'mCurrentFocus=.*', shell('dumpsys window', check=False))
+    def focus(timeout=60):
+        lines = re.findall(r'mCurrentFocus=.*', shell('dumpsys window', check=False, timeout=timeout))
         return ' '.join(match.group(0) for line in lines if (match := re.search(r'[\w.]+/[\w.$]+', line)))
 
     def ui_dump():
@@ -203,22 +203,19 @@ def measure(args, result, browser):
         box = json.loads(browser.evaluate('JSON.stringify(document.getElementById("screen").getBoundingClientRect())'))
         target = (box['left'] + device_x * box['width'] / width, box['top'] + device_y * box['height'] / height)
         moment = browser.evaluate('performance.now()')
-        browser.click(*target)
-        changed = None
+        # The windows start before the click is dispatched.
         wait_until, focus_until = share_ui.click_deadlines(time.monotonic(), tap_window, FOCUS_CHANGE_SECONDS,
                                                            args.slow_input)
+        browser.click(*target)
+        changed = None
         while changed is None and time.monotonic() < wait_until:
             changed = browser.evaluate(f'window.laneChanges.find(t => t > {moment}) ?? null')
             time.sleep(0.02)
         latency = None if changed is None else (changed - moment) / 1000
-        after, deadline, reached = before, focus_until, False
-        while not reached and time.monotonic() < deadline:
-            time.sleep(0.5)
-            try:
-                after = focus()
-            except subprocess.TimeoutExpired:
-                continue
-            reached = bool(after) and after != before
+        if latency is not None and latency > tap_window:
+            latency = None  # a frame found after its window is not counted
+        changed_focus, after = share_ui.focus_change(before, focus_until, focus, time.monotonic, time.sleep)
+        reached = changed_focus is not None
         counted = reached and latency is not None
         delivered += counted
         if counted:

@@ -23,11 +23,11 @@ yard_dev() {
 }
 work="$(mktemp -d -p /var/tmp subyard-share-web.XXXXXX)"
 kind="${ANDROID_SHARE_YARD_KIND:-container}"
-# The owner side of the route: a loopback proxy device, or for a VM yard an owner socket unit
-# that runs ssh -W through the yard SSH alias per connection.
+# The owner side of the route: a loopback proxy device, or for a VM yard the yard's owner socket
+# unit that runs ssh -W through the yard SSH alias per connection.
 route_listener() {
   if [ "$kind" = vm ]; then
-    sudo -n systemctl is-active --quiet "subyard-emu-web-$port.socket"
+    sudo -n systemctl is-active --quiet "subyard-emu-web-$YARD_NAME.socket"
   else
     "${incus_binary[@]}" --project "$project" config device get "$instance" subyard-emu-web listen 2>/dev/null |
       grep -Fx "tcp:127.0.0.1:$port" >/dev/null

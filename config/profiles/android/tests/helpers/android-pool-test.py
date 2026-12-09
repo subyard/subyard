@@ -3070,6 +3070,7 @@ class FakePool:
         self.state = 'held'
         self.device = 'device'
         self.requests = []
+        self.released = threading.Event()
         pool = self
 
         class Handler(socketserver.StreamRequestHandler):
@@ -3080,6 +3081,10 @@ class FakePool:
                     if pool.state == 'held':
                         reply = dict(ok=True, result=dict(state='held', android_serial='emulator-5554'))
                     elif pool.state == 'outage':
+                        return
+                    elif pool.state == 'stall':
+                        # Accepts the request and never answers.
+                        pool.released.wait()
                         return
                     else:
                         reply = dict(ok=False, error=pool.state, message='lease is no longer active')
@@ -3105,6 +3110,7 @@ class FakePool:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self):
+        self.released.set()
         self.server.shutdown()
         self.server.server_close()
 
@@ -3131,6 +3137,38 @@ class ShareViewerFixture(unittest.TestCase):
         viewer = load('tests/e2e/android-share-ui')
         self.assertEqual(viewer.click_deadlines(100, 30, 30, True), (130, 130))
         self.assertEqual(viewer.click_deadlines(100, 5, 30, False), (105, 135))
+
+    def test_a_focus_change_counts_only_when_read_within_its_window(self):
+        viewer = load('tests/e2e/android-share-ui')
+        clock = [100.0]
+        def advance(seconds):
+            clock[0] += seconds
+        def reader(results, duration):
+            timeouts = []
+            def read(timeout):
+                timeouts.append(timeout)
+                if duration > timeout:
+                    advance(timeout)
+                    raise subprocess.TimeoutExpired('adb', timeout)
+                advance(duration)
+                return results.pop(0)
+            return read, timeouts
+        # A change read in time counts; each read gets at most the remaining window.
+        read, timeouts = reader(['a', 'a', 'b'], 2)
+        self.assertEqual(viewer.focus_change('a', 130, read, lambda: clock[0], advance), ('b', 'b'))
+        self.assertTrue(all(0 < timeout <= 130 - 100 for timeout in timeouts))
+        # A slow read is cut at the deadline and does not count.
+        clock[0] = 100.0
+        read, timeouts = reader(['b'], 60)
+        self.assertEqual(viewer.focus_change('a', 130, read, lambda: clock[0], advance), (None, 'a'))
+        self.assertEqual(timeouts, [29.5])
+        self.assertLessEqual(clock[0], 130)
+        # A read that returns after the deadline does not count.
+        clock[0] = 100.0
+        def late(timeout):
+            advance(timeout + 1)
+            return 'b'
+        self.assertEqual(viewer.focus_change('a', 130, late, lambda: clock[0], advance), (None, 'a'))
 
     def test_anr_dialog_wait_button(self):
         viewer = load('tests/e2e/android-share-ui')
@@ -3245,6 +3283,17 @@ class Share(unittest.TestCase):
         (self.root / 'emu-web.json').write_text(json.dumps(dict(version=1, unavailable='Tailscale is not running')))
         with self.assertRaises(client.Error) as refused:
             share()
+        for problem in ('the Android pool did not answer', 'unavailable: Tailscale is not running'):
+            self.assertIn(problem, str(refused.exception))
+
+    def test_share_refuses_a_pool_that_never_answers_within_its_deadline(self):
+        pool, _lease, share = self.shared()
+        pool.state = 'stall'
+        (self.root / 'emu-web.json').write_text(json.dumps(dict(version=1, unavailable='Tailscale is not running')))
+        started = time.monotonic()
+        with patch.object(client, 'SHARE_PREFLIGHT_TIMEOUT', 0.5), self.assertRaises(client.Error) as refused:
+            share()
+        self.assertLess(time.monotonic() - started, 5)
         for problem in ('the Android pool did not answer', 'unavailable: Tailscale is not running'):
             self.assertIn(problem, str(refused.exception))
 

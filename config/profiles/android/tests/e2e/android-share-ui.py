@@ -1,6 +1,7 @@
 """Settings UI-dump helpers for the Android share lane: the lane clicks rows the device reports as
 clickable, never a fixed point, and presses Wait on "isn't responding" dialogs."""
 import re
+import subprocess
 import xml.etree.ElementTree as ElementTree
 
 SETTINGS = 'com.android.settings'
@@ -13,6 +14,30 @@ def click_deadlines(clicked, frame_window, focus_window, slow_input):
     if slow_input:
         return clicked + frame_window, clicked + frame_window
     return clicked + frame_window, clicked + frame_window + focus_window
+
+
+def focus_change(before, deadline, read_focus, clock, sleep, interval=0.5):
+    """The focused window that differs from BEFORE, read completely by DEADLINE, and the last
+    focus read. Each read may take at most the remaining time; a read that ends late or times out
+    ends the wait without counting."""
+    last = before
+    while True:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return None, last
+        sleep(min(interval, remaining))
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return None, last
+        try:
+            current = read_focus(remaining)
+        except subprocess.TimeoutExpired:
+            return None, last
+        if clock() > deadline:
+            return None, last
+        last = current
+        if current and current != before:
+            return current, last
 
 
 def anr_wait_button(dump):
