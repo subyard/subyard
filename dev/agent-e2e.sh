@@ -107,7 +107,7 @@ telemetry_correlation() {
   # The observer runs elsewhere: record a separately granted bastion key by absolute path,
   # and only when it differs from the controller key, so older collectors accept the route.
   [ -z "$bastion" ] || [ "${bastion:0:1}" = / ] || bastion="$PWD/$bastion"
-  [ "$bastion" != "$IDENTITY" ] || bastion=''
+  [ "$bastion" != "$IDENTITY" ] && ! [ "$bastion" -ef "$IDENTITY" ] || bastion=''
   [ -f "$helper" ] || helper="$REPO_ROOT/config/profiles/telemetry/broker-correlation.py"
   [ -f "$helper" ] || return 0
   jq -cn --arg phase "$phase" --arg owner "$E2E_YARD" --arg yard "$LEASE_YARD" \

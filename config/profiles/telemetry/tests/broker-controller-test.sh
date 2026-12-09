@@ -70,7 +70,10 @@ sources.fetch(dict(config, transport=transport))
 assert 'SUBYARD_E2E_BASTION_IDENTITY' not in calls[1]
 PY
 # The controller key itself is not recorded twice, so older collectors keep accepting the route.
-IDENTITY="$tmp/controller/id_ed25519" SUBYARD_E2E_BASTION_IDENTITY="$tmp/controller/id_ed25519" LEASE_RUN=12345679 LEASE_SLOT=slot-002 telemetry_correlation held
+install -d -m 0700 "$tmp/controller"
+: > "$tmp/controller/id_ed25519"
+(cd "$tmp/controller" && IDENTITY="$tmp/controller/id_ed25519" SUBYARD_E2E_BASTION_IDENTITY=./id_ed25519 \
+  LEASE_RUN=12345679 LEASE_SLOT=slot-002 telemetry_correlation held)
 python3 -B - "$tmp/data" "$ROOT/config/profiles/telemetry" <<'PY'
 import json
 from pathlib import Path
