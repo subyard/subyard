@@ -14,8 +14,9 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 )
 
-// EgressTable is the host nftables table that denies new connections from the
-// isolated bridge to the host and to special-use networks. It only drops.
+// EgressTable is the host nftables table that drops traffic from the isolated
+// bridge to the host and to special-use networks, except replies, including
+// connections opened before it applied. It only drops.
 const EgressTable = "subyard_egress"
 
 // ErrEgressNotConverged reports applied host egress rules that differ from the policy.
