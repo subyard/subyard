@@ -54,6 +54,14 @@
   until it is updated; a broker this release updated that a rollback does not revert, such as a
   stopped or foreign one, keeps its last grant list until `yard service update test-vms`.
 
+### Test VMs
+
+- The test-VM broker's nested bridges start on kernels that refuse nftables payload rewrites from
+  user namespaces, such as Ubuntu 26.04 from kernel 7.0.0-45. They run without Incus' own filter
+  rules; the broker firewall still isolates slot networks. Setup converts existing bridges,
+  waits for the inner Incus to start any that are down, and refuses to convert one with
+  `ipv4.routing` off.
+
 ## 0.36.0
 
 ### Update and rollback

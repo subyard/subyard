@@ -805,6 +805,18 @@ func TestSlotRuntimesUseDisjointProjectNetworkAccountAndKeys(t *testing.T) {
 	}
 }
 
+// An unprivileged yard cannot load Incus' bridge filter rules on kernels that
+// refuse nftables payload writes from a user namespace, so slot networks are
+// created without them.
+func TestSlotNetworkTurnsOffIncusBridgeFirewall(t *testing.T) {
+	f := newBrokerPoolFixture(t, 1)
+	child := f.rt.slotRuntime(1, "")
+	brokerMust(t, child.ensureSlotNetwork(f.ctx))
+	if got := f.incus.networkConfig[child.Config.Network]["ipv4.firewall"]; got != "false" {
+		t.Errorf("network %s ipv4.firewall = %q, want false", child.Config.Network, got)
+	}
+}
+
 func TestReconcilePoolGrowAndShrinkPreservesHeldLowerSlot(t *testing.T) {
 	t.Run("held lower slot", func(t *testing.T) {
 		f := newBrokerPoolFixture(t, 1)

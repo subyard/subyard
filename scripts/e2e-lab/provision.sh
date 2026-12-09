@@ -409,6 +409,55 @@ remove_stale_inner_pool() {
   printf '  [ ok ] removed the stale inner pool under /srv/incus-e2e\n'
 }
 
+# Bridges from an older provisioner or broker still request Incus' filter rules. Turn them off on
+# incusbr0 and on the broker's marked slot networks. Without the filter, Incus no longer rejects
+# forwarding for a bridge with routing turned off, so such a bridge is refused instead of changed.
+# Incus retries a bridge that failed to start once a minute with its current configuration. Wait
+# for that work instead of restarting the daemon, whose restart would also drain held leases.
+reconcile_inner_bridge_firewalls() {
+  local names name marker firewall routing down attempt bridges=()
+  names="$(inner_incus network list --project default --format csv -c n)" || return 1
+  while IFS= read -r name; do
+    case "$name" in
+      incusbr0) ;;
+      e2e-vm-net-*)
+        marker="$(inner_incus network get "$name" user.subyard.managed --project default)" || return 1
+        [ "$marker" = test-vms-v1 ] || continue ;;
+      *) continue ;;
+    esac
+    bridges+=("$name")
+    firewall="$(inner_incus network get "$name" ipv4.firewall --project default)" || return 1
+    case "${firewall,,}" in false | 0 | no | off) continue ;; esac
+    routing="$(inner_incus network get "$name" ipv4.routing --project default)" || return 1
+    case "${routing,,}" in
+      false | 0 | no | off)
+        printf 'inner network %s turns ipv4.routing off, which needs the Incus bridge filter; unset it\n' \
+          "$name" >&2
+        return 1 ;;
+    esac
+    inner_incus network set "$name" ipv4.firewall=false --project default || return 1
+  done <<<"$names"
+  [ "${#bridges[@]}" -gt 0 ] || return 0
+  for attempt in $(seq 0 36); do
+    [ "$attempt" = 0 ] || sleep 5
+    down="$(inner_bridges_down "${bridges[@]}")" || return 1
+    [ -n "$down" ] || return 0
+    [ "$attempt" != 0 ] || printf '  [ .. ] waiting for Incus to start bridges:%s\n' "$down"
+  done
+  printf 'inner Incus bridges did not start:%s\n' "$down" >&2
+  return 1
+}
+
+# Print each listed bridge that is not CREATED on this server; fail when the states cannot be read.
+inner_bridges_down() {
+  local states name state
+  states="$(inner_incus network list --project default --format csv -c ns)" || return 1
+  for name in "$@"; do
+    state="$(awk -F, -v name="$name" '$1 == name { print $2 }' <<<"$states")"
+    [ "${state^^}" = CREATED ] || printf ' %s' "$name"
+  done
+}
+
 reconcile_inner_incus() {
   local output
 
@@ -423,18 +472,23 @@ reconcile_inner_incus() {
   fi
   remove_stale_inner_pool
 
+  # Incus' own bridge filter rules include a UDP checksum rewrite. Kernels that refuse nftables
+  # payload writes from a non-initial user namespace fail the whole bridge setup with EPERM in an
+  # unprivileged yard. Those rules only accept traffic; the bridge keeps NAT and DHCP without them.
   if ! inner_incus network show incusbr0 --project default >/dev/null 2>&1; then
     if ! output="$(inner_incus network create incusbr0 ipv4.address=auto ipv6.address=none \
-      --project default 2>&1)"; then
+      ipv4.firewall=false --project default 2>&1)"; then
       case "$output" in
         *"cannot open log"*)
           inner_incus network create incusbr0 ipv4.address=auto ipv6.address=none \
+            ipv4.firewall=false \
             raw.dnsmasq=log-facility=/var/lib/incus/networks/incusbr0/dnsmasq.log \
             --project default ;;
         *) printf '%s\n' "$output" >&2; return 1 ;;
       esac
     fi
   fi
+  reconcile_inner_bridge_firewalls || return 1
 
   inner_incus profile show default --project default >/dev/null 2>&1 \
     || inner_incus profile create default --project default

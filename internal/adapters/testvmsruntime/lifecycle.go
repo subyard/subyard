@@ -144,8 +144,12 @@ func (runtime *Runtime) acquireSlotLocked(
 func (runtime *Runtime) ensureSlotNetwork(ctx context.Context) error {
 	cfg := runtime.Config
 	if _, err := runtime.incus(ctx, "network", "show", cfg.Network, "--project", "default"); err != nil {
+		// Incus' own bridge filter rules include a UDP checksum rewrite, which
+		// kernels refuse from a non-initial user namespace: in an unprivileged
+		// yard the whole bridge setup fails with EPERM. The broker firewall
+		// isolates slot networks; the provisioner repairs older networks.
 		if _, createErr := runtime.incus(ctx, "network", "create", cfg.Network,
-			"ipv4.address=auto", "ipv6.address=none",
+			"ipv4.address=auto", "ipv6.address=none", "ipv4.firewall=false",
 			"user.subyard.managed="+managedMarker, "--project", "default"); createErr != nil {
 			return createErr
 		}

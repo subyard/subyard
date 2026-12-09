@@ -19,9 +19,11 @@ type fakeIncus struct {
 	t        *testing.T
 	projects map[string]*fakeIncusProject
 	networks map[string]string
-	accounts map[string]string
-	fault    []string
-	hostKey  string
+	// networkConfig holds each network's other keys, as create wrote them.
+	networkConfig map[string]map[string]string
+	accounts      map[string]string
+	fault         []string
+	hostKey       string
 }
 
 type fakeIncusProject struct {
@@ -47,7 +49,8 @@ type guestKeyWrite struct {
 func newFakeIncus(t *testing.T) *fakeIncus {
 	fake := &fakeIncus{
 		t: t, projects: make(map[string]*fakeIncusProject),
-		networks: make(map[string]string), accounts: make(map[string]string), hostKey: fixturePublicKey(t),
+		networks: make(map[string]string), networkConfig: make(map[string]map[string]string),
+		accounts: make(map[string]string), hostKey: fixturePublicKey(t),
 	}
 	fake.fakeRunner = &fakeRunner{handler: fake.run}
 	return fake
@@ -85,6 +88,12 @@ func (fake *fakeIncus) incus(args []string) (string, error) {
 		switch args[1] {
 		case "create":
 			fake.networks[name] = incusSetting(args, "user.subyard.managed")
+			fake.networkConfig[name] = make(map[string]string)
+			for _, arg := range args[3:] {
+				if key, value, ok := strings.Cut(arg, "="); ok && key != "user.subyard.managed" {
+					fake.networkConfig[name][key] = value
+				}
+			}
 			return "", nil
 		case "show", "get", "delete":
 			marker, exists := fake.networks[name]
@@ -93,6 +102,7 @@ func (fake *fakeIncus) incus(args []string) (string, error) {
 			}
 			if args[1] == "delete" {
 				delete(fake.networks, name)
+				delete(fake.networkConfig, name)
 			}
 			return marker, nil
 		}
