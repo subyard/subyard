@@ -73,7 +73,7 @@ done
 list_sources() {
   local source
   for source in "$main_list" "$sources"/*.list "$sources"/*.sources; do
-    if [ -f "$source" ]; then printf '  %s bytes %s\n' "$(wc -c < "$source")" "$source" >&2; fi
+    if [ -f "$source" ]; then printf '  %s bytes %s\n' "$(stat -Lc %s -- "$source")" "$source" >&2; fi
   done
 }
 
