@@ -1286,6 +1286,13 @@ assert {item["id"] for item in default_plan["nested"]["include"]} == {
     entry["id"] for entry in [*core["checks"], *profile_checks]
     if "nested-vm" in entry["needs"] and entry["id"] in entries
     and (entry["tier"] == "vm" or entry.get("tier_by_image", {}).get(debian) == "vm")}
+# Runner-tier checks reach the Intel-gated job only with nested-kvm, never with nested-vm alone.
+runner_nested = {entry["id"] for entry in profile_checks if entry["tier"] == "runner" and "nested-kvm" in entry["needs"]}
+assert runner_nested == {"profile:android/share-vm"}
+selected_plan = p.plan(root, ubuntu, " ".join(sorted(runner_nested | {"profile:android/memory-lease"})))
+assert {item["id"] for item in selected_plan["nested"]["include"]} == runner_nested
+assert {item["id"] for item in selected_plan["checks"]["include"]} == {"profile:android/memory-lease"}
+assert all(item["tier"] == "runner" for item in selected_plan["nested"]["include"])
 runner_checks = {
     "profile:telemetry/local", "profile:telemetry/resources", "profile:android/gradle",
     "profile:android/full", "profile:android/memory-lease", "profile:android/share",

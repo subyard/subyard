@@ -77,7 +77,7 @@ def matrix_check(entry, command):
     check = {"id": entry["id"], "command": command}
     # Keep the existing matrix fields while the declarations also describe nested placement.
     profile_periodic = entry["id"].startswith("profile:") and entry["schedule"] == "periodic"
-    if not entry["release"] and not profile_periodic and (needs := [need for need in entry["needs"] if need != "nested-vm"]):
+    if not entry["release"] and not profile_periodic and (needs := [need for need in entry["needs"] if need not in ("nested-vm", "nested-kvm")]):
         check["needs"] = needs
     return entry, check
 
@@ -114,8 +114,10 @@ def plan(root=ROOT, image=declarations.IMAGES[0], checks=None):
             check["manual"] = True
         check["command"] = ["--image", image, *check["command"]]
         # VM-tier checks that boot a VM in the lease use the Intel-gated job; on runner tier
-        # the hosted machine itself provides the host and nothing nests.
-        nested = tier == "vm" and "nested-vm" in entry.get("needs", [])
+        # the hosted machine itself provides the host and nothing nests, unless the check runs
+        # KVM inside a VM on the runner (nested-kvm).
+        needs = entry.get("needs", [])
+        nested = tier == "vm" and "nested-vm" in needs or tier == "runner" and "nested-kvm" in needs
         available[check["id"]] = (check, nested)
     requested = set((checks or "").split())
     # The workflow treats any non-empty input as a selected run, so such a run must name IDs.

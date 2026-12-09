@@ -265,7 +265,7 @@ def runner_problem(root, command):
 
 TIERS = ("system-container", "runner", "vm")
 VM_NEEDS = {"reboot", "kernel", "host-network", "disk-quota", "distro"}
-RUNNER_NEEDS = {"kvm", "idmap-shift", "apparmor", "nested-vm"}
+RUNNER_NEEDS = {"kvm", "idmap-shift", "apparmor", "nested-vm", "nested-kvm"}
 TIER_REASONS = {
     "needs-agent-session-store": "needs mapped write access to the private agent-session store; system-container leases mount it unshifted",
     "needs-idmap-shift": "needs idmapped shift=true mounts unavailable in system-container leases",
