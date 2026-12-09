@@ -38,8 +38,9 @@ timeout() {
 }
 "$SUBYARD_TELEMETRY_COLLECTOR" prepare --data-dir "$SUBYARD_TELEMETRY_DATA_DIR"
 # Per-client controller state authenticates to the bastion with a separately granted key.
-export SUBYARD_E2E_BASTION_IDENTITY="$tmp/granted/id_ed25519"
-telemetry_correlation held
+# A relative path is recorded from the controller's directory.
+export SUBYARD_E2E_BASTION_IDENTITY=granted/id_ed25519
+(cd "$tmp" && telemetry_correlation held)
 unset SUBYARD_E2E_BASTION_IDENTITY
 python3 -B - "$tmp/data" "$ROOT/config/profiles/telemetry" "$tmp/granted/id_ed25519" <<'PY'
 import json
@@ -47,6 +48,7 @@ from pathlib import Path
 import sys
 root = Path(sys.argv[1])
 sys.path.insert(0, sys.argv[2])
+import os
 import sources
 sources.merge_intents(root, root/'sources')
 config = json.loads(next((root / 'sources').glob('*.json')).read_text())
@@ -60,6 +62,26 @@ sources.command_page = lambda command, request=None, environment=None: calls.app
     'schema_version': 1, 'status': 'ok', 'observation': {}}
 sources.fetch(dict(config, transport=sources.read_transport(root, config['route_id'])))
 assert calls[0]['SUBYARD_E2E_BASTION_IDENTITY'] == sys.argv[3], 'observer lost the granted bastion identity'
+# A route without that key keeps the controller identity, not the observer's own override.
+os.environ['SUBYARD_E2E_BASTION_IDENTITY'] = '/observer/override'
+transport = sources.read_transport(root, config['route_id'])
+del transport['bastion_identity']
+sources.fetch(dict(config, transport=transport))
+assert 'SUBYARD_E2E_BASTION_IDENTITY' not in calls[1]
+PY
+# The controller key itself is not recorded twice, so older collectors keep accepting the route.
+IDENTITY="$tmp/controller/id_ed25519" SUBYARD_E2E_BASTION_IDENTITY="$tmp/controller/id_ed25519" LEASE_RUN=12345679 LEASE_SLOT=slot-002 telemetry_correlation held
+python3 -B - "$tmp/data" "$ROOT/config/profiles/telemetry" <<'PY'
+import json
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+sys.path.insert(0, sys.argv[2])
+import sources
+sources.merge_intents(root, root/'sources')
+configs = [json.loads(path.read_text()) for path in (root/'sources').glob('*.json')]
+config = next(item for item in configs if '12345679' in item['associations'])
+assert 'bastion_identity' not in sources.read_transport(root, config['route_id'])
 PY
 # An unavailable observer cannot replace native controller success.
 SUBYARD_TELEMETRY_DATA_DIR="$tmp/unavailable/file"

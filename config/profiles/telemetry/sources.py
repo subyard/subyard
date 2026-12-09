@@ -354,6 +354,8 @@ def fetch(config):
         if not re.fullmatch('[a-z0-9][a-z0-9_-]{0,31}', yard):
             raise ValueError('invalid source yard')
         environment = dict(os.environ)
+        # Without a recorded bastion key the controller authenticated with its own identity.
+        environment.pop('SUBYARD_E2E_BASTION_IDENTITY', None)
         for key, name in [('state_dir', 'SUBYARD_E2E_STATE_DIR'), ('yard_state_dir', 'SUBYARD_E2E_YARD_STATE_DIR'),
                           ('identity', 'SUBYARD_E2E_IDENTITY'), ('bastion_identity', 'SUBYARD_E2E_BASTION_IDENTITY'),
                           ('route', 'SUBYARD_E2E_BASTION_ROUTE'),
