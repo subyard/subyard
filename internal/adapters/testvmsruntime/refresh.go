@@ -3,7 +3,6 @@ package testvmsruntime
 import (
 	"context"
 	"errors"
-	"time"
 )
 
 // RefreshBase builds a new immutable generation without acquiring or replacing a
@@ -32,7 +31,6 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 	if err != nil {
 		return err
 	}
-	broker := rt
 	selected := *rt
 	selected.Config, err = rt.Config.withImage(image)
 	if err != nil {
@@ -43,9 +41,12 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 	ctx, cancel := context.WithTimeout(ctx, ProvisioningTTL-provisioningSafetyMargin)
 	defer cancel()
 	return imageBuildLock(ctx, rt.imageRegistryPath()+".lock", func() error {
-		registry, err := broker.imageRegistry()
+		registry, err := rt.imageRegistry()
 		if err != nil {
 			return err
+		}
+		if rt.Now().Before(registry.RetryAfter) {
+			return errors.New("builder cleanup retry is scheduled")
 		}
 		if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
 			return err
@@ -55,7 +56,6 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 				return rt.deferBuilderCleanup(&registry, err)
 			}
 		}
-		identity := baseRetryKey(name, rt.Config.Image)
 		recipe, err := rt.recipeDigest(name)
 		if err != nil {
 			return err
@@ -70,14 +70,13 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 				registry.LastError = "capacity_" + capacity.Resource
 			}
 			if capacity == nil {
-				registry.setBuildRetry(identity, registry.BuildRetries[identity].next(rt.Now()))
+				registry.deferBuild(recipe, rt.Now())
 			}
 			return errors.Join(err, writeJSONAtomic(rt.imageRegistryPath(), registry))
 		}
 		registry.Bases = append(registry.Bases, built)
 		registry.LastError = ""
-		delete(registry.BuildRetries, identity)
-		registry.RetryAfter, registry.RetryAttempt = time.Time{}, 0
+		delete(registry.BuildRetries, recipe)
 		return writeJSONAtomic(rt.imageRegistryPath(), registry)
 	})
 }

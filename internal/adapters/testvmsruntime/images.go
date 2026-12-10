@@ -45,17 +45,15 @@ type BaseImage struct {
 }
 
 type BaseBuild struct {
-	Key           string            `json:"key"`
-	Environment   string            `json:"environment"`
-	Image         string            `json:"image,omitempty"`
-	Project       string            `json:"project"`
-	Memory        uint64            `json:"memory_bytes"`
-	Disk          uint64            `json:"disk_peak_bytes"`
-	Failure       *readinessFailure `json:"readiness_failure,omitempty"`
-	NativeFailure *CommandEvidence  `json:"native_failure,omitempty"`
-	RetryKey      string            `json:"retry_key,omitempty"`
-	IncidentID    string            `json:"incident_id,omitempty"`
-	IncidentSlot  LeaseSlot         `json:"incident_slot,omitempty"`
+	Key          string            `json:"key"`
+	Environment  string            `json:"environment"`
+	Image        string            `json:"image,omitempty"`
+	Project      string            `json:"project"`
+	Memory       uint64            `json:"memory_bytes"`
+	Disk         uint64            `json:"disk_peak_bytes"`
+	Failure      *readinessFailure `json:"readiness_failure,omitempty"`
+	IncidentID   string            `json:"incident_id,omitempty"`
+	IncidentSlot LeaseSlot         `json:"incident_slot,omitempty"`
 }
 
 type ImageRegistry struct {
@@ -64,12 +62,9 @@ type ImageRegistry struct {
 	Bases         []BaseImage           `json:"bases"`
 	Build         *BaseBuild            `json:"build,omitempty"`
 	BuildRetries  map[string]imageRetry `json:"build_retries,omitempty"`
-	CleanupRetry  imageRetry            `json:"cleanup_retry,omitzero"`
-	SourceImports bool                  `json:"source_imports,omitempty"`
-	// Legacy retry records without a builder identity retain their original scope.
-	RetryAfter   time.Time `json:"retry_after,omitempty"`
-	RetryAttempt uint64    `json:"retry_attempt,omitempty"`
-	LastError    string    `json:"last_error,omitempty"`
+	RetryAfter    time.Time             `json:"retry_after,omitempty"`
+	LastError     string                `json:"last_error,omitempty"`
+	RetryAttempt  uint64                `json:"retry_attempt,omitempty"`
 }
 
 type imageRetry struct {
@@ -77,24 +72,16 @@ type imageRetry struct {
 	Attempt uint64    `json:"attempt"`
 }
 
-func (retry imageRetry) next(now time.Time) imageRetry {
-	retry.Attempt++
-	retry.After = now.Add(recoveryDelay(retry.Attempt))
-	return retry
-}
-
-func (registry *ImageRegistry) setBuildRetry(identity string, retry imageRetry) {
+func (registry *ImageRegistry) deferBuild(recipe string, now time.Time) {
 	if registry.BuildRetries == nil {
 		registry.BuildRetries = make(map[string]imageRetry)
 	}
-	registry.BuildRetries[identity] = retry
+	attempt := registry.BuildRetries[recipe].Attempt + 1
+	registry.BuildRetries[recipe] = imageRetry{After: now.Add(recoveryDelay(attempt)), Attempt: attempt}
 }
 
 func (registry ImageRegistry) latestRetryAfter() time.Time {
 	after := registry.RetryAfter
-	if registry.CleanupRetry.After.After(after) {
-		after = registry.CleanupRetry.After
-	}
 	for _, retry := range registry.BuildRetries {
 		if retry.After.After(after) {
 			after = retry.After
@@ -150,35 +137,6 @@ func (rt *Runtime) imageRegistry() (ImageRegistry, error) {
 			return registry, errors.New("invalid image registry entry")
 		}
 		seen[base.Key] = true
-	}
-	if registry.Build != nil && registry.Build.NativeFailure != nil {
-		evidence := safeBuilderCommand(*registry.Build.NativeFailure)
-		registry.Build.NativeFailure = &evidence
-	}
-	if !registry.RetryAfter.IsZero() {
-		now := time.Now()
-		if rt.Now != nil {
-			now = rt.Now()
-		}
-		legacy := imageRetry{After: registry.RetryAfter, Attempt: registry.RetryAttempt}
-		switch {
-		case !now.Before(legacy.After):
-		case registry.Build == nil || registry.Build.RetryKey != "":
-			return registry, nil
-		case registry.LastError == "base_cleanup_failed":
-			if registry.CleanupRetry.After.IsZero() {
-				registry.CleanupRetry = legacy
-			}
-		default:
-			key, err := rt.builderRetryKey(registry.Build)
-			if err != nil {
-				return registry, err
-			}
-			if registry.BuildRetries[key].After.IsZero() {
-				registry.setBuildRetry(key, legacy)
-			}
-		}
-		registry.RetryAfter, registry.RetryAttempt = time.Time{}, 0
 	}
 	return registry, nil
 }
@@ -250,31 +208,34 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 	if err != nil {
 		return grant, err
 	}
-	cfg, err := pinned.Config.withImage(grant.Environment.Image)
+	rt = pinned
+	cfg, err := rt.Config.withImage(grant.Environment.Image)
 	if err != nil {
 		return grant, err
 	}
-	selected := *pinned
+	selected := *rt
 	selected.Config = cfg
 	rt = &selected
 	ctx, cancel := context.WithTimeout(ctx, ProvisioningTTL-provisioningSafetyMargin)
 	defer cancel()
 	err = imageBuildLock(ctx, rt.imageRegistryPath()+".lock", func() error {
-		registry, err := pinned.imageRegistry()
+		registry, err := rt.imageRegistry()
 		if err != nil {
 			return err
 		}
 		if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
 			return err
 		}
-		identity := baseRetryKey(grant.Environment.Name, rt.Config.Image)
+		recipe, err := rt.recipeDigest(grant.Environment.Name)
+		if err != nil {
+			return err
+		}
 		now := rt.Now()
-		buildRetry := registry.BuildRetries[identity]
-		retryScheduled := now.Before(buildRetry.After) || now.Before(registry.RetryAfter) ||
-			(registry.Build != nil && now.Before(registry.CleanupRetry.After))
+		cleanupScheduled := now.Before(registry.RetryAfter)
+		retryScheduled := cleanupScheduled || now.Before(registry.BuildRetries[recipe].After)
 		var refreshErr error
 		switch {
-		case retryScheduled && registry.Build != nil:
+		case cleanupScheduled && registry.Build != nil:
 			refreshErr = errors.New("builder cleanup retry is scheduled")
 		case retryScheduled:
 			refreshErr = errors.New("base build retry is scheduled; retry after backoff")
@@ -300,10 +261,6 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 				return err
 			}
 		}
-		recipe, err := rt.recipeDigest(grant.Environment.Name)
-		if err != nil {
-			return err
-		}
 		upstream, _, upstreamErr := rt.upstreamImage(ctx, environmentImageType(grant.Environment.Name))
 		if upstreamErr != nil {
 			registry.LastError = "upstream_lookup_failed"
@@ -320,8 +277,7 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 		for i := range registry.Bases {
 			candidate := &registry.Bases[i]
 			age := now.Sub(candidate.CreatedAt)
-			if candidate.Unusable || candidate.Environment != grant.Environment.Name || normalizedImage(candidate.Image) != normalizedImage(grant.Environment.Image) ||
-				candidate.Recipe != recipe || candidate.Architecture != imageArchitecture() || age < 0 || age >= baseMaxAge {
+			if !candidate.matches(*grant.Environment, recipe) || age < 0 || age >= baseMaxAge {
 				continue
 			}
 			if upstreamErr == nil && candidate.Upstream != upstream.Fingerprint {
@@ -360,7 +316,7 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 						reason = capacity.Resource
 						registry.LastError = "capacity_" + reason
 					} else {
-						registry.setBuildRetry(identity, buildRetry.next(rt.Now()))
+						registry.deferBuild(recipe, rt.Now())
 					}
 				}
 				var verifyErr error
@@ -382,11 +338,12 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 							writeJSONAtomic(rt.imageRegistryPath(), registry))
 					}
 				}
-				registry.LastError = upstreamRefreshDeferredPrefix + reason
+				if registry.LastError != "base_cleanup_failed" {
+					registry.LastError = upstreamRefreshDeferredPrefix + reason
+				}
 			} else {
 				registry.LastError = ""
-				delete(registry.BuildRetries, identity)
-				registry.RetryAfter, registry.RetryAttempt = time.Time{}, 0
+				delete(registry.BuildRetries, recipe)
 				registry.Bases = append(registry.Bases, built)
 				base = &registry.Bases[len(registry.Bases)-1]
 			}
@@ -497,7 +454,7 @@ func (rt *Runtime) cachedBaseUsable(ctx context.Context, owner string, base Base
 func (rt *Runtime) usableStaleBase(ctx context.Context, owner string, candidates []*BaseImage) (*BaseImage, error) {
 	for _, candidate := range candidates {
 		// Upstream lookup and admission may have taken the base past its cutoff.
-		if age := rt.Now().Sub(candidate.CreatedAt); age < 0 || age >= baseMaxAge {
+		if age := rt.Now().Sub(candidate.CreatedAt); candidate.Unusable || age < 0 || age >= baseMaxAge {
 			continue
 		}
 		usable, err := rt.cachedBaseUsable(ctx, owner, *candidate)
@@ -546,7 +503,7 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 	// Conservatively require evidence before cleanup until validation is durable.
 	// A failure-state write can fail too; the earlier staging record must protect
 	// an interrupted builder even when no observed readiness outcome survives.
-	registry.Build = &BaseBuild{Key: buildKey, Environment: spec.Name, Image: spec.Image, RetryKey: baseRetryKey(spec.Name, rt.Config.Image), Project: cfg.Project, Memory: buildRAM, Disk: buildDisk, IncidentSlot: slot,
+	registry.Build = &BaseBuild{Key: buildKey, Environment: spec.Name, Image: spec.Image, Project: cfg.Project, Memory: buildRAM, Disk: buildDisk, IncidentSlot: slot,
 		Failure: &readinessFailure{Label: "base builder validation incomplete", Project: cfg.Project, VM: vm, Phase: "builder-preparation", Budget: cfg.BootTimeout, StartedAt: rt.Now(), LastProbe: "error_kind=not_observed"}}
 	if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
 		return result, err
@@ -558,8 +515,7 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 			return
 		}
 		var failure *readinessFailure
-		hasReadiness := errors.As(buildErr, &failure)
-		if !hasReadiness {
+		if !errors.As(buildErr, &failure) {
 			failure = registry.Build.Failure
 			failure.ObservedAt = rt.Now()
 			failure.LastProbe = readinessProbeMetadata(buildErr)
@@ -567,22 +523,11 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 			if errors.As(buildErr, &install) {
 				failure.Phase = "guest-toolchain"
 			}
+			// Quarantine must link the private builder's durable incident too.
+			buildErr = errors.Join(buildErr, failure)
 		}
 		failure.Project = cfg.Project
 		registry.Build.Failure = failure
-		var native *CommandError
-		if errors.As(failure.probeError, &native) || errors.As(buildErr, &native) {
-			command := "incus"
-			if len(native.Args) != 0 {
-				command += " " + native.Args[0]
-			}
-			evidence := safeBuilderCommand(CommandEvidence{Command: command, ExitCode: native.ExitCode,
-				DurationMS: native.Duration.Milliseconds(), Error: native.Message})
-			registry.Build.NativeFailure = &evidence
-			buildErr = errors.Join(&builderCommandFailure{evidence: evidence, cause: buildErr}, failure)
-		} else if !hasReadiness {
-			buildErr = errors.Join(buildErr, failure)
-		}
 		if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
 			buildErr = errors.Join(buildErr, fmt.Errorf("persist pending builder evidence: %w", err))
 			return
@@ -643,12 +588,29 @@ ssh_pwauth: false
 		if !builderSourceCacheMiss(ctx, source, err) {
 			return result, err
 		}
-		if sourceErr := rt.stageBuilderSource(ctx, registry, upstream, source); sourceErr != nil {
-			return result, fmt.Errorf("retrieve exact source after daemon lookup miss: %w", sourceErr)
+		var candidates []*BaseImage
+		for i := range registry.Bases {
+			if base := &registry.Bases[i]; base.matches(spec, recipe) {
+				candidates = append(candidates, base)
+			}
 		}
-		args[1] = "local:" + upstream.Fingerprint
-		if _, err := builder.incus(ctx, args...); err != nil {
+		base, verifyErr := rt.usableStaleBase(ctx, registry.Owner, candidates)
+		if base != nil || verifyErr != nil {
+			return result, errors.Join(err, verifyErr)
+		}
+		// A cold build can use the daemon's current selector while its index
+		// catches up. Record what Incus actually used for future freshness checks.
+		args[1] = rt.Config.Image
+		if _, selectorErr := builder.incus(ctx, args...); selectorErr != nil {
 			return result, err
+		}
+		fingerprint, err := builder.incus(ctx, "config", "get", vm, "volatile.base_image", "--project", cfg.Project)
+		if err != nil {
+			return result, err
+		}
+		upstream.Fingerprint = strings.TrimSpace(fingerprint)
+		if !imageFingerprint.MatchString(upstream.Fingerprint) {
+			return result, errors.New("builder source fingerprint unavailable")
 		}
 	}
 	// Runs before the evidence defer above, so the builder and slot incidents store the records;
@@ -753,18 +715,16 @@ test "$(systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer | tr '\n' '
 		return result, context.Cause(ctx)
 	}
 	if validationErr != nil {
-		return result, &readinessFailure{Label: "post-upgrade base tool validation", VM: vm, Phase: "base-tools", Budget: cfg.BootTimeout, StartedAt: validationStarted, ObservedAt: builder.Now(), LastProbe: readinessProbeMetadata(validationErr), Expired: expired, probeError: validationErr}
+		return result, &readinessFailure{Label: "post-upgrade base tool validation", VM: vm, Phase: "base-tools", Budget: cfg.BootTimeout, StartedAt: validationStarted, ObservedAt: builder.Now(), LastProbe: readinessProbeMetadata(validationErr), Expired: expired}
 	}
 	manifest, err := builder.guest(ctx, vm, nil, "cat", "/var/lib/subyard/base-manifest.sha256")
-	if err != nil {
-		return result, err
-	}
-	if !imageFingerprint.MatchString(strings.TrimSpace(manifest)) {
+	if err != nil || !imageFingerprint.MatchString(strings.TrimSpace(manifest)) {
 		return result, errors.New("verified base dependency manifest missing")
 	}
-	registry.Build.Failure.Phase = "builder-finalization"
-	registry.Build.Failure.StartedAt = rt.Now()
+	pendingCapture := registry.Build.Failure
+	registry.Build.Failure = nil
 	if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
+		registry.Build.Failure = pendingCapture
 		return result, err
 	}
 	result = BaseImage{Environment: spec.Name, Image: spec.Image, Recipe: recipe, Upstream: upstream.Fingerprint, Architecture: upstream.Architecture,
@@ -814,11 +774,8 @@ sync`
 		return result, errors.New("published image cache exceeds budget or cannot be measured")
 	}
 	// Commit before removing staging: a crash can recover either side safely.
-	pendingCapture := registry.Build.Failure
-	registry.Build.Failure = nil
 	registry.Bases = append(registry.Bases, result)
 	if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
-		registry.Build.Failure = pendingCapture
 		return result, err
 	}
 	if err := rt.cleanupImageBuild(ctx, store, registry); err != nil {
@@ -946,7 +903,7 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		// Incus publish creates a server-side task that can outlive a killed
 		// client. The task has no source resource until publication completes,
 		// so only the dedicated, marker-owned builder project scopes it safely.
-		operations, err := builder.builderOperations(ctx, cfg.Project)
+		operations, err := builder.builderOperations(ctx)
 		if err != nil {
 			return err
 		}
@@ -1010,9 +967,6 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 			return err
 		}
 	}
-	if err := rt.cleanupBuilderSource(build); err != nil {
-		return err
-	}
 	// A crash after publish but before the registry commit can leave a complete
 	// image. Only images carrying this exact staging identity are ours to remove.
 	published, err := rt.listImages(ctx, "local:", "user.subyard.build_key="+build.Key, "--project", "default")
@@ -1035,10 +989,6 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 			continue
 		}
 		if pins[image.Fingerprint] || len(image.Aliases) != 0 {
-			// Earlier fallback imports carried a build key without a base key.
-			if !image.Public && image.Properties["user.subyard.base_key"] == "" && image.Properties["user.subyard.base_recipe"] == "" {
-				continue
-			}
 			return errors.New("uncommitted builder image has external references")
 		}
 		if err := rt.deleteImageAndVerify(ctx, image.Fingerprint); err != nil {
@@ -1051,13 +1001,14 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		}
 	}
 	registry.Build = nil
-	registry.CleanupRetry = imageRetry{}
+	registry.RetryAfter, registry.RetryAttempt = time.Time{}, 0
 	return writeJSONAtomic(rt.imageRegistryPath(), registry)
 }
 
 func (rt *Runtime) deferBuilderCleanup(registry *ImageRegistry, cause error) error {
 	registry.LastError = "base_cleanup_failed"
-	registry.CleanupRetry = registry.CleanupRetry.next(rt.Now())
+	registry.RetryAttempt++
+	registry.RetryAfter = rt.Now().Add(recoveryDelay(registry.RetryAttempt))
 	return errors.Join(cause, writeJSONAtomic(rt.imageRegistryPath(), registry))
 }
 
@@ -1254,22 +1205,14 @@ func (rt *Runtime) ReapImages(ctx context.Context, store LeaseStore) error {
 		return err
 	}
 	if registry.Build != nil {
-		now := rt.Now()
-		identity, err := rt.builderRetryKey(registry.Build)
-		if err != nil {
-			return err
-		}
-		if now.Before(registry.RetryAfter) || now.Before(registry.CleanupRetry.After) || now.Before(registry.BuildRetries[identity].After) {
+		if rt.Now().Before(registry.RetryAfter) {
 			return nil
 		}
 		if err := rt.cleanupImageBuild(ctx, store, &registry); err != nil {
 			return rt.deferBuilderCleanup(&registry, err)
 		}
 	}
-	if err := rt.pruneImages(ctx, store, &registry, false); err != nil {
-		return err
-	}
-	return rt.reapBuilderSources(ctx, store, registry)
+	return rt.pruneImages(ctx, store, &registry, false)
 }
 
 // builderRuntime projects the persisted staging identity, never the slot's VMs.
@@ -1305,8 +1248,8 @@ func verifyBuilderInstances(ctx context.Context, builder *Runtime, registry *Ima
 	return nil
 }
 
-func (rt *Runtime) builderOperations(ctx context.Context, project string) ([]incusOperation, error) {
-	body, err := rt.incus(ctx, "operation", "list", "--project", project, "--format", "json")
+func (rt *Runtime) builderOperations(ctx context.Context) ([]incusOperation, error) {
+	body, err := rt.incus(ctx, "operation", "list", "--project", rt.Config.Project, "--format", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -1350,7 +1293,7 @@ func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageReg
 		return err
 	}
 	if len(names) == 0 {
-		operations, err := builder.builderOperations(captureCtx, build.Project)
+		operations, err := builder.builderOperations(captureCtx)
 		if err != nil {
 			return err
 		}
@@ -1392,7 +1335,7 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 	diagnostics := map[string]string{"builder_inventory": "verified_absent"}
 	if !instanceAbsent {
 		diagnostics = builder.recoveryDiagnostics(nativeCtx, build.Failure.VM)
-		builder.captureBuilderGuestLogs(ctx, build.Failure.VM, waitForAgent && !build.Failure.stoppedDuringBoot() && build.Failure.Phase != "builder-finalization", diagnostics)
+		builder.captureBuilderGuestLogs(ctx, build.Failure.VM, waitForAgent && !build.Failure.stoppedDuringBoot(), diagnostics)
 	}
 	var install *guestToolchainError
 	if errors.As(buildErr, &install) {
@@ -1410,15 +1353,17 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 		diagnostics[name] = value
 	}
 	diagnostics["readiness"] = readinessEvidence(build.Failure)
-	if build.NativeFailure != nil {
-		diagnostics["builder_native_failure"] = incidentJSON(safeBuilderCommand(*build.NativeFailure))
-	}
 	diagnostics["resource"] = incidentJSON(map[string]string{
 		"resource_kind": "base_builder", "project": build.Project, "vm": build.Failure.VM, "build_key": build.Key,
 	})
 	cause := error(build.Failure)
+	var native *CommandError
+	if errors.As(buildErr, &native) {
+		cause = errors.Join(cause, &CommandError{Name: "incus", Args: native.Args[:min(1, len(native.Args))],
+			ExitCode: native.ExitCode, Duration: native.Duration, Message: native.Message})
+	}
 	if events != nil {
-		cause = errors.Join(build.Failure, events)
+		cause = errors.Join(cause, events)
 	}
 	artifact, err := rt.eventRecorder().SaveIncident(build.IncidentSlot, cause, diagnostics)
 	if err != nil {
@@ -1614,27 +1559,10 @@ section cloud`
 
 // Missing image metadata belongs to the original Debian base namespace.
 func (base BaseImage) identity() string {
-	return baseIdentity(base.Environment, base.Image)
+	return base.Environment + "/" + normalizedImage(base.Image)
 }
 
-func baseIdentity(environment, image string) string {
-	return environment + "/" + normalizedImage(image)
-}
-
-func baseRetryKey(environment, source string) string {
-	if !strings.Contains(source, ":") {
-		source = "local:" + source
-	}
-	return environment + "/" + imageKey(source)
-}
-
-func (rt *Runtime) builderRetryKey(build *BaseBuild) (string, error) {
-	if build.RetryKey != "" {
-		return build.RetryKey, nil
-	}
-	cfg, err := rt.Config.withImage(build.Image)
-	if err != nil {
-		return "", err
-	}
-	return baseRetryKey(build.Environment, cfg.Image), nil
+func (base BaseImage) matches(spec EnvironmentSpec, recipe string) bool {
+	return !base.Unusable && base.Environment == spec.Name && normalizedImage(base.Image) == normalizedImage(spec.Image) &&
+		base.Recipe == recipe && base.Architecture == imageArchitecture()
 }

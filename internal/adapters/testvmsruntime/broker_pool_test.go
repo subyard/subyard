@@ -367,7 +367,7 @@ func TestBrokerAcquireAfterBuilderInitFailure(t *testing.T) {
 				}
 				registry, err := rt.imageRegistry()
 				brokerMust(t, err)
-				retry := registry.BuildRetries[baseRetryKey(EnvironmentPair, rt.Config.Image)]
+				retry := registry.BuildRetries[recipe]
 				if !retry.After.After(f.now) || retry.Attempt != 1 || (index == 2 && !retry.After.Equal(retryAfter)) {
 					t.Fatalf("slot %d changed the build backoff: %+v", index, retry)
 				}
@@ -408,7 +408,7 @@ func TestBrokerAcquireAfterBuilderInitFailure(t *testing.T) {
 				f.acquire(3, "retry-upstream")
 				registry, err := rt.imageRegistry()
 				brokerMust(t, err)
-				retry := registry.BuildRetries[baseRetryKey(EnvironmentPair, rt.Config.Image)]
+				retry := registry.BuildRetries[recipe]
 				if builds != 2 || retry.Attempt != 2 || !retry.After.After(f.now) ||
 					registry.Build == nil || registry.Build.IncidentID == builderIncident {
 					t.Fatalf("expired backoff did not trigger a fresh attempt: builds=%d registry=%+v", builds, registry)

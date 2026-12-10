@@ -21,6 +21,26 @@ func syntheticBrokerMemory() (BrokerMemoryCapacity, error) {
 		EffectiveRAMLimit: brokerRAMBytes, AllocationScopeVerified: true}, nil
 }
 
+func TestResourceStatusReportsLaterBuildOrCleanupRetry(t *testing.T) {
+	f := newBaseRotationFixture(t)
+	brokerMust(t, os.MkdirAll(f.rt.Config.StateDir, 0700))
+	global := f.now.Add(2 * time.Minute)
+	for _, delay := range []time.Duration{time.Minute, 5 * time.Minute} {
+		build := f.now.Add(delay)
+		registry := ImageRegistry{SchemaVersion: 1, Owner: strings.Repeat("a", 32), RetryAfter: global, BuildRetries: map[string]imageRetry{
+			f.recipe(EnvironmentContainer, ""): {After: build, Attempt: 1},
+		}}
+		brokerMust(t, writeJSONAtomic(f.rt.imageRegistryPath(), registry))
+		want := global
+		if build.After(want) {
+			want = build
+		}
+		if got := f.rt.ResourceStatus(f.ctx, LeasePool{}).RetryAfter; !got.Equal(want) {
+			t.Fatalf("reported retry deadline %s, want %s", got, want)
+		}
+	}
+}
+
 func TestResourceStatusIsReadOnlyAndSeparatesPhysicalUsage(t *testing.T) {
 	cfg := fixtureConfig(t)
 	now := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)

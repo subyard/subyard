@@ -57,19 +57,6 @@ func TestBuilderProjectOwnershipCannotBeAdopted(t *testing.T) {
 	}
 }
 
-func TestBuilderNativeEvidenceRetainsOnlyRecognizedDiagnostics(t *testing.T) {
-	const native = "Failed getting remote image info: Failed getting image: The requested image couldn't be found"
-	evidence := CommandEvidence{Command: "incus init", ExitCode: 1, DurationMS: 71, Error: "Error: Failed instance creation: " + native}
-	if got := safeBuilderCommand(evidence); got.Error != native || got.Command != evidence.Command || got.ExitCode != 1 || got.DurationMS != 71 {
-		t.Fatalf("recognized lookup failure was lost: %+v", got)
-	}
-	evidence.Command += " secret-argument"
-	evidence.Error += " token='fixture credential'"
-	if got := safeBuilderCommand(evidence); got.Command != "incus" || got.Error != "native output withheld" {
-		t.Fatal("free-form native message or arguments reached builder evidence")
-	}
-}
-
 const builderGuestLogFixture = "\x00reboot journal\x00previous boot journal\x00current journal\x00apt term\x00apt history\x00cloud-init"
 
 func TestBuilderAPTNetworkEvidenceRetainsProbeFailure(t *testing.T) {
@@ -191,7 +178,7 @@ func TestCaptureBuilderGuestLogs(t *testing.T) {
 }
 
 func TestBuilderCleanupRequiresPhysicalProofAndRecoversUncommittedImages(t *testing.T) {
-	for _, failure := range []string{"", "other_task", "finished_publish", "marker", "publish", "operations", "stop", "delete", "reference", "shared-source", "evidence", "evidence_write", "evidence_foreign", "evidence_receipt"} {
+	for _, failure := range []string{"", "other_task", "finished_publish", "marker", "publish", "operations", "stop", "delete", "reference", "evidence", "evidence_write", "evidence_foreign", "evidence_receipt"} {
 		t.Run(failure, func(t *testing.T) {
 			cfg := fixtureConfig(t)
 			if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
@@ -287,13 +274,10 @@ func TestBuilderCleanupRequiresPhysicalProofAndRecoversUncommittedImages(t *test
 					return nil, nil, nil
 				case "image list local: user.subyard.build_key=" + key + " --project default --format json":
 					image := incusImage{Fingerprint: fingerprint, Properties: map[string]string{"user.subyard.build_key": key, "user.subyard.base_owner": owner}}
-					if failure != "shared-source" {
-						image.Properties["user.subyard.base_key"] = key
-					}
 					payload, _ := json.Marshal([]incusImage{image})
 					return payload, nil, nil
 				case "list --all-projects --format json":
-					if failure == "reference" || failure == "shared-source" {
+					if failure == "reference" {
 						return []byte(`[{"config":{"volatile.base_image":"` + fingerprint + `"}}]`), nil, nil
 					}
 					return []byte("[]"), nil, nil
@@ -332,11 +316,7 @@ func TestBuilderCleanupRequiresPhysicalProofAndRecoversUncommittedImages(t *test
 				}
 			}
 			err := runtime.cleanupImageBuild(context.Background(), store, &registry)
-			if failure == "shared-source" {
-				if err != nil || registry.Build != nil || !vmDeleted || imageDeleted {
-					t.Fatalf("shared source blocked builder cleanup or was removed: %v", err)
-				}
-			} else if failure == "" || failure == "other_task" || failure == "finished_publish" || failure == "evidence" {
+			if failure == "" || failure == "other_task" || failure == "finished_publish" || failure == "evidence" {
 				if err != nil || registry.Build != nil || !vmDeleted || !imageDeleted {
 					t.Fatalf("cleanup failed: err=%v build=%#v vm=%v image=%v", err, registry.Build, vmDeleted, imageDeleted)
 				}
@@ -655,87 +635,7 @@ func TestWarmAcquireDefersUpstreamRefresh(t *testing.T) {
 
 func TestWarmAcquirePreservesRefreshDiagnosticsDuringBackoff(t *testing.T) {
 	testWarmAcquireImage(t, "ubuntu-26.04", EnvironmentContainer,
-		"retry-current", "retry-offline", "retry-cleanup-failed", "retry-cross-cleanup-error")
-}
-
-func TestColdVMAcquireCanCleanFailedContainerBuildDuringItsBackoff(t *testing.T) {
-	testColdVMAcquireDuringOtherBuildBackoff(t, false)
-}
-
-func TestColdVMAcquireDoesNotInheritBackoffFromConfiguredMirror(t *testing.T) {
-	testColdVMAcquireDuringOtherBuildBackoff(t, true)
-}
-
-func testColdVMAcquireDuringOtherBuildBackoff(t *testing.T, mirror bool) {
-	t.Helper()
-	cfg := fixtureConfig(t)
-	previous := BaseBuild{Key: strings.Repeat("c", 64), Environment: EnvironmentContainer, Image: "ubuntu-26.04", Project: cfg.Project + "-builder"}
-	requested := ""
-	if mirror {
-		cfg.Image = "mirror:debian/13/cloud"
-		previous.Environment, previous.Image = EnvironmentPair, ""
-		requested = DefaultImage
-	}
-	cfg.StateDir = testkit.TempDir(t)
-	cfg.RecipeRoot = testkit.TempDir(t)
-	testkit.WriteFile(t, filepath.Join(cfg.RecipeRoot, "manifest.sha256"), []byte("pinned recipe"), 0600)
-	now := time.Now()
-	buildStarted := errors.New("cold VM build reached")
-	upstreamCalls := 0
-	rt := Runtime{Config: cfg, Now: func() time.Time { return now },
-		brokerMemoryProbe: syntheticBrokerMemory, memoryProbe: func() (MemoryCapacity, error) { return MemoryCapacity{Available: 64 << 30}, nil },
-		diskUsageProbe: func(context.Context) (uint64, error) { return 10 << 30, nil },
-		cacheProbe:     func(context.Context) (CacheUsage, error) { return CacheUsage{}, nil },
-		Runner: &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
-			switch command := strings.Join(args, " "); {
-			case command == "image list images: debian/13/cloud type=virtual-machine --format json":
-				upstreamCalls++
-				if upstreamCalls == 2 {
-					return nil, nil, buildStarted
-				}
-				return []byte(`[{"fingerprint":"` + strings.Repeat("a", 64) + `","architecture":"` + imageArchitecture() + `","type":"virtual-machine","aliases":[{"name":"debian/13/cloud"}]}]`), nil, nil
-			case command == "query /1.0/storage-pools/default/resources":
-				return []byte(`{"space":{"total":171798691840,"used":10737418240}}`), nil, nil
-			case command == "project list --format csv -c n":
-				return nil, nil, nil
-			case command == "list --all-projects --format json", strings.HasPrefix(command, "image list local: user.subyard.build_key="):
-				return []byte("[]"), nil, nil
-			default:
-				return nil, nil, fmt.Errorf("unexpected native command %s", command)
-			}
-		}},
-	}
-	registry := ImageRegistry{SchemaVersion: 1, Owner: strings.Repeat("b", 32), LastError: upstreamRefreshDeferredPrefix + "build_failed",
-		RetryAfter: now.Add(time.Minute), RetryAttempt: 1, Build: &previous}
-	if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
-		t.Fatal(err)
-	}
-	store := LeaseStore{Path: cfg.leaseState(), SlotCount: 1}
-	spec, err := cfg.EnvironmentSpec(EnvironmentPair)
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec.Image = requested
-	grant, err := store.AcquireV3Slot(spec, "client", "SHA256:key", "yard", "Project", "run", "tests", "slot-001")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = rt.prepareEnvironment(context.Background(), store, grant, rt.slotRuntime(1, "")); !errors.Is(err, buildStarted) {
-		t.Fatalf("another base's backoff blocked a cold VM build: %v", err)
-	}
-	got, err := rt.imageRegistry()
-	if err != nil || got.Build != nil {
-		t.Fatalf("VM build started before reconciling prior staging: build=%+v err=%v", got.Build, err)
-	}
-	previousCfg, err := cfg.withImage(previous.Image)
-	if err != nil {
-		t.Fatal(err)
-	}
-	previousRetry := got.BuildRetries[baseRetryKey(previous.Environment, previousCfg.Image)]
-	vmRetry := got.BuildRetries[baseRetryKey(EnvironmentPair, "images:debian/13/cloud")]
-	if len(got.BuildRetries) != 2 || !previousRetry.After.Equal(registry.RetryAfter) || previousRetry.Attempt != 1 || vmRetry.Attempt != 1 || !vmRetry.After.After(now) {
-		t.Fatalf("build retry schedules interfered: previous=%+v vm=%+v", previousRetry, vmRetry)
-	}
+		"retry-current", "retry-offline", "retry-cleanup-failed")
 }
 
 func testWarmAcquireImage(t *testing.T, image, environment string, modes ...string) {
@@ -801,10 +701,6 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 						Project: cfg.Project + "-builder", Memory: 1 << 30}
 					registry.LastError = "base_cleanup_failed"
 					wantBuildError = registry.LastError
-				} else if mode == "retry-cross-cleanup-error" {
-					registry.Build = &BaseBuild{Key: strings.Repeat("2", 64), Environment: EnvironmentPair,
-						Project: cfg.Project + "-builder", Memory: 1 << 30}
-					wantBuildError = "base_cleanup_failed"
 				} else if offline {
 					wantBuildError = "upstream_lookup_failed"
 				}
@@ -844,8 +740,6 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 			runtime.Runner = &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
 				command := strings.Join(args, " ")
 				switch command {
-				case "project list --format csv -c n":
-					return nil, nil, errors.New("builder project inventory unavailable")
 				case "query /1.0/storage-pools/default/resources":
 					if limitedDisk {
 						// 40 GiB fits the lease and reserve, but not the builder peak and reserve.
@@ -947,9 +841,6 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 					t.Fatalf("warm acquire changed backoff diagnostics: persisted=%q status=%q deferred=%q retry_after=%v",
 						persisted.LastError, status.LastBuildError, status.BaseRefreshDeferred, status.RetryAfter)
 				}
-				if mode == "retry-cross-cleanup-error" && (persisted.Build == nil || persisted.CleanupRetry.Attempt != 1) {
-					t.Fatalf("failed cleanup did not retain the builder and schedule a retry: %+v", persisted.Build)
-				}
 			}
 			if deferred {
 				resource := "disk"
@@ -1003,7 +894,7 @@ func TestPruneRetainsUnusableForeignImageWithoutBlockingHealthyBase(t *testing.T
 }
 
 func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
-	for _, phase := range []string{"project-create", "init-empty", "partial-init", "init-active", "project-unavailable", "inventory-unavailable", "ssh-policy", "upstream-cache-miss", "upstream-wrong-archive", "upstream-late-upload"} {
+	for _, phase := range []string{"project-create", "init-empty", "partial-init", "init-active", "project-unavailable", "inventory-unavailable", "ssh-policy"} {
 		t.Run(phase, func(t *testing.T) {
 			cfg := fixtureConfig(t)
 			if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
@@ -1012,22 +903,13 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 			project, owner := cfg.Project+"-builder", strings.Repeat("a", 32)
 			projectExists, vmExists := false, false
 			buildKey := ""
-			const archive = "fixture upstream archive"
-			fingerprint := imageKey(archive)
-			sourceFallback := strings.HasPrefix(phase, "upstream-")
-			var stagedSource, sourceReferenced bool
-			var uploadCheckpoint []byte
-			const credentialFixture = `token='single-quoted credential' password="double-quoted credential" capability=bare-credential Authorization: Bearer header-credential`
-			afterLocalInit := errors.New("builder reached cloud-init preparation from the local source")
-			nativeFailure := &CommandError{Name: "incus", ExitCode: 1, Duration: 188 * time.Millisecond, Message: credentialFixture}
+			nativeFailure := &CommandError{Name: "incus", Args: []string{"exec", "e2e-base-1"}, ExitCode: 1, Duration: 188 * time.Millisecond, Message: "native SSH policy failure token=fixture-token"}
 			stops, deletes, consoles := 0, 0, 0
 			runner := &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
 				command := strings.Join(args, " ")
 				switch command {
 				case "image list images: debian/13/cloud type=virtual-machine --format json":
-					return []byte(`[{"fingerprint":"` + fingerprint + `","architecture":"` + imageArchitecture() + `","type":"virtual-machine","aliases":[{"name":"debian/13/cloud"}]}]`), nil, nil
-				case "image list local: " + fingerprint + " --project default --format json":
-					return []byte("[]"), nil, nil
+					return []byte(`[{"fingerprint":"` + strings.Repeat("b", 64) + `","architecture":"` + imageArchitecture() + `","type":"virtual-machine","aliases":[{"name":"debian/13/cloud"}]}]`), nil, nil
 				case "query /1.0/storage-pools/default/resources":
 					return []byte(`{"space":{"total":171798691840,"used":10737418240}}`), nil, nil
 				case "project list --format csv -c n":
@@ -1060,14 +942,6 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 						"expanded_devices": map[string]any{cloudInitDevice: map[string]string{"type": "disk", "source": "cloud-init:config"}}})
 					return body, nil, err
 				case "start e2e-base-1 --project " + project:
-					if phase == "upstream-cache-miss" {
-						return nil, nil, afterLocalInit
-					}
-					return nil, nil, nil
-				case "operation list --project default --format json":
-					return []byte(`[{"class":"task","description":"Downloading image","status_code":103}]`), nil, nil
-				case "image delete " + fingerprint + " --project default":
-					stagedSource = false
 					return nil, nil, nil
 				case "operation list --project " + project + " --format json":
 					if phase == "init-active" {
@@ -1099,45 +973,9 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 					vmExists = false
 					return nil, nil, nil
 				case "list --all-projects --format json":
-					if sourceReferenced {
-						return []byte(`[{"project":"other","config":{"volatile.base_image":"` + fingerprint + `"}}]`), nil, nil
-					}
 					return []byte("[]"), nil, nil
 				}
 				switch {
-				case sourceFallback && len(args) > 3 && args[0] == "image" && args[1] == "export":
-					if args[2] != "images:"+fingerprint {
-						t.Fatalf("export used the wrong image: %v", args)
-					}
-					body := archive
-					if phase == "upstream-wrong-archive" {
-						body += " changed after the fingerprint lookup"
-					}
-					testkit.WriteFile(t, args[3]+".tar.xz", []byte(body), 0600)
-					return nil, nil, nil
-				case sourceFallback && strings.HasPrefix(command, "image import "):
-					if phase == "upstream-wrong-archive" {
-						t.Fatal("import accepted different bytes under the requested fingerprint")
-					}
-					if !strings.Contains(command, "user.subyard.base_owner="+owner) || !strings.Contains(command, builderSourceMarker+"="+buildKey) {
-						t.Fatalf("source imported without durable staging ownership: %v", args)
-					}
-					if phase == "upstream-late-upload" {
-						var err error
-						uploadCheckpoint, err = os.ReadFile(filepath.Join(cfg.StateDir, "images.json"))
-						if err != nil {
-							t.Fatal(err)
-						}
-						return nil, nil, context.Canceled
-					}
-					stagedSource = true
-					return nil, nil, nil
-				case phase == "upstream-cache-miss" && strings.HasPrefix(command, "init local:"+fingerprint+" "):
-					if !stagedSource {
-						t.Fatal("builder retried before the source import completed")
-					}
-					vmExists = true
-					return nil, nil, nil
 				case strings.HasPrefix(command, "query /1.0/instances/e2e-base-1/metadata?"):
 					return []byte(`{"templates":{}}`), nil, nil
 				case strings.HasPrefix(command, "exec e2e-base-1 "):
@@ -1167,26 +1005,9 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 					if phase == "ssh-policy" {
 						return nil, nil, nil
 					}
-					if phase == "init-empty" {
-						nativeFailure.Args = args
-						return nil, nil, nativeFailure
-					}
-					if sourceFallback {
-						nativeFailure.Args = args
-						nativeFailure.Message = "Error: Failed instance creation: Failed getting remote image info: Failed getting image: The requested image couldn't be found"
-						return nil, nil, nativeFailure
-					}
 					return nil, nil, errors.New("native init failed")
 				case strings.HasPrefix(command, "project set "+project+" "), strings.HasPrefix(command, "profile device set default root "):
 					return nil, nil, nil
-				case command == "image list local: user.subyard.base_owner="+owner+" --project default --format json":
-					if stagedSource {
-						payload, err := json.Marshal([]incusImage{{Fingerprint: fingerprint, Properties: map[string]string{
-							"user.subyard.base_owner": owner, builderSourceMarker: buildKey,
-						}}})
-						return payload, nil, err
-					}
-					return []byte("[]"), nil, nil
 				case strings.HasPrefix(command, "image list local: user.subyard.build_key="):
 					return []byte("[]"), nil, nil
 				}
@@ -1214,52 +1035,6 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 				}
 			}
 			_, buildErr := runtime.buildBase(context.Background(), store, grant, &registry, "recipe")
-			if phase == "upstream-wrong-archive" {
-				if buildErr == nil || !strings.Contains(buildErr.Error(), "exported upstream image fingerprint mismatch") || vmExists || stagedSource {
-					t.Fatalf("builder failed to refuse a changed upstream archive: %v", buildErr)
-				}
-				return
-			}
-			if phase == "upstream-cache-miss" {
-				if !errors.Is(buildErr, afterLocalInit) || !stagedSource {
-					t.Fatalf("builder failed to resume from the verified local source: %v", buildErr)
-				}
-				dir := runtime.builderSourceDir(registry.Build)
-				sourceReferenced = true
-				if err := runtime.cleanupImageBuild(context.Background(), store, &registry); err != nil || !stagedSource || registry.Build != nil {
-					t.Fatalf("unrelated download or shared source blocked cleanup: %v", err)
-				}
-				if err := runtime.ReapImages(context.Background(), store); err != nil || !stagedSource {
-					t.Fatalf("reaper did not preserve the shared source: %v", err)
-				}
-				sourceReferenced = false
-				if err := runtime.ReapImages(context.Background(), store); err != nil || stagedSource {
-					t.Fatalf("reaper did not collect the released source: %v", err)
-				}
-				if _, err := os.Stat(dir); !os.IsNotExist(err) {
-					t.Fatalf("staged archive remained after cleanup: %v", err)
-				}
-				return
-			}
-			if phase == "upstream-late-upload" {
-				if !errors.Is(buildErr, context.Canceled) || len(uploadCheckpoint) == 0 {
-					t.Fatalf("fixture did not reach the upload: %v", buildErr)
-				}
-				// Recovery starts from the last state before the client submits its upload.
-				testkit.WriteFile(t, runtime.imageRegistryPath(), uploadCheckpoint, 0600)
-				if err := runtime.ReapImages(context.Background(), store); err != nil {
-					t.Fatal(err)
-				}
-				persisted, err := runtime.imageRegistry()
-				if err != nil || persisted.Build != nil {
-					t.Fatalf("recovery held the builder while Incus had no upload task: %v", err)
-				}
-				stagedSource = true // The surviving uploader creates the image after recovery.
-				if err := runtime.ReapImages(context.Background(), store); err != nil || stagedSource {
-					t.Fatalf("late upload escaped reconciliation: %v", err)
-				}
-				return
-			}
 			if phase == "ssh-policy" {
 				persisted, err := runtime.imageRegistry()
 				if !errors.Is(buildErr, nativeFailure) || err != nil || persisted.Build == nil || persisted.Build.IncidentID == "" || persisted.Build.Failure == nil || persisted.Build.Failure.Phase != "builder-preparation" {
@@ -1273,15 +1048,14 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 					t.Fatalf("missing builder/slot incidents: %+v %v", batch, err)
 				}
 				for _, incident := range batch.Incidents {
-					if strings.Contains(incidentJSON(incident), "credential") {
-						t.Fatal("private native output reached an incident")
-					}
 					if incident.SlotID != grant.SlotID || incident.ResourceGeneration != grant.ResourceGeneration || incident.LeaseEpoch != grant.LeaseEpoch {
 						t.Fatalf("incident belongs to another allocation: %+v", incident)
 					}
 					if incident.IncidentID == persisted.Build.IncidentID {
 						resource := incidentJSON(map[string]string{"resource_kind": "base_builder", "project": project, "vm": "e2e-base-1", "build_key": persisted.Build.Key})
-						if incident.Diagnostics["resource"] != resource || !strings.Contains(incident.Diagnostics["readiness"], "exit_code=1 duration=188ms") || strings.Contains(incident.FailureReason, "private") {
+						if incident.Diagnostics["resource"] != resource || !strings.Contains(incident.Diagnostics["readiness"], "exit_code=1 duration=188ms") ||
+							incident.Command == nil || incident.Command.Command != "incus exec" || incident.Command.Error != "native SSH policy failure token=[redacted]" ||
+							strings.Contains(incident.FailureReason, "fixture-token") {
 							t.Fatalf("unsafe or missing native builder facts: %+v", incident)
 						}
 					} else if incident.Diagnostics["builder_incident"] != persisted.Build.IncidentID {
@@ -1298,9 +1072,6 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 			} else if phase == "inventory-unavailable" {
 				failedStep = "native instance inventory unavailable"
 			}
-			if phase == "init-empty" {
-				failedStep = "native output withheld"
-			}
 			if buildErr == nil || !strings.Contains(buildErr.Error(), failedStep) {
 				t.Fatalf("native pre-creation/init failure missing: %v", buildErr)
 			}
@@ -1309,12 +1080,6 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 			registry, err = restarted.imageRegistry()
 			if err != nil || registry.Build == nil || registry.Build.Failure == nil {
 				t.Fatalf("pending native failure lost: %+v %v", registry, err)
-			}
-			if phase == "init-empty" {
-				body, err := os.ReadFile(restarted.imageRegistryPath())
-				if err != nil || strings.Contains(string(body), "credential") || strings.Contains(buildErr.Error(), "credential") {
-					t.Fatalf("unsafe native failure reached builder state or public error: %v", err)
-				}
 			}
 			err = restarted.cleanupImageBuild(context.Background(), store, &registry)
 			uncertain := phase == "init-active" || phase == "project-unavailable" || phase == "inventory-unavailable"
@@ -1330,12 +1095,6 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 			batch, err := restarted.eventRecorder().Export()
 			if err != nil || len(batch.Incidents) != 1 || len(batch.Events) != 1 || batch.Events[0].Kind != "base_builder.cleaned" || batch.Events[0].IncidentID != batch.Incidents[0].IncidentID {
 				t.Fatalf("missing cleanup evidence/receipt: %+v %v", batch, err)
-			}
-			if phase == "init-empty" {
-				want := incidentJSON(&CommandEvidence{Command: "incus init", ExitCode: 1, DurationMS: 188, Error: "native output withheld"})
-				if got := batch.Incidents[0].Diagnostics["builder_native_failure"]; got != want {
-					t.Fatalf("missing redacted native init evidence: %q, want %q", got, want)
-				}
 			}
 			if phase == "partial-init" {
 				if consoles != 1 || stops != 1 || deletes != 1 || batch.Incidents[0].Diagnostics["vm_1_console_log"] != "partial init stopped console" {

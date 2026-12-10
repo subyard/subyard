@@ -1109,7 +1109,6 @@ func (runtime *Runtime) waitFor(
 	deadline := started.Add(runtime.Config.BootTimeout)
 	nextReport := started.Add(10 * time.Second)
 	lastFailure := "error_kind=not_probed"
-	var lastProbeError error
 	fmt.Fprintf(runtime.Stdout, "  [ .. ] %s\n", label)
 	for {
 		if ctx.Err() != nil {
@@ -1118,7 +1117,7 @@ func (runtime *Runtime) waitFor(
 		now := runtime.Now()
 		if !now.Before(deadline) || waitCtx.Err() != nil {
 			return &readinessFailure{Label: label, Budget: runtime.Config.BootTimeout,
-				StartedAt: started, ObservedAt: now, LastProbe: lastFailure, Expired: true, probeError: lastProbeError}
+				StartedAt: started, ObservedAt: now, LastProbe: lastFailure, Expired: true}
 		}
 		probeErr := probe(waitCtx)
 		if ctx.Err() != nil {
@@ -1132,7 +1131,6 @@ func (runtime *Runtime) waitFor(
 			probeErr = context.DeadlineExceeded
 		}
 		lastFailure = readinessProbeMetadata(probeErr)
-		lastProbeError = probeErr
 		if stopped := (*vmStoppedError)(nil); errors.As(probeErr, &stopped) {
 			return &readinessFailure{Label: label, Budget: runtime.Config.BootTimeout,
 				StartedAt: started, ObservedAt: now, LastProbe: lastFailure}
@@ -1187,7 +1185,6 @@ type readinessFailure struct {
 	LastProbe  string
 	// Expired says the readiness budget ran out.
 	Expired           bool
-	probeError        error
 	bootDiagnostics   map[string]string
 	builderIncidentID string
 }

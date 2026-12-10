@@ -181,9 +181,6 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			}
 			return []byte(builderMetadata), nil, nil
 		case strings.HasPrefix(command, "publish e2e-base-1 "):
-			if validationFault == "publish" {
-				return nil, nil, &CommandError{Name: "incus", Args: args, ExitCode: 19, Message: "fixture publish failed"}
-			}
 			if !recipeCompleted || !restartedAfterRecipe || !agentAfterRestart || !cloudAfterRestart || !toolsAfterRestart || !sanitized || builderRunning || strings.Contains(builderMetadata, "nocloud-net") {
 				return nil, nil, errors.New("base published without post-upgrade boot validation")
 			}
@@ -278,9 +275,6 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				}
 			}
 			if strings.Contains(command, "cloud-init clean --logs --machine-id --seed") {
-				if validationFault == "sanitize" {
-					return nil, nil, &CommandError{Name: "incus", Args: args, ExitCode: 19, Message: "fixture sanitize failed"}
-				}
 				if !restartedAfterRecipe || !cloudAfterRestart || !toolsAfterRestart || !strings.Contains(command, "systemctl stop incus.service incus.socket") {
 					return nil, nil, errors.New("base sanitized before validation or retained Incus state")
 				}
@@ -299,9 +293,6 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 				return []byte("passwordauthentication no"), nil, nil
 			}
 		case strings.HasPrefix(command, "stop e2e-base-1 "):
-			if sanitized && validationFault == "final-stop" {
-				return nil, nil, &CommandError{Name: "incus", Args: args, ExitCode: 19, Message: "fixture stop failed"}
-			}
 			builderRunning = false
 			if recipeCompleted {
 				stoppedAfterRecipe = true
@@ -449,8 +440,7 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	failurePhases := []string{"toolchain-reset", "cloud-init", "tools", "tools-timeout", "registry-write", "sanitize", "final-stop", "publish"}
-	for _, phase := range failurePhases {
+	for _, phase := range []string{"toolchain-reset", "cloud-init", "tools", "tools-timeout", "registry-write"} {
 		t.Run("failed builder "+phase+" preserves current image and held pins", func(t *testing.T) {
 			validationFault = phase
 			refresh := newRuntime()
@@ -496,12 +486,6 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 					t.Fatalf("builder incident absent from export: %v", err)
 				}
 				diagnostics := captured.Incidents[index].Diagnostics
-				if verb := map[string]string{"sanitize": "exec", "final-stop": "stop", "publish": "publish"}[phase]; verb != "" {
-					if !strings.Contains(diagnostics["readiness"], `"phase":"builder-finalization"`) ||
-						diagnostics["builder_native_failure"] != incidentJSON(CommandEvidence{Command: "incus " + verb, ExitCode: 19, Error: builderOutputWithheld}) {
-						t.Fatalf("finalization failure lost its phase or native evidence: %q, %q", diagnostics["readiness"], diagnostics["builder_native_failure"])
-					}
-				}
 				if diagnostics[builderEventsSection] != builderStopRecords ||
 					diagnostics["builder_previous_boot_journal"] != "previous boot journal" || diagnostics["builder_apt_term"] != "apt term" {
 					t.Fatal("builder incident lost the event records or guest logs")
@@ -665,9 +649,8 @@ func TestConcurrentColdPrepareBuildsOnceAndPreservesBothPins(t *testing.T) {
 		mu.Lock()
 		gotBuilds, gotPublications, gotDeletions = builds, publications, deletions
 		mu.Unlock()
-		wantBuilds := len(failurePhases) + 2
-		if gotBuilds != wantBuilds || gotPublications != 2 || gotDeletions != wantBuilds {
-			t.Fatalf("refresh totals: builds=%d publications=%d staging deletions=%d; want %d builds/deletions and two publications", gotBuilds, gotPublications, gotDeletions, wantBuilds)
+		if gotBuilds != 7 || gotPublications != 2 || gotDeletions != 7 {
+			t.Fatalf("refresh totals: builds=%d publications=%d staging deletions=%d; want seven builds/deletions and two publications", gotBuilds, gotPublications, gotDeletions)
 		}
 	})
 	t.Run("later lease retries a deferred upstream refresh", func(t *testing.T) {

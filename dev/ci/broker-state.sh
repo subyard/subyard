@@ -12,29 +12,6 @@ newest() {
   find "$state/spool/$1" -maxdepth 1 -type f -name '*.json' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 12
 }
 
-# Keep the builder command allowlist in sync with builder_diagnostics.go. Retained
-# registry and spool records can predate the broker's structured evidence rule.
-native_evidence="$(cat <<'PY'
-import json
-
-def safe_native(value):
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            return None
-    if not isinstance(value, dict):
-        return None
-    verbs = "config delete exec image info init list operation profile project publish query start stop".split()
-    command = value.get("command")
-    miss = "Failed getting remote image info: Failed getting image: The requested image couldn't be found"
-    result = {"command": command if command in ["incus " + verb for verb in verbs] else "incus",
-              "error": miss if value.get("error") == miss else "native output withheld"}
-    result.update({key: value[key] for key in ("exit_code", "duration_ms") if type(value.get(key)) is int})
-    return result
-PY
-)"
-
 incidents="$(cat <<'PY'
 import json
 import re
@@ -50,7 +27,7 @@ INCIDENT = 48 << 10
 BUILDER_INCIDENT = 64 << 10
 # Native readiness and live boot failure evidence come first, followed by every VM's
 # stop evidence (failed VM first), other VM fields, then the remaining builder evidence.
-ORDER = ("readiness", "resource", "builder_native_failure", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
+ORDER = ("readiness", "resource", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
 BOOT = ("boot_console_log", "boot_qemu_log", "boot_qemu_process", "builder_incus_events")
 STOP = ("state", "info_log", "qmp_log", "console_log")
 VM = ("instance", "allocation_verified", "guest_jobs", "guest_journal")
@@ -123,8 +100,6 @@ for line in sys.stdin:
         boot_capture = any(section in diagnostics for section in BOOT[:3])
         for name in sorted(diagnostics, key=lambda item: rank(item, failed, boot_capture)):
             value = diagnostics[name]
-            if name == "builder_native_failure":
-                value = safe_native(value)
             text = "%s:\n%s" % (name, tail(value if isinstance(value, str) else json.dumps(value)))
             size = len(text.encode("utf-8", "surrogateescape")) + 1
             if size > remaining:
@@ -148,7 +123,7 @@ collect() {
   printf 'state directory: %s\n' "$state"
 
   section 'lease slots and image registry'
-  python3 -I -c "$native_evidence"$'\n'"$(cat <<'PY'
+  python3 -I - "$state" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -158,7 +133,7 @@ SLOT = ("slot_id", "state", "failure_reason", "last_failure_event_id", "incident
         "recovery_attempt", "next_recovery_at", "recovery_started_at", "provisioning_started_at",
         "lease_epoch", "resource_generation", "environment", "base_fingerprint", "reserved")
 BUILD = ("key", "environment", "image", "project", "memory_bytes", "disk_peak_bytes",
-         "readiness_failure", "incident_id", "native_failure")
+         "readiness_failure", "incident_id")
 BASE = ("key", "environment", "image", "upstream", "architecture", "fingerprint", "created_at",
         "last_used_at", "compressed_bytes", "unusable")
 
@@ -183,17 +158,13 @@ images = load("images.json")
 if isinstance(images, dict):
     build = pick(images.get("build"), BUILD)
     if build is not None:
-        if "native_failure" in build:
-            build["native_failure"] = safe_native(build["native_failure"])
         build["incident_slot"] = pick(images["build"].get("incident_slot"),
                                       ("slot_id", "resource_generation", "lease_epoch"))
-    summary = {key: images.get(key) for key in ("last_error", "retry_attempt", "retry_after",
-                                                "build_retries", "cleanup_retry")}
+    summary = {key: images.get(key) for key in ("last_error", "retry_attempt", "retry_after", "build_retries")}
     summary["bases"] = [pick(base, BASE) for base in images.get("bases") or []]
     summary["build"] = build
     print("images.json:", json.dumps(summary, indent=1, sort_keys=True))
 PY
-)" "$state"
 
   section 'newest spooled broker events'
   newest events | while read -r _ path; do
@@ -204,7 +175,7 @@ PY
   # A whole-file byte cap cut the VM state, QMP and console evidence that explains a stop.
   # Print the readiness and per-VM native evidence first, each field with its own tail cap.
   section 'newest spooled broker incidents'
-  newest incidents | python3 -I -c "$native_evidence"$'\n'"$incidents"
+  newest incidents | python3 -I -c "$incidents"
 
   # Each read is bounded on its own, so a hung daemon costs one section, not the rest.
   section 'Incus and broker journal'
