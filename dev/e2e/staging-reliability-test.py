@@ -1234,6 +1234,9 @@ print('native cold/final resource observations require typed complete evidence; 
 # peers replaced. The unit models command dispatch, not actual provision readiness.
 predecessor = fixture.split('  baseline_owner="$SUBYARD_HOME/runtime/current/bin/yard"\n', 1)[1].split('  # Stage only verified frozen assets', 1)[0]
 predecessor = 'baseline_owner="$SUBYARD_HOME/runtime/current/bin/yard"\n' + predecessor
+bridge_repair = '\n'.join(re.search(r'^' + name + r'\(\) \{\n.*?^\}', fixture, re.M | re.S)[0]
+                          for name in ('assert_broker_bridge_filter_disabled', 'repair_predecessor_bridge',
+                                       'init_upgrade_predecessor'))
 with tempfile.TemporaryDirectory(prefix='subyard-predecessor-broker-', dir='/tmp') as directory:
     root = pathlib.Path(directory)
     launcher = root / 'runtime/current/bin/yard'
@@ -1254,6 +1257,17 @@ if [ "$*" = '-Y test-yard _info' ]; then
 fi
 [ "$*" = '-Y test-yard init --yes' ] || exit 99
 printf 'init\n' >> "$PREDECESSOR_CALLS"
+case "$PREDECESSOR_FAILURE" in
+  bridge-create|bridge-convert|bridge-reinit|wrong-stage|wrong-rule)
+    if [ ! -f "$PREDECESSOR_CALLS.repaired" ]; then
+      stage=test-vms; [ "$PREDECESSOR_FAILURE" != wrong-stage ] || stage=network
+      printf 'yard: init: apply init stage "%s": Error: Failed to setup firewall: network "incusbr0": Operation not permitted\n' "$stage" >&2
+      [ "$PREDECESSOR_FAILURE" = wrong-rule ] || printf 'iifname "incusbr0" ip protocol udp udp checksum set 0\n' >&2
+      exit 1
+    fi
+    [ "$PREDECESSOR_FAILURE" != bridge-reinit ] || exit 1
+    ;;
+esac
 [ "$PREDECESSOR_FAILURE" != init ]
 '''.replace('@ANCHOR@', ANCHOR_VERSION))
     launcher.chmod(0o700)
@@ -1267,10 +1281,11 @@ printf 'init\n' >> "$PREDECESSOR_CALLS"
     leaf = root / '.subyard-acceptance/runtime/config/profiles/github/git_wiring.py'
     leaf.parent.mkdir(parents=True)
     leaf.write_bytes(pathlib.Path('config/profiles/github/git_wiring.py').read_bytes())
-    setup_failures = ['init', 'version', 'context', 'project-shape', 'native-owner', 'bridge', 'initialized', 'power', 'identity', 'marker']
+    init_failures = ['init', 'bridge-reinit', 'wrong-stage', 'wrong-rule']
+    setup_failures = [*init_failures, 'version', 'context', 'project-shape', 'native-owner', 'bridge', 'initialized', 'power', 'identity', 'marker']
     native_failures = ['native-state', 'native-query', 'native-bases-missing', 'native-cached', 'native-registry-error', 'native-builder', 'native-instances']
     public_failures = ['public-query', 'public-bases-missing', 'public-cached', 'public-status-error']
-    for failure in ['', *setup_failures, 'worker', 'registration', 'registration-mutates', *native_failures, 'git-operation', 'retained-state', *public_failures]:
+    for failure in ['', 'bridge-create', 'bridge-convert', *setup_failures, 'worker', 'registration', 'registration-mutates', *native_failures, 'git-operation', 'retained-state', *public_failures]:
         log = root / ('calls-' + (failure or 'success'))
         native_resources = {'bases': []}
         public_status = {'status': 'ok', 'resources': {'bases': []}}
@@ -1282,9 +1297,9 @@ printf 'init\n' >> "$PREDECESSOR_CALLS"
         if failure == 'public-cached': public_status['resources']['bases'] = [{'fingerprint': 'a'*64}]
         if failure == 'public-status-error': public_status = {'status': 'error', 'code': 'service_unavailable'}
         script = f"""set -euo pipefail
-ROOT={str(root)!r}; SUBYARD_HOME={str(root)!r}; OWNER_CONFIG_HOME="$ROOT/config"; STATE_PARENT="$ROOT"; baseline={ANCHOR_VERSION}; PROJECT=fixture; INSTANCE=owner; MARKER=owned
+ROOT={str(root)!r}; SUBYARD_HOME={str(root)!r}; OWNER_CONFIG_HOME="$ROOT/config"; STATE_PARENT="$ROOT"; baseline={ANCHOR_VERSION}; PROJECT=fixture; INSTANCE=owner; MARKER=owned; YARD=test-yard
 export PREDECESSOR_CALLS={str(log)!r} PREDECESSOR_FAILURE={failure!r}
-p0_retry_init_after_plan_stale() {{ "$@"; }}
+p0_retry_init_after_plan_stale() {{ "$@" 2>&1; }}
 prepare_minimal_owner() {{ exit 99; }}
 runtime_yard() {{
   if [ "$*" = --version ]; then printf '%s\n' 'yard {"0.22.0" if failure == "version" else ANCHOR_VERSION}'; return; fi
@@ -1298,6 +1313,14 @@ runtime_yard() {{
 verify_broker_installation() {{ printf 'verified\n' >> '{log}'; return {1 if failure == 'worker' else 0}; }}
 outer_exec() {{
   case "$*" in
+    'incus storage show default --project default') : ;;
+    'incus network list --project default --format csv -c n') [ "$PREDECESSOR_FAILURE" != bridge-convert ] || printf 'incusbr0\n' ;;
+    'incus network get incusbr0 ipv4.routing --project default') printf 'true\n' ;;
+    'incus network set incusbr0 ipv4.firewall=false --project default'|'incus network create incusbr0 ipv4.address=auto ipv4.nat=true ipv6.address=none ipv4.firewall=false raw.dnsmasq=log-facility=/var/lib/incus/networks/incusbr0/dnsmasq.log --project default')
+      printf 'bridge-%s\n' "$3" >> '{log}'; install -m 0600 /dev/null "$PREDECESSOR_CALLS.repaired" ;;
+    'incus network get incusbr0 ipv4.firewall --project default')
+      [ -f "$PREDECESSOR_CALLS.repaired" ] && printf 'false\n' ;;
+    'incus network list --project default --format csv -c ns') printf 'incusbr0,CREATED\n' ;;
     'python3 - /home/dev off check') printf 'git-operation\n' >> '{log}'; cat >/dev/null; return {1 if failure == 'git-operation' else 0} ;;
     *'_test-vms-worker status')
       printf 'native-state\n' >> '{log}'
@@ -1326,12 +1349,14 @@ incus() {{
   esac
 }}
 die() {{ printf '%s\\n' "$*" >&2; exit 2; }}
-""" + predecessor
+""" + bridge_repair + '\n' + predecessor
         result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=5)
-        assert (result.returncode == 0) == (not failure), result
+        assert (result.returncode == 0) == (failure in ['', 'bridge-create', 'bridge-convert']), result
         calls = log.read_text().splitlines()
         expected=['init']
-        if failure not in ['init','version']: expected += ['info']
+        if failure in ['bridge-create', 'bridge-convert', 'bridge-reinit']:
+            expected += ['bridge-set' if failure == 'bridge-convert' else 'bridge-create', 'init']
+        if failure not in [*init_failures,'version']: expected += ['info']
         if failure not in setup_failures:
             expected += ['marker','verified']
             if failure != 'worker':
@@ -1343,7 +1368,7 @@ die() {{ printf '%s\\n' "$*" >&2; exit 2; }}
                         if failure not in ['git-operation', 'retained-state']:
                             expected += ['public-status']
         assert calls == expected, (failure,calls)
-        marker_expected = failure in ['', 'git-operation', 'retained-state', *public_failures]
+        marker_expected = failure in ['', 'bridge-create', 'bridge-convert', 'git-operation', 'retained-state', *public_failures]
         assert ('STAGING_BASELINE_BROKER=' in result.stdout) == marker_expected, result
         if failure in ['public-query', 'public-status-error']:
             assert 'cached base' not in result.stderr, result
