@@ -2,9 +2,11 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -84,5 +86,29 @@ func TestInitPlanDisclosesConditionalBubblewrapPolicyBeforeApproval(t *testing.T
 	if !strings.Contains(output.String(), "[conditional] init.stage.provision:") || !strings.Contains(output.String(), disclosure) ||
 		!strings.Contains(strings.Join(domain.OperationStepConsequences(steps), "\n"), disclosure) {
 		t.Fatalf("setup approval plan omitted the conditional policy change:\n%s", output.String())
+	}
+}
+
+// The approval plan names the nested bridge filter change only when the
+// pending Incus stage converts the owned bridge.
+func TestInitPlanDisclosesNestedBridgeConversionOnlyWhenNeeded(t *testing.T) {
+	const disclosure = "turn off the incusbr0 IPv4 bridge filter inside a user namespace, briefly interrupting networking of running yards on that bridge"
+	for _, convert := range []bool{false, true} {
+		execution := &initExecution{mode: initReconcile, bridgeConversion: convert, loaded: config.Loaded{Context: domain.Context{
+			IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0",
+		}}, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+			{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus, Label: "Install Incus"}},
+		}}}
+		consequences := strings.Join(domain.OperationStepConsequences(execution.operationSteps()), "\n")
+		if strings.Contains(consequences, disclosure) != convert {
+			t.Fatalf("bridge conversion %v disclosed as %q", convert, consequences)
+		}
+	}
+	// A converged Incus stage needs no bridge assessment.
+	execution := &initExecution{mode: initReconcile, bridgeConversion: true, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+		{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Converged: true},
+	}}}
+	if err := execution.assessBridgeConversion(context.Background(), reconcileruntime.Runtime{}); err != nil || execution.bridgeConversion {
+		t.Fatalf("converged Incus stage assessed a conversion: %v, %v", execution.bridgeConversion, err)
 	}
 }

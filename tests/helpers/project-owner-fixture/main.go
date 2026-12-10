@@ -32,6 +32,9 @@ func (nativeIncus) Instance(_ context.Context, project, name string) (ports.Inst
 func (nativeIncus) ReconcileState(context.Context, string, string, string, string, string) (ports.ReconcileState, error) {
 	return ports.ReconcileState{}, fmt.Errorf("project fixture does not support reconciliation")
 }
+func (nativeIncus) HostBridge(context.Context, string) (string, map[string]string, error) {
+	return "", nil, fmt.Errorf("project fixture does not support host bridge inspection")
+}
 func (nativeIncus) ListInstances(context.Context) ([]ports.InstanceInfo, error) {
 	return nil, fmt.Errorf("project fixture does not support instance inventory")
 }

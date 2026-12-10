@@ -62,24 +62,41 @@ func ownedBridge(t *testing.T) (api.Network, ports.InstallationResourceOwner) {
 }
 
 func TestReconcileBridgeFirewallGuardsTheObservedNetwork(t *testing.T) {
+	unmarked := func(bridge *api.Network) {
+		bridge.Config = map[string]string{"ipv4.address": "10.12.0.1/24", "ipv4.routing": "NO"}
+	}
+	otherOwner := func(bridge *api.Network) { bridge.Config["user.subyard.operator_uid"] = "9000" }
+	routingOff := func(bridge *api.Network) { bridge.Config["ipv4.routing"] = "OFF" }
+	repair := func(set string) string {
+		return "run 'incus network set local:incusbr0 " + set + "' (ipv4.routing must stay on without the filter)"
+	}
 	for _, scenario := range []struct {
 		name        string
 		configure   func(*api.Network)
+		unusable    bool
 		noETag      bool
 		routingRace bool
 		wantPut     bool
 		wantErrors  []string
 	}{
 		{name: "owned", wantPut: true},
-		{name: "foreign without markers", configure: func(bridge *api.Network) {
-			bridge.Config = map[string]string{"ipv4.address": "10.12.0.1/24", "ipv4.routing": "NO"}
-		}, wantErrors: []string{"no matching Subyard installation ownership", "turns ipv4.routing off"}},
-		{name: "foreign with other owner", configure: func(bridge *api.Network) {
-			bridge.Config["user.subyard.operator_uid"] = "9000"
-		}, wantErrors: []string{"no matching Subyard installation ownership"}},
-		{name: "owned with routing disabled", configure: func(bridge *api.Network) {
-			bridge.Config["ipv4.routing"] = "OFF"
-		}, wantErrors: []string{"turns ipv4.routing off"}},
+		{name: "owned and unusable", unusable: true, wantPut: true},
+		// Bridges without proven ownership or with routing off stay as they
+		// are while Incus reports them usable, for example on an unaffected kernel.
+		{name: "working foreign without markers", configure: unmarked},
+		{name: "working foreign with other owner", configure: otherOwner},
+		{name: "working owned with routing disabled", configure: routingOff},
+		{name: "unusable foreign without markers", configure: unmarked, unusable: true, wantErrors: []string{
+			`bridge "incusbr0" is not usable (Incus state "Unavailable")`,
+			"no matching Subyard installation ownership and it turns ipv4.routing off",
+			repair("ipv4.routing=true ipv4.firewall=false"),
+		}},
+		{name: "unusable foreign with other owner", configure: otherOwner, unusable: true, wantErrors: []string{
+			"because it has no matching Subyard installation ownership;", repair("ipv4.firewall=false"),
+		}},
+		{name: "unusable owned with routing disabled", configure: routingOff, unusable: true, wantErrors: []string{
+			"because it turns ipv4.routing off;", repair("ipv4.routing=true ipv4.firewall=false"),
+		}},
 		{name: "missing ETag", noETag: true, wantErrors: []string{"did not supply an ETag"}},
 		{name: "simultaneous routing change", routingRace: true, wantPut: true, wantErrors: []string{"changed during IPv4 filter reconciliation"}},
 		{name: "foreign bridge already compatible", configure: func(bridge *api.Network) {
@@ -91,6 +108,9 @@ func TestReconcileBridgeFirewallGuardsTheObservedNetwork(t *testing.T) {
 			if scenario.configure != nil {
 				scenario.configure(&bridge)
 			}
+			if scenario.unusable {
+				bridge.Status = api.NetworkStatusUnavailable
+			}
 			var puts atomic.Int32
 			client := bridgeIncusFixture(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method {
@@ -98,7 +118,12 @@ func TestReconcileBridgeFirewallGuardsTheObservedNetwork(t *testing.T) {
 					if !scenario.noETag {
 						w.Header().Set("ETag", "\"observed\"")
 					}
-					writeNetworkIncusSync(w, bridge)
+					observed := bridge
+					if puts.Load() != 0 {
+						// Incus starts the bridge again without the filter.
+						observed.Status = api.NetworkStatusCreated
+					}
+					writeNetworkIncusSync(w, observed)
 				case http.MethodPut:
 					puts.Add(1)
 					var update api.NetworkPut

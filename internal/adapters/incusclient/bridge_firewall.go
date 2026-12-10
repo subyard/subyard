@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
-	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/operatoraccess"
 	"github.com/Subyard/Subyard/internal/ports"
 	incus "github.com/lxc/incus/v7/client"
@@ -23,38 +23,55 @@ func managedBridgeConfig(network *api.Network) map[string]string {
 	return nil
 }
 
-// HostBridgeConfig reads the selected managed bridge independently of pools and yards.
-func (client *Client) HostBridgeConfig(ctx context.Context, name string) (map[string]string, error) {
+// HostBridge reads the selected managed bridge's state and configuration
+// independently of pools and yards.
+func (client *Client) HostBridge(ctx context.Context, name string) (string, map[string]string, error) {
 	server, err := client.connect(ctx, true)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	network, _, err := server.UseProject(api.ProjectDefaultName).GetNetwork(name)
 	if api.StatusErrorCheck(err, http.StatusNotFound) {
-		return nil, nil
+		return "", nil, nil
 	}
 	if err != nil {
-		return nil, normalizeError("inspect host bridge", err)
+		return "", nil, normalizeError("inspect host bridge", err)
 	}
-	return managedBridgeConfig(network), nil
+	return network.Status, managedBridgeConfig(network), nil
 }
 
-// BridgeFirewallRefusals protects the same conversion during native preflight and apply.
-func BridgeFirewallRefusals(name string, config map[string]string, expected ports.InstallationResourceOwner) error {
+// AssessBridgeFirewall decides a nested host's bridge with the Incus IPv4
+// filter on. Init converts a bridge that this installation owns and that keeps
+// routing on. Another bridge stays as it is while Incus reports it Created; an
+// unusable one is a refusal with the manual repair.
+func AssessBridgeFirewall(name, status string, config map[string]string, expected ports.InstallationResourceOwner) (bool, error) {
 	if util.IsNoneOrEmpty(config["ipv4.address"]) || util.IsFalse(config["ipv4.firewall"]) {
-		return nil
+		return false, nil
 	}
-	var ownership, routing error
 	owner, err := installationResourceOwner(config)
-	if err != nil || owner == nil || owner.Context == nil || owner.Context.IncusBridge != name ||
-		expected.UID == "" || expected.DataHome == "" || expected.ConfigHome == "" ||
-		owner.UID != expected.UID || owner.DataHome != expected.DataHome || owner.ConfigHome != expected.ConfigHome {
-		ownership = fmt.Errorf("bridge %q has no matching Subyard installation ownership; ask its operator to review the IPv4 filter", name)
+	owned := err == nil && owner != nil && owner.Context != nil && owner.Context.IncusBridge == name &&
+		expected.UID != "" && expected.DataHome != "" && expected.ConfigHome != "" &&
+		owner.UID == expected.UID && owner.DataHome == expected.DataHome && owner.ConfigHome == expected.ConfigHome
+	routing := !util.IsFalse(config["ipv4.routing"])
+	if owned && routing {
+		return true, nil
 	}
-	if util.IsFalse(config["ipv4.routing"]) {
-		routing = fmt.Errorf("bridge %q turns ipv4.routing off and needs the Incus bridge filter; ask its operator to review routing", name)
+	if status == api.NetworkStatusCreated {
+		return false, nil
 	}
-	return domain.CollectRefusals(ownership, routing)
+	reasons := []string{}
+	if !owned {
+		reasons = append(reasons, "it has no matching Subyard installation ownership")
+	}
+	set := "ipv4.firewall=false"
+	if !routing {
+		reasons = append(reasons, "it turns ipv4.routing off")
+		set = "ipv4.routing=true " + set
+	}
+	return false, fmt.Errorf("bridge %q is not usable (Incus state %q): inside a user namespace the kernel refuses the "+
+		"rules of its Incus IPv4 filter, and init does not change it because %s; after reviewing the bridge's other "+
+		"users, run 'incus network set local:%s %s' (ipv4.routing must stay on without the filter), then rerun init",
+		name, status, strings.Join(reasons, " and "), name, set)
 }
 
 // ReconcileBridgeFirewall uses the ETag from the guarded read for the update.
@@ -74,10 +91,11 @@ func (client *Client) ReconcileBridgeFirewall(ctx context.Context, name string, 
 	if util.IsNoneOrEmpty(config["ipv4.address"]) {
 		return nil
 	}
-	if !util.IsFalse(config["ipv4.firewall"]) {
-		if err := BridgeFirewallRefusals(name, config, owner); err != nil {
-			return err
-		}
+	convert, err := AssessBridgeFirewall(name, bridge.Status, config, owner)
+	if err != nil {
+		return err
+	}
+	if convert {
 		if etag == "" {
 			return fmt.Errorf("bridge %q did not supply an ETag for a guarded update", name)
 		}

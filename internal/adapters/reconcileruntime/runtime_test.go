@@ -1609,45 +1609,88 @@ func TestIncusProbeOwnsVersionPoolAndNetwork(t *testing.T) {
 	assertStage(t, runtime, "incus", false, "missing bridge")
 }
 
-func TestIncusProbeReconcilesNestedBridgeFilter(t *testing.T) {
+// ownedNestedBridge returns a nested-host runtime and a bridge carrying this
+// installation's ownership markers with the Incus IPv4 filter on.
+func ownedNestedBridge(t *testing.T) (Runtime, *testkit.Incus) {
+	t.Helper()
 	proc := testkit.TempDir(t)
 	writeUIDMap(t, proc, "0 1000000 65536\n")
+	yard := domain.Context{
+		AccessKind: domain.AccessLocal, YardKind: domain.YardContainer, YardName: "default",
+		YardInstanceName: "yard", IncusProject: "subyard", IncusBridge: "incusbr0",
+		DevUser: "dev", ShiftMode: "shift", SSHHost: "yard", SSHPort: 2222,
+		Paths: domain.RuntimePaths{DataHome: "/fixture/data", ConfigHome: "/fixture/config", HostBase: "/fixture/host", StoragePath: testkit.TempDir(t)},
+	}
+	raw, err := json.Marshal(yard)
+	if err != nil {
+		t.Fatal(err)
+	}
 	incus := &testkit.Incus{
 		ServerInfo: ports.ServerInfo{Version: "6.0.7"},
 		Reconcile: ports.ReconcileState{
 			HostPoolFound: true, HostNetworkFound: true, HostNetworkStatus: "Created",
-			HostBridgeConfig: map[string]string{"ipv4.address": "10.12.0.1/24"},
+			HostBridgeConfig: map[string]string{
+				"ipv4.address": "10.12.0.1/24", "user.subyard.operator_uid": strconv.Itoa(os.Getuid()),
+				"user.subyard.data_home": yard.Paths.DataHome, "user.subyard.config_home": yard.Paths.ConfigHome,
+				"user.subyard.context": string(raw),
+			},
 		},
 	}
-	runtime := Runtime{Incus: incus, ProcRoot: proc, ACLToolsAvailable: func() (bool, error) { return true, nil }}
-	assertStage(t, runtime, "incus", false, "nested IPv4 filter defaults to enabled")
-	incus.Reconcile.HostBridgeConfig["ipv4.firewall"] = "OFF"
+	return Runtime{Incus: incus, Yard: yard, ProcRoot: proc, Stdout: io.Discard, ACLToolsAvailable: func() (bool, error) { return true, nil }}, incus
+}
+
+func TestIncusProbeReconcilesNestedBridgeFilter(t *testing.T) {
+	runtime, incus := ownedNestedBridge(t)
+	config := incus.Reconcile.HostBridgeConfig
+	assertStage(t, runtime, "incus", false, "owned nested bridge with the filter on is converted")
+	if convert, err := runtime.BridgeFirewallConversion(context.Background()); err != nil || !convert {
+		t.Fatalf("owned bridge conversion = %v, %v", convert, err)
+	}
+	config["ipv4.firewall"] = "OFF"
 	incus.Reconcile.HostNetworkStatus = "Unavailable"
 	assertStage(t, runtime, "incus", false, "nested bridge is still waiting for Incus to start it")
 	incus.Reconcile.HostNetworkStatus = "Created"
 	assertStage(t, runtime, "incus", true, "nested bridge is usable without the filter")
-	delete(incus.Reconcile.HostBridgeConfig, "ipv4.firewall")
-	writeUIDMap(t, proc, identityUIDMap)
+	if convert, err := runtime.BridgeFirewallConversion(context.Background()); err != nil || convert {
+		t.Fatalf("converted bridge conversion = %v, %v", convert, err)
+	}
+
+	// A bridge from before the ownership markers, or another installation's,
+	// is not drift while Incus reports it usable.
+	delete(config, "ipv4.firewall")
+	delete(config, "user.subyard.data_home")
+	assertStage(t, runtime, "incus", true, "working unmarked bridge with the filter on")
+	if convert, err := runtime.BridgeFirewallConversion(context.Background()); err != nil || convert {
+		t.Fatalf("unmarked bridge conversion = %v, %v", convert, err)
+	}
+	incus.Reconcile.HostNetworkStatus = "Unavailable"
+	assertStage(t, runtime, "incus", false, "unusable unmarked bridge stays pending for the preflight refusal")
+
+	writeUIDMap(t, runtime.ProcRoot, identityUIDMap)
 	assertStage(t, runtime, "incus", true, "initial namespace can run the standard filter")
+	if convert, err := runtime.BridgeFirewallConversion(context.Background()); err != nil || convert {
+		t.Fatalf("initial-namespace conversion = %v, %v", convert, err)
+	}
 }
 
-func TestInitPreflightCollectsNestedBridgeAndStorageRefusals(t *testing.T) {
-	proc := testkit.TempDir(t)
-	writeUIDMap(t, proc, "0 1000000 65536\n")
-	incus := &testkit.Incus{
-		ServerInfo: ports.ServerInfo{Version: "6.0.7"},
-		Reconcile: ports.ReconcileState{
-			HostBridgeConfig: map[string]string{"ipv4.address": "10.12.0.1/24", "ipv4.routing": "NO"},
-		},
-	}
-	storage := testkit.TempDir(t)
-	runtime := Runtime{
-		Incus: incus, ProcRoot: proc, Stdout: io.Discard,
-		Yard:        domain.Context{YardName: "default", IncusBridge: "incusbr0", Paths: domain.RuntimePaths{StoragePath: storage}},
-		Environment: []string{"MIN_DISK_GIB=2147483647"},
-	}
+func TestInitPreflightRefusesOnlyAnUnusableUnownedNestedBridge(t *testing.T) {
+	runtime, incus := ownedNestedBridge(t)
+	config := incus.Reconcile.HostBridgeConfig
+	delete(config, "user.subyard.data_home")
+	config["ipv4.routing"] = "NO"
+	runtime.Environment = []string{"MIN_DISK_GIB=2147483647"}
 	err := runtime.Preflight(context.Background(), false)
-	for _, finding := range []string{"need >= 2147483647 GiB", "no matching Subyard installation ownership", "turns ipv4.routing off"} {
+	if err == nil || strings.Contains(err.Error(), "incusbr0") {
+		t.Fatalf("working unowned bridge refused or storage refusal missing: %v", err)
+	}
+	incus.Reconcile.HostNetworkStatus = "Unavailable"
+	err = runtime.Preflight(context.Background(), false)
+	for _, finding := range []string{
+		"need >= 2147483647 GiB",
+		`bridge "incusbr0" is not usable (Incus state "Unavailable")`,
+		"no matching Subyard installation ownership and it turns ipv4.routing off",
+		"run 'incus network set local:incusbr0 ipv4.routing=true ipv4.firewall=false' (ipv4.routing must stay on without the filter)",
+	} {
 		if err == nil || !strings.Contains(err.Error(), finding) {
 			t.Errorf("missing preflight refusal %q in %v", finding, err)
 		}

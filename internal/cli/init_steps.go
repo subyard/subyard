@@ -58,7 +58,9 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 					pool = "default"
 				}
 				desired := fmt.Sprintf("%s; storage pool %s; operator UID %d", native.Stage.Label, pool, os.Getuid())
-				desired += fmt.Sprintf("; reconcile the %s IPv4 bridge filter inside a user namespace", yard.IncusBridge)
+				if execution.bridgeConversion {
+					desired += fmt.Sprintf("; turn off the %s IPv4 bridge filter inside a user namespace, briefly interrupting networking of running yards on that bridge", yard.IncusBridge)
+				}
 				if os.Getuid() != 0 {
 					desired += "; install ACL tools if missing for native socket and policy lock access"
 				}
@@ -406,6 +408,23 @@ func (execution *initExecution) assessRouteRemoval(ctx context.Context, runtime 
 		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageInstance, err)
 	}
 	execution.routeRemoval = removal
+	return nil
+}
+
+// assessBridgeConversion records whether the pending Incus stage changes the
+// host bridge's IPv4 filter.
+func (execution *initExecution) assessBridgeConversion(ctx context.Context, runtime reconcileruntime.Runtime) error {
+	execution.bridgeConversion = false
+	if execution.mode != initReconcile || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
+		return step.Stage.ID == ports.ReconcileStageIncus && !step.Converged
+	}) {
+		return nil
+	}
+	convert, err := runtime.BridgeFirewallConversion(ctx)
+	if err != nil {
+		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageIncus, err)
+	}
+	execution.bridgeConversion = convert
 	return nil
 }
 
