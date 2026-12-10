@@ -125,7 +125,8 @@ class SinkOwnershipTests(unittest.TestCase):
         self.assertEqual(owner.failure_reason(subprocess.TimeoutExpired(["/usr/bin/incus", "list"], 10)), "incus timed out")
         self.assertEqual(owner.failure_reason(PermissionError(13, "Permission denied", "/private/file")), "Permission denied: /private/file")
         self.assertEqual(owner.failure_reason(FileNotFoundError("/missing")), "FileNotFoundError: /missing")
-        self.assertEqual(owner.failure_reason(ValueError("first\nsecond" + "x" * 400)), ("first second" + "x" * 400)[:300])
+        self.assertEqual(owner.failure_reason(owner.OwnershipError("first\nsecond" + "x" * 400)), ("first second" + "x" * 400)[:300])
+        self.assertEqual(owner.failure_reason(ValueError("invalid literal for int() with base 10: 'environment value'")), "ValueError")
 
     def test_service_rendered_by_the_previous_installer_is_owned(self):
         rendered = self.render_service(self.environment["SUBYARD_HOME"])

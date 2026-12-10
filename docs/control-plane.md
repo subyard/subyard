@@ -3392,6 +3392,8 @@ checks the generic contract and synchronously drains approved units before their
 before stopping producers, again after draining, and before resource removal. The saved
 nonsecret source context cannot expand during retry. Unknown private ownership refuses
 dependent cleanup; private record contents never become adapter output or recovery data. A
+refused `--assess` names its reason in its last stderr line, which core shows the operator, so
+that line carries only fixed diagnostic text and paths, never record contents. A
 `lifecycle_only` declaration contributes cleanup hooks and exact managed paths for full installation
 cleanup, without provisioning, activation or enablement. Its paths remain outside selected-yard teardown;
 the test-VM host sink uses this contract. Per-yard profile services continue through their
