@@ -109,6 +109,13 @@ def main():
         check(oct(record.stat().st_mode & 0o777) == "0o600", "grant record mode differs")
         check(deliveries() == 1, "the grant was not delivered")
         check(run("--check").returncode == 0 and observe()["state"] == "current", "granted yard is not converged")
+        # The grant is independent of the developer account: after a DEV_USER
+        # rename the key moved with the home and the grant stays current.
+        granted = record.read_bytes()
+        base["DEV_USER"] = "next"
+        check(run("--check").returncode == 0 and observe()["state"] == "current", "a renamed developer lost the grant")
+        check(record.read_bytes() == granted and deliveries() == 0, "a renamed developer changed the grant")
+        base["DEV_USER"] = "dev"
         # A stopped granted yard discloses nothing.
         (state / "power").write_text("STOPPED\n")
         check(observe() == {"state": "deferred"}, "a granted stopped yard disclosed work")

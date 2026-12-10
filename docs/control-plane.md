@@ -3565,6 +3565,9 @@ authority helper, quiesces at `prepared`, then rebinds at `account-ready`. Owner
 preserve unrelated state and accept only their recorded old or projected new
 artifacts on retry. Core does not rewrite arbitrary profile JSON or branch on
 profile names; an installed owner without this contract refuses identity changes.
+Independent owners keep no state that names the developer account beyond the home
+and numeric UID that the transition preserves. A runtime profile that yards select
+by default must declare a contract; a shipped catalog test enforces it.
 A refusing owner prints one stderr line `<Owner> identity: <reason>`, built by the
 core authority helper's `refusal`; core shows only that line. Reasons that are not
 fixed owner prose become a generic retry line, so file contents never reach the
