@@ -1236,7 +1236,7 @@ predecessor = fixture.split('  baseline_owner="$SUBYARD_HOME/runtime/current/bin
 predecessor = 'baseline_owner="$SUBYARD_HOME/runtime/current/bin/yard"\n' + predecessor
 bridge_repair = '\n'.join(re.search(r'^' + name + r'\(\) \{\n.*?^\}', fixture, re.M | re.S)[0]
                           for name in ('assert_broker_bridge_filter_disabled', 'repair_predecessor_bridge',
-                                       'init_upgrade_predecessor'))
+                                       'predecessor_bridge_failure', 'init_upgrade_predecessor'))
 with tempfile.TemporaryDirectory(prefix='subyard-predecessor-broker-', dir='/tmp') as directory:
     root = pathlib.Path(directory)
     launcher = root / 'runtime/current/bin/yard'
@@ -1258,11 +1258,16 @@ fi
 [ "$*" = '-Y test-yard init --yes' ] || exit 99
 printf 'init\n' >> "$PREDECESSOR_CALLS"
 case "$PREDECESSOR_FAILURE" in
-  bridge-create|bridge-convert|bridge-reinit|wrong-stage|wrong-rule)
+  bridge-create|bridge-convert|bridge-reinit|wrong-stage|wrong-rule|nonzero-rule|unrelated-rule)
     if [ ! -f "$PREDECESSOR_CALLS.repaired" ]; then
       stage=test-vms; [ "$PREDECESSOR_FAILURE" != wrong-stage ] || stage=network
-      printf 'yard: init: apply init stage "%s": Error: Failed to setup firewall: network "incusbr0": Operation not permitted\n' "$stage" >&2
-      [ "$PREDECESSOR_FAILURE" = wrong-rule ] || printf 'iifname "incusbr0" ip protocol udp udp checksum set 0\n' >&2
+      printf 'yard: init: apply init stage "%s": incus exec: Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" (inet): Failed apply nftables config: Failed to run: nft -f -: exit status 1 (/dev/stdin:14:37-48: Error: Could not process rule: Operation not permitted\n' "$stage" >&2
+      case "$PREDECESSOR_FAILURE" in
+        nonzero-rule) printf '\tiifname "incusbr0" ip protocol udp udp checksum set 0xffff\n' >&2 ;;
+        unrelated-rule) printf '\tiifname "incusbr0" ip protocol udp drop\nError: unrelated diagnostic\n\tiifname "incusbr0" ip protocol udp udp checksum set 0\n' >&2 ;;
+        wrong-rule) printf '\tiifname "incusbr0" ip protocol udp drop\n' >&2 ;;
+        *) printf '\tiifname "incusbr0" ip protocol udp udp checksum set 0\n' >&2 ;;
+      esac
       exit 1
     fi
     [ "$PREDECESSOR_FAILURE" != bridge-reinit ] || exit 1
@@ -1281,7 +1286,7 @@ esac
     leaf = root / '.subyard-acceptance/runtime/config/profiles/github/git_wiring.py'
     leaf.parent.mkdir(parents=True)
     leaf.write_bytes(pathlib.Path('config/profiles/github/git_wiring.py').read_bytes())
-    init_failures = ['init', 'bridge-reinit', 'wrong-stage', 'wrong-rule']
+    init_failures = ['init', 'bridge-reinit', 'wrong-stage', 'wrong-rule', 'nonzero-rule', 'unrelated-rule']
     setup_failures = [*init_failures, 'version', 'context', 'project-shape', 'native-owner', 'bridge', 'initialized', 'power', 'identity', 'marker']
     native_failures = ['native-state', 'native-query', 'native-bases-missing', 'native-cached', 'native-registry-error', 'native-builder', 'native-instances']
     public_failures = ['public-query', 'public-bases-missing', 'public-cached', 'public-status-error']

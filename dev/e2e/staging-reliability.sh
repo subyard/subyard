@@ -1040,6 +1040,16 @@ repair_predecessor_bridge() {
   die 'predecessor bridge did not start after the compatibility repair'
 }
 
+predecessor_bridge_failure() {
+  awk '
+    permission_error && /^[[:blank:]]*[io]ifname "incusbr0" ip protocol udp udp checksum set 0[[:blank:]]*$/ { found = 1 }
+    {
+      permission_error = /apply init stage "test-vms": .*Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" \(inet\): Failed apply nftables config: Failed to run: nft -f -: exit status 1 \(\/dev\/stdin:[0-9]+:[0-9]+(-[0-9]+)?: Error: Could not process rule: Operation not permitted$/
+    }
+    END { exit !found }
+  ' "$1"
+}
+
 init_upgrade_predecessor() {
   local launcher="$1" baseline="$2" log="$STATE_PARENT/predecessor-init.log"
   local -a statuses
@@ -1050,9 +1060,7 @@ init_upgrade_predecessor() {
   fi
   # Only the immutable anchor's nftables checksum rule failure permits the operator repair.
   [ "${statuses[0]}" = 1 ] && [ "${statuses[1]}" = 0 ] && [ "$baseline" = 0.28.0 ] \
-    && grep -Fq 'apply init stage "test-vms":' "$log" \
-    && grep -E 'Failed to setup firewall: .*network "incusbr0".*Operation not permitted' "$log" >/dev/null \
-    && grep -Eq '"incusbr0" ip protocol udp udp checksum set 0' "$log" \
+    && predecessor_bridge_failure "$log" \
     || die 'published predecessor init failed'
   repair_predecessor_bridge || die 'published predecessor bridge repair failed'
   printf 'STAGING_PREDECESSOR_BRIDGE_REPAIRED={"bridge":"incusbr0","ipv4_firewall":false}\n'
