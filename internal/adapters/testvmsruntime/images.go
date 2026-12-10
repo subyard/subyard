@@ -83,6 +83,8 @@ type incusOperation struct {
 	Class       string `json:"class"`
 	Description string `json:"description"`
 	StatusCode  int    `json:"status_code"`
+	// Resources names the objects an operation acts on, as API paths by kind.
+	Resources map[string][]string `json:"resources"`
 }
 
 func (rt *Runtime) imageRegistryPath() string {

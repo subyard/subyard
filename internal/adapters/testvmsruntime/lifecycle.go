@@ -882,22 +882,101 @@ func (runtime *Runtime) forceStopDisposableVM(ctx context.Context, vm string) (a
 		return false, 0, err
 	}
 	started := time.Now()
+	deadline := runtime.clock()().Add(forceStopBudget)
 	forceCtx, cancelForce := context.WithTimeout(ctx, 30*time.Second)
 	_, forceErr := runtime.incus(forceCtx, "stop", vm, "--project", runtime.Config.Project, "--force")
 	cancelForce()
-	verifyCtx, cancelVerify := context.WithTimeout(ctx, 5*time.Second)
-	state, stateErr := instanceColumn(verifyCtx, runtime.incus, runtime.Config.Project, vm, "s")
-	cancelVerify()
-	if stateErr != nil || strings.TrimSpace(state) != "STOPPED" {
-		err = errors.Join(forceErr, stateErr, fmt.Errorf("%s stop could not be verified after force; state=%q", vm, strings.TrimSpace(state)))
+	if waitErr := runtime.awaitForcedStop(ctx, vm, deadline); waitErr != nil {
+		err = errors.Join(forceErr, waitErr)
 	}
 	return true, time.Since(started), err
+}
+
+// forceStopBudget bounds a force stop that Incus is still performing. Incus waits
+// up to 30 seconds for QEMU to exit before it kills it, so its stop operation
+// normally ends soon after the client bound; two guests still fit the client's
+// 180-second release budget. The wait ends as soon as the instance stops or no
+// Incus operation acts on it.
+const forceStopBudget = 60 * time.Second
+
+// awaitForcedStop verifies a force stop. Killing the Incus client does not cancel
+// its server-side stop, and QEMU can take longer than the client bound to exit
+// under host I/O pressure, so the instance's in-progress operations are awaited.
+func (runtime *Runtime) awaitForcedStop(ctx context.Context, vm string, deadline time.Time) error {
+	now, sleep := runtime.clock(), runtime.Sleep
+	if sleep == nil {
+		sleep = sleepContext
+	}
+	for {
+		// Operations first: one absent before the state read cannot stop the instance after it.
+		operationsCtx, cancelOperations := context.WithTimeout(ctx, 5*time.Second)
+		pending, operationsErr := runtime.instanceOperations(operationsCtx, vm)
+		cancelOperations()
+		stateCtx, cancelState := context.WithTimeout(ctx, 5*time.Second)
+		state, stateErr := instanceColumn(stateCtx, runtime.incus, runtime.Config.Project, vm, "s")
+		cancelState()
+		state = strings.TrimSpace(state)
+		readErr := errors.Join(stateErr, operationsErr)
+		// The next drain step refuses while any operation is in progress, so the stop must have ended too.
+		if readErr == nil && state == "STOPPED" && len(pending) == 0 {
+			return nil
+		}
+		unverified := fmt.Errorf("%s stop could not be verified after force; state=%q", vm, state)
+		if readErr == nil && len(pending) == 0 {
+			return errors.Join(unverified, errors.New("no Incus operation is in progress for it"))
+		}
+		if !now().Before(deadline) {
+			// A read failing under the same host pressure is retried until the bound.
+			refusals := []error{readErr, unverified}
+			for _, operation := range pending {
+				refusals = append(refusals, fmt.Errorf("operation still in progress after %s: id=%q description=%q",
+					forceStopBudget, redactBrokerText(operation.ID, 64), redactBrokerText(operation.Description, 128)))
+			}
+			return &stopTimeoutError{err: errors.Join(refusals...)}
+		}
+		if err := sleep(ctx, time.Second); err != nil {
+			return errors.Join(err, readErr, unverified)
+		}
+	}
+}
+
+func (runtime *Runtime) clock() func() time.Time {
+	if runtime.Now == nil {
+		return time.Now
+	}
+	return runtime.Now
+}
+
+// instanceOperations lists the project's in-progress Incus operations that act on vm.
+func (runtime *Runtime) instanceOperations(ctx context.Context, vm string) ([]incusOperation, error) {
+	body, err := runtime.incus(ctx, "operation", "list", "--project", runtime.Config.Project, "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	var operations []incusOperation
+	if err := json.Unmarshal([]byte(body), &operations); err != nil || operations == nil {
+		return nil, errors.New("instance operation inventory unavailable")
+	}
+	var pending []incusOperation
+	for _, operation := range operations {
+		if operation.StatusCode >= 200 {
+			continue
+		}
+		for _, resource := range operation.Resources["instances"] {
+			if path, _, _ := strings.Cut(resource, "?"); path == "/1.0/instances/"+vm {
+				pending = append(pending, operation)
+				break
+			}
+		}
+	}
+	return pending, nil
 }
 
 // The graceful stop budget passed to Incus.
 const gracefulStopTimeout = 60 * time.Second
 
-// stopTimeoutError marks a graceful stop that used its whole budget; the text is unchanged.
+// stopTimeoutError marks a graceful stop or a force-stop wait that used its whole budget;
+// the text is unchanged.
 type stopTimeoutError struct{ err error }
 
 func (err *stopTimeoutError) Error() string { return err.err.Error() }

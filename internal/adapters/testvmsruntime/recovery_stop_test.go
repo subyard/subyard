@@ -29,6 +29,12 @@ func TestForceStopRecoveryRequiresDurableEvidenceAndFreshOwnership(t *testing.T)
 				IncidentID: "00000000000000000001-0000000000000001"}
 			rt := &Runtime{Config: cfg, recoverySlot: &slot, allocation: &LeaseIdentity{SlotID: slot.SlotID, ResourceGeneration: 7, LeaseEpoch: 3}}
 			rt.prepareDefaults()
+			now := time.Now()
+			rt.Now = func() time.Time { return now }
+			rt.Sleep = func(ctx context.Context, duration time.Duration) error {
+				now = now.Add(duration)
+				return ctx.Err()
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			switch scenario {
@@ -123,6 +129,8 @@ func TestForceStopRecoveryRequiresDurableEvidenceAndFreshOwnership(t *testing.T)
 						return nil, nil, errors.New("force operation failed")
 					}
 					return nil, nil, nil
+				case strings.HasPrefix(joined, "operation list "):
+					return []byte("[]"), nil, nil
 				case strings.HasPrefix(joined, "console "):
 					return []byte("console evidence token=synthetic-secret"), nil, nil
 				case strings.HasPrefix(joined, "query /1.0/instances/"):
