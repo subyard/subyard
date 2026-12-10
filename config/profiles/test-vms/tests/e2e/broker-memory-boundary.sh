@@ -1207,7 +1207,7 @@ holder_broker_snapshot() {
          pending_builder_bytes: (.pending_builder_bytes | num), headroom_bytes: (.headroom_bytes | num)}),
        storage: ((.resources.storage // {}) | {driver: (.driver | word), physical_total_bytes: (.physical_total_bytes | num),
          physical_used_bytes: (.physical_used_bytes | num), physical_free_bytes: (.physical_free_bytes | num)}),
-       last_build_error: (.resources.last_build_error | word),
+       last_build_error: (.resources.last_build_error | if . == "base_cleanup_failed, upstream_lookup_failed" then . else word end),
        bases: [.resources.bases[]? | {type: (.type | word), image: (.image | word), current: (.current == true),
          expired: (.expired == true), unusable: (.unusable == true), age_seconds: (.age_seconds | num)}]}' <<<"$status" || true
   else
