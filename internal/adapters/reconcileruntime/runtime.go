@@ -25,6 +25,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
+	"github.com/Subyard/Subyard/internal/adapters/incusclient"
 	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
 	"github.com/Subyard/Subyard/internal/adapters/testvmsruntime"
 	"github.com/Subyard/Subyard/internal/application"
@@ -75,6 +76,7 @@ type IncusReader interface {
 	ports.InstanceInventory
 	ports.TeardownInventoryReader
 	ports.TeardownSharedInventoryReader
+	HostBridgeConfig(context.Context, string) (map[string]string, error)
 }
 
 type Runtime struct {
@@ -896,13 +898,16 @@ func (runtime Runtime) vmDeviceBoundary(state ports.ReconcileState) (bool, error
 
 func (runtime Runtime) reconcileState(ctx context.Context) (ports.ReconcileState, error) {
 	pool, volume := runtime.volumeNames()
-	bridge := runtime.Yard.IncusBridge
-	if bridge == "" {
-		bridge = runtime.environmentDefault("INCUS_BRIDGE", "incusbr0")
-	}
 	return runtime.Incus.ReconcileState(
-		ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName, pool, volume, bridge,
+		ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName, pool, volume, runtime.hostBridge(),
 	)
+}
+
+func (runtime Runtime) hostBridge() string {
+	if runtime.Yard.IncusBridge != "" {
+		return runtime.Yard.IncusBridge
+	}
+	return runtime.environmentDefault("INCUS_BRIDGE", "incusbr0")
 }
 
 func (runtime Runtime) mountsConverged(ctx context.Context) (bool, error) {
@@ -1135,11 +1140,34 @@ func (runtime Runtime) Preflight(ctx context.Context, fresh bool) error {
 			basePresent = true
 		}
 	}
-	return (hostruntime.HostCheck{
+	hostErr := (hostruntime.HostCheck{
 		Yard: runtime.Yard, Yards: runtime.powerYards(),
 		Environment: runtimeEnvironment(runtime.Environment),
 		Incus:       runtime.Incus, Output: runtime.Stdout,
 	}).Run(ctx, hostruntime.CheckOptions{Strict: true, BasePresent: basePresent})
+	return domain.CollectRefusals(hostErr, runtime.bridgeFirewallPreflight(ctx))
+}
+
+func (runtime Runtime) bridgeFirewallPreflight(ctx context.Context) error {
+	if runtime.Incus == nil {
+		return nil
+	}
+	ready, err := runtime.incusReady(ctx)
+	if err != nil || !ready {
+		return err
+	}
+	nested, err := runtime.hostUsesUserNamespace()
+	if err != nil || !nested {
+		return err
+	}
+	name := runtime.hostBridge()
+	config, err := runtime.Incus.HostBridgeConfig(ctx, name)
+	if err != nil {
+		return err
+	}
+	return incusclient.BridgeFirewallRefusals(name, config, ports.InstallationResourceOwner{
+		UID: strconv.Itoa(os.Getuid()), DataHome: runtime.Yard.Paths.DataHome, ConfigHome: runtime.Yard.Paths.ConfigHome,
+	})
 }
 
 // PrepareServiceRecreation binds an existing guard before a refused recreation

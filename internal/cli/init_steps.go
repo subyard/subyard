@@ -415,11 +415,13 @@ func (execution *initExecution) assessRouteRemoval(ctx context.Context, runtime 
 // there is no isolation and nothing to assess.
 func (execution *initExecution) assessNetworkPairs(ctx context.Context, runtime reconcileruntime.Runtime) error {
 	execution.networkPairs = [2][]yardnetwork.Pair{}
-	incusUnavailable := len(execution.plan.Steps) != 0 && execution.plan.Steps[0].Stage.ID == ports.ReconcileStageIncus && !execution.plan.Steps[0].Converged
-	if execution.mode == initReset || incusUnavailable || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
+	if execution.mode == initReset || runtime.Incus == nil || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
 		return step.Stage.ID == ports.ReconcileStageNetworkPolicy && !step.Converged
 	}) {
 		return nil
+	}
+	if _, err := runtime.Incus.Server(ctx); err != nil {
+		return ctx.Err()
 	}
 	added, removed, err := runtime.NetworkPairChanges(ctx)
 	if err != nil {

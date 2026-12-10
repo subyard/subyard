@@ -34,6 +34,13 @@ SH
 cat > "$TMP/bin/incus" <<'SH'
 #!/usr/bin/env bash
 [ -z "${TEST_EFFECT_LOG:-}" ] || printf 'incus %s\n' "$*" >> "$TEST_EFFECT_LOG"
+# Model a client's configured remote by requiring the environment override on
+# every invocation, including the shared NetworkManager inventory helper.
+if [ "${TEST_REQUIRE_LOCAL:-0}" = 1 ] &&
+  { [ "${INCUS_REMOTE:-}" != local ] || [ "${INCUS_ALIASES:-}" != 1 ]; }; then
+  printf 'fixture refused a request to the configured default remote\n' >&2
+  exit 97
+fi
 case "${1:-}" in
   --version)
     if [ "${TEST_UID:-1000}" = 0 ] && [ "${TEST_SWAP_AFTER_VALIDATION:-0}" = 1 ]; then
@@ -64,27 +71,11 @@ case "${1:-}" in
   network)
     if [ -n "${TEST_BRIDGE_FIXTURE:-}" ]; then
       case "$2" in
-        list)
-          if [[ " $* " != *' --format csv '* ]]; then
-            printf '[{"name":"incusbr0","type":"bridge","managed":true}]\n'
-            exit 0
-          fi
-          if [ -f "$TEST_BRIDGE_FIXTURE/firewall" ]; then
-            state=CREATED
-            if [ -f "$TEST_BRIDGE_FIXTURE/retrying" ]; then
-              state=UNAVAILABLE
-              if [ "$(cat "$TEST_BRIDGE_FIXTURE/firewall")" = false ]; then
-                mv "$TEST_BRIDGE_FIXTURE/retrying" "$TEST_BRIDGE_FIXTURE/retried"
-              fi
-            elif [ -f "$TEST_BRIDGE_FIXTURE/retried" ]; then
-              : > "$TEST_BRIDGE_FIXTURE/ready-seen"
-            fi
-            printf 'incusbr0,bridge,YES,10.12.0.1/24,%s\n' "$state"
-          fi
-          exit 0 ;;
-        show) [ -f "$TEST_BRIDGE_FIXTURE/firewall" ]; exit $? ;;
-        get) cat "$TEST_BRIDGE_FIXTURE/${4#ipv4.}"; exit $? ;;
+        show)
+          [ "$3" = local:incusbr0 ] || exit 97
+          [ -f "$TEST_BRIDGE_FIXTURE/firewall" ]; exit $? ;;
         create)
+          [ "$3" = local:incusbr0 ] || exit 97
           if [ "${TEST_REJECT_FILTER:-0}" = 1 ] && [[ " $* " != *' ipv4.firewall=false '* ]]; then
             printf 'nftables: Operation not permitted\n' >&2
             exit 1
@@ -93,17 +84,18 @@ case "${1:-}" in
             printf 'cannot open log: Permission denied\n' >&2
             exit 1
           fi
-          printf '%s\n' false > "$TEST_BRIDGE_FIXTURE/firewall"
+          firewall=''
+          [[ " $* " != *' ipv4.firewall=false '* ]] || firewall=false
+          printf '%s\n' "$firewall" > "$TEST_BRIDGE_FIXTURE/firewall"
           exit 0 ;;
-        set)
-          [ "$*" = 'network set incusbr0 ipv4.firewall=false --project default' ] || exit 98
-          printf '%s\n' false > "$TEST_BRIDGE_FIXTURE/firewall"
-          exit 0 ;;
+        get|set) exit 98 ;; # Conversion must use the ETag-guarded native helper.
       esac
     fi
     [ "${2:-}" != list ] || printf '[{"name":"incusbr0","type":"bridge","managed":true}]\n'
     exit 0 ;;
-  storage) exit "${TEST_POOL_MISSING:-0}" ;;
+  storage)
+    [ "${TEST_REQUIRE_LOCAL:-0}" != 1 ] || [ "$3" = local:default ] || exit 97
+    exit "${TEST_POOL_MISSING:-0}" ;;
   admin)
     if [ -n "${TEST_BRIDGE_FIXTURE:-}" ]; then
       cat > "$TEST_BRIDGE_FIXTURE/preseed"
@@ -197,10 +189,22 @@ cat > "$TMP/bin/dispatcher" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
   _confirm|_nm-guard-violations|_nm-guard-file-id) exec "$TEST_NATIVE_ENGINE" "$@" ;;
+  _incus-bridge-firewall)
+    [ "$#" = 3 ] && [ "$2" = incusbr0 ] && [ "$3" = "$(/usr/bin/id -u)" ] \
+      && [ "$SUBYARD_USER" = "$TEST_OPERATOR_USER" ] && [ "$INCUS_REMOTE" = local ] || exit 96
+    printf 'dispatcher %s\n' "$*" >> "$TEST_EFFECT_LOG"
+    if [ -n "${TEST_BRIDGE_REFUSAL:-}" ]; then
+      printf '%s\n' "$TEST_BRIDGE_REFUSAL" >&2
+      exit 1
+    fi
+    printf '%s\n' false > "$TEST_BRIDGE_FIXTURE/firewall"
+    exit 0 ;;
 esac
 [ "$#" = 2 ] && [ "$1" = _incus-operator-access ] && [ "$2" = "$(/usr/bin/id -u)" ] || exit 96
 SH
 chmod 0755 "$TMP/bin"/*
+mkdir -p "$TMP/proc/self"
+printf '         0          0 4294967295\n' > "$TMP/proc/self/uid_map"
 
 # NetworkManager read this guard when it started in an earlier boot, so active-NetworkManager cases
 # continue instead of stopping for the first reboot, which tests/lib-power-network.sh covers.
@@ -234,6 +238,7 @@ run_installer() (
   TEST_INCUS_FIXTURE="${TEST_INCUS_FIXTURE:-}" \
   TEST_FAKE_BIN="${TEST_FAKE_BIN:-}" \
   SUBYARD_DISPATCHER_PATH="${TEST_DISPATCHER_PATH-$TMP/bin/dispatcher}" \
+  SUBYARD_PROC_ROOT="${SUBYARD_PROC_ROOT:-$TMP/proc}" \
   SUBYARD_ENGINE_CONTEXT=1 \
   SUBYARD_ENGINE_CONTEXT_SCHEMA=1 \
   SUBYARD_USER="$operator_user" \
@@ -344,12 +349,13 @@ TEST_UID=1000 TEST_SUDO_MODE=reexec run_installer "$canonical_home" \
   || fail 'canonical root re-entry rejected the operator-prepared data home'
 [ ! -e "$TMP/chown.log" ] || fail 'canonical root re-entry attempted ownership repair'
 
-# The fake daemon rejects the checksum-producing filter and models a background
-# bridge start that completes only after the new configuration is present.
+# The fake daemon rejects the checksum-producing filter. Native HTTP tests
+# exercise the guarded update and the bounded wait behind the dispatcher call.
 bridge_fixture="$TMP/bridge"
 mkdir -p "$bridge_fixture/proc/self" "$TMP/bridge-home/incus/storage"
 run_bridge_installer() {
-  TEST_UID=0 TEST_BRIDGE_FIXTURE="$bridge_fixture" TEST_REJECT_FILTER=1 \
+  INCUS_REMOTE=operator-remote INCUS_ALIASES=0 TEST_REQUIRE_LOCAL=1 TEST_UID=0 \
+    TEST_BRIDGE_FIXTURE="$bridge_fixture" TEST_REJECT_FILTER=1 \
     TEST_EFFECT_LOG="$bridge_fixture/calls" SUBYARD_PROC_ROOT="$bridge_fixture/proc" \
     run_installer "$TMP/bridge-home" >"$bridge_fixture/output" 2>&1
 }
@@ -365,35 +371,37 @@ if [ "$(cat "$bridge_fixture/firewall")" != false ] ||
 fi
 
 printf '\n' > "$bridge_fixture/firewall"
-printf '\n' > "$bridge_fixture/routing"
-: > "$bridge_fixture/retrying"
 : > "$bridge_fixture/calls"
 run_bridge_installer || fail 'previously configured nested bridge did not converge'
-if [ "$(cat "$bridge_fixture/firewall")" != false ] || [ ! -f "$bridge_fixture/ready-seen" ] ||
+if [ "$(cat "$bridge_fixture/firewall")" != false ] ||
+  ! grep -Fq 'dispatcher _incus-bridge-firewall incusbr0 ' "$bridge_fixture/calls" ||
   grep -Eq '^systemctl .*restart' "$bridge_fixture/calls"; then
-  fail 'installer did not wait for the changed bridge to become available without a daemon restart'
+  fail 'installer did not delegate local conversion without a daemon restart'
 fi
 : > "$bridge_fixture/calls"
 run_bridge_installer || fail 'converted bridge did not remain converged'
 ! grep -Eq '^incus network (set|create)|^systemctl .*restart' "$bridge_fixture/calls" \
   || fail 'converged bridge was changed or the daemon restarted'
 
-printf 'NO\n' > "$bridge_fixture/routing"
 printf '\n' > "$bridge_fixture/firewall"
 : > "$bridge_fixture/calls"
-if TEST_POOL_MISSING=1 run_bridge_installer; then
-  fail 'nested conversion accepted a bridge with routing disabled'
-fi
-if ! grep -Fq 'turns ipv4.routing off' "$bridge_fixture/output" ||
-  grep -Eq '^incus (network set|admin init)|^systemctl .*restart' "$bridge_fixture/calls"; then
-  fail 'installer changed the bridge or pool before refusing disabled routing'
-fi
+for refusal in 'turns ipv4.routing off' 'no matching Subyard installation ownership'; do
+  if TEST_POOL_MISSING=1 TEST_BRIDGE_REFUSAL="$refusal" run_bridge_installer; then
+    fail 'nested conversion ignored a refusal from the native helper'
+  fi
+  if ! grep -Fq "$refusal" "$bridge_fixture/output" ||
+    grep -Eq '^incus (network set|admin init)|^systemctl .*restart' "$bridge_fixture/calls"; then
+    fail 'installer changed the bridge or pool before reporting the native refusal'
+  fi
+done
 
 printf '         0          0 4294967295\n' > "$bridge_fixture/proc/self/uid_map"
 : > "$bridge_fixture/calls"
-run_bridge_installer || fail 'installer rejected an initial-namespace bridge with routing disabled'
-! grep -Eq '^incus network set|^systemctl .*restart' "$bridge_fixture/calls" \
-  || fail 'installer changed an initial-namespace bridge'
+TEST_POOL_MISSING=1 run_bridge_installer || fail 'installer rejected a preexisting initial-namespace bridge'
+if grep -Eq '^incus network (create|set)|^dispatcher _incus-bridge-firewall|^systemctl .*restart' "$bridge_fixture/calls" ||
+  grep -Fxq 'networks:' "$bridge_fixture/preseed"; then
+  fail 'pool bootstrap changed or stamped a preexisting initial-namespace bridge'
+fi
 
 # Standalone trusted adapters need no captured dispatcher; they retain relogin semantics.
 TEST_UID=1000 TEST_SUDO_MODE=reexec TEST_DISPATCHER_PATH='' run_installer "$canonical_home" \

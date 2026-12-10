@@ -135,6 +135,18 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "_incus-bridge-firewall" {
+		if len(os.Args) != 4 {
+			fmt.Fprintln(os.Stderr, "invalid Incus bridge firewall invocation")
+			os.Exit(2)
+		}
+		owner := ports.InstallationResourceOwner{UID: os.Args[3], DataHome: os.Getenv("SUBYARD_HOME"), ConfigHome: os.Getenv("SUBYARD_CONFIG_HOME")}
+		if err := incusclient.ReconcileLocalBridgeFirewall(ctx, os.Args[2], owner); err != nil {
+			fmt.Fprintf(os.Stderr, "Incus bridge firewall: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "_profile-services" {
 		if len(os.Args) < 4 {
 			fmt.Fprintln(os.Stderr, "usage: _profile-services ROOT VERB [PAUSED_IDS]")

@@ -17,6 +17,9 @@ subyard_require_engine_context
 # This refusal must precede sudo's deliberately restricted environment handoff.
 [ -z "${INCUS_SOCKET:-}${INCUS_DIR:-}${SUBYARD_INCUS_SOCKET:-}" ] \
   || subyard_context_error "Incus installation requires the default local server endpoint"
+# Use the static local remote for every installer command, including the NM
+# inventory. Skip configured aliases, which may supply a different remote.
+export INCUS_REMOTE=local INCUS_ALIASES=1
 # shellcheck source=scripts/lib/ui.sh
 . "$SCRIPT_DIR/lib/ui.sh"
 # shellcheck source=scripts/lib-power.sh
@@ -321,48 +324,6 @@ else
 fi
 
 # --- 4. initialize Incus (idempotent) ----------------------------------------
-bridge_status() {
-  LC_ALL=C incus network list --project default --format csv -c ntm4s \
-    | awk -F, -v bridge="$INCUS_BRIDGE" '$1 == bridge && $2 == "bridge" && $3 == "YES" && $4 != "" && tolower($4) != "none" { print $5 }'
-}
-
-reconcile_bridge_firewall() {
-  local status firewall routing attempt
-  status="$(bridge_status)" || die "could not inspect bridge '$INCUS_BRIDGE'"
-  [ -n "$status" ] || return 0
-  firewall="$(incus network get "$INCUS_BRIDGE" ipv4.firewall --project default)" \
-    || die "could not read ipv4.firewall on bridge '$INCUS_BRIDGE'"
-  case "${firewall,,}" in
-    false | 0 | no | off) [ "$status" != CREATED ] || return 0 ;;
-    *)
-      routing="$(incus network get "$INCUS_BRIDGE" ipv4.routing --project default)" \
-        || die "could not read ipv4.routing on bridge '$INCUS_BRIDGE'"
-      case "${routing,,}" in
-        false | 0 | no | off)
-          die "bridge '$INCUS_BRIDGE' turns ipv4.routing off and needs the Incus bridge filter; review its routing policy before retrying"
-          ;;
-      esac
-      incus network set "$INCUS_BRIDGE" ipv4.firewall=false --project default \
-        || die "could not update the IPv4 filter on bridge '$INCUS_BRIDGE'"
-      ;;
-  esac
-
-  # A bridge that failed at daemon startup remains unavailable until Incus retries it.
-  # Observe that retry using the same cadence as the inner test-VM provisioner.
-  for ((attempt = 0; attempt <= 36; attempt++)); do
-    status="$(bridge_status)" || die "could not inspect bridge '$INCUS_BRIDGE' after configuring its filter"
-    case "$status" in
-      CREATED) return 0 ;;
-      UNAVAILABLE)
-        [ "$attempt" != 0 ] || info "waiting for Incus to start bridge '$INCUS_BRIDGE'"
-        [ "$attempt" -eq 36 ] || sleep 5
-        ;;
-      *) break ;;
-    esac
-  done
-  die "Incus bridge '$INCUS_BRIDGE' did not reach CREATED state; inspect incus.service and retry"
-}
-
 # Incus' IPv4 bridge filter rewrites UDP checksums, which nftables refuses in
 # an unprivileged user namespace. Disabling that filter keeps NAT and DHCP.
 uid_map="$(cat "${SUBYARD_PROC_ROOT:-/proc}/self/uid_map")" \
@@ -377,57 +338,42 @@ fi
 operator_uid="$(id -u "$OPERATOR_USER")"
 echo "Init:"
 pool_exists=0
-if incus storage show "$STORAGE_POOL" --project default >/dev/null 2>&1; then
+if incus storage show "local:$STORAGE_POOL" --project default >/dev/null 2>&1; then
   pool_exists=1
   ok "storage pool '$STORAGE_POOL' present"
 fi
 
-# Bootstrap a nested bridge independently of the pool so partial installs
-# reconcile safely and dnsmasq's AppArmor fallback applies on a fresh install.
-if [ "$pool_exists" = 1 ] || [ "$nested" = 1 ]; then
-  if incus network show "$INCUS_BRIDGE" --project default >/dev/null 2>&1; then
-    [ "$nested" != 1 ] || reconcile_bridge_firewall
-    ok "bridge '$INCUS_BRIDGE' present — Incus already initialized"
-  else
-    info "creating bridge '$INCUS_BRIDGE'"
-    bridge_options+=("user.subyard.operator_uid=$operator_uid" "user.subyard.data_home=$SUBYARD_HOME"
-      "user.subyard.config_home=$SUBYARD_CONFIG_HOME" "user.subyard.context=${SUBYARD_INSTALLATION_CONTEXT:?}")
-    # Nested/AppArmor-stacked hosts (e.g. a yard inside a yard): dnsmasq may be denied the
-    # syslog unix socket ("cannot open log : Permission denied") — retry logging to a file
-    # under the network's own state dir, which the generated profile does allow.
-    if ! out="$(incus network create "$INCUS_BRIDGE" "${bridge_options[@]}" --project default </dev/null 2>&1)"; then
-      case "$out" in
-        *"cannot open log"*)
-          warn "dnsmasq cannot reach syslog (nested/AppArmor host) — retrying with a file log"
-          incus network create "$INCUS_BRIDGE" "${bridge_options[@]}" \
-            raw.dnsmasq="log-facility=/var/lib/incus/networks/$INCUS_BRIDGE/dnsmasq.log" \
-            --project default </dev/null
-          ;;
-        *) printf '%s\n' "$out" >&2; die "could not create bridge '$INCUS_BRIDGE'" ;;
-      esac
-    fi
-    ok "created bridge '$INCUS_BRIDGE'"
+# Create the bridge separately. Incus' preseed can update an existing network;
+# the installer's ownership markers belong only on bridges it actually creates.
+if incus network show "local:$INCUS_BRIDGE" --project default >/dev/null 2>&1; then
+  if [ "$nested" = 1 ]; then
+    dispatcher="${SUBYARD_DISPATCHER_PATH:-$SCRIPT_DIR/../bin/yard}"
+    SUBYARD_USER="$OPERATOR_USER" "$dispatcher" _incus-bridge-firewall "$INCUS_BRIDGE" "$operator_uid" \
+      || die "could not reconcile the IPv4 filter on bridge '$INCUS_BRIDGE'"
   fi
+  ok "bridge '$INCUS_BRIDGE' present"
+else
+  info "creating bridge '$INCUS_BRIDGE'"
+  bridge_options+=("user.subyard.operator_uid=$operator_uid" "user.subyard.data_home=$SUBYARD_HOME"
+    "user.subyard.config_home=$SUBYARD_CONFIG_HOME" "user.subyard.context=${SUBYARD_INSTALLATION_CONTEXT:?}")
+  # AppArmor can deny dnsmasq's syslog socket on a nested host. Its generated
+  # profile permits a file log in the network's own state directory.
+  if ! out="$(incus network create "local:$INCUS_BRIDGE" "${bridge_options[@]}" --project default </dev/null 2>&1)"; then
+    case "$out" in
+      *"cannot open log"*)
+        warn "dnsmasq cannot reach syslog (nested/AppArmor host) — retrying with a file log"
+        incus network create "local:$INCUS_BRIDGE" "${bridge_options[@]}" \
+          raw.dnsmasq="log-facility=/var/lib/incus/networks/$INCUS_BRIDGE/dnsmasq.log" \
+          --project default </dev/null
+        ;;
+      *) printf '%s\n' "$out" >&2; die "could not create bridge '$INCUS_BRIDGE'" ;;
+    esac
+  fi
+  ok "created bridge '$INCUS_BRIDGE'"
 fi
 if [ "$pool_exists" = 0 ]; then
   info "running incus admin init (pool '$STORAGE_POOL' → $STORAGE_PATH)"
   context_preseed="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "${SUBYARD_INSTALLATION_CONTEXT:?}")"
-  network_preseed=''
-  if [ "$nested" = 0 ]; then
-    network_preseed="$(cat <<EOF
-networks:
-  - name: $INCUS_BRIDGE
-    type: bridge
-    config:
-      user.subyard.operator_uid: "$operator_uid"
-      user.subyard.data_home: "$SUBYARD_HOME"
-      user.subyard.config_home: "$SUBYARD_CONFIG_HOME"
-      user.subyard.context: $context_preseed
-      ipv4.address: auto
-      ipv6.address: none
-EOF
-)"
-  fi
   incus admin init --preseed <<EOF
 storage_pools:
   - name: $STORAGE_POOL
@@ -438,7 +384,6 @@ storage_pools:
       user.subyard.data_home: "$SUBYARD_HOME"
       user.subyard.config_home: "$SUBYARD_CONFIG_HOME"
       user.subyard.context: $context_preseed
-$network_preseed
 profiles:
   - name: default
     devices:

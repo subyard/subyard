@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -1628,6 +1629,29 @@ func TestIncusProbeReconcilesNestedBridgeFilter(t *testing.T) {
 	delete(incus.Reconcile.HostBridgeConfig, "ipv4.firewall")
 	writeUIDMap(t, proc, identityUIDMap)
 	assertStage(t, runtime, "incus", true, "initial namespace can run the standard filter")
+}
+
+func TestInitPreflightCollectsNestedBridgeAndStorageRefusals(t *testing.T) {
+	proc := testkit.TempDir(t)
+	writeUIDMap(t, proc, "0 1000000 65536\n")
+	incus := &testkit.Incus{
+		ServerInfo: ports.ServerInfo{Version: "6.0.7"},
+		Reconcile: ports.ReconcileState{
+			HostBridgeConfig: map[string]string{"ipv4.address": "10.12.0.1/24", "ipv4.routing": "NO"},
+		},
+	}
+	storage := testkit.TempDir(t)
+	runtime := Runtime{
+		Incus: incus, ProcRoot: proc, Stdout: io.Discard,
+		Yard:        domain.Context{YardName: "default", IncusBridge: "incusbr0", Paths: domain.RuntimePaths{StoragePath: storage}},
+		Environment: []string{"MIN_DISK_GIB=2147483647"},
+	}
+	err := runtime.Preflight(context.Background(), false)
+	for _, finding := range []string{"need >= 2147483647 GiB", "no matching Subyard installation ownership", "turns ipv4.routing off"} {
+		if err == nil || !strings.Contains(err.Error(), finding) {
+			t.Errorf("missing preflight refusal %q in %v", finding, err)
+		}
+	}
 }
 
 func TestProvisionAgentCommandsAreValidated(t *testing.T) {
