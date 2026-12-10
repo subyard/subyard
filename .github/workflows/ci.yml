@@ -1,14 +1,16 @@
 name: CI
 
+# PR CI checks changes before they merge to master, and scheduled CI checks master.
+# Release branch pushes run CI, including on branch creation.
 on:
   push:
     branches:
-      - master
       - 'release/**'
   pull_request:
   merge_group:
   schedule:
     - cron: '13 2,10 * * *' # UTC, on the default branch
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}

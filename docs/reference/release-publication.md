@@ -137,7 +137,7 @@ Periodic E2E artifact names and interruption caveats.
 
 | Level | When | Checks |
 | --- | --- | --- |
-| Continuous | Pull requests, pushes to `master` and `release/**`, and scheduled lanes | `verify` and the GitHub-hosted matrix and lanes |
+| Continuous | Pull requests, pushes to `release/**`, manual dispatches and scheduled lanes | `verify` and the GitHub-hosted matrix and lanes |
 | Ordinary release or hotfix | No product migration or update-contract change since the previous release | CI preparation, released-caller compatibility, every core and shipped-profile release check at its declared tier or stronger, and release smoke on all three VM images |
 | Full release | Product migration or update-contract changes, or an operator request | The same inventory, with every physical check required on a VM except the `CI_HOSTED_RUNNER` checks, which keep their declared runner tier |
 
@@ -934,8 +934,8 @@ Keep receipts/logs local and follow the [cleanup policy](../testing.md#evidence-
 removing them. For publication, use the [release flow](release-publication.md), which
 imports exact CI assets and submits bound acceptance without repackaging.
 
-On pull requests and pushes to `master` and `release/**`, the required `verify` job aggregates
-three CI jobs. `verify-go` runs lint, Go checks and CLI reference freshness. `verify-shell` runs
+The required `verify` job aggregates three core CI jobs.
+`verify-go` runs lint, Go checks and CLI reference freshness. `verify-shell` runs
 warning-level ShellCheck, core shell checks and `bash tests/real-host/adapter-contracts.sh`.
 `verify-profiles` checks the shipped profile inventory, permissions and host-free suites.
 Release preparation and publication use explicit workflow dispatches on a branch whose head

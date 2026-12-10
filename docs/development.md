@@ -105,11 +105,10 @@ Repository settings the workflow expects:
 
 - a branch ruleset on the default branch and `release/**`: pull request required (0 approvals),
   required status checks `verify`, `compatibility` and `native-engine-arm64` without "require
-  branches to be up to date", force pushes and deletions blocked, no bypass for the GitHub App;
+  branches to be up to date", "Do not require status checks on creation" enabled, force pushes
+  and deletions blocked, no bypass for the GitHub App;
 - merge options: squash merging only, squash commit message "Pull request title", auto-merge
-  allowed, head branches deleted after merge;
-- on `release/**`, if required status checks block the agent from creating the branch, allow
-  creation without checks.
+  allowed, head branches deleted after merge, merge queue disabled.
 
 Without required checks, `gh pr merge --auto` merges immediately.
 
