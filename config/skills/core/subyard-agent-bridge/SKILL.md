@@ -92,6 +92,11 @@ Use the paths from the current state. `events.jsonl`, `tail` output, and
 `final.md` are private and may contain secrets. The bridge applies best-effort
 redaction when writing events. `tail` displays the stored summaries.
 Keep native stderr in `bridge.log` and protocol bodies private as well.
+Terminal events and `result.json` carry a `cause` (native turn status and thread, interrupt file, signal, closed
+stream with exit code, stop). Only the worker's own Codex thread and turn, or Claude events without
+`parent_tool_use_id`, end the turn or reach `final.md`; Codex sub-agent turn ends and errors are `subagent` events in `events.jsonl`.
+`activity.log` (path in `status` as `activity_log`; previous part `activity.log.1`, together at most 256 KiB)
+logs bridge decisions and protocol summaries without message or error text; read it directly, e.g. `tail -n 50 PATH`.
 
 Use `tail --dir /tmp/WORKER -n 20` for recent messages, tool summaries, approvals,
 and errors. Approval events remain visible after the request is answered or canceled.
