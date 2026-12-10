@@ -102,8 +102,12 @@ EOF
 }
 
 telemetry_correlation() {
-  local phase="$1" helper=/usr/local/lib/subyard-telemetry/broker-correlation.py
+  local phase="$1" helper=/usr/local/lib/subyard-telemetry/broker-correlation.py bastion="${SUBYARD_E2E_BASTION_IDENTITY:-}"
   [ -n "${SUBYARD_AGENT_RUN_ID:-}" ] && [ -n "${SUBYARD_TELEMETRY_DATA_DIR:-}" ] || return 0
+  # The observer runs elsewhere: record a separately granted bastion key by absolute path,
+  # and only when it differs from the controller key, so older collectors accept the route.
+  [ -z "$bastion" ] || [ "${bastion:0:1}" = / ] || bastion="$PWD/$bastion"
+  [ "$bastion" != "$IDENTITY" ] && ! [ "$bastion" -ef "$IDENTITY" ] || bastion=''
   [ -f "$helper" ] || helper="$REPO_ROOT/config/profiles/telemetry/broker-correlation.py"
   [ -f "$helper" ] || return 0
   jq -cn --arg phase "$phase" --arg owner "$E2E_YARD" --arg yard "$LEASE_YARD" \
@@ -112,8 +116,10 @@ telemetry_correlation() {
     --arg script "$REPO_ROOT/dev/agent-e2e.sh" --arg state "$STATE_BASE" --arg yard_state "$STATE_ROOT" \
     --arg identity "$IDENTITY" --arg route "$BASTION_ROUTE" \
     --arg route_config "${SUBYARD_E2E_ROUTE_CONFIG:-$HOME/.ssh/config}" \
+    --arg bastion_identity "$bastion" \
     '{kind:"vm",phase:$phase,owner_id:$owner,yard_id:$yard,project_id:$project,correlation_id:$run,
-      slot_id:$slot,resource_generation:$generation,lease_epoch:$epoch,transport:{script:$script,yard:$owner,state_dir:$state,yard_state_dir:$yard_state,identity:$identity,route:$route,route_config:$route_config}}' \
+      slot_id:$slot,resource_generation:$generation,lease_epoch:$epoch,transport:({script:$script,yard:$owner,state_dir:$state,yard_state_dir:$yard_state,identity:$identity,route:$route,route_config:$route_config}
+        + if $bastion_identity == "" then {} else {bastion_identity:$bastion_identity} end)}' \
     | timeout 1 python3 -B "$helper" >/dev/null 2>&1 || true
 }
 

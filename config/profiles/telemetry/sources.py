@@ -85,7 +85,7 @@ def registration_request(request):
 
 
 def check_transport(kind, transport):
-    keys = {'script', 'yard', 'state_dir', 'yard_state_dir', 'identity', 'route', 'route_config'} if kind == 'vm' else {'control', 'capability', 'instance', 'project'}
+    keys = {'script', 'yard', 'state_dir', 'yard_state_dir', 'identity', 'bastion_identity', 'route', 'route_config'} if kind == 'vm' else {'control', 'capability', 'instance', 'project'}
     if not isinstance(transport, dict) or set(transport)-keys or any(not isinstance(item, str) or len(item)>4096 or '\x00' in item or '\n' in item for item in transport.values()):
         raise ValueError('invalid registration transport')
     if kind == 'vm':
@@ -125,7 +125,7 @@ def write_transport(data_dir, route_id, transport):
 
 
 def sensitive_transport(transport):
-    return {name: transport[name] for name in ('capability', 'control', 'script', 'identity', 'route', 'route_config',
+    return {name: transport[name] for name in ('capability', 'control', 'script', 'identity', 'bastion_identity', 'route', 'route_config',
             'state_dir', 'yard_state_dir') if isinstance(transport, dict) and transport.get(name)}
 
 
@@ -354,8 +354,11 @@ def fetch(config):
         if not re.fullmatch('[a-z0-9][a-z0-9_-]{0,31}', yard):
             raise ValueError('invalid source yard')
         environment = dict(os.environ)
+        # Without a recorded bastion key the controller authenticated with its own identity.
+        environment.pop('SUBYARD_E2E_BASTION_IDENTITY', None)
         for key, name in [('state_dir', 'SUBYARD_E2E_STATE_DIR'), ('yard_state_dir', 'SUBYARD_E2E_YARD_STATE_DIR'),
-                          ('identity', 'SUBYARD_E2E_IDENTITY'), ('route', 'SUBYARD_E2E_BASTION_ROUTE'),
+                          ('identity', 'SUBYARD_E2E_IDENTITY'), ('bastion_identity', 'SUBYARD_E2E_BASTION_IDENTITY'),
+                          ('route', 'SUBYARD_E2E_BASTION_ROUTE'),
                           ('route_config', 'SUBYARD_E2E_ROUTE_CONFIG')]:
             if key in transport:
                 environment[name] = transport[key]

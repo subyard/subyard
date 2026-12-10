@@ -1747,6 +1747,40 @@ print('\\n'.join(key+'='+value for key,value in fields.items()))
                 self.assertFalse(check(), 'a unit whose file changed after loading')
                 fields['NeedDaemonReload'] = 'no'
 
+    def test_main_process_advancing_between_proc_reads_is_judged_in_its_stage(self):
+        # The drain manager's main process moves forward between separate /proc reads: from
+        # systemd's executor running as root to its target, or to its exit.
+        runtime = types.SimpleNamespace(uid=os.getuid(), loaded=True,
+                                        starts={guest.MANAGER: '/usr/bin/setpriv --no-new-privs /usr/bin/python3 -B launcher.py manager'})
+        runtime.running_no_new_privs = lambda fields: guest.Runtime.running_no_new_privs(runtime, fields)
+        runtime.loaded_as = lambda _unit, _fields, _command: runtime.loaded
+        fields = dict(ActiveState='active', MainPID='4242', NeedDaemonReload='no')
+        status = lambda privileges, uid: f'NoNewPrivs:\t{privileges}\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n'
+        executor = ('/usr/lib/systemd/systemd-executor', status(0, 0))
+        for later, expected in ((('/usr/bin/python3', status(1, os.getuid())), True), ((None, None), True),
+                                # An invocation from an earlier definition reaches its target without no_new_privs.
+                                (('/usr/bin/python3', status(0, os.getuid())), False)):
+            reads = []
+            def stage():
+                # The first /proc read sees the executor; every later read sees the advanced stage.
+                reads.append(None)
+                return executor if len(reads) == 1 else later
+            def readlink(path):
+                assert path == '/proc/4242/exe', path
+                executable = stage()[0]
+                if executable is None:
+                    raise FileNotFoundError(errno.ENOENT, 'exited', path)
+                return executable
+            def read_text(path, *args, **kwargs):
+                assert str(path) == '/proc/4242/status', path
+                text = stage()[1]
+                if text is None:
+                    raise FileNotFoundError(errno.ENOENT, 'exited', str(path))
+                return text
+            with self.subTest(later=later), patch.object(guest.os, 'readlink', readlink), \
+                    patch.object(guest.Path, 'read_text', read_text):
+                self.assertIs(guest.Runtime.unprivileged(runtime, guest.MANAGER, fields), expected)
+
     def test_unconverged_failure_names_only_closed_settings(self):
         error = guest.Unconverged([
             {'parameter': 'telemetry.subyard-telemetry-runs.service.NoNewPrivs', 'installed': 'unverified', 'desired': 'developer'},
