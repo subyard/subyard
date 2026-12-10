@@ -94,7 +94,7 @@ func (cli *CLI) serviceStageApplicability(ctx context.Context, activation string
 		return activationApplicability{}, err
 	}
 	result := activationApplicability{state: "inactive", target: yard}
-	if instanceUninitialized(configTarget{Name: yard}, instance) {
+	if cli.serviceYardUninitialized(configTarget{Name: yard, Loaded: loaded}, instance) {
 		service := definition.InfrastructureService
 		pool, err := cli.serviceYardPool(service.ID, yard)
 		if err != nil {
@@ -113,6 +113,17 @@ func (cli *CLI) serviceStageApplicability(ctx context.Context, activation string
 	}
 	result.state, result.applies = "active", true
 	return result, nil
+}
+
+// serviceYardUninitialized is the release decision for a service default yard,
+// made once per engine process like every other owner's. Outside release work,
+// and for a yard whose runtime this process recreated, the instance decides, so
+// the recreated runtime is verified once its install finishes.
+func (cli *CLI) serviceYardUninitialized(target configTarget, instance ports.InstanceInfo) bool {
+	if source := cli.activation; source == nil || source.recreatedYard(target.Name) {
+		return instanceUninitialized(target, instance)
+	}
+	return cli.noteYardUninitialized(target, instance)
 }
 
 // serviceRuntimeMissing names the commands that reinstall a service runtime

@@ -41,9 +41,20 @@ type yardIDTarget struct {
 	context               domain.Context
 	instance, project     bool
 	instanceID, projectID string
+	// managed is the managed instance read that carries instanceID.
+	managed ports.InstanceInfo
 	// leftToInit is a yard whose last init did not finish: that init records
 	// its ID before its stages and marks its instance and project after them.
 	leftToInit bool
+}
+
+// owned is the target this owner converges: a yard left to its init keeps
+// its record and its markers' claims, and its markers stay that init's work.
+func (target yardIDTarget) owned() yardIDTarget {
+	if target.leftToInit {
+		target.instance, target.project = false, false
+	}
+	return target
 }
 
 // native is the ID the yard's own markers carry, the instance's first.
@@ -106,6 +117,9 @@ func observeYardIDTarget(ctx context.Context, incus ports.Incus, loaded config.L
 			project["user.subyard.yard_name"] == name && project["user.subyard.instance_name"] == yard.YardInstanceName
 		instance := state.Instance.Config
 		installed = state.InstanceFound && instance["user.subyard.managed"] == "true" && instance["user.subyard.name"] == name
+		if installed {
+			target.managed = state.Instance
+		}
 		target.instance = target.project && installed
 		target.projectID, target.instanceID = project[domain.YardIDKey], instance[domain.YardIDKey]
 	}
@@ -175,7 +189,9 @@ func (owner *yardIDsActivation) observeTargets(ctx context.Context) ([]yardIDTar
 		}
 		target, eligible, err := observeYardIDTarget(ctx, incus, loaded)
 		if err == nil && eligible {
-			target.leftToInit, err = owner.cli.releaseYardUninitialized(ctx, configTarget{Name: name, Loaded: loaded})
+			// Decided from the same read as the markers, so an init that
+			// finishes meanwhile is never judged by its newer completion flag.
+			target.leftToInit = owner.cli.noteYardUninitialized(configTarget{Name: name, Loaded: loaded}, target.managed)
 		}
 		if errors.Is(err, domain.ErrIncusAccessDenied) {
 			refusals = append(refusals, domain.IncusAccessRefusal(name, err))
@@ -201,15 +217,13 @@ func (owner *yardIDsActivation) Observe(ctx context.Context, _ releasetransition
 	for _, target := range targets {
 		fmt.Fprintf(&shape, "%s instance=%t project=%t\n", target.name, target.instance, target.project)
 		fmt.Fprintf(&actual, "%s %s %s %s\n", target.name, target.local, target.instanceID, target.projectID)
-		id := resolved[target.name]
-		// A yard left to its init still claims its IDs above, but its markers
-		// are that init's work, not activation drift.
-		if target.leftToInit || id != "" && target.converged(id) {
+		id, owned := resolved[target.name], target.owned()
+		if id != "" && owned.converged(id) {
 			continue
 		}
 		converged = false
 		step := fmt.Sprintf("yard %s: record its stable yard ID", target.name)
-		if target.instance || target.project {
+		if owned.instance || owned.project {
 			step += " and mark its instance and project with it"
 		}
 		consequences = append(consequences, step)
@@ -255,9 +269,7 @@ func (owner *yardIDsActivation) Reconcile(ctx context.Context, links releasetran
 	incus, _ := owner.cli.statusPorts()
 	var refusals []error
 	for _, target := range targets {
-		if !target.leftToInit {
-			refusals = append(refusals, applyYardID(ctx, incus, target, resolved[target.name], true))
-		}
+		refusals = append(refusals, applyYardID(ctx, incus, target.owned(), resolved[target.name], true))
 	}
 	return domain.CollectRefusals(refusals...)
 }

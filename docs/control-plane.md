@@ -2527,8 +2527,8 @@ existing yard whose name has the ID form gets none either and appears as a relea
 gets its ID at its first init. It also writes the additive `user.subyard.yard_id` marker on the
 yard's instance and on a project this installation and operator own (`user.subyard.installation`
 `1` or `adopted-v1`, with this operator's UID and homes); it leaves legacy-continuation yards
-unmarked. Init records the ID before its stages and writes the markers after them, so a yard
-whose last init did not finish keeps its IDs in the duplicate rule while `yard-ids` leaves its
+unmarked. Init records the ID before its stages and writes the markers after them, so for a yard
+whose last init did not finish `yard-ids` keeps the duplicate rule and the record and leaves the
 markers to that init. Its Desired is the set of yards and markable native objects without ID
 values, and it converges on host-local state only; a rerun resumes an interrupted step.
 An ID stays with the yard whose native marker carries it; a yard with a duplicate or lost record
