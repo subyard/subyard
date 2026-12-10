@@ -165,6 +165,47 @@ func TestYardIDsActivationWaitsForInitWithoutAnInstance(t *testing.T) {
 	}
 }
 
+// A first init that failed after it recorded the yard's stable ID leaves the
+// instance and project unmarked; that init marks them once its stages finish.
+// Release activation leaves them to it and observes the yard again after it.
+func TestYardIDsActivationLeavesAYardToItsUnfinishedInit(t *testing.T) {
+	owner, incus, home, work := yardIDsFixture(t, "1")
+	ctx := context.Background()
+	loaded, err := owner.cli.loadNativeTargetContext("work", home, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.cli.initYardID(ctx, loaded, false); err != nil {
+		t.Fatal(err)
+	}
+	key := work.IncusProject + "/" + work.YardInstanceName
+	mark := func(initialized string) {
+		instance := incus.Instances[key]
+		instance.Config = maps.Clone(instance.Config)
+		instance.Config["user.subyard.initialized"] = initialized
+		incus.Instances[key], incus.Reconcile.Instance = instance, instance
+	}
+	activation := func() *yardIDsActivation {
+		return &yardIDsActivation{cli: owner.cli.releaseActivationOperation(releasetransition.ProcessRequest{ConfigHome: home}), home: home}
+	}
+	mark("false")
+	left := activation()
+	observation, err := left.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	if err != nil || !observation.Converged || observation.Actual != observation.Desired || len(observation.Consequences) != 0 {
+		t.Fatalf("yard left to its init = %+v, %v", observation, err)
+	}
+	if err := left.Reconcile(ctx, releasetransition.ReleaseLinks{}); err != nil || len(incus.ConfigUpdates)+len(incus.ProjectUpdates) != 0 {
+		t.Fatalf("reconcile marked a yard left to its init: %v %v %v", err, incus.ConfigUpdates, incus.ProjectUpdates)
+	}
+	// After its init finished, its missing markers are drift again.
+	mark("true")
+	observation, err = activation().Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	if err != nil || observation.Converged ||
+		!slices.Equal(observation.Consequences, []string{"yard work: record its stable yard ID and mark its instance and project with it"}) {
+		t.Fatalf("initialized yard without markers = %+v, %v", observation, err)
+	}
+}
+
 func TestYardIDsActivationLeavesLegacyContinuationNativeStateUnmarked(t *testing.T) {
 	owner, incus, home, _ := yardIDsFixture(t, "")
 	ctx := context.Background()
