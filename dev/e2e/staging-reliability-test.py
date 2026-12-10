@@ -1243,6 +1243,13 @@ with tempfile.TemporaryDirectory(prefix='subyard-predecessor-broker-', dir='/tmp
     launcher.parent.mkdir(parents=True)
     launcher.write_text('''#!/bin/bash
 if [ "$*" = --version ]; then printf 'yard @ANCHOR@\n'; exit; fi
+if [ "$*" = 'migrate --yes' ]; then
+  printf 'migrate\n' >> "$PREDECESSOR_CALLS"
+  [ "$PREDECESSOR_FAILURE" != bridge-migration ] || exit 1
+  [ -f "$PREDECESSOR_CALLS.repaired" ] || exit 99
+  touch "$PREDECESSOR_CALLS.migrated"
+  exit
+fi
 if [ "$*" = 'service register test-vms --yard test-yard --yes' ]; then
   printf 'register\n' >> "$PREDECESSOR_CALLS"
   [ "$PREDECESSOR_FAILURE" != registration ] || exit 1
@@ -1258,7 +1265,7 @@ fi
 [ "$*" = '-Y test-yard init --yes' ] || exit 99
 printf 'init\n' >> "$PREDECESSOR_CALLS"
 case "$PREDECESSOR_FAILURE" in
-  bridge-create|bridge-convert|bridge-warning|bridge-reinit|wrong-stage|wrong-rule|nonzero-rule|unrelated-rule|detached-error)
+  bridge-create|bridge-convert|bridge-warning|bridge-reinit|bridge-migration|wrong-stage|wrong-rule|nonzero-rule|unrelated-rule|detached-error)
     if [ ! -f "$PREDECESSOR_CALLS.repaired" ]; then
       stage=test-vms; [ "$PREDECESSOR_FAILURE" != wrong-stage ] || stage=network
       printf 'yard: init: apply init stage "%s": incus exec owner --project fixture -- bash -euo pipefail -s: ' "$stage" >&2
@@ -1273,6 +1280,10 @@ case "$PREDECESSOR_FAILURE" in
         wrong-rule) printf '\tiifname "incusbr0" ip protocol udp drop\n' >&2 ;;
         *) printf '\tiifname "incusbr0" ip protocol udp udp checksum set 0\n' >&2 ;;
       esac
+      exit 1
+    fi
+    if [ ! -f "$PREDECESSOR_CALLS.migrated" ]; then
+      printf '{"status":"migration-required","code":"transition-required","action":"run yard migrate"}\n' >&2
       exit 1
     fi
     [ "$PREDECESSOR_FAILURE" != bridge-reinit ] || exit 1
@@ -1291,7 +1302,8 @@ esac
     leaf = root / '.subyard-acceptance/runtime/config/profiles/github/git_wiring.py'
     leaf.parent.mkdir(parents=True)
     leaf.write_bytes(pathlib.Path('config/profiles/github/git_wiring.py').read_bytes())
-    init_failures = ['init', 'bridge-reinit', 'wrong-stage', 'wrong-rule', 'nonzero-rule', 'unrelated-rule', 'detached-error']
+    init_failures = ['init', 'bridge-reinit', 'bridge-migration', 'wrong-stage', 'wrong-rule',
+                     'nonzero-rule', 'unrelated-rule', 'detached-error']
     repaired = ['bridge-create', 'bridge-convert', 'bridge-warning']
     setup_failures = [*init_failures, 'version', 'context', 'project-shape', 'native-owner', 'bridge', 'initialized', 'power', 'identity', 'marker']
     native_failures = ['native-state', 'native-query', 'native-bases-missing', 'native-cached', 'native-registry-error', 'native-builder', 'native-instances']
@@ -1365,8 +1377,10 @@ die() {{ printf '%s\\n' "$*" >&2; exit 2; }}
         assert (result.returncode == 0) == (failure in ['', *repaired]), (failure, result.stdout, result.stderr)
         calls = log.read_text().splitlines()
         expected=['init']
-        if failure in [*repaired, 'bridge-reinit']:
-            expected += ['bridge-set' if failure == 'bridge-convert' else 'bridge-create', 'init']
+        if failure in [*repaired, 'bridge-reinit', 'bridge-migration']:
+            expected += ['bridge-set' if failure == 'bridge-convert' else 'bridge-create', 'migrate']
+            if failure != 'bridge-migration':
+                expected += ['init']
         if failure not in [*init_failures,'version']: expected += ['info']
         if failure not in setup_failures:
             expected += ['marker','verified']

@@ -1069,6 +1069,8 @@ init_upgrade_predecessor() {
     || die 'published predecessor init failed'
   repair_predecessor_bridge || die 'published predecessor bridge repair failed'
   printf 'STAGING_PREDECESSOR_BRIDGE_REPAIRED={"bridge":"incusbr0","ipv4_firewall":false}\n'
+  # The partial init leaves broker activation pending in the installed anchor.
+  "$launcher" migrate --yes || die 'published predecessor activation did not converge after bridge repair'
   p0_retry_init_after_plan_stale "$launcher" -Y "$YARD" init --yes
   assert_broker_bridge_filter_disabled
 }
