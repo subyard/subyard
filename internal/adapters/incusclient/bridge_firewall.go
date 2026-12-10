@@ -68,7 +68,7 @@ func AssessBridgeFirewall(name, status string, config map[string]string, expecte
 		reasons = append(reasons, "it turns ipv4.routing off")
 		set = "ipv4.routing=true " + set
 	}
-	return false, fmt.Errorf("bridge %q is not usable (Incus state %q): inside a user namespace the kernel refuses the "+
+	return false, fmt.Errorf("bridge %q is not usable (Incus state %q): inside a user namespace the kernel may refuse the "+
 		"rules of its Incus IPv4 filter, and init does not change it because %s; after reviewing the bridge's other "+
 		"users, run 'incus network set local:%s %s' (ipv4.routing must stay on without the filter), then rerun init",
 		name, status, strings.Join(reasons, " and "), name, set)

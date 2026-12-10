@@ -395,19 +395,26 @@ for refusal in 'turns ipv4.routing off' 'no matching Subyard installation owners
   fi
 done
 
-# Root runs only an absolute, executable captured helper.
+# Root runs only an absolute, executable captured helper. Standalone trusted
+# callers leave an existing bridge to init.
 mkdir -p "$TMP/bridge-relative"
 cp "$TMP/bin/dispatcher" "$TMP/bridge-relative/dispatcher"
-for dispatcher in '' bridge-relative/dispatcher "$TMP/bridge-relative/missing"; do
+for dispatcher in bridge-relative/dispatcher "$TMP/bridge-relative/missing"; do
   : > "$bridge_fixture/calls"
   if (cd "$TMP" && TEST_POOL_MISSING=1 TEST_DISPATCHER_PATH="$dispatcher" run_bridge_installer); then
     fail "nested conversion ran without an absolute executable helper: '$dispatcher'"
   fi
-  if ! grep -Fq 'native bridge filter helper is unavailable' "$bridge_fixture/output" ||
+  if ! grep -Fq 'is not an absolute executable path' "$bridge_fixture/output" ||
     grep -Eq '^dispatcher |^incus (network set|admin init)' "$bridge_fixture/calls"; then
     fail "installer did not refuse a nested conversion without the captured helper: '$dispatcher'"
   fi
 done
+: > "$bridge_fixture/calls"
+if ! (cd "$TMP" && TEST_POOL_MISSING=1 TEST_DISPATCHER_PATH='' run_bridge_installer) ||
+  ! grep -Fq "IPv4 filter is left to 'yard init'" "$bridge_fixture/output" ||
+  grep -Eq '^dispatcher |^incus network (set|create)' "$bridge_fixture/calls"; then
+  fail 'standalone nested install did not leave the existing bridge to init'
+fi
 
 printf '         0          0 4294967295\n' > "$bridge_fixture/proc/self/uid_map"
 : > "$bridge_fixture/calls"

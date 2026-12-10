@@ -90,25 +90,37 @@ func TestInitPlanDisclosesConditionalBubblewrapPolicyBeforeApproval(t *testing.T
 }
 
 // The approval plan names the nested bridge filter change only when the
-// pending Incus stage converts the owned bridge.
+// pending Incus stage may convert the owned bridge, in reconcile and reset.
 func TestInitPlanDisclosesNestedBridgeConversionOnlyWhenNeeded(t *testing.T) {
-	const disclosure = "turn off the incusbr0 IPv4 bridge filter inside a user namespace, briefly interrupting networking of running yards on that bridge"
-	for _, convert := range []bool{false, true} {
-		execution := &initExecution{mode: initReconcile, bridgeConversion: convert, loaded: config.Loaded{Context: domain.Context{
-			IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0",
-		}}, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
-			{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus, Label: "Install Incus"}},
-		}}}
-		consequences := strings.Join(domain.OperationStepConsequences(execution.operationSteps()), "\n")
-		if strings.Contains(consequences, disclosure) != convert {
-			t.Fatalf("bridge conversion %v disclosed as %q", convert, consequences)
+	const interruption = "briefly interrupting networking of running yards on that bridge"
+	for _, scenario := range []struct {
+		conversion reconcileruntime.BridgeConversion
+		want       string
+	}{
+		{reconcileruntime.BridgeConversionNone, ""},
+		{reconcileruntime.BridgeConversionNeeded, "turn off the incusbr0 IPv4 bridge filter inside a user namespace, " + interruption},
+		{reconcileruntime.BridgeConversionPossible, "if the owned incusbr0 bridge has its IPv4 filter on, turn it off inside a user namespace, " + interruption},
+	} {
+		for _, mode := range []initMode{initReconcile, initReset} {
+			execution := &initExecution{mode: mode, bridgeConversion: scenario.conversion, loaded: config.Loaded{Context: domain.Context{
+				IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0",
+			}}, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+				{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus, Label: "Install Incus"}, Conditional: mode == initReset},
+			}}}
+			disclosed := strings.Join(execution.consequences(), "\n")
+			if mode == initReconcile {
+				disclosed += "\n" + strings.Join(domain.OperationStepConsequences(execution.operationSteps()), "\n")
+			}
+			if strings.Contains(disclosed, interruption) != (scenario.want != "") || !strings.Contains(disclosed, scenario.want) {
+				t.Fatalf("mode %v conversion %v disclosed %q", mode, scenario.conversion, disclosed)
+			}
 		}
 	}
 	// A converged Incus stage needs no bridge assessment.
-	execution := &initExecution{mode: initReconcile, bridgeConversion: true, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+	execution := &initExecution{mode: initReconcile, bridgeConversion: reconcileruntime.BridgeConversionNeeded, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
 		{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Converged: true},
 	}}}
-	if err := execution.assessBridgeConversion(context.Background(), reconcileruntime.Runtime{}); err != nil || execution.bridgeConversion {
+	if err := execution.assessBridgeConversion(context.Background(), reconcileruntime.Runtime{}); err != nil || execution.bridgeConversion != reconcileruntime.BridgeConversionNone {
 		t.Fatalf("converged Incus stage assessed a conversion: %v, %v", execution.bridgeConversion, err)
 	}
 }

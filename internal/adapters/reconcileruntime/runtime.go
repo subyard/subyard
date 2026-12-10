@@ -1050,26 +1050,39 @@ func (runtime Runtime) bridgeOwner() ports.InstallationResourceOwner {
 	}
 }
 
+// BridgeConversion is init's assessment of the nested host bridge's IPv4 filter.
+type BridgeConversion int
+
+const (
+	BridgeConversionNone BridgeConversion = iota
+	// BridgeConversionPossible: the host is nested and the bridge could not be
+	// read, so the installer may still convert an owned bridge.
+	BridgeConversionPossible
+	BridgeConversionNeeded
+)
+
 // BridgeFirewallConversion reports whether init turns off the Incus IPv4
 // filter of the owned host bridge on a host inside a user namespace.
-func (runtime Runtime) BridgeFirewallConversion(ctx context.Context) (bool, error) {
+func (runtime Runtime) BridgeFirewallConversion(ctx context.Context) (BridgeConversion, error) {
 	if runtime.Incus == nil {
-		return false, nil
-	}
-	if ready, err := runtime.incusReady(ctx); err != nil || !ready {
-		return false, err
+		return BridgeConversionNone, nil
 	}
 	nested, err := runtime.hostUsesUserNamespace()
 	if err != nil || !nested {
-		return false, err
+		return BridgeConversionNone, err
+	}
+	if ready, err := runtime.incusReady(ctx); err != nil || !ready {
+		return BridgeConversionPossible, err
 	}
 	name := runtime.hostBridge()
 	status, config, err := runtime.Incus.HostBridge(ctx, name)
 	if err != nil {
-		return false, err
+		return BridgeConversionNone, err
 	}
-	convert, _ := incusclient.AssessBridgeFirewall(name, status, config, runtime.bridgeOwner())
-	return convert, nil
+	if convert, _ := incusclient.AssessBridgeFirewall(name, status, config, runtime.bridgeOwner()); convert {
+		return BridgeConversionNeeded, nil
+	}
+	return BridgeConversionNone, nil
 }
 
 func versionAtLeast(current, minimum string) bool {

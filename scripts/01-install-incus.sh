@@ -346,11 +346,14 @@ fi
 # Create the bridge separately. Incus' preseed can update an existing network;
 # the installer's ownership markers belong only on bridges it actually creates.
 if incus network show "local:$INCUS_BRIDGE" --project default >/dev/null 2>&1; then
-  if [ "$nested" = 1 ]; then
-    case "${SUBYARD_DISPATCHER_PATH:-}" in
+  if [ "$nested" = 1 ] && [ -z "${SUBYARD_DISPATCHER_PATH:-}" ]; then
+    # Standalone trusted callers keep the bridge as it is; 'yard init' assesses it.
+    info "bridge '$INCUS_BRIDGE' IPv4 filter is left to 'yard init'"
+  elif [ "$nested" = 1 ]; then
+    case "$SUBYARD_DISPATCHER_PATH" in
       /*) [ -x "$SUBYARD_DISPATCHER_PATH" ] ;;
       *) false ;;
-    esac || die "the native bridge filter helper is unavailable; run 'yard init' to reconcile bridge '$INCUS_BRIDGE'"
+    esac || die "the native bridge filter helper '$SUBYARD_DISPATCHER_PATH' is not an absolute executable path"
     SUBYARD_USER="$OPERATOR_USER" "$SUBYARD_DISPATCHER_PATH" _incus-bridge-firewall "$INCUS_BRIDGE" "$operator_uid" \
       || die "could not reconcile the IPv4 filter on bridge '$INCUS_BRIDGE'"
   fi

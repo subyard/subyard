@@ -1643,33 +1643,35 @@ func TestIncusProbeReconcilesNestedBridgeFilter(t *testing.T) {
 	runtime, incus := ownedNestedBridge(t)
 	config := incus.Reconcile.HostBridgeConfig
 	assertStage(t, runtime, "incus", false, "owned nested bridge with the filter on is converted")
-	if convert, err := runtime.BridgeFirewallConversion(context.Background()); err != nil || !convert {
-		t.Fatalf("owned bridge conversion = %v, %v", convert, err)
-	}
+	assertBridgeConversion(t, runtime, BridgeConversionNeeded, "owned bridge")
+	incus.Err = errors.New("Incus is unreachable")
+	assertBridgeConversion(t, runtime, BridgeConversionPossible, "unreadable nested bridge")
+	incus.Err = nil
 	config["ipv4.firewall"] = "OFF"
 	incus.Reconcile.HostNetworkStatus = "Unavailable"
 	assertStage(t, runtime, "incus", false, "nested bridge is still waiting for Incus to start it")
 	incus.Reconcile.HostNetworkStatus = "Created"
 	assertStage(t, runtime, "incus", true, "nested bridge is usable without the filter")
-	if convert, err := runtime.BridgeFirewallConversion(context.Background()); err != nil || convert {
-		t.Fatalf("converted bridge conversion = %v, %v", convert, err)
-	}
+	assertBridgeConversion(t, runtime, BridgeConversionNone, "converted bridge")
 
 	// A bridge from before the ownership markers, or another installation's,
 	// is not drift while Incus reports it usable.
 	delete(config, "ipv4.firewall")
 	delete(config, "user.subyard.data_home")
 	assertStage(t, runtime, "incus", true, "working unmarked bridge with the filter on")
-	if convert, err := runtime.BridgeFirewallConversion(context.Background()); err != nil || convert {
-		t.Fatalf("unmarked bridge conversion = %v, %v", convert, err)
-	}
+	assertBridgeConversion(t, runtime, BridgeConversionNone, "unmarked bridge")
 	incus.Reconcile.HostNetworkStatus = "Unavailable"
 	assertStage(t, runtime, "incus", false, "unusable unmarked bridge stays pending for the preflight refusal")
 
 	writeUIDMap(t, runtime.ProcRoot, identityUIDMap)
 	assertStage(t, runtime, "incus", true, "initial namespace can run the standard filter")
-	if convert, err := runtime.BridgeFirewallConversion(context.Background()); err != nil || convert {
-		t.Fatalf("initial-namespace conversion = %v, %v", convert, err)
+	assertBridgeConversion(t, runtime, BridgeConversionNone, "initial-namespace")
+}
+
+func assertBridgeConversion(t *testing.T, runtime Runtime, want BridgeConversion, label string) {
+	t.Helper()
+	if got, err := runtime.BridgeFirewallConversion(context.Background()); err != nil || got != want {
+		t.Fatalf("%s: conversion = %v, %v; want %v", label, got, err, want)
 	}
 }
 
