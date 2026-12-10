@@ -45,15 +45,16 @@ type BaseImage struct {
 }
 
 type BaseBuild struct {
-	Key          string            `json:"key"`
-	Environment  string            `json:"environment"`
-	Image        string            `json:"image,omitempty"`
-	Project      string            `json:"project"`
-	Memory       uint64            `json:"memory_bytes"`
-	Disk         uint64            `json:"disk_peak_bytes"`
-	Failure      *readinessFailure `json:"readiness_failure,omitempty"`
-	IncidentID   string            `json:"incident_id,omitempty"`
-	IncidentSlot LeaseSlot         `json:"incident_slot,omitempty"`
+	Key           string            `json:"key"`
+	Environment   string            `json:"environment"`
+	Image         string            `json:"image,omitempty"`
+	Project       string            `json:"project"`
+	Memory        uint64            `json:"memory_bytes"`
+	Disk          uint64            `json:"disk_peak_bytes"`
+	Failure       *readinessFailure `json:"readiness_failure,omitempty"`
+	NativeFailure *CommandEvidence  `json:"native_failure,omitempty"`
+	IncidentID    string            `json:"incident_id,omitempty"`
+	IncidentSlot  LeaseSlot         `json:"incident_slot,omitempty"`
 }
 
 type ImageRegistry struct {
@@ -496,6 +497,18 @@ func (rt *Runtime) buildBase(ctx context.Context, store LeaseStore, grant LeaseG
 		}
 		failure.Project = cfg.Project
 		registry.Build.Failure = failure
+		var native *CommandError
+		if errors.As(failure.probeError, &native) || errors.As(buildErr, &native) {
+			// Keep the command verb and output, without arguments such as ownership
+			// markers and inline guest scripts. The spool can be drained before a
+			// hosted check collects diagnostics, so also keep this with staging.
+			command := native.Name
+			if len(native.Args) != 0 {
+				command += " " + native.Args[0]
+			}
+			registry.Build.NativeFailure = &CommandEvidence{Command: command, ExitCode: native.ExitCode,
+				DurationMS: native.Duration.Milliseconds(), Error: redactBrokerText(native.Message, 3072)}
+		}
 		if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
 			buildErr = errors.Join(buildErr, fmt.Errorf("persist pending builder evidence: %w", err))
 			return
@@ -657,7 +670,7 @@ test "$(systemctl is-enabled apt-daily.timer apt-daily-upgrade.timer | tr '\n' '
 		return result, context.Cause(ctx)
 	}
 	if validationErr != nil {
-		return result, &readinessFailure{Label: "post-upgrade base tool validation", VM: vm, Phase: "base-tools", Budget: cfg.BootTimeout, StartedAt: validationStarted, ObservedAt: builder.Now(), LastProbe: readinessProbeMetadata(validationErr), Expired: expired}
+		return result, &readinessFailure{Label: "post-upgrade base tool validation", VM: vm, Phase: "base-tools", Budget: cfg.BootTimeout, StartedAt: validationStarted, ObservedAt: builder.Now(), LastProbe: readinessProbeMetadata(validationErr), Expired: expired, probeError: validationErr}
 	}
 	manifest, err := builder.guest(ctx, vm, nil, "cat", "/var/lib/subyard/base-manifest.sha256")
 	if err != nil || !imageFingerprint.MatchString(strings.TrimSpace(manifest)) {
@@ -1291,6 +1304,9 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 		diagnostics[name] = value
 	}
 	diagnostics["readiness"] = readinessEvidence(build.Failure)
+	if build.NativeFailure != nil {
+		diagnostics["builder_native_failure"] = incidentJSON(build.NativeFailure)
+	}
 	diagnostics["resource"] = incidentJSON(map[string]string{
 		"resource_kind": "base_builder", "project": build.Project, "vm": build.Failure.VM, "build_key": build.Key,
 	})

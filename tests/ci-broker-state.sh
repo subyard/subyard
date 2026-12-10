@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
     (state / "images.json").write_text(json.dumps({
         "last_error": "base_build_failed", "retry_attempt": 1, "owner": secret,
         "build": {"project": "subyard-e2e-vms-builder", "incident_id": "",
+                  "native_failure": {"command": "incus init", "error": "native init failed"},
                   "readiness_failure": {"phase": "builder-preparation"}, "worker_key": secret,
                   "incident_slot": {"slot_id": "slot-001", "lease_epoch": 1, "client_id": secret}}}))
     (state / "spool/events/0001.json").write_text('{"kind":"lease.acquire","token":"tok-value"}')
@@ -68,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
     out = result.stdout
     for expected in ("--env WORKER_KEY=ssh-key [redacted] --env x=1: exit status 1", '"state": "quarantined"',
                      '"token":"[redacted]"', "agent key ssh-key [redacted]", "private-key [redacted]",
-                     "base_build_failed", "builder-preparation", '"lease.acquire"', '"incident_id": "i-1"',
+                     "base_build_failed", "builder-preparation", "native init failed", '"lease.acquire"', '"incident_id": "i-1"',
                      "journalctl ran", "incus ran", "df ran", "vm_1_state:\nSTOPPED\n", "[t] REPLY: last-qmp-reply",
                      'msg="Instance stopped" reason=disconnect', "qemu-stderr-line", "private_key=[redacted]",
                      "unparsed incident (JSONDecodeError):\n{\"incident_id\":\"i-3\", truncated"):

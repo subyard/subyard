@@ -27,7 +27,7 @@ INCIDENT = 48 << 10
 BUILDER_INCIDENT = 64 << 10
 # Native readiness and live boot failure evidence come first, followed by every VM's
 # stop evidence (failed VM first), other VM fields, then the remaining builder evidence.
-ORDER = ("readiness", "resource", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
+ORDER = ("readiness", "resource", "builder_native_failure", "builder_incident", "failure_reason", "force_stop_vm", "force_stop_state")
 BOOT = ("boot_console_log", "boot_qemu_log", "boot_qemu_process", "builder_incus_events")
 STOP = ("state", "info_log", "qmp_log", "console_log")
 VM = ("instance", "allocation_verified", "guest_jobs", "guest_journal")
@@ -133,7 +133,7 @@ SLOT = ("slot_id", "state", "failure_reason", "last_failure_event_id", "incident
         "recovery_attempt", "next_recovery_at", "recovery_started_at", "provisioning_started_at",
         "lease_epoch", "resource_generation", "environment", "base_fingerprint", "reserved")
 BUILD = ("key", "environment", "image", "project", "memory_bytes", "disk_peak_bytes",
-         "readiness_failure", "incident_id")
+         "readiness_failure", "incident_id", "native_failure")
 BASE = ("key", "environment", "image", "upstream", "architecture", "fingerprint", "created_at",
         "last_used_at", "compressed_bytes", "unusable")
 

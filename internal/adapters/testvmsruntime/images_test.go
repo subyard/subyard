@@ -1005,6 +1005,11 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 					if phase == "ssh-policy" {
 						return nil, nil, nil
 					}
+					if phase == "init-empty" {
+						nativeFailure.Args = args
+						nativeFailure.Message = "native init failed: token=fixture-sensitive"
+						return nil, nil, nativeFailure
+					}
 					return nil, nil, errors.New("native init failed")
 				case strings.HasPrefix(command, "project set "+project+" "), strings.HasPrefix(command, "profile device set default root "):
 					return nil, nil, nil
@@ -1093,6 +1098,12 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 			batch, err := restarted.eventRecorder().Export()
 			if err != nil || len(batch.Incidents) != 1 || len(batch.Events) != 1 || batch.Events[0].Kind != "base_builder.cleaned" || batch.Events[0].IncidentID != batch.Incidents[0].IncidentID {
 				t.Fatalf("missing cleanup evidence/receipt: %+v %v", batch, err)
+			}
+			if phase == "init-empty" {
+				want := incidentJSON(&CommandEvidence{Command: "incus init", ExitCode: 1, DurationMS: 188, Error: "native init failed: token=[redacted]"})
+				if got := batch.Incidents[0].Diagnostics["builder_native_failure"]; got != want {
+					t.Fatalf("missing redacted native init evidence: %q, want %q", got, want)
+				}
 			}
 			if phase == "partial-init" {
 				if consoles != 1 || stops != 1 || deletes != 1 || batch.Incidents[0].Diagnostics["vm_1_console_log"] != "partial init stopped console" {

@@ -254,6 +254,7 @@ func (runtime *Runtime) waitAgent(ctx context.Context, vm string, stopConsole fu
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
+	probeErr := err
 	if err != nil {
 		// Preserve native exit and cancellation identity without command output.
 		var native *CommandError
@@ -285,7 +286,7 @@ func (runtime *Runtime) waitAgent(ctx context.Context, vm string, stopConsole fu
 		}
 		return errors.Join(&readinessFailure{Label: "waiting for " + vm + " cloud-init", VM: vm, Phase: "cloud-init",
 			Budget: runtime.Config.BootTimeout, StartedAt: started, ObservedAt: runtime.Now(), LastProbe: readinessProbeMetadata(err),
-			Expired: expired}, err)
+			Expired: expired, probeError: probeErr}, err)
 	}
 	return nil
 }
