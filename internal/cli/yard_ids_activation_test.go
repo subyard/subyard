@@ -275,6 +275,32 @@ func TestYardIDsActivationJudgesMarkersAndCompletionFromOneRead(t *testing.T) {
 	if observation, err := left.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || !observation.Converged {
 		t.Fatalf("unmarked snapshot of an unfinished init = %+v, %v", observation, err)
 	}
+	// The project is read before the init finishes and the instance after it:
+	// the first instance read saw the unfinished init.
+	id, _ := config.ReadYardID(home, "work")
+	finished := incus.Instances[key]
+	finished.Config = maps.Clone(finished.Config)
+	finished.Config["user.subyard.initialized"], finished.Config[domain.YardIDKey] = "true", id
+	incus.Reconcile.Instance = finished
+	owner.cli.options.Incus = unfinishedFirstIncus{incus}
+	left = &yardIDsActivation{cli: owner.cli.releaseActivationOperation(releasetransition.ProcessRequest{ConfigHome: home}), home: home}
+	if observation, err := left.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || !observation.Converged {
+		t.Fatalf("project read before an init finished = %+v, %v", observation, err)
+	}
+}
+
+// unfinishedFirstIncus answers the first instance read before the init
+// finished; the reconcile state carries the instance after it.
+type unfinishedFirstIncus struct{ *testkit.Incus }
+
+func (fake unfinishedFirstIncus) Instance(ctx context.Context, project, name string) (ports.InstanceInfo, error) {
+	instance, err := fake.Incus.Instance(ctx, project, name)
+	if err == nil {
+		instance.Config = maps.Clone(instance.Config)
+		instance.Config["user.subyard.initialized"] = "false"
+		delete(instance.Config, domain.YardIDKey)
+	}
+	return instance, err
 }
 
 func TestYardIDsActivationLeavesLegacyContinuationNativeStateUnmarked(t *testing.T) {

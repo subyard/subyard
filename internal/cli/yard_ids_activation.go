@@ -41,8 +41,10 @@ type yardIDTarget struct {
 	context               domain.Context
 	instance, project     bool
 	instanceID, projectID string
-	// managed is the managed instance read that carries instanceID.
-	managed ports.InstanceInfo
+	// first is the instance read before the markers; managed is the managed
+	// instance read that carries instanceID. The project markers come from a
+	// read between them.
+	first, managed ports.InstanceInfo
 	// leftToInit is a yard whose last init did not finish: that init records
 	// its ID before its stages and marks its instance and project after them.
 	leftToInit bool
@@ -97,7 +99,7 @@ func observeYardIDTarget(ctx context.Context, incus ports.Incus, loaded config.L
 	}
 	if incus != nil && !ports.LocalInstallationAbsent(incus) {
 		// A yard without an instance has nothing to mark; its init does that.
-		if _, err := incus.Instance(ctx, yard.IncusProject, yard.YardInstanceName); errors.Is(err, ports.ErrInstanceNotFound) {
+		if target.first, err = incus.Instance(ctx, yard.IncusProject, yard.YardInstanceName); errors.Is(err, ports.ErrInstanceNotFound) {
 			return target, target.local != "", nil
 		} else if err != nil {
 			return target, false, err
@@ -189,9 +191,12 @@ func (owner *yardIDsActivation) observeTargets(ctx context.Context) ([]yardIDTar
 		}
 		target, eligible, err := observeYardIDTarget(ctx, incus, loaded)
 		if err == nil && eligible {
-			// Decided from the same read as the markers, so an init that
-			// finishes meanwhile is never judged by its newer completion flag.
-			target.leftToInit = owner.cli.noteYardUninitialized(configTarget{Name: name, Loaded: loaded}, target.managed)
+			// The decision only narrows, so an unfinished init seen by either
+			// instance read covers the markers read between and with them: an
+			// init that finishes meanwhile is never judged by its newer flag.
+			yard := configTarget{Name: name, Loaded: loaded}
+			target.leftToInit = owner.cli.noteYardUninitialized(yard, target.first) ||
+				owner.cli.noteYardUninitialized(yard, target.managed)
 		}
 		if errors.Is(err, domain.ErrIncusAccessDenied) {
 			refusals = append(refusals, domain.IncusAccessRefusal(name, err))
