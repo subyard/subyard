@@ -58,6 +58,9 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 					pool = "default"
 				}
 				desired := fmt.Sprintf("%s; storage pool %s; operator UID %d", native.Stage.Label, pool, os.Getuid())
+				if disclosure := execution.bridgeConversionConsequence(); disclosure != "" {
+					desired += "; " + disclosure
+				}
 				if os.Getuid() != 0 {
 					desired += "; install ACL tools if missing for native socket and policy lock access"
 				}
@@ -408,17 +411,48 @@ func (execution *initExecution) assessRouteRemoval(ctx context.Context, runtime 
 	return nil
 }
 
+// assessBridgeConversion records whether the pending Incus stage changes the
+// host bridge's IPv4 filter. Reset runs that stage as well.
+func (execution *initExecution) assessBridgeConversion(ctx context.Context, runtime reconcileruntime.Runtime) error {
+	execution.bridgeConversion = reconcileruntime.BridgeConversionNone
+	if execution.mode != initReconcile && execution.mode != initReset || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
+		return step.Stage.ID == ports.ReconcileStageIncus && !step.Converged
+	}) {
+		return nil
+	}
+	conversion, err := runtime.BridgeFirewallConversion(ctx)
+	if err != nil {
+		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageIncus, err)
+	}
+	execution.bridgeConversion = conversion
+	return nil
+}
+
+func (execution *initExecution) bridgeConversionConsequence() string {
+	bridge := execution.loaded.Context.IncusBridge
+	const interruption = "briefly interrupting networking of running yards on that bridge"
+	switch execution.bridgeConversion {
+	case reconcileruntime.BridgeConversionNeeded:
+		return fmt.Sprintf("turn off the %s IPv4 bridge filter inside a user namespace, %s", bridge, interruption)
+	case reconcileruntime.BridgeConversionPossible:
+		return fmt.Sprintf("if the owned %s bridge has its IPv4 filter on, turn it off inside a user namespace, %s", bridge, interruption)
+	}
+	return ""
+}
+
 // assessNetworkPairs records the pairs that the pending network-policy stage
 // saves for this yard under isolation, so the plan names each target it
 // restarts before confirmation. Without Incus no policy is saved yet, so
 // there is no isolation and nothing to assess.
 func (execution *initExecution) assessNetworkPairs(ctx context.Context, runtime reconcileruntime.Runtime) error {
 	execution.networkPairs = [2][]yardnetwork.Pair{}
-	incusUnavailable := len(execution.plan.Steps) != 0 && execution.plan.Steps[0].Stage.ID == ports.ReconcileStageIncus && !execution.plan.Steps[0].Converged
-	if execution.mode == initReset || incusUnavailable || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
+	if execution.mode == initReset || runtime.Incus == nil || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
 		return step.Stage.ID == ports.ReconcileStageNetworkPolicy && !step.Converged
 	}) {
 		return nil
+	}
+	if _, err := runtime.Incus.Server(ctx); err != nil {
+		return ctx.Err()
 	}
 	added, removed, err := runtime.NetworkPairChanges(ctx)
 	if err != nil {

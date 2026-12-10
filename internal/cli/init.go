@@ -103,6 +103,9 @@ type initExecution struct {
 	// networkPairs are the declared pairs the network-policy stage saves
 	// and removes under isolation.
 	networkPairs [2][]yardnetwork.Pair
+	// bridgeConversion records whether the Incus stage turns off the owned
+	// bridge's IPv4 filter on a host inside a user namespace.
+	bridgeConversion reconcileruntime.BridgeConversion
 }
 
 type initExecutionLockKey struct{}
@@ -568,6 +571,9 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 		if err := execution.assessNetworkPairs(ctx, runtime); err != nil {
 			return err
 		}
+		if err := execution.assessBridgeConversion(ctx, runtime); err != nil {
+			return err
+		}
 		runtime.RuntimePlan = execution.runtimePlan
 		execution.platform = runtime
 	}
@@ -815,6 +821,11 @@ func (execution *initExecution) appendStageConsequences(
 	step application.ReconcileStep,
 ) []string {
 	result = append(result, step.Stage.Label)
+	if step.Stage.ID == ports.ReconcileStageIncus {
+		if disclosure := execution.bridgeConversionConsequence(); disclosure != "" {
+			result = append(result, disclosure)
+		}
+	}
 	if step.Stage.ID == ports.ReconcileStageProvision {
 		if disclosure := execution.bubblewrapProvisionConsequence(); disclosure != "" {
 			result = append(result, disclosure)

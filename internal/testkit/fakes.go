@@ -251,6 +251,10 @@ func (fake *Incus) Server(context.Context) (ports.ServerInfo, error) {
 	return fake.ServerInfo, fake.Err
 }
 
+func (fake *Incus) HostBridge(context.Context, string) (string, map[string]string, error) {
+	return fake.Reconcile.HostNetworkStatus, fake.Reconcile.HostBridgeConfig, fake.Err
+}
+
 func (fake *Incus) Instance(_ context.Context, project, name string) (ports.InstanceInfo, error) {
 	if fake.Err != nil {
 		return ports.InstanceInfo{}, fake.Err

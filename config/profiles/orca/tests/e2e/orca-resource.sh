@@ -89,7 +89,7 @@ sudo incus storage create "$storage" dir >/dev/null
 sudo incus project create "$project" \
   -c features.images=false -c features.profiles=false >/dev/null
 "${incus[@]}" network create "$network" \
-  ipv4.address=auto ipv4.nat=true ipv6.address=none >/dev/null
+  ipv4.address=auto ipv4.nat=true ipv4.firewall=false ipv6.address=none >/dev/null
 "${incus[@]}" launch "$image" "$instance" \
   --network "$network" --storage "$storage" >/dev/null
 for _ in $(seq 1 90); do

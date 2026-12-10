@@ -2,13 +2,20 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/application"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 // A converged stage's readiness diagnostic is rendered with its observed state;
@@ -85,4 +92,75 @@ func TestInitPlanDisclosesConditionalBubblewrapPolicyBeforeApproval(t *testing.T
 		!strings.Contains(strings.Join(domain.OperationStepConsequences(steps), "\n"), disclosure) {
 		t.Fatalf("setup approval plan omitted the conditional policy change:\n%s", output.String())
 	}
+}
+
+// The approval plan names the nested bridge filter change only when the
+// pending Incus stage may convert the owned bridge, in reconcile and reset.
+func TestInitPlanDisclosesNestedBridgeConversionOnlyWhenNeeded(t *testing.T) {
+	const interruption = "briefly interrupting networking of running yards on that bridge"
+	for _, scenario := range []struct {
+		conversion reconcileruntime.BridgeConversion
+		want       string
+	}{
+		{reconcileruntime.BridgeConversionNone, ""},
+		{reconcileruntime.BridgeConversionNeeded, "turn off the incusbr0 IPv4 bridge filter inside a user namespace, " + interruption},
+		{reconcileruntime.BridgeConversionPossible, "if the owned incusbr0 bridge has its IPv4 filter on, turn it off inside a user namespace, " + interruption},
+	} {
+		for _, mode := range []initMode{initReconcile, initReset} {
+			execution := &initExecution{mode: mode, bridgeConversion: scenario.conversion, loaded: config.Loaded{Context: domain.Context{
+				IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0",
+			}}, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+				{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus, Label: "Install Incus"}, Conditional: mode == initReset},
+			}}}
+			disclosed := strings.Join(execution.consequences(), "\n")
+			if mode == initReconcile {
+				disclosed += "\n" + strings.Join(domain.OperationStepConsequences(execution.operationSteps()), "\n")
+			}
+			if strings.Contains(disclosed, interruption) != (scenario.want != "") || !strings.Contains(disclosed, scenario.want) {
+				t.Fatalf("mode %v conversion %v disclosed %q", mode, scenario.conversion, disclosed)
+			}
+		}
+	}
+	// Reset runs the Incus stage too, so it assesses the owned nested bridge.
+	runtime := ownedNestedBridgeRuntime(t)
+	for _, mode := range []initMode{initReconcile, initReset} {
+		execution := &initExecution{mode: mode, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+			{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Conditional: mode == initReset},
+		}}}
+		if err := execution.assessBridgeConversion(context.Background(), runtime); err != nil || execution.bridgeConversion != reconcileruntime.BridgeConversionNeeded {
+			t.Fatalf("mode %v assessed %v, %v", mode, execution.bridgeConversion, err)
+		}
+	}
+	// A converged Incus stage needs no bridge assessment.
+	execution := &initExecution{mode: initReconcile, bridgeConversion: reconcileruntime.BridgeConversionNeeded, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+		{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Converged: true},
+	}}}
+	if err := execution.assessBridgeConversion(context.Background(), reconcileruntime.Runtime{}); err != nil || execution.bridgeConversion != reconcileruntime.BridgeConversionNone {
+		t.Fatalf("converged Incus stage assessed a conversion: %v, %v", execution.bridgeConversion, err)
+	}
+}
+
+func ownedNestedBridgeRuntime(t *testing.T) reconcileruntime.Runtime {
+	t.Helper()
+	proc := testkit.TempDir(t)
+	if err := os.Mkdir(filepath.Join(proc, "self"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(proc, "self", "uid_map"), []byte("0 1000000 65536\n"), 0o600)
+	yard := domain.Context{
+		AccessKind: domain.AccessLocal, YardKind: domain.YardContainer, YardName: "default",
+		YardInstanceName: "yard", IncusProject: "subyard", IncusBridge: "incusbr0",
+		DevUser: "dev", ShiftMode: "shift", SSHHost: "yard", SSHPort: 2222,
+		Paths: domain.RuntimePaths{DataHome: "/fixture/data", ConfigHome: "/fixture/config", HostBase: "/fixture/host"},
+	}
+	raw, err := json.Marshal(yard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incus := &testkit.Incus{Reconcile: ports.ReconcileState{HostNetworkStatus: "Created", HostBridgeConfig: map[string]string{
+		"ipv4.address": "10.12.0.1/24", "user.subyard.operator_uid": strconv.Itoa(os.Getuid()),
+		"user.subyard.data_home": yard.Paths.DataHome, "user.subyard.config_home": yard.Paths.ConfigHome,
+		"user.subyard.context": string(raw),
+	}}}
+	return reconcileruntime.Runtime{Incus: incus, Yard: yard, ProcRoot: proc}
 }

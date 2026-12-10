@@ -99,16 +99,24 @@ func parseIncusAppArmor(output string) (bool, error) {
 // releases expect, except on a host inside a user namespace (an unprivileged container), which
 // cannot bind that device node read-only into the yard and binds an empty data-root file instead.
 func (runtime Runtime) dockerAppArmorMaskSource() (string, error) {
+	nested, err := runtime.hostUsesUserNamespace()
+	if err != nil {
+		return "", err
+	}
+	if !nested {
+		return "/dev/null", nil
+	}
+	return filepath.Join(runtime.Yard.Paths.DataHome, "docker-apparmor-disabled"), nil
+}
+
+func (runtime Runtime) hostUsesUserNamespace() (bool, error) {
 	root := runtime.ProcRoot
 	if root == "" {
 		root = "/proc"
 	}
 	uidMap, err := os.ReadFile(filepath.Join(root, "self", "uid_map"))
 	if err != nil {
-		return "", fmt.Errorf("read the host user namespace map: %w", err)
+		return false, fmt.Errorf("read the host user namespace map: %w", err)
 	}
-	if strings.Join(strings.Fields(string(uidMap)), " ") == "0 0 4294967295" {
-		return "/dev/null", nil
-	}
-	return filepath.Join(runtime.Yard.Paths.DataHome, "docker-apparmor-disabled"), nil
+	return strings.Join(strings.Fields(string(uidMap)), " ") != "0 0 4294967295", nil
 }

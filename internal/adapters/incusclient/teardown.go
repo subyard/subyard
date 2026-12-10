@@ -226,25 +226,11 @@ func (client *Client) sharedTeardownInventory(ctx context.Context, poolName, net
 			return nil, err
 		}
 	}
-	owner := func(values map[string]string) (*ports.InstallationResourceOwner, error) {
-		if values["user.subyard.data_home"] == "" {
-			return nil, nil
-		}
-		result := &ports.InstallationResourceOwner{UID: values["user.subyard.operator_uid"], DataHome: values["user.subyard.data_home"], ConfigHome: values["user.subyard.config_home"]}
-		raw := values["user.subyard.context"]
-		if raw != "" {
-			result.Context = &domain.Context{}
-			if len(raw) > 16384 || json.Unmarshal([]byte(raw), result.Context) != nil || result.Context.Validate() != nil || result.Context.AccessKind != domain.AccessLocal || result.Context.Paths.DataHome != result.DataHome || result.Context.Paths.ConfigHome != result.ConfigHome {
-				return nil, fmt.Errorf("invalid shared installation context")
-			}
-		}
-		return result, nil
-	}
 	add := func(kind, name, path string, usedBy []string, values map[string]string, observed map[string]any) error {
 		var ownership *ports.InstallationResourceOwner
 		var err error
 		if installation {
-			ownership, err = owner(values)
+			ownership, err = installationResourceOwner(values)
 		}
 		if !installation {
 			path = ""
@@ -316,4 +302,19 @@ func (client *Client) sharedTeardownInventory(ctx context.Context, poolName, net
 	}
 	resources = append(resources, ports.TeardownResource{Kind: "host-profile", Name: "default", Binding: binding, UsedBy: profile.UsedBy, Bindings: bindings})
 	return resources, nil
+}
+
+func installationResourceOwner(values map[string]string) (*ports.InstallationResourceOwner, error) {
+	if values["user.subyard.data_home"] == "" {
+		return nil, nil
+	}
+	result := &ports.InstallationResourceOwner{UID: values["user.subyard.operator_uid"], DataHome: values["user.subyard.data_home"], ConfigHome: values["user.subyard.config_home"]}
+	raw := values["user.subyard.context"]
+	if raw != "" {
+		result.Context = &domain.Context{}
+		if len(raw) > 16384 || json.Unmarshal([]byte(raw), result.Context) != nil || result.Context.Validate() != nil || result.Context.AccessKind != domain.AccessLocal || result.Context.Paths.DataHome != result.DataHome || result.Context.Paths.ConfigHome != result.ConfigHome {
+			return nil, fmt.Errorf("invalid shared installation context")
+		}
+	}
+	return result, nil
 }

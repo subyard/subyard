@@ -34,6 +34,13 @@ SH
 cat > "$TMP/bin/incus" <<'SH'
 #!/usr/bin/env bash
 [ -z "${TEST_EFFECT_LOG:-}" ] || printf 'incus %s\n' "$*" >> "$TEST_EFFECT_LOG"
+# Model a client's configured remote by requiring the environment override on
+# every invocation, including the shared NetworkManager inventory helper.
+if [ "${TEST_REQUIRE_LOCAL:-0}" = 1 ] &&
+  { [ "${INCUS_REMOTE:-}" != local ] || [ "${INCUS_ALIASES:-}" != 1 ]; }; then
+  printf 'fixture refused a request to the configured default remote\n' >&2
+  exit 97
+fi
 case "${1:-}" in
   --version)
     if [ "${TEST_UID:-1000}" = 0 ] && [ "${TEST_SWAP_AFTER_VALIDATION:-0}" = 1 ]; then
@@ -62,9 +69,44 @@ case "${1:-}" in
     exit "${TEST_SERVER_QUERY_RC:-0}"
     ;;
   network)
+    if [ -n "${TEST_BRIDGE_FIXTURE:-}" ]; then
+      case "$2" in
+        show)
+          [ "$3" = local:incusbr0 ] || exit 97
+          [ -f "$TEST_BRIDGE_FIXTURE/firewall" ]; exit $? ;;
+        create)
+          [ "$3" = local:incusbr0 ] || exit 97
+          if [ "${TEST_REJECT_FILTER:-0}" = 1 ] && [[ " $* " != *' ipv4.firewall=false '* ]]; then
+            printf 'nftables: Operation not permitted\n' >&2
+            exit 1
+          fi
+          if [ "${TEST_REJECT_SYSLOG:-0}" = 1 ] && [[ " $* " != *' raw.dnsmasq=log-facility='* ]]; then
+            printf 'cannot open log: Permission denied\n' >&2
+            exit 1
+          fi
+          firewall=''
+          [[ " $* " != *' ipv4.firewall=false '* ]] || firewall=false
+          printf '%s\n' "$firewall" > "$TEST_BRIDGE_FIXTURE/firewall"
+          exit 0 ;;
+        get|set) exit 98 ;; # Conversion must use the ETag-guarded native helper.
+      esac
+    fi
     [ "${2:-}" != list ] || printf '[{"name":"incusbr0","type":"bridge","managed":true}]\n'
     exit 0 ;;
-  storage) exit 0 ;;
+  storage)
+    [ "${TEST_REQUIRE_LOCAL:-0}" != 1 ] || [ "$3" = local:default ] || exit 97
+    exit "${TEST_POOL_MISSING:-0}" ;;
+  admin)
+    if [ -n "${TEST_BRIDGE_FIXTURE:-}" ]; then
+      cat > "$TEST_BRIDGE_FIXTURE/preseed"
+      if [ "${TEST_REJECT_FILTER:-0}" = 1 ] &&
+        grep -Fxq 'networks:' "$TEST_BRIDGE_FIXTURE/preseed" &&
+        ! grep -Fxq '      ipv4.firewall: false' "$TEST_BRIDGE_FIXTURE/preseed"; then
+        printf 'nftables: Operation not permitted\n' >&2
+        exit 1
+      fi
+    fi
+    exit 0 ;;
   *) exit 0 ;;
 esac
 SH
@@ -147,10 +189,22 @@ cat > "$TMP/bin/dispatcher" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
   _confirm|_nm-guard-violations|_nm-guard-file-id) exec "$TEST_NATIVE_ENGINE" "$@" ;;
+  _incus-bridge-firewall)
+    [ "$#" = 3 ] && [ "$2" = incusbr0 ] && [ "$3" = "$(/usr/bin/id -u)" ] \
+      && [ "$SUBYARD_USER" = "$TEST_OPERATOR_USER" ] && [ "$INCUS_REMOTE" = local ] || exit 96
+    printf 'dispatcher %s\n' "$*" >> "$TEST_EFFECT_LOG"
+    if [ -n "${TEST_BRIDGE_REFUSAL:-}" ]; then
+      printf '%s\n' "$TEST_BRIDGE_REFUSAL" >&2
+      exit 1
+    fi
+    printf '%s\n' false > "$TEST_BRIDGE_FIXTURE/firewall"
+    exit 0 ;;
 esac
 [ "$#" = 2 ] && [ "$1" = _incus-operator-access ] && [ "$2" = "$(/usr/bin/id -u)" ] || exit 96
 SH
 chmod 0755 "$TMP/bin"/*
+mkdir -p "$TMP/proc/self"
+printf '         0          0 4294967295\n' > "$TMP/proc/self/uid_map"
 
 # NetworkManager read this guard when it started in an earlier boot, so active-NetworkManager cases
 # continue instead of stopping for the first reboot, which tests/lib-power-network.sh covers.
@@ -184,6 +238,7 @@ run_installer() (
   TEST_INCUS_FIXTURE="${TEST_INCUS_FIXTURE:-}" \
   TEST_FAKE_BIN="${TEST_FAKE_BIN:-}" \
   SUBYARD_DISPATCHER_PATH="${TEST_DISPATCHER_PATH-$TMP/bin/dispatcher}" \
+  SUBYARD_PROC_ROOT="${SUBYARD_PROC_ROOT:-$TMP/proc}" \
   SUBYARD_ENGINE_CONTEXT=1 \
   SUBYARD_ENGINE_CONTEXT_SCHEMA=1 \
   SUBYARD_USER="$operator_user" \
@@ -293,6 +348,81 @@ rm -f "$TMP/chown.log"
 TEST_UID=1000 TEST_SUDO_MODE=reexec run_installer "$canonical_home" \
   || fail 'canonical root re-entry rejected the operator-prepared data home'
 [ ! -e "$TMP/chown.log" ] || fail 'canonical root re-entry attempted ownership repair'
+
+# The fake daemon rejects the checksum-producing filter. Native HTTP tests
+# exercise the guarded update and the bounded wait behind the dispatcher call.
+bridge_fixture="$TMP/bridge"
+mkdir -p "$bridge_fixture/proc/self" "$TMP/bridge-home/incus/storage"
+run_bridge_installer() {
+  INCUS_REMOTE=operator-remote INCUS_ALIASES=0 TEST_REQUIRE_LOCAL=1 TEST_UID=0 \
+    TEST_BRIDGE_FIXTURE="$bridge_fixture" TEST_REJECT_FILTER=1 \
+    TEST_EFFECT_LOG="$bridge_fixture/calls" SUBYARD_PROC_ROOT="$bridge_fixture/proc" \
+    run_installer "$TMP/bridge-home" >"$bridge_fixture/output" 2>&1
+}
+printf '         0    1000000      65536\n' > "$bridge_fixture/proc/self/uid_map"
+if ! TEST_POOL_MISSING=1 TEST_REJECT_SYSLOG=1 run_bridge_installer; then
+  cat "$bridge_fixture/output" >&2
+  fail 'fresh nested install could not create the bridge with the dnsmasq fallback'
+fi
+if [ "$(cat "$bridge_fixture/firewall")" != false ] ||
+  ! grep -Fxq '        network: incusbr0' "$bridge_fixture/preseed" ||
+  grep -Fxq 'networks:' "$bridge_fixture/preseed"; then
+  fail 'fresh nested install did not reuse the working bridge in the default profile'
+fi
+
+printf '\n' > "$bridge_fixture/firewall"
+: > "$bridge_fixture/calls"
+run_bridge_installer || fail 'previously configured nested bridge did not converge'
+if [ "$(cat "$bridge_fixture/firewall")" != false ] ||
+  ! grep -Fq 'dispatcher _incus-bridge-firewall incusbr0 ' "$bridge_fixture/calls" ||
+  grep -Eq '^systemctl .*restart' "$bridge_fixture/calls"; then
+  fail 'installer did not delegate local conversion without a daemon restart'
+fi
+: > "$bridge_fixture/calls"
+run_bridge_installer || fail 'converted bridge did not remain converged'
+! grep -Eq '^incus network (set|create)|^systemctl .*restart' "$bridge_fixture/calls" \
+  || fail 'converged bridge was changed or the daemon restarted'
+
+printf '\n' > "$bridge_fixture/firewall"
+: > "$bridge_fixture/calls"
+for refusal in 'turns ipv4.routing off' 'no matching Subyard installation ownership'; do
+  if TEST_POOL_MISSING=1 TEST_BRIDGE_REFUSAL="$refusal" run_bridge_installer; then
+    fail 'nested conversion ignored a refusal from the native helper'
+  fi
+  if ! grep -Fq "$refusal" "$bridge_fixture/output" ||
+    grep -Eq '^incus (network set|admin init)|^systemctl .*restart' "$bridge_fixture/calls"; then
+    fail 'installer changed the bridge or pool before reporting the native refusal'
+  fi
+done
+
+# Root runs only an absolute, executable captured helper. Standalone trusted
+# callers leave an existing bridge to init.
+mkdir -p "$TMP/bridge-relative"
+cp "$TMP/bin/dispatcher" "$TMP/bridge-relative/dispatcher"
+for dispatcher in bridge-relative/dispatcher "$TMP/bridge-relative/missing"; do
+  : > "$bridge_fixture/calls"
+  if (cd "$TMP" && TEST_POOL_MISSING=1 TEST_DISPATCHER_PATH="$dispatcher" run_bridge_installer); then
+    fail "nested conversion ran without an absolute executable helper: '$dispatcher'"
+  fi
+  if ! grep -Fq 'is not an absolute executable path' "$bridge_fixture/output" ||
+    grep -Eq '^dispatcher |^incus (network set|admin init)' "$bridge_fixture/calls"; then
+    fail "installer did not refuse a nested conversion without the captured helper: '$dispatcher'"
+  fi
+done
+: > "$bridge_fixture/calls"
+if ! (cd "$TMP" && TEST_POOL_MISSING=1 TEST_DISPATCHER_PATH='' run_bridge_installer) ||
+  ! grep -Fq "IPv4 filter is left to 'yard init'" "$bridge_fixture/output" ||
+  grep -Eq '^dispatcher |^incus network (set|create)' "$bridge_fixture/calls"; then
+  fail 'standalone nested install did not leave the existing bridge to init'
+fi
+
+printf '         0          0 4294967295\n' > "$bridge_fixture/proc/self/uid_map"
+: > "$bridge_fixture/calls"
+TEST_POOL_MISSING=1 run_bridge_installer || fail 'installer rejected a preexisting initial-namespace bridge'
+if grep -Eq '^incus network (create|set)|^dispatcher _incus-bridge-firewall|^systemctl .*restart' "$bridge_fixture/calls" ||
+  grep -Fxq 'networks:' "$bridge_fixture/preseed"; then
+  fail 'pool bootstrap changed or stamped a preexisting initial-namespace bridge'
+fi
 
 # Standalone trusted adapters need no captured dispatcher; they retain relogin semantics.
 TEST_UID=1000 TEST_SUDO_MODE=reexec TEST_DISPATCHER_PATH='' run_installer "$canonical_home" \

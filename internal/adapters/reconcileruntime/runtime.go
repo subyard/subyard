@@ -20,8 +20,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/util"
+
 	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
+	"github.com/Subyard/Subyard/internal/adapters/incusclient"
 	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
 	"github.com/Subyard/Subyard/internal/adapters/testvmsruntime"
 	"github.com/Subyard/Subyard/internal/application"
@@ -72,6 +76,7 @@ type IncusReader interface {
 	ports.InstanceInventory
 	ports.TeardownInventoryReader
 	ports.TeardownSharedInventoryReader
+	HostBridge(context.Context, string) (string, map[string]string, error)
 }
 
 type Runtime struct {
@@ -893,13 +898,16 @@ func (runtime Runtime) vmDeviceBoundary(state ports.ReconcileState) (bool, error
 
 func (runtime Runtime) reconcileState(ctx context.Context) (ports.ReconcileState, error) {
 	pool, volume := runtime.volumeNames()
-	bridge := runtime.Yard.IncusBridge
-	if bridge == "" {
-		bridge = runtime.environmentDefault("INCUS_BRIDGE", "incusbr0")
-	}
 	return runtime.Incus.ReconcileState(
-		ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName, pool, volume, bridge,
+		ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName, pool, volume, runtime.hostBridge(),
 	)
+}
+
+func (runtime Runtime) hostBridge() string {
+	if runtime.Yard.IncusBridge != "" {
+		return runtime.Yard.IncusBridge
+	}
+	return runtime.environmentDefault("INCUS_BRIDGE", "incusbr0")
 }
 
 func (runtime Runtime) mountsConverged(ctx context.Context) (bool, error) {
@@ -1021,10 +1029,60 @@ func (runtime Runtime) incusConverged(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	state, err := runtime.reconcileState(ctx)
-	if err != nil {
+	if err != nil || !state.HostPoolFound || !state.HostNetworkFound {
 		return false, err
 	}
-	return state.HostPoolFound && state.HostNetworkFound, nil
+	if util.IsNoneOrEmpty(state.HostBridgeConfig["ipv4.address"]) {
+		return true, nil
+	}
+	nested, err := runtime.hostUsesUserNamespace()
+	if err != nil || !nested {
+		return err == nil, err
+	}
+	// A refusal leaves the stage pending; Preflight reports it.
+	convert, refusal := incusclient.AssessBridgeFirewall(runtime.hostBridge(), state.HostNetworkStatus, state.HostBridgeConfig, runtime.bridgeOwner())
+	return !convert && refusal == nil && state.HostNetworkStatus == api.NetworkStatusCreated, nil
+}
+
+func (runtime Runtime) bridgeOwner() ports.InstallationResourceOwner {
+	return ports.InstallationResourceOwner{
+		UID: strconv.Itoa(os.Getuid()), DataHome: runtime.Yard.Paths.DataHome, ConfigHome: runtime.Yard.Paths.ConfigHome,
+	}
+}
+
+// BridgeConversion is init's assessment of the nested host bridge's IPv4 filter.
+type BridgeConversion int
+
+const (
+	BridgeConversionNone BridgeConversion = iota
+	// BridgeConversionPossible: the host is nested and the bridge could not be
+	// read, so the installer may still convert an owned bridge.
+	BridgeConversionPossible
+	BridgeConversionNeeded
+)
+
+// BridgeFirewallConversion reports whether init turns off the Incus IPv4
+// filter of the owned host bridge on a host inside a user namespace.
+func (runtime Runtime) BridgeFirewallConversion(ctx context.Context) (BridgeConversion, error) {
+	if runtime.Incus == nil {
+		return BridgeConversionNone, nil
+	}
+	nested, err := runtime.hostUsesUserNamespace()
+	if err != nil || !nested {
+		return BridgeConversionNone, err
+	}
+	if ready, err := runtime.incusReady(ctx); err != nil || !ready {
+		return BridgeConversionPossible, err
+	}
+	name := runtime.hostBridge()
+	status, config, err := runtime.Incus.HostBridge(ctx, name)
+	if err != nil {
+		return BridgeConversionNone, err
+	}
+	if convert, _ := incusclient.AssessBridgeFirewall(name, status, config, runtime.bridgeOwner()); convert {
+		return BridgeConversionNeeded, nil
+	}
+	return BridgeConversionNone, nil
 }
 
 func versionAtLeast(current, minimum string) bool {
@@ -1124,11 +1182,33 @@ func (runtime Runtime) Preflight(ctx context.Context, fresh bool) error {
 			basePresent = true
 		}
 	}
-	return (hostruntime.HostCheck{
+	hostErr := (hostruntime.HostCheck{
 		Yard: runtime.Yard, Yards: runtime.powerYards(),
 		Environment: runtimeEnvironment(runtime.Environment),
 		Incus:       runtime.Incus, Output: runtime.Stdout,
 	}).Run(ctx, hostruntime.CheckOptions{Strict: true, BasePresent: basePresent})
+	return domain.CollectRefusals(hostErr, runtime.bridgeFirewallPreflight(ctx))
+}
+
+func (runtime Runtime) bridgeFirewallPreflight(ctx context.Context) error {
+	if runtime.Incus == nil {
+		return nil
+	}
+	ready, err := runtime.incusReady(ctx)
+	if err != nil || !ready {
+		return err
+	}
+	nested, err := runtime.hostUsesUserNamespace()
+	if err != nil || !nested {
+		return err
+	}
+	name := runtime.hostBridge()
+	status, config, err := runtime.Incus.HostBridge(ctx, name)
+	if err != nil {
+		return err
+	}
+	_, refusal := incusclient.AssessBridgeFirewall(name, status, config, runtime.bridgeOwner())
+	return refusal
 }
 
 // PrepareServiceRecreation binds an existing guard before a refused recreation
