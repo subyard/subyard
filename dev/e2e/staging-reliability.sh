@@ -1042,9 +1042,14 @@ repair_predecessor_bridge() {
 
 predecessor_bridge_failure() {
   awk '
+    # The runner includes multiline stderr after the failed stage and command.
+    /^yard: |apply init stage "[^"]+":/ {
+      test_vms = sub(/^.*apply init stage "test-vms": incus exec .* -- bash -euo pipefail -s: /, "")
+      permission_error = 0
+    }
     permission_error && /^[[:blank:]]*[io]ifname "incusbr0" ip protocol udp udp checksum set 0[[:blank:]]*$/ { found = 1 }
     {
-      permission_error = /apply init stage "test-vms": .*Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" \(inet\): Failed apply nftables config: Failed to run: nft -f -: exit status 1 \(\/dev\/stdin:[0-9]+:[0-9]+(-[0-9]+)?: Error: Could not process rule: Operation not permitted$/
+      permission_error = test_vms && /^[[:blank:]]*Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" \(inet\): Failed apply nftables config: Failed to run: nft -f -: exit status 1 \(\/dev\/stdin:[0-9]+:[0-9]+(-[0-9]+)?: Error: Could not process rule: Operation not permitted$/
     }
     END { exit !found }
   ' "$1"

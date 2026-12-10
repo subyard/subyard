@@ -1258,10 +1258,15 @@ fi
 [ "$*" = '-Y test-yard init --yes' ] || exit 99
 printf 'init\n' >> "$PREDECESSOR_CALLS"
 case "$PREDECESSOR_FAILURE" in
-  bridge-create|bridge-convert|bridge-reinit|wrong-stage|wrong-rule|nonzero-rule|unrelated-rule)
+  bridge-create|bridge-convert|bridge-warning|bridge-reinit|wrong-stage|wrong-rule|nonzero-rule|unrelated-rule|detached-error)
     if [ ! -f "$PREDECESSOR_CALLS.repaired" ]; then
       stage=test-vms; [ "$PREDECESSOR_FAILURE" != wrong-stage ] || stage=network
-      printf 'yard: init: apply init stage "%s": incus exec: Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" (inet): Failed apply nftables config: Failed to run: nft -f -: exit status 1 (/dev/stdin:14:37-48: Error: Could not process rule: Operation not permitted\n' "$stage" >&2
+      printf 'yard: init: apply init stage "%s": incus exec owner --project fixture -- bash -euo pipefail -s: ' "$stage" >&2
+      case "$PREDECESSOR_FAILURE" in
+        bridge-warning) printf '[warn] inner Incus recovered through systemd automatic restart\n' >&2 ;;
+        detached-error) printf 'failed for another reason\nyard: another operation failed\n' >&2 ;;
+      esac
+      printf 'Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" (inet): Failed apply nftables config: Failed to run: nft -f -: exit status 1 (/dev/stdin:14:37-48: Error: Could not process rule: Operation not permitted\n' >&2
       case "$PREDECESSOR_FAILURE" in
         nonzero-rule) printf '\tiifname "incusbr0" ip protocol udp udp checksum set 0xffff\n' >&2 ;;
         unrelated-rule) printf '\tiifname "incusbr0" ip protocol udp drop\nError: unrelated diagnostic\n\tiifname "incusbr0" ip protocol udp udp checksum set 0\n' >&2 ;;
@@ -1286,11 +1291,12 @@ esac
     leaf = root / '.subyard-acceptance/runtime/config/profiles/github/git_wiring.py'
     leaf.parent.mkdir(parents=True)
     leaf.write_bytes(pathlib.Path('config/profiles/github/git_wiring.py').read_bytes())
-    init_failures = ['init', 'bridge-reinit', 'wrong-stage', 'wrong-rule', 'nonzero-rule', 'unrelated-rule']
+    init_failures = ['init', 'bridge-reinit', 'wrong-stage', 'wrong-rule', 'nonzero-rule', 'unrelated-rule', 'detached-error']
+    repaired = ['bridge-create', 'bridge-convert', 'bridge-warning']
     setup_failures = [*init_failures, 'version', 'context', 'project-shape', 'native-owner', 'bridge', 'initialized', 'power', 'identity', 'marker']
     native_failures = ['native-state', 'native-query', 'native-bases-missing', 'native-cached', 'native-registry-error', 'native-builder', 'native-instances']
     public_failures = ['public-query', 'public-bases-missing', 'public-cached', 'public-status-error']
-    for failure in ['', 'bridge-create', 'bridge-convert', *setup_failures, 'worker', 'registration', 'registration-mutates', *native_failures, 'git-operation', 'retained-state', *public_failures]:
+    for failure in ['', *repaired, *setup_failures, 'worker', 'registration', 'registration-mutates', *native_failures, 'git-operation', 'retained-state', *public_failures]:
         log = root / ('calls-' + (failure or 'success'))
         native_resources = {'bases': []}
         public_status = {'status': 'ok', 'resources': {'bases': []}}
@@ -1356,10 +1362,10 @@ incus() {{
 die() {{ printf '%s\\n' "$*" >&2; exit 2; }}
 """ + bridge_repair + '\n' + predecessor
         result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=5)
-        assert (result.returncode == 0) == (failure in ['', 'bridge-create', 'bridge-convert']), result
+        assert (result.returncode == 0) == (failure in ['', *repaired]), (failure, result.stdout, result.stderr)
         calls = log.read_text().splitlines()
         expected=['init']
-        if failure in ['bridge-create', 'bridge-convert', 'bridge-reinit']:
+        if failure in [*repaired, 'bridge-reinit']:
             expected += ['bridge-set' if failure == 'bridge-convert' else 'bridge-create', 'init']
         if failure not in [*init_failures,'version']: expected += ['info']
         if failure not in setup_failures:
@@ -1373,7 +1379,7 @@ die() {{ printf '%s\\n' "$*" >&2; exit 2; }}
                         if failure not in ['git-operation', 'retained-state']:
                             expected += ['public-status']
         assert calls == expected, (failure,calls)
-        marker_expected = failure in ['', 'bridge-create', 'bridge-convert', 'git-operation', 'retained-state', *public_failures]
+        marker_expected = failure in ['', *repaired, 'git-operation', 'retained-state', *public_failures]
         assert ('STAGING_BASELINE_BROKER=' in result.stdout) == marker_expected, result
         if failure in ['public-query', 'public-status-error']:
             assert 'cached base' not in result.stderr, result
@@ -1412,8 +1418,9 @@ published() {
   printf 'update\n' >> "$ROOT/calls"
   [ "$CASE" != old-runtime ] && touch "$ROOT/recreated"
   if [ "$CASE" = ordinary ]; then return 0; fi
-  printf '%s\n\t%s\n' \
-    'yard: service: apply init stage "test-vms": incus exec: Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" (inet): Failed apply nftables config: Failed to run: nft -f -: exit status 1 (/dev/stdin:14:37-48: Error: Could not process rule: Operation not permitted' \
+  printf '%s\n%s\n\t%s\n' \
+    'yard: service: apply init stage "test-vms": incus exec test-instance --project test-project -- bash -euo pipefail -s: [warn] inner Incus recovered through systemd automatic restart' \
+    'Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" (inet): Failed apply nftables config: Failed to run: nft -f -: exit status 1 (/dev/stdin:14:37-48: Error: Could not process rule: Operation not permitted' \
     'iifname "incusbr0" ip protocol udp udp checksum set 0' >&2
   return 1
 }
