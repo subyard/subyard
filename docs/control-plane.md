@@ -767,12 +767,13 @@ for selection reduction and its repair permit.
 A yard whose last init did not finish is left to that init. Init's instance stage writes
 `user.subyard.initialized=false` and only its finalize stage writes `true`; `start` and `stop`
 keep the value. Like a stopped yard, such a yard is neither observed nor applied by the profile
-runtime, core guest runtime and materialized-config owners or the test-VM broker stage, so a
-failed first init leaves the release ready and other yards' commands open. Each engine process
-decides this once per yard and may only narrow it: a yard init enters during a transaction stays
-out of that transaction. The yard gets one release warning naming `yard -Y NAME init`; after that
-init finishes, release work observes the yard again and its failures block as before. Host key
-tools are never deferred. An engine without this rule observes the yard and fails closed.
+runtime, core guest runtime and materialized-config owners or the test-VM broker stage, and its
+stable yard ID markers are left to its init, so a failed first init leaves the release ready and
+other yards' commands open. Each engine process decides this once per yard and may only narrow it:
+a yard init enters during a transaction stays out of that transaction. The yard gets one release
+warning naming `yard -Y NAME init`; after that init finishes, release work observes the yard again
+and its failures block as before. Host key tools are never deferred. An engine without this rule
+observes the yard and fails closed.
 The boot power reconciler never starts or stops such a yard, in any state, except for its
 fail-closed stop of every running yard after a host network policy failure; it reports the yard
 as not initialized with `yard -Y NAME init` as the next step and restores the other yards.
@@ -2526,8 +2527,10 @@ existing yard whose name has the ID form gets none either and appears as a relea
 gets its ID at its first init. It also writes the additive `user.subyard.yard_id` marker on the
 yard's instance and on a project this installation and operator own (`user.subyard.installation`
 `1` or `adopted-v1`, with this operator's UID and homes); it leaves legacy-continuation yards
-unmarked. Its Desired is the set of yards and markable native objects without ID values, and it
-converges on host-local state only; a rerun resumes an interrupted step.
+unmarked. Init records the ID before its stages and writes the markers after them, so for a yard
+whose last init did not finish `yard-ids` keeps the duplicate rule and the record and leaves the
+markers to that init. Its Desired is the set of yards and markable native objects without ID
+values, and it converges on host-local state only; a rerun resumes an interrupted step.
 An ID stays with the yard whose native marker carries it; a yard with a duplicate or lost record
 takes its own marker's ID or a new one. `teardown --reset-config` removes the record with the
 yard's other local settings.

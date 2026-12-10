@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -127,6 +128,55 @@ func TestUninitializedYardIsLeftToItsInit(t *testing.T) {
 	observeFailing(t, scenario, "named", false)
 	if outcome := scenario.converge(t); outcome.Status != releasetransition.StatusReady {
 		t.Fatalf("converge after the yard's init: %#v", outcome)
+	}
+}
+
+// A failed first init has recorded its yard's stable ID but has not marked the
+// yard's instance and project yet; only a finished init does. Release work
+// leaves those markers to that init: the release stays ready, and the yard's
+// teardown and the other yards' commands stay open.
+func TestFailedFirstInitLeavesYardIDMarkersToItsInit(t *testing.T) {
+	scenario := newYardFailureScenario(t, true, true, "default", "named")
+	scenario.yardIDs = true
+	inspect := scenario.replayReleaseEngine(t)
+	incus := scenario.fixture.cli.options.Incus.(*testkit.Incus)
+	loaded, err := scenario.fixture.cli.resolveReleaseTransitionContext(context.Background(), "named", scenario.request.ConfigHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := loaded.Context
+	// The fake reads named's instance and its owned project through one state.
+	mark := func(initialized string) {
+		markYard(t, scenario.fixture, "named", initialized)
+		incus.Reconcile.Instance = incus.Instances[named.IncusProject+"/"+named.YardInstanceName]
+	}
+	incus.Reconcile = ports.ReconcileState{ProjectFound: true, InstanceFound: true, ProjectConfig: map[string]string{
+		"user.subyard.installation": "1", "user.subyard.yard_name": "named", "user.subyard.instance_name": named.YardInstanceName,
+		"user.subyard.operator_uid": strconv.Itoa(os.Getuid()), "user.subyard.data_home": named.Paths.DataHome,
+		"user.subyard.config_home": named.Paths.ConfigHome}}
+	markYard(t, scenario.fixture, "default", "true")
+	mark("true")
+	if outcome := scenario.converge(t); outcome.Status != releasetransition.StatusReady || incus.Reconcile.Instance.Config[domain.YardIDKey] == "" {
+		t.Fatalf("baseline: %#v markers=%v", outcome, incus.Reconcile.Instance.Config)
+	}
+	// The failed first init: its record stays, its markers are not written yet.
+	mark("false")
+	delete(incus.Reconcile.ProjectConfig, domain.YardIDKey)
+	readiness := recordReadiness(t, scenario, inspect)
+	if outcome := readiness.Inspection.Outcome; outcome.Status != releasetransition.StatusReady || len(readiness.Inspection.Blockers) != 0 ||
+		!strings.Contains(strings.Join(outcome.Warnings, "\n"), uninitializedYardWarning("named")) {
+		payload, _ := json.Marshal(readiness)
+		t.Fatalf("readiness after a failed first init: %s", payload)
+	}
+	for _, arguments := range [][]string{{"-Y", "named", "teardown"}, {"-Y", "named", "init", "--yes"}, {"-Y", "default", "stop"}} {
+		if gateRefused(t, scenario, arguments...) {
+			t.Fatalf("yard %s was refused by the release gate", strings.Join(arguments, " "))
+		}
+	}
+	// A finished init without the markers is drift again.
+	mark("true")
+	if outcome := recordReadiness(t, scenario, inspect).Inspection.Outcome; outcome.Status == releasetransition.StatusReady {
+		t.Fatalf("an initialized yard's missing markers were hidden: %#v", outcome)
 	}
 }
 

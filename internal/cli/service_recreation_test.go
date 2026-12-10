@@ -456,6 +456,47 @@ func TestSameReleaseGateRecreatesOnlyOnEngineChange(t *testing.T) {
 	}
 }
 
+// Release work decides once per engine process that a service default yard is
+// left to its init, like every other owner; only a runtime this process
+// recreated is read again, so its finished install is verified.
+func TestServiceStageLeavesAnUnfinishedYardForTheWholeProcess(t *testing.T) {
+	program, incus, selection, _, _ := serviceRecreationFixture(t)
+	home := program.env["SUBYARD_CONFIG_HOME"]
+	key := selection.record.Project + "/" + selection.record.Instance
+	initialized := func(value string) {
+		instance := incus.Instances[key]
+		instance.Config = maps.Clone(instance.Config)
+		instance.Config["user.subyard.initialized"] = value
+		incus.Instances[key] = instance
+	}
+	state := func(operation *CLI) string {
+		t.Helper()
+		applicability, err := operation.serviceStageApplicability(context.Background(), "fixture-owner", []string{"fixture-runtime"}, func(name string) (config.Loaded, error) {
+			return operation.resolveReleaseTransitionContext(context.Background(), name, home)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return applicability.state
+	}
+	operation := program.releaseActivationOperation(releasetransition.ProcessRequest{ConfigHome: home})
+	initialized("false")
+	if got := state(operation); got != "inactive" {
+		t.Fatalf("unfinished yard: %s", got)
+	}
+	initialized("true")
+	if got := state(operation); got != "inactive" {
+		t.Fatalf("a yard left to its init was observed again in the same process: %s", got)
+	}
+	if got := state(program.releaseActivationOperation(releasetransition.ProcessRequest{ConfigHome: home})); got != "active" {
+		t.Fatalf("a fresh process left out an initialized yard: %s", got)
+	}
+	operation.activation.leaveRecreatedYardToInstall("fixture-runtime", home)
+	if got := state(operation); got != "active" {
+		t.Fatalf("a recreated runtime's finished install was not observed: %s", got)
+	}
+}
+
 func TestServiceStageApplicabilityLeavesAbsentAndUnfinishedRuntimes(t *testing.T) {
 	program, incus, selection, stage, _ := serviceRecreationFixture(t)
 	key := selection.record.Project + "/" + selection.record.Instance

@@ -41,6 +41,22 @@ type yardIDTarget struct {
 	context               domain.Context
 	instance, project     bool
 	instanceID, projectID string
+	// first is the instance read before the markers; managed is the managed
+	// instance read that carries instanceID. The project markers come from a
+	// read between them.
+	first, managed ports.InstanceInfo
+	// leftToInit is a yard whose last init did not finish: that init records
+	// its ID before its stages and marks its instance and project after them.
+	leftToInit bool
+}
+
+// owned is the target this owner converges: a yard left to its init keeps
+// its record and its markers' claims, and its markers stay that init's work.
+func (target yardIDTarget) owned() yardIDTarget {
+	if target.leftToInit {
+		target.instance, target.project = false, false
+	}
+	return target
 }
 
 // native is the ID the yard's own markers carry, the instance's first.
@@ -83,7 +99,7 @@ func observeYardIDTarget(ctx context.Context, incus ports.Incus, loaded config.L
 	}
 	if incus != nil && !ports.LocalInstallationAbsent(incus) {
 		// A yard without an instance has nothing to mark; its init does that.
-		if _, err := incus.Instance(ctx, yard.IncusProject, yard.YardInstanceName); errors.Is(err, ports.ErrInstanceNotFound) {
+		if target.first, err = incus.Instance(ctx, yard.IncusProject, yard.YardInstanceName); errors.Is(err, ports.ErrInstanceNotFound) {
 			return target, target.local != "", nil
 		} else if err != nil {
 			return target, false, err
@@ -103,6 +119,9 @@ func observeYardIDTarget(ctx context.Context, incus ports.Incus, loaded config.L
 			project["user.subyard.yard_name"] == name && project["user.subyard.instance_name"] == yard.YardInstanceName
 		instance := state.Instance.Config
 		installed = state.InstanceFound && instance["user.subyard.managed"] == "true" && instance["user.subyard.name"] == name
+		if installed {
+			target.managed = state.Instance
+		}
 		target.instance = target.project && installed
 		target.projectID, target.instanceID = project[domain.YardIDKey], instance[domain.YardIDKey]
 	}
@@ -171,6 +190,14 @@ func (owner *yardIDsActivation) observeTargets(ctx context.Context) ([]yardIDTar
 			continue
 		}
 		target, eligible, err := observeYardIDTarget(ctx, incus, loaded)
+		if err == nil && eligible {
+			// The decision only narrows, so an unfinished init seen by either
+			// instance read covers the markers read between and with them: an
+			// init that finishes meanwhile is never judged by its newer flag.
+			yard := configTarget{Name: name, Loaded: loaded}
+			target.leftToInit = owner.cli.noteYardUninitialized(yard, target.first) ||
+				owner.cli.noteYardUninitialized(yard, target.managed)
+		}
 		if errors.Is(err, domain.ErrIncusAccessDenied) {
 			refusals = append(refusals, domain.IncusAccessRefusal(name, err))
 		} else if err != nil {
@@ -195,13 +222,13 @@ func (owner *yardIDsActivation) Observe(ctx context.Context, _ releasetransition
 	for _, target := range targets {
 		fmt.Fprintf(&shape, "%s instance=%t project=%t\n", target.name, target.instance, target.project)
 		fmt.Fprintf(&actual, "%s %s %s %s\n", target.name, target.local, target.instanceID, target.projectID)
-		id := resolved[target.name]
-		if id != "" && target.converged(id) {
+		id, owned := resolved[target.name], target.owned()
+		if id != "" && owned.converged(id) {
 			continue
 		}
 		converged = false
 		step := fmt.Sprintf("yard %s: record its stable yard ID", target.name)
-		if target.instance || target.project {
+		if owned.instance || owned.project {
 			step += " and mark its instance and project with it"
 		}
 		consequences = append(consequences, step)
@@ -247,7 +274,7 @@ func (owner *yardIDsActivation) Reconcile(ctx context.Context, links releasetran
 	incus, _ := owner.cli.statusPorts()
 	var refusals []error
 	for _, target := range targets {
-		refusals = append(refusals, applyYardID(ctx, incus, target, resolved[target.name], true))
+		refusals = append(refusals, applyYardID(ctx, incus, target.owned(), resolved[target.name], true))
 	}
 	return domain.CollectRefusals(refusals...)
 }

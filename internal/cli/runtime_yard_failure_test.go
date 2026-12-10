@@ -107,6 +107,8 @@ type yardFailureScenario struct {
 	request releasetransition.ProcessRequest
 	// owners are further activation owners of every process, after the runtime.
 	owners []releasetransition.V2ActivationReconciler
+	// yardIDs adds the stable yard ID owner of each process.
+	yardIDs bool
 }
 
 // newYardFailureScenario selects the sample runtime in the named yards' installed
@@ -147,10 +149,13 @@ func (scenario yardFailureScenario) invoke(t *testing.T, mode releasetransition.
 	program := mustNew(t, scenario.fixture.cli.options)
 	request := scenario.request
 	request.Mode, request.Execution = mode, execution
+	owners := []releasetransition.V2ActivationReconciler{program.profileActivationReconciler(request, "sample-runtime")}
+	if scenario.yardIDs {
+		owners = append(owners, &yardIDsActivation{cli: program.releaseActivationOperation(request), home: request.ConfigHome})
+	}
 	response, err := executeReleaseTransitionRequest(context.Background(), program.options.RepositoryRoot, request,
 		func(_ releasetransition.PlanToken, grant releasetransition.Authorization) bool { return grant != "" },
-		append([]releasetransition.V2ActivationReconciler{program.profileActivationReconciler(request, "sample-runtime")}, scenario.owners...),
-		nil, nil)
+		append(owners, scenario.owners...), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

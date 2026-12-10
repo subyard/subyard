@@ -165,6 +165,144 @@ func TestYardIDsActivationWaitsForInitWithoutAnInstance(t *testing.T) {
 	}
 }
 
+// A first init that failed after it recorded the yard's stable ID leaves the
+// instance and project unmarked; that init marks them once its stages finish.
+// Release activation leaves them to it and observes the yard again after it.
+func TestYardIDsActivationLeavesAYardToItsUnfinishedInit(t *testing.T) {
+	owner, incus, home, work := yardIDsFixture(t, "1")
+	ctx := context.Background()
+	loaded, err := owner.cli.loadNativeTargetContext("work", home, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.cli.initYardID(ctx, loaded, false); err != nil {
+		t.Fatal(err)
+	}
+	key := work.IncusProject + "/" + work.YardInstanceName
+	mark := func(initialized string) {
+		instance := incus.Instances[key]
+		instance.Config = maps.Clone(instance.Config)
+		instance.Config["user.subyard.initialized"] = initialized
+		incus.Instances[key], incus.Reconcile.Instance = instance, instance
+	}
+	activation := func() *yardIDsActivation {
+		return &yardIDsActivation{cli: owner.cli.releaseActivationOperation(releasetransition.ProcessRequest{ConfigHome: home}), home: home}
+	}
+	mark("false")
+	left := activation()
+	observation, err := left.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	if err != nil || !observation.Converged || observation.Actual != observation.Desired || len(observation.Consequences) != 0 {
+		t.Fatalf("yard left to its init = %+v, %v", observation, err)
+	}
+	if err := left.Reconcile(ctx, releasetransition.ReleaseLinks{}); err != nil || len(incus.ConfigUpdates)+len(incus.ProjectUpdates) != 0 {
+		t.Fatalf("reconcile marked a yard left to its init: %v %v %v", err, incus.ConfigUpdates, incus.ProjectUpdates)
+	}
+	// After its init finished, its missing markers are drift again.
+	mark("true")
+	observation, err = activation().Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	if err != nil || observation.Converged ||
+		!slices.Equal(observation.Consequences, []string{"yard work: record its stable yard ID and mark its instance and project with it"}) {
+		t.Fatalf("initialized yard without markers = %+v, %v", observation, err)
+	}
+}
+
+// A yard left to its init still owns a correct record: a copied record whose
+// ID another yard keeps is replaced, and only its markers wait for the init.
+func TestYardIDsActivationReplacesADuplicateRecordOfAYardLeftToItsInit(t *testing.T) {
+	owner, incus, home, work := yardIDsFixture(t, "1")
+	ctx := context.Background()
+	writeConfigCommandFile(t, filepath.Join(home, "yards", "alpha", "config.env"), "SSH_PORT=2231\n")
+	for _, name := range []string{"alpha", "work"} {
+		writeConfigCommandFile(t, config.YardIdentityPath(home, name), `{"schema":1,"id":"`+yardIDOne+`"}`+"\n")
+	}
+	key := work.IncusProject + "/" + work.YardInstanceName
+	instance := incus.Instances[key]
+	instance.Config = maps.Clone(instance.Config)
+	instance.Config["user.subyard.initialized"] = "false"
+	incus.Instances[key], incus.Reconcile.Instance = instance, instance
+	left := &yardIDsActivation{cli: owner.cli.releaseActivationOperation(releasetransition.ProcessRequest{ConfigHome: home}), home: home}
+	observation, err := left.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{})
+	if err != nil || observation.Converged || !slices.Equal(observation.Consequences, []string{"yard work: record its stable yard ID"}) {
+		t.Fatalf("duplicate record of a yard left to its init = %+v, %v", observation, err)
+	}
+	if err := left.Reconcile(ctx, releasetransition.ReleaseLinks{}); err != nil || len(incus.ConfigUpdates)+len(incus.ProjectUpdates) != 0 {
+		t.Fatalf("reconcile: %v %v %v", err, incus.ConfigUpdates, incus.ProjectUpdates)
+	}
+	if kept, _ := config.ReadYardID(home, "alpha"); kept != yardIDOne {
+		t.Fatalf("alpha ID = %q", kept)
+	}
+	if replaced, _ := config.ReadYardID(home, "work"); replaced == yardIDOne || !domain.YardIDShape(replaced) {
+		t.Fatalf("work ID = %q", replaced)
+	}
+	if again, err := left.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || !again.Converged {
+		t.Fatalf("after reconcile = %+v, %v", again, err)
+	}
+}
+
+// finishedInitIncus answers the instance read after an init finished, while
+// the reconcile state still carries the snapshot from before it.
+type finishedInitIncus struct{ *testkit.Incus }
+
+func (fake finishedInitIncus) Instance(ctx context.Context, project, name string) (ports.InstanceInfo, error) {
+	instance, err := fake.Incus.Instance(ctx, project, name)
+	if err == nil {
+		instance.Config = maps.Clone(instance.Config)
+		instance.Config["user.subyard.initialized"] = "true"
+	}
+	return instance, err
+}
+
+// The owner judges a yard by the same read that carries its markers, so an
+// init that finishes between two reads never turns its unmarked snapshot into
+// drift.
+func TestYardIDsActivationJudgesMarkersAndCompletionFromOneRead(t *testing.T) {
+	owner, incus, home, work := yardIDsFixture(t, "1")
+	ctx := context.Background()
+	loaded, err := owner.cli.loadNativeTargetContext("work", home, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.cli.initYardID(ctx, loaded, false); err != nil {
+		t.Fatal(err)
+	}
+	key := work.IncusProject + "/" + work.YardInstanceName
+	instance := incus.Instances[key]
+	instance.Config = maps.Clone(instance.Config)
+	instance.Config["user.subyard.initialized"] = "false"
+	incus.Instances[key], incus.Reconcile.Instance = instance, instance
+	owner.cli.options.Incus = finishedInitIncus{incus}
+	left := &yardIDsActivation{cli: owner.cli.releaseActivationOperation(releasetransition.ProcessRequest{ConfigHome: home}), home: home}
+	if observation, err := left.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || !observation.Converged {
+		t.Fatalf("unmarked snapshot of an unfinished init = %+v, %v", observation, err)
+	}
+	// The project is read before the init finishes and the instance after it:
+	// the first instance read saw the unfinished init.
+	id, _ := config.ReadYardID(home, "work")
+	finished := incus.Instances[key]
+	finished.Config = maps.Clone(finished.Config)
+	finished.Config["user.subyard.initialized"], finished.Config[domain.YardIDKey] = "true", id
+	incus.Reconcile.Instance = finished
+	owner.cli.options.Incus = unfinishedFirstIncus{incus}
+	left = &yardIDsActivation{cli: owner.cli.releaseActivationOperation(releasetransition.ProcessRequest{ConfigHome: home}), home: home}
+	if observation, err := left.Observe(ctx, releasetransition.ReleasePair{}, releasetransition.ReleaseLinks{}); err != nil || !observation.Converged {
+		t.Fatalf("project read before an init finished = %+v, %v", observation, err)
+	}
+}
+
+// unfinishedFirstIncus answers the first instance read before the init
+// finished; the reconcile state carries the instance after it.
+type unfinishedFirstIncus struct{ *testkit.Incus }
+
+func (fake unfinishedFirstIncus) Instance(ctx context.Context, project, name string) (ports.InstanceInfo, error) {
+	instance, err := fake.Incus.Instance(ctx, project, name)
+	if err == nil {
+		instance.Config = maps.Clone(instance.Config)
+		instance.Config["user.subyard.initialized"] = "false"
+		delete(instance.Config, domain.YardIDKey)
+	}
+	return instance, err
+}
+
 func TestYardIDsActivationLeavesLegacyContinuationNativeStateUnmarked(t *testing.T) {
 	owner, incus, home, _ := yardIDsFixture(t, "")
 	ctx := context.Background()
