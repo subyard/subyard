@@ -208,9 +208,11 @@ Wants=network-online.target
 Type=notify
 Restart=on-failure
 RestartSec=1
-ExecStartPre=/usr/sbin/ip -4 route add $3/32 via $4 proto static
+RuntimeDirectory=subyard-amnezia-control
+RuntimeDirectoryMode=0700
+ExecStartPre=/bin/sh -ec "/usr/sbin/ip -4 route add $3/32 via $4 proto static && touch /run/subyard-amnezia-control/network-created"
 ExecStart=/usr/bin/python3 $1 serve $2
-ExecStopPost=-/usr/sbin/ip -4 route del $3/32 via $4 proto static
+ExecStopPost=/bin/sh -ec "if test -f /run/subyard-amnezia-control/network-created; then /usr/sbin/ip -4 route del $3/32 via $4 proto static; fi"
 [Install]
 WantedBy=multi-user.target
 EOF
@@ -238,9 +240,11 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 Type=notify
-ExecStartPre=/usr/sbin/ip -4 address add $2/32 dev lo label lo:amnezia
+RuntimeDirectory=subyard-amnezia-control
+RuntimeDirectoryMode=0700
+ExecStartPre=/bin/sh -ec "/usr/sbin/ip -4 address add $2/32 dev lo label lo:amnezia && touch /run/subyard-amnezia-control/network-created"
 ExecStart=/usr/bin/python3 $1 serve $2 $3/https-cert.pem $3/https-key.pem
-ExecStopPost=/usr/sbin/ip -4 address flush dev lo to $2/32 label lo:amnezia
+ExecStopPost=/bin/sh -ec "if test -f /run/subyard-amnezia-control/network-created; then /usr/sbin/ip -4 address flush dev lo to $2/32 label lo:amnezia; fi"
 [Install]
 WantedBy=multi-user.target
 EOF

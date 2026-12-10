@@ -11,6 +11,7 @@ import json
 import os
 import re
 import runpy
+import shlex
 from pathlib import Path
 import shutil
 import signal
@@ -218,6 +219,43 @@ acquire_lease() {
             self.assertEqual(unit.read_text(), 'foreign unit')
             self.assertEqual((root / 'calls').read_text(), calls)
 
+    def test_listener_cleans_up_only_network_resources_it_added(self):
+        source = (PROFILE / 'tests/e2e/acceptance.sh').read_text()
+        for vm, name, resource, removal in ((1, 'control', 'route', 'del'), (2, 'https', 'address', 'flush')):
+            with self.subTest(vm=vm), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                unit = root / 'listener.service'
+                (root / 'runtime').mkdir()
+                commands = root / 'calls'
+                (root / 'systemctl').write_text('#!/bin/sh\nexit 0\n')
+                (root / 'ip').write_text('''#!/bin/sh
+printf '%s %s\n' "$2" "$3" >> "$CALLS"
+if [ "$3" = add ]; then exit "$ADD_STATUS"; fi
+''')
+                for tool in ('systemctl', 'ip'):
+                    (root / tool).chmod(0o700)
+                function = re.search(r'^prepare_' + name + r'_listener\(\) \{\n.*?^\}', source, re.M | re.S)[0]
+                function = function.replace('/etc/systemd/system/subyard-amnezia-control.service', str(unit))
+                script = (f'set -eu\nGUEST_DIRS=([1]={root} [2]={root})\n'
+                          'VM_IP=([1]=192.0.2.1 [2]=192.0.2.2)\nHTTPS_PROBE_IP=192.88.99.1\n'
+                          'guest() { if [ "$1" = 1 ]; then shift 3; else shift; fi; "$@"; }\n'
+                          f'{function}\nprepare_{name}_listener\n')
+                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", CALLS=str(commands))
+                subprocess.run(['bash', '-c', script], check=True, capture_output=True, env=env, timeout=10)
+                actions = dict(line.split('=', 1) for line in unit.read_text().splitlines() if line.startswith('Exec'))
+                for status in (2, 0):
+                    commands.write_text('')
+                    for action in ('ExecStartPre', 'ExecStopPost'):
+                        command = actions[action].lstrip('-').replace('/usr/sbin/ip', str(root / 'ip'))
+                        command = command.replace('/run/subyard-amnezia-control', str(root / 'runtime'))
+                        observed = subprocess.run(shlex.split(command), capture_output=True, timeout=5,
+                                                  env=dict(env, ADD_STATUS=str(status)))
+                        self.assertEqual(observed.returncode, status if action == 'ExecStartPre' else 0)
+                    expected = [f'{resource} add']
+                    if status == 0:
+                        expected.append(f'{resource} {removal}')
+                    self.assertEqual(commands.read_text().splitlines(), expected)
+
     def test_host_control_mismatch_prints_states_and_bounded_selected_rule_diff(self):
         control = load_module('amnezia_control_diff_test', PROFILE / 'tests/e2e/control-probe.py')
         before = dict(route={'dev': 'eth0', 'gateway': '192.0.2.1'}, rules=[{'table': 'main'}],
@@ -294,12 +332,15 @@ acquire_lease() {
                 port = address.getsockname()[1]
             ready.bind(str(root / 'ready'))
             ready.settimeout(5)
-            run = 'import runpy,sys; runpy.run_path(sys.argv[1])["serve"](*sys.argv[2:-1], int(sys.argv[-1]))'
+            run = ('import runpy,sys; module=runpy.run_path(sys.argv[1]); module["Handler"].timeout=1; '
+                   'module["serve"](*sys.argv[2:-1], int(sys.argv[-1]))')
             with subprocess.Popen([sys.executable, '-c', run, str(listener), '127.0.0.2',
                                    str(cert), str(key), str(port)],
                                   env=dict(os.environ, NOTIFY_SOCKET=str(root / 'ready'))) as server:
                 try:
                     self.assertEqual(ready.recv(64), b'READY=1')
+                    with socket.create_connection(('127.0.0.2', port), timeout=5) as idle:
+                        self.assertEqual(idle.recv(1), b'')
                     trusted = ssl.create_default_context(cafile=str(cert))
                     with contextlib.closing(http.client.HTTPSConnection('127.0.0.2', port, context=trusted, timeout=5)) as connection:
                         connection.request('GET', '/download')

@@ -42,6 +42,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class HTTPSProbeServer(http.server.HTTPServer):
+    def __init__(self, address, tls):
+        self.tls = tls
+        super().__init__(address, Handler)
+
+    def get_request(self):
+        connection, address = super().get_request()
+        try:
+            connection.settimeout(Handler.timeout)
+            return self.tls.wrap_socket(connection, server_side=True), address
+        except OSError:
+            connection.close()
+            raise
+
+
 def nft_output_rules(records):
     chains = [item['chain'] for item in records if 'chain' in item]
     rules = [item['rule'] for item in records if 'rule' in item]
@@ -197,11 +212,13 @@ def probe(address, port=PORT):
 
 def serve(address, cert=None, key=None, port=PORT):
     ipaddress.IPv4Address(address)
-    with http.server.HTTPServer((address, port), Handler) as server:
-        if cert:
-            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            tls.load_cert_chain(cert, key)
-            server.socket = tls.wrap_socket(server.socket, server_side=True)
+    if cert:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        listener = HTTPSProbeServer((address, port), tls)
+    else:
+        listener = http.server.HTTPServer((address, port), Handler)
+    with listener as server:
         # Type=notify gates readiness on the bound socket and the loaded certificate.
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notification:
             notification.connect(os.environ['NOTIFY_SOCKET'].replace('@', '\0', 1))
