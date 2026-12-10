@@ -1066,7 +1066,32 @@ init_upgrade_predecessor() {
   printf 'STAGING_PREDECESSOR_BRIDGE_REPAIRED={"bridge":"incusbr0","ipv4_firewall":false}\n'
   p0_retry_init_after_plan_stale "$launcher" -Y "$YARD" init --yes
   assert_broker_bridge_filter_disabled
-  PREDECESSOR_BRIDGE_REPAIRED=1
+}
+
+advance_published_broker() {
+  local launcher="$1" release="$2" prior_uuid="$3" replacement log="$STATE_PARENT/published-broker-update.log"
+  local -a statuses
+  if "$launcher" update --version "$release" --yes 2>&1 | tee "$log"; then
+    return 0
+  else
+    statuses=("${PIPESTATUS[@]}")
+  fi
+  [ "${statuses[0]}" = 1 ] && [ "${statuses[1]}" = 0 ] && [ "$release" = 0.36.0 ] \
+    && predecessor_bridge_failure "$log" \
+    && [ "$(runtime_yard --version)" = "yard $release" ] \
+    && service_event failure idle | jq -e '.errorCode == "install_failed"' >/dev/null \
+    || die 'published broker update failed'
+  replacement="$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")"
+  [[ "$replacement" =~ ^[a-f0-9-]{36}$ && "$replacement" != "$prior_uuid" ]] \
+    || die 'published broker update did not reach its replacement'
+  repair_predecessor_bridge || die 'published replacement bridge repair failed'
+  # Resume the active release's journal before finishing the partial service install.
+  runtime_yard update --version "$release" --yes || die 'published broker update did not resume'
+  runtime_yard service install test-vms --yard "$YARD" --yes || die 'published broker install did not finish'
+  [ "$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")" = "$replacement" ] \
+    || die 'published broker recovery replaced the repaired runtime'
+  assert_broker_bridge_filter_disabled
+  printf 'STAGING_PUBLISHED_BROKER_BRIDGE_REPAIRED={"release":"%s","bridge":"incusbr0","ipv4_firewall":false}\n' "$release"
 }
 
 # This history uses authentic release bytes and the predecessor's own updater.
@@ -1074,7 +1099,7 @@ init_upgrade_predecessor() {
 prepare_supported_upgrade_owner() {
   local baseline assets installer name suffix baseline_owner candidate_engine before_owner after_owner before_state after_state info
   local installer_sha settings settings_before session_config session_host session_pid route rolled_owner
-  local rollback_release rollback_owner rollback_compatible=0 PREDECESSOR_BRIDGE_REPAIRED=0
+  local rollback_release rollback_owner rollback_compatible=0
   # shellcheck source=tests/helpers/release-candidate.sh
   . "$ROOT/tests/helpers/release-candidate.sh"
   candidate_engine="$(release_candidate_prepare "$ROOT")" || die 'verified frozen candidate required'
@@ -1184,15 +1209,9 @@ PYBASELINE
   # the newest published release precedes the candidate on the way there.
   rollback_release="$(tail -n 1 "$ROOT/dev/e2e/published-upgrade-baselines.tsv" | cut -f1)"
   [[ "$rollback_release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'missing newest published release'
-  if [ "$PREDECESSOR_BRIDGE_REPAIRED" = 1 ] && dpkg --compare-versions "$rollback_release" le 0.36.0; then
-    # The intermediate release recreates the broker with the same incompatible bridge rules.
-    printf 'STAGING_PUBLISHED_HOP={"release":"%s","skipped":"broker bridge checksum rule","direct_from":"%s"}\n' \
-      "$rollback_release" "$baseline"
-    rollback_release="$baseline"
-  fi
   if [ "$rollback_release" != "$baseline" ]; then
     rollback_owner="$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")"
-    "$baseline_owner" update --version "$rollback_release" --yes
+    advance_published_broker "$baseline_owner" "$rollback_release" "$rollback_owner"
     [ "$(runtime_yard --version)" = "yard $rollback_release" ] || die 'newest published release was not activated'
     before_owner="$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")"
     [[ "$before_owner" =~ ^[a-f0-9-]{36}$ ]] && [ "$before_owner" != "$rollback_owner" ] \
@@ -1305,6 +1324,7 @@ PYBASELINE
       || die 'rollback did not update the recreated broker in place'
     runtime_yard -Y test-yard test-vms status --json | jq -e '.status=="ok"' >/dev/null \
       || die 'rolled-back broker status failed'
+    assert_broker_bridge_filter_disabled
     printf 'STAGING_PUBLISHED_ROLLBACK={"release":"%s","broker_owner":"%s","in_place":true}\n' "$rollback_release" "$after_owner"
     # The next forward update recreates the idle broker again for the
     # candidate without a live work question.

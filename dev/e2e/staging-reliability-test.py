@@ -1381,6 +1381,80 @@ die() {{ printf '%s\\n' "$*" >&2; exit 2; }}
             assert 'service_absent' in result.stderr and 'public broker status query failed' in result.stderr, result
 print('authentic predecessor init, explicit service registration and typed cold inventory refuse incomplete setup')
 
+# Run the published hop from the fixture, including its rollback-target selection.
+# A failed old service install leaves a new instance and an unfinished active release.
+published_hop = fixture.split('  # Rollback needs a published release', 1)[1].split('  # An agent shell', 1)[0].split('\n', 1)[1]
+hop_helper = re.search(r'^advance_published_broker\(\) \{\n.*?^\}', fixture, re.M | re.S)[0]
+for case, wanted in (
+    ('ordinary', ['update']),
+    ('bridge', ['update', 'repair', 'resume', 'install', 'verify-filter']),
+    ('wrong-event', ['update']),
+    ('wrong-release', ['update']),
+    ('old-runtime', ['update']),
+    ('resume-failed', ['update', 'repair', 'resume']),
+    ('install-failed', ['update', 'repair', 'resume', 'install']),
+):
+    with tempfile.TemporaryDirectory(prefix='subyard-published-hop-', dir='/tmp') as directory:
+        script = r'''
+set -euo pipefail
+ROOT="$1" STATE_PARENT="$1" SUBYARD_HOME="$1/data" CASE="$2"
+PROJECT=test-project INSTANCE=test-instance MARKER=test-marker YARD=test-yard
+baseline=0.28.0 baseline_owner=published rollback_compatible=0
+export old_uuid=01234567-89ab-cdef-0123-456789abcdef new_uuid=12345678-9abc-def0-1234-56789abcdef0
+mkdir -p "$ROOT/dev/e2e" "$SUBYARD_HOME/runtime/current/config" "$ROOT/.subyard-acceptance/runtime/config" \
+  "$SUBYARD_HOME/services/test-vms" "$SUBYARD_HOME/e2e/routes/services/test-vms"
+printf '0.36.0\n' > "$ROOT/dev/e2e/published-upgrade-baselines.tsv"
+if [ "$CASE" = wrong-release ]; then printf '0.37.0\n' >> "$ROOT/dev/e2e/published-upgrade-baselines.tsv"; fi
+printf '{}\n' | tee "$SUBYARD_HOME/runtime/current/config/release-transition.json" > "$ROOT/.subyard-acceptance/runtime/config/release-transition.json"
+printf '{"runtime_uuid":"%s"}\n' "$new_uuid" | tee "$SUBYARD_HOME/services/test-vms/default.json" > "$SUBYARD_HOME/e2e/routes/services/test-vms/default.json"
+published() {
+  [ "$*" = "update --version $(tail -n1 "$ROOT/dev/e2e/published-upgrade-baselines.tsv") --yes" ] || return 99
+  printf 'update\n' >> "$ROOT/calls"
+  [ "$CASE" != old-runtime ] && touch "$ROOT/recreated"
+  if [ "$CASE" = ordinary ]; then return 0; fi
+  printf '%s\n\t%s\n' \
+    'yard: service: apply init stage "test-vms": incus exec: Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" (inet): Failed apply nftables config: Failed to run: nft -f -: exit status 1 (/dev/stdin:14:37-48: Error: Could not process rule: Operation not permitted' \
+    'iifname "incusbr0" ip protocol udp udp checksum set 0' >&2
+  return 1
+}
+runtime_yard() {
+  case "$*" in
+    --version) printf 'yard 0.36.0\n' ;;
+    'update --version 0.36.0 --yes') printf 'resume\n' >> "$ROOT/calls"; [ "$CASE" != resume-failed ] ;;
+    'service install test-vms --yard test-yard --yes') printf 'install\n' >> "$ROOT/calls"; [ "$CASE" != install-failed ] ;;
+    *) return 99 ;;
+  esac
+}
+service_event() {
+  [ "$*" = 'failure idle' ] || return 99
+  if [ "$CASE" = wrong-event ]; then printf '{"errorCode":"stop_failed"}\n'
+  else printf '{"errorCode":"install_failed"}\n'; fi
+}
+repair_predecessor_bridge() { printf 'repair\n' >> "$ROOT/calls"; }
+assert_broker_bridge_filter_disabled() { printf 'verify-filter\n' >> "$ROOT/calls"; }
+outer_exec() { printf 'lease-hash\n'; }
+verify_broker_installation() { :; }
+incus() {
+  case "$*" in
+    'config get test-instance volatile.uuid --project test-project')
+      if [ -f "$ROOT/recreated" ]; then printf '%s\n' "$new_uuid"; else printf '%s\n' "$old_uuid"; fi ;;
+    'project get test-project user.subyard-e2e.image-cache'|'project set test-project user.subyard-e2e.image-cache=test-marker') : ;;
+    *) return 99 ;;
+  esac
+}
+die() { printf '%s\n' "$*" >&2; exit 2; }
+'''
+        matcher = re.search(r'^predecessor_bridge_failure\(\) \{\n.*?^\}', fixture, re.M | re.S)[0]
+        script += matcher + '\n' + hop_helper + '\n' + published_hop
+        script += '\nprintf "rollback=%s compatible=%s\\n" "$rollback_release" "$rollback_compatible"\n'
+        result = subprocess.run(['bash', '-c', script, 'published-hop', directory, case],
+                                capture_output=True, text=True, timeout=5)
+        success = case in ('ordinary', 'bridge')
+        assert (result.returncode == 0) == success, (case, result.stdout, result.stderr)
+        assert ('rollback=0.36.0 compatible=1' in result.stdout) == success, (case, result.stdout)
+        assert (pathlib.Path(directory)/'calls').read_text().splitlines() == wanted, (case, result)
+print('published update resumes the repaired replacement and preserves compatible rollback selection')
+
 # Execute the candidate's real Git configuration function as the process user.
 # Physical preflight uses the same leaf's CLI, which drops to native guest dev.
 with tempfile.TemporaryDirectory(prefix='subyard-updater-git-', dir='/tmp') as directory:
