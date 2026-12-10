@@ -1008,14 +1008,21 @@ class ResourceBindingWaitTest(unittest.TestCase):
                 'CREATE TABLE spool_offsets(id TEXT PRIMARY KEY, offset INTEGER NOT NULL, terminal INTEGER NOT NULL);')
         (data/'spool/broker.open').write_bytes(b'1 ' + self.SEGMENT.replace('.', ' ').encode() + b'\n{"record":1}\n')
 
-        def observer(name, second, cursor, bound):
+        def observer(name, second, cursor, bound, offline=False, polled=None):
             associations = {'correlation': {'agent_run_id': self.RUN}} if bound else {}
-            state = dict(last_seen=datetime.datetime.fromtimestamp(second, datetime.timezone.utc).isoformat(), cursor=cursor, associations=associations)
+            state = dict(cursor=cursor, associations=associations, offline=offline)
+            for key, timestamp in [('last_seen', second), ('polled_at', polled)]:
+                if timestamp is not None:
+                    state[key] = datetime.datetime.fromtimestamp(timestamp, datetime.timezone.utc).isoformat()
             (data/'sources'/('observer-'+name+'.json')).write_text(json.dumps(state))
 
         def drained():
             with closing(sqlite3.connect(data/'telemetry.sqlite')) as db, db:
                 db.execute('INSERT OR REPLACE INTO spool_offsets VALUES(?,?,0)', (self.SEGMENT, (data/'spool/broker.open').stat().st_size))
+
+        def append():
+            with (data/'spool/broker.open').open('ab') as segment:
+                segment.write(b'{"record":2}\n')
 
         def bind():
             with closing(sqlite3.connect(data/'telemetry.sqlite')) as db, db:
@@ -1030,7 +1037,7 @@ class ResourceBindingWaitTest(unittest.TestCase):
             # The collector stored, sealed and removed the marked segment; a new one is open.
             (data/'spool/broker.open').write_bytes(b'1 broker 00000000000000000000000000000001 0000000000000000\n')
 
-        actions = dict(observer=observer, drained=drained, bind=bind, sealed=sealed, retired=retired)
+        actions = dict(observer=observer, drained=drained, bind=bind, sealed=sealed, retired=retired, append=append)
         pending = list(steps)
 
         def step(_seconds):
@@ -1071,6 +1078,34 @@ class ResourceBindingWaitTest(unittest.TestCase):
         facts = json.loads(output.splitlines()[-1])
         self.assertEqual((facts['observer_at_head'], facts['spool_drained'], facts['bound'], facts['consumes_after_tool']),
                          (True, True, [1], [2]))
+
+    def test_offline_observer_without_an_allocation_fails_after_the_spool_drains(self):
+        result, _ = self.wait([[('observer', 'a', None, '-', True)],
+                               [('observer', 'a', None, '-', True, True, 31)], [], [('drained',)]])
+        self.assertIsInstance(result, AssertionError)
+        self.assertIn('did not bind its allocation', str(result))
+        facts = json.loads(str(result).split(': ', 2)[-1])
+        self.assertEqual((facts['reason'], facts['offline'], facts['bound'], facts['spool_drained']),
+                         ('source_offline', [1], [1], True))
+
+    def test_offline_state_must_belong_to_a_poll_for_this_run_after_tool_completion(self):
+        result, _ = self.wait([[('observer', 'a', 0, '-', True, True, 0),
+                                ('observer', 'b', 0, '-', False, True, 31), ('drained',)],
+                               [('observer', 'a', 61, self.LATER, True), ('bind',)]])
+        self.assertEqual(result, [('allocation-1',)])
+
+    def test_allocation_already_spooled_can_still_bind_after_observer_goes_offline(self):
+        result, _ = self.wait([[('observer', 'a', 0, '-', True)],
+                               [('observer', 'a', 31, self.CURSOR, True)],
+                               [('observer', 'a', 31, self.CURSOR, True, True, 61)], [], [('bind',), ('drained',)]])
+        self.assertEqual(result, [('allocation-1',)])
+
+    def test_recovered_observer_waits_for_records_spooled_during_replay(self):
+        result, _ = self.wait([[('observer', 'a', 0, '-', True)],
+                               [('observer', 'a', 0, '-', True, True, 31)],
+                               [('drained',), ('append',), ('observer', 'a', 61, self.LATER, True)],
+                               [('bind',), ('drained',)]])
+        self.assertEqual(result, [('allocation-1',)])
 
     def test_collector_progress_after_the_head_still_binds(self):
         result, _ = self.wait([[('observer', 'a', 0, '-', True)], [('observer', 'a', 31, self.LATER, True)],
