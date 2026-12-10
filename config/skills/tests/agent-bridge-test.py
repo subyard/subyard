@@ -141,7 +141,31 @@ if os.environ.get('BRIDGE_TEST_CAPTURE'):
         'sessions': [key for key in ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID') if key in os.environ]}))
 
 def emit(message):
+    if codex and 'method' in message and 'id' not in message:
+        # Like app-server, name the thread (and turn) of every notification; sub-agent fixtures set their own.
+        message['params'].setdefault('threadId', session)
+        if message['method'] == 'turn/completed':
+            message['params']['turn'].setdefault('id', 'fixture-turn')
     print(json.dumps(message), flush=True)
+
+def subagents():
+    sub = {'threadId': 'fixture-subagent', 'turnId': 'fixture-subagent-turn'}
+    if codex:
+        emit({'method': 'item/started', 'params': {**sub, 'item': {
+            'id': 'sub-call', 'type': 'commandExecution', 'status': 'inProgress'}}})
+        emit({'method': 'item/completed', 'params': {**sub, 'item': {
+            'type': 'agentMessage', 'text': 'Sub-agent report.'}}})
+        emit({'method': 'thread/tokenUsage/updated', 'params': {**sub, 'tokenUsage': {'last': {'totalTokens': 999}}}})
+        emit({'method': 'error', 'params': {**sub, 'willRetry': False, 'error': {
+            'codexErrorInfo': 'badRequest', 'message': 'Sub-agent request failed.'}}})
+        for number, status in enumerate(('completed', 'interrupted', 'failed')):
+            emit({'method': 'turn/completed', 'params': {'threadId': sub['threadId'], 'turn': {
+                'id': f'fixture-subagent-turn-{number}', 'status': status}}})
+        emit({'method': 'turn/completed', 'params': {'turn': {'id': 'stale-turn', 'status': 'interrupted'}}})
+    else:
+        emit({'type': 'assistant', 'parent_tool_use_id': 'toolu_fixture', 'message': {'content': [
+            {'type': 'tool_use', 'name': 'Read'}, {'type': 'text', 'text': 'Sub-agent report.'}]}})
+    finish('Main report.')
 
 def finish(text):
     if codex:
@@ -151,7 +175,7 @@ def finish(text):
             'type': 'agentMessage', 'text': text}}})
         emit({'method': 'turn/completed', 'params': {'turn': {'status': 'completed'}}})
     else:
-        emit({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': text,
+        emit({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': text, 'session_id': session,
               'usage': {'input_tokens': 3, 'output_tokens': 2,
                         'cache_creation': {'ephemeral_5m_input_tokens': 1}, 'example_flag': True}})
 
@@ -270,6 +294,13 @@ def begin(text):
     elif scenario == 'raw-request-error':
         fail_turn({'codexErrorInfo': 'badRequest',
                    'message': 'Unexpected status 400: fixture-private-native-body'})
+    elif scenario == 'subagents':
+        subagents()
+    elif scenario == 'chatty':
+        for number in range(2000):
+            emit({'method': 'item/started', 'params': {'threadId': 'fixture-subagent', 'turnId': 'fixture-subagent-turn',
+                  'item': {'id': f'sub-call-{number}', 'type': 'commandExecution', 'status': 'inProgress'}}})
+        finish('Main report.')
     elif scenario == 'report':
         say('The complete report.')
         if not codex:
@@ -699,6 +730,78 @@ runpy.run_path(bridge, run_name='__main__')
                 root = self.start(vendor, 'report')
                 self.assertEqual(self.done(root), 'The complete report.\n\nI sent the report to the parent.')
 
+    def activity(self, root):
+        return [json.loads(line) for line in (root / 'activity.log').read_text().splitlines()]
+
+    def test_subagent_events_never_end_or_report_the_worker_turn(self):
+        for vendor in ('codex', 'claude'):
+            with self.subTest(vendor=vendor):
+                root = self.start(vendor, 'subagents')
+                self.assertEqual(self.done(root), 'Main report.')
+                result = self.result(root)
+                events = [json.loads(line) for line in (root / 'events.jsonl').read_text().splitlines()]
+                self.assertEqual([event['text'] for event in events if event['type'] == 'message'], ['Main report.'])
+                terminal, = [event for event in events if event['type'] == 'done']
+                self.assertEqual(terminal['cause'], result['cause'])
+                decisions = [entry.get('action') for entry in self.activity(root) if entry['event'] == 'decision']
+                self.assertEqual(decisions[-1], 'publish')
+                self.assertIn('ignore_subagent_message', decisions)
+                if vendor == 'codex':
+                    self.assertEqual(result['cause'], {'source': 'native', 'native_status': 'completed',
+                                                       'thread_id': 'fixture-session', 'turn_id': 'fixture-turn'})
+                    self.assertEqual(result['tokens'], {'last': {'inputTokens': 3, 'outputTokens': 2, 'totalTokens': 5}})
+                    subagent = [(event['method'], event.get('native_status')) for event in events
+                                if event['type'] == 'subagent' and event['thread_id'] == 'fixture-subagent']
+                    self.assertEqual(subagent, [('error', None), ('turn/completed', 'completed'),
+                                                ('turn/completed', 'interrupted'), ('turn/completed', 'failed')])
+                    self.assertEqual(decisions.count('ignore_subagent_turn_end'), 3)
+                    self.assertIn('ignore_stale_turn_end', decisions)
+                    tool, = [event for event in events if event['type'] == 'tool' and 'thread_id' in event]
+                    self.assertEqual(tool['thread_id'], 'fixture-subagent')
+                else:
+                    self.assertEqual(result['cause'], {'source': 'native', 'native_status': 'success',
+                                                       'is_error': False, 'session_id': 'fixture-session'})
+                    tool, = [event for event in events if event['type'] == 'tool' and 'parent_tool_use_id' in event]
+                    self.assertEqual(tool['tool'], 'Read')
+                status = json.loads(self.cli('status', root).stdout)
+                self.assertEqual(status['activity_log'], str(root / 'activity.log'))
+
+    def test_turn_end_cause_is_recorded(self):
+        for vendor in ('codex', 'claude'):
+            with self.subTest(vendor=vendor):
+                closed = self.start(vendor, 'eof')
+                self.done(closed, 'failed')
+                self.assertEqual(self.result(closed)['cause'], {
+                    'source': 'stream_closed', 'exit_code': 7, 'error': 'worker stream closed before completion'})
+                for command in ('interrupt', 'stop'):
+                    root = self.start(vendor, 'pending')
+                    self.approval(root)
+                    self.cli(command, root)
+                    self.done(root, 'interrupted')
+                    cause = {'source': 'interrupt_file', 'requested_by': command}
+                    self.assertEqual(self.result(root)['cause'], cause)
+                    terminal, = [event for event in map(json.loads, (root / 'events.jsonl').read_text().splitlines())
+                                 if event['type'] == 'interrupted']
+                    self.assertEqual(terminal['cause'], cause)
+                failed = self.start(vendor, 'result-error')
+                self.done(failed, 'failed')
+                self.assertEqual(self.result(failed)['cause']['source'], 'native')
+
+    def test_activity_log_is_bounded_and_omits_message_text(self):
+        root = self.start('codex', 'secret-free task text\nchatty')
+        self.assertEqual(self.done(root), 'Main report.')
+        log, previous = root / 'activity.log', root / 'activity.log.1'
+        for path in (log, previous):
+            self.assertLessEqual(path.stat().st_size, 128 * 1024)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        text = log.read_text() + previous.read_text()
+        self.assertNotIn('secret-free task text', text)
+        self.assertNotIn('Main report.', text)
+        self.assertNotIn('sub-call-0"', text)
+        entries = self.activity(root)
+        self.assertEqual((entries[-1]['event'], entries[-1]['action'], entries[-1]['status']),
+                         ('decision', 'publish', 'done'))
+
     def test_event_messages_and_tail_redact_credentials(self):
         for vendor in ('codex', 'claude'):
             with self.subTest(vendor=vendor):
@@ -710,8 +813,10 @@ runpy.run_path(bridge, run_name='__main__')
                 secrets = ('synthetic-env-value', 'ghp_' + 'X' * 36, 'synthetic-basic-value',
                            'synthetic-cookie', 'synthetic-set-cookie', 'synthetic escaped suffix',
                            'Zml4dHVyZTphdXRo', 'Zml4dHVyZTpwcm94eQ==')
+                activity = (root / 'activity.log').read_text()
                 for secret in secrets:
                     self.assertNotIn(secret, events)
+                    self.assertNotIn(secret, activity)
                 tail = self.cli('tail', root).stdout
                 self.assertTrue(set(tail.splitlines()) <= set(events.splitlines()))
                 self.assertIn('Report text. Echoed value: [redacted]', tail)
@@ -1575,7 +1680,13 @@ runpy.run_path(bridge, run_name='__main__')
         self.cli('stop', root)
         self.cli('stop', root)
         self.assertEqual(self.result(root)['state'], 'failed')
+        self.assertEqual(self.result(root)['cause'], {'source': 'bridge_exit', 'previous_status': 'running'})
         self.assertEqual(list((self.turn(root) / 'approvals').iterdir()), [])
+        root = self.start('codex', 'pending')
+        self.approval(root)
+        os.kill(self.state(root)['pid'], signal.SIGTERM)
+        self.done(root, 'interrupted')
+        self.assertEqual(self.result(root)['cause'], {'source': 'signal', 'signal': 'SIGTERM'})
 
     def resume_with_gate(self, root, task, point, gate=None):
         script = """
@@ -1722,6 +1833,10 @@ main()
                         events = [json.loads(line) for line in tail.splitlines()]
                         diagnostic, = [event for event in events if event.get('message') == result['error']]
                         self.assertNotIn('stage', diagnostic)
+                        activity = (root / 'activity.log').read_text()
+                        for private in ('fixture-private-native-body', 'fixture-native-credential',
+                                        'Invalid request', 'Unsupported effort', 'does not exist'):
+                            self.assertNotIn(private, activity)
                         for private in ('fixture-private-native-body', 'fixture-native-credential'):
                             self.assertNotIn(private, json.dumps(result))
                             self.assertNotIn(private, tail)
@@ -1739,6 +1854,7 @@ main()
                         self.assertEqual(error['error_type'], 'KeyError')
                         self.assertNotIn('fixture-private-native-body', json.dumps(error))
                         self.assertNotIn('fixture-private-native-body', json.dumps(self.result(root)))
+                        self.assertNotIn('fixture-private-native-body', (root / 'activity.log').read_text())
         for point, status, code in (('before', 'failed', 1), ('after', 'done', 0)):
             with self.subTest(point=point):
                 self.env['BRIDGE_TEST_RESULT_CRASH'] = point

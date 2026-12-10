@@ -48,6 +48,10 @@ SECRET_TEXT = re.compile(
     r'(?:(?:basic|bearer)\s+)?(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|\x27(?:\\[^\r\n]|[^\x27\\\r\n])*\x27|[^\s,;]+)'
     r'|\bbearer [\w.+/=-]+|\b(?:gh[pousr]_|github_pat_|sk-)[\w-]{16,}'
     r'|\beyJ[\w-]+\.eyJ[\w-]+\.[\w-]+')
+# Bounded activity log: decisions and native protocol summaries, never message or prompt text.
+# The previous generation is kept as activity.log.1, so the log holds at most twice the limit.
+ACTIVITY_LOG = 'activity.log'
+ACTIVITY_LIMIT = 128 * 1024
 PRIVATE_KEY = re.compile(r'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)',
                          re.DOTALL)
 
@@ -271,10 +275,50 @@ def append(path):
     return private_open(path, os.O_WRONLY | os.O_APPEND, 'a')
 
 
+def timestamp():
+    return datetime.now(UTC).isoformat(timespec='milliseconds')
+
+
 def record_event(root, kind, **fields):
-    timestamp = datetime.now(UTC).isoformat(timespec='milliseconds')
     with append(root / 'events.jsonl') as stream:
-        stream.write(json.dumps({'type': kind, 'timestamp': timestamp, **fields}) + '\n')
+        stream.write(json.dumps({'type': kind, 'timestamp': timestamp(), **fields}) + '\n')
+
+
+def trace(root, kind, **fields):
+    """Append one entry to the bounded activity log; logging never fails the worker."""
+    line = json.dumps({'timestamp': timestamp(), 'event': kind, **fields}, default=str) + '\n'
+    path = root / ACTIVITY_LOG
+    with suppress(OSError, ValueError):
+        for rotated in (False, True):
+            with private_open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 'a') as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                size = os.fstat(stream.fileno()).st_size
+                if not rotated and size and size + len(line) > ACTIVITY_LIMIT:
+                    os.replace(path, path.with_name(ACTIVITY_LOG + '.1'))
+                    continue
+                stream.write(line)
+                return
+
+
+def short(value, limit=300):
+    value = str(value)
+    return value if len(value) <= limit else value[:limit - 3] + '...'
+
+
+def pick(mapping, *keys):
+    return {key: mapping[key] for key in keys if isinstance(mapping, dict) and mapping.get(key) is not None}
+
+
+def exit_cause(child, timeout=2):
+    """Describe how the native process ended, waiting briefly after its stream closed."""
+    try:
+        code = child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {'process': 'running'}
+    if code < 0:
+        with suppress(ValueError):
+            return {'exit_signal': signal.Signals(-code).name}
+    return {'exit_code': code}
 
 
 def cancel_approval(root, path):
@@ -305,6 +349,8 @@ def publish_result(root, state, model, tokens=None, duration=None, answers=()):
               'model': model, 'duration_seconds': duration, 'tokens': tokens}
     if state.get('error'):
         result['error'] = state['error']
+    if state.get('cause'):
+        result['cause'] = state['cause']
     if 'model_fallback' in state:
         result['model_fallback'] = state['model_fallback']
     write(turn / 'result.json', json.dumps(result) + '\n')
@@ -423,6 +469,32 @@ class Codex:
         self.w.state['turn_id'] = result['turn']['id']
         self.w.save()
 
+    def own(self, params):
+        """Codex reports its own sub-agent threads on the same connection; only the worker thread counts."""
+        session = self.w.state.get('session_id')
+        return session is not None and isinstance(params, dict) and params.get('threadId') == session
+
+    def summary(self, event, *, outgoing=False):
+        params = event.get('params') if isinstance(event.get('params'), dict) else {}
+        summary = pick(event, 'method')
+        # Log only IDs of the bridge's own requests; native IDs and error messages can carry private text.
+        if outgoing and 'method' in event:
+            summary.update(pick(event, 'id'))
+        elif not outgoing and 'method' not in event and event.get('id') in self.requests:
+            summary.update(id=event['id'], request=self.requests[event['id']][0])
+        summary.update(pick(params, 'threadId', 'turnId', 'expectedTurnId', 'itemId', 'willRetry'))
+        result = event.get('result') if isinstance(event.get('result'), dict) else {}
+        for key, fields in (('item', ('type', 'id', 'status')), ('turn', ('id', 'status')),
+                            ('thread', ('id',))):
+            if value := pick(params[key] if key in params else result.get(key), *fields):
+                summary[key] = value
+        error = params.get('error') if 'error' in params else event.get('error')
+        if isinstance(error, dict):
+            summary['error'] = pick(error, 'code', 'codexErrorInfo')
+        if outgoing and result:
+            summary['decision'] = short(result.get('decision', sorted(result)), 80)
+        return summary
+
     def steer(self):
         if not self.w.state.get('turn_id'):
             return
@@ -493,11 +565,17 @@ class Codex:
         elif method in CODEX_APPROVAL_TOOLS:
             self.approval(event)
         elif method in ('item/started', 'item/completed'):
-            item = event['params']['item']
+            params = event['params']
+            item = params['item']
+            own = self.own(params)
             if item['type'] == 'agentMessage' and method == 'item/completed':
-                self.w.message(item['text'])
+                if own:
+                    self.w.message(item['text'])
+                else:
+                    self.w.trace('decision', action='ignore_subagent_message', thread_id=params.get('threadId'))
             elif item['type'] in ('commandExecution', 'fileChange', 'mcpToolCall'):
-                self.w.record('tool', tool=item['type'], status=item.get('status'), stage=method)
+                thread = {} if own else {'thread_id': params.get('threadId')}
+                self.w.record('tool', tool=item['type'], status=item.get('status'), stage=method, **thread)
                 if method == 'item/started':
                     self.items[item['id']] = item
                 else:
@@ -505,11 +583,25 @@ class Codex:
         elif method == 'error':
             params = event['params']
             turn_id = params.get('turnId')
-            if turn_id and not params.get('willRetry') and (reason := self.error_message(params.get('error'))):
+            reason = self.error_message(params.get('error'))
+            if params.get('threadId') is not None and not self.own(params):
+                self.w.record('subagent', method=method, thread_id=params['threadId'], turn_id=turn_id,
+                              will_retry=params.get('willRetry'), message=reason)
+            elif turn_id and not params.get('willRetry') and reason:
                 self.turn_error = (turn_id, reason)
         elif method == 'turn/completed':
-            turn = event['params']['turn']
+            params = event['params']
+            turn = params['turn']
             status = turn['status']
+            native = {'native_status': status, 'thread_id': params.get('threadId'), 'turn_id': turn.get('id')}
+            if not self.own(params):
+                # A sub-agent turn ends on its own or when the worker interrupts it; the worker turn continues.
+                self.w.record('subagent', method=method, **native)
+                self.w.trace('decision', action='ignore_subagent_turn_end', **native)
+                return
+            if turn.get('id') != self.w.state.get('turn_id') and self.w.state.get('turn_id'):
+                self.w.trace('decision', action='ignore_stale_turn_end', current_turn=self.w.state['turn_id'], **native)
+                return
             if status == 'failed':
                 reason = self.error_message(turn.get('error'))
                 if not reason and self.turn_error and self.turn_error[0] == turn.get('id'):
@@ -517,8 +609,11 @@ class Codex:
                 self.w.state['error'] = reason or 'Codex turn failed.'
                 self.w.record('error', message=self.w.state['error'])
             self.w.outcome = {'completed': 'done', 'interrupted': 'interrupted', 'failed': 'failed'}[status]
+            self.w.cause = {'source': 'native', **native}
+            self.w.trace('decision', action='turn_end', outcome=self.w.outcome, cause=self.w.cause)
         elif method == 'thread/tokenUsage/updated':
-            self.w.tokens = event['params']['tokenUsage']
+            if self.own(event['params']):
+                self.w.tokens = event['params']['tokenUsage']
         elif 'id' in event and method:
             self.w.record('unsupported_request', request=event)
             raise BridgeError('unsupported Codex server request: ' + self.w.redact(method))
@@ -541,9 +636,21 @@ class Claude:
     def next_turn(self):
         self.inflight = next(iter(sorted((self.w.root / 'inbox').glob('*.md'))), None)
         if self.inflight:
+            self.w.trace('decision', action='next_turn')
             self.user(read(self.inflight))
             return True
         return False
+
+    def summary(self, event, *, outgoing=False):
+        summary = pick(event, 'type', 'subtype', 'session_id', 'parent_tool_use_id', 'is_error', 'request_id')
+        message = event.get('message')
+        if isinstance(message, dict) and isinstance(message.get('content'), list):
+            summary['blocks'] = [short(':'.join(filter(None, (block.get('type'), block.get('name')))), 80)
+                                 for block in message['content'][:20] if isinstance(block, dict)]
+        for key in ('request', 'response'):
+            if value := pick(event.get(key), 'subtype', 'tool_name', 'request_id'):
+                summary[key] = value
+        return summary
 
     def interrupt(self):
         self.w.send({'type': 'control_request', 'request_id': 'interrupt-' + uuid.uuid4().hex,
@@ -571,11 +678,16 @@ class Claude:
             self.w.state['session_id'] = session
             self.w.save()
         elif kind == 'assistant':
+            # Task tool sub-agents stream their messages with the parent tool call ID.
+            parent = event.get('parent_tool_use_id')
             for block in event['message']['content']:
                 if block['type'] == 'text':
-                    self.w.message(block['text'])
+                    if parent:
+                        self.w.trace('decision', action='ignore_subagent_message', parent_tool_use_id=parent)
+                    else:
+                        self.w.message(block['text'])
                 elif block['type'] == 'tool_use':
-                    self.w.record('tool', tool=block['name'])
+                    self.w.record('tool', tool=block['name'], **({'parent_tool_use_id': parent} if parent else {}))
         elif kind == 'result':
             if self.inflight:
                 self.inflight.unlink()
@@ -587,6 +699,9 @@ class Claude:
             if answer and (not answers or answer not in (answers[-1], '\n\n'.join(answers))):
                 self.w.message(answer)
             self.w.outcome = 'failed' if event.get('is_error') or event.get('subtype') != 'success' else 'done'
+            self.w.cause = {'source': 'native', 'native_status': event.get('subtype'),
+                            'is_error': bool(event.get('is_error')), 'session_id': event.get('session_id')}
+            self.w.trace('decision', action='turn_end', outcome=self.w.outcome, cause=self.w.cause)
 
 
 class Worker:
@@ -614,6 +729,8 @@ class Worker:
         self.model = self.state['model']
         self.tokens = None
         self.interrupted = False
+        self.interrupt_cause = None
+        self.cause = None
         self.adapter = Codex(self) if self.config['vendor'] == 'codex' else Claude(self)
 
     def save(self):
@@ -623,11 +740,37 @@ class Worker:
     def record(self, kind, **fields):
         record_event(self.root, kind, **self.redact(fields))
 
+    def trace(self, kind, **fields):
+        trace(self.root, kind, **self.redact(fields))
+
+    def trace_frame(self, kind, event, outgoing=False):
+        try:
+            summary = self.adapter.summary(event, outgoing=outgoing)
+        except Exception:
+            # The log is diagnostic; an unexpected frame shape must not fail the worker.
+            summary = {'summary': 'unavailable'}
+        self.trace(kind, **summary)
+
+    def interrupt_by(self, cause):
+        self.interrupted = True
+        self.interrupt_cause = self.interrupt_cause or cause
+
+    def interrupt_file(self):
+        path = self.turn / 'interrupt'
+        if not path.exists():
+            return False
+        requested = None
+        with suppress(OSError, ValueError):
+            requested = read(path).strip() or None
+        self.interrupt_by({'source': 'interrupt_file', **({'requested_by': requested} if requested else {})})
+        return True
+
     def message(self, text):
         self.answers.append(text)
         self.record('message', text=text)
 
     def send(self, event, sent=None):
+        self.trace_frame('send', event, outgoing=True)
         if not self.outgoing:
             self.selector.register(self.child.stdin, selectors.EVENT_WRITE)
         self.outgoing.append((memoryview((json.dumps(event) + '\n').encode()), sent))
@@ -681,8 +824,7 @@ class Worker:
         self.record('approval_decision', id=name, decision=decision)
 
     def controls(self):
-        if (self.turn / 'interrupt').exists():
-            self.interrupted = True
+        self.interrupt_file()
         if self.interrupted:
             return
         for path in sorted(self.approvals.glob('*.reply')):
@@ -701,8 +843,9 @@ class Worker:
             self.adapter.steer()
 
     def run(self):
-        if (self.turn / 'interrupt').exists():
+        if self.interrupt_file():
             self.outcome = 'interrupted'
+            self.cause = self.interrupt_cause
             return
         env = self.env
         executable = self.config.get('executable')
@@ -720,10 +863,13 @@ class Worker:
                     *extra, '--permission-prompt-tool', 'stdio']
             if self.state.get('session_id'):
                 argv.append('--resume=' + self.state['session_id'])
-        signal.signal(signal.SIGTERM, lambda *_: setattr(self, 'interrupted', True))
-        signal.signal(signal.SIGINT, lambda *_: setattr(self, 'interrupted', True))
+        for number in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(number, lambda number, _: self.interrupt_by(
+                {'source': 'signal', 'signal': signal.Signals(number).name}))
         self.child = subprocess.Popen(argv, cwd=self.config['cwd'], stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, env=env, bufsize=0)
+        self.trace('spawn', vendor=self.config['vendor'], pid=self.child.pid,
+                   resume=bool(self.state.get('session_id')))
         self.selector = selectors.DefaultSelector()
         os.set_blocking(self.child.stdin.fileno(), False)
         self.selector.register(self.child.stdout, selectors.EVENT_READ)
@@ -740,6 +886,8 @@ class Worker:
                         if self.outgoing:
                             self.flush()
                     self.outcome = 'interrupted'
+                    self.cause = self.interrupt_cause
+                    self.trace('decision', action='interrupt', cause=self.cause)
                     break
                 for key, events in self.selector.select(0.1):
                     if self.outcome:
@@ -749,13 +897,18 @@ class Worker:
                         continue
                     chunk = os.read(key.fileobj.fileno(), 65536)
                     if not chunk:
+                        self.cause = {'source': 'stream_closed', **exit_cause(self.child)}
                         raise BridgeError('worker stream closed before completion')
                     buffer += chunk
                     while b'\n' in buffer and not self.outcome:
                         frame, buffer = buffer.split(b'\n', 1)
                         if len(frame) > 16 * 1024 * 1024:
                             raise BridgeError('worker frame too large')
-                        self.adapter.event(json.loads(frame))
+                        event = json.loads(frame)
+                        method = event.get('method') if isinstance(event, dict) else None
+                        if not (isinstance(method, str) and method.endswith(('Delta', '/delta'))):
+                            self.trace_frame('recv', event)
+                        self.adapter.event(event)
                     if len(buffer) > 16 * 1024 * 1024:
                         raise BridgeError('worker frame too large')
                 if self.outcome == 'done':
@@ -775,10 +928,12 @@ class Worker:
     def finish(self):
         for name in self.pending:
             cancel_approval(self.root, self.approvals / (name + '.json'))
-        self.state.update(status=self.outcome or 'failed', pending_approvals=[])
+        self.state.update(status=self.outcome or 'failed', pending_approvals=[],
+                          cause=self.redact(self.cause or {'source': 'unknown'}))
         publish_result(self.root, self.state, self.model, self.tokens,
                        round(time.time() - self.state['started_at'], 3), self.answers)
-        self.record(self.state['status'])
+        self.record(self.state['status'], cause=self.state['cause'])
+        self.trace('decision', action='publish', status=self.state['status'], cause=self.state['cause'])
 
 
 def process_identity(pid):
@@ -800,6 +955,7 @@ def snapshot(root):
         if pid and start and process_identity(pid) == start:
             break
         if read(path) == raw:
+            state.setdefault('cause', {'source': 'bridge_exit', 'previous_status': state['status']})
             state.update(status='failed', pending_approvals=[], cleanup='unverified',
                          error=state.get('error', 'Bridge process exited without a terminal state.'))
             break
@@ -906,6 +1062,9 @@ def publish_failure(root, state, deadline=None):
         return False
     with lock:
         publish_result(root, state, state.get('model'))
+    with suppress(OSError, ValueError):
+        record_event(root, state['status'], cause=state.get('cause'))
+    trace(root, 'decision', action='publish', status=state['status'], cause=state.get('cause'))
     return True
 
 
@@ -972,7 +1131,7 @@ def launch(root, state, config, task, deadline):
         except (OSError, BridgeError) as error:
             reason = str(error) if isinstance(error, BridgeError) else 'Systemd user scope launcher could not start.'
             # Keep the refusal in the launching state until the inbox lock allows terminal publication.
-            state['error'] = reason
+            state.update(error=reason, cause={'source': 'launch', 'error': reason})
             save_state(root, state)
             state['status'] = 'failed'
             published = publish_failure(root, state, deadline)
@@ -985,6 +1144,7 @@ def launch(root, state, config, task, deadline):
             raise
         state.update(pid=child.pid, process_start=process_identity(child.pid))
         save_state(root, state)
+        trace(root, 'launch', generation=generation, resume=bool(state['session_id']), launcher_pid=child.pid)
     print(json.dumps({'status': 'launching', 'pid': child.pid, 'dir': str(root)}))
     return 0
 
@@ -1007,7 +1167,8 @@ def wait(root, deadline, stopping=False):
 def stop(root, deadline):
     state = snapshot(root)
     if state['status'] in ACTIVE_STATES:
-        write(turn_dir(root, state) / 'interrupt', '')
+        write(turn_dir(root, state) / 'interrupt', 'stop\n')
+        trace(root, 'stop', action='interrupt_requested', status=state['status'])
     state, _ = wait(root, deadline, stopping=True)
     lock_path = root / 'worker.lock'
     lock = lock_until(lock_path, deadline)
@@ -1025,7 +1186,11 @@ def stop(root, deadline):
         if state['status'] in ACTIVE_STATES:
             # A launcher may still be waiting to enter its scope. The worker
             # lock and terminal state fence it off from starting the vendor.
-            state.update(status='interrupted', pending_approvals=[])
+            state.update(status='interrupted', pending_approvals=[],
+                         cause={'source': 'stop', 'previous_status': state['status']})
+        if forced and not state.get('result_file'):
+            # The turn did not end within the timeout; stop terminated its scope.
+            state['cause'] = {'source': 'stop_timeout', 'previous': state.get('cause')}
         recovered = recover(root, state, deadline, stopped=forced)
     return state, 0 if recovered else 1
 
@@ -1033,6 +1198,7 @@ def stop(root, deadline):
 def worker_view(root, state, deadline=None):
     if state['status'] in EXIT_CODES:
         state['cleanup'] = 'verified' if scope_stopped(root, state, deadline=deadline) else 'unverified'
+    state['activity_log'] = str(root / ACTIVITY_LOG)
     return state
 
 
@@ -1246,15 +1412,22 @@ def main():
                 # Native errors and protocol bodies can contain credentials.
                 if isinstance(error, BridgeError):
                     state['error'] = str(error)
+                message = state.get('error', 'Worker executable, protocol or state operation failed.')
                 if worker is None:
                     state['status'] = 'failed'
                     state.setdefault('error', 'Worker initialization failed.')
+                    state['cause'] = {'source': 'error', 'error': state['error']}
                     publish_failure(root, state)
                     record_event(root, 'error', message=state['error'])
                 else:
                     worker.outcome = 'interrupted' if worker.interrupted else 'failed'
-                    worker.record('error', message=state.get('error', 'Worker executable, protocol or state operation failed.'),
-                                  error_type=type(error).__name__)
+                    if worker.interrupted:
+                        worker.cause = {**(worker.interrupt_cause or {'source': 'interrupt'}), 'error': message}
+                    elif (worker.cause or {}).get('source') == 'stream_closed':
+                        worker.cause = {**worker.cause, 'error': message}
+                    else:
+                        worker.cause = {'source': 'error', 'error': message, 'error_type': type(error).__name__}
+                    worker.record('error', message=message, error_type=type(error).__name__)
             if worker and not state.get('result_file'):
                 with locked(root / 'inbox.lock'):
                     worker.finish()
@@ -1360,7 +1533,8 @@ def main():
             state = snapshot(root)
             if state['status'] not in ACTIVE_STATES:
                 raise BridgeError('worker is not running')
-            write(turn_dir(root, state) / 'interrupt', '')
+            write(turn_dir(root, state) / 'interrupt', 'interrupt\n')
+            trace(root, 'interrupt', action='interrupt_requested', status=state['status'])
     return 0
 
 
