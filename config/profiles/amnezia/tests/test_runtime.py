@@ -4,15 +4,19 @@ import contextlib
 import copy
 import fcntl
 import hashlib
+import http.client
 import importlib.util
 import io
 import json
 import os
 import re
 import runpy
+import shlex
 from pathlib import Path
 import shutil
 import signal
+import socket
+import ssl
 import stat
 import subprocess
 import sys
@@ -195,7 +199,8 @@ acquire_lease() {
             tool.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n[ "$1" != enable ] || exit 17\n')
             tool.chmod(0o700)
             script = ('set -eu\nCONTROL_SERVER_CREATED=0\n'
-                      'GUEST_DIRS=([1]=/var/tmp/subyard-worktree.fixture)\nVM_IP=([1]=192.0.2.1)\n'
+                      'GUEST_DIRS=([1]=/var/tmp/subyard-worktree.fixture)\n'
+                      'VM_IP=([1]=192.0.2.1 [2]=192.0.2.2)\nHTTPS_PROBE_IP=192.88.99.1\n'
                       'guest() { shift; shift 2; "$@"; }\n' +
                       function.replace('/etc/systemd/system/subyard-amnezia-control.service', str(unit)) +
                       '\nrc=0; prepare_control_listener || rc=$?\nprintf "%s %s\\n" "$rc" "$CONTROL_SERVER_CREATED"\n')
@@ -213,6 +218,43 @@ acquire_lease() {
             self.assertIn('amnezia-control: refusing an existing listener unit:', observed.stderr)
             self.assertEqual(unit.read_text(), 'foreign unit')
             self.assertEqual((root / 'calls').read_text(), calls)
+
+    def test_listener_cleans_up_only_network_resources_it_added(self):
+        source = (PROFILE / 'tests/e2e/acceptance.sh').read_text()
+        for vm, name, resource, removal in ((1, 'control', 'route', 'del'), (2, 'https', 'address', 'flush')):
+            with self.subTest(vm=vm), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                unit = root / 'listener.service'
+                (root / 'runtime').mkdir()
+                commands = root / 'calls'
+                (root / 'systemctl').write_text('#!/bin/sh\nexit 0\n')
+                (root / 'ip').write_text('''#!/bin/sh
+printf '%s %s\n' "$2" "$3" >> "$CALLS"
+if [ "$3" = add ]; then exit "$ADD_STATUS"; fi
+''')
+                for tool in ('systemctl', 'ip'):
+                    (root / tool).chmod(0o700)
+                function = re.search(r'^prepare_' + name + r'_listener\(\) \{\n.*?^\}', source, re.M | re.S)[0]
+                function = function.replace('/etc/systemd/system/subyard-amnezia-control.service', str(unit))
+                script = (f'set -eu\nGUEST_DIRS=([1]={root} [2]={root})\n'
+                          'VM_IP=([1]=192.0.2.1 [2]=192.0.2.2)\nHTTPS_PROBE_IP=192.88.99.1\n'
+                          'guest() { if [ "$1" = 1 ]; then shift 3; else shift; fi; "$@"; }\n'
+                          f'{function}\nprepare_{name}_listener\n')
+                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", CALLS=str(commands))
+                subprocess.run(['bash', '-c', script], check=True, capture_output=True, env=env, timeout=10)
+                actions = dict(line.split('=', 1) for line in unit.read_text().splitlines() if line.startswith('Exec'))
+                for status in (2, 0):
+                    commands.write_text('')
+                    for action in ('ExecStartPre', 'ExecStopPost'):
+                        command = actions[action].lstrip('-').replace('/usr/sbin/ip', str(root / 'ip'))
+                        command = command.replace('/run/subyard-amnezia-control', str(root / 'runtime'))
+                        observed = subprocess.run(shlex.split(command), capture_output=True, timeout=5,
+                                                  env=dict(env, ADD_STATUS=str(status)))
+                        self.assertEqual(observed.returncode, status if action == 'ExecStartPre' else 0)
+                    expected = [f'{resource} add']
+                    if status == 0:
+                        expected.append(f'{resource} {removal}')
+                    self.assertEqual(commands.read_text().splitlines(), expected)
 
     def test_host_control_mismatch_prints_states_and_bounded_selected_rule_diff(self):
         control = load_module('amnezia_control_diff_test', PROFILE / 'tests/e2e/control-probe.py')
@@ -277,12 +319,47 @@ acquire_lease() {
                     if failure == 'disable+reload':
                         self.assertIn('step=reload exit_code=19', observed.stderr)
 
-    def test_https_probe_retries_with_timings_and_peer_deltas_but_requires_full_download(self):
+    def test_owned_listener_serves_https_with_the_fixture_certificate(self):
+        listener = PROFILE / 'tests/e2e/control-probe.py'
+        with tempfile.TemporaryDirectory() as temporary, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ready:
+            root = Path(temporary)
+            cert, key = root / 'cert.pem', root / 'key.pem'
+            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                            '-subj', '/CN=fixture', '-addext', 'subjectAltName=IP:127.0.0.2',
+                            '-keyout', str(key), '-out', str(cert)], check=True, capture_output=True, timeout=10)
+            with socket.socket() as address:
+                address.bind(('127.0.0.2', 0))
+                port = address.getsockname()[1]
+            ready.bind(str(root / 'ready'))
+            ready.settimeout(5)
+            run = ('import runpy,sys; module=runpy.run_path(sys.argv[1]); module["Handler"].timeout=1; '
+                   'module["serve"](*sys.argv[2:-1], int(sys.argv[-1]))')
+            with subprocess.Popen([sys.executable, '-c', run, str(listener), '127.0.0.2',
+                                   str(cert), str(key), str(port)],
+                                  env=dict(os.environ, NOTIFY_SOCKET=str(root / 'ready'))) as server:
+                try:
+                    self.assertEqual(ready.recv(64), b'READY=1')
+                    with socket.create_connection(('127.0.0.2', port), timeout=5) as idle:
+                        self.assertEqual(idle.recv(1), b'')
+                    trusted = ssl.create_default_context(cafile=str(cert))
+                    with contextlib.closing(http.client.HTTPSConnection('127.0.0.2', port, context=trusted, timeout=5)) as connection:
+                        connection.request('GET', '/download')
+                        response = connection.getresponse()
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(len(response.read()), 1048576)
+                    with contextlib.closing(http.client.HTTPSConnection('127.0.0.2', port, timeout=5)) as connection:
+                        with self.assertRaises(ssl.SSLCertVerificationError):
+                            connection.request('GET', '/download')
+                finally:
+                    server.terminate()
+
+    def test_https_probe_requires_full_download_and_matching_tunnel_transfer(self):
         source = (PROFILE/'tests/e2e/client.sh').read_text()
         acceptance = 'download_metrics='+source.split('download_metrics=', 1)[1].split('\nsh /tmp/subyard-amnezia-dns-probe.sh', 1)[0]
-        for codes, size, expected in (([0], 1048576, 0), ([28, 0], 1048576, 0),
-                                      ([28, 28], 1048576, 1), ([0], 64, 1)):
-            with self.subTest(codes=codes, size=size), tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+        for codes, size, rx, expected in (([0], 1048576, 1048576, 0), ([28, 0], 1048576, 1048576, 0),
+                                          ([28, 28], 1048576, 10, 1), ([0], 64, 1048576, 1),
+                                          ([0], 1048576, 10, 1)):
+            with self.subTest(codes=codes, size=size, rx=rx), tempfile.TemporaryDirectory(dir='/tmp') as temporary:
                 root = Path(temporary)
                 (root/'curl').write_text('''#!/usr/bin/env python3
 import json,os,pathlib,sys
@@ -292,7 +369,9 @@ path=root/'attempts'
 attempt=int(path.read_text())+1 if path.exists() else 1
 path.write_text(str(attempt))
 assert sys.argv[sys.argv.index('--max-time')+1]=='45'
-assert sys.argv[-1]=='https://speed.cloudflare.com/__down?bytes=1048576'
+assert sys.argv[sys.argv.index('--interface')+1]=='awg0'
+assert sys.argv[sys.argv.index('--cacert')+1]=='/tmp/subyard-amnezia-https-cert.pem'
+assert sys.argv[-1]=='https://192.88.99.1:18081/download'
 (root/'download').write_bytes(b'x'*int(os.environ['SIZE']))
 print('0.01 0.02 0.03 0.04 1.5 699050')
 sys.exit(codes[attempt-1])
@@ -303,11 +382,14 @@ root=pathlib.Path(os.environ['FIXTURE'])
 path=root/'counts'
 count=int(path.read_text())+1 if path.exists() else 1
 path.write_text(str(count))
-print('private-peer-key',100+count*10,200+count*5)
+attempt=int((root/'attempts').read_text()) if (root/'attempts').exists() else 0
+from json import loads
+codes=loads(os.environ['CODES'])
+print('private-peer-key',100+sum(10 if code else int(os.environ['RX']) for code in codes[:attempt]),200+count*5)
 ''')
                 (root/'timeout').write_text('''#!/bin/sh
 test "$1" = 95 || exit 99
-exec /usr/bin/timeout 95 sh "$PROBE"
+exec /usr/bin/timeout 95 sh "$PROBE" "$4"
 ''')
                 for name in ('curl', 'awg', 'timeout'):
                     (root/name).chmod(0o755)
@@ -315,7 +397,8 @@ exec /usr/bin/timeout 95 sh "$PROBE"
                           +acceptance.replace('/tmp/subyard-amnezia-download', str(root/'download'))+'\nprintf "accepted\\n"\n')
                 observed = subprocess.run(['sh', '-eu', '-c', script], capture_output=True, text=True, timeout=5,
                     env=dict(os.environ, PATH=str(root)+':'+os.environ['PATH'], FIXTURE=temporary,
-                             CODES=json.dumps(codes), SIZE=str(size), PROBE=str(PROFILE/'tests/e2e/https-probe.sh')))
+                             CODES=json.dumps(codes), SIZE=str(size), RX=str(rx), PROBE_HTTPS_IP='192.88.99.1',
+                             PROBE=str(PROFILE/'tests/e2e/https-probe.sh')))
                 self.assertEqual(observed.returncode, expected, observed.stderr)
                 self.assertEqual((root/'attempts').read_text(), str(len(codes)))
                 self.assertEqual('accepted' in observed.stdout, expected == 0)

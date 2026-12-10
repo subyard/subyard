@@ -1234,12 +1234,22 @@ print('native cold/final resource observations require typed complete evidence; 
 # peers replaced. The unit models command dispatch, not actual provision readiness.
 predecessor = fixture.split('  baseline_owner="$SUBYARD_HOME/runtime/current/bin/yard"\n', 1)[1].split('  # Stage only verified frozen assets', 1)[0]
 predecessor = 'baseline_owner="$SUBYARD_HOME/runtime/current/bin/yard"\n' + predecessor
+bridge_repair = '\n'.join(re.search(r'^' + name + r'\(\) \{\n.*?^\}', fixture, re.M | re.S)[0]
+                          for name in ('assert_broker_bridge_filter_disabled', 'repair_predecessor_bridge',
+                                       'predecessor_bridge_failure', 'init_upgrade_predecessor'))
 with tempfile.TemporaryDirectory(prefix='subyard-predecessor-broker-', dir='/tmp') as directory:
     root = pathlib.Path(directory)
     launcher = root / 'runtime/current/bin/yard'
     launcher.parent.mkdir(parents=True)
     launcher.write_text('''#!/bin/bash
 if [ "$*" = --version ]; then printf 'yard @ANCHOR@\n'; exit; fi
+if [ "$*" = 'migrate --yes' ]; then
+  printf 'migrate\n' >> "$PREDECESSOR_CALLS"
+  [ "$PREDECESSOR_FAILURE" != bridge-migration ] || exit 1
+  [ -f "$PREDECESSOR_CALLS.repaired" ] || exit 99
+  touch "$PREDECESSOR_CALLS.migrated"
+  exit
+fi
 if [ "$*" = 'service register test-vms --yard test-yard --yes' ]; then
   printf 'register\n' >> "$PREDECESSOR_CALLS"
   [ "$PREDECESSOR_FAILURE" != registration ] || exit 1
@@ -1254,6 +1264,31 @@ if [ "$*" = '-Y test-yard _info' ]; then
 fi
 [ "$*" = '-Y test-yard init --yes' ] || exit 99
 printf 'init\n' >> "$PREDECESSOR_CALLS"
+case "$PREDECESSOR_FAILURE" in
+  bridge-create|bridge-convert|bridge-warning|bridge-reinit|bridge-migration|wrong-stage|wrong-rule|nonzero-rule|unrelated-rule|detached-error)
+    if [ ! -f "$PREDECESSOR_CALLS.repaired" ]; then
+      stage=test-vms; [ "$PREDECESSOR_FAILURE" != wrong-stage ] || stage=network
+      printf 'yard: init: apply init stage "%s": incus exec owner --project fixture -- bash -euo pipefail -s: ' "$stage" >&2
+      case "$PREDECESSOR_FAILURE" in
+        bridge-warning) printf '[warn] inner Incus recovered through systemd automatic restart\n' >&2 ;;
+        detached-error) printf 'failed for another reason\nyard: another operation failed\n' >&2 ;;
+      esac
+      printf 'Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" (inet): Failed apply nftables config: Failed to run: nft -f -: exit status 1 (/dev/stdin:14:37-48: Error: Could not process rule: Operation not permitted\n' >&2
+      case "$PREDECESSOR_FAILURE" in
+        nonzero-rule) printf '\tiifname "incusbr0" ip protocol udp udp checksum set 0xffff\n' >&2 ;;
+        unrelated-rule) printf '\tiifname "incusbr0" ip protocol udp drop\nError: unrelated diagnostic\n\tiifname "incusbr0" ip protocol udp udp checksum set 0\n' >&2 ;;
+        wrong-rule) printf '\tiifname "incusbr0" ip protocol udp drop\n' >&2 ;;
+        *) printf '\tiifname "incusbr0" ip protocol udp udp checksum set 0\n' >&2 ;;
+      esac
+      exit 1
+    fi
+    if [ ! -f "$PREDECESSOR_CALLS.migrated" ]; then
+      printf '{"status":"migration-required","code":"transition-required","action":"run yard migrate"}\n' >&2
+      exit 1
+    fi
+    [ "$PREDECESSOR_FAILURE" != bridge-reinit ] || exit 1
+    ;;
+esac
 [ "$PREDECESSOR_FAILURE" != init ]
 '''.replace('@ANCHOR@', ANCHOR_VERSION))
     launcher.chmod(0o700)
@@ -1267,10 +1302,13 @@ printf 'init\n' >> "$PREDECESSOR_CALLS"
     leaf = root / '.subyard-acceptance/runtime/config/profiles/github/git_wiring.py'
     leaf.parent.mkdir(parents=True)
     leaf.write_bytes(pathlib.Path('config/profiles/github/git_wiring.py').read_bytes())
-    setup_failures = ['init', 'version', 'context', 'project-shape', 'native-owner', 'bridge', 'initialized', 'power', 'identity', 'marker']
+    init_failures = ['init', 'bridge-reinit', 'bridge-migration', 'wrong-stage', 'wrong-rule',
+                     'nonzero-rule', 'unrelated-rule', 'detached-error']
+    repaired = ['bridge-create', 'bridge-convert', 'bridge-warning']
+    setup_failures = [*init_failures, 'version', 'context', 'project-shape', 'native-owner', 'bridge', 'initialized', 'power', 'identity', 'marker']
     native_failures = ['native-state', 'native-query', 'native-bases-missing', 'native-cached', 'native-registry-error', 'native-builder', 'native-instances']
     public_failures = ['public-query', 'public-bases-missing', 'public-cached', 'public-status-error']
-    for failure in ['', *setup_failures, 'worker', 'registration', 'registration-mutates', *native_failures, 'git-operation', 'retained-state', *public_failures]:
+    for failure in ['', *repaired, *setup_failures, 'worker', 'registration', 'registration-mutates', *native_failures, 'git-operation', 'retained-state', *public_failures]:
         log = root / ('calls-' + (failure or 'success'))
         native_resources = {'bases': []}
         public_status = {'status': 'ok', 'resources': {'bases': []}}
@@ -1282,9 +1320,9 @@ printf 'init\n' >> "$PREDECESSOR_CALLS"
         if failure == 'public-cached': public_status['resources']['bases'] = [{'fingerprint': 'a'*64}]
         if failure == 'public-status-error': public_status = {'status': 'error', 'code': 'service_unavailable'}
         script = f"""set -euo pipefail
-ROOT={str(root)!r}; SUBYARD_HOME={str(root)!r}; OWNER_CONFIG_HOME="$ROOT/config"; STATE_PARENT="$ROOT"; baseline={ANCHOR_VERSION}; PROJECT=fixture; INSTANCE=owner; MARKER=owned
+ROOT={str(root)!r}; SUBYARD_HOME={str(root)!r}; OWNER_CONFIG_HOME="$ROOT/config"; STATE_PARENT="$ROOT"; baseline={ANCHOR_VERSION}; PROJECT=fixture; INSTANCE=owner; MARKER=owned; YARD=test-yard
 export PREDECESSOR_CALLS={str(log)!r} PREDECESSOR_FAILURE={failure!r}
-p0_retry_init_after_plan_stale() {{ "$@"; }}
+p0_retry_init_after_plan_stale() {{ "$@" 2>&1; }}
 prepare_minimal_owner() {{ exit 99; }}
 runtime_yard() {{
   if [ "$*" = --version ]; then printf '%s\n' 'yard {"0.22.0" if failure == "version" else ANCHOR_VERSION}'; return; fi
@@ -1298,6 +1336,14 @@ runtime_yard() {{
 verify_broker_installation() {{ printf 'verified\n' >> '{log}'; return {1 if failure == 'worker' else 0}; }}
 outer_exec() {{
   case "$*" in
+    'incus storage show default --project default') : ;;
+    'incus network list --project default --format csv -c n') [ "$PREDECESSOR_FAILURE" != bridge-convert ] || printf 'incusbr0\n' ;;
+    'incus network get incusbr0 ipv4.routing --project default') printf 'true\n' ;;
+    'incus network set incusbr0 ipv4.firewall=false --project default'|'incus network create incusbr0 ipv4.address=auto ipv4.nat=true ipv6.address=none ipv4.firewall=false raw.dnsmasq=log-facility=/var/lib/incus/networks/incusbr0/dnsmasq.log --project default')
+      printf 'bridge-%s\n' "$3" >> '{log}'; install -m 0600 /dev/null "$PREDECESSOR_CALLS.repaired" ;;
+    'incus network get incusbr0 ipv4.firewall --project default')
+      [ -f "$PREDECESSOR_CALLS.repaired" ] && printf 'false\n' ;;
+    'incus network list --project default --format csv -c ns') printf 'incusbr0,CREATED\n' ;;
     'python3 - /home/dev off check') printf 'git-operation\n' >> '{log}'; cat >/dev/null; return {1 if failure == 'git-operation' else 0} ;;
     *'_test-vms-worker status')
       printf 'native-state\n' >> '{log}'
@@ -1326,12 +1372,16 @@ incus() {{
   esac
 }}
 die() {{ printf '%s\\n' "$*" >&2; exit 2; }}
-""" + predecessor
+""" + bridge_repair + '\n' + predecessor
         result = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=5)
-        assert (result.returncode == 0) == (not failure), result
+        assert (result.returncode == 0) == (failure in ['', *repaired]), (failure, result.stdout, result.stderr)
         calls = log.read_text().splitlines()
         expected=['init']
-        if failure not in ['init','version']: expected += ['info']
+        if failure in [*repaired, 'bridge-reinit', 'bridge-migration']:
+            expected += ['bridge-set' if failure == 'bridge-convert' else 'bridge-create', 'migrate']
+            if failure != 'bridge-migration':
+                expected += ['init']
+        if failure not in [*init_failures,'version']: expected += ['info']
         if failure not in setup_failures:
             expected += ['marker','verified']
             if failure != 'worker':
@@ -1343,13 +1393,88 @@ die() {{ printf '%s\\n' "$*" >&2; exit 2; }}
                         if failure not in ['git-operation', 'retained-state']:
                             expected += ['public-status']
         assert calls == expected, (failure,calls)
-        marker_expected = failure in ['', 'git-operation', 'retained-state', *public_failures]
+        marker_expected = failure in ['', *repaired, 'git-operation', 'retained-state', *public_failures]
         assert ('STAGING_BASELINE_BROKER=' in result.stdout) == marker_expected, result
         if failure in ['public-query', 'public-status-error']:
             assert 'cached base' not in result.stderr, result
         if failure == 'public-query':
             assert 'service_absent' in result.stderr and 'public broker status query failed' in result.stderr, result
 print('authentic predecessor init, explicit service registration and typed cold inventory refuse incomplete setup')
+
+# Run the published hop from the fixture, including its rollback-target selection.
+# A failed old service install leaves a new instance and an unfinished active release.
+published_hop = fixture.split('  # Rollback needs a published release', 1)[1].split('  # An agent shell', 1)[0].split('\n', 1)[1]
+hop_helper = re.search(r'^advance_published_broker\(\) \{\n.*?^\}', fixture, re.M | re.S)[0]
+for case, wanted in (
+    ('ordinary', ['update']),
+    ('bridge', ['update', 'repair', 'resume', 'install', 'verify-filter']),
+    ('wrong-event', ['update']),
+    ('wrong-release', ['update']),
+    ('old-runtime', ['update']),
+    ('resume-failed', ['update', 'repair', 'resume']),
+    ('install-failed', ['update', 'repair', 'resume', 'install']),
+):
+    with tempfile.TemporaryDirectory(prefix='subyard-published-hop-', dir='/tmp') as directory:
+        script = r'''
+set -euo pipefail
+ROOT="$1" STATE_PARENT="$1" SUBYARD_HOME="$1/data" CASE="$2"
+PROJECT=test-project INSTANCE=test-instance MARKER=test-marker YARD=test-yard
+baseline=0.28.0 baseline_owner=published rollback_compatible=0
+export old_uuid=01234567-89ab-cdef-0123-456789abcdef new_uuid=12345678-9abc-def0-1234-56789abcdef0
+mkdir -p "$ROOT/dev/e2e" "$SUBYARD_HOME/runtime/current/config" "$ROOT/.subyard-acceptance/runtime/config" \
+  "$SUBYARD_HOME/services/test-vms" "$SUBYARD_HOME/e2e/routes/services/test-vms"
+printf '0.36.0\n' > "$ROOT/dev/e2e/published-upgrade-baselines.tsv"
+if [ "$CASE" = wrong-release ]; then printf '0.37.0\n' >> "$ROOT/dev/e2e/published-upgrade-baselines.tsv"; fi
+printf '{}\n' | tee "$SUBYARD_HOME/runtime/current/config/release-transition.json" > "$ROOT/.subyard-acceptance/runtime/config/release-transition.json"
+printf '{"runtime_uuid":"%s"}\n' "$new_uuid" | tee "$SUBYARD_HOME/services/test-vms/default.json" > "$SUBYARD_HOME/e2e/routes/services/test-vms/default.json"
+published() {
+  [ "$*" = "update --version $(tail -n1 "$ROOT/dev/e2e/published-upgrade-baselines.tsv") --yes" ] || return 99
+  printf 'update\n' >> "$ROOT/calls"
+  [ "$CASE" != old-runtime ] && touch "$ROOT/recreated"
+  if [ "$CASE" = ordinary ]; then return 0; fi
+  printf '%s\n%s\n\t%s\n' \
+    'yard: service: apply init stage "test-vms": incus exec test-instance --project test-project -- bash -euo pipefail -s: [warn] inner Incus recovered through systemd automatic restart' \
+    'Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" (inet): Failed apply nftables config: Failed to run: nft -f -: exit status 1 (/dev/stdin:14:37-48: Error: Could not process rule: Operation not permitted' \
+    'iifname "incusbr0" ip protocol udp udp checksum set 0' >&2
+  return 1
+}
+runtime_yard() {
+  case "$*" in
+    --version) printf 'yard 0.36.0\n' ;;
+    'update --version 0.36.0 --yes') printf 'resume\n' >> "$ROOT/calls"; [ "$CASE" != resume-failed ] ;;
+    'service install test-vms --yard test-yard --yes') printf 'install\n' >> "$ROOT/calls"; [ "$CASE" != install-failed ] ;;
+    *) return 99 ;;
+  esac
+}
+service_event() {
+  [ "$*" = 'failure idle' ] || return 99
+  if [ "$CASE" = wrong-event ]; then printf '{"errorCode":"stop_failed"}\n'
+  else printf '{"errorCode":"install_failed"}\n'; fi
+}
+repair_predecessor_bridge() { printf 'repair\n' >> "$ROOT/calls"; }
+assert_broker_bridge_filter_disabled() { printf 'verify-filter\n' >> "$ROOT/calls"; }
+outer_exec() { printf 'lease-hash\n'; }
+verify_broker_installation() { :; }
+incus() {
+  case "$*" in
+    'config get test-instance volatile.uuid --project test-project')
+      if [ -f "$ROOT/recreated" ]; then printf '%s\n' "$new_uuid"; else printf '%s\n' "$old_uuid"; fi ;;
+    'project get test-project user.subyard-e2e.image-cache'|'project set test-project user.subyard-e2e.image-cache=test-marker') : ;;
+    *) return 99 ;;
+  esac
+}
+die() { printf '%s\n' "$*" >&2; exit 2; }
+'''
+        matcher = re.search(r'^predecessor_bridge_failure\(\) \{\n.*?^\}', fixture, re.M | re.S)[0]
+        script += matcher + '\n' + hop_helper + '\n' + published_hop
+        script += '\nprintf "rollback=%s compatible=%s\\n" "$rollback_release" "$rollback_compatible"\n'
+        result = subprocess.run(['bash', '-c', script, 'published-hop', directory, case],
+                                capture_output=True, text=True, timeout=5)
+        success = case in ('ordinary', 'bridge')
+        assert (result.returncode == 0) == success, (case, result.stdout, result.stderr)
+        assert ('rollback=0.36.0 compatible=1' in result.stdout) == success, (case, result.stdout)
+        assert (pathlib.Path(directory)/'calls').read_text().splitlines() == wanted, (case, result)
+print('published update resumes the repaired replacement and preserves compatible rollback selection')
 
 # Execute the candidate's real Git configuration function as the process user.
 # Physical preflight uses the same leaf's CLI, which drops to native guest dev.

@@ -9,7 +9,7 @@ MARKER=subyard-amnezia-e2e-client-v1
 
 die() { printf 'amnezia-client: %s\n' "$*" >&2; exit 1; }
 usage() {
-  printf 'Usage: %s probe --owner-ip IPV4 --owner-port PORT [--private-ip IPV4] [--client one|two]\n       %s denied|reboot-traffic|cleanup [--client one|two]\n       %s admin-baseline|admin-check --owner-ip IPV4 --owner-port ADMIN_PORT\n' "$0" "$0" "$0"
+  printf 'Usage: %s probe --owner-ip IPV4 --owner-port PORT --https-ip IPV4 --https-cert PATH [--private-ip IPV4] [--client one|two]\n       %s denied|reboot-traffic|cleanup [--client one|two]\n       %s admin-baseline|admin-check --owner-ip IPV4 --owner-port ADMIN_PORT\n' "$0" "$0" "$0"
 }
 [ "${SUBYARD_E2E_VM:-}" = 2 ] && [ -r /run/subyard-e2e-lease.json ] \
   || die 'run only on allocated VM2'
@@ -17,13 +17,15 @@ usage() {
 
 mode="${1:-}"
 [ "$#" = 0 ] || shift
-owner_ip='' owner_port='' private_ip='' client=two
+owner_ip='' owner_port='' private_ip='' https_ip='' https_cert='' client=two
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --client) [ "$#" -ge 2 ] || die '--client needs one or two'; client="$2"; shift 2 ;;
     --owner-ip) [ "$#" -ge 2 ] || die '--owner-ip needs a value'; owner_ip="$2"; shift 2 ;;
     --owner-port) [ "$#" -ge 2 ] || die '--owner-port needs a value'; owner_port="$2"; shift 2 ;;
     --private-ip) [ "$#" -ge 2 ] || die '--private-ip needs a value'; private_ip="$2"; shift 2 ;;
+    --https-ip) [ "$#" -ge 2 ] || die '--https-ip needs a value'; https_ip="$2"; shift 2 ;;
+    --https-cert) [ "$#" -ge 2 ] || die '--https-cert needs a path'; https_cert="$2"; shift 2 ;;
     *) usage; die 'unknown argument' ;;
   esac
 done
@@ -33,7 +35,7 @@ CONTAINER="subyard-amnezia-e2e-client-$client"
 case "$mode" in
   probe|admin-baseline|admin-check)
     [ -n "$owner_ip" ] && [ -n "$owner_port" ] || { usage; die 'owner management target is required'; }
-    python3 - "$owner_ip" "$private_ip" <<'PYADDR' || die 'probe address must be IPv4'
+    python3 - "$owner_ip" "$private_ip" "$https_ip" <<'PYADDR' || die 'probe address must be IPv4'
 import ipaddress, sys
 for value in sys.argv[1:]:
     if value:
@@ -45,6 +47,10 @@ PYADDR
   denied|reboot-traffic|cleanup) ;;
   *) usage; exit 2 ;;
 esac
+if [ "$mode" = probe ]; then
+  [ -n "$https_ip" ] && [ -f "$https_cert" ] && [ ! -L "$https_cert" ] \
+    || die 'probe requires the owned HTTPS endpoint and certificate'
+fi
 
 owned_container() {
   local label
@@ -135,7 +141,7 @@ if [ -n "$private_ip" ]; then
     || die 'VM2 cannot reach the private probe before connecting the VPN'
 fi
 # Host isolation: a real peer request plus unchanged IPv4 routing and OUTPUT filtering.
-# Internet download, DNS, MTU and IPv6 policy are checked separately inside the tunnel.
+# HTTPS forwarding, public DNS, MTU and IPv6 policy are checked separately inside the tunnel.
 control_probe="$ROOT/config/profiles/amnezia/tests/e2e/control-probe.py"
 host_route_before="$(python3 "$control_probe" route)"
 python3 "$control_probe" probe "$owner_ip" \
@@ -179,9 +185,12 @@ docker cp "$ROOT/config/profiles/amnezia/tests/e2e/dns-probe.sh" "$CONTAINER:/tm
   >/dev/null || die 'could not copy the owned DNS probe'
 docker cp "$ROOT/config/profiles/amnezia/tests/e2e/https-probe.sh" "$CONTAINER:/tmp/subyard-amnezia-https-probe.sh" \
   >/dev/null || die 'could not copy the owned HTTPS probe'
+docker cp "$https_cert" "$CONTAINER:/tmp/subyard-amnezia-https-cert.pem" \
+  >/dev/null || die 'could not copy the owned HTTPS certificate'
 
 docker exec -i -e "PROBE_OWNER_IP=$owner_ip" -e "PROBE_OWNER_PORT=$owner_port" \
-  -e "PROBE_PRIVATE_IP=$private_ip" -e "PROBE_TUNNEL_IP=$TUNNEL_IP" "$CONTAINER" sh -eu -s <<'CLIENT' \
+  -e "PROBE_PRIVATE_IP=$private_ip" -e "PROBE_TUNNEL_IP=$TUNNEL_IP" -e "PROBE_HTTPS_IP=$https_ip" \
+  "$CONTAINER" sh -eu -s <<'CLIENT' \
   || die 'client tunnel acceptance failed'
 fail() {
   printf 'client proof failed: %s\n' "$*" >&2
@@ -194,6 +203,7 @@ fail() {
 }
 route() { ip -4 route get "$1" 2>/dev/null | grep >/dev/null ' dev awg0 '; }
 route 1.1.1.1 || fail 'public IPv4 does not route through awg0'
+route "$PROBE_HTTPS_IP" || fail 'HTTPS probe does not route through awg0'
 route "$PROBE_OWNER_IP" || fail 'owner management IPv4 does not route through awg0'
 if [ -n "$PROBE_PRIVATE_IP" ]; then
   route "$PROBE_PRIVATE_IP" || fail 'private IPv4 does not route through awg0'
@@ -222,12 +232,12 @@ counts="$(awg show awg0 transfer | awk 'NF == 3 && ++n == 1 { print $2, $3 } END
 set -- $counts
 [ "$#" = 2 ] || fail 'cannot read native peer counters'
 before_rx="$1" before_tx="$2"
-download_metrics="$(timeout 95 sh /tmp/subyard-amnezia-https-probe.sh)" || fail 'HTTPS download through tunnel failed'
+download_metrics="$(timeout 95 sh /tmp/subyard-amnezia-https-probe.sh "$PROBE_HTTPS_IP")" || fail 'HTTPS download through tunnel failed'
 set -- $download_metrics
 [ "$#" = 2 ] || fail 'HTTPS timing metrics were unavailable'
 download_seconds="$1" download_bytes_per_second="$2"
 bytes="$(wc -c </tmp/subyard-amnezia-download)"
-[ "$bytes" -ge 1048576 ] || fail 'HTTPS download was shorter than 1 MiB'
+[ "$bytes" -eq 1048576 ] || fail 'HTTPS download was not exactly 1 MiB'
 sh /tmp/subyard-amnezia-dns-probe.sh || fail 'DNS query through tunnel did not recover'
 if timeout 5 nc -z -w 3 "$PROBE_OWNER_IP" "$PROBE_OWNER_PORT" >/dev/null 2>&1; then
   fail 'owner management port was reachable through the VPN'

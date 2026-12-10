@@ -1008,6 +1008,99 @@ service_event() {
           (.liveWork[0] | .kind=="ssh-connections" and .state=="established" and (.id|test("^[1-9][0-9]*$")) and has("yard")==false) end)'
 }
 
+assert_broker_bridge_filter_disabled() {
+  [ "$(outer_exec incus network get incusbr0 ipv4.firewall --project default)" = false ] \
+    || die 'inner broker bridge does not have ipv4.firewall=false'
+}
+
+repair_predecessor_bridge() {
+  local networks routing attempt
+  # The failed init created this fixture's unprivileged broker and its inner pool.
+  [ "$(incus config get "$INSTANCE" user.subyard.managed --project "$PROJECT")" = true ] \
+    && [ "$(incus config get "$INSTANCE" user.subyard.name --project "$PROJECT")" = "$YARD" ] \
+    && [ "$(incus project get "$PROJECT" restricted.containers.privilege)" = unprivileged ] \
+    || die 'refusing to repair a bridge outside the fixture broker'
+  outer_exec incus storage show default --project default >/dev/null || return
+  networks="$(outer_exec incus network list --project default --format csv -c n)" || return
+  if grep -Fxq incusbr0 <<<"$networks"; then
+    routing="$(outer_exec incus network get incusbr0 ipv4.routing --project default)" || return
+    [ -z "$routing" ] || [ "$routing" = true ] || die 'predecessor bridge has IPv4 routing disabled'
+    outer_exec incus network set incusbr0 ipv4.firewall=false --project default </dev/null || return
+  else
+    outer_exec incus network create incusbr0 ipv4.address=auto ipv4.nat=true ipv6.address=none ipv4.firewall=false \
+      raw.dnsmasq=log-facility=/var/lib/incus/networks/incusbr0/dnsmasq.log --project default </dev/null || return
+  fi
+  assert_broker_bridge_filter_disabled
+  # Incus retries bridges that failed to start, using their updated configuration.
+  for attempt in $(seq 1 19); do
+    networks="$(outer_exec incus network list --project default --format csv -c ns)" || return
+    grep -iFxq incusbr0,created <<<"$networks" && return 0
+    [ "$attempt" -lt 19 ] && sleep 5
+  done
+  die 'predecessor bridge did not start after the compatibility repair'
+}
+
+predecessor_bridge_failure() {
+  awk '
+    # The runner includes multiline stderr after the failed stage and command.
+    /^yard: |apply init stage "[^"]+":/ {
+      test_vms = sub(/^.*apply init stage "test-vms": incus exec .* -- bash -euo pipefail -s: /, "")
+      permission_error = 0
+    }
+    permission_error && /^[[:blank:]]*[io]ifname "incusbr0" ip protocol udp udp checksum set 0[[:blank:]]*$/ { found = 1 }
+    {
+      permission_error = test_vms && /^[[:blank:]]*Error: Failed to setup firewall: Failed adding ICMP, DHCP and DNS access rules for network "incusbr0" \(inet\): Failed apply nftables config: Failed to run: nft -f -: exit status 1 \(\/dev\/stdin:[0-9]+:[0-9]+(-[0-9]+)?: Error: Could not process rule: Operation not permitted$/
+    }
+    END { exit !found }
+  ' "$1"
+}
+
+init_upgrade_predecessor() {
+  local launcher="$1" baseline="$2" log="$STATE_PARENT/predecessor-init.log"
+  local -a statuses
+  if p0_retry_init_after_plan_stale "$launcher" -Y "$YARD" init --yes | tee "$log"; then
+    return 0
+  else
+    statuses=("${PIPESTATUS[@]}")
+  fi
+  # Only the immutable anchor's nftables checksum rule failure permits the operator repair.
+  [ "${statuses[0]}" = 1 ] && [ "${statuses[1]}" = 0 ] && [ "$baseline" = 0.28.0 ] \
+    && predecessor_bridge_failure "$log" \
+    || die 'published predecessor init failed'
+  repair_predecessor_bridge || die 'published predecessor bridge repair failed'
+  printf 'STAGING_PREDECESSOR_BRIDGE_REPAIRED={"bridge":"incusbr0","ipv4_firewall":false}\n'
+  # The partial init leaves broker activation pending in the installed anchor.
+  "$launcher" migrate --yes || die 'published predecessor activation did not converge after bridge repair'
+  p0_retry_init_after_plan_stale "$launcher" -Y "$YARD" init --yes
+  assert_broker_bridge_filter_disabled
+}
+
+advance_published_broker() {
+  local launcher="$1" release="$2" prior_uuid="$3" replacement log="$STATE_PARENT/published-broker-update.log"
+  local -a statuses
+  if "$launcher" update --version "$release" --yes 2>&1 | tee "$log"; then
+    return 0
+  else
+    statuses=("${PIPESTATUS[@]}")
+  fi
+  [ "${statuses[0]}" = 1 ] && [ "${statuses[1]}" = 0 ] && [ "$release" = 0.36.0 ] \
+    && predecessor_bridge_failure "$log" \
+    && [ "$(runtime_yard --version)" = "yard $release" ] \
+    && service_event failure idle | jq -e '.errorCode == "install_failed"' >/dev/null \
+    || die 'published broker update failed'
+  replacement="$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")"
+  [[ "$replacement" =~ ^[a-f0-9-]{36}$ && "$replacement" != "$prior_uuid" ]] \
+    || die 'published broker update did not reach its replacement'
+  repair_predecessor_bridge || die 'published replacement bridge repair failed'
+  # Resume the active release's journal before finishing the partial service install.
+  runtime_yard update --version "$release" --yes || die 'published broker update did not resume'
+  runtime_yard service install test-vms --yard "$YARD" --yes || die 'published broker install did not finish'
+  [ "$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")" = "$replacement" ] \
+    || die 'published broker recovery replaced the repaired runtime'
+  assert_broker_bridge_filter_disabled
+  printf 'STAGING_PUBLISHED_BROKER_BRIDGE_REPAIRED={"release":"%s","bridge":"incusbr0","ipv4_firewall":false}\n' "$release"
+}
+
 # This history uses authentic release bytes and the predecessor's own updater.
 # The normal staging fixture retains its independent synthetic owner history.
 prepare_supported_upgrade_owner() {
@@ -1047,7 +1140,7 @@ PYBASELINE
   [ "$("$baseline_owner" --version)" = "yard $baseline" ] || die 'authentic predecessor was not installed'
   # This upgrade starts from the authentic predecessor's complete ordinary init.
   # The separate non-upgrade reliability lane retains its focused bootstrap.
-  p0_retry_init_after_plan_stale "$baseline_owner" -Y test-yard init --yes
+  init_upgrade_predecessor "$baseline_owner" "$baseline"
   [ "$(runtime_yard --version)" = "yard $baseline" ] || die 'owner init replaced authentic predecessor'
   info="$("$baseline_owner" -Y test-yard _info)"
   jq -e --arg project "$PROJECT" --arg instance "$INSTANCE" --arg version "$baseline" '
@@ -1125,7 +1218,7 @@ PYBASELINE
   [[ "$rollback_release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'missing newest published release'
   if [ "$rollback_release" != "$baseline" ]; then
     rollback_owner="$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")"
-    "$baseline_owner" update --version "$rollback_release" --yes
+    advance_published_broker "$baseline_owner" "$rollback_release" "$rollback_owner"
     [ "$(runtime_yard --version)" = "yard $rollback_release" ] || die 'newest published release was not activated'
     before_owner="$(incus config get "$INSTANCE" volatile.uuid --project "$PROJECT")"
     [[ "$before_owner" =~ ^[a-f0-9-]{36}$ ]] && [ "$before_owner" != "$rollback_owner" ] \
@@ -1202,6 +1295,7 @@ PYBASELINE
   [ -z "$name" ] || [ "$name" = "$MARKER" ] || die 'recreated project has a foreign fixture marker'
   incus project set "$PROJECT" "user.subyard-e2e.image-cache=$MARKER"
   verify_broker_installation || die 'activated broker differs from candidate'
+  assert_broker_bridge_filter_disabled
   [ "$(sha256sum "$candidate_engine" | cut -d' ' -f1)" = "$(sha256sum "$SUBYARD_HOME/runtime/current/bin/yard-engine" | cut -d' ' -f1)" ] \
     || die 'installed engine differs from frozen candidate'
   # A new release recreates the registered broker: a new runtime with no
@@ -1237,6 +1331,7 @@ PYBASELINE
       || die 'rollback did not update the recreated broker in place'
     runtime_yard -Y test-yard test-vms status --json | jq -e '.status=="ok"' >/dev/null \
       || die 'rolled-back broker status failed'
+    assert_broker_bridge_filter_disabled
     printf 'STAGING_PUBLISHED_ROLLBACK={"release":"%s","broker_owner":"%s","in_place":true}\n' "$rollback_release" "$after_owner"
     # The next forward update recreates the idle broker again for the
     # candidate without a live work question.
@@ -1257,6 +1352,7 @@ PYBASELINE
       && [ "$(jq -er .runtime_uuid "$SUBYARD_HOME/services/test-vms/default.json")" = "$after_owner" ] \
       && [ "$(jq -er .runtime_uuid "$route")" = "$after_owner" ] \
       || die 'forward update after rollback did not recreate the broker'
+    assert_broker_bridge_filter_disabled
     printf 'STAGING_FORWARD_AFTER_ROLLBACK={"broker_owner":"%s","recreated":true}\n' "$after_owner"
   fi
   outer_exec cat /usr/local/libexec/subyard/e2e-recipes/manifest.sha256 \

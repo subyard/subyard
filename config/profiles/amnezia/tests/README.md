@@ -82,4 +82,9 @@ packet counters, lazy empty accepting OUTPUT chains and unrelated forwarding rul
 are excluded. Mismatches log route/rule snapshots and a bounded OUTPUT diff. It checks
 host network isolation without depending on a public control website or DNS.
 Systemd notification gates listener readiness, and fixture cleanup stops it.
-Tunneled HTTPS, DNS, 1200-byte MTU payload and IPv6 denial checks remain separate.
+The HTTPS probe binds curl to `awg0` and verifies the certificate of a fixture
+listener on VM2. VM1 routes the listener's dedicated address to VM2, so the VPN
+yard still forwards the request through its uplink during network isolation.
+The client requires a 1 MiB response and at least that much received traffic on
+the native peer during the request. Public DNS, 1200-byte MTU payload and IPv6
+denial checks remain separate.

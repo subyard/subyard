@@ -95,6 +95,9 @@ capture_native_failure() {
     "${codes[0]}" "$(stat -c %s "$OUTPUT/native-failure.tar")" >>"$OUTPUT/capture-result"
 }
 CONTROL_SERVER_CREATED=0
+HTTPS_SERVER_CREATED=0
+# Retired 6to4 relay address on VM2. VM1 routes it through the VPN yard's ordinary egress path.
+HTTPS_PROBE_IP=192.88.99.1
 CONTROL_SERVER_CLEANUP='
 rc=0
 step() {
@@ -122,7 +125,8 @@ cleanup_acceptance_resources() {
   for vm in "${!GUEST_DIRS[@]}"; do
     rc=0
     command="$(quote_ssh_command sudo -n find "${GUEST_DIRS[$vm]}" -depth -delete)"
-    if [ "$vm" = 1 ] && [ "$CONTROL_SERVER_CREATED" = 1 ]; then
+    if { [ "$vm" = 1 ] && [ "$CONTROL_SERVER_CREATED" = 1 ]; } \
+      || { [ "$vm" = 2 ] && [ "$HTTPS_SERVER_CREATED" = 1 ]; }; then
       command="$(quote_ssh_command sudo -n sh -ceu "$CONTROL_SERVER_CLEANUP" sh "${GUEST_DIRS[$vm]}")"
     fi
     case "${GUEST_DIRS[$vm]}" in
@@ -195,13 +199,61 @@ prepare_control_listener() {
       printf "amnezia-control: refusing an existing listener unit: %s\n" "$unit" >&2
       exit 1
     fi
-    printf "[Unit]\nStartLimitIntervalSec=0\nAfter=network-online.target\nWants=network-online.target\n[Service]\nType=notify\nRestart=on-failure\nRestartSec=1\nExecStart=/usr/bin/python3 %s serve %s\n[Install]\nWantedBy=multi-user.target\n" "$1" "$2" > "$unit"
+    cat > "$unit" <<EOF
+[Unit]
+StartLimitIntervalSec=0
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=notify
+Restart=on-failure
+RestartSec=1
+RuntimeDirectory=subyard-amnezia-control
+RuntimeDirectoryMode=0700
+ExecStartPre=/bin/sh -ec "/usr/sbin/ip -4 route add $3/32 via $4 proto static && touch /run/subyard-amnezia-control/network-created"
+ExecStart=/usr/bin/python3 $1 serve $2
+ExecStopPost=/bin/sh -ec "if test -f /run/subyard-amnezia-control/network-created; then /usr/sbin/ip -4 route del $3/32 via $4 proto static; fi"
+[Install]
+WantedBy=multi-user.target
+EOF
     chmod 0644 "$unit"
-  ' sh "${GUEST_DIRS[1]}/src/config/profiles/amnezia/tests/e2e/control-probe.py" "${VM_IP[1]}" </dev/null || return
+  ' sh "${GUEST_DIRS[1]}/src/config/profiles/amnezia/tests/e2e/control-probe.py" "${VM_IP[1]}" \
+    "$HTTPS_PROBE_IP" "${VM_IP[2]}" </dev/null || return
   CONTROL_SERVER_CREATED=1
   guest 1 sudo -n sh -ceu 'systemctl daemon-reload; systemctl enable --now subyard-amnezia-control.service' </dev/null
 }
 prepare_control_listener
+
+prepare_https_listener() {
+  guest 2 bash -ceu '
+    unit=/etc/systemd/system/subyard-amnezia-control.service
+    if [ -e "$unit" ] || [ -L "$unit" ]; then
+      printf "amnezia-control: refusing an existing listener unit: %s\n" "$unit" >&2
+      exit 1
+    fi
+    umask 077
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=subyard-amnezia-fixture \
+      -addext "subjectAltName=IP:$2" -keyout "$3/https-key.pem" -out "$3/https-cert.pem" 2>/dev/null
+    cat > "$unit" <<EOF
+[Unit]
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=notify
+RuntimeDirectory=subyard-amnezia-control
+RuntimeDirectoryMode=0700
+ExecStartPre=/bin/sh -ec "/usr/sbin/ip -4 address add $2/32 dev lo label lo:amnezia && touch /run/subyard-amnezia-control/network-created"
+ExecStart=/usr/bin/python3 $1 serve $2 $3/https-cert.pem $3/https-key.pem
+ExecStopPost=/bin/sh -ec "if test -f /run/subyard-amnezia-control/network-created; then /usr/sbin/ip -4 address flush dev lo to $2/32 label lo:amnezia; fi"
+[Install]
+WantedBy=multi-user.target
+EOF
+    chmod 0644 "$unit"
+  ' sh "${GUEST_DIRS[2]}/src/config/profiles/amnezia/tests/e2e/control-probe.py" \
+    "$HTTPS_PROBE_IP" "${GUEST_DIRS[2]}" </dev/null || return
+  HTTPS_SERVER_CREATED=1
+  guest 2 sh -ceu 'systemctl daemon-reload; systemctl enable --now subyard-amnezia-control.service' </dev/null
+}
 
 owner_phase() {
   local phase="$1" directory="${GUEST_DIRS[1]}" command
@@ -223,7 +275,8 @@ owner_phase() {
 client_probe() {
   printf 'amnezia_acceptance_stage=client-probe\n'
   guest 2 env SUBYARD_E2E_VM=2 bash "${GUEST_DIRS[2]}/src/config/profiles/amnezia/tests/e2e/client.sh" \
-    probe --client "${1:-two}" --owner-ip "${VM_IP[1]}" --owner-port 22 --private-ip "${VM_IP[2]}" </dev/null
+    probe --client "${1:-two}" --owner-ip "${VM_IP[1]}" --owner-port 22 --private-ip "${VM_IP[2]}" \
+    --https-ip "$HTTPS_PROBE_IP" --https-cert "${GUEST_DIRS[2]}/https-cert.pem" </dev/null
 }
 
 client_denied() {
@@ -292,6 +345,7 @@ PYCLIENTS
 
 prepare_native_clients() {
   prepare_native_exports
+  prepare_https_listener
   # Transfer the exact native image by a temporary tag: image IDs depend on the
   # source daemon's image store and need not resolve in the destination daemon.
   guest 1 incus exec yard-vpn-e2e --project subyard-vpn-e2e -- sh -ceu '
