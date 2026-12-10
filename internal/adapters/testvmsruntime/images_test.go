@@ -635,7 +635,7 @@ func TestWarmAcquireDefersUpstreamRefresh(t *testing.T) {
 
 func TestWarmAcquirePreservesRefreshDiagnosticsDuringBackoff(t *testing.T) {
 	testWarmAcquireImage(t, "ubuntu-26.04", EnvironmentContainer,
-		"retry-current", "retry-offline", "retry-cleanup-failed")
+		"retry-current", "retry-offline", "retry-cleanup-failed", "retry-cross-cleanup-error")
 }
 
 func TestColdVMAcquireCanCleanFailedContainerBuildDuringItsBackoff(t *testing.T) {
@@ -761,6 +761,10 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 						Project: cfg.Project + "-builder", Memory: 1 << 30}
 					registry.LastError = "base_cleanup_failed"
 					wantBuildError = registry.LastError
+				} else if mode == "retry-cross-cleanup-error" {
+					registry.Build = &BaseBuild{Key: strings.Repeat("2", 64), Environment: EnvironmentPair,
+						Project: cfg.Project + "-builder", Memory: 1 << 30}
+					wantBuildError = "base_cleanup_failed"
 				} else if offline {
 					wantBuildError = "upstream_lookup_failed"
 				}
@@ -800,6 +804,8 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 			runtime.Runner = &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
 				command := strings.Join(args, " ")
 				switch command {
+				case "project list --format csv -c n":
+					return nil, nil, errors.New("builder project inventory unavailable")
 				case "query /1.0/storage-pools/default/resources":
 					if limitedDisk {
 						// 40 GiB fits the lease and reserve, but not the builder peak and reserve.
@@ -900,6 +906,9 @@ func testWarmAcquireImage(t *testing.T, image, environment string, modes ...stri
 					status.LastBuildError != wantBuildError || !status.RetryAfter.Equal(registry.RetryAfter) {
 					t.Fatalf("warm acquire changed backoff diagnostics: persisted=%q status=%q deferred=%q retry_after=%v",
 						persisted.LastError, status.LastBuildError, status.BaseRefreshDeferred, status.RetryAfter)
+				}
+				if mode == "retry-cross-cleanup-error" && (persisted.Build == nil || persisted.CleanupRetry.Attempt != 1) {
+					t.Fatalf("failed cleanup did not retain the builder and schedule a retry: %+v", persisted.Build)
 				}
 			}
 			if deferred {

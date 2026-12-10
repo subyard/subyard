@@ -259,7 +259,13 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 			refreshErr = errors.New("base build retry is scheduled; retry after backoff")
 		case registry.Build != nil:
 			if err := rt.cleanupImageBuild(ctx, store, &registry); err != nil {
-				return rt.deferBuilderCleanup(&registry, err)
+				if registry.Build == nil {
+					return err
+				}
+				// Pending staging blocks a rebuild, but its capacity can still be
+				// accounted for alongside a verified cached base.
+				refreshErr = rt.deferBuilderCleanup(&registry, err)
+				retryScheduled = true
 			}
 		}
 		if err := rt.pruneImages(ctx, store, &registry, false); err != nil {
@@ -326,8 +332,8 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 			}
 			if refreshErr != nil {
 				reason := "build_failed"
-				registry.LastError = "base_build_failed"
 				if !retryScheduled {
+					registry.LastError = "base_build_failed"
 					var capacity *CapacityError
 					if errors.As(refreshErr, &capacity) {
 						reason = capacity.Resource
