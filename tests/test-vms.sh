@@ -534,6 +534,26 @@ mkdir -p "$INNER_FIXTURE"
 # The production stale-pool cleanup runs below against a fixture path; keep this host's /srv out.
 STALE_POOL_CLEANUP="$(declare -f remove_stale_inner_pool)"
 remove_stale_inner_pool() { printf 'stale-pool-cleanup\n' >> "$INNER_FIXTURE/calls"; }
+# One fixture network: NAME MARKER FIREWALL STATE [ROUTING].
+inner_fixture_net() {
+  mkdir -p "$INNER_FIXTURE/nets/$1"
+  printf '%s\n' "$2" > "$INNER_FIXTURE/nets/$1/user.subyard.managed"
+  printf '%s\n' "$3" > "$INNER_FIXTURE/nets/$1/ipv4.firewall"
+  printf '%s\n' "$4" > "$INNER_FIXTURE/nets/$1/state"
+  printf '%s\n' "${5:-}" > "$INNER_FIXTURE/nets/$1/ipv4.routing"
+}
+reconcile_inner_incus_service() { printf 'service %s\n' "$1" >> "$INNER_FIXTURE/calls"; }
+# Incus' own once-a-minute retry starts every bridge unless the fixture marks it as failing again.
+sleep() {
+  local net
+  printf 'sleep %s\n' "$1" >> "$INNER_FIXTURE/calls"
+  [ ! -e "$INNER_FIXTURE/retry-fails" ] || return 0
+  # retry-after N: the daemon starts the bridges only on the Nth wait.
+  [ ! -e "$INNER_FIXTURE/retry-after" ] \
+    || [ "$(grep -c '^sleep ' "$INNER_FIXTURE/calls")" -ge "$(cat "$INNER_FIXTURE/retry-after")" ] \
+    || return 0
+  for net in "$INNER_FIXTURE"/nets/*; do printf 'CREATED\n' > "$net/state"; done
+}
 incus() {
   local leaked
   if IFS= read -r leaked; then
@@ -545,11 +565,24 @@ incus() {
     'storage show default --project default') [ -f "$INNER_FIXTURE/storage" ] ;;
     'storage create default dir --project default')
       : > "$INNER_FIXTURE/storage" ;;
-    'network show incusbr0 --project default') [ -f "$INNER_FIXTURE/network" ] ;;
-    'network create incusbr0 ipv4.address=auto ipv6.address=none --project default')
+    'network show incusbr0 --project default') [ -d "$INNER_FIXTURE/nets/incusbr0" ] ;;
+    'network create incusbr0 ipv4.address=auto ipv6.address=none ipv4.firewall=false --project default')
       printf 'dnsmasq: cannot open log : Permission denied\n'; return 3 ;;
-    'network create incusbr0 ipv4.address=auto ipv6.address=none raw.dnsmasq=log-facility=/var/lib/incus/networks/incusbr0/dnsmasq.log --project default')
-      : > "$INNER_FIXTURE/network" ;;
+    'network create incusbr0 ipv4.address=auto ipv6.address=none ipv4.firewall=false raw.dnsmasq=log-facility=/var/lib/incus/networks/incusbr0/dnsmasq.log --project default')
+      inner_fixture_net incusbr0 '' false CREATED ;;
+    'network list --project default --format csv -c n')
+      printf 'eth0\n'; ls "$INNER_FIXTURE/nets" ;;
+    'network list --project default --format csv -c ns')
+      [ ! -e "$INNER_FIXTURE/status-fails" ] || return 42
+      printf 'eth0,\n'
+      for net in "$INNER_FIXTURE"/nets/*; do printf '%s,%s\n' "${net##*/}" "$(cat "$net/state")"; done ;;
+    'network get '*' --project default')
+      read -r _ _ net key _ <<<"$*"
+      [ -d "$INNER_FIXTURE/nets/$net" ] || return 1
+      cat "$INNER_FIXTURE/nets/$net/$key" 2>/dev/null || printf '\n' ;;
+    'network set '*' ipv4.firewall=false --project default')
+      read -r _ _ net _ <<<"$*"
+      printf 'false\n' > "$INNER_FIXTURE/nets/$net/ipv4.firewall" ;;
     'profile show default --project default') [ -f "$INNER_FIXTURE/profile" ] ;;
     'profile create default --project default') : > "$INNER_FIXTURE/profile" ;;
     'profile device list default --project default')
@@ -574,12 +607,88 @@ reconcile_inner_incus
   || fail "inner storage bootstrap was not idempotent"
 [ "$(grep -c '^network create ' "$INNER_FIXTURE/calls")" -eq 2 ] \
   || fail "inner network bootstrap did not perform one file-log fallback"
+[ "$(grep -c '^network set ' "$INNER_FIXTURE/calls")" -eq 0 ] \
+  || fail "inner network bootstrap rewrote the bridge it created without Incus filter rules"
 [ "$(grep -c '^profile device add ' "$INNER_FIXTURE/calls")" -eq 2 ] \
   || fail "inner default profile bootstrap was not idempotent"
 [ "$(grep -c '^stale-pool-cleanup$' "$INNER_FIXTURE/calls")" -eq 2 ] \
   && [ "$(grep -nm1 '^storage create ' "$INNER_FIXTURE/calls" | cut -d: -f1)" -lt \
     "$(grep -nm1 '^stale-pool-cleanup$' "$INNER_FIXTURE/calls" | cut -d: -f1)" ] \
   || fail "inner storage bootstrap skipped the stale pool cleanup or ran it before the pool exists"
+[ "$(grep -c '^sleep ' "$INNER_FIXTURE/calls")" -eq 0 ] \
+  || fail "inner network bootstrap waited for bridges that are up"
+# Bridges from an older provisioner or broker still have Incus' filter rules, whose UDP checksum
+# rewrite a user namespace cannot load on newer kernels, so they failed to start. Repair incusbr0
+# and the broker's marked slot networks once, wait for Incus to start them without restarting it,
+# and leave other networks alone.
+inner_fixture_net incusbr0 '' '' UNAVAILABLE
+inner_fixture_net e2e-vm-net-1 test-vms-v1 '' UNAVAILABLE
+inner_fixture_net e2e-vm-net-9 foreign '' CREATED
+: > "$INNER_FIXTURE/calls"
+reconcile_inner_incus
+reconcile_inner_incus
+[ "$(cat "$INNER_FIXTURE/nets/incusbr0/ipv4.firewall")" = false ] \
+  && [ "$(cat "$INNER_FIXTURE/nets/e2e-vm-net-1/ipv4.firewall")" = false ] \
+  && [ -z "$(cat "$INNER_FIXTURE/nets/e2e-vm-net-9/ipv4.firewall")" ] \
+  && [ "$(grep -c '^network set ' "$INNER_FIXTURE/calls")" -eq 2 ] \
+  && [ "$(grep -c '^sleep ' "$INNER_FIXTURE/calls")" -eq 1 ] \
+  && [ "$(grep -c '^service ' "$INNER_FIXTURE/calls")" -eq 0 ] \
+  && [ "$(grep -c '^network create ' "$INNER_FIXTURE/calls")" -eq 0 ] \
+  || fail "older inner bridges were not repaired once and awaited without a daemon restart"
+# An interrupted earlier repair already set the key; the bridge still has to come up.
+inner_fixture_net e2e-vm-net-1 test-vms-v1 false UNAVAILABLE
+: > "$INNER_FIXTURE/calls"
+reconcile_inner_incus
+[ "$(grep -c '^sleep ' "$INNER_FIXTURE/calls")" -eq 1 ] \
+  && [ "$(grep -c '^network set ' "$INNER_FIXTURE/calls")" -eq 0 ] \
+  || fail "an unavailable bridge with the repaired key was not awaited"
+# A bridge that never comes up is reported, not left for the first lease.
+inner_fixture_net e2e-vm-net-1 test-vms-v1 false UNAVAILABLE
+: > "$INNER_FIXTURE/retry-fails"
+: > "$INNER_FIXTURE/calls"
+if reconcile_inner_incus 2>"$INNER_FIXTURE/stderr"; then
+  fail "inner bridges that did not start were accepted"
+fi
+grep -Fq 'inner Incus bridges did not start: e2e-vm-net-1' "$INNER_FIXTURE/stderr" \
+  && [ "$(grep -c '^sleep ' "$INNER_FIXTURE/calls")" -eq 36 ] \
+  || fail "inner bridge start failure was not reported after the bounded wait"
+rm -f -- "$INNER_FIXTURE/retry-fails"
+# A bridge that comes up during the last wait is accepted on that observation.
+inner_fixture_net e2e-vm-net-1 test-vms-v1 false UNAVAILABLE
+printf '36\n' > "$INNER_FIXTURE/retry-after"
+: > "$INNER_FIXTURE/calls"
+reconcile_inner_incus \
+  && [ "$(grep -c '^sleep ' "$INNER_FIXTURE/calls")" -eq 36 ] \
+  || fail "a bridge that came up during the last wait was refused"
+rm -f -- "$INNER_FIXTURE/retry-after"
+# Unreadable bridge states fail setup instead of being waited on.
+: > "$INNER_FIXTURE/status-fails"
+: > "$INNER_FIXTURE/calls"
+if reconcile_inner_incus 2>/dev/null; then
+  fail "unreadable inner bridge states were accepted"
+fi
+[ "$(grep -c '^sleep ' "$INNER_FIXTURE/calls")" -eq 0 ] \
+  || fail "unreadable inner bridge states were waited on"
+rm -f -- "$INNER_FIXTURE/status-fails"
+# A filter already turned off in another spelling Incus accepts is left as it is.
+inner_fixture_net e2e-vm-net-1 test-vms-v1 OFF CREATED no
+: > "$INNER_FIXTURE/calls"
+reconcile_inner_incus \
+  && [ "$(grep -c '^network set ' "$INNER_FIXTURE/calls")" -eq 0 ] \
+  || fail "an inner bridge with its filter already off was refused or rewritten"
+# Without the filter Incus would stop rejecting forwarding when routing is off, in any spelling
+# Incus accepts: refuse such a bridge.
+inner_fixture_net e2e-vm-net-1 test-vms-v1 false CREATED
+inner_fixture_net incusbr0 '' '' CREATED no
+: > "$INNER_FIXTURE/calls"
+if reconcile_inner_incus 2>"$INNER_FIXTURE/stderr"; then
+  fail "an inner bridge with ipv4.routing=no lost its forwarding filter"
+fi
+grep -Fq 'incusbr0 turns ipv4.routing off' "$INNER_FIXTURE/stderr" \
+  && [ "$(grep -c '^network set ' "$INNER_FIXTURE/calls")" -eq 0 ] \
+  && [ -z "$(cat "$INNER_FIXTURE/nets/incusbr0/ipv4.firewall")" ] \
+  || fail "an inner bridge with ipv4.routing=no was changed"
+unset -f sleep
 
 # A /srv volume kept across yard recreation may still hold the pre-move pool. Only a plain
 # directory that no inner pool uses is removed; a failed pool query keeps it.
