@@ -3,6 +3,10 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +15,7 @@ import (
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/testkit"
 )
 
 // A converged stage's readiness diagnostic is rendered with its observed state;
@@ -116,6 +121,16 @@ func TestInitPlanDisclosesNestedBridgeConversionOnlyWhenNeeded(t *testing.T) {
 			}
 		}
 	}
+	// Reset runs the Incus stage too, so it assesses the owned nested bridge.
+	runtime := ownedNestedBridgeRuntime(t)
+	for _, mode := range []initMode{initReconcile, initReset} {
+		execution := &initExecution{mode: mode, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
+			{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Conditional: mode == initReset},
+		}}}
+		if err := execution.assessBridgeConversion(context.Background(), runtime); err != nil || execution.bridgeConversion != reconcileruntime.BridgeConversionNeeded {
+			t.Fatalf("mode %v assessed %v, %v", mode, execution.bridgeConversion, err)
+		}
+	}
 	// A converged Incus stage needs no bridge assessment.
 	execution := &initExecution{mode: initReconcile, bridgeConversion: reconcileruntime.BridgeConversionNeeded, plan: application.ReconcilePlan{Steps: []application.ReconcileStep{
 		{Stage: application.ReconcileStage{ID: ports.ReconcileStageIncus}, Converged: true},
@@ -123,4 +138,29 @@ func TestInitPlanDisclosesNestedBridgeConversionOnlyWhenNeeded(t *testing.T) {
 	if err := execution.assessBridgeConversion(context.Background(), reconcileruntime.Runtime{}); err != nil || execution.bridgeConversion != reconcileruntime.BridgeConversionNone {
 		t.Fatalf("converged Incus stage assessed a conversion: %v, %v", execution.bridgeConversion, err)
 	}
+}
+
+func ownedNestedBridgeRuntime(t *testing.T) reconcileruntime.Runtime {
+	t.Helper()
+	proc := testkit.TempDir(t)
+	if err := os.Mkdir(filepath.Join(proc, "self"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(proc, "self", "uid_map"), []byte("0 1000000 65536\n"), 0o600)
+	yard := domain.Context{
+		AccessKind: domain.AccessLocal, YardKind: domain.YardContainer, YardName: "default",
+		YardInstanceName: "yard", IncusProject: "subyard", IncusBridge: "incusbr0",
+		DevUser: "dev", ShiftMode: "shift", SSHHost: "yard", SSHPort: 2222,
+		Paths: domain.RuntimePaths{DataHome: "/fixture/data", ConfigHome: "/fixture/config", HostBase: "/fixture/host"},
+	}
+	raw, err := json.Marshal(yard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	incus := &testkit.Incus{Reconcile: ports.ReconcileState{HostNetworkStatus: "Created", HostBridgeConfig: map[string]string{
+		"ipv4.address": "10.12.0.1/24", "user.subyard.operator_uid": strconv.Itoa(os.Getuid()),
+		"user.subyard.data_home": yard.Paths.DataHome, "user.subyard.config_home": yard.Paths.ConfigHome,
+		"user.subyard.context": string(raw),
+	}}}
+	return reconcileruntime.Runtime{Incus: incus, Yard: yard, ProcRoot: proc}
 }
