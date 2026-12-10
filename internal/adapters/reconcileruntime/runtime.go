@@ -20,6 +20,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lxc/incus/v7/shared/api"
+	"github.com/lxc/incus/v7/shared/util"
+
 	"github.com/Subyard/Subyard/internal/adapters/credentialruntime"
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
 	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
@@ -1021,10 +1024,18 @@ func (runtime Runtime) incusConverged(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	state, err := runtime.reconcileState(ctx)
+	if err != nil || !state.HostPoolFound || !state.HostNetworkFound {
+		return false, err
+	}
+	if util.IsNoneOrEmpty(state.HostBridgeConfig["ipv4.address"]) {
+		return true, nil
+	}
+	nested, err := runtime.hostUsesUserNamespace()
 	if err != nil {
 		return false, err
 	}
-	return state.HostPoolFound && state.HostNetworkFound, nil
+	return !nested || (util.IsFalse(state.HostBridgeConfig["ipv4.firewall"]) &&
+		state.HostNetworkStatus == api.NetworkStatusCreated), nil
 }
 
 func versionAtLeast(current, minimum string) bool {

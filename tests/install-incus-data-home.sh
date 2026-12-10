@@ -62,9 +62,59 @@ case "${1:-}" in
     exit "${TEST_SERVER_QUERY_RC:-0}"
     ;;
   network)
+    if [ -n "${TEST_BRIDGE_FIXTURE:-}" ]; then
+      case "$2" in
+        list)
+          if [[ " $* " != *' --format csv '* ]]; then
+            printf '[{"name":"incusbr0","type":"bridge","managed":true}]\n'
+            exit 0
+          fi
+          if [ -f "$TEST_BRIDGE_FIXTURE/firewall" ]; then
+            state=CREATED
+            if [ -f "$TEST_BRIDGE_FIXTURE/retrying" ]; then
+              state=UNAVAILABLE
+              if [ "$(cat "$TEST_BRIDGE_FIXTURE/firewall")" = false ]; then
+                mv "$TEST_BRIDGE_FIXTURE/retrying" "$TEST_BRIDGE_FIXTURE/retried"
+              fi
+            elif [ -f "$TEST_BRIDGE_FIXTURE/retried" ]; then
+              : > "$TEST_BRIDGE_FIXTURE/ready-seen"
+            fi
+            printf 'incusbr0,bridge,YES,10.12.0.1/24,%s\n' "$state"
+          fi
+          exit 0 ;;
+        show) [ -f "$TEST_BRIDGE_FIXTURE/firewall" ]; exit $? ;;
+        get) cat "$TEST_BRIDGE_FIXTURE/${4#ipv4.}"; exit $? ;;
+        create)
+          if [ "${TEST_REJECT_FILTER:-0}" = 1 ] && [[ " $* " != *' ipv4.firewall=false '* ]]; then
+            printf 'nftables: Operation not permitted\n' >&2
+            exit 1
+          fi
+          if [ "${TEST_REJECT_SYSLOG:-0}" = 1 ] && [[ " $* " != *' raw.dnsmasq=log-facility='* ]]; then
+            printf 'cannot open log: Permission denied\n' >&2
+            exit 1
+          fi
+          printf '%s\n' false > "$TEST_BRIDGE_FIXTURE/firewall"
+          exit 0 ;;
+        set)
+          [ "$*" = 'network set incusbr0 ipv4.firewall=false --project default' ] || exit 98
+          printf '%s\n' false > "$TEST_BRIDGE_FIXTURE/firewall"
+          exit 0 ;;
+      esac
+    fi
     [ "${2:-}" != list ] || printf '[{"name":"incusbr0","type":"bridge","managed":true}]\n'
     exit 0 ;;
-  storage) exit 0 ;;
+  storage) exit "${TEST_POOL_MISSING:-0}" ;;
+  admin)
+    if [ -n "${TEST_BRIDGE_FIXTURE:-}" ]; then
+      cat > "$TEST_BRIDGE_FIXTURE/preseed"
+      if [ "${TEST_REJECT_FILTER:-0}" = 1 ] &&
+        grep -Fxq 'networks:' "$TEST_BRIDGE_FIXTURE/preseed" &&
+        ! grep -Fxq '      ipv4.firewall: false' "$TEST_BRIDGE_FIXTURE/preseed"; then
+        printf 'nftables: Operation not permitted\n' >&2
+        exit 1
+      fi
+    fi
+    exit 0 ;;
   *) exit 0 ;;
 esac
 SH
@@ -293,6 +343,57 @@ rm -f "$TMP/chown.log"
 TEST_UID=1000 TEST_SUDO_MODE=reexec run_installer "$canonical_home" \
   || fail 'canonical root re-entry rejected the operator-prepared data home'
 [ ! -e "$TMP/chown.log" ] || fail 'canonical root re-entry attempted ownership repair'
+
+# The fake daemon rejects the checksum-producing filter and models a background
+# bridge start that completes only after the new configuration is present.
+bridge_fixture="$TMP/bridge"
+mkdir -p "$bridge_fixture/proc/self" "$TMP/bridge-home/incus/storage"
+run_bridge_installer() {
+  TEST_UID=0 TEST_BRIDGE_FIXTURE="$bridge_fixture" TEST_REJECT_FILTER=1 \
+    TEST_EFFECT_LOG="$bridge_fixture/calls" SUBYARD_PROC_ROOT="$bridge_fixture/proc" \
+    run_installer "$TMP/bridge-home" >"$bridge_fixture/output" 2>&1
+}
+printf '         0    1000000      65536\n' > "$bridge_fixture/proc/self/uid_map"
+if ! TEST_POOL_MISSING=1 TEST_REJECT_SYSLOG=1 run_bridge_installer; then
+  cat "$bridge_fixture/output" >&2
+  fail 'fresh nested install could not create the bridge with the dnsmasq fallback'
+fi
+if [ "$(cat "$bridge_fixture/firewall")" != false ] ||
+  ! grep -Fxq '        network: incusbr0' "$bridge_fixture/preseed" ||
+  grep -Fxq 'networks:' "$bridge_fixture/preseed"; then
+  fail 'fresh nested install did not reuse the working bridge in the default profile'
+fi
+
+printf '\n' > "$bridge_fixture/firewall"
+printf '\n' > "$bridge_fixture/routing"
+: > "$bridge_fixture/retrying"
+: > "$bridge_fixture/calls"
+run_bridge_installer || fail 'previously configured nested bridge did not converge'
+if [ "$(cat "$bridge_fixture/firewall")" != false ] || [ ! -f "$bridge_fixture/ready-seen" ] ||
+  grep -Eq '^systemctl .*restart' "$bridge_fixture/calls"; then
+  fail 'installer did not wait for the changed bridge to become available without a daemon restart'
+fi
+: > "$bridge_fixture/calls"
+run_bridge_installer || fail 'converted bridge did not remain converged'
+! grep -Eq '^incus network (set|create)|^systemctl .*restart' "$bridge_fixture/calls" \
+  || fail 'converged bridge was changed or the daemon restarted'
+
+printf 'NO\n' > "$bridge_fixture/routing"
+printf '\n' > "$bridge_fixture/firewall"
+: > "$bridge_fixture/calls"
+if TEST_POOL_MISSING=1 run_bridge_installer; then
+  fail 'nested conversion accepted a bridge with routing disabled'
+fi
+if ! grep -Fq 'turns ipv4.routing off' "$bridge_fixture/output" ||
+  grep -Eq '^incus (network set|admin init)|^systemctl .*restart' "$bridge_fixture/calls"; then
+  fail 'installer changed the bridge or pool before refusing disabled routing'
+fi
+
+printf '         0          0 4294967295\n' > "$bridge_fixture/proc/self/uid_map"
+: > "$bridge_fixture/calls"
+run_bridge_installer || fail 'installer rejected an initial-namespace bridge with routing disabled'
+! grep -Eq '^incus network set|^systemctl .*restart' "$bridge_fixture/calls" \
+  || fail 'installer changed an initial-namespace bridge'
 
 # Standalone trusted adapters need no captured dispatcher; they retain relogin semantics.
 TEST_UID=1000 TEST_SUDO_MODE=reexec TEST_DISPATCHER_PATH='' run_installer "$canonical_home" \

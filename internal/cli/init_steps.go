@@ -58,6 +58,7 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 					pool = "default"
 				}
 				desired := fmt.Sprintf("%s; storage pool %s; operator UID %d", native.Stage.Label, pool, os.Getuid())
+				desired += fmt.Sprintf("; reconcile the %s IPv4 bridge filter inside a user namespace", yard.IncusBridge)
 				if os.Getuid() != 0 {
 					desired += "; install ACL tools if missing for native socket and policy lock access"
 				}

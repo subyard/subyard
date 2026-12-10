@@ -1608,6 +1608,28 @@ func TestIncusProbeOwnsVersionPoolAndNetwork(t *testing.T) {
 	assertStage(t, runtime, "incus", false, "missing bridge")
 }
 
+func TestIncusProbeReconcilesNestedBridgeFilter(t *testing.T) {
+	proc := testkit.TempDir(t)
+	writeUIDMap(t, proc, "0 1000000 65536\n")
+	incus := &testkit.Incus{
+		ServerInfo: ports.ServerInfo{Version: "6.0.7"},
+		Reconcile: ports.ReconcileState{
+			HostPoolFound: true, HostNetworkFound: true, HostNetworkStatus: "Created",
+			HostBridgeConfig: map[string]string{"ipv4.address": "10.12.0.1/24"},
+		},
+	}
+	runtime := Runtime{Incus: incus, ProcRoot: proc, ACLToolsAvailable: func() (bool, error) { return true, nil }}
+	assertStage(t, runtime, "incus", false, "nested IPv4 filter defaults to enabled")
+	incus.Reconcile.HostBridgeConfig["ipv4.firewall"] = "OFF"
+	incus.Reconcile.HostNetworkStatus = "Unavailable"
+	assertStage(t, runtime, "incus", false, "nested bridge is still waiting for Incus to start it")
+	incus.Reconcile.HostNetworkStatus = "Created"
+	assertStage(t, runtime, "incus", true, "nested bridge is usable without the filter")
+	delete(incus.Reconcile.HostBridgeConfig, "ipv4.firewall")
+	writeUIDMap(t, proc, identityUIDMap)
+	assertStage(t, runtime, "incus", true, "initial namespace can run the standard filter")
+}
+
 func TestProvisionAgentCommandsAreValidated(t *testing.T) {
 	hook := filepath.Join(t.TempDir(), "provision.sh")
 	if err := os.WriteFile(hook, []byte("fixture\n"), 0o600); err != nil {

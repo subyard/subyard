@@ -198,13 +198,17 @@ func (client *Client) ReconcileState(
 	} else {
 		state.HostPoolFound = true
 	}
-	_, _, err = server.GetNetwork(network)
+	hostNetwork, _, err := server.GetNetwork(network)
 	if err != nil {
 		if !api.StatusErrorCheck(err, http.StatusNotFound) {
 			return state, normalizeError("get network", err)
 		}
 	} else {
 		state.HostNetworkFound = true
+		state.HostNetworkStatus = hostNetwork.Status
+		if hostNetwork.Managed && hostNetwork.Type == "bridge" {
+			state.HostBridgeConfig = cloneMap(hostNetwork.Config)
+		}
 	}
 	project, _, err := server.GetProject(projectName)
 	if err != nil {
