@@ -63,7 +63,7 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 		previous := append([]BaseImage(nil), registry.Bases...)
 		built, err := rt.buildBase(ctx, store, LeaseGrant{Environment: &spec}, &registry, recipe)
 		if err != nil {
-			if registry.builderCleanupFailed() {
+			if errors.Is(err, errPublishedBuilderCleanup) {
 				return err
 			}
 			registry.Bases = previous

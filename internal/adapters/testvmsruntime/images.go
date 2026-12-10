@@ -34,6 +34,7 @@ const (
 )
 
 var errBaseMismatch = errors.New("image ownership or immutable recipe mismatch")
+var errPublishedBuilderCleanup = errors.New("clean up published base builder")
 
 type BaseImage struct {
 	Key          string    `json:"key"`
@@ -97,7 +98,7 @@ func (registry ImageRegistry) latestRetryAfter() time.Time {
 }
 
 func (registry ImageRegistry) builderCleanupFailed() bool {
-	return registry.LastError == baseCleanupFailed || registry.LastError == baseCleanupAndLookupFailed
+	return registry.Build != nil && (registry.LastError == baseCleanupFailed || registry.LastError == baseCleanupAndLookupFailed)
 }
 
 type incusImage struct {
@@ -328,11 +329,11 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 			var built BaseImage
 			if !retryScheduled {
 				built, refreshErr = rt.buildBase(ctx, store, grant, &registry, recipe)
-				retryScheduled = registry.builderCleanupFailed()
 			}
 			if refreshErr != nil {
 				reason := "build_failed"
-				if !retryScheduled {
+				publishedCleanupFailed := errors.Is(refreshErr, errPublishedBuilderCleanup)
+				if !retryScheduled && !publishedCleanupFailed {
 					registry.LastError = "base_build_failed"
 					var capacity *CapacityError
 					if errors.As(refreshErr, &capacity) {
@@ -353,9 +354,9 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 				if base == nil {
 					return errors.Join(refreshErr, writeJSONAtomic(rt.imageRegistryPath(), registry))
 				}
-				// A failed init can leave native work in flight. If a builder was
-				// just staged, account for its remaining promise alongside the lease.
-				if build := registry.Build; !retryScheduled && build != nil && (build.Memory != 0 || build.Disk != 0) {
+				// Account for pending builder work alongside the lease. Publication
+				// requires rechecking measured capacity even for a container.
+				if build := registry.Build; !retryScheduled && build != nil && (publishedCleanupFailed || build.Memory != 0 || build.Disk != 0) {
 					if err := rt.reserveEnvironment(ctx, store, grant, build); err != nil {
 						// Physical build work already happened. Keep the builder
 						// failure for quarantine and report capacity as diagnostic text.
@@ -810,7 +811,7 @@ sync`
 	if err := rt.cleanupImageBuild(ctx, store, registry); err != nil {
 		if registry.Build != nil {
 			delete(registry.BuildRetries, recipe)
-			return result, rt.deferBuilderCleanup(registry, err)
+			return result, rt.deferBuilderCleanup(registry, fmt.Errorf("%w: %w", errPublishedBuilderCleanup, err))
 		}
 		return result, err
 	}

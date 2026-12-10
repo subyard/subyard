@@ -539,3 +539,66 @@ func TestWarmBaseReportsPendingCleanupAndUpstreamFailure(t *testing.T) {
 		t.Fatal("successful cleanup did not clear its diagnostic")
 	}
 }
+
+func TestPostPublicationCleanupQuarantinesWhenCachedBaseCapacityFails(t *testing.T) {
+	f := newBaseRotationFixture(t)
+	_, err := f.acquire(EnvironmentContainer, "")
+	brokerMust(t, err)
+	f.now = f.now.Add(time.Second)
+	f.listed = strings.Repeat("c", 64)
+	f.deleteError = errors.New("fixture failed staging delete")
+	f.rt.memoryProbe = func() (MemoryCapacity, error) {
+		if f.deletes > 1 {
+			return MemoryCapacity{}, errors.New("fixture telemetry unavailable")
+		}
+		return MemoryCapacity{Available: 64 << 30}, nil
+	}
+	f.facade.OnAcquire = func(ctx context.Context, grant LeaseGrant, key string) (LeaseGrant, error) {
+		return f.rt.AcquireSlot(ctx, f.store, grant, key)
+	}
+	f.rt.finishQuarantine = func(context.Context, LeaseStore, LeaseSlot, error) error { return nil }
+	var response facadeResponse
+	f.request(fmt.Sprintf("acquire-v3 %s client-1 SHA256:controller test-yard Broker-Tests 00000001 tests %s slot-001", EnvironmentContainer, fixturePublicKey(t)), &response)
+	registry := f.registry()
+	slot := f.slot(1)
+	if f.published != 2 || f.deletes != 2 || registry.Build == nil || registry.LastError != "base_cleanup_failed" {
+		t.Fatalf("fixture did not leave failed replacement staging: publishes=%d deletes=%d last_error=%q", f.published, f.deletes, registry.LastError)
+	}
+	if response.Code != "quarantined" || slot.State != SlotQuarantined ||
+		!strings.Contains(slot.FailureReason, f.deleteError.Error()) ||
+		!strings.Contains(slot.FailureReason, "reserve working environment after failed build") {
+		t.Fatalf("cleanup failure lost quarantine or capacity evidence: code=%q state=%q reason=%q", response.Code, slot.State, slot.FailureReason)
+	}
+}
+
+func TestLegacyCompletedCleanupDoesNotMaskNewBuildFailure(t *testing.T) {
+	for _, path := range []string{"acquire", "manual refresh"} {
+		t.Run(path, func(t *testing.T) {
+			f := newBaseRotationFixture(t)
+			brokerMust(t, os.MkdirAll(f.rt.Config.StateDir, 0700))
+			// A 0.36 reaper could remove staging while leaving its expired retry and error.
+			registry := f.registry()
+			registry.LastError = "base_cleanup_failed"
+			registry.RetryAfter = f.now.Add(-time.Minute)
+			registry.RetryAttempt = 1
+			brokerMust(t, writeJSONAtomic(f.rt.imageRegistryPath(), registry))
+			f.initError = func(args []string) error { return builderInitError(args, "fixture init failed") }
+			var err error
+			if path == "acquire" {
+				_, err = f.acquire(EnvironmentContainer, "")
+			} else {
+				err = f.rt.RefreshBase(f.ctx, f.store, EnvironmentContainer)
+			}
+			if err == nil || len(f.initSources) != 1 {
+				t.Fatalf("fixture did not reach initial build failure: %v", err)
+			}
+			failed := f.registry()
+			_, retryErr := f.acquire(EnvironmentContainer, "")
+			retry := failed.BuildRetries[f.recipe(EnvironmentContainer, "")]
+			if failed.LastError != "base_build_failed" || retry.Attempt != 1 || !retry.After.Equal(f.now.Add(time.Minute)) ||
+				retryErr == nil || len(f.initSources) != 1 {
+				t.Fatalf("legacy cleanup masked scoped retry: last_error=%q retry=%+v init_count=%d", failed.LastError, retry, len(f.initSources))
+			}
+		})
+	}
+}
