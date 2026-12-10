@@ -13,10 +13,12 @@ import (
 	"github.com/Subyard/Subyard/internal/safefs"
 )
 
+const builderSourceMarker = "user.subyard.source_build"
+
 func builderSourceCacheMiss(ctx context.Context, source string, err error) bool {
 	var native *CommandError
 	return ctx.Err() == nil && !strings.HasPrefix(source, "local:") && errors.As(err, &native) && native.ExitCode == 1 &&
-		strings.HasSuffix(native.Message, "Failed getting remote image info: Failed getting image: The requested image couldn't be found")
+		strings.HasSuffix(native.Message, builderImageLookupMiss)
 }
 
 func (rt *Runtime) builderSourceDir(build *BaseBuild) string {
@@ -68,12 +70,21 @@ func (rt *Runtime) stageBuilderSource(ctx context.Context, registry *ImageRegist
 	if hex.EncodeToString(digest.Sum(nil)) != upstream.Fingerprint {
 		return errors.New("exported upstream image fingerprint mismatch")
 	}
-	args = append(args, "local:", "--project", "default", "user.subyard.base_owner="+registry.Owner, "user.subyard.build_key="+registry.Build.Key)
+	// A client can outlive the broker and register its upload after Build has
+	// been cleared. The reaper keeps looking for these separately marked imports.
+	if !registry.SourceImports {
+		registry.SourceImports = true
+		if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
+			registry.SourceImports = false
+			return err
+		}
+	}
+	args = append(args, "local:", "--project", "default", "user.subyard.base_owner="+registry.Owner, builderSourceMarker+"="+registry.Build.Key)
 	_, err = rt.incus(ctx, args...)
 	return err
 }
 
-func (rt *Runtime) cleanupBuilderSource(ctx context.Context, build *BaseBuild) error {
+func (rt *Runtime) cleanupBuilderSource(build *BaseBuild) error {
 	dir := rt.builderSourceDir(build)
 	info, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
@@ -85,16 +96,37 @@ func (rt *Runtime) cleanupBuilderSource(ctx context.Context, build *BaseBuild) e
 	if !info.IsDir() {
 		return errors.New("invalid builder source staging directory")
 	}
-	// Uploads act in the default project and the native operation can survive
-	// its client. Wait for the upload to finish before looking for tagged images.
-	operations, err := rt.builderOperations(ctx, "default")
+	return os.RemoveAll(dir)
+}
+
+func (rt *Runtime) reapBuilderSources(ctx context.Context, store LeaseStore, registry ImageRegistry) error {
+	if !registry.SourceImports {
+		return nil
+	}
+	images, err := rt.listImages(ctx, "local:", "user.subyard.base_owner="+registry.Owner, "--project", "default")
 	if err != nil {
 		return err
 	}
-	for _, operation := range operations {
-		if operation.Class == "task" && operation.Description == "Downloading image" && operation.StatusCode < 200 {
-			return errors.New("builder source image import still in progress")
+	var references map[string]bool
+	for _, image := range images {
+		if image.Properties["user.subyard.base_owner"] != registry.Owner || !imageFingerprint.MatchString(image.Properties[builderSourceMarker]) ||
+			!imageFingerprint.MatchString(image.Fingerprint) || image.Public || len(image.Aliases) != 0 {
+			continue
+		}
+		if references == nil {
+			references, err = rt.imageReferences(ctx, store)
+			if err != nil {
+				return err
+			}
+			for _, base := range registry.Bases {
+				references[base.Fingerprint] = true
+			}
+		}
+		if !references[image.Fingerprint] {
+			if err := rt.deleteImageAndVerify(ctx, image.Fingerprint); err != nil {
+				return err
+			}
 		}
 	}
-	return os.RemoveAll(dir)
+	return nil
 }

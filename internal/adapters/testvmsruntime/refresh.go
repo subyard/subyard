@@ -32,6 +32,7 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 	if err != nil {
 		return err
 	}
+	broker := rt
 	selected := *rt
 	selected.Config, err = rt.Config.withImage(image)
 	if err != nil {
@@ -42,7 +43,7 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 	ctx, cancel := context.WithTimeout(ctx, ProvisioningTTL-provisioningSafetyMargin)
 	defer cancel()
 	return imageBuildLock(ctx, rt.imageRegistryPath()+".lock", func() error {
-		registry, err := rt.imageRegistry()
+		registry, err := broker.imageRegistry()
 		if err != nil {
 			return err
 		}
@@ -54,7 +55,7 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 				return rt.deferBuilderCleanup(&registry, err)
 			}
 		}
-		identity := baseIdentity(name, image)
+		identity := baseRetryKey(name, rt.Config.Image)
 		recipe, err := rt.recipeDigest(name)
 		if err != nil {
 			return err

@@ -140,13 +140,14 @@ If an upstream refresh fails, acquire can use the newest verified base for the r
 environment and image with the current recipe and architecture, provided it is younger than
 seven days. Resource status reports `upstream_refresh_deferred` with the reason (`disk`, `memory`
 or `build_failed`). The next lease for that environment and image retries a capacity refusal.
-Other build failures schedule a retry for the affected environment and image. Eligible leases can
+Other build failures schedule a retry for the affected environment and configured image source. Eligible leases can
 use the cached base during that backoff. A different base can build after the broker verifies
 cleanup of the previous staging. Failed staging cleanup defers reuse of the shared builder.
 Recipe changes and expired bases still require a rebuild.
 If the Incus daemon's image index cannot find a fingerprint that the CLI has resolved, the builder
 exports and checks the requested image through the CLI, imports it locally, and starts from that
-exact fingerprint. The temporary source image follows the builder staging cleanup rules.
+exact fingerprint. The reaper removes broker-owned source imports when they have no references or aliases,
+including imports that finish after builder cleanup.
 
 Bases take distro updates during a build. Before toolchain installation, the builder attempts to
 stop and mask both apt-daily timers and the unattended-upgrades service when installed. Base validation

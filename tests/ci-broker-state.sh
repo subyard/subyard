@@ -25,6 +25,8 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
     for directory in (state / "spool/events", state / "spool/incidents", tools):
         directory.mkdir(parents=True)
     secret = "secret-identity-value"
+    native_secrets = ("test-single-quote", "test-double-quote", "test-unquoted")
+    native_output = f"token='{native_secrets[0]}' password=\"{native_secrets[1]}\" secret={native_secrets[2]}"
     (state / "leases.json").write_text(json.dumps({"slots": [{
         "slot_id": "slot-001", "state": "quarantined", "lease_epoch": 1,
         "failure_reason": "incus exec e2e-vm-1 --env WORKER_KEY=ssh-ed25519 AAAAC3Nzworker --env x=1: exit status 1",
@@ -34,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
     (state / "images.json").write_text(json.dumps({
         "last_error": "base_build_failed", "retry_attempt": 1, "owner": secret,
         "build": {"project": "subyard-e2e-vms-builder", "incident_id": "",
-                  "native_failure": {"command": "incus init", "error": "native init failed"},
+                  "native_failure": {"command": "incus init", "error": native_output},
                   "readiness_failure": {"phase": "builder-preparation"}, "worker_key": secret,
                   "incident_slot": {"slot_id": "slot-001", "lease_epoch": 1, "client_id": secret}}}))
     (state / "spool/events/0001.json").write_text('{"kind":"lease.acquire","token":"tok-value"}')
@@ -51,6 +53,7 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
             "vm_1_state": "STOPPED",
             "vm_1_guest_journal": "guest-journal-line\n",
             "builder_incus_events": "16:00:12.750 debug Instance stopped reason=guest-shutdown target=stop",
+            "builder_native_failure": json.dumps({"command": "incus init", "error": native_output}),
             "readiness": json.dumps({"phase": "incus-agent", "last_probe": "error_kind=vm_stopped"})}}))
     (state / "spool/incidents/0003.json").write_text('{"incident_id":"i-3", truncated')
     for index, name in enumerate(("0001.json", "0002.json", "0003.json")):
@@ -69,12 +72,12 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
     out = result.stdout
     for expected in ("--env WORKER_KEY=ssh-key [redacted] --env x=1: exit status 1", '"state": "quarantined"',
                      '"token":"[redacted]"', "agent key ssh-key [redacted]", "private-key [redacted]",
-                     "base_build_failed", "builder-preparation", "native init failed", '"lease.acquire"', '"incident_id": "i-1"',
+                     "base_build_failed", "builder-preparation", "native output withheld", '"lease.acquire"', '"incident_id": "i-1"',
                      "journalctl ran", "incus ran", "df ran", "vm_1_state:\nSTOPPED\n", "[t] REPLY: last-qmp-reply",
                      'msg="Instance stopped" reason=disconnect', "qemu-stderr-line", "private_key=[redacted]",
                      "unparsed incident (JSONDecodeError):\n{\"incident_id\":\"i-3\", truncated"):
         assert expected in out, (expected, out)
-    for leaked in (secret, "AAAAC3Nzworker", "AAAAB3journal", "tok-value", "keybody", "console-secret"):
+    for leaked in (secret, "AAAAC3Nzworker", "AAAAB3journal", "tok-value", "keybody", "console-secret", *native_secrets):
         assert leaked not in out + result.stderr, (leaked, out)
     incident = out[out.index("-- 0002.json"):out.index("-- 0003.json")]
     names = [line[:-1] for line in incident.splitlines() if line in (

@@ -230,7 +230,10 @@ func (recorder EventRecorder) SaveIncident(
 		Diagnostics:        make(map[string]string),
 	}
 	var commandError *CommandError
-	if errors.As(cause, &commandError) {
+	var builderFailure *builderCommandFailure
+	if errors.As(cause, &builderFailure) {
+		artifact.Command = &builderFailure.evidence
+	} else if errors.As(cause, &commandError) {
 		artifact.Command = &CommandEvidence{
 			Command:    redactBrokerText(commandError.Command(), 4096),
 			ExitCode:   commandError.ExitCode,
