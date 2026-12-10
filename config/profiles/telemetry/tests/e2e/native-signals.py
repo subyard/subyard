@@ -3,7 +3,8 @@
 import argparse
 import base64
 import datetime
-from contextlib import closing
+from contextlib import closing, contextmanager
+import fcntl
 import hashlib
 import http.server
 import importlib.util
@@ -43,6 +44,8 @@ RESOURCE_CODEX_TIMEOUT = RESOURCE_TOOL_TIMEOUT_MS // 1000 + 30
 RESOURCE_CLAUDE_TIMEOUT = RESOURCE_CODEX_TIMEOUT
 # Allow session binding, allocation projection and backend shutdown for both runs.
 RESOURCE_EXERCISE_TIMEOUT = RESOURCE_CODEX_TIMEOUT + RESOURCE_CLAUDE_TIMEOUT + 200
+# Lab budget in failed observer poll attempts (about five minutes at the normal cadence).
+OFFLINE_POLL_BUDGET = 10
 ANDROID_RESOURCE_ERRORS = {'boot_timeout': 'android_boot_timeout', 'capacity': 'android_capacity_refusal',
                            'busy': 'android_pool_busy', 'timeout': 'android_pool_wait_timeout',
                            'stale': 'android_lease_stale'}
@@ -322,6 +325,23 @@ def resource_observers(data):
     return states
 
 
+@contextmanager
+def resource_observers_idle(data):
+    """Hold the source reader lock without waiting for an in-flight poll."""
+    try:
+        fd = os.open(data/'sources'/'.lock', os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        yield True
+        return
+    with os.fdopen(fd, 'rb') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
 def broker_spool_mark(data):
     """Sealed broker segments and the open segment's identity and size at this moment."""
     spool = data/'spool'
@@ -355,24 +375,43 @@ def broker_spool_drained(data, mark):
 
 
 def wait_allocation_binding(data, agent, run, done_ns):
-    """Return stored allocations, or fail once replay finishes or an offline retry fails.
+    """Return stored allocations, or fail after replay finishes or the failed poll budget is exhausted.
 
     Binding is eventual. The launcher polls each resource owner every 30s: a poll merges the held acquire
     intent into its owner's observer, replays that owner's history one page per poll, and spools the
-    association for the collector. Let the collector catch up after replay reaches the head. If the bound
-    observer goes offline after the tool finishes, drain the spool and let the observer retry before failing.
+    association for the collector. This wait has no deadline of its own; a poller that stops entirely
+    is bounded by the caller: profile-lifecycle.py runs the exercise under RESOURCE_EXERCISE_TIMEOUT
+    (3860 s), while broker-memory-boundary.sh and android-pool-runtime.sh are bounded only by their
+    lane budget.
     """
     sql = 'SELECT DISTINCT allocations.object_id FROM allocations JOIN associations USING(origin_id,object_id) WHERE associations.agent_run_id=?'
-    consumes, reported = {}, None
-    spool_mark = spool_checkpoint = drained_polls = None
+    consumes, spool_mark, reported = {}, None, None
+    failed_polls = {}
     while True:
         allocations = query(data, sql, (run,))
         if allocations:
             return allocations
         observers = resource_observers(data)
-        bound = {name for name, state in observers.items()
-                 if any(isinstance(binding, dict) and binding.get('agent_run_id') == run
-                        for binding in (state.get('associations') or {}).values())}
+        bound = {}
+        for name, state in observers.items():
+            bindings = {key: binding for key, binding in (state.get('associations') or {}).items()
+                        if isinstance(binding, dict) and binding.get('agent_run_id') == run}
+            if bindings:
+                bound[name] = bindings
+        for name in failed_polls.keys() - bound.keys():
+            del failed_polls[name]
+        for name, bindings in bound.items():
+            state = observers[name]
+            signature = (state.get('last_seen'), state.get('cursor'), bindings)
+            previous, attempts = failed_polls.get(name, (None, None))
+            if signature != previous:
+                attempts = set()
+                failed_polls[name] = (signature, attempts)
+            seen = instant_ns(state.get('last_seen'))
+            polled = instant_ns(state.get('polled_at'))
+            # A refused gap can leave offline false even when the failed poll is published.
+            if polled is not None and polled > done_ns and (seen is None or seen < polled):
+                attempts.add(polled)
         for name, state in observers.items():
             seen = instant_ns(state.get('last_seen'))
             # The first read is a baseline; later consumes after the tool finished count.
@@ -388,40 +427,38 @@ def wait_allocation_binding(data, agent, run, done_ns):
         head = any(at_head(name) for name in bound)
         # Every consume follows a merge of all pending intents, so two without a binding lost it.
         unregistered = not bound and any(len(history['entries']) >= 2 for history in consumes.values())
-        offline_polls = {name: instant_ns(observers[name].get('polled_at')) or 0
-                         for name in bound if observers[name].get('offline')}
-        source_offline = bool(bound) and all(offline_polls.get(name, 0) > done_ns for name in bound)
-        ready = 'observer_at_head' if head else 'source_offline' if source_offline else None
-        # A successful poll can spool more records even if the reader is offline again by the next snapshot.
-        offline_last_seen = {name: consumes[name]['seen'] for name in bound} if ready == 'source_offline' else None
-        checkpoint = (ready, offline_last_seen)
-        if checkpoint != spool_checkpoint:
-            spool_checkpoint = checkpoint
-            spool_mark = broker_spool_mark(data) if ready else None
-            drained_polls = None
+        if head and spool_mark is None:
+            spool_mark = broker_spool_mark(data)
         drained = spool_mark is not None and broker_spool_drained(data, spool_mark)
-        offline_retry_failed = False
-        if drained and ready == 'source_offline':
-            # The first failed poll may be transient. Wait for a later poll from each bound reader.
-            if drained_polls is None:
-                drained_polls = offline_polls
-            offline_retry_failed = all(offline_polls[name] > drained_polls[name] for name in bound)
-        reason = 'registration_lost' if unregistered else ready if drained and (head or offline_retry_failed) else None
+        reason = 'registration_lost' if unregistered else 'observer_at_head' if drained else None
+        failed_counts = {name: len(attempts) for name, (_, attempts) in failed_polls.items()}
+        if (reason is None and not head and bound
+                and all(failed_counts[name] >= OFFLINE_POLL_BUDGET for name in bound)):
+            # A failed or refused poll can still spool records. Check a fresh mark while the poller is excluded.
+            with resource_observers_idle(data) as idle:
+                if (idle and resource_observers(data) == observers
+                        and broker_spool_drained(data, broker_spool_mark(data))):
+                    allocations = query(data, sql, (run,))
+                    if allocations:
+                        return allocations
+                    reason = 'source_offline'
         # Ordinals stand in for route identities.
         order = sorted(consumes)
         facts = dict(check='native-resource-binding', agent=agent, observers=len(observers),
                      bound=[order.index(name)+1 for name in sorted(bound)],
                      consumes_after_tool=[len(consumes[name]['entries']) for name in order],
+                     failed_attempts_after_tool=[failed_counts.get(name, 0) for name in order],
                      offline=[order.index(name)+1 for name in sorted(observers) if observers[name].get('offline')],
-                     observer_at_head=head, spool_drained=drained, offline_retry_failed=offline_retry_failed,
+                     observer_at_head=head, spool_drained=drained or reason == 'source_offline',
                      registration_lost=unregistered)
         if reason:
             facts['reason'] = reason
         if facts != reported:
             print(json.dumps(facts, sort_keys=True), flush=True)
             reported = facts
-        if reason:
+        if unregistered or drained:
             allocations = query(data, sql, (run,))
+        if reason:
             assert allocations, agent+': actual native tool acquire did not bind its allocation: '+json.dumps(facts, sort_keys=True)
             return allocations
         time.sleep(0.2)

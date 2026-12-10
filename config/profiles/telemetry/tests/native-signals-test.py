@@ -2,7 +2,8 @@
 import ast
 import base64
 import datetime
-from contextlib import closing, redirect_stdout
+from contextlib import ExitStack, closing, contextmanager, redirect_stdout
+import fcntl
 import hashlib
 import importlib.util
 import io
@@ -997,8 +998,10 @@ class ResourceBindingWaitTest(unittest.TestCase):
     RUN, CURSOR, LATER = 'run-1', '00000000000500000000-0123456789abcdef', '00000000002000000000-0123456789abcdef'
     SEGMENT = 'broker.0123456789abcdef0123456789abcdef.0000000000000000'
     REPLAY_SEGMENT = 'broker.0123456789abcdef0123456789abcdef.0000000000000001'
+    BUDGET = fixture.OFFLINE_POLL_BUDGET
+    NEXT_POLL = 31 + 30*BUDGET
 
-    def world(self, data, steps):
+    def world(self, data, steps, stack):
         (data/'sources').mkdir()
         (data/'spool').mkdir()
         with closing(sqlite3.connect(data/'telemetry.sqlite')) as db:
@@ -1043,8 +1046,18 @@ class ResourceBindingWaitTest(unittest.TestCase):
         def retire(segment):
             (spool/(segment+'.sealed')).unlink()
 
+        source_lock = None
+
+        def lock_sources(held):
+            nonlocal source_lock
+            if held:
+                source_lock = stack.enter_context((data/'sources'/'.lock').open('wb'))
+                fcntl.flock(source_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                source_lock.close()
+
         actions = dict(observer=observer, drained=drained, bind=bind, sealed=sealed,
-                       produce=produce, seal_open=seal_open, retire=retire)
+                       produce=produce, seal_open=seal_open, retire=retire, lock_sources=lock_sources)
         pending = list(steps)
 
         def step(_seconds):
@@ -1055,16 +1068,31 @@ class ResourceBindingWaitTest(unittest.TestCase):
                 actions[name](*arguments)
         return step
 
-    def wait(self, steps, done_ns=1_000_000_000):
-        with tempfile.TemporaryDirectory() as directory:
+    def wait(self, steps, done_ns=1_000_000_000, *, require_all_steps=False):
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
             data = Path(directory)
-            step = self.world(data, steps)
+            step = self.world(data, steps, stack)
             output = io.StringIO()
-            with patch.object(fixture.time, 'sleep', step), redirect_stdout(output):
+            with patch.object(fixture.time, 'sleep', side_effect=step) as sleep, redirect_stdout(output):
                 try:
-                    return fixture.wait_allocation_binding(data, 'codex', self.RUN, done_ns), output.getvalue()
+                    result = fixture.wait_allocation_binding(data, 'codex', self.RUN, done_ns)
                 except AssertionError as error:
-                    return error, output.getvalue()
+                    result = error
+            if require_all_steps:
+                self.assertEqual(sleep.call_count, len(steps))
+            return result, output.getvalue()
+
+    def failed_polls(self, *, count=None, first=31, name='a', seen=None, cursor='-', bound=True, offline=True):
+        count = self.BUDGET if count is None else count
+        return [[('observer', name, seen, cursor, bound, offline, first + 30*index)] for index in range(count)]
+
+    def offline_facts(self, result):
+        self.assertIsInstance(result, AssertionError)
+        self.assertIn('did not bind its allocation', str(result))
+        facts = json.loads(str(result).split(': ', 2)[-1])
+        self.assertEqual(facts['reason'], 'source_offline')
+        self.assertTrue(facts['spool_drained'])
+        return facts
 
     def test_late_binding_after_a_replay_beyond_the_old_window_is_accepted(self):
         result, _ = self.wait([[('observer', 'a', 0, '-', False)], [('observer', 'a', 31, self.CURSOR, False)],
@@ -1086,51 +1114,122 @@ class ResourceBindingWaitTest(unittest.TestCase):
         self.assertEqual((facts['observer_at_head'], facts['spool_drained'], facts['bound'], facts['consumes_after_tool']),
                          (True, True, [1], [2]))
 
-    def test_offline_observer_without_an_allocation_fails_after_a_retry_on_the_drained_spool(self):
-        result, _ = self.wait([[('observer', 'a', None, '-', True)],
-                               [('observer', 'a', None, '-', True, True, 31), ('seal_open', self.SEGMENT)],
-                               [('observer', 'a', None, '-', True, True, 61)],
-                               [('retire', self.SEGMENT)], [], [('observer', 'a', None, '-', True, True, 91)]])
-        self.assertIsInstance(result, AssertionError)
-        self.assertIn('did not bind its allocation', str(result))
-        facts = json.loads(str(result).split(': ', 2)[-1])
-        self.assertEqual((facts['reason'], facts['offline'], facts['bound'], facts['spool_drained'], facts.get('offline_retry_failed')),
-                         ('source_offline', [1], [1], True, True))
+    def test_failed_poll_budget_waits_for_drain_and_reports_observer_state(self):
+        steps = self.failed_polls() + [[('seal_open', self.SEGMENT)], [], [('retire', self.SEGMENT)]]
+        result, _ = self.wait(steps, require_all_steps=True)
+        facts = self.offline_facts(result)
+        self.assertEqual((facts['failed_attempts_after_tool'], facts['offline'], facts['bound']),
+                         ([self.BUDGET], [1], [1]))
 
-    def test_offline_state_must_belong_to_a_poll_for_this_run_after_tool_completion(self):
-        result, _ = self.wait([[('observer', 'a', 0, '-', True, True, 0),
-                                ('observer', 'b', 0, '-', False, True, 31), ('drained',)],
-                               [('observer', 'a', 61, self.LATER, True), ('bind',)]])
-        self.assertEqual(result, [('allocation-1',)])
+    def test_repeated_snapshots_of_the_same_failure_count_once(self):
+        result, output = self.wait(self.failed_polls(count=1) + [[('drained',)]] + [[]]*(self.BUDGET+1))
+        self.assertEqual(str(result), 'wait did not end on the recorded progress')
+        self.assertEqual(json.loads(output.splitlines()[-1])['failed_attempts_after_tool'], [1])
+
+    def test_failed_polls_must_belong_to_this_run_and_start_after_tool_completion(self):
+        for bound, done_ns in ((True, (self.NEXT_POLL-30)*1_000_000_000), (False, 1_000_000_000)):
+            with self.subTest(bound=bound):
+                result, output = self.wait([[('drained',)]] + self.failed_polls(bound=bound), done_ns=done_ns)
+                self.assertEqual(str(result), 'wait did not end on the recorded progress')
+                self.assertEqual(json.loads(output.splitlines()[-1])['failed_attempts_after_tool'], [0])
 
     def test_allocation_already_spooled_can_still_bind_after_observer_goes_offline(self):
-        result, _ = self.wait([[('observer', 'a', 0, '-', True)],
-                               [('observer', 'a', 31, self.CURSOR, True)],
-                               [('observer', 'a', 31, self.CURSOR, True, True, 61)], [], [('bind',), ('drained',)]])
+        steps = [[('observer', 'a', 0, '-', True), ('seal_open', self.SEGMENT), ('retire', self.SEGMENT)],
+                 [('observer', 'a', 10, self.CURSOR, True, False, 9), ('produce', self.REPLAY_SEGMENT)]]
+        steps += self.failed_polls(seen=10, cursor=self.CURSOR)
+        steps += [[('seal_open', self.REPLAY_SEGMENT)], [('bind',), ('retire', self.REPLAY_SEGMENT)]]
+        result, _ = self.wait(steps, require_all_steps=True)
         self.assertEqual(result, [('allocation-1',)])
 
     def test_observer_can_recover_on_its_next_poll_after_the_offline_gap_drains(self):
-        result, _ = self.wait([[('observer', 'a', None, '-', True, True, 31), ('seal_open', self.SEGMENT)],
-                               [('retire', self.SEGMENT)],
-                               [('observer', 'a', 61, self.CURSOR, True, False, 61)],
-                               [('produce', self.REPLAY_SEGMENT), ('observer', 'a', 91, self.LATER, True)],
-                               [('seal_open', self.REPLAY_SEGMENT), ('bind',), ('retire', self.REPLAY_SEGMENT)]])
+        steps = self.failed_polls(count=1)
+        steps += [[('seal_open', self.SEGMENT)], [('retire', self.SEGMENT)],
+                  [('observer', 'a', 61, self.CURSOR, True, False, 60)],
+                  [('produce', self.REPLAY_SEGMENT), ('observer', 'a', 91, self.LATER, True, False, 90)],
+                  [('seal_open', self.REPLAY_SEGMENT)], [('bind',), ('retire', self.REPLAY_SEGMENT)]]
+        result, _ = self.wait(steps, require_all_steps=True)
         self.assertEqual(result, [('allocation-1',)])
 
-    def test_recovered_observer_waits_for_records_spooled_during_replay(self):
-        result, _ = self.wait([[('observer', 'a', 0, '-', True)],
-                               [('observer', 'a', 0, '-', True, True, 31)],
-                               [('seal_open', self.SEGMENT)], [('retire', self.SEGMENT)],
-                               [('produce', self.REPLAY_SEGMENT), ('observer', 'a', 61, self.LATER, True, False, 61)],
-                               [('seal_open', self.REPLAY_SEGMENT)], [('bind',), ('retire', self.REPLAY_SEGMENT)]])
+    def test_successful_poll_resets_failed_attempts(self):
+        steps = self.failed_polls(count=self.BUDGET-1)
+        steps += [[('drained',)], [('observer', 'a', self.NEXT_POLL, self.CURSOR, True, False, self.NEXT_POLL-1)]]
+        steps += self.failed_polls(count=1, first=self.NEXT_POLL+30, seen=self.NEXT_POLL, cursor=self.CURSOR)
+        result, output = self.wait(steps + [[('bind',)]], require_all_steps=True)
+        self.assertEqual(result, [('allocation-1',)])
+        self.assertEqual(json.loads(output.splitlines()[-1])['failed_attempts_after_tool'], [1])
+
+    def test_final_failed_poll_can_spool_a_new_allocation_after_the_first_segment_drains(self):
+        polls = self.failed_polls()
+        steps = polls[:1] + [[('seal_open', self.SEGMENT)], [('retire', self.SEGMENT)]] + polls[1:-1]
+        steps += [polls[-1] + [('produce', self.REPLAY_SEGMENT)], [], [('seal_open', self.REPLAY_SEGMENT)],
+                  [('bind',), ('retire', self.REPLAY_SEGMENT)]]
+        result, _ = self.wait(steps, require_all_steps=True)
         self.assertEqual(result, [('allocation-1',)])
 
-    def test_successful_poll_between_offline_snapshots_allows_another_drain_and_retry(self):
-        result, _ = self.wait([[('observer', 'a', None, '-', True, True, 31), ('seal_open', self.SEGMENT)],
-                               [('retire', self.SEGMENT)],
-                               [('produce', self.REPLAY_SEGMENT), ('observer', 'a', 61, self.CURSOR, True, True, 91)],
-                               [('seal_open', self.REPLAY_SEGMENT), ('bind',), ('retire', self.REPLAY_SEGMENT)]])
+    def test_refused_consume_can_spool_without_publishing_an_observer_update(self):
+        steps = self.failed_polls()
+        steps[-1].append(('lock_sources', True))
+        steps += [[('seal_open', self.SEGMENT)], [('retire', self.SEGMENT)],
+                  [('produce', self.REPLAY_SEGMENT), ('lock_sources', False)], [],
+                  [('seal_open', self.REPLAY_SEGMENT)], [('bind',), ('retire', self.REPLAY_SEGMENT)]]
+        result, _ = self.wait(steps, require_all_steps=True)
         self.assertEqual(result, [('allocation-1',)])
+
+    def test_busy_source_lock_defers_verdict_until_the_poll_finishes(self):
+        for recovered in (False, True):
+            with self.subTest(recovered=recovered):
+                steps = self.failed_polls()
+                steps[-1].append(('lock_sources', True))
+                steps += [[('drained',)], []]
+                finish = [('lock_sources', False)]
+                if recovered:
+                    finish += [('observer', 'a', self.NEXT_POLL, self.LATER, True, False, self.NEXT_POLL-1), ('bind',)]
+                result, _ = self.wait(steps + [finish], require_all_steps=True)
+                if recovered:
+                    self.assertEqual(result, [('allocation-1',)])
+                else:
+                    self.offline_facts(result)
+
+    def test_verdict_rechecks_observer_snapshot_after_taking_the_source_lock(self):
+        idle = fixture.resource_observers_idle
+
+        @contextmanager
+        def finish_poll_before_lock(data):
+            path = data/'sources/observer-a.json'
+            state = json.loads(path.read_text())
+            state.update(last_seen=state['polled_at'], offline=False)
+            path.write_text(json.dumps(state))
+            with idle(data) as locked:
+                yield locked
+
+        steps = [[('drained',)]] + self.failed_polls() + [[], [('bind',)]]
+        with patch.object(fixture, 'resource_observers_idle', finish_poll_before_lock):
+            result, _ = self.wait(steps, require_all_steps=True)
+        self.assertEqual(result, [('allocation-1',)])
+
+    def test_final_failed_poll_can_be_observed_with_or_after_the_drain(self):
+        for simultaneous in (False, True):
+            with self.subTest(simultaneous=simultaneous):
+                polls = self.failed_polls()
+                drain = [('drained',)]
+                finish = [polls[-1] + drain] if simultaneous else [drain, polls[-1]]
+                result, _ = self.wait(polls[:-1] + finish, require_all_steps=True)
+                self.assertEqual(self.offline_facts(result)['failed_attempts_after_tool'], [self.BUDGET])
+
+    def test_online_bound_observer_can_reach_head_while_another_exhausts_its_budget(self):
+        steps = [[('observer', 'b', 1, '-', True, False, 0), ('drained',)]] + self.failed_polls()
+        steps += [[('observer', 'b', self.NEXT_POLL, self.LATER, True, False, self.NEXT_POLL-1)]]
+        result, output = self.wait(steps, require_all_steps=True)
+        self.assertIsInstance(result, AssertionError)
+        facts = json.loads(output.splitlines()[-1])
+        self.assertEqual((facts['reason'], facts['bound'], facts['failed_attempts_after_tool']),
+                         ('observer_at_head', [1, 2], [self.BUDGET, 0]))
+
+    def test_failed_polls_count_when_the_offline_gap_could_not_be_recorded(self):
+        steps = [[('drained',)]] + self.failed_polls(seen=1, offline=False)
+        result, _ = self.wait(steps, require_all_steps=True)
+        facts = self.offline_facts(result)
+        self.assertEqual((facts['failed_attempts_after_tool'], facts['offline']), ([self.BUDGET], []))
 
     def test_collector_progress_after_the_head_still_binds(self):
         result, _ = self.wait([[('observer', 'a', 0, '-', True)], [('observer', 'a', 31, self.LATER, True)],
