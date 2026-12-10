@@ -606,7 +606,11 @@ ssh_pwauth: false
 		}
 		fingerprint, err := builder.incus(ctx, "config", "get", vm, "volatile.base_image", "--project", cfg.Project)
 		if err != nil {
-			return result, err
+			if native := builderCommandError(err); native != nil {
+				native.Message = redactBrokerText(native.Message, 8192)
+				return result, native
+			}
+			return result, fmt.Errorf("read builder source fingerprint: %s", redactBrokerText(err.Error(), 8192))
 		}
 		upstream.Fingerprint = strings.TrimSpace(fingerprint)
 		if !imageFingerprint.MatchString(upstream.Fingerprint) {
@@ -1357,10 +1361,8 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 		"resource_kind": "base_builder", "project": build.Project, "vm": build.Failure.VM, "build_key": build.Key,
 	})
 	cause := error(build.Failure)
-	var native *CommandError
-	if errors.As(buildErr, &native) {
-		cause = errors.Join(cause, &CommandError{Name: "incus", Args: native.Args[:min(1, len(native.Args))],
-			ExitCode: native.ExitCode, Duration: native.Duration, Message: native.Message})
+	if native := builderCommandError(buildErr); native != nil {
+		cause = errors.Join(cause, native)
 	}
 	if events != nil {
 		cause = errors.Join(cause, events)
@@ -1383,6 +1385,15 @@ func (rt *Runtime) saveBuilderIncident(ctx, nativeCtx context.Context, builder *
 	}
 	build.Failure.builderIncidentID = artifact.IncidentID
 	return nil
+}
+
+func builderCommandError(err error) *CommandError {
+	var native *CommandError
+	if !errors.As(err, &native) {
+		return nil
+	}
+	return &CommandError{Name: "incus", Args: native.Args[:min(1, len(native.Args))],
+		ExitCode: native.ExitCode, Duration: native.Duration, Message: native.Message}
 }
 
 func (rt *Runtime) builderAPTNetworkEvidence(ctx context.Context, vm string) string {

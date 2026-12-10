@@ -23,6 +23,7 @@ type baseRotationFixture struct {
 	images              map[string]incusImage
 	initError           func([]string) error
 	cleanupError        error
+	readbackError       string
 	initSources         []string
 	starts, published   int
 	projectLists        int
@@ -99,6 +100,10 @@ func (f *baseRotationFixture) buildCommand(args []string) (string, error) {
 			f.incus.projects[project].instances[vm].config["volatile.base_image"] = actual
 		}
 		return out, err
+	case slices.Equal(args, []string{"config", "get", vm, "volatile.base_image", "--project", project}):
+		if f.readbackError != "" {
+			return "", builderInitError(args, f.readbackError)
+		}
 	case args[0] == "start" && args[1] == vm:
 		f.starts++
 	case args[0] == "publish" && args[1] == vm:
@@ -409,5 +414,46 @@ func TestBaseBuilderIncidentKeepsVerbOnlyNativeCommand(t *testing.T) {
 	brokerMust(t, err)
 	if strings.Contains(string(payload), "fixture Incus init failure") || strings.Contains(string(payload), "native_failure") {
 		t.Fatal("native text was written to the registry")
+	}
+}
+
+func TestBuilderReadbackErrorRedactsRefreshAndLeaseFailure(t *testing.T) {
+	for _, path := range []string{"manual refresh", "lease quarantine"} {
+		t.Run(path, func(t *testing.T) {
+			f := newBaseRotationFixture(t)
+			f.initError = f.cacheMiss
+			const token = "synthetic-readback-credential"
+			const redacted = "fixture readback failed token=[redacted]"
+			f.readbackError = "fixture readback failed token=" + token
+			var err error
+			var reported string
+			switch path {
+			case "manual refresh":
+				err = f.rt.RefreshBase(f.ctx, f.store, EnvironmentContainer)
+				if err != nil {
+					reported = err.Error()
+				}
+			case "lease quarantine":
+				spec, specErr := f.rt.Config.EnvironmentSpec(EnvironmentContainer)
+				brokerMust(t, specErr)
+				grant, grantErr := f.store.AcquireV3Slot(spec, "client", "SHA256:key", "yard", "Project", "run", "tests", "slot-001")
+				brokerMust(t, grantErr)
+				_, err = f.rt.prepareEnvironment(f.ctx, f.store, grant, f.rt.slotRuntime(1, ""))
+				if err != nil {
+					brokerMust(t, f.store.Quarantine(grant, err))
+					reported = f.slot(1).FailureReason
+				}
+			}
+			if err == nil || !strings.Contains(reported, "incus config: "+redacted) || strings.Contains(reported, token) ||
+				strings.Contains(reported, "e2e-base-1 volatile.base_image") {
+				t.Fatal("outward readback failure lost its context or exposed native arguments or credentials")
+			}
+			batch, err := f.rt.eventRecorder().Export()
+			brokerMust(t, err)
+			want := CommandEvidence{Command: "incus config", ExitCode: 1, DurationMS: 71, Error: redacted}
+			if len(batch.Incidents) != 1 || batch.Incidents[0].Command == nil || *batch.Incidents[0].Command != want {
+				t.Fatal("builder incident lost its redacted readback evidence")
+			}
+		})
 	}
 }
