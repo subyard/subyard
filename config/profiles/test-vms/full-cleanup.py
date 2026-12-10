@@ -206,6 +206,24 @@ def assess(environment, system_uid=0, inventory=None):
     return result
 
 
+def failure_reason(error):
+    """One bounded line naming the failed check; never record contents or environment values."""
+    if isinstance(error, KeyError):
+        reason = "missing context " + str(error.args[0] if error.args else "")
+    elif isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+        command = error.cmd[0] if isinstance(error.cmd, (list, tuple)) and error.cmd else "command"
+        reason = os.path.basename(str(command)) + (" timed out" if isinstance(error, subprocess.TimeoutExpired) else " exited " + str(error.returncode))
+    elif isinstance(error, OSError):
+        reason = (error.strerror or type(error).__name__) + (": " + str(error.filename) if error.filename else "")
+        if not error.strerror and error.args:
+            reason = type(error).__name__ + ": " + str(error.args[0])
+    elif isinstance(error, json.JSONDecodeError):
+        reason = "invalid JSON"
+    else:
+        reason = str(error) or type(error).__name__
+    return re.sub(r"[\x00-\x1f\x7f]", " ", reason)[:300]
+
+
 if __name__ == "__main__":
     try:
         if sys.argv[1:] == ["--assess"]:
@@ -215,6 +233,6 @@ if __name__ == "__main__":
             print('{"verified": true}')
         else:
             raise SystemExit(2)
-    except (ValueError, OSError, KeyError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        print("test-vms full cleanup ownership assessment failed; preserve sink artifacts", file=sys.stderr)
+    except (ValueError, OSError, KeyError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        print("test-vms full cleanup ownership assessment failed: " + failure_reason(error) + "; preserve sink artifacts", file=sys.stderr)
         raise SystemExit(1)

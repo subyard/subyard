@@ -10,8 +10,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Subyard/Subyard/internal/ports"
 )
@@ -55,7 +58,8 @@ func AssessFullCleanup(ctx context.Context, root string, environment map[string]
 		for name, value := range environment {
 			command.Env = append(command.Env, name+"="+value)
 		}
-		command.Stderr = io.Discard
+		var diagnostic boundedTail
+		command.Stderr = &diagnostic
 		command.Env = append(command.Env, "PYTHONDONTWRITEBYTECODE=1")
 		stdout, err := command.StdoutPipe()
 		if err != nil {
@@ -73,6 +77,9 @@ func AssessFullCleanup(ctx context.Context, root string, environment map[string]
 		waitErr := command.Wait()
 		cancel()
 		if readErr != nil || waitErr != nil || len(body) > 65536 {
+			if reason := diagnostic.lastLine(); reason != "" {
+				return nil, fmt.Errorf("profile %s full cleanup assessment failed: %s", definition.Name, reason)
+			}
 			return nil, fmt.Errorf("profile %s full cleanup assessment failed", definition.Name)
 		}
 		var plan FullCleanupPlan
@@ -126,4 +133,28 @@ func AssessFullCleanup(ctx context.Context, root string, environment map[string]
 		plans = append(plans, plan)
 	}
 	return plans, nil
+}
+
+// boundedTail keeps the end of an owner hook's diagnostics, so a refusal can
+// name the hook's own reason without unbounded memory.
+type boundedTail struct{ data []byte }
+
+const fullCleanupDiagnosticLimit = 4096
+
+func (tail *boundedTail) Write(chunk []byte) (int, error) {
+	tail.data = append(tail.data, chunk...)
+	if excess := len(tail.data) - fullCleanupDiagnosticLimit; excess > 0 {
+		tail.data = append(tail.data[:0], tail.data[excess:]...)
+	}
+	return len(chunk), nil
+}
+
+// lastLine returns the last complete, printable diagnostic line, or "".
+func (tail *boundedTail) lastLine() string {
+	lines := strings.Split(strings.TrimRight(string(tail.data), "\n"), "\n")
+	line := strings.TrimSpace(lines[len(lines)-1])
+	if len(lines) == 1 && len(tail.data) >= fullCleanupDiagnosticLimit || !utf8.ValidString(line) || !textSafe(line) || strings.ContainsFunc(line, unicode.IsControl) {
+		return ""
+	}
+	return line
 }
