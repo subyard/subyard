@@ -63,6 +63,9 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 		previous := append([]BaseImage(nil), registry.Bases...)
 		built, err := rt.buildBase(ctx, store, LeaseGrant{Environment: &spec}, &registry, recipe)
 		if err != nil {
+			if registry.builderCleanupFailed() {
+				return err
+			}
 			registry.Bases = previous
 			registry.LastError = "base_build_failed"
 			var capacity *CapacityError

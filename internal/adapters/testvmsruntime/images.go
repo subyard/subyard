@@ -27,6 +27,12 @@ const baseValidationRevision = "cidata-seed-clean-v2"
 
 const upstreamRefreshDeferredPrefix = "upstream_refresh_deferred_"
 
+const (
+	baseCleanupFailed          = "base_cleanup_failed"
+	upstreamLookupFailed       = "upstream_lookup_failed"
+	baseCleanupAndLookupFailed = baseCleanupFailed + ", " + upstreamLookupFailed
+)
+
 var errBaseMismatch = errors.New("image ownership or immutable recipe mismatch")
 
 type BaseImage struct {
@@ -88,6 +94,10 @@ func (registry ImageRegistry) latestRetryAfter() time.Time {
 		}
 	}
 	return after
+}
+
+func (registry ImageRegistry) builderCleanupFailed() bool {
+	return registry.LastError == baseCleanupFailed || registry.LastError == baseCleanupAndLookupFailed
 }
 
 type incusImage struct {
@@ -263,12 +273,21 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 		}
 		upstream, _, upstreamErr := rt.upstreamImage(ctx, environmentImageType(grant.Environment.Name))
 		if upstreamErr != nil {
-			registry.LastError = "upstream_lookup_failed"
-			if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
-				return errors.Join(upstreamErr, err)
+			if registry.builderCleanupFailed() {
+				registry.LastError = baseCleanupAndLookupFailed
+			} else {
+				registry.LastError = upstreamLookupFailed
 			}
-		} else if registry.LastError == "upstream_lookup_failed" {
-			registry.LastError = ""
+			if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
+				return errors.Join(refreshErr, upstreamErr, err)
+			}
+		} else {
+			switch registry.LastError {
+			case baseCleanupAndLookupFailed:
+				registry.LastError = baseCleanupFailed
+			case upstreamLookupFailed:
+				registry.LastError = ""
+			}
 		}
 		var base *BaseImage
 		var staleBases []*BaseImage
@@ -301,11 +320,15 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 		}
 		if base == nil {
 			if upstreamErr != nil {
+				if registry.builderCleanupFailed() {
+					return errors.Join(refreshErr, upstreamErr)
+				}
 				return upstreamErr
 			}
 			var built BaseImage
 			if !retryScheduled {
 				built, refreshErr = rt.buildBase(ctx, store, grant, &registry, recipe)
+				retryScheduled = registry.builderCleanupFailed()
 			}
 			if refreshErr != nil {
 				reason := "build_failed"
@@ -322,7 +345,9 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 				var verifyErr error
 				base, verifyErr = rt.usableStaleBase(ctx, registry.Owner, staleBases)
 				if verifyErr != nil {
-					registry.LastError = "cached_base_check_failed"
+					if !registry.builderCleanupFailed() {
+						registry.LastError = "cached_base_check_failed"
+					}
 					return errors.Join(fmt.Errorf("verify stale base: %w", verifyErr), writeJSONAtomic(rt.imageRegistryPath(), registry))
 				}
 				if base == nil {
@@ -338,7 +363,7 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 							writeJSONAtomic(rt.imageRegistryPath(), registry))
 					}
 				}
-				if registry.LastError != "base_cleanup_failed" {
+				if !registry.builderCleanupFailed() {
 					registry.LastError = upstreamRefreshDeferredPrefix + reason
 				}
 			} else {
@@ -783,6 +808,10 @@ sync`
 		return result, err
 	}
 	if err := rt.cleanupImageBuild(ctx, store, registry); err != nil {
+		if registry.Build != nil {
+			delete(registry.BuildRetries, recipe)
+			return result, rt.deferBuilderCleanup(registry, err)
+		}
 		return result, err
 	}
 	registry.Bases = registry.Bases[:len(registry.Bases)-1] // Caller publishes current selection.
@@ -1006,11 +1035,19 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 	}
 	registry.Build = nil
 	registry.RetryAfter, registry.RetryAttempt = time.Time{}, 0
+	switch registry.LastError {
+	case baseCleanupFailed:
+		registry.LastError = ""
+	case baseCleanupAndLookupFailed:
+		registry.LastError = upstreamLookupFailed
+	}
 	return writeJSONAtomic(rt.imageRegistryPath(), registry)
 }
 
 func (rt *Runtime) deferBuilderCleanup(registry *ImageRegistry, cause error) error {
-	registry.LastError = "base_cleanup_failed"
+	if registry.LastError != baseCleanupAndLookupFailed {
+		registry.LastError = baseCleanupFailed
+	}
 	registry.RetryAttempt++
 	registry.RetryAfter = rt.Now().Add(recoveryDelay(registry.RetryAttempt))
 	return errors.Join(cause, writeJSONAtomic(rt.imageRegistryPath(), registry))

@@ -19,14 +19,16 @@ import (
 
 type baseRotationFixture struct {
 	*brokerPoolFixture
-	listed, daemonImage string
-	images              map[string]incusImage
-	initError           func([]string) error
-	cleanupError        error
-	readbackError       string
-	initSources         []string
-	starts, published   int
-	projectLists        int
+	listed, daemonImage   string
+	images                map[string]incusImage
+	initError             func([]string) error
+	cleanupError          error
+	lookupError           error
+	readbackError         string
+	deleteError           error
+	initSources           []string
+	starts, published     int
+	projectLists, deletes int
 }
 
 func newBaseRotationFixture(t *testing.T) *baseRotationFixture {
@@ -67,6 +69,9 @@ func (f *baseRotationFixture) buildCommand(args []string) (string, error) {
 		return `{"space":{"total":171798691840,"used":10737418240}}`, nil
 	case args[0] == "image" && args[1] == "list":
 		if strings.HasPrefix(args[4], "type=") {
+			if f.lookupError != nil {
+				return "", f.lookupError
+			}
 			return fakeJSON([]map[string]any{{"fingerprint": f.listed, "architecture": imageArchitecture(),
 				"type": strings.TrimPrefix(args[4], "type="), "aliases": []map[string]string{{"name": args[3]}}}}), nil
 		}
@@ -103,6 +108,11 @@ func (f *baseRotationFixture) buildCommand(args []string) (string, error) {
 	case slices.Equal(args, []string{"config", "get", vm, "volatile.base_image", "--project", project}):
 		if f.readbackError != "" {
 			return "", builderInitError(args, f.readbackError)
+		}
+	case slices.Equal(args, []string{"delete", vm, "--project", project}):
+		f.deletes++
+		if f.deleteError != nil {
+			return "", f.deleteError
 		}
 	case args[0] == "start" && args[1] == vm:
 		f.starts++
@@ -455,5 +465,77 @@ func TestBuilderReadbackErrorRedactsRefreshAndLeaseFailure(t *testing.T) {
 				t.Fatal("builder incident lost its redacted readback evidence")
 			}
 		})
+	}
+}
+
+func TestPostPublicationCleanupBacksOffOnAcquireAndRefresh(t *testing.T) {
+	for _, path := range []string{"acquire", "manual refresh"} {
+		t.Run(path, func(t *testing.T) {
+			f := newBaseRotationFixture(t)
+			f.deleteError = errors.New("fixture could not delete builder")
+			brokerMust(t, os.MkdirAll(f.rt.Config.StateDir, 0700))
+			registry := f.registry()
+			registry.BuildRetries = map[string]imageRetry{
+				f.recipe(EnvironmentContainer, ""): {After: f.now, Attempt: 1},
+			}
+			brokerMust(t, writeJSONAtomic(f.rt.imageRegistryPath(), registry))
+			var err error
+			if path == "acquire" {
+				_, err = f.acquire(EnvironmentContainer, "")
+			} else {
+				err = f.rt.RefreshBase(f.ctx, f.store, EnvironmentContainer)
+			}
+			if !errors.Is(err, f.deleteError) || f.published != 1 || f.deletes != 1 {
+				t.Fatalf("fixture did not reach post-publication cleanup: %v", err)
+			}
+			registry = f.registry()
+			brokerMust(t, f.rt.ReapImages(f.ctx, f.store))
+			if f.deletes != 1 || registry.Build == nil || len(registry.Bases) != 1 ||
+				registry.RetryAttempt != 1 || !registry.RetryAfter.Equal(f.now.Add(time.Minute)) ||
+				len(registry.BuildRetries) != 0 || registry.LastError != "base_cleanup_failed" {
+				t.Fatal("post-publication failure did not preserve the base and defer cleanup globally")
+			}
+			f.now = registry.RetryAfter
+			f.deleteError = nil
+			brokerMust(t, f.rt.ReapImages(f.ctx, f.store))
+			if registry := f.registry(); f.deletes != 2 || registry.Build != nil || len(registry.Bases) != 1 || !registry.RetryAfter.IsZero() {
+				t.Fatal("reaper did not clear staging and keep the committed base after the deadline")
+			}
+		})
+	}
+}
+
+func TestWarmBaseReportsPendingCleanupAndUpstreamFailure(t *testing.T) {
+	f := newBaseRotationFixture(t)
+	initial, err := f.acquire(EnvironmentContainer, "")
+	brokerMust(t, err)
+	f.initError = func(args []string) error { return builderInitError(args, "fixture VM init failure") }
+	if _, err := f.acquire(EnvironmentPair, ""); err == nil {
+		t.Fatal("fixture did not leave failed VM staging")
+	}
+	f.cleanupError = errors.New("fixture builder inventory unavailable")
+	f.lookupError = errors.New("fixture upstream unavailable")
+	acquire := func(want string) {
+		t.Helper()
+		warm, err := f.acquire(EnvironmentContainer, "")
+		brokerMust(t, err)
+		status := f.rt.ResourceStatus(f.ctx, LeasePool{})
+		if warm.BaseFingerprint != initial.BaseFingerprint || status.LastBuildError != want || status.Builder == nil || !status.RetryAfter.After(f.now) {
+			t.Fatalf("warm acquire lost its cached base or pending diagnostics: error=%q want=%q", status.LastBuildError, want)
+		}
+	}
+	acquire("base_cleanup_failed, upstream_lookup_failed")
+	_, err = f.acquire(EnvironmentPair, "ubuntu-24.04")
+	if err == nil || !strings.HasPrefix(err.Error(), "builder cleanup retry is scheduled\n") || !errors.Is(err, f.lookupError) {
+		t.Fatalf("cold acquire did not report blocked cleanup before the upstream lookup failure: %v", err)
+	}
+	f.lookupError = nil
+	acquire("base_cleanup_failed")
+	f.now = f.registry().RetryAfter
+	f.cleanupError = nil
+	brokerMust(t, f.rt.ReapImages(f.ctx, f.store))
+	status := f.rt.ResourceStatus(f.ctx, LeasePool{})
+	if status.Builder != nil || status.LastBuildError != "" {
+		t.Fatal("successful cleanup did not clear its diagnostic")
 	}
 }
