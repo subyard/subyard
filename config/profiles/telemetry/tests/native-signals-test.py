@@ -996,6 +996,7 @@ class ResourceBindingWaitTest(unittest.TestCase):
     # Owner cursors carry their event time: CURSOR precedes the tool's end at second 1, LATER follows it.
     RUN, CURSOR, LATER = 'run-1', '00000000000500000000-0123456789abcdef', '00000000002000000000-0123456789abcdef'
     SEGMENT = 'broker.0123456789abcdef0123456789abcdef.0000000000000000'
+    REPLAY_SEGMENT = 'broker.0123456789abcdef0123456789abcdef.0000000000000001'
 
     def world(self, data, steps):
         (data/'sources').mkdir()
@@ -1006,7 +1007,14 @@ class ResourceBindingWaitTest(unittest.TestCase):
                 'CREATE TABLE associations(association_id TEXT, object_id TEXT, agent_run_id TEXT, quality TEXT,'
                 ' start_time TEXT, end_time TEXT, shared INTEGER, body TEXT, origin_id TEXT);'
                 'CREATE TABLE spool_offsets(id TEXT PRIMARY KEY, offset INTEGER NOT NULL, terminal INTEGER NOT NULL);')
-        (data/'spool/broker.open').write_bytes(b'1 ' + self.SEGMENT.replace('.', ' ').encode() + b'\n{"record":1}\n')
+        spool = data/'spool'
+        open_segment = spool/'broker.open'
+
+        def produce(segment):
+            with open_segment.open('xb') as file:
+                file.write(b'1 ' + segment.replace('.', ' ').encode() + b'\n{"record":1}\n')
+
+        produce(self.SEGMENT)
 
         def observer(name, second, cursor, bound, offline=False, polled=None):
             associations = {'correlation': {'agent_run_id': self.RUN}} if bound else {}
@@ -1018,11 +1026,7 @@ class ResourceBindingWaitTest(unittest.TestCase):
 
         def drained():
             with closing(sqlite3.connect(data/'telemetry.sqlite')) as db, db:
-                db.execute('INSERT OR REPLACE INTO spool_offsets VALUES(?,?,0)', (self.SEGMENT, (data/'spool/broker.open').stat().st_size))
-
-        def append():
-            with (data/'spool/broker.open').open('ab') as segment:
-                segment.write(b'{"record":2}\n')
+                db.execute('INSERT OR REPLACE INTO spool_offsets VALUES(?,?,0)', (self.SEGMENT, open_segment.stat().st_size))
 
         def bind():
             with closing(sqlite3.connect(data/'telemetry.sqlite')) as db, db:
@@ -1033,11 +1037,14 @@ class ResourceBindingWaitTest(unittest.TestCase):
             path = data/'spool'/'broker.fedcba9876543210fedcba9876543210.0000000000000000.sealed'
             path.write_bytes(b'') if present else path.unlink()
 
-        def retired():
-            # The collector stored, sealed and removed the marked segment; a new one is open.
-            (data/'spool/broker.open').write_bytes(b'1 broker 00000000000000000000000000000001 0000000000000000\n')
+        def seal_open(segment):
+            open_segment.rename(spool/(segment+'.sealed'))
 
-        actions = dict(observer=observer, drained=drained, bind=bind, sealed=sealed, retired=retired, append=append)
+        def retire(segment):
+            (spool/(segment+'.sealed')).unlink()
+
+        actions = dict(observer=observer, drained=drained, bind=bind, sealed=sealed,
+                       produce=produce, seal_open=seal_open, retire=retire)
         pending = list(steps)
 
         def step(_seconds):
@@ -1079,14 +1086,16 @@ class ResourceBindingWaitTest(unittest.TestCase):
         self.assertEqual((facts['observer_at_head'], facts['spool_drained'], facts['bound'], facts['consumes_after_tool']),
                          (True, True, [1], [2]))
 
-    def test_offline_observer_without_an_allocation_fails_after_the_spool_drains(self):
+    def test_offline_observer_without_an_allocation_fails_after_a_retry_on_the_drained_spool(self):
         result, _ = self.wait([[('observer', 'a', None, '-', True)],
-                               [('observer', 'a', None, '-', True, True, 31)], [], [('drained',)]])
+                               [('observer', 'a', None, '-', True, True, 31), ('seal_open', self.SEGMENT)],
+                               [('observer', 'a', None, '-', True, True, 61)],
+                               [('retire', self.SEGMENT)], [], [('observer', 'a', None, '-', True, True, 91)]])
         self.assertIsInstance(result, AssertionError)
         self.assertIn('did not bind its allocation', str(result))
         facts = json.loads(str(result).split(': ', 2)[-1])
-        self.assertEqual((facts['reason'], facts['offline'], facts['bound'], facts['spool_drained']),
-                         ('source_offline', [1], [1], True))
+        self.assertEqual((facts['reason'], facts['offline'], facts['bound'], facts['spool_drained'], facts.get('offline_retry_failed')),
+                         ('source_offline', [1], [1], True, True))
 
     def test_offline_state_must_belong_to_a_poll_for_this_run_after_tool_completion(self):
         result, _ = self.wait([[('observer', 'a', 0, '-', True, True, 0),
@@ -1100,11 +1109,27 @@ class ResourceBindingWaitTest(unittest.TestCase):
                                [('observer', 'a', 31, self.CURSOR, True, True, 61)], [], [('bind',), ('drained',)]])
         self.assertEqual(result, [('allocation-1',)])
 
+    def test_observer_can_recover_on_its_next_poll_after_the_offline_gap_drains(self):
+        result, _ = self.wait([[('observer', 'a', None, '-', True, True, 31), ('seal_open', self.SEGMENT)],
+                               [('retire', self.SEGMENT)],
+                               [('observer', 'a', 61, self.CURSOR, True, False, 61)],
+                               [('produce', self.REPLAY_SEGMENT), ('observer', 'a', 91, self.LATER, True)],
+                               [('seal_open', self.REPLAY_SEGMENT), ('bind',), ('retire', self.REPLAY_SEGMENT)]])
+        self.assertEqual(result, [('allocation-1',)])
+
     def test_recovered_observer_waits_for_records_spooled_during_replay(self):
         result, _ = self.wait([[('observer', 'a', 0, '-', True)],
                                [('observer', 'a', 0, '-', True, True, 31)],
-                               [('drained',), ('append',), ('observer', 'a', 61, self.LATER, True)],
-                               [('bind',), ('drained',)]])
+                               [('seal_open', self.SEGMENT)], [('retire', self.SEGMENT)],
+                               [('produce', self.REPLAY_SEGMENT), ('observer', 'a', 61, self.LATER, True, False, 61)],
+                               [('seal_open', self.REPLAY_SEGMENT)], [('bind',), ('retire', self.REPLAY_SEGMENT)]])
+        self.assertEqual(result, [('allocation-1',)])
+
+    def test_successful_poll_between_offline_snapshots_allows_another_drain_and_retry(self):
+        result, _ = self.wait([[('observer', 'a', None, '-', True, True, 31), ('seal_open', self.SEGMENT)],
+                               [('retire', self.SEGMENT)],
+                               [('produce', self.REPLAY_SEGMENT), ('observer', 'a', 61, self.CURSOR, True, True, 91)],
+                               [('seal_open', self.REPLAY_SEGMENT), ('bind',), ('retire', self.REPLAY_SEGMENT)]])
         self.assertEqual(result, [('allocation-1',)])
 
     def test_collector_progress_after_the_head_still_binds(self):
@@ -1128,7 +1153,8 @@ class ResourceBindingWaitTest(unittest.TestCase):
         self.assertEqual(result, [('allocation-1',)])
 
     def test_a_segment_sealed_and_retired_after_the_head_counts_as_stored(self):
-        result, _ = self.wait([[('observer', 'a', 0, '-', True)], [('observer', 'a', 31, self.LATER, True)], [], [('retired',)]])
+        result, _ = self.wait([[('observer', 'a', 0, '-', True)], [('observer', 'a', 31, self.LATER, True)],
+                               [('seal_open', self.SEGMENT)], [('retire', self.SEGMENT)]])
         self.assertIsInstance(result, AssertionError)
         self.assertIn('did not bind its allocation', str(result))
 

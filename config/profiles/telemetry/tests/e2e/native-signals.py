@@ -355,15 +355,16 @@ def broker_spool_drained(data, mark):
 
 
 def wait_allocation_binding(data, agent, run, done_ns):
-    """Return stored allocations, or fail when replay has finished or the bound observer is offline.
+    """Return stored allocations, or fail once replay finishes or an offline retry fails.
 
     Binding is eventual. The launcher polls each resource owner every 30s: a poll merges the held acquire
     intent into its owner's observer, replays that owner's history one page per poll, and spools the
-    association for the collector. After replay reaches the head or the bound observer reports a failed
-    poll after the tool finishes, let the collector catch up before declaring the allocation missing.
+    association for the collector. Let the collector catch up after replay reaches the head. If the bound
+    observer goes offline after the tool finishes, drain the spool and let the observer retry before failing.
     """
     sql = 'SELECT DISTINCT allocations.object_id FROM allocations JOIN associations USING(origin_id,object_id) WHERE associations.agent_run_id=?'
-    consumes, spool_mark, spool_reason, reported = {}, None, None, None
+    consumes, reported = {}, None
+    spool_mark = spool_checkpoint = drained_polls = None
     while True:
         allocations = query(data, sql, (run,))
         if allocations:
@@ -387,23 +388,33 @@ def wait_allocation_binding(data, agent, run, done_ns):
         head = any(at_head(name) for name in bound)
         # Every consume follows a merge of all pending intents, so two without a binding lost it.
         unregistered = not bound and any(len(history['entries']) >= 2 for history in consumes.values())
-        source_offline = bool(bound) and all(
-            observers[name].get('offline') and (instant_ns(observers[name].get('polled_at')) or 0) > done_ns
-            for name in bound)
+        offline_polls = {name: instant_ns(observers[name].get('polled_at')) or 0
+                         for name in bound if observers[name].get('offline')}
+        source_offline = bool(bound) and all(offline_polls.get(name, 0) > done_ns for name in bound)
         ready = 'observer_at_head' if head else 'source_offline' if source_offline else None
-        if ready != spool_reason:
-            # A recovered observer can spool more evidence before replay reaches the head.
-            spool_reason = ready
+        # A successful poll can spool more records even if the reader is offline again by the next snapshot.
+        offline_last_seen = {name: consumes[name]['seen'] for name in bound} if ready == 'source_offline' else None
+        checkpoint = (ready, offline_last_seen)
+        if checkpoint != spool_checkpoint:
+            spool_checkpoint = checkpoint
             spool_mark = broker_spool_mark(data) if ready else None
+            drained_polls = None
         drained = spool_mark is not None and broker_spool_drained(data, spool_mark)
-        reason = 'registration_lost' if unregistered else spool_reason if drained else None
+        offline_retry_failed = False
+        if drained and ready == 'source_offline':
+            # The first failed poll may be transient. Wait for a later poll from each bound reader.
+            if drained_polls is None:
+                drained_polls = offline_polls
+            offline_retry_failed = all(offline_polls[name] > drained_polls[name] for name in bound)
+        reason = 'registration_lost' if unregistered else ready if drained and (head or offline_retry_failed) else None
         # Ordinals stand in for route identities.
         order = sorted(consumes)
         facts = dict(check='native-resource-binding', agent=agent, observers=len(observers),
                      bound=[order.index(name)+1 for name in sorted(bound)],
                      consumes_after_tool=[len(consumes[name]['entries']) for name in order],
                      offline=[order.index(name)+1 for name in sorted(observers) if observers[name].get('offline')],
-                     observer_at_head=head, spool_drained=drained, registration_lost=unregistered)
+                     observer_at_head=head, spool_drained=drained, offline_retry_failed=offline_retry_failed,
+                     registration_lost=unregistered)
         if reason:
             facts['reason'] = reason
         if facts != reported:
