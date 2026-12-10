@@ -80,12 +80,18 @@ class SinkOwnershipTests(unittest.TestCase):
         path.write_bytes(data)
         path.chmod(mode)
 
-    def install(self, home=None):
-        template = (owner.ROOT / "config/systemd/subyard-test-vms-host-sink.service.in").read_bytes()
-        template = template.replace(b"@SUBYARD_TEST_VMS_HOST_SINK@", str(self.helper).encode())
-        template = template.replace(b"@SUBYARD_HOME@", (home or self.environment["SUBYARD_HOME"]).encode())
-        template = template.replace(b"@SUBYARD_OPERATOR_GID@", str(os.getgid()).encode())
-        self.write(self.service, template, 0o644)
+    def render_service(self, home):
+        # Run the installer's own rendering with only its inputs supplied.
+        script = (owner.ROOT / "scripts/install-test-vms-host-sink.sh").read_text()
+        start = script.index('sink_replacement="${SINK_PATH')
+        end = script.index('"$SERVICE_TEMPLATE" > "$service_candidate"\n', start)
+        renderer = script[start:end] + '"$SERVICE_TEMPLATE"\n'
+        environment = dict(os.environ, SINK_PATH=str(self.helper), SUBYARD_HOME=home, SUBYARD_CONFIG_HOME=str(self.root / "owner-config"),
+                           operator_gid=str(os.getgid()), SERVICE_TEMPLATE=str(owner.ROOT / "config/systemd/subyard-test-vms-host-sink.service.in"))
+        return subprocess.run(["bash", "-euc", renderer], env=environment, check=True, capture_output=True).stdout
+
+    def install(self, home=None, service=None):
+        self.write(self.service, service if service is not None else self.render_service(home or self.environment["SUBYARD_HOME"]), 0o644)
         self.write(self.timer, (owner.ROOT / "config/systemd/subyard-test-vms-host-sink.timer.in").read_bytes(), 0o644)
         self.write(self.engine, b"synthetic native engine", 0o755)
         self.write(self.helper, self.engine.read_bytes(), 0o755)
@@ -102,6 +108,43 @@ class SinkOwnershipTests(unittest.TestCase):
         self.assertFalse(plan["preserved"])
         after = {str(path): (path.lstat().st_mode, path.lstat().st_uid, path.lstat().st_gid, path.lstat().st_ino, path.lstat().st_size, path.lstat().st_mtime_ns, path.lstat().st_ctime_ns) for path in self.root.rglob("*")}
         self.assertEqual(before, after)
+
+    def test_failed_assessment_names_its_reason_on_stderr(self):
+        self.install()
+        self.service.unlink()
+        result = subprocess.run(["python3", "-B", str(PROFILE / "full-cleanup.py"), "--assess"], env=dict(os.environ, **self.environment),
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.strip().splitlines()[-1],
+                         "test-vms full cleanup ownership assessment failed: sink artifacts lack a service establishing their installation owner; preserve sink artifacts")
+
+    def test_failure_reasons_are_one_bounded_line(self):
+        self.assertEqual(owner.failure_reason(KeyError("SUBYARD_HOME")), "missing context SUBYARD_HOME")
+        self.assertEqual(owner.failure_reason(subprocess.CalledProcessError(1, ["incus", "list"])), "incus exited 1")
+        self.assertEqual(owner.failure_reason(subprocess.TimeoutExpired(["/usr/bin/incus", "list"], 10)), "incus timed out")
+        self.assertEqual(owner.failure_reason(PermissionError(13, "Permission denied", "/private/file")), "Permission denied: /private/file")
+        self.assertEqual(owner.failure_reason(FileNotFoundError("/missing")), "FileNotFoundError: /missing")
+        self.assertEqual(owner.failure_reason(ValueError("first\nsecond" + "x" * 400)), ("first second" + "x" * 400)[:300])
+
+    def test_service_rendered_by_the_previous_installer_is_owned(self):
+        rendered = self.render_service(self.environment["SUBYARD_HOME"])
+        line = b'Environment="SUBYARD_CONFIG_HOME=' + str(self.root / "owner-config").encode() + b'"\n'
+        self.assertIn(line, rendered)
+        self.install(service=rendered.replace(line, b""))
+        plan = owner.assess(self.environment, system_uid=os.getuid(), inventory=[])
+        self.assertEqual(len(plan["artifacts"]), 4)
+
+    def test_edited_service_is_not_owned(self):
+        rendered = self.render_service(self.environment["SUBYARD_HOME"])
+        for edited in (rendered + b"# foreign edit\n", rendered.replace(b"SUBYARD_CONFIG_HOME=/", b"SUBYARD_CONFIG_HOME=")):
+            with self.subTest(edited=edited):
+                self.install(service=edited)
+                with self.assertRaisesRegex(ValueError, "differs from its exact owned template"):
+                    owner.assess(self.environment, system_uid=os.getuid(), inventory=[])
+                for path in (self.root / "timers.target.wants").iterdir():
+                    path.unlink()
+                (self.root / "timers.target.wants").rmdir()
 
     def test_foreign_data_home_preserves_another_producer(self):
         self.install(str(self.root / "foreign-data"))

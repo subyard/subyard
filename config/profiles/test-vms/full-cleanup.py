@@ -149,6 +149,14 @@ def assess(environment, system_uid=0, inventory=None):
     if not gid:
         raise ValueError("sink service has no operator-group identity")
     expected = expected.replace(b"@SUBYARD_OPERATOR_GID@", gid.group(1))
+    # The installer renders the configuration root too. A sink installed before
+    # it did keeps the previous template, which lacks only that line.
+    config_line = re.compile(rb'^Environment="SUBYARD_CONFIG_HOME=@SUBYARD_CONFIG_HOME@"\n', re.MULTILINE)
+    config_home = re.search(rb'^Environment="SUBYARD_CONFIG_HOME=(/[^"\r\n]*)"$', content, re.MULTILINE)
+    if config_home:
+        expected = expected.replace(b"@SUBYARD_CONFIG_HOME@", config_home.group(1))
+    else:
+        expected = config_line.sub(b"", expected)
     if content != expected or binding(service) != service_binding:
         raise ValueError("sink service differs from its exact owned template")
     if actual_home != home:
