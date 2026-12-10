@@ -1580,14 +1580,18 @@ cancellation of the parent still prevents force stop.
 
 Disposable VM release and expiry use native force stop directly after fencing and guest
 lease-key cleanup. The broker rechecks the managed name and project, generation and lease-epoch
-markers before stopping a running guest. The force-stop command has a 30-second budget and
-the `STOPPED` check has a five-second budget. Ownership or stop verification failures
-quarantine the slot at `fence-and-stop`.
+markers before stopping a running guest. The force-stop command has a 30-second budget. Killing
+the client does not cancel the Incus stop, and QEMU can exit later under host I/O pressure, so
+the broker then waits until the VM is `STOPPED` while an Incus operation on it is still in
+progress, at most 60 seconds from the force stop. A failed read is retried until that bound.
+It fails at once when no such operation remains, and the error names the operations still running
+at the bound. Ownership or stop
+verification failures quarantine the slot at `fence-and-stop`.
 
 If a disposable guest remains `RUNNING` after recovery's 60-second graceful stop, recovery saves
 a fresh durable incident and force-stop event before refreshing the exact project, generation and
-lease-epoch markers. It then attempts a native force stop with a 30-second command budget and
-verifies `STOPPED` within five seconds before deletion. Cancellation, unavailable state, changed
+lease-epoch markers. It then attempts the same native force stop and verifies `STOPPED` before
+deletion. Cancellation, unavailable state, changed
 ownership or evidence-write failure prevents escalation. Retained legacy guests and base-image
 builders use graceful stop. Incus or kernel failures can still delay recovery through its normal
 retry schedule.

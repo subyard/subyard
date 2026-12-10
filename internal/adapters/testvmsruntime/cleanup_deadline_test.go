@@ -145,6 +145,8 @@ func cleanupDeadlineInventory(rt *Runtime, args []string) []byte {
 		return []byte(rt.Config.Project + "\n")
 	case strings.HasPrefix(joined, "list --project "):
 		return []byte("e2e-vm-1\n")
+	case strings.HasPrefix(joined, "operation list "):
+		return []byte("[]")
 	case strings.HasPrefix(joined, "config get ") && args[3] == "user.subyard.generation":
 		return []byte("7\n")
 	case strings.HasPrefix(joined, "config get ") && args[3] == "user.subyard.lease-epoch":
