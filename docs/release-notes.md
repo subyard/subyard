@@ -19,6 +19,10 @@
   is updated. An existing host adds its post-quantum identity at its first credential write or sync;
   new installations are post-quantum only. Existing values stay classic until rotated. Backups taken before the
   update lack `identity/age-pq.txt`. Rollback to 0.35.0 or older is refused.
+- `yard status` and `yard keys status` show a `pq-classic credentials=N` hint when active shared
+  credentials still use classic encryption and the credential network is ready to rotate them.
+- `yard keys untrust @peer` keeps the peer's earlier history verifiable. A host that untrusted a
+  peer on an earlier release recovers with `yard keys trust @peer`, then `yard keys untrust @peer`.
 
 ### Yard identity
 
@@ -78,8 +82,8 @@
 
 ### Agent bridge
 
-- The bridge surfaces worker approval requests and routes operator answers back to the worker;
-  follow-up turns stay on the worker's own thread.
+- The bridge surfaces worker approval requests and routes operator answers back to the worker.
+  Sub-agent turn ends no longer finish the worker's turn.
 
 ## 0.36.0
 
