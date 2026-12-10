@@ -508,7 +508,10 @@ PY_CAPTURE
     sleep 2
     kill -0 "$session_pid" || fail 'real SSH preservation control did not connect'
     if yard teardown --full --yes > "$state/active-refusal.log" 2>&1; then fail 'active real SSH session did not refuse full deletion'; fi
-    grep -Fq 'SSH session is still connected' "$state/active-refusal.log" || fail 'full refusal did not come from the SSH guard'
+    if ! grep -Fq 'SSH session is still connected' "$state/active-refusal.log"; then
+      sed 's/^/  refusal: /' "$state/active-refusal.log" >&2
+      fail 'full refusal did not come from the SSH guard'
+    fi
     incus project show "subyard-full-$token" >/dev/null
     sudo -n kill "$(cat "$state/ssh.pid")"; wait "$session_pid" 2>/dev/null || true
     printf 'prepared\n' > "$state/phase"
