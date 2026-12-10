@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Owned peer reachability and host routing, outside the private VPN client."""
+"""Owned HTTP and HTTPS probes and host routing observations."""
 from contextlib import closing
 import difflib
 import hashlib
@@ -12,24 +12,31 @@ import re
 import shlex
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 
 PORT = 18081
 BODY = b'subyard-amnezia-host-control-v1\n'
+DOWNLOAD = b'subyard-amnezia-https-fixture-v1' * 32768
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     timeout = 10
 
     def do_GET(self):
-        if self.path != '/host-control':
+        tls = isinstance(self.connection, ssl.SSLSocket)
+        if self.path == '/download' and tls:
+            body = DOWNLOAD
+        elif self.path == '/host-control' and not tls:
+            body = BODY
+        else:
             self.send_error(404)
             return
         self.send_response(200)
-        self.send_header('Content-Length', str(len(BODY)))
+        self.send_header('Content-Length', str(len(body)))
         self.end_headers()
-        self.wfile.write(BODY)
+        self.wfile.write(body)
 
     def log_message(self, *_args):
         pass
@@ -188,10 +195,14 @@ def probe(address, port=PORT):
         assert response.status == 200 and response.read(len(BODY) + 1) == BODY, 'wrong control endpoint'
 
 
-def serve(address):
+def serve(address, cert=None, key=None, port=PORT):
     ipaddress.IPv4Address(address)
-    with http.server.HTTPServer((address, PORT), Handler) as server:
-        # Type=notify makes systemd-run wait for the bound listener, without polling.
+    with http.server.HTTPServer((address, port), Handler) as server:
+        if cert:
+            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            tls.load_cert_chain(cert, key)
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+        # Type=notify gates readiness on the bound socket and the loaded certificate.
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notification:
             notification.connect(os.environ['NOTIFY_SOCKET'].replace('@', '\0', 1))
             notification.sendall(b'READY=1')
@@ -205,7 +216,7 @@ if __name__ == '__main__':
         report_mismatch(json.loads(sys.stdin.readline()), json.loads(sys.stdin.readline()))
     elif len(sys.argv) == 3 and sys.argv[1] == 'probe':
         probe(sys.argv[2])
-    elif len(sys.argv) == 3 and sys.argv[1] == 'serve':
-        serve(sys.argv[2])
+    elif len(sys.argv) in (3, 5) and sys.argv[1] == 'serve':
+        serve(*sys.argv[2:])
     else:
-        raise SystemExit('usage: control-probe.py route|diff|probe IPV4|serve IPV4')
+        raise SystemExit('usage: control-probe.py route|diff|probe IPV4|serve IPV4 [CERT KEY]')
