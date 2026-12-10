@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.37.0
 
 ### Android emulators
 
@@ -67,11 +67,19 @@
 
 ### Test VMs
 
+- Test-VM requests can specify vCPU count, memory and disk size.
+- VM release, expiry and recovery finish a force-stop after the Incus client times out while the
+  stop operation is still running.
 - The test-VM broker's nested bridges start on kernels that refuse nftables payload rewrites from
   user namespaces, such as Ubuntu 26.04 from kernel 7.0.0-45. They run without Incus' own filter
   rules; the broker firewall still isolates slot networks. Setup converts existing bridges,
   waits for the inner Incus to start any that are down, and refuses to convert one with
   `ipv4.routing` off.
+
+### Agent bridge
+
+- The bridge surfaces worker approval requests and routes operator answers back to the worker;
+  follow-up turns stay on the worker's own thread.
 
 ## 0.36.0
 
