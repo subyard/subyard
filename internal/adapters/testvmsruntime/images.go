@@ -58,13 +58,47 @@ type BaseBuild struct {
 }
 
 type ImageRegistry struct {
-	SchemaVersion int         `json:"schema_version"`
-	Owner         string      `json:"owner"`
-	Bases         []BaseImage `json:"bases"`
-	Build         *BaseBuild  `json:"build,omitempty"`
-	RetryAfter    time.Time   `json:"retry_after,omitempty"`
-	LastError     string      `json:"last_error,omitempty"`
-	RetryAttempt  uint64      `json:"retry_attempt,omitempty"`
+	SchemaVersion int                   `json:"schema_version"`
+	Owner         string                `json:"owner"`
+	Bases         []BaseImage           `json:"bases"`
+	Build         *BaseBuild            `json:"build,omitempty"`
+	BuildRetries  map[string]imageRetry `json:"build_retries,omitempty"`
+	CleanupRetry  imageRetry            `json:"cleanup_retry,omitzero"`
+	// Legacy retry records without a builder identity retain their original scope.
+	RetryAfter   time.Time `json:"retry_after,omitempty"`
+	RetryAttempt uint64    `json:"retry_attempt,omitempty"`
+	LastError    string    `json:"last_error,omitempty"`
+}
+
+type imageRetry struct {
+	After   time.Time `json:"after"`
+	Attempt uint64    `json:"attempt"`
+}
+
+func (retry imageRetry) next(now time.Time) imageRetry {
+	retry.Attempt++
+	retry.After = now.Add(recoveryDelay(retry.Attempt))
+	return retry
+}
+
+func (registry *ImageRegistry) setBuildRetry(identity string, retry imageRetry) {
+	if registry.BuildRetries == nil {
+		registry.BuildRetries = make(map[string]imageRetry)
+	}
+	registry.BuildRetries[identity] = retry
+}
+
+func (registry ImageRegistry) latestRetryAfter() time.Time {
+	after := registry.RetryAfter
+	if registry.CleanupRetry.After.After(after) {
+		after = registry.CleanupRetry.After
+	}
+	for _, retry := range registry.BuildRetries {
+		if retry.After.After(after) {
+			after = retry.After
+		}
+	}
+	return after
 }
 
 type incusImage struct {
@@ -114,6 +148,15 @@ func (rt *Runtime) imageRegistry() (ImageRegistry, error) {
 			return registry, errors.New("invalid image registry entry")
 		}
 		seen[base.Key] = true
+	}
+	if registry.Build != nil && !registry.RetryAfter.IsZero() {
+		legacy := imageRetry{After: registry.RetryAfter, Attempt: registry.RetryAttempt}
+		if registry.LastError == "base_cleanup_failed" {
+			registry.CleanupRetry = legacy
+		} else {
+			registry.setBuildRetry(baseIdentity(registry.Build.Environment, registry.Build.Image), legacy)
+		}
+		registry.RetryAfter, registry.RetryAttempt = time.Time{}, 0
 	}
 	return registry, nil
 }
@@ -203,7 +246,11 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 		if err := writeJSONAtomic(rt.imageRegistryPath(), registry); err != nil {
 			return err
 		}
-		retryScheduled := rt.Now().Before(registry.RetryAfter)
+		identity := baseIdentity(grant.Environment.Name, grant.Environment.Image)
+		now := rt.Now()
+		buildRetry := registry.BuildRetries[identity]
+		retryScheduled := now.Before(buildRetry.After) || now.Before(registry.RetryAfter) ||
+			(registry.Build != nil && now.Before(registry.CleanupRetry.After))
 		var refreshErr error
 		switch {
 		case retryScheduled && registry.Build != nil:
@@ -212,7 +259,7 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 			refreshErr = errors.New("base build retry is scheduled; retry after backoff")
 		case registry.Build != nil:
 			if err := rt.cleanupImageBuild(ctx, store, &registry); err != nil {
-				return err
+				return rt.deferBuilderCleanup(&registry, err)
 			}
 		}
 		if err := rt.pruneImages(ctx, store, &registry, false); err != nil {
@@ -241,7 +288,7 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 		}
 		var base *BaseImage
 		var staleBases []*BaseImage
-		now := rt.Now()
+		now = rt.Now()
 		// pruneImages orders the registry from newest to oldest.
 		for i := range registry.Bases {
 			candidate := &registry.Bases[i]
@@ -286,8 +333,7 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 						reason = capacity.Resource
 						registry.LastError = "capacity_" + reason
 					} else {
-						registry.RetryAttempt++
-						registry.RetryAfter = rt.Now().Add(recoveryDelay(registry.RetryAttempt))
+						registry.setBuildRetry(identity, buildRetry.next(rt.Now()))
 					}
 				}
 				var verifyErr error
@@ -312,7 +358,8 @@ func (rt *Runtime) prepareEnvironment(ctx context.Context, store LeaseStore, gra
 				registry.LastError = upstreamRefreshDeferredPrefix + reason
 			} else {
 				registry.LastError = ""
-				registry.RetryAttempt = 0
+				delete(registry.BuildRetries, identity)
+				registry.RetryAfter, registry.RetryAttempt = time.Time{}, 0
 				registry.Bases = append(registry.Bases, built)
 				base = &registry.Bases[len(registry.Bases)-1]
 			}
@@ -566,7 +613,16 @@ ssh_pwauth: false
 		args = append(args, "-c", setting)
 	}
 	if _, err := builder.incus(ctx, args...); err != nil {
-		return result, err
+		if !builderSourceCacheMiss(ctx, source, err) {
+			return result, err
+		}
+		if sourceErr := rt.stageBuilderSource(ctx, registry, upstream, source); sourceErr != nil {
+			return result, errors.Join(sourceErr, err)
+		}
+		args[1] = "local:" + upstream.Fingerprint
+		if _, err := builder.incus(ctx, args...); err != nil {
+			return result, err
+		}
 	}
 	// Runs before the evidence defer above, so the builder and slot incidents store the records;
 	// the error text, and so the broker event and quarantine reason, only point at them.
@@ -737,7 +793,6 @@ sync`
 		return result, err
 	}
 	registry.Bases = registry.Bases[:len(registry.Bases)-1] // Caller publishes current selection.
-	registry.RetryAfter = time.Time{}
 	return result, nil
 }
 
@@ -859,7 +914,7 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		// Incus publish creates a server-side task that can outlive a killed
 		// client. The task has no source resource until publication completes,
 		// so only the dedicated, marker-owned builder project scopes it safely.
-		operations, err := builder.builderOperations(ctx)
+		operations, err := builder.builderOperations(ctx, cfg.Project)
 		if err != nil {
 			return err
 		}
@@ -923,8 +978,12 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 			return err
 		}
 	}
+	if err := rt.cleanupBuilderSource(ctx, build); err != nil {
+		return err
+	}
 	// A crash after publish but before the registry commit can leave a complete
-	// image. Only images carrying this exact staging identity are ours to remove.
+	// image. A fallback source import uses the same ownership markers.
+	// Only images carrying this exact staging identity are ours to remove.
 	published, err := rt.listImages(ctx, "local:", "user.subyard.build_key="+build.Key, "--project", "default")
 	if err != nil {
 		return err
@@ -957,7 +1016,14 @@ func (rt *Runtime) cleanupImageBuild(ctx context.Context, store LeaseStore, regi
 		}
 	}
 	registry.Build = nil
+	registry.CleanupRetry = imageRetry{}
 	return writeJSONAtomic(rt.imageRegistryPath(), registry)
+}
+
+func (rt *Runtime) deferBuilderCleanup(registry *ImageRegistry, cause error) error {
+	registry.LastError = "base_cleanup_failed"
+	registry.CleanupRetry = registry.CleanupRetry.next(rt.Now())
+	return errors.Join(cause, writeJSONAtomic(rt.imageRegistryPath(), registry))
 }
 
 func (rt *Runtime) pruneImages(ctx context.Context, store LeaseStore, registry *ImageRegistry, _ bool) error {
@@ -1153,14 +1219,13 @@ func (rt *Runtime) ReapImages(ctx context.Context, store LeaseStore) error {
 		return err
 	}
 	if registry.Build != nil {
-		if rt.Now().Before(registry.RetryAfter) {
+		now := rt.Now()
+		identity := baseIdentity(registry.Build.Environment, registry.Build.Image)
+		if now.Before(registry.RetryAfter) || now.Before(registry.CleanupRetry.After) || now.Before(registry.BuildRetries[identity].After) {
 			return nil
 		}
 		if err := rt.cleanupImageBuild(ctx, store, &registry); err != nil {
-			registry.LastError = "base_cleanup_failed"
-			registry.RetryAttempt++
-			registry.RetryAfter = rt.Now().Add(recoveryDelay(registry.RetryAttempt))
-			return errors.Join(err, writeJSONAtomic(rt.imageRegistryPath(), registry))
+			return rt.deferBuilderCleanup(&registry, err)
 		}
 	}
 	return rt.pruneImages(ctx, store, &registry, false)
@@ -1199,8 +1264,8 @@ func verifyBuilderInstances(ctx context.Context, builder *Runtime, registry *Ima
 	return nil
 }
 
-func (rt *Runtime) builderOperations(ctx context.Context) ([]incusOperation, error) {
-	body, err := rt.incus(ctx, "operation", "list", "--project", rt.Config.Project, "--format", "json")
+func (rt *Runtime) builderOperations(ctx context.Context, project string) ([]incusOperation, error) {
+	body, err := rt.incus(ctx, "operation", "list", "--project", project, "--format", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -1244,7 +1309,7 @@ func (rt *Runtime) captureBuilderFailure(ctx context.Context, registry *ImageReg
 		return err
 	}
 	if len(names) == 0 {
-		operations, err := builder.builderOperations(captureCtx)
+		operations, err := builder.builderOperations(captureCtx, build.Project)
 		if err != nil {
 			return err
 		}
@@ -1508,5 +1573,9 @@ section cloud`
 
 // Missing image metadata belongs to the original Debian base namespace.
 func (base BaseImage) identity() string {
-	return base.Environment + "/" + normalizedImage(base.Image)
+	return baseIdentity(base.Environment, base.Image)
+}
+
+func baseIdentity(environment, image string) string {
+	return environment + "/" + normalizedImage(image)
 }

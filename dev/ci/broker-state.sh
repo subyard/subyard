@@ -160,7 +160,8 @@ if isinstance(images, dict):
     if build is not None:
         build["incident_slot"] = pick(images["build"].get("incident_slot"),
                                       ("slot_id", "resource_generation", "lease_epoch"))
-    summary = {key: images.get(key) for key in ("last_error", "retry_attempt", "retry_after")}
+    summary = {key: images.get(key) for key in ("last_error", "retry_attempt", "retry_after",
+                                                "build_retries", "cleanup_retry")}
     summary["bases"] = [pick(base, BASE) for base in images.get("bases") or []]
     summary["build"] = build
     print("images.json:", json.dumps(summary, indent=1, sort_keys=True))

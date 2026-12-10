@@ -206,7 +206,7 @@ func TestRefreshFailurePreservesPreviousBaseAndLeasePool(t *testing.T) {
 		t.Fatal("failed refresh reported success")
 	}
 	actual, err := rt.imageRegistry()
-	if err != nil || len(actual.Bases) != 1 || actual.Bases[0].Fingerprint != registry.Bases[0].Fingerprint || actual.LastError != "base_build_failed" || !actual.RetryAfter.After(now) {
+	if err != nil || len(actual.Bases) != 1 || actual.Bases[0].Fingerprint != registry.Bases[0].Fingerprint || actual.LastError != "base_build_failed" || !actual.latestRetryAfter().After(now) {
 		t.Fatalf("failed refresh discarded current base or diagnostics: %+v %v", actual, err)
 	}
 	if _, err := os.Stat(store.Path); !os.IsNotExist(err) {

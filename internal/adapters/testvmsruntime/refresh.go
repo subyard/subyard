@@ -51,9 +51,10 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 		}
 		if registry.Build != nil {
 			if err := rt.cleanupImageBuild(ctx, store, &registry); err != nil {
-				return err
+				return rt.deferBuilderCleanup(&registry, err)
 			}
 		}
+		identity := baseIdentity(name, image)
 		recipe, err := rt.recipeDigest(name)
 		if err != nil {
 			return err
@@ -68,15 +69,14 @@ func (rt *Runtime) RefreshBase(ctx context.Context, store LeaseStore, name strin
 				registry.LastError = "capacity_" + capacity.Resource
 			}
 			if capacity == nil {
-				registry.RetryAttempt++
-				registry.RetryAfter = rt.Now().Add(recoveryDelay(registry.RetryAttempt))
+				registry.setBuildRetry(identity, registry.BuildRetries[identity].next(rt.Now()))
 			}
 			return errors.Join(err, writeJSONAtomic(rt.imageRegistryPath(), registry))
 		}
 		registry.Bases = append(registry.Bases, built)
 		registry.LastError = ""
-		registry.RetryAttempt = 0
-		registry.RetryAfter = time.Time{}
+		delete(registry.BuildRetries, identity)
+		registry.RetryAfter, registry.RetryAttempt = time.Time{}, 0
 		return writeJSONAtomic(rt.imageRegistryPath(), registry)
 	})
 }
