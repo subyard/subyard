@@ -193,9 +193,9 @@ func (rt *Runtime) ResourceStatus(ctx context.Context, pool LeasePool) ResourceS
 		result.Errors = append(result.Errors, "image_registry_unavailable")
 		return result
 	}
-	result.RetryAfter = registry.RetryAfter
+	result.RetryAfter = registry.latestRetryAfter()
 	switch registry.LastError {
-	case "", "base_build_failed", "base_cleanup_failed", "capacity_memory", "capacity_disk", "upstream_lookup_failed", "cached_base_check_failed":
+	case "", "base_build_failed", baseCleanupFailed, baseCleanupAndLookupFailed, "capacity_memory", "capacity_disk", upstreamLookupFailed, "cached_base_check_failed":
 		result.LastBuildError = registry.LastError
 	case upstreamRefreshDeferredPrefix + "disk", upstreamRefreshDeferredPrefix + "memory", upstreamRefreshDeferredPrefix + "build_failed":
 		result.BaseRefreshDeferred = registry.LastError[len(upstreamRefreshDeferredPrefix):]

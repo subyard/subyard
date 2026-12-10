@@ -258,7 +258,7 @@ func brokerRead(t *testing.T, path string) []byte {
 }
 
 func TestBrokerAcquireAfterBuilderInitFailure(t *testing.T) {
-	for _, mode := range []string{"cached", "missing", "expired", "different-recipe", "builder-present", "post-build-memory"} {
+	for _, mode := range []string{"cached", "missing", "expired", "different-recipe", "builder-present", "post-build-memory", "expired-legacy-retry"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newBrokerPoolFixture(t, 3)
 			rt := f.rt
@@ -283,7 +283,11 @@ func TestBrokerAcquireAfterBuilderInitFailure(t *testing.T) {
 			case "different-recipe":
 				base.Recipe = strings.Repeat("f", 64)
 			}
-			brokerMust(t, writeJSONAtomic(rt.imageRegistryPath(), ImageRegistry{SchemaVersion: 1, Owner: owner, Bases: []BaseImage{base}}))
+			initial := ImageRegistry{SchemaVersion: 1, Owner: owner, Bases: []BaseImage{base}}
+			if mode == "expired-legacy-retry" {
+				initial.RetryAfter, initial.RetryAttempt = f.now.Add(-time.Hour), 3
+			}
+			brokerMust(t, writeJSONAtomic(rt.imageRegistryPath(), initial))
 			cached := incusImage{Fingerprint: base.Fingerprint, Type: upstream.Type, Architecture: base.Architecture,
 				Properties: map[string]string{"user.subyard.base_owner": owner, "user.subyard.base_key": base.Key, "user.subyard.base_recipe": base.Recipe}}
 			builderPresent := mode == "builder-present" || mode == "post-build-memory"
@@ -349,7 +353,7 @@ func TestBrokerAcquireAfterBuilderInitFailure(t *testing.T) {
 				}
 				return provision(ctx, grant, key)
 			}
-			servesCached := mode == "cached" || mode == "builder-present"
+			servesCached := mode == "cached" || mode == "builder-present" || mode == "expired-legacy-retry"
 			wantStatus, wantCode := "ok", ""
 			if !servesCached {
 				wantStatus, wantCode = "error", "quarantined"
@@ -363,10 +367,11 @@ func TestBrokerAcquireAfterBuilderInitFailure(t *testing.T) {
 				}
 				registry, err := rt.imageRegistry()
 				brokerMust(t, err)
-				if !registry.RetryAfter.After(f.now) || registry.RetryAttempt != 1 || (index == 2 && !registry.RetryAfter.Equal(retryAfter)) {
-					t.Fatalf("slot %d changed the build backoff: %v attempt=%d", index, registry.RetryAfter, registry.RetryAttempt)
+				retry := registry.BuildRetries[recipe]
+				if !retry.After.After(f.now) || retry.Attempt != 1 || (index == 2 && !retry.After.Equal(retryAfter)) {
+					t.Fatalf("slot %d changed the build backoff: %+v", index, retry)
 				}
-				retryAfter = registry.RetryAfter
+				retryAfter = retry.After
 				if registry.Build == nil || registry.Build.IncidentID == "" || (index == 2 && registry.Build.IncidentID != builderIncident) {
 					t.Fatalf("slot %d lost the pending builder receipt during backoff: %+v", index, registry.Build)
 				}
@@ -398,12 +403,13 @@ func TestBrokerAcquireAfterBuilderInitFailure(t *testing.T) {
 				t.Fatal("verified absence prevented quarantine handling")
 			}
 			switch mode {
-			case "cached":
+			case "cached", "expired-legacy-retry":
 				f.now = retryAfter.Add(time.Second)
 				f.acquire(3, "retry-upstream")
 				registry, err := rt.imageRegistry()
 				brokerMust(t, err)
-				if builds != 2 || registry.RetryAttempt != 2 || !registry.RetryAfter.After(f.now) ||
+				retry := registry.BuildRetries[recipe]
+				if builds != 2 || retry.Attempt != 2 || !retry.After.After(f.now) ||
 					registry.Build == nil || registry.Build.IncidentID == builderIncident {
 					t.Fatalf("expired backoff did not trigger a fresh attempt: builds=%d registry=%+v", builds, registry)
 				}

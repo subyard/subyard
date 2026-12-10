@@ -903,7 +903,7 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 			project, owner := cfg.Project+"-builder", strings.Repeat("a", 32)
 			projectExists, vmExists := false, false
 			buildKey := ""
-			nativeFailure := &CommandError{Name: "incus", ExitCode: 1, Duration: 188 * time.Millisecond, Message: "private native failure"}
+			nativeFailure := &CommandError{Name: "incus", Args: []string{"exec", "e2e-base-1"}, ExitCode: 1, Duration: 188 * time.Millisecond, Message: "native SSH policy failure token=fixture-token"}
 			stops, deletes, consoles := 0, 0, 0
 			runner := &fakeRunner{handler: func(_ string, args, _ []string, _ io.Reader) ([]byte, []byte, error) {
 				command := strings.Join(args, " ")
@@ -1053,7 +1053,9 @@ func TestBuilderPreCreationFailureRecoveryAfterRestart(t *testing.T) {
 					}
 					if incident.IncidentID == persisted.Build.IncidentID {
 						resource := incidentJSON(map[string]string{"resource_kind": "base_builder", "project": project, "vm": "e2e-base-1", "build_key": persisted.Build.Key})
-						if incident.Diagnostics["resource"] != resource || !strings.Contains(incident.Diagnostics["readiness"], "exit_code=1 duration=188ms") || strings.Contains(incident.FailureReason, "private") {
+						if incident.Diagnostics["resource"] != resource || !strings.Contains(incident.Diagnostics["readiness"], "exit_code=1 duration=188ms") ||
+							incident.Command == nil || incident.Command.Command != "incus exec" || incident.Command.Error != "native SSH policy failure token=[redacted]" ||
+							strings.Contains(incident.FailureReason, "fixture-token") {
 							t.Fatalf("unsafe or missing native builder facts: %+v", incident)
 						}
 					} else if incident.Diagnostics["builder_incident"] != persisted.Build.IncidentID {
