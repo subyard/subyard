@@ -50,19 +50,19 @@ grep -Fxq '  verify:' "$CI_WORKFLOW" && grep -Fxq '  compatibility:' "$CI_WORKFL
   && grep -Fxq '  deep-go:' "$DEEP_WORKFLOW" \
   || fail 'core and deep CI must use distinct stable job names'
 
-# A push to a release/** branch with an open PR to master triggers both push and pull_request CI.
+# Release branch creation requires checks on the exact master commit.
 ci_triggers="$(awk '/^on:$/ {inside=1; next} inside && /^[^[:space:]]/ {exit} inside {print}' "$CI_WORKFLOW")"
 [[ "$ci_triggers" == "$(cat <<'YAML'
-  # The merge queue already ran these checks on the exact commit that lands on master.
   push:
     branches:
+      - master
       - 'release/**'
   pull_request:
   merge_group:
   schedule:
     - cron: '13 2,10 * * *' # UTC, on the default branch
 YAML
-)" ]] || fail 'core CI must run on release branch pushes, unfiltered pull requests, merge groups and the master schedule'
+)" ]] || fail 'core CI must run on master and release branch pushes, unfiltered pull requests, merge groups and the master schedule'
 
 grep -Fxq '  workflow_dispatch:' "$DEEP_WORKFLOW" \
   && grep -Fxq '  schedule:' "$DEEP_WORKFLOW" \
