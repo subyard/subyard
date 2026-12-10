@@ -1020,7 +1020,8 @@ class ResourceBindingWaitTest(unittest.TestCase):
         produce(self.SEGMENT)
 
         def observer(name, second, cursor, bound, offline=False, polled=None):
-            associations = {'correlation': {'agent_run_id': self.RUN}} if bound else {}
+            # bound counts this run's correlations; True is one.
+            associations = {'correlation'+'-2'*index: {'agent_run_id': self.RUN} for index in range(int(bound))}
             state = dict(cursor=cursor, associations=associations, offline=offline)
             for key, timestamp in [('last_seen', second), ('polled_at', polled)]:
                 if timestamp is not None:
@@ -1046,6 +1047,10 @@ class ResourceBindingWaitTest(unittest.TestCase):
         def retire(segment):
             (spool/(segment+'.sealed')).unlink()
 
+        def retired():
+            # The collector stored, sealed and removed the marked segment; a new one is open.
+            (data/'spool/broker.open').write_bytes(b'1 broker 00000000000000000000000000000001 0000000000000000\n')
+
         source_lock = None
 
         def lock_sources(held):
@@ -1057,7 +1062,8 @@ class ResourceBindingWaitTest(unittest.TestCase):
                 source_lock.close()
 
         actions = dict(observer=observer, drained=drained, bind=bind, sealed=sealed,
-                       produce=produce, seal_open=seal_open, retire=retire, lock_sources=lock_sources)
+                       produce=produce, seal_open=seal_open, retire=retire, retired=retired, lock_sources=lock_sources)
+        self.world_actions = actions
         pending = list(steps)
 
         def step(_seconds):
@@ -1207,6 +1213,40 @@ class ResourceBindingWaitTest(unittest.TestCase):
             result, _ = self.wait(steps, require_all_steps=True)
         self.assertEqual(result, [('allocation-1',)])
 
+    def test_allocation_stored_before_the_source_lock_is_taken_still_binds(self):
+        idle = fixture.resource_observers_idle
+
+        @contextmanager
+        def store_before_lock(data):
+            # The collector stores the allocation and drains after the loop's own query.
+            self.world_actions['bind']()
+            self.world_actions['drained']()
+            with idle(data) as locked:
+                yield locked
+
+        with patch.object(fixture, 'resource_observers_idle', store_before_lock):
+            result, output = self.wait(self.failed_polls(), require_all_steps=True)
+        self.assertEqual(result, [('allocation-1',)])
+        self.assertNotIn('source_offline', output)
+
+    def test_cursor_reset_by_another_binding_restarts_failed_attempts(self):
+        # Another run's binding on the same owner resets the cursor to replay its retained history.
+        steps = [[('drained',)] + self.failed_polls(count=1, seen=1, cursor=self.CURSOR)[0]]
+        steps += self.failed_polls(count=self.BUDGET-2, first=61, seen=1, cursor=self.CURSOR)
+        steps += self.failed_polls(count=1, first=self.NEXT_POLL-30, seen=1)
+        result, output = self.wait(steps + [[('bind',)]], require_all_steps=True)
+        self.assertEqual(result, [('allocation-1',)])
+        self.assertEqual(json.loads(output.splitlines()[-1])['failed_attempts_after_tool'], [1])
+
+    def test_new_binding_of_this_run_restarts_failed_attempts(self):
+        # A second acquire on an owner that never answered leaves the cursor at its start.
+        steps = [[('drained',)] + self.failed_polls(count=1)[0]]
+        steps += self.failed_polls(count=self.BUDGET-2, first=61)
+        steps += self.failed_polls(count=1, first=self.NEXT_POLL-30, bound=2)
+        result, output = self.wait(steps + [[('bind',)]], require_all_steps=True)
+        self.assertEqual(result, [('allocation-1',)])
+        self.assertEqual(json.loads(output.splitlines()[-1])['failed_attempts_after_tool'], [1])
+
     def test_final_failed_poll_can_be_observed_with_or_after_the_drain(self):
         for simultaneous in (False, True):
             with self.subTest(simultaneous=simultaneous):
@@ -1252,6 +1292,11 @@ class ResourceBindingWaitTest(unittest.TestCase):
         self.assertEqual(result, [('allocation-1',)])
 
     def test_a_segment_sealed_and_retired_after_the_head_counts_as_stored(self):
+        result, _ = self.wait([[('observer', 'a', 0, '-', True)], [('observer', 'a', 31, self.LATER, True)], [], [('retired',)]])
+        self.assertIsInstance(result, AssertionError)
+        self.assertIn('did not bind its allocation', str(result))
+
+    def test_a_segment_retired_with_no_open_successor_counts_as_stored(self):
         result, _ = self.wait([[('observer', 'a', 0, '-', True)], [('observer', 'a', 31, self.LATER, True)],
                                [('seal_open', self.SEGMENT)], [('retire', self.SEGMENT)]])
         self.assertIsInstance(result, AssertionError)
