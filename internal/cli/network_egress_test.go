@@ -33,6 +33,9 @@ func (e markerEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	if err != nil {
 		return nil, nil
 	}
+	if strings.TrimSpace(string(content)) == "corrupt" {
+		return nil, errors.New("decode applied host egress rules: corrupt")
+	}
 	if strings.TrimSpace(string(content)) == "removed" {
 		removal, err := yardnetwork.RenderEgress("", nil, nil)
 		digest := yardnetwork.EgressDigest(removal)
@@ -212,6 +215,16 @@ func TestIsolationOffRemovesTheHostRules(t *testing.T) {
 	events := len(host.Events)
 	if err := run("isolation", "off"); err == nil || !strings.Contains(err.Error(), "install nftables") || len(host.Events) != events {
 		t.Fatalf("isolation off without nft: err=%v events=%v", err, host.Events[events:])
+	}
+	// An unreadable record may name a table, which the helper removes only with nft.
+	if err := os.WriteFile(marker, []byte("corrupt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("isolation", "off"); err == nil || !strings.Contains(err.Error(), "install nftables") || len(host.Events) != events {
+		t.Fatalf("isolation off without nft and with an unreadable record: err=%v events=%v", err, host.Events[events:])
+	}
+	if err := os.WriteFile(marker, []byte("applied\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	nft = true
 	if err := run("isolation", "off"); err != nil || helperRuns() != 2 || host.Stored.Policy.AppliedIsolation {

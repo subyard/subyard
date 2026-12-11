@@ -44,8 +44,9 @@ Isolation requires all yards to share one managed Incus bridge.
 Isolation is disabled until explicitly enabled; saved links survive either mode.
 Applying isolation or links while isolation is enabled briefly restarts affected running yards
 and closes their active connections.
-While isolation is enabled, yards on the bridge reach the internet and the gateway's DNS/DHCP,
-but not host, LAN or special-use addresses; applying these host rules needs sudo.
+While isolation is enabled, yards on the bridge reach the internet, the gateway's DNS/DHCP
+and the host and LAN services their environment profiles declare, but no other host, LAN
+or special-use addresses; applying these host rules needs sudo.
 `, cli.options.Program, cli.options.Program, cli.options.Program, cli.options.Program, cli.options.Program)
 }
 
@@ -311,6 +312,11 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	if service == nil {
 		return errors.New("Incus network policy adapter is unavailable")
 	}
+	// An apply converges the host egress rules through the root helper before
+	// the yard restarts that wait for them.
+	if service.ApplyEgressAsRoot == nil {
+		service.ApplyEgressAsRoot = prepared.CLI.applyEgressAsRoot
+	}
 	// Network commands save the pairs that profiles declare; their plan
 	// names the targets whose ACL changes and restarts.
 	if service.PairSource == nil {
@@ -404,9 +410,10 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	egressPlanned := egressWork(plan)
 	if egressPlanned {
 		// Refuse before any yard restarts when the rules cannot be applied;
-		// nft is needed for a table and to remove a recorded one.
+		// nft is needed for a table and to remove one that a record names or
+		// an unreadable record may name, as the root helper decides.
 		needsTable, prepareErr := yardnetwork.PrepareEgress(plan.FinalPolicy(), plan.Snapshot.Networks)
-		if record, err := service.Egress.ReadEgress(); err == nil && record != nil && record.Bridge != "" {
+		if record, err := service.Egress.ReadEgress(); err != nil || record != nil && record.Bridge != "" {
 			needsTable = true
 		}
 		var nftMissing error
@@ -498,10 +505,13 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		if !egressPlanned {
 			return result, err
 		}
-		// The helper re-reads the stored policy, so it also covers a partial apply.
-		egressErr := prepared.CLI.applyEgressAsRoot(ctx)
-		if egressErr == nil {
-			egressErr = egressDrift(ctx)
+		// The apply converged the rules it changed; the helper re-reads the
+		// stored policy for what remains, such as changed host networks.
+		egressErr := egressDrift(ctx)
+		if egressApplyNeeded(args[0], egressErr) {
+			if egressErr = prepared.CLI.applyEgressAsRoot(ctx); egressErr == nil {
+				egressErr = egressDrift(ctx)
+			}
 		}
 		return result, domain.CollectRefusals(err, egressErr)
 	}

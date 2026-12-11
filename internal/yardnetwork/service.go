@@ -190,7 +190,12 @@ func (s Service) prepare(ctx context.Context, stored StoredPolicy, yards []Yard,
 			return Plan{}, err
 		}
 	}
-	return buildPlan(stored, snapshot, change)
+	plan, err := buildPlan(stored, snapshot, change)
+	if err != nil {
+		// Status still reports the declarations that resolved.
+		return Plan{Snapshot: snapshot}, err
+	}
+	return plan, nil
 }
 
 func applyApprovedBootIngress(snapshot *Snapshot, policy Policy) error {
@@ -306,10 +311,34 @@ func (s Service) Apply(ctx context.Context, approved Plan) error {
 		err = s.applyLocked(ctx, current)
 	}
 	release()
-	// Services only add exceptions, so rules that lag behind fail closed
-	// until the root helper runs.
-	if err == nil {
-		err = s.convergeEgress(ctx)
+	return s.convergeThenRestart(ctx, err, approved.Yards)
+}
+
+// errRestartsWaitForEgress keeps yard restarts pending until the host egress
+// rules match the policy they restart under.
+var errRestartsWaitForEgress = errors.New("yard restarts wait for the host egress rules")
+
+// convergeThenRestart finishes an apply whose lock is released: the root
+// helper converges the host egress rules, then the restarts they held back
+// run under the lock. A restart whose rules still differ stays pending.
+func (s Service) convergeThenRestart(ctx context.Context, err error, yards []Yard) error {
+	waiting := errors.Is(err, errRestartsWaitForEgress)
+	if err != nil && !waiting {
+		return err
+	}
+	if convergeErr := s.convergeEgress(ctx); convergeErr != nil || !waiting {
+		return errors.Join(err, convergeErr)
+	}
+	release, err := s.Lock.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	// The declarations were saved by the apply that held the restarts back.
+	s.PairSource, s.ServiceSource = nil, nil
+	current, err := s.Prepare(ctx, yards, Change{})
+	if err == nil && current.Changed {
+		err = s.applyLocked(ctx, current)
 	}
 	return err
 }
@@ -415,6 +444,18 @@ func (s Service) applyLocked(ctx context.Context, plan Plan) error {
 	stored, err = s.Host.WritePolicy(ctx, stored, p)
 	if err != nil {
 		return err
+	}
+	// A yard restarts only under the host egress rules of this policy: a
+	// removed service must not stay reachable from the restarted yard.
+	if len(p.PendingStart) > 0 && s.Egress != nil {
+		target, err := targetFor(p, "")
+		if err == nil {
+			err = target.drift(s.Egress, verification.Snapshot.Networks, false)
+		}
+		if err != nil {
+			return fmt.Errorf("%w: restarts of %s stay pending: %w; run yard network reconcile",
+				errRestartsWaitForEgress, strings.Join(p.PendingStart, ", "), err)
+		}
 	}
 	for len(p.PendingStart) > 0 {
 		name := p.PendingStart[0]
@@ -751,11 +792,9 @@ func (s Service) WithRemovals(ctx context.Context, approved []RemovalPlan, remov
 	err = s.withRemovalsLocked(ctx, approved, remove, after)
 	release()
 	// The host egress table follows the policy without the removed yards,
-	// their services and, with the last binding, the table itself.
-	if err == nil {
-		err = s.convergeEgress(ctx)
-	}
-	return err
+	// their services and, with the last binding, the table itself; restarts
+	// of surviving peers follow it.
+	return s.convergeThenRestart(ctx, err, nil)
 }
 
 func (s Service) withRemovalsLocked(ctx context.Context, approved []RemovalPlan, remove, after func() error) error {
@@ -883,14 +922,16 @@ func (s Service) withRemovalsLocked(ctx context.Context, approved []RemovalPlan,
 		if !removalProgress(plan.Policy, pending, applying, complete, before.Policy, targets) {
 			return domain.ErrPlanStale
 		}
-		if err = s.applyLocked(ctx, plan); err != nil {
+		// Restarts held back for the host egress rules still let the removal
+		// complete; they follow the converge.
+		if err = s.applyLocked(ctx, plan); err != nil && !errors.Is(err, errRestartsWaitForEgress) {
 			return err
 		}
 	}
 	if after != nil {
-		return after()
+		return errors.Join(after(), err)
 	}
-	return nil
+	return err
 }
 
 func removalPolicies(before Policy, targets []string) (Policy, Policy, Policy, error) {

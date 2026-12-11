@@ -145,25 +145,33 @@ func TestEgressFirewallRemovesWithoutNFTOnlyWhenNothingWasApplied(t *testing.T) 
 	}
 }
 
-// A removal interrupted after its transaction keeps the previous bridge
-// without digests, so a later target equal to the previous record is drift.
+// The record marks an apply before its transaction: a removal interrupted
+// after nft keeps the previous bridge without digests, so a later target
+// equal to the previous record is drift.
 func TestEgressFirewallMarksAnInterruptedRemoval(t *testing.T) {
 	ctx := context.Background()
 	directory := testkit.TempDir(t)
 	owner := uint32(os.Geteuid())
-	interrupt := errors.New("interrupted")
-	var nftErr error
-	firewall := EgressFirewall{Directory: directory, OwnerUID: &owner,
-		NFT: func(context.Context, string) error { return nftErr }}
+	pending := yardnetwork.EgressRecord{Bridge: "incusbr0"}
+	var firewall EgressFirewall
+	var during []*yardnetwork.EgressRecord
+	firewall = EgressFirewall{Directory: directory, OwnerUID: &owner,
+		NFT: func(context.Context, string) error {
+			record, err := firewall.ReadEgress()
+			if err != nil {
+				return err
+			}
+			during = append(during, record)
+			return nil
+		}}
 	applied := yardnetwork.EgressRecord{Digest: "abc", BaseDigest: "base", Bridge: "incusbr0"}
 	if err := firewall.ApplyEgress(ctx, "table", applied); err != nil {
 		t.Fatal(err)
 	}
-	nftErr = interrupt
-	if err := firewall.ApplyEgress(ctx, "removal", yardnetwork.EgressRecord{Digest: "removal", BaseDigest: "removal"}); !errors.Is(err, interrupt) {
-		t.Fatalf("interrupted removal = %v", err)
+	if err := firewall.ApplyEgress(ctx, "removal", yardnetwork.EgressRecord{Digest: "removal", BaseDigest: "removal"}); err != nil {
+		t.Fatal(err)
 	}
-	if record, err := firewall.ReadEgress(); err != nil || record == nil || *record != (yardnetwork.EgressRecord{Bridge: "incusbr0"}) {
-		t.Fatalf("interrupted removal record = %#v, %v", record, err)
+	if len(during) != 2 || during[0] == nil || *during[0] != pending || during[1] == nil || *during[1] != pending {
+		t.Fatalf("records during the transactions = %+v", during)
 	}
 }

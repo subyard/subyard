@@ -512,7 +512,15 @@ func networkPairConsequence(prefix string, pairs [2][]yardnetwork.Pair, reserve 
 	if len(text) == 0 {
 		return prefix
 	}
-	return boundedStepListBefore(prefix+". ", text, "; ", "pairs", fmt.Sprintf("; restarts target yards %s, which closes their active connections, including sessions other yards hold through them", strings.Join(targets, ", ")), reserve)
+	restarts := func(targets string) string {
+		return fmt.Sprintf("; restarts %s, which closes their active connections, including sessions other yards hold through them", targets)
+	}
+	result := boundedStepListBefore(prefix+". ", text, "; ", "pairs", restarts("target yards "+strings.Join(targets, ", ")), reserve)
+	if len(result)+reserve > operationStepTextLimit {
+		// Too many targets to name: count them, as the pairs.
+		result = boundedStepListBefore(prefix+". ", text, "; ", "pairs", restarts(fmt.Sprintf("%d target yards", len(targets))), reserve)
+	}
+	return result
 }
 
 // operationStepTextLimit is the byte bound of one operation step text.

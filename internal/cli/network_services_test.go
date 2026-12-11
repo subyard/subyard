@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -63,17 +64,22 @@ func TestInitNetworkPolicyStepStaysWithinTheStepLimit(t *testing.T) {
 	var pairs []yardnetwork.Pair
 	for port := 5100; port <= 5105; port++ {
 		services = append(services, yardnetwork.HostService{From: "client", Protocol: "tcp", Port: port, Destination: "gateway", Profile: "db"})
-		pairs = append(pairs, yardnetwork.Pair{From: "client", To: "broker", Protocol: "tcp", Port: port, Profile: "pool-client"})
+	}
+	// Distinct targets too many to name.
+	for index := range 10 {
+		pairs = append(pairs, yardnetwork.Pair{From: "client", To: fmt.Sprintf("destination-service-%02d", index), Protocol: "tcp", Port: 5100, Profile: "pool-client"})
 	}
 	for _, withPairs := range []bool{false, true} {
 		var declared [2][]yardnetwork.Pair
 		if withPairs {
 			declared[0] = pairs
 		}
-		consequence := networkPolicyConsequence("network policy", declared, [2][]yardnetwork.HostService{services})
+		consequence := networkPolicyConsequence("Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled)",
+			declared, [2][]yardnetwork.HostService{services})
 		step := domain.OperationStep{ID: "network-policy", Target: "yard client", Observed: "differs", Desired: "network policy",
 			Decision: domain.StepApply, Verify: "converged", Consequence: consequence}
-		if err := domain.ValidateOperationSteps([]domain.OperationStep{step}); err != nil || !strings.Contains(consequence, "as root") {
+		if err := domain.ValidateOperationSteps([]domain.OperationStep{step}); err != nil || !strings.Contains(consequence, "as root") ||
+			withPairs && !strings.Contains(consequence, "restarts ") {
 			t.Fatalf("pairs=%t: %q: %v", withPairs, consequence, err)
 		}
 	}
