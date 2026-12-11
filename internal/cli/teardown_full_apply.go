@@ -244,9 +244,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 		// table follows the host policy, which other installations' yards
 		// may still bind. Resumed after a reboot, it applies it again.
 		if len(saved.Yards) > 0 || len(saved.Services) > 0 || len(saved.Shared) > 0 {
-			if err = leaf("converge-egress", values); err != nil {
-				return result, err
-			}
+			convergeEgressAfterYards(ctx, diagnostics, func(context.Context) error { return leaf("converge-egress", values) })
 		}
 		for index, edit := range saved.Startup {
 			preparedEdit, editErr := edit.PrepareApply()
@@ -336,4 +334,11 @@ func (execution *teardownExecution) bindFullPlanContext(cli *CLI, values map[str
 	digest := sha256.Sum256(body)
 	values["SUBYARD_TEARDOWN_PLAN"], values["SUBYARD_TEARDOWN_PLAN_SHA256"] = execution.RecoveryBinding.Path, hex.EncodeToString(digest[:])
 	return nil
+}
+
+// convergeEgressAfterYards applies the host egress rules once a full uninstall
+// removed its yards. As after an ordinary removal, a failure leaves drift that
+// status reports and reconcile repairs, and the uninstall continues.
+func convergeEgressAfterYards(ctx context.Context, diagnostics io.Writer, converge func(context.Context) error) {
+	_ = warnOnEgressFailure(diagnostics, converge)(ctx)
 }

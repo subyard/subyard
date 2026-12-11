@@ -397,9 +397,26 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		}
 		return nil
 	}
+	// nft is needed for a table and to remove one that a record names or an
+	// unreadable record may name, as the root helper decides.
+	recordedTable := func() bool {
+		if service.Egress == nil {
+			return false
+		}
+		record, err := service.Egress.ReadEgress()
+		return err != nil || record != nil && record.Bridge != ""
+	}
+	nftRefusal := func(needed bool) error {
+		if _, found := prepared.CLI.findNFT(); needed && !found {
+			return errors.New("yard isolation needs nft to apply host egress rules; install nftables")
+		}
+		return nil
+	}
 	plan, err := service.Prepare(ctx, yards, change)
 	if err != nil {
-		return err
+		// Disabling isolation removes a recorded table whatever the planner
+		// refuses, so a missing nft is reported with it.
+		return domain.CollectRefusals(err, nftRefusal(change.Isolation != nil && !*change.Isolation && recordedTable()))
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
 	// Only the root helper applies the host egress rules: the command runs
@@ -409,18 +426,9 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	}
 	egressPlanned := egressWork(plan)
 	if egressPlanned {
-		// Refuse before any yard restarts when the rules cannot be applied;
-		// nft is needed for a table and to remove one that a record names or
-		// an unreadable record may name, as the root helper decides.
+		// Refuse before any yard restarts when the rules cannot be applied.
 		needsTable, prepareErr := yardnetwork.PrepareEgress(plan.FinalPolicy(), plan.Snapshot.Networks)
-		if record, err := service.Egress.ReadEgress(); err != nil || record != nil && record.Bridge != "" {
-			needsTable = true
-		}
-		var nftMissing error
-		if _, found := prepared.CLI.findNFT(); needsTable && !found {
-			nftMissing = errors.New("yard isolation needs nft to apply host egress rules; install nftables")
-		}
-		if err := domain.CollectRefusals(nftMissing, prepareErr); err != nil {
+		if err := domain.CollectRefusals(nftRefusal(needsTable || recordedTable()), prepareErr); err != nil {
 			return err
 		}
 	}

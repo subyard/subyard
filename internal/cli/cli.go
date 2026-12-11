@@ -1567,8 +1567,26 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			cli.printReleaseReadiness(releases[index], owner)
 		}
 	}
+	cli.printEgressDrift(ctx, loaded, "")
 	cli.printNetworkManagerRebootReminder()
 	return code
+}
+
+// printEgressDrift names host egress rules that differ from the saved network
+// policy, such as a removed service still applied after an interrupted
+// command. It reads only; drift is not a failure.
+func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string) {
+	if loaded.Context.AccessKind == domain.AccessRemote {
+		return
+	}
+	service := cli.networkService([]domain.Context{loaded.Context})
+	if service == nil || service.Egress == nil {
+		return
+	}
+	err := service.CheckEgress(ctx, "")
+	if errors.Is(err, yardnetwork.ErrEgressNotConverged) || errors.Is(err, yardnetwork.ErrEgressHostNetworksChanged) {
+		fmt.Fprintf(cli.options.Stdout, "%snetwork  host egress rules drift: %v\n", indent, err)
+	}
 }
 
 // sudoStatusLine names the configured DEV_SUDO mode of a local yard.
@@ -1689,6 +1707,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 		fmt.Fprintf(cli.options.Stdout, "  security FAIL  (inspect: %s security)\n", cli.yardHint(status.Context))
 	}
 	fmt.Fprintf(cli.options.Stdout, "  space    %s\n", status.Facts.Space)
+	cli.printEgressDrift(ctx, loaded, "  ")
 	printIgnoredAssignments(cli.options.Stdout, "  ", "", loaded)
 	cli.printCredentialRotationHint(ctx, loaded, "  ")
 	readiness := cli.releaseReadiness(ctx)

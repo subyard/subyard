@@ -2340,9 +2340,10 @@ Egress from the bridge is limited by the host nftables table `inet subyard_egres
 matches the bridge interface, so it covers every Incus instance on the bridge, and it only
 drops. On input it accepts replies to host-initiated connections, DHCP to the IPv4
 gateway or broadcast, DHCPv6, DNS to the bridge gateway or its link-local address, and
-ICMPv6 neighbor discovery, and drops all other traffic to any host address, including LAN
-and tailnet addresses. The deny also drops packets on connections that yards opened to
-these destinations before the table applied. On forward it accepts replies and drops special-use
+ICMPv6 neighbor discovery and the saved gateway services from their yards' fixed IPv4, and drops
+all other traffic to any host address, including LAN and tailnet addresses. The deny also drops packets on connections that yards opened to
+these destinations before the table applied. On forward it accepts replies and the saved
+services beyond the host from their yards' fixed IPv4, and drops special-use
 IPv4 destinations (private, CGNAT, loopback, link-local, documentation, benchmark,
 multicast and reserved ranges), the NAT64 prefixes `64:ff9b::/96` and `64:ff9b:1::/48`,
 `fc00::/7`, `fe80::/10` and `ff00::/8`, and the host's connected prefixes: the prefixes

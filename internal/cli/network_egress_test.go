@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -222,6 +223,15 @@ func TestIsolationOffRemovesTheHostRules(t *testing.T) {
 		t.Fatalf("isolation off without nft and with an unreadable record: err=%v events=%v", err, host.Events[events:])
 	}
 	testkit.WriteFile(t, marker, []byte("applied\n"), 0o600)
+	// A planner refusal does not hide the missing nft that the removal needs.
+	service.ServiceSource = func(yardnetwork.Yard) ([]yardnetwork.HostService, bool, error) {
+		return nil, false, errors.New("service registry unreadable")
+	}
+	if err := run("isolation", "off"); err == nil || !strings.Contains(err.Error(), "install nftables") ||
+		!strings.Contains(err.Error(), "service registry unreadable") || len(host.Events) != events {
+		t.Fatalf("isolation off without nft and with a planner refusal: err=%v events=%v", err, host.Events[events:])
+	}
+	service.ServiceSource = nil
 	nft = true
 	if err := run("isolation", "off"); err != nil || helperRuns() != 2 || host.Stored.Policy.AppliedIsolation {
 		t.Fatalf("isolation off: err=%v helper runs=%d policy=%+v", err, helperRuns(), host.Stored.Policy)
@@ -281,5 +291,62 @@ func TestTeardownWarnsWhenTheHostRulesWereNotApplied(t *testing.T) {
 	}
 	if err := service.CheckEgress(ctx, ""); !errors.Is(err, yardnetwork.ErrEgressNotConverged) {
 		t.Fatalf("rules of the removed yard are not drift: %v", err)
+	}
+}
+
+// Both status views name host egress rules that differ from the saved
+// policy, such as a removed service left applied, until a reconcile.
+func TestYardStatusReportsHostEgressDrift(t *testing.T) {
+	fixture := newFixture(t)
+	yard := yardnetwork.Yard{Name: "default", Project: "subyard-default", Instance: "yard-default", Network: "incusbr0"}
+	host := yardnetworktest.NewHost(yardnetwork.Snapshot{Firewall: "nftables", Networks: map[string]yardnetwork.Network{
+		"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true, Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}}})
+	host.Stored.Policy = yardnetwork.Policy{Schema: 1, Isolation: true, AppliedIsolation: true,
+		Bindings: []yardnetwork.Binding{{Yard: yard, IPv4: "10.80.0.10", MAC: "00:16:3e:00:00:10"}}}
+	egress := &yardnetworktest.Egress{}
+	service := &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}, Egress: egress}
+	// The applied rules still admit a service the policy no longer saves.
+	removed := yardnetwork.HostService{From: "default", Protocol: "tcp", Port: 5432, Destination: yardnetwork.ServiceGateway, Profile: "db"}
+	host.Stored.Policy.Services = []yardnetwork.HostService{removed}
+	if err := service.ApplyEgress(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	host.Stored.Policy.Services = nil
+	status := func() string {
+		var output strings.Builder
+		for _, arguments := range [][]string{{"status"}, {"-Y", "default", "status"}} {
+			var stdout, stderr bytes.Buffer
+			incus := lifecycleIncus()
+			program := fixture.New(Options{Arguments: arguments, Incus: incus, Executor: incus, NetworkPolicy: service,
+				StatusFacts: statusFactsStub{}, Stdout: &stdout, Stderr: &stderr})
+			if code := program.Run(context.Background()); code != 0 {
+				t.Fatalf("%v exit=%d, stdout=%q, stderr=%q", arguments, code, stdout.String(), stderr.String())
+			}
+			output.WriteString(stdout.String())
+		}
+		return output.String()
+	}
+	if output := status(); strings.Count(output, "host egress rules drift") != 2 {
+		t.Fatalf("status views do not report the drift:\n%s", output)
+	}
+	if err := service.ApplyEgress(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if output := status(); strings.Contains(output, "host egress rules drift") {
+		t.Fatalf("status views report drift after a reconcile:\n%s", output)
+	}
+}
+
+// A full uninstall continues past a failed egress apply after its yards are
+// gone, with a warning, as an ordinary removal does.
+func TestFullUninstallWarnsWhenTheHostRulesWereNotApplied(t *testing.T) {
+	var diagnostics strings.Builder
+	calls := 0
+	convergeEgressAfterYards(context.Background(), &diagnostics, func(context.Context) error {
+		calls++
+		return errors.New("nft refused")
+	})
+	if calls != 1 || !strings.Contains(diagnostics.String(), "Warning: nft refused") || !strings.Contains(diagnostics.String(), "yard network reconcile") {
+		t.Fatalf("calls=%d diagnostics=%q", calls, diagnostics.String())
 	}
 }

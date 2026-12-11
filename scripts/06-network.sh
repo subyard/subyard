@@ -90,7 +90,7 @@ if [ "$mode" != apply ]; then
 fi
 
 ann=("Keep NetworkManager off '$BRIDGE' + veth*/tap* — prevents a rogue DHCP default route that breaks host internet.")
-ann+=("When yard isolation is enabled: drop traffic from '$BRIDGE' to the host (except gateway DNS/DHCP) and to LAN/special-use addresses, including open connections (nftables table inet subyard_egress).")
+ann+=("When yard isolation is enabled: drop traffic from '$BRIDGE' to the host (except gateway DNS/DHCP and saved profile services) and to LAN/special-use addresses (except saved profile services), including open connections (nftables table inet subyard_egress).")
 title="Subyard — host networking guard ($BRIDGE)"
 why="the NetworkManager guard writes a host config file"
 if [ "$ufw_active" = 1 ]; then
