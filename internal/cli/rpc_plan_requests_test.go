@@ -52,14 +52,15 @@ var rpcPlanRequestsInPreparation = map[string]string{
 	"request-plan-keys-sync":           "pinned SOPS is missing",
 }
 
-// rpcPlanRequestFixtures lists the current and every released operation.plan request fixture.
+// rpcPlanRequestFixtures lists operation.plan request fixtures from the current contract and the
+// latest released revision.
 func rpcPlanRequestFixtures(t *testing.T, root string) (current, released []string) {
 	t.Helper()
 	current, err := filepath.Glob(filepath.Join(root, "api/yard-rpc/v1/fixtures/request-plan-*.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	released, err = filepath.Glob(filepath.Join(root, "api/yard-rpc/revisions/r*/fixtures/request-plan-*.json"))
+	released, err = filepath.Glob(filepath.Join(root, "api/yard-rpc/revisions/released/fixtures/request-plan-*.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,8 +142,8 @@ func TestYardRPCReleasedPlanRequestsReachPreparation(t *testing.T) {
 		t.Fatal("fixture does not use --scope")
 	}
 	for path, content := range map[string]string{
-		"api/yard-rpc/v1/fixtures/request-plan-config-set.json":           string(source),
-		"api/yard-rpc/revisions/r3/fixtures/request-plan-config-set.json": renamed,
+		"api/yard-rpc/v1/fixtures/request-plan-config-set.json":                 string(source),
+		"api/yard-rpc/revisions/released/fixtures/request-plan-config-set.json": renamed,
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o700); err != nil {
 			t.Fatal(err)
@@ -151,7 +152,7 @@ func TestYardRPCReleasedPlanRequestsReachPreparation(t *testing.T) {
 	}
 	current, released := rpcPlanRequestFixtures(t, root)
 	refusals := rpcPlanRequestRefusals(t, root, append(current, released...))
-	if len(refusals) != 1 || !strings.HasPrefix(refusals[0].Error(), "api/yard-rpc/revisions/r3/fixtures/request-plan-config-set.json: the form no longer plans") {
+	if len(refusals) != 1 || !strings.HasPrefix(refusals[0].Error(), "api/yard-rpc/revisions/released/fixtures/request-plan-config-set.json: the form no longer plans") {
 		t.Fatalf("a released form the engine no longer accepts was not refused: %v", refusals)
 	}
 }

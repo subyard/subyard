@@ -285,9 +285,9 @@ owner action. Native `folderPath` and launch details stay out of frontend IPC.
 frames; matching `.frame` files contain their production-encoded frames. The
 `request-plan-*` fixtures are the `operation.plan` invocation forms clients send
 (lifecycle, init with and without a bootstrap profile, provision, `config set`,
-`config unset`, `config sync` and `keys sync`); host-free tests require each, and
-each released copy, to reach operation preparation, so renaming a command,
-subcommand or flag a released client uses fails. Frames use
+`config unset`, `config sync` and `keys sync`). Host-free tests require the current
+fixtures and those from the latest released revision to reach operation
+preparation, exercising the commands, subcommands and flags that clients use. Frames use
 compact JSON with sorted object keys, without a trailing newline. The illustrative
 exact digest is not a usable owner plan capability. Go's focused
 `TestYardRPCGoldenFrames` checks byte equality against the production codec.
@@ -308,17 +308,10 @@ Revision 3, first shipped by Subyard 0.34.0, is the oldest supported contract:
 0.34.0 is the minimum engine for external clients, and an engine without
 `contractRevision` is older than supported. In the Subyard repository,
 [`api/yard-rpc/revisions/revisions.json`](https://github.com/Subyard/Subyard/blob/master/api/yard-rpc/revisions/revisions.json)
-pins the tree digest (SHA-256 of the sorted `sha256sum` listing) of every
-revision on its own line; a released revision also lists its releases and is
-frozen unchanged in `api/yard-rpc/revisions/rN/`. Only the latest revision may be
-unreleased. After any change to this directory, README included, run
-`python3 dev/rpc-contract-revision.py pin`: it pins the tree, opening the next
-revision when the current one is released, sets `since` of entries added after
-the latest released revision, and `deprecated` of capabilities deprecated since
-then, to the open revision and regenerates the Go vocabulary. A method added
-after a release needs a capability added after it too, so clients never call it
-on an engine that advertises only the older capability. Two concurrent contract
-changes therefore conflict on that line and the later one pins again.
+records each revision's digest and releases. `api/yard-rpc/revisions/released/`
+holds the latest released snapshot. See the
+[development guide](https://github.com/Subyard/Subyard/blob/master/docs/development.md#yard-rpc-contract-revisions)
+for pinning, freezing and verification.
 
 Changes are additive: retain existing wire names, meanings and identifiers.
 Vocabulary names are never removed, renamed or reused, and their entries are not
@@ -330,27 +323,8 @@ deprecated the capability, set once and never changed. Deprecation does not
 remove support. Explicit `ident` values resolve generated identifier collisions
 and remain stable. New manifest sections are allowed; DTOs and their schemas
 remain handwritten. A parameter added to a released method needs a capability
-added after that release, like a new method.
-
-Host-free `TestYardRPCContractRevisions` and the CI `verify` step guarantee:
-
-1. Any byte change in this directory needs a new pin, and a new revision if the
-   current one is released.
-2. Released snapshots and their pins equal the contract of their release tags.
-3. Vocabulary names are never removed, renamed or reused, entries are not
-   rewritten, and a new method needs a new capability. No released schema file
-   is removed.
-4. Every released fixture validates against the current schemas; a released
-   request fixture's params also validate against the current
-   `methods.schema.json`. Every current
-   response and event fixture, without the members a released closed schema does
-   not know, validates against each released revision's schemas.
-5. Every current `request-plan-*` fixture, and every released one frozen in
-   `api/yard-rpc/revisions/rN/fixtures/`, reaches operation preparation.
-
-Everything else, including the meaning of changed schemas and new parameters, is
-review. The forced change of the `revisions.json` line marks every contract
-change for it.
+added after that release, like a new method. A new capability prevents clients
+from calling the new method or using the new parameter on an older engine.
 
 A new error code that requires new client behavior requires a new capability.
 Clients handle unknown codes generically, ignore unknown capabilities and fields,
@@ -362,21 +336,6 @@ run in input order, so a pipelined negotiate+call uses the same capability set.
 Feature capabilities can additionally constrain method parameters (for example,
 exact plans and complete operation steps); method gates do not replace those guards.
 
-Run `make rpc-vocabulary` after editing the manifest (`pin` runs it too).
-`make rpc-vocabulary-check` rejects stale generated files; contract tests compare
-schemas and documented methods. Each release publishes this directory as
+Each release publishes this directory as
 `subyard-VERSION-yard-rpc-v1.tar.gz` (top-level `yard-rpc-v1/`) with a `.sha256`.
 Clients regenerate their own vocabulary from that asset.
-
-After a release is published, `python3 dev/rpc-contract-revision.py freeze`
-records it on its revision's line and freezes that revision from the release
-tag. When the default branch changed the contract after the tag, the same
-command pins the changed tree as the next revision, moving `since` and
-`deprecated` of the new entries and regenerating the Go vocabulary. Because the
-freeze rewrites the line that every contract change edits, a contract pull request based on the
-pre-freeze branch conflicts and must pin again; it cannot merge stale revision
-numbers. CI runs `python3 dev/rpc-contract-revision.py verify --fetch origin`,
-which compares every released revision and snapshot with the contract of each
-of its release tags and requires every published baseline since 0.34.0 to be
-frozen. Until 0.34.0 is published, no revision is released and the checks
-cover only the pin and the vocabulary rules.

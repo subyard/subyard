@@ -550,12 +550,13 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   `dev/e2e/release-vm-checks.json` and `CI_HOSTED_CHECKS` in `dev/release-acceptance.py`, so
   the next release accepts a direct upgrade from the previous published release.
   In the same PR, fetch the release tag (`git fetch origin tag vX.Y.Z`), run
-  `python3 dev/rpc-contract-revision.py freeze` and commit everything it changes: it freezes
-  the release's
-  [Yard RPC contract revision](../../api/yard-rpc/v1/README.md#vocabulary-evolution) from its
-  tag and, if the default branch changed the contract after the tag, opens the next revision
-  with its `since` values and regenerated Go vocabulary. Open contract PRs then conflict on
-  `api/yard-rpc/revisions/revisions.json` and rerun `python3 dev/rpc-contract-revision.py pin`.
+  `python3 dev/rpc-contract-revision.py freeze --version X.Y.Z` and commit everything it changes. It records
+  the release on its [Yard RPC contract revision](../development.md#yard-rpc-contract-revisions)
+  line and updates `api/yard-rpc/revisions/released/` when a new revision is released.
+  An older-line patch release only updates its manifest line. If the default branch changed
+  the contract after the tag, the freeze opens the next revision and updates its `since`
+  and `deprecated` values and generated Go vocabulary. Open contract PRs then conflict on
+  `api/yard-rpc/revisions/revisions.json` and must rerun `python3 dev/rpc-contract-revision.py pin`.
 
 ### One release candidate
 
