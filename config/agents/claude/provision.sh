@@ -513,7 +513,7 @@ run_as_dev() {
 agent_answers() { # command; sets agent_output
   agent_output=''
   [ -x "$1" ] || return 1
-  agent_output="$(run_as_dev timeout 30 "$1" --version 2>/dev/null)"
+  agent_output="$(run_as_dev timeout 30 "$1" --version 2>/dev/null)" && [ -n "${agent_output//[[:space:]]/}" ]
 }
 # Releases before this one installed a root-owned binary at $RUNTIME_PATH behind $BIN_LINK.
 # Once the developer has Claude, the command goes at once and the binary when no Claude runs.
@@ -528,22 +528,37 @@ legacy_dir_trusted() { # directory
 }
 # Some process of the agent runs, whichever install it came from. Root reads every executable
 # link, so a user process whose link root cannot read counts too; kernel threads have no command line.
+# Returns 0 for a match, 2 when root cannot identify a user process (named in unidentified), else 1.
 agent_running() { # name
   local proc target arg
+  unidentified=''
   for proc in /proc/[0-9]*; do
     if target="$(readlink "$proc/exe" 2>/dev/null)"; then
       target="${target% (deleted)}"
       [ "${target##*/}" != "$1" ] || return 0
     elif [ "$(id -u)" = 0 ] && { arg=''; IFS= read -r -d '' arg 2>/dev/null < "$proc/cmdline" || true; [ -n "$arg" ]; }; then
-      return 0
+      unidentified="${proc##*/}"
     fi
   done
+  [ -z "$unidentified" ] || return 2
+  return 1
+}
+# The developer's command may lead through the earlier install, as a link made by hand.
+leads_into_legacy() {
+  local target root
+  target="$(readlink -f -- "$COMMAND" 2>/dev/null)" || return 1
+  root="$(readlink -f -- "$INSTALL_ROOT" 2>/dev/null)" || return 1
+  case "$target" in "$root"/*) return 0 ;; esac
   return 1
 }
 # Unlinking a name never affects a running process; the binary stays while any Claude runs.
 retire_legacy() {
-  local stage
+  local stage running
   [ -x "$COMMAND" ] || return 0
+  if leads_into_legacy; then
+    printf 'Kept the root-owned Claude: %s leads into %s; replace it to finish the update\n' "$COMMAND" "$INSTALL_ROOT"
+    return 0
+  fi
   if legacy_command_ours && legacy_dir_trusted "$(dirname "$BIN_LINK")"; then
     rm -f -- "$BIN_LINK"
     printf 'Removed the root-owned %s; claude runs from %s and updates itself\n' "$BIN_LINK" "$COMMAND"
@@ -553,8 +568,13 @@ retire_legacy() {
     printf 'Left %s unchanged: it is not a directory only root can write\n' "$INSTALL_ROOT"
     return 0
   fi
-  if agent_running "$AGENT_PROCESS"; then
+  running=0
+  agent_running "$AGENT_PROCESS" || running=$?
+  if [ "$running" = 0 ]; then
     printf 'Kept %s while a Claude session runs; a later provisioning removes it\n' "$INSTALL_ROOT"
+    return 0
+  elif [ "$running" = 2 ]; then
+    printf 'Kept %s: process %s could not be identified; a later provisioning checks again\n' "$INSTALL_ROOT" "$unidentified"
     return 0
   fi
   [ ! -f "$RUNTIME_PATH" ] || [ -L "$RUNTIME_PATH" ] || rm -f -- "$RUNTIME_PATH"
@@ -636,7 +656,8 @@ if ! grep -Fxq "$pam_environment" "$pam_runuser"; then
 fi
 
 # A Claude the developer already has stays as it is: its own updater owns the version.
-if [ -x "$COMMAND" ]; then
+# Anything at the command path is the developer's; a dangling link is no command.
+if [ -e "$COMMAND" ]; then
   result="Claude at $COMMAND updates itself"
 else
   install_official || die "$reason"

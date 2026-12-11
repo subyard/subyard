@@ -195,16 +195,21 @@ def relay(native, arguments):
                 child.wait()
 
 
-# Orca probes the command it is configured with; those calls reach Codex unchanged.
-PROBES = (['--version'], ['--help'])
+# App-servers and Orca's probes of its configured command reach Codex unchanged.
+UNCHANGED = ('app-server', '--version', '-V', '--help', '-h')
+
+
+def interactive(arguments):
+    options = arguments[:arguments.index('--')] if '--' in arguments else arguments
+    return not any(argument in UNCHANGED for argument in options)
 
 
 def main():
     native, *arguments = sys.argv[1:]
     if not os.environ.get('ORCA_AGENT_SESSION_SPAWN_TOKEN') or arguments[-1:] != ['app-server']:
         # Orca runs this launcher as its Codex command, so a terminal session gets the
-        # preparation a `codex` typed in an Orca shell gets; app-servers and probes do not.
-        if arguments[-1:] != ['app-server'] and arguments not in PROBES:
+        # preparation a `codex` typed in an Orca shell gets.
+        if interactive(arguments):
             arguments = launch_arguments(arguments, native)
         os.execv(native, [native, *arguments])
     try:

@@ -163,6 +163,27 @@ if run_hook "$tmp/broken" >/dev/null 2>"$tmp/broken.err"; then fail 'a developer
 grep -Fq "claude at $tmp/broken/home/dev/.local/bin/claude does not answer; run yard init" "$tmp/broken.err" \
   || fail 'the broken developer Claude was not named'
 [ "$(cat "$tmp/broken/home/dev/.local/bin/claude")" = $'#!/bin/sh\nexit 1' ] || fail 'provisioning changed a broken developer Claude'
+# A file the developer put at the command path stays, even when it is not executable.
+mkdir -p "$tmp/plain/home/dev/.local/bin"
+printf 'notes\n' > "$tmp/plain/home/dev/.local/bin/claude"
+installs="$(installer_runs)"
+if run_hook "$tmp/plain" >/dev/null 2>&1; then fail 'a non-executable developer file passed'; fi
+[ "$(installer_runs)" = "$installs" ] && [ "$(cat "$tmp/plain/home/dev/.local/bin/claude")" = notes ] \
+  || fail 'provisioning replaced a developer file at the command path'
+# A Claude that answers without a version fails readiness.
+mkdir -p "$tmp/silent/home/dev/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/silent/home/dev/.local/bin/claude"
+chmod 0755 "$tmp/silent/home/dev/.local/bin/claude"
+if run_hook "$tmp/silent" >/dev/null 2>&1; then fail 'a Claude without a version passed'; fi
+# A developer link that leads into the earlier install keeps that install.
+seed_legacy "$tmp/through" 2.0.0
+mkdir -p "$tmp/through/home/dev/.local/bin"
+ln -s "$tmp/through/usr/local/bin/claude" "$tmp/through/home/dev/.local/bin/claude"
+run_hook "$tmp/through" >"$tmp/through.out"
+[ -x "$tmp/through/opt/subyard/claude/claude" ] && [ -L "$tmp/through/usr/local/bin/claude" ] \
+  || fail 'retirement broke a developer link into the earlier install'
+grep -Fq "Kept the root-owned Claude: $tmp/through/home/dev/.local/bin/claude leads into" "$tmp/through.out" \
+  || fail 'the developer link into the earlier install was not reported'
 # A failed install fails provisioning and leaves the earlier install for the next run.
 seed_legacy "$tmp/offline" 2.0.0
 if CLAUDE_TEST_DOWNLOAD_FAIL=1 run_hook "$tmp/offline" >/dev/null 2>"$tmp/offline.err"; then

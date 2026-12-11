@@ -386,12 +386,39 @@ mkdir -p "$broken/home/dev/.local/bin"
 printf '#!/bin/sh\nexit 1\n' > "$broken/home/dev/.local/bin/codex"
 chmod 0755 "$broken/home/dev/.local/bin/codex"
 if run_hook "$broken" >/dev/null 2>"$tmp/broken.err"; then fail "a developer Codex that does not answer passed"; fi
-grep -Fq "codex at $broken/home/dev/.local/bin/codex does not answer or offers no app-server; run yard init" "$tmp/broken.err" \
+grep -Fq "codex at $broken/home/dev/.local/bin/codex does not answer --version; run yard init" "$tmp/broken.err" \
   || fail "the broken developer Codex was not named"
 [ "$(cat "$broken/home/dev/.local/bin/codex")" = $'#!/bin/sh\nexit 1' ] || fail "provisioning changed a broken developer Codex"
 # The installed check takes its identity from the provisioned account, never the environment.
 grep -q 'CHECK_DEV_USER' "$broken/usr/local/bin/codex-policy-check" && fail "the check reads its identity from the environment"
 grep -Fxq "dev_uid=$(id -u)" "$broken/usr/local/bin/codex-policy-check" || fail "the check is not bound to the numeric account"
+# A file the developer put at the command path stays, even when it is not executable.
+mkdir -p "$tmp/plain/home/dev/.local/bin"
+printf 'notes\n' > "$tmp/plain/home/dev/.local/bin/codex"
+count="$(installer_runs)"
+if run_hook "$tmp/plain" >/dev/null 2>&1; then fail "a non-executable developer file passed"; fi
+[ "$(installer_runs)" -eq "$count" ] && [ "$(cat "$tmp/plain/home/dev/.local/bin/codex")" = notes ] \
+  || fail "provisioning replaced a developer file at the command path"
+# Each probe is its own refusal; a Codex that answers without a version fails readiness.
+mkdir -p "$tmp/silent/home/dev/.local/bin"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/silent/home/dev/.local/bin/codex"
+chmod 0755 "$tmp/silent/home/dev/.local/bin/codex"
+if run_hook "$tmp/silent" >/dev/null 2>"$tmp/silent.err"; then fail "a Codex without a version passed"; fi
+grep -Fq 'does not answer --version' "$tmp/silent.err" || fail "the missing version was not named"
+if grep -Fq 'offers no app-server' "$tmp/silent.err"; then fail "a working app-server was refused"; fi
+if check_as_dev "$broken" >/dev/null 2>"$tmp/probes.err"; then fail "a broken Codex passed readiness"; fi
+grep -Fq 'does not answer --version' "$tmp/probes.err" && grep -Fq 'offers no app-server' "$tmp/probes.err" \
+  || fail "independent Codex probe refusals were not all reported"
+# A developer link that leads into the earlier install keeps that install.
+through="$tmp/through"
+seed_legacy "$through" 0.148.0
+mkdir -p "$through/home/dev/.local/bin"
+ln -s "$through/usr/local/bin/codex" "$through/home/dev/.local/bin/codex"
+run_hook "$through" >"$tmp/through.out"
+[ -x "$through/opt/subyard/codex/releases/0.148.0/bin/codex" ] && [ -L "$through/usr/local/bin/codex" ] \
+  || fail "retirement broke a developer link into the earlier install"
+grep -Fq "Kept the root-owned Codex: $through/home/dev/.local/bin/codex leads into" "$tmp/through.out" \
+  || fail "the developer link into the earlier install was not reported"
 # A failed install fails provisioning and leaves the earlier install for the next run.
 offline="$tmp/offline"
 seed_legacy "$offline" 0.148.0

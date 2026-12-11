@@ -194,7 +194,9 @@ print(json.dumps(sys.argv[1:]))
                     (['--dangerously-bypass-approvals-and-sandbox', '--model', 'example'],
                      ['--no-daemon', '--model', 'example']),
                     (['resume', '--last'], ['--no-daemon', 'resume', '--last']),
-                    (['--version'], ['--version'])):
+                    (['--', 'explain --help'], ['--no-daemon', '--', 'explain --help']),
+                    (['--version'], ['--version']), (['app-server', '--help'], ['app-server', '--help']),
+                    (['app-server', '--listen', 'stdio://'], ['app-server', '--listen', 'stdio://'])):
                 with self.subTest(arguments=arguments):
                     result = subprocess.run([sys.executable, '-B', str(support.COMPONENT / 'codex_appserver.py'),
                                              str(native), *arguments], env=environment,

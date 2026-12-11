@@ -545,8 +545,10 @@ run_as_dev() {
 agent_answers() { # command; sets agent_output
   agent_output=''
   [ -x "$1" ] || return 1
-  agent_output="$(run_as_dev timeout 30 "$1" --version 2>/dev/null)" || return 1
-  run_as_dev timeout 30 "$1" app-server --help >/dev/null 2>&1
+  agent_output="$(run_as_dev timeout 30 "$1" --version 2>/dev/null)" && [ -n "${agent_output//[[:space:]]/}" ]
+}
+agent_app_server() { # command
+  [ -x "$1" ] && run_as_dev timeout 30 "$1" app-server --help >/dev/null 2>&1
 }
 
 # Releases before this one installed a root-owned package behind $BIN_LINK -> $RUNTIME_LINK.
@@ -557,16 +559,27 @@ legacy_command_ours() {
 
 # Some process of the agent runs, whichever install it came from. Root reads every executable
 # link, so a user process whose link root cannot read counts too; kernel threads have no command line.
+# Returns 0 for a match, 2 when root cannot identify a user process (named in unidentified), else 1.
 agent_running() { # name
   local proc target arg
+  unidentified=''
   for proc in /proc/[0-9]*; do
     if target="$(readlink "$proc/exe" 2>/dev/null)"; then
       target="${target% (deleted)}"
       [ "${target##*/}" != "$1" ] || return 0
     elif [ "$(id -u)" -eq 0 ] && { arg=''; IFS= read -r -d '' arg 2>/dev/null < "$proc/cmdline" || true; [ -n "$arg" ]; }; then
-      return 0
+      unidentified="${proc##*/}"
     fi
   done
+  [ -z "$unidentified" ] || return 2
+  return 1
+}
+# The developer's command may lead through the earlier install, as a link made by hand.
+leads_into_legacy() {
+  local target root
+  target="$(readlink -f -- "$COMMAND" 2>/dev/null)" || return 1
+  root="$(readlink -f -- "$INSTALL_ROOT" 2>/dev/null)" || return 1
+  case "$target" in "$root"/*) return 0 ;; esac
   return 1
 }
 
@@ -580,8 +593,12 @@ legacy_dir_trusted() { # directory
 # Unlinking a name never affects a running process; the package stays while any Codex runs.
 # Only release and staging directories an earlier release created go, anything else stays.
 retire_legacy() {
-  local entry name
+  local entry name running
   [ -x "$COMMAND" ] || return 0
+  if leads_into_legacy; then
+    printf 'Kept the root-owned Codex: %s leads into %s; replace it to finish the update\n' "$COMMAND" "$INSTALL_ROOT"
+    return 0
+  fi
   if legacy_command_ours && legacy_dir_trusted "$(dirname "$BIN_LINK")"; then
     rm -f -- "$BIN_LINK"
     printf 'Removed the root-owned %s; codex runs from %s and updates itself\n' "$BIN_LINK" "$COMMAND"
@@ -592,8 +609,13 @@ retire_legacy() {
     printf 'Left %s unchanged: it is not a directory only root can write\n' "$INSTALL_ROOT"
     return 0
   fi
-  if agent_running "$AGENT_PROCESS"; then
+  running=0
+  agent_running "$AGENT_PROCESS" || running=$?
+  if [ "$running" = 0 ]; then
     printf 'Kept %s while a Codex client runs; a later provisioning removes it\n' "$INSTALL_ROOT"
+    return 0
+  elif [ "$running" = 2 ]; then
+    printf 'Kept %s: process %s could not be identified; a later provisioning checks again\n' "$INSTALL_ROOT" "$unidentified"
     return 0
   fi
   if [ -L "$RUNTIME_LINK" ] || [ -f "$RUNTIME_LINK" ]; then rm -f -- "$RUNTIME_LINK"; fi
@@ -634,7 +656,7 @@ git_hook_sha=$hook_sha
 # Report every refusal that does not depend on a failed read, in this order.
 refusals=0
 refuse() { printf 'codex-policy-check: %s\\n' "\$*" >&2; refusals=\$((refusals + 1)); }
-$(declare -f approval_file_present check_approval_hash check_git_approval_hook run_as_dev agent_answers)
+$(declare -f approval_file_present check_approval_hash check_git_approval_hook run_as_dev agent_answers agent_app_server)
 requirements_present=0
 if [ -f "\$requirements" ] && [ ! -L "\$requirements" ]; then
   requirements_present=1
@@ -675,10 +697,10 @@ if [ "\$can_run_as_dev" = 1 ]; then
   [ -n "\$bwrap_path" ] && run_as_dev "\$bwrap_path" --unshare-user --unshare-net --ro-bind / / --chdir / -- /bin/true >/dev/null 2>&1 \
     || refuse "bubblewrap could not create the developer sandbox; check yard user namespace permissions"
   command="\$dev_home/.local/bin/codex"
-  if agent_answers "\$command"; then
-    version="\${agent_output##* }"
-  elif [ -e "\$command" ] || [ -L "\$command" ]; then
-    refuse "codex at \$command does not answer or offers no app-server; run yard init"
+  if [ -e "\$command" ] || [ -L "\$command" ]; then
+    agent_answers "\$command" && version="\${agent_output##* }" \
+      || refuse "codex at \$command does not answer --version; run yard init"
+    agent_app_server "\$command" || refuse "codex at \$command offers no app-server; run yard init"
   else
     refuse "codex is not installed in \$dev_home/.local/bin; run yard init"
   fi
@@ -733,7 +755,8 @@ install_official() {
 }
 
 # A Codex the developer already has stays as it is: its own updater owns the version.
-if [ -x "$COMMAND" ]; then
+# Anything at the command path is the developer's; a dangling link is no command.
+if [ -e "$COMMAND" ]; then
   result="Codex at $COMMAND updates itself"
 else
   install_official || die "$reason"

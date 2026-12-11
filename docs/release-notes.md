@@ -12,6 +12,8 @@
   find the new commands after a new login.
 - A rollback reinstalls the root-owned agents and locks; the developer's version directories stay.
 - The Orca profile sets Orca's Codex Command to the yard launcher and replaces a custom Codex Command.
+  A rollback keeps that Command; clear it in Orca's agent settings afterwards so new Codex terminals
+  get the earlier release's launch preparation.
 
 ## 0.37.0
 
