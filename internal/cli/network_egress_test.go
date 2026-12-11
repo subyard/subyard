@@ -21,15 +21,22 @@ import (
 )
 
 // markerEgress reports the host egress rules a root helper applied: the
-// fake helper creates the marker, and the record then covers the bridge.
+// fake helper creates the marker, and the record then covers the bridge;
+// a marker that says removed records the removal.
 type markerEgress struct {
 	marker string
 	bridge string
 }
 
 func (e markerEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
-	if _, err := os.Stat(e.marker); err != nil {
+	content, err := os.ReadFile(e.marker)
+	if err != nil {
 		return nil, nil
+	}
+	if strings.TrimSpace(string(content)) == "removed" {
+		removal, err := yardnetwork.RenderEgress("", nil, nil)
+		digest := yardnetwork.EgressDigest(removal)
+		return &yardnetwork.EgressRecord{Digest: digest, BaseDigest: digest}, err
 	}
 	networks := map[string]yardnetwork.Network{e.bridge: {Name: e.bridge, Type: "bridge", Managed: true,
 		Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}}
@@ -39,8 +46,6 @@ func (e markerEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 }
 
 func (markerEgress) ConnectedPrefixes(string) ([]netip.Prefix, error) { return nil, nil }
-
-func (markerEgress) EgressEpoch() (string, error) { return "", nil }
 
 func (markerEgress) ApplyEgress(context.Context, string, yardnetwork.EgressRecord) error {
 	return errors.New("the network command applies egress rules only through its root helper")
@@ -125,19 +130,88 @@ func TestOnlyReconcileAppliesChangedHostNetworks(t *testing.T) {
 	stale := fmt.Errorf("%w: gateway changed", yardnetwork.ErrEgressNotConverged)
 	for _, test := range []struct {
 		command string
-		toggled bool
 		drift   error
 		want    bool
 	}{
-		{"link", false, nil, false},
-		{"link", false, yardnetwork.ErrEgressHostNetworksChanged, false},
-		{"unlink", false, yardnetwork.ErrEgressHostNetworksChanged, false},
-		{"reconcile", false, yardnetwork.ErrEgressHostNetworksChanged, true},
-		{"link", false, stale, true},
-		{"isolation", true, nil, true},
+		{"link", nil, false},
+		{"link", yardnetwork.ErrEgressHostNetworksChanged, false},
+		{"unlink", yardnetwork.ErrEgressHostNetworksChanged, false},
+		{"reconcile", yardnetwork.ErrEgressHostNetworksChanged, true},
+		{"link", stale, true},
+		{"isolation", stale, true},
 	} {
-		if got := egressApplyNeeded(test.command, test.toggled, test.drift); got != test.want {
-			t.Errorf("egressApplyNeeded(%s, %t, %v) = %t", test.command, test.toggled, test.drift, got)
+		if got := egressApplyNeeded(test.command, test.drift); got != test.want {
+			t.Errorf("egressApplyNeeded(%s, %v) = %t", test.command, test.drift, got)
 		}
+	}
+}
+
+// The command schedules the root helper on the rules the policy it leaves
+// needs: isolation off removes the table, and only a table needs nft.
+func TestIsolationOffRemovesTheHostRulesWithoutNFT(t *testing.T) {
+	fixture := newFixture(t, withCommands("sudo"))
+	marker := filepath.Join(testkit.TempDir(t), "applied")
+	fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{})
+	fixture.Exec().On(testkit.Match{Tool: "sudo", Contains: []string{"_network-egress", "apply"}}, testkit.Reply{
+		Script: "if [ -s " + marker + " ]; then echo removed > " + marker + "; else echo applied > " + marker + "; fi"})
+	host := yardnetworktest.NewHost(yardnetwork.Snapshot{})
+	service := &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{},
+		Guard: func(context.Context) error { return nil }}
+	program := fixture.New(Options{Incus: &testkit.Incus{}, DispatcherPath: "/engine/yard", NetworkPolicy: service})
+	program.effectiveUID = func() int { return 1000 }
+	program.operatorTerminal = func() bool { return false }
+	nft := false
+	program.findNFT = func() (string, bool) { return "/usr/sbin/nft", nft }
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge := loaded.Context.IncusBridge
+	host.Snapshot = yardnetwork.Snapshot{Firewall: "nftables", Networks: map[string]yardnetwork.Network{
+		bridge: {Name: bridge, Type: "bridge", Managed: true, Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}},
+		Yards: []yardnetwork.ObservedYard{{Yard: networkYard(loaded.Context), ProjectFound: true, ProfileFound: true,
+			ProjectConfig:  map[string]string{"restricted": "true"},
+			ProfileDevices: map[string]map[string]string{"eth0": {"type": "nic", "network": bridge, "name": "eth0"}},
+			IPv4:           "10.80.0.10", MAC: "00:16:3e:00:00:10", ACL: yardnetwork.ACL{Name: yardnetwork.ACLName(networkYard(loaded.Context))},
+			InstanceFound: true, InstanceInfo: ports.InstanceInfo{Type: domain.YardContainer, Status: "Stopped"}}}}
+	service.Egress = markerEgress{marker: marker, bridge: bridge}
+	definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal,
+		Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
+	run := func(arguments ...string) error {
+		prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(),
+			prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: arguments})
+		if err != nil {
+			return err
+		}
+		defer prepared.Close()
+		orchestrator := program.operationOrchestrator(prepared.Plan.OperationID, loaded, nil, &definition)
+		if _, err = prepared.Confirm(context.Background(), orchestrator, true); err != nil {
+			return err
+		}
+		_, err = prepared.Execute(context.Background(), orchestrator, io.Discard)
+		return err
+	}
+	helperRuns := func() int {
+		count := 0
+		for _, call := range fixture.Exec().Calls() {
+			if slices.Equal(call.Args, []string{"-n", "--", "/engine/yard", "_network-egress", "apply"}) {
+				count++
+			}
+		}
+		return count
+	}
+	if err := run("isolation", "on"); err == nil || !strings.Contains(err.Error(), "install nftables") || len(host.Events) != 0 {
+		t.Fatalf("isolation on without nft: err=%v events=%v", err, host.Events)
+	}
+	nft = true
+	if err := run("isolation", "on"); err != nil || helperRuns() != 1 {
+		t.Fatalf("isolation on: err=%v helper runs=%d", err, helperRuns())
+	}
+	nft = false
+	if err := run("isolation", "off"); err != nil || helperRuns() != 2 || host.Stored.Policy.AppliedIsolation {
+		t.Fatalf("isolation off: err=%v helper runs=%d policy=%+v", err, helperRuns(), host.Stored.Policy)
+	}
+	if record, _ := service.Egress.ReadEgress(); record == nil || record.Bridge != "" {
+		t.Fatalf("isolation off left the table: %+v", record)
 	}
 }

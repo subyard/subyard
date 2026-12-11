@@ -396,21 +396,21 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		return err
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
-	// Saved services change the rules, which only the root helper applies.
-	egressWork := func(ctx context.Context, p yardnetwork.Plan) bool {
-		toggled := p.Before.Policy.Isolation != p.Policy.Isolation ||
-			p.Policy.Isolation && yardnetwork.EgressAllowsChanged(p.Before.Policy, p.Policy)
-		return service.Egress != nil && egressApplyNeeded(args[0], toggled, egressDrift(ctx))
+	// Only the root helper applies the host egress rules: the command runs
+	// it when the applied rules differ from those of the policy it leaves.
+	egressWork := func(p yardnetwork.Plan) bool {
+		return service.Egress != nil && egressApplyNeeded(args[0], service.EgressDrift(p.FinalPolicy(), p.Snapshot.Networks))
 	}
-	egressPlanned := egressWork(ctx, plan)
-	if egressPlanned && plan.Policy.Isolation {
-		// Refuse before any yard restarts when the rules cannot be applied.
+	egressPlanned := egressWork(plan)
+	if egressPlanned {
+		// Refuse before any yard restarts when the rules cannot be applied;
+		// only a table needs nft.
+		needsTable, prepareErr := yardnetwork.PrepareEgress(plan.FinalPolicy(), plan.Snapshot.Networks)
 		var nftMissing error
-		if _, found := hostruntime.FindNFT(); !found {
+		if _, found := prepared.CLI.findNFT(); needsTable && !found {
 			nftMissing = errors.New("yard isolation needs nft to apply host egress rules; install nftables")
 		}
-		if err := domain.CollectRefusals(nftMissing,
-			yardnetwork.PrepareEgress(plan.Policy, plan.Snapshot.Networks)); err != nil {
+		if err := domain.CollectRefusals(nftMissing, prepareErr); err != nil {
 			return err
 		}
 	}
@@ -464,7 +464,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		if err := yardnetwork.CheckApproved(plan, fresh); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
-		if egressWork(ctx, fresh) && !egressPlanned {
+		if egressWork(fresh) && !egressPlanned {
 			return "", domain.ActionDelta{}, fmt.Errorf("%w: host egress rules changed", domain.ErrPlanStale)
 		}
 		current = fresh
@@ -560,10 +560,10 @@ var egressStep = domain.OperationStep{ID: "egress", Target: "nftables/inet/" + y
 		"the gateway's DNS/DHCP and the host and LAN services their profiles declare, but not the rest of the host or LAN and special-use addresses"}
 
 // egressApplyNeeded reports whether a network command applies the host egress
-// rules as root: when isolation toggles or the rules drifted. Changed host
+// rules as root: when they drifted from the policy it leaves. Changed host
 // networks alone are drift only reconcile applies, so a link needs no sudo.
-func egressApplyNeeded(command string, toggled bool, drift error) bool {
-	return toggled || drift != nil && (command == "reconcile" || !errors.Is(drift, yardnetwork.ErrEgressHostNetworksChanged))
+func egressApplyNeeded(command string, drift error) bool {
+	return drift != nil && (command == "reconcile" || !errors.Is(drift, yardnetwork.ErrEgressHostNetworksChanged))
 }
 
 // applyEgressAsRoot runs the engine's root egress helper, which re-reads

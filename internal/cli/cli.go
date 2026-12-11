@@ -129,6 +129,7 @@ type CLI struct {
 	operatorTerminal             func() bool
 	openTerminal                 func() (*os.File, error)
 	effectiveUID                 func() int
+	findNFT                      func() (string, bool)
 	retainedAdapterCompatibility bool
 	updateProgress               io.Writer
 	releaseTransitionChild       bool
@@ -473,6 +474,7 @@ func New(options Options) (*CLI, error) {
 		return os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	}
 	cli.effectiveUID = os.Geteuid
+	cli.findNFT = hostruntime.FindNFT
 	return cli, nil
 }
 

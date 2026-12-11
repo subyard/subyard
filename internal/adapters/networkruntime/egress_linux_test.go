@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -25,8 +24,7 @@ func TestEgressFirewallRecordsOnlyAppliedRules(t *testing.T) {
 		NFT: func(_ context.Context, script string) error {
 			scripts = append(scripts, script)
 			return applyErr
-		},
-		Epoch: func() (string, error) { return "", nil }}
+		}}
 	record, err := firewall.ReadEgress()
 	if err != nil || record != nil {
 		t.Fatalf("absent record = %#v, %v", record, err)
@@ -119,40 +117,6 @@ func TestEgressFirewallReadsConnectedPrefixes(t *testing.T) {
 	}
 }
 
-func TestEgressFirewallRecordsTheFirewallEpochBesideTheRecord(t *testing.T) {
-	ctx := context.Background()
-	directory := testkit.TempDir(t)
-	owner := uint32(os.Geteuid())
-	epoch := "100"
-	var order []string
-	firewall := EgressFirewall{Directory: directory, OwnerUID: &owner,
-		NFT:   func(context.Context, string) error { order = append(order, "nft"); epoch = "after"; return nil },
-		Epoch: func() (string, error) { order = append(order, "epoch"); return epoch, nil }}
-	if err := firewall.ApplyEgress(ctx, "table", yardnetwork.EgressRecord{Digest: "abc", Bridge: "incusbr0"}); err != nil {
-		t.Fatal(err)
-	}
-	// The epoch is read before the transaction, so a flush during it shows.
-	if !reflect.DeepEqual(order, []string{"epoch", "nft"}) {
-		t.Fatalf("order = %q", order)
-	}
-	record, err := firewall.ReadEgress()
-	if err != nil || record == nil || record.Epoch != "100" {
-		t.Fatalf("record = %#v, %v", record, err)
-	}
-	// Earlier releases decode the record strictly: the epoch is not in it.
-	content, err := os.ReadFile(filepath.Join(directory, egressRecordName))
-	if err != nil || strings.Contains(string(content), "100") {
-		t.Fatalf("record content = %s, %v", content, err)
-	}
-	// A record an earlier release rewrote keeps no stale epoch.
-	if err := os.WriteFile(filepath.Join(directory, egressRecordName), []byte(`{"digest":"def","baseDigest":"","bridge":"incusbr0"}`+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if record, err = firewall.ReadEgress(); err != nil || record == nil || record.Epoch != "" {
-		t.Fatalf("legacy record = %#v, %v", record, err)
-	}
-}
-
 // Without nft no table can exist unless a record names a bridge.
 func TestEgressFirewallRemovesWithoutNFTOnlyWhenNothingWasApplied(t *testing.T) {
 	ctx := context.Background()
@@ -160,8 +124,7 @@ func TestEgressFirewallRemovesWithoutNFTOnlyWhenNothingWasApplied(t *testing.T) 
 	owner := uint32(os.Geteuid())
 	nftErr := error(nil)
 	firewall := EgressFirewall{Directory: directory, OwnerUID: &owner,
-		NFT:   func(context.Context, string) error { return nftErr },
-		Epoch: func() (string, error) { return "", nil }}
+		NFT: func(context.Context, string) error { return nftErr }}
 	removal := yardnetwork.EgressRecord{Digest: "removal"}
 	nftErr = errNFTMissing
 	if err := firewall.ApplyEgress(ctx, "removal", removal); err != nil {
@@ -177,24 +140,5 @@ func TestEgressFirewallRemovesWithoutNFTOnlyWhenNothingWasApplied(t *testing.T) 
 	}
 	if record, err := firewall.ReadEgress(); err != nil || record == nil || record.Bridge != "incusbr0" {
 		t.Fatalf("a failed removal changed the record: %#v, %v", record, err)
-	}
-}
-
-// On a systemd host an unreadable epoch fails the apply instead of
-// recording rules whose flush would go unnoticed.
-func TestEgressFirewallRefusesToRecordWithoutAnEpoch(t *testing.T) {
-	ctx := context.Background()
-	directory := testkit.TempDir(t)
-	owner := uint32(os.Geteuid())
-	failure := errors.New("system bus unavailable")
-	applied := false
-	firewall := EgressFirewall{Directory: directory, OwnerUID: &owner,
-		NFT:   func(context.Context, string) error { applied = true; return nil },
-		Epoch: func() (string, error) { return "", failure }}
-	if err := firewall.ApplyEgress(ctx, "table", yardnetwork.EgressRecord{Digest: "abc", Bridge: "incusbr0"}); !errors.Is(err, failure) || applied {
-		t.Fatalf("apply without epoch = %v, applied=%t", err, applied)
-	}
-	if record, err := firewall.ReadEgress(); err != nil || record != nil {
-		t.Fatalf("apply without epoch was recorded: %#v, %v", record, err)
 	}
 }

@@ -2368,16 +2368,11 @@ network, do not refuse a start: `yard network status` reports that host networks
 and `yard network reconcile` or the next boot applies the table again; until then yards
 keep the previous rules, and other network commands such as `link` do not need `sudo` for
 it. Disabling isolation removes the table. The table is one per host and follows the host
-policy: every root apply renders it from the policy and replaces it with `nft -f`. The
-record also binds the state of `nftables.service`, which flushes the whole ruleset when it
-starts, reloads or stops; once that state changes, starts refuse and status reports drift
-until `yard network reconcile` or the next boot applies the table again. A manual
-`nft flush ruleset` goes unnoticed, and so does a start and stop of a disabled
-`nftables.service` that systemd unloads afterwards, which resets its state. Removing a yard
-under isolation applies the table as root through `sudo`, without that yard and its
-services, and only warns when that fails; with the last binding the table goes. A full
-uninstall applies it once more after removing its yards, so the table keeps the yards of
-another installation on the host.
+policy: every root apply renders it from the policy and replaces it with `nft -f`. A network
+command, `yard init` and a removal run that apply through `sudo` whenever the recorded table
+differs from the one their resulting policy needs; a removal only warns when it fails. With
+the last binding the table goes. A full uninstall applies it once more after removing its
+yards, so the table keeps the yards of another installation on the host.
 
 On Incus 6.0.6, NIC-filter changes are not atomic and updating an attached ACL can fail
 for restricted-project references. Apply therefore stops affected running yards, detaches

@@ -8,9 +8,7 @@
   `YARD_EGRESS_SERVICES`, for example `tcp/5432@gateway` or `udp/514@192.168.1.10`. Saving one
   applies the host egress rules through `sudo`. With UFW active, `yard network status` prints
   the `ufw allow` command a gateway service needs.
-- After `nftables.service` restarts, reloads or stops, starts refuse until
-  `yard network reconcile` applies the egress rules again. Removing the last isolated yard
-  removes them.
+- Removing the last isolated yard removes the host egress rules.
 - A rollback to 0.37.0 closes saved services.
 
 ## 0.37.0

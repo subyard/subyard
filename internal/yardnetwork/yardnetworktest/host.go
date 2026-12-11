@@ -180,8 +180,6 @@ type Egress struct {
 	Record  *yardnetwork.EgressRecord
 	Script  string
 	Applied int
-	// Epoch is the host firewall service epoch; an apply records it.
-	Epoch string
 	// Fail fails every apply.
 	Fail error
 	// Connected are the host's on-link prefixes outside the bridge.
@@ -202,13 +200,10 @@ func (e *Egress) ApplyEgress(_ context.Context, script string, record yardnetwor
 	if e.Fail != nil {
 		return e.Fail
 	}
-	record.Epoch = e.Epoch
 	e.Script, e.Record = script, &record
 	e.Applied++
 	return nil
 }
-
-func (e *Egress) EgressEpoch() (string, error) { return e.Epoch, nil }
 
 // CurrentEgress is a host egress table that a root context keeps current
 // with the host's policy, for tests of everything but egress itself.
@@ -226,8 +221,6 @@ func (e CurrentEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 func (CurrentEgress) ConnectedPrefixes(string) ([]netip.Prefix, error) { return nil, nil }
 
 func (CurrentEgress) ApplyEgress(context.Context, string, yardnetwork.EgressRecord) error { return nil }
-
-func (CurrentEgress) EgressEpoch() (string, error) { return "", nil }
 
 // Service returns a policy service over the host with a lock, a passing
 // network safety guard and host egress rules kept current.

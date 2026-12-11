@@ -79,18 +79,21 @@ func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 	if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation {
 		s.PairSource, s.ServiceSource = nil, nil
 	}
+	// The host firewall commands come from the saved policy alone, so no
+	// planner refusal hides them.
+	var hostFirewall []string
+	if s.HostFirewallActive != nil && slices.ContainsFunc(stored.Policy.Services, func(service HostService) bool {
+		return service.Destination == ServiceGateway
+	}) && s.HostFirewallActive() {
+		if snapshot, err := s.Host.InspectNetwork(ctx, nil); err == nil {
+			hostFirewall = HostFirewallRules(stored.Policy, snapshot.Networks)
+		}
+	}
 	plan, err := s.prepare(ctx, stored, yards, Change{})
 	if err != nil {
-		status := Status{Policy: stored.Policy, Diagnostic: err.Error()}
-		if s.HostFirewallActive != nil && s.HostFirewallActive() {
-			status.HostFirewall = HostFirewallRules(stored.Policy, plan.Snapshot.Networks)
-		}
-		return status, nil
+		return Status{Policy: stored.Policy, Diagnostic: err.Error(), HostFirewall: hostFirewall}, nil
 	}
-	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed}
-	if s.HostFirewallActive != nil && s.HostFirewallActive() {
-		status.HostFirewall = HostFirewallRules(plan.Before.Policy, plan.Snapshot.Networks)
-	}
+	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed, HostFirewall: hostFirewall}
 	var diagnostics []string
 	if s.PairSource != nil && !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
 		diagnostics = append(diagnostics, ErrPairsNotSaved.Error())
@@ -271,14 +274,10 @@ func (s Service) Apply(ctx context.Context, approved Plan) error {
 		err = s.applyLocked(ctx, current)
 	}
 	release()
-	// The root helper takes the host network lock itself and re-reads the
-	// saved policy; services only add exceptions, so rules that lag behind
-	// fail closed until it runs.
-	if err == nil && current.Changed && s.ApplyEgressAsRoot != nil && egressActive(current.Policy) &&
-		EgressAllowsChanged(current.Before.Policy, current.Policy) {
-		if err = s.ApplyEgressAsRoot(ctx); err != nil {
-			err = fmt.Errorf("%w; run yard network reconcile", err)
-		}
+	// Services only add exceptions, so rules that lag behind fail closed
+	// until the root helper runs.
+	if err == nil {
+		err = s.convergeEgress(ctx)
 	}
 	return err
 }
@@ -499,8 +498,11 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 		refusals = append(refusals, ErrNotConverged)
 	}
 	if egressActive(plan.Before.Policy) {
-		refusals = append(refusals, checkEgress(s.Egress, plan.Snapshot.Networks, y.Network, false,
-			egressAllows(plan.Before.Policy, y.Network)))
+		target, err := targetFor(plan.Before.Policy, y.Network)
+		if err == nil {
+			err = target.drift(s.Egress, plan.Snapshot.Networks, false)
+		}
+		refusals = append(refusals, err)
 	}
 	// A lone ErrNotConverged keeps its identity for the ACL restore in WithStart.
 	return domain.CollectRefusals(refusals...)
@@ -714,21 +716,17 @@ func (s Service) WithRemovals(ctx context.Context, approved []RemovalPlan, remov
 	if err != nil {
 		return err
 	}
-	converge := false
-	err = s.withRemovalsLocked(ctx, approved, remove, after, &converge)
+	err = s.withRemovalsLocked(ctx, approved, remove, after)
 	release()
 	// The host egress table follows the policy without the removed yards,
-	// their services and, with the last binding, the table itself. Only the
-	// root helper applies it, and it takes the lock itself.
-	if err == nil && converge && s.ApplyEgressAsRoot != nil {
-		if err = s.ApplyEgressAsRoot(ctx); err != nil {
-			err = fmt.Errorf("%w; run yard network reconcile", err)
-		}
+	// their services and, with the last binding, the table itself.
+	if err == nil {
+		err = s.convergeEgress(ctx)
 	}
 	return err
 }
 
-func (s Service) withRemovalsLocked(ctx context.Context, approved []RemovalPlan, remove, after func() error, converge *bool) error {
+func (s Service) withRemovalsLocked(ctx context.Context, approved []RemovalPlan, remove, after func() error) error {
 	var err error
 	if len(approved) == 0 {
 		if err := remove(); err != nil {
@@ -856,7 +854,6 @@ func (s Service) withRemovalsLocked(ctx context.Context, approved []RemovalPlan,
 		if err = s.applyLocked(ctx, plan); err != nil {
 			return err
 		}
-		*converge = egressActive(before.Policy) || egressActive(plan.Policy)
 	}
 	if after != nil {
 		return after()
