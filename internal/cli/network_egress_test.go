@@ -363,8 +363,8 @@ func TestYardStatusReportsHostEgressDrift(t *testing.T) {
 		}
 	}
 	views := [][]string{{"status"}, {"-Y", "default", "status"}, {"-Y", "peer", "status", "--all"}}
-	drifting := func() []bool {
-		reported := []bool{}
+	drifting := func() []int {
+		reported := []int{}
 		for _, arguments := range views {
 			var stdout, stderr bytes.Buffer
 			incus := lifecycleIncus()
@@ -373,21 +373,39 @@ func TestYardStatusReportsHostEgressDrift(t *testing.T) {
 			if code := status.Run(context.Background()); code != 0 {
 				t.Fatalf("%v exit=%d, stdout=%q, stderr=%q", arguments, code, stdout.String(), stderr.String())
 			}
-			reported = append(reported, strings.Count(stdout.String(), "host egress rules drift") == 1)
+			reported = append(reported, strings.Count(stdout.String(), "host egress rules drift"))
 		}
 		return reported
 	}
 	network("isolation", "on")
-	if reported := drifting(); slices.Contains(reported, true) {
+	if reported := drifting(); !slices.Equal(reported, []int{0, 0, 0}) {
 		t.Fatalf("status views report drift on applied rules: %v", reported)
 	}
 	// The applied rules still admit a service the policy no longer saves.
 	testkit.WriteFile(t, marker, []byte("stale\n"), 0o600)
-	if reported := drifting(); slices.Contains(reported, false) {
+	if reported := drifting(); !slices.Equal(reported, []int{1, 1, 1}) {
 		t.Fatalf("status views %v do not all report the drift: %v", views, reported)
 	}
+	// A failed inventory refresh does not hide the independently read drift.
+	broken := filepath.Join(fixture.ConfigHome, "yards", "broken.env")
+	nested := filepath.Join(fixture.ConfigHome, "yards", "broken", "config.env")
+	fixture.Write(broken, "")
+	fixture.Write(nested, "")
+	var stdout, stderr bytes.Buffer
+	incus := lifecycleIncus()
+	summary := fixture.New(Options{Arguments: []string{"status", "--all"}, Incus: incus, Executor: incus, NetworkPolicy: service,
+		RemoteControl: &remoteControlStub{}, StatusFacts: statusFactsStub{}, Stdout: &stdout, Stderr: &stderr})
+	if code := summary.Run(context.Background()); code != 1 || !strings.Contains(stderr.String(), "Warning: owner inventory refresh:") ||
+		strings.Count(stdout.String(), "host egress rules drift") != 1 {
+		t.Fatalf("summary with a broken registration: exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	for _, path := range []string{broken, nested, filepath.Dir(nested)} {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
 	network("reconcile")
-	if reported := drifting(); slices.Contains(reported, true) {
+	if reported := drifting(); !slices.Equal(reported, []int{0, 0, 0}) {
 		t.Fatalf("status views report drift after a reconcile: %v", reported)
 	}
 }

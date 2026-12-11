@@ -1566,9 +1566,14 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			}
 			cli.printReleaseReadiness(releases[index], owner)
 		}
-		if index == 0 && result.err == nil {
-			// The first inventory is this host's, whatever yard the selector names.
-			cli.printEgressDrift(ctx, loaded, result.inventory.HostID+"  ")
+		if index == 0 {
+			// The first inventory is this host's, whatever yard the selector
+			// names; its egress rules are read even when the inventory is not.
+			label := result.inventory.HostID
+			if label == "" {
+				label = "local"
+			}
+			cli.printEgressDrift(ctx, loaded, label+"  ")
 		}
 	}
 	cli.printNetworkManagerRebootReminder()
