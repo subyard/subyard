@@ -40,6 +40,8 @@ func (e markerEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 
 func (markerEgress) ConnectedPrefixes(string) ([]netip.Prefix, error) { return nil, nil }
 
+func (markerEgress) EgressEpoch() (string, error) { return "", nil }
+
 func (markerEgress) ApplyEgress(context.Context, string, yardnetwork.EgressRecord) error {
 	return errors.New("the network command applies egress rules only through its root helper")
 }

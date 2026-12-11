@@ -936,3 +936,24 @@ func TestResourceProxyMissingOwnerMetadataIsVerdict(t *testing.T) {
 		t.Fatalf("missing resource identity/reason: %q", message)
 	}
 }
+
+func TestSecurityRuntimeReportsNetworkFindingsWhenLiveStateFails(t *testing.T) {
+	runtime := testRuntime(t)
+	var stderr bytes.Buffer
+	runtime.Stderr = &stderr
+	runtime.Network = func(context.Context) ([]string, []string) {
+		return []string{"yard network policy is not converged"}, []string{"isolation is off"}
+	}
+	failure := errors.New("incus unavailable")
+	runtime.State = func(context.Context, Runtime) (ports.ReconcileState, bool, error) {
+		return ports.ReconcileState{}, false, failure
+	}
+	if _, err := runtime.CheckSecurity(context.Background(), true, false); !errors.Is(err, failure) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, want := range []string{"[fail] yard network policy is not converged", "[warn] isolation is off"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, stderr.String())
+		}
+	}
+}

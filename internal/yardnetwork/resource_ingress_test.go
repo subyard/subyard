@@ -239,7 +239,7 @@ func TestResourceIngressRollbackClosesOnlyApprovedTargetACLAllowance(t *testing.
 	if err := service.Apply(ctx, opened); err != nil {
 		t.Fatal(err)
 	}
-	allowance := Rule{Action: "allow", State: "enabled", Protocol: "udp", DestinationPort: "41999"}
+	allowance := Rule{Action: "allow", State: "enabled", Source: FixturePublished, Protocol: "udp", DestinationPort: "41999"}
 	if !slices.Contains(host.Snapshot.Yards[0].ACL.Ingress, allowance) {
 		t.Fatal("published route did not open its target ACL allowance")
 	}

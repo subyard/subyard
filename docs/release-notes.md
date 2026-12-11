@@ -1,5 +1,25 @@
 # Release notes
 
+## Unreleased
+
+### Yard network isolation
+
+- A profile declares the host and LAN services its yards reach under isolation with
+  `YARD_EGRESS_SERVICES`, for example `tcp/5432@gateway` or `udp/514@192.168.1.10`. Saving one
+  applies the host egress rules through `sudo`. With UFW active, `yard network status` prints
+  the `ufw allow` command a gateway service needs.
+- A port that a VM yard publishes admits the Internet, the LAN and the host, not other yards.
+  Running yards keep their open ports until they restart; `yard network reconcile` restricts
+  them and restarts each.
+- After `nftables.service` restarts, reloads or stops, starts refuse until
+  `yard network reconcile` applies the egress rules again. Removing the last isolated yard
+  removes them.
+- `yard security` reports isolation that is off, unapplied rules, open services and open
+  published ports.
+- A rollback to 0.37.0 closes saved services. With isolation enabled, it starts no yard with
+  restricted published ports until `yard network reconcile`. Before rolling back, run
+  `yard network isolation off`.
+
 ## 0.37.0
 
 ### Android emulators

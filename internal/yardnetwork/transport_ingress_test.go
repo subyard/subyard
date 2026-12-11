@@ -151,11 +151,11 @@ func TestPublicIngressTransportLifecycleAndBoot(t *testing.T) {
 			if len(approvals) != wantApprovals || approvals[0].Device != peer.Device {
 				t.Fatalf("closure damaged peer approval: %+v", approvals)
 			}
-			rule := Rule{Action: "allow", State: "enabled", Protocol: "udp", DestinationPort: strconv.Itoa(test.guestPort)}
+			rule := Rule{Action: "allow", State: "enabled", Source: FixturePublished, Protocol: "udp", DestinationPort: strconv.Itoa(test.guestPort)}
 			if !slices.Contains(target.ACL.Ingress, rule) {
 				t.Fatal("closure removed peer UDP ACL")
 			}
-			if test.protocol == "tcp" && slices.Contains(target.ACL.Ingress, Rule{Action: "allow", State: "enabled", Protocol: "tcp", DestinationPort: strconv.Itoa(test.guestPort)}) != test.shared {
+			if test.protocol == "tcp" && slices.Contains(target.ACL.Ingress, Rule{Action: "allow", State: "enabled", Source: FixturePublished, Protocol: "tcp", DestinationPort: strconv.Itoa(test.guestPort)}) != test.shared {
 				t.Fatal("closure changed the peer TCP ACL incorrectly")
 			}
 		})

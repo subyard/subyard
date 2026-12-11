@@ -32,6 +32,9 @@ type Change struct {
 	Pair      *Pair `json:",omitempty"`
 	Unpair    *Pair `json:",omitempty"`
 	Isolation *bool
+	// Restrict also rewrites the ACLs of running yards whose published ports
+	// an earlier release left open to every source; such a yard restarts.
+	Restrict bool `json:",omitempty"`
 }
 
 type Update struct {
@@ -40,6 +43,9 @@ type Update struct {
 	Access    string
 	ACL       ACL
 	RemoveACL bool
+	// Restrict reports that the ACL differs from the observed one only by
+	// the sources of published ports that an earlier release left open.
+	Restrict bool
 }
 
 // Plan is a read-only observation bound to the exact state approved by the caller.
@@ -53,6 +59,10 @@ type Plan struct {
 	Change      Change
 	Yards       []Yard
 	Snapshot    Snapshot `json:"-"`
+	// Unrestricted names running yards whose published ports stay open to
+	// every source, including other yards, until they restart or
+	// a reconcile restricts them.
+	Unrestricted []string `json:",omitempty"`
 }
 
 func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, error) {
@@ -112,6 +122,11 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 			err = p.DeclarePairs(name, declared)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(snapshot.DeclaredServices)) {
+		if err == nil && known[name] {
+			err = p.DeclareServices(name, snapshot.DeclaredServices[name])
+		}
+	}
 	if err == nil && change.Unpair != nil && !manualUnpair {
 		unpair := *change.Unpair
 		for _, pair := range p.Pairs {
@@ -130,6 +145,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	for _, name := range p.Removing {
 		p.Links = slices.DeleteFunc(p.Links, func(link Link) bool { return link.A == name || link.B == name })
 		p.forgetPairs(name)
+		p.Services = slices.DeleteFunc(p.Services, func(service HostService) bool { return service.From == name })
 	}
 	if p.Isolation || len(p.Bindings) > 0 {
 		if snapshot.Clustered || snapshot.Firewall != "nftables" {
@@ -205,9 +221,19 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 					}
 				}
 				u.ACL.Ingress = append(u.ACL.Ingress, pairIngressRules(p, y.Name, bindings)...)
-				u.ACL.Ingress = append(u.ACL.Ingress, ownedPublicIngressRules(y, b)...)
 				prefix, _ := netip.ParsePrefix(snapshot.Networks[y.Network].Config["ipv4.address"])
+				published := publishedSources(prefix)
+				u.ACL.Ingress = append(u.ACL.Ingress, ownedPublicIngressRules(y, b, published)...)
 				u.ACL.Ingress = append(u.ACL.Ingress, Rule{Action: "allow", State: "enabled", Source: prefix.Addr().String() + "/32", Protocol: "tcp", DestinationPort: "22"})
+				u.Restrict = !sameACL(y.ACL, u.ACL) && sameACL(y.ACL, unrestrictedACL(u.ACL, published))
+				// A running yard keeps the open published ports of an earlier
+				// release until it restarts or a reconcile restricts them: the
+				// ACL of an attached NIC changes only across a restart.
+				if u.Restrict && !change.Restrict && y.InstanceFound && !strings.EqualFold(y.InstanceInfo.Status, "stopped") {
+					u.ACL = unrestrictedACL(u.ACL, published)
+					u.Restrict = false
+					plan.Unrestricted = append(plan.Unrestricted, y.Name)
+				}
 			}
 			nicChange := y.ProfileFound && !maps.Equal(y.ProfileDevices["eth0"], u.NIC)
 			if nicChange || (y.ProjectFound && y.ProjectConfig["restricted.networks.access"] != u.Access) || (!u.RemoveACL && !sameACL(y.ACL, u.ACL)) || (u.RemoveACL && y.ACL.Exists) {
@@ -256,20 +282,62 @@ func pairIngressRules(p Policy, to string, bindings map[string]Binding) []Rule {
 	return rules
 }
 
+// publishedSources are the sources a published VM port admits: every IPv4
+// address outside the bridge subnet, which the host's proxy forwards without
+// rewriting, and the bridge gateway, the source of the host's own connections.
+// Other yards on the bridge reach it only through a link or a pair.
+func publishedSources(bridge netip.Prefix) string {
+	if !bridge.IsValid() || !bridge.Addr().Is4() {
+		return ""
+	}
+	subnet := bridge.Masked()
+	sources := []string{}
+	for bits := 1; bits <= subnet.Bits(); bits++ {
+		// The sibling of the subnet's enclosing prefix at this length.
+		enclosing := netip.PrefixFrom(subnet.Addr(), bits).Masked().Addr().As4()
+		enclosing[(bits-1)/8] ^= 0x80 >> ((bits - 1) % 8)
+		sources = append(sources, netip.PrefixFrom(netip.AddrFrom4(enclosing), bits).String())
+	}
+	sources = append(sources, bridge.Addr().String()+"/32")
+	slices.SortFunc(sources, func(a, b string) int {
+		return netip.MustParsePrefix(a).Addr().Compare(netip.MustParsePrefix(b).Addr())
+	})
+	return strings.Join(sources, ",")
+}
+
+// unrestrictedACL is acl with the published-port sources of an earlier
+// release, which admitted every source.
+func unrestrictedACL(acl ACL, published string) ACL {
+	if published == "" {
+		return acl
+	}
+	acl.Ingress = slices.Clone(acl.Ingress)
+	for index := range acl.Ingress {
+		if acl.Ingress[index].Source == published {
+			acl.Ingress[index].Source = ""
+		}
+	}
+	return acl
+}
+
 // Only core preview routes or selected, registry-validated contracts with owned Incus routes
-// may extend a yard's default-deny isolation ACL.
-func ownedPublicIngressRules(y ObservedYard, binding Binding) []Rule {
+// may extend a yard's default-deny isolation ACL, from the published sources.
+func ownedPublicIngressRules(y ObservedYard, binding Binding, published string) []Rule {
 	var rules []Rule
 	for _, approved := range approvedPublicIngress(y, binding) {
-		rule := Rule{Action: "allow", State: "enabled", Protocol: approved.Transport(), DestinationPort: strconv.Itoa(approved.GuestPort)}
+		rule := Rule{Action: "allow", State: "enabled", Source: published, Protocol: approved.Transport(), DestinationPort: strconv.Itoa(approved.GuestPort)}
 		if !slices.Contains(rules, rule) {
 			rules = append(rules, rule)
 		}
 	}
-	// Keep existing owned allowances in their observed order. Removing the first
-	// of several routes sharing an allowance must not reorder a peer's ACL rule.
+	// Keep existing owned allowances in their observed order, also those an
+	// earlier release published to every source. Removing the first of
+	// several routes sharing an allowance must not reorder a peer's ACL rule.
 	ordered := make([]Rule, 0, len(rules))
 	for _, current := range y.ACL.Ingress {
+		if current.Source == "" {
+			current.Source = published
+		}
 		if index := slices.Index(rules, current); index >= 0 {
 			ordered = append(ordered, current)
 			rules = slices.Delete(rules, index, index+1)

@@ -19,7 +19,19 @@ import (
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
-const egressRecordName = "egress.json"
+const (
+	egressRecordName = "egress.json"
+	// egressEpochName binds a record digest to the host firewall service
+	// epoch it was applied in. It is a separate file because earlier
+	// releases decode the record strictly.
+	egressEpochName = "egress-epoch.json"
+)
+
+// egressEpoch is the content of the epoch file.
+type egressEpoch struct {
+	Digest string `json:"digest"`
+	Epoch  string `json:"epoch"`
+}
 
 // EgressFirewall applies the host egress table with nft and records what it
 // applied next to the host network lock. The kernel table and the record both
@@ -33,14 +45,38 @@ type EgressFirewall struct {
 	OwnerUID *uint32
 	// Interfaces lists the host interfaces; it defaults to the kernel's.
 	Interfaces func() []HostInterface
+	// Epoch returns the host firewall service epoch; it defaults to the
+	// state change time of nftables.service, which changes whenever that
+	// service starts, reloads or stops and so flushes the ruleset.
+	Epoch func() (string, error)
 }
 
-func (firewall EgressFirewall) path() string {
+func (firewall EgressFirewall) path() string { return firewall.file(egressRecordName) }
+
+func (firewall EgressFirewall) file(name string) string {
 	directory := firewall.Directory
 	if directory == "" {
 		directory = hostLockDirectory
 	}
-	return filepath.Join(directory, egressRecordName)
+	return filepath.Join(directory, name)
+}
+
+// EgressEpoch returns the current host firewall service epoch. Without a
+// running systemd it is empty: an apply then records no epoch, and a check
+// against a recorded one refuses, as after a restart.
+func (firewall EgressFirewall) EgressEpoch() (string, error) {
+	if firewall.Epoch != nil {
+		return firewall.Epoch()
+	}
+	systemctl, err := exec.LookPath("systemctl")
+	if err != nil {
+		return "", nil
+	}
+	output, err := exec.Command(systemctl, "show", "nftables.service", "--property=StateChangeTimestampMonotonic", "--value").Output()
+	if err != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(string(output)), nil
 }
 
 func (firewall EgressFirewall) nft(ctx context.Context, script string) error {
@@ -79,6 +115,23 @@ func (firewall EgressFirewall) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&record); err != nil {
 		return nil, fmt.Errorf("decode applied host egress rules: %w", err)
+	}
+	// An epoch of another digest belongs to an apply an earlier release
+	// replaced; that record has no known epoch.
+	content, err = safefs.ReadRegular(firewall.file(egressEpochName), safefs.ReadOptions{
+		MaxBytes: 4 << 10, OwnerUID: &owner, DenyPerm: 0o022, SingleLink: true})
+	if errors.Is(err, fs.ErrNotExist) {
+		return &record, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read applied host egress epoch: %w", err)
+	}
+	var epoch egressEpoch
+	if err := json.Unmarshal(content, &epoch); err != nil {
+		return nil, fmt.Errorf("decode applied host egress epoch: %w", err)
+	}
+	if epoch.Digest == record.Digest {
+		record.Epoch = epoch.Epoch
 	}
 	return &record, nil
 }
@@ -144,10 +197,23 @@ func (firewall EgressFirewall) ApplyEgress(ctx context.Context, script string, r
 	if firewall.NFT == nil && os.Geteuid() != 0 {
 		return errors.New("host egress rules require root")
 	}
+	// Read before the transaction: a flush after it changes the epoch.
+	epoch, err := firewall.EgressEpoch()
+	if err != nil {
+		return err
+	}
 	if err := firewall.nft(ctx, script); err != nil {
 		return fmt.Errorf("apply host egress rules: %w", err)
 	}
-	content, err := json.Marshal(record)
+	content, err := json.Marshal(egressEpoch{Digest: record.Digest, Epoch: epoch})
+	if err != nil {
+		return err
+	}
+	if err := safefs.WriteFile(firewall.file(egressEpochName), append(content, '\n'), safefs.Options{
+		Mode: 0o644, ExactMode: true, Durability: safefs.BestEffort}); err != nil {
+		return fmt.Errorf("record applied host egress epoch: %w", err)
+	}
+	content, err = json.Marshal(record)
 	if err != nil {
 		return err
 	}

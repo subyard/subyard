@@ -1,0 +1,170 @@
+package yardnetwork_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	. "github.com/Subyard/Subyard/internal/yardnetwork"
+)
+
+func TestRenderEgressAdmitsServicesBeforeTheDrops(t *testing.T) {
+	base, err := RenderEgress("incusbr0", egressNetworks(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := RenderEgress("incusbr0", egressNetworks(), nil,
+		EgressAllow{Source: "10.80.0.10", Protocol: "tcp", Port: 5432, Destination: ServiceGateway},
+		EgressAllow{Source: "10.80.0.10", Protocol: "udp", Port: 514, Destination: "192.168.1.10/32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := "ip saddr 10.80.0.10 ip daddr 10.80.0.1 tcp dport 5432 accept"
+	forward := "ip saddr 10.80.0.10 ip daddr 192.168.1.10/32 udp dport 514 accept"
+	inputAt, forwardAt := strings.Index(script, input), strings.Index(script, forward)
+	drop := strings.Index(script, "\t\tdrop\n")
+	deny := strings.Index(script, "ip daddr { 0.0.0.0/8")
+	if inputAt < 0 || forwardAt < 0 || inputAt > drop || forwardAt > deny || forwardAt < drop {
+		t.Fatalf("services are not admitted before the drops:\n%s", script)
+	}
+	if strings.Count(script, "accept") != strings.Count(base, "accept")+2 {
+		t.Fatalf("services changed other rules:\n%s", script)
+	}
+	for _, allow := range []EgressAllow{
+		{Source: "10.80.0.10", Protocol: "tcp", Port: 22, Destination: "192.168.1.10/24"},
+		{Source: "fd42::10", Protocol: "tcp", Port: 22, Destination: ServiceGateway},
+		{Source: "10.80.0.10", Protocol: "icmp", Port: 22, Destination: ServiceGateway},
+		{Source: "10.80.0.10", Protocol: "tcp", Port: 0, Destination: ServiceGateway},
+	} {
+		if _, err := RenderEgress("incusbr0", egressNetworks(), nil, allow); err == nil {
+			t.Errorf("rendered invalid service %+v", allow)
+		}
+	}
+}
+
+func TestSavingAServiceAppliesTheHostRulesAsRoot(t *testing.T) {
+	ctx := context.Background()
+	h, s, egress := isolatedEgressHost(t)
+	if err := s.ApplyEgress(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	declared := HostService{From: "a", Protocol: "tcp", Port: 5432, Destination: ServiceGateway, Profile: "db"}
+	s.ServiceSource = func(y Yard) ([]HostService, bool, error) {
+		if y.Name == "a" {
+			return []HostService{declared}, true, nil
+		}
+		return nil, true, nil
+	}
+	added, removed, err := s.ServiceChanges(ctx, fixtureYards(h)[0])
+	if err != nil || len(added) != 1 || added[0] != declared || len(removed) != 0 {
+		t.Fatalf("changes = %+v %+v %v", added, removed, err)
+	}
+	rootCalls := 0
+	s.ApplyEgressAsRoot = func(context.Context) error { rootCalls++; return nil }
+	h.Events = nil
+	if err := s.Ensure(ctx, fixtureYards(h)[0]); err != nil {
+		t.Fatal(err)
+	}
+	if rootCalls != 1 || strings.Contains(strings.Join(h.Events, " "), "stop:") {
+		t.Fatalf("saving a service: root applies=%d events=%v", rootCalls, h.Events)
+	}
+	// Until the root helper ran, the applied rules lack the service.
+	s.ServiceSource = nil
+	if err := startRefusal(s, h); !errors.Is(err, ErrEgressNotConverged) {
+		t.Fatalf("start with rules lacking a saved service = %v", err)
+	}
+	if err := s.ApplyEgress(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(egress.Script, "ip daddr 10.80.0.1 tcp dport 5432 accept") {
+		t.Fatalf("applied rules lack the service:\n%s", egress.Script)
+	}
+	// Subyard leaves UFW to the operator and names the rule it needs.
+	rules := HostFirewallRules(h.Stored.Policy, h.Snapshot.Networks)
+	if len(rules) != 1 || !strings.HasPrefix(rules[0], "ufw allow in on incusbr0 from 10.80.0.") ||
+		!strings.HasSuffix(rules[0], " to 10.80.0.1 port 5432 proto tcp") {
+		t.Fatalf("host firewall rules = %q", rules)
+	}
+	s.HostFirewallActive = func() bool { return true }
+	if status, err := s.Status(ctx, fixtureYards(h)); err != nil || !slices.Equal(status.HostFirewall, rules) {
+		t.Fatalf("status host firewall = %q, %v", status.HostFirewall, err)
+	}
+	if err := startRefusal(s, h); err != nil {
+		t.Fatalf("start with applied service rules: %v", err)
+	}
+	s.ApplyEgressAsRoot = func(context.Context) error { rootCalls++; return errors.New("root helper failed") }
+	s.ServiceSource = func(Yard) ([]HostService, bool, error) { return nil, true, nil }
+	if err := s.Ensure(ctx, fixtureYards(h)[0]); err == nil || !strings.Contains(err.Error(), "yard network reconcile") {
+		t.Fatalf("a failed root apply was not reported with its repair: %v", err)
+	}
+}
+
+// nftables.service flushes the ruleset when it starts, reloads or stops:
+// rules applied in an earlier state of that service are not converged.
+func TestEgressAppliedBeforeAFirewallRestartIsNotConverged(t *testing.T) {
+	ctx := context.Background()
+	h, s, egress := isolatedEgressHost(t)
+	egress.Epoch = "100"
+	if err := s.ApplyEgress(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := startRefusal(s, h); err != nil {
+		t.Fatalf("start in the applied epoch: %v", err)
+	}
+	egress.Epoch = "200"
+	if err := startRefusal(s, h); !errors.Is(err, ErrEgressNotConverged) || !strings.Contains(err.Error(), "nftables.service") {
+		t.Fatalf("start after a firewall restart = %v", err)
+	}
+	if err := s.CheckEgress(ctx, ""); !errors.Is(err, ErrEgressNotConverged) {
+		t.Fatalf("status after a firewall restart = %v", err)
+	}
+	if err := s.ApplyEgress(ctx, ""); err != nil || startRefusal(s, h) != nil {
+		t.Fatalf("reconcile did not converge: %v", err)
+	}
+	// A record an earlier release wrote has no epoch and is not refused for it.
+	egress.Record.Epoch = ""
+	egress.Epoch = "300"
+	if err := startRefusal(s, h); err != nil {
+		t.Fatalf("start with a record without epoch: %v", err)
+	}
+}
+
+// Every removal under isolation converges the host egress table as root:
+// without the removed yard's services and, with the last binding, the table.
+func TestRemovingAYardConvergesTheHostRulesAsRoot(t *testing.T) {
+	ctx := context.Background()
+	for _, services := range []bool{true, false} {
+		h, s, _ := isolatedEgressHost(t)
+		if services {
+			s.ServiceSource = func(y Yard) ([]HostService, bool, error) {
+				if y.Name == "a" {
+					return []HostService{{From: "a", Protocol: "tcp", Port: 5432, Destination: ServiceGateway, Profile: "db"}}, true, nil
+				}
+				return nil, true, nil
+			}
+			if err := s.Ensure(ctx, fixtureYards(h)[0]); err != nil {
+				t.Fatal(err)
+			}
+			s.ServiceSource = nil
+		}
+		rootCalls := 0
+		s.ApplyEgressAsRoot = func(context.Context) error { rootCalls++; return nil }
+		plan, err := s.PrepareRemoval(ctx, fixtureYards(h)[0])
+		if err != nil || !plan.Cleanup {
+			t.Fatalf("removal plan: %+v %v", plan, err)
+		}
+		remove := func() error {
+			h.Snapshot.Yards[0].InstanceFound = false
+			h.Snapshot.Yards[0].InstanceInfo.Status = "Stopped"
+			return nil
+		}
+		if err := s.WithRemovals(ctx, []RemovalPlan{plan}, remove, nil); err != nil {
+			t.Fatal(err)
+		}
+		if rootCalls != 1 || len(h.Stored.Policy.Services) != 0 {
+			t.Fatalf("services=%t: root applies=%d services=%+v", services, rootCalls, h.Stored.Policy.Services)
+		}
+	}
+}

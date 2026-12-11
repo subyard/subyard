@@ -28,6 +28,18 @@ type Service struct {
 	// consults it: a start or removal enforces the saved pairs.
 	// A yard it does not find keeps its saved profile pairs.
 	PairSource func(Yard) (pairs []Pair, found bool, err error)
+	// ServiceSource resolves the host and LAN services a yard's selected
+	// profiles declare, like PairSource. Saving them changes the host egress
+	// rules, which only a root context applies.
+	ServiceSource func(Yard) (services []HostService, found bool, err error)
+	// ApplyEgressAsRoot applies the host egress rules through the root
+	// helper after an apply saved changed services and after each removal
+	// under isolation; without it, a start refuses until yard network
+	// reconcile applies them.
+	ApplyEgressAsRoot func(context.Context) error
+	// HostFirewallActive reports an active host firewall (UFW), which must
+	// admit services on the bridge gateway itself.
+	HostFirewallActive func() bool
 	// UseApprovedIngress verifies the exact previously applied ingress projection
 	// without reading yard settings. Boot restore and post-activation recovery use it.
 	UseApprovedIngress bool
@@ -43,12 +55,28 @@ type Status struct {
 	Policy
 	Converged  bool   `json:"converged"`
 	Diagnostic string `json:"diagnostic,omitempty"`
+	// Unrestricted names running yards whose published ports admit every
+	// source until they restart or a reconcile restricts them.
+	Unrestricted []string `json:"unrestricted,omitempty"`
+	// HostFirewall are the commands an active host firewall needs to admit
+	// the saved services on the bridge gateway.
+	HostFirewall []string `json:"hostFirewall,omitempty"`
+}
+
+// UnrestrictedDiagnostic reports running yards whose published ports an
+// earlier release opened to every source, including other yards.
+func UnrestrictedDiagnostic(names []string) string {
+	return fmt.Sprintf("published ports of running yards %s also admit other yards until they restart; run yard network reconcile", strings.Join(names, ", "))
 }
 
 // Status retains the saved policy when the host cannot be reconciled or inspected.
 // ErrPairsNotSaved reports network pairs that selected profiles declare
 // differently from the saved ones.
 var ErrPairsNotSaved = errors.New("network pairs declared by profiles are not saved; run yard network reconcile")
+
+// ErrServicesNotSaved reports host and LAN services that selected profiles
+// declare differently from the saved ones.
+var ErrServicesNotSaved = errors.New("network services declared by profiles are not saved; run yard network reconcile")
 
 func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 	stored, err := s.Host.ReadPolicy(ctx)
@@ -58,16 +86,27 @@ func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 	// With isolation off, pairs restrict nothing and yard init leaves the
 	// declared ones unsaved, so status neither resolves nor reports them.
 	if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation {
-		s.PairSource = nil
+		s.PairSource, s.ServiceSource = nil, nil
 	}
 	plan, err := s.prepare(ctx, stored, yards, Change{})
 	if err != nil {
 		return Status{Policy: stored.Policy, Diagnostic: err.Error()}, nil
 	}
-	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed}
-	if s.PairSource != nil && !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
-		status.Diagnostic = ErrPairsNotSaved.Error()
+	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed, Unrestricted: plan.Unrestricted}
+	if s.HostFirewallActive != nil && s.HostFirewallActive() {
+		status.HostFirewall = HostFirewallRules(plan.Before.Policy, plan.Snapshot.Networks)
 	}
+	var diagnostics []string
+	if s.PairSource != nil && !slices.Equal(plan.Before.Policy.Pairs, plan.Policy.Pairs) {
+		diagnostics = append(diagnostics, ErrPairsNotSaved.Error())
+	}
+	if s.ServiceSource != nil && !slices.Equal(plan.Before.Policy.Services, plan.Policy.Services) {
+		diagnostics = append(diagnostics, ErrServicesNotSaved.Error())
+	}
+	if len(plan.Unrestricted) != 0 {
+		diagnostics = append(diagnostics, UnrestrictedDiagnostic(plan.Unrestricted))
+	}
+	status.Diagnostic = strings.Join(diagnostics, "; ")
 	return status, nil
 }
 
@@ -101,8 +140,20 @@ func (s Service) prepare(ctx context.Context, stored StoredPolicy, yards []Yard,
 			}
 		}
 	}
+	if s.ServiceSource != nil {
+		snapshot.DeclaredServices = map[string][]HostService{}
+		for _, observed := range snapshot.Yards {
+			services, found, resolveErr := s.ServiceSource(observed.Yard)
+			if resolveErr != nil {
+				return Plan{}, fmt.Errorf("resolve network services for yard %s: %w", observed.Name, resolveErr)
+			}
+			if found {
+				snapshot.DeclaredServices[observed.Name] = services
+			}
+		}
+	}
 	if s.UseApprovedIngress {
-		if s.ContractSource != nil || s.PairSource != nil {
+		if s.ContractSource != nil || s.PairSource != nil || s.ServiceSource != nil {
 			return Plan{}, errors.New("boot ingress verification cannot use a resource contract or pair source")
 		}
 		if err := applyApprovedBootIngress(&snapshot, stored.Policy); err != nil {
@@ -217,18 +268,24 @@ func (s Service) Apply(ctx context.Context, approved Plan) error {
 	if err != nil {
 		return err
 	}
-	defer release()
 	current, err := s.Prepare(ctx, approved.Yards, approved.Change)
-	if err != nil {
-		return err
+	if err == nil {
+		err = CheckApproved(approved, current)
 	}
-	if err := CheckApproved(approved, current); err != nil {
-		return err
+	if err == nil && current.Changed {
+		err = s.applyLocked(ctx, current)
 	}
-	if !current.Changed {
-		return nil
+	release()
+	// The root helper takes the host network lock itself and re-reads the
+	// saved policy; services only add exceptions, so rules that lag behind
+	// fail closed until it runs.
+	if err == nil && current.Changed && s.ApplyEgressAsRoot != nil && egressActive(current.Policy) &&
+		!slices.Equal(current.Before.Policy.Services, current.Policy.Services) {
+		if err = s.ApplyEgressAsRoot(ctx); err != nil {
+			err = fmt.Errorf("%w; run yard network reconcile", err)
+		}
 	}
-	return s.applyLocked(ctx, current)
+	return err
 }
 
 func (s Service) applyLocked(ctx context.Context, plan Plan) error {
@@ -428,9 +485,9 @@ func (s Service) observe(ctx context.Context, y Yard) (ObservedYard, error) {
 }
 
 func (s Service) Check(ctx context.Context, y Yard) error {
-	// A start enforces the saved pairs: saving a newly declared pair may
-	// restart its target, which only an applied network plan does.
-	s.PairSource = nil
+	// A start enforces the saved pairs and services: saving a newly declared
+	// pair may restart its target, which only an applied network plan does.
+	s.PairSource, s.ServiceSource = nil, nil
 	stored, err := s.Host.ReadPolicy(ctx)
 	if err != nil {
 		return err
@@ -447,7 +504,8 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 		refusals = append(refusals, ErrNotConverged)
 	}
 	if egressActive(plan.Before.Policy) {
-		refusals = append(refusals, checkEgress(s.Egress, plan.Snapshot.Networks, y.Network, false))
+		refusals = append(refusals, checkEgress(s.Egress, plan.Snapshot.Networks, y.Network, false,
+			egressAllows(plan.Before.Policy, y.Network)))
 	}
 	// A lone ErrNotConverged keeps its identity for the ACL restore in WithStart.
 	return domain.CollectRefusals(refusals...)
@@ -477,6 +535,34 @@ func (s *Service) PairChanges(ctx context.Context, y Yard) (added, removed []Pai
 	for _, pair := range plan.Before.Policy.Pairs {
 		if pair.From == y.Name && pair.Profile != "" && !slices.Contains(plan.Policy.Pairs, pair) {
 			removed = append(removed, pair)
+		}
+	}
+	return added, removed, nil
+}
+
+// ServiceChanges reports, under isolation, the host and LAN services of
+// yard y that its profiles declare and the saved policy lacks, and the saved
+// ones they no longer declare. Ensure saves both without restarting a yard.
+func (s *Service) ServiceChanges(ctx context.Context, y Yard) (added, removed []HostService, err error) {
+	if s == nil || s.ServiceSource == nil {
+		return nil, nil, nil
+	}
+	stored, err := s.Host.ReadPolicy(ctx)
+	if err != nil || !stored.Policy.Isolation {
+		return nil, nil, err
+	}
+	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, service := range plan.Policy.Services {
+		if service.From == y.Name && !slices.Contains(plan.Before.Policy.Services, service) {
+			added = append(added, service)
+		}
+	}
+	for _, service := range plan.Before.Policy.Services {
+		if service.From == y.Name && !slices.Contains(plan.Policy.Services, service) {
+			removed = append(removed, service)
 		}
 	}
 	return added, removed, nil
@@ -538,7 +624,7 @@ func (s Service) WithStart(ctx context.Context, y Yard, start func() error) erro
 // can pass; a yard never starts without its ACL. Any other drift stays for
 // yard network reconcile. The caller holds the host network lock.
 func (s Service) restoreACLReferences(ctx context.Context, y Yard) (bool, error) {
-	s.PairSource = nil
+	s.PairSource, s.ServiceSource = nil, nil
 	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
 	if err != nil {
 		return false, err
@@ -551,7 +637,7 @@ func (s Service) restoreACLReferences(ctx context.Context, y Yard) (bool, error)
 		observed := update.Yard
 		nic := maps.Clone(observed.ProfileDevices["eth0"])
 		if update.RemoveACL || !observed.InstanceFound || !strings.EqualFold(observed.InstanceInfo.Status, "stopped") ||
-			nic == nil || nic["security.acls"] != "" || !sameACL(observed.ACL, update.ACL) ||
+			nic == nil || !update.Restrict && (nic["security.acls"] != "" || !sameACL(observed.ACL, update.ACL)) ||
 			observed.ProjectConfig["restricted.networks.access"] != update.Access {
 			continue
 		}
@@ -562,6 +648,21 @@ func (s Service) restoreACLReferences(ctx context.Context, y Yard) (bool, error)
 		if s.Guard != nil {
 			if err := s.Guard(ctx); err != nil {
 				return restored, err
+			}
+		}
+		// Restrict the published ports an earlier release opened to every
+		// source: Incus updates the ACL only while no NIC references it.
+		if update.Restrict {
+			if _, err := detachACLReference(ctx, s.Host, observed); err != nil {
+				return restored, fmt.Errorf("detach the network ACL of yard %s: %w", observed.Name, err)
+			}
+			if observed, err = s.observe(ctx, observed.Yard); err != nil {
+				return restored, err
+			}
+			acl := update.ACL
+			acl.Exists, acl.ETag, acl.IDLabel = observed.ACL.Exists, observed.ACL.ETag, observed.ACL.IDLabel
+			if err := s.Host.WriteNetworkACL(ctx, acl); err != nil {
+				return restored, fmt.Errorf("restrict the published ports of yard %s: %w", observed.Name, err)
 			}
 		}
 		if err := s.Host.WriteProfileNIC(ctx, observed, nic); err != nil {
@@ -598,7 +699,8 @@ func (s Service) PrepareRemoval(ctx context.Context, y Yard) (RemovalPlan, error
 			break
 		}
 	}
-	paired := slices.ContainsFunc(stored.Policy.Pairs, func(pair Pair) bool { return pair.From == y.Name || pair.To == y.Name })
+	paired := slices.ContainsFunc(stored.Policy.Pairs, func(pair Pair) bool { return pair.From == y.Name || pair.To == y.Name }) ||
+		slices.ContainsFunc(stored.Policy.Services, func(service HostService) bool { return service.From == y.Name })
 	plan.Cleanup = bound || paired || len(stored.Policy.Peers(y.Name)) > 0 || slices.Contains(stored.Policy.Removing, y.Name)
 	if plan.Cleanup {
 		plan.Consequences = []string{"remove this yard's saved network links, pairs and owned ACL"}
@@ -632,7 +734,22 @@ func (s Service) WithRemovals(ctx context.Context, approved []RemovalPlan, remov
 	if err != nil {
 		return err
 	}
-	defer release()
+	converge := false
+	err = s.withRemovalsLocked(ctx, approved, remove, after, &converge)
+	release()
+	// The host egress table follows the policy without the removed yards,
+	// their services and, with the last binding, the table itself. Only the
+	// root helper applies it, and it takes the lock itself.
+	if err == nil && converge && s.ApplyEgressAsRoot != nil {
+		if err = s.ApplyEgressAsRoot(ctx); err != nil {
+			err = fmt.Errorf("%w; run yard network reconcile", err)
+		}
+	}
+	return err
+}
+
+func (s Service) withRemovalsLocked(ctx context.Context, approved []RemovalPlan, remove, after func() error, converge *bool) error {
+	var err error
 	if len(approved) == 0 {
 		if err := remove(); err != nil {
 			return err
@@ -651,7 +768,8 @@ func (s Service) WithRemovals(ctx context.Context, approved []RemovalPlan, remov
 		}
 		seen[plan.Yard.Name] = true
 		bound := slices.Contains(before.Policy.Removing, plan.Yard.Name) || len(before.Policy.Peers(plan.Yard.Name)) > 0 ||
-			slices.ContainsFunc(before.Policy.Pairs, func(pair Pair) bool { return pair.From == plan.Yard.Name || pair.To == plan.Yard.Name })
+			slices.ContainsFunc(before.Policy.Pairs, func(pair Pair) bool { return pair.From == plan.Yard.Name || pair.To == plan.Yard.Name }) ||
+			slices.ContainsFunc(before.Policy.Services, func(service HostService) bool { return service.From == plan.Yard.Name })
 		for _, binding := range before.Policy.Bindings {
 			if binding.Yard.Name == plan.Yard.Name {
 				if binding.Yard != plan.Yard {
@@ -758,6 +876,7 @@ func (s Service) WithRemovals(ctx context.Context, approved []RemovalPlan, remov
 		if err = s.applyLocked(ctx, plan); err != nil {
 			return err
 		}
+		*converge = egressActive(before.Policy) || egressActive(plan.Policy)
 	}
 	if after != nil {
 		return after()
@@ -786,14 +905,17 @@ func removalPolicies(before Policy, targets []string) (Policy, Policy, Policy, e
 	applying := pending
 	applying.Links = slices.Clone(pending.Links)
 	applying.Pairs = slices.Clone(pending.Pairs)
+	applying.Services = slices.Clone(pending.Services)
 	for _, name := range targets {
 		applying.Links = slices.DeleteFunc(applying.Links, func(link Link) bool { return link.A == name || link.B == name })
 		applying.forgetPairs(name)
+		applying.Services = slices.DeleteFunc(applying.Services, func(service HostService) bool { return service.From == name })
 	}
 	applying.Revision++
 	complete := applying
 	complete.Links = slices.Clone(applying.Links)
 	complete.Pairs = slices.Clone(applying.Pairs)
+	complete.Services = slices.Clone(applying.Services)
 	complete.Bindings = slices.Clone(applying.Bindings)
 	for _, name := range targets {
 		complete.Forget(name)

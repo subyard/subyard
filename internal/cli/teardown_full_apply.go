@@ -240,6 +240,14 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 		}
 	}
 	if saved.Stage == uninstall.RecoveryYardsRemoved {
+		// Every yard is gone and the network lock released: the host egress
+		// table follows the host policy, which other installations' yards
+		// may still bind. Resumed after a reboot, it applies it again.
+		if len(saved.Yards) > 0 || len(saved.Services) > 0 || len(saved.Shared) > 0 {
+			if err = leaf("converge-egress", values); err != nil {
+				return result, err
+			}
+		}
 		for index, edit := range saved.Startup {
 			preparedEdit, editErr := edit.PrepareApply()
 			if editErr != nil {

@@ -65,6 +65,22 @@ func (runtime Runtime) NetworkPairChanges(ctx context.Context) (added, removed [
 	return planner.PairChanges(ctx, runtime.networkPolicyYard())
 }
 
+// networkServicePlanner reports the host and LAN services a reconcile of
+// the yard saves.
+type networkServicePlanner interface {
+	ServiceChanges(context.Context, yardnetwork.Yard) (added, removed []yardnetwork.HostService, err error)
+}
+
+// NetworkServiceChanges reports the host and LAN services that the
+// network-policy stage saves for this yard under isolation.
+func (runtime Runtime) NetworkServiceChanges(ctx context.Context) (added, removed []yardnetwork.HostService, err error) {
+	planner, ok := runtime.NetworkPolicy.(networkServicePlanner)
+	if !ok {
+		return nil, nil, nil
+	}
+	return planner.ServiceChanges(ctx, runtime.networkPolicyYard())
+}
+
 type vmIPv4Pinner interface {
 	PinVMIPv4(context.Context, yardnetwork.Yard, bool) (bool, error)
 }
@@ -188,7 +204,11 @@ func (runtime Runtime) CheckStage(ctx context.Context, stage ports.ReconcileStag
 			return false, routeErr
 		}
 		added, removed, pairErr := runtime.NetworkPairChanges(ctx)
-		return len(added)+len(removed) == 0, pairErr
+		if pairErr != nil || len(added)+len(removed) != 0 {
+			return false, pairErr
+		}
+		addedServices, removedServices, serviceErr := runtime.NetworkServiceChanges(ctx)
+		return len(addedServices)+len(removedServices) == 0, serviceErr
 	case ports.ReconcileStagePower, ports.ReconcileStageFinalize:
 		return runtime.powerReadyForFinalize(ctx)
 	case ports.ReconcileStageNetworkGuard:

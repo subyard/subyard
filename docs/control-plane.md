@@ -2277,6 +2277,21 @@ may be the broker: other yards' sessions through it, such as test-VM leases, end
 --port` refuses a pair a profile declares; deselect the profile instead. Pairs are IPv4 only:
 yards under isolation have no IPv6 path to each other, so an IPv6 connection fails closed.
 
+An environment profile declares the host and LAN services that every yard selecting it may
+reach under isolation in its `profile.conf`, for example
+`YARD_EGRESS_SERVICES="tcp/5432@gateway udp/514@192.168.1.10 tcp/443@192.168.8.0/24"`.
+`@gateway` is the bridge gateway address on the host; any other host address stays closed.
+An IPv4 address or canonical prefix of at least `/8` is a destination beyond the host, such
+as a LAN server. Services are IPv4 only and admit the yard's fixed IPv4 alone. They are saved
+like profile pairs, by `yard network reconcile` or another network command and, under
+isolation, by `yard init` of the yard, whose plan names each service; saving one applies the
+host egress rules as root through `sudo` and restarts no yard. A start refuses while the
+applied rules lack a saved service, until `yard network reconcile` applies them. Subyard
+changes only its own nftables table, not the host firewall: with UFW active, the input
+policy still drops a gateway service until the operator allows it. `yard network status`
+and `yard security` then print the exact command, such as
+`ufw allow in on incusbr0 from 10.80.0.10 to 10.80.0.1 port 5432 proto tcp`, to run as root.
+
 A profile mounts a service's route registry with `SERVICE_ROUTES="<service id>"` in its
 `profile.conf`. The service profile names the registry as `infrastructure_service.route_root`
 below the data root; a yard that selects the profile gets it read-only at
@@ -2300,7 +2315,11 @@ change in the same ETag-checked update, so a release before pairs still reads th
 After a rollback under isolation, that release finds the pair rules in target ACLs not
 converged and refuses managed starts until `yard network reconcile` removes them. With isolation
 enabled and saved pairs, a rollback to 0.36.0 starts no yard, including at boot, until
-`yard network reconcile`. Before rolling back, run `yard network isolation off` (or remove the
+`yard network reconcile`. Services live in `user.subyard.network_services`, which earlier
+releases ignore: after a rollback to 0.37.0 the host egress rules close every saved
+service. A yard whose published ports were restricted has an ACL that 0.37.0 does not
+expect, so with isolation enabled it starts no such yard, including at boot, until
+`yard network reconcile`, which opens those ports to every source again. Before rolling back, run `yard network isolation off` (or remove the
 operator pairs and deselect the profiles that declare pairs); after rolling back, run
 `yard network reconcile`. `internal/adapters/incusclient/network.go` performs exact,
 ETag-checked Incus operations. It preserves unrelated project and profile fields.
@@ -2316,7 +2335,14 @@ Address allocation includes DHCP and static reservations across every project sh
 the bridge; a fixed address claimed by another network identity fails preflight.
 Ingress permits only explicit IPv4 peers, the sources of pairs on their port and the
 bridge gateway's SSH relay; default
-ingress denies IPv6 as well. This controls new direct network flows, not
+ingress denies IPv6 as well. A port that a VM yard publishes through an owned preview or
+resource route admits every IPv4 source outside the bridge subnet, which the host's proxy
+forwards unchanged, and the bridge gateway, from which the host itself connects; other yards
+reach it only through a link or a pair. Earlier releases admitted every source there.
+A running yard keeps that ACL until it restarts, so `yard update` restarts no yard for it;
+`yard network status` and `yard security` name such yards, and `yard network reconcile`
+restricts them, restarting each. A start of a stopped yard restricts its ACL first,
+including at boot. This controls new direct network flows, not
 application-level forwarding deliberately provided by a peer.
 
 Egress from the bridge is limited by the host nftables table `inet subyard_egress`. It
@@ -2350,7 +2376,15 @@ gateway addresses. Changed host prefixes, for example after the host joins anoth
 network, do not refuse a start: `yard network status` reports that host networks changed,
 and `yard network reconcile` or the next boot applies the table again; until then yards
 keep the previous rules, and other network commands such as `link` do not need `sudo` for
-it. Disabling isolation removes the table.
+it. Disabling isolation removes the table. The table is one per host and follows the host
+policy: every root apply renders it from the policy and replaces it with `nft -f`. The
+record also binds the state of `nftables.service`, which flushes the whole ruleset when it
+starts, reloads or stops; once that state changes, starts refuse and status reports drift
+until `yard network reconcile` or the next boot applies the table again. Removing a yard
+under isolation applies the table as root through `sudo`, without that yard and its
+services, and only warns when that fails; with the last binding the table goes. A full
+uninstall applies it once more after removing its yards, so the table keeps the yards of
+another installation on the host.
 
 On Incus 6.0.6, NIC-filter changes are not atomic and updating an attached ACL can fail
 for restricted-project references. Apply therefore stops affected running yards, detaches

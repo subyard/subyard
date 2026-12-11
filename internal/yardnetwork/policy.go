@@ -3,6 +3,7 @@ package yardnetwork
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +24,9 @@ const (
 	PolicyKey     = "user.subyard.network_policy"
 	// PairsKey holds the directed pairs beside the policy, whose strict
 	// decoding in earlier releases refuses fields it does not know.
-	PairsKey      = "user.subyard.network_pairs"
+	PairsKey = "user.subyard.network_pairs"
+	// ServicesKey holds the host and LAN services that profiles declare.
+	ServicesKey   = "user.subyard.network_services"
 	MaxPolicySize = 1 << 20
 )
 
@@ -58,16 +61,18 @@ func ParsePort(text string) (string, int, error) {
 }
 
 type Policy struct {
-	Schema           int       `json:"schema"`
-	Isolation        bool      `json:"isolation"`
-	Links            []Link    `json:"links,omitempty"`
-	Pairs            []Pair    `json:"pairs,omitempty"`
-	Revision         uint64    `json:"revision"`
-	AppliedRevision  uint64    `json:"appliedRevision"`
-	Bindings         []Binding `json:"bindings,omitempty"`
-	AppliedIsolation bool      `json:"appliedIsolation"`
-	PendingStart     []string  `json:"pendingStart,omitempty"`
-	Removing         []string  `json:"removing,omitempty"`
+	Schema    int    `json:"schema"`
+	Isolation bool   `json:"isolation"`
+	Links     []Link `json:"links,omitempty"`
+	Pairs     []Pair `json:"pairs,omitempty"`
+	// Services live in ServicesKey, like pairs in PairsKey.
+	Services         []HostService `json:"services,omitempty"`
+	Revision         uint64        `json:"revision"`
+	AppliedRevision  uint64        `json:"appliedRevision"`
+	Bindings         []Binding     `json:"bindings,omitempty"`
+	AppliedIsolation bool          `json:"appliedIsolation"`
+	PendingStart     []string      `json:"pendingStart,omitempty"`
+	Removing         []string      `json:"removing,omitempty"`
 }
 
 // Binding retains the original settings so disabling isolation restores them.
@@ -159,6 +164,7 @@ func Decode(content []byte) (Policy, error) {
 func Encode(policy Policy) ([]byte, error) {
 	policy.Links = slices.Clone(policy.Links)
 	policy.Pairs = slices.Clone(policy.Pairs)
+	policy.Services = slices.Clone(policy.Services)
 	policy.Bindings = slices.Clone(policy.Bindings)
 	for index := range policy.Bindings {
 		policy.Bindings[index].ApprovedIngress = slices.Clone(policy.Bindings[index].ApprovedIngress)
@@ -176,45 +182,134 @@ func Encode(policy Policy) ([]byte, error) {
 	return content, nil
 }
 
-// EncodeStored splits a policy into the content of PolicyKey and of
-// PairsKey, which is empty without pairs.
-func EncodeStored(policy Policy) (content, pairs []byte, err error) {
+// EncodeStored splits a policy into the content of PolicyKey, of PairsKey
+// and of ServicesKey; the latter two are empty without entries.
+func EncodeStored(policy Policy) (content, pairs, services []byte, err error) {
 	if _, err = Encode(policy); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	stored := slices.Clone(policy.Pairs)
+	stored, declared := slices.Clone(policy.Pairs), slices.Clone(policy.Services)
 	sortPairs(stored)
-	policy.Pairs = nil
-	if content, err = Encode(policy); err != nil || len(stored) == 0 {
-		return content, nil, err
+	sortServices(declared)
+	policy.Pairs, policy.Services = nil, nil
+	if content, err = Encode(policy); err != nil {
+		return nil, nil, nil, err
 	}
-	pairs, err = json.Marshal(stored)
-	return content, pairs, err
+	if len(stored) != 0 {
+		if pairs, err = json.Marshal(stored); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if len(declared) != 0 {
+		services, err = json.Marshal(declared)
+	}
+	return content, pairs, services, err
 }
 
-// DecodeStored reads the policy from the contents of PolicyKey and PairsKey.
-func DecodeStored(content, pairs []byte) (Policy, error) {
-	policy, err := Decode(content)
-	if err != nil || len(pairs) == 0 {
-		return policy, err
+// decodeKey strictly decodes the JSON array of one policy key.
+func decodeKey[T any](content []byte, name string) ([]T, error) {
+	if len(content) > MaxPolicySize {
+		return nil, fmt.Errorf("network %s exceed their size bound", name)
 	}
-	if len(pairs) > MaxPolicySize {
-		return Policy{}, errors.New("network pairs exceed their size bound")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(pairs))
+	decoder := json.NewDecoder(bytes.NewReader(content))
 	decoder.DisallowUnknownFields()
-	var stored []Pair
+	var stored []T
 	if err := decoder.Decode(&stored); err != nil {
-		return Policy{}, fmt.Errorf("decode network pairs: %w", err)
+		return nil, fmt.Errorf("decode network %s: %w", name, err)
 	}
 	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return Policy{}, errors.New("network pairs have trailing content")
+		return nil, fmt.Errorf("network %s have trailing content", name)
 	}
-	if len(policy.Pairs) != 0 {
-		return Policy{}, errors.New("network policy and its pairs key both hold pairs")
+	return stored, nil
+}
+
+// DecodeStored reads the policy from the contents of PolicyKey, PairsKey
+// and ServicesKey.
+func DecodeStored(content, pairs, services []byte) (Policy, error) {
+	policy, err := Decode(content)
+	if err != nil || len(pairs) == 0 && len(services) == 0 {
+		return policy, err
 	}
-	policy.Pairs = stored
+	if len(pairs) != 0 {
+		stored, err := decodeKey[Pair](pairs, "pairs")
+		if err != nil {
+			return Policy{}, err
+		}
+		if len(policy.Pairs) != 0 {
+			return Policy{}, errors.New("network policy and its pairs key both hold pairs")
+		}
+		policy.Pairs = stored
+	}
+	if len(services) != 0 {
+		if len(policy.Services) != 0 {
+			return Policy{}, errors.New("network policy and its services key both hold services")
+		}
+		if policy.Services, err = decodeKey[HostService](services, "services"); err != nil {
+			return Policy{}, err
+		}
+	}
 	return policy, policy.normalize()
+}
+
+// HostService lets yard From open connections to a service of the host or
+// the LAN while isolation is enabled. Destination is "gateway", the bridge
+// gateway address on the host, or a canonical IPv4 prefix beyond the host.
+// Profile names the environment profile that declares it.
+type HostService struct {
+	From        string `json:"from"`
+	Protocol    string `json:"protocol"`
+	Port        int    `json:"port"`
+	Destination string `json:"destination"`
+	Profile     string `json:"profile"`
+}
+
+// ServiceGateway is the destination of a service on the bridge gateway.
+const ServiceGateway = "gateway"
+
+func (service HostService) String() string {
+	return fmt.Sprintf("%s -> %s %s/%d", service.From, service.Destination, service.Protocol, service.Port)
+}
+
+func validService(service HostService) error {
+	if !domain.SafeName(service.From) || !domain.SafeName(service.Profile) {
+		return errors.New("a network service requires a local yard name and its profile")
+	}
+	if _, _, err := ParsePort(service.Protocol + "/" + strconv.Itoa(service.Port)); err != nil {
+		return fmt.Errorf("a network service has an invalid port: %w", err)
+	}
+	if service.Destination == ServiceGateway {
+		return nil
+	}
+	prefix, err := netip.ParsePrefix(service.Destination)
+	if err != nil || !prefix.Addr().Is4() || prefix.Bits() < 8 || prefix.Masked() != prefix || prefix.String() != service.Destination {
+		return fmt.Errorf("a network service has an invalid destination %q", service.Destination)
+	}
+	return nil
+}
+
+// DeclareServices replaces the services of yard from with declared.
+func (policy *Policy) DeclareServices(from string, declared []HostService) error {
+	policy.Services = slices.DeleteFunc(slices.Clone(policy.Services), func(service HostService) bool { return service.From == from })
+	for _, service := range declared {
+		if service.From != from {
+			return errors.New("a declared network service must name its source yard")
+		}
+		if err := validService(service); err != nil {
+			return err
+		}
+		if !slices.Contains(policy.Services, service) {
+			policy.Services = append(policy.Services, service)
+		}
+	}
+	sortServices(policy.Services)
+	return nil
+}
+
+func sortServices(services []HostService) {
+	slices.SortFunc(services, func(a, b HostService) int {
+		return cmp.Or(strings.Compare(a.From, b.From), strings.Compare(a.Destination, b.Destination),
+			strings.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Port, b.Port), strings.Compare(a.Profile, b.Profile))
+	})
 }
 
 // AddPair saves an operator pair.
@@ -286,6 +381,7 @@ func (policy *Policy) Unlink(a, b string) error {
 func (policy *Policy) Forget(name string) {
 	policy.Links = slices.DeleteFunc(policy.Links, func(link Link) bool { return link.A == name || link.B == name })
 	policy.forgetPairs(name)
+	policy.Services = slices.DeleteFunc(policy.Services, func(service HostService) bool { return service.From == name })
 	policy.Bindings = slices.DeleteFunc(policy.Bindings, func(binding Binding) bool { return binding.Yard.Name == name })
 }
 
@@ -334,6 +430,17 @@ func (policy *Policy) normalize() error {
 		seenPairs[pair] = true
 	}
 	sortPairs(policy.Pairs)
+	seenServices := make(map[HostService]bool, len(policy.Services))
+	for _, service := range policy.Services {
+		if err := validService(service); err != nil {
+			return err
+		}
+		if seenServices[service] {
+			return errors.New("network policy contains a duplicate service")
+		}
+		seenServices[service] = true
+	}
+	sortServices(policy.Services)
 	bindings := map[string]bool{}
 	identities := map[string]bool{}
 	addresses := map[string]bool{}

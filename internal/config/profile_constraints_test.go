@@ -208,3 +208,31 @@ func TestProfileServiceRoutesDeclareRouteRegistries(t *testing.T) {
 		t.Fatalf("invalid declarations were not all reported: %v", err)
 	}
 }
+
+func TestProfileEgressServicesDeclareHostAndLANServices(t *testing.T) {
+	root := testkit.TempDir(t)
+	for name, body := range map[string]string{
+		"client": "YARD_EGRESS_SERVICES=\"tcp/5432@gateway udp/514@192.168.1.10 tcp/443@192.168.8.0/24\"\n",
+		"broken": "YARD_EGRESS_SERVICES=\"tcp/5432@host\"\nYARD_PEERS=\"tcp/22@pool\"\n",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, "profiles", name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, filepath.Join(root, "profiles", name, "profile.conf"), []byte(body), 0o644)
+	}
+	services, err := ProfileEgressServices(root, "client")
+	want := []ProfileEgressService{{"tcp", 5432, "gateway"}, {"udp", 514, "192.168.1.10/32"}, {"tcp", 443, "192.168.8.0/24"}}
+	if err != nil || !reflect.DeepEqual(services, want) {
+		t.Fatalf("services=%+v err=%v", services, err)
+	}
+	err = validateProfileConstraints(root, "named", environment{"ENVIRONMENT_PROFILES": "broken"})
+	if err == nil || !strings.Contains(err.Error(), "unsupported YARD_EGRESS_SERVICES") || !strings.Contains(err.Error(), "unsupported YARD_PEERS") {
+		t.Fatalf("invalid declarations were not all reported: %v", err)
+	}
+	for _, value := range []string{"tcp/22", "tcp/0@gateway", "sctp/22@gateway", "tcp/22@", "tcp/22@0.0.0.0/0", "tcp/22@192.168.1.5/24",
+		"tcp/22@fd00::1", "tcp/22@10.0.0.0/7", "tcp/22@010.0.0.1", "tcp/22@service:pool"} {
+		if _, valid := parseProfileEgressServices(value); valid {
+			t.Errorf("YARD_EGRESS_SERVICES %q accepted", value)
+		}
+	}
+}

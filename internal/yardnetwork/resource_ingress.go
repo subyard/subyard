@@ -130,17 +130,21 @@ func validateResourceIngressRemoval(actual Plan, target Yard, contract resource.
 		!maps.Equal(current.Config, wanted.Config) || !slices.Equal(current.Egress, wanted.Egress) {
 		return errors.New("resource ingress removal would change more than the target ACL")
 	}
-	allowance := Rule{Action: "allow", State: "enabled", Protocol: protocol, DestinationPort: strconv.Itoa(guestPort)}
+	prefix, _ := netip.ParsePrefix(actual.Snapshot.Networks[target.Network].Config["ipv4.address"])
+	published := publishedSources(prefix)
+	allowance := Rule{Action: "allow", State: "enabled", Source: published, Protocol: protocol, DestinationPort: strconv.Itoa(guestPort)}
 	removed := false
 	remaining := make([]Rule, 0, len(current.Ingress))
 	for _, rule := range current.Ingress {
-		if rule == allowance && !removed {
+		// An earlier release published the port to every source.
+		if (rule == allowance || rule == unrestrictedACL(ACL{Ingress: []Rule{allowance}}, published).Ingress[0]) && !removed {
 			removed = true
 			continue
 		}
 		remaining = append(remaining, rule)
 	}
-	if !removed || !slices.Equal(remaining, wanted.Ingress) {
+	// Removal also restricts the other published ports of an earlier release.
+	if !removed || !slices.Equal(remaining, wanted.Ingress) && !slices.Equal(remaining, unrestrictedACL(wanted, published).Ingress) {
 		return errors.New("resource ingress removal would change unrelated ACL rules")
 	}
 	return nil

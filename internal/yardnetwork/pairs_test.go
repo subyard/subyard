@@ -25,27 +25,38 @@ func TestStoredPairsLiveInTheirOwnKey(t *testing.T) {
 	policy := Policy{Schema: SchemaVersion, Links: []Link{{A: "a", B: "b"}}, Pairs: []Pair{
 		{From: "c", To: "a", Protocol: "tcp", Port: 22, Profile: "client"},
 		{From: "a", To: "b", Protocol: "udp", Port: 53},
-	}}
-	content, pairs, err := EncodeStored(policy)
+	}, Services: []HostService{{From: "a", Protocol: "tcp", Port: 5432, Destination: ServiceGateway, Profile: "db"}}}
+	content, pairs, services, err := EncodeStored(policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(content), "pairs") || !strings.Contains(string(pairs), `"profile":"client"`) {
-		t.Fatalf("pairs not split from the policy key: %s | %s", content, pairs)
+	if strings.Contains(string(content), "pairs") || !strings.Contains(string(pairs), `"profile":"client"`) ||
+		strings.Contains(string(content), "services") || !strings.Contains(string(services), `"destination":"gateway"`) {
+		t.Fatalf("pairs and services not split from the policy key: %s | %s | %s", content, pairs, services)
 	}
 	// An earlier release decodes the policy key strictly and must accept it.
 	if _, err := Decode(content); err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := DecodeStored(content, pairs)
+	decoded, err := DecodeStored(content, pairs, services)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(decoded.Pairs, []Pair{policy.Pairs[1], policy.Pairs[0]}) {
-		t.Fatalf("pairs did not round-trip sorted: %+v", decoded.Pairs)
+	if !slices.Equal(decoded.Pairs, []Pair{policy.Pairs[1], policy.Pairs[0]}) || !slices.Equal(decoded.Services, policy.Services) {
+		t.Fatalf("pairs or services did not round-trip sorted: %+v %+v", decoded.Pairs, decoded.Services)
 	}
-	if content, pairs, err = EncodeStored(Policy{Schema: SchemaVersion}); err != nil || pairs != nil {
-		t.Fatalf("a policy without pairs wrote a pairs key: %q %v", pairs, err)
+	if content, pairs, services, err = EncodeStored(Policy{Schema: SchemaVersion}); err != nil || pairs != nil || services != nil {
+		t.Fatalf("a policy without pairs or services wrote their keys: %q %q %v", pairs, services, err)
+	}
+	for name, stored := range map[string]string{
+		"duplicate":     `[{"from":"a","protocol":"tcp","port":22,"destination":"gateway","profile":"p"},{"from":"a","protocol":"tcp","port":22,"destination":"gateway","profile":"p"}]`,
+		"destination":   `[{"from":"a","protocol":"tcp","port":22,"destination":"10.0.0.1/8","profile":"p"}]`,
+		"profile":       `[{"from":"a","protocol":"tcp","port":22,"destination":"gateway","profile":""}]`,
+		"unknown field": `[{"from":"a","protocol":"tcp","port":22,"destination":"gateway","profile":"p","extra":1}]`,
+	} {
+		if _, err := DecodeStored(content, nil, []byte(stored)); err == nil {
+			t.Errorf("%s services accepted", name)
+		}
 	}
 	for name, stored := range map[string]string{
 		"duplicate":     `[{"from":"a","to":"b","protocol":"tcp","port":22},{"from":"a","to":"b","protocol":"tcp","port":22}]`,
@@ -53,7 +64,7 @@ func TestStoredPairsLiveInTheirOwnKey(t *testing.T) {
 		"port":          `[{"from":"a","to":"b","protocol":"tcp","port":0}]`,
 		"unknown field": `[{"from":"a","to":"b","protocol":"tcp","port":22,"extra":1}]`,
 	} {
-		if _, err := DecodeStored(content, []byte(stored)); err == nil {
+		if _, err := DecodeStored(content, []byte(stored), nil); err == nil {
 			t.Errorf("%s pairs accepted", name)
 		}
 	}

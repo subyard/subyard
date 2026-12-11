@@ -181,7 +181,7 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 		}
 		consequence := desired
 		if native.Stage.ID == ports.ReconcileStageNetworkPolicy {
-			consequence += networkPairConsequence(execution.networkPairs)
+			consequence += networkPairConsequence(execution.networkPairs) + networkServiceConsequence(execution.networkServices)
 		}
 		if detach := execution.extrasDetach; native.Stage.ID == ports.ReconcileStageExtras && detach.Unverified {
 			consequence = fmt.Sprintf("yard %s: detaches any attached yx-* device that no selected profile requests (the instance is not readable now)", yard.YardName)
@@ -305,8 +305,9 @@ func (execution *initExecution) stateBinding() string {
 		Runtimes  string
 		Hooks     string
 		Pairs     [2][]yardnetwork.Pair
+		Services  [2][]yardnetwork.HostService
 	}{
-		execution.legacyContinuation.binding(), bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.stateBinding(), execution.runtimePlan.Binding(), execution.hookPlan.Binding(), execution.networkPairs})
+		execution.legacyContinuation.binding(), bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.stateBinding(), execution.runtimePlan.Binding(), execution.hookPlan.Binding(), execution.networkPairs, execution.networkServices})
 }
 
 func (execution *initExecution) resetBinding() string {
@@ -446,6 +447,7 @@ func (execution *initExecution) bridgeConversionConsequence() string {
 // there is no isolation and nothing to assess.
 func (execution *initExecution) assessNetworkPairs(ctx context.Context, runtime reconcileruntime.Runtime) error {
 	execution.networkPairs = [2][]yardnetwork.Pair{}
+	execution.networkServices = [2][]yardnetwork.HostService{}
 	if execution.mode == initReset || runtime.Incus == nil || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
 		return step.Stage.ID == ports.ReconcileStageNetworkPolicy && !step.Converged
 	}) {
@@ -459,7 +461,25 @@ func (execution *initExecution) assessNetworkPairs(ctx context.Context, runtime 
 		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageNetworkPolicy, err)
 	}
 	execution.networkPairs = [2][]yardnetwork.Pair{added, removed}
+	addedServices, removedServices, err := runtime.NetworkServiceChanges(ctx)
+	if err != nil {
+		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageNetworkPolicy, err)
+	}
+	execution.networkServices = [2][]yardnetwork.HostService{addedServices, removedServices}
 	return nil
+}
+
+func networkServiceConsequence(services [2][]yardnetwork.HostService) string {
+	var text []string
+	for index, verb := range []string{"save", "remove"} {
+		for _, service := range services[index] {
+			text = append(text, fmt.Sprintf("%s network service %s declared by profile %s", verb, service, service.Profile))
+		}
+	}
+	if len(text) == 0 {
+		return ""
+	}
+	return boundedStepList(". ", text, "; ", "services") + "; applies the host egress rules as root without restarting yards"
 }
 
 func networkPairConsequence(pairs [2][]yardnetwork.Pair) string {

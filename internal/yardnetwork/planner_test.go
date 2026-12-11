@@ -48,7 +48,7 @@ func TestIsolationAllowsOnlySelectedOwnedPublicUDPGuestPort(t *testing.T) {
 			}
 			found := false
 			for _, rule := range update.ACL.Ingress {
-				if rule.Protocol == "udp" && rule.DestinationPort == "41999" && rule.Source == "" {
+				if rule.Protocol == "udp" && rule.DestinationPort == "41999" && rule.Source == FixturePublished {
 					found = true
 				}
 			}

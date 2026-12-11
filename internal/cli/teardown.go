@@ -603,6 +603,17 @@ func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *applicat
 			}
 			removals = append(removals, *yard.Network)
 		}
+		if cli.options.AdapterRunner == nil && service.ApplyEgressAsRoot == nil {
+			// The yards are already removed: a failed apply of their host
+			// services leaves stale exceptions that starts refuse, not a
+			// failed teardown.
+			service.ApplyEgressAsRoot = func(ctx context.Context) error {
+				if err := cli.applyEgressAsRoot(ctx); err != nil {
+					fmt.Fprintf(diagnostics, "Warning: %v; run yard network reconcile\n", err)
+				}
+				return nil
+			}
+		}
 		err = service.WithRemovals(ctx, removals, apply, after)
 	}
 	if err == nil {

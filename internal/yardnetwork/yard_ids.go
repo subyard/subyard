@@ -137,6 +137,7 @@ func (host IDKeyedHost) InspectNetwork(ctx context.Context, yards []Yard) (Snaps
 		if ids[observed.Name] == label {
 			observed.ACL.Config = maps.Clone(observed.ACL.Config)
 			observed.ACL.Config[aclYardLabel] = observed.Name
+			observed.ACL.IDLabel = label
 		}
 	}
 	return snapshot, nil
@@ -149,8 +150,8 @@ func (host IDKeyedHost) rekeyStored(policy Policy, observed StoredPolicy, writab
 		return policy, nil
 	}
 	present := map[string]bool{}
-	if observed.Content != "" || observed.Pairs != "" {
-		stored, err := DecodeStored([]byte(observed.Content), []byte(observed.Pairs))
+	if observed.Content != "" || observed.Pairs != "" || observed.Services != "" {
+		stored, err := DecodeStored([]byte(observed.Content), []byte(observed.Pairs), []byte(observed.Services))
 		if err != nil {
 			return Policy{}, err
 		}
@@ -162,6 +163,7 @@ func (host IDKeyedHost) rekeyStored(policy Policy, observed StoredPolicy, writab
 }
 
 // WriteNetworkACL labels a writable yard's network ACL with its stable ID.
+// Without writable IDs, as at boot, it keeps the stable-ID label it read.
 func (host IDKeyedHost) WriteNetworkACL(ctx context.Context, acl ACL) error {
 	if name := acl.Config[aclYardLabel]; host.Writable != nil && name != "" {
 		writable, err := host.Writable(ctx)
@@ -172,6 +174,9 @@ func (host IDKeyedHost) WriteNetworkACL(ctx context.Context, acl ACL) error {
 			acl.Config = maps.Clone(acl.Config)
 			acl.Config[aclYardLabel] = id
 		}
+	} else if name != "" && acl.IDLabel != "" {
+		acl.Config = maps.Clone(acl.Config)
+		acl.Config[aclYardLabel] = acl.IDLabel
 	}
 	return host.Host.WriteNetworkACL(ctx, acl)
 }
@@ -184,6 +189,9 @@ func policyKeys(policy Policy) []string {
 	}
 	for _, pair := range policy.Pairs {
 		keys = append(keys, pair.From, pair.To)
+	}
+	for _, service := range policy.Services {
+		keys = append(keys, service.From)
 	}
 	for _, binding := range policy.Bindings {
 		keys = append(keys, binding.Yard.Name)
@@ -244,6 +252,10 @@ func rekeyPolicy(policy Policy, keys map[string]string) (Policy, error) {
 	policy.Pairs = slices.Clone(policy.Pairs)
 	for index := range policy.Pairs {
 		policy.Pairs[index].From, policy.Pairs[index].To = key(policy.Pairs[index].From), key(policy.Pairs[index].To)
+	}
+	policy.Services = slices.Clone(policy.Services)
+	for index := range policy.Services {
+		policy.Services[index].From = key(policy.Services[index].From)
 	}
 	policy.Bindings = slices.Clone(policy.Bindings)
 	for index := range policy.Bindings {
