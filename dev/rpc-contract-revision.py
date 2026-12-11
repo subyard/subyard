@@ -4,7 +4,7 @@
 pin     Run after any change to api/yard-rpc/v1. When the current revision is released, opens
         the next one; sets `since` of entries added after the latest released revision to it,
         regenerates the Go vocabulary and pins the tree digest on the revision's line.
-freeze  Run after a release is published (default: the latest published baseline). Records the
+freeze  Run with --version after a release is published. Records the
         release on its revision's line and keeps a snapshot of the latest released revision
         from its tag. If the default branch moved past the tag, its tree becomes the next
         revision (as by pin).
@@ -288,7 +288,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("pin", help="pin the current contract tree")
     frozen = commands.add_parser("freeze", help="freeze a published release")
-    frozen.add_argument("--version", help="published release (default: latest published baseline)")
+    frozen.add_argument("--version", required=True, help="published release to freeze")
     checked = commands.add_parser("verify", help="check released revisions against their tags")
     checked.add_argument("--fetch", metavar="REMOTE", help="fetch missing release tags from REMOTE")
     args = parser.parse_args()
@@ -297,7 +297,7 @@ def main():
     if args.command == "pin":
         print(f"Yard RPC contract revision {pin(root, manifest)}")
     elif args.command == "freeze":
-        version = args.version or max(published_versions(root), key=version_key)
+        version = args.version
         print(f"v{version}: Yard RPC contract revision {freeze(root, manifest, version)}")
     else:
         return verify(root, manifest, args.fetch)

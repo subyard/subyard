@@ -75,13 +75,9 @@ PY
 )
 
 # A freeze before the release tag is fetched names the missing tag instead of failing in git.
-printf '%s a b direct\n' "$first" > "$TMP/baselines"
-cp "$repo/dev/e2e/published-upgrade-baselines.tsv" "$TMP/baselines.saved"
-cat "$TMP/baselines" >> "$repo/dev/e2e/published-upgrade-baselines.tsv"
-tool freeze 2>"$TMP/notag.err" && fail 'freeze ran without the release tag'
+tool freeze --version "$first" 2>"$TMP/notag.err" && fail 'freeze ran without the release tag'
 grep -Fq "release tag v$first is not available locally; fetch it first" "$TMP/notag.err" \
   || fail 'missing tag refusal is unclear'
-cp "$TMP/baselines.saved" "$repo/dev/e2e/published-upgrade-baselines.tsv"
 
 # Release the open revision, then change the contract on the default branch after the tag.
 mkdir "$contract/freeze-fixture"
@@ -103,7 +99,7 @@ tool verify 2>"$TMP/stale.err" && fail 'verify accepted an unfrozen published re
 grep -Fq "published release $first has no frozen contract" "$TMP/stale.err" || fail 'stale freeze refusal is missing'
 
 # One command freezes the tag, opens the next revision for the moved branch and keeps it green.
-tool freeze >/dev/null
+tool freeze --version "$first" >/dev/null
 next=$((current + 1))
 [ "$(vocabulary .revision)" = "$next" ] && [ "$(vocabulary .errorCodes.brand_new.since)" = "$next" ] \
   && [ "$(vocabulary .errorCodes.no_since.since)" = "$next" ] \
@@ -148,7 +144,7 @@ refuse_unsafe_snapshot 'a FIFO in the snapshot' 'api/yard-rpc/revisions/released
 mv "$snapshot/special" "$TMP/snapshot-fifo"
 git -C "$repo" diff --quiet -- api/yard-rpc || fail 'refused freezes modified the contract or pins'
 
-tool freeze >/dev/null
+tool freeze --version "$second" >/dev/null
 [ "$(revision_releases "$next")" = "[\"$second\"]" ] && [ "$(vocabulary .revision)" = "$next" ] \
   || fail 'freeze of an unchanged branch did not release the open revision'
 [ "$(find "$revisions" -mindepth 1 -maxdepth 1 -type d -printf '%f\n')" = released ] \
@@ -160,6 +156,10 @@ commit "freeze $second"
 # release mapped to an older revision, or one before the first supported release, is refused.
 patch="${first%.0}.1"
 git -C "$repo" tag "v$patch" "v$first"
+printf '%s a b direct\n' "$patch" >> "$repo/dev/e2e/published-upgrade-baselines.tsv"
+commit "publish $patch"
+tool freeze 2>"$TMP/version.err" && fail 'freeze accepted an omitted version after publishing an older-line patch'
+grep -Fq 'the following arguments are required: --version' "$TMP/version.err" || fail 'missing version refusal is unclear'
 tool freeze --version "$patch" >/dev/null || fail 'freeze refused a patch release on an older line'
 [ "$(revision_releases "$current")" = "[\"$first\",\"$patch\"]" ] || fail 'the older-line patch release is not on its revision'
 [ "$(git -C "$repo" diff --name-only)" = api/yard-rpc/revisions/revisions.json ] \

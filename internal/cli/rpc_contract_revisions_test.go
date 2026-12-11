@@ -132,7 +132,7 @@ func rpcRevisionGate(state rpcContractState) error {
 	if published, err := semver.Parse(state.Published); err != nil {
 		refusals = append(refusals, fmt.Errorf("published release %q is not a version", state.Published))
 	} else if published.GE(semver.MustParse(rpcFirstFrozen)) && !slices.ContainsFunc(releases, func(item release) bool { return item.version.Equals(published) }) {
-		refusals = append(refusals, fmt.Errorf("published release %s has no frozen Yard RPC contract; run python3 dev/rpc-contract-revision.py freeze", state.Published))
+		refusals = append(refusals, fmt.Errorf("published release %s has no frozen Yard RPC contract; run python3 dev/rpc-contract-revision.py freeze --version %s", state.Published, state.Published))
 	}
 	for _, item := range releases {
 		if item.version.LT(semver.MustParse(rpcFirstFrozen)) {
@@ -612,7 +612,7 @@ func TestYardRPCRevisionGateRefusals(t *testing.T) {
 			state.Manifest.Revisions["4"] = rpcContractRevision{Releases: []string{"0.34.0", "0.35.0"}, SHA256: "four"}
 		}, []string{"release 0.34.0 is listed by revisions 3 and 4", "release 0.36.0 maps to revision 3, older than release 0.35.0"}},
 		{"stale freeze", released, func(state *rpcContractState) { state.Published = "0.35.0" },
-			[]string{"published release 0.35.0 has no frozen Yard RPC contract"}},
+			[]string{"published release 0.35.0 has no frozen Yard RPC contract; run python3 dev/rpc-contract-revision.py freeze --version 0.35.0"}},
 		// Independent refusals are all reported, not only the first.
 		{"removed and rewritten", open, func(state *rpcContractState) {
 			sections := state.Current.Vocabulary.Sections
