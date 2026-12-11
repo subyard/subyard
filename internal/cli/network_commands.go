@@ -383,7 +383,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 				fmt.Fprintln(prepared.CLI.options.Stdout, "No explicit links.")
 			}
 			if len(status.HostFirewall) != 0 {
-				fmt.Fprintln(prepared.CLI.options.Stdout, "UFW is active and Subyard does not manage it; unless already allowed, admit the gateway services as root:")
+				fmt.Fprintln(prepared.CLI.options.Stdout, "UFW is enabled and Subyard adds no UFW rules for network services; unless already allowed, admit the gateway services as root:")
 				for _, rule := range status.HostFirewall {
 					fmt.Fprintln(prepared.CLI.options.Stdout, "  "+rule)
 				}
@@ -404,8 +404,11 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	egressPlanned := egressWork(plan)
 	if egressPlanned {
 		// Refuse before any yard restarts when the rules cannot be applied;
-		// only a table needs nft.
+		// nft is needed for a table and to remove a recorded one.
 		needsTable, prepareErr := yardnetwork.PrepareEgress(plan.FinalPolicy(), plan.Snapshot.Networks)
+		if record, err := service.Egress.ReadEgress(); err == nil && record != nil && record.Bridge != "" {
+			needsTable = true
+		}
 		var nftMissing error
 		if _, found := prepared.CLI.findNFT(); needsTable && !found {
 			nftMissing = errors.New("yard isolation needs nft to apply host egress rules; install nftables")

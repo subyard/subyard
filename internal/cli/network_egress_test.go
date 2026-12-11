@@ -147,8 +147,9 @@ func TestOnlyReconcileAppliesChangedHostNetworks(t *testing.T) {
 }
 
 // The command schedules the root helper on the rules the policy it leaves
-// needs: isolation off removes the table, and only a table needs nft.
-func TestIsolationOffRemovesTheHostRulesWithoutNFT(t *testing.T) {
+// needs: isolation off removes the table. Creating or removing a table needs
+// nft, checked before anything changes.
+func TestIsolationOffRemovesTheHostRules(t *testing.T) {
 	fixture := newFixture(t, withCommands("sudo"))
 	marker := filepath.Join(testkit.TempDir(t), "applied")
 	fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{})
@@ -208,6 +209,11 @@ func TestIsolationOffRemovesTheHostRulesWithoutNFT(t *testing.T) {
 		t.Fatalf("isolation on: err=%v helper runs=%d", err, helperRuns())
 	}
 	nft = false
+	events := len(host.Events)
+	if err := run("isolation", "off"); err == nil || !strings.Contains(err.Error(), "install nftables") || len(host.Events) != events {
+		t.Fatalf("isolation off without nft: err=%v events=%v", err, host.Events[events:])
+	}
+	nft = true
 	if err := run("isolation", "off"); err != nil || helperRuns() != 2 || host.Stored.Policy.AppliedIsolation {
 		t.Fatalf("isolation off: err=%v helper runs=%d policy=%+v", err, helperRuns(), host.Stored.Policy)
 	}

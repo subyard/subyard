@@ -41,7 +41,7 @@ func TestInitSkipsNetworkPairsWhileIncusIsUnavailable(t *testing.T) {
 	if err := execution.assessNetworkPairs(context.Background(), runtime); err != nil || policy.calls != 1 {
 		t.Fatalf("assess with a reachable Incus and bridge drift = %v after %d reads", err, policy.calls)
 	}
-	if consequence := networkPairConsequence(execution.networkPairs); !strings.Contains(consequence, "restarts target yards broker") {
+	if consequence := networkPairConsequence("", execution.networkPairs, 0); !strings.Contains(consequence, "restarts target yards broker") {
 		t.Fatalf("peer restart missing from the approval plan: %q", consequence)
 	}
 }

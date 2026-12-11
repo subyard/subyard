@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
@@ -41,7 +42,7 @@ func TestDeclaredServicesComeFromTheYardsProfiles(t *testing.T) {
 func TestInitNetworkPolicyStepNamesSavedServices(t *testing.T) {
 	added := []yardnetwork.HostService{{From: "client", Protocol: "tcp", Port: 5432, Destination: "gateway", Profile: "db"}}
 	removed := []yardnetwork.HostService{{From: "client", Protocol: "udp", Port: 514, Destination: "192.168.1.10/32", Profile: "syslog"}}
-	text := networkServiceConsequence([2][]yardnetwork.HostService{added, removed})
+	text := networkServiceConsequence("", [2][]yardnetwork.HostService{added, removed})
 	for _, want := range []string{
 		"save network service client -> gateway tcp/5432 declared by profile db",
 		"remove network service client -> 192.168.1.10/32 udp/514 declared by profile syslog",
@@ -51,7 +52,29 @@ func TestInitNetworkPolicyStepNamesSavedServices(t *testing.T) {
 			t.Errorf("consequence %q lacks %q", text, want)
 		}
 	}
-	if networkServiceConsequence([2][]yardnetwork.HostService{}) != "" {
+	if networkServiceConsequence("x", [2][]yardnetwork.HostService{}) != "x" {
 		t.Fatal("no services added consequence text")
+	}
+}
+
+// The network-policy step names pairs and services within the step limit.
+func TestInitNetworkPolicyStepStaysWithinTheStepLimit(t *testing.T) {
+	var services []yardnetwork.HostService
+	var pairs []yardnetwork.Pair
+	for port := 5100; port <= 5105; port++ {
+		services = append(services, yardnetwork.HostService{From: "client", Protocol: "tcp", Port: port, Destination: "gateway", Profile: "db"})
+		pairs = append(pairs, yardnetwork.Pair{From: "client", To: "broker", Protocol: "tcp", Port: port, Profile: "pool-client"})
+	}
+	for _, withPairs := range []bool{false, true} {
+		var declared [2][]yardnetwork.Pair
+		if withPairs {
+			declared[0] = pairs
+		}
+		consequence := networkPolicyConsequence("network policy", declared, [2][]yardnetwork.HostService{services})
+		step := domain.OperationStep{ID: "network-policy", Target: "yard client", Observed: "differs", Desired: "network policy",
+			Decision: domain.StepApply, Verify: "converged", Consequence: consequence}
+		if err := domain.ValidateOperationSteps([]domain.OperationStep{step}); err != nil || !strings.Contains(consequence, "as root") {
+			t.Fatalf("pairs=%t: %q: %v", withPairs, consequence, err)
+		}
 	}
 }

@@ -34,7 +34,9 @@ func TestEgressFirewallRecordsOnlyAppliedRules(t *testing.T) {
 	if err := firewall.ApplyEgress(ctx, "table", want); !errors.Is(err, failure) {
 		t.Fatalf("failed nft apply = %v", err)
 	}
-	if record, err := firewall.ReadEgress(); err != nil || record != nil {
+	// A failed or interrupted apply leaves its bridge without digests,
+	// which no target matches, so the next converge applies again.
+	if record, err := firewall.ReadEgress(); err != nil || record == nil || *record != (yardnetwork.EgressRecord{Bridge: "incusbr0"}) {
 		t.Fatalf("failed apply was recorded: %#v, %v", record, err)
 	}
 	applyErr = nil
@@ -140,5 +142,28 @@ func TestEgressFirewallRemovesWithoutNFTOnlyWhenNothingWasApplied(t *testing.T) 
 	}
 	if record, err := firewall.ReadEgress(); err != nil || record == nil || record.Bridge != "incusbr0" {
 		t.Fatalf("a failed removal changed the record: %#v, %v", record, err)
+	}
+}
+
+// A removal interrupted after its transaction keeps the previous bridge
+// without digests, so a later target equal to the previous record is drift.
+func TestEgressFirewallMarksAnInterruptedRemoval(t *testing.T) {
+	ctx := context.Background()
+	directory := testkit.TempDir(t)
+	owner := uint32(os.Geteuid())
+	interrupt := errors.New("interrupted")
+	var nftErr error
+	firewall := EgressFirewall{Directory: directory, OwnerUID: &owner,
+		NFT: func(context.Context, string) error { return nftErr }}
+	applied := yardnetwork.EgressRecord{Digest: "abc", BaseDigest: "base", Bridge: "incusbr0"}
+	if err := firewall.ApplyEgress(ctx, "table", applied); err != nil {
+		t.Fatal(err)
+	}
+	nftErr = interrupt
+	if err := firewall.ApplyEgress(ctx, "removal", yardnetwork.EgressRecord{Digest: "removal", BaseDigest: "removal"}); !errors.Is(err, interrupt) {
+		t.Fatalf("interrupted removal = %v", err)
+	}
+	if record, err := firewall.ReadEgress(); err != nil || record == nil || *record != (yardnetwork.EgressRecord{Bridge: "incusbr0"}) {
+		t.Fatalf("interrupted removal record = %#v, %v", record, err)
 	}
 }

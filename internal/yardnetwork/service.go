@@ -91,7 +91,9 @@ func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 	}
 	plan, err := s.prepare(ctx, stored, yards, Change{})
 	if err != nil {
-		return Status{Policy: stored.Policy, Diagnostic: err.Error(), HostFirewall: hostFirewall}, nil
+		// A failed declaration does not hide those that resolved unsaved.
+		diagnostics := append([]string{err.Error()}, unsavedDeclarations(stored.Policy, plan.Snapshot)...)
+		return Status{Policy: stored.Policy, Diagnostic: strings.Join(diagnostics, "; "), HostFirewall: hostFirewall}, nil
 	}
 	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed, HostFirewall: hostFirewall}
 	var diagnostics []string
@@ -103,6 +105,36 @@ func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 	}
 	status.Diagnostic = strings.Join(diagnostics, "; ")
 	return status, nil
+}
+
+// unsavedDeclarations reports the declarations that resolved in snapshot and
+// differ from the saved policy.
+func unsavedDeclarations(policy Policy, snapshot Snapshot) []string {
+	var findings []string
+	declared := policy
+	known := map[string]bool{}
+	for _, y := range snapshot.Yards {
+		known[y.Name] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(snapshot.DeclaredPairs)) {
+		// As the planner does, pairs to a yard this host no longer has are not saved.
+		pairs := slices.DeleteFunc(slices.Clone(snapshot.DeclaredPairs[name]), func(pair Pair) bool { return !known[pair.To] })
+		if err := declared.DeclarePairs(name, pairs); err != nil {
+			findings = append(findings, err.Error())
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(snapshot.DeclaredServices)) {
+		if err := declared.DeclareServices(name, snapshot.DeclaredServices[name]); err != nil {
+			findings = append(findings, err.Error())
+		}
+	}
+	if !slices.Equal(declared.Pairs, policy.Pairs) {
+		findings = append(findings, ErrPairsNotSaved.Error())
+	}
+	if !slices.Equal(declared.Services, policy.Services) {
+		findings = append(findings, ErrServicesNotSaved.Error())
+	}
+	return findings
 }
 
 func (s Service) Prepare(ctx context.Context, yards []Yard, change Change) (Plan, error) {

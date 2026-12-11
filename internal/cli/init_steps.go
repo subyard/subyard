@@ -181,7 +181,7 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 		}
 		consequence := desired
 		if native.Stage.ID == ports.ReconcileStageNetworkPolicy {
-			consequence += networkPairConsequence(execution.networkPairs) + networkServiceConsequence(execution.networkServices)
+			consequence = networkPolicyConsequence(consequence, execution.networkPairs, execution.networkServices)
 		}
 		if detach := execution.extrasDetach; native.Stage.ID == ports.ReconcileStageExtras && detach.Unverified {
 			consequence = fmt.Sprintf("yard %s: detaches any attached yx-* device that no selected profile requests (the instance is not readable now)", yard.YardName)
@@ -469,7 +469,21 @@ func (execution *initExecution) assessNetworkPairs(ctx context.Context, runtime 
 	return nil
 }
 
-func networkServiceConsequence(services [2][]yardnetwork.HostService) string {
+const networkServiceSuffix = "; applies the host egress rules as root without restarting yards"
+
+// networkPolicyConsequence appends the pairs and the services to prefix
+// within the step text limit; the pairs leave room for the service count.
+func networkPolicyConsequence(prefix string, pairs [2][]yardnetwork.Pair, services [2][]yardnetwork.HostService) string {
+	reserve := 0
+	if count := len(services[0]) + len(services[1]); count != 0 {
+		reserve = len(fmt.Sprintf(". %d services", count)) + len(networkServiceSuffix)
+	}
+	return networkServiceConsequence(networkPairConsequence(prefix, pairs, reserve), services)
+}
+
+// networkServiceConsequence appends the services to prefix within the step
+// text limit.
+func networkServiceConsequence(prefix string, services [2][]yardnetwork.HostService) string {
 	var text []string
 	for index, verb := range []string{"save", "remove"} {
 		for _, service := range services[index] {
@@ -477,12 +491,14 @@ func networkServiceConsequence(services [2][]yardnetwork.HostService) string {
 		}
 	}
 	if len(text) == 0 {
-		return ""
+		return prefix
 	}
-	return boundedStepList(". ", text, "; ", "services") + "; applies the host egress rules as root without restarting yards"
+	return boundedStepListBefore(prefix+". ", text, "; ", "services", networkServiceSuffix, 0)
 }
 
-func networkPairConsequence(pairs [2][]yardnetwork.Pair) string {
+// networkPairConsequence appends the pairs to prefix within the step text
+// limit less reserve.
+func networkPairConsequence(prefix string, pairs [2][]yardnetwork.Pair, reserve int) string {
 	var text []string
 	targets := []string{}
 	for index, verb := range []string{"save", "remove"} {
@@ -494,9 +510,9 @@ func networkPairConsequence(pairs [2][]yardnetwork.Pair) string {
 		}
 	}
 	if len(text) == 0 {
-		return ""
+		return prefix
 	}
-	return boundedStepList(". ", text, "; ", "pairs") + fmt.Sprintf("; restarts target yards %s, which closes their active connections, including sessions other yards hold through them", strings.Join(targets, ", "))
+	return boundedStepListBefore(prefix+". ", text, "; ", "pairs", fmt.Sprintf("; restarts target yards %s, which closes their active connections, including sessions other yards hold through them", strings.Join(targets, ", ")), reserve)
 }
 
 // operationStepTextLimit is the byte bound of one operation step text.
@@ -513,14 +529,20 @@ func boundedStepFact(text, summary string, binding any) string {
 // text bound, ending with "and N more" when they do not all fit, or naming
 // only their count when none fits.
 func boundedStepList(prefix string, items []string, separator, noun string) string {
+	return boundedStepListBefore(prefix, items, separator, noun, "", 0)
+}
+
+// boundedStepListBefore is boundedStepList with suffix after the items, also
+// within the limit, less reserve bytes for text that follows.
+func boundedStepListBefore(prefix string, items []string, separator, noun, suffix string, reserve int) string {
 	for shown := len(items); shown > 0; shown-- {
 		text := prefix + strings.Join(items[:shown], separator)
 		if rest := len(items) - shown; rest != 0 {
 			text += fmt.Sprintf(" and %d more", rest)
 		}
-		if len(text) <= operationStepTextLimit {
-			return text
+		if len(text)+len(suffix)+reserve <= operationStepTextLimit {
+			return text + suffix
 		}
 	}
-	return fmt.Sprintf("%s%d %s", prefix, len(items), noun)
+	return fmt.Sprintf("%s%d %s", prefix, len(items), noun) + suffix
 }

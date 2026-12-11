@@ -292,3 +292,21 @@ func TestRulesWithoutServicesKeepTheDigestOf0370(t *testing.T) {
 		}
 	}
 }
+
+// A failed pair declaration does not hide a service declared and unsaved.
+func TestStatusReportsAnUnsavedServiceBesideAFailedPairDeclaration(t *testing.T) {
+	ctx := context.Background()
+	h, s, _ := isolatedEgressHost(t)
+	s.PairSource = func(Yard) ([]Pair, bool, error) { return nil, false, errors.New("route registry unavailable") }
+	s.ServiceSource = func(y Yard) ([]HostService, bool, error) {
+		if y.Name == "a" {
+			return []HostService{{From: "a", Protocol: "tcp", Port: 5432, Destination: ServiceGateway, Profile: "db"}}, true, nil
+		}
+		return nil, true, nil
+	}
+	status, err := s.Status(ctx, fixtureYards(h))
+	if err != nil || !strings.Contains(status.Diagnostic, "route registry unavailable") ||
+		!strings.Contains(status.Diagnostic, ErrServicesNotSaved.Error()) {
+		t.Fatalf("status = %q, %v", status.Diagnostic, err)
+	}
+}

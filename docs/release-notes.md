@@ -6,7 +6,7 @@
 
 - A profile declares the host and LAN services its yards reach under isolation with
   `YARD_EGRESS_SERVICES`, for example `tcp/5432@gateway` or `udp/514@192.168.1.10`. Saving one
-  applies the host egress rules through `sudo`. With UFW active, `yard network status` prints
+  applies the host egress rules through `sudo`. With UFW enabled, `yard network status` prints
   the `ufw allow` command a gateway service needs.
 - Removing the last isolated yard removes the host egress rules.
 - A rollback to 0.37.0 closes saved services.

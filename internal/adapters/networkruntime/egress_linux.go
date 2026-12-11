@@ -62,14 +62,10 @@ func (firewall EgressFirewall) nft(ctx context.Context, script string) error {
 	return nil
 }
 
-// nothingToRemove reports a removal on a host without nft whose record names
-// no bridge: no table can exist there.
-func (firewall EgressFirewall) nothingToRemove(nftErr error, record yardnetwork.EgressRecord) bool {
-	if record.Bridge != "" || !errors.Is(nftErr, errNFTMissing) {
-		return false
-	}
-	previous, err := firewall.ReadEgress()
-	return err == nil && (previous == nil || previous.Bridge == "")
+// nothingToRemove reports a removal on a host without nft whose previous
+// record names no bridge: no table can exist there.
+func nothingToRemove(nftErr error, record yardnetwork.EgressRecord, previous *yardnetwork.EgressRecord, readErr error) bool {
+	return record.Bridge == "" && errors.Is(nftErr, errNFTMissing) && readErr == nil && (previous == nil || previous.Bridge == "")
 }
 
 // ReadEgress returns the applied record, or nil when none was applied.
@@ -156,9 +152,26 @@ func (firewall EgressFirewall) ApplyEgress(ctx context.Context, script string, r
 	if firewall.NFT == nil && os.Geteuid() != 0 {
 		return errors.New("host egress rules require root")
 	}
-	if err := firewall.nft(ctx, script); err != nil && !firewall.nothingToRemove(err, record) {
+	previous, readErr := firewall.ReadEgress()
+	// Until the transaction and its record complete, the record names the
+	// bridge without digests: every target, including a later one equal to
+	// the previous record, sees drift, so an interrupted apply runs again.
+	pending := record.Bridge
+	if pending == "" && readErr == nil && previous != nil {
+		pending = previous.Bridge
+	}
+	if pending != "" {
+		if err := firewall.writeRecord(yardnetwork.EgressRecord{Bridge: pending}); err != nil {
+			return err
+		}
+	}
+	if err := firewall.nft(ctx, script); err != nil && !nothingToRemove(err, record, previous, readErr) {
 		return fmt.Errorf("apply host egress rules: %w", err)
 	}
+	return firewall.writeRecord(record)
+}
+
+func (firewall EgressFirewall) writeRecord(record yardnetwork.EgressRecord) error {
 	content, err := json.Marshal(record)
 	if err != nil {
 		return err

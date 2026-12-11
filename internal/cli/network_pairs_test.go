@@ -101,7 +101,7 @@ func TestDeclaredPairsResolveTheServiceYardsOfThisOwner(t *testing.T) {
 func TestInitNetworkPolicyStepNamesPairTargetsItRestarts(t *testing.T) {
 	added := []yardnetwork.Pair{{From: "client", To: "broker", Protocol: "tcp", Port: 22, Profile: "pool-client"}}
 	removed := []yardnetwork.Pair{{From: "client", To: "old", Protocol: "tcp", Port: 23, Profile: "gone"}}
-	text := networkPairConsequence([2][]yardnetwork.Pair{added, removed})
+	text := networkPairConsequence("", [2][]yardnetwork.Pair{added, removed}, 0)
 	for _, want := range []string{
 		"save network pair client -> broker tcp/22 declared by profile pool-client",
 		"remove network pair client -> old tcp/23 declared by profile gone",
@@ -112,7 +112,7 @@ func TestInitNetworkPolicyStepNamesPairTargetsItRestarts(t *testing.T) {
 			t.Errorf("consequence %q lacks %q", text, want)
 		}
 	}
-	if networkPairConsequence([2][]yardnetwork.Pair{}) != "" {
+	if networkPairConsequence("x", [2][]yardnetwork.Pair{}, 0) != "x" {
 		t.Fatal("no pairs added consequence text")
 	}
 }

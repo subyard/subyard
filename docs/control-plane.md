@@ -2286,8 +2286,8 @@ as a LAN server. Services are IPv4 only and admit the yard's fixed IPv4 alone. T
 like profile pairs, by `yard network reconcile` or another network command and, under
 isolation, by `yard init` of the yard, whose plan names each service; saving one applies the
 host egress rules as root through `sudo` and restarts no yard. A start refuses while the
-applied rules lack a saved service, until `yard network reconcile` applies them. Subyard
-changes only its own nftables table, not the host firewall: with UFW active, the input
+applied rules lack a saved service, until `yard network reconcile` applies them. Services
+change only Subyard's own nftables table and add no UFW rules: with UFW enabled, its input
 policy still drops a gateway service until the operator allows it. `yard network status`
 then prints the exact command, such as
 `ufw allow in on incusbr0 from 10.80.0.10 to 10.80.0.1 port 5432 proto tcp`, to run as root.
