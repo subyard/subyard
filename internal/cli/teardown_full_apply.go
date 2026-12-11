@@ -240,39 +240,7 @@ func (cli *CLI) executeFullTeardown(ctx context.Context, orchestrator *applicati
 		}
 	}
 	if saved.Stage == uninstall.RecoveryYardsRemoved {
-		// Every yard is gone and the network lock released: the host egress
-		// table follows the host policy, which other installations' yards
-		// may still bind. Resumed after a reboot, it applies it again.
-		if len(saved.Yards) > 0 || len(saved.Services) > 0 || len(saved.Shared) > 0 {
-			convergeEgressAfterYards(ctx, diagnostics, func(context.Context) error { return leaf("converge-egress", values) })
-		}
-		for index, edit := range saved.Startup {
-			preparedEdit, editErr := edit.PrepareApply()
-			if editErr != nil {
-				return result, editErr
-			}
-			saved.Startup[index] = preparedEdit
-			if err = checkpoint(); err != nil {
-				return result, err
-			}
-			updated, editErr := preparedEdit.CommitApply()
-			if editErr != nil {
-				return result, editErr
-			}
-			saved.Startup[index].Before = updated
-			saved.Startup[index].Blocks = nil
-			saved.Startup[index].Pending = nil
-			if err = checkpoint(); err != nil {
-				return result, err
-			}
-		}
-		for _, launcher := range saved.Launchers {
-			if err = launcher.Remove(); err != nil {
-				return result, err
-			}
-		}
-		// Privileged exact-tree refinement/removal is bound to this durable plan.
-		if err = leaf("remove-files", values); err != nil {
+		if err = removeFilesAfterYards(ctx, diagnostics, saved, func(action string) error { return leaf(action, values) }, checkpoint); err != nil {
 			return result, err
 		}
 		// The leaf may durably refine conditional private roots. Reload its exact
@@ -336,9 +304,42 @@ func (execution *teardownExecution) bindFullPlanContext(cli *CLI, values map[str
 	return nil
 }
 
-// convergeEgressAfterYards applies the host egress rules once a full uninstall
-// removed its yards. As after an ordinary removal, a failure leaves drift that
-// status reports and reconcile repairs, and the uninstall continues.
-func convergeEgressAfterYards(ctx context.Context, diagnostics io.Writer, converge func(context.Context) error) {
-	_ = warnOnEgressFailure(diagnostics, converge)(ctx)
+// removeFilesAfterYards runs the full uninstall steps after its yards are
+// gone, through the privileged removal of the approved files. As after an
+// ordinary removal, a failed host egress apply leaves drift that status
+// reports and reconcile repairs, and the uninstall continues.
+func removeFilesAfterYards(ctx context.Context, diagnostics io.Writer, saved *uninstall.RecoveryPlan, leaf func(string) error, checkpoint func() error) error {
+	// Every yard is gone and the network lock released: the host egress
+	// table follows the host policy, which other installations' yards
+	// may still bind. Resumed after a reboot, it applies it again.
+	if len(saved.Yards) > 0 || len(saved.Services) > 0 || len(saved.Shared) > 0 {
+		_ = warnOnEgressFailure(diagnostics, func(context.Context) error { return leaf("converge-egress") })(ctx)
+	}
+	for index, edit := range saved.Startup {
+		preparedEdit, editErr := edit.PrepareApply()
+		if editErr != nil {
+			return editErr
+		}
+		saved.Startup[index] = preparedEdit
+		if err := checkpoint(); err != nil {
+			return err
+		}
+		updated, editErr := preparedEdit.CommitApply()
+		if editErr != nil {
+			return editErr
+		}
+		saved.Startup[index].Before = updated
+		saved.Startup[index].Blocks = nil
+		saved.Startup[index].Pending = nil
+		if err := checkpoint(); err != nil {
+			return err
+		}
+	}
+	for _, launcher := range saved.Launchers {
+		if err := launcher.Remove(); err != nil {
+			return err
+		}
+	}
+	// Privileged exact-tree refinement/removal is bound to this durable plan.
+	return leaf("remove-files")
 }

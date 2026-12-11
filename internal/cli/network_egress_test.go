@@ -14,9 +14,11 @@ import (
 	"testing"
 
 	"github.com/Subyard/Subyard/internal/command"
+	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 	"github.com/Subyard/Subyard/internal/yardnetwork/yardnetworktest"
 )
@@ -36,6 +38,10 @@ func (e markerEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	}
 	if strings.TrimSpace(string(content)) == "corrupt" {
 		return nil, errors.New("decode applied host egress rules: corrupt")
+	}
+	if strings.TrimSpace(string(content)) == "stale" {
+		// Rules rendered for another policy, such as a removed service.
+		return &yardnetwork.EgressRecord{Digest: "stale", BaseDigest: "stale", Bridge: e.bridge}, nil
 	}
 	if strings.TrimSpace(string(content)) == "removed" {
 		removal, err := yardnetwork.RenderEgress("", nil, nil)
@@ -231,6 +237,13 @@ func TestIsolationOffRemovesTheHostRules(t *testing.T) {
 		!strings.Contains(err.Error(), "service registry unreadable") || len(host.Events) != events {
 		t.Fatalf("isolation off without nft and with a planner refusal: err=%v events=%v", err, host.Events[events:])
 	}
+	// Reconcile replaces or removes an unreadable record whatever the planner refuses.
+	testkit.WriteFile(t, marker, []byte("corrupt\n"), 0o600)
+	if err := run("reconcile"); err == nil || !strings.Contains(err.Error(), "install nftables") ||
+		!strings.Contains(err.Error(), "service registry unreadable") || len(host.Events) != events {
+		t.Fatalf("reconcile without nft, with an unreadable record and a planner refusal: err=%v events=%v", err, host.Events[events:])
+	}
+	testkit.WriteFile(t, marker, []byte("applied\n"), 0o600)
 	service.ServiceSource = nil
 	nft = true
 	if err := run("isolation", "off"); err != nil || helperRuns() != 2 || host.Stored.Policy.AppliedIsolation {
@@ -294,59 +307,106 @@ func TestTeardownWarnsWhenTheHostRulesWereNotApplied(t *testing.T) {
 	}
 }
 
-// Both status views name host egress rules that differ from the saved
-// policy, such as a removed service left applied, until a reconcile.
+// Both status views, and the summary under a remote selector, name this
+// host's egress rules that differ from the saved policy until a reconcile.
 func TestYardStatusReportsHostEgressDrift(t *testing.T) {
-	fixture := newFixture(t)
-	yard := yardnetwork.Yard{Name: "default", Project: "subyard-default", Instance: "yard-default", Network: "incusbr0"}
-	host := yardnetworktest.NewHost(yardnetwork.Snapshot{Firewall: "nftables", Networks: map[string]yardnetwork.Network{
-		"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true, Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}}})
-	host.Stored.Policy = yardnetwork.Policy{Schema: 1, Isolation: true, AppliedIsolation: true,
-		Bindings: []yardnetwork.Binding{{Yard: yard, IPv4: "10.80.0.10", MAC: "00:16:3e:00:00:10"}}}
-	egress := &yardnetworktest.Egress{}
-	service := &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}, Egress: egress}
-	// The applied rules still admit a service the policy no longer saves.
-	removed := yardnetwork.HostService{From: "default", Protocol: "tcp", Port: 5432, Destination: yardnetwork.ServiceGateway, Profile: "db"}
-	host.Stored.Policy.Services = []yardnetwork.HostService{removed}
-	if err := service.ApplyEgress(context.Background(), ""); err != nil {
-		t.Fatal(err)
+	fixture := newFixture(t, withCheckoutConfig(), withCommands("sudo"))
+	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "peer", "config.env"),
+		"ACCESS_KIND=remote\nOWNER_ENDPOINT=peer.example\n")
+	marker := filepath.Join(testkit.TempDir(t), "applied")
+	fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{})
+	fixture.Exec().On(testkit.Match{Tool: "sudo", Contains: []string{"_network-egress", "apply"}}, testkit.Reply{
+		Script: "echo applied > " + marker})
+	host := yardnetworktest.NewHost(yardnetwork.Snapshot{})
+	service := &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{},
+		Guard: func(context.Context) error { return nil }}
+	// Status refreshes the owner inventory, so each network command starts anew.
+	networkProgram := func() (*CLI, config.Loaded) {
+		t.Helper()
+		program := fixture.New(Options{Incus: &testkit.Incus{}, DispatcherPath: "/engine/yard", NetworkPolicy: service})
+		program.effectiveUID = func() int { return 1000 }
+		program.operatorTerminal = func() bool { return false }
+		program.findNFT = func() (string, bool) { return "/usr/sbin/nft", true }
+		loaded, err := program.loadContext("default")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return program, loaded
 	}
-	host.Stored.Policy.Services = nil
-	status := func() string {
-		var output strings.Builder
-		for _, arguments := range [][]string{{"status"}, {"-Y", "default", "status"}} {
+	_, loaded := networkProgram()
+	bridge := loaded.Context.IncusBridge
+	host.Snapshot = yardnetwork.Snapshot{Firewall: "nftables", Networks: map[string]yardnetwork.Network{
+		bridge: {Name: bridge, Type: "bridge", Managed: true, Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}},
+		Yards: []yardnetwork.ObservedYard{{Yard: networkYard(loaded.Context), ProjectFound: true, ProfileFound: true,
+			ProjectConfig:  map[string]string{"restricted": "true"},
+			ProfileDevices: map[string]map[string]string{"eth0": {"type": "nic", "network": bridge, "name": "eth0"}},
+			IPv4:           "10.80.0.10", MAC: "00:16:3e:00:00:10", ACL: yardnetwork.ACL{Name: yardnetwork.ACLName(networkYard(loaded.Context))},
+			InstanceFound: true, InstanceInfo: ports.InstanceInfo{Type: domain.YardContainer, Status: "Stopped"}}}}
+	service.Egress = markerEgress{marker: marker, bridge: bridge}
+	definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal,
+		Effect: command.EffectMutate, Confirmation: command.ConfirmationDynamic, Visibility: command.VisibilityPublic}
+	network := func(arguments ...string) {
+		t.Helper()
+		program, loaded := networkProgram()
+		prepared, err := admitPreparedFixture(program).prepareCommand(context.Background(),
+			prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: arguments})
+		if err != nil {
+			t.Fatalf("network %v: %v", arguments, err)
+		}
+		defer prepared.Close()
+		orchestrator := program.operationOrchestrator(prepared.Plan.OperationID, loaded, nil, &definition)
+		if _, err = prepared.Confirm(context.Background(), orchestrator, true); err != nil {
+			t.Fatalf("network %v: %v", arguments, err)
+		}
+		if _, err = prepared.Execute(context.Background(), orchestrator, io.Discard); err != nil {
+			t.Fatalf("network %v: %v", arguments, err)
+		}
+	}
+	views := [][]string{{"status"}, {"-Y", "default", "status"}, {"-Y", "peer", "status", "--all"}}
+	drifting := func() []bool {
+		reported := []bool{}
+		for _, arguments := range views {
 			var stdout, stderr bytes.Buffer
 			incus := lifecycleIncus()
-			program := fixture.New(Options{Arguments: arguments, Incus: incus, Executor: incus, NetworkPolicy: service,
-				StatusFacts: statusFactsStub{}, Stdout: &stdout, Stderr: &stderr})
-			if code := program.Run(context.Background()); code != 0 {
+			status := fixture.New(Options{Arguments: arguments, Incus: incus, Executor: incus, NetworkPolicy: service,
+				RemoteControl: &remoteControlStub{}, StatusFacts: statusFactsStub{}, Stdout: &stdout, Stderr: &stderr})
+			if code := status.Run(context.Background()); code != 0 {
 				t.Fatalf("%v exit=%d, stdout=%q, stderr=%q", arguments, code, stdout.String(), stderr.String())
 			}
-			output.WriteString(stdout.String())
+			reported = append(reported, strings.Count(stdout.String(), "host egress rules drift") == 1)
 		}
-		return output.String()
+		return reported
 	}
-	if output := status(); strings.Count(output, "host egress rules drift") != 2 {
-		t.Fatalf("status views do not report the drift:\n%s", output)
+	network("isolation", "on")
+	if reported := drifting(); slices.Contains(reported, true) {
+		t.Fatalf("status views report drift on applied rules: %v", reported)
 	}
-	if err := service.ApplyEgress(context.Background(), ""); err != nil {
-		t.Fatal(err)
+	// The applied rules still admit a service the policy no longer saves.
+	testkit.WriteFile(t, marker, []byte("stale\n"), 0o600)
+	if reported := drifting(); slices.Contains(reported, false) {
+		t.Fatalf("status views %v do not all report the drift: %v", views, reported)
 	}
-	if output := status(); strings.Contains(output, "host egress rules drift") {
-		t.Fatalf("status views report drift after a reconcile:\n%s", output)
+	network("reconcile")
+	if reported := drifting(); slices.Contains(reported, true) {
+		t.Fatalf("status views report drift after a reconcile: %v", reported)
 	}
 }
 
 // A full uninstall continues past a failed egress apply after its yards are
-// gone, with a warning, as an ordinary removal does.
+// gone, with a warning, and still removes its files, as an ordinary removal does.
 func TestFullUninstallWarnsWhenTheHostRulesWereNotApplied(t *testing.T) {
 	var diagnostics strings.Builder
-	calls := 0
-	convergeEgressAfterYards(context.Background(), &diagnostics, func(context.Context) error {
-		calls++
-		return errors.New("nft refused")
-	})
-	if calls != 1 || !strings.Contains(diagnostics.String(), "Warning: nft refused") || !strings.Contains(diagnostics.String(), "yard network reconcile") {
-		t.Fatalf("calls=%d diagnostics=%q", calls, diagnostics.String())
+	leaves := []string{}
+	saved := &uninstall.RecoveryPlan{Yards: []uninstall.RecoveryYard{{}}}
+	err := removeFilesAfterYards(context.Background(), &diagnostics, saved, func(action string) error {
+		leaves = append(leaves, action)
+		if action == "converge-egress" {
+			return errors.New("nft refused")
+		}
+		return nil
+	}, func() error { return nil })
+	if err != nil || !slices.Equal(leaves, []string{"converge-egress", "remove-files"}) ||
+		!strings.Contains(diagnostics.String(), "Warning: nft refused") || !strings.Contains(diagnostics.String(), "yard network reconcile") {
+		t.Fatalf("err=%v leaves=%v diagnostics=%q", err, leaves, diagnostics.String())
 	}
 }

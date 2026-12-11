@@ -399,12 +399,16 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	}
 	// nft is needed for a table and to remove one that a record names or an
 	// unreadable record may name, as the root helper decides.
-	recordedTable := func() bool {
+	recordState := func() (unreadable, table bool) {
 		if service.Egress == nil {
-			return false
+			return false, false
 		}
 		record, err := service.Egress.ReadEgress()
-		return err != nil || record != nil && record.Bridge != ""
+		return err != nil, record != nil && record.Bridge != ""
+	}
+	recordedTable := func() bool {
+		unreadable, table := recordState()
+		return unreadable || table
 	}
 	nftRefusal := func(needed bool) error {
 		if _, found := prepared.CLI.findNFT(); needed && !found {
@@ -414,9 +418,12 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	}
 	plan, err := service.Prepare(ctx, yards, change)
 	if err != nil {
-		// Disabling isolation removes a recorded table whatever the planner
-		// refuses, so a missing nft is reported with it.
-		return domain.CollectRefusals(err, nftRefusal(change.Isolation != nil && !*change.Isolation && recordedTable()))
+		// Whatever the planner refuses, an unreadable record is drift that
+		// every change replaces or removes, and disabling isolation removes
+		// a recorded table, so a missing nft is reported with it.
+		unreadable, table := recordState()
+		disabling := change.Isolation != nil && !*change.Isolation
+		return domain.CollectRefusals(err, nftRefusal(unreadable || disabling && table))
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
 	// Only the root helper applies the host egress rules: the command runs

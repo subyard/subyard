@@ -99,7 +99,7 @@ if [ "$ufw_active" = 1 ]; then
   ann+=("ufw is active: also open '$BRIDGE' inbound DHCP (udp/67) + DNS (53) and route in/out, so the yard has network.")
   ann+=("Interface-scoped; no IPs/subnets; no host services exposed.")
 else
-  ann+=("ufw is not active — only the NetworkManager guard is applied.")
+  ann+=("ufw is not active — no ufw rules are added.")
 fi
 announce "$title" "${ann[@]}"
 proceed_or_die

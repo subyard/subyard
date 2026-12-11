@@ -1566,19 +1566,20 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			}
 			cli.printReleaseReadiness(releases[index], owner)
 		}
+		if index == 0 && result.err == nil {
+			// The first inventory is this host's, whatever yard the selector names.
+			cli.printEgressDrift(ctx, loaded, result.inventory.HostID+"  ")
+		}
 	}
-	cli.printEgressDrift(ctx, loaded, "")
 	cli.printNetworkManagerRebootReminder()
 	return code
 }
 
-// printEgressDrift names host egress rules that differ from the saved network
-// policy, such as a removed service still applied after an interrupted
-// command. It reads only; drift is not a failure.
+// printEgressDrift names this host's egress rules that differ from its saved
+// network policy, such as a removed service still applied after an
+// interrupted command. It reads only; drift is not a failure. A remote host
+// reports its own drift in its own status.
 func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string) {
-	if loaded.Context.AccessKind == domain.AccessRemote {
-		return
-	}
 	service := cli.networkService([]domain.Context{loaded.Context})
 	if service == nil || service.Egress == nil {
 		return
