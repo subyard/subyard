@@ -115,6 +115,21 @@ func HostFirewallRules(policy Policy, networks map[string]Network) []string {
 	return rules
 }
 
+// effectiveAllows are the service allows the rules of policy render.
+func effectiveAllows(policy Policy) []EgressAllow {
+	bridge, err := egressBridge(policy, "")
+	if err != nil || bridge == "" {
+		return nil
+	}
+	return egressAllows(policy, bridge)
+}
+
+// EgressAllowsChanged reports whether the rendered service allows differ: a
+// saved service, its yard's binding or the isolation itself changed.
+func EgressAllowsChanged(before, after Policy) bool {
+	return !slices.Equal(effectiveAllows(before), effectiveAllows(after))
+}
+
 func egressActive(policy Policy) bool { return policy.Isolation || policy.AppliedIsolation }
 
 // egressDestinations returns the IPv4 and IPv6 forward deny sets: the fixed
@@ -318,7 +333,15 @@ func (s Service) CheckEgress(ctx context.Context, bridge string) error {
 		}
 		return err
 	}
-	if bridge, err = egressBridge(stored.Policy, bridge); err != nil || bridge == "" {
+	if bridge, err = egressBridge(stored.Policy, bridge); err != nil {
+		return err
+	}
+	if bridge == "" {
+		// No yard is bound: the table goes with the last binding.
+		record, err := s.Egress.ReadEgress()
+		if err == nil && record != nil && record.Bridge != "" {
+			err = fmt.Errorf("%w: no yard is bound but host egress rules remain", ErrEgressNotConverged)
+		}
 		return err
 	}
 	snapshot, err := s.Host.InspectNetwork(ctx, nil)
@@ -354,14 +377,8 @@ func (s Service) ApplyEgress(ctx context.Context, bridge string) error {
 	if err != nil && !errors.Is(err, ErrPolicyStoreAbsent) {
 		return err
 	}
-	previous, err := s.Egress.ReadEgress()
-	if err != nil {
-		return err
-	}
-	// Removal follows the record alone; removing an absent table is harmless.
-	if !egressActive(stored.Policy) && (previous == nil || previous.Bridge == "") {
-		return nil
-	}
+	// Every converge runs the transaction, removal too: a table whose record
+	// an interrupted apply never wrote goes as well.
 	if bridge, err = egressBridge(stored.Policy, bridge); err != nil {
 		return err
 	}

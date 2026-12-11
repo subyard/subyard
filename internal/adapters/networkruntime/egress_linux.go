@@ -19,6 +19,8 @@ import (
 	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
+var errNFTMissing = errors.New("nft is required for yard isolation; install nftables and rerun yard init")
+
 const (
 	egressRecordName = "egress.json"
 	// egressEpochName binds a record digest to the host firewall service
@@ -61,20 +63,19 @@ func (firewall EgressFirewall) file(name string) string {
 	return filepath.Join(directory, name)
 }
 
-// EgressEpoch returns the current host firewall service epoch. Without a
-// running systemd it is empty: an apply then records no epoch, and a check
-// against a recorded one refuses, as after a restart.
+// EgressEpoch returns the current host firewall service epoch. A host not
+// booted with systemd has none, and its records carry none. On a systemd
+// host a failed read is an error: an apply retries, a check refuses.
 func (firewall EgressFirewall) EgressEpoch() (string, error) {
 	if firewall.Epoch != nil {
 		return firewall.Epoch()
 	}
-	systemctl, err := exec.LookPath("systemctl")
-	if err != nil {
+	if _, err := os.Stat("/run/systemd/system"); err != nil {
 		return "", nil
 	}
-	output, err := exec.Command(systemctl, "show", "nftables.service", "--property=StateChangeTimestampMonotonic", "--value").Output()
+	output, err := exec.Command("systemctl", "show", "nftables.service", "--property=StateChangeTimestampMonotonic", "--value").Output()
 	if err != nil {
-		return "", nil
+		return "", fmt.Errorf("read the nftables.service state: %w", err)
 	}
 	return strings.TrimSpace(string(output)), nil
 }
@@ -85,7 +86,7 @@ func (firewall EgressFirewall) nft(ctx context.Context, script string) error {
 	}
 	path, found := hostruntime.FindNFT()
 	if !found {
-		return errors.New("nft is required for yard isolation; install nftables and rerun yard init")
+		return errNFTMissing
 	}
 	command := exec.CommandContext(ctx, path, "-f", "-")
 	command.Stdin = strings.NewReader(script)
@@ -94,6 +95,16 @@ func (firewall EgressFirewall) nft(ctx context.Context, script string) error {
 		return fmt.Errorf("nft: %w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return nil
+}
+
+// nothingToRemove reports a removal on a host without nft whose record names
+// no bridge: no table can exist there.
+func (firewall EgressFirewall) nothingToRemove(nftErr error, record yardnetwork.EgressRecord) bool {
+	if record.Bridge != "" || !errors.Is(nftErr, errNFTMissing) {
+		return false
+	}
+	previous, err := firewall.ReadEgress()
+	return err == nil && (previous == nil || previous.Bridge == "")
 }
 
 // ReadEgress returns the applied record, or nil when none was applied.
@@ -202,7 +213,7 @@ func (firewall EgressFirewall) ApplyEgress(ctx context.Context, script string, r
 	if err != nil {
 		return err
 	}
-	if err := firewall.nft(ctx, script); err != nil {
+	if err := firewall.nft(ctx, script); err != nil && !firewall.nothingToRemove(err, record) {
 		return fmt.Errorf("apply host egress rules: %w", err)
 	}
 	content, err := json.Marshal(egressEpoch{Digest: record.Digest, Epoch: epoch})

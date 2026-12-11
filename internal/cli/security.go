@@ -73,7 +73,7 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 	yard := networkYard(loaded.Context)
 	status, err := service.Status(ctx, []yardnetwork.Yard{yard})
 	if err != nil {
-		return nil, []string{"yard network policy could not be read: " + err.Error()}
+		return []string{"yard network policy could not be read: " + err.Error()}, nil
 	}
 	// A disable that has not applied yet still isolates: not converged.
 	if !status.Isolation && !status.AppliedIsolation {

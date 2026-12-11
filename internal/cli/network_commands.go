@@ -402,7 +402,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	// Saved services change the rules, which only the root helper applies.
 	egressWork := func(ctx context.Context, p yardnetwork.Plan) bool {
 		toggled := p.Before.Policy.Isolation != p.Policy.Isolation ||
-			p.Policy.Isolation && !slices.Equal(p.Before.Policy.Services, p.Policy.Services)
+			p.Policy.Isolation && yardnetwork.EgressAllowsChanged(p.Before.Policy, p.Policy)
 		return service.Egress != nil && egressApplyNeeded(args[0], toggled, egressDrift(ctx))
 	}
 	egressPlanned := egressWork(ctx, plan)

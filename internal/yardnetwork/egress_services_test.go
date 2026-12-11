@@ -168,3 +168,86 @@ func TestRemovingAYardConvergesTheHostRulesAsRoot(t *testing.T) {
 		}
 	}
 }
+
+// With the last binding gone, rules a failed root apply left behind are drift
+// that reconcile repairs, not convergence.
+func TestLeftoverRulesWithoutABoundYardAreDrift(t *testing.T) {
+	ctx := context.Background()
+	h, s, egress := isolatedEgressHost(t)
+	if err := s.ApplyEgress(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	h.Stored.Policy.Bindings = nil
+	if err := s.CheckEgress(ctx, ""); !errors.Is(err, ErrEgressNotConverged) {
+		t.Fatalf("leftover rules without a bound yard = %v", err)
+	}
+	if err := s.ApplyEgress(ctx, ""); err != nil || egress.Record.Bridge != "" || s.CheckEgress(ctx, "") != nil {
+		t.Fatalf("converge kept the rules: %v %+v", err, egress.Record)
+	}
+}
+
+// A first apply that committed its table but not its record still has the
+// table removed by the next converge.
+func TestConvergeRemovesATableWhoseRecordWasNeverWritten(t *testing.T) {
+	ctx := context.Background()
+	h, s, egress := isolatedEgressHost(t)
+	if err := s.ApplyEgress(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	egress.Record = nil
+	off := false
+	plan, err := s.Prepare(ctx, fixtureYards(h), Change{Isolation: &off})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Apply(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	applied := egress.Applied
+	if err := s.ApplyEgress(ctx, ""); err != nil || egress.Applied != applied+1 ||
+		egress.Script != "add table inet subyard_egress\ndelete table inet subyard_egress\n" {
+		t.Fatalf("converge skipped the removal: %v applied=%d script=%q", err, egress.Applied-applied, egress.Script)
+	}
+}
+
+// A yard whose service was saved before its first binding gets the service
+// applied when that binding is created.
+func TestFirstBindingAppliesAnAlreadySavedService(t *testing.T) {
+	ctx := context.Background()
+	h, s, _ := isolatedEgressHost(t)
+	p := h.Stored.Policy
+	y := h.Snapshot.Yards[0].Yard
+	p.Forget(y.Name)
+	p.Services = []HostService{{From: y.Name, Protocol: "tcp", Port: 5432, Destination: ServiceGateway, Profile: "db"}}
+	if _, err := h.WritePolicy(ctx, h.Stored, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyEgress(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	fresh := newMemoryHost()
+	h.Snapshot.Yards[0] = fresh.Snapshot.Yards[0]
+	h.Snapshot.Yards[0].InstanceFound = false
+	h.Snapshot.Yards[0].InstanceInfo.Status = "Stopped"
+	rootCalls := 0
+	s.ApplyEgressAsRoot = func(ctx context.Context) error { rootCalls++; return s.ApplyEgress(ctx, "") }
+	if err := s.Ensure(ctx, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckEgress(ctx, ""); rootCalls != 1 || err != nil {
+		t.Fatalf("first binding: root applies=%d check=%v", rootCalls, err)
+	}
+}
+
+// Pair and service declarations fail independently; status reports both.
+func TestStatusReportsEveryDeclarationFailure(t *testing.T) {
+	ctx := context.Background()
+	h, s, _ := isolatedEgressHost(t)
+	s.PairSource = func(Yard) ([]Pair, bool, error) { return nil, false, errors.New("route registry unavailable") }
+	s.ServiceSource = func(Yard) ([]HostService, bool, error) { return nil, false, errors.New("invalid egress services") }
+	status, err := s.Status(ctx, fixtureYards(h))
+	if err != nil || !strings.Contains(status.Diagnostic, "route registry unavailable") ||
+		!strings.Contains(status.Diagnostic, "invalid egress services") {
+		t.Fatalf("status = %q, %v", status.Diagnostic, err)
+	}
+}

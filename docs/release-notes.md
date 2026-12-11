@@ -16,8 +16,8 @@
   removes them.
 - `yard security` reports isolation that is off, unapplied rules, open services and open
   published ports.
-- A rollback to 0.37.0 closes saved services. With isolation enabled, it starts no yard with
-  restricted published ports until `yard network reconcile`. Before rolling back, run
+- A rollback to 0.37.0 closes saved services. With isolation enabled and any yard whose
+  published ports were restricted, it starts no yard until `yard network reconcile`. Before rolling back, run
   `yard network isolation off`.
 
 ## 0.37.0

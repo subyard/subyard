@@ -2317,9 +2317,10 @@ converged and refuses managed starts until `yard network reconcile` removes them
 enabled and saved pairs, a rollback to 0.36.0 starts no yard, including at boot, until
 `yard network reconcile`. Services live in `user.subyard.network_services`, which earlier
 releases ignore: after a rollback to 0.37.0 the host egress rules close every saved
-service. A yard whose published ports were restricted has an ACL that 0.37.0 does not
-expect, so with isolation enabled it starts no such yard, including at boot, until
-`yard network reconcile`, which opens those ports to every source again. Before rolling back, run `yard network isolation off` (or remove the
+service. An ACL whose published ports were restricted is drift to 0.37.0, which checks the
+whole policy at each start: with isolation enabled and any such yard, it starts no yard,
+including at boot, until `yard network reconcile`, which opens those ports to every source
+again. Before rolling back, run `yard network isolation off` (or remove the
 operator pairs and deselect the profiles that declare pairs); after rolling back, run
 `yard network reconcile`. `internal/adapters/incusclient/network.go` performs exact,
 ETag-checked Incus operations. It preserves unrelated project and profile fields.
@@ -2380,7 +2381,9 @@ it. Disabling isolation removes the table. The table is one per host and follows
 policy: every root apply renders it from the policy and replaces it with `nft -f`. The
 record also binds the state of `nftables.service`, which flushes the whole ruleset when it
 starts, reloads or stops; once that state changes, starts refuse and status reports drift
-until `yard network reconcile` or the next boot applies the table again. Removing a yard
+until `yard network reconcile` or the next boot applies the table again. A manual
+`nft flush ruleset` goes unnoticed, and so does a start and stop of a disabled
+`nftables.service` that systemd unloads afterwards, which resets its state. Removing a yard
 under isolation applies the table as root through `sudo`, without that yard and its
 services, and only warns when that fails; with the last binding the table goes. A full
 uninstall applies it once more after removing its yards, so the table keeps the yards of

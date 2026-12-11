@@ -90,7 +90,11 @@ func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 	}
 	plan, err := s.prepare(ctx, stored, yards, Change{})
 	if err != nil {
-		return Status{Policy: stored.Policy, Diagnostic: err.Error()}, nil
+		status := Status{Policy: stored.Policy, Diagnostic: err.Error()}
+		if s.HostFirewallActive != nil && s.HostFirewallActive() {
+			status.HostFirewall = HostFirewallRules(stored.Policy, plan.Snapshot.Networks)
+		}
+		return status, nil
 	}
 	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed, Unrestricted: plan.Unrestricted}
 	if s.HostFirewallActive != nil && s.HostFirewallActive() {
@@ -128,14 +132,15 @@ func (s Service) prepare(ctx context.Context, stored StoredPolicy, yards []Yard,
 	if err != nil {
 		return Plan{}, err
 	}
+	// Declarations resolve independently: every failure is reported.
+	var resolveErrs []error
 	if s.PairSource != nil {
 		snapshot.DeclaredPairs = map[string][]Pair{}
 		for _, observed := range snapshot.Yards {
 			pairs, found, resolveErr := s.PairSource(observed.Yard)
 			if resolveErr != nil {
-				return Plan{}, fmt.Errorf("resolve network pairs for yard %s: %w", observed.Name, resolveErr)
-			}
-			if found {
+				resolveErrs = append(resolveErrs, fmt.Errorf("resolve network pairs for yard %s: %w", observed.Name, resolveErr))
+			} else if found {
 				snapshot.DeclaredPairs[observed.Name] = pairs
 			}
 		}
@@ -145,12 +150,14 @@ func (s Service) prepare(ctx context.Context, stored StoredPolicy, yards []Yard,
 		for _, observed := range snapshot.Yards {
 			services, found, resolveErr := s.ServiceSource(observed.Yard)
 			if resolveErr != nil {
-				return Plan{}, fmt.Errorf("resolve network services for yard %s: %w", observed.Name, resolveErr)
-			}
-			if found {
+				resolveErrs = append(resolveErrs, fmt.Errorf("resolve network services for yard %s: %w", observed.Name, resolveErr))
+			} else if found {
 				snapshot.DeclaredServices[observed.Name] = services
 			}
 		}
+	}
+	if err := domain.CollectRefusals(resolveErrs...); err != nil {
+		return Plan{Snapshot: snapshot}, err
 	}
 	if s.UseApprovedIngress {
 		if s.ContractSource != nil || s.PairSource != nil || s.ServiceSource != nil {
@@ -280,7 +287,7 @@ func (s Service) Apply(ctx context.Context, approved Plan) error {
 	// saved policy; services only add exceptions, so rules that lag behind
 	// fail closed until it runs.
 	if err == nil && current.Changed && s.ApplyEgressAsRoot != nil && egressActive(current.Policy) &&
-		!slices.Equal(current.Before.Policy.Services, current.Policy.Services) {
+		EgressAllowsChanged(current.Before.Policy, current.Policy) {
 		if err = s.ApplyEgressAsRoot(ctx); err != nil {
 			err = fmt.Errorf("%w; run yard network reconcile", err)
 		}

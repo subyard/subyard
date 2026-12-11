@@ -152,3 +152,49 @@ func TestEgressFirewallRecordsTheFirewallEpochBesideTheRecord(t *testing.T) {
 		t.Fatalf("legacy record = %#v, %v", record, err)
 	}
 }
+
+// Without nft no table can exist unless a record names a bridge.
+func TestEgressFirewallRemovesWithoutNFTOnlyWhenNothingWasApplied(t *testing.T) {
+	ctx := context.Background()
+	directory := testkit.TempDir(t)
+	owner := uint32(os.Geteuid())
+	nftErr := error(nil)
+	firewall := EgressFirewall{Directory: directory, OwnerUID: &owner,
+		NFT:   func(context.Context, string) error { return nftErr },
+		Epoch: func() (string, error) { return "", nil }}
+	removal := yardnetwork.EgressRecord{Digest: "removal"}
+	nftErr = errNFTMissing
+	if err := firewall.ApplyEgress(ctx, "removal", removal); err != nil {
+		t.Fatalf("removal without nft and without rules = %v", err)
+	}
+	nftErr = nil
+	if err := firewall.ApplyEgress(ctx, "table", yardnetwork.EgressRecord{Digest: "abc", Bridge: "incusbr0"}); err != nil {
+		t.Fatal(err)
+	}
+	nftErr = errNFTMissing
+	if err := firewall.ApplyEgress(ctx, "removal", removal); !errors.Is(err, errNFTMissing) {
+		t.Fatalf("removal without nft after rules were applied = %v", err)
+	}
+	if record, err := firewall.ReadEgress(); err != nil || record == nil || record.Bridge != "incusbr0" {
+		t.Fatalf("a failed removal changed the record: %#v, %v", record, err)
+	}
+}
+
+// On a systemd host an unreadable epoch fails the apply instead of
+// recording rules whose flush would go unnoticed.
+func TestEgressFirewallRefusesToRecordWithoutAnEpoch(t *testing.T) {
+	ctx := context.Background()
+	directory := testkit.TempDir(t)
+	owner := uint32(os.Geteuid())
+	failure := errors.New("system bus unavailable")
+	applied := false
+	firewall := EgressFirewall{Directory: directory, OwnerUID: &owner,
+		NFT:   func(context.Context, string) error { applied = true; return nil },
+		Epoch: func() (string, error) { return "", failure }}
+	if err := firewall.ApplyEgress(ctx, "table", yardnetwork.EgressRecord{Digest: "abc", Bridge: "incusbr0"}); !errors.Is(err, failure) || applied {
+		t.Fatalf("apply without epoch = %v, applied=%t", err, applied)
+	}
+	if record, err := firewall.ReadEgress(); err != nil || record != nil {
+		t.Fatalf("apply without epoch was recorded: %#v, %v", record, err)
+	}
+}

@@ -198,9 +198,10 @@ func TestStartRefusesUntilHostEgressMatchesThePolicy(t *testing.T) {
 	if egress.Script != "add table inet subyard_egress\ndelete table inet subyard_egress\n" || egress.Record.Bridge != "" {
 		t.Fatalf("disabled isolation kept rules: %q %#v", egress.Script, egress.Record)
 	}
-	applied := egress.Applied
-	if err := s.ApplyEgress(ctx, ""); err != nil || egress.Applied != applied || s.CheckEgress(ctx, "incusbr0") != nil {
-		t.Fatalf("removed rules were not idempotent: %v applied=%d", err, egress.Applied)
+	// Each converge runs the removal again and keeps the same state.
+	script, record := egress.Script, *egress.Record
+	if err := s.ApplyEgress(ctx, ""); err != nil || egress.Script != script || *egress.Record != record || s.CheckEgress(ctx, "incusbr0") != nil {
+		t.Fatalf("removed rules were not idempotent: %v %q %+v", err, egress.Script, egress.Record)
 	}
 }
 
