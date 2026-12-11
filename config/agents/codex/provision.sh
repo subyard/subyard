@@ -573,7 +573,8 @@ agent_running() { # name
         [ -z "$arg" ] || unidentified="${proc##*/}"
       elif [ -d "$proc" ]; then
         state="$(sed -n 's/.*) \(.\).*/\1/p' "$proc/stat" 2>/dev/null || true)"
-        [ "$state" = Z ] || unidentified="${proc##*/}"
+        # A process that exits meanwhile leaves no state and no directory.
+        [ "$state" = Z ] || { [ -z "$state" ] && [ ! -d "$proc" ]; } || unidentified="${proc##*/}"
       fi
     fi
   done

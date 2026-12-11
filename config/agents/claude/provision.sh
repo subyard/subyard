@@ -530,21 +530,23 @@ legacy_dir_trusted() { # directory
 # link, so a user process whose link root cannot read counts too; kernel threads have no command line.
 # Returns 0 for a match, 2 when root cannot identify a user process (named in unidentified), else 1.
 agent_running() { # name
-  local proc target arg state
+  local proc target arg state versions
   unidentified=''
+  versions="$(readlink -f -- "$DEV_HOME/.local/share/claude/versions" 2>/dev/null || true)"
   for proc in /proc/[0-9]*; do
     if target="$(readlink "$proc/exe" 2>/dev/null)"; then
       target="${target% (deleted)}"
       [ "${target##*/}" != "$1" ] || return 0
       # Claude's native install runs each version from its versions directory.
-      case "$target" in "$DEV_HOME"/.local/share/claude/versions/*) return 0 ;; esac
+      [ -z "$versions" ] || case "$target" in "$versions"/*) return 0 ;; esac
     elif [ "$(id -u)" = 0 ]; then
       # Kernel threads have an empty command line; a process that exited or is a zombie runs nothing.
       if arg="$( { tr -d '\0' < "$proc/cmdline"; } 2>/dev/null)"; then
         [ -z "$arg" ] || unidentified="${proc##*/}"
       elif [ -d "$proc" ]; then
         state="$(sed -n 's/.*) \(.\).*/\1/p' "$proc/stat" 2>/dev/null || true)"
-        [ "$state" = Z ] || unidentified="${proc##*/}"
+        # A process that exits meanwhile leaves no state and no directory.
+        [ "$state" = Z ] || { [ -z "$state" ] && [ ! -d "$proc" ]; } || unidentified="${proc##*/}"
       fi
     fi
   done

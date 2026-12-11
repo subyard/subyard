@@ -195,6 +195,9 @@ if CLAUDE_TEST_INSTALL_SILENT=1 run_hook "$tmp/unready" >/dev/null 2>&1; then fa
   || fail 'retirement ran before the replacement passed the check'
 # A Claude running from the developer's versions directory keeps the earlier binary.
 seed_legacy "$tmp/versions" 2.0.0
+# The versions directory may itself be a link; the running image is its target.
+mkdir -p "$tmp/versions-store" "$tmp/versions/home/dev/.local/share/claude"
+ln -s "$tmp/versions-store" "$tmp/versions/home/dev/.local/share/claude/versions"
 fake_claude "$tmp/versions/home/dev/.local/share/claude/versions/2.3.0" 2.3.0
 mkdir -p "$tmp/versions/home/dev/.local/bin"
 ln -s "$tmp/versions/home/dev/.local/share/claude/versions/2.3.0" "$tmp/versions/home/dev/.local/bin/claude"
