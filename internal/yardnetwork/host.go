@@ -48,9 +48,6 @@ type ACL struct {
 	Config  map[string]string
 	Ingress []Rule
 	Egress  []Rule
-	// IDLabel is the stable-ID owner label that IDKeyedHost read as the yard
-	// name; a write without writable IDs keeps it.
-	IDLabel string `json:"-"`
 }
 
 type ObservedYard struct {

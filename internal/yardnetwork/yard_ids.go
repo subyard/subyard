@@ -137,7 +137,6 @@ func (host IDKeyedHost) InspectNetwork(ctx context.Context, yards []Yard) (Snaps
 		if ids[observed.Name] == label {
 			observed.ACL.Config = maps.Clone(observed.ACL.Config)
 			observed.ACL.Config[aclYardLabel] = observed.Name
-			observed.ACL.IDLabel = label
 		}
 	}
 	return snapshot, nil
@@ -163,7 +162,6 @@ func (host IDKeyedHost) rekeyStored(policy Policy, observed StoredPolicy, writab
 }
 
 // WriteNetworkACL labels a writable yard's network ACL with its stable ID.
-// Without writable IDs, as at boot, it keeps the stable-ID label it read.
 func (host IDKeyedHost) WriteNetworkACL(ctx context.Context, acl ACL) error {
 	if name := acl.Config[aclYardLabel]; host.Writable != nil && name != "" {
 		writable, err := host.Writable(ctx)
@@ -174,9 +172,6 @@ func (host IDKeyedHost) WriteNetworkACL(ctx context.Context, acl ACL) error {
 			acl.Config = maps.Clone(acl.Config)
 			acl.Config[aclYardLabel] = id
 		}
-	} else if name != "" && acl.IDLabel != "" {
-		acl.Config = maps.Clone(acl.Config)
-		acl.Config[aclYardLabel] = acl.IDLabel
 	}
 	return host.Host.WriteNetworkACL(ctx, acl)
 }

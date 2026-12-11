@@ -2317,10 +2317,7 @@ converged and refuses managed starts until `yard network reconcile` removes them
 enabled and saved pairs, a rollback to 0.36.0 starts no yard, including at boot, until
 `yard network reconcile`. Services live in `user.subyard.network_services`, which earlier
 releases ignore: after a rollback to 0.37.0 the host egress rules close every saved
-service. An ACL whose published ports were restricted is drift to 0.37.0, which checks the
-whole policy at each start: with isolation enabled and any such yard, it starts no yard,
-including at boot, until `yard network reconcile`, which opens those ports to every source
-again. Before rolling back, run `yard network isolation off` (or remove the
+service. Before rolling back, run `yard network isolation off` (or remove the
 operator pairs and deselect the profiles that declare pairs); after rolling back, run
 `yard network reconcile`. `internal/adapters/incusclient/network.go` performs exact,
 ETag-checked Incus operations. It preserves unrelated project and profile fields.
@@ -2336,14 +2333,7 @@ Address allocation includes DHCP and static reservations across every project sh
 the bridge; a fixed address claimed by another network identity fails preflight.
 Ingress permits only explicit IPv4 peers, the sources of pairs on their port and the
 bridge gateway's SSH relay; default
-ingress denies IPv6 as well. A port that a VM yard publishes through an owned preview or
-resource route admits every IPv4 source outside the bridge subnet, which the host's proxy
-forwards unchanged, and the bridge gateway, from which the host itself connects; other yards
-reach it only through a link or a pair. Earlier releases admitted every source there.
-A running yard keeps that ACL until it restarts, so `yard update` restarts no yard for it;
-`yard network status` and `yard security` name such yards, and `yard network reconcile`
-restricts them, restarting each. A start of a stopped yard restricts its ACL first,
-including at boot. This controls new direct network flows, not
+ingress denies IPv6 as well. This controls new direct network flows, not
 application-level forwarding deliberately provided by a peer.
 
 Egress from the bridge is limited by the host nftables table `inet subyard_egress`. It

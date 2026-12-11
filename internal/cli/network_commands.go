@@ -251,9 +251,6 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		if len(args) != 1 {
 			return networkArgumentError("unexpected network arguments")
 		}
-		// Reconcile also restricts published ports that an earlier release
-		// opened to every source, restarting their running yards.
-		change.Restrict = args[0] == "reconcile"
 	case "isolation":
 		if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
 			return networkArgumentError("usage: network isolation <on|off>")

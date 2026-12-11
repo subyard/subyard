@@ -55,18 +55,9 @@ type Status struct {
 	Policy
 	Converged  bool   `json:"converged"`
 	Diagnostic string `json:"diagnostic,omitempty"`
-	// Unrestricted names running yards whose published ports admit every
-	// source until they restart or a reconcile restricts them.
-	Unrestricted []string `json:"unrestricted,omitempty"`
 	// HostFirewall are the commands an active host firewall needs to admit
 	// the saved services on the bridge gateway.
 	HostFirewall []string `json:"hostFirewall,omitempty"`
-}
-
-// UnrestrictedDiagnostic reports running yards whose published ports an
-// earlier release opened to every source, including other yards.
-func UnrestrictedDiagnostic(names []string) string {
-	return fmt.Sprintf("published ports of running yards %s also admit other yards until they restart; run yard network reconcile", strings.Join(names, ", "))
 }
 
 // Status retains the saved policy when the host cannot be reconciled or inspected.
@@ -96,7 +87,7 @@ func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 		}
 		return status, nil
 	}
-	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed, Unrestricted: plan.Unrestricted}
+	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed}
 	if s.HostFirewallActive != nil && s.HostFirewallActive() {
 		status.HostFirewall = HostFirewallRules(plan.Before.Policy, plan.Snapshot.Networks)
 	}
@@ -106,9 +97,6 @@ func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 	}
 	if s.ServiceSource != nil && !slices.Equal(plan.Before.Policy.Services, plan.Policy.Services) {
 		diagnostics = append(diagnostics, ErrServicesNotSaved.Error())
-	}
-	if len(plan.Unrestricted) != 0 {
-		diagnostics = append(diagnostics, UnrestrictedDiagnostic(plan.Unrestricted))
 	}
 	status.Diagnostic = strings.Join(diagnostics, "; ")
 	return status, nil
@@ -644,7 +632,7 @@ func (s Service) restoreACLReferences(ctx context.Context, y Yard) (bool, error)
 		observed := update.Yard
 		nic := maps.Clone(observed.ProfileDevices["eth0"])
 		if update.RemoveACL || !observed.InstanceFound || !strings.EqualFold(observed.InstanceInfo.Status, "stopped") ||
-			nic == nil || !update.Restrict && (nic["security.acls"] != "" || !sameACL(observed.ACL, update.ACL)) ||
+			nic == nil || nic["security.acls"] != "" || !sameACL(observed.ACL, update.ACL) ||
 			observed.ProjectConfig["restricted.networks.access"] != update.Access {
 			continue
 		}
@@ -655,21 +643,6 @@ func (s Service) restoreACLReferences(ctx context.Context, y Yard) (bool, error)
 		if s.Guard != nil {
 			if err := s.Guard(ctx); err != nil {
 				return restored, err
-			}
-		}
-		// Restrict the published ports an earlier release opened to every
-		// source: Incus updates the ACL only while no NIC references it.
-		if update.Restrict {
-			if _, err := detachACLReference(ctx, s.Host, observed); err != nil {
-				return restored, fmt.Errorf("detach the network ACL of yard %s: %w", observed.Name, err)
-			}
-			if observed, err = s.observe(ctx, observed.Yard); err != nil {
-				return restored, err
-			}
-			acl := update.ACL
-			acl.Exists, acl.ETag, acl.IDLabel = observed.ACL.Exists, observed.ACL.ETag, observed.ACL.IDLabel
-			if err := s.Host.WriteNetworkACL(ctx, acl); err != nil {
-				return restored, fmt.Errorf("restrict the published ports of yard %s: %w", observed.Name, err)
 			}
 		}
 		if err := s.Host.WriteProfileNIC(ctx, observed, nic); err != nil {
