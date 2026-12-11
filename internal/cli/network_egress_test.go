@@ -217,15 +217,11 @@ func TestIsolationOffRemovesTheHostRules(t *testing.T) {
 		t.Fatalf("isolation off without nft: err=%v events=%v", err, host.Events[events:])
 	}
 	// An unreadable record may name a table, which the helper removes only with nft.
-	if err := os.WriteFile(marker, []byte("corrupt\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testkit.WriteFile(t, marker, []byte("corrupt\n"), 0o600)
 	if err := run("isolation", "off"); err == nil || !strings.Contains(err.Error(), "install nftables") || len(host.Events) != events {
 		t.Fatalf("isolation off without nft and with an unreadable record: err=%v events=%v", err, host.Events[events:])
 	}
-	if err := os.WriteFile(marker, []byte("applied\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	testkit.WriteFile(t, marker, []byte("applied\n"), 0o600)
 	nft = true
 	if err := run("isolation", "off"); err != nil || helperRuns() != 2 || host.Stored.Policy.AppliedIsolation {
 		t.Fatalf("isolation off: err=%v helper runs=%d policy=%+v", err, helperRuns(), host.Stored.Policy)
