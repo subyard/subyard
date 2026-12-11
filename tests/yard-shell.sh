@@ -35,14 +35,16 @@ cat >"$SUBYARD_STATE_DIR/subyard-id.json" <<'JSON'
 JSON
 chmod 0600 "$SUBYARD_STATE_DIR/subyard-id.json"
 
+# Developer commands find ~/.local/bin first, as in a login shell.
+WRAPPER='PATH="$HOME/.local/bin:$PATH"; export PATH; exec "$@"'
 "$ROOT/bin/yard" shell -- true
-grep -Fq -- '--user 0 --group 0 --env HOME=/home/dev --env SSH_AUTH_SOCK=/home/dev/.ssh/subyard-agent.sock --cwd /home/dev -- /usr/sbin/runuser -u dev -- true' "$INCUS_LOG"
+grep -Fq -- '--user 0 --group 0 --env HOME=/home/dev --env SSH_AUTH_SOCK=/home/dev/.ssh/subyard-agent.sock --cwd /home/dev -- /usr/sbin/runuser -u dev -- /bin/sh -c '"$WRAPPER"' sh true' "$INCUS_LOG"
 
 "$ROOT/bin/yard" shell --root -- id -u
 grep -Fq -- '--user 0 --group 0 --env HOME=/root --cwd /home/dev -- id -u' "$INCUS_LOG"
 
 "$ROOT/bin/yard" shell Subyard -- pwd
-grep -Fq -- '--user 0 --group 0 --env HOME=/home/dev --env SSH_AUTH_SOCK=/home/dev/.ssh/subyard-agent.sock --cwd /srv/workspaces/subyard-id/src -- /usr/sbin/runuser -u dev -- pwd' "$INCUS_LOG"
+grep -Fq -- '--user 0 --group 0 --env HOME=/home/dev --env SSH_AUTH_SOCK=/home/dev/.ssh/subyard-agent.sock --cwd /srv/workspaces/subyard-id/src -- /usr/sbin/runuser -u dev -- /bin/sh -c '"$WRAPPER"' sh pwd' "$INCUS_LOG"
 
 if "$ROOT/bin/yard" ssh >/dev/null 2>&1; then
   printf 'yard ssh unexpectedly remains available\n' >&2

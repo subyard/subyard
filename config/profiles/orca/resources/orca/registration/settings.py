@@ -83,7 +83,8 @@ def codex_command(rpc, apply=False):
         return True
     if not apply:
         return False
-    rpc.call("settings.update", {"agentCmdOverrides": {**overrides, "codex": CODEX_LAUNCHER}})
+    # settings.update does not accept command overrides; the launch mutation changes only Codex's.
+    rpc.call("settings.mutateAgentLaunch", {"type": "command", "agent": "codex", "value": CODEX_LAUNCHER})
     if _setting(rpc, "agentCmdOverrides").get("codex") != CODEX_LAUNCHER:
         raise RpcError("Orca Codex command did not converge")
     return True

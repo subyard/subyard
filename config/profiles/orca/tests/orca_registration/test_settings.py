@@ -26,8 +26,17 @@ class SettingsRPC:
 
     def call(self, method, params=None):
         if method == "settings.update":
+            # Like Orca, the strict schema rejects keys it does not own, such as command overrides.
+            if set(params) - {"agentDefaultArgs"}:
+                raise RpcError("invalid params")
             self.writes.append(copy.deepcopy(params))
             self.settings.update(params)
+        elif method == "settings.mutateAgentLaunch":
+            self.writes.append(copy.deepcopy(params))
+            assert params["type"] == "command", params
+            overrides = dict(self.settings.get("agentCmdOverrides") or {})
+            overrides[params["agent"]] = params["value"]
+            self.settings["agentCmdOverrides"] = overrides
         elif method != "settings.get":
             raise AssertionError(method)
         return {"settings": copy.deepcopy(self.settings)}
@@ -117,7 +126,7 @@ class CodexCommandTests(unittest.TestCase):
                 self.assertEqual([], rpc.writes, "assessment must be read-only")
                 self.assertTrue(settings.launch_settings(rpc, apply=True))
                 expected = {**overrides, "codex": CODEX_LAUNCHER}
-                self.assertEqual([{"agentCmdOverrides": expected}], rpc.writes)
+                self.assertEqual([{"type": "command", "agent": "codex", "value": CODEX_LAUNCHER}], rpc.writes)
                 self.assertEqual({**original, "agentCmdOverrides": expected}, rpc.settings)
                 self.assertTrue(settings.launch_settings(rpc, apply=True))
                 self.assertEqual(1, len(rpc.writes), "repeat apply must be a no-op")
@@ -138,7 +147,7 @@ class CodexCommandTests(unittest.TestCase):
 
         class Ignoring(SettingsRPC):
             def call(self, method, params=None):
-                if method == "settings.update":
+                if method == "settings.mutateAgentLaunch":
                     self.writes.append(params)
                     return {}
                 return super().call(method, params)
@@ -647,7 +656,7 @@ class ChatPermissionMigrationTests(unittest.TestCase):
         rpc.settings = {"agentDefaultArgs": {}}
         self.assertEqual(0, self.run_main(rpc, "--reset-chats")[0])
         self.assertNotIn("settings.get", [method for method, _ in rpc.calls])
-        self.assertNotIn("settings.update", [method for method, _ in rpc.calls])
+        self.assertFalse({"settings.update", "settings.mutateAgentLaunch"} & {method for method, _ in rpc.calls})
         self.assertEqual(["chat"], rpc.resets())
 
     def test_apply_failure_warns_and_check_never_wedges(self):
