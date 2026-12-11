@@ -13,6 +13,10 @@ or before worktree removal.
 default branch, rebase, push. Its `AGENTS.md` lists *decision* changes that need the
 operator's approval; everything else you changed is *progress*.
 
+Every session commits only what this skill allows, so existing commits are correct:
+push local commits of other sessions together with yours and do not ask about them.
+Ask only about uncommitted paths.
+
 1. `git -C private fetch`; report behind/ahead and `git -C private status --short`.
 2. Classify each uncommitted path: **mine** (changed only by this session), **others'**
    (operator or another session), or **unclear** (including paths that were already dirty
