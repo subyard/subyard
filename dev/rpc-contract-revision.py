@@ -5,11 +5,13 @@ pin     Run after any change to api/yard-rpc/v1. When the current revision is re
         the next one; sets `since` of entries added after the latest released revision to it,
         regenerates the Go vocabulary and pins the tree digest on the revision's line.
 freeze  Run after a release is published (default: the latest published baseline). Records the
-        release on its revision's line and freezes that revision from the local tag; if the
-        default branch moved past the tag, its tree becomes the next revision (as by pin).
-verify  Checks every released revision and snapshot against each of its release tags and that
-        every published baseline since the first frozen release is frozen. --fetch REMOTE
-        fetches missing release tags first.
+        release on its revision's line and keeps a snapshot of the latest released revision
+        from its tag. If the default branch moved past the tag, its tree becomes the next
+        revision (as by pin).
+verify  Checks the latest released snapshot against its pin and release tags, and checks pins
+        of older revisions against any of their tags available locally. Every published baseline
+        since the first frozen release must be recorded. --fetch REMOTE fetches missing tags of
+        the latest released revision.
 
 A contract change and a freeze rewrite the same revisions.json line, so a contract pull request
 based on a pre-freeze default branch conflicts instead of merging stale revision numbers.
@@ -26,6 +28,7 @@ import time
 
 CONTRACT = "api/yard-rpc/v1"
 REVISIONS = "api/yard-rpc/revisions"
+SNAPSHOT = f"{REVISIONS}/released"
 SECTIONS = ("capabilities", "methods", "errorCodes", "events")
 # The first supported contract revision and the first release that ships it; every published
 # baseline since that release must be frozen. Older contracts are not supported.
@@ -113,7 +116,7 @@ def pin(root, manifest):
         return released
     # Before the first release nothing is compared: only missing since values are filled.
     target = released + 1 if released else FIRST_REVISION
-    previous = json.loads((root / REVISIONS / f"r{released}" / "vocabulary.json").read_text()) if released else None
+    previous = json.loads((root / SNAPSHOT / "vocabulary.json").read_text()) if released else None
     vocabulary["revision"] = target
     for section in SECTIONS:
         for name, entry in vocabulary[section].items():
@@ -161,16 +164,25 @@ def freeze(root, manifest, version):
     if misordered(revisions):
         raise SystemExit(f"rpc-contract-revision: v{version} would map to revision {revision}, "
                          "older than the revision of an earlier release")
-    snapshot = root / REVISIONS / f"r{revision}"
-    if snapshot.exists():
+    snapshot = root / SNAPSHOT
+    if revision == released and snapshot.exists():
         if tree_digest(directory_files(snapshot)) != digest:
-            raise SystemExit(f"rpc-contract-revision: snapshot r{revision} differs from v{version}")
-    else:
+            raise SystemExit(f"rpc-contract-revision: released snapshot for revision {revision} differs from v{version}")
+    elif revision >= released:
+        previous = directory_files(snapshot)
+        for name in sorted(previous.keys() - files.keys()):
+            (snapshot / name).unlink()
+        for path in sorted(snapshot.rglob("*"), reverse=True):
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
         for name, content in files.items():
+            if previous.get(name) == content:
+                continue
             (snapshot / name).parent.mkdir(parents=True, exist_ok=True)
             (snapshot / name).write_bytes(content)
     save(root, manifest)
-    pin(root, manifest)
+    if revision >= released:
+        pin(root, manifest)
     return revision
 
 
@@ -178,18 +190,24 @@ def verify(root, manifest, remote):
     refusals = []
     if (root / REVISIONS / "revisions.json").read_text() != render(manifest):
         refusals.append("revisions.json must keep one line per revision; run python3 dev/rpc-contract-revision.py pin")
+    revisions = manifest["revisions"]
+    released = latest_released(revisions)
+    snapshot = root / SNAPSHOT
+    for path in (root / REVISIONS).iterdir():
+        if path.name != "revisions.json" and (path != snapshot or not released):
+            refusals.append(f"unexpected revisions entry: {path.name}")
+    if released and (not snapshot.is_dir() or snapshot.is_symlink()
+                     or tree_digest(directory_files(snapshot)) != revisions[str(released)]["sha256"]):
+        refusals.append(f"released snapshot for revision {released} differs from its pinned digest")
     frozen = set()
-    for key, value in sorted(manifest["revisions"].items(), key=lambda item: int(item[0])):
-        if not value.get("releases"):
-            continue
-        snapshot = root / REVISIONS / f"r{key}"
-        if not snapshot.is_dir() or tree_digest(directory_files(snapshot)) != value["sha256"]:
-            refusals.append(f"snapshot r{key} differs from its pinned digest")
-        for version in value["releases"]:
+    for key, value in sorted(revisions.items(), key=lambda item: int(item[0])):
+        for version in value.get("releases", []):
             frozen.add(version)
             tag = f"v{version}"
             present = subprocess.run(["git", "-C", str(root), "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
                                      stdout=subprocess.DEVNULL, check=False).returncode == 0
+            if not present and int(key) != released:
+                continue
             if not present and remote:
                 # Fetch only the tag's commit into a shallow checkout; never make a full clone shallow.
                 shallow = subprocess.run(["git", "-C", str(root), "rev-parse", "--is-shallow-repository"],
@@ -211,7 +229,7 @@ def verify(root, manifest, remote):
         if version_key(version) >= version_key(FIRST_FROZEN) and version not in frozen:
             refusals.append(f"published release {version} has no frozen contract; run "
                             f"python3 dev/rpc-contract-revision.py freeze --version {version}")
-    if misordered(manifest["revisions"]):
+    if misordered(revisions):
         refusals.append("a later release maps to an older revision")
     for refusal in sorted(set(refusals)):
         print(f"rpc-contract-revision: {refusal}", file=sys.stderr)

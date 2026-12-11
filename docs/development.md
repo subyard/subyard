@@ -112,6 +112,28 @@ Repository settings the workflow expects:
 
 Without required checks, `gh pr merge --auto` merges immediately.
 
+## Yard RPC contract revisions
+
+`api/yard-rpc/revisions/revisions.json` pins the digest and lists the releases of
+each Yard RPC v1 contract revision. `api/yard-rpc/revisions/released/` holds the
+contract of the latest released revision. After any change under
+`api/yard-rpc/v1/`, including its README, run
+`python3 dev/rpc-contract-revision.py pin`. It opens the next revision if needed,
+sets `since` and `deprecated` for new entries and deprecations, and regenerates
+the Go vocabulary.
+
+The host-free tests compare the current vocabulary and schemas with the latest
+released snapshot. They validate its fixtures against the current schemas and
+current response and event fixtures against the released schemas, ignoring
+unknown members. The current and latest released plan request fixtures must
+reach operation preparation.
+
+CI runs `python3 dev/rpc-contract-revision.py verify --fetch origin`. It checks
+the latest snapshot against its pin and release tags, fetching any missing tags
+for that revision. It compares older pins with their tags when those tags are
+available locally. To recover an older snapshot, use
+`git archive vX.Y.Z api/yard-rpc/v1` with a release listed on its revision's line.
+
 ## Build and test
 
 `make cli-docs` builds the current CLI under `.build/cli-docs/` and regenerates
