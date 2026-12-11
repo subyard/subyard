@@ -181,11 +181,16 @@ func TestStartRefusesUntilHostEgressMatchesThePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Without the root helper the restarts wait for the removal of the rules.
-	if err := s.Apply(ctx, plan); !errors.Is(err, ErrEgressNotConverged) || len(h.Stored.Policy.PendingStart) == 0 {
-		t.Fatalf("restarts did not wait for the egress rules: %v pending=%v", err, h.Stored.Policy.PendingStart)
+	if err := s.Apply(ctx, plan); err != nil {
+		t.Fatal(err)
 	}
-	leftover := *egress.Record
+	// Leftover drop-only rules are drift for reconcile, never a start refusal.
+	if err := startRefusal(s, h); err != nil {
+		t.Fatalf("start with leftover egress rules = %v", err)
+	}
+	if err := s.CheckEgress(ctx, "incusbr0"); !errors.Is(err, ErrEgressNotConverged) {
+		t.Fatalf("leftover egress rules were not drift: %v", err)
+	}
 	// Removal follows the record alone, also after a flushed kernel ruleset.
 	if err := s.ApplyEgress(ctx, ""); err != nil {
 		t.Fatal(err)
@@ -193,23 +198,6 @@ func TestStartRefusesUntilHostEgressMatchesThePolicy(t *testing.T) {
 	if egress.Script != "add table inet subyard_egress\ndelete table inet subyard_egress\n" || egress.Record.Bridge != "" {
 		t.Fatalf("disabled isolation kept rules: %q %#v", egress.Script, egress.Record)
 	}
-	reconcile, err := s.Prepare(ctx, fixtureYards(h), Change{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Apply(ctx, reconcile); err != nil || len(h.Stored.Policy.PendingStart) != 0 {
-		t.Fatalf("reconcile did not restart the yards: %v pending=%v", err, h.Stored.Policy.PendingStart)
-	}
-	// Leftover drop-only rules are drift for reconcile, never a start refusal.
-	removal := *egress.Record
-	egress.Record = &leftover
-	if err := startRefusal(s, h); err != nil {
-		t.Fatalf("start with leftover egress rules = %v", err)
-	}
-	if err := s.CheckEgress(ctx, "incusbr0"); !errors.Is(err, ErrEgressNotConverged) {
-		t.Fatalf("leftover egress rules were not drift: %v", err)
-	}
-	egress.Record = &removal
 	// Each converge runs the removal again and keeps the same state.
 	script, record := egress.Script, *egress.Record
 	if err := s.ApplyEgress(ctx, ""); err != nil || egress.Script != script || *egress.Record != record || s.CheckEgress(ctx, "incusbr0") != nil {

@@ -2370,10 +2370,10 @@ keep the previous rules, and other network commands such as `link` do not need `
 it. Disabling isolation removes the table. The table is one per host and follows the host
 policy: every root apply renders it from the policy and replaces it with `nft -f`. A network
 command, `yard init` and a removal run that apply through `sudo` whenever the recorded table
-differs from the one their resulting policy needs; a removal only warns when it fails. A yard
-that an apply restarts starts only once the table matches that policy; until then its restart
-stays pending, status reports the policy not converged, and `yard network reconcile` resumes
-it. With the last binding the table goes. A full uninstall applies it once more after removing its
+differs from the one their resulting policy needs; a removal only warns when it fails. A command
+interrupted between a yard restart and that apply leaves the yard a just-removed service until
+the next apply; `yard network status` and `yard status` report the rules as drift and
+`yard network reconcile` applies them. With the last binding the table goes. A full uninstall applies it once more after removing its
 yards, so the table keeps the yards of another installation on the host.
 
 On Incus 6.0.6, NIC-filter changes are not atomic and updating an attached ACL can fail

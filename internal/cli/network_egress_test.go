@@ -230,3 +230,56 @@ func TestIsolationOffRemovesTheHostRules(t *testing.T) {
 		t.Fatalf("isolation off left the table: %+v", record)
 	}
 }
+
+// A teardown whose root egress apply fails still finishes: it warns, and the
+// rules of the removed yard stay drift for status until a reconcile.
+func TestTeardownWarnsWhenTheHostRulesWereNotApplied(t *testing.T) {
+	ctx := context.Background()
+	yard := yardnetwork.Yard{Name: "client", Project: "subyard-client", Instance: "yard-client", Network: "incusbr0"}
+	host := yardnetworktest.NewHost(yardnetwork.Snapshot{Firewall: "nftables", Networks: map[string]yardnetwork.Network{
+		"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true, Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}},
+		Yards: []yardnetwork.ObservedYard{{Yard: yard, ProjectFound: true, ProfileFound: true,
+			ProjectConfig:  map[string]string{"restricted": "true"},
+			ProfileDevices: map[string]map[string]string{"eth0": {"type": "nic", "network": "incusbr0", "name": "eth0"}},
+			IPv4:           "10.80.0.10", MAC: "00:16:3e:00:00:10", ACL: yardnetwork.ACL{Name: yardnetwork.ACLName(yard)},
+			InstanceFound: true, InstanceInfo: ports.InstanceInfo{Type: domain.YardContainer, Status: "Stopped"}}}})
+	service := yardnetworktest.Service(host)
+	yards := []yardnetwork.Yard{}
+	for _, observed := range host.Snapshot.Yards {
+		yards = append(yards, observed.Yard)
+	}
+	on := true
+	plan, err := service.Prepare(ctx, yards, yardnetwork.Change{Isolation: &on})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Apply(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	egress := &yardnetworktest.Egress{}
+	service.Egress = egress
+	service.Host.(*yardnetworktest.Host).Stored.Policy.Services = []yardnetwork.HostService{
+		{From: yards[0].Name, Protocol: "tcp", Port: 5432, Destination: yardnetwork.ServiceGateway, Profile: "db"}}
+	if err := service.ApplyEgress(ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var diagnostics strings.Builder
+	service.ApplyEgressAsRoot = warnOnEgressFailure(&diagnostics, func(context.Context) error { return errors.New("root helper failed") })
+	removal, err := service.PrepareRemoval(ctx, yards[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := func() error {
+		host.Snapshot.Yards[0].InstanceFound = false
+		return nil
+	}
+	if err := service.WithRemovals(ctx, []yardnetwork.RemovalPlan{removal}, remove, nil); err != nil {
+		t.Fatalf("teardown failed on the root egress apply: %v", err)
+	}
+	if !strings.Contains(diagnostics.String(), "root helper failed") || !strings.Contains(diagnostics.String(), "yard network reconcile") {
+		t.Fatalf("no warning: %q", diagnostics.String())
+	}
+	if err := service.CheckEgress(ctx, ""); !errors.Is(err, yardnetwork.ErrEgressNotConverged) {
+		t.Fatalf("rules of the removed yard are not drift: %v", err)
+	}
+}

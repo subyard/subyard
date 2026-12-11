@@ -196,7 +196,8 @@ func (runtime Runtime) CheckStage(ctx context.Context, stage ports.ReconcileStag
 			return false, errors.New("yard network policy service is required")
 		}
 		err = runtime.NetworkPolicy.Check(ctx, runtime.networkPolicyYard())
-		if err != nil && !errors.Is(err, yardnetwork.ErrNotConverged) {
+		// Host egress rules behind the policy are drift that the stage applies.
+		if err != nil && !errors.Is(err, yardnetwork.ErrNotConverged) && !errors.Is(err, yardnetwork.ErrEgressNotConverged) {
 			return false, err
 		}
 		drift, routeErr := runtime.previewRouteDrift(ctx, runtime.previewHost(ctx))

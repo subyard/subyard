@@ -311,56 +311,6 @@ func TestStatusReportsAnUnsavedServiceBesideAFailedPairDeclaration(t *testing.T)
 	}
 }
 
-// A yard restarts only under the host egress rules of the policy it restarts
-// under: with a removed service still applied, its restart stays pending.
-func TestRestartWaitsForTheRulesWithoutARemovedService(t *testing.T) {
-	ctx := context.Background()
-	h, s, egress := isolatedEgressHost(t)
-	service := HostService{From: "a", Protocol: "tcp", Port: 5432, Destination: ServiceGateway, Profile: "db"}
-	p := h.Stored.Policy
-	p.Services = []HostService{service}
-	if _, err := h.WritePolicy(ctx, h.Stored, p); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.ApplyEgress(ctx, ""); err != nil {
-		t.Fatal(err)
-	}
-	// One reconcile removes the service and pairs b to a, which restarts a.
-	s.ServiceSource = func(Yard) ([]HostService, bool, error) { return nil, true, nil }
-	s.PairSource = func(y Yard) ([]Pair, bool, error) {
-		if y.Name == "b" {
-			return []Pair{{From: "b", To: "a", Protocol: "tcp", Port: 8080, Profile: "web"}}, true, nil
-		}
-		return nil, true, nil
-	}
-	failure := errors.New("root helper failed")
-	s.ApplyEgressAsRoot = func(context.Context) error { return failure }
-	plan, err := s.Prepare(ctx, fixtureYards(h), Change{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Apply(ctx, plan); !errors.Is(err, failure) {
-		t.Fatalf("apply with a failed root helper = %v", err)
-	}
-	a := h.Snapshot.Yards[0]
-	if a.Name != "a" || !strings.EqualFold(a.InstanceInfo.Status, "stopped") || !slices.Contains(h.Stored.Policy.PendingStart, "a") {
-		t.Fatalf("yard a restarted under the rules of the removed service: status=%s pending=%v", a.InstanceInfo.Status, h.Stored.Policy.PendingStart)
-	}
-	if status, err := s.Status(ctx, fixtureYards(h)); err != nil || status.Converged {
-		t.Fatalf("status of the pending restart = %+v, %v", status, err)
-	}
-	// Once the root helper applies the rules, the restart follows.
-	s.ApplyEgressAsRoot = func(ctx context.Context) error { return s.ApplyEgress(ctx, "") }
-	reconcile, err := s.Prepare(ctx, fixtureYards(h), Change{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Apply(ctx, reconcile); err != nil || len(h.Stored.Policy.PendingStart) != 0 ||
-		!strings.EqualFold(h.Snapshot.Yards[0].InstanceInfo.Status, "running") || strings.Contains(egress.Script, "5432") {
-		t.Fatalf("reconcile: %v pending=%v status=%s", err, h.Stored.Policy.PendingStart, h.Snapshot.Yards[0].InstanceInfo.Status)
-	}
-}
-
 // A planner refusal does not hide a service declared and unsaved.
 func TestStatusReportsAnUnsavedServiceBesideAPlannerRefusal(t *testing.T) {
 	ctx := context.Background()
@@ -374,6 +324,18 @@ func TestStatusReportsAnUnsavedServiceBesideAPlannerRefusal(t *testing.T) {
 	}
 	status, err := s.Status(ctx, fixtureYards(h))
 	if err != nil || !strings.Contains(status.Diagnostic, "nftables") || !strings.Contains(status.Diagnostic, ErrServicesNotSaved.Error()) {
+		t.Fatalf("status = %q, %v", status.Diagnostic, err)
+	}
+}
+
+// A failed declaration does not hide an independent host refusal.
+func TestStatusReportsAHostRefusalBesideAFailedDeclaration(t *testing.T) {
+	ctx := context.Background()
+	h, s, _ := isolatedEgressHost(t)
+	h.Snapshot.Firewall = "xtables"
+	s.PairSource = func(Yard) ([]Pair, bool, error) { return nil, false, errors.New("route registry unavailable") }
+	status, err := s.Status(ctx, fixtureYards(h))
+	if err != nil || !strings.Contains(status.Diagnostic, "route registry unavailable") || !strings.Contains(status.Diagnostic, "nftables") {
 		t.Fatalf("status = %q, %v", status.Diagnostic, err)
 	}
 }
