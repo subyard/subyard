@@ -398,10 +398,13 @@ After updating this integration, start or reopen the chat. For a yard that was s
 during the update, run `yard init` after starting it to refresh the launch integration.
 The Orca profile sets Orca's Codex **Command** to this launcher's absolute path,
 `/usr/local/libexec/subyard/orca-codex/codex`, so the developer's `~/.local/bin` on `PATH` cannot
-replace it; `yard status` reports a changed Command as launch defaults needing repair, and
-`yard orca up` restores it. The launcher passes `app-server` and `--version` to the developer's Codex
-unchanged and prepares any other launch like `codex` in an Orca shell. Without `~/.local/bin/codex` it
-fails and names `yard init`. SSH/VS Code launches do not use it.
+replace it. `yard orca status` reports a changed Command as launch defaults needing repair, the
+`yard init` and `yard orca up` plans list its repair, and `yard orca up` restores it; plain
+`yard status` does not show it. The launcher passes app-servers and `--version` and `--help` probes
+to the developer's Codex unchanged. It prepares every other launch, such as an Orca terminal, like
+`codex` in an Orca shell: it removes the stock `--dangerously-bypass-approvals-and-sandbox` argument
+and adds `--no-daemon` under the rules below. Without `~/.local/bin/codex` it fails and names
+`yard init`. SSH/VS Code launches do not use it.
 
 The **Run each Codex terminal on its own server** setting belongs to the Orca host
 that runs the terminal. Changing a paired Desktop's local toggle does not change
