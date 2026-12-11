@@ -180,6 +180,19 @@ git -C "$TMP/clone" tag -d "v$second" >/dev/null
 python3 -B "$TMP/clone/dev/rpc-contract-revision.py" verify --fetch origin || fail 'verify --fetch failed in a full clone'
 [ "$(git -C "$TMP/clone" rev-parse --is-shallow-repository)" = false ] || fail 'verify --fetch made a full clone shallow'
 
+manifest_edit() { # <python statement on manifest, tool, snapshots> [checkout]
+  local checkout="${2:-$repo}"
+  python3 - "$checkout/api/yard-rpc/revisions/revisions.json" "$checkout/dev/rpc-contract-revision.py" "$1" <<'PY'
+import importlib.util, json, pathlib, sys
+spec = importlib.util.spec_from_file_location("tool", sys.argv[2]); tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+path = pathlib.Path(sys.argv[1]); snapshots = path.parent
+manifest = json.loads(path.read_text())
+exec(sys.argv[3])
+tool.save(path.parents[3], manifest)
+PY
+}
+
 # A shallow clone needs the latest tag, and fetches only that revision's tags.
 git clone -q --depth=1 --no-tags "file://$repo" "$TMP/shallow"
 shallow_tool() { python3 -B "$TMP/shallow/dev/rpc-contract-revision.py" verify "$@"; }
@@ -188,6 +201,10 @@ grep -Fq "revision $next: release tag v$second is unavailable" "$TMP/shallow.err
   || fail 'missing latest tag refusal is unclear'
 shallow_tool --fetch origin || fail 'verify --fetch failed in a shallow clone'
 [ "$(git -C "$TMP/shallow" tag --list)" = "v$second" ] || fail 'verify fetched older release tags'
+manifest_edit "manifest['revisions']['$current']['sha256'] = ''" "$TMP/shallow"
+shallow_tool 2>"$TMP/empty-pin.err" && fail 'verify accepted an empty pin for a revision without local tags'
+grep -Fq "revision $current: sha256 must be 64 lowercase hexadecimal digits" "$TMP/empty-pin.err" \
+  || fail 'invalid historical pin refusal is missing'
 
 # A contract pull request based before the freeze conflicts instead of merging stale revisions.
 git -C "$repo" checkout -q -b in-flight "$pre_freeze"
@@ -204,17 +221,6 @@ git -C "$repo" merge --abort
 
 # A rewritten snapshot with a matching pin, a release remapped to another revision, or a
 # reformatted revisions.json is refused.
-manifest_edit() { # <python statement on manifest, tool, snapshots>
-  python3 - "$repo/api/yard-rpc/revisions/revisions.json" "$repo/dev/rpc-contract-revision.py" "$1" <<'PY'
-import importlib.util, json, pathlib, sys
-spec = importlib.util.spec_from_file_location("tool", sys.argv[2]); tool = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(tool)
-path = pathlib.Path(sys.argv[1]); snapshots = path.parent
-manifest = json.loads(path.read_text())
-exec(sys.argv[3])
-tool.save(path.parents[3], manifest)
-PY
-}
 printf ' ' >> "$snapshot/README.md"
 manifest_edit "manifest['revisions']['$next']['sha256'] = tool.tree_digest(tool.directory_files(snapshots / 'released'))"
 tool verify 2>"$TMP/tamper.err" && fail 'verify accepted a rewritten released snapshot'

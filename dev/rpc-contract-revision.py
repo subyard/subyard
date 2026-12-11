@@ -21,6 +21,7 @@ import hashlib
 import io
 import json
 import pathlib
+import re
 import stat
 import subprocess
 import sys
@@ -238,10 +239,13 @@ def verify(root, manifest, remote):
         except (OSError, ValueError) as err:
             refusals.append(str(err))
         else:
-            if files is None or tree_digest(files) != revisions[str(released)]["sha256"]:
+            if files is None or tree_digest(files) != revisions[str(released)].get("sha256"):
                 refusals.append(f"released snapshot for revision {released} differs from its pinned digest")
     frozen = set()
     for key, value in sorted(revisions.items(), key=lambda item: int(item[0])):
+        pin_digest = value.get("sha256")
+        if not isinstance(pin_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", pin_digest):
+            refusals.append(f"revision {key}: sha256 must be 64 lowercase hexadecimal digits")
         for version in value.get("releases", []):
             frozen.add(version)
             tag = f"v{version}"
@@ -264,7 +268,7 @@ def verify(root, manifest, remote):
             except (subprocess.CalledProcessError, SystemExit):
                 refusals.append(f"revision {key}: release tag {tag} is unavailable")
                 continue
-            if digest != value["sha256"]:
+            if digest != pin_digest:
                 refusals.append(f"revision {key}: the {tag} contract differs from the pinned revision")
     for version in published_versions(root):
         if version_key(version) >= version_key(FIRST_FROZEN) and version not in frozen:
