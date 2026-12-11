@@ -41,6 +41,9 @@ type Runtime struct {
 	Integrations         []profile.IntegrationDefinition
 	ResolveOwnerAddress  func(context.Context, string) (string, error)
 	OwnerIPv4OnInterface func(string, string) bool
+	// Network audits the yard network policy of this yard: failures and
+	// warnings. It runs only when Incus is reachable.
+	Network func(context.Context) (failures, warnings []string)
 }
 
 type finding struct {
@@ -56,7 +59,20 @@ func (runtime Runtime) CheckSecurity(
 	findings := runtime.staticFindings()
 	findings = append(findings, runtime.sshAgentFindings(ctx)...)
 	state, live, err := runtime.liveState(ctx)
+	// The network audit reads Incus: a static-only check, without Incus,
+	// skips it. A failed live read still reached Incus.
+	if runtime.Network != nil && (live || err != nil) {
+		failures, warnings := runtime.Network(ctx)
+		for _, message := range failures {
+			findings = append(findings, finding{"fail", message})
+		}
+		for _, message := range warnings {
+			findings = append(findings, finding{"warn", message})
+		}
+	}
 	if err != nil {
+		// The findings collected so far do not depend on the live state.
+		render(runtime.Stdout, runtime.Stderr, findings, quiet)
 		return "FAIL", err
 	}
 	if !live {

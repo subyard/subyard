@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net"
 	"net/netip"
@@ -934,5 +935,42 @@ func TestResourceProxyMissingOwnerMetadataIsVerdict(t *testing.T) {
 	message, _ := refusal.ActivationDiagnostic()
 	if !strings.Contains(message, "sample-relay") || !strings.Contains(message, "missing matching owner-side resource metadata") {
 		t.Fatalf("missing resource identity/reason: %q", message)
+	}
+}
+
+func TestSecurityRuntimeReportsNetworkFindingsWhenLiveStateFails(t *testing.T) {
+	runtime := testRuntime(t)
+	var stderr bytes.Buffer
+	runtime.Stderr = &stderr
+	runtime.Network = func(context.Context) ([]string, []string) {
+		return []string{"yard network policy is not converged"}, []string{"isolation is off"}
+	}
+	failure := errors.New("incus unavailable")
+	runtime.State = func(context.Context, Runtime) (ports.ReconcileState, bool, error) {
+		return ports.ReconcileState{}, false, failure
+	}
+	if _, err := runtime.CheckSecurity(context.Background(), true, false); !errors.Is(err, failure) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, want := range []string{"[fail] yard network policy is not converged", "[warn] isolation is off"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, stderr.String())
+		}
+	}
+}
+
+// Without Incus the check is static-only: it skips the network audit, which
+// reads Incus, and passes.
+func TestSecurityRuntimeSkipsNetworkFindingsWithoutIncus(t *testing.T) {
+	runtime := testRuntime(t)
+	runtime.Stdout, runtime.Stderr = io.Discard, io.Discard
+	audited := false
+	runtime.Network = func(context.Context) ([]string, []string) {
+		audited = true
+		return []string{"yard network policy could not be read: incus unavailable"}, nil
+	}
+	mode, err := runtime.CheckSecurity(context.Background(), false, true)
+	if err != nil || mode != "static-only" || audited {
+		t.Fatalf("mode=%q err=%v audited=%t", mode, err, audited)
 	}
 }
