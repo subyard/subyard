@@ -2,7 +2,7 @@
 package rpc
 
 const ProtocolVersion = 1
-const ContractRevision = 4
+const ContractRevision = 5
 
 type ErrorCode string
 

@@ -440,7 +440,7 @@ CI_HOSTED_CHECKS = frozenset({
     "vm:published-upgrade/anchor", "vm:published-upgrade/0.31.0",
     "vm:published-upgrade/0.32.0", "vm:published-upgrade/0.33.0",
     "vm:published-upgrade/0.34.0", "vm:published-upgrade/0.35.0",
-    "vm:published-upgrade/0.36.0",
+    "vm:published-upgrade/0.36.0", "vm:published-upgrade/0.37.0",
     "vm:integration-selection/default", "vm:integration-selection/container",
     "vm:integration-selection/special", "vm:disabled-components",
     "profile:test-vms/full-uninstall", "profile:github", "vm:p0-full-uninstall",

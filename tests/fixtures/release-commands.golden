@@ -20,6 +20,7 @@
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.34.0"], "id": "vm:published-upgrade/0.34.0"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.35.0"], "id": "vm:published-upgrade/0.35.0"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.36.0"], "id": "vm:published-upgrade/0.36.0"}
+{"command": ["bash", "dev/e2e/release-vm-check.sh", "published-upgrade/0.37.0"], "id": "vm:published-upgrade/0.37.0"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "integration-selection/container"], "id": "vm:integration-selection/container"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "integration-selection/default"], "id": "vm:integration-selection/default"}
 {"command": ["bash", "dev/e2e/release-vm-check.sh", "integration-selection/special"], "id": "vm:integration-selection/special"}
@@ -71,6 +72,7 @@
 {"command": ["bash", "dev/e2e/published-upgrade.sh", "0.34.0", "all"], "id": "published-upgrade/0.34.0", "lease": {}, "timeout_seconds": 3600}
 {"command": ["bash", "dev/e2e/published-upgrade.sh", "0.35.0", "all"], "id": "published-upgrade/0.35.0", "lease": {}, "timeout_seconds": 3600}
 {"command": ["bash", "dev/e2e/published-upgrade.sh", "0.36.0", "all"], "id": "published-upgrade/0.36.0", "lease": {}, "timeout_seconds": 3600}
+{"command": ["bash", "dev/e2e/published-upgrade.sh", "0.37.0", "all"], "id": "published-upgrade/0.37.0", "lease": {}, "timeout_seconds": 3600}
 {"command": ["bash", "dev/e2e/integration-selection.sh", "container"], "id": "integration-selection/container", "lease": {}, "timeout_seconds": 3000}
 {"command": ["bash", "dev/e2e/integration-selection.sh", "default"], "id": "integration-selection/default", "lease": {}, "timeout_seconds": 1200}
 {"command": ["bash", "dev/e2e/integration-selection.sh", "special"], "id": "integration-selection/special", "lease": {}, "timeout_seconds": 2400}
@@ -120,5 +122,6 @@
 {"id": "vm:published-upgrade/0.34.0", "job": "check"}
 {"id": "vm:published-upgrade/0.35.0", "job": "check"}
 {"id": "vm:published-upgrade/0.36.0", "job": "check"}
+{"id": "vm:published-upgrade/0.37.0", "job": "check"}
 {"id": "vm:published-upgrade/anchor", "job": "check"}
 {"id": "vm:staging-reliability", "job": "nested"}

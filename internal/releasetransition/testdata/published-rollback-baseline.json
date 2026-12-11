@@ -1,6 +1,6 @@
 {
   "agentSourcesDigest": "83823414779629216c3d4f939886aeab82932fe459fffbbede319887329de6f6",
-  "bundleSHA256": "f609663303aae7762abc6527481f1528f0828064ad5315246a1ba595f5520cbc",
+  "bundleSHA256": "698c13bfe68559291353e860377ade0a2d347777ee9e37d3fff1ddc86ed02a32",
   "predecessorRegistryDigest": "aa4007773efe0e9862479442a5cb2eb4f6f528f86b9047502167d03568f1768b",
   "profiles": {
     "git-fetch-runtime": {
@@ -30,13 +30,18 @@
     "telemetry-runtime": {
       "activation_id": "telemetry-runtime",
       "format": 2,
+      "handler": "runtime.sh"
+    },
+    "test-vms-client-runtime": {
+      "activation_id": "test-vms-client-runtime",
       "handler": "runtime.sh",
-      "prepares_rollback_to": 1
+      "inert_for_older_releases": true,
+      "observes_stopped": true
     }
   },
   "registryFeatures": [
     "foreign-source-registry",
     "retired-prefix-dependencies"
   ],
-  "version": "0.36.0"
+  "version": "0.37.0"
 }
