@@ -114,24 +114,32 @@ Without required checks, `gh pr merge --auto` merges immediately.
 
 ## Yard RPC contract revisions
 
-`api/yard-rpc/revisions/revisions.json` pins the digest and lists the releases of
-each Yard RPC v1 contract revision. `api/yard-rpc/revisions/released/` holds the
-contract of the latest released revision. After any change under
+`api/yard-rpc/revisions/revisions.json` pins the tree digest (SHA-256 of the sorted
+`sha256sum` listing) and lists the releases of each Yard RPC v1 contract revision
+on its own line. Only the latest revision can be unreleased.
+`api/yard-rpc/revisions/released/` holds the contract of the latest released
+revision. After any change under
 `api/yard-rpc/v1/`, including its README, run
 `python3 dev/rpc-contract-revision.py pin`. It opens the next revision if needed,
 sets `since` and `deprecated` for new entries and deprecations, and regenerates
-the Go vocabulary.
+the Go vocabulary. The one-line pin makes concurrent changes to the same revision
+conflict. After resolving the conflict, rerun `pin` on the combined tree.
+`make rpc-vocabulary-check` rejects stale generated files.
 
-The host-free tests compare the current vocabulary and schemas with the latest
-released snapshot. They validate its fixtures against the current schemas and
-current response and event fixtures against the released schemas, ignoring
-unknown members. The current and latest released plan request fixtures must
-reach operation preparation.
+`TestYardRPCContractRevisions` enforces additive vocabulary changes and keeps
+released schema files. It validates fixtures from the latest released snapshot
+against the current schemas, including request parameters against
+`methods.schema.json`. It validates current response and event fixtures against
+the latest released schemas after dropping unknown members. The current and
+latest released plan request fixtures must reach operation preparation.
+Review changes to the meaning of schemas and method parameters.
 
-CI runs `python3 dev/rpc-contract-revision.py verify --fetch origin`. It checks
-the latest snapshot against its pin and release tags, fetching any missing tags
-for that revision. It compares older pins with their tags when those tags are
-available locally. To recover an older snapshot, use
+After publication, [freeze the published version](reference/release-publication.md#agent-release-workflow).
+CI runs `python3 dev/rpc-contract-revision.py verify --fetch origin`. It checks the
+latest snapshot against its pin and release tags, fetching any missing tags for
+that revision. It checks every pin's digest format and requires a recorded
+revision for every published baseline since 0.34.0. It compares older pins with
+their tags when those tags are available locally. To recover an older snapshot, use
 `git archive vX.Y.Z api/yard-rpc/v1` with a release listed on its revision's line.
 
 ## Build and test
