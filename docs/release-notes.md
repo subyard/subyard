@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.37.0
 
 ### Android emulators
 
@@ -19,6 +19,10 @@
   is updated. An existing host adds its post-quantum identity at its first credential write or sync;
   new installations are post-quantum only. Existing values stay classic until rotated. Backups taken before the
   update lack `identity/age-pq.txt`. Rollback to 0.35.0 or older is refused.
+- `yard status` and `yard keys status` show a `pq-classic credentials=N` hint when active shared
+  credentials still use classic encryption and the credential network is ready to rotate them.
+- `yard keys untrust @peer` keeps the peer's earlier history verifiable. A host that untrusted a
+  peer on an earlier release recovers with `yard keys trust @peer`, then `yard keys untrust @peer`.
 
 ### Yard identity
 
@@ -67,11 +71,19 @@
 
 ### Test VMs
 
+- Test-VM requests can specify vCPU count, memory and disk size.
+- VM release, expiry and recovery finish a force-stop after the Incus client times out while the
+  stop operation is still running.
 - The test-VM broker's nested bridges start on kernels that refuse nftables payload rewrites from
   user namespaces, such as Ubuntu 26.04 from kernel 7.0.0-45. They run without Incus' own filter
   rules; the broker firewall still isolates slot networks. Setup converts existing bridges,
   waits for the inner Incus to start any that are down, and refuses to convert one with
   `ipv4.routing` off.
+
+### Agent bridge
+
+- The bridge surfaces worker approval requests and routes operator answers back to the worker.
+  Sub-agent turn ends no longer finish the worker's turn.
 
 ## 0.36.0
 
