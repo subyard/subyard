@@ -122,6 +122,32 @@ commit "freeze $first"
 # The next release ships the unchanged branch: its freeze adds no revision.
 git -C "$repo" tag "v$second"
 printf '%s a b direct\n' "$second" >> "$repo/dev/e2e/published-upgrade-baselines.tsv"
+
+refuse_unsafe_snapshot() {
+  tool freeze --version "$second" 2>"$TMP/unsafe.err" && fail "freeze accepted $1"
+  grep -Fq "$2" "$TMP/unsafe.err" || fail "freeze did not name $1"
+}
+mv "$snapshot" "$TMP/snapshot.saved"
+cp -r "$TMP/snapshot.saved" "$TMP/outside-snapshot"
+ln -s "$TMP/outside-snapshot" "$snapshot"
+refuse_unsafe_snapshot 'a symlink at the snapshot root' 'api/yard-rpc/revisions/released must be a directory'
+diff -r "$TMP/snapshot.saved" "$TMP/outside-snapshot" >/dev/null || fail 'freeze modified the linked snapshot'
+mv "$snapshot" "$TMP/snapshot-link"
+mv "$TMP/snapshot.saved" "$snapshot"
+
+mv "$snapshot/vocabulary.json" "$TMP/vocabulary.saved"
+cp "$TMP/vocabulary.saved" "$TMP/outside-vocabulary.json"
+ln -s "$TMP/outside-vocabulary.json" "$snapshot/vocabulary.json"
+refuse_unsafe_snapshot 'a symlink in the snapshot' 'api/yard-rpc/revisions/released/vocabulary.json'
+cmp "$TMP/vocabulary.saved" "$TMP/outside-vocabulary.json" || fail 'freeze modified the linked vocabulary'
+mv "$snapshot/vocabulary.json" "$TMP/vocabulary-link"
+mv "$TMP/vocabulary.saved" "$snapshot/vocabulary.json"
+
+mkfifo "$snapshot/special"
+refuse_unsafe_snapshot 'a FIFO in the snapshot' 'api/yard-rpc/revisions/released/special'
+mv "$snapshot/special" "$TMP/snapshot-fifo"
+git -C "$repo" diff --quiet -- api/yard-rpc || fail 'refused freezes modified the contract or pins'
+
 tool freeze >/dev/null
 [ "$(revision_releases "$next")" = "[\"$second\"]" ] && [ "$(vocabulary .revision)" = "$next" ] \
   || fail 'freeze of an unchanged branch did not release the open revision'

@@ -21,6 +21,7 @@ import hashlib
 import io
 import json
 import pathlib
+import stat
 import subprocess
 import sys
 import tarfile
@@ -49,6 +50,35 @@ def tree_digest(files):
 def directory_files(directory):
     return {path.relative_to(directory).as_posix(): path.read_bytes()
             for path in sorted(directory.rglob("*")) if path.is_file()}
+
+
+def released_snapshot_files(root):
+    """Read the whole snapshot before freeze can mutate it. A missing snapshot returns None."""
+    snapshot = root / SNAPSHOT
+    for path in (*reversed(snapshot.parents), snapshot):
+        if not path.is_relative_to(root):
+            continue
+        try:
+            mode = path.lstat().st_mode
+        except FileNotFoundError:
+            if path == snapshot:
+                return None
+            raise
+        if not stat.S_ISDIR(mode):
+            raise ValueError(f"{path.relative_to(root)} must be a directory")
+
+    files = {}
+    pending = [snapshot]
+    while pending:
+        for path in sorted(pending.pop().iterdir()):
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                files[path.relative_to(snapshot).as_posix()] = path.read_bytes()
+            else:
+                raise ValueError(f"{path.relative_to(root)} must be a regular file with no other links")
+    return files
 
 
 def tagged_contract(root, tag):
@@ -165,11 +195,17 @@ def freeze(root, manifest, version):
         raise SystemExit(f"rpc-contract-revision: v{version} would map to revision {revision}, "
                          "older than the revision of an earlier release")
     snapshot = root / SNAPSHOT
-    if revision == released and snapshot.exists():
-        if tree_digest(directory_files(snapshot)) != digest:
+    previous = None
+    if revision >= released:
+        try:
+            previous = released_snapshot_files(root)
+        except (OSError, ValueError) as err:
+            raise SystemExit(f"rpc-contract-revision: {err}") from err
+    if revision == released and previous is not None:
+        if tree_digest(previous) != digest:
             raise SystemExit(f"rpc-contract-revision: released snapshot for revision {revision} differs from v{version}")
     elif revision >= released:
-        previous = directory_files(snapshot)
+        previous = previous or {}
         for name in sorted(previous.keys() - files.keys()):
             (snapshot / name).unlink()
         for path in sorted(snapshot.rglob("*"), reverse=True):
@@ -196,9 +232,14 @@ def verify(root, manifest, remote):
     for path in (root / REVISIONS).iterdir():
         if path.name != "revisions.json" and (path != snapshot or not released):
             refusals.append(f"unexpected revisions entry: {path.name}")
-    if released and (not snapshot.is_dir() or snapshot.is_symlink()
-                     or tree_digest(directory_files(snapshot)) != revisions[str(released)]["sha256"]):
-        refusals.append(f"released snapshot for revision {released} differs from its pinned digest")
+    if released:
+        try:
+            files = released_snapshot_files(root)
+        except (OSError, ValueError) as err:
+            refusals.append(str(err))
+        else:
+            if files is None or tree_digest(files) != revisions[str(released)]["sha256"]:
+                refusals.append(f"released snapshot for revision {released} differs from its pinned digest")
     frozen = set()
     for key, value in sorted(revisions.items(), key=lambda item: int(item[0])):
         for version in value.get("releases", []):
