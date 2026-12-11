@@ -105,6 +105,11 @@ groups file are retained.
 A local Herdr command or a separately authorized SSH connection can start Core
 again. A guest reboot loses running processes. Kept panes can return as shells.
 
+When plain `yard init` applies a `DEV_USER` rename, it stops Core and checkout
+discovery, then installs their units for the new login and starts an enabled Core.
+Close live Herdr terminals before the rename; a terminal opened while init runs
+ends with Core. Use the new login in clients that connect over SSH.
+
 ## Project groups in Herdr Desktop
 
 With the [Grouped Spaces](https://github.com/Dmitry-Borodin/herdr-grouped-spaces) mod,

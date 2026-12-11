@@ -343,36 +343,18 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 	if err != nil {
 		return nil, err
 	}
-	if observed.Plan == nil {
-		scope, scopeErr := runtime.identityScope(ctx)
-		if scopeErr != nil {
-			return nil, scopeErr
-		}
-		observed, err = runtime.identityNative(ctx, "observe", map[string]any{"source": source, "yard": scope, "old_user": user, "new_user": runtime.devUser(), "uid": uid, "packages": packages})
-		if err != nil {
-			return nil, err
-		}
-	}
-	if observed.Plan == nil || observed.Plan.Old.User != user || observed.Plan.New.User != runtime.devUser() || observed.Plan.Old.UID != uid || observed.Plan.New.UID != uid || observed.Plan.Old.GID != observed.Plan.New.GID || observed.Plan.Source != source {
-		return nil, errors.New("developer identity scope changed")
-	}
-	if installedRuntimeDigest(observed.Plan.Packages) != installedRuntimeDigest(packages) {
-		return nil, errors.New("developer package identity source changed")
-	}
-	plan := &DeveloperIdentityPlan{core: *observed.Plan, baseFingerprint: observed.Fingerprint, source: source, pending: observed.Pending, phase: observed.Phase, old: old}
-	plan.core.Settings = maps.Clone(applied.Settings)
-	if plan.phase == "ready" || observed.hostRecovery {
-		return plan, nil
-	}
-	if !plan.pending {
-		plan.core.Owners = map[string]json.RawMessage{}
-	}
 	definitions, err := old.profileRuntimeDefinitions()
 	if err != nil {
 		return nil, err
 	}
+	// Owners observe first: their recipes name the user services they stop
+	// before the account changes, which the native observation exempts.
 	var refusals []error
+	recipes := make(map[string]json.RawMessage)
 	for _, definition := range definitions {
+		if observed.Phase == "ready" || observed.hostRecovery {
+			break
+		}
 		err := func() error {
 			contract, err := definition.DeveloperIdentityContract()
 			if err != nil {
@@ -402,25 +384,58 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 			if err != nil {
 				return err
 			}
-			if err := validateIdentityOwnerRecipe(plan.core, output); err != nil {
-				return err
-			}
-			var recipe any
-			if json.Unmarshal(output, &recipe) != nil {
+			if !json.Valid(output) {
 				return errors.New("invalid profile identity recipe")
 			}
-			if plan.pending {
-				var before any
-				if json.Unmarshal(plan.core.Owners[definition.Name], &before) != nil || installedRuntimeDigest(before) != installedRuntimeDigest(recipe) {
-					return domain.ErrPlanStale
-				}
-			} else {
-				plan.core.Owners[definition.Name] = json.RawMessage(output)
-			}
+			recipes[definition.Name] = json.RawMessage(output)
 			return nil
 		}()
 		if err != nil {
 			refusals = append(refusals, fmt.Errorf("profile %s: %w", definition.Name, err))
+		}
+	}
+	if observed.Plan == nil {
+		scope, scopeErr := runtime.identityScope(ctx)
+		if scopeErr != nil {
+			return nil, errors.Join(append(refusals, scopeErr)...)
+		}
+		observed, err = runtime.identityNative(ctx, "observe", map[string]any{"source": source, "yard": scope, "old_user": user, "new_user": runtime.devUser(), "uid": uid, "packages": packages, "owners": recipes})
+		if err != nil {
+			return nil, errors.Join(append(refusals, err)...)
+		}
+	}
+	if len(refusals) != 0 {
+		return nil, errors.Join(refusals...)
+	}
+	if observed.Plan == nil || observed.Plan.Old.User != user || observed.Plan.New.User != runtime.devUser() || observed.Plan.Old.UID != uid || observed.Plan.New.UID != uid || observed.Plan.Old.GID != observed.Plan.New.GID || observed.Plan.Source != source {
+		return nil, errors.New("developer identity scope changed")
+	}
+	if installedRuntimeDigest(observed.Plan.Packages) != installedRuntimeDigest(packages) {
+		return nil, errors.New("developer package identity source changed")
+	}
+	plan := &DeveloperIdentityPlan{core: *observed.Plan, baseFingerprint: observed.Fingerprint, source: source, pending: observed.Pending, phase: observed.Phase, old: old}
+	plan.core.Settings = maps.Clone(applied.Settings)
+	if plan.phase == "ready" || observed.hostRecovery {
+		return plan, nil
+	}
+	if !plan.pending {
+		plan.core.Owners = map[string]json.RawMessage{}
+	}
+	for _, definition := range definitions {
+		output, ok := recipes[definition.Name]
+		if !ok {
+			continue
+		}
+		var recipe any
+		if err := validateIdentityOwnerRecipe(plan.core, output); err != nil {
+			refusals = append(refusals, fmt.Errorf("profile %s: %w", definition.Name, err))
+		} else if plan.pending {
+			var before any
+			if json.Unmarshal(plan.core.Owners[definition.Name], &before) != nil || json.Unmarshal(output, &recipe) != nil || installedRuntimeDigest(before) != installedRuntimeDigest(recipe) {
+				refusals = append(refusals, fmt.Errorf("profile %s: %w", definition.Name, domain.ErrPlanStale))
+			}
+		} else {
+			plan.core.Owners[definition.Name] = output
 		}
 	}
 	if len(refusals) != 0 {

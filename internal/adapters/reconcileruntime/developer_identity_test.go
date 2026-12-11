@@ -64,7 +64,12 @@ def _fixture_listener():
     return json.loads((_fixture_root/'listener.json').read_text())
 
 def _fixture_account_tool(arguments):
+    if arguments[0]=='loginctl':
+        path=_fixture_root/'var/lib/systemd/linger'/arguments[2]
+        path.unlink() if arguments[1]=='disable-linger' else path.touch()
+        return
     if arguments[0]=='systemctl':
+        if arguments[2].startswith('user@'): return
         state=_fixture_listener();state[arguments[2]]=arguments[1]=='start'
         (_fixture_root/'listener.json').write_text(json.dumps(state))
         return
@@ -103,7 +108,9 @@ def _fixture_checkpoint(phase):
 	result := ports.InstanceExecResult{Stdout: output}
 	var failure *exec.ExitError
 	if errors.As(err, &failure) {
+		// The native adapter reports guest exits this way, with typed refusals on stdout.
 		result.ExitCode = failure.ExitCode()
+		err = &ports.GuestExitError{Code: result.ExitCode}
 	}
 	return result, err
 }
@@ -238,6 +245,20 @@ func TestDeveloperIdentityNativePlanAndBeginTransport(t *testing.T) {
 			ownerState := filepath.Join(guest, "etc/sample-owner-state.json")
 			write("etc/sample-owner", "user=dev\nhome=/home/dev\n", 0o644)
 			write("etc/sample-owner-state.json", `{"active":true}`, 0o600)
+			cgroup := fmt.Sprintf("sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice/sample.service/cgroup.procs", uid, uid)
+			if scenario == "advance" {
+				for _, dir := range []string{"var/lib/systemd/linger", "proc/4242", filepath.Dir(cgroup)} {
+					if err := os.MkdirAll(filepath.Join(guest, dir), 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				write("var/lib/systemd/linger/dev", "", 0o644)
+				write("proc/4242/status", fmt.Sprintf("Uid:\t%d\n", uid), 0o644)
+				if err := os.Symlink("/home/dev/bin/sample", filepath.Join(guest, "proc/4242/exe")); err != nil {
+					t.Fatal(err)
+				}
+				write(cgroup, "4242\n", 0o644)
+			}
 			handler := fmt.Sprintf(`#!/usr/bin/python3
 import json,os,sys
 from pathlib import Path
@@ -246,6 +267,7 @@ import authority
 root=Path(%q)
 path=Path(%q)
 state=Path(%q)
+members=root/%q
 old=b'user=dev\nhome=/home/dev\n'
 new=b'user=next\nhome=/home/next\n'
 recipe=json.loads(%q)
@@ -259,6 +281,7 @@ if journal.exists():
 else:
     assert action=='identity-observe' and path.read_bytes()==old
     recipe['active']=json.loads(state.read_text())['active']
+    if members.exists(): recipe['user_service_executables']=['/home/dev/bin/sample']
     phase=None
 assert path.read_bytes() in ([old,new] if phase=='account-ready' else [old])
 if action=='identity-observe':
@@ -266,6 +289,9 @@ if action=='identity-observe':
 elif phase in ('prepared','quiesced','home','account'):
     assert not any(json.loads((root/'listener.json').read_text()).values())
     state.write_text(json.dumps({'active':False}))
+    if members.exists():
+        members.write_text('')
+        (root/'proc/4242/status').unlink(missing_ok=True)
 elif phase=='account-ready':
     assert json.loads((root/'listener.json').read_text())=={'ssh.service':True,'ssh.socket':False}
     assert json.loads((root/'var/lib/subyard/integrations/inventory.json').read_text())['applied_settings']['DEV_USER']=='dev'
@@ -275,12 +301,16 @@ elif phase=='account-ready':
     path.write_bytes(new)
     state.write_text(json.dumps({'active':recipe['active']}))
 else: raise ValueError('unexpected owner phase')
-`, filepath.Join(repository, "config/identity"), guest, ownerFile, ownerState, fmt.Sprintf(`{"schema":1,"source":"%s","original":{"user":"dev","uid":%d,"gid":%d,"home":"/home/dev","group":"dev"},"target":{"user":"next","uid":%d,"gid":%d,"home":"/home/next","group":"next"},"marker":"synthetic"}`, strings.Repeat("f", 64), uid, gid, uid, gid))
+`, filepath.Join(repository, "config/identity"), guest, ownerFile, ownerState, cgroup, fmt.Sprintf(`{"schema":1,"source":"%s","original":{"user":"dev","uid":%d,"gid":%d,"home":"/home/dev","group":"dev"},"target":{"user":"next","uid":%d,"gid":%d,"home":"/home/next","group":"next"},"marker":"synthetic"}`, strings.Repeat("f", 64), uid, gid, uid, gid))
 			testkit.WriteFile(t, filepath.Join(profileRoot, "runtime.sh"), []byte(handler), 0o700)
 			testkit.WriteFile(t, filepath.Join(profileRoot, "developer-identity.json"), []byte(`{"schema":1,"mode":"rebind"}`), 0o600)
 			runtime.Profiles = []profile.Definition{{Name: "sample", Root: profileRoot, Runtime: &profile.RuntimeHook{ActivationID: "sample-runtime", Handler: "runtime.sh"}}}
 			if scenario == "owner-refusals" {
 				testkit.WriteFile(t, filepath.Join(profileRoot, "runtime.sh"), []byte("#!/bin/sh\nexit 64\n"), 0o700)
+				// Native refusals join the owner refusals instead of hiding behind them.
+				if err := os.MkdirAll(filepath.Join(guest, "home/next"), 0o700); err != nil {
+					t.Fatal(err)
+				}
 				second := runtime.Profiles[0]
 				second.Name = "second"
 				runtime.Profiles = append(runtime.Profiles, second)
@@ -297,7 +327,7 @@ else: raise ValueError('unexpected owner phase')
 				return
 			}
 			if scenario == "owner-refusals" {
-				if err == nil || !strings.Contains(err.Error(), "profile sample:") || !strings.Contains(err.Error(), "profile second:") {
+				if err == nil || !strings.Contains(err.Error(), "profile sample:") || !strings.Contains(err.Error(), "profile second:") || !strings.Contains(err.Error(), "destination home already exists") {
 					t.Fatalf("independent owner refusals not aggregated: %v", err)
 				}
 				if strings.Index(err.Error(), "profile sample:") > strings.Index(err.Error(), "profile second:") {
@@ -406,6 +436,11 @@ else: raise ValueError('unexpected owner phase')
 				}
 				if data, err := os.ReadFile(ownerFile); err != nil || string(data) != "user=next\nhome=/home/next\n" {
 					t.Fatal("owner was not rebound")
+				}
+				if scenario == "advance" {
+					if _, err := os.Stat(filepath.Join(guest, "var/lib/systemd/linger/next")); err != nil {
+						t.Fatalf("lingering was not restored: %v", err)
+					}
 				}
 				for _, name := range []string{"subuid", "subgid"} {
 					data, err := os.ReadFile(filepath.Join(guest, "etc", name))

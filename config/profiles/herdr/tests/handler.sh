@@ -34,8 +34,18 @@ case "$1" in
           [ "${HERDR_TEST_HOOK:-ready}" = ready ]
         fi ;;
       loginctl) printf 'yes\n' ;;
+      getent)
+        [ "$2:$3" = passwd:1000 ] && [ -n "${HERDR_TEST_LOGIN-dev}" ] || exit 2
+        printf '%s:x:1000:1005::/home/%s:/bin/bash\n' "${HERDR_TEST_LOGIN:-dev}" "${HERDR_TEST_LOGIN:-dev}" ;;
       journalctl) printf '%s\n' "$@" ;;
       sh)
+        if [ "$2:$4" = '-c:herdr' ]; then
+          # The identity stop script runs against guest command stubs.
+          script=$3
+          shift 4
+          [ "$5" = /usr/local/libexec/subyard/herdr-profile ] || exit 85
+          PATH="$HERDR_TEST_GUEST_BIN:$PATH" exec sh -c "$script" herdr "$1" "$2" "$3" "$4" "$HERDR_TEST_GUEST_BIN/herdr-profile"
+        fi
         if [ "$2:$3" = '-eu:-c' ]; then
           printf 'guest file %s %s\n' "$6" "$7" >> "$HERDR_TEST_CALLS"
           if [ -n "${HERDR_TEST_FILES:-}" ]; then cat > "$HERDR_TEST_FILES/${6##*/}"; fi
@@ -60,6 +70,7 @@ case "$1" in
         printf '%s\n' "$*" >> "$HERDR_TEST_CALLS"
         case "$2:${4:-}" in
           is-enabled:subyard-herdr-core.service) [ "${HERDR_TEST_CORE_UNIT:-enabled}" = enabled ] ;;
+          start:subyard-herdr-core.service) [ "${HERDR_TEST_START:-ok}" = ok ] ;;
           is-enabled:subyard-herdr-discovery.timer) [ "${HERDR_TEST_TIMER:-active}" != disabled ] ;;
           is-active:subyard-herdr-discovery.timer) [ "${HERDR_TEST_TIMER:-active}" = active ] ;;
           show:LoadState)
@@ -164,10 +175,11 @@ export HERDR_TEST_RUNNING=yes HERDR_ADVERTISE_HOST=fixture.ts.net HERDR_HOST_POR
 profile="$test_root/fixture/config/profiles/herdr"
 config="$profile/resources/herdr"
 library="$test_root/fixture/scripts/lib/checkout-discovery"
-HERDR_TEST_DIGEST=$(sha256sum "$profile/bin/herdr-profile" "$config/login.sh" "$config/handler.sh" \
+HERDR_TEST_DIGEST=$({ sha256sum "$profile/bin/herdr-profile" "$config/login.sh" "$config/handler.sh" \
   "$config/install-core.sh" "$config/projects-changed.sh" "$profile/release.env" "$profile/guest-ssh.sh" \
   "$library/checkouts.py" "$library/discovery.py" "$library/inventory.py" |
-  awk '{print $1}' | sha256sum | cut -d ' ' -f1)
+  awk '{print $1}'; printf 'DEV_USER=dev\n'
+} | sha256sum | cut -d ' ' -f1)
 export HERDR_TEST_DIGEST
 token="v1:$(printf 'v1\nbind=host\nconnect=tcp:127.0.0.1:22\nlisten=tcp:100.100.100.100:6768\ntype=proxy\n' | sha256sum | cut -d ' ' -f1)"
 export HERDR_TEST_ROUTE
@@ -439,3 +451,72 @@ HERDR_TEST_ACTUAL=stale "$handler" _runtime apply fixture "$empty" "$HERDR_TEST_
 grep -Fxq 'systemctl daemon-reload' "$HERDR_TEST_CALLS"
 printf '\n# New SSH policy revision\n' >> "$profile/guest-ssh.sh"
 "$handler" _runtime observe | jq -e '.state == "stale" and .actual != .desired' >/dev/null
+
+# A DEV_USER rename leaves the runtime stale; its refresh renders the units for
+# the new login and starts an enabled Core without waiting for it.
+DEV_USER=next "$handler" _runtime observe | jq -e '.state == "stale" and .actual != .desired' >/dev/null
+cp config/profiles/herdr/guest-ssh.sh "$profile/guest-ssh.sh"
+"$handler" _runtime observe | jq -e '.state == "current"' >/dev/null
+renamed=$(DEV_USER=next "$handler" _runtime observe | jq -r .desired)
+mkdir -p "$test_root/units"
+for start in ok fail; do
+  : > "$HERDR_TEST_CALLS"
+  DEV_USER=next HERDR_TEST_CORE=stopped HERDR_TEST_START="$start" HERDR_TEST_FILES="$test_root/units" \
+    "$handler" _runtime apply fixture "$HERDR_TEST_DIGEST" "$renamed" 2>/dev/null |
+    jq -e --arg desired "$renamed" '.state == "current" and .actual == $desired' >/dev/null
+  grep -Fxq 'User=next' "$test_root/units/subyard-herdr-core.service"
+  grep -Fxq 'guest file /usr/local/libexec/subyard/herdr-profile.sha256 0644' "$HERDR_TEST_CALLS"
+  grep -o 'systemctl .*' "$HERDR_TEST_CALLS" | tail -n 2 > "$test_root/runtime-units"
+  printf '%s\n' 'systemctl enable --now --quiet subyard-herdr-discovery.timer' \
+    'systemctl start --no-block subyard-herdr-core.service' | cmp - "$test_root/runtime-units"
+done
+: > "$HERDR_TEST_CALLS"
+DEV_USER=next HERDR_TEST_CORE=stopped HERDR_TEST_CORE_UNIT=disabled \
+  "$handler" _runtime apply fixture "$HERDR_TEST_DIGEST" "$renamed" 2>/dev/null | jq -e '.state == "current"' >/dev/null
+if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
+
+# The rename recipe is constant: the same bytes before and after the account
+# moves. Observing it changes nothing.
+: > "$HERDR_TEST_CALLS"
+recipe=$("$handler" _runtime identity-observe next "$old")
+jq -cn --arg source "$old" '{schema:1,source:$source,
+  original:{user:"dev",uid:1000,gid:1005,home:"/home/dev",group:"dev"},
+  target:{user:"next",uid:1000,gid:1005,home:"/home/next",group:"next"},
+  user_service_executables:["/home/dev/.local/bin/herdr-core"]}' | cmp - <(printf '%s\n' "$recipe")
+[ "$(HERDR_TEST_LOGIN=next "$handler" _runtime identity-observe next "$old")" = "$recipe" ]
+[ ! -s "$HERDR_TEST_CALLS" ]
+if HERDR_TEST_LOGIN='' "$handler" _runtime identity-observe next "$old" >/dev/null 2>&1; then exit 1; fi
+
+# The rename only stops Herdr, in every phase and whatever is left of it.
+guest="$test_root/guest-bin"
+mkdir -p "$guest"
+export HERDR_TEST_GUEST_BIN="$guest"
+cat > "$guest/systemctl" <<'GUEST'
+#!/bin/sh
+printf 'guest systemctl %s\n' "$*" >> "$HERDR_TEST_CALLS"
+[ "${HERDR_TEST_STOP:-ok}" = ok ]
+GUEST
+cat > "$guest/getent" <<'GUEST'
+#!/bin/sh
+[ -n "${HERDR_TEST_LOGIN-dev}" ] || exit 2
+printf '%s:x:1000:1005::/home/%s:/bin/bash\n' "${HERDR_TEST_LOGIN:-dev}" "${HERDR_TEST_LOGIN:-dev}"
+GUEST
+cat > "$guest/runuser" <<'GUEST'
+#!/bin/sh
+printf 'guest runuser %s\n' "$*" >> "$HERDR_TEST_CALLS"
+[ "${HERDR_TEST_STOP:-ok}" = ok ]
+GUEST
+cp "$guest/runuser" "$guest/herdr-profile"
+chmod 0755 "$guest/"*
+stops="guest systemctl stop subyard-herdr-discovery.timer subyard-herdr-discovery.service subyard-herdr-core.service"
+for case in ok:dev fail:dev ok:next ok: helper:dev; do
+  : > "$HERDR_TEST_CALLS"
+  [ "${case%%:*}" != helper ] || chmod 0644 "$guest/herdr-profile"
+  HERDR_TEST_STOP="${case%%:*}" HERDR_TEST_LOGIN="${case#*:}" "$handler" _runtime identity-apply "$old"
+  chmod 0755 "$guest/herdr-profile"
+  case "$case" in
+    helper:*) printf '%s\n' "$stops" ;;
+    *:dev|*:next) printf '%s\nguest runuser -u %s -- %s stop\n' "$stops" "${case#*:}" "$guest/herdr-profile" ;;
+    *) printf '%s\n' "$stops" ;;
+  esac | cmp - "$HERDR_TEST_CALLS"
+done
