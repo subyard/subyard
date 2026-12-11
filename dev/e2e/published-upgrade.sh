@@ -538,6 +538,9 @@ iso_project() { printf 'subyard-%s\n' "$1"; }
 iso_instance() { printf 'yard-%s\n' "$1"; }
 iso_guest() { local native="$1"; shift; incus exec "$(iso_instance "$native")" --project "$(iso_project "$native")" -- "$@"; }
 iso_status() { operator_yard -Y "$ISO_B" network status --json; }
+# The host egress record; every root apply rewrites it.
+ISO_EGRESS_RECORD=/run/lock/subyard-network/egress.json
+iso_egress_written() { stat -c %.9Y "$ISO_EGRESS_RECORD" 2>/dev/null || printf 'absent\n'; }
 iso_converged() { iso_status | jq -e '.converged == true and .isolation == true and ((.diagnostic // "") == "")' >/dev/null; }
 iso_names() { iso_status | jq -r '[.bindings[].yard.name] | sort | join(" ")'; }
 iso_names_renamed() { # the policy binds the renamed yard and its peer, not the old name
@@ -602,6 +605,7 @@ seed_isolated_yards() {
   operator_yard -Y "$ISO_B" network link "$ISO_A" "$ISO_B" --yes >"$STATE_ROOT/link.log" 2>&1 || die 'network link failed'
   operator_yard -Y "$ISO_B" network isolation on --yes >"$STATE_ROOT/isolation.log" 2>&1 || die 'isolation on failed'
   iso_converged || die 'isolation did not converge on the published release'
+  ISO_EGRESS_BEFORE="$(iso_egress_written)"
   printf 'pu-secret' | operator_yard -Y "$ISO_A" keys add pu-cred --kind token --zone exclusive --consumer none --exclusive --yes \
     >"$STATE_ROOT/keys-add.log" 2>&1 || die 'exclusive credential add failed'
   ISO_CREDENTIAL="$(operator_yard -Y "$ISO_A" keys list | awk -F '\t' '$8=="pu-cred" {print $1}')"
@@ -617,6 +621,12 @@ verify_isolated_yards_on_candidate() {
   ISO_A_ID="$(yard_id "$ISO_A")" && ISO_B_ID="$(yard_id "$ISO_B")" || die 'the update did not record the isolated yard IDs'
   [ "$(iso_acl_label "$ISO_A")" = "$ISO_A" ] || die 'the update relabelled the ACL of a running yard'
   iso_converged || die 'the update left the policy unconverged'
+  # The candidate's power installer applies the host egress rules on every update.
+  local egress_after
+  egress_after="$(iso_egress_written)"
+  if [ "$egress_after" = absent ] || [ "$egress_after" = "$ISO_EGRESS_BEFORE" ]; then
+    die "the update did not apply the host egress rules (record $ISO_EGRESS_BEFORE -> $egress_after)"
+  fi
   acl="$(iso_acl_name "$ISO_A")"
   iso_restart "$ISO_A" "$ISO_A"
   [ "$(iso_acl_label "$ISO_A")" = "$ISO_A_ID" ] || die 'the restart did not label the ACL with the yard ID'
