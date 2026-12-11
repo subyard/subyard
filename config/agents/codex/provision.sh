@@ -561,14 +561,20 @@ legacy_command_ours() {
 # link, so a user process whose link root cannot read counts too; kernel threads have no command line.
 # Returns 0 for a match, 2 when root cannot identify a user process (named in unidentified), else 1.
 agent_running() { # name
-  local proc target arg
+  local proc target arg state
   unidentified=''
   for proc in /proc/[0-9]*; do
     if target="$(readlink "$proc/exe" 2>/dev/null)"; then
       target="${target% (deleted)}"
       [ "${target##*/}" != "$1" ] || return 0
-    elif [ "$(id -u)" -eq 0 ] && { arg=''; IFS= read -r -d '' arg 2>/dev/null < "$proc/cmdline" || true; [ -n "$arg" ]; }; then
-      unidentified="${proc##*/}"
+    elif [ "$(id -u)" -eq 0 ]; then
+      # Kernel threads have an empty command line; a process that exited or is a zombie runs nothing.
+      if arg="$( { tr -d '\0' < "$proc/cmdline"; } 2>/dev/null)"; then
+        [ -z "$arg" ] || unidentified="${proc##*/}"
+      elif [ -d "$proc" ]; then
+        state="$(sed -n 's/.*) \(.\).*/\1/p' "$proc/stat" 2>/dev/null || true)"
+        [ "$state" = Z ] || unidentified="${proc##*/}"
+      fi
     fi
   done
   [ -z "$unidentified" ] || return 2
@@ -596,7 +602,7 @@ retire_legacy() {
   local entry name running
   [ -x "$COMMAND" ] || return 0
   if leads_into_legacy; then
-    printf 'Kept the root-owned Codex: %s leads into %s; replace it to finish the update\n' "$COMMAND" "$INSTALL_ROOT"
+    result="Kept the root-owned Codex: $COMMAND leads into $INSTALL_ROOT; replace it to finish the update"
     return 0
   fi
   if legacy_command_ours && legacy_dir_trusted "$(dirname "$BIN_LINK")"; then
@@ -762,7 +768,8 @@ else
   install_official || die "$reason"
   result="Installed Codex at $COMMAND; it updates itself"
 fi
-retire_legacy
 install_check
 run_check
+# The earlier install goes only once its replacement passed the check.
+retire_legacy
 printf '%s\n' "$result"

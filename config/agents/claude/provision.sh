@@ -530,14 +530,22 @@ legacy_dir_trusted() { # directory
 # link, so a user process whose link root cannot read counts too; kernel threads have no command line.
 # Returns 0 for a match, 2 when root cannot identify a user process (named in unidentified), else 1.
 agent_running() { # name
-  local proc target arg
+  local proc target arg state
   unidentified=''
   for proc in /proc/[0-9]*; do
     if target="$(readlink "$proc/exe" 2>/dev/null)"; then
       target="${target% (deleted)}"
       [ "${target##*/}" != "$1" ] || return 0
-    elif [ "$(id -u)" = 0 ] && { arg=''; IFS= read -r -d '' arg 2>/dev/null < "$proc/cmdline" || true; [ -n "$arg" ]; }; then
-      unidentified="${proc##*/}"
+      # Claude's native install runs each version from its versions directory.
+      case "$target" in "$DEV_HOME"/.local/share/claude/versions/*) return 0 ;; esac
+    elif [ "$(id -u)" = 0 ]; then
+      # Kernel threads have an empty command line; a process that exited or is a zombie runs nothing.
+      if arg="$( { tr -d '\0' < "$proc/cmdline"; } 2>/dev/null)"; then
+        [ -z "$arg" ] || unidentified="${proc##*/}"
+      elif [ -d "$proc" ]; then
+        state="$(sed -n 's/.*) \(.\).*/\1/p' "$proc/stat" 2>/dev/null || true)"
+        [ "$state" = Z ] || unidentified="${proc##*/}"
+      fi
     fi
   done
   [ -z "$unidentified" ] || return 2
@@ -556,7 +564,7 @@ retire_legacy() {
   local stage running
   [ -x "$COMMAND" ] || return 0
   if leads_into_legacy; then
-    printf 'Kept the root-owned Claude: %s leads into %s; replace it to finish the update\n' "$COMMAND" "$INSTALL_ROOT"
+    result="Kept the root-owned Claude: $COMMAND leads into $INSTALL_ROOT; replace it to finish the update"
     return 0
   fi
   if legacy_command_ours && legacy_dir_trusted "$(dirname "$BIN_LINK")"; then
@@ -663,7 +671,6 @@ else
   install_official || die "$reason"
   result="Installed Claude at $COMMAND; it updates itself"
 fi
-retire_legacy
 stage="$(mktemp "$(dirname "$CHECK_PATH")/.claude-policy-check.XXXXXX")"
 {
   printf '#!/usr/bin/env bash\n# %s\nset -euo pipefail\n' "$MARKER"
@@ -739,4 +746,6 @@ mv -fT -- "$stage" "$CHECK_PATH"
 stage=""
 # The integration adapter reruns the check and reports readiness once; show only its findings here.
 "$CHECK_PATH" >/dev/null
+# The earlier install goes only once its replacement passed the check.
+retire_legacy
 printf '%s\n' "$result"

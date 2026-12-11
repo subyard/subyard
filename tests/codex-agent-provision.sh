@@ -419,6 +419,11 @@ run_hook "$through" >"$tmp/through.out"
   || fail "retirement broke a developer link into the earlier install"
 grep -Fq "Kept the root-owned Codex: $through/home/dev/.local/bin/codex leads into" "$tmp/through.out" \
   || fail "the developer link into the earlier install was not reported"
+# The earlier install stays until its replacement passes the check.
+seed_legacy "$tmp/unready" 0.148.0
+if run_hook "$tmp/unready" CODEX_TEST_APP_SERVER_STATUS=1 >/dev/null 2>&1; then fail "an unready installed Codex passed"; fi
+[ -x "$tmp/unready/opt/subyard/codex/releases/0.148.0/bin/codex" ] && [ -L "$tmp/unready/usr/local/bin/codex" ] \
+  || fail "retirement ran before the replacement passed the check"
 # A failed install fails provisioning and leaves the earlier install for the next run.
 offline="$tmp/offline"
 seed_legacy "$offline" 0.148.0

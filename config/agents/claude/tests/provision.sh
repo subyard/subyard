@@ -25,7 +25,11 @@ printf '%s %s\n' "$HOME" "${PATH%%:*}" >> "$CLAUDE_TEST_ROOT/installer.log"
 [ "${CLAUDE_TEST_INSTALLER_FAIL:-0}" = 0 ] || exit 7
 version="$HOME/.local/share/claude/versions/$CLAUDE_TEST_LATEST"
 mkdir -p "$(dirname "$version")" "$HOME/.local/bin"
-printf '#!/bin/sh\n[ "$*" = --version ] && echo "%s (Claude Code)" || exit 64\n' "$CLAUDE_TEST_LATEST" > "$version"
+if [ "${CLAUDE_TEST_INSTALL_SILENT:-0}" = 1 ]; then
+  printf '#!/bin/sh\nexit 0\n' > "$version"
+else
+  printf '#!/bin/sh\n[ "$*" = --version ] && echo "%s (Claude Code)" || exit 64\n' "$CLAUDE_TEST_LATEST" > "$version"
+fi
 chmod 0755 "$version"
 ln -sfn "$version" "$HOME/.local/bin/claude"
 INSTALLER
@@ -184,6 +188,22 @@ run_hook "$tmp/through" >"$tmp/through.out"
   || fail 'retirement broke a developer link into the earlier install'
 grep -Fq "Kept the root-owned Claude: $tmp/through/home/dev/.local/bin/claude leads into" "$tmp/through.out" \
   || fail 'the developer link into the earlier install was not reported'
+# The earlier install stays until its replacement passes the check.
+seed_legacy "$tmp/unready" 2.0.0
+if CLAUDE_TEST_INSTALL_SILENT=1 run_hook "$tmp/unready" >/dev/null 2>&1; then fail 'an unready installed Claude passed'; fi
+[ -x "$tmp/unready/opt/subyard/claude/claude" ] && [ -L "$tmp/unready/usr/local/bin/claude" ] \
+  || fail 'retirement ran before the replacement passed the check'
+# A Claude running from the developer's versions directory keeps the earlier binary.
+seed_legacy "$tmp/versions" 2.0.0
+fake_claude "$tmp/versions/home/dev/.local/share/claude/versions/2.3.0" 2.3.0
+mkdir -p "$tmp/versions/home/dev/.local/bin"
+ln -s "$tmp/versions/home/dev/.local/share/claude/versions/2.3.0" "$tmp/versions/home/dev/.local/bin/claude"
+cp /bin/sleep "$tmp/versions/home/dev/.local/share/claude/versions/2.2.9"
+"$tmp/versions/home/dev/.local/share/claude/versions/2.2.9" 300 &
+held=$!
+run_hook "$tmp/versions" >"$tmp/versions.out"
+kill "$held"; wait "$held" 2>/dev/null || true; held=''
+[ -x "$tmp/versions/opt/subyard/claude/claude" ] || fail 'a Claude running from its versions directory lost the earlier binary'
 # A failed install fails provisioning and leaves the earlier install for the next run.
 seed_legacy "$tmp/offline" 2.0.0
 if CLAUDE_TEST_DOWNLOAD_FAIL=1 run_hook "$tmp/offline" >/dev/null 2>"$tmp/offline.err"; then

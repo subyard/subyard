@@ -104,7 +104,7 @@
       "throughVersion": "0.36.0",
       "reason": "Claude and Codex installed by their official installers for the developer, and their own updates, survive rollback; the target release installs its root-owned agents again and removes the developer's command links.",
       "recovery": "Run yard init in each affected yard before restarting agent sessions. Remove the developer's retained agent versions by hand only when they are no longer needed. Preserve operator-owned content.",
-      "sourceDigest": "35c344c95b85490f625618ca612a8b1e9e8a3c981359b790f65555fc74b51aaf",
+      "sourceDigest": "415d67bd1d0ae3d64b72569229620c1a7baf2aed61751f4bd68ca65ec667fb91",
       "files": [
         "~/.codex/packages/standalone",
         "~/.local/bin/claude",
@@ -117,7 +117,7 @@
       "throughVersion": "0.37.0",
       "reason": "Claude and Codex installed by their official installers for the developer, and their own updates, survive rollback; the target release installs its root-owned agents again and removes the developer's command links.",
       "recovery": "Run yard init in each affected yard before restarting agent sessions. Remove the developer's retained agent versions by hand only when they are no longer needed. Preserve operator-owned content.",
-      "sourceDigest": "35c344c95b85490f625618ca612a8b1e9e8a3c981359b790f65555fc74b51aaf",
+      "sourceDigest": "415d67bd1d0ae3d64b72569229620c1a7baf2aed61751f4bd68ca65ec667fb91",
       "files": [
         "~/.codex/packages/standalone",
         "~/.local/bin/claude",
