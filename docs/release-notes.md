@@ -1,5 +1,18 @@
 # Release notes
 
+## Unreleased
+
+### Coding agents
+
+- Claude and Codex update themselves. A yard without `~/.local/bin/claude` or `~/.local/bin/codex` gets the
+  agent from its official installer, run as the developer; provisioning removes both update locks. An
+  installer failure fails provisioning, and the next `yard init` tries again.
+- The update removes `/usr/local/bin/claude` and `/usr/local/bin/codex` once the developer's command exists,
+  and the `/opt/subyard` agent files once no process of that agent runs. Shells opened before the update
+  find the new commands after a new login.
+- A rollback reinstalls the root-owned agents and locks; the developer's version directories stay.
+- The Orca profile sets Orca's Codex Command to the yard launcher and replaces a custom Codex Command.
+
 ## 0.37.0
 
 ### Android emulators

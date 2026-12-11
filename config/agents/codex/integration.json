@@ -1,7 +1,6 @@
 {
   "schema_version": 2,
   "provision": "provision.sh",
-  "command": "codex",
   "check": "codex-policy-check",
   "persist": "\n.codex/sessions:/mnt/host/agent-sessions/codex/sessions\n",
   "artifacts": [

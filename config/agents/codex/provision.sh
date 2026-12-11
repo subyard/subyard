@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# Reconcile the current stable official Codex package without touching user authorization.
+# Install Codex for the developer with its official installer when it is missing, and reconcile
+# the managed approval policy without touching user authorization. Codex updates itself.
 set -euo pipefail
 
+# Releases before this one installed a root-owned package here, behind $BIN_LINK -> $RUNTIME_LINK.
+# Provisioning removes it once the developer's own Codex works.
 INSTALL_ROOT="${CODEX_INSTALL_ROOT:-/opt/subyard/codex}"
 RELEASES_ROOT="$INSTALL_ROOT/releases"
-# The command stays on this path, which every retained release can replace on rollback. It links to
-# the current release; earlier provisioning left a bare binary here, which the first swap replaces.
 RUNTIME_LINK="$INSTALL_ROOT/codex"
 BIN_LINK="${CODEX_BIN_LINK:-/usr/local/bin/codex}"
 CHECK_PATH="${CODEX_CHECK_PATH:-/usr/local/bin/codex-policy-check}"
 REQUIREMENTS_PATH="${CODEX_REQUIREMENTS_PATH:-/etc/codex/requirements.toml}"
-RELEASE_LATEST_URL=https://github.com/openai/codex/releases/latest
-RELEASE_BASE_URL=https://github.com/openai/codex/releases/download
-ARCH="${CODEX_ARCH:-}"
+INSTALLER_URL=https://chatgpt.com/codex/install.sh
 DEV_USER="${DEV_USER:-dev}"
-DEV_HOME="${CODEX_DEV_HOME:-}"
+DEV_UID="$(id -u -- "$DEV_USER" 2>/dev/null || true)"
+# Any process whose executable has this name is a Codex client; hermetic tests name their own.
+AGENT_PROCESS=codex
+[ "$(id -u)" -eq 0 ] || [ "${CODEX_TEST_ALLOW_NON_ROOT:-0}" != 1 ] || AGENT_PROCESS="${CODEX_TEST_PROCESS_NAME:-codex}"
 MANAGED_CHECK_MARKER='# Managed by Subyard Codex provision.'
 GIT_APPROVAL="${CODING_TOOL_GIT_APPROVAL:-prompt}"
 DEV_SUDO="${DEV_SUDO:-prompt}"
@@ -415,7 +417,6 @@ requirements() {
 # Managed by Subyard Codex provision.
 allowed_approval_policies = ["on-request"]
 allowed_approvals_reviewers = ["user"]
-check_for_update_on_startup = false
 REQUIREMENTS
   [ -f "$hook_policy" ] || return 0
   printf '\n[rules]\nprefix_rules = [\n'
@@ -443,122 +444,45 @@ case "$DEV_USER" in ''|*[!A-Za-z0-9._-]*) refuse "DEV_USER is invalid" ;; esac
 case "$GIT_APPROVAL" in prompt|off) ;; *) refuse "CODING_TOOL_GIT_APPROVAL must be prompt or off" ;; esac
 case "$DEV_SUDO" in yes|no|prompt) ;; *) refuse "DEV_SUDO must be yes, no or prompt" ;; esac
 
-if [ -z "$ARCH" ]; then
-  if command -v dpkg >/dev/null 2>&1; then
-    ARCH="$(dpkg --print-architecture)"
-  else
-    refuse "dpkg is required to detect the architecture"
-  fi
-fi
-case "$ARCH" in
-  amd64)
-    TARGET=x86_64-unknown-linux-musl
-    ;;
-  arm64)
-    TARGET=aarch64-unknown-linux-musl
-    ;;
-  '') ;;
-  *) refuse "unsupported architecture '$ARCH' (supported: amd64, arm64)" ;;
-esac
-
-for tool in curl jq sort sha256sum tar od stat; do
+for tool in curl jq sha256sum od stat timeout; do
   command -v "$tool" >/dev/null 2>&1 || refuse "$tool is required"
 done
+if [ "$(id -u)" -eq 0 ]; then
+  command -v runuser >/dev/null 2>&1 || refuse "runuser is required"
+fi
 
 expected_owner="$(id -u):$(id -g)"
 if [ "$(id -u)" -eq 0 ]; then expected_owner=0:0; fi
-# Hermetic non-root callers name their fixture home; only root provisioning resolves the account.
-if [ -z "$DEV_HOME" ] && [ "$(id -u)" -eq 0 ]; then
+# Root provisioning resolves the account; hermetic non-root callers name their fixture home.
+DEV_HOME=''
+DEV_HOME_FIXTURE=''
+if [ "$(id -u)" -eq 0 ]; then
   DEV_HOME="$(getent passwd "$DEV_USER" | cut -d: -f6 || true)"
+elif [ "${CODEX_TEST_ALLOW_NON_ROOT:-0}" = 1 ]; then
+  DEV_HOME="${CODEX_DEV_HOME:-}"
+  DEV_HOME_FIXTURE="$DEV_HOME"
 fi
+case "$DEV_USER" in
+  ''|*[!A-Za-z0-9._-]*) ;;
+  *)
+    case "$DEV_UID" in
+      ''|*[!0-9]*) refuse "DEV_USER $DEV_USER does not exist" ;;
+      0) refuse "DEV_USER must not be root" ;;
+    esac
+    case "$DEV_HOME" in
+      /*) ;;
+      *) refuse "could not resolve the home directory of $DEV_USER" ;;
+    esac
+    ;;
+esac
+# Codex lives in the developer's home, where its own updater replaces it in place.
+COMMAND="$DEV_HOME/.local/bin/codex"
 
-# Run writes in the developer's tree with the developer's own authority.
-as_dev() {
-  if [ "$(id -u)" -eq 0 ]; then runuser -u "$DEV_USER" -- "$@"; else "$@"; fi
-}
-
-# Developer-tree repairs apply only where the developer can make them; anything else is a conflict.
-dev_owned_directory() {
-  [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%U' "$1")" = "$DEV_USER" ] \
-    && (( (8#$(stat -c '%a' "$1") & 0200) != 0 ))
-}
-
-# The standalone installer publishes this exact link. It shadows the managed runtime in login
-# shells; its release directories stay in place for any session still running them.
-standalone_shadow_state() {
-  local link="$DEV_HOME/.local/bin/codex"
-  [ -n "$DEV_HOME" ] || { printf 'absent'; return; }
-  if [ -L "$link" ]; then
-    if [ "$(readlink "$link")" = "$DEV_HOME/.codex/packages/standalone/current/bin/codex" ] \
-      && [ "$(stat -c '%U' "$link")" = "$DEV_USER" ] && dev_owned_directory "$(dirname "$link")"; then
-      printf 'standalone'
-    else
-      printf 'foreign'
-    fi
-  elif [ -e "$link" ]; then
-    printf 'foreign'
-  else
-    printf 'absent'
-  fi
-}
-
-release_standalone_shadow() {
-  [ "$(standalone_shadow_state)" = standalone ] || return 0
-  if as_dev rm -f -- "$DEV_HOME/.local/bin/codex"; then
-    printf 'Released the standalone self-installed codex link from %s/.local/bin\n' "$DEV_HOME"
-  else
-    printf 'Conflict: could not remove %s/.local/bin/codex.\n' "$DEV_HOME"
-  fi
-}
-
-# The runtime link's target, relative to the install root.
-is_release_target() {
-  [[ "$1" =~ ^releases/[0-9]+\.[0-9]+\.[0-9]+/bin/codex$ ]]
-}
-
-is_native_binary() {
-  local magic
-  magic="$(LC_ALL=C od -An -tx1 -N4 "$1" 2>/dev/null | tr -d '[:space:]')"
-  [ "$magic" = 7f454c46 ]
-}
-
-is_working_binary() {
-  local path="$1" output
-  [ -f "$path" ] && [ ! -L "$path" ] && [ -x "$path" ] || return 1
-  [ "$(stat -c '%a' "$path" 2>/dev/null)" = 755 ] || return 1
-  [ "$(stat -c '%u:%g' "$path" 2>/dev/null)" = "$expected_owner" ] || return 1
-  is_native_binary "$path" || return 1
-  output="$("$path" --version 2>/dev/null)" || return 1
-  [[ "$output" =~ ^codex-cli\ ([0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?)$ ]] || return 1
-  BINARY_VERSION="${BASH_REMATCH[1]}"
-  "$path" app-server --help >/dev/null 2>&1
-}
-
-# Never replace a command or package check that is not visibly ours.
-if [ -L "$BIN_LINK" ]; then
-  [ "$(readlink "$BIN_LINK")" = "$RUNTIME_LINK" ] \
-    || refuse "$BIN_LINK is managed by another install — leaving it unchanged"
-elif [ -e "$BIN_LINK" ]; then
-  refuse "$BIN_LINK already exists outside the Subyard-managed runtime — leaving it unchanged"
-fi
-current_target=''
-if [ -L "$RUNTIME_LINK" ]; then
-  current_target="$(readlink "$RUNTIME_LINK")"
-  is_release_target "$current_target" \
-    || refuse "$RUNTIME_LINK is managed by another install — leaving it unchanged"
-elif [ -e "$RUNTIME_LINK" ] && [ ! -f "$RUNTIME_LINK" ]; then
-  refuse "$RUNTIME_LINK is not a managed runtime — leaving it unchanged"
-fi
 if [ -L "$CHECK_PATH" ] || { [ -e "$CHECK_PATH" ] && [ ! -f "$CHECK_PATH" ]; }; then
   refuse "$CHECK_PATH is not a managed regular file — leaving it unchanged"
 elif [ -f "$CHECK_PATH" ] && ! grep -Fxq "$MANAGED_CHECK_MARKER" "$CHECK_PATH"; then
   refuse "$CHECK_PATH is managed by another install — leaving it unchanged"
 fi
-for path in "$INSTALL_ROOT" "$RELEASES_ROOT"; do
-  if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
-    refuse "$path is not a managed directory — leaving it unchanged"
-  fi
-done
 requirements_dir="$(dirname "$REQUIREMENTS_PATH")"
 if [ -L "$requirements_dir" ] || { [ -e "$requirements_dir" ] && [ ! -d "$requirements_dir" ]; }; then
   refuse "$requirements_dir is not a regular directory — leaving it unchanged"
@@ -604,15 +528,94 @@ approval_hash() {
   [ -z "$1" ] || printf '%s\n' "$1" | sha256sum | cut -d' ' -f1
 }
 
+# Shared with the generated check, which embeds these functions: everything that runs the
+# developer's Codex runs as the developer, in the developer's home, with one environment.
+dev_uid="$DEV_UID" dev_user="$DEV_USER" dev_home="$DEV_HOME"
+run_as_dev() {
+  local -a command=(env -u CODEX_HOME -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME
+    HOME="$dev_home" USER="$dev_user" LOGNAME="$dev_user" PATH="$dev_home/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@")
+  if [ "$(id -u)" = "$dev_uid" ]; then
+    (cd / && "${command[@]}")
+  else
+    (cd / && runuser -u "$dev_user" -- "${command[@]}")
+  fi
+}
+# A usable Codex answers its version and offers the app-server that Orca and the daemon run.
+# shellcheck disable=SC2034 # agent_output is read by the generated check.
+agent_answers() { # command; sets agent_output
+  agent_output=''
+  [ -x "$1" ] || return 1
+  agent_output="$(run_as_dev timeout 30 "$1" --version 2>/dev/null)" || return 1
+  run_as_dev timeout 30 "$1" app-server --help >/dev/null 2>&1
+}
+
+# Releases before this one installed a root-owned package behind $BIN_LINK -> $RUNTIME_LINK.
+# Once the developer has Codex, the command goes at once and the package when no Codex runs.
+legacy_command_ours() {
+  [ -L "$BIN_LINK" ] && [ "$(readlink "$BIN_LINK")" = "$RUNTIME_LINK" ]
+}
+
+# Some process of the agent runs, whichever install it came from. Root reads every executable
+# link, so a user process whose link root cannot read counts too; kernel threads have no command line.
+agent_running() { # name
+  local proc target arg
+  for proc in /proc/[0-9]*; do
+    if target="$(readlink "$proc/exe" 2>/dev/null)"; then
+      target="${target% (deleted)}"
+      [ "${target##*/}" != "$1" ] || return 0
+    elif [ "$(id -u)" -eq 0 ] && { arg=''; IFS= read -r -d '' arg 2>/dev/null < "$proc/cmdline" || true; [ -n "$arg" ]; }; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Only a real directory with the expected owner, closed to other writers, is ours to clean.
+legacy_dir_trusted() { # directory
+  [ -d "$1" ] && [ ! -L "$1" ] && [ ! -L "$(dirname "$1")" ] || return 1
+  [ "$(stat -c '%u:%g' "$1")" = "$expected_owner" ] || return 1
+  (( (8#$(stat -c '%a' "$1") & 0022) == 0 ))
+}
+
+# Unlinking a name never affects a running process; the package stays while any Codex runs.
+# Only release and staging directories an earlier release created go, anything else stays.
+retire_legacy() {
+  local entry name
+  [ -x "$COMMAND" ] || return 0
+  if legacy_command_ours && legacy_dir_trusted "$(dirname "$BIN_LINK")"; then
+    rm -f -- "$BIN_LINK"
+    printf 'Removed the root-owned %s; codex runs from %s and updates itself\n' "$BIN_LINK" "$COMMAND"
+  fi
+  [ -e "$INSTALL_ROOT" ] || [ -L "$INSTALL_ROOT" ] || return 0
+  if ! legacy_dir_trusted "$INSTALL_ROOT" || { { [ -e "$RELEASES_ROOT" ] || [ -L "$RELEASES_ROOT" ]; } \
+    && ! legacy_dir_trusted "$RELEASES_ROOT"; }; then
+    printf 'Left %s unchanged: it is not a directory only root can write\n' "$INSTALL_ROOT"
+    return 0
+  fi
+  if agent_running "$AGENT_PROCESS"; then
+    printf 'Kept %s while a Codex client runs; a later provisioning removes it\n' "$INSTALL_ROOT"
+    return 0
+  fi
+  if [ -L "$RUNTIME_LINK" ] || [ -f "$RUNTIME_LINK" ]; then rm -f -- "$RUNTIME_LINK"; fi
+  if [ -d "$RELEASES_ROOT" ]; then
+    for entry in "$RELEASES_ROOT"/* "$RELEASES_ROOT"/.stage.*; do
+      [ -d "$entry" ] && [ ! -L "$entry" ] || continue
+      name="${entry##*/}"
+      [[ "$name" =~ ^([0-9]+\.[0-9]+\.[0-9]+|\.stage\..+)$ ]] || continue
+      rm -rf -- "$entry"
+    done
+    rmdir -- "$RELEASES_ROOT" 2>/dev/null || true
+  fi
+  rmdir -- "$INSTALL_ROOT" 2>/dev/null || true
+}
+
 install_check() {
-  local hook_sha check_dir check_stage q_root q_link q_user q_home q_owner q_requirements requirements_sha
+  local hook_sha check_dir check_stage q_uid q_home q_owner q_requirements requirements_sha
   check_dir="$(dirname "$CHECK_PATH")"
   mkdir -p "$check_dir"
   check_stage="$(mktemp "$check_dir/.codex-policy-check.XXXXXX")"
-  printf -v q_root '%q' "$INSTALL_ROOT"
-  printf -v q_link '%q' "$BIN_LINK"
-  printf -v q_user '%q' "$DEV_USER"
-  printf -v q_home '%q' "$DEV_HOME"
+  printf -v q_uid '%q' "$DEV_UID"
+  printf -v q_home '%q' "$DEV_HOME_FIXTURE"
   printf -v q_owner '%q' "$expected_owner"
   printf -v q_requirements '%q' "$REQUIREMENTS_PATH"
   hook_sha="$(git_approval_hook | sha256sum | cut -d' ' -f1)"
@@ -621,11 +624,8 @@ install_check() {
 #!/usr/bin/env bash
 $MANAGED_CHECK_MARKER
 set -euo pipefail
-install_root=$q_root
-link=$q_link
-dev_user="\${CODEX_CHECK_DEV_USER:-$q_user}"
-DEV_USER="\$dev_user"
-DEV_HOME=$q_home
+dev_uid=$q_uid
+dev_home_fixture=$q_home
 expected_owner=$q_owner
 requirements=$q_requirements
 git_hook=$(printf %q "$git_hook")
@@ -634,7 +634,7 @@ git_hook_sha=$hook_sha
 # Report every refusal that does not depend on a failed read, in this order.
 refusals=0
 refuse() { printf 'codex-policy-check: %s\\n' "\$*" >&2; refusals=\$((refusals + 1)); }
-$(declare -f approval_file_present check_approval_hash check_git_approval_hook dev_owned_directory standalone_shadow_state is_release_target)
+$(declare -f approval_file_present check_approval_hash check_git_approval_hook run_as_dev agent_answers)
 requirements_present=0
 if [ -f "\$requirements" ] && [ ! -L "\$requirements" ]; then
   requirements_present=1
@@ -651,60 +651,39 @@ check_approval_hash $(printf %q "$git_policy") '$(approval_hash "$git_rules")' 6
 check_approval_hash $(printf %q "$sudo_policy") '$(approval_hash "$sudo_rules")' 644 'managed sudo approval policy'
 check_approval_hash $(printf %q "$hook_policy") "\$hook_policy_sha" 644 'managed approval hook registration'
 [ -z "\$hook_policy_sha" ] || check_git_approval_hook
-target="\$(readlink "\$install_root/codex" 2>/dev/null)" || target=''
-runtime="\$install_root/\$target"
-runtime_present=0
-if [ "\$(readlink "\$link" 2>/dev/null)" != "\$install_root/codex" ] || ! is_release_target "\$target"; then
-  refuse "canonical command does not point to a managed Codex release; run yard init"
-elif [ -f "\$runtime" ] && [ ! -L "\$runtime" ] && [ -x "\$runtime" ]; then
-  runtime_present=1
-  [ "\$(stat -c '%a' "\$runtime" 2>/dev/null)" = 755 ] || refuse "managed runtime mode is not 0755"
-  [ "\$(stat -c '%u:%g' "\$runtime" 2>/dev/null)" = "\$expected_owner" ] \
-    || refuse "managed runtime owner drifted"
-else
-  refuse "managed runtime is missing"
-fi
-dev_home="\$(getent passwd "\$dev_user" | cut -d: -f6)" || dev_home=''
-run_as_dev() {
-  if [ "\$(id -un)" = "\$dev_user" ]; then
-    env HOME="\$dev_home" CODEX_HOME="\$dev_home/.codex" "\$@"
-  else
-    runuser -u "\$dev_user" -- env HOME="\$dev_home" CODEX_HOME="\$dev_home/.codex" "\$@"
-  fi
-}
+# The check stays bound to the provisioned numeric account, whatever its current name and home.
+account="\$(getent passwd "\$dev_uid" || true)"
+dev_user="\${account%%:*}"
+dev_home="\$(printf '%s\n' "\$account" | cut -d: -f6)"
+[ -z "\$dev_home_fixture" ] || dev_home="\$dev_home_fixture"
 can_run_as_dev=1
-if [ -z "\$dev_home" ]; then
-  refuse "could not resolve home for \$dev_user"
+if [ -z "\$account" ] || [ "\$dev_uid" = 0 ]; then
+  refuse "developer account \$dev_uid is missing; run yard init"
   can_run_as_dev=0
-elif [ "\$(id -un)" != "\$dev_user" ] && ! command -v runuser >/dev/null 2>&1; then
+elif [ "\$(id -u)" != "\$dev_uid" ] && [ "\$(id -u)" != 0 ]; then
+  refuse "must run as root or as the developer"
+  can_run_as_dev=0
+fi
+if [ "\$(id -u)" = 0 ] && ! command -v runuser >/dev/null 2>&1; then
   refuse "runuser is required"
   can_run_as_dev=0
 fi
+# The developer's Codex answers; its version is upstream's choice.
 version=''
 if [ "\$can_run_as_dev" = 1 ]; then
-  run_as_dev bwrap --unshare-user --unshare-net --ro-bind / / --chdir / -- /bin/true >/dev/null 2>&1 \
+  bwrap_path="\$(command -v bwrap || true)"
+  [ -n "\$bwrap_path" ] && run_as_dev "\$bwrap_path" --unshare-user --unshare-net --ro-bind / / --chdir / -- /bin/true >/dev/null 2>&1 \
     || refuse "bubblewrap could not create the developer sandbox; check yard user namespace permissions"
-  if [ "\$runtime_present" = 1 ]; then
-    if output="\$(run_as_dev "\$runtime" --version 2>/dev/null)"; then
-      if [[ "\$output" =~ ^codex-cli\ ([0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?)\$ ]]; then
-        version="\${BASH_REMATCH[1]}"
-      else
-        refuse "runtime version response is invalid"
-      fi
-    else
-      refuse "runtime version check failed"
-    fi
-    run_as_dev "\$runtime" app-server --help >/dev/null 2>&1 \
-      || refuse "Codex app-server readiness check failed"
+  command="\$dev_home/.local/bin/codex"
+  if agent_answers "\$command"; then
+    version="\${agent_output##* }"
+  elif [ -e "\$command" ] || [ -L "\$command" ]; then
+    refuse "codex at \$command does not answer or offers no app-server; run yard init"
+  else
+    refuse "codex is not installed in \$dev_home/.local/bin; run yard init"
   fi
 fi
-shadow="\$(standalone_shadow_state)" || shadow=foreign
-[ "\$shadow" != standalone ] \
-  || refuse "a standalone self-installed link shadows the managed runtime; run yard init"
 [ "\$refusals" != 0 ] || printf 'codex %s ready\\n' "\$version"
-if [ "\$shadow" = foreign ]; then
-  printf 'Conflict: %s/.local/bin/codex is not Subyard-owned and was left unchanged; login shells can run it instead of %s.\\n' "\$DEV_HOME" "\$link"
-fi
 [ "\$refusals" = 0 ]
 EOF
   chmod 0755 "$check_stage"
@@ -712,49 +691,16 @@ EOF
   mv -fT -- "$check_stage" "$CHECK_PATH"
 }
 
-# Conflicts do not fail readiness, so surface them when provisioning runs.
+# The integration adapter reruns the check and reports readiness once; show only its findings here.
 run_check() {
-  local output status=0
-  output="$("$CHECK_PATH")" || status=$?
-  printf '%s\n' "$output" | grep '^Conflict:' || true
-  return "$status"
+  "$CHECK_PATH" >/dev/null
 }
 
-# A running client keeps its image; only the command moves. A retained release's hook replaces this link.
-publish_command() { # runtime link target
-  local link_stage="$RUNTIME_LINK.subyard-$$"
-  ln -s "$1" "$link_stage"
-  mv -fT -- "$link_stage" "$RUNTIME_LINK"
-  mkdir -p "$(dirname "$BIN_LINK")"
-  if [ ! -L "$BIN_LINK" ]; then ln -s "$RUNTIME_LINK" "$BIN_LINK"; fi
-  [ "$(readlink "$BIN_LINK")" = "$RUNTIME_LINK" ] && [ "$(readlink "$RUNTIME_LINK")" = "$1" ] \
-    || die "canonical command verification failed"
-}
-
-release_in_use() { # directory
-  local exe target
-  for exe in /proc/[0-9]*/exe; do
-    target="$(readlink "$exe" 2>/dev/null)" || continue
-    case "$target" in "$1"/*) return 0 ;; esac
-  done
-  return 1
-}
-
-# Keep the published release, the one it replaced, and any release a live process runs.
-prune_releases() { # version previous-target
-  local entry previous=''
-  if is_release_target "$2"; then previous="$INSTALL_ROOT/${2%/bin/codex}"; fi
-  for entry in "$RELEASES_ROOT"/* "$RELEASES_ROOT"/.stage.*; do
-    [ -d "$entry" ] && [ ! -L "$entry" ] || continue
-    [ "$entry" = "$RELEASES_ROOT/$1" ] || [ "$entry" = "$previous" ] || release_in_use "$entry" || rm -rf -- "$entry"
-  done
-}
-
-# The approval policy precedes package installation, every download, the binary it governs and
-# every developer-tree repair, so a failed or slow step never leaves the CLI without it.
+# The approval policy precedes package installation, every download and the binary it governs,
+# so a failed or slow step never leaves the CLI without it.
 install_requirements
 
-# Reconcile the system sandbox runtime on current-version reruns as well as fresh installs.
+# Reconcile the system sandbox runtime on reruns as well as fresh installs.
 if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --version >/dev/null 2>&1; then
   command -v apt-get >/dev/null 2>&1 || die 'apt-get is required to install the bubblewrap sandbox runtime'
   DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get update -qq
@@ -763,206 +709,37 @@ if ! command -v bwrap >/dev/null 2>&1 || ! bwrap --version >/dev/null 2>&1; then
     || die 'bubblewrap sandbox runtime is unavailable after package installation'
 fi
 
-install -d -m 0755 "$INSTALL_ROOT" "$RELEASES_ROOT"
-if [ "$(id -u)" -eq 0 ]; then chown 0:0 "$INSTALL_ROOT" "$RELEASES_ROOT"; fi
-
 tmp="$(mktemp -d)"
-stage=""
-cleanup() {
-  rm -rf "$tmp"
-  [ -z "$stage" ] || rm -rf "$stage"
-}
+cleanup() { rm -rf -- "$tmp"; }
 trap cleanup EXIT
 
-artifact="codex-package-${TARGET}.tar.gz"
-# The release download can return nonstandard server errors such as 618. GitHub
-# also throttles anonymous release traffic from shared addresses with a bare 403.
-release_http_retryable() {
-  case "$1" in
-    403|429|[5-9][0-9][0-9]) return 0 ;;
-    *) return 1 ;;
-  esac
+# curl retries transient failures, including throttling, and honors Retry-After within two minutes.
+download() { # destination url
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --retry-max-time 120 \
+    --connect-timeout 20 --max-time 60 --output "$1" "$2"
 }
 
-# Server-supplied text reaches the log printable and bounded.
-printable() { local value="${1//[^[:print:]]/}"; printf '%s' "${value:0:120}"; }
-# describe_refusal RESPONSE URL names the refusing hop without its query (signed asset
-# redirects carry tokens there) and keeps the final response in $tmp/final-headers:
-# a redirect chain can carry unrelated quota headers. It sets refused_url and diagnostics.
-describe_refusal() {
-  refused_url="${1#*$'\n'}"
-  [ "$refused_url" != "$1" ] && [ -n "$refused_url" ] || refused_url="$2"
-  refused_url="$(printable "${refused_url%%[?#]*}")"
-  awk '/^HTTP\// {block=""} {block=block $0 ORS} END {printf "%s", block}' "$tmp/headers" > "$tmp/final-headers"
-  diagnostics="$(awk '{
-    line=$0; sub(/\r$/, "", line); name=tolower(line); sub(/:.*/, "", name)
-    if (name ~ /^(x-ratelimit-[a-z-]+|retry-after|server|x-github-request-id)$/) {
-      gsub(/[^[:print:]]/, "", line); out=out (out == "" ? "" : "; ") substr(line, 1, 120)
-    }
-  } END {printf "%s", out}' "$tmp/final-headers")"
+# The official installer verifies the package against the release's SHA-256 manifest and
+# publishes the layout `codex update` maintains.
+install_official() {
+  local status=0
+  download "$tmp/install.sh" "$INSTALLER_URL" || { reason="installer download from $INSTALLER_URL failed"; return 1; }
+  # The developer reads the root-owned copy.
+  chmod 0711 "$tmp"
+  chmod 0644 "$tmp/install.sh"
+  run_as_dev env CODEX_NON_INTERACTIVE=1 sh "$tmp/install.sh" </dev/null >&2 || status=$?
+  [ "$status" = 0 ] || { reason="the official installer failed with status $status"; return 1; }
+  [ -x "$COMMAND" ] || { reason="the official installer left no codex at $COMMAND"; return 1; }
 }
 
-# Public release URLs avoid GitHub's shared anonymous REST quota. Keep the retry
-# budget local: provision hooks are delivered on stdin, without repo helpers.
-download_metadata() {
-  local attempt result response status reset retry_after reason refused_url diagnostics now requests=0
-  local started=$SECONDS remaining request_timeout delay=2 pause retry_after_seconds
-  # Mirror the shared download helper's deadline and doubling backoff. Six attempts
-  # survive a short outage; all transfers and pauses share a two-minute budget.
-  for attempt in 1 2 3 4 5 6; do
-    remaining=$((120 - SECONDS + started))
-    [ "$remaining" -gt 0 ] || break
-    request_timeout=20
-    [ "$request_timeout" -le "$remaining" ] || request_timeout=$remaining
-    : > "$tmp/headers"
-    requests=$((requests + 1))
-    if response="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-      --retry 0 --connect-timeout 20 --max-time "$request_timeout" --dump-header "$tmp/headers" \
-      --write-out $'%{http_code}\n%{url_effective}' --output "$1" "${@:2}")"; then
-      metadata_url="${response#*$'\n'}"
-      return 0
-    else result=$?; fi
-    status=''
-    retry_after_seconds=0
-    # Only curl's HTTP refusal exit identifies a failing HTTP response. A transport
-    # failure can leave http_code pointing to a successful redirect or partial 200.
-    [ "$result" != 22 ] || status="${response%%$'\n'*}"
-    describe_refusal "$response" "${!#}"
-    reason="release metadata download failed${status:+ (HTTP $status)}"
-    if [ "$status" = 429 ] || { [ "$status" = 403 ] && \
-      grep -Eiq $'^x-ratelimit-remaining: *0\r?$|^retry-after:' "$tmp/final-headers"; }; then
-      reset="$(printable "$(awk 'tolower($1) == "x-ratelimit-reset:" {gsub(/\r/, "", $2); print $2}' "$tmp/final-headers")")"
-      retry_after="$(printable "$(awk 'tolower($1) == "retry-after:" {sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); print}' "$tmp/final-headers")")"
-      if [[ "$retry_after" =~ ^[0-9]+$ ]]; then
-        retry_after_seconds="$(awk -v seconds="$retry_after" 'BEGIN { print (seconds + 0 < 120 ? seconds + 0 : 120) }')"
-        retry_after="$retry_after seconds"
-      elif [[ "$reset" =~ ^[0-9]{1,12}$ ]] && \
-        grep -Eiq $'^x-ratelimit-remaining: *0\r?$' "$tmp/final-headers"; then
-        # An exhausted quota cannot recover before its reset; wait for it or stop.
-        printf -v now '%(%s)T' -1
-        retry_after_seconds=$((10#$reset - now + 1))
-        [ "$retry_after_seconds" -le 120 ] || retry_after_seconds=120
-        [ "$retry_after_seconds" -ge 0 ] || retry_after_seconds=0
-      fi
-      reason="GitHub rate limit refused release metadata${reset:+ (reset at Unix time $reset)}${retry_after:+ (retry after $retry_after)}"
-    fi
-    reason+=" from $refused_url${diagnostics:+ [$diagnostics]}"
-    case "$result:$status" in
-      22:*) release_http_retryable "$status" || break ;;
-      5:|6:|7:|16:|18:|28:|35:|52:|55:|56:|92:) ;;
-      *) break ;;
-    esac
-    [ "$attempt" != 6 ] || break
-    remaining=$((120 - SECONDS + started))
-    pause=$delay
-    [ "$retry_after_seconds" -le "$pause" ] || pause=$retry_after_seconds
-    [ "$pause" -lt "$remaining" ] || break
-    printf 'Codex: %s (attempt %s/6); retrying in %ss\n' "$reason" "$attempt" "$pause" >&2
-    sleep "$pause"
-    delay=$((delay * 2))
-  done
-  reason+=" after $requests attempt(s)"
-  if is_release_target "$current_target" && is_working_binary "$INSTALL_ROOT/$current_target"; then
-    install_check
-    release_standalone_shadow
-    run_check
-    printf 'Retained working Codex %s at %s; latest release could not be verified: %s\n' "$BINARY_VERSION" "$BIN_LINK" "$reason"
-    exit 0
-  fi
-  die "$reason"
-}
-download_metadata /dev/null --head "$RELEASE_LATEST_URL"
-[[ "$metadata_url" =~ ^https://github\.com/openai/codex/releases/tag/rust-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]] \
-  || die "latest release redirect does not name an official stable Codex release"
-VERSION="${BASH_REMATCH[1]}"
-
-if is_release_target "$current_target" && is_working_binary "$INSTALL_ROOT/$current_target"; then
-  # A stale latest-release response must not roll back a newer working install.
-  current_base="${BINARY_VERSION%%[-+]*}"
-  newest_base="$(printf '%s\n' "$current_base" "$VERSION" | sort -V | tail -n 1)"
-  if [ "$BINARY_VERSION" = "$VERSION" ] || \
-    { [ "$current_base" != "$VERSION" ] && [ "$newest_base" = "$current_base" ]; } || \
-    { [ "$current_base" = "$VERSION" ] && [[ "$BINARY_VERSION" = "$VERSION"+* ]]; }; then
-    install_check
-    release_standalone_shadow
-    run_check
-    printf 'Codex %s is already current at %s\n' "$BINARY_VERSION" "$BIN_LINK"
-    exit 0
-  fi
+# A Codex the developer already has stays as it is: its own updater owns the version.
+if [ -x "$COMMAND" ]; then
+  result="Codex at $COMMAND updates itself"
+else
+  install_official || die "$reason"
+  result="Installed Codex at $COMMAND; it updates itself"
 fi
-
-# OpenAI publishes this SHA-256 manifest with the packages. Pin both the checksum
-# source and archive to the resolved stable tag; never download an unchecked binary.
-url="$RELEASE_BASE_URL/rust-v$VERSION/$artifact"
-download_metadata "$tmp/SHA256SUMS" "$RELEASE_BASE_URL/rust-v$VERSION/codex-package_SHA256SUMS"
-EXPECTED_SHA256="$(jq -Rers --arg artifact "$artifact" '
-  [split("\n")[] | select(endswith($artifact))] | select(length == 1) |
-  .[0] | rtrimstr("  " + $artifact) | select(test("^[0-9a-f]{64}$"))
-' "$tmp/SHA256SUMS")" || die "release checksum manifest lacks a unique SHA-256 for $artifact"
-
-# Keep this function local: provision hooks are delivered on stdin, without repo helpers.
-download_artifact() {
-  local attempt response status result refused_url diagnostics
-  for attempt in 1 2 3 4; do
-    : > "$tmp/headers"
-    # Allow slow links indefinitely; below 1 KiB/s for two minutes indicates a stall.
-    if response="$(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-      --connect-timeout 20 --speed-limit 1024 --speed-time 120 --continue-at - --dump-header "$tmp/headers" \
-      --write-out $'%{http_code}\n%{url_effective}' --output "$2" "$1")"; then
-      return 0
-    else result=$?; fi
-    status=''
-    [ "$result" != 22 ] || status="${response%%$'\n'*}"
-    if [ "$result" = 22 ] && ! release_http_retryable "$status"; then break; fi
-    [ "$attempt" = 4 ] || sleep 2
-  done
-  describe_refusal "$response" "$1"
-  die "release artifact download failed${status:+ (HTTP $status)} from $refused_url${diagnostics:+ [$diagnostics]} after $attempt attempt(s)"
-}
-archive="$tmp/$artifact"
-download_artifact "$url" "$archive"
-
-# Fail closed on a corrupt partial; cleanup discards it before the next invocation.
-actual_sha256="$(sha256sum "$archive" | cut -d' ' -f1)"
-[ "$actual_sha256" = "$EXPECTED_SHA256" ] \
-  || die "checksum mismatch for Codex $VERSION ($ARCH)"
-tar -tvzf "$archive" > "$tmp/members" 2>/dev/null || die "Codex archive is invalid"
-tar -tzf "$archive" > "$tmp/names" 2>/dev/null || die "Codex archive is invalid"
-reject_archive_match() {
-  if grep -Eq "$1" "$2"; then
-    die "Codex archive has a member that is not a contained file or directory"
-  elif [ "$?" -ne 1 ]; then
-    die "Codex archive listing could not be scanned"
-  fi
-}
-reject_archive_match '^[^-d]' "$tmp/members"
-reject_archive_match '^/|(^|/)\.\.(/|$)' "$tmp/names"
-
-# Validate fully before the atomic rename so a bad release cannot break the old CLI.
-stage="$(mktemp -d "$RELEASES_ROOT/.stage.XXXXXX")"
-tar -xzf "$archive" -C "$stage" --no-same-owner 2>/dev/null || die "Codex archive could not be extracted"
-chmod -R u+w,go-w,go+rX "$stage"
-if [ "$(id -u)" -eq 0 ]; then chown -R 0:0 "$stage"; fi
-is_working_binary "$stage/bin/codex" && [ "$BINARY_VERSION" = "$VERSION" ] \
-  || die "staged package failed version or app-server validation for '$VERSION'"
-# A same-version reinstall moves the old tree aside, so a failed move can put it back.
-release_dir="$RELEASES_ROOT/$VERSION"
-aside=''
-if [ -e "$release_dir" ]; then
-  aside="$RELEASES_ROOT/.stage.aside-$$"
-  mv -T -- "$release_dir" "$aside"
-fi
-if ! mv -T -- "$stage" "$release_dir"; then
-  [ -z "$aside" ] || mv -T -- "$aside" "$release_dir"
-  die "the staged package could not be published"
-fi
-stage=""
-
-publish_command "releases/$VERSION/bin/codex"
+retire_legacy
 install_check
-prune_releases "$VERSION" "$current_target"
-release_standalone_shadow
-is_working_binary "$release_dir/bin/codex" && [ "$BINARY_VERSION" = "$VERSION" ] \
-  || die "installed runtime verification failed"
 run_check
-printf 'Installed Codex %s at %s\n' "$VERSION" "$BIN_LINK"
+printf '%s\n' "$result"

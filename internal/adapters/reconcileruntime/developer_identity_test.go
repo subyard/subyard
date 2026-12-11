@@ -351,20 +351,22 @@ else: raise ValueError('unexpected owner phase')
 				executor.checkFail = scenario == "package-check-fails"
 				err := runtime.AdvanceDeveloperIdentity(context.Background(), plan)
 				if scenario == "package-check-fails" {
-					if err == nil {
-						t.Fatal("failed target package check published identity")
+					// A failing readiness check does not hold the rename: the continuation's
+					// reconcile observes it and reprovisions the package.
+					if err != nil {
+						t.Fatalf("failing package check blocked identity publication: %v", err)
 					}
-					data, _ := os.ReadFile(filepath.Join(guest, "var/lib/subyard/integrations/inventory.json"))
-					var receipt struct {
-						Applied map[string]string     `json:"applied_settings"`
-						Entries []integrationArtifact `json:"entries"`
+					if executor.checks != 0 {
+						t.Fatal("identity ran a package readiness check")
 					}
-					json.Unmarshal(data, &receipt)
-					if receipt.Applied["DEV_USER"] != "dev" || receipt.Entries[0].Digest == wantedPackage.Digest {
-						t.Fatal("failed check published package or applied identity")
+					// The fixture has no project hooks; only the package probes matter here.
+					probes, _ := runtime.observeIntegrationProbes(context.Background(), func(_ string, err error) error { return err })
+					if !slices.ContainsFunc(probes, func(fact integrationFact) bool {
+						return fact.Key == "check:identity-package-check" && !fact.AtDesired
+					}) {
+						t.Fatalf("continuation would not reprovision the failing package: %#v", probes)
 					}
-					executor.checkFail = false
-					err = runtime.AdvanceDeveloperIdentity(context.Background(), plan)
+					executor.checks, executor.checkFail = 0, false
 				}
 
 				if strings.HasPrefix(scenario, "cut-") || scenario == "owner-failure" {
@@ -433,8 +435,8 @@ else: raise ValueError('unexpected owner phase')
 					if err := json.Unmarshal(payload, &receipt); err != nil {
 						t.Fatal(err)
 					}
-					if executor.checks == 0 {
-						t.Fatal("target account package check was omitted")
+					if executor.checks != 0 {
+						t.Fatal("identity ran a package readiness check")
 					}
 					if len(receipt.Entries) != 2 || receipt.Entries[0] != wantedPackage || receipt.Entries[1].Path != "/home/next/data" {
 						t.Fatalf("identity left source-derived package or file receipt stale: %#v", receipt.Entries)

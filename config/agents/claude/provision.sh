@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
-# Install the latest native Claude CLI and mandatory rules without touching authorization.
+# Install Claude for the developer with its official installer when it is missing, and the
+# mandatory rules, without touching authorization. Claude updates itself.
 set -euo pipefail
 
+# Releases before this one installed a root-owned binary here, behind $BIN_LINK.
+# Provisioning removes it once the developer's own Claude works.
 INSTALL_ROOT="${CLAUDE_INSTALL_ROOT:-/opt/subyard/claude}"
 RUNTIME_PATH="$INSTALL_ROOT/claude"
 BIN_LINK="${CLAUDE_BIN_LINK:-/usr/local/bin/claude}"
-RELEASE_BASE_URL=https://downloads.claude.ai/claude-code-releases
-ARCH="${CLAUDE_ARCH:-}"
+INSTALLER_URL=https://claude.ai/install.sh
 POLICY_DIR="${CLAUDE_POLICY_DIR:-/etc/claude-code/managed-settings.d}"
 CHECK_PATH="${CLAUDE_POLICY_CHECK_PATH:-/usr/local/bin/claude-policy-check}"
 MARKER='Subyard Claude permission policy'
 DEV_USER="${DEV_USER:-dev}"
-DEV_HOME="${CLAUDE_DEV_HOME:-}"
-# Hermetic non-root callers name their fixture home; only root provisioning resolves the account.
-if [ -z "$DEV_HOME" ] && [ "$(id -u)" = 0 ]; then
+# Root provisioning resolves the account; hermetic non-root callers name their fixture home.
+DEV_HOME=''
+DEV_HOME_FIXTURE=''
+if [ "$(id -u)" = 0 ]; then
   DEV_HOME="$(getent passwd "$DEV_USER" | cut -d: -f6 || true)"
+elif [ "${CLAUDE_POLICY_TEST_ALLOW_NON_ROOT:-0}" = 1 ]; then
+  DEV_HOME="${CLAUDE_DEV_HOME:-}"
+  DEV_HOME_FIXTURE="$DEV_HOME"
 fi
+DEV_UID="$(id -u -- "$DEV_USER" 2>/dev/null || true)"
+# Any process whose executable has this name is a Claude session; hermetic tests name their own.
+AGENT_PROCESS=claude
+[ "$(id -u)" = 0 ] || [ "${CLAUDE_POLICY_TEST_ALLOW_NON_ROOT:-0}" != 1 ] || AGENT_PROCESS="${CLAUDE_TEST_PROCESS_NAME:-claude}"
 expected_owner="$(id -u):$(id -g)"
 die() { printf 'Claude policy: %s\n' "$*" >&2; exit 1; }
 GIT_APPROVAL="${CODING_TOOL_GIT_APPROVAL:-prompt}"
@@ -373,15 +383,17 @@ check_git_approval_hook() {
 }
 # END generated Git approval hook
 
-modes_valid=1
-case "$GIT_APPROVAL" in prompt|off) ;; *) printf 'Claude policy: CODING_TOOL_GIT_APPROVAL must be prompt or off\n' >&2; modes_valid=0 ;; esac
-case "$DEV_SUDO" in yes|no|prompt) ;; *) printf 'Claude policy: DEV_SUDO must be yes, no or prompt\n' >&2; modes_valid=0 ;; esac
-[ "$modes_valid" = 1 ] || exit 1
-[ "$(id -u)" = 0 ] || [ "${CLAUDE_POLICY_TEST_ALLOW_NON_ROOT:-0}" = 1 ] || die 'must run as root'
+# The preflight changes nothing, so it reports every refusal in this order before stopping.
+refusals=0
+refuse() { printf 'Claude policy: %s\n' "$*" >&2; refusals=$((refusals + 1)); }
+case "$GIT_APPROVAL" in prompt|off) ;; *) refuse 'CODING_TOOL_GIT_APPROVAL must be prompt or off' ;; esac
+case "$DEV_SUDO" in yes|no|prompt) ;; *) refuse 'DEV_SUDO must be yes, no or prompt' ;; esac
+[ "$(id -u)" = 0 ] || [ "${CLAUDE_POLICY_TEST_ALLOW_NON_ROOT:-0}" = 1 ] || refuse 'must run as root'
 ETC_DIR="${CLAUDE_ETC_DIR:-/etc}"
-case "$ETC_DIR" in /*) ;; *) die 'environment directory must be absolute' ;; esac
+case "$ETC_DIR" in /*) ;; *) refuse 'environment directory must be absolute' ;; esac
 case "${1:-}" in
   --remove)
+    [ "$refusals" = 0 ] || exit 1
     rm -f -- "$ETC_DIR/profile.d/subyard-claude.sh"
     if [ -f "$ETC_DIR/environment" ]; then
       sed -i '/^# >>> subyard-claude >>>$/,/^# <<< subyard-claude <<<$/d' "$ETC_DIR/environment"
@@ -392,19 +404,26 @@ case "${1:-}" in
   *) die "unknown argument: $1" ;;
 esac
 for path in "$INSTALL_ROOT" "$BIN_LINK"; do
-  case "$path" in /*) ;; *) die 'install paths must be absolute' ;; esac
+  case "$path" in /*) ;; *) refuse 'install paths must be absolute'; break ;; esac
 done
-case "$POLICY_DIR:$CHECK_PATH" in /*:/*) ;; *) die 'policy paths must be absolute' ;; esac
-for path in "$INSTALL_ROOT" "$(dirname "$BIN_LINK")" "$(dirname "$CHECK_PATH")" "$(dirname "$POLICY_DIR")" "$POLICY_DIR"; do
-  if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
-    die 'managed directory is not a regular directory'
-  fi
-  if [ -d "$path" ]; then
-    [ "$(stat -c '%u:%g' "$path")" = "$expected_owner" ] || die 'managed directory has a foreign owner'
-    permissions="$(stat -c '%a' "$path")"
-    (( (8#$permissions & 0022) == 0 )) || die 'managed directory is writable by another user'
-  fi
-done
+policy_paths_valid=1
+case "$POLICY_DIR:$CHECK_PATH" in /*:/*) ;; *) refuse 'policy paths must be absolute'; policy_paths_valid=0 ;; esac
+case "$ETC_DIR" in
+  /*) [ -f "$ETC_DIR/pam.d/runuser" ] || refuse 'runuser PAM configuration is missing' ;;
+esac
+case "$DEV_USER" in
+  ''|*[!A-Za-z0-9._-]*) refuse 'DEV_USER is invalid' ;;
+  *)
+    case "$DEV_UID" in
+      ''|*[!0-9]*) refuse "DEV_USER $DEV_USER does not exist" ;;
+      0) refuse 'DEV_USER must not be root' ;;
+    esac
+    case "$DEV_HOME" in /*) ;; *) refuse "could not resolve the home directory of $DEV_USER" ;; esac
+    ;;
+esac
+# Claude lives in the developer's home, where its own updater replaces it in place.
+COMMAND="$DEV_HOME/.local/bin/claude"
+# Earlier releases locked Claude's own updates with this drop-in; provisioning removes it.
 update_policy="$POLICY_DIR/48-subyard-update-lock.json"
 hook_policy="$POLICY_DIR/49-subyard-approval-hook.json"
 git_policy="$POLICY_DIR/50-subyard-git-approval.json"
@@ -418,34 +437,41 @@ instructions_md="$(printf '<!-- %s: yard init installs and checks this file. -->
 - Delete by literal absolute path: no globs, relative paths, variables or `$(...)` in `rm` targets.
 INSTRUCTIONS
 )"
-if [ "$GIT_APPROVAL" = prompt ] || [ "$DEV_SUDO" = prompt ]; then
-  [ -x /usr/bin/python3 ] || die '/usr/bin/python3 is required for managed approval'
-  if [ -L "$git_hook" ] || { [ -e "$git_hook" ] && [ ! -f "$git_hook" ]; }; then
-    die 'managed approval hook is not a regular file'
+if [ "$policy_paths_valid" = 1 ]; then
+  for path in "$(dirname "$CHECK_PATH")" "$(dirname "$POLICY_DIR")" "$POLICY_DIR"; do
+    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
+      refuse "managed directory is not a regular directory: $path"
+    elif [ -d "$path" ]; then
+      if [ "$(stat -c '%u:%g' "$path")" != "$expected_owner" ]; then
+        refuse "managed directory has a foreign owner: $path"
+      elif (( (8#$(stat -c '%a' "$path") & 0022) != 0 )); then
+        refuse "managed directory is writable by another user: $path"
+      fi
+    fi
+  done
+  if [ "$GIT_APPROVAL" = prompt ] || [ "$DEV_SUDO" = prompt ]; then
+    [ -x /usr/bin/python3 ] || refuse '/usr/bin/python3 is required for managed approval'
+    if [ -L "$git_hook" ] || { [ -e "$git_hook" ] && [ ! -f "$git_hook" ]; }; then
+      refuse 'managed approval hook is not a regular file'
+    elif [ -f "$git_hook" ] && ! grep -Fxq '# Managed by Subyard Git approval provision.' "$git_hook"; then
+      refuse 'existing approval hook belongs to another policy'
+    fi
   fi
-  if [ -f "$git_hook" ] && ! grep -Fxq '# Managed by Subyard Git approval provision.' "$git_hook"; then
-    die 'existing approval hook belongs to another policy'
-  fi
+  for path in "$update_policy" "$hook_policy" "$git_policy" "$sudo_policy" "$instructions" "$CHECK_PATH"; do
+    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
+      refuse "managed path is not a regular file: $path"
+    elif [ -f "$path" ] && ! grep -Fq "$MARKER" "$path"; then
+      refuse "existing file belongs to another policy: $path"
+    fi
+  done
 fi
-for path in "$update_policy" "$hook_policy" "$git_policy" "$sudo_policy" "$instructions" "$CHECK_PATH"; do
-  if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
-    die "managed path is not a regular file: $path"
-  fi
-  if [ -f "$path" ]; then
-    grep -Fq "$MARKER" "$path" || die "existing file belongs to another policy: $path"
-  fi
+for tool in curl jq sha256sum stat timeout; do
+  command -v "$tool" >/dev/null 2>&1 || refuse "$tool is required"
 done
-if [ -L "$BIN_LINK" ]; then
-  [ "$(readlink "$BIN_LINK")" = "$RUNTIME_PATH" ] || die 'canonical command belongs to another installation'
-elif [ -e "$BIN_LINK" ]; then
-  die 'canonical command belongs to another installation'
+if [ "$(id -u)" = 0 ]; then
+  command -v runuser >/dev/null 2>&1 || refuse 'runuser is required'
 fi
-if [ -L "$RUNTIME_PATH" ] || { [ -e "$RUNTIME_PATH" ] && [ ! -f "$RUNTIME_PATH" ]; }; then
-  die 'managed runtime is not a regular file'
-fi
-for tool in curl jq sha256sum sort od timeout; do
-  command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
-done
+[ "$refusals" = 0 ] || exit 1
 approval_rules() {
   jq -n --arg marker "$MARKER" --args '
     {"$comment": $marker, permissions: {ask: ($ARGS.positional | map("Bash(\(.))", "Bash(\(.):*)"))}}
@@ -470,97 +496,107 @@ check_policy_json() {
       || refuse "$3 drifted or could not be read; run yard init"
   fi
 }
-if [ -z "$ARCH" ]; then ARCH="$(dpkg --print-architecture)"; fi
-case "$ARCH" in
-  amd64) platform=linux-x64 ;;
-  arm64) platform=linux-arm64 ;;
-  *) die "unsupported architecture '$ARCH' (supported: amd64, arm64)" ;;
-esac
 
-is_working_binary() {
-  local path="$1" output magic directory
-  directory="$(dirname "$path")"
-  [ -d "$directory" ] && [ ! -L "$directory" ] || return 1
-  [ "$(stat -c '%a:%u:%g' "$directory")" = "755:$expected_owner" ] || return 1
-  [ -f "$path" ] && [ ! -L "$path" ] && [ -x "$path" ] || return 1
-  [ "$(stat -c '%a:%u:%g' "$path")" = "755:$expected_owner" ] || return 1
-  magic="$(LC_ALL=C od -An -tx1 -N4 "$path" | tr -d '[:space:]')"
-  [ "$magic" = 7f454c46 ] || return 1
-  output="$(timeout 30 "$path" --version 2>/dev/null)" || return 1
-  [[ "$output" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\ \(Claude\ Code\)$ ]] || return 1
-  BINARY_VERSION="${BASH_REMATCH[1]}"
-}
-
-# Developer-tree repairs apply only where the developer can make them; anything else is a conflict.
-dev_owned_directory() {
-  [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c '%U' "$1")" = "$DEV_USER" ] \
-    && (( (8#$(stat -c '%a' "$1") & 0200) != 0 ))
-}
-
-# Claude's native installer publishes <home>/.local/bin/claude -> <data home>/claude/versions/X.Y.Z
-# on its first update. Only that exact shape can be released: it shadows the managed runtime in
-# login shells, while its version files stay in place for any session still running them.
-native_shadow_state() {
-  local link="$DEV_HOME/.local/bin/claude" target
-  [ -n "$DEV_HOME" ] || { printf 'absent'; return; }
-  if [ ! -L "$link" ]; then
-    if [ -e "$link" ]; then printf 'foreign'; else printf 'absent'; fi
-    return
-  fi
-  target="$(readlink "$link")"
-  if [[ "$target" =~ ^/([^/]+/)*claude/versions/[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-    && [[ "$target" != */../* ]] && [ "$(stat -c '%U' "$link")" = "$DEV_USER" ] \
-    && dev_owned_directory "$(dirname "$link")" \
-    && { [ ! -e "$target" ] || { [ -f "$target" ] && [ ! -L "$target" ] && [ "$(stat -c '%U' "$target")" = "$DEV_USER" ]; }; }; then
-    printf 'native'
+# Shared with the generated check, which embeds these functions: everything that runs the
+# developer's Claude runs as the developer, in the developer's home, with one environment.
+dev_uid="$DEV_UID" dev_user="$DEV_USER" dev_home="$DEV_HOME"
+run_as_dev() {
+  local -a command=(env -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME
+    HOME="$dev_home" USER="$dev_user" LOGNAME="$dev_user" PATH="$dev_home/.local/bin:/usr/local/bin:/usr/bin:/bin" "$@")
+  if [ "$(id -u)" = "$dev_uid" ]; then
+    (cd / && "${command[@]}")
   else
-    printf 'foreign'
+    (cd / && runuser -u "$dev_user" -- "${command[@]}")
   fi
 }
-release_native_shadow() {
-  [ "$(native_shadow_state)" = native ] || return 0
-  local -a remove=(rm -f -- "$DEV_HOME/.local/bin/claude")
-  [ "$(id -u)" != 0 ] || remove=(runuser -u "$DEV_USER" -- "${remove[@]}")
-  if "${remove[@]}"; then
-    printf 'Released the native self-installed claude link from %s/.local/bin\n' "$DEV_HOME"
-  else
-    printf 'Conflict: could not remove %s/.local/bin/claude.\n' "$DEV_HOME"
+# shellcheck disable=SC2034 # agent_output is read by the generated check.
+agent_answers() { # command; sets agent_output
+  agent_output=''
+  [ -x "$1" ] || return 1
+  agent_output="$(run_as_dev timeout 30 "$1" --version 2>/dev/null)"
+}
+# Releases before this one installed a root-owned binary at $RUNTIME_PATH behind $BIN_LINK.
+# Once the developer has Claude, the command goes at once and the binary when no Claude runs.
+legacy_command_ours() {
+  [ -L "$BIN_LINK" ] && [ "$(readlink "$BIN_LINK")" = "$RUNTIME_PATH" ]
+}
+# Only a real directory with the expected owner, closed to other writers, is ours to clean.
+legacy_dir_trusted() { # directory
+  [ -d "$1" ] && [ ! -L "$1" ] && [ ! -L "$(dirname "$1")" ] || return 1
+  [ "$(stat -c '%u:%g' "$1")" = "$expected_owner" ] || return 1
+  (( (8#$(stat -c '%a' "$1") & 0022) == 0 ))
+}
+# Some process of the agent runs, whichever install it came from. Root reads every executable
+# link, so a user process whose link root cannot read counts too; kernel threads have no command line.
+agent_running() { # name
+  local proc target arg
+  for proc in /proc/[0-9]*; do
+    if target="$(readlink "$proc/exe" 2>/dev/null)"; then
+      target="${target% (deleted)}"
+      [ "${target##*/}" != "$1" ] || return 0
+    elif [ "$(id -u)" = 0 ] && { arg=''; IFS= read -r -d '' arg 2>/dev/null < "$proc/cmdline" || true; [ -n "$arg" ]; }; then
+      return 0
+    fi
+  done
+  return 1
+}
+# Unlinking a name never affects a running process; the binary stays while any Claude runs.
+retire_legacy() {
+  local stage
+  [ -x "$COMMAND" ] || return 0
+  if legacy_command_ours && legacy_dir_trusted "$(dirname "$BIN_LINK")"; then
+    rm -f -- "$BIN_LINK"
+    printf 'Removed the root-owned %s; claude runs from %s and updates itself\n' "$BIN_LINK" "$COMMAND"
   fi
+  [ -e "$INSTALL_ROOT" ] || [ -L "$INSTALL_ROOT" ] || return 0
+  if ! legacy_dir_trusted "$INSTALL_ROOT"; then
+    printf 'Left %s unchanged: it is not a directory only root can write\n' "$INSTALL_ROOT"
+    return 0
+  fi
+  if agent_running "$AGENT_PROCESS"; then
+    printf 'Kept %s while a Claude session runs; a later provisioning removes it\n' "$INSTALL_ROOT"
+    return 0
+  fi
+  [ ! -f "$RUNTIME_PATH" ] || [ -L "$RUNTIME_PATH" ] || rm -f -- "$RUNTIME_PATH"
+  for stage in "$INSTALL_ROOT"/.claude.*; do
+    [ ! -f "$stage" ] || [ -L "$stage" ] || rm -f -- "$stage"
+  done
+  rmdir -- "$INSTALL_ROOT" 2>/dev/null || true
 }
 
 tmp="$(mktemp -d)"
 stage=""
-runtime_stage=""
 cleanup() {
   rm -rf -- "$tmp"
   [ -z "$stage" ] || rm -f -- "$stage"
-  [ -z "$runtime_stage" ] || rm -f -- "$runtime_stage"
 }
 trap cleanup EXIT
-download() {
-  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --retry 3 --connect-timeout 20 --max-time 300 --output "$2" "$1"
+# curl retries transient failures, including throttling, and honors Retry-After within two minutes.
+download() { # destination url
+  curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --retry-max-time 120 \
+    --connect-timeout 20 --max-time 60 --output "$1" "$2"
 }
-# Keep this function local: provision hooks are delivered on stdin, without repo helpers.
-download_artifact() {
-  local attempt
-  for attempt in 1 2 3 4; do
-    # Allow slow links indefinitely; below 1 KiB/s for two minutes indicates a stall.
-    if curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-      --connect-timeout 20 --speed-limit 1024 --speed-time 120 --continue-at - \
-      --output "$2" "$1"; then return 0; fi
-    [ "$attempt" = 4 ] || sleep 2
-  done
-  return 1
+
+# The official installer verifies the binary against the release manifest's SHA-256 and runs
+# `claude install`, which publishes the layout Claude's own updater maintains.
+install_official() {
+  local status=0
+  download "$tmp/install.sh" "$INSTALLER_URL" || { reason="installer download from $INSTALLER_URL failed"; return 1; }
+  # The developer reads the root-owned copy.
+  chmod 0711 "$tmp"
+  chmod 0644 "$tmp/install.sh"
+  run_as_dev bash "$tmp/install.sh" </dev/null >&2 || status=$?
+  [ "$status" = 0 ] || { reason="the official installer failed with status $status"; return 1; }
+  [ -x "$COMMAND" ] || { reason="the official installer left no claude at $COMMAND"; return 1; }
 }
 # The approval policy precedes every download, the binary it governs and every developer-tree
-# repair, so a failed or slow download never leaves the CLI without it.
+# repair, so a failed or slow download never leaves the CLI without it. The update lock goes
+# first: `claude install` creates nothing while it is present.
 install -d -m 0755 "$(dirname "$POLICY_DIR")" "$POLICY_DIR" "$(dirname "$CHECK_PATH")"
-update_policy_json='{"$comment":"Subyard Claude permission policy","env":{"DISABLE_UPDATES":"1"}}'
 git_policy_json="$(git_approval_policy)"
 sudo_policy_json="$(sudo_approval_policy)"
 hook_policy_json="$(approval_hook_policy)"
-reconcile_approval_file "$update_policy" "$update_policy_json"
+reconcile_approval_file "$update_policy" ''
 if [ -n "$hook_policy_json" ]; then
   git_approval_hook | publish_approval_file "$git_hook" 755
   reconcile_approval_file "$hook_policy" "$hook_policy_json"
@@ -598,56 +634,35 @@ pam_environment='session required pam_env.so readenv=1'
 if ! grep -Fxq "$pam_environment" "$pam_runuser"; then
   printf '\n%s\n' "$pam_environment" >> "$pam_runuser"
 fi
-download "$RELEASE_BASE_URL/latest" "$tmp/latest" || die 'latest version download failed'
-VERSION="$(cat "$tmp/latest")"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'invalid latest release version'
-download "$RELEASE_BASE_URL/$VERSION/manifest.json" "$tmp/manifest.json" || die 'release manifest download failed'
-EXPECTED_SHA256="$(jq -ers --arg version "$VERSION" --arg platform "$platform" '
-  if length == 1 then .[0] else error("expected one manifest") end |
-  select(.version == $version) | .platforms[$platform] |
-  select(.binary == "claude") | .checksum | select(test("^[0-9a-f]{64}$"))
-' "$tmp/manifest.json" 2>/dev/null)" || die "manifest lacks a verified artifact for $ARCH"
 
-install -d -m 0755 "$INSTALL_ROOT" "$(dirname "$BIN_LINK")"
-current=0
-if is_working_binary "$RUNTIME_PATH"; then
-  # A stale latest pointer must not downgrade a newer working installation.
-  newest="$(printf '%s\n' "$BINARY_VERSION" "$VERSION" | sort -V | tail -n 1)"
-  [ "$newest" != "$BINARY_VERSION" ] || current=1
+# A Claude the developer already has stays as it is: its own updater owns the version.
+if [ -x "$COMMAND" ]; then
+  result="Claude at $COMMAND updates itself"
+else
+  install_official || die "$reason"
+  result="Installed Claude at $COMMAND; it updates itself"
 fi
-if [ "$current" = 0 ]; then
-  download_artifact "$RELEASE_BASE_URL/$VERSION/$platform/claude" "$tmp/claude" || die 'release artifact download failed'
-  # Fail closed on a corrupt partial; cleanup discards it before the next invocation.
-  [ "$(sha256sum "$tmp/claude" | cut -d' ' -f1)" = "$EXPECTED_SHA256" ] || die "checksum mismatch for Claude $VERSION ($ARCH)"
-  runtime_stage="$(mktemp "$INSTALL_ROOT/.claude.XXXXXX")"
-  install -m 0755 "$tmp/claude" "$runtime_stage"
-  is_working_binary "$runtime_stage" && [ "$BINARY_VERSION" = "$VERSION" ] || die 'staged CLI failed version validation'
-fi
-if [ -n "$runtime_stage" ]; then
-  mv -fT -- "$runtime_stage" "$RUNTIME_PATH"
-  runtime_stage=""
-fi
-if [ ! -L "$BIN_LINK" ]; then ln -s "$RUNTIME_PATH" "$BIN_LINK"; fi
+retire_legacy
 stage="$(mktemp "$(dirname "$CHECK_PATH")/.claude-policy-check.XXXXXX")"
 {
   printf '#!/usr/bin/env bash\n# %s\nset -euo pipefail\n' "$MARKER"
   printf 'policy_dir=%q\nexpected_owner=%q\n' "$POLICY_DIR" "$expected_owner"
   printf 'update_policy=%q\nhook_policy=%q\ngit_policy=%q\nsudo_policy=%q\n' \
     "$update_policy" "$hook_policy" "$git_policy" "$sudo_policy"
-  printf 'update_policy_json=%q\nhook_policy_json=%q\ngit_policy_json=%q\nsudo_policy_json=%q\n' \
-    "$update_policy_json" "$hook_policy_json" "$git_policy_json" "$sudo_policy_json"
-  printf 'runtime=%q\nlink=%q\n' "$RUNTIME_PATH" "$BIN_LINK"
-  printf 'DEV_USER=%q\nDEV_HOME=%q\n' "$DEV_USER" "$DEV_HOME"
+  printf 'hook_policy_json=%q\ngit_policy_json=%q\nsudo_policy_json=%q\n' \
+    "$hook_policy_json" "$git_policy_json" "$sudo_policy_json"
+  printf 'dev_uid=%q\ndev_home_fixture=%q\n' "$DEV_UID" "$DEV_HOME_FIXTURE"
   printf 'git_hook=%q\ngit_hook_sha=%q\n' "$git_hook" "$(git_approval_hook | sha256sum | cut -d' ' -f1)"
   printf 'instructions=%q\ninstructions_sha=%q\n' "$instructions" "$(printf '%s\n' "$instructions_md" | sha256sum | cut -d' ' -f1)"
-  declare -f approval_file_present check_approval_hash check_git_approval_hook check_policy_json is_working_binary dev_owned_directory native_shadow_state
+  declare -f approval_file_present check_approval_hash check_git_approval_hook check_policy_json \
+    run_as_dev agent_answers
   cat <<'CHECK'
 # Report every refusal that does not depend on a failed read, in this order.
 refusals=0
 refuse() { printf 'claude-policy-check: %s\n' "$*" >&2; refusals=$((refusals + 1)); }
 [ ! -L "$policy_dir" ] && [ "$(stat -c '%a:%u:%g' "$policy_dir" 2>/dev/null)" = "755:$expected_owner" ] \
   || refuse 'managed policy directory drifted; run yard init'
-check_policy_json "$update_policy" "$update_policy_json" 'managed Claude update lock'
+check_policy_json "$update_policy" '' 'Claude update lock'
 check_policy_json "$git_policy" "$git_policy_json" 'managed Git approval policy'
 check_policy_json "$sudo_policy" "$sudo_policy_json" 'managed sudo approval policy'
 check_policy_json "$hook_policy" "$hook_policy_json" 'managed approval hook registration'
@@ -656,23 +671,44 @@ claude_dir="$(dirname "$git_hook")"
   || refuse 'managed Claude directory drifted; run yard init'
 check_approval_hash "$instructions" "$instructions_sha" 644 'managed Claude instructions'
 [ -z "$hook_policy_json" ] || check_git_approval_hook
-[ -L "$link" ] && [ "$(readlink "$link")" = "$runtime" ] \
-  || refuse 'canonical command does not point to the managed runtime; run yard init'
-is_working_binary "$runtime" || refuse 'managed runtime failed validation; run yard init'
-shadow="$(native_shadow_state)" || shadow=foreign
-[ "$shadow" != native ] || refuse "a native self-installed link shadows $link; run yard init"
-if [ "$refusals" = 0 ]; then
-  printf 'Claude %s ready. ' "$BINARY_VERSION"
-  if [ -z "$git_policy_json" ]; then
-    printf 'Managed Claude update lock installed; managed Git prompts off (CODING_TOOL_GIT_APPROVAL=off).'
+# The check stays bound to the provisioned numeric account, whatever its current name and home.
+account="$(getent passwd "$dev_uid" || true)"
+dev_user="${account%%:*}"
+dev_home="$(printf '%s\n' "$account" | cut -d: -f6)"
+[ -z "$dev_home_fixture" ] || dev_home="$dev_home_fixture"
+can_run=1
+if [ -z "$account" ] || [ "$dev_uid" = 0 ]; then
+  refuse "developer account $dev_uid is missing; run yard init"
+  can_run=0
+elif [ "$(id -u)" != "$dev_uid" ] && [ "$(id -u)" != 0 ]; then
+  refuse 'must run as root or as the developer'
+  can_run=0
+fi
+if [ "$(id -u)" = 0 ] && ! command -v runuser >/dev/null 2>&1; then
+  refuse 'runuser is required'
+  can_run=0
+fi
+# The developer's Claude answers; its version is upstream's choice.
+version=''
+if [ "$can_run" = 1 ]; then
+  command="$dev_home/.local/bin/claude"
+  if agent_answers "$command"; then
+    version="${agent_output%% *}"
+  elif [ -e "$command" ] || [ -L "$command" ]; then
+    refuse "claude at $command does not answer; run yard init"
   else
-    printf 'Managed Claude Git ask rules, Git hook and update lock installed; inspect /status and /permissions in the active client.'
+    refuse "claude is not installed in $dev_home/.local/bin; run yard init"
+  fi
+fi
+if [ "$refusals" = 0 ]; then
+  printf 'Claude %s ready. ' "$version"
+  if [ -z "$git_policy_json" ]; then
+    printf 'Managed Git prompts off (CODING_TOOL_GIT_APPROVAL=off).'
+  else
+    printf 'Managed Claude Git ask rules and Git hook installed; inspect /status and /permissions in the active client.'
   fi
   [ -z "$sudo_policy_json" ] || printf ' Managed sudo ask rules installed (DEV_SUDO=prompt).'
   printf '\n'
-fi
-if [ "$shadow" = foreign ]; then
-  printf 'Conflict: %s/.local/bin/claude is not Subyard-owned and was left unchanged; login shells can run it instead of %s.\n' "$DEV_HOME" "$link"
 fi
 [ "$refusals" = 0 ]
 CHECK
@@ -680,10 +716,6 @@ CHECK
 chmod 0755 "$stage"
 mv -fT -- "$stage" "$CHECK_PATH"
 stage=""
-release_native_shadow
-# The integration adapter reruns the check and reports readiness once; keep only its conflicts here.
-check_status=0
-check_output="$("$CHECK_PATH")" || check_status=$?
-printf '%s\n' "$check_output" | grep '^Conflict:' || true
-[ "$check_status" = 0 ]
-
+# The integration adapter reruns the check and reports readiness once; show only its findings here.
+"$CHECK_PATH" >/dev/null
+printf '%s\n' "$result"

@@ -27,9 +27,12 @@ import uuid
 
 TOKEN = 'synthetic-local-only'
 PROMPT = 'Run the fixture command.'
-RUNTIME = '/opt/subyard/claude/claude'
-CODEX_RUNTIME = os.path.realpath('/usr/local/bin/codex')
-SHADOW = Path.home() / '.local/bin/claude'
+# The developer's own self-updating agents.
+CLAUDE_COMMAND = str(Path.home() / '.local/bin/claude')
+CODEX_COMMAND = str(Path.home() / '.local/bin/codex')
+RUNTIME = os.path.realpath(CLAUDE_COMMAND)
+CODEX_RUNTIME = os.path.realpath(CODEX_COMMAND)
+AGENT_PATH = str(Path.home() / '.local/bin') + ':/usr/local/bin:/usr/bin:/bin'
 SETTINGS = Path.home() / '.claude/settings.json'
 
 
@@ -144,17 +147,8 @@ def managed_settings():
     return {key: value.get(key) for key in ('autoMemoryDirectory', 'permissions')}
 
 
-def native_versions(xdg):
-    result = {}
-    for path in sorted((Path(xdg) / 'claude/versions').glob('*')):
-        with path.open('rb') as source:
-            result[path.name] = hashlib.file_digest(source, 'sha256').hexdigest()
-    return result
-
-
 def launch(arguments):
-    """Start an interactive Claude under the requested data home and report its self-install."""
-    versions_before = native_versions(arguments.xdg)
+    """Start an interactive Claude under the requested data home and report what it ran."""
     config = Path(tempfile.mkdtemp(prefix='subyard-managed-claude-', dir='/tmp'))
     workspace = config / 'workspace'
     workspace.mkdir()
@@ -207,11 +201,7 @@ def launch(arguments):
             time.sleep(0.4)
             os.write(terminal, b'\r')
             sent = True
-        if arguments.expect_link and SHADOW.is_symlink():
-            break
-    result = {'executable': executable, 'model_requests': server.requests,
-              'link': os.readlink(SHADOW) if SHADOW.is_symlink() else None,
-              'versions': sorted(item.name for item in (Path(arguments.xdg) / 'claude/versions').glob('*'))}
+    result = {'executable': executable, 'model_requests': server.requests}
     if arguments.pid_file:
         # A held session stays alive past this helper, with its own terminal end kept open.
         Path(arguments.pid_file).write_text(str(pid))
@@ -227,11 +217,7 @@ def launch(arguments):
     os.waitpid(pid, 0)
     print(json.dumps(result), flush=True)
     assert executable == os.path.realpath(arguments.cli), 'Claude ran another executable'
-    if arguments.expect_link:
-        assert result['link'], 'unlocked Claude did not self-install'
-    else:
-        assert result['model_requests'] > 0, 'Claude session did not reach the fixture model'
-        assert not result['link'] and native_versions(arguments.xdg) == versions_before, 'locked Claude changed its native installation'
+    assert result['model_requests'] > 0, 'Claude session did not reach the fixture model'
     return 0
 
 
@@ -470,7 +456,7 @@ def codex_routing(arguments):
                 os.chdir(cwd)
                 os.execve('/bin/bash', ['bash', '-lc', 'exec codex "$@"', 'codex', *client_arguments], {
                     'HOME': str(Path.home()), 'USER': os.environ.get('USER', 'dev'), 'LANG': 'C.UTF-8',
-                    'PATH': '/usr/local/bin:/usr/bin:/bin', 'TERM': 'xterm-256color'})
+                    'PATH': AGENT_PATH, 'TERM': 'xterm-256color'})
             fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 140, 0, 0))
             self.buffer = ''
 
@@ -502,7 +488,7 @@ def codex_routing(arguments):
         return int(result.stdout) if result.returncode == 0 else 0
 
     def daemon(action, timeout=120):
-        result = subprocess.run(['/usr/local/bin/codex', 'app-server', 'daemon', action], cwd=Path.home(), capture_output=True,
+        result = subprocess.run([CODEX_COMMAND, 'app-server', 'daemon', action], cwd=Path.home(), capture_output=True,
                                 text=True, timeout=timeout, stdin=subprocess.DEVNULL, check=False)
         return result.returncode
 
@@ -909,7 +895,6 @@ def main():
     launch_command.add_argument('--cli', required=True)
     launch_command.add_argument('--xdg', required=True)
     launch_command.add_argument('--seconds', type=int, default=30)
-    launch_command.add_argument('--expect-link', action='store_true')
     launch_command.add_argument('--pid-file')
     launch_command.set_defaults(handler=launch)
     saved_chat_command = commands.add_parser('saved-chat')

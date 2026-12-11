@@ -806,9 +806,11 @@ assert arguments["opencode"] == "--verbose", "repair changed another agent's pre
 rpc.call("settings.update", {"agentStatusHooksEnabled": False})
 PY
 # Record the actual argv delivered by the stock paired terminal without model credentials.
-"${incus[@]}" exec "$instance" -- bash -se <<'YARD'
-[ ! -e /usr/local/bin/codex ] || { printf 'unexpected Codex fixture collision\n' >&2; exit 1; }
-cat >/usr/local/bin/codex <<'CLI'
+# The recorder takes the developer's command path, which the launcher and terminal both run.
+"${incus[@]}" exec "$instance" -- runuser -u dev -- env HOME=/home/dev bash -se <<'YARD'
+[ ! -e "$HOME/.local/bin/codex" ] || { printf 'unexpected Codex fixture collision\n' >&2; exit 1; }
+mkdir -p "$HOME/.local/bin"
+cat >"$HOME/.local/bin/codex" <<'CLI'
 #!/usr/bin/python3
 import json
 import os
@@ -823,7 +825,7 @@ Path("/tmp/subyard-codex-launch.json").write_text(json.dumps({
     "args": sys.argv[1:], "isolate": os.environ.get("ORCA_CODEX_ISOLATE")
 }))
 CLI
-chmod 0755 /usr/local/bin/codex
+chmod 0755 "$HOME/.local/bin/codex"
 YARD
 "${incus[@]}" exec "$instance" -- runuser -u dev -- python3 -B - <<'PY'
 import json

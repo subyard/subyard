@@ -19,41 +19,53 @@ workspace=/srv/workspaces/managed-agents/src
 claude_policy=/etc/claude-code/managed-settings.d/50-subyard-git-approval.json
 claude_sudo_policy=/etc/claude-code/managed-settings.d/51-subyard-sudo-approval.json
 claude_update_lock=/etc/claude-code/managed-settings.d/48-subyard-update-lock.json
+legacy_lock_json='{"$comment":"Subyard Claude permission policy","env":{"DISABLE_UPDATES":"1"}}'
 e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/managed-agents.py" \
   "$helper" --mode 0644
 e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/codex-permissions.py" \
   "$codex_provider" --mode 0644
 e2e_install_guest_file "$PROJECT" "$INSTANCE" "$ROOT/config/profiles/orca/tests/e2e/orca-lane-output.bash" \
   "$lane_output" --mode 0644
-as_dev() { guest_root runuser -u dev -- env HOME=/home/dev PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
+as_dev() { guest_root runuser -u dev -- env HOME=/home/dev PATH=/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin "$@"; }
 login_dev() { guest_root runuser -l dev -c "$1"; }
 
 orca_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
 orca_xdg="$(guest_root sh -c "tr '\\0' '\\n' < /proc/$orca_pid/environ | sed -n 's/^XDG_DATA_HOME=//p'")"
 [ -n "$orca_xdg" ] || die 'Orca server exposes no XDG_DATA_HOME to its agents'
 
-assert_managed_resolution() { # phase
-  [ "$(guest_root readlink /usr/local/bin/codex)" = /opt/subyard/codex/codex ] || die "$1: Codex command left its path"
-  codex_release="$(guest_root readlink /opt/subyard/codex/codex)"
-  case "$codex_release" in releases/*/bin/codex) ;; *) die "$1: Codex command is not on a release" ;; esac
-  codex_runtime="/opt/subyard/codex/$codex_release"
-  [ "$(login_dev 'command -v claude')" = /usr/local/bin/claude ] || die "$1: login shell runs another Claude"
-  [ "$(login_dev 'command -v codex')" = /usr/local/bin/codex ] || die "$1: login shell runs another Codex"
-  guest_root test ! -e /home/dev/.local/bin/claude || die "$1: Claude shadow remains"
-  guest_root test ! -L /home/dev/.local/bin/claude || die "$1: dangling Claude shadow remains"
-  guest_root test ! -e /home/dev/.local/bin/codex || die "$1: Codex shadow remains"
-  guest_root test ! -L /home/dev/.local/bin/codex || die "$1: dangling Codex shadow remains"
+# Claude and Codex are the developer's own self-updating commands in ~/.local/bin.
+assert_developer_agents() { # phase
+  local agent target
+  for agent in claude codex; do
+    guest_root test ! -e "/usr/local/bin/$agent" || die "$1: a root-owned $agent command remains"
+    guest_root test ! -L "/usr/local/bin/$agent" || die "$1: a dangling root-owned $agent link remains"
+    [ "$(login_dev "command -v $agent")" = "/home/dev/.local/bin/$agent" ] \
+      || die "$1: a login shell runs another $agent"
+    target="$(guest_root readlink -f "/home/dev/.local/bin/$agent")" || die "$1: $agent is not installed"
+    [ "$(guest_root stat -c %U "$target")" = dev ] || die "$1: $agent is not the developer's"
+  done
+  guest_root test ! -e "$claude_update_lock" || die "$1: the Claude update lock remains"
+  if guest_root python3 -c 'import sys, tomllib; sys.exit("check_for_update_on_startup" not in tomllib.load(open(sys.argv[1], "rb")))' \
+    /etc/codex/requirements.toml; then
+    die "$1: the Codex update check is still locked"
+  fi
   guest_root claude-policy-check >/dev/null || die "$1: Claude readiness failed"
   guest_root codex-policy-check >/dev/null || die "$1: Codex readiness failed"
-  # The Orca chat launcher and a login shell must settle on the managed process image.
+  codex_runtime="$(guest_root readlink -f /home/dev/.local/bin/codex)"
+  # The Orca chat launcher and a login shell must settle on the developer's process image.
   as_dev python3 -B "$helper" exe-of --expect "$codex_runtime" /usr/local/libexec/subyard/orca-codex/codex app-server \
     || die "$1: Orca Codex launcher reached another runtime"
   login_dev "python3 -B $helper exe-of --expect $codex_runtime bash -lc 'exec codex app-server'" \
     || die "$1: a login shell reached another Codex runtime"
 }
+assert_root_agents_gone() { # phase
+  guest_root test ! -e /opt/subyard/claude || die "$1: root-owned Claude files remain"
+  guest_root test ! -e /opt/subyard/codex || die "$1: root-owned Codex releases remain"
+}
 
-stage 'checking fresh yard managed binaries and native update locks'
-assert_managed_resolution fresh
+stage 'checking the fresh yard installs the developer agents without update locks'
+assert_developer_agents fresh
+assert_root_agents_gone fresh
 stage 'checking release readiness with the installed prompt packages and the new default'
 inventory=/var/lib/subyard/integrations/inventory.json
 package_records() {
@@ -87,20 +99,6 @@ printf 'CODING_TOOL_GIT_APPROVAL=prompt\n' >> "$SUBYARD_CONFIG_HOME/config.env"
 yard init --yes || die 'ordinary init did not restore prompt mode'
 [ "$(package_records)" = "$prompt_packages" ] || die 'prompt package identities did not return'
 printf 'ok: release ready with installed prompt packages; ordinary init applied off and restored prompt\n'
-guest_root jq -e '.env == {DISABLE_UPDATES: "1"}' "$claude_update_lock" >/dev/null \
-  || die 'managed Claude update lock is missing'
-guest_root grep -Fxq 'check_for_update_on_startup = false' /etc/codex/requirements.toml \
-  || die 'managed Codex update check lock is missing'
-codex_package="/opt/subyard/codex/${codex_release%/bin/codex}"
-if [ -n "$(guest_root find "$codex_package" \( ! -user root -o ! -group root -o -perm /022 \) -print -quit)" ]; then
-  die 'the Codex package tree is not root-owned and closed to group and other writes'
-fi
-for action in update install; do
-  as_dev /usr/local/bin/claude "$action" >/dev/null 2>&1 </dev/null || true
-  guest_root test ! -L /home/dev/.local/bin/claude || die "locked claude $action created a native link"
-done
-as_dev /usr/local/bin/codex update >/dev/null 2>&1 </dev/null || true
-assert_managed_resolution after-update-commands
 
 daemon_home=/home/dev/.codex/app-server-daemon
 daemon_package=/home/dev/.codex/packages/app-server-daemon
@@ -125,69 +123,54 @@ guest_root test ! -e "$daemon_home/daemon.pid" || codex_routing_fail 'the routin
 
 guest_root rm -rf "$daemon_package" "$daemon_home" "$daemon_control"
 
-stage 'launching agents under the Orca server environment without a self-install'
-as_dev python3 -B "$helper" launch --cli /usr/local/bin/claude --xdg "$orca_xdg" \
-  || die 'locked Claude launch under Orca XDG failed'
+stage 'launching agents under the Orca server environment'
+as_dev python3 -B "$helper" launch --cli /home/dev/.local/bin/claude --xdg "$orca_xdg" \
+  || die 'Claude launch under Orca XDG failed'
 status=0
-as_dev env XDG_DATA_HOME="$orca_xdg" timeout 15 /usr/local/bin/codex exec --skip-git-repo-check \
+as_dev env XDG_DATA_HOME="$orca_xdg" timeout 15 /home/dev/.local/bin/codex exec --skip-git-repo-check \
   -c 'model_provider="fixture"' \
   -c 'model_providers.fixture={name="Fixture",base_url="http://127.0.0.1:9/v1",wire_api="responses",requires_openai_auth=false,request_max_retries=0,stream_max_retries=0}' \
   fixture >/dev/null 2>&1 </dev/null || status=$?
 [ "$status" != 0 ] || die 'Codex fixture unexpectedly reached a model'
-guest_root test ! -e /home/dev/.codex/packages/standalone || die 'Codex self-installed a standalone package'
-assert_managed_resolution after-launch
+assert_developer_agents after-launch
 
-# The unlocked positive control proves the launch trigger, and leaves a real legacy link.
-stage 'creating a real legacy Claude self-install under the Orca server environment'
-guest_root sh -c "jq 'del(.env)' '$claude_update_lock' > /tmp/subyard-legacy-policy.json && cat /tmp/subyard-legacy-policy.json > '$claude_update_lock' && rm -f /tmp/subyard-legacy-policy.json"
-as_dev python3 -B "$helper" launch --cli /usr/local/bin/claude --xdg "$orca_xdg" --expect-link --seconds 150 \
-  || die 'unlocked Claude did not reproduce its native self-install'
-claude_target="$(guest_root readlink /home/dev/.local/bin/claude)"
-case "$claude_target" in "$orca_xdg"/claude/versions/*) ;; *) die 'native Claude link has an unexpected target' ;; esac
-[ "$(login_dev 'command -v claude')" = /home/dev/.local/bin/claude ] \
-  || die 'native Claude link does not shadow the managed runtime'
-if guest_root claude-policy-check >/dev/null 2>&1; then die 'legacy Claude state passed readiness'; fi
-claude_version_before="$(guest_root sha256sum "$claude_target")"
-
-seed_legacy_codex() {
-  guest_root runuser -u dev -- bash -euc '
-    home=/home/dev
-    standalone="$home/.codex/packages/standalone"
-    install -d "$home/.local/bin" "$standalone/releases/0.1.0-fixture/bin"
-    cp /usr/local/bin/codex "$standalone/releases/0.1.0-fixture/bin/codex"
-    ln -sfn "$standalone/releases/0.1.0-fixture" "$standalone/current"
-    printf "keep\n" > "$home/.codex/packages/unknown-fixture"
-    ln -sfn "$standalone/current/bin/codex" "$home/.local/bin/codex"
-  '
-  guest_root sed -i '/^check_for_update_on_startup = false$/d' /etc/codex/requirements.toml
+# Recreate the layout releases up to 0.37.0 installed: root-owned agents behind /usr/local/bin with
+# their updates locked, and no developer command. The locks fail both readiness checks.
+seed_root_agents() {
+  local claude_runtime codex_version
+  claude_runtime="$(guest_root readlink -f /home/dev/.local/bin/claude)"
+  codex_version="$(as_dev /home/dev/.local/bin/codex --version)"
+  codex_version="${codex_version#codex-cli }"
+  guest_root env CLAUDE_RUNTIME="$claude_runtime" CODEX_RUNTIME="$codex_runtime" \
+    CODEX_VERSION="$codex_version" sh -euc '
+    install -d -m 0755 /opt/subyard/claude "/opt/subyard/codex/releases/$CODEX_VERSION"
+    install -m 0755 "$CLAUDE_RUNTIME" /opt/subyard/claude/claude
+    cp -R "${CODEX_RUNTIME%/bin/codex}/." "/opt/subyard/codex/releases/$CODEX_VERSION"
+    chown -R root:root /opt/subyard/codex
+    chmod -R go-w /opt/subyard/codex
+    ln -sfn "releases/$CODEX_VERSION/bin/codex" /opt/subyard/codex/codex
+    ln -sfn /opt/subyard/claude/claude /usr/local/bin/claude
+    ln -sfn /opt/subyard/codex/codex /usr/local/bin/codex
+    printf "%s\n" "$2" > "$1"
+    chmod 0644 "$1"
+    sed -i "1a check_for_update_on_startup = false" /etc/codex/requirements.toml
+    rm -f /home/dev/.local/bin/claude /home/dev/.local/bin/codex
+  ' sh "$claude_update_lock" "$legacy_lock_json"
+  legacy_codex_exe="/opt/subyard/codex/releases/$codex_version/bin/codex"
 }
-assert_legacy_preserved() { # phase
-  [ "$claude_version_before" = "$(guest_root sha256sum "$claude_target")" ] \
-    || die "$1: Claude version file changed"
-  guest_root test -f /home/dev/.codex/packages/standalone/releases/0.1.0-fixture/bin/codex \
-    || die "$1: standalone release was removed"
-  guest_root test -f /home/dev/.codex/packages/unknown-fixture || die "$1: unknown Codex file was removed"
-  guest_root jq -e '.env == {DISABLE_UPDATES: "1"}' "$claude_update_lock" >/dev/null \
-    || die "$1: Claude update lock did not converge"
-  guest_root grep -Fxq 'check_for_update_on_startup = false' /etc/codex/requirements.toml \
-    || die "$1: Codex update check lock did not converge"
-  [ "$(guest_root systemctl show -p MainPID --value subyard-orca.service)" = "$orca_pid" ] \
-    || die "$1: convergence restarted Orca"
-}
-seed_legacy_codex
-[ "$(login_dev 'command -v codex')" = /home/dev/.local/bin/codex ] \
-  || die 'standalone Codex link does not shadow the managed runtime'
-if guest_root codex-policy-check >/dev/null 2>"$STATE/codex-legacy-check.err"; then
-  die 'legacy Codex state passed readiness'
-fi
-grep -Fq 'run yard init' "$STATE/codex-legacy-check.err" || die 'legacy Codex readiness lacks its repair'
+seed_root_agents
+guest_root python3 -c 'import sys, tomllib; sys.exit("check_for_update_on_startup" not in tomllib.load(open(sys.argv[1], "rb")))' \
+  /etc/codex/requirements.toml || die 'the seeded Codex lock is not a top-level requirement'
+[ "$(login_dev 'command -v claude')" = /usr/local/bin/claude ] || die 'the root-owned Claude is not the command'
+if guest_root claude-policy-check >/dev/null 2>&1; then die 'locked Claude passed readiness'; fi
+if guest_root codex-policy-check >/dev/null 2>&1; then die 'locked Codex passed readiness'; fi
 report_status() { # phase
   local output="$STATE/managed-status-$1.out" status=0
   yard status >"$output" 2>&1 || status=$?
   printf 'managed-agents-status: %s: yard status exit %s\n' "$1" "$status"
   sed 's/^/managed-agents-status: /' "$output"
 }
-report_status legacy-agents
+report_status root-agents
 
 hold_codex() { # command expected-executable
   local pid_file=/tmp/subyard-held-codex.pid deadline=$((SECONDS + 30))
@@ -205,54 +188,48 @@ hold_codex() { # command expected-executable
   done
 }
 
-stage 'holding sessions on the legacy binaries across convergence'
-guest_root sh -c "setsid runuser -u dev -- env HOME=/home/dev PATH=/usr/local/bin:/usr/bin:/bin python3 -B $helper launch --cli /home/dev/.local/bin/claude --xdg $orca_xdg --seconds 8 --pid-file /tmp/subyard-held-claude.pid >/dev/null 2>&1 </dev/null &"
+stage 'holding sessions on the root-owned agents across release activation'
+guest_root sh -c "setsid runuser -u dev -- env HOME=/home/dev PATH=/usr/local/bin:/usr/bin:/bin python3 -B $helper launch --cli /usr/local/bin/claude --xdg $orca_xdg --seconds 8 --pid-file /tmp/subyard-held-claude.pid >/dev/null 2>&1 </dev/null &"
 deadline=$((SECONDS + 30))
 until guest_root test -s /tmp/subyard-held-claude.pid; do
-  ((SECONDS < deadline)) || die 'held legacy Claude session did not start'
+  ((SECONDS < deadline)) || die 'held root-owned Claude session did not start'
   sleep 1
 done
 held_pid="$(guest_root cat /tmp/subyard-held-claude.pid)"
-held_codex_exe=/home/dev/.codex/packages/standalone/releases/0.1.0-fixture/bin/codex
-hold_codex /home/dev/.local/bin/codex "$held_codex_exe"
+hold_codex /usr/local/bin/codex "$legacy_codex_exe"
 
-stage 'converging legacy agents through release activation'
-focused_release_ready agent-shadow-drift || die 'release activation did not repair legacy agents'
-assert_managed_resolution release-activation
-assert_legacy_preserved release-activation
-[ "$(guest_root readlink "/proc/$held_pid/exe")" = "$claude_target" ] \
-  || die 'running legacy Claude session did not survive convergence'
-[ "$(guest_root readlink "/proc/$held_codex_pid/exe")" = "$held_codex_exe" ] \
-  || die 'running legacy Codex session did not survive convergence'
-printf 'ok: held legacy sessions survived convergence: claude %s, codex %s\n' "$claude_target" "$held_codex_exe"
+focused_release_ready root-agent-drift || die 'release activation did not move the agents to the developer'
+assert_developer_agents release-activation
+[ "$(guest_root readlink "/proc/$held_pid/exe")" = /opt/subyard/claude/claude ] \
+  || die 'running root-owned Claude session did not survive activation'
+[ "$(guest_root readlink "/proc/$held_codex_pid/exe")" = "$legacy_codex_exe" ] \
+  || die 'running root-owned Codex session did not survive activation'
+guest_root test -f /opt/subyard/claude/claude || die 'activation removed a running Claude binary'
+guest_root test -f "$legacy_codex_exe" || die 'activation removed a running Codex release'
+[ "$(guest_root systemctl show -p MainPID --value subyard-orca.service)" = "$orca_pid" ] \
+  || die 'activation restarted Orca'
+printf 'ok: held root-owned sessions survived activation: claude %s, codex %s\n' "$held_pid" "$held_codex_pid"
 guest_root kill "$held_pid" "$held_codex_pid" 2>/dev/null || true
 
-stage 'converging legacy agents through yard init while provisioning is current'
-guest_root runuser -u dev -- ln -s "$claude_target" /home/dev/.local/bin/claude
-seed_legacy_codex
+stage 'removing unused root-owned agents through yard init'
+deadline=$((SECONDS + 30))
+while guest_root test -e "/proc/$held_pid" || guest_root test -e "/proc/$held_codex_pid"; do
+  ((SECONDS < deadline)) || die 'held root-owned sessions did not exit'
+  sleep 1
+done
+# The next provisioning, here forced by a reappearing lock, removes what no process runs.
+guest_root sed -i '1a check_for_update_on_startup = false' /etc/codex/requirements.toml
+guest_root sh -c 'printf "%s\n" "$2" > "$1"; chmod 0644 "$1"' sh "$claude_update_lock" "$legacy_lock_json"
 yard init --yes >"$STATE/managed-agents-init.out" 2>"$STATE/managed-agents-init.err" \
-  || die 'yard init did not repair legacy agents'
-assert_managed_resolution yard-init
-assert_legacy_preserved yard-init
+  || die 'yard init did not reconcile the agents'
+assert_developer_agents yard-init
+assert_root_agents_gone yard-init
 if grep -Eiq 'warn.*(claude|codex)|(claude|codex).*warn' \
   "$STATE/managed-agents-init.out" "$STATE/managed-agents-init.err"; then
   die 'expected agent drift was reported as a warning'
 fi
 
-stage 'keeping links outside the proven installer shape through yard init'
-guest_root runuser -u dev -- sh -c 'printf "#!/bin/sh\n" > /home/dev/.local/bin/claude; chmod 0755 /home/dev/.local/bin/claude; ln -s /usr/bin/true /home/dev/.local/bin/codex'
-yard init --yes >/dev/null 2>&1 || die 'yard init refused foreign agent links'
-guest_root test -f /home/dev/.local/bin/claude || die 'foreign Claude link was removed'
-[ "$(guest_root readlink /home/dev/.local/bin/codex)" = /usr/bin/true ] || die 'foreign Codex link was removed'
-guest_root rm -f /home/dev/.local/bin/claude /home/dev/.local/bin/codex
-assert_managed_resolution foreign-cleanup
-
-stage 'keeping a real upstream Codex install and daemon through yard init'
-as_dev sh -c 'cd && curl -fsSL https://chatgpt.com/codex/install.sh -o /tmp/subyard-codex-install.sh \
-  && CODEX_NON_INTERACTIVE=1 sh /tmp/subyard-codex-install.sh >/tmp/subyard-codex-install.out 2>&1 </dev/null' \
-  || { guest_root tail -n 20 /tmp/subyard-codex-install.out >&2 || true; die 'upstream Codex installer failed'; }
-[ "$(guest_root readlink /home/dev/.local/bin/codex)" = /home/dev/.codex/packages/standalone/current/bin/codex ] \
-  || die 'upstream Codex installer published another link shape'
+stage 'keeping a running Codex daemon through yard init'
 # The updater stays off here only so that a selection cannot move the daemon during these assertions.
 as_dev sh -c "install -d -m 0700 $daemon_home; printf '%s\n' '{\"updater\":{\"autoUpdateEnabled\":false}}' > $daemon_home/settings.json"
 as_dev sh -c 'cd && timeout 150 /home/dev/.local/bin/codex app-server daemon bootstrap >/tmp/subyard-codex-bootstrap.out 2>&1 </dev/null' \
@@ -260,14 +237,14 @@ as_dev sh -c 'cd && timeout 150 /home/dev/.local/bin/codex app-server daemon boo
 daemon_pid="$(as_dev jq -er .pid "$daemon_home/daemon.pid")"
 daemon_exe="$(guest_root readlink "/proc/$daemon_pid/exe")"
 case "$daemon_exe" in "$daemon_package"/releases/*) ;; *) die 'Codex daemon runs another binary' ;; esac
-yard init --yes >/dev/null 2>&1 || die 'yard init did not converge the real upstream Codex'
-assert_managed_resolution real-codex-daemon
-[ "$(guest_root readlink "/proc/$daemon_pid/exe")" = "$daemon_exe" ] || die 'convergence stopped the running Codex daemon'
+yard init --yes >/dev/null 2>&1 || die 'yard init failed with a running Codex daemon'
+assert_developer_agents codex-daemon
+[ "$(guest_root readlink "/proc/$daemon_pid/exe")" = "$daemon_exe" ] || die 'yard init stopped the running Codex daemon'
 stage 'routing Codex clients through a kept daemon package'
 as_dev python3 -B "$helper" codex-routing --provider "$codex_provider" --package present \
   || codex_routing_fail 'Codex client routing through a kept daemon package changed'
 guest_root test ! -e "$daemon_home/daemon.pid" || codex_routing_fail 'the routing check left a daemon running'
-guest_root rm -f /tmp/subyard-codex-bootstrap.out /tmp/subyard-codex-install.sh /tmp/subyard-codex-install.out
+guest_root rm -f /tmp/subyard-codex-bootstrap.out
 
 stage 'installing sudo approval prompts before Claude sessions start'
 # An explicit prompt matches the default the yard already applied.
@@ -448,7 +425,7 @@ as_dev python3 -B "$helper" terminal-exe --agent claude --seconds 30 --plugin-di
   || terminal_fail 'Orca agent view ran another Claude executable or omitted its plugin'
 sleep 5
 assert_managed_settings orca-claude-agent-view
-guest_root test ! -L /home/dev/.local/bin/claude || die 'agent view recreated the native Claude shadow'
+assert_developer_agents orca-claude-agent-view
 terminal_close
 
 stage 'reading managed Claude settings drift before repairing it'
@@ -666,8 +643,7 @@ assert_managed_settings orca-claude-terminal-prompts
 yard config status >/dev/null || die 'a declined auto mode offer read as drift'
 printf 'ok: a declined auto mode offer leaves yard config status clean\n'
 guest_root runuser -u dev -- sh -c 'cat /tmp/subyard-managed-settings.saved > /home/dev/.claude/settings.json; rm -f /tmp/subyard-managed-settings.saved'
-assert_managed_resolution after-orca-agents
-guest_root test ! -e /home/dev/.local/bin/claude || die 'Orca-launched Claude self-installed'
+assert_developer_agents after-orca-agents
 guest_root rm -f -- "$helper" "$codex_provider"
 
-printf 'ok: managed Claude and Codex binaries, Codex routing, legacy convergence, and Claude Git and sudo prompts in stock Orca terminal and chat\n'
+printf 'ok: developer Claude and Codex, Codex routing, root-owned agent migration, and Claude Git and sudo prompts in stock Orca terminal and chat\n'

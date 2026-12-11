@@ -20,6 +20,9 @@ YOLO = "--dangerously-bypass-approvals-and-sandbox"
 # Orca's stock arguments per agent. A stock Claude flag also makes Orca's native chat
 # answer every permission prompt itself, bypassing the yard's managed approval rules.
 STOCK = {"codex": YOLO, "claude": "--dangerously-skip-permissions"}
+# Orca runs Codex, in native chat and terminals, through the yard's launcher. A command
+# found through PATH could be the developer's own Codex, which bypasses the launcher.
+CODEX_LAUNCHER = "/usr/local/libexec/subyard/orca-codex/codex"
 # Orca saves a chat's permission mode when the chat is created, so chats created under
 # the stock Claude flag keep Full access after the repair. Each such chat is reset to
 # Orca's default mode at most once. A process that started with Full access keeps it
@@ -36,17 +39,21 @@ PASS_BUDGET = 120
 RESTART_PENDING = 3
 
 
-def _arguments(rpc):
+def _setting(rpc, name):
     result = rpc.call("settings.get")
     settings = result.get("settings")
     if not isinstance(settings, dict):
         raise RpcError("Orca returned invalid agent settings")
-    arguments = settings.get("agentDefaultArgs", {})
-    if not isinstance(arguments, dict) or not all(
-        isinstance(key, str) and isinstance(value, str) for key, value in arguments.items()
+    values = settings.get(name, {})
+    if not isinstance(values, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in values.items()
     ):
-        raise RpcError("Orca returned invalid agent arguments")
-    return arguments
+        raise RpcError(f"Orca returned invalid {name}")
+    return values
+
+
+def _arguments(rpc):
+    return _setting(rpc, "agentDefaultArgs")
 
 
 def _stock(arguments):
@@ -67,6 +74,25 @@ def launch_defaults(rpc, apply=False):
     if _stock(_arguments(rpc)):
         raise RpcError("Orca agent launch defaults did not converge")
     return True
+
+
+def codex_command(rpc, apply=False):
+    """Keep Orca's Codex command on the yard launcher; other agents' commands stay."""
+    overrides = _setting(rpc, "agentCmdOverrides")
+    if overrides.get("codex") == CODEX_LAUNCHER:
+        return True
+    if not apply:
+        return False
+    rpc.call("settings.update", {"agentCmdOverrides": {**overrides, "codex": CODEX_LAUNCHER}})
+    if _setting(rpc, "agentCmdOverrides").get("codex") != CODEX_LAUNCHER:
+        raise RpcError("Orca Codex command did not converge")
+    return True
+
+
+def launch_settings(rpc, apply=False):
+    # Both are assessed and applied: neither result decides whether the other runs.
+    defaults = launch_defaults(rpc, apply)
+    return codex_command(rpc, apply) and defaults
 
 
 def claude_chats(rpc):
@@ -317,7 +343,7 @@ def check(rpc, state):
     """Report launch defaults and the reset separately; exit 3 only while a restart is pending."""
     launch = "unavailable"
     try:
-        launch = "ready" if launch_defaults(rpc) else "unready"
+        launch = "ready" if launch_settings(rpc) else "unready"
     except Exception:
         # Neither settings nor upstream errors may enter logs: they can contain secrets.
         print("Orca agent launch settings unavailable; run yard orca up", file=sys.stderr)
@@ -347,7 +373,7 @@ def main():
         return check(RuntimeRPC(runtime), args.state)
     if not args.reset_chats:
         try:
-            launch_defaults(RuntimeRPC(runtime, deadline=args.deadline), apply=True)
+            launch_settings(RuntimeRPC(runtime, deadline=args.deadline), apply=True)
         except Exception:
             print("Orca agent launch settings unavailable; run yard orca up", file=sys.stderr)
             return 1

@@ -264,11 +264,9 @@ Desktop as described above.
 ## Projects and lifecycle
 
 With the Claude integration selected, Orca terminals, native Claude chat and
-agent view use the managed Claude binary. Agent view appends its `--plugin-dir`
-argument to the existing launch command, so normal PATH resolution still applies.
-Orca's hook installation preserves the managed settings. Existing Orca sessions
-and native version files remain intact when initialization removes a recognized
-native command link. See [Claude configuration and adoption](configuration.md#coding-agent-compatibility).
+agent view use the developer's self-updating Claude in `~/.local/bin`. Agent view
+appends its `--plugin-dir` argument to the existing launch command, so normal PATH
+resolution still applies. Orca's hook installation preserves the managed settings. See [Claude configuration and adoption](configuration.md#coding-agent-compatibility).
 
 Orca's stock Claude launch default is `--dangerously-skip-permissions`. In a native
 Claude chat launched with that argument, Orca answers every permission prompt itself,
@@ -369,10 +367,9 @@ Paired desktops can also send their own stock YOLO argument. In the yard's
 default Bash shell, an Orca-only login function removes that exact argument
 before executing the native Codex CLI. This keeps remote agent launches on the
 yard configuration too. SSH/VS Code shells are unchanged. A paired Orca terminal and
-Orca's native chat run the managed Codex release under `/opt`, which only provisioning updates,
-and do not start the shared daemon, except `agents`, `queue` and `--remote` launches and any launch
+Orca's native chat run the developer's self-updating Codex in `~/.local/bin` and do not start the shared daemon, except `agents`, `queue` and `--remote` launches and any launch
 when the server sets `ORCA_CODEX_ISOLATE=0`. Outside Orca, a plain `codex` runs its turns on upstream's
-self-updating daemon; `codex --no-daemon` runs the managed release. See
+self-updating daemon; `codex --no-daemon` runs the installed release. See
 [Where Codex runs](configuration.md#where-codex-runs). A desktop may
 still display its local YOLO preference; it does not
 describe the effective server launch. Custom shells and explicit executable
@@ -399,9 +396,12 @@ fails instead of guessing a permission mode.
 
 After updating this integration, start or reopen the chat. For a yard that was stopped
 during the update, run `yard init` after starting it to refresh the launch integration.
-The launcher belongs to the Orca server's login environment and reaches the same managed
-executable; SSH/VS Code launches do not use it. An explicit Orca
-Command override bypasses this launcher and remains subject to native requirements.
+The Orca profile sets Orca's Codex **Command** to this launcher's absolute path,
+`/usr/local/libexec/subyard/orca-codex/codex`, so the developer's `~/.local/bin` on `PATH` cannot
+replace it; `yard status` reports a changed Command as launch defaults needing repair, and
+`yard orca up` restores it. The launcher passes `app-server` and `--version` to the developer's Codex
+unchanged and prepares any other launch like `codex` in an Orca shell. Without `~/.local/bin/codex` it
+fails and names `yard init`. SSH/VS Code launches do not use it.
 
 The **Run each Codex terminal on its own server** setting belongs to the Orca host
 that runs the terminal. Changing a paired Desktop's local toggle does not change

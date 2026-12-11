@@ -1309,7 +1309,7 @@ cmd_status() {
   if [ "$service_is_ready" -eq 1 ]; then
     settings_state="$(orca_settings_state)"
     if [ "${settings_state%% *}" = launch=ready ]; then
-      ok "Codex and Claude stock YOLO launch defaults disabled; yard config supplies defaults"
+      ok "Codex and Claude stock YOLO launch defaults disabled; yard config supplies defaults; Codex runs through the yard launcher"
     else
       warn "Orca agent launch defaults need repair; run '$(yard_cmd_hint) orca up'"
     fi
