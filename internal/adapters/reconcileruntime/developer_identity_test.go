@@ -311,8 +311,11 @@ else: raise ValueError('unexpected owner phase')
 				if err := os.MkdirAll(filepath.Join(guest, "home/next"), 0o700); err != nil {
 					t.Fatal(err)
 				}
+				// A non-object recipe refuses for its owner without reaching native observe.
+				testkit.WriteFile(t, filepath.Join(profileRoot, "second.sh"), []byte("#!/bin/sh\necho null\n"), 0o700)
 				second := runtime.Profiles[0]
 				second.Name = "second"
+				second.Runtime = &profile.RuntimeHook{ActivationID: "second-runtime", Handler: "second.sh"}
 				runtime.Profiles = append(runtime.Profiles, second)
 			}
 			source, err := runtime.developerIdentityInputs()
@@ -327,7 +330,7 @@ else: raise ValueError('unexpected owner phase')
 				return
 			}
 			if scenario == "owner-refusals" {
-				if err == nil || !strings.Contains(err.Error(), "profile sample:") || !strings.Contains(err.Error(), "profile second:") || !strings.Contains(err.Error(), "destination home already exists") {
+				if err == nil || !strings.Contains(err.Error(), "profile sample:") || !strings.Contains(err.Error(), "profile second: invalid profile identity recipe") || !strings.Contains(err.Error(), "destination home already exists") {
 					t.Fatalf("independent owner refusals not aggregated: %v", err)
 				}
 				if strings.Index(err.Error(), "profile sample:") > strings.Index(err.Error(), "profile second:") {

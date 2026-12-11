@@ -32,6 +32,8 @@ case "$1" in
       test)
         if [[ "$2 $3" == '-x /usr/local/libexec/subyard/projects-changed.d/herdr' ]]; then
           [ "${HERDR_TEST_HOOK:-ready}" = ready ]
+        elif [[ "$2 $3" == '-x /usr/local/libexec/subyard/herdr-profile' ]]; then
+          [ "${HERDR_TEST_HELPER:-installed}" = installed ]
         fi ;;
       loginctl) printf 'yes\n' ;;
       getent)
@@ -457,6 +459,10 @@ printf '\n# New SSH policy revision\n' >> "$profile/guest-ssh.sh"
 DEV_USER=next "$handler" _runtime observe | jq -e '.state == "stale" and .actual != .desired' >/dev/null
 cp config/profiles/herdr/guest-ssh.sh "$profile/guest-ssh.sh"
 "$handler" _runtime observe | jq -e '.state == "current"' >/dev/null
+# A missing asset fails the observation instead of hashing what remains.
+mv "$config/projects-changed.sh" "$test_root/projects-changed.sh"
+if "$handler" _runtime observe >/dev/null 2>&1; then exit 1; fi
+mv "$test_root/projects-changed.sh" "$config/projects-changed.sh"
 renamed=$(DEV_USER=next "$handler" _runtime observe | jq -r .desired)
 mkdir -p "$test_root/units"
 for start in ok fail; do
@@ -485,7 +491,12 @@ jq -cn --arg source "$old" '{schema:1,source:$source,
   user_service_executables:["/home/dev/.local/bin/herdr-core"]}' | cmp - <(printf '%s\n' "$recipe")
 [ "$(HERDR_TEST_LOGIN=next "$handler" _runtime identity-observe next "$old")" = "$recipe" ]
 [ ! -s "$HERDR_TEST_CALLS" ]
-if HERDR_TEST_LOGIN='' "$handler" _runtime identity-observe next "$old" >/dev/null 2>&1; then exit 1; fi
+# Without the Subyard helper Herdr claims nothing in the user manager.
+HERDR_TEST_HELPER=absent "$handler" _runtime identity-observe next "$old" |
+  jq -e --argjson recipe "$recipe" '. == ($recipe | .user_service_executables = [])' >/dev/null
+if HERDR_TEST_LOGIN='' "$handler" _runtime identity-observe next "$old" >/dev/null 2> "$test_root/identity.err"; then exit 1; fi
+printf 'Herdr identity: the developer account is unavailable; check DEV_UID, then retry yard init\n' |
+  cmp - "$test_root/identity.err"
 
 # The rename only stops Herdr, in every phase and whatever is left of it.
 guest="$test_root/guest-bin"
@@ -509,13 +520,13 @@ GUEST
 cp "$guest/runuser" "$guest/herdr-profile"
 chmod 0755 "$guest/"*
 stops="guest systemctl stop subyard-herdr-discovery.timer subyard-herdr-discovery.service subyard-herdr-core.service"
-for case in ok:dev fail:dev ok:next ok: helper:dev; do
+for case in helper:dev ok:dev fail:dev ok:next ok:; do
   : > "$HERDR_TEST_CALLS"
   [ "${case%%:*}" != helper ] || chmod 0644 "$guest/herdr-profile"
   HERDR_TEST_STOP="${case%%:*}" HERDR_TEST_LOGIN="${case#*:}" "$handler" _runtime identity-apply "$old"
   chmod 0755 "$guest/herdr-profile"
   case "$case" in
-    helper:*) printf '%s\n' "$stops" ;;
+    helper:*) ;;
     *:dev|*:next) printf '%s\nguest runuser -u %s -- %s stop\n' "$stops" "${case#*:}" "$guest/herdr-profile" ;;
     *) printf '%s\n' "$stops" ;;
   esac | cmp - "$HERDR_TEST_CALLS"

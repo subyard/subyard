@@ -384,7 +384,9 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 			if err != nil {
 				return err
 			}
-			if !json.Valid(output) {
+			// Recipes are JSON objects; any other output is this owner's refusal.
+			var recipe map[string]json.RawMessage
+			if json.Unmarshal(output, &recipe) != nil || recipe == nil {
 				return errors.New("invalid profile identity recipe")
 			}
 			recipes[definition.Name] = json.RawMessage(output)
