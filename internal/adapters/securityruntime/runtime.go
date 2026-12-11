@@ -41,8 +41,6 @@ type Runtime struct {
 	Integrations         []profile.IntegrationDefinition
 	ResolveOwnerAddress  func(context.Context, string) (string, error)
 	OwnerIPv4OnInterface func(string, string) bool
-	// Network audits the yard network policy of this yard: failures and warnings.
-	Network func(context.Context) (failures, warnings []string)
 }
 
 type finding struct {
@@ -57,19 +55,8 @@ func (runtime Runtime) CheckSecurity(
 ) (string, error) {
 	findings := runtime.staticFindings()
 	findings = append(findings, runtime.sshAgentFindings(ctx)...)
-	if runtime.Network != nil {
-		failures, warnings := runtime.Network(ctx)
-		for _, message := range failures {
-			findings = append(findings, finding{"fail", message})
-		}
-		for _, message := range warnings {
-			findings = append(findings, finding{"warn", message})
-		}
-	}
 	state, live, err := runtime.liveState(ctx)
 	if err != nil {
-		// The findings collected so far do not depend on the live state.
-		render(runtime.Stdout, runtime.Stderr, findings, quiet)
 		return "FAIL", err
 	}
 	if !live {

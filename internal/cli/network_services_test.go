@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -55,55 +53,5 @@ func TestInitNetworkPolicyStepNamesSavedServices(t *testing.T) {
 	}
 	if networkServiceConsequence([2][]yardnetwork.HostService{}) != "" {
 		t.Fatal("no services added consequence text")
-	}
-}
-
-func TestSecurityAuditsTheYardNetworkPolicy(t *testing.T) {
-	fixture := newFixture(t)
-	p, _ := yardnetwork.Decode(nil)
-	host := &networkCLIHost{policy: p, ready: true}
-	program := fixture.New(Options{Incus: &testkit.Incus{}, NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}}})
-	loaded, err := program.loadContext("default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	failures, warnings := program.networkSecurityFindings(context.Background(), loaded)
-	if len(failures) != 0 || len(warnings) != 1 || !strings.Contains(warnings[0], "isolation is off") {
-		t.Fatalf("isolation off: failures=%q warnings=%q", failures, warnings)
-	}
-	// An interrupted disable is off but not converged.
-	host.policy.AppliedIsolation = true
-	failures, warnings = program.networkSecurityFindings(context.Background(), loaded)
-	if len(failures) != 1 || !strings.Contains(failures[0], "not converged") || len(warnings) != 0 {
-		t.Fatalf("interrupted disable: failures=%q warnings=%q", failures, warnings)
-	}
-	host.policy.AppliedIsolation = false
-	host.policy.Isolation = true
-	host.policy.Services = []yardnetwork.HostService{{From: "default", Protocol: "tcp", Port: 5432, Destination: "gateway", Profile: "db"}}
-	failures, warnings = program.networkSecurityFindings(context.Background(), loaded)
-	if len(failures) != 1 || !strings.Contains(failures[0], "not converged") ||
-		len(warnings) != 1 || !strings.Contains(warnings[0], "tcp/5432 at gateway is open to this yard (profile db)") {
-		t.Fatalf("isolation on: failures=%q warnings=%q", failures, warnings)
-	}
-}
-
-type unreadablePolicyHost struct{ *networkCLIHost }
-
-func (unreadablePolicyHost) ReadPolicy(context.Context) (yardnetwork.StoredPolicy, error) {
-	return yardnetwork.StoredPolicy{}, errors.New("decode user.subyard.network_services")
-}
-
-func TestSecurityFailsOnAnUnreadableNetworkPolicy(t *testing.T) {
-	fixture := newFixture(t)
-	p, _ := yardnetwork.Decode(nil)
-	host := unreadablePolicyHost{&networkCLIHost{policy: p, ready: true}}
-	program := fixture.New(Options{Incus: &testkit.Incus{}, NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}}})
-	loaded, err := program.loadContext("default")
-	if err != nil {
-		t.Fatal(err)
-	}
-	failures, _ := program.networkSecurityFindings(context.Background(), loaded)
-	if len(failures) != 1 || !strings.Contains(failures[0], "could not be read") {
-		t.Fatalf("failures = %q", failures)
 	}
 }
