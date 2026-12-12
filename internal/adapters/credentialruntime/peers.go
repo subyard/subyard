@@ -332,29 +332,37 @@ var errSyncDidNotConverge = errors.New("sync did not converge after 3 attempts")
 
 // publishShared uses the observed origin/main tip to detect a concurrent bare ledger advance.
 // The checkout can already contain that advance and keep its existing tip after refresh.
-func (runtime *Runtime) publishShared(ctx context.Context) error {
+func (runtime *Runtime) publishShared(ctx context.Context, reconcile bool) ([]string, error) {
 	bareTip, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "origin/main")
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var conflicts []string
 	for range 3 {
+		if reconcile {
+			// A refresh after the previous push can have introduced new credential heads.
+			conflicts, err = runtime.reconcileShared(ctx)
+			if err != nil {
+				return nil, err
+			}
+		}
 		_, pushErr := runtime.gitRun(ctx, runtime.shared, "push", "-q", "origin", "main")
 		if pushErr == nil {
-			return nil
+			return conflicts, nil
 		}
 		if err := runtime.refreshShared(ctx); err != nil {
-			return err
+			return nil, err
 		}
 		refreshed, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "origin/main")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if bytes.Equal(bareTip, refreshed) {
-			return pushErr
+			return nil, pushErr
 		}
 		bareTip = refreshed
 	}
-	return errSyncDidNotConverge
+	return nil, errSyncDidNotConverge
 }
 
 func (runtime *Runtime) statePath(peer string) (string, error) {
@@ -501,11 +509,8 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		if err := runtime.mergeFetched(ctx, ref, true); err != nil {
 			return "", false, err
 		}
-		conflicts, err := runtime.reconcileShared(ctx)
+		conflicts, err := runtime.publishShared(ctx, true)
 		if err != nil {
-			return "", false, err
-		}
-		if err := runtime.publishShared(ctx); err != nil {
 			if errors.Is(err, errSyncDidNotConverge) {
 				break
 			}

@@ -1783,8 +1783,7 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				if err := runtime.refreshShared(ctx); err != nil {
 					return err
 				}
-				_, _ = runtime.reconcileShared(ctx)
-				if err := runtime.publishShared(ctx); err != nil {
+				if _, err := runtime.publishShared(ctx, true); err != nil {
 					return err
 				}
 				if sourceActor != "" {

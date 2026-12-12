@@ -243,6 +243,57 @@ func TestSharedPublishRetriesWhenBareAdvancesToLocalAncestor(t *testing.T) {
 	}
 }
 
+func TestSyncReconcilesHeadsFetchedDuringPublication(t *testing.T) {
+	for _, action := range []string{"sync", "refresh"} {
+		t.Run(action, func(t *testing.T) {
+			runtime, self := pqLedgerFixture(t)
+			peer := pqPeer(t, runtime, "host-beta", true)
+			spec := revisionSpec{Label: "fixture", Kind: "token", Zone: "qa", Consumer: "fixture-env",
+				State: "active", RecipientActors: []string{self.identity.ActorID}, Syncable: true}
+			initial, err := runtime.publish(t.Context(), sharedLedger, spec, []byte("initial value"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec.CredentialID, spec.Parents = initial.CredentialID, []string{initial.RevisionID}
+			local, err := runtime.publish(t.Context(), sharedLedger, spec, []byte("updated value"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			peerBare := testPeerLedger(t, runtime)
+			writer := filepath.Join(testkit.TempDir(t), "writer")
+			testLedgerGit(t, runtime, "", "clone", "-q", runtime.sharedBare, writer)
+			incoming := local
+			incoming.ActorID, incoming.ActorCounter = peer.identity.ActorID, 1
+			incoming.RevisionID = "host-beta-000000000001-00000001"
+			incomingPath := filepath.Join(writer, "records", incoming.CredentialID, incoming.RevisionID+".json")
+			writePQValueAt(t, incomingPath, incoming, []string{self.identity.AgeRecipient}, peer.key, []byte("updated value"))
+			testLedgerGit(t, runtime, writer, "add", "records")
+			testLedgerCommit(t, runtime, writer, "concurrent sibling revision")
+			testLedgerGit(t, runtime, writer, "branch", "advance-1")
+			interceptSharedPushes(t, runtime, writer, 1, false)
+
+			if action == "sync" {
+				err = runtime.syncPeer(t.Context(), "beta")
+			} else {
+				err = testCredentialAction(t, runtime, "_exchange", "refresh")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, head, err := runtime.singleHead(t.Context(), initial.CredentialID)
+			parents := compactSorted([]string{local.RevisionID, incoming.RevisionID})
+			if err != nil || !slices.Equal(head.Parents, parents) {
+				t.Fatalf("reconciled head parents = %v, want %v (error: %v)", head.Parents, parents, err)
+			}
+			path := "main:records/" + initial.CredentialID + "/" + head.RevisionID + ".json"
+			testLedgerGit(t, runtime, runtime.sharedBare, "cat-file", "-e", path)
+			if action == "sync" {
+				testLedgerGit(t, runtime, peerBare, "cat-file", "-e", path)
+			}
+		})
+	}
+}
+
 func TestSharedPublishRetriesDuringAdd(t *testing.T) {
 	for _, advances := range []int{1, 3} {
 		t.Run(strconv.Itoa(advances), func(t *testing.T) {
