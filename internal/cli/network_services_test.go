@@ -318,3 +318,21 @@ func TestSecurityNamesServicesOfAnInterruptedDisable(t *testing.T) {
 		t.Fatalf("failures=%q warnings=%q", failures, warnings)
 	}
 }
+
+// As yard network status, the audit refuses with an unloadable registered
+// yard before it reads the policy.
+func TestSecurityFailsLikeNetworkStatusOnAnUnloadableYard(t *testing.T) {
+	fixture := newFixture(t)
+	fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "broken", "config.env"), "not a setting\n")
+	p, _ := yardnetwork.Decode(nil)
+	host := &networkCLIHost{policy: p, ready: true}
+	program := fixture.New(Options{Incus: &testkit.Incus{}, NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}}})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures, warnings := program.networkSecurityFindings(context.Background(), loaded)
+	if len(failures) != 1 || !strings.Contains(failures[0], `load power context "broken"`) || len(warnings) != 0 || host.reads != 0 {
+		t.Fatalf("failures=%q warnings=%q reads=%d", failures, warnings, host.reads)
+	}
+}
