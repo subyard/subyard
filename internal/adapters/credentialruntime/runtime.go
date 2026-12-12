@@ -91,6 +91,10 @@ type Runtime struct {
 	retiredCache map[string]retiredCacheEntry
 	// retiredTrees caches the revision IDs in the tree of a retiredAt commit.
 	retiredTrees map[string]map[string]bool
+
+	// fault is a test-only interruption hook before each call to another
+	// yard, named by the target and the exchange action.
+	fault func(string) error
 }
 
 type Identity struct {

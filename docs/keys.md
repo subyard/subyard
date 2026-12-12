@@ -108,8 +108,12 @@ credential synchronization.
 
 Exclusive credentials have an authority host and a `host-id/yard-context` assignment epoch.
 `move <id> @peer` first invokes the old consumer's shipped profile stop hook and verifies it stopped, publishes the new assignment,
-then syncs/materializes the target. Missing handlers, unreachable owners and failed stop verification
-abort before publishing a new assignment.
+then syncs and refreshes the old assigned host and syncs/materializes the target. Missing handlers, unreachable owners and failed stop verification
+abort before publishing a new assignment. A move reports success only after the old host accepted the
+new assignment and its yard refreshed. When it stops after publishing, it fails with "rerun keys move";
+a rerun repeats the sync and refresh of the previous assignment and the target. Until the old host
+applies the new assignment, its consumer stays stopped and its start guard passes for at most
+`SUBYARD_KEYS_AUTHORITY_MAX_AGE` (1 hour by default) after its last authority exchange.
 Supported `yard staging start` fails closed without a fresh authority grant. This is cooperative control-
 plane fencing; a manually kept-alive process on a compromised or partitioned host requires an external
 epoch-checking proxy or distinct pool identity.

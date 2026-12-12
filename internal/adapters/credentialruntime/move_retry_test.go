@@ -1,0 +1,268 @@
+package credentialruntime
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/shellquote"
+	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/testkit/interrupt"
+)
+
+// moveFixture is an authority host with an exclusive credential assigned to
+// the yard of peer beta, or to its own yard, and an enrolled peer gamma to
+// move it to. The yards answer through a dispatcher that serves each peer's
+// bare ledger and records every call and the ledger head each peer refreshed
+// with.
+type moveFixture struct {
+	runtime      *Runtime
+	credentialID string
+	root         string
+	bare         map[string]string
+}
+
+func newMoveFixture(t *testing.T, holder string) moveFixture {
+	t.Helper()
+	runtime, self := pqLedgerFixture(t)
+	beta := pqPeer(t, runtime, "host-beta", true)
+	gamma := pqPeer(t, runtime, "host-gamma", true)
+	assigned := beta.identity.ActorID + "/beta"
+	if holder == "own" {
+		assigned = runtime.ownKey()
+	}
+	head, err := runtime.publish(t.Context(), sharedLedger, revisionSpec{
+		Label: "fixture", Kind: "token", Zone: "qa", Consumer: "fixture-env", State: "active",
+		RecipientActors: []string{self.identity.ActorID, beta.identity.ActorID, gamma.identity.ActorID},
+		Exclusive:       true, Syncable: true, AuthorityHost: self.identity.ActorID,
+		AssignedYard: assigned, AssignmentEpoch: 1,
+	}, []byte("TOKEN=synthetic\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := moveFixture{runtime: runtime, credentialID: head.CredentialID, root: testkit.TempDir(t), bare: map[string]string{}}
+	cases := ""
+	for _, peer := range []string{"beta", "gamma"} {
+		fixture.bare[peer] = filepath.Join(fixture.root, peer+".git")
+		testLedgerGit(t, runtime, "", "clone", "-q", "--bare", runtime.sharedBare, fixture.bare[peer])
+		cases += "    '" + peer + " bare-path') printf '%s\\n' " + shellquote.Word(fixture.bare[peer]) + " ;;\n" +
+			"    '" + peer + " refresh') git -C " + shellquote.Word(fixture.bare[peer]) + " rev-parse main >" +
+			shellquote.Word(filepath.Join(fixture.root, peer+".refreshed")) + " ;;\n"
+	}
+	runtime.config.Dispatcher = filepath.Join(fixture.root, "yard")
+	testkit.WriteFile(t, runtime.config.Dispatcher, []byte(`#!/bin/sh
+set -eu
+name=default
+if [ "$1" = -Y ]; then name=$2; shift 2; fi
+call="$name $2"
+printf '%s\n' "$call" >> `+shellquote.Word(filepath.Join(fixture.root, "calls"))+`
+case "$call" in
+`+cases+`    *' pq-statements') printf '%s\n' '{"schemaVersion":1,"statements":[]}' ;;
+    *' pq-statements-import'|*' stop-consumer') ;;
+    *) exit 2 ;;
+esac
+`), 0o700)
+	return fixture
+}
+
+// move prepares a move to gamma and executes it with fault on every call to
+// another yard; it first clears the call log.
+func (fixture moveFixture) move(t *testing.T, fault func(string) error) error {
+	t.Helper()
+	if err := os.Remove(filepath.Join(fixture.root, "calls")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	prepared, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@gamma"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.runtime.fault = fault
+	defer func() { fixture.runtime.fault = nil }()
+	return prepared.Execute(t.Context())
+}
+
+type moveSignature struct {
+	Assignment string
+	Epoch      int64
+	// Refreshed names the peers whose last refresh saw the current head.
+	Refreshed []string
+}
+
+func (fixture moveFixture) signature(t *testing.T) moveSignature {
+	t.Helper()
+	_, head, err := fixture.runtime.singleHead(t.Context(), fixture.credentialID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signature := moveSignature{Assignment: head.AssignedYard, Epoch: head.AssignmentEpoch}
+	record := "records/" + fixture.credentialID + "/" + head.RevisionID + ".json"
+	for _, peer := range []string{"beta", "gamma"} {
+		refreshed, err := os.ReadFile(filepath.Join(fixture.root, peer+".refreshed"))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err == nil {
+			if _, err := fixture.runtime.gitRun(t.Context(), fixture.bare[peer], "cat-file", "-e",
+				strings.TrimSpace(string(refreshed))+":"+record); err == nil {
+				signature.Refreshed = append(signature.Refreshed, peer)
+			}
+		}
+	}
+	return signature
+}
+
+// TestMoveRetryRevokesOldAssignment cuts a move from beta to gamma at every
+// call to another yard. A cut call fails like an unreachable yard: the
+// authority records the failed sync attempt and returns, which is the error
+// path a lost connection takes too. Every retry must sync and refresh beta
+// with the new assignment before it reports success.
+func TestMoveRetryRevokesOldAssignment(t *testing.T) {
+	interrupt.Sweep(t, interrupt.Case[moveFixture]{
+		Setup: func(t *testing.T) moveFixture { return newMoveFixture(t, "beta") },
+		Run: func(t *testing.T, fixture moveFixture, in *interrupt.Injector) interrupt.Outcome {
+			return interrupt.Outcome{Err: fixture.move(t, in.Hook("peer"))}
+		},
+		Resume: func(t *testing.T, fixture moveFixture) interrupt.Outcome {
+			return interrupt.Outcome{Err: fixture.move(t, nil)}
+		},
+		Signature: func(t *testing.T, fixture moveFixture) any { return fixture.signature(t) },
+		Completed: func(t *testing.T, fixture moveFixture, outcome interrupt.Outcome) {
+			want := moveSignature{Assignment: "host-gamma/gamma", Epoch: 2, Refreshed: []string{"beta", "gamma"}}
+			if got := fixture.signature(t); outcome.Err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("move = %v with %+v, want success with %+v", outcome.Err, got, want)
+			}
+		},
+		Interrupted: func(t *testing.T, _ moveFixture, point interrupt.Point, outcome interrupt.Outcome) {
+			if outcome.Err == nil {
+				t.Fatalf("move cut at %s reported success", point)
+			}
+			if message := outcome.Err.Error(); strings.Contains(message, "handoff was published") &&
+				!strings.Contains(message, "rerun keys move") {
+				t.Errorf("move cut at %s gave no retry guidance: %v", point, outcome.Err)
+			}
+		},
+		Resumed: func(t *testing.T, _ moveFixture, point interrupt.Point, outcome interrupt.Outcome) {
+			if outcome.Err != nil {
+				t.Fatalf("move retried after a cut at %s: %v", point, outcome.Err)
+			}
+		},
+		Repeated: func(t *testing.T, _ moveFixture, point interrupt.Point, outcome interrupt.Outcome) {
+			if outcome.Err != nil {
+				t.Fatalf("repeated move after %s: %v", point, outcome.Err)
+			}
+		},
+		Require: []string{"beta stop-consumer", "beta bare-path", "beta refresh", "gamma bare-path", "gamma refresh"},
+	})
+}
+
+func TestMoveRetryFailsWhileOldHostIsUnreachable(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	unreachable := func(call string) error {
+		if strings.HasPrefix(call, "beta ") && call != "beta stop-consumer" {
+			return errors.New("connection refused")
+		}
+		return nil
+	}
+	for attempt := range 3 {
+		if err := fixture.move(t, unreachable); err == nil || !strings.Contains(err.Error(), "rerun keys move") {
+			t.Fatalf("move attempt %d with the old host unreachable = %v, want a failure to rerun", attempt+1, err)
+		}
+	}
+	if err := fixture.move(t, nil); err != nil {
+		t.Fatalf("move after the old host returned: %v", err)
+	}
+	if got := fixture.signature(t); !slices.Equal(got.Refreshed, []string{"beta", "gamma"}) {
+		t.Fatalf("move after the old host returned left %+v", got)
+	}
+}
+
+// A publish cut between signing the revision and committing it leaves the
+// new assignment only in the checkout. Peers receive main, so the retry must
+// refuse instead of reporting a handoff no holder received.
+func TestMoveRetryRefusesUncommittedAssignment(t *testing.T) {
+	for _, holder := range []string{"beta", "own"} {
+		t.Run(holder, func(t *testing.T) {
+			fixture := newMoveFixture(t, holder)
+			git := fixture.runtime.git
+			fixture.runtime.git = filepath.Join(fixture.root, "git")
+			testkit.WriteFile(t, fixture.runtime.git, []byte(`#!/bin/sh
+case "$*" in
+    *" commit -S -m Record "*) echo 'fixture commit cut' >&2; exit 1 ;;
+esac
+exec git "$@"
+`), 0o700)
+			if err := fixture.move(t, nil); err == nil {
+				t.Fatal("move with a failed commit reported success")
+			}
+			fixture.runtime.git = git
+			err := fixture.move(t, nil)
+			if err == nil || !strings.Contains(err.Error(), "not committed") {
+				t.Fatalf("retry over an uncommitted assignment = %v, want a refusal", err)
+			}
+			if got := fixture.signature(t); len(got.Refreshed) != 0 {
+				t.Fatalf("retry over an uncommitted assignment refreshed %v", got.Refreshed)
+			}
+		})
+	}
+}
+
+func TestMoveRetryRefusesUntrustedPreviousHost(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	if err := fixture.move(t, func(call string) error {
+		if call == "beta bare-path" {
+			return errors.New("connection refused")
+		}
+		return nil
+	}); err == nil {
+		t.Fatal("interrupted move reported success")
+	}
+	if err := fixture.runtime.removePeer("beta"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@gamma"})
+	if err == nil || !strings.Contains(err.Error(), "host-beta/beta") {
+		t.Fatalf("rerun with the previous host untrusted = %v, want a plan refusal naming it", err)
+	}
+}
+
+func TestPreviousAssignment(t *testing.T) {
+	runtime := credentialFixture(t)
+	installCredentialIdentity(t, runtime)
+	runtime.config.ContextID = "yard-0123456789abcdef"
+	own := runtime.actorID() + "/default"
+	ownID := runtime.actorID() + "/" + runtime.config.ContextID
+	revision := func(counter int64, assigned string, epoch int64, parents ...string) domain.CredentialMetadata {
+		metadata := credentialMetadata("actor-a-00000000000"+string(rune('0'+counter))+"-aaaaaaaa", "actor-a", counter)
+		metadata.AssignedYard, metadata.AssignmentEpoch, metadata.Parents = assigned, epoch, parents
+		return metadata
+	}
+	first := revision(1, "host-b/beta", 1)
+	toGamma := revision(2, "host-g/gamma", 2, first.RevisionID)
+	toOwn := revision(3, own, 3, toGamma.RevisionID)
+	ownByID := revision(4, ownID, 3, toOwn.RevisionID)
+	branch := revision(5, "host-d/delta", 4, toGamma.RevisionID)
+	merged := revision(6, "host-g/gamma", 5, ownByID.RevisionID, branch.RevisionID)
+	all := []domain.CredentialMetadata{first, toGamma, toOwn, ownByID, branch, merged}
+	for _, tt := range []struct {
+		name string
+		head domain.CredentialMetadata
+		want string
+	}{
+		{name: "never moved", head: first, want: ""},
+		{name: "one move", head: toGamma, want: "host-b/beta"},
+		{name: "move to this yard", head: toOwn, want: "host-g/gamma"},
+		{name: "this yard by name then by ID", head: ownByID, want: "host-g/gamma"},
+		{name: "highest epoch across merged branches", head: merged, want: "host-d/delta"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := runtime.previousAssignment(all, tt.head); got != tt.want {
+				t.Fatalf("previous assignment = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
