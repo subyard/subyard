@@ -755,10 +755,11 @@ published_extra_cleanup() {
   return "$failed"
 }
 
-# Starting with 0.37.0, seeding the exclusive credential already creates the post-quantum identity.
-# Older baselines stay pending until the candidate's first write. New and rotated values decrypt
-# across the round trip, including on 0.36.0, which can read post-quantum values.
+# A fresh 0.37.0 or newer ledger has a post-quantum-only age.txt. Older baselines
+# have a classic age.txt and stay pending until the candidate creates age-pq.txt.
+# New and rotated values decrypt across the round trip, including on 0.36.0.
 PQ_IDENTITY="$SETTINGS/keys/identity/age-pq.txt"
+if [ "$BASELINE_037_OR_NEWER" = 1 ]; then PQ_IDENTITY="$SETTINGS/keys/identity/age.txt"; fi
 pq_head_recipients() { # the age recipients of the credential's heads
   # shellcheck disable=SC2016 # The operator shell expands it.
   operator_env bash -c 'jq -rs "[.[] as \$r | select(([.[].parents // []] | flatten | index(\$r.revisionId)) == null) | \$r.sops.age[].recipient] | .[]" "$1/keys/shared/records/$2"/*.json' \
@@ -870,7 +871,7 @@ fi
 [ "$POOL_UPGRADE_CHECKS" = 0 ] || verify_update_plan_names_pool_access
 if [ "$BASELINE_037_OR_NEWER" = 1 ]; then
   PUBLISHED_PQ_DIGEST="$(operator_env sha256sum "$PQ_IDENTITY")" \
-    || die 'the published credential write did not create a post-quantum identity'
+    || die 'the post-quantum identity of the published ledger is unreadable'
 fi
 info "updating to the frozen candidate $CANDIDATE_VERSION"
 # The published launcher starts the update, as it does for an operator.
