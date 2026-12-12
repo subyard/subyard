@@ -787,12 +787,14 @@ func maskBrokerSecrets(value string) string {
 		start, end int
 		marker     string
 	}
-	var spans []span
+	// Each rule's matches are already ordered by start; merge the three lists
+	// instead of sorting, preferring the earlier rule at an equal start.
+	rules := make([][]span, 3)
 	for _, match := range privateKeyPEM.FindAllStringIndex(value, -1) {
-		spans = append(spans, span{match[0], match[1], "private-key [redacted]"})
+		rules[0] = append(rules[0], span{match[0], match[1], "private-key [redacted]"})
 	}
 	for _, match := range sshKeyValue.FindAllStringIndex(value, -1) {
-		spans = append(spans, span{match[0], match[1], "ssh-key [redacted]"})
+		rules[1] = append(rules[1], span{match[0], match[1], "ssh-key [redacted]"})
 	}
 	// Values start in increasing order and the blank runs before them do not
 	// overlap, so reusing the last line end keeps one scan per line.
@@ -805,12 +807,24 @@ func maskBrokerSecrets(value string) string {
 				lineEnd = start + index
 			}
 		}
-		spans = append(spans, span{match[1], lineEnd, "[redacted]"})
+		rules[2] = append(rules[2], span{match[1], lineEnd, "[redacted]"})
+	}
+	spans := make([]span, 0, len(rules[0])+len(rules[1])+len(rules[2]))
+	for {
+		next := -1
+		for rule := range rules {
+			if len(rules[rule]) != 0 && (next < 0 || rules[rule][0].start < rules[next][0].start) {
+				next = rule
+			}
+		}
+		if next < 0 {
+			break
+		}
+		spans, rules[next] = append(spans, rules[next][0]), rules[next][1:]
 	}
 	if len(spans) == 0 {
 		return value
 	}
-	sort.SliceStable(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
 	var text strings.Builder
 	position := 0
 	for index := 0; index < len(spans); {

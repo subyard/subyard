@@ -1111,4 +1111,13 @@ func TestBrokerRedactionIsLinearInKeysPerLine(t *testing.T) {
 	if elapsed := time.Since(started); elapsed > 10*time.Second {
 		t.Fatalf("redaction took %s", elapsed)
 	}
+	// Alternating SSH-key and secret-assignment lines interleave two rules' matches.
+	lines := strings.Repeat("ssh-rsa AAAA\ntoken=a\n", 250_000)
+	started = time.Now()
+	if got := sanitizeBrokerText(lines); got != strings.Repeat("ssh-key [redacted]\ntoken=[redacted]\n", 250_000) {
+		t.Fatalf("redacted lines = %.80q", got)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Fatalf("redaction of alternating lines took %s", elapsed)
+	}
 }
