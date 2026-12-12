@@ -80,8 +80,8 @@ class IdentityTransitionTest(unittest.TestCase):
         (self.root/'proc/sys/kernel/random/boot_id').unlink()
         with self.assertRaises(FileNotFoundError):authority.rebooted(journal,self.root)
 
-    def plan(self):
-        return self.transition.prepare('dev', 'next', self.uid, 'b'*64, dict(name='sample', project='project', instance='yard'))
+    def plan(self, owners=None):
+        return self.transition.prepare('dev', 'next', self.uid, 'b'*64, dict(name='sample', project='project', instance='yard'), owners=owners)
 
     def retained(self):
         path = self.root/'home/next/data'
@@ -227,6 +227,42 @@ reconcile_dev_sudo "$2"
         self.write('sys/fs/cgroup/cgroup.controllers','memory\n')
         self.assertFalse(self.transition.user_services(self.uid))
         self.assertEqual(sum(call==['loginctl','enable-linger'] for call in calls),1)
+
+    def test_claimed_owner_executables_end_with_the_user_manager(self):
+        linger=self.root/'var/lib/systemd/linger'
+        linger.mkdir(parents=True)
+        (linger/'dev').write_text('')
+        manager=self.root/('sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service'%(self.uid,self.uid))
+        core=manager/'app.slice/hc-core.service'
+        core.mkdir(parents=True)
+        (core/'cgroup.procs').write_text('4242\n')
+        for pid,exe in (('4242','/home/dev/.local/bin/herdr-core'),('4343','/usr/bin/bash')):
+            (self.root/'proc'/pid).mkdir(parents=True)
+            (self.root/'proc'/pid/'exe').symlink_to(exe)
+        calls=[]
+        def tool(arguments):
+            calls.append(arguments[:2])
+            if arguments[0]=='loginctl':(linger/arguments[2]).unlink()
+        self.transition.run=tool
+        claim={'herdr':{'user_service_executables':['/home/dev/.local/bin/herdr-core']}}
+        with self.assertRaisesRegex(ValueError,'user services are running'):self.plan()
+        with self.assertRaisesRegex(ValueError,'user services are running'):
+            self.plan({'herdr':{'user_service_executables':['/home/dev/.local/bin/other']}})
+        for malformed in ('/home/dev/.local/bin/herdr-core',['relative'],[7]):
+            with self.assertRaisesRegex(ValueError,'invalid owner user service scope'):
+                self.plan({'herdr':{'user_service_executables':malformed}})
+        plan=dict(self.plan(claim),owners=claim)
+        self.transition.prepared_matches(plan)
+        (self.root/'proc/sys/kernel/random/boot_id').unlink()
+        self.write('proc/sys/kernel/random/boot_id','22222222-2222-2222-2222-222222222222',0o444)
+        self.transition.prepared_matches(plan)
+        (core/'cgroup.procs').write_text('4242\n4343\n')
+        with self.assertRaisesRegex(ValueError,'user services started during the rename'):
+            self.transition.release_linger(plan)
+        self.assertEqual(calls,[])
+        (core/'cgroup.procs').write_text('4242\n')
+        self.transition.release_linger(plan)
+        self.assertEqual(calls,[['loginctl','disable-linger'],['systemctl','stop']])
 
     def test_missing_ssh_socket_requires_an_exact_native_absence_observation(self):
         def show(arguments,**kwargs):

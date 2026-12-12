@@ -81,10 +81,13 @@ core_release() {
 }
 digest() {
   [ -x "$native" ] || die 'Herdr profile helper is missing from the built runtime'
-  sha256sum "$native" "$here/login.sh" "$here/handler.sh" "$here/install-core.sh" \
+  # The units name the login: a DEV_USER rename leaves the runtime stale, and
+  # the refresh after it installs them for the new login.
+  local sums
+  sums=$(sha256sum "$native" "$here/login.sh" "$here/handler.sh" "$here/install-core.sh" \
     "$here/projects-changed.sh" "$profile/release.env" "$profile/guest-ssh.sh" \
-    "${library_files[@]/#/$library/}" |
-    awk '{print $1}' | sha256sum | cut -d ' ' -f1
+    "${library_files[@]/#/$library/}" | awk '{print $1}') || die 'Herdr runtime assets are unreadable'
+  printf '%s\nDEV_USER=%s\n' "$sums" "$DEV_USER" | sha256sum | cut -d ' ' -f1
 }
 guest_file() {
   yexec sh -eu -c '
@@ -188,10 +191,43 @@ up_ready() {
     discovery_scheduled && as_dev "$helper" registration-ready 2>/dev/null
 }
 
+# A DEV_USER rename only stops Herdr: the runtime refresh after it reinstalls
+# the units for the new login and starts an enabled Core. Core runs in the
+# developer's user manager, so an installed Herdr claims its executable there.
+# Without the Subyard helper Herdr owns nothing: it claims and stops nothing,
+# so a Core the developer runs by hand still refuses the rename. A stop whose
+# rename does not finish lasts until the next init refreshes Herdr.
+identity_recipe() {
+  local entry gid claim=false
+  entry=$(yexec getent passwd "$DEV_UID" 2>/dev/null) || entry=''
+  gid=$(cut -d: -f4 <<< "$entry")
+  if ! [[ "$gid" =~ ^[0-9]+$ ]]; then
+    printf 'Herdr identity: the developer account is unavailable; check DEV_UID, then retry yard init\n' >&2
+    exit 1
+  fi
+  if yexec test -x "$helper"; then claim=true; fi
+  jq -cn --arg old "$DEV_USER" --arg new "$1" --arg source "$2" --argjson uid "$DEV_UID" --argjson gid "$gid" --argjson claim "$claim" '
+    def account($name): {user:$name, uid:$uid, gid:$gid, home:("/home/"+$name), group:$name};
+    {schema:1, source:$source, original:account($old), target:account($new),
+     user_service_executables:(if $claim then ["/home/"+$old+"/.local/bin/herdr-core"] else [] end)}'
+}
+identity_stop() {
+  yexec sh -c '
+    [ -x "$5" ] || exit 0
+    systemctl stop "$1" "$2" "$3" 2>/dev/null
+    login=$(getent passwd "$4" | cut -d: -f1)
+    [ -n "$login" ] && runuser -u "$login" -- "$5" stop
+    exit 0
+  ' herdr "$discovery_timer" "$discovery_unit" "$unit" "$DEV_UID" "$helper" || true
+}
 runtime() {
   local mode="${1:-}" state=absent actual='' desired='' installed=false
   [ "$#" -gt 0 ] || die 'Herdr runtime mode is required'
   shift
+  case "$mode" in
+    identity-observe) [ "$#" -eq 2 ] || die 'invalid Herdr identity observation arguments'; identity_recipe "$@"; return ;;
+    identity-apply) [ "$#" -eq 1 ] || die 'invalid Herdr identity apply arguments'; identity_stop; return ;;
+  esac
   if [ "$YARD_KIND" = container ] && [ "$NESTED_E2E_VMS" != 1 ] && yard_running; then
     if yexec test -x "$helper"; then
       installed=true
@@ -208,8 +244,12 @@ runtime() {
   if [ "$mode" = apply ]; then
     [ "$#" -eq 3 ] && [ "$installed" = true ] && [ "$actual" = "$2" ] && [ "$desired" = "$3" ] || die 'Herdr runtime plan is stale'
     install_assets >&2
-    # An enabled Herdr keeps its periodic checkout discovery across a runtime refresh.
-    if enabled; then schedule_discovery >&2; fi
+    # An enabled Herdr keeps discovery and Core across a runtime refresh,
+    # including the one after a DEV_USER rename stopped them.
+    if enabled; then
+      schedule_discovery >&2
+      running || yexec systemctl start --no-block "$unit" >&2 || true
+    fi
     printf '%s\n' "$desired" | guest_file "$helper.sha256" 0644 >&2
     actual="$desired"
     state=current

@@ -1322,7 +1322,8 @@ it for inspection and restores its desired power afterwards.
 The rename briefly stops the managed SSH listener and affected profile services.
 Existing developer processes must exit first; init refuses to kill them. Systemd
 lingering moves to the new login; while it is enabled, init refuses as long as the
-developer's user manager runs services. Foreign accounts, homes, shared primary
+developer's user manager runs services other than idle profile services that the
+rename stops. Foreign accounts, homes, shared primary
 groups, nested mounts, unsafe ownership and installed owners without rename support
 refuse before the account changes.
 

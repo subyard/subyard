@@ -32,7 +32,7 @@ instance="yard-$name"
 address=100.64.12.20
 trap 'stage "failed at line $LINENO (exit $?)" >&2' ERR
 on_exit() {
-  local rc=$? log
+  local rc=$? log login
   trap - EXIT
   if [ -n "${host_keys:-}" ] && [ -f "$state/host-authorized-keys" ]; then
     cat "$state/host-authorized-keys" > "$host_keys" || rc=1
@@ -45,7 +45,9 @@ on_exit() {
     done
     if [ -n "${project_ready:-}" ]; then
       stage 'guest Herdr diagnostics:' >&2
-      incus --project "$project" exec "$instance" -- runuser -u dev -- sh -c '
+      # The rename stage keeps the UID; the login may already be new.
+      login=$(incus --project "$project" exec "$instance" -- id -nu "${developer_uid:-dev}") || login=dev
+      incus --project "$project" exec "$instance" -- runuser -u "$login" -- sh -c '
         cd "$HOME/.local/state/herdr-core/default" 2>/dev/null && tail -n 40 core.log holder.log
         XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user list-units --all --no-pager "hc-*"' >&2 || true
     fi
@@ -197,8 +199,8 @@ verify_ready() {
   yard herdr is-up
   status="$(yard herdr status)"
   grep -Fxq 'Clean startup marker: yes' <<< "$status"
-  grep -Fxq "SSH endpoint: dev@$address:$port" <<< "$status"
-  [ "$(guest loginctl show-user dev -p Linger --value)" = yes ]
+  grep -Fxq "SSH endpoint: ${developer:-dev}@$address:$port" <<< "$status"
+  [ "$(guest loginctl show-user "${developer:-dev}" -p Linger --value)" = yes ]
   guest systemctl is-enabled --quiet subyard-herdr-core.service
   # The oneshot kick finished; Core outlives it in the user manager.
   [ "$(guest systemctl show subyard-herdr-core.service -p ActiveState --value)" = inactive ]
@@ -458,4 +460,20 @@ verify_ready
 verify_policy
 client_alive
 key_login a
+
+stage 'rename the developer login with idle Herdr Core and discovery running'
+developer_uid="$(guest id -u dev)"
+guest_dev /usr/local/libexec/subyard/herdr-profile observe | jq -e '.Live == 0' >/dev/null
+yard config set DEV_USER herdrnext --scope yard --yes > "$state/identity-config.log" 2>&1
+yard init --yes > "$state/identity-rename.log" 2>&1
+[ "$(guest id -u herdrnext)" = "$developer_uid" ] || fail 'developer UID changed'
+[ "$(guest loginctl show-user herdrnext -p Linger --value)" = yes ] || fail 'linger did not move'
+guest test ! -e /var/lib/systemd/linger/dev
+# The rename stops Herdr; the runtime refresh after it starts Core for the new login.
+developer=herdrnext verify_ready
+for unit in subyard-herdr-core.service subyard-herdr-discovery.service; do
+  [ "$(guest systemctl show "$unit" -p User --value)" = herdrnext ] || fail "$unit retains the old login"
+done
+guest systemctl is-active --quiet subyard-herdr-discovery.timer
+ssh "${ssh_options[@]}" -o BatchMode=yes -i "$state/a" "herdrnext@$address" true </dev/null
 stage 'PASS profile:herdr/lifecycle'

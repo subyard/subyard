@@ -279,7 +279,7 @@ class Transition:
         self.safe(path)
         return path.exists() or path.is_symlink()
 
-    def user_services(self, uid):
+    def user_services(self, uid, owner_executables=()):
         # Lingering keeps the user manager alive for its services. Stopping the
         # manager would end them, so only an otherwise idle manager may stop.
         manager = self.path('/sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service' % (uid, uid))
@@ -290,11 +290,29 @@ class Transition:
             if procs.parent == manager or procs.parent.name in MANAGER_UNITS:
                 continue
             try:
-                if procs.read_text().split():
-                    return True
+                members = procs.read_text().split()
             except (FileNotFoundError, ProcessLookupError):
                 continue
+            for pid in members:
+                if not owner_executables:
+                    return True
+                try:
+                    if os.readlink(self.path('/proc/'+pid+'/exe')) not in owner_executables:
+                        return True
+                except (FileNotFoundError, ProcessLookupError):
+                    if self.path('/proc/'+pid).exists():
+                        return True
         return False
+
+    @staticmethod
+    def owner_executables(owners):
+        executables = set()
+        for recipe in owners.values():
+            paths = recipe.get('user_service_executables', [])
+            if not isinstance(paths, list) or any(not isinstance(path, str) or not path.startswith('/') for path in paths):
+                raise IdentityRefusal('invalid owner user service scope')
+            executables.update(paths)
+        return executables
 
     def release_linger(self, plan):
         # Linger is keyed by login and keeps the user manager alive, so the UID
@@ -302,9 +320,10 @@ class Transition:
         if not plan['linger']:
             return
         user, uid = plan['old']['user'], plan['old']['uid']
-        if self.user_services(uid):
+        if self.user_services(uid, self.owner_executables(plan.get('owners', {}))):
             # Planning refused running services; these started afterwards, while
-            # the pending rename blocks profile commands.
+            # the pending rename blocks profile commands. Claimed owner
+            # executables end with the user manager below.
             raise IdentityRefusal('developer user services started during the rename; stop them inside the yard as root, then retry yard init')
         if self.lingering(user):
             self.run(['loginctl', 'disable-linger', user])
@@ -324,7 +343,7 @@ class Transition:
             raise IdentityRefusal('native boot identity unavailable')
         return value
 
-    def prepare(self, old_user, new_user, uid, source, yard, packages=None):
+    def prepare(self, old_user, new_user, uid, source, yard, packages=None, owners=None):
         # Report every independent refusal; build the plan only from a clean inspection.
         failures = []
         def inspect(action):
@@ -377,7 +396,10 @@ class Transition:
                     failures.append('home transition requires the same filesystem')
                 inspect(lambda: self.no_mounts(old['home']))
                 inspect(lambda: self.evidence(old))
-            if inspect(lambda: self.lingering(old_user) and self.user_services(uid)):
+            # A rebind owner can quiesce its executable. Account mutation still
+            # requires a fully drained user manager, without any exemptions.
+            executables = inspect(lambda: self.owner_executables(owners or {}))
+            if executables is not None and inspect(lambda: self.lingering(old_user) and self.user_services(uid, executables)):
                 failures.append(USER_SERVICES)
         for relative in ('var/spool/cron/crontabs/'+old_user, 'var/spool/mail/'+old_user, 'var/mail/'+old_user):
             path = self.root/relative
@@ -580,7 +602,7 @@ class Transition:
         return owned[0]['user']
 
     def prepared_matches(self,plan):
-        observed=self.prepare(plan['old']['user'],plan['new']['user'],plan['old']['uid'],plan['source'],plan['yard'],plan['packages'])
+        observed=self.prepare(plan['old']['user'],plan['new']['user'],plan['old']['uid'],plan['source'],plan['yard'],plan['packages'],plan.get('owners'))
         expected={name:value for name,value in plan.items() if name not in ('owners','settings')}
         if observed['boot']!=plan['boot']:
             # Native reboot may restart the same enabled listener. Original
@@ -705,7 +727,7 @@ def main():
         print(json.dumps(dict(current_user=request['user'])))
         return
     if mode == 'observe':
-        plan = transition.prepare(request['old_user'], request['new_user'], request['uid'], request['source'], request['yard'], request.get('packages',[]))
+        plan = transition.prepare(request['old_user'], request['new_user'], request['uid'], request['source'], request['yard'], request.get('packages',[]), request.get('owners'))
         print(json.dumps(dict(plan=plan, pending=False, fingerprint=fingerprint(plan))))
         return
     if mode in ('receipts', 'commit'):
