@@ -149,8 +149,8 @@ func (host IDKeyedHost) rekeyStored(policy Policy, observed StoredPolicy, writab
 		return policy, nil
 	}
 	present := map[string]bool{}
-	if observed.Content != "" || observed.Pairs != "" {
-		stored, err := DecodeStored([]byte(observed.Content), []byte(observed.Pairs))
+	if observed.Content != "" || observed.Pairs != "" || observed.Services != "" {
+		stored, err := DecodeStored([]byte(observed.Content), []byte(observed.Pairs), []byte(observed.Services))
 		if err != nil {
 			return Policy{}, err
 		}
@@ -184,6 +184,9 @@ func policyKeys(policy Policy) []string {
 	}
 	for _, pair := range policy.Pairs {
 		keys = append(keys, pair.From, pair.To)
+	}
+	for _, service := range policy.Services {
+		keys = append(keys, service.From)
 	}
 	for _, binding := range policy.Bindings {
 		keys = append(keys, binding.Yard.Name)
@@ -244,6 +247,10 @@ func rekeyPolicy(policy Policy, keys map[string]string) (Policy, error) {
 	policy.Pairs = slices.Clone(policy.Pairs)
 	for index := range policy.Pairs {
 		policy.Pairs[index].From, policy.Pairs[index].To = key(policy.Pairs[index].From), key(policy.Pairs[index].To)
+	}
+	policy.Services = slices.Clone(policy.Services)
+	for index := range policy.Services {
+		policy.Services[index].From = key(policy.Services[index].From)
 	}
 	policy.Bindings = slices.Clone(policy.Bindings)
 	for index := range policy.Bindings {

@@ -38,7 +38,7 @@ func (client *Client) WritePolicy(
 	if observed.ETag == "" {
 		return yardnetwork.StoredPolicy{}, errors.New("network policy observation ETag is required")
 	}
-	content, pairs, err := yardnetwork.EncodeStored(desired)
+	content, pairs, services, err := yardnetwork.EncodeStored(desired)
 	if err != nil {
 		return yardnetwork.StoredPolicy{}, err
 	}
@@ -55,6 +55,10 @@ func (client *Client) WritePolicy(
 	delete(project.Config, yardnetwork.PairsKey)
 	if len(pairs) != 0 {
 		project.Config[yardnetwork.PairsKey] = string(pairs)
+	}
+	delete(project.Config, yardnetwork.ServicesKey)
+	if len(services) != 0 {
+		project.Config[yardnetwork.ServicesKey] = string(services)
 	}
 	if err := server.UpdateProject(defaultProject, project.Writable(), observed.ETag); err != nil {
 		return yardnetwork.StoredPolicy{}, normalizeError("update network policy", err)
@@ -78,12 +82,12 @@ func readPolicy(server incus.InstanceServer) (yardnetwork.StoredPolicy, error) {
 		}
 		return yardnetwork.StoredPolicy{}, err
 	}
-	content, pairs := project.Config[yardnetwork.PolicyKey], project.Config[yardnetwork.PairsKey]
-	policy, err := yardnetwork.DecodeStored([]byte(content), []byte(pairs))
+	content, pairs, services := project.Config[yardnetwork.PolicyKey], project.Config[yardnetwork.PairsKey], project.Config[yardnetwork.ServicesKey]
+	policy, err := yardnetwork.DecodeStored([]byte(content), []byte(pairs), []byte(services))
 	if err != nil {
 		return yardnetwork.StoredPolicy{}, err
 	}
-	return yardnetwork.StoredPolicy{Policy: policy, Content: content, Pairs: pairs, ETag: etag}, nil
+	return yardnetwork.StoredPolicy{Policy: policy, Content: content, Pairs: pairs, Services: services, ETag: etag}, nil
 }
 
 func (client *Client) InspectNetwork(

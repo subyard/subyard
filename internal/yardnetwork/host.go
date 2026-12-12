@@ -21,14 +21,15 @@ type Yard struct {
 type StoredPolicy struct {
 	Policy  Policy
 	Content string
-	// Pairs is the content of PairsKey.
-	Pairs string
-	ETag  string
+	// Pairs and Services are the contents of PairsKey and ServicesKey.
+	Pairs    string
+	Services string
+	ETag     string
 }
 
 // SameContent reports whether both observations hold the same stored policy.
 func (stored StoredPolicy) SameContent(other StoredPolicy) bool {
-	return stored.Content == other.Content && stored.Pairs == other.Pairs
+	return stored.Content == other.Content && stored.Pairs == other.Pairs && stored.Services == other.Services
 }
 
 type Rule struct {
@@ -95,6 +96,9 @@ type Snapshot struct {
 	// the pairs they declare. A yard without an entry keeps its saved
 	// profile pairs.
 	DeclaredPairs map[string][]Pair `json:",omitempty"`
+	// DeclaredServices maps each yard whose profiles a service source
+	// resolved to the host and LAN services they declare.
+	DeclaredServices map[string][]HostService `json:",omitempty"`
 }
 
 type Locker interface {

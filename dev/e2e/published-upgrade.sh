@@ -543,6 +543,10 @@ iso_project() { printf 'subyard-%s\n' "$1"; }
 iso_instance() { printf 'yard-%s\n' "$1"; }
 iso_guest() { local native="$1"; shift; incus exec "$(iso_instance "$native")" --project "$(iso_project "$native")" -- "$@"; }
 iso_status() { operator_yard -Y "$ISO_B" network status --json; }
+# The host egress record; every root apply rewrites it.
+ISO_EGRESS_RECORD=/run/lock/subyard-network/egress.json
+iso_egress_written() { stat -c %.9Y "$ISO_EGRESS_RECORD" 2>/dev/null || printf 'absent\n'; }
+iso_reconciler_written() { stat -c %.9Y "$RECONCILER" 2>/dev/null || printf 'absent\n'; }
 iso_converged() { iso_status | jq -e '.converged == true and .isolation == true and ((.diagnostic // "") == "")' >/dev/null; }
 iso_names() { iso_status | jq -r '[.bindings[].yard.name] | sort | join(" ")'; }
 iso_names_renamed() { # the policy binds the renamed yard and its peer, not the old name
@@ -628,6 +632,13 @@ verify_isolated_yards_on_candidate() {
   ISO_A_ID="$(yard_id "$ISO_A")" && ISO_B_ID="$(yard_id "$ISO_B")" || die 'the update did not record the isolated yard IDs'
   [ "$(iso_acl_label "$ISO_A")" = "$ISO_A_BASELINE_LABEL" ] || die 'the update relabelled the ACL of a running yard'
   iso_converged || die 'the update left the policy unconverged'
+  # The candidate's power installer installs its engine, then applies the host egress rules
+  # with it, on every update: the record is rewritten after the engine was replaced.
+  if [ "$ISO_EGRESS_AFTER" = absent ] || [ "$ISO_EGRESS_AFTER" = "$ISO_EGRESS_BEFORE" ] \
+    || [ "$ISO_RECONCILER_AFTER" = absent ] || [ "$ISO_RECONCILER_AFTER" = "$ISO_RECONCILER_BEFORE" ] \
+    || ! python3 -c 'import sys; sys.exit(float(sys.argv[1]) < float(sys.argv[2]))' "$ISO_EGRESS_AFTER" "$ISO_RECONCILER_AFTER"; then
+    die "the update did not apply the host egress rules after installing the power reconciler (record $ISO_EGRESS_BEFORE -> $ISO_EGRESS_AFTER, engine $ISO_RECONCILER_BEFORE -> $ISO_RECONCILER_AFTER)"
+  fi
   acl="$(iso_acl_name "$ISO_A")"
   iso_restart "$ISO_A" "$ISO_A"
   [ "$(iso_acl_label "$ISO_A")" = "$ISO_A_ID" ] || die 'the restart did not label the ACL with the yard ID'
@@ -874,13 +885,16 @@ if [ "$BASELINE_037_OR_NEWER" = 1 ]; then
     || die 'the post-quantum identity of the published ledger is unreadable'
 fi
 info "updating to the frozen candidate $CANDIDATE_VERSION"
-# The published launcher starts the update, as it does for an operator.
+# The published launcher starts the update, as it does for an operator. The host egress
+# record and the power reconciler engine are observed right around it.
+ISO_EGRESS_BEFORE="$(iso_egress_written)" ISO_RECONCILER_BEFORE="$(iso_reconciler_written)"
 operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
   "$OPERATOR_HOME/.local/bin/yard" update --yes \
   || {
     report_failed_transition
     die 'candidate update failed'
   }
+ISO_EGRESS_AFTER="$(iso_egress_written)" ISO_RECONCILER_AFTER="$(iso_reconciler_written)"
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready

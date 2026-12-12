@@ -1,0 +1,86 @@
+package cli
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/Subyard/Subyard/internal/domain"
+	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
+)
+
+func TestDeclaredServicesComeFromTheYardsProfiles(t *testing.T) {
+	fixture := newFixture(t)
+	program := fixture.New(Options{Incus: &testkit.Incus{}})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(loaded.Context.Paths.ConfigDir, "profiles", "db-client")
+	if err := os.MkdirAll(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(profile, "profile.conf"), []byte("YARD_EGRESS_SERVICES=\"tcp/5432@gateway udp/514@192.168.1.10\"\n"), 0o644)
+	loaded.Environment["ENVIRONMENT_PROFILES"] = "db-client"
+	services, err := program.declaredServices("default", loaded)
+	want := []yardnetwork.HostService{
+		{From: "default", Protocol: "tcp", Port: 5432, Destination: "gateway", Profile: "db-client"},
+		{From: "default", Protocol: "udp", Port: 514, Destination: "192.168.1.10/32", Profile: "db-client"},
+	}
+	if err != nil || !reflect.DeepEqual(services, want) {
+		t.Fatalf("services=%+v, %v", services, err)
+	}
+	loaded.Environment["ENVIRONMENT_PROFILES"] = ""
+	if services, err = program.declaredServices("default", loaded); err != nil || services != nil {
+		t.Fatalf("a yard without the profile declared %+v, %v", services, err)
+	}
+}
+
+func TestInitNetworkPolicyStepNamesSavedServices(t *testing.T) {
+	added := []yardnetwork.HostService{{From: "client", Protocol: "tcp", Port: 5432, Destination: "gateway", Profile: "db"}}
+	removed := []yardnetwork.HostService{{From: "client", Protocol: "udp", Port: 514, Destination: "192.168.1.10/32", Profile: "syslog"}}
+	text := networkServiceConsequence("", [2][]yardnetwork.HostService{added, removed})
+	for _, want := range []string{
+		"save network service client -> gateway tcp/5432 declared by profile db",
+		"remove network service client -> 192.168.1.10/32 udp/514 declared by profile syslog",
+		"without restarting yards",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("consequence %q lacks %q", text, want)
+		}
+	}
+	if networkServiceConsequence("x", [2][]yardnetwork.HostService{}) != "x" {
+		t.Fatal("no services added consequence text")
+	}
+}
+
+// The network-policy step names pairs and services within the step limit.
+func TestInitNetworkPolicyStepStaysWithinTheStepLimit(t *testing.T) {
+	var services []yardnetwork.HostService
+	var pairs []yardnetwork.Pair
+	for port := 5100; port <= 5105; port++ {
+		services = append(services, yardnetwork.HostService{From: "client", Protocol: "tcp", Port: port, Destination: "gateway", Profile: "db"})
+	}
+	// Distinct targets too many to name.
+	for index := range 10 {
+		pairs = append(pairs, yardnetwork.Pair{From: "client", To: fmt.Sprintf("destination-service-%02d", index), Protocol: "tcp", Port: 5100, Profile: "pool-client"})
+	}
+	for _, withPairs := range []bool{false, true} {
+		var declared [2][]yardnetwork.Pair
+		if withPairs {
+			declared[0] = pairs
+		}
+		consequence := networkPolicyConsequence("Reconcile same-host yard network policy (may restart affected running yards when isolation is enabled)",
+			declared, [2][]yardnetwork.HostService{services})
+		step := domain.OperationStep{ID: "network-policy", Target: "yard client", Observed: "differs", Desired: "network policy",
+			Decision: domain.StepApply, Verify: "converged", Consequence: consequence}
+		if err := domain.ValidateOperationSteps([]domain.OperationStep{step}); err != nil || !strings.Contains(consequence, "as root") ||
+			withPairs && !strings.Contains(consequence, "restarts ") {
+			t.Fatalf("pairs=%t: %q: %v", withPairs, consequence, err)
+		}
+	}
+}

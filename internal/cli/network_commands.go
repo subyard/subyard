@@ -44,8 +44,9 @@ Isolation requires all yards to share one managed Incus bridge.
 Isolation is disabled until explicitly enabled; saved links survive either mode.
 Applying isolation or links while isolation is enabled briefly restarts affected running yards
 and closes their active connections.
-While isolation is enabled, yards on the bridge reach the internet and the gateway's DNS/DHCP,
-but not host, LAN or special-use addresses; applying these host rules needs sudo.
+While isolation is enabled, yards on the bridge reach the internet, the gateway's DNS/DHCP
+and the host and LAN services their environment profiles declare, but no other host, LAN
+or special-use addresses; applying these host rules needs sudo.
 `, cli.options.Program, cli.options.Program, cli.options.Program, cli.options.Program, cli.options.Program)
 }
 
@@ -75,7 +76,7 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 		}
 		service = &yardnetwork.Service{Host: host, Lock: networkruntime.HostLock{}, Guard: func(ctx context.Context) error {
 			return (hostruntime.NetworkGuard{State: hostruntime.LocalNetworkManagerGuardState}).Check(ctx, bridges)
-		}, Egress: networkruntime.EgressFirewall{}}
+		}, Egress: networkruntime.EgressFirewall{}, HostFirewallActive: networkruntime.UFWActive}
 	}
 	if _, keyed := service.Host.(yardnetwork.IDKeyedHost); !keyed {
 		configHome := ""
@@ -199,6 +200,23 @@ func (cli *CLI) declaredPairs(from string, loaded config.Loaded) ([]yardnetwork.
 	return pairs, nil
 }
 
+// declaredServices resolves the host and LAN services that the profiles
+// selected in yard from declare.
+func (cli *CLI) declaredServices(from string, loaded config.Loaded) ([]yardnetwork.HostService, error) {
+	var services []yardnetwork.HostService
+	for _, name := range strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"]) {
+		declared, err := config.ProfileEgressServices(loaded.Context.Paths.ConfigDir, name)
+		if err != nil {
+			return nil, err
+		}
+		for _, service := range declared {
+			services = append(services, yardnetwork.HostService{From: from, Protocol: service.Protocol, Port: service.Port,
+				Destination: service.Destination, Profile: name})
+		}
+	}
+	return services, nil
+}
+
 func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBootstrap) error {
 	if prepared.Loaded.Context.AccessKind != domain.AccessLocal {
 		return errors.New("network policy requires the local owner host")
@@ -294,6 +312,11 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	if service == nil {
 		return errors.New("Incus network policy adapter is unavailable")
 	}
+	// An apply converges the host egress rules through the root helper before
+	// the yard restarts that wait for them.
+	if service.ApplyEgressAsRoot == nil {
+		service.ApplyEgressAsRoot = prepared.CLI.applyEgressAsRoot
+	}
 	// Network commands save the pairs that profiles declare; their plan
 	// names the targets whose ACL changes and restarts.
 	if service.PairSource == nil {
@@ -305,6 +328,17 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			}
 			pairs, err := prepared.CLI.declaredPairs(yard.Name, loaded)
 			return pairs, err == nil, err
+		}
+	}
+	if service.ServiceSource == nil {
+		loadYard := prepared.CLI.networkYardLoader(contexts)
+		service.ServiceSource = func(yard yardnetwork.Yard) ([]yardnetwork.HostService, bool, error) {
+			loaded, found, err := loadYard(yard)
+			if err != nil || !found {
+				return nil, false, err
+			}
+			services, err := prepared.CLI.declaredServices(yard.Name, loaded)
+			return services, err == nil, err
 		}
 	}
 	yards := []yardnetwork.Yard{}
@@ -348,29 +382,60 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 				}
 				fmt.Fprintf(prepared.CLI.options.Stdout, "  %s%s\n", pair, origin)
 			}
-			if len(p.Links) == 0 && len(p.Pairs) == 0 {
+			for _, service := range p.Services {
+				fmt.Fprintf(prepared.CLI.options.Stdout, "  %s (profile %s)\n", service, service.Profile)
+			}
+			if len(p.Links) == 0 && len(p.Pairs) == 0 && len(p.Services) == 0 {
 				fmt.Fprintln(prepared.CLI.options.Stdout, "No explicit links.")
 			}
+			if len(status.HostFirewall) != 0 {
+				fmt.Fprintln(prepared.CLI.options.Stdout, "UFW is enabled and Subyard adds no UFW rules for network services; unless already allowed, admit the gateway services as root:")
+				for _, rule := range status.HostFirewall {
+					fmt.Fprintln(prepared.CLI.options.Stdout, "  "+rule)
+				}
+			}
+		}
+		return nil
+	}
+	// nft is needed for a table and to remove one that a record names or an
+	// unreadable record may name, as the root helper decides.
+	recordState := func() (unreadable, table bool) {
+		if service.Egress == nil {
+			return false, false
+		}
+		record, err := service.Egress.ReadEgress()
+		return err != nil, record != nil && record.Bridge != ""
+	}
+	recordedTable := func() bool {
+		unreadable, table := recordState()
+		return unreadable || table
+	}
+	nftRefusal := func(needed bool) error {
+		if _, found := prepared.CLI.findNFT(); needed && !found {
+			return errors.New("yard isolation needs nft to apply host egress rules; install nftables")
 		}
 		return nil
 	}
 	plan, err := service.Prepare(ctx, yards, change)
 	if err != nil {
-		return err
+		// Whatever the planner refuses, an unreadable record is drift that
+		// every change replaces or removes, and disabling isolation removes
+		// a recorded table, so a missing nft is reported with it.
+		unreadable, table := recordState()
+		disabling := change.Isolation != nil && !*change.Isolation
+		return domain.CollectRefusals(err, nftRefusal(unreadable || disabling && table))
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
-	egressWork := func(ctx context.Context, p yardnetwork.Plan) bool {
-		return service.Egress != nil && egressApplyNeeded(args[0], p.Before.Policy.Isolation != p.Policy.Isolation, egressDrift(ctx))
+	// Only the root helper applies the host egress rules: the command runs
+	// it when the applied rules differ from those of the policy it leaves.
+	egressWork := func(p yardnetwork.Plan) bool {
+		return service.Egress != nil && egressApplyNeeded(args[0], service.EgressDrift(p.FinalPolicy(), p.Snapshot.Networks))
 	}
-	egressPlanned := egressWork(ctx, plan)
-	if egressPlanned && plan.Policy.Isolation {
+	egressPlanned := egressWork(plan)
+	if egressPlanned {
 		// Refuse before any yard restarts when the rules cannot be applied.
-		var nftMissing error
-		if _, found := hostruntime.FindNFT(); !found {
-			nftMissing = errors.New("yard isolation needs nft to apply host egress rules; install nftables")
-		}
-		if err := domain.CollectRefusals(nftMissing,
-			yardnetwork.PrepareEgress(plan.Policy, plan.Snapshot.Networks)); err != nil {
+		needsTable, prepareErr := yardnetwork.PrepareEgress(plan.FinalPolicy(), plan.Snapshot.Networks)
+		if err := domain.CollectRefusals(nftRefusal(needsTable || recordedTable()), prepareErr); err != nil {
 			return err
 		}
 	}
@@ -424,7 +489,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		if err := yardnetwork.CheckApproved(plan, fresh); err != nil {
 			return "", domain.ActionDelta{}, err
 		}
-		if egressWork(ctx, fresh) && !egressPlanned {
+		if egressWork(fresh) && !egressPlanned {
 			return "", domain.ActionDelta{}, fmt.Errorf("%w: host egress rules changed", domain.ErrPlanStale)
 		}
 		current = fresh
@@ -455,10 +520,13 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		if !egressPlanned {
 			return result, err
 		}
-		// The helper re-reads the stored policy, so it also covers a partial apply.
-		egressErr := prepared.CLI.applyEgressAsRoot(ctx)
-		if egressErr == nil {
-			egressErr = egressDrift(ctx)
+		// The apply converged the rules it changed; the helper re-reads the
+		// stored policy for what remains, such as changed host networks.
+		egressErr := egressDrift(ctx)
+		if egressApplyNeeded(args[0], egressErr) {
+			if egressErr = prepared.CLI.applyEgressAsRoot(ctx); egressErr == nil {
+				egressErr = egressDrift(ctx)
+			}
 		}
 		return result, domain.CollectRefusals(err, egressErr)
 	}
@@ -516,14 +584,14 @@ var egressStep = domain.OperationStep{ID: "egress", Target: "nftables/inet/" + y
 	Observed: "differs from policy", Desired: "matches policy", Decision: domain.StepApply,
 	Preconditions: []string{"host network policy lock"}, Verify: "applied egress record matches the policy",
 	Consequence: "replace host egress rules (nftables table inet " + yardnetwork.EgressTable +
-		") as root without restarting yards: while isolation is enabled, yards on the bridge reach the internet " +
-		"and the gateway's DNS/DHCP but not the host or LAN and special-use addresses"}
+		") as root without restarting yards: while isolation is enabled, yards on the bridge reach the internet, " +
+		"the gateway's DNS/DHCP and the host and LAN services their profiles declare, but not the rest of the host or LAN and special-use addresses"}
 
 // egressApplyNeeded reports whether a network command applies the host egress
-// rules as root: when isolation toggles or the rules drifted. Changed host
+// rules as root: when they drifted from the policy it leaves. Changed host
 // networks alone are drift only reconcile applies, so a link needs no sudo.
-func egressApplyNeeded(command string, toggled bool, drift error) bool {
-	return toggled || drift != nil && (command == "reconcile" || !errors.Is(drift, yardnetwork.ErrEgressHostNetworksChanged))
+func egressApplyNeeded(command string, drift error) bool {
+	return drift != nil && (command == "reconcile" || !errors.Is(drift, yardnetwork.ErrEgressHostNetworksChanged))
 }
 
 // applyEgressAsRoot runs the engine's root egress helper, which re-reads

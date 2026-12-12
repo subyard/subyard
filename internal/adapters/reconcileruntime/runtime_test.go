@@ -229,6 +229,12 @@ func TestNetworkPolicyStageMapsDriftAndUsesResolvedYard(t *testing.T) {
 	if len(policy.checked) != 1 || policy.checked[0] != want {
 		t.Fatalf("checked yards = %#v, want %#v", policy.checked, want)
 	}
+	// Host egress rules behind the policy, such as a removed service still
+	// applied, are drift too.
+	policy.checkErr = fmt.Errorf("%w: host egress rules differ", yardnetwork.ErrEgressNotConverged)
+	if converged, err = runtime.CheckStage(context.Background(), ports.ReconcileStageNetworkPolicy); err != nil || converged {
+		t.Fatalf("egress drift result = converged %v, err %v", converged, err)
+	}
 
 	policy.checkErr = nil
 	if err := runtime.ApplyStage(context.Background(), ports.ReconcileStageNetworkPolicy); err != nil {

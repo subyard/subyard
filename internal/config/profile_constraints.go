@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"slices"
 	"strconv"
@@ -24,6 +25,50 @@ type profileConstraintDeclaration struct {
 	requiresHostAccess bool
 	peers              []ProfilePeer
 	serviceRoutes      []string
+	egressServices     []ProfileEgressService
+}
+
+// ProfileEgressService is a host or LAN service that each yard selecting a
+// profile may reach under yard isolation: Destination is "gateway", the
+// host's bridge gateway address, or a canonical IPv4 prefix beyond the host.
+type ProfileEgressService struct {
+	Protocol    string
+	Port        int
+	Destination string
+}
+
+// ProfileEgressServices reads the YARD_EGRESS_SERVICES declaration of a
+// profile, entries of the form tcp/PORT@gateway or udp/PORT@IPV4[/BITS].
+func ProfileEgressServices(configDir, name string) ([]ProfileEgressService, error) {
+	declaration, err := profileDeclaration(configDir, name)
+	return declaration.egressServices, err
+}
+
+func parseProfileEgressServices(value string) ([]ProfileEgressService, bool) {
+	var services []ProfileEgressService
+	for _, entry := range strings.Fields(value) {
+		port, destination, found := strings.Cut(entry, "@")
+		protocol, number, slash := strings.Cut(port, "/")
+		parsed, err := strconv.Atoi(number)
+		if !found || !slash || (protocol != "tcp" && protocol != "udp") ||
+			err != nil || parsed < 1 || parsed > 65535 || strconv.Itoa(parsed) != number {
+			return nil, false
+		}
+		if destination != "gateway" {
+			prefix, err := netip.ParsePrefix(destination)
+			if address, addressErr := netip.ParseAddr(destination); addressErr == nil {
+				prefix, err = address.Prefix(32)
+			}
+			// Only a canonical IPv4 network narrower than the whole Internet.
+			if err != nil || !prefix.Addr().Is4() || prefix.Bits() < 8 || prefix.Masked() != prefix ||
+				(prefix.String() != destination && prefix.Addr().String() != destination) {
+				return nil, false
+			}
+			destination = prefix.String()
+		}
+		services = append(services, ProfileEgressService{Protocol: protocol, Port: parsed, Destination: destination})
+	}
+	return services, true
 }
 
 // ProfileServiceRoutes reads the SERVICE_ROUTES declaration of a profile: the
@@ -102,6 +147,9 @@ func profileDeclaration(configDir, name string) (profileConstraintDeclaration, e
 	var valid bool
 	if declaration.peers, valid = parseProfilePeers(values["YARD_PEERS"]); !valid {
 		problems = append(problems, namedRefusal(domain.ConfigProfileUnsupportedPeers, domain.ConfigProfileName, name))
+	}
+	if declaration.egressServices, valid = parseProfileEgressServices(values["YARD_EGRESS_SERVICES"]); !valid {
+		problems = append(problems, namedRefusal(domain.ConfigProfileUnsupportedEgressServices, domain.ConfigProfileName, name))
 	}
 	for _, service := range strings.Fields(values["SERVICE_ROUTES"]) {
 		if !domain.SafeName(service) {

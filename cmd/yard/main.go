@@ -233,7 +233,11 @@ func main() {
 			Lock: networkruntime.HostLock{}, Egress: networkruntime.EgressFirewall{}}
 		var err error
 		if os.Args[2] == "apply" {
-			err = service.ApplyEgress(ctx, bridge)
+			// The lock lives in /run: a converge after a reboot, as a resumed
+			// full uninstall runs, creates it again.
+			if err = networkruntime.EnsureHostLock(); err == nil {
+				err = service.ApplyEgress(ctx, bridge)
+			}
 		} else {
 			err = service.CheckEgress(ctx, bridge)
 		}

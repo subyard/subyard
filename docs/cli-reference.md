@@ -42,8 +42,9 @@ Isolation requires all yards to share one managed Incus bridge.
 Isolation is disabled until explicitly enabled; saved links survive either mode.
 Applying isolation or links while isolation is enabled briefly restarts affected running yards
 and closes their active connections.
-While isolation is enabled, yards on the bridge reach the internet and the gateway's DNS/DHCP,
-but not host, LAN or special-use addresses; applying these host rules needs sudo.
+While isolation is enabled, yards on the bridge reach the internet, the gateway's DNS/DHCP
+and the host and LAN services their environment profiles declare, but no other host, LAN
+or special-use addresses; applying these host rules needs sudo.
 ```
 
 ## init

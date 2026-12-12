@@ -112,6 +112,11 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 			err = p.DeclarePairs(name, declared)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(snapshot.DeclaredServices)) {
+		if err == nil && known[name] {
+			err = p.DeclareServices(name, snapshot.DeclaredServices[name])
+		}
+	}
 	if err == nil && change.Unpair != nil && !manualUnpair {
 		unpair := *change.Unpair
 		for _, pair := range p.Pairs {
@@ -130,6 +135,7 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	for _, name := range p.Removing {
 		p.Links = slices.DeleteFunc(p.Links, func(link Link) bool { return link.A == name || link.B == name })
 		p.forgetPairs(name)
+		p.Services = slices.DeleteFunc(p.Services, func(service HostService) bool { return service.From == name })
 	}
 	if p.Isolation || len(p.Bindings) > 0 {
 		if snapshot.Clustered || snapshot.Firewall != "nftables" {
