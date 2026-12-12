@@ -266,7 +266,10 @@ Desktop as described above.
 With the Claude integration selected, Orca terminals, native Claude chat and
 agent view use the developer's self-updating Claude in `~/.local/bin`. Agent view
 appends its `--plugin-dir` argument to the existing launch command, so normal PATH
-resolution still applies. Orca's hook installation preserves the managed settings. See [Claude configuration and adoption](configuration.md#coding-agent-compatibility).
+resolution still applies. Claude keeps its versions under `XDG_DATA_HOME`, so a Claude
+that Orca launches installs and updates its own copy in Orca's data directory,
+`/srv/agents/orca/data/claude/versions` (about 430 MB), separate from the developer's
+`~/.local/bin/claude`. Both copies use the yard's managed Claude settings. Orca's hook installation preserves the managed settings. See [Claude configuration and adoption](configuration.md#coding-agent-compatibility).
 
 Orca's stock Claude launch default is `--dangerously-skip-permissions`. In a native
 Claude chat launched with that argument, Orca answers every permission prompt itself,

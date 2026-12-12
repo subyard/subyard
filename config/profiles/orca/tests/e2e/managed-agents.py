@@ -216,7 +216,12 @@ def launch(arguments):
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     print(json.dumps(result), flush=True)
-    assert executable == os.path.realpath(arguments.cli), 'Claude ran another executable'
+    # Claude installs and updates its own copy under the data home it runs with, so a Claude
+    # launched with Orca's XDG_DATA_HOME may run from Orca's versions directory.
+    allowed = os.path.realpath(arguments.cli)
+    versions = os.path.realpath(os.path.join(arguments.xdg, 'claude/versions'))
+    assert executable == allowed or os.path.dirname(executable or '') == versions, \
+        'Claude ran another executable'
     assert result['model_requests'] > 0, 'Claude session did not reach the fixture model'
     return 0
 
