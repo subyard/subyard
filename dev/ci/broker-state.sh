@@ -5,6 +5,7 @@
 # Slot and image records are reduced to allowlisted fields without lease, client or controller
 # identities. All output, journals and errors included, passes the broker's own redaction of SSH
 # keys, secret-named fields and private keys, since failure reasons can quote command lines.
+# SUBYARD_CI_BROKER_REDACTOR exists only so host-free tests can use a freshly built engine.
 set -uo pipefail
 
 section() { printf '\n== %s\n' "$*"; }
@@ -188,35 +189,12 @@ PY
   timeout -k 2s 10s incus storage info default
 }
 
-# The same patterns as sanitizeBrokerText in internal/adapters/testvmsruntime/events.go.
-redact="$(cat <<'PY'
-import re
-import sys
-
-NAMES = r"capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret"
-# Keep quote delimiters and bound each assignment to its line. Spool records
-# and JSON-rendered fields also contain double quotes escaped by JSON encoding.
-FIELD = (r"(?i)\b((?:" + NAMES + r")[ \t]*=[ \t]*)"
-         r"(?:(?P<single>')(?:\\[^\r\n]|[^'\\\r\n])*['\\]?|"
-         r'(?P<double>")(?:\\[^\r\n]|[^"\\\r\n])*["\\]?|'
-         r'(?P<escaped>\\")(?:\\\\\\[^\r\n]|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|\\?)|'
-         r"""[^\s,"']+)""")
-QUOTE = r"\g<single>\g<double>\g<escaped>"
-# Split characters from bounded reads must not depend on the locale's error handler.
-text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
-for pattern, replacement in (
-    (r"\bssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/=]+", "ssh-key [redacted]"),
-    (FIELD, r"\1" + QUOTE + "[redacted]" + QUOTE),
-    (r'(?i)("(?:' + NAMES + r')"\s*:\s*)"(?:\\.|[^"\\])*"', r'\1"[redacted]"'),
-    (r"(?im)^([ \t]*(?:" + NAMES + r")[ \t]*:[ \t]*).*$", r"\1[redacted]"),
-    (r"(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----", "private-key [redacted]"),
-):
-    text = re.sub(pattern, replacement, text)
-# Keep the uploaded log bounded; the newest records come last, so keep the tail.
-data = text.encode("utf-8", "surrogateescape")
-if len(data) > 1 << 20:
-    data = b"[earlier output omitted]\n" + data[-(1 << 20):]
-sys.stdout.buffer.write(data)
-PY
-)"
-collect 2>&1 | python3 -I -c "$redact"
+# The broker's own redaction (sanitizeBrokerText in internal/adapters/testvmsruntime/events.go)
+# is the only path to the log. Without it nothing but the withheld line is printed.
+redactor="${SUBYARD_CI_BROKER_REDACTOR:-/usr/local/libexec/subyard/test-vms-inner}"
+if output="$(collect 2>&1 | "$redactor" _test-vms-redact; exit "${PIPESTATUS[1]}")"; then
+  # Keep the uploaded log bounded; the newest records come last, so keep the tail.
+  printf '%s\n' "$output" | tail -c 1048576
+else
+  echo 'broker state withheld: the broker redactor failed'
+fi

@@ -24,10 +24,14 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
     state, tools = fixture / "state", fixture / "bin"
     for directory in (state / "spool/events", state / "spool/incidents", tools):
         directory.mkdir(parents=True)
+    # The collector redacts through the engine's hidden verb, as the test yard's broker binary.
+    engine = fixture / "engine"
+    subprocess.run(["go", "build", "-o", str(engine), "./cmd/yard"], cwd=root, check=True)
     secret = "secret-identity-value"
     (state / "leases.json").write_text(json.dumps({"slots": [{
         "slot_id": "slot-001", "state": "quarantined", "lease_epoch": 1,
-        "failure_reason": "incus exec e2e-vm-1 --env WORKER_KEY=ssh-ed25519 AAAAC3Nzworker --env x=1: exit status 1",
+        "failure_reason": "incus exec e2e-vm-1 --env WORKER_KEY=ssh-ed25519 AAAAC3Nzworker --env x=1: exit status 1"
+                          " --env TOKEN=\"lease canary\"",
         "state_note": secret,
         "lease_id": secret, "client_id": secret, "capability_hash": secret,
         "controller_fingerprint": secret, "acquire_owner": {"pid": 1, "id": secret}}]}))
@@ -37,6 +41,8 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
                   "readiness_failure": {"phase": "builder-preparation"}, "worker_key": secret,
                   "incident_slot": {"slot_id": "slot-001", "lease_epoch": 1, "client_id": secret}}}))
     (state / "spool/events/0001.json").write_text('{"kind":"lease.acquire","token":"tok-value"}')
+    (state / "spool/events/0002.json").write_text(json.dumps(
+        {"kind": "slot.quarantined", "error": "start password='spool canary' next\nlast"}))
     (state / "spool/incidents/0001.json").write_text('{"incident_id":"i-1","error":"redacted"}')
     # A large journal sorts before the VM fields and once pushed the stop evidence past the cap.
     (state / "spool/incidents/0002.json").write_text(json.dumps({
@@ -60,30 +66,28 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
         (tools / tool).write_text(f"#!/bin/sh\necho {tool} ran\n")
         (tools / tool).chmod(0o700)
     # Journals and errors can quote keys too; stderr is part of the uploaded log.
-    cases = json.loads((root / "tests/fixtures/broker-redaction.json").read_text())
-    journal_input = "".join(f"-- {case['name']} --\n{case['input']}\n" for case in cases)
     (tools / "journalctl").write_text("#!/bin/sh\necho journalctl ran\n"
                                       "echo 'agent key ssh-rsa AAAAB3journal' >&2\n"
+                                      "echo \"stderr secret: 'stderr canary'\" >&2\n"
+                                      "echo \"journal token=\\\"journal canary\\\"\"\n"
                                       "printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\nkeybody\\n"
-                                      "-----END OPENSSH PRIVATE KEY-----\\n'\n"
-                                      "cat <<'BROKER_REDACTION_CASES'\n"
-                                      + journal_input + "BROKER_REDACTION_CASES\n")
-    env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", SUBYARD_CI_BROKER_STATE=str(state))
+                                      "-----END OPENSSH PRIVATE KEY-----\\n'\n")
+    env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", SUBYARD_CI_BROKER_STATE=str(state),
+               SUBYARD_CI_BROKER_REDACTOR=str(engine))
     result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result
     out = result.stdout
-    expected_journal = "".join(f"-- {case['name']} --\n{case['want']}\n" for case in cases)
-    observed_journal = out.split(f"-- {cases[0]['name']} --\n", 1)[-1].split("\n== Incus operations", 1)[0]
-    assert f"-- {cases[0]['name']} --\n" + observed_journal == expected_journal, "broker redaction cases failed"
     for expected in ("--env WORKER_KEY=ssh-key [redacted] --env x=1: exit status 1", '"state": "quarantined"',
-                     '"token":"[redacted]"', "agent key ssh-key [redacted]", "private-key [redacted]",
+                     '"token":[redacted]', "agent key ssh-key [redacted]", "private-key [redacted]",
+                     "journal token=[redacted]", "stderr secret:[redacted]",
                      "base_build_failed", "builder-preparation", '"lease.acquire"', '"incident_id": "i-1"',
-                     '"error": "fixture native builder init failure token=[redacted]"',
+                     '"error": "fixture native builder init failure token=[redacted]',
                      "journalctl ran", "incus ran", "df ran", "vm_1_state:\nSTOPPED\n", "[t] REPLY: last-qmp-reply",
                      'msg="Instance stopped" reason=disconnect', "qemu-stderr-line", "private_key=[redacted]",
                      "unparsed incident (JSONDecodeError):\n{\"incident_id\":\"i-3\", truncated"):
         assert expected in out, (expected, out)
-    for leaked in (secret, "AAAAC3Nzworker", "AAAAB3journal", "tok-value", "keybody", "console-secret", "builder-test-token"):
+    for leaked in (secret, "AAAAC3Nzworker", "AAAAB3journal", "tok-value", "keybody", "console-secret", "builder-test-token",
+                   "canary"):
         assert leaked not in out + result.stderr, (leaked, out)
     incident = out[out.index("-- 0002.json"):out.index("-- 0003.json")]
     names = [line[:-1] for line in incident.splitlines() if line in (
@@ -176,6 +180,12 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
             for value in ("boot console tail", "boot QEMU tail", "QEMU exit event"):
                 assert value in uploaded, (value, uploaded)
                 assert uploaded.index(value) < uploaded.index("vm_2_state:"), uploaded
+
+    # Without the broker redactor no collected byte reaches the log.
+    missing = dict(env, SUBYARD_CI_BROKER_REDACTOR=str(fixture / "missing-engine"))
+    result = subprocess.run(["bash", str(script)], env=missing, capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout == "broker state withheld: the broker redactor failed\n", result
+    assert "journalctl" not in result.stderr and "state directory" not in result.stderr, result.stderr
 
     # Unreadable state still prints the journal and Incus sections.
     for name in ("leases.json", "images.json"):

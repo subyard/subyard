@@ -34,17 +34,10 @@ var (
 	brokerRecordID = regexp.MustCompile(`^[0-9]{20}-[0-9a-f]{16}$`)
 	brokerSlotID   = regexp.MustCompile(`^slot-[0-9]{3}$`)
 	sshKeyValue    = regexp.MustCompile(`\bssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/=]+`)
-	// Match one line at a time, including values cut off by a bounded log read.
-	// Keep the delimiters so adjacent text stays outside the replacement on a second pass.
-	secretField = regexp.MustCompile(`(?i)\b((?:capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret)[ \t]*=[ \t]*)` +
-		`(?:(?P<single>')(?:\\[^\r\n]|[^'\\\r\n])*['\\]?|` +
-		`(?P<double>")(?:\\[^\r\n]|[^"\\\r\n])*["\\]?|` +
-		`(?P<escaped>\\")(?:\\\\\\[^\r\n]|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|\\?)|` +
-		`[^\s,"']+)`)
-	secretFieldQuote = "${single}${double}${escaped}"
-	secretJSON       = regexp.MustCompile(`(?i)("(?:capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret)"\s*:\s*)"(?:\\.|[^"\\])*"`)
-	secretYAML       = regexp.MustCompile(`(?im)^([ \t]*(?:capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret)[ \t]*:[ \t]*).*$`)
-	privateKeyPEM    = regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----`)
+	// A secret-named key and its = or :. There is no value grammar; see maskSecretKeys.
+	secretKey = regexp.MustCompile(`(?i)(?:capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret)[A-Za-z0-9_]*[\\"']*\s*[=:]`)
+	// An unterminated block, for example in a bounded read, is removed to the end.
+	privateKeyPEM = regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----(?:.*?-----END [^-]*PRIVATE KEY-----|.*)`)
 )
 
 type BrokerEvent struct {
@@ -232,31 +225,27 @@ func (recorder EventRecorder) SaveIncident(
 		SlotID:             slot.SlotID,
 		ResourceGeneration: slot.ResourceGeneration,
 		LeaseEpoch:         slot.LeaseEpoch,
-		FailureReason:      redactBrokerText(errorString(cause), 16<<10),
+		FailureReason:      errorString(cause),
 		Context:            leaseContextFromSlot(slot),
 		Diagnostics:        make(map[string]string),
 	}
 	var commandError *CommandError
 	if errors.As(cause, &commandError) {
 		artifact.Command = &CommandEvidence{
-			Command:    redactBrokerText(commandError.Command(), 4096),
+			Command:    commandError.Command(),
 			ExitCode:   commandError.ExitCode,
 			DurationMS: commandError.Duration.Milliseconds(),
-			Error:      redactBrokerText(commandError.Message, 8192),
+			Error:      commandError.Message,
 		}
 	}
 	for name, value := range diagnostics {
 		if !safeIncidentSection(name) {
 			continue
 		}
-		if guestLogTailSection(name) {
-			artifact.Diagnostics[name] = redactBrokerLogTail(value)
-		} else {
-			artifact.Diagnostics[name] = redactBrokerText(value, 256<<10)
-		}
+		artifact.Diagnostics[name] = value
 	}
 	if events := (*vmEventsError)(nil); errors.As(cause, &events) {
-		artifact.Diagnostics[builderEventsSection] = redactBrokerText(events.records, 256<<10)
+		artifact.Diagnostics[builderEventsSection] = events.records
 	}
 	if failure := (*readinessFailure)(nil); errors.As(cause, &failure) {
 		for name, value := range failure.bootDiagnostics {
@@ -266,6 +255,7 @@ func (recorder EventRecorder) SaveIncident(
 	for name, value := range guestResetSections(cause) {
 		artifact.Diagnostics[name] = value
 	}
+	artifact.redactText()
 	if err := validateIncidentArtifact(artifact); err != nil {
 		return IncidentArtifact{}, err
 	}
@@ -307,56 +297,37 @@ func guestLogTailSection(name string) bool {
 func (recorder EventRecorder) Export() (SpoolBatch, error) {
 	batch := SpoolBatch{SchemaVersion: BrokerSpoolSchemaVersion}
 	total := 0
-	account := func(record any, sourceBytes int) (bool, error) {
-		payload, err := json.Marshal(record)
-		if err != nil {
-			return false, err
-		}
-		// Redaction can expand short legacy values. Bound both the files read
-		// and the encoded batch returned to the sink.
-		size := max(sourceBytes, len(payload))
-		if size > maxSpoolBatchPayloadBytes {
-			return false, errors.New("broker spool export exceeds the size limit")
-		}
-		if total+size > maxSpoolBatchPayloadBytes {
-			return false, nil
-		}
-		total += size
-		return true, nil
-	}
 exportRecords:
 	for _, item := range []struct {
 		directory string
-		decode    func([]byte) (bool, error)
+		decode    func([]byte) error
 	}{
 		{
 			directory: recorder.eventDirectory(),
-			decode: func(payload []byte) (bool, error) {
-				event, err := decodeStoredBrokerEvent(payload)
-				if err != nil {
-					return false, err
+			decode: func(payload []byte) error {
+				var event BrokerEvent
+				if err := json.Unmarshal(payload, &event); err != nil {
+					return err
 				}
-				ok, err := account(event, len(payload))
-				if err != nil || !ok {
-					return ok, err
+				if err := validateBrokerEvent(event); err != nil {
+					return err
 				}
 				batch.Events = append(batch.Events, event)
-				return true, nil
+				return nil
 			},
 		},
 		{
 			directory: recorder.incidentDirectory(),
-			decode: func(payload []byte) (bool, error) {
-				incident, err := decodeStoredIncidentArtifact(payload)
-				if err != nil {
-					return false, err
+			decode: func(payload []byte) error {
+				var incident IncidentArtifact
+				if err := json.Unmarshal(payload, &incident); err != nil {
+					return err
 				}
-				ok, err := account(incident, len(payload))
-				if err != nil || !ok {
-					return ok, err
+				if err := validateIncidentArtifact(incident); err != nil {
+					return err
 				}
 				batch.Incidents = append(batch.Incidents, incident)
-				return true, nil
+				return nil
 			},
 		},
 	} {
@@ -385,12 +356,9 @@ exportRecords:
 			if len(payload) > maxSpoolBatchPayloadBytes {
 				return SpoolBatch{}, errors.New("broker spool export exceeds the size limit")
 			}
-			ok, err := item.decode(payload)
-			if err != nil {
+			total += len(payload)
+			if err := item.decode(payload); err != nil {
 				return SpoolBatch{}, fmt.Errorf("decode broker spool %s: %w", entry.Name(), err)
-			}
-			if !ok {
-				break exportRecords
 			}
 		}
 	}
@@ -434,41 +402,6 @@ func (recorder EventRecorder) acknowledgeSpool(eventIDs, incidentIDs []string) e
 		}
 	}
 	return nil
-}
-
-// Stored records may predate the current redactor. Validate the re-sanitized
-// copy so export can retain their identities and acknowledge the original files.
-func decodeStoredBrokerEvent(payload []byte) (BrokerEvent, error) {
-	var event BrokerEvent
-	if err := json.Unmarshal(payload, &event); err != nil {
-		return BrokerEvent{}, err
-	}
-	event.redactText()
-	return event, validateBrokerEvent(event)
-}
-
-func decodeStoredIncidentArtifact(payload []byte) (IncidentArtifact, error) {
-	var incident IncidentArtifact
-	if err := json.Unmarshal(payload, &incident); err != nil {
-		return IncidentArtifact{}, err
-	}
-	incident.redactText()
-	return incident, validateIncidentArtifact(incident)
-}
-
-func (event *BrokerEvent) redactText() {
-	event.Error = redactBrokerText(event.Error, 8192)
-}
-
-func (incident *IncidentArtifact) redactText() {
-	incident.FailureReason = redactBrokerText(incident.FailureReason, 16<<10)
-	if incident.Command != nil {
-		incident.Command.Command = redactBrokerText(incident.Command.Command, 4096)
-		incident.Command.Error = redactBrokerText(incident.Command.Error, 8192)
-	}
-	for name, value := range incident.Diagnostics {
-		incident.Diagnostics[name] = redactBrokerText(value, 256<<10)
-	}
 }
 
 func validateBrokerEvent(event BrokerEvent) error {
@@ -519,8 +452,10 @@ func validateBrokerEvent(event BrokerEvent) error {
 			}
 		}
 	}
-	if event.Error != redactBrokerText(event.Error, 8192) {
-		return errors.New("unredacted broker event error")
+	// The writer redacts; readers check only bounds, so records written under an
+	// earlier rule stay readable until they expire.
+	if !boundedBrokerText(event.Error, 8192) {
+		return errors.New("invalid broker event error")
 	}
 	return nil
 }
@@ -533,20 +468,19 @@ func validateIncidentArtifact(artifact IncidentArtifact) error {
 		return errors.New("invalid broker incident identity")
 	}
 	if !safeLeaseText(artifact.Source, 96) ||
-		artifact.FailureReason != redactBrokerText(artifact.FailureReason, 16<<10) {
+		!boundedBrokerText(artifact.FailureReason, 16<<10) {
 		return errors.New("invalid broker incident fields")
 	}
 	if artifact.Context != nil && validateLeaseContext(*artifact.Context) != nil {
 		return errors.New("invalid broker incident attribution")
 	}
 	if artifact.Command != nil {
-		if artifact.Command.Command != redactBrokerText(artifact.Command.Command, 4096) ||
-			artifact.Command.Error != redactBrokerText(artifact.Command.Error, 8192) {
-			return errors.New("unredacted broker command evidence")
+		if !boundedBrokerText(artifact.Command.Command, 4096) || !boundedBrokerText(artifact.Command.Error, 8192) {
+			return errors.New("invalid broker command evidence")
 		}
 	}
 	for name, value := range artifact.Diagnostics {
-		if !safeIncidentSection(name) || value != redactBrokerText(value, 256<<10) {
+		if !safeIncidentSection(name) || !boundedBrokerText(value, 256<<10) {
 			return errors.New("invalid broker incident diagnostics")
 		}
 	}
@@ -689,10 +623,41 @@ func errorString(err error) string {
 	return err.Error()
 }
 
+// redactText is the write choke point for event text: it runs on the complete
+// decoded text before the record is bounded, stored or archived.
+func (event *BrokerEvent) redactText() {
+	event.Error = redactBrokerText(event.Error, 8192)
+}
+
+// redactText is the write choke point for incident text, diagnostics assembled
+// from boot captures and guest resets included.
+func (incident *IncidentArtifact) redactText() {
+	incident.FailureReason = redactBrokerText(incident.FailureReason, 16<<10)
+	if incident.Command != nil {
+		incident.Command.Command = redactBrokerText(incident.Command.Command, 4096)
+		incident.Command.Error = redactBrokerText(incident.Command.Error, 8192)
+	}
+	for name, value := range incident.Diagnostics {
+		if guestLogTailSection(name) {
+			incident.Diagnostics[name] = redactBrokerLogTail(value)
+		} else {
+			incident.Diagnostics[name] = redactBrokerText(value, 256<<10)
+		}
+	}
+}
+
+// boundedBrokerText reports whether stored text fits its limit and carries no
+// control characters other than newline and tab.
+func boundedBrokerText(value string, maximum int) bool {
+	return len(value) <= maximum && !strings.ContainsFunc(value, func(character rune) bool {
+		return character != '\n' && character != '\t' && (character < 0x20 || character == 0x7f)
+	})
+}
+
 func redactBrokerText(value string, maximum int) string {
 	value = sanitizeBrokerText(value)
 	if len(value) > maximum {
-		for !utf8.RuneStart(value[maximum]) {
+		for maximum > 0 && !utf8.RuneStart(value[maximum]) {
 			maximum--
 		}
 		value = value[:maximum]
@@ -729,22 +694,67 @@ func sanitizeBrokerText(value string) string {
 		}
 		return character
 	}, value)
-	value = sshKeyValue.ReplaceAllString(value, "ssh-key [redacted]")
-	value = secretField.ReplaceAllString(value, "$1"+secretFieldQuote+"[redacted]"+secretFieldQuote)
-	value = secretJSON.ReplaceAllString(value, `${1}"[redacted]"`)
-	value = secretYAML.ReplaceAllString(value, "${1}[redacted]")
+	// Keys first, so a key blob cannot swallow the name of the next line's secret.
 	value = privateKeyPEM.ReplaceAllString(value, "private-key [redacted]")
-	return value
+	value = maskSecretKeys(value)
+	return sshKeyValue.ReplaceAllString(value, "ssh-key [redacted]")
+}
+
+// maskSecretKeys removes the rest of the line after each secret-named key, or
+// the next non-blank line when that line is empty. Quoting, escaping and JSON or
+// YAML rendering cannot end the masked span early. A masked line that ends with
+// another key and no value continues onto the next non-blank line.
+func maskSecretKeys(value string) string {
+	var text strings.Builder
+	position := 0
+	for {
+		match := secretKey.FindStringIndex(value[position:])
+		if match == nil {
+			break
+		}
+		end := position + match[1]
+		text.WriteString(value[position:end] + "[redacted]")
+		for {
+			end = len(value) - len(strings.TrimLeft(value[end:], " \t\n\r\f\v"))
+			line := value[end:]
+			if index := strings.IndexByte(line, '\n'); index >= 0 {
+				line = line[:index]
+			}
+			end += len(line)
+			keys := secretKey.FindAllStringIndex(line, -1)
+			if len(keys) == 0 || strings.TrimSpace(line[keys[len(keys)-1][1]:]) != "" {
+				break
+			}
+		}
+		position = end
+	}
+	return text.String() + value[position:]
+}
+
+// maxRedactStreamBytes bounds the CI diagnostics the redact verb reads.
+const maxRedactStreamBytes = 64 << 20
+
+// RunRedactStream writes the broker redaction of its whole input. It writes
+// nothing and fails when the input cannot be read completely.
+func RunRedactStream(input io.Reader, output io.Writer) int {
+	payload, err := io.ReadAll(io.LimitReader(input, maxRedactStreamBytes+1))
+	if err != nil || len(payload) > maxRedactStreamBytes {
+		return 1
+	}
+	if _, err := io.WriteString(output, sanitizeBrokerText(string(payload))); err != nil {
+		return 1
+	}
+	return 0
 }
 
 func writeImmutableDurable(path string, payload []byte, mode os.FileMode) error {
-	return writeImmutableOwned(path, payload, mode, nil, nil)
+	return writeImmutableOwned(path, payload, mode, nil)
 }
 
-func writeImmutableOwned(path string, payload []byte, mode os.FileMode, owner *safefs.Ownership, equivalent func([]byte) bool) error {
+func writeImmutableOwned(path string, payload []byte, mode os.FileMode, owner *safefs.Ownership) error {
 	file, err := safefs.OpenRegular(path)
 	if err == nil {
-		return compareImmutable(file, payload, owner, false, equivalent)
+		return compareImmutable(file, payload, owner, false)
 	}
 	if !os.IsNotExist(err) {
 		return err
@@ -760,16 +770,16 @@ func writeImmutableOwned(path string, payload []byte, mode os.FileMode, owner *s
 	if err != nil {
 		return errors.New("immutable broker record already exists with different contents")
 	}
-	return compareImmutable(file, payload, owner, true, equivalent)
+	return compareImmutable(file, payload, owner, true)
 }
 
-func compareImmutable(file *os.File, payload []byte, owner *safefs.Ownership, collision bool, equivalent func([]byte) bool) error {
+func compareImmutable(file *os.File, payload []byte, owner *safefs.Ownership, collision bool) error {
 	defer file.Close()
 	current, err := io.ReadAll(file)
 	if err != nil && !collision {
 		return err
 	}
-	if err != nil || (!bytes.Equal(current, payload) && (equivalent == nil || !equivalent(current))) {
+	if err != nil || !bytes.Equal(current, payload) {
 		return errors.New("immutable broker record already exists with different contents")
 	}
 	if owner != nil {
