@@ -342,7 +342,12 @@ func (s Service) CheckEgress(ctx context.Context, bridge string) error {
 	if err != nil && !errors.Is(err, ErrPolicyStoreAbsent) {
 		return err
 	}
-	target, err := targetFor(stored.Policy, bridge)
+	return s.CheckEgressOf(ctx, stored.Policy, bridge)
+}
+
+// CheckEgressOf is CheckEgress against a policy the caller read.
+func (s Service) CheckEgressOf(ctx context.Context, policy Policy, bridge string) error {
+	target, err := targetFor(policy, bridge)
 	if err != nil {
 		return err
 	}

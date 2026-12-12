@@ -1024,3 +1024,24 @@ func TestSecurityRuntimeTreatsOnlyAFailedConnectionAsUnreachable(t *testing.T) {
 		})
 	}
 }
+
+// The missing-project warning claims the network check only when it ran.
+func TestSecurityRuntimeMissingProjectNamesOnlyChecksThatRan(t *testing.T) {
+	for _, network := range []bool{false, true} {
+		runtime := testRuntime(t)
+		var stdout bytes.Buffer
+		runtime.Stdout, runtime.Stderr = &stdout, &stdout
+		delete(runtime.Environment, "SUBYARD_SECURITY_SKIP_LIVE")
+		runtime.Incus = &testkit.Incus{}
+		if network {
+			runtime.Network = func(context.Context) ([]string, []string) { return nil, nil }
+		}
+		if _, err := runtime.CheckSecurity(context.Background(), false, false); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(stdout.String(), `live Incus project "subyard" not found`) ||
+			strings.Contains(stdout.String(), "host network policy was checked") != network {
+			t.Fatalf("network=%t: %q", network, stdout.String())
+		}
+	}
+}

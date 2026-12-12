@@ -61,7 +61,8 @@ func (runtime Runtime) CheckSecurity(
 	state, live, reachable, err := runtime.liveState(ctx)
 	// The network audit reads Incus: a static-only check, without Incus,
 	// skips it.
-	if runtime.Network != nil && reachable {
+	audited := runtime.Network != nil && reachable
+	if audited {
 		failures, warnings := runtime.Network(ctx)
 		for _, message := range failures {
 			findings = append(findings, finding{"fail", message})
@@ -81,9 +82,11 @@ func (runtime Runtime) CheckSecurity(
 				fmt.Sprintf("live Incus project %q is not reachable", runtime.Yard.IncusProject)})
 		}
 		if reachable {
-			findings = append(findings, finding{"warn", fmt.Sprintf(
-				"live Incus project %q not found; the host network policy was checked, the yard contract statically only",
-				runtime.Yard.IncusProject)})
+			message := fmt.Sprintf("live Incus project %q not found; the yard contract was checked statically only", runtime.Yard.IncusProject)
+			if audited {
+				message += "; the host network policy was checked"
+			}
+			findings = append(findings, finding{"warn", message})
 		} else {
 			findings = append(findings, finding{"warn", "live Incus state unavailable; static contract checked only"})
 		}

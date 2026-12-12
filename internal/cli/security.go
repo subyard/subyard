@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
@@ -68,11 +69,19 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 		return nil, nil
 	}
 	var refusals []error
-	contexts, err := cli.powerYardContexts(loaded)
+	contexts, err := cli.loadPowerYardContexts(loaded, false, true)
 	if err != nil {
-		// The policy of this yard stays readable; convergence covers it alone.
-		refusals = append(refusals, fmt.Errorf("registered yards could not be read, so the network policy was checked for this yard only: %w", err))
-		contexts = []domain.Context{loaded.Context}
+		// Convergence covers the yards that loaded, this yard always.
+		causes := []error{err}
+		if many, ok := err.(*domain.Refusals); ok {
+			causes = many.Unwrap()
+		}
+		for _, cause := range causes {
+			refusals = append(refusals, fmt.Errorf("the network policy convergence skips a yard whose settings do not load: %w", cause))
+		}
+		if !slices.ContainsFunc(contexts, func(c domain.Context) bool { return c.YardName == loaded.Context.YardName }) {
+			contexts = append(contexts, loaded.Context)
+		}
 	}
 	service := cli.networkService(contexts)
 	if service == nil {
@@ -84,14 +93,23 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 		yards = append(yards, networkYard(c))
 	}
 	yard := networkYard(loaded.Context)
-	if service.Egress != nil {
-		failure, warning := egressFinding(service.CheckEgress(ctx, ""))
+	// One read of the policy serves every check, so they agree on its revision.
+	stored, err := service.Host.ReadPolicy(ctx)
+	if err != nil {
+		refusals = append(refusals, fmt.Errorf("yard network policy could not be read: %w", err))
+	}
+	// An absent policy store is no policy: the host egress rules must be gone.
+	if service.Egress != nil && (err == nil || errors.Is(err, yardnetwork.ErrPolicyStoreAbsent)) {
+		failure, warning := egressFinding(service.CheckEgressOf(ctx, stored.Policy, ""))
 		refusals = append(refusals, failure)
 		if warning != "" {
 			warnings = append(warnings, warning)
 		}
 	}
-	status, err := service.Status(ctx, yards)
+	if err != nil {
+		return refusalMessages(refusals), warnings
+	}
+	status, err := service.StatusOf(ctx, stored, yards)
 	if err != nil {
 		refusals = append(refusals, fmt.Errorf("yard network policy could not be read: %w", err))
 		return refusalMessages(refusals), warnings
