@@ -42,12 +42,42 @@ bounded() {
 }
 
 queue_errors=0
+runs='repos/subyard/subyard/actions/runs'
+declare -A jobless=()
 has_capacity() {
-  local queued status
-  if queued="$(bounded subyard-github run -- gh api \
-    'repos/subyard/subyard/actions/runs?status=queued&per_page=1' --jq .total_count)"; then
+  local queue queued id attempt name url key jobs status ignored=''
+  if queue="$(bounded subyard-github run -- gh api "$runs?status=queued&per_page=100" --paginate --slurp |
+    jq -r '
+      (now - 3600) as $cutoff |
+      .[0].total_count,
+      ([.[].workflow_runs[]] | unique_by(.id)[] |
+        select(((.run_started_at // .created_at) | fromdateiso8601?) < $cutoff) |
+        [.id, .run_attempt, (.name // "Run \(.id)"), .html_url] | @tsv)
+    ')"; then
     queue_errors=0
-    [[ $queued =~ ^[0-9]+$ ]] || { printf 'ci-pace: invalid queue count\n' >&2; exit 1; }
+    {
+      read -r queued
+      [[ $queued =~ ^[0-9]+$ ]] || { printf 'ci-pace: invalid queue count\n' >&2; exit 1; }
+      while IFS=$'\t' read -r id attempt name url; do
+        key="$id:$attempt"
+        if [[ -z ${jobless[$key]+x} ]]; then
+          jobless[$key]=0
+          if jobs="$(bounded subyard-github run -- gh api "$runs/$id/jobs?per_page=1" --jq .total_count)"; then
+            if [[ $jobs == 0 ]]; then
+              jobless[$key]=1
+              ignored+="${ignored:+, }$name ($url)"
+            fi
+          else
+            status=$?
+            (( status != 124 )) || exit 124
+          fi
+        fi
+        queued=$((queued - jobless[$key]))
+      done
+    } <<<"$queue"
+    if [[ -n $ignored ]]; then
+      printf 'ci-pace: ignoring queued runs older than one hour with no jobs (delete in GitHub): %s\n' "$ignored" >&2
+    fi
     (( queued <= max_queued ))
   else
     status=$?
