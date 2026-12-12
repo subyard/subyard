@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -196,5 +197,79 @@ func TestSecurityCommandReportsANetworkFailure(t *testing.T) {
 	}
 	if code := program.runSecurity(context.Background(), loaded, []string{"--quiet"}); code != 1 || !strings.Contains(stderr.String(), "yard network policy could not be read") {
 		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+// changedHostEgress reports applied rules whose host networks changed since.
+type changedHostEgress struct{ markerEgress }
+
+func (changedHostEgress) ConnectedPrefixes(string) ([]netip.Prefix, error) {
+	return []netip.Prefix{netip.MustParsePrefix("44.31.7.0/24")}, nil
+}
+
+// Host egress rules that miss the saved policy fail the audit; a change of
+// the host's own networks only warns. A broken sibling registration leaves
+// these findings and names itself.
+func TestSecurityGradesHostEgressAndSurvivesABrokenSibling(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		marker  string
+		changed bool
+		fail    string
+		warn    string
+	}{
+		{name: "missing", fail: "host egress rules: "},
+		{name: "stale", marker: "stale", fail: "host egress rules: "},
+		{name: "host networks changed", marker: "applied", changed: true, warn: yardnetwork.ErrEgressHostNetworksChanged.Error()},
+		{name: "applied", marker: "applied"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newFixture(t)
+			// A sibling whose settings cannot be read.
+			fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "broken", "config.env"), "not a setting\n")
+			p, _ := yardnetwork.Decode(nil)
+			p.Isolation, p.AppliedIsolation = true, true
+			host := bridgeHost{&networkCLIHost{policy: p, ready: true}}
+			marker := filepath.Join(fixture.ConfigHome, "egress")
+			if test.marker != "" {
+				fixture.Write(marker, test.marker+"\n")
+			}
+			var egress yardnetwork.EgressHost = markerEgress{marker: marker, bridge: "incusbr0"}
+			if test.changed {
+				egress = changedHostEgress{markerEgress{marker: marker, bridge: "incusbr0"}}
+			}
+			program := fixture.New(Options{Incus: &testkit.Incus{}, NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}, Egress: egress}})
+			loaded, err := program.loadContext("default")
+			if err != nil {
+				t.Fatal(err)
+			}
+			yard := networkYard(loaded.Context)
+			yard.Network = "incusbr0"
+			host.policy.Bindings = []yardnetwork.Binding{{Yard: yard, IPv4: "10.80.0.10"}}
+			failures, warnings := program.networkSecurityFindings(context.Background(), loaded)
+			egressFailures := slices.DeleteFunc(slices.Clone(failures), func(failure string) bool { return !strings.HasPrefix(failure, "host egress rules: ") })
+			if !slices.ContainsFunc(failures, func(failure string) bool { return strings.Contains(failure, "registered yards could not be read") }) ||
+				(test.fail == "") != (len(egressFailures) == 0) ||
+				(test.warn != "") != slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, test.warn) && test.warn != "" }) {
+				t.Fatalf("failures=%q warnings=%q", failures, warnings)
+			}
+		})
+	}
+}
+
+// A failed live read is no contract failure: quiet output still names it.
+func TestQuietSecurityNamesAFailedLiveRead(t *testing.T) {
+	fixture := newFixture(t)
+	p, _ := yardnetwork.Decode(nil)
+	var stderr bytes.Buffer
+	program := fixture.New(Options{Incus: &testkit.Incus{Err: errors.New(`Incus server is missing required API extension "projects"`)},
+		NetworkPolicy: &yardnetwork.Service{Host: &networkCLIHost{policy: p, ready: true}, Lock: testNetworkPolicyLock{}}, Stderr: &stderr})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := program.runSecurity(context.Background(), loaded, []string{"--quiet"}); code != 1 ||
+		!strings.Contains(stderr.String(), "security: inspect live Incus policy") || !strings.Contains(stderr.String(), "missing required API extension") {
+		t.Fatalf("exit=%d stderr=%q", code, stderr.String())
 	}
 }

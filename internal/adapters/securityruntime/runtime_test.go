@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -949,11 +950,11 @@ func TestSecurityRuntimeReportsNetworkFindingsWhenLiveStateFails(t *testing.T) {
 	runtime.State = func(context.Context, Runtime) (ports.ReconcileState, bool, error) {
 		return ports.ReconcileState{}, false, failure
 	}
-	if _, err := runtime.CheckSecurity(context.Background(), true, true); !errors.Is(err, failure) || !errors.Is(err, ErrContract) {
+	// The read error is no contract failure: readiness callers return it.
+	if _, err := runtime.CheckSecurity(context.Background(), true, true); !errors.Is(err, failure) || errors.Is(err, ErrContract) {
 		t.Fatalf("err = %v", err)
 	}
-	// Quiet output keeps the failures, the live read error among them.
-	for _, want := range []string{"[fail] yard network policy is not converged", "[fail] incus unavailable"} {
+	for _, want := range []string{"[fail] yard network policy is not converged"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, stderr.String())
 		}
@@ -990,5 +991,36 @@ func TestSecurityRuntimeAuditsTheNetworkWithoutTheYardProject(t *testing.T) {
 	}
 	if _, err := runtime.CheckSecurity(context.Background(), false, true); !errors.Is(err, ErrContract) || !audited {
 		t.Fatalf("err=%v audited=%t", err, audited)
+	}
+}
+
+// Only a failed connection makes the check static-only. A server that
+// answered but failed validation is a failed live read, and the network
+// audit still runs.
+func TestSecurityRuntimeTreatsOnlyAFailedConnectionAsUnreachable(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		err         error
+		unreachable bool
+	}{
+		{"absent socket", fmt.Errorf("connect to Incus: %w", os.ErrNotExist), true},
+		{"refused dial", fmt.Errorf("get server: %w", &net.OpError{Op: "dial", Net: "unix", Err: errors.New("connection refused")}), true},
+		{"access denied", fmt.Errorf("connect to Incus: %w", domain.ErrIncusAccessDenied), true},
+		{"busy server", fmt.Errorf("get server: %w", ports.ErrIncusUnavailable), true},
+		{"missing extension", errors.New(`Incus server is missing required API extension "projects"`), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := testRuntime(t)
+			runtime.Stdout, runtime.Stderr = io.Discard, io.Discard
+			delete(runtime.Environment, "SUBYARD_SECURITY_SKIP_LIVE")
+			runtime.Incus = &testkit.Incus{Err: test.err}
+			audited := false
+			runtime.Network = func(context.Context) ([]string, []string) { audited = true; return nil, nil }
+			mode, err := runtime.CheckSecurity(context.Background(), false, true)
+			if test.unreachable && (err != nil || mode != "static-only" || audited) ||
+				!test.unreachable && (!errors.Is(err, test.err) || mode != "FAIL" || !audited) {
+				t.Fatalf("mode=%q err=%v audited=%t", mode, err, audited)
+			}
+		})
 	}
 }

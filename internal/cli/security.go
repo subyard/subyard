@@ -49,7 +49,8 @@ func (cli *CLI) runSecurity(
 		return cli.networkSecurityFindings(ctx, loaded)
 	}
 	if _, err := checker.CheckSecurity(ctx, requireLive, quiet); err != nil {
-		if !quiet {
+		// Quiet output keeps the failures; a failed live read is one.
+		if !quiet || !errors.Is(err, securityruntime.ErrContract) {
 			cli.errorf("security: %v", err)
 		}
 		return 1
@@ -60,18 +61,22 @@ func (cli *CLI) runSecurity(
 // networkSecurityFindings audits the yard network policy as it applies to
 // this yard, observed as yard network status observes it: isolation,
 // convergence of the policy and the host egress rules, and the host and LAN
-// services the saved policy allows the yard. Each finding is independent.
+// services the saved policy allows the yard. It collects every failure it
+// can determine; one that needs a failed read is skipped.
 func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loaded) (failures, warnings []string) {
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		return nil, nil
 	}
+	var refusals []error
 	contexts, err := cli.powerYardContexts(loaded)
 	if err != nil {
-		return []string{"yard network policy could not be read: " + err.Error()}, nil
+		// The policy of this yard stays readable; convergence covers it alone.
+		refusals = append(refusals, fmt.Errorf("registered yards could not be read, so the network policy was checked for this yard only: %w", err))
+		contexts = []domain.Context{loaded.Context}
 	}
 	service := cli.networkService(contexts)
 	if service == nil {
-		return nil, nil
+		return refusalMessages(refusals), nil
 	}
 	cli.declarationSources(service, contexts)
 	yards := make([]yardnetwork.Yard, 0, len(contexts))
@@ -79,27 +84,28 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 		yards = append(yards, networkYard(c))
 	}
 	yard := networkYard(loaded.Context)
+	if service.Egress != nil {
+		failure, warning := egressFinding(service.CheckEgress(ctx, ""))
+		refusals = append(refusals, failure)
+		if warning != "" {
+			warnings = append(warnings, warning)
+		}
+	}
 	status, err := service.Status(ctx, yards)
 	if err != nil {
-		return []string{"yard network policy could not be read: " + err.Error()}, nil
+		refusals = append(refusals, fmt.Errorf("yard network policy could not be read: %w", err))
+		return refusalMessages(refusals), warnings
 	}
 	// A disable that has not applied yet still isolates: not converged.
 	if !status.Isolation && !status.AppliedIsolation {
-		warnings = append(warnings, "yard network isolation is off: this yard can reach the host, the LAN, the tailnet and other yards")
+		warnings = append(warnings, "yard network isolation is off: Subyard does not restrict this yard's access to the host, the LAN, the tailnet and other yards")
 	}
 	if !status.Converged {
-		reason := "yard network policy is not converged; run yard network reconcile"
+		reason := errors.New("yard network policy is not converged; run yard network reconcile")
 		if status.Diagnostic != "" {
-			reason = "yard network policy is not converged: " + status.Diagnostic
+			reason = errors.New("yard network policy is not converged: " + status.Diagnostic)
 		}
-		failures = append(failures, reason)
-	}
-	if service.Egress != nil {
-		if err := service.CheckEgress(ctx, ""); errors.Is(err, yardnetwork.ErrEgressHostNetworksChanged) {
-			warnings = append(warnings, err.Error())
-		} else if err != nil {
-			failures = append(failures, "host egress rules: "+err.Error())
-		}
+		refusals = append(refusals, reason)
 	}
 	address := ""
 	for _, binding := range status.Bindings {
@@ -119,5 +125,38 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 			warnings = append(warnings, "UFW is active and Subyard does not manage it; unless already allowed, admit this yard's gateway service as root: "+rule)
 		}
 	}
-	return failures, warnings
+	return refusalMessages(refusals), warnings
+}
+
+// egressFinding grades a host egress check: rules that miss the saved policy
+// fail; a change of the host's own networks, which the next start or
+// reconcile covers, only warns.
+func egressFinding(err error) (failure error, warning string) {
+	switch {
+	case err == nil:
+		return nil, ""
+	case errors.Is(err, yardnetwork.ErrEgressHostNetworksChanged):
+		return nil, err.Error()
+	default:
+		return fmt.Errorf("host egress rules: %w", err), ""
+	}
+}
+
+// refusalMessages lists the collected refusals in their stable order.
+func refusalMessages(refusals []error) []string {
+	collected := domain.CollectRefusals(refusals...)
+	if collected == nil {
+		return nil
+	}
+	var causes []error
+	if many, ok := collected.(*domain.Refusals); ok {
+		causes = many.Unwrap()
+	} else {
+		causes = []error{collected}
+	}
+	messages := make([]string, 0, len(causes))
+	for _, cause := range causes {
+		messages = append(messages, cause.Error())
+	}
+	return messages
 }

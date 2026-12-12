@@ -72,16 +72,21 @@ func (runtime Runtime) CheckSecurity(
 	}
 	if err != nil {
 		// The findings collected so far do not depend on the live state.
-		findings = append(findings, finding{"fail", err.Error()})
-		failures, warnings := render(runtime.Stdout, runtime.Stderr, findings, quiet)
-		return "FAIL", liveFailure{fmt.Errorf("%w: %d failure(s), %d warning(s)", ErrContract, failures, warnings), err}
+		render(runtime.Stdout, runtime.Stderr, findings, quiet)
+		return "FAIL", err
 	}
 	if !live {
 		if requireLive {
 			findings = append(findings, finding{"fail",
 				fmt.Sprintf("live Incus project %q is not reachable", runtime.Yard.IncusProject)})
 		}
-		findings = append(findings, finding{"warn", "live Incus state unavailable; static contract checked only"})
+		if reachable {
+			findings = append(findings, finding{"warn", fmt.Sprintf(
+				"live Incus project %q not found; the host network policy was checked, the yard contract statically only",
+				runtime.Yard.IncusProject)})
+		} else {
+			findings = append(findings, finding{"warn", "live Incus state unavailable; static contract checked only"})
+		}
 	} else {
 		findings = append(findings, runtime.liveFindings(ctx, state, requireLive)...)
 	}
@@ -211,7 +216,12 @@ func (runtime Runtime) liveState(ctx context.Context) (state ports.ReconcileStat
 		return ports.ReconcileState{}, false, false, nil
 	}
 	if _, err := runtime.Incus.Server(ctx); err != nil {
-		return ports.ReconcileState{}, false, false, nil
+		if incusUnreachable(err) {
+			return ports.ReconcileState{}, false, false, nil
+		}
+		// A server that answered but failed validation, such as a missing
+		// API extension, is a failed live read.
+		return ports.ReconcileState{}, false, true, fmt.Errorf("inspect live Incus policy: %w", err)
 	}
 	pool := environmentDefault(runtime.Environment, "SRV_POOL", "default")
 	volume := environmentDefault(runtime.Environment, "SRV_VOLUME", "yard-srv")
@@ -223,12 +233,13 @@ func (runtime Runtime) liveState(ctx context.Context) (state ports.ReconcileStat
 	return state, state.ProjectFound, true, nil
 }
 
-// liveFailure is a contract failure that the failed live read caused; its
-// message is the summary, the rendered findings name the read error.
-type liveFailure struct{ summary, cause error }
-
-func (failure liveFailure) Error() string   { return failure.summary.Error() }
-func (failure liveFailure) Unwrap() []error { return []error{failure.summary, failure.cause} }
+// incusUnreachable reports a failed connection to Incus: no socket, no
+// access to it, a refused or failed dial, or a busy server.
+func incusUnreachable(err error) bool {
+	var dial *net.OpError
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, domain.ErrIncusAccessDenied) ||
+		errors.Is(err, ports.ErrIncusUnavailable) || errors.As(err, &dial) && dial.Op == "dial"
+}
 
 func (runtime Runtime) liveFindings(ctx context.Context, state ports.ReconcileState, requireLive bool) []finding {
 	var result []finding
