@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,7 +31,7 @@ type NetworkGuard struct {
 	// AutomaticRetry omits a manual start from boot-service recovery guidance.
 	AutomaticRetry bool
 
-	statCommand func(string) (os.FileInfo, error)
+	commandFS fs.FS
 }
 
 // Check reports every independent refusal: NetworkManager's effective guard, the runtime state
@@ -212,9 +213,9 @@ func (guard NetworkGuard) lookup(name string) (string, bool) {
 	if guard.Lookup != nil {
 		return guard.Lookup(name)
 	}
-	stat := guard.statCommand
-	if stat == nil {
-		stat = os.Stat
+	commands := guard.commandFS
+	if commands == nil {
+		commands = os.DirFS("/")
 	}
 	candidates := map[string][]string{
 		"systemctl":           {"/usr/bin/systemctl", "/bin/systemctl"},
@@ -224,9 +225,67 @@ func (guard NetworkGuard) lookup(name string) (string, bool) {
 		"nmcli":               {"/usr/bin/nmcli", "/bin/nmcli"},
 	}
 	for _, candidate := range candidates[name] {
-		if info, err := stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+		if name == "systemd-detect-virt" {
+			if path, ok := trustedDetector(commands, candidate); ok {
+				return path, true
+			}
+			continue
+		}
+		if info, err := fs.Stat(commands, strings.TrimPrefix(candidate, "/")); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 			return candidate, true
 		}
+	}
+	return "", false
+}
+
+// trustedDetector validates each directory before traversing it and returns the
+// resolved executable so execution does not follow the original symlinks again.
+func trustedDetector(commands fs.FS, candidate string) (string, bool) {
+	const symlinkLimit = 40 // Linux path resolution limit.
+	directory, links := "/", 0
+	for parts := strings.Split(candidate, "/"); len(parts) != 0; {
+		path := filepath.Join(directory, parts[0])
+		parts = parts[1:]
+		name := strings.TrimPrefix(path, "/")
+		if name == "" {
+			name = "."
+		}
+		info, err := fs.Lstat(commands, name)
+		if err != nil {
+			return "", false
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || stat.Uid != 0 {
+			return "", false
+		}
+		mode := info.Mode()
+		if mode&os.ModeSymlink != 0 {
+			// Linux symlink mode bits are immaterial. The checked parent
+			// directory protects the root-owned link from replacement.
+			if links == symlinkLimit {
+				return "", false
+			}
+			links++
+			target, err := fs.ReadLink(commands, name)
+			if err != nil || target == "" {
+				return "", false
+			}
+			if filepath.IsAbs(target) {
+				directory = "/"
+			}
+			parts = append(strings.Split(target, "/"), parts...)
+			continue
+		}
+		if mode.Perm()&0o022 != 0 {
+			return "", false
+		}
+		if len(parts) == 0 && mode.IsRegular() && mode.Perm()&0o111 != 0 {
+			return path, true
+		}
+		if !mode.IsDir() {
+			return "", false
+		}
+		directory = path
 	}
 	return "", false
 }
