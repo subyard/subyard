@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
@@ -69,19 +68,10 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 		return nil, nil
 	}
 	var refusals []error
-	contexts, err := cli.loadPowerYardContexts(loaded, false, true)
+	// As yard network status, the audit needs every registered yard.
+	contexts, err := cli.powerYardContexts(loaded)
 	if err != nil {
-		// Convergence covers the yards that loaded, this yard always.
-		causes := []error{err}
-		if many, ok := err.(*domain.Refusals); ok {
-			causes = many.Unwrap()
-		}
-		for _, cause := range causes {
-			refusals = append(refusals, fmt.Errorf("the network policy convergence skips a yard whose settings do not load: %w", cause))
-		}
-		if !slices.ContainsFunc(contexts, func(c domain.Context) bool { return c.YardName == loaded.Context.YardName }) {
-			contexts = append(contexts, loaded.Context)
-		}
+		return []string{"yard network policy could not be checked: " + err.Error()}, nil
 	}
 	service := cli.networkService(contexts)
 	if service == nil {
@@ -114,8 +104,10 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 		refusals = append(refusals, fmt.Errorf("yard network policy could not be read: %w", err))
 		return refusalMessages(refusals), warnings
 	}
-	// A disable that has not applied yet still isolates: not converged.
-	if !status.Isolation && !status.AppliedIsolation {
+	// A disable that has not applied yet still isolates: not converged, and
+	// its service exceptions still apply.
+	active := status.Isolation || status.AppliedIsolation
+	if !active {
 		warnings = append(warnings, "yard network isolation is off: Subyard does not restrict this yard's access to the host, the LAN, the tailnet and other yards")
 	}
 	if !status.Converged {
@@ -132,7 +124,7 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 		}
 	}
 	for _, declared := range status.Services {
-		if status.Isolation && declared.From == yard.Name {
+		if active && declared.From == yard.Name {
 			warnings = append(warnings, fmt.Sprintf("the saved yard network policy allows this yard to reach %s/%d at %s (profile %s)",
 				declared.Protocol, declared.Port, declared.Destination, declared.Profile))
 		}

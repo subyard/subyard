@@ -208,29 +208,22 @@ func (changedHostEgress) ConnectedPrefixes(string) ([]netip.Prefix, error) {
 }
 
 // Host egress rules that miss the saved policy fail the audit; a change of
-// the host's own networks only warns. Broken sibling registrations leave
-// these findings, and each names itself.
-func TestSecurityGradesHostEgressAndSurvivesABrokenSibling(t *testing.T) {
+// the host's own networks only warns.
+func TestSecurityGradesHostEgress(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		marker  string
 		changed bool
-		broken  bool
 		fail    string
 		warn    string
 	}{
-		{name: "missing", broken: true, fail: "host egress rules: "},
-		{name: "stale", marker: "stale", broken: true, fail: "host egress rules: "},
+		{name: "missing", fail: "host egress rules: "},
+		{name: "stale", marker: "stale", fail: "host egress rules: "},
 		{name: "host networks changed", marker: "applied", changed: true, warn: yardnetwork.ErrEgressHostNetworksChanged.Error()},
-		{name: "applied", marker: "applied", broken: true},
+		{name: "applied", marker: "applied"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newFixture(t)
-			// Siblings whose settings cannot be read.
-			if test.broken {
-				fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "broken-a", "config.env"), "not a setting\n")
-				fixture.Write(filepath.Join(fixture.ConfigHome, "yards", "broken-b", "config.env"), "not a setting\n")
-			}
 			p, _ := yardnetwork.Decode(nil)
 			p.Isolation, p.AppliedIsolation = true, true
 			host := bridgeHost{&networkCLIHost{policy: p, ready: true}}
@@ -252,12 +245,7 @@ func TestSecurityGradesHostEgressAndSurvivesABrokenSibling(t *testing.T) {
 			host.policy.Bindings = []yardnetwork.Binding{{Yard: yard, IPv4: "10.80.0.10"}}
 			failures, warnings := program.networkSecurityFindings(context.Background(), loaded)
 			egressFailures := slices.DeleteFunc(slices.Clone(failures), func(failure string) bool { return !strings.HasPrefix(failure, "host egress rules: ") })
-			skipped := slices.DeleteFunc(slices.Clone(failures), func(failure string) bool {
-				return !strings.Contains(failure, "skips a yard whose settings do not load")
-			})
-			if test.broken != (len(skipped) == 2 && strings.Contains(skipped[0], `"broken-a"`) && strings.Contains(skipped[1], `"broken-b"`)) ||
-				!test.broken && len(skipped) != 0 ||
-				(test.fail == "") != (len(egressFailures) == 0) ||
+			if (test.fail == "") != (len(egressFailures) == 0) ||
 				(test.warn != "") != slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, test.warn) && test.warn != "" }) {
 				t.Fatalf("failures=%q warnings=%q", failures, warnings)
 			}
@@ -300,5 +288,33 @@ func TestSecurityReadsTheNetworkPolicyOnce(t *testing.T) {
 	program.networkSecurityFindings(context.Background(), loaded)
 	if host.reads != 1 {
 		t.Fatalf("the audit read the policy %d times", host.reads)
+	}
+}
+
+// After an interrupted disable the saved services still apply: the audit
+// names them and their UFW command beside the convergence failure.
+func TestSecurityNamesServicesOfAnInterruptedDisable(t *testing.T) {
+	fixture := newFixture(t)
+	p, _ := yardnetwork.Decode(nil)
+	p.Isolation, p.AppliedIsolation = false, true
+	host := bridgeHost{&networkCLIHost{policy: p, ready: true}}
+	program := fixture.New(Options{Incus: &testkit.Incus{}, NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{},
+		HostFirewallActive: func() bool { return true }}})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	yard := networkYard(loaded.Context)
+	yard.Network = "incusbr0"
+	host.policy.Bindings = []yardnetwork.Binding{{Yard: yard, IPv4: "10.80.0.10"}}
+	host.policy.Services = []yardnetwork.HostService{{From: yard.Name, Protocol: "tcp", Port: 5432, Destination: "gateway", Profile: "db"}}
+	failures, warnings := program.networkSecurityFindings(context.Background(), loaded)
+	if !slices.ContainsFunc(failures, func(failure string) bool { return strings.Contains(failure, "not converged") }) ||
+		!slices.ContainsFunc(warnings, func(warning string) bool {
+			return strings.Contains(warning, "allows this yard to reach tcp/5432 at gateway")
+		}) ||
+		!slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, "from 10.80.0.10 to 10.80.0.1 port 5432") }) ||
+		slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, "isolation is off") }) {
+		t.Fatalf("failures=%q warnings=%q", failures, warnings)
 	}
 }

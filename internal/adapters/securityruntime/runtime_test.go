@@ -964,16 +964,24 @@ func TestSecurityRuntimeReportsNetworkFindingsWhenLiveStateFails(t *testing.T) {
 // Without Incus the check is static-only: it skips the network audit, which
 // reads Incus, and passes.
 func TestSecurityRuntimeSkipsNetworkFindingsWithoutIncus(t *testing.T) {
-	runtime := testRuntime(t)
-	runtime.Stdout, runtime.Stderr = io.Discard, io.Discard
-	audited := false
-	runtime.Network = func(context.Context) ([]string, []string) {
-		audited = true
-		return []string{"yard network policy could not be read: incus unavailable"}, nil
-	}
-	mode, err := runtime.CheckSecurity(context.Background(), false, true)
-	if err != nil || mode != "static-only" || audited {
-		t.Fatalf("mode=%q err=%v audited=%t", mode, err, audited)
+	for _, skip := range []bool{true, false} {
+		runtime := testRuntime(t)
+		runtime.Stdout, runtime.Stderr = io.Discard, io.Discard
+		if skip {
+			// The skip flag holds even with a client that would answer.
+			runtime.Incus = &testkit.Incus{}
+		} else {
+			delete(runtime.Environment, "SUBYARD_SECURITY_SKIP_LIVE")
+		}
+		audited := false
+		runtime.Network = func(context.Context) ([]string, []string) {
+			audited = true
+			return []string{"yard network policy could not be read: incus unavailable"}, nil
+		}
+		mode, err := runtime.CheckSecurity(context.Background(), false, true)
+		if err != nil || mode != "static-only" || audited {
+			t.Fatalf("skip=%t: mode=%q err=%v audited=%t", skip, mode, err, audited)
+		}
 	}
 }
 
@@ -1006,7 +1014,7 @@ func TestSecurityRuntimeTreatsOnlyAFailedConnectionAsUnreachable(t *testing.T) {
 		{"absent socket", fmt.Errorf("connect to Incus: %w", os.ErrNotExist), true},
 		{"refused dial", fmt.Errorf("get server: %w", &net.OpError{Op: "dial", Net: "unix", Err: errors.New("connection refused")}), true},
 		{"access denied", fmt.Errorf("connect to Incus: %w", domain.ErrIncusAccessDenied), true},
-		{"busy server", fmt.Errorf("get server: %w", ports.ErrIncusUnavailable), true},
+		{"busy server", fmt.Errorf("get server: %w", ports.ErrIncusUnavailable), false},
 		{"missing extension", errors.New(`Incus server is missing required API extension "projects"`), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

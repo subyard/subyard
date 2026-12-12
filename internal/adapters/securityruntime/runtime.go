@@ -237,11 +237,12 @@ func (runtime Runtime) liveState(ctx context.Context) (state ports.ReconcileStat
 }
 
 // incusUnreachable reports a failed connection to Incus: no socket, no
-// access to it, a refused or failed dial, or a busy server.
+// access to it, or a refused or failed dial. A server that answered, even
+// with an error status, is reachable.
 func incusUnreachable(err error) bool {
 	var dial *net.OpError
 	return errors.Is(err, os.ErrNotExist) || errors.Is(err, domain.ErrIncusAccessDenied) ||
-		errors.Is(err, ports.ErrIncusUnavailable) || errors.As(err, &dial) && dial.Op == "dial"
+		errors.As(err, &dial) && dial.Op == "dial"
 }
 
 func (runtime Runtime) liveFindings(ctx context.Context, state ports.ReconcileState, requireLive bool) []finding {

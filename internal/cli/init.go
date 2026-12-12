@@ -497,13 +497,6 @@ func (cli *CLI) powerYardContexts(current config.Loaded) ([]domain.Context, erro
 }
 
 func (cli *CLI) powerYardContextsLocked(current config.Loaded, locked bool) ([]domain.Context, error) {
-	return cli.loadPowerYardContexts(current, locked, false)
-}
-
-// loadPowerYardContexts loads the local yards. With collect, a yard whose
-// settings fail to load does not stop the others: the result keeps every
-// loaded context beside the collected load refusals.
-func (cli *CLI) loadPowerYardContexts(current config.Loaded, locked, collect bool) ([]domain.Context, error) {
 	names, err := config.YardNames(
 		current.Context.Paths.ConfigHome,
 	)
@@ -512,7 +505,6 @@ func (cli *CLI) loadPowerYardContexts(current config.Loaded, locked, collect boo
 	}
 	operatorHome := current.Context.Paths.OperatorHome
 	result := make([]domain.Context, 0, len(names))
-	var refusals []error
 	for _, name := range names {
 		environment := make(map[string]string, len(cli.baseEnv))
 		for key, value := range cli.baseEnv {
@@ -530,18 +522,13 @@ func (cli *CLI) loadPowerYardContexts(current config.Loaded, locked, collect boo
 			ConfigLocked:   locked,
 		})
 		if err != nil {
-			err = fmt.Errorf("load power context %q: %w", name, err)
-			if !collect {
-				return nil, err
-			}
-			refusals = append(refusals, err)
-			continue
+			return nil, fmt.Errorf("load power context %q: %w", name, err)
 		}
 		if loaded.Context.AccessKind != domain.AccessRemote {
 			result = append(result, loaded.Context)
 		}
 	}
-	return result, domain.CollectRefusals(refusals...)
+	return result, nil
 }
 
 func (execution *initExecution) prepareStages(ctx context.Context, stages []application.ReconcileStage) error {
