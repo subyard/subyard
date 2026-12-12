@@ -129,6 +129,7 @@ type CLI struct {
 	operatorTerminal             func() bool
 	openTerminal                 func() (*os.File, error)
 	effectiveUID                 func() int
+	findNFT                      func() (string, bool)
 	retainedAdapterCompatibility bool
 	updateProgress               io.Writer
 	releaseTransitionChild       bool
@@ -473,6 +474,7 @@ func New(options Options) (*CLI, error) {
 		return os.OpenFile("/dev/tty", os.O_RDWR, 0)
 	}
 	cli.effectiveUID = os.Geteuid
+	cli.findNFT = hostruntime.FindNFT
 	return cli, nil
 }
 
@@ -1564,9 +1566,33 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			}
 			cli.printReleaseReadiness(releases[index], owner)
 		}
+		if index == 0 {
+			// The first inventory is this host's, whatever yard the selector
+			// names; its egress rules are read even when the inventory is not.
+			label := result.inventory.HostID
+			if label == "" {
+				label = "local"
+			}
+			cli.printEgressDrift(ctx, loaded, label+"  ")
+		}
 	}
 	cli.printNetworkManagerRebootReminder()
 	return code
+}
+
+// printEgressDrift names this host's egress rules that differ from its saved
+// network policy, such as a removed service still applied after an
+// interrupted command. It reads only; drift is not a failure. A remote host
+// reports its own drift in its own status.
+func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string) {
+	service := cli.networkService([]domain.Context{loaded.Context})
+	if service == nil || service.Egress == nil {
+		return
+	}
+	err := service.CheckEgress(ctx, "")
+	if errors.Is(err, yardnetwork.ErrEgressNotConverged) || errors.Is(err, yardnetwork.ErrEgressHostNetworksChanged) {
+		fmt.Fprintf(cli.options.Stdout, "%snetwork  host egress rules drift: %v\n", indent, err)
+	}
 }
 
 // sudoStatusLine names the configured DEV_SUDO mode of a local yard.
@@ -1687,6 +1713,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 		fmt.Fprintf(cli.options.Stdout, "  security FAIL  (inspect: %s security)\n", cli.yardHint(status.Context))
 	}
 	fmt.Fprintf(cli.options.Stdout, "  space    %s\n", status.Facts.Space)
+	cli.printEgressDrift(ctx, loaded, "  ")
 	printIgnoredAssignments(cli.options.Stdout, "  ", "", loaded)
 	cli.printCredentialRotationHint(ctx, loaded, "  ")
 	readiness := cli.releaseReadiness(ctx)

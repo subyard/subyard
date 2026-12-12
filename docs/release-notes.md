@@ -14,6 +14,17 @@
 - The Orca profile sets Orca's Codex Command to the yard launcher and replaces a custom Codex Command.
   A rollback keeps that Command; clear it in Orca's agent settings afterwards so new Codex terminals
   get the earlier release's launch preparation.
+- A Claude that Orca launches installs and updates its own copy in `/srv/agents/orca/data/claude/versions`
+  (about 430 MB), separate from the developer's `~/.local/bin/claude`.
+
+### Yard network isolation
+
+- A profile declares the host and LAN services its yards reach under isolation with
+  `YARD_EGRESS_SERVICES`, for example `tcp/5432@gateway` or `udp/514@192.168.1.10`. Saving one
+  applies the host egress rules through `sudo`. With UFW enabled, `yard network status` prints
+  the `ufw allow` command a gateway service needs.
+- Removing the last isolated yard removes the host egress rules.
+- A rollback to 0.37.0 closes saved services.
 
 ## 0.37.0
 

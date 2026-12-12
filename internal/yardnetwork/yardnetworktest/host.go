@@ -68,11 +68,11 @@ func (h *Host) WritePolicy(_ context.Context, old yardnetwork.StoredPolicy, p ya
 		return yardnetwork.StoredPolicy{}, errors.New("injected restart acknowledgement failure")
 	}
 	h.version++
-	content, pairs, err := yardnetwork.EncodeStored(p)
+	content, pairs, services, err := yardnetwork.EncodeStored(p)
 	if err != nil {
 		return yardnetwork.StoredPolicy{}, err
 	}
-	h.Stored = yardnetwork.StoredPolicy{Policy: Clone(p), Content: string(content), Pairs: string(pairs), ETag: fmt.Sprint(h.version)}
+	h.Stored = yardnetwork.StoredPolicy{Policy: Clone(p), Content: string(content), Pairs: string(pairs), Services: string(services), ETag: fmt.Sprint(h.version)}
 	h.Events = append(h.Events, "policy")
 	return h.Stored, nil
 }

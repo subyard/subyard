@@ -86,7 +86,7 @@ func resolveCoreCommand(definition command.Definition) (coreCommandBehavior, err
 		behavior.prepare = (*preparedCommand).prepareTeardown
 		behavior.shellActions = func(root string) map[string]map[string]shelladapter.Action {
 			actions := map[string]shelladapter.Action{}
-			for _, phase := range []string{"apply", "prepare-lock", "check-sessions", "check-profiles", "remove-shared", "remove-files", "stop-services"} {
+			for _, phase := range []string{"apply", "prepare-lock", "check-sessions", "check-profiles", "remove-shared", "converge-egress", "remove-files", "stop-services"} {
 				actions[phase] = shelladapter.Action{Path: filepath.Join(root, "scripts/teardown-physical.sh"), Direct: true}
 			}
 			return map[string]map[string]shelladapter.Action{"teardown": actions}

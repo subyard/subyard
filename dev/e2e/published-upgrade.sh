@@ -185,6 +185,11 @@ if [ "$OLD_VERSION" = 0.32.0 ] && [[ " $PUBLISHED_AGENTS " = *" codex "* ]]; the
 RENAME_CHECKS=0
 IFS=. read -r old_major old_minor _ <<<"$OLD_VERSION"
 if [ "$old_major" -gt 0 ] || [ "$old_minor" -ge 36 ]; then RENAME_CHECKS=1; fi
+BASELINE_037_OR_NEWER=0
+if [ "$old_major" -gt 0 ] || [ "$old_minor" -ge 37 ]; then BASELINE_037_OR_NEWER=1; fi
+# Only 0.36.x has yard IDs but predates selection-based test-VM pool access.
+POOL_UPGRADE_CHECKS=0
+if [ "$RENAME_CHECKS" = 1 ] && [ "$BASELINE_037_OR_NEWER" = 0 ]; then POOL_UPGRADE_CHECKS=1; fi
 # Retained local configuration through update, rollback and the update after it: the 0.32.0
 # Codex lane covers the update, and the Codex lane of 0.36.0, the oldest rollback target above
 # the refusing boundaries, the whole round trip.
@@ -531,13 +536,17 @@ verify_historical_yard_on() { # <label>
 }
 
 # Two isolated, linked yards of the published release with an exclusive credential. The candidate
-# keys their network policy, ACL labels and credential assignment by ID and renames one; the
+# converges their network policy, ACL labels and credential assignment on IDs and renames one; the
 # rollback target, its boot reconciler and the update after it read what the candidate wrote.
 ISO_A=pu-a ISO_B=pu-b ISO_RENAMED=pu-c
 iso_project() { printf 'subyard-%s\n' "$1"; }
 iso_instance() { printf 'yard-%s\n' "$1"; }
 iso_guest() { local native="$1"; shift; incus exec "$(iso_instance "$native")" --project "$(iso_project "$native")" -- "$@"; }
 iso_status() { operator_yard -Y "$ISO_B" network status --json; }
+# The host egress record; every root apply rewrites it.
+ISO_EGRESS_RECORD=/run/lock/subyard-network/egress.json
+iso_egress_written() { stat -c %.9Y "$ISO_EGRESS_RECORD" 2>/dev/null || printf 'absent\n'; }
+iso_reconciler_written() { stat -c %.9Y "$RECONCILER" 2>/dev/null || printf 'absent\n'; }
 iso_converged() { iso_status | jq -e '.converged == true and .isolation == true and ((.diagnostic // "") == "")' >/dev/null; }
 iso_names() { iso_status | jq -r '[.bindings[].yard.name] | sort | join(" ")'; }
 iso_names_renamed() { # the policy binds the renamed yard and its peer, not the old name
@@ -606,17 +615,30 @@ seed_isolated_yards() {
     >"$STATE_ROOT/keys-add.log" 2>&1 || die 'exclusive credential add failed'
   ISO_CREDENTIAL="$(operator_yard -Y "$ISO_A" keys list | awk -F '\t' '$8=="pu-cred" {print $1}')"
   [ -n "$ISO_CREDENTIAL" ] || die 'the exclusive credential is not listed'
-  [ "$(iso_acl_label "$ISO_A")" = "$ISO_A" ] || die 'the published release did not label the ACL by name'
+  # 0.37.0 began labelling new ACLs by stable yard ID.
+  ISO_A_BASELINE_LABEL="$ISO_A"
+  if [ "$BASELINE_037_OR_NEWER" = 1 ]; then
+    ISO_A_BASELINE_LABEL="$(yard_id "$ISO_A")" || die 'the published yard ID is unreadable'
+  fi
+  [ "$(iso_acl_label "$ISO_A")" = "$ISO_A_BASELINE_LABEL" ] \
+    || die "the published release did not label the ACL with $ISO_A_BASELINE_LABEL"
   ok 'published release isolated two linked yards and assigned an exclusive credential'
 }
 
-# The candidate keys the stores by ID: a restart relabels the stopped yard's ACL, a policy write
-# keys the policy, keys sync keys the assignment; then it renames the running yard.
+# On 0.36.x state, a restart relabels the stopped yard's ACL, a policy write keys the policy,
+# and keys sync keys the assignment. Both baselines must converge on IDs before the rename.
 verify_isolated_yards_on_candidate() {
   local acl actor
   ISO_A_ID="$(yard_id "$ISO_A")" && ISO_B_ID="$(yard_id "$ISO_B")" || die 'the update did not record the isolated yard IDs'
-  [ "$(iso_acl_label "$ISO_A")" = "$ISO_A" ] || die 'the update relabelled the ACL of a running yard'
+  [ "$(iso_acl_label "$ISO_A")" = "$ISO_A_BASELINE_LABEL" ] || die 'the update relabelled the ACL of a running yard'
   iso_converged || die 'the update left the policy unconverged'
+  # The candidate's power installer installs its engine, then applies the host egress rules
+  # with it, on every update: the record is rewritten after the engine was replaced.
+  if [ "$ISO_EGRESS_AFTER" = absent ] || [ "$ISO_EGRESS_AFTER" = "$ISO_EGRESS_BEFORE" ] \
+    || [ "$ISO_RECONCILER_AFTER" = absent ] || [ "$ISO_RECONCILER_AFTER" = "$ISO_RECONCILER_BEFORE" ] \
+    || ! python3 -c 'import sys; sys.exit(float(sys.argv[1]) < float(sys.argv[2]))' "$ISO_EGRESS_AFTER" "$ISO_RECONCILER_AFTER"; then
+    die "the update did not apply the host egress rules after installing the power reconciler (record $ISO_EGRESS_BEFORE -> $ISO_EGRESS_AFTER, engine $ISO_RECONCILER_BEFORE -> $ISO_RECONCILER_AFTER)"
+  fi
   acl="$(iso_acl_name "$ISO_A")"
   iso_restart "$ISO_A" "$ISO_A"
   [ "$(iso_acl_label "$ISO_A")" = "$ISO_A_ID" ] || die 'the restart did not label the ACL with the yard ID'
@@ -711,7 +733,9 @@ retire_isolated_yards() {
   local name
   operator_yard -Y "$ISO_B" network isolation off --yes >"$STATE_ROOT/isolation-off.log" 2>&1 \
     || { cat "$STATE_ROOT/isolation-off.log" >&2; die 'isolation off failed'; }
-  for name in "$ISO_RENAMED" "$ISO_B" "$POOL_YARD"; do
+  local -a yards=("$ISO_RENAMED" "$ISO_B")
+  if [ "$POOL_UPGRADE_CHECKS" = 1 ]; then yards+=("$POOL_YARD"); fi
+  for name in "${yards[@]}"; do
     operator_yard -Y "$name" teardown --yes >"$STATE_ROOT/teardown-$name.log" 2>&1 \
       || { cat "$STATE_ROOT/teardown-$name.log" >&2; die "teardown of isolated yard $name failed"; }
   done
@@ -742,9 +766,11 @@ published_extra_cleanup() {
   return "$failed"
 }
 
-# The first write after the update creates the post-quantum identity; new and rotated values
-# are post-quantum and decrypt with it. A rollback target with post-quantum read compatibility
-# (0.36.0) and the update after it keep reading them.
+# A fresh 0.37.0 or newer ledger has a post-quantum-only age.txt. Older baselines
+# have a classic age.txt and stay pending until the candidate creates age-pq.txt.
+# New and rotated values decrypt across the round trip, including on 0.36.0.
+PQ_IDENTITY="$SETTINGS/keys/identity/age-pq.txt"
+if [ "$BASELINE_037_OR_NEWER" = 1 ]; then PQ_IDENTITY="$SETTINGS/keys/identity/age.txt"; fi
 pq_head_recipients() { # the age recipients of the credential's heads
   # shellcheck disable=SC2016 # The operator shell expands it.
   operator_env bash -c 'jq -rs "[.[] as \$r | select(([.[].parents // []] | flatten | index(\$r.revisionId)) == null) | \$r.sops.age[].recipient] | .[]" "$1/keys/shared/records/$2"/*.json' \
@@ -763,13 +789,22 @@ expect_pq_value() { # <label> <value>
   [ -n "$file" ] && [ "$(operator_env cat "$file")" = "$2" ] || die "$1: the post-quantum value did not decrypt"
 }
 verify_pq_credentials_on_candidate() {
-  # The update leaves the identity alone; the first credential write after it creates it.
-  ! operator_env test -e "$SETTINGS/keys/identity/age-pq.txt" || die 'the update itself created the post-quantum identity'
-  operator_yard keys status >"$STATE_ROOT/pq-status.log" 2>&1 && grep -Eq '^keys .* pq=pending$' "$STATE_ROOT/pq-status.log" \
-    || { cat "$STATE_ROOT/pq-status.log" >&2; die 'keys status does not show the updated host as pending'; }
+  local expected_status=pending
+  if [ "$BASELINE_037_OR_NEWER" = 1 ]; then
+    [ "$(operator_env sha256sum "$PQ_IDENTITY")" = "$PUBLISHED_PQ_DIGEST" ] \
+      || die 'the update changed the published post-quantum identity'
+    expected_status=yes
+  else
+    ! operator_env test -e "$PQ_IDENTITY" || die 'the update itself created the post-quantum identity'
+  fi
+  if ! operator_yard keys status >"$STATE_ROOT/pq-status.log" 2>&1 \
+    || ! grep -Eq "^keys .* pq=$expected_status\$" "$STATE_ROOT/pq-status.log"; then
+    cat "$STATE_ROOT/pq-status.log" >&2
+    die "keys status does not show pq=$expected_status after update"
+  fi
   printf 'TOKEN=pu-pq-1' | operator_yard keys add pu-pq --consumer staging-env --zone pu-pq --yes >"$STATE_ROOT/pq-add.log" 2>&1 \
     || { cat "$STATE_ROOT/pq-add.log" >&2; die 'adding a post-quantum value failed'; }
-  operator_env test -f "$SETTINGS/keys/identity/age-pq.txt" || die 'the first write did not create the post-quantum identity'
+  operator_env test -f "$PQ_IDENTITY" || die 'the candidate write left no post-quantum identity'
   operator_yard keys status >"$STATE_ROOT/pq-status.log" 2>&1 && grep -Eq '^keys .* pq=yes$' "$STATE_ROOT/pq-status.log" \
     || { cat "$STATE_ROOT/pq-status.log" >&2; die 'keys status does not show this host as post-quantum'; }
   PQ_CREDENTIAL="$(operator_yard keys list | awk -F '\t' '$8=="pu-pq" {print $1}')"
@@ -780,7 +815,7 @@ verify_pq_credentials_on_candidate() {
     || { cat "$STATE_ROOT/pq-rotate.log" >&2; die 'rotating the post-quantum value failed'; }
   expect_pq_head 'candidate rotate'
   expect_pq_value 'candidate rotate' TOKEN=pu-pq-2
-  ok 'the first write after the update created the post-quantum identity; new and rotated values are post-quantum and decrypt'
+  ok 'the candidate writes and decrypts new and rotated post-quantum values'
 }
 
 # Cleanup removes the journal, so a failed update reports its stopping point first.
@@ -835,7 +870,8 @@ if [ "$CONFIG_WORKFLOW_CHECKS" = 1 ]; then
   verify_config_workflow 'published release'
 fi
 prepare_retained_git_settings
-[ "$RENAME_CHECKS" = 0 ] || { seed_historical_named_yard; seed_isolated_yards; seed_stopped_pool_yard; }
+[ "$RENAME_CHECKS" = 0 ] || { seed_historical_named_yard; seed_isolated_yards; }
+[ "$POOL_UPGRADE_CHECKS" = 0 ] || seed_stopped_pool_yard
 
 if [ "$PUBLISHED_MODE" != direct ]; then
   assert_source_refusal
@@ -843,19 +879,26 @@ if [ "$PUBLISHED_MODE" != direct ]; then
   exit 0
 fi
 
-[ "$RENAME_CHECKS" = 0 ] || verify_update_plan_names_pool_access
+[ "$POOL_UPGRADE_CHECKS" = 0 ] || verify_update_plan_names_pool_access
+if [ "$BASELINE_037_OR_NEWER" = 1 ]; then
+  PUBLISHED_PQ_DIGEST="$(operator_env sha256sum "$PQ_IDENTITY")" \
+    || die 'the post-quantum identity of the published ledger is unreadable'
+fi
 info "updating to the frozen candidate $CANDIDATE_VERSION"
-# The published launcher starts the update, as it does for an operator.
+# The published launcher starts the update, as it does for an operator. The host egress
+# record and the power reconciler engine are observed right around it.
+ISO_EGRESS_BEFORE="$(iso_egress_written)" ISO_RECONCILER_BEFORE="$(iso_reconciler_written)"
 operator_env env YARD_RELEASE_BASE_URL="file://$RELEASE_ROOT" YARD_RELEASE_VERSION="$CANDIDATE_VERSION" \
   "$OPERATOR_HOME/.local/bin/yard" update --yes \
   || {
     report_failed_transition
     die 'candidate update failed'
   }
+ISO_EGRESS_AFTER="$(iso_egress_written)" ISO_RECONCILER_AFTER="$(iso_reconciler_written)"
 CANDIDATE_RELEASE_TARGET="$(operator_env readlink "$OPERATOR_HOME/.subyard/runtime/current")"
 write_fixture_value "$CANDIDATE_RELEASE_TARGET_STATE" "$CANDIDATE_RELEASE_TARGET"
 assert_ready
-# Check the first credential write before reprovisioning can create the identity.
+# Check the first candidate credential write before reprovisioning can create an identity.
 verify_pq_credentials_on_candidate
 guest test ! -e /etc/apt/apt.conf.d/99force-ipv4 || die 'candidate kept the legacy APT IPv4 override'
 migrate_retained_git_settings
@@ -878,9 +921,9 @@ if [ "$LOCAL_CONFIG_CHECKS" = 1 ]; then
 fi
 [ "$CONFIG_WORKFLOW_CHECKS" = 0 ] || verify_config_workflow 'candidate update'
 ok 'update reached Ready with the same instance and guest data'
+[ "$POOL_UPGRADE_CHECKS" = 0 ] || operator_env test ! -e "$SETTINGS/yards/$POOL_YARD/test-vms-grant.json" \
+  || die "the update granted the stopped yard $POOL_YARD before its init"
 [ "$RENAME_CHECKS" = 0 ] || {
-  operator_env test ! -e "$SETTINGS/yards/$POOL_YARD/test-vms-grant.json" \
-    || die "the update granted the stopped yard $POOL_YARD before its init"
   verify_historical_yard_rename_refused
   verify_isolated_yards_on_candidate
 }

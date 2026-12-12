@@ -103,6 +103,9 @@ type initExecution struct {
 	// networkPairs are the declared pairs the network-policy stage saves
 	// and removes under isolation.
 	networkPairs [2][]yardnetwork.Pair
+	// networkServices are the declared host and LAN services the
+	// network-policy stage saves and removes under isolation.
+	networkServices [2][]yardnetwork.HostService
 	// bridgeConversion records whether the Incus stage turns off the owned
 	// bridge's IPv4 filter on a host inside a user namespace.
 	bridgeConversion reconcileruntime.BridgeConversion
@@ -450,6 +453,21 @@ func (cli *CLI) initPlatformWithDispatcher(
 			}
 			pairs, err := cli.declaredPairs(yard.Name, loaded)
 			return pairs, err == nil, err
+		}
+	}
+	if networkPolicy != nil && networkPolicy.ServiceSource == nil {
+		// Likewise this yard's host and LAN services; saving them applies
+		// the host egress rules through the root helper at once.
+		self := networkYard(loaded.Context)
+		networkPolicy.ServiceSource = func(yard yardnetwork.Yard) ([]yardnetwork.HostService, bool, error) {
+			if yard != self {
+				return nil, false, nil
+			}
+			services, err := cli.declaredServices(yard.Name, loaded)
+			return services, err == nil, err
+		}
+		if networkPolicy.ApplyEgressAsRoot == nil {
+			networkPolicy.ApplyEgressAsRoot = cli.applyEgressAsRoot
 		}
 	}
 	return cli.activation.runtime(reconcileruntime.Runtime{

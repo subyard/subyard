@@ -603,6 +603,9 @@ func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *applicat
 			}
 			removals = append(removals, *yard.Network)
 		}
+		if cli.options.AdapterRunner == nil && service.ApplyEgressAsRoot == nil {
+			service.ApplyEgressAsRoot = warnOnEgressFailure(diagnostics, cli.applyEgressAsRoot)
+		}
 		err = service.WithRemovals(ctx, removals, apply, after)
 	}
 	if err == nil {
@@ -732,4 +735,16 @@ func hasOtherRegisteredLocalYard(current string, yards []domain.Context) bool {
 		}
 	}
 	return false
+}
+
+// warnOnEgressFailure applies the host egress rules after a removal. The
+// yards are already removed: a failed apply leaves rules that status reports
+// as drift and reconcile repairs, so it warns instead of failing the teardown.
+func warnOnEgressFailure(diagnostics io.Writer, apply func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := apply(ctx); err != nil {
+			fmt.Fprintf(diagnostics, "Warning: %v; yard network status reports the host egress rules as drift until yard network reconcile applies them\n", err)
+		}
+		return nil
+	}
 }

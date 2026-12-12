@@ -442,6 +442,12 @@ cleanup() {
     mutation_armed=0
   fi
   bridge_ipv6_restore >/dev/null 2>&1 || cleanup_failed=1
+  # A failure while A selects the synthetic service profile deselects it.
+  if [ "$mutation_armed" = 1 ] && [ "${#YARDS[@]}" -gt 0 ] \
+    && [ -f "$STATE/config/yards/${YARDS[0]}/config.env" ]; then
+    sed -i 's/^ENVIRONMENT_PROFILES=egress-fixture$/ENVIRONMENT_PROFILES=/' \
+      "$STATE/config/yards/${YARDS[0]}/config.env" || cleanup_failed=1
+  fi
   if [ "$mutation_armed" = 1 ] && [ "${#YARDS[@]}" -gt 0 ] \
     && [ -x "$YARD_BIN" ]; then
     network isolation off --yes >/dev/null 2>&1 || cleanup_failed=1
@@ -1171,6 +1177,38 @@ network unlink "${YARDS[0]}" "${YARDS[2]}" --port tcp/18080 --yes
 for name in "${YARDS[@]}"; do wait_guest "$name"; start_tcp_server "$name"; done
 assert_blocked "${YARDS[0]}" "$c_ip"
 ok 'a pair admits only its source, direction and port, and unlink --port removes it'
+
+info 'granting A a gateway and a LAN service through a selected profile'
+# A copy of the installed profile catalog adds a synthetic profile that declares
+# the services; the installed runtime stays the frozen candidate.
+SERVICE_CONFIG="$STATE/service-config"
+[ ! -e "$SERVICE_CONFIG" ] || die 'service profile catalog already exists'
+install -d -m 0755 "$SERVICE_CONFIG"
+cp -a -- "$YARD_RUNTIME_ROOT/current/config/." "$SERVICE_CONFIG/" \
+  || die 'could not copy the installed profile catalog'
+install -d -m 0755 "$SERVICE_CONFIG/profiles/egress-fixture"
+printf "PROFILE_NAME=egress-fixture\nYARD_EGRESS_SERVICES='tcp/18090@gateway tcp/18090@192.168.77.2'\n" \
+  | install -m 0644 /dev/stdin "$SERVICE_CONFIG/profiles/egress-fixture/profile.conf"
+select_profiles() {
+  sed -i "s/^ENVIRONMENT_PROFILES=.*/ENVIRONMENT_PROFILES=$2/" "$SUBYARD_CONFIG_HOME/yards/$1/config.env"
+}
+service_network() { SUBYARD_CONFIG_DIR="$SERVICE_CONFIG" network "$@"; }
+select_profiles "${YARDS[0]}" egress-fixture
+service_network reconcile --yes
+SUBYARD_CONFIG_DIR="$SERVICE_CONFIG" status_json | jq -e --arg a "${YARDS[0]}" '
+  .converged == true and ([.services[] | {from, protocol, port, destination}] | sort) == [
+    {"from":$a,"protocol":"tcp","port":18090,"destination":"192.168.77.2/32"},
+    {"from":$a,"protocol":"tcp","port":18090,"destination":"gateway"}]
+' >/dev/null || die 'reconcile did not save the declared services of A'
+[ "$(reached_egress_targets "${YARDS[0]}")" = "$gateway"$'\n'"192.168.77.2" ] \
+  || die "A did not reach exactly its granted services: $(reached_egress_targets "${YARDS[0]}" | tr '\n' ' ')"
+[ -z "$(reached_egress_targets "${YARDS[1]}")" ] || die 'control yard B reached a service granted to A'
+select_profiles "${YARDS[0]}" ''
+service_network reconcile --yes
+status_json | jq -e '.converged == true and ((.services // []) | length == 0)' >/dev/null \
+  || die 'reconcile kept a deselected service'
+[ -z "$(reached_egress_targets "${YARDS[0]}")" ] || die 'A still reached a revoked service'
+ok 'a selected profile grants only its yard its declared services, and reconcile revokes them'
 
 info 'checking IPv4, MAC, and link-local IPv6 bypass resistance'
 guest "${YARDS[2]}" ip address add "$b_ip/32" dev eth0

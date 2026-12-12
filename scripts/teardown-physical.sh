@@ -43,6 +43,11 @@ case "${1:-apply}" in
     done <<< "$removed_bridges"
     nm_unmanaged_guard_reconcile
     exit 0 ;;
+  converge-egress)
+    # After the yards are removed and outside their network lock: the host
+    # egress table follows the remaining host policy.
+    require_root "converging the host egress rules of yard isolation requires root"
+    exec "${SUBYARD_DISPATCHER_PATH:?}" _network-egress apply ;;
   remove-files)
     if teardown_guard files-need-root; then
       require_root "removing approved private installation roots requires root"
