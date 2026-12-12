@@ -217,6 +217,15 @@ while guest_root test -e "/proc/$held_pid" || guest_root test -e "/proc/$held_co
   ((SECONDS < deadline)) || die 'held root-owned sessions did not exit'
   sleep 1
 done
+# Retirement waits for every Codex, including the developer's daemon that a plain app-server
+# client started above and that outlives it.
+guest_root sh -c 'pgrep -a -x codex || true; pkill -x codex || true'
+deadline=$((SECONDS + 30))
+while guest_root pgrep -x codex >/dev/null; do
+  ((SECONDS < deadline)) || die 'Codex processes did not exit'
+  sleep 1
+done
+guest_root rm -rf "$daemon_package" "$daemon_home" "$daemon_control"
 # The next provisioning, here forced by a reappearing lock, removes what no process runs.
 guest_root sed -i '1a check_for_update_on_startup = false' /etc/codex/requirements.toml
 guest_root sh -c 'printf "%s\n" "$2" > "$1"; chmod 0644 "$1"' sh "$claude_update_lock" "$legacy_lock_json"
