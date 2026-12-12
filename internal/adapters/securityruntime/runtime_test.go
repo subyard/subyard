@@ -949,10 +949,11 @@ func TestSecurityRuntimeReportsNetworkFindingsWhenLiveStateFails(t *testing.T) {
 	runtime.State = func(context.Context, Runtime) (ports.ReconcileState, bool, error) {
 		return ports.ReconcileState{}, false, failure
 	}
-	if _, err := runtime.CheckSecurity(context.Background(), true, false); !errors.Is(err, failure) {
+	if _, err := runtime.CheckSecurity(context.Background(), true, true); !errors.Is(err, failure) || !errors.Is(err, ErrContract) {
 		t.Fatalf("err = %v", err)
 	}
-	for _, want := range []string{"[fail] yard network policy is not converged", "[warn] isolation is off"} {
+	// Quiet output keeps the failures, the live read error among them.
+	for _, want := range []string{"[fail] yard network policy is not converged", "[fail] incus unavailable"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, stderr.String())
 		}
@@ -972,5 +973,22 @@ func TestSecurityRuntimeSkipsNetworkFindingsWithoutIncus(t *testing.T) {
 	mode, err := runtime.CheckSecurity(context.Background(), false, true)
 	if err != nil || mode != "static-only" || audited {
 		t.Fatalf("mode=%q err=%v audited=%t", mode, err, audited)
+	}
+}
+
+// An Incus server that answers without the yard's project still holds the
+// host network policy: the audit runs.
+func TestSecurityRuntimeAuditsTheNetworkWithoutTheYardProject(t *testing.T) {
+	runtime := testRuntime(t)
+	runtime.Stdout, runtime.Stderr = io.Discard, io.Discard
+	delete(runtime.Environment, "SUBYARD_SECURITY_SKIP_LIVE")
+	runtime.Incus = &testkit.Incus{}
+	audited := false
+	runtime.Network = func(context.Context) ([]string, []string) {
+		audited = true
+		return []string{"yard network policy could not be read"}, nil
+	}
+	if _, err := runtime.CheckSecurity(context.Background(), false, true); !errors.Is(err, ErrContract) || !audited {
+		t.Fatalf("err=%v audited=%t", err, audited)
 	}
 }

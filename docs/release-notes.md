@@ -24,7 +24,8 @@
   applies the host egress rules through `sudo`. With UFW enabled, `yard network status` prints
   the `ufw allow` command a gateway service needs.
 - Removing the last isolated yard removes the host egress rules.
-- `yard security` reports isolation that is off, unapplied rules and open services.
+- `yard security` reports isolation that is off, an unconverged network policy and the host
+  services the saved policy allows the yard.
 - A rollback to 0.37.0 closes saved services.
 
 ## 0.37.0

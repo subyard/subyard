@@ -58,18 +58,28 @@ func (cli *CLI) runSecurity(
 }
 
 // networkSecurityFindings audits the yard network policy as it applies to
-// this yard: isolation, convergence of the policy and the host egress
-// rules and the host and LAN services it may reach.
+// this yard, observed as yard network status observes it: isolation,
+// convergence of the policy and the host egress rules, and the host and LAN
+// services the saved policy allows the yard. Each finding is independent.
 func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loaded) (failures, warnings []string) {
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		return nil, nil
 	}
-	service := cli.networkService([]domain.Context{loaded.Context})
+	contexts, err := cli.powerYardContexts(loaded)
+	if err != nil {
+		return []string{"yard network policy could not be read: " + err.Error()}, nil
+	}
+	service := cli.networkService(contexts)
 	if service == nil {
 		return nil, nil
 	}
+	cli.declarationSources(service, contexts)
+	yards := make([]yardnetwork.Yard, 0, len(contexts))
+	for _, c := range contexts {
+		yards = append(yards, networkYard(c))
+	}
 	yard := networkYard(loaded.Context)
-	status, err := service.Status(ctx, []yardnetwork.Yard{yard})
+	status, err := service.Status(ctx, yards)
 	if err != nil {
 		return []string{"yard network policy could not be read: " + err.Error()}, nil
 	}
@@ -78,7 +88,11 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 		warnings = append(warnings, "yard network isolation is off: this yard can reach the host, the LAN, the tailnet and other yards")
 	}
 	if !status.Converged {
-		failures = append(failures, "yard network policy is not converged; run yard network reconcile")
+		reason := "yard network policy is not converged; run yard network reconcile"
+		if status.Diagnostic != "" {
+			reason = "yard network policy is not converged: " + status.Diagnostic
+		}
+		failures = append(failures, reason)
 	}
 	if service.Egress != nil {
 		if err := service.CheckEgress(ctx, ""); errors.Is(err, yardnetwork.ErrEgressHostNetworksChanged) {
@@ -87,14 +101,23 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 			failures = append(failures, "host egress rules: "+err.Error())
 		}
 	}
+	address := ""
+	for _, binding := range status.Bindings {
+		if binding.Yard.Name == yard.Name {
+			address = binding.IPv4
+		}
+	}
 	for _, declared := range status.Services {
 		if status.Isolation && declared.From == yard.Name {
-			warnings = append(warnings, fmt.Sprintf("yard network service %s/%d at %s is open to this yard (profile %s)",
+			warnings = append(warnings, fmt.Sprintf("the saved yard network policy allows this yard to reach %s/%d at %s (profile %s)",
 				declared.Protocol, declared.Port, declared.Destination, declared.Profile))
 		}
 	}
+	// The host firewall commands cover every yard; name only this yard's.
 	for _, rule := range status.HostFirewall {
-		warnings = append(warnings, "UFW is active and Subyard does not manage it; unless already allowed, admit a gateway service as root: "+rule)
+		if address != "" && strings.Contains(rule, " from "+address+" to ") {
+			warnings = append(warnings, "UFW is active and Subyard does not manage it; unless already allowed, admit this yard's gateway service as root: "+rule)
+		}
 	}
 	return failures, warnings
 }

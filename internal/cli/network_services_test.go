@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,9 +112,51 @@ func TestSecurityAuditsTheYardNetworkPolicy(t *testing.T) {
 	host.policy.Isolation = true
 	host.policy.Services = []yardnetwork.HostService{{From: "default", Protocol: "tcp", Port: 5432, Destination: "gateway", Profile: "db"}}
 	failures, warnings = program.networkSecurityFindings(context.Background(), loaded)
-	if len(failures) != 1 || !strings.Contains(failures[0], "not converged") ||
-		len(warnings) != 1 || !strings.Contains(warnings[0], "tcp/5432 at gateway is open to this yard (profile db)") {
+	// The selected profiles no longer declare the saved service: as in yard
+	// network status, the audit names the unsaved declaration.
+	if len(failures) != 1 || !strings.Contains(failures[0], "not converged") || !strings.Contains(failures[0], yardnetwork.ErrServicesNotSaved.Error()) ||
+		len(warnings) != 1 || !strings.Contains(warnings[0], "allows this yard to reach tcp/5432 at gateway (profile db)") {
 		t.Fatalf("isolation on: failures=%q warnings=%q", failures, warnings)
+	}
+}
+
+// bridgeHost reports the isolated bridge also when no yard is inspected, as
+// the host firewall commands need.
+type bridgeHost struct{ *networkCLIHost }
+
+func (h bridgeHost) InspectNetwork(ctx context.Context, yards []yardnetwork.Yard) (yardnetwork.Snapshot, error) {
+	snapshot, err := h.networkCLIHost.InspectNetwork(ctx, yards)
+	snapshot.Networks = map[string]yardnetwork.Network{"incusbr0": {Name: "incusbr0", Type: "bridge", Managed: true,
+		Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}}
+	return snapshot, err
+}
+
+// The audit names only the UFW command of the audited yard's gateway service.
+func TestSecurityNamesOnlyThisYardsHostFirewallCommand(t *testing.T) {
+	fixture := newFixture(t)
+	p, _ := yardnetwork.Decode(nil)
+	p.Isolation, p.AppliedIsolation = true, true
+	other := yardnetwork.Yard{Name: "other", Project: "subyard-other", Instance: "yard-other", Network: "incusbr0"}
+	host := bridgeHost{&networkCLIHost{policy: p, ready: true}}
+	program := fixture.New(Options{Incus: &testkit.Incus{}, NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{},
+		HostFirewallActive: func() bool { return true }}})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	yard := networkYard(loaded.Context)
+	yard.Network = "incusbr0"
+	host.policy.Bindings = []yardnetwork.Binding{{Yard: yard, IPv4: "10.80.0.10"}, {Yard: other, IPv4: "10.80.0.20"}}
+	host.policy.Services = []yardnetwork.HostService{{From: "other", Protocol: "tcp", Port: 5432, Destination: "gateway", Profile: "db"}}
+	_, warnings := program.networkSecurityFindings(context.Background(), loaded)
+	if slices.ContainsFunc(warnings, func(warning string) bool { return strings.Contains(warning, "ufw allow") }) {
+		t.Fatalf("the audit named another yard's UFW command: %q", warnings)
+	}
+	host.policy.Services = append(host.policy.Services, yardnetwork.HostService{From: yard.Name, Protocol: "tcp", Port: 5433, Destination: "gateway", Profile: "db"})
+	_, warnings = program.networkSecurityFindings(context.Background(), loaded)
+	rules := slices.DeleteFunc(slices.Clone(warnings), func(warning string) bool { return !strings.Contains(warning, "ufw allow") })
+	if len(rules) != 1 || !strings.Contains(rules[0], "from 10.80.0.10 to 10.80.0.1 port 5433") {
+		t.Fatalf("UFW commands = %q", rules)
 	}
 }
 
@@ -134,5 +178,23 @@ func TestSecurityFailsOnAnUnreadableNetworkPolicy(t *testing.T) {
 	failures, _ := program.networkSecurityFindings(context.Background(), loaded)
 	if len(failures) != 1 || !strings.Contains(failures[0], "could not be read") {
 		t.Fatalf("failures = %q", failures)
+	}
+}
+
+// yard security runs the network audit when Incus answers, even without the
+// yard's project, and reports its failure in quiet mode.
+func TestSecurityCommandReportsANetworkFailure(t *testing.T) {
+	fixture := newFixture(t)
+	p, _ := yardnetwork.Decode(nil)
+	host := unreadablePolicyHost{&networkCLIHost{policy: p, ready: true}}
+	var stdout, stderr bytes.Buffer
+	program := fixture.New(Options{Incus: &testkit.Incus{},
+		NetworkPolicy: &yardnetwork.Service{Host: host, Lock: testNetworkPolicyLock{}}, Stdout: &stdout, Stderr: &stderr})
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := program.runSecurity(context.Background(), loaded, []string{"--quiet"}); code != 1 || !strings.Contains(stderr.String(), "yard network policy could not be read") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 }

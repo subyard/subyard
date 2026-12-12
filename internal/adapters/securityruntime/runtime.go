@@ -58,10 +58,10 @@ func (runtime Runtime) CheckSecurity(
 ) (string, error) {
 	findings := runtime.staticFindings()
 	findings = append(findings, runtime.sshAgentFindings(ctx)...)
-	state, live, err := runtime.liveState(ctx)
+	state, live, reachable, err := runtime.liveState(ctx)
 	// The network audit reads Incus: a static-only check, without Incus,
-	// skips it. A failed live read still reached Incus.
-	if runtime.Network != nil && (live || err != nil) {
+	// skips it.
+	if runtime.Network != nil && reachable {
 		failures, warnings := runtime.Network(ctx)
 		for _, message := range failures {
 			findings = append(findings, finding{"fail", message})
@@ -72,8 +72,9 @@ func (runtime Runtime) CheckSecurity(
 	}
 	if err != nil {
 		// The findings collected so far do not depend on the live state.
-		render(runtime.Stdout, runtime.Stderr, findings, quiet)
-		return "FAIL", err
+		findings = append(findings, finding{"fail", err.Error()})
+		failures, warnings := render(runtime.Stdout, runtime.Stderr, findings, quiet)
+		return "FAIL", liveFailure{fmt.Errorf("%w: %d failure(s), %d warning(s)", ErrContract, failures, warnings), err}
 	}
 	if !live {
 		if requireLive {
@@ -198,25 +199,36 @@ func (runtime Runtime) keyFindings() []finding {
 	return result
 }
 
-func (runtime Runtime) liveState(ctx context.Context) (ports.ReconcileState, bool, error) {
+// liveState reads the yard's live Incus state. Live reports the yard's
+// project found; reachable reports that the Incus server answered, also when
+// the project is missing or the read failed.
+func (runtime Runtime) liveState(ctx context.Context) (state ports.ReconcileState, live, reachable bool, err error) {
 	if runtime.State != nil {
-		return runtime.State(ctx, runtime)
+		state, live, err = runtime.State(ctx, runtime)
+		return state, live, live || err != nil, err
 	}
 	if runtime.Environment["SUBYARD_SECURITY_SKIP_LIVE"] == "1" || runtime.Incus == nil {
-		return ports.ReconcileState{}, false, nil
+		return ports.ReconcileState{}, false, false, nil
 	}
 	if _, err := runtime.Incus.Server(ctx); err != nil {
-		return ports.ReconcileState{}, false, nil
+		return ports.ReconcileState{}, false, false, nil
 	}
 	pool := environmentDefault(runtime.Environment, "SRV_POOL", "default")
 	volume := environmentDefault(runtime.Environment, "SRV_VOLUME", "yard-srv")
-	state, err := runtime.Incus.ReconcileState(ctx, runtime.Yard.IncusProject,
+	state, err = runtime.Incus.ReconcileState(ctx, runtime.Yard.IncusProject,
 		runtime.Yard.YardInstanceName, pool, volume, runtime.Yard.IncusBridge)
 	if err != nil {
-		return ports.ReconcileState{}, false, fmt.Errorf("inspect live Incus policy: %w", err)
+		return ports.ReconcileState{}, false, true, fmt.Errorf("inspect live Incus policy: %w", err)
 	}
-	return state, state.ProjectFound, nil
+	return state, state.ProjectFound, true, nil
 }
+
+// liveFailure is a contract failure that the failed live read caused; its
+// message is the summary, the rendered findings name the read error.
+type liveFailure struct{ summary, cause error }
+
+func (failure liveFailure) Error() string   { return failure.summary.Error() }
+func (failure liveFailure) Unwrap() []error { return []error{failure.summary, failure.cause} }
 
 func (runtime Runtime) liveFindings(ctx context.Context, state ports.ReconcileState, requireLive bool) []finding {
 	var result []finding

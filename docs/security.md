@@ -37,7 +37,8 @@ yard security
 
 The command checks the declared configuration and, when Incus is reachable, the live project,
 instance, devices, proxies, relevant syscall policy and, for a local yard, the yard network
-policy: isolation, unapplied rules and the host services open to the yard. If live state is unavailable it reports a
+policy: isolation, whether the policy is converged and the recorded host egress rules match it,
+and the host services the saved policy allows the yard. If live state is unavailable it reports a
 static-only result rather than claiming to have checked the running boundary. Use
 `yard security --require-live` when absence of live evidence must fail the audit.
 
