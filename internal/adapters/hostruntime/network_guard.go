@@ -29,6 +29,8 @@ type NetworkGuard struct {
 	NextStep string
 	// AutomaticRetry omits a manual start from boot-service recovery guidance.
 	AutomaticRetry bool
+
+	statCommand func(string) (os.FileInfo, error)
 }
 
 // Check reports every independent refusal: NetworkManager's effective guard, the runtime state
@@ -210,14 +212,19 @@ func (guard NetworkGuard) lookup(name string) (string, bool) {
 	if guard.Lookup != nil {
 		return guard.Lookup(name)
 	}
+	stat := guard.statCommand
+	if stat == nil {
+		stat = os.Stat
+	}
 	candidates := map[string][]string{
-		"systemctl":      {"/usr/bin/systemctl", "/bin/systemctl"},
-		"NetworkManager": {"/usr/sbin/NetworkManager", "/usr/bin/NetworkManager", "/sbin/NetworkManager"},
-		"ip":             {"/usr/sbin/ip", "/usr/bin/ip", "/sbin/ip", "/bin/ip"},
-		"nmcli":          {"/usr/bin/nmcli", "/bin/nmcli"},
+		"systemctl":           {"/usr/bin/systemctl", "/bin/systemctl"},
+		"systemd-detect-virt": {"/usr/bin/systemd-detect-virt", "/bin/systemd-detect-virt"},
+		"NetworkManager":      {"/usr/sbin/NetworkManager", "/usr/bin/NetworkManager", "/sbin/NetworkManager"},
+		"ip":                  {"/usr/sbin/ip", "/usr/bin/ip", "/sbin/ip", "/bin/ip"},
+		"nmcli":               {"/usr/bin/nmcli", "/bin/nmcli"},
 	}
 	for _, candidate := range candidates[name] {
-		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+		if info, err := stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 			return candidate, true
 		}
 	}

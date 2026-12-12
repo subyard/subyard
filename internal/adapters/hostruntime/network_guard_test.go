@@ -154,24 +154,49 @@ func TestNetworkGuardRejectsUnsafeDefaultRoute(t *testing.T) {
 }
 
 func TestSystemContainerUplink(t *testing.T) {
+	executable := filepath.Join(testkit.TempDir(t), "executable")
+	testkit.WriteFile(t, executable, nil, 0o700)
+	info, err := os.Stat(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct {
-		dev, kind string
-		safe      bool
+		dev, kind, detector string
+		safe                bool
 	}{
-		{"eth0", "lxc", true}, {"eth1", "lxc", false}, {"eth0", "none", false}, {"incusbr0", "lxc", false},
+		{"eth0", "lxc", "/usr/bin/systemd-detect-virt", true},
+		{"eth0", "lxc", "/bin/systemd-detect-virt", true},
+		{"eth0", "lxc", "", false},
+		{"eth1", "lxc", "/usr/bin/systemd-detect-virt", false},
+		{"eth0", "none", "/usr/bin/systemd-detect-virt", false},
+		{"incusbr0", "lxc", "/usr/bin/systemd-detect-virt", false},
 	} {
-		guard := testNetworkGuard(map[string]bool{"ip": true, "systemd-detect-virt": true}, func(name string, args ...string) ([]byte, error) {
-			if name == "systemd-detect-virt" {
-				return []byte(tc.kind), nil
-			}
-			if args[1] == "-4" {
-				return []byte(`[{"dev":"` + tc.dev + `"}]`), nil
-			}
-			return []byte(`[{"linkinfo":{"info_kind":"veth"}}]`), nil
-		})
-		err := guard.routesSafe(context.Background(), []string{"incusbr0"})
+		const ip = "/usr/sbin/ip"
+		guard := NetworkGuard{
+			statCommand: func(path string) (os.FileInfo, error) {
+				if path == ip || path == tc.detector {
+					return info, nil
+				}
+				return nil, os.ErrNotExist
+			},
+			Run: func(_ context.Context, path string, args ...string) ([]byte, error) {
+				switch {
+				case path == tc.detector && slices.Equal(args, []string{"--container"}):
+					return []byte(tc.kind + "\n"), nil
+				case path == ip && slices.Equal(args, []string{"-j", "-4", "route", "show", "default"}):
+					return []byte(`[{"dev":"` + tc.dev + `"}]`), nil
+				case path == ip && slices.Equal(args, []string{"-j", "-d", "link", "show", "dev", tc.dev}):
+					return []byte(`[{"linkinfo":{"info_kind":"veth"}}]`), nil
+				default:
+					t.Fatalf("unexpected command: %s %v", path, args)
+					return nil, nil
+				}
+			},
+		}
+		err := guard.Check(context.Background(), []string{"incusbr0"})
 		if (err == nil) != tc.safe {
-			t.Errorf("%s/%s: %v", tc.kind, tc.dev, err)
+			t.Errorf("device %s, kind %s, detector %q: safe = %t, want %t (error: %v)", tc.dev, tc.kind, tc.detector, err == nil, tc.safe, err)
 		}
 	}
 }
