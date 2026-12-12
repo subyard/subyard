@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 manifest="$ROOT/config/agents/codex/integration.json"
 jq -e '.schema_version == 2 and .provision == "provision.sh" and
-  .command == "codex" and .check == "codex-policy-check" and
+  (has("command") | not) and .check == "codex-policy-check" and
   (.artifacts | length) == 2 and
   (.artifacts[0] | .source == "config.toml" and .destination == ".codex/config.toml" and .format == "destination") and
   (.artifacts[1] | .source == "rules/repo.rules" and .destination == ".codex/rules/repo.rules" and .format == "raw")

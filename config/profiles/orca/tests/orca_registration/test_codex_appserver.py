@@ -175,6 +175,35 @@ for line in sys.stdin:
         self.assertEqual(0, result.returncode)
         self.assertEqual(request, responses[0]['result']['received'])
 
+    def test_orca_command_launches_get_orca_shell_preparation_and_probes_pass_through(self):
+        # As Orca's Codex command, the launcher runs terminal sessions like `codex` in an Orca shell.
+        with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
+            native = Path(temporary) / 'codex'
+            native.write_text('#!' + sys.executable + '\n' + '''
+import json, sys
+if sys.argv[1:] == ['--help']:
+    print('Usage: codex [--no-daemon]')
+    raise SystemExit(0)
+print(json.dumps(sys.argv[1:]))
+''')
+            native.chmod(0o755)
+            environment = {key: value for key, value in os.environ.items()
+                           if key not in ('ORCA_AGENT_SESSION_SPAWN_TOKEN', 'ORCA_CODEX_ISOLATE',
+                                          'ORCA_CODEX_LAUNCH_PREFLIGHT')}
+            for arguments, expected in (
+                    (['--dangerously-bypass-approvals-and-sandbox', '--model', 'example'],
+                     ['--no-daemon', '--model', 'example']),
+                    (['resume', '--last'], ['--no-daemon', 'resume', '--last']),
+                    (['--', 'explain --help'], ['--no-daemon', '--', 'explain --help']),
+                    (['--version'], ['--version']), (['app-server', '--help'], ['app-server', '--help']),
+                    (['app-server', '--listen', 'stdio://'], ['app-server', '--listen', 'stdio://'])):
+                with self.subTest(arguments=arguments):
+                    result = subprocess.run([sys.executable, '-B', str(support.COMPONENT / 'codex_appserver.py'),
+                                             str(native), *arguments], env=environment,
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(expected, json.loads(result.stdout))
+
     def test_config_timeout_and_native_eof_refuse_the_pending_thread(self):
         request = {'id': 'subyard-config-client', 'method': 'thread/start', 'params': {}}
         for mode, status in [('eof', 3), ('timeout', 0)]:

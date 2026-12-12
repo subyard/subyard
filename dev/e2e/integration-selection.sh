@@ -186,7 +186,12 @@ yard integration status --json > "$STATE/status.json"
 if [ "$KIND" = default ]; then
   jq -e '.selection.requested == ["claude","codex","pi"] and .observed == "ready"' "$STATE/status.json" >/dev/null \
     || die 'fresh default did not receive the three approved integrations'
-  guest sh -eu -c 'command -v codex; test -f /home/dev/.claude/settings.json; test -f /home/dev/.pi/agent/settings.json'
+  guest sh -eu -c 'test -f /home/dev/.claude/settings.json; test -f /home/dev/.pi/agent/settings.json'
+  # Claude and Codex are the developer's own self-updating commands; root has none.
+  guest runuser -u dev -- env HOME=/home/dev sh -eu -c 'for agent in claude codex; do
+    [ "$(stat -c %U "$(readlink -f "$HOME/.local/bin/$agent")")" = dev ]; "$HOME/.local/bin/$agent" --version; done' \
+    || die 'fresh default did not install the developer agents'
+  guest sh -eu -c '! command -v claude && ! command -v codex' || die 'fresh default installed a root-owned agent command'
   # OpenCode is opt-in: the fresh default neither installs nor configures it.
   guest sh -eu -c '! command -v opencode && [ ! -e /home/dev/.config/opencode/opencode.jsonc ]' \
     || die 'fresh default installed OpenCode'

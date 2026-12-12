@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Coding agents
+
+- Claude and Codex update themselves. A yard without `~/.local/bin/claude` or `~/.local/bin/codex` gets the
+  agent from its official installer, run as the developer; provisioning removes both update locks. An
+  installer failure fails provisioning, and the next `yard init` tries again.
+- The update removes `/usr/local/bin/claude` and `/usr/local/bin/codex` once the developer's command exists,
+  and the `/opt/subyard` agent files once no process of that agent runs. Shells opened before the update
+  find the new commands after a new login.
+- A rollback reinstalls the root-owned agents and locks; the developer's version directories stay.
+- The Orca profile sets Orca's Codex Command to the yard launcher and replaces a custom Codex Command.
+  A rollback keeps that Command; clear it in Orca's agent settings afterwards so new Codex terminals
+  get the earlier release's launch preparation.
+- A Claude that Orca launches installs and updates its own copy in `/srv/agents/orca/data/claude/versions`
+  (about 430 MB), separate from the developer's `~/.local/bin/claude`.
+
 ### Yard network isolation
 
 - A profile declares the host and LAN services its yards reach under isolation with

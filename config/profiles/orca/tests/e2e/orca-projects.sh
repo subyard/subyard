@@ -207,7 +207,8 @@ worktree_tabs() {
 agent_session_tab() {
   # Create an agent-session tab through a stand-in agent command; print its new tab ID.
   local worktree="$1" before after
-  guest_root sh -c '[ -e /usr/local/bin/codex ] || { printf "#!/bin/sh\nexec sleep 3600\n" >/usr/local/bin/codex; chmod 0755 /usr/local/bin/codex; }'
+  # Orca runs Codex through its launcher, which runs the developer's ~/.local/bin/codex.
+  guest_dev sh -c 'c=/home/dev/.local/bin/codex; [ -e "$c" ] || { mkdir -p "${c%/*}"; printf "#!/bin/sh\nexec sleep 3600\n" >"$c"; chmod 0755 "$c"; }'
   before="$(worktree_tabs "$worktree")" || die 'Orca session tab read failed before the agent session'
   guest_dev python3 -B - "$worktree" <<'YARD' >/dev/null || die 'agent session could not be created'
 import secrets, sys, time

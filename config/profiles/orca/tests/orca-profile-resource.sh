@@ -1449,6 +1449,27 @@ SUBYARD_ORCA_CODEX_CONFIG=1 bash --noprofile --norc -c \
   || fail 'Orca login environment did not select its native chat launcher'
 [ "$(stat -c %a "$ORCA_TEST_GUEST/usr/local/libexec/subyard/orca-codex/codex")" = 755 ] \
   || fail 'Orca native chat launcher is not executable'
+# Orca's Codex command is the launcher by absolute path, so a developer Codex that a stock
+# ~/.profile puts first on PATH cannot replace it. The launcher runs the developer's Codex.
+launcher=/usr/local/libexec/subyard/orca-codex/codex
+grep -Fxq "CODEX_LAUNCHER = \"$launcher\"" "$ORCA_TEST_GUEST/usr/local/libexec/subyard/orca-registration/settings.py" \
+  || fail "Orca's Codex command is not the installed launcher"
+sed 's#^exec /usr/bin/python3 -B [^ ]*codex_appserver.py #exec printf "%s\\n" #' \
+  "$ORCA_TEST_GUEST$launcher" > "$TMP/codex-launcher"
+mkdir -p "$TMP/launcher-home/.local/bin"
+printf '# set PATH so it includes user'"'"'s private bin if it exists\nif [ -d "$HOME/.local/bin" ] ; then\n    PATH="$HOME/.local/bin:$PATH"\nfi\n' \
+  > "$TMP/launcher-home/.profile"
+if HOME="$TMP/launcher-home" sh "$TMP/codex-launcher" app-server >/dev/null 2>"$TMP/launcher.err"; then
+  fail 'Orca Codex launcher ran without the developer Codex'
+fi
+grep -Fxq "Codex is not installed at $TMP/launcher-home/.local/bin/codex; run yard init" "$TMP/launcher.err" \
+  || fail 'Orca Codex launcher did not name the missing developer Codex'
+printf '#!/bin/sh\n' > "$TMP/launcher-home/.local/bin/codex"
+chmod 0755 "$TMP/launcher-home/.local/bin/codex"
+SUBYARD_ORCA_CODEX_CONFIG=1 HOME="$TMP/launcher-home" bash --noprofile --norc -c \
+  '. "$1"; . "$HOME/.profile"; [ "$(sh "$2" app-server --flag | tr "\n" " ")" = "$HOME/.local/bin/codex app-server --flag " ]' \
+  _ "$ORCA_TEST_GUEST/etc/profile.d/subyard-orca-codex.sh" "$TMP/codex-launcher" \
+  || fail "Orca Codex launcher does not run the developer's Codex from a shadowing login environment"
 touch "$TMP/codex-defaults-drift"
 ORCA_ADVERTISE_HOST=owner.example-tailnet.ts.net ORCA_HOST_PORT=17678 SUBYARD_RESOURCE_MODE=prepare \
   "$ROOT/config/profiles/orca/resources/orca/handler.sh" up >"$TMP/codex-plan.json"

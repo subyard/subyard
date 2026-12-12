@@ -638,23 +638,19 @@ func (runtime Runtime) developerIdentityPackages(target string) ([]identityPacka
 
 func (runtime Runtime) verifyDeveloperIdentityPackages(ctx context.Context, plan *DeveloperIdentityPlan) error {
 	for _, recipe := range plan.core.Packages {
-		// Execute the declared applied probe under the retained numeric account,
-		// with the canonical target HOME, before publishing its new receipt.
-		commands := [][]string{}
-		if recipe.Command != "" {
-			commands = append(commands, []string{"sh", "-c", `command -v "$1" >/dev/null`, "subyard", recipe.Command})
+		// Resolve the declared command under the retained numeric account, with the
+		// canonical target HOME, before publishing its new receipt. Readiness checks
+		// belong to the continuation's reconcile, which reprovisions a failing package.
+		if recipe.Command == "" {
+			continue
 		}
-		if recipe.Check != "" {
-			commands = append(commands, []string{recipe.Check})
+		command := []string{"sh", "-c", `command -v "$1" >/dev/null`, "subyard", recipe.Command}
+		result, err := runtime.Executor.Exec(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName, ports.InstanceExecRequest{Command: command, User: uint32(plan.core.New.UID), Group: uint32(plan.core.New.GID), Environment: map[string]string{"HOME": plan.core.New.Home, "USER": plan.core.New.User, "LOGNAME": plan.core.New.User, "PATH": plan.core.New.Home + "/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}})
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
 		}
-		for _, command := range commands {
-			result, err := runtime.Executor.Exec(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName, ports.InstanceExecRequest{Command: command, User: uint32(plan.core.New.UID), Group: uint32(plan.core.New.GID), Environment: map[string]string{"HOME": plan.core.New.Home, "USER": plan.core.New.User, "LOGNAME": plan.core.New.User, "PATH": plan.core.New.Home + "/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}})
-			if ctx.Err() != nil {
-				return context.Cause(ctx)
-			}
-			if err != nil || result.ExitCode != 0 {
-				return fmt.Errorf("applied package %s is not ready under the target developer identity", recipe.ID)
-			}
+		if err != nil || result.ExitCode != 0 {
+			return fmt.Errorf("applied package %s is not ready under the target developer identity", recipe.ID)
 		}
 	}
 	return nil

@@ -427,6 +427,10 @@ def main():
         env = {'HOME': str(home), 'CODEX_HOME': str(codex_home), 'PATH': os.environ['PATH'], 'LANG': 'C.UTF-8'}
         if args.managed_relay:
             env['ORCA_AGENT_SESSION_SPAWN_TOKEN'] = 'subyard-fixture'
+        if args.managed_relay or args.orca:
+            # The launcher runs the Codex in its HOME's ~/.local/bin: the developer's own.
+            (home / '.local/bin').mkdir(parents=True, exist_ok=True)
+            (home / '.local/bin/codex').symlink_to(os.path.realpath(shutil.which('codex')))
         try:
             for base in map(Path.resolve, args.workspace):
                 assert base.is_dir(), 'missing fixture workspace'

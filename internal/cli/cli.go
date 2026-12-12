@@ -2253,10 +2253,13 @@ func shellExecArguments(yard domain.Context, root bool, cwd string, guestCommand
 	}
 	result = append(result, "--")
 	if !root {
-		result = append(result, "/usr/sbin/runuser", "-u", yard.DevUser, "--")
+		// The developer's commands, such as self-updating coding agents, come first, as in a login shell.
+		result = append(result, "/usr/sbin/runuser", "-u", yard.DevUser, "--", "/bin/sh", "-c", devCommandPath, "sh")
 	}
 	return append(result, guestCommand...)
 }
+
+const devCommandPath = `PATH="$HOME/.local/bin:$PATH"; export PATH; exec "$@"`
 
 func (cli *CLI) incusCLIYardRunning(ctx context.Context, yard domain.Context) bool {
 	// `incus list NAME` also lists every instance whose name starts with NAME.

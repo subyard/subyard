@@ -13,14 +13,18 @@ if [ "${1:-}" != --installed-policy ]; then
   fi
 fi
 if [ "${1:-}" = --install-only ]; then
-  version="$(claude --version)"
-  claude --help >/dev/null
+  # The developer's own Claude, which updates itself in place.
+  claude="$HOME/.local/bin/claude"
+  version="$("$claude" --version)"
+  "$claude" --help >/dev/null
+  [ ! -e /usr/local/bin/claude ] && [ ! -e /opt/subyard/claude ]
+  [ ! -e /etc/claude-code/managed-settings.d/48-subyard-update-lock.json ]
   instructions=/etc/claude-code/CLAUDE.md
   [ "$(stat -c '%a:%U:%G' "$instructions")" = 644:root:root ]
   grep -Fq 'Subyard Claude permission policy' "$instructions"
-  before="$(sha256sum /opt/subyard/claude/claude; stat -c '%i:%Y' "$instructions")"
+  before="$(readlink -f "$claude"; stat -c '%i:%Y' "$instructions")"
   sudo -n env CODING_TOOL_GIT_APPROVAL=off bash "$ROOT/config/agents/claude/provision.sh"
-  [ "$before" = "$(sha256sum /opt/subyard/claude/claude; stat -c '%i:%Y' "$instructions")" ]
+  [ "$before" = "$(readlink -f "$claude"; stat -c '%i:%Y' "$instructions")" ]
   claude-policy-check
   # Mode and content drift are separate findings, each repaired by provisioning.
   # The developer cannot read a 0600 root file, so that read failure is reported too.
@@ -39,14 +43,7 @@ if [ "${1:-}" = --install-only ]; then
   instructions_drift 'permissions drifted' 'could not be read'
   sudo -n sh -c 'printf "drift\n" >> /etc/claude-code/CLAUDE.md'
   instructions_drift 'content drifted'
-  sudo -n chmod 0777 /opt/subyard/claude
-  if claude-policy-check >/dev/null 2>&1; then
-    printf 'FAIL: writable runtime directory passed readiness\n' >&2
-    exit 1
-  fi
-  sudo -n chmod 0755 /opt/subyard/claude
-  claude-policy-check
-  printf 'ok: native Claude CLI installation, repeat provision, directory and instructions drift: %s\n' "$version"
+  printf 'ok: developer Claude installation, repeat provision and instructions drift: %s\n' "$version"
   exit 0
 fi
 if ! python3 -m venv "$fixture/venv"; then
@@ -58,7 +55,7 @@ fi
 result=0
 if [ "${1:-}" = --installed-policy ] && [ "${PARITY_SUDO:-}" = 1 ]; then
   # The yard installed DEV_SUDO=prompt; check only the sudo prompts with the managed CLI.
-  PARITY_CLAUDE_CLI=/usr/local/bin/claude \
+  PARITY_CLAUDE_CLI="$HOME/.local/bin/claude" \
     "$fixture/venv/bin/python" -B "$ROOT/config/agents/claude/tests/e2e/permission-policy.py" \
     "$ROOT/config/agents/claude/settings.json" "$fixture/evidence-sudo" || result=$?
   for log in "$fixture"/evidence-sudo/*.jsonl; do
@@ -75,7 +72,7 @@ if [ "$result" = 0 ]; then
 fi
 if [ "$result" = 0 ]; then
   # The SDK bundles its own CLI; yard sessions run the managed one.
-  PARITY_CLAUDE_CLI=/usr/local/bin/claude \
+  PARITY_CLAUDE_CLI="$HOME/.local/bin/claude" \
     "$fixture/venv/bin/python" -B "$ROOT/config/agents/claude/tests/e2e/permission-policy.py" \
     "$ROOT/config/agents/claude/settings.json" "$fixture/evidence-managed" || result=$?
 fi
@@ -83,12 +80,12 @@ if [ "$result" = 0 ] && [ "${1:-}" != --installed-policy ]; then
   # Prompts off removes only the ask rules; restore the prompt fixture afterwards.
   sudo -n env CODING_TOOL_GIT_APPROVAL=off bash "$ROOT/config/agents/claude/provision.sh"
   claude-policy-check
-  PARITY_GIT_APPROVAL=off PARITY_CLAUDE_CLI=/usr/local/bin/claude \
+  PARITY_GIT_APPROVAL=off PARITY_CLAUDE_CLI="$HOME/.local/bin/claude" \
     "$fixture/venv/bin/python" -B "$ROOT/config/agents/claude/tests/e2e/permission-policy.py" \
     "$ROOT/config/agents/claude/settings.json" "$fixture/evidence-off" || result=$?
   sudo -n env CODING_TOOL_GIT_APPROVAL=off DEV_SUDO=prompt bash "$ROOT/config/agents/claude/provision.sh"
   claude-policy-check
-  PARITY_SUDO=1 PARITY_CLAUDE_CLI=/usr/local/bin/claude \
+  PARITY_SUDO=1 PARITY_CLAUDE_CLI="$HOME/.local/bin/claude" \
     "$fixture/venv/bin/python" -B "$ROOT/config/agents/claude/tests/e2e/permission-policy.py" \
     "$ROOT/config/agents/claude/settings.json" "$fixture/evidence-sudo" || result=$?
   sudo -n env CODING_TOOL_GIT_APPROVAL=prompt bash "$ROOT/config/agents/claude/provision.sh"

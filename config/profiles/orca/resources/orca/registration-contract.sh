@@ -145,10 +145,17 @@ fi
 CODEX_PROFILE
 }
 
+# Orca's Codex command: native chat's app-server goes through the permission relay, and every
+# other launch runs the developer's own Codex, which updates itself in place.
 render_codex_bin() {
   cat <<CODEX_BIN
 #!/bin/sh
-exec /usr/bin/python3 -B $ORCA_REGISTRATION/codex_appserver.py /usr/local/bin/codex "\$@"
+codex="\${HOME:?}/.local/bin/codex"
+if [ ! -x "\$codex" ]; then
+  printf 'Codex is not installed at %s; run yard init\n' "\$codex" >&2
+  exit 127
+fi
+exec /usr/bin/python3 -B $ORCA_REGISTRATION/codex_appserver.py "\$codex" "\$@"
 CODEX_BIN
 }
 

@@ -1059,7 +1059,8 @@ Agent compatibility regressions run locally with
 `go test ./internal/adapters/statusruntime` and `bash tests/codex-agent-provision.sh`.
 They use temporary rules, fake CLI programs and release metadata; they do not start VMs,
 contact model APIs or publish Git history. They cover the matcher invocation and failure
-handling, latest-release installation and preservation of a working binary after a bad download.
+handling, installation through a fake official installer only when the developer has no command,
+retirement of root-owned installs from earlier releases and a failing installer download or run.
 Mocks do not establish compatibility with a real CLI release. Check its native `execpolicy check`
 against the shipped rules for that evidence; real client approve/deny needs separate acceptance.
 

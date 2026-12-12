@@ -14,7 +14,8 @@ from unittest import mock
 
 import support  # noqa: F401 - Adds the standalone component directory to the import path.
 import settings
-from settings import CHAT_LOCK, CHAT_STATE, STOCK, YOLO, launch_defaults, reset_chat_permissions
+from settings import (CHAT_LOCK, CHAT_STATE, CODEX_LAUNCHER, STOCK, YOLO, codex_command, launch_defaults,
+                      reset_chat_permissions)
 from transport import RpcError
 
 
@@ -25,8 +26,17 @@ class SettingsRPC:
 
     def call(self, method, params=None):
         if method == "settings.update":
+            # Like Orca, the strict schema rejects keys it does not own, such as command overrides.
+            if set(params) - {"agentDefaultArgs"}:
+                raise RpcError("invalid params")
             self.writes.append(copy.deepcopy(params))
             self.settings.update(params)
+        elif method == "settings.mutateAgentLaunch":
+            self.writes.append(copy.deepcopy(params))
+            assert params["type"] == "command", params
+            overrides = dict(self.settings.get("agentCmdOverrides") or {})
+            overrides[params["agent"]] = params["value"]
+            self.settings["agentCmdOverrides"] = overrides
         elif method != "settings.get":
             raise AssertionError(method)
         return {"settings": copy.deepcopy(self.settings)}
@@ -104,6 +114,51 @@ class SettingsTests(unittest.TestCase):
             launch_defaults(rpc, apply=True)
 
 
+class CodexCommandTests(unittest.TestCase):
+    def test_orca_runs_codex_through_the_yard_launcher_and_keeps_other_commands(self):
+        for overrides in ({}, {"codex": "codex"}, {"codex": "/home/dev/.local/bin/codex", "claude": "/opt/claude"}):
+            with self.subTest(overrides=overrides):
+                original = {"agentDefaultArgs": {"codex": "", "claude": ""}, "agentCmdOverrides": overrides,
+                            "theme": "dark"}
+                rpc = SettingsRPC(original)
+                self.assertFalse(codex_command(rpc))
+                self.assertFalse(settings.launch_settings(rpc))
+                self.assertEqual([], rpc.writes, "assessment must be read-only")
+                self.assertTrue(settings.launch_settings(rpc, apply=True))
+                expected = {**overrides, "codex": CODEX_LAUNCHER}
+                self.assertEqual([{"type": "command", "agent": "codex", "value": CODEX_LAUNCHER}], rpc.writes)
+                self.assertEqual({**original, "agentCmdOverrides": expected}, rpc.settings)
+                self.assertTrue(settings.launch_settings(rpc, apply=True))
+                self.assertEqual(1, len(rpc.writes), "repeat apply must be a no-op")
+
+    def test_stock_arguments_and_command_converge_together(self):
+        rpc = SettingsRPC({})
+        self.assertTrue(settings.launch_settings(rpc, apply=True))
+        self.assertEqual({"agentDefaultArgs": {"codex": "", "claude": ""},
+                          "agentCmdOverrides": {"codex": CODEX_LAUNCHER}}, rpc.settings)
+
+    def test_invalid_or_unconverged_command_fails(self):
+        for value in ({"agentCmdOverrides": None}, {"agentCmdOverrides": {"codex": 1}}):
+            with self.subTest(value=value):
+                rpc = SettingsRPC(value)
+                with self.assertRaises(RpcError):
+                    codex_command(rpc, apply=True)
+                self.assertEqual([], rpc.writes)
+
+        class Ignoring(SettingsRPC):
+            def call(self, method, params=None):
+                if method == "settings.mutateAgentLaunch":
+                    self.writes.append(params)
+                    return {}
+                return super().call(method, params)
+        with self.assertRaises(RpcError):
+            codex_command(Ignoring({}), apply=True)
+
+    def test_launcher_path_is_the_profile_launcher(self):
+        handler = (support.SOURCE.parent / "handler.sh").read_text()
+        self.assertIn(f"ORCA_CODEX_BIN={CODEX_LAUNCHER}\n", handler)
+
+
 class Crash(BaseException):
     """The process dies: nothing after this point runs."""
 
@@ -129,7 +184,8 @@ class ChatRPC:
         self.deadline = None
         self.stall = 0
         self.runtime_id = "runtime-1"
-        self.settings = {"agentDefaultArgs": {"codex": "", "claude": ""}}
+        self.settings = {"agentDefaultArgs": {"codex": "", "claude": ""},
+                         "agentCmdOverrides": {"codex": CODEX_LAUNCHER}}
         self.before = None  # Runs before each call, e.g. to restart Orca or interleave a pass.
         self.state = None  # Directory whose saved state each write observes.
         self.dirty_at_write = []
@@ -600,7 +656,7 @@ class ChatPermissionMigrationTests(unittest.TestCase):
         rpc.settings = {"agentDefaultArgs": {}}
         self.assertEqual(0, self.run_main(rpc, "--reset-chats")[0])
         self.assertNotIn("settings.get", [method for method, _ in rpc.calls])
-        self.assertNotIn("settings.update", [method for method, _ in rpc.calls])
+        self.assertFalse({"settings.update", "settings.mutateAgentLaunch"} & {method for method, _ in rpc.calls})
         self.assertEqual(["chat"], rpc.resets())
 
     def test_apply_failure_warns_and_check_never_wedges(self):
@@ -637,7 +693,7 @@ class ChatPermissionMigrationTests(unittest.TestCase):
     def test_check_never_runs_the_migration(self):
         rpc = ChatRPC(full("chat"), tabs=[tab("chat")])
         self.assertEqual((0, "launch=ready reset=incomplete\n", ""), self.run_main(rpc, "--check"))
-        self.assertEqual(["settings.get"], [method for method, _ in rpc.calls])
+        self.assertEqual({"settings.get"}, {method for method, _ in rpc.calls})
         self.assertFalse(self.path.exists())
         self.assertFalse((self.state / CHAT_LOCK).exists())
 

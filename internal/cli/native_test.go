@@ -5478,7 +5478,7 @@ func TestUsageAndShellExecArgumentsPreserveTypedBoundaries(t *testing.T) {
 		{"--env", "SSH_AUTH_SOCK=/home/dev/.ssh/subyard-agent.sock"},
 		{"--user", "0"}, {"--group", "0"}, {"--env", "HOME=/home/dev"},
 		{"--cwd", "/srv/workspaces/demo/src"},
-		{"--", "/usr/sbin/runuser", "-u", "dev", "--"},
+		{"--", "/usr/sbin/runuser", "-u", "dev", "--", "/bin/sh", "-c", `PATH="$HOME/.local/bin:$PATH"; export PATH; exec "$@"`, "sh"},
 	} {
 		if !containsSequence(devShell, expected) {
 			t.Fatalf("dev shell omitted %#v: %#v", expected, devShell)

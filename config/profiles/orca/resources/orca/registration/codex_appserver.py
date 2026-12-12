@@ -10,6 +10,8 @@ import sys
 import time
 import uuid
 
+from codex_launch import launch_arguments
+
 
 MAX_FRAME = 16 * 1024 * 1024
 CONFIG_TIMEOUT = 5
@@ -193,9 +195,22 @@ def relay(native, arguments):
                 child.wait()
 
 
+# App-servers and Orca's probes of its configured command reach Codex unchanged.
+UNCHANGED = ('app-server', '--version', '-V', '--help', '-h')
+
+
+def interactive(arguments):
+    options = arguments[:arguments.index('--')] if '--' in arguments else arguments
+    return not any(argument in UNCHANGED for argument in options)
+
+
 def main():
     native, *arguments = sys.argv[1:]
     if not os.environ.get('ORCA_AGENT_SESSION_SPAWN_TOKEN') or arguments[-1:] != ['app-server']:
+        # Orca runs this launcher as its Codex command, so a terminal session gets the
+        # preparation a `codex` typed in an Orca shell gets.
+        if interactive(arguments):
+            arguments = launch_arguments(arguments, native)
         os.execv(native, [native, *arguments])
     try:
         return relay(native, arguments)

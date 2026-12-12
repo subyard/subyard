@@ -675,12 +675,13 @@ effective client-policy reconstruction. Claude/OpenCode/pi approval enforcement 
 explicitly unverified where native probe is absent; lack of probe neither bans launch nor proves
 enforcement.
 
-Codex provisioning installs the official package as a root-owned release behind the existing
-`/opt/subyard/codex/codex` path, which a retained release's hook can replace on rollback, and leaves upstream's
-daemon and its updater as shipped, including its self-update from OpenAI; Orca stays on
-`--no-daemon`. Disconnect survival and upstream's update path outweigh one authoritative binary,
-because the approval policy held on every daemon version tested. Pinning `daemon_auto_start`
-off is the reversal. Details: [Where Codex runs](../configuration.md#where-codex-runs).
+The yard is the space agents run in. Provisioning installs a missing Claude or
+Codex for the developer with the agent's official installer, and each agent then updates itself in place;
+the version is the agent updater's choice. Managed policy and checks stay root-owned and accept any
+working version. A developer-writable agent can replace itself, as it could already run any other copy
+by path; enforcement rests on the managed policy, not on the binary's owner.
+Codex's daemon and its updater run as shipped; Orca stays on `--no-daemon`. Pinning
+`daemon_auto_start` off is the reversal. Details: [Where Codex runs](../configuration.md#where-codex-runs).
 
 One L1 backend server can serve many projects; same-user per-project servers are not an
 isolation boundary. Subyard may supply connection bootstrap, never app-session control plane.
