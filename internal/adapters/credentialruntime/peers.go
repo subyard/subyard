@@ -353,9 +353,15 @@ func (runtime *Runtime) pushSharedForSync(ctx context.Context) error {
 }
 
 func localPushRejected(err error) bool {
+	const refChanged = "remote: error: cannot lock ref 'refs/heads/main': is at "
 	for line := range strings.SplitSeq(err.Error(), "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "! [rejected]") &&
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "! [rejected]") &&
 			(strings.HasSuffix(line, " (fetch first)") || strings.HasSuffix(line, " (non-fast-forward)")) {
+			return true
+		}
+		// The receiver can also detect the advance after advertising its old tip.
+		if details, ok := strings.CutPrefix(line, refChanged); ok && strings.Contains(details, " but expected ") {
 			return true
 		}
 	}

@@ -24,9 +24,11 @@ func TestSyncLocalPushRejection(t *testing.T) {
 		wantError              string
 		reconcile              bool
 		unsigned               bool
+		refUpdateRace          bool
 		refreshAfterExhaustion bool
 	}{
 		{name: "recovers", advances: 1, pushAttempts: 2},
+		{name: "bare ref changed during push", advances: 1, pushAttempts: 2, refUpdateRace: true},
 		{name: "reconciles", advances: 1, pushAttempts: 2, reconcile: true},
 		{name: "exhausts retries", advances: 3, pushAttempts: 3, wantError: "sync did not converge after 3 attempts"},
 		{name: "refresh after exhaustion", advances: 3, pushAttempts: 3, refreshAfterExhaustion: true,
@@ -116,16 +118,25 @@ if [ "$*" = %s ]; then
     attempt=$((attempt + 1))
     printf '%%s\n' "$attempt" > "$count"
     if [ %d -eq 0 ]; then
-        printf 'permission denied\n' >&2
+        printf "remote: error: cannot lock ref 'refs/heads/main': permission denied\n" >&2
         exit 1
     fi
     if [ "$attempt" -le %d ]; then
-        git -C %s push -q origin "advance-$attempt:main"
+        writer=%s
+        if [ %s = true ]; then
+            expected=$(git -C "$writer" rev-parse "advance-$attempt^")
+            current=$(git -C "$writer" rev-parse "advance-$attempt")
+            git -C "$writer" push -q origin "advance-$attempt:main"
+            printf "remote: error: cannot lock ref 'refs/heads/main': is at %%s but expected %%s        \n" "$current" "$expected" >&2
+            printf ' ! [remote rejected] main -> main (failed to update ref)\n' >&2
+            exit 1
+        fi
+        git -C "$writer" push -q origin "advance-$attempt:main"
     fi
 fi
 exec git "$@"
 `, shellquote.Word("-C "+runtime.shared+" -c core.hooksPath=/dev/null push -q origin main"),
-				shellquote.Word(count), tt.advances, tt.advances, shellquote.Word(writer))), 0o700)
+				shellquote.Word(count), tt.advances, tt.advances, shellquote.Word(writer), strconv.FormatBool(tt.refUpdateRace))), 0o700)
 
 			err := runtime.syncPeer(ctx, "beta")
 			if tt.wantError == "" && err != nil || tt.wantError != "" && (err == nil || !strings.Contains(err.Error(), tt.wantError)) {
