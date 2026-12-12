@@ -1,12 +1,16 @@
 package credentialruntime
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/shellquote"
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -137,6 +141,99 @@ exec git "$@"
 				if err != nil || !slices.Equal(reconciled.Parents, parents) {
 					t.Fatalf("reconciled head parents = %v, want %v (error: %v)", reconciled.Parents, parents, err)
 				}
+			}
+		})
+	}
+}
+
+func TestMergeFetchedAbortsCanceledMerge(t *testing.T) {
+	for _, name := range []string{"restores checkout", "reports abort failure"} {
+		t.Run(name, func(t *testing.T) {
+			runtime, _ := pqLedgerFixture(t)
+			ctx := t.Context()
+			git := func(args ...string) string {
+				t.Helper()
+				output, err := runtime.gitRun(ctx, runtime.shared, args...)
+				if err != nil {
+					t.Fatalf("git %v: %v", args, err)
+				}
+				return strings.TrimSpace(string(output))
+			}
+			commit := func(path string) {
+				t.Helper()
+				testkit.WriteFile(t, filepath.Join(runtime.shared, path), []byte("fixture"), 0o600)
+				git("add", path)
+				if _, err := runtime.gitSigned(ctx, runtime.shared, "commit", "-q", "-m", path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			git("branch", "incoming")
+			commit("local-file")
+			before := git("rev-parse", "main")
+			git("switch", "-q", "incoming")
+			commit("incoming-file")
+			git("switch", "-q", "main")
+
+			root := testkit.TempDir(t)
+			ready := filepath.Join(root, "merge-started")
+			runtime.git = filepath.Join(root, "git")
+			abort := "exec git \"$@\""
+			if name == "reports abort failure" {
+				abort = "echo 'fixture abort failed' >&2; exit 1"
+			}
+			testkit.WriteFile(t, runtime.git, []byte(`#!/bin/sh
+set -eu
+case "$*" in
+    *" merge --abort") `+abort+` ;;
+    *" merge -q -S "*)
+        git -C "$2" -c user.name=fixture -c user.email=fixture@subyard.invalid merge --no-commit --no-ff incoming
+        : > `+shellquote.Word(ready)+`
+        exec sleep 60
+        ;;
+esac
+exec git "$@"
+`), 0o700)
+
+			mergeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			started := make(chan bool, 1)
+			go func() {
+				ticker := time.NewTicker(5 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-mergeCtx.Done():
+						started <- false
+						return
+					case <-ticker.C:
+						if _, err := os.Stat(ready); err == nil {
+							started <- true
+							cancel()
+							return
+						}
+					}
+				}
+			}()
+
+			err := runtime.mergeFetched(mergeCtx, "incoming", false)
+			cancel()
+			if !<-started {
+				t.Fatalf("merge never reached the cancellation point: %v", err)
+			}
+			if err == nil {
+				t.Fatal("canceled merge succeeded")
+			}
+			if name == "reports abort failure" {
+				if !strings.Contains(err.Error(), "fixture abort failed") {
+					t.Fatalf("abort failure is missing from error: %v", err)
+				}
+				return
+			}
+			if _, err := os.Stat(filepath.Join(runtime.shared, ".git", "MERGE_HEAD")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("canceled merge left MERGE_HEAD: %v", err)
+			}
+			if head, status := git("rev-parse", "main"), git("status", "--porcelain"); head != before || status != "" {
+				t.Fatalf("checkout was not restored: head=%s status=%q", head, status)
 			}
 		})
 	}

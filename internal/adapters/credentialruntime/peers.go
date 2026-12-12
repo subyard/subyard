@@ -772,10 +772,26 @@ func (runtime *Runtime) mergeFetched(ctx context.Context, ref string, allowUnrel
 	}
 	arguments = append(arguments, ref)
 	if _, err := runtime.gitSigned(ctx, runtime.shared, arguments...); err != nil {
-		_, _ = runtime.gitRun(ctx, runtime.shared, "merge", "--abort")
-		return errors.New("append-only ledger merge conflicted")
+		mergeErr := errors.New("append-only ledger merge conflicted")
+		if err := runtime.abortFetchedMerge(ctx); err != nil {
+			return errors.Join(fmt.Errorf("abort ledger merge: %w", err), mergeErr)
+		}
+		return mergeErr
 	}
 	return nil
+}
+
+func (runtime *Runtime) abortFetchedMerge(ctx context.Context) error {
+	if _, err := os.Lstat(filepath.Join(runtime.shared, ".git", "MERGE_HEAD")); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_, err := runtime.gitRun(cleanupCtx, runtime.shared, "merge", "--abort")
+	return err
 }
 
 type scopedCrypto struct {
