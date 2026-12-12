@@ -1096,3 +1096,19 @@ func TestRunRedactStream(t *testing.T) {
 		t.Fatalf("redact stream = %d %q", code, output.String())
 	}
 }
+
+// A line with many secret-named keys is redacted in one pass over the line.
+func TestBrokerRedactionIsLinearInKeysPerLine(t *testing.T) {
+	if raceDetector {
+		t.Skip("the race detector slows the single scan past the bound")
+	}
+	line := strings.Repeat("token=a ", 1_000_000)
+	started := time.Now()
+	if got := sanitizeBrokerText(line + "\nkeep"); got != "token=[redacted]\nkeep" {
+		t.Fatalf("redacted line = %.80q", got)
+	}
+	// One scan takes about a second here; rescanning the line per key takes over half a minute.
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Fatalf("redaction took %s", elapsed)
+	}
+}

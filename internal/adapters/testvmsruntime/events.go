@@ -772,13 +772,18 @@ func maskBrokerSecrets(value string) string {
 	for _, match := range sshKeyValue.FindAllStringIndex(value, -1) {
 		spans = append(spans, span{match[0], match[1], "ssh-key [redacted]"})
 	}
+	// Values start in increasing order and the blank runs before them do not
+	// overlap, so reusing the last line end keeps one scan per line.
+	lineEnd := -1
 	for _, match := range secretKey.FindAllStringIndex(value, -1) {
 		start := len(value) - len(strings.TrimLeft(value[match[1]:], " \t\n\r\f\v"))
-		end := len(value)
-		if index := strings.IndexByte(value[start:], '\n'); index >= 0 {
-			end = start + index
+		if start > lineEnd {
+			lineEnd = len(value)
+			if index := strings.IndexByte(value[start:], '\n'); index >= 0 {
+				lineEnd = start + index
+			}
 		}
-		spans = append(spans, span{match[1], end, "[redacted]"})
+		spans = append(spans, span{match[1], lineEnd, "[redacted]"})
 	}
 	if len(spans) == 0 {
 		return value
