@@ -18,16 +18,19 @@ import (
 
 func TestSyncLocalPushRejection(t *testing.T) {
 	tests := []struct {
-		name         string
-		advances     int
-		pushAttempts int
-		wantError    string
-		reconcile    bool
-		unsigned     bool
+		name                   string
+		advances               int
+		pushAttempts           int
+		wantError              string
+		reconcile              bool
+		unsigned               bool
+		refreshAfterExhaustion bool
 	}{
 		{name: "recovers", advances: 1, pushAttempts: 2},
 		{name: "reconciles", advances: 1, pushAttempts: 2, reconcile: true},
 		{name: "exhausts retries", advances: 3, pushAttempts: 3, wantError: "sync did not converge after 3 attempts"},
+		{name: "refresh after exhaustion", advances: 3, pushAttempts: 3, refreshAfterExhaustion: true,
+			wantError: "sync did not converge after 3 attempts"},
 		{name: "unrelated error", pushAttempts: 1, wantError: "permission denied"},
 		{name: "unsigned inbound history", advances: 1, pushAttempts: 1, unsigned: true,
 			wantError: "the local bare ledger " + unverifiedHistory},
@@ -146,14 +149,24 @@ exec git "$@"
 			if tt.advances == 0 {
 				return
 			}
-			if err != nil {
+			if tt.refreshAfterExhaustion {
+				prepared, err := runtime.Prepare(ctx, "_exchange", []string{"refresh", "host-beta"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := prepared.Execute(ctx); err != nil {
+					t.Fatalf("peer refresh after exhaustion: %v", err)
+				}
+			} else if err != nil {
 				if err := runtime.syncPeer(ctx, "beta"); err != nil {
 					t.Fatalf("sync after exhaustion: %v", err)
 				}
 			}
 			head := git(runtime.sharedBare, "rev-parse", "main")
-			if peer := git(peerBare, "rev-parse", "main"); peer != head {
-				t.Fatalf("peer head = %s, local bare head = %s", peer, head)
+			if !tt.refreshAfterExhaustion {
+				if peer := git(peerBare, "rev-parse", "main"); peer != head {
+					t.Fatalf("peer head = %s, local bare head = %s", peer, head)
+				}
 			}
 			git(runtime.shared, "merge-base", "--is-ancestor", peerHead, head)
 			git(runtime.shared, "merge-base", "--is-ancestor", writerHead, head)

@@ -1793,7 +1793,7 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 						}
 					}
 				}
-				if err := runtime.refreshShared(ctx); err != nil {
+				if err := runtime.mergeSharedForSync(ctx); err != nil {
 					return err
 				}
 				_, _ = runtime.reconcileShared(ctx)
