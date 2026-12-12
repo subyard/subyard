@@ -16,10 +16,11 @@ import (
 )
 
 // moveFixture is an authority host with an exclusive credential assigned to
-// the yard of peer beta, or to its own yard, and an enrolled peer gamma to
-// move it to. The yards answer through a dispatcher that serves each peer's
-// bare ledger and records every call and the ledger head each peer refreshed
-// with.
+// a yard of peer beta (its default yard "beta" or a second yard "second") or
+// to its own yard, and an enrolled peer gamma to move it to. The yards answer
+// through a dispatcher that serves each peer's bare ledger, reports gamma's
+// stable ID while the file gamma.id exists, and records every call and the
+// ledger head each yard refreshed with.
 type moveFixture struct {
 	runtime      *Runtime
 	credentialID string
@@ -32,7 +33,7 @@ func newMoveFixture(t *testing.T, holder string) moveFixture {
 	runtime, self := pqLedgerFixture(t)
 	beta := pqPeer(t, runtime, "host-beta", true)
 	gamma := pqPeer(t, runtime, "host-gamma", true)
-	assigned := beta.identity.ActorID + "/beta"
+	assigned := beta.identity.ActorID + "/" + holder
 	if holder == "own" {
 		assigned = runtime.ownKey()
 	}
@@ -54,6 +55,10 @@ func newMoveFixture(t *testing.T, holder string) moveFixture {
 			"    '" + peer + " refresh') git -C " + shellquote.Word(fixture.bare[peer]) + " rev-parse main >" +
 			shellquote.Word(filepath.Join(fixture.root, peer+".refreshed")) + " ;;\n"
 	}
+	fixture.bare["second"] = fixture.bare["beta"]
+	cases += "    'second refresh') git -C " + shellquote.Word(fixture.bare["beta"]) + " rev-parse main >" +
+		shellquote.Word(filepath.Join(fixture.root, "second.refreshed")) + " ;;\n" +
+		"    'gamma yard-id') cat " + shellquote.Word(filepath.Join(fixture.root, "gamma.id")) + " ;;\n"
 	runtime.config.Dispatcher = filepath.Join(fixture.root, "yard")
 	testkit.WriteFile(t, runtime.config.Dispatcher, []byte(`#!/bin/sh
 set -eu
@@ -101,7 +106,7 @@ func (fixture moveFixture) signature(t *testing.T) moveSignature {
 	}
 	signature := moveSignature{Assignment: head.AssignedYard, Epoch: head.AssignmentEpoch}
 	record := "records/" + fixture.credentialID + "/" + head.RevisionID + ".json"
-	for _, peer := range []string{"beta", "gamma"} {
+	for _, peer := range []string{"beta", "second", "gamma"} {
 		refreshed, err := os.ReadFile(filepath.Join(fixture.root, peer+".refreshed"))
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
@@ -264,5 +269,116 @@ func TestPreviousAssignment(t *testing.T) {
 				t.Fatalf("previous assignment = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// interruptAfterPublish runs a move that publishes and then cannot reach
+// beta's host.
+func (fixture moveFixture) interruptAfterPublish(t *testing.T) {
+	t.Helper()
+	if err := fixture.move(t, func(call string) error {
+		if call == "beta bare-path" {
+			return errors.New("connection refused")
+		}
+		return nil
+	}); err == nil || !strings.Contains(err.Error(), "rerun keys move") {
+		t.Fatalf("move interrupted after publishing = %v, want a failure to rerun", err)
+	}
+}
+
+// The yard that held the credential is not the yard a host sync refreshes:
+// the move fails until that yard itself refreshed.
+func TestMoveRefreshesThePreviousYard(t *testing.T) {
+	fixture := newMoveFixture(t, "second")
+	secondDown := func(call string) error {
+		if call == "second refresh" {
+			return errors.New("connection refused")
+		}
+		return nil
+	}
+	for attempt := range 2 {
+		if err := fixture.move(t, secondDown); err == nil || !strings.Contains(err.Error(), "rerun keys move") {
+			t.Fatalf("move attempt %d while the previous yard cannot refresh = %v, want a failure to rerun", attempt+1, err)
+		}
+		if got := fixture.signature(t); !slices.Contains(got.Refreshed, "beta") || slices.Contains(got.Refreshed, "second") {
+			t.Fatalf("move attempt %d left %+v, want beta's host synced and the second yard not refreshed", attempt+1, got)
+		}
+	}
+	if err := fixture.move(t, nil); err != nil {
+		t.Fatalf("move after the previous yard returned: %v", err)
+	}
+	if got := fixture.signature(t); !slices.Equal(got.Refreshed, []string{"beta", "second", "gamma"}) {
+		t.Fatalf("move after the previous yard returned left %+v", got)
+	}
+}
+
+// The target may report its stable ID on one attempt and not on another.
+func TestMoveRetryWhenTargetIDLookupChanges(t *testing.T) {
+	const id = "0123abcd-0123-4abc-8def-0123456789ab"
+	t.Run("name then ID", func(t *testing.T) {
+		fixture := newMoveFixture(t, "beta")
+		fixture.interruptAfterPublish(t)
+		testkit.WriteFile(t, filepath.Join(fixture.root, "gamma.id"), []byte(id+"\n"), 0o600)
+		if err := fixture.move(t, nil); err != nil {
+			t.Fatalf("rerun once the target reports its ID: %v", err)
+		}
+		want := moveSignature{Assignment: "host-gamma/gamma", Epoch: 2, Refreshed: []string{"beta", "gamma"}}
+		if got := fixture.signature(t); !reflect.DeepEqual(got, want) {
+			t.Fatalf("rerun once the target reports its ID left %+v, want %+v", got, want)
+		}
+	})
+	t.Run("ID then none", func(t *testing.T) {
+		fixture := newMoveFixture(t, "beta")
+		testkit.WriteFile(t, filepath.Join(fixture.root, "gamma.id"), []byte(id+"\n"), 0o600)
+		fixture.interruptAfterPublish(t)
+		if err := os.Remove(filepath.Join(fixture.root, "gamma.id")); err != nil {
+			t.Fatal(err)
+		}
+		_, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@gamma"})
+		if err == nil || !strings.Contains(err.Error(), "did not report its ID") {
+			t.Fatalf("rerun while the target hides its ID = %v, want a refusal before publishing", err)
+		}
+		if got := fixture.signature(t); got.Assignment != "host-gamma/"+id || got.Epoch != 2 {
+			t.Fatalf("refused rerun changed the assignment to %+v", got)
+		}
+	})
+}
+
+// A failure to update this host's own consumer after publishing still says
+// how to finish.
+func TestMoveLocalMaterializationFailureGuidesRerun(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	destination, _, err := fixture.runtime.consumerPath("fixture-env", "qa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(destination, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(destination, "blocker"), []byte("x"), 0o600)
+	for _, attempt := range []string{"first run", "rerun"} {
+		if err := fixture.move(t, nil); err == nil || !strings.Contains(err.Error(), "handoff was published") ||
+			!strings.Contains(err.Error(), "rerun keys move") {
+			t.Fatalf("%s with a blocked local consumer = %v, want published-handoff guidance", attempt, err)
+		}
+	}
+	if err := os.RemoveAll(destination); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.move(t, nil); err != nil {
+		t.Fatalf("rerun after the local consumer was cleared: %v", err)
+	}
+}
+
+func TestMovePreflightReportsEveryRefusal(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	fixture.interruptAfterPublish(t)
+	if err := fixture.runtime.removePeer("beta"); err != nil {
+		t.Fatal(err)
+	}
+	fixture.runtime.consumers = nil
+	_, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@gamma"})
+	if err == nil || !strings.Contains(err.Error(), "host-beta/beta") || !strings.Contains(err.Error(), "consumer") {
+		t.Fatalf("preflight = %v, want both the consumer and the previous host refusals", err)
 	}
 }

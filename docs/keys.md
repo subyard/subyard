@@ -114,6 +114,8 @@ new assignment and its yard refreshed. When it stops after publishing, it fails 
 a rerun repeats the sync and refresh of the previous assignment and the target. Until the old host
 applies the new assignment, its consumer stays stopped and its start guard passes for at most
 `SUBYARD_KEYS_AUTHORITY_MAX_AGE` (1 hour by default) after its last authority exchange.
+A rerun needs a trusted active route to the previous host. When that host is gone for good, rotate the
+value at its source, since that host may still hold it, and move the credential to another yard.
 Supported `yard staging start` fails closed without a fresh authority grant. This is cooperative control-
 plane fencing; a manually kept-alive process on a compromised or partitioned host requires an external
 epoch-checking proxy or distinct pool identity.
