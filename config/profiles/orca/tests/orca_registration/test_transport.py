@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import call, patch
 
 import support  # noqa: F401 - Adds the standalone component directory to the import path.
 
@@ -129,6 +130,63 @@ class TransportTests(unittest.TestCase):
         self.assertFalse(caught.exception.unknown)
         self.assertTrue(caught.exception.timed_out)
 
+    def test_fresh_terminal_inventory_recovers_from_stock_liveness_rejection(self):
+        from reconcile import _terminal_census
+
+        def answer(request, index):
+            self.assertEqual("terminal.list", request["method"])
+            self.assertIs(request["params"]["requireFreshPtyLiveness"], True)
+            if index < 2:
+                # The pinned Orca maps this exception to a generic wire code.
+                error = ({"code": "runtime_error", "message": "terminal_liveness_unavailable"}
+                         if index == 0 else {"message": "uncoded rejection"})
+                return self.frame(request, ok=False, error=error)
+            return self.frame(request, result={"terminals": [], "totalCount": 0, "truncated": False,
+                "hostScope": {"hostIds": ["local"], "omittedHostIds": []}})
+
+        self.server(answer, 3)
+        with patch("transport.time.sleep") as sleep:
+            self.assertEqual([], _terminal_census(self.client(self.metadata)))
+        self.assertEqual([call(0.25)] * 2, sleep.call_args_list)
+
+    def test_persistent_liveness_rejection_stops_after_eight_attempts(self):
+        self.server(lambda request, _: self.frame(request, ok=False, error={
+            "code": "terminal_liveness_unavailable", "message": "fixture-token-one"}), 8)
+        with patch("transport.time.sleep") as sleep, self.assertRaises(self.error) as caught:
+            self.client(self.metadata).call("terminal.list", {"requireFreshPtyLiveness": True})
+        self.assertEqual([call(0.25)] * 7, sleep.call_args_list)
+        self.assertTrue(caught.exception.rejected)
+        self.assertIn("terminal_liveness_unavailable", str(caught.exception))
+        self.assertNotIn("fixture-token-one", str(caught.exception))
+
+    def test_liveness_rejection_is_preserved_when_deadline_cannot_fit_a_retry(self):
+        self.server(lambda request, _: self.frame(request, ok=False, error={
+            "code": "runtime_error", "message": "terminal_liveness_unavailable"}))
+        client = self.client(self.metadata, deadline=time.monotonic() + 0.2)
+        with patch("transport.time.sleep") as sleep, self.assertRaises(self.error) as caught:
+            client.call("terminal.list", {"requireFreshPtyLiveness": True})
+        sleep.assert_not_called()
+        self.assertTrue(caught.exception.rejected)
+        self.assertIn("runtime_error", str(caught.exception))
+        self.assertIn("terminal_liveness_unavailable", str(caught.exception))
+
+    def test_fresh_terminal_inventory_does_not_retry_other_coded_rejections(self):
+        self.server(lambda request, _: self.frame(request, ok=False, error={
+            "code": "forbidden", "message": "fixture-token-one"}))
+        with patch("transport.time.sleep") as sleep, self.assertRaises(self.error) as caught:
+            self.client(self.metadata).call("terminal.list", {"requireFreshPtyLiveness": True})
+        sleep.assert_not_called()
+        self.assertIn("forbidden", str(caught.exception))
+        self.assertNotIn("fixture-token-one", str(caught.exception))
+
+    def test_terminal_inventory_retry_refuses_a_replacement_runtime(self):
+        self.server(lambda request, _: self.frame(request, ok=False, error={
+            "code": "terminal_liveness_unavailable"}))
+        with patch("transport.time.sleep", side_effect=lambda _: self.write_metadata(
+                "runtime-2", "fixture-token-two")), self.assertRaises(self.error) as caught:
+            self.client(self.metadata).call("terminal.list", {"requireFreshPtyLiveness": True})
+        self.assertIn("runtime changed", str(caught.exception))
+
     def test_global_budget_timeout_preserves_read_timeout_flags(self):
         requests = []
 
@@ -162,7 +220,7 @@ class TransportTests(unittest.TestCase):
 
     def test_rpc_rejection_is_known_failure_without_server_secret_text(self):
         self.server(lambda request, _: self.frame(request, ok=False,
-            error={"code": "permission_denied", "message": "fixture-token-one secret"}))
+            error={"code": "fixture-token-one", "message": "fixture-token-one secret"}))
         with self.assertRaises(self.error) as caught:
             self.client(self.metadata).call("repo.add", {"path": "/fixture"})
         self.assertFalse(caught.exception.unknown)

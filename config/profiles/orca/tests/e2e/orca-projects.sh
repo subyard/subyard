@@ -90,6 +90,9 @@ cleanup() {
   local rc=$?
   trap - EXIT INT TERM
   set +e
+  if [ "$rc" -ne 0 ] && [ -n "$INSTANCE" ]; then
+    show_orca_runtime_logs "$STATE" guest_root
+  fi
   if [ "$REMOTE_ADDED" -eq 1 ]; then
     yard_engine remote remove orca-self --yes >/dev/null 2>&1 || rc=3
   fi

@@ -2,6 +2,8 @@
 # Registration-only Orca identity recovery on a broker-owned disposable VM.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
+# shellcheck source=config/profiles/orca/tests/e2e/orca-lane-output.bash
+. "$ROOT/config/profiles/orca/tests/e2e/orca-lane-output.bash"
 if [ "${1:-}" = --preflight ]; then
   bash -n "$0"
   python3 -B "$ROOT/config/profiles/orca/tests/identity-test.py"
@@ -30,6 +32,7 @@ cleanup() {
   trap - EXIT
   set +e
   if [ "$original" != 0 ]; then
+    show_orca_runtime_logs "$STATE" guest
     for diagnostic in "$STATE"/identity-*.log; do
       [ -f "$diagnostic" ] || continue
       printf 'identity diagnostic: %s\n' "${diagnostic##*/}"

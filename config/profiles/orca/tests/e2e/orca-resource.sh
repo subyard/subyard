@@ -3,6 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
+# shellcheck source=config/profiles/orca/tests/e2e/orca-lane-output.bash
+. "$ROOT/config/profiles/orca/tests/e2e/orca-lane-output.bash"
 # shellcheck source=dev/e2e/lib-incus-file.sh
 . "$ROOT/dev/e2e/lib-incus-file.sh"
 RUNTIME_ROOT="$ROOT"
@@ -37,11 +39,16 @@ fakebin="$work/bin"
 artifact="$work/orca.deb"
 mkdir -p "$fakebin"
 login_pid=
+instance_launched=0
 
 stage() { printf 'orca-resource: %s\n' "$1" >&2; }
 die() { printf 'orca-resource: %s\n' "$1" >&2; exit 1; }
 
 cleanup() {
+  local rc=$?
+  if [ "$rc" -ne 0 ] && [ "$instance_launched" = 1 ]; then
+    show_orca_runtime_logs "$work" "${incus[@]}" exec "$instance" --
+  fi
   if [ -n "$login_pid" ]; then kill "$login_pid" 2>/dev/null || true; wait "$login_pid" 2>/dev/null || true; fi
   "${incus[@]}" delete -f "$instance" >/dev/null 2>&1 || true
   "${incus[@]}" network delete "$network" >/dev/null 2>&1 || true
@@ -92,6 +99,7 @@ sudo incus project create "$project" \
   ipv4.address=auto ipv4.nat=true ipv4.firewall=false ipv6.address=none >/dev/null
 "${incus[@]}" launch "$image" "$instance" \
   --network "$network" --storage "$storage" >/dev/null
+instance_launched=1
 for _ in $(seq 1 90); do
   "${incus[@]}" exec "$instance" -- true >/dev/null 2>&1 && break
   sleep 1

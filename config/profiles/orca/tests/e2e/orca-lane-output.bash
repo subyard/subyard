@@ -22,11 +22,28 @@ if size > 1048576:
 redacted = []
 for line in lines:
     line = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", line)
-    if re.search(r"(?i)authorization|bearer|pairing|token|secret|password|orca://", line):
+    if re.search(r"(?i)authorization|bearer|pairing|token|secret|password|publicKeyB64|capability", line):
         line = "<redacted>"
+    line = re.sub(r"(?i)[a-z][a-z0-9+.-]*://\S+", "<redacted>", line)
     redacted.append(re.sub(r"[A-Za-z0-9_+/=-]{64,}", "<redacted>", line))
 for line in redacted[-40:]:
     print(path.name + ": " + line[:512], file=sys.stderr)
 PY_LANE_OUTPUT
   done
+}
+
+# Read only the service journal and Orca's daemon log before the fixture disappears.
+show_orca_runtime_logs() {
+  local output="$1"
+  shift
+  [ -d "$output" ] || return 0
+  (
+    umask 077
+    "$@" timeout --kill-after=2s 10s journalctl -u subyard-orca.service --no-pager -n 40 -o cat \
+      >"$output/orca-journal.log" 2>/dev/null || true
+    # Keep one extra byte so show_output can detect and drop a partial first line.
+    "$@" timeout --kill-after=2s 10s tail -c 1048577 -- /srv/agents/orca/config/orca/logs/daemon.log \
+      >"$output/orca-daemon.log" 2>/dev/null || true
+  )
+  show_output "$output/orca-journal.log" "$output/orca-daemon.log" || true
 }

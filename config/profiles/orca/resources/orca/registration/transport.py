@@ -1,7 +1,7 @@
 """Small adapter for Orca's authenticated local runtime RPC.
 
 The token is read afresh for each connection and never included in diagnostics.
-There are no transport retries: a lost write response requires catalog recovery.
+A lost write response requires catalog recovery.
 """
 
 import json
@@ -13,15 +13,36 @@ import time
 import uuid
 
 
+TERMINAL_LIVENESS_UNAVAILABLE = "terminal_liveness_unavailable"
+SAFE_ERROR_CODES = ("forbidden", "invalid_argument", "method_not_found", "runtime_error",
+                    TERMINAL_LIVENESS_UNAVAILABLE)
+
+
 class RpcError(Exception):
     """unknown: a write may have applied. rejected: the request was sent and Orca answered it
     with a definitive refusal (an ok:false frame). Any other error happened before sending, or
     concerns a read, and says nothing about the request's effect."""
-    def __init__(self, message, unknown=False, timed_out=False, rejected=False):
+    def __init__(self, message, unknown=False, timed_out=False, rejected=False, retryable=False):
         super().__init__(message)
         self.unknown = unknown
         self.timed_out = timed_out
         self.rejected = rejected
+        self.retryable = retryable
+
+
+def _rejection(method, error):
+    code = error.get("code")
+    uncoded = code in (None, "")
+    # Only emit fixed protocol strings. Orca reports liveness under its generic runtime_error code.
+    liveness = code == TERMINAL_LIVENESS_UNAVAILABLE or (
+        (uncoded or code == "runtime_error") and error.get("message") == TERMINAL_LIVENESS_UNAVAILABLE)
+    details = [code] if code in SAFE_ERROR_CODES else []
+    if liveness and code != TERMINAL_LIVENESS_UNAVAILABLE:
+        details.append(TERMINAL_LIVENESS_UNAVAILABLE)
+    message = "Orca runtime rejected " + method
+    if details:
+        message += " (" + ": ".join(details) + ")"
+    return RpcError(message, rejected=True, retryable=liveness or uncoded)
 
 
 class RuntimeRPC:
@@ -32,13 +53,30 @@ class RuntimeRPC:
         self.runtime_id = None
 
     def call(self, method, params=None, before_send=None, on_runtime_mismatch=None):
-        """Send one request.
+        """Send a request, retrying transient refusals of fresh terminal liveness reads.
 
         before_send(runtime_id) runs on the connected socket before the request is sent.
         on_runtime_mismatch(runtime_id) runs when the answer of a sent request names another
         runtime, before the call fails, so a caller can record where a write may have applied.
         """
         started = time.monotonic()
+        deadline = min(started + self.timeout, self.deadline or float("inf"))
+        fresh_terminal_list = (method == "terminal.list" and isinstance(params, dict)
+                               and params.get("requireFreshPtyLiveness") is True)
+        expected_runtime = None
+        for attempt in range(8):
+            try:
+                return self._call(method, params, before_send, on_runtime_mismatch, started, deadline, expected_runtime)
+            except RpcError as error:
+                if (not fresh_terminal_list or not error.rejected or not error.retryable
+                        or attempt == 7 or time.monotonic() + 0.25 >= deadline):
+                    raise
+                expected_runtime = self.runtime_id
+                time.sleep(0.25)
+                if time.monotonic() >= deadline:
+                    raise
+
+    def _call(self, method, params, before_send, on_runtime_mismatch, started, deadline, expected_runtime):
         write = method not in ("repo.list", "terminal.list", "projectGroup.list", "folderWorkspace.list",
                                "settings.get", "session.tabs.listAll")
         sent = False
@@ -61,11 +99,12 @@ class RuntimeRPC:
         except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError, RecursionError):
             raise RpcError("Orca runtime metadata is unavailable or invalid") from None
         self.runtime_id = runtime_id
+        if expected_runtime is not None and runtime_id != expected_runtime:
+            raise RpcError("Orca cleanup runtime changed; retry sync")
         request_id = str(uuid.uuid4())
         request = {"id": request_id, "authToken": token, "method": method}
         if params is not None:
             request["params"] = params
-        deadline = min(time.monotonic() + self.timeout, self.deadline or float("inf"))
         budget_limited = self.deadline is not None and deadline == self.deadline
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
@@ -121,8 +160,7 @@ class RuntimeRPC:
                                 on_runtime_mismatch(answered)
                             raise RpcError("Orca runtime response runtime mismatch", unknown=write)
                         if frame.get("ok") is False and isinstance(frame.get("error"), dict):
-                            # Do not echo upstream messages or codes: either can contain secrets.
-                            raise RpcError("Orca runtime rejected " + method, rejected=True)
+                            raise _rejection(method, frame["error"])
                         if frame.get("ok") is not True or not isinstance(frame.get("result"), dict):
                             raise RpcError("Orca runtime returned invalid envelope", unknown=write)
                         return frame["result"]
