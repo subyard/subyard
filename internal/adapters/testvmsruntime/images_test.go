@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -58,6 +59,26 @@ func TestBuilderProjectOwnershipCannotBeAdopted(t *testing.T) {
 }
 
 const builderGuestLogFixture = "\x00reboot journal\x00previous boot journal\x00current journal\x00apt term\x00apt history\x00cloud-init"
+
+func TestBuilderGuestLogSectionKeepsNewestRedactedOutput(t *testing.T) {
+	directory := testkit.TempDir(t)
+	for name, log := range map[string]string{
+		"long": strings.Repeat("ordinary journal line\n", 4000) + "newest line\n",
+		// The guest window starts inside this line, so its value lost its key.
+		"cut": "password=" + strings.Repeat("y", 2*builderGuestLogWindow) + "canary\nnewest line\n",
+	} {
+		path := filepath.Join(directory, name)
+		testkit.WriteFile(t, path, []byte(log), 0o600)
+		output, err := exec.Command("sh", "-c", builderGuestLogSection+`section cat "$1"`, "sh", path).Output()
+		if err != nil || !strings.HasPrefix(string(output), "\x00") {
+			t.Fatalf("%s: section output %q: %v", name, output[:min(len(output), 20)], err)
+		}
+		value := builderGuestLogValue(string(output[1:]))
+		if !strings.HasSuffix(value, "newest line\n") || strings.Contains(value, "canary") || len(value) > 3072 {
+			t.Fatalf("%s: section value keeps %d bytes ending %q", name, len(value), value[max(0, len(value)-40):])
+		}
+	}
+}
 
 func TestBuilderGuestLogsRedactBeforeTheirTail(t *testing.T) {
 	long := "token=" + strings.Repeat("a", 4000) + "canary\n"

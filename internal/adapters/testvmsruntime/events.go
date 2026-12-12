@@ -707,6 +707,20 @@ func redactBrokerText(value string, maximum int) string {
 	return value
 }
 
+// lineAlignedTail drops the first line of a raw tail that was cut, so a value
+// whose key was cut off is not kept. A key on an earlier line whose value
+// continues on the next line, or a private key whose header was cut, is outside
+// this guarantee; see sanitizeBrokerText.
+func lineAlignedTail(value string, cut bool) string {
+	if !cut {
+		return value
+	}
+	if index := strings.IndexByte(value, '\n'); index >= 0 {
+		return value[index+1:]
+	}
+	return ""
+}
+
 // redactedTail keeps at most maximum bytes of the end of the redacted value.
 func redactedTail(value string, maximum int) string {
 	value = sanitizeBrokerText(value)
@@ -738,6 +752,14 @@ func redactBrokerLogTail(value string) string {
 	return omitted + value[start:]
 }
 
+// sanitizeBrokerText removes secrets that reach broker diagnostics by accident:
+// private-key blocks, the value after a secret-named key and SSH key blobs.
+// Its records are readable only by the operator (0600/0640 files) and, in CI,
+// by the disposable test yard's diagnostics artifact. Outside its guarantee:
+// values cut from their key by a line-aligned cut before redaction (the guest
+// log script's tail -n and tail -c, the newest monitor stderr window), contrived
+// control-character or NUL input between a key and its value, and overlapping
+// SSH key matches such as "ssh-rsa ssh-ed25519 <blob>".
 func sanitizeBrokerText(value string) string {
 	// Control characters can separate an SSH key type from its blob, so match
 	// the original text first and again after they are removed.

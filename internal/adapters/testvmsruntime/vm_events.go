@@ -24,7 +24,7 @@ const (
 	vmEventBytes         = 64 << 10
 	vmEventLineBytes     = 64 << 10
 	vmEventStderrBytes   = 1 << 10
-	// The raw monitor stderr head kept for redaction before its tail is cut.
+	// The newest raw monitor stderr kept for redaction before its tail is cut.
 	vmEventStderrReadBytes = 64 << 10
 )
 
@@ -52,6 +52,7 @@ type vmEventLog struct {
 	first       string
 	repeats     int
 	stderr      []byte
+	stderrCut   bool
 	closing     bool
 	ended       error
 	// guestResets counts Incus's "Instance stopped" records with reason guest-reset.
@@ -64,9 +65,12 @@ func (writer vmEventStderr) Write(data []byte) (int, error) {
 	log := writer.log
 	log.mu.Lock()
 	defer log.mu.Unlock()
-	// Keep a bounded head: attach redacts it whole before taking its tail, since
-	// a raw cut could drop a secret's key and keep its value.
-	log.stderr = append(log.stderr, data[:min(len(data), max(0, vmEventStderrReadBytes-len(log.stderr)))]...)
+	// Keep the newest raw window; attach drops its cut first line and redacts
+	// the rest before taking the stored tail.
+	log.stderr = append(log.stderr, data...)
+	if extra := len(log.stderr) - vmEventStderrReadBytes; extra > 0 {
+		log.stderr, log.stderrCut = log.stderr[extra:], true
+	}
 	return len(data), nil
 }
 
@@ -204,7 +208,7 @@ func (log *vmEventLog) attach(err error) error {
 	var trailer []string
 	if log.ended != nil {
 		trailer = append(trailer, strings.ReplaceAll(log.ended.Error(), "\n", " | "))
-		if stderr := strings.TrimSpace(redactedTail(string(log.stderr), vmEventStderrBytes)); stderr != "" {
+		if stderr := strings.TrimSpace(redactedTail(lineAlignedTail(string(log.stderr), log.stderrCut), vmEventStderrBytes)); stderr != "" {
 			trailer = append(trailer, "stderr: "+strings.ReplaceAll(stderr, "\n", " | "))
 		}
 	}
