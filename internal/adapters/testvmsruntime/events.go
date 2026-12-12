@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -629,24 +630,41 @@ func (event *BrokerEvent) redactText() {
 	event.Source = redactBrokerText(event.Source, 96)
 	event.Error = redactBrokerText(event.Error, 8192)
 	event.Context = redactLeaseContext(event.Context)
+	event.FromState, event.ToState = SlotState(redactLabel(string(event.FromState))), SlotState(redactLabel(string(event.ToState)))
 	if event.Allocation != nil {
 		allocation := *event.Allocation
+		allocation.State = SlotState(redactLabel(string(allocation.State)))
 		allocation.Context = redactLeaseContext(allocation.Context)
 		event.Allocation = &allocation
 	}
+	if event.Observations != nil {
+		observations := slices.Clone(event.Observations)
+		for index := range observations {
+			sample := &observations[index]
+			sample.State = SlotState(redactLabel(string(sample.State)))
+			sample.BootID, sample.CounterGeneration = redactLabel(sample.BootID), redactLabel(sample.CounterGeneration)
+		}
+		event.Observations = observations
+	}
 }
 
-// redactLeaseContext copies caller-supplied attribution and replaces each label
-// the redaction rule would change. Labels cannot hold the masked form.
+// redactLabel replaces a caller-supplied label the redaction rule would change;
+// labels cannot hold the masked form.
+func redactLabel(value string) string {
+	if value != "" && sanitizeBrokerText(value) != value {
+		return "redacted"
+	}
+	return value
+}
+
+// redactLeaseContext copies caller-supplied attribution and redacts each label.
 func redactLeaseContext(context *LeaseContext) *LeaseContext {
 	if context == nil {
 		return nil
 	}
 	redacted := *context
 	for _, label := range []*string{&redacted.Yard, &redacted.Project, &redacted.Checkout, &redacted.Run, &redacted.Purpose} {
-		if *label != "" && sanitizeBrokerText(*label) != *label {
-			*label = "redacted"
-		}
+		*label = redactLabel(*label)
 	}
 	return &redacted
 }

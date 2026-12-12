@@ -954,6 +954,15 @@ func TestBrokerRecordsRedactEveryTextFieldAtWrite(t *testing.T) {
 	if attribution.Purpose != "password:canary-purpose" {
 		t.Fatal("redaction changed the caller's attribution")
 	}
+	samples := []ResourceObservation{{SlotID: "slot-001", SourceTime: time.Now(), Selector: "1", Phase: "baseline",
+		State: "token=canary-state", BootID: "token=canary-boot", CounterGeneration: "password:canary-generation"}}
+	if _, err := recorder.Record(BrokerEvent{Kind: "slot.resources", SlotID: "slot-001", agentClientID: client,
+		FromState: "secret=canary-from", ToState: "secret=canary-to", Observations: samples}); err != nil {
+		t.Fatal(err)
+	}
+	if samples[0].BootID != "token=canary-boot" {
+		t.Fatal("redaction changed the caller's observations")
+	}
 	cause := errors.Join(
 		&readinessFailure{Label: "boot", LastProbe: "password=canary-probe",
 			bootDiagnostics: map[string]string{"boot_console_log": "secret: canary boot"}},
