@@ -30,6 +30,7 @@ PENDING_WORK = frozenset(("repository removal is pending", "project group remova
 ACTIVE_ROOT_MISSING = "project root is missing; repository is retained"
 CLEANUP_INCOMPLETE = "cleanup safety checks are incomplete; repository is retained"
 READBACK_INTERVAL, READBACK_MAX_INTERVAL = 0.1, 1.0
+FRESH_LIVENESS_ATTEMPTS, FRESH_LIVENESS_INTERVAL = 8, 0.25
 
 
 class AdmissionLimit(RpcError):
@@ -481,6 +482,7 @@ def _report_cleanup(report, scan, state, rpc, groups, repos, cleanup_pass, evide
     active = {project.project_id for project in scan.projects}
     rootless = {project.project_id for project in scan.projects if not project.roots}
     read_set = None
+    runtime_id = rpc.runtime_id
     folders = None
     for project_id, entry, repo, reason in _cleanup_records(scan, state, groups, repos):
         if not verify_missing(scan, repo["path"]):
@@ -501,7 +503,7 @@ def _report_cleanup(report, scan, state, rpc, groups, repos, cleanup_pass, evide
             # The same ownership rule as the apply pass classifies the record.
             try:
                 if read_set is None:
-                    read_set = (repos, _session_snapshots(rpc), _terminal_census(rpc))
+                    read_set = _cleanup_read_set(rpc, state.deadline, runtime_id)
                 closable, tabs, rows = _ownership(repo, *read_set)
                 reason = (AMBIGUOUS_SESSION if not closable else "session tabs are retained" if tabs
                           else "live terminals are retained" if rows else "repository removal is pending")
@@ -517,7 +519,7 @@ def _report_cleanup(report, scan, state, rpc, groups, repos, cleanup_pass, evide
             # A close Orca refused in an earlier pass needs the operator while its target remains.
             try:
                 if read_set is None:
-                    read_set = (repos, _session_snapshots(rpc), _terminal_census(rpc))
+                    read_set = _cleanup_read_set(rpc, state.deadline, runtime_id)
                 if _refused_targets(entry, repo, read_set):
                     reason = REFUSED_CLOSE
             except RpcError:
@@ -634,6 +636,36 @@ def _terminal_census(rpc):
     return terminals
 
 
+def _require_cleanup_runtime(actual, expected):
+    if actual != expected:
+        raise CleanupRefusal("Orca cleanup runtime changed; retry sync")
+
+
+def _cleanup_read_set(rpc, deadline, runtime_id):
+    # A rejected census gives up the entire set: a tab or catalog entry can change during backoff.
+    for attempt in range(1, FRESH_LIVENESS_ATTEMPTS + 1):
+        if time.monotonic() >= deadline:
+            raise RpcError("Orca registration time budget exhausted")
+        rpc.refresh()
+        catalog = _records(rpc, "repo.list", "repos")
+        _require_cleanup_runtime(rpc.runtime_id, runtime_id)
+        snapshots = _session_snapshots(rpc)
+        _require_cleanup_runtime(rpc.runtime_id, runtime_id)
+        try:
+            terminals = _terminal_census(rpc)
+        except RpcError as error:
+            _require_cleanup_runtime(rpc.runtime_id, runtime_id)
+            if (not error.rejected or not error.retryable or attempt == FRESH_LIVENESS_ATTEMPTS
+                    or time.monotonic() + FRESH_LIVENESS_INTERVAL >= deadline):
+                raise
+            time.sleep(FRESH_LIVENESS_INTERVAL)
+            if time.monotonic() >= deadline:
+                raise
+        else:
+            _require_cleanup_runtime(rpc.runtime_id, runtime_id)
+            return catalog, snapshots, terminals
+
+
 def _ownership(repo, catalog, snapshots, terminals):
     """The one ownership rule for record R, over one read set.
 
@@ -745,18 +777,16 @@ class _Fence:
     Stock Orca offers no atomic fence for tab or terminal-handle close, so the remaining
     window is the request's own transit.
     """
-    def __init__(self, rpc, scan, repo, record, evidence, runtime_id):
+    def __init__(self, rpc, scan, repo, record, evidence, runtime_id, deadline):
         self.rpc, self.scan, self.repo, self.record, self.evidence = rpc, scan, repo, record, evidence
         self.runtime_id = runtime_id
+        self.deadline = deadline
 
     def same_runtime(self, runtime_id):
-        if runtime_id != self.runtime_id:
-            raise CleanupRefusal("Orca cleanup runtime changed; retry sync")
+        _require_cleanup_runtime(runtime_id, self.runtime_id)
 
     def read(self):
-        self.rpc.refresh()
-        catalog = _records(self.rpc, "repo.list", "repos")
-        return catalog, _session_snapshots(self.rpc), _terminal_census(self.rpc)
+        return _cleanup_read_set(self.rpc, self.deadline, self.runtime_id)
 
     def authorize(self, read_set):
         if (_repo_at(read_set[0], self.repo["path"]) != self.repo
@@ -1005,6 +1035,7 @@ def _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_ta
         # read only probes the inventory; the fence below reads it again.
         try:
             _session_snapshots(rpc)
+            _require_cleanup_runtime(rpc.runtime_id, intent_runtime)
         except RpcError as error:
             if not error.timed_out or error.unknown:
                 raise
@@ -1015,6 +1046,7 @@ def _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_ta
                 retry_snapshots = _session_snapshots(rpc)
             except RpcError:
                 raise error from None
+            _require_cleanup_runtime(rpc.runtime_id, intent_runtime)
             if not _has_session_state(repo, (repos, retry_snapshots, [])):
                 raise error from None
             report["warnings"].append(
@@ -1023,10 +1055,9 @@ def _prune_missing(report, scan, state, rpc, cleanup_pass, evidence, approved_ta
             # Later candidates stay unvisited, so the pass remains incomplete.
             cleanup_pass.outcomes[repo["id"]] = "session tabs are retained"
             return
-        proof_runtime = rpc.runtime_id
         record = {"projectId": project_id, "root": entry["root"],
                   "removedProject": project_id not in active, "sessions": False}
-        fence = _Fence(rpc, scan, repo, record, evidence, proof_runtime)
+        fence = _Fence(rpc, scan, repo, record, evidence, intent_runtime, state.deadline)
         read_set = fence.read()
         closable, tabs, rows = _ownership(repo, *read_set)
         if not closable:

@@ -130,62 +130,120 @@ class TransportTests(unittest.TestCase):
         self.assertFalse(caught.exception.unknown)
         self.assertTrue(caught.exception.timed_out)
 
-    def test_fresh_terminal_inventory_recovers_from_stock_liveness_rejection(self):
-        from reconcile import _terminal_census
-
+    def cleanup_frames(self, errors, replacement=False):
         def answer(request, index):
-            self.assertEqual("terminal.list", request["method"])
+            method = ("repo.list", "session.tabs.listAll", "terminal.list")[index % 3]
+            self.assertEqual(method, request["method"])
+            if replacement and index == 3:
+                return self.frame(request, _meta={"runtimeId": "runtime-2"})
+            if method == "repo.list":
+                return self.frame(request, result={"repos": []})
+            if method == "session.tabs.listAll":
+                return self.frame(request, result={"snapshots": []})
             self.assertIs(request["params"]["requireFreshPtyLiveness"], True)
-            if index < 2:
-                # The pinned Orca maps this exception to a generic wire code.
-                error = ({"code": "runtime_error", "message": "terminal_liveness_unavailable"}
-                         if index == 0 else {"message": "uncoded rejection"})
+            error = errors[index // 3]
+            if error is not None:
                 return self.frame(request, ok=False, error=error)
             return self.frame(request, result={"terminals": [], "totalCount": 0, "truncated": False,
                 "hostScope": {"hostIds": ["local"], "omittedHostIds": []}})
 
-        self.server(answer, 3)
-        with patch("transport.time.sleep") as sleep:
-            self.assertEqual([], _terminal_census(self.client(self.metadata)))
+        self.server(answer, 3 * len(errors) + int(replacement))
+
+    def cleanup_read_set(self, budget=5):
+        from reconcile import CatalogRPC, _cleanup_read_set
+        deadline = time.monotonic() + budget
+        return _cleanup_read_set(CatalogRPC(self.client(self.metadata, deadline=deadline)), deadline, "runtime-1")
+
+    def test_fresh_terminal_inventory_recovers_from_stock_liveness_rejection(self):
+        # The pinned Orca maps this exception to a generic wire code.
+        self.cleanup_frames([{"code": "runtime_error", "message": "terminal_liveness_unavailable"},
+                             {"message": "uncoded rejection"}, None])
+        with patch("reconcile.time.sleep") as sleep:
+            self.assertEqual(([], [], []), self.cleanup_read_set())
         self.assertEqual([call(0.25)] * 2, sleep.call_args_list)
 
     def test_persistent_liveness_rejection_stops_after_eight_attempts(self):
-        self.server(lambda request, _: self.frame(request, ok=False, error={
-            "code": "terminal_liveness_unavailable", "message": "fixture-token-one"}), 8)
-        with patch("transport.time.sleep") as sleep, self.assertRaises(self.error) as caught:
-            self.client(self.metadata).call("terminal.list", {"requireFreshPtyLiveness": True})
+        self.cleanup_frames([{"code": "terminal_liveness_unavailable", "message": "fixture-token-one"}] * 8)
+        with patch("reconcile.time.sleep") as sleep, self.assertRaises(self.error) as caught:
+            self.cleanup_read_set()
         self.assertEqual([call(0.25)] * 7, sleep.call_args_list)
         self.assertTrue(caught.exception.rejected)
         self.assertIn("terminal_liveness_unavailable", str(caught.exception))
         self.assertNotIn("fixture-token-one", str(caught.exception))
 
     def test_liveness_rejection_is_preserved_when_deadline_cannot_fit_a_retry(self):
-        self.server(lambda request, _: self.frame(request, ok=False, error={
-            "code": "runtime_error", "message": "terminal_liveness_unavailable"}))
-        client = self.client(self.metadata, deadline=time.monotonic() + 0.2)
-        with patch("transport.time.sleep") as sleep, self.assertRaises(self.error) as caught:
-            client.call("terminal.list", {"requireFreshPtyLiveness": True})
+        self.cleanup_frames([{"code": "runtime_error", "message": "terminal_liveness_unavailable"}])
+        with patch("reconcile.time.sleep") as sleep, self.assertRaises(self.error) as caught:
+            self.cleanup_read_set(budget=0.2)
         sleep.assert_not_called()
         self.assertTrue(caught.exception.rejected)
         self.assertIn("runtime_error", str(caught.exception))
         self.assertIn("terminal_liveness_unavailable", str(caught.exception))
 
     def test_fresh_terminal_inventory_does_not_retry_other_coded_rejections(self):
-        self.server(lambda request, _: self.frame(request, ok=False, error={
-            "code": "forbidden", "message": "fixture-token-one"}))
-        with patch("transport.time.sleep") as sleep, self.assertRaises(self.error) as caught:
-            self.client(self.metadata).call("terminal.list", {"requireFreshPtyLiveness": True})
+        self.cleanup_frames([{"code": "forbidden", "message": "fixture-token-one"}])
+        with patch("reconcile.time.sleep") as sleep, self.assertRaises(self.error) as caught:
+            self.cleanup_read_set()
         sleep.assert_not_called()
         self.assertIn("forbidden", str(caught.exception))
         self.assertNotIn("fixture-token-one", str(caught.exception))
 
     def test_terminal_inventory_retry_refuses_a_replacement_runtime(self):
-        self.server(lambda request, _: self.frame(request, ok=False, error={
-            "code": "terminal_liveness_unavailable"}))
-        with patch("transport.time.sleep", side_effect=lambda _: self.write_metadata(
+        self.cleanup_frames([{"code": "terminal_liveness_unavailable"}], replacement=True)
+        with patch("reconcile.time.sleep", side_effect=lambda _: self.write_metadata(
                 "runtime-2", "fixture-token-two")), self.assertRaises(self.error) as caught:
-            self.client(self.metadata).call("terminal.list", {"requireFreshPtyLiveness": True})
+            self.cleanup_read_set()
         self.assertIn("runtime changed", str(caught.exception))
+
+    def test_tab_saved_during_backoff_prevents_repo_removal(self):
+        from discovery import discover
+        from reconcile import reconcile
+        from support import Catalog, init_git, project
+
+        base = Path(self.tmp.name)
+        workspaces, state = base / "workspaces", base / "state"
+        root = project(workspaces) / "gone"
+        init_git(root)
+        catalog = Catalog()
+        self.assertTrue(reconcile(discover(workspaces), catalog, state)["ready"])
+        repo = next(repo for repo in catalog.repos if repo["path"] == str(root))
+        root.rename(base / "removed")
+        snapshot = {"worktree": repo["id"] + "::" + repo["path"],
+                    "tabs": [{"id": "saved-during-backoff", "type": "browser"}]}
+
+        def answer(request, index):
+            self.assertEqual("terminal.list", request["method"])
+            if index == 0:
+                return self.frame(request, ok=False, error={"code": "runtime_error",
+                    "message": "terminal_liveness_unavailable"})
+            return self.frame(request, result=original("terminal.list", request["params"]))
+
+        self.server(answer, 2)
+        client = self.client(self.metadata)
+        original = catalog.call
+        removing = False
+
+        def request(method, params=None, before_send=None):
+            nonlocal removing
+            if method == "repo.rm":
+                removing = True
+            if method == "terminal.list" and removing:
+                return client.call(method, params)
+            return original(method, params, before_send=before_send)
+
+        def save_tab(interval):
+            self.assertEqual(0.25, interval)
+            catalog.snapshots = [snapshot]
+
+        catalog.call = request
+        with patch("time.sleep", side_effect=save_tab) as sleep:
+            report = reconcile(discover(workspaces), catalog, state)
+        sleep.assert_called_once()
+        self.assertTrue(removing)
+        self.assertIn(repo, catalog.repos)
+        self.assertEqual([snapshot], catalog.snapshots)
+        self.assertIn("Orca cleanup session state changed; retry sync", report["errors"])
+        self.assertFalse(any(method == "repo.rm" for method, _ in catalog.calls))
 
     def test_global_budget_timeout_preserves_read_timeout_flags(self):
         requests = []

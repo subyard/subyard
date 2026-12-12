@@ -1,7 +1,7 @@
 """Small adapter for Orca's authenticated local runtime RPC.
 
 The token is read afresh for each connection and never included in diagnostics.
-A lost write response requires catalog recovery.
+There are no transport retries: a lost write response requires catalog recovery.
 """
 
 import json
@@ -42,7 +42,7 @@ def _rejection(method, error):
     message = "Orca runtime rejected " + method
     if details:
         message += " (" + ": ".join(details) + ")"
-    return RpcError(message, rejected=True, retryable=liveness or uncoded)
+    return RpcError(message, rejected=True, retryable=method == "terminal.list" and (liveness or uncoded))
 
 
 class RuntimeRPC:
@@ -53,30 +53,13 @@ class RuntimeRPC:
         self.runtime_id = None
 
     def call(self, method, params=None, before_send=None, on_runtime_mismatch=None):
-        """Send a request, retrying transient refusals of fresh terminal liveness reads.
+        """Send one request.
 
         before_send(runtime_id) runs on the connected socket before the request is sent.
         on_runtime_mismatch(runtime_id) runs when the answer of a sent request names another
         runtime, before the call fails, so a caller can record where a write may have applied.
         """
         started = time.monotonic()
-        deadline = min(started + self.timeout, self.deadline or float("inf"))
-        fresh_terminal_list = (method == "terminal.list" and isinstance(params, dict)
-                               and params.get("requireFreshPtyLiveness") is True)
-        expected_runtime = None
-        for attempt in range(8):
-            try:
-                return self._call(method, params, before_send, on_runtime_mismatch, started, deadline, expected_runtime)
-            except RpcError as error:
-                if (not fresh_terminal_list or not error.rejected or not error.retryable
-                        or attempt == 7 or time.monotonic() + 0.25 >= deadline):
-                    raise
-                expected_runtime = self.runtime_id
-                time.sleep(0.25)
-                if time.monotonic() >= deadline:
-                    raise
-
-    def _call(self, method, params, before_send, on_runtime_mismatch, started, deadline, expected_runtime):
         write = method not in ("repo.list", "terminal.list", "projectGroup.list", "folderWorkspace.list",
                                "settings.get", "session.tabs.listAll")
         sent = False
@@ -99,12 +82,11 @@ class RuntimeRPC:
         except (OSError, ValueError, TypeError, KeyError, StopIteration, AttributeError, RecursionError):
             raise RpcError("Orca runtime metadata is unavailable or invalid") from None
         self.runtime_id = runtime_id
-        if expected_runtime is not None and runtime_id != expected_runtime:
-            raise RpcError("Orca cleanup runtime changed; retry sync")
         request_id = str(uuid.uuid4())
         request = {"id": request_id, "authToken": token, "method": method}
         if params is not None:
             request["params"] = params
+        deadline = min(time.monotonic() + self.timeout, self.deadline or float("inf"))
         budget_limited = self.deadline is not None and deadline == self.deadline
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
