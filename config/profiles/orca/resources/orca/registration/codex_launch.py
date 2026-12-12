@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 
-def launch_arguments(arguments):
+def launch_arguments(arguments, native="codex"):
     # Orca's codex-shell-function.ts skips an existing shell function.
     # Keep its preparation and whole-argument isolation rule in our scoped launcher.
     preflight = os.environ.get("ORCA_CODEX_LAUNCH_PREFLIGHT")
@@ -23,7 +23,7 @@ def launch_arguments(arguments):
     ):
         return result
     try:
-        help_result = subprocess.run(["codex", "--help"], stdin=subprocess.DEVNULL,
+        help_result = subprocess.run([native, "--help"], stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      text=True, timeout=5)
         if help_result.returncode == 0 and "--no-daemon" in help_result.stdout:

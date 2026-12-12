@@ -291,7 +291,7 @@ func (harness *repairHarness) installIncusCLI(t *testing.T) (string, []string) {
 	instance := harness.scenario.fixture.instanceName(t, "named")
 	cliFixture.Exec().On(testkit.Match{Tool: "incus", Args: []string{"list", instance, "--project", "subyard-named", "-f", "csv", "-c", "ns"}},
 		testkit.Reply{Stdout: instance + ",RUNNING\n"})
-	cliFixture.Exec().On(testkit.Match{Tool: "incus", Args: []string{"exec", instance, "--project", "subyard-named", "--user", "0", "--group", "0", "--env", "HOME=/home/dev", "--env", "SSH_AUTH_SOCK=/home/dev/.ssh/subyard-agent.sock", "--cwd", "/home/dev", "--", "/usr/sbin/runuser", "-u", "dev", "--", "true"}},
+	cliFixture.Exec().On(testkit.Match{Tool: "incus", Args: []string{"exec", instance, "--project", "subyard-named", "--user", "0", "--group", "0", "--env", "HOME=/home/dev", "--env", "SSH_AUTH_SOCK=/home/dev/.ssh/subyard-agent.sock", "--cwd", "/home/dev", "--", "/usr/sbin/runuser", "-u", "dev", "--", "/bin/sh", "-c", `PATH="$HOME/.local/bin:$PATH"; export PATH; exec "$@"`, "sh", "true"}},
 		testkit.Reply{Script: "printf '%s\\n' \"$*\" >> " + shellquote.Word(log)})
 	return log, []string{"PATH=" + cliFixture.Env("PATH")}
 }

@@ -720,35 +720,38 @@ instructions come from the [user-dotfiles](user-dotfiles.md) profile, selected b
 Codex, Claude Code, OpenCode and pi can run directly in the yard. Their versions are not a
 Subyard compatibility allowlist. In a measured default yard an idle OpenCode session held about
 0.6 GiB of RAM and peaked at about 1.1 GiB; count that per running session when you size
-`LIMITS_MEMORY`. Claude provisioning resolves the official `latest` native release,
-verifies its platform SHA-256 against the versioned manifest, and atomically installs it under
-`/opt/subyard/claude` with `/usr/local/bin/claude` pointing to it. A newer working managed installation
-is preserved; an existing command owned by another installer is left unchanged and reported as a conflict.
-The package check verifies both the native CLI and the managed permission policy without downloading updates
-or accessing user authorization. When the Codex provisioning hook runs, it resolves the current
-stable official release through GitHub's release redirect, verifies the `codex-package-<target>.tar.gz`
-asset against that tag's official `codex-package_SHA256SUMS`, and installs the whole package under
-root-owned `/opt/subyard/codex/releases/<version>` without using GitHub's anonymous REST quota.
-If release discovery or checksum download is unavailable, provisioning retains a working managed
-release after checking its ownership, permissions, native CLI version, app-server and managed policy.
-It reports that the latest release could not be verified; the next provision attempts discovery again.
-Fresh or unhealthy installations still fail after bounded retries for transient metadata failures,
-including GitHub's HTTP 403 throttling of shared addresses: at most six attempts with doubling pauses
-within two minutes per request. A retry delay or a quota reset inside that budget sets the pause; one
-beyond it stops at once. Diagnostics name the refused URL without its query, the status, rate-limit
-reset or retry delay, and the response's `Server`, `X-GitHub-Request-Id` and `X-RateLimit-*` headers.
-`/usr/local/bin/codex` points to `/opt/subyard/codex/codex`, a link to that release's `bin/codex`, which keeps
-the path a retained release's hook replaces on rollback. A newer working installation is preserved.
-Provisioning keeps the published release, the one it replaced and any release a running process uses, and
-removes the rest.
-Legacy `CODEX_VERSION` and `CODEX_SHA256_*` assignments are ignored when loading existing
-settings; new writes to these retired fields are rejected. Already-converged yards do not check for upstream updates
-on every `yard init`, and `yard status` does not install or update agents.
+`LIMITS_MEMORY`.
 
-In a yard selecting Claude or Codex, only provisioning replaces `/usr/local/bin/claude` and
-`/usr/local/bin/codex`. By process image, a paired Orca terminal and Orca's native chat run these
-managed binaries for both agents, and Orca's Codex launcher and a login shell resolve to the managed
-Codex. An explicit path to another executable runs that executable.
+Agent versions belong to the agents. When Claude or Codex is selected and the developer has no
+`~/.local/bin/claude` or `~/.local/bin/codex`, provisioning runs the agent's official installer as the developer:
+`https://claude.ai/install.sh` or `https://chatgpt.com/codex/install.sh`. Each installer resolves the
+current release and verifies it against the release's SHA-256 manifest. Claude lands in
+`~/.local/share/claude/versions` behind `~/.local/bin/claude`, and Codex in
+`~/.codex/packages/standalone/releases` behind `~/.local/bin/codex`. From then on each agent updates itself
+in that location with its own updater, as upstream ships it: Claude offers and applies updates itself, and
+Codex checks at startup and `codex update` replaces the installed release. Provisioning never replaces or
+removes the developer's command; its check requires that the command answers `--version` as the developer,
+and for Codex also `app-server --help`. `yard status` only reads it.
+
+The installer download uses curl's own retries for transient failures, at most five within two minutes.
+When the download or the installer fails, provisioning fails and the next `yard init` tries again. The Codex
+installer resolves releases through `releases.openai.com` or GitHub's anonymous REST API.
+
+Each upstream updater bounds its own disk use. Claude's keeps the two newest versions besides the running
+and locked ones and removes the rest after an update and at startup. Codex's installer keeps the selected
+release, the one before it and any release a running Codex uses, and removes the rest after each install
+or update; it skips that cleanup while it cannot inspect every running Codex. Each version takes roughly
+430 MB.
+
+Legacy `CODEX_VERSION` and `CODEX_SHA256_*` assignments are ignored when loading existing
+settings; new writes to these retired fields are rejected.
+
+Claude and Codex are the developer's commands: a login shell finds them through `~/.local/bin`, which comes
+first on the developer's `PATH`, and `yard shell -- CMD` puts `~/.local/bin` first too. A shell opened before
+the install finds them after a new login. A developer rename moves the home; the yard init that completes the
+rename reprovisions an agent whose check then fails. A paired Orca terminal
+and Orca's native chat run the developer's commands, and an explicit path to another executable runs that
+executable.
 
 Claude can also be enabled after Orca has already installed and run its own copy.
 The confirmed `yard integration enable claude` or `yard init` plan adopts only the
@@ -830,10 +833,8 @@ baseline. Invalid foreign documents, unsafe metadata and changed ownership
 evidence still require explicit inspection or moving the foreign file aside.
 
 Orca's agent-view command (`claude --plugin-dir …/orca-agent-view`) uses the same
-managed command as its terminal and native chat. Initialization removes only the
-recognized native `~/.local/bin/claude` shadow link, retaining its version files and
-running sessions. The managed update lock prevents later Claude launches from
-recreating it. Custom absolute executable paths retain their explicit meaning.
+developer command as its terminal and native chat. Custom absolute executable paths retain their
+explicit meaning.
 
 When Claude is not selected, `yard integration status claude` and detailed
 `yard -Y NAME status`
@@ -842,28 +843,21 @@ no managed commit gate, persist links or instructions. This is informational sta
 without a readiness refusal or warning. Orca does not depend on or automatically
 enable the Claude integration.
 
-- Claude: the managed drop-in sets `env.DISABLE_UPDATES = "1"`. `claude update` and `claude install`
-  each print that updates are disabled by the administrator and create no native installation, and an
-  interactive launch under Orca's data home installs nothing; with the lock removed, the same launch
-  installs a native link.
-- Codex: unlike Claude's locked binary, **Codex's daemon updates itself from OpenAI**, as upstream ships it.
-  Subyard does not change that. The command itself stays with provisioning:
-  `/etc/codex/requirements.toml` pins `check_for_update_on_startup = false`, because the startup notice
-  points to installation options that would shadow the managed command, and `codex update` does not change
-  the managed command.
+Both agents update themselves alongside the managed policy. Codex's daemon also updates itself from
+OpenAI, as upstream ships it.
 
 #### Where Codex runs
 
 An interactive `codex` from an SSH or VS Code shell prefers upstream's shared app-server daemon:
 
-- **Plain `codex`:** the client is `/usr/local/bin/codex`, but its turns, tools and model requests run on a
+- **Plain `codex`:** the client is `~/.local/bin/codex`, but its turns, tools and model requests run on a
   copy of the package in `~/.codex/packages/app-server-daemon`, owned by the developer. The first plain
   client makes that copy and starts the daemon, which keeps running after the client exits. Later clients
   join it. If the daemon is stopped, the next plain client starts it again from the selected copy, not from
-  `/usr/local/bin/codex`.
-- **`codex --no-daemon`:** runs entirely on the `/opt` release. So does `codex exec`, including while a daemon
+  `~/.local/bin/codex`.
+- **`codex --no-daemon`:** runs entirely on the installed release. So does `codex exec`, including while a daemon
   runs.
-- **Orca:** terminal and native chat launches add `--no-daemon`, run the `/opt` release and do not start a
+- **Orca:** terminal and native chat launches add `--no-daemon`, run the installed release and do not start a
   daemon. Its launcher skips that for `agents`, `queue` and `--remote` launches, and for every launch when the
   server sets `ORCA_CODEX_ISOLATE=0`; those use the daemon as a plain client does.
 - **Disconnects:** when a plain client's terminal dies during a slow tool, the tool finishes on the daemon
@@ -929,7 +923,7 @@ still starts one.
 
 #### Codex disk use and daemon recovery
 
-Each release is about 430-520 MB under `/opt`. Each selected daemon copy adds about 470 MB in the developer's
+Each release is about 430-520 MB under `~/.codex/packages/standalone`. Each selected daemon copy adds about 470 MB in the developer's
 home under `~/.codex/packages/app-server-daemon/releases`. Replaced copies are not removed automatically.
 
 If `~/.codex/packages/app-server-daemon` is removed while its state files remain, plain `codex` fails and
@@ -938,40 +932,28 @@ If `~/.codex/packages/app-server-daemon` is removed while its state files remain
 
 #### Converging existing yards
 
-Provisioning installs the approval policy before it publishes the binary and before it changes
+Provisioning installs the approval policy before it runs an installer and before it changes
 anything in the developer's home, so no state below can prevent the policy.
 
-A yard on an earlier release has a bare binary at `/opt/subyard/codex/codex` and a Claude drop-in without the
-update lock. `yard update` sees the changed provisioning hooks and converges both: a link to the package release
-replaces the bare binary, and the drop-in gains the lock. A session still running the bare binary keeps running, and
-`yard status` reads `release OK (ready)` afterwards. An upstream daemon package from earlier use stays, and plain
-clients keep using it.
+Releases before this one installed root-owned agents: Claude at `/opt/subyard/claude/claude` and Codex under
+`/opt/subyard/codex/releases`, behind `/usr/local/bin/claude` and `/usr/local/bin/codex`, and locked their
+updates with `48-subyard-update-lock.json` and `check_for_update_on_startup = false`. `yard update` sees the
+changed provisioning hooks and converges each yard: it removes both locks, installs the developer's own agent
+as above, then removes the root-owned command. The root-owned binaries and releases go once no
+process of that agent runs, whichever copy it runs; otherwise the next provisioning removes them. If the
+installer cannot run, provisioning fails, the root-owned agent stays in place and the next `yard init` tries
+again. An existing `~/.local/bin/claude` or `~/.local/bin/codex` stays as it is. Removal touches only the
+command links, binaries and release and staging directories earlier releases created; an
+installation directory that is a link or writable by another user stays as it is.
 
-`yard update --rollback` runs the retained release's hooks, which put a bare binary back and remove the lock. The
-package stays under `releases` until a later upgrade prunes it, and updating forward again converges the same way.
+`yard update --rollback` runs the retained release's hooks. They install the root-owned agents and locks
+again and remove a `~/.local/bin` link of the shape their installers made. The developer's version
+directories stay until removed by hand, and updating forward again converges the same way.
 
-Readiness trusts the installed checks. Running an earlier release's hook by hand on a current yard removes what it
-does not know about, such as the Claude lock, and installs a check that still passes, so `yard status` stays ready.
-The same applies to Codex, where the earlier hook puts a bare binary back at `/opt/subyard/codex/codex`, and
-`yard init` repairs neither. Copying the current release's `config/agents/claude/provision.sh` and
-`config/agents/codex/provision.sh` into the yard and running them as root restores the link, the lock and both
-checks.
-
-`yard init` and release activation converge a yard that already has a self-installed link, even when
-provisioning is otherwise current. They remove only the exact native link: `~/.local/bin/claude` pointing
-to an absolute `.../claude/versions/X.Y.Z` owned by the developer, or `~/.local/bin/codex` pointing to
-`~/.codex/packages/standalone/current/bin/codex`, in a directory the developer owns and can write.
-Version directories, `~/.codex/packages` and unknown files stay, so a running session keeps working; the
-next session uses the managed binary. Until then `yard status` shows `release NOT OK (migration-required)`
-with next step `yard migrate`. `claude-policy-check` or `codex-policy-check`, run directly, names the link
-and says to run `yard init`; `yard status` does not show that check's output. Running an upstream
-installer by hand recreates the link, and the next `yard init` removes it again.
-
-Any other file at those link paths stays unchanged and does not fail readiness, because only the developer can
-decide it, though a login shell can run it instead of the managed binary. `yard status` stays
-`release OK (ready)` and does not show a `Conflict:` line for it. The line appears when you run the package
-check directly, and in `yard init` output only when provisioning runs, so a `yard init` with nothing to
-provision prints none.
+Readiness trusts the installed checks. Running an earlier release's hook by hand on a current yard installs
+its own layout and a check that passes, so `yard status` stays ready, and `yard init` repairs neither.
+Copying the current release's `config/agents/claude/provision.sh` and `config/agents/codex/provision.sh`
+into the yard and running them as root restores the current layout and both checks.
 
 ### Commit and push approval prompts
 
@@ -991,8 +973,7 @@ Shared or host scope applies the choice to more yards. After an upgrade, the nex
 Until `yard init` applies a change, it is listed as a pending init-owned setting.
 `off` removes the Git prompt rules. Claude and Codex keep their single Bash hook registration while
 either policy is active. The hook reads which policies are installed and evaluates them together.
-The Claude update lock and the Codex
-approval policy, reviewer and `rm` rule stay. `claude-policy-check`, `codex-policy-check` and `yard status` verify the installed
+The Codex approval policy, reviewer and `rm` rule stay. `claude-policy-check`, `codex-policy-check` and `yard status` verify the installed
 mode and accept either correctly installed policy. Existing sessions keep their loaded policy until restarted.
 With prompts off, the remaining boundary for pushed changes is the remote's branch protection.
 
@@ -1156,15 +1137,15 @@ auto mode the default, with **Yes** preselected; decline it. Accepting writes
 and `yard config apply` restores. Declining leaves `yard config status` clean.
 
 Claude provisioning installs root-owned drop-ins under `/etc/claude-code/managed-settings.d/`.
-The update lock lives in `48-subyard-update-lock.json`, the Bash hook registration in
+The Bash hook registration lives in
 `49-subyard-approval-hook.json` and the Git and sudo ask rules in their respective `50-` and
 `51-` drop-ins. Provisioning preserves other managed
 files and user/project denies and
 refuses foreign files at its own managed path. It does not enable `allowManagedPermissionRulesOnly`,
-which would discard those user/project restrictions. `claude-policy-check` verifies the managed
-runtime and its command link, the drop-in and hook, the managed instructions
-`/etc/claude-code/CLAUDE.md` (delete only by literal absolute path), and the absence of a native
-self-installed link; it does not show that an active client loaded the policy. Both `claude-policy-check`
+which would discard those user/project restrictions. `claude-policy-check` verifies that
+the developer's `claude` answers its version, the drop-ins and hook, the managed instructions
+`/etc/claude-code/CLAUDE.md` (delete only by literal absolute path), and that no update lock remains;
+it does not show that an active client loaded the policy. Both `claude-policy-check`
 and `codex-policy-check` report every refusal they can determine.
 In a new client, inspect `/status` for the managed file/drop-ins source and `/permissions` for
 the effective rules. A higher-priority enterprise policy or a CLI without native drop-in support

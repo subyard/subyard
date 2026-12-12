@@ -122,13 +122,12 @@ class ManagedClaudeLaunchTest(unittest.TestCase):
                     return clock[0]
 
                 arguments = SimpleNamespace(cli='/fixture/claude', xdg=temporary, seconds=25,
-                                            expect_link=False, pid_file=None)
+                                            pid_file=None)
                 with patch.object(helper, 'model', return_value=SimpleNamespace(server_port=1234, requests=1)), \
                      patch.object(helper.tempfile, 'mkdtemp', return_value=temporary), \
                      patch.object(helper.pty, 'fork', return_value=(12345, 42)), \
                      patch.object(helper.fcntl, 'ioctl'), \
                      patch.object(helper, 'resolved_exe', return_value=arguments.cli), \
-                     patch.object(helper, 'SHADOW', Path(temporary) / 'absent'), \
                      patch.object(helper.time, 'monotonic', side_effect=now), \
                      patch.object(helper.time, 'sleep'), \
                      patch.object(helper.select, 'select', side_effect=lambda *args: ([42] if output else [], [], [])), \
