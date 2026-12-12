@@ -48,7 +48,7 @@ has_capacity() {
   local queue queued id attempt name url key jobs status ignored=''
   if queue="$(bounded subyard-github run -- gh api "$runs?status=queued&per_page=100" --paginate --slurp |
     jq -r '
-      (now - 3600) as $cutoff |
+      (now - 86400) as $cutoff |
       .[0].total_count,
       ([.[].workflow_runs[]] | unique_by(.id)[] |
         select(((.run_started_at // .created_at) | fromdateiso8601?) < $cutoff) |
@@ -76,7 +76,7 @@ has_capacity() {
       done
     } <<<"$queue"
     if [[ -n $ignored ]]; then
-      printf 'ci-pace: ignoring queued runs older than one hour with no jobs (delete in GitHub): %s\n' "$ignored" >&2
+      printf 'ci-pace: ignoring queued runs older than one day with no jobs (delete in GitHub): %s\n' "$ignored" >&2
     fi
     (( queued <= max_queued ))
   else

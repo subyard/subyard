@@ -31,7 +31,7 @@ def queue_page(count, *rows):
     return [dict(total_count=count, workflow_runs=list(rows))]
 
 
-def queued_run(run_id, name, age_minutes=61):
+def queued_run(run_id, name, age_minutes=24 * 60 + 1):
     created = datetime.now(timezone.utc) - timedelta(minutes=age_minutes)
     return dict(id=run_id, run_attempt=1, name=name, created_at=created.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 html_url=f"https://github.com/{repo}/actions/runs/{run_id}")
