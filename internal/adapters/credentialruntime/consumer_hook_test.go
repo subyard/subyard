@@ -82,6 +82,59 @@ func TestMoveRejectsUnverifiedStopBeforePublishing(t *testing.T) {
 	}
 }
 
+func TestMoveSerializesPeerSyncWithLedgerWriters(t *testing.T) {
+	ctx := t.Context()
+	runtime, self := pqLedgerFixture(t)
+	old := pqPeer(t, runtime, "host-old", true)
+	target := pqPeer(t, runtime, "host-target", true)
+	head, err := runtime.publish(ctx, sharedLedger, revisionSpec{
+		Label: "fixture", Kind: "token", Zone: "demo", Consumer: "fixture-env", State: "active",
+		RecipientActors: []string{self.identity.ActorID, old.identity.ActorID, target.identity.ActorID},
+		Exclusive:       true, Syncable: true, AuthorityHost: self.identity.ActorID,
+		AssignedYard: old.identity.ActorID + "/old", AssignmentEpoch: 1,
+	}, []byte("fixture\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The fake peers advertise the fixture's bare Git store. During each
+	// sync, a separate process tries to write there under the host ledger lock.
+	writePath := filepath.Join(runtime.sharedBare, "concurrent-write")
+	attempts := filepath.Join(runtime.config.Root, "write-attempts")
+	runtime.config.TargetEnvironment = append(runtime.config.TargetEnvironment,
+		"PATH="+os.Getenv("PATH"), "FIXTURE_BARE="+runtime.sharedBare,
+		"FIXTURE_LOCK="+runtime.lockFile, "FIXTURE_WRITE="+writePath, "FIXTURE_ATTEMPTS="+attempts)
+	runtime.config.Dispatcher = filepath.Join(runtime.config.RepositoryRoot, "dispatcher")
+	writeCredentialFile(t, runtime.config.Dispatcher, `#!/bin/sh
+set -eu
+case "$4" in
+    yard-id|stop-consumer|refresh) ;;
+    bare-path) printf '%s\n' "$FIXTURE_BARE" ;;
+    pq-statements) printf '%s\n' '{"schemaVersion":1,"statements":[]}' ;;
+    pq-statements-import)
+        status=0
+        flock -n -E 42 "$FIXTURE_LOCK" touch "$FIXTURE_WRITE" || status=$?
+        printf '%s %s\n' "$2" "$status" >>"$FIXTURE_ATTEMPTS"
+        ;;
+    *) exit 2 ;;
+esac
+`, 0o700)
+	for _, phase := range []string{"handoff", "resume"} {
+		move, err := runtime.Prepare(ctx, "", []string{"move", head.CredentialID, "@target"})
+		if err != nil {
+			t.Fatalf("prepare %s: %v", phase, err)
+		}
+		if err := move.Execute(ctx); err != nil {
+			t.Fatalf("execute %s: %v", phase, err)
+		}
+	}
+	if got, err := os.ReadFile(attempts); err != nil || string(got) != "old 42\ntarget 42\ntarget 42\n" {
+		t.Fatalf("concurrent ledger writers should find each sync locked, got %q (%v)", got, err)
+	}
+	if _, err := os.Stat(writePath); !os.IsNotExist(err) {
+		t.Fatalf("concurrent writer changed the ledger during move sync: %v", err)
+	}
+}
+
 func TestConsumerStopHandlerIgnoresAmbientShellStartupCode(t *testing.T) {
 	runtime := credentialFixture(t)
 	path := filepath.Join(runtime.config.RepositoryRoot, "config", "profiles", "mapping", "stop.sh")

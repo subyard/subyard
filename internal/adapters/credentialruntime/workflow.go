@@ -1507,6 +1507,8 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 	return plan, nil
 }
 
+// executeMove holds the ledger lock through peer sync and releases it before
+// the explicit yard refreshes, which can acquire the same lock on this host.
 func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 	if plan.resume {
 		if err := runtime.withLock(ctx, func() error {
@@ -1522,14 +1524,15 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 					return fmt.Errorf("%w: move target peer changed while awaiting confirmation", domain.ErrPlanStale)
 				}
 			}
-			return runtime.materializeCredential(ctx, sharedLedger, plan.credentialID, true)
-		}); err != nil {
-			return err
-		}
-		if plan.expectedPeer != nil {
-			if err := runtime.syncPreparedPeer(ctx, *plan.expectedPeer); err != nil {
+			if err := runtime.materializeCredential(ctx, sharedLedger, plan.credentialID, true); err != nil {
 				return err
 			}
+			if plan.expectedPeer != nil {
+				return runtime.syncPreparedPeer(ctx, *plan.expectedPeer)
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		if !runtime.ownAssignment(plan.targetAssignment) {
 			if _, err := runtime.callTarget(ctx, *plan.target, []string{"_keys-exchange", "refresh", runtime.actorID()}, nil); err != nil {
@@ -1555,25 +1558,29 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 		if err != nil {
 			return errors.New("current credential payload cannot be decrypted")
 		}
-		defer clear(payload)
 		spec := specFromMetadata(head)
 		spec.State, spec.Parents = "active", []string{head.RevisionID}
 		spec.AssignedYard, spec.AssignmentEpoch = plan.targetAssignment, plan.nextEpoch
-		if _, err := runtime.publish(ctx, sharedLedger, spec, payload); err != nil {
+		_, err = runtime.publish(ctx, sharedLedger, spec, payload)
+		clear(payload)
+		if err != nil {
 			return err
 		}
-		return runtime.materializeCredential(ctx, sharedLedger, plan.credentialID, true)
+		if err := runtime.materializeCredential(ctx, sharedLedger, plan.credentialID, true); err != nil {
+			return err
+		}
+		if err := runtime.syncAssignmentHost(ctx, plan.current); err != nil {
+			return errors.New("handoff was published, but the old assigned host did not synchronize")
+		}
+		currentActor, _, _ := splitAssignment(plan.current)
+		if plan.expectedPeer != nil && currentActor != plan.targetActor {
+			if err := runtime.syncPreparedPeer(ctx, *plan.expectedPeer); err != nil {
+				return errors.New("handoff was published, but the target host did not synchronize")
+			}
+		}
+		return nil
 	}); err != nil {
 		return err
-	}
-	if err := runtime.syncAssignmentHost(ctx, plan.current); err != nil {
-		return errors.New("handoff was published, but the old assigned host did not synchronize")
-	}
-	currentActor, _, _ := splitAssignment(plan.current)
-	if plan.expectedPeer != nil && currentActor != plan.targetActor {
-		if err := runtime.syncPreparedPeer(ctx, *plan.expectedPeer); err != nil {
-			return errors.New("handoff was published, but the target host did not synchronize")
-		}
 	}
 	if !runtime.ownAssignment(plan.current) {
 		if err := runtime.refreshAssignment(ctx, plan.current); err != nil {
