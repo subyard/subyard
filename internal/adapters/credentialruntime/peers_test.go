@@ -23,11 +23,14 @@ func TestSyncLocalPushRejection(t *testing.T) {
 		pushAttempts int
 		wantError    string
 		reconcile    bool
+		unsigned     bool
 	}{
 		{name: "recovers", advances: 1, pushAttempts: 2},
 		{name: "reconciles", advances: 1, pushAttempts: 2, reconcile: true},
 		{name: "exhausts retries", advances: 3, pushAttempts: 3, wantError: "sync did not converge after 3 attempts"},
 		{name: "unrelated error", pushAttempts: 1, wantError: "permission denied"},
+		{name: "unsigned inbound history", advances: 1, pushAttempts: 1, unsigned: true,
+			wantError: "the local bare ledger " + unverifiedHistory},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -79,7 +82,13 @@ func TestSyncLocalPushRejection(t *testing.T) {
 			peerHead := git(peerCheckout, "rev-parse", "main")
 			git(peerCheckout, "push", "-q", "origin", "main")
 			for attempt := 1; attempt <= tt.advances; attempt++ {
-				commit(writer, fmt.Sprintf("concurrent inbound push %d", attempt))
+				message := fmt.Sprintf("concurrent inbound push %d", attempt)
+				if tt.unsigned {
+					git(writer, "-c", "user.name=fixture", "-c", "user.email=fixture@subyard.invalid",
+						"commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", message)
+				} else {
+					commit(writer, message)
+				}
 				git(writer, "branch", fmt.Sprintf("advance-%d", attempt))
 			}
 			writerHead := git(writer, "rev-parse", "main")
@@ -121,6 +130,18 @@ exec git "$@"
 			}
 			if got := strings.TrimSpace(string(mustRead(t, count))); got != strconv.Itoa(tt.pushAttempts) {
 				t.Fatalf("local pushes = %s, want %d", got, tt.pushAttempts)
+			}
+			if tt.unsigned {
+				if head := git(runtime.sharedBare, "rev-parse", "main"); head != writerHead {
+					t.Fatalf("unsigned advance missing from local bare repository: head = %s, want %s", head, writerHead)
+				}
+				if head := git(runtime.shared, "rev-parse", "main"); head != peerHead {
+					t.Fatalf("checkout head = %s, want verified peer head %s", head, peerHead)
+				}
+				if head := git(peerBare, "rev-parse", "main"); head != peerHead {
+					t.Fatalf("peer head = %s, want unchanged head %s", head, peerHead)
+				}
+				return
 			}
 			if tt.advances == 0 {
 				return
