@@ -2,6 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 - "$ROOT" <<'PY'
+from datetime import datetime, timedelta, timezone
 import fcntl
 import json
 import os
@@ -16,7 +17,7 @@ scripts = Path(sys.argv.pop(1)) / "dev/ci"
 repo = "subyard/subyard"
 actions = f"repos/{repo}/actions"
 runs = f"{actions}/runs"
-queue = ["api", f"{runs}?status=queued&per_page=1", "--jq", ".total_count"]
+queue = ["api", f"{runs}?status=queued&per_page=100", "--paginate", "--slurp"]
 retries = ["api", f"{actions}/workflows/periodic-e2e.yml/runs", "--method", "GET",
            "--paginate", "--slurp", "-f", "event=workflow_dispatch", "-f", "per_page=100",
            "-f", "branch=ci-test", "-f", "created=>=2026-01-01T00:00:00Z"]
@@ -24,6 +25,20 @@ retries = ["api", f"{actions}/workflows/periodic-e2e.yml/runs", "--method", "GET
 
 def pages(*rows):
     return [{"workflow_runs": list(rows)}]
+
+
+def queue_page(count, *rows):
+    return [dict(total_count=count, workflow_runs=list(rows))]
+
+
+def queued_run(run_id, name, age_minutes=24 * 60 + 1):
+    created = datetime.now(timezone.utc) - timedelta(minutes=age_minutes)
+    return dict(id=run_id, run_attempt=1, name=name, created_at=created.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                html_url=f"https://github.com/{repo}/actions/runs/{run_id}")
+
+
+def jobs(run_id):
+    return ["api", f"{runs}/{run_id}/jobs?per_page=1", "--jq", ".total_count"]
 
 
 def retry(run_id, origin, attempt, image=" (debian-13)"):
@@ -96,9 +111,8 @@ if [[ $1 == 30 ]]; then
 fi
 """)
         rerun = ["run", "rerun", "42", "-R", repo]
-        self.check("ci-pace.sh", ["--max-queued", "2", "--", "gh", *rerun], [
-            (queue, 3), (queue, 2), (queue, 3), (queue, 2), (queue, 2), (rerun, None),
-        ])
+        self.check("ci-pace.sh", ["--max-queued", "2", "--", "gh", *rerun],
+                   [(queue, queue_page(count)) for count in (3, 2, 3, 2, 2)] + [(rerun, None)])
 
     def test_stricter_caller_waits_without_blocking_launch(self):
         self.fake("sleep", """#!/usr/bin/env bash
@@ -108,14 +122,14 @@ if [[ $1 == 30 ]]; then
   exit 124
 fi
 """)
-        self.state.write_text(json.dumps([(queue, 1, 0)]))
+        self.state.write_text(json.dumps([(queue, queue_page(1), 0)]))
         with subprocess.Popen([scripts / "ci-pace.sh", "--max-queued", "0", "--", "true"],
                               cwd=self.root, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, text=True) as stricter:
             self.assertTrue(select.select([stricter.stdout], [], [], 5)[0], "stricter caller never waited")
             self.assertEqual(stricter.stdout.readline(), "waiting for capacity\n")
             result = self.check("ci-pace.sh", ["--max-queued", "1", "--timeout", "3", "--", "echo", "launched"],
-                                [(queue, 1), (queue, 1)])
+                                [(queue, queue_page(1))] * 2)
             self.assertEqual(result.stdout, "launched\n")
             self.assertIsNone(stricter.poll())
             stricter.communicate(timeout=5)
@@ -123,12 +137,36 @@ fi
 
     def test_capacity_timeout_prevents_command(self):
         self.expire_on_sleep()
-        result = self.check("ci-pace.sh", ["--", "false"], [(queue, 2)], status=124)
+        result = self.check("ci-pace.sh", ["--", "false"], [(queue, queue_page(2))], status=124)
         self.assertIn("waiting for queue capacity", result.stderr)
         self.assertIn("ci-pace: command not launched", result.stderr)
 
     def test_queue_read_recovers_before_launch(self):
-        self.check("ci-pace.sh", ["--", "true"], [(queue, None, 4)] * 2 + [(queue, 0)] * 2)
+        self.check("ci-pace.sh", ["--", "true"], [(queue, None, 4)] * 2 + [(queue, queue_page(0))] * 2)
+
+    def test_ignores_only_old_queued_runs_with_no_jobs(self):
+        security = queued_run(41, "Security")
+        codeql = queued_run(42, "CodeQL")
+        busy = queued_run(43, "Busy")
+        recent = queued_run(44, "Recent", age_minutes=5)
+        recent.update(run_attempt=2, run_started_at=recent["created_at"], created_at=security["created_at"])
+        queued = queue_page(4, recent, busy, security) + queue_page(4, codeql)
+        result = self.check("ci-pace.sh", ["--max-queued", "1", "--", "echo", "launched"], [
+            (queue, queued), (jobs(41), 0), (jobs(42), 0), (jobs(43), 1),
+            (queue, queue_page(3, busy, security, codeql)), (queue, queue_page(3, busy, security, codeql)),
+        ])
+        self.assertEqual(result.stdout, "launched\n")
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+        for run in (security, codeql):
+            self.assertIn(f"{run['name']} ({run['html_url']})", result.stderr)
+
+    def test_keeps_queued_run_when_job_count_is_unavailable(self):
+        self.expire_on_sleep()
+        result = self.check("ci-pace.sh", ["--max-queued", "0", "--", "false"], [
+            (queue, queue_page(1, queued_run(41, "Security"))), (jobs(41), None, 4),
+        ], status=124)
+        self.assertIn("command not launched", result.stderr)
+        self.assertNotIn("ignoring queued runs", result.stderr)
 
     def test_queue_read_errors_prevent_launch(self):
         result = self.check("ci-pace.sh", ["--", "false"], [(queue, None, 4)] * 3, status=124)
@@ -145,14 +183,14 @@ exec /usr/bin/flock "$@"
 """)
         with (self.root / ".git/ci-pace.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            result = self.check("ci-pace.sh", ["--", "false"], [(queue, 0)], status=124)
+            result = self.check("ci-pace.sh", ["--", "false"], [(queue, queue_page(0))], status=124)
         self.assertIn("acquiring the checkout lock", result.stderr)
         self.fake("sleep", """#!/usr/bin/env bash
 if [[ $1 == 15 ]] && ! flock -n .git/ci-pace.lock true; then
   printf 'cooldown lock held\n'
 fi
 """)
-        result = self.check("ci-pace.sh", ["--", "true"], [(queue, 0)] * 2)
+        result = self.check("ci-pace.sh", ["--", "true"], [(queue, queue_page(0))] * 2)
         self.assertEqual(result.stdout, "cooldown lock held\n")
 
     def test_launch_passes_through_status_and_has_no_timeout(self):
@@ -162,7 +200,8 @@ exec /usr/bin/timeout "$@"
 """)
         for code in (0, 17, 124):
             with self.subTest(code=code):
-                result = self.check("ci-pace.sh", ["--", "bash", "-c", f"exit {code}"], [(queue, 0)] * 2, status=code)
+                result = self.check("ci-pace.sh", ["--", "bash", "-c", f"exit {code}"],
+                                    [(queue, queue_page(0))] * 2, status=code)
                 self.assertEqual(result.stderr, "")
 
     def test_watch_ordinary_run(self):
