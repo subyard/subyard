@@ -286,6 +286,8 @@ exercise_recovery() {
   # Selection is init-owned on a ready release: the repair keeps the installed view and
   # the selected provisioner runs in the post-repair yard init, never as activation work.
   operator_yard -Y hermes config set CODING_TOOL_INTEGRATIONS claude --scope yard --local --yes
+  # Claude keeps its installed command. Remove it so the selected provision must download the installer.
+  guest_yard hermes unlink /home/dev/.local/bin/claude
   guest_yard hermes sh -euc 'test ! -e /usr/local/bin/curl; test ! -e /var/tmp/subyard-disabled-components-hook'
   cat > "$STATE_ROOT/native-curl.sh" <<'FAULT'
 #!/bin/sh
