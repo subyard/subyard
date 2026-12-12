@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/testkit"
@@ -155,24 +156,105 @@ func TestNetworkGuardRejectsUnsafeDefaultRoute(t *testing.T) {
 
 func TestSystemContainerUplink(t *testing.T) {
 	for _, tc := range []struct {
-		dev, kind string
-		safe      bool
+		dev, kind, detector string
+		detectErr           error
+		wantErr             string
 	}{
-		{"eth0", "lxc", true}, {"eth1", "lxc", false}, {"eth0", "none", false}, {"incusbr0", "lxc", false},
+		{"eth0", "lxc", "/usr/bin/systemd-detect-virt", nil, ""},
+		{"eth0", "lxc", "/bin/systemd-detect-virt", nil, ""},
+		{"eth0", "lxc", "", nil, `unsafe host default route uses veth "eth0"`},
+		{"eth1", "lxc", "/usr/bin/systemd-detect-virt", nil, `unsafe host default route uses veth "eth1"`},
+		{"eth0", "none", "/usr/bin/systemd-detect-virt", nil, `unsafe host default route uses veth "eth0"`},
+		{"eth0", "docker", "/usr/bin/systemd-detect-virt", nil, `unsafe host default route uses veth "eth0"`},
+		{"eth0", "lxc", "/usr/bin/systemd-detect-virt", errors.New("detector failed"), `unsafe host default route uses veth "eth0"`},
+		{"incusbr0", "lxc", "/usr/bin/systemd-detect-virt", nil, `unsafe host default route uses "incusbr0"`},
 	} {
-		guard := testNetworkGuard(map[string]bool{"ip": true, "systemd-detect-virt": true}, func(name string, args ...string) ([]byte, error) {
-			if name == "systemd-detect-virt" {
-				return []byte(tc.kind), nil
-			}
-			if args[1] == "-4" {
-				return []byte(`[{"dev":"` + tc.dev + `"}]`), nil
-			}
-			return []byte(`[{"linkinfo":{"info_kind":"veth"}}]`), nil
-		})
-		err := guard.routesSafe(context.Background(), []string{"incusbr0"})
-		if (err == nil) != tc.safe {
-			t.Errorf("%s/%s: %v", tc.kind, tc.dev, err)
+		const ip = "/usr/sbin/ip"
+		commands := fstest.MapFS{
+			".":           hostCommandEntry(os.ModeDir|0o755, 0),
+			"usr":         hostCommandEntry(os.ModeDir|0o755, 0),
+			"usr/bin":     hostCommandEntry(os.ModeDir|0o755, 0),
+			"bin":         hostCommandEntry(os.ModeDir|0o755, 0),
+			"usr/sbin/ip": hostCommandEntry(0o755, 0),
 		}
+		if tc.detector != "" {
+			commands[strings.TrimPrefix(tc.detector, "/")] = hostCommandEntry(0o755, 0)
+		}
+		guard := NetworkGuard{
+			commandFS: commands,
+			Run: func(_ context.Context, path string, args ...string) ([]byte, error) {
+				switch {
+				case path == tc.detector && slices.Equal(args, []string{"--container"}):
+					return []byte(tc.kind + "\n"), tc.detectErr
+				case path == ip && slices.Equal(args, []string{"-j", "-4", "route", "show", "default"}):
+					return []byte(`[{"dev":"` + tc.dev + `"}]`), nil
+				case path == ip && slices.Equal(args, []string{"-j", "-d", "link", "show", "dev", tc.dev}):
+					return []byte(`[{"linkinfo":{"info_kind":"veth"}}]`), nil
+				default:
+					t.Fatalf("unexpected command: %s %v", path, args)
+					return nil, nil
+				}
+			},
+		}
+		err := guard.Check(context.Background(), []string{"incusbr0"})
+		if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Errorf("device %s, kind %s, detector %q, detector error %v: got %v, want %q", tc.dev, tc.kind, tc.detector, tc.detectErr, err, tc.wantErr)
+		}
+	}
+}
+
+func hostCommandEntry(mode os.FileMode, uid uint32) *fstest.MapFile {
+	return &fstest.MapFile{Mode: mode, Sys: &syscall.Stat_t{Uid: uid}}
+}
+
+func TestNetworkGuardLooksUpOnlyTrustedContainerDetectors(t *testing.T) {
+	const detector = "usr/bin/systemd-detect-virt"
+	for _, tc := range []struct {
+		name, path string
+		mode       os.FileMode
+		uid        uint32
+		target     string
+		wantPath   string
+	}{
+		{"usrmerged alias", detector, os.ModeSymlink | 0o777, 0, "../../bin/lxc-detector", "/usr/bin/lxc-detector"},
+		{"absolute alias", detector, os.ModeSymlink | 0o777, 0, "/bin/lxc-detector", "/usr/bin/lxc-detector"},
+		{"group writable file", detector, 0o775, 0, "", ""},
+		{"world writable file", detector, 0o757, 0, "", ""},
+		{"non-root file", detector, 0o755, 1000, "", ""},
+		{"non-executable file", detector, 0o644, 0, "", ""},
+		{"group writable ancestor", "usr", os.ModeDir | 0o775, 0, "", ""},
+		{"world writable ancestor", "usr/bin", os.ModeDir | 0o757, 0, "", ""},
+		{"writable root", ".", os.ModeDir | 0o777, 0, "", ""},
+		{"non-root ancestor", "usr/bin", os.ModeDir | 0o755, 1000, "", ""},
+		{"non-root link", detector, os.ModeSymlink | 0o777, 1000, "lxc-detector", ""},
+		{"link into user directory", detector, os.ModeSymlink | 0o777, 0, "../../opt/user/lxc-detector", ""},
+		{"link through user directory", detector, os.ModeSymlink | 0o777, 0, "../../opt/user/redirect", ""},
+		{"link cycle", detector, os.ModeSymlink | 0o777, 0, "systemd-detect-virt", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			commands := fstest.MapFS{
+				".":                     hostCommandEntry(os.ModeDir|0o755, 0),
+				"usr":                   hostCommandEntry(os.ModeDir|0o755, 0),
+				"usr/bin":               hostCommandEntry(os.ModeDir|0o755, 0),
+				detector:                hostCommandEntry(0o755, 0),
+				"usr/bin/lxc-detector":  hostCommandEntry(0o755, 0),
+				"opt":                   hostCommandEntry(os.ModeDir|0o755, 0),
+				"opt/user":              hostCommandEntry(os.ModeDir|0o755, 1000),
+				"opt/user/lxc-detector": hostCommandEntry(0o755, 0),
+				"opt/user/redirect": {
+					Mode: os.ModeSymlink | 0o777, Data: []byte("../../usr/bin/lxc-detector"), Sys: &syscall.Stat_t{},
+				},
+				"bin": {
+					Mode: os.ModeSymlink | 0o777, Data: []byte("usr/bin"), Sys: &syscall.Stat_t{},
+				},
+			}
+			commands[tc.path] = hostCommandEntry(tc.mode, tc.uid)
+			commands[tc.path].Data = []byte(tc.target)
+			got, ok := (NetworkGuard{commandFS: commands}).lookup("systemd-detect-virt")
+			if got != tc.wantPath || ok != (tc.wantPath != "") {
+				t.Fatalf("lookup = %q, %t, want %q, %t", got, ok, tc.wantPath, tc.wantPath != "")
+			}
+		})
 	}
 }
 
