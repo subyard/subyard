@@ -66,6 +66,8 @@ func TestBuilderGuestLogSectionKeepsNewestRedactedOutput(t *testing.T) {
 		"long": strings.Repeat("ordinary journal line\n", 4000) + "newest line\n",
 		// The guest window starts inside this line, so its value lost its key.
 		"cut": "password=" + strings.Repeat("y", 2*builderGuestLogWindow) + "canary\nnewest line\n",
+		// A complete log of exactly the window size is not cut.
+		"exact": strings.Repeat("z", builderGuestLogWindow-len("newest line\n")) + "newest line\n",
 	} {
 		path := filepath.Join(directory, name)
 		testkit.WriteFile(t, path, []byte(log), 0o600)

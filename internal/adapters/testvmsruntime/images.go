@@ -1567,20 +1567,21 @@ func (rt *Runtime) captureBuilderGuestLogs(ctx context.Context, vm string, wait 
 }
 
 // builderGuestLogSection prints one NUL-delimited section: the newest
-// builderGuestLogWindow bytes of a command's output. The host drops a cut first
-// line, redacts the rest and keeps the hosted incident exporter's field cap.
+// builderGuestLogWindow bytes of a command's output and one more, so the host can
+// tell an exact fit from a cut. The host drops a cut first line, redacts the rest
+// and keeps the hosted incident exporter's field cap.
 const (
 	builderGuestLogWindow  = 32 << 10
 	builderGuestLogSection = `section() {
   printf '\000'
-  "$@" 2>&1 | tail -c 32768
+  "$@" 2>&1 | tail -c 32769
 }
 `
 )
 
 // builderGuestLogValue keeps the newest redacted part of one section.
 func builderGuestLogValue(section string) string {
-	return redactedTail(lineAlignedTail(section, len(section) >= builderGuestLogWindow), 3072)
+	return redactedTail(lineAlignedTail(section, len(section) > builderGuestLogWindow), 3072)
 }
 
 func (rt *Runtime) readBuilderGuestLogs(ctx context.Context, vm string, diagnostics map[string]string) error {
