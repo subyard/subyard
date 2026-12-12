@@ -157,16 +157,15 @@ exec git "$@"
 				if err := prepared.Execute(ctx); err != nil {
 					t.Fatalf("peer refresh after exhaustion: %v", err)
 				}
-			} else if err != nil {
+			}
+			if err != nil {
 				if err := runtime.syncPeer(ctx, "beta"); err != nil {
 					t.Fatalf("sync after exhaustion: %v", err)
 				}
 			}
 			head := git(runtime.sharedBare, "rev-parse", "main")
-			if !tt.refreshAfterExhaustion {
-				if peer := git(peerBare, "rev-parse", "main"); peer != head {
-					t.Fatalf("peer head = %s, local bare head = %s", peer, head)
-				}
+			if peer := git(peerBare, "rev-parse", "main"); peer != head {
+				t.Fatalf("peer head = %s, local bare head = %s", peer, head)
 			}
 			git(runtime.shared, "merge-base", "--is-ancestor", peerHead, head)
 			git(runtime.shared, "merge-base", "--is-ancestor", writerHead, head)

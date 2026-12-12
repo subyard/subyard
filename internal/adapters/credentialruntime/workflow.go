@@ -1780,20 +1780,30 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				runtime.config.Stderr = io.Discard
 				_ = runtime.ensurePQIdentityHeld(ctx)
 				runtime.config.Stderr = stderr
+				if err := runtime.fetchShared(ctx); err != nil {
+					return err
+				}
 				if sourceActor != "" {
 					if peer, found, err := runtime.peerByActor(sourceActor); err != nil {
 						return err
 					} else if found {
-						head, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
+						// A divergent checkout can contain commits the caller never received.
+						unpushed, err := runtime.gitRun(ctx, runtime.shared, "rev-list", "-n", "1", "main", "--not", "origin/main")
 						if err != nil {
 							return err
 						}
-						if err := runtime.writeState(peer.Name, true, "", strings.TrimSpace(string(head))); err != nil {
-							return err
+						if len(unpushed) == 0 {
+							head, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
+							if err != nil {
+								return err
+							}
+							if err := runtime.writeState(peer.Name, true, "", strings.TrimSpace(string(head))); err != nil {
+								return err
+							}
 						}
 					}
 				}
-				if err := runtime.mergeSharedForSync(ctx); err != nil {
+				if err := runtime.mergeFetched(ctx, "origin/main", false); err != nil {
 					return err
 				}
 				_, _ = runtime.reconcileShared(ctx)
