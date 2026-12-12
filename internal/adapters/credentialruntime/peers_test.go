@@ -62,54 +62,118 @@ func TestSyncLocalPushRejection(t *testing.T) {
 				}
 				slices.Sort(parents)
 			}
-			root := testkit.TempDir(t)
-			git := func(repo string, args ...string) string {
-				t.Helper()
-				output, err := runtime.gitRun(ctx, repo, args...)
-				if err != nil {
-					t.Fatalf("git %v: %v", args, err)
-				}
-				return strings.TrimSpace(string(output))
+			peerBare := testPeerLedger(t, runtime)
+			peerHead := testLedgerGit(t, runtime, peerBare, "rev-parse", "main")
+			writerHead, count := injectSharedPushAdvances(t, runtime, tt.advances, tt.unsigned, tt.refUpdateRace)
+
+			err := runtime.syncPeer(ctx, "beta")
+			if tt.wantError == "" && err != nil || tt.wantError != "" && (err == nil || !strings.Contains(err.Error(), tt.wantError)) {
+				t.Fatalf("sync error = %v, want %q", err, tt.wantError)
 			}
-			commit := func(repo, message string) {
-				t.Helper()
-				if _, err := runtime.gitSigned(ctx, repo, "commit", "-q", "--allow-empty", "-m", message); err != nil {
+			if got := strings.TrimSpace(string(mustRead(t, count))); got != strconv.Itoa(tt.pushAttempts) {
+				t.Fatalf("local pushes = %s, want %d", got, tt.pushAttempts)
+			}
+			if tt.unsigned {
+				if head := testLedgerGit(t, runtime, runtime.sharedBare, "rev-parse", "main"); head != writerHead {
+					t.Fatalf("unsigned advance missing from local bare repository: head = %s, want %s", head, writerHead)
+				}
+				if head := ledgerHead(t, runtime); head != peerHead {
+					t.Fatalf("checkout head = %s, want verified peer head %s", head, peerHead)
+				}
+				if head := testLedgerGit(t, runtime, peerBare, "rev-parse", "main"); head != peerHead {
+					t.Fatalf("peer head = %s, want unchanged head %s", head, peerHead)
+				}
+				return
+			}
+			if tt.advances == 0 {
+				return
+			}
+			if tt.refreshAfterExhaustion {
+				prepared, err := runtime.Prepare(ctx, "_exchange", []string{"refresh", "host-beta"})
+				if err != nil {
 					t.Fatal(err)
 				}
-			}
-			peerBare := filepath.Join(root, "peer.git")
-			peerCheckout := filepath.Join(root, "peer")
-			writer := filepath.Join(root, "writer")
-			git("", "clone", "-q", "--bare", runtime.sharedBare, peerBare)
-			git("", "clone", "-q", peerBare, peerCheckout)
-			git("", "clone", "-q", runtime.sharedBare, writer)
-			commit(peerCheckout, "peer history")
-			peerHead := git(peerCheckout, "rev-parse", "main")
-			git(peerCheckout, "push", "-q", "origin", "main")
-			for attempt := 1; attempt <= tt.advances; attempt++ {
-				message := fmt.Sprintf("concurrent inbound push %d", attempt)
-				if tt.unsigned {
-					git(writer, "-c", "user.name=fixture", "-c", "user.email=fixture@subyard.invalid",
-						"commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", message)
-				} else {
-					commit(writer, message)
+				if err := prepared.Execute(ctx); err != nil {
+					t.Fatalf("peer refresh after exhaustion: %v", err)
 				}
-				git(writer, "branch", fmt.Sprintf("advance-%d", attempt))
 			}
-			writerHead := git(writer, "rev-parse", "main")
-			runtime.config.Dispatcher = filepath.Join(root, "yard")
-			testkit.WriteFile(t, runtime.config.Dispatcher, []byte(`#!/bin/sh
+			if err != nil {
+				if err := runtime.syncPeer(ctx, "beta"); err != nil {
+					t.Fatalf("sync after exhaustion: %v", err)
+				}
+			}
+			head := testLedgerGit(t, runtime, runtime.sharedBare, "rev-parse", "main")
+			if peer := testLedgerGit(t, runtime, peerBare, "rev-parse", "main"); peer != head {
+				t.Fatalf("peer head = %s, local bare head = %s", peer, head)
+			}
+			testLedgerGit(t, runtime, runtime.shared, "merge-base", "--is-ancestor", peerHead, head)
+			testLedgerGit(t, runtime, runtime.shared, "merge-base", "--is-ancestor", writerHead, head)
+			if tt.reconcile {
+				_, reconciled, err := runtime.singleHead(ctx, credentialID)
+				if err != nil || !slices.Equal(reconciled.Parents, parents) {
+					t.Fatalf("reconciled head parents = %v, want %v (error: %v)", reconciled.Parents, parents, err)
+				}
+			}
+		})
+	}
+}
+
+func testLedgerGit(t *testing.T, runtime *Runtime, repo string, args ...string) string {
+	t.Helper()
+	output, err := runtime.gitRun(t.Context(), repo, args...)
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return strings.TrimSpace(string(output))
+}
+
+func testLedgerCommit(t *testing.T, runtime *Runtime, repo, message string) {
+	t.Helper()
+	if _, err := runtime.gitSigned(t.Context(), repo, "commit", "-q", "--allow-empty", "-m", message); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testPeerLedger(t *testing.T, runtime *Runtime) string {
+	t.Helper()
+	root := testkit.TempDir(t)
+	bare := filepath.Join(root, "peer.git")
+	checkout := filepath.Join(root, "peer")
+	testLedgerGit(t, runtime, "", "clone", "-q", "--bare", runtime.sharedBare, bare)
+	testLedgerGit(t, runtime, "", "clone", "-q", bare, checkout)
+	testLedgerCommit(t, runtime, checkout, "peer history")
+	testLedgerGit(t, runtime, checkout, "push", "-q", "origin", "main")
+	runtime.config.Dispatcher = filepath.Join(root, "yard")
+	testkit.WriteFile(t, runtime.config.Dispatcher, []byte(`#!/bin/sh
 case "$4" in
-    bare-path) printf '%s\n' `+shellquote.Word(peerBare)+` ;;
+    bare-path) printf '%s\n' `+shellquote.Word(bare)+` ;;
     pq-statements) printf '%s\n' '{"schemaVersion":1,"statements":[]}' ;;
     pq-statements-import|refresh) ;;
     *) exit 2 ;;
 esac
 `), 0o700)
+	return bare
+}
 
-			count := filepath.Join(root, "push-attempts")
-			runtime.git = filepath.Join(root, "git")
-			testkit.WriteFile(t, runtime.git, []byte(fmt.Sprintf(`#!/bin/sh
+func injectSharedPushAdvances(t *testing.T, runtime *Runtime, advances int, unsigned, refUpdateRace bool) (head, count string) {
+	t.Helper()
+	root := testkit.TempDir(t)
+	writer := filepath.Join(root, "writer")
+	testLedgerGit(t, runtime, "", "clone", "-q", runtime.sharedBare, writer)
+	for attempt := 1; attempt <= advances; attempt++ {
+		message := fmt.Sprintf("concurrent inbound push %d", attempt)
+		if unsigned {
+			testLedgerGit(t, runtime, writer, "-c", "user.name=fixture", "-c", "user.email=fixture@subyard.invalid",
+				"commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", message)
+		} else {
+			testLedgerCommit(t, runtime, writer, message)
+		}
+		testLedgerGit(t, runtime, writer, "branch", fmt.Sprintf("advance-%d", attempt))
+	}
+	head = testLedgerGit(t, runtime, writer, "rev-parse", "main")
+	count = filepath.Join(root, "push-attempts")
+	runtime.git = filepath.Join(root, "git")
+	testkit.WriteFile(t, runtime.git, []byte(fmt.Sprintf(`#!/bin/sh
 set -eu
 if [ "$*" = %s ]; then
     count=%s
@@ -136,58 +200,8 @@ if [ "$*" = %s ]; then
 fi
 exec git "$@"
 `, shellquote.Word("-C "+runtime.shared+" -c core.hooksPath=/dev/null push -q origin main"),
-				shellquote.Word(count), tt.advances, tt.advances, shellquote.Word(writer), strconv.FormatBool(tt.refUpdateRace))), 0o700)
-
-			err := runtime.syncPeer(ctx, "beta")
-			if tt.wantError == "" && err != nil || tt.wantError != "" && (err == nil || !strings.Contains(err.Error(), tt.wantError)) {
-				t.Fatalf("sync error = %v, want %q", err, tt.wantError)
-			}
-			if got := strings.TrimSpace(string(mustRead(t, count))); got != strconv.Itoa(tt.pushAttempts) {
-				t.Fatalf("local pushes = %s, want %d", got, tt.pushAttempts)
-			}
-			if tt.unsigned {
-				if head := git(runtime.sharedBare, "rev-parse", "main"); head != writerHead {
-					t.Fatalf("unsigned advance missing from local bare repository: head = %s, want %s", head, writerHead)
-				}
-				if head := git(runtime.shared, "rev-parse", "main"); head != peerHead {
-					t.Fatalf("checkout head = %s, want verified peer head %s", head, peerHead)
-				}
-				if head := git(peerBare, "rev-parse", "main"); head != peerHead {
-					t.Fatalf("peer head = %s, want unchanged head %s", head, peerHead)
-				}
-				return
-			}
-			if tt.advances == 0 {
-				return
-			}
-			if tt.refreshAfterExhaustion {
-				prepared, err := runtime.Prepare(ctx, "_exchange", []string{"refresh", "host-beta"})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := prepared.Execute(ctx); err != nil {
-					t.Fatalf("peer refresh after exhaustion: %v", err)
-				}
-			}
-			if err != nil {
-				if err := runtime.syncPeer(ctx, "beta"); err != nil {
-					t.Fatalf("sync after exhaustion: %v", err)
-				}
-			}
-			head := git(runtime.sharedBare, "rev-parse", "main")
-			if peer := git(peerBare, "rev-parse", "main"); peer != head {
-				t.Fatalf("peer head = %s, local bare head = %s", peer, head)
-			}
-			git(runtime.shared, "merge-base", "--is-ancestor", peerHead, head)
-			git(runtime.shared, "merge-base", "--is-ancestor", writerHead, head)
-			if tt.reconcile {
-				_, reconciled, err := runtime.singleHead(ctx, credentialID)
-				if err != nil || !slices.Equal(reconciled.Parents, parents) {
-					t.Fatalf("reconciled head parents = %v, want %v (error: %v)", reconciled.Parents, parents, err)
-				}
-			}
-		})
-	}
+		shellquote.Word(count), advances, advances, shellquote.Word(writer), strconv.FormatBool(refUpdateRace))), 0o700)
+	return head, count
 }
 
 func TestMergeFetchedAbortsCanceledMerge(t *testing.T) {
