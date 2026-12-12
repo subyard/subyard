@@ -310,19 +310,9 @@ func (runtime *Runtime) resolveTarget(ctx context.Context, name string) (Target,
 	return runtime.config.Resolve(ctx, name)
 }
 
-// refreshShared fast-forwards the checkout to its bare repository, where
-// peers push; commits not yet in the checkout are verified first.
+// refreshShared verifies new bare ledger history before merging it into the checkout.
+// A signed merge preserves unpublished checkout commits when both sides advanced.
 func (runtime *Runtime) refreshShared(ctx context.Context) error {
-	if err := runtime.fetchShared(ctx); err != nil {
-		return err
-	}
-	if _, err := runtime.gitRun(ctx, runtime.shared, "merge", "--ff-only", "-q", "origin/main"); err != nil {
-		return errors.New("shared key checkout diverged from its local bare repository")
-	}
-	return nil
-}
-
-func (runtime *Runtime) fetchShared(ctx context.Context) error {
 	if _, err := runtime.gitRun(ctx, runtime.shared, "fetch", "-q", "origin", "main"); err != nil {
 		return err
 	}
@@ -331,41 +321,39 @@ func (runtime *Runtime) fetchShared(ctx context.Context) error {
 		return err
 	}
 	if strings.TrimSpace(string(pending)) != "" {
-		return runtime.validateIncoming(ctx, "the local bare ledger", "origin/main")
-	}
-	return nil
-}
-
-// A rejected sync push can leave signed peer history in the checkout while
-// another peer advances the bare ledger. Bring both histories into the next attempt.
-func (runtime *Runtime) mergeSharedForSync(ctx context.Context) error {
-	if err := runtime.fetchShared(ctx); err != nil {
-		return err
+		if err := runtime.validateIncoming(ctx, "the local bare ledger", "origin/main"); err != nil {
+			return err
+		}
 	}
 	return runtime.mergeFetched(ctx, "origin/main", false)
 }
 
-func (runtime *Runtime) pushSharedForSync(ctx context.Context) error {
-	// Match Git's rejection reason independently of the caller's locale.
-	args := []string{"-C", runtime.shared, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "main"}
-	_, err := runtime.run(ctx, runtime.git, args, nil, map[string]string{"LC_ALL": "C"})
-	return err
-}
+var errSyncDidNotConverge = errors.New("sync did not converge after 3 attempts")
 
-func localPushRejected(err error) bool {
-	const refChanged = "remote: error: cannot lock ref 'refs/heads/main': is at "
-	for line := range strings.SplitSeq(err.Error(), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "! [rejected]") &&
-			(strings.HasSuffix(line, " (fetch first)") || strings.HasSuffix(line, " (non-fast-forward)")) {
-			return true
-		}
-		// The receiver can also detect the advance after advertising its old tip.
-		if details, ok := strings.CutPrefix(line, refChanged); ok && strings.Contains(details, " but expected ") {
-			return true
-		}
+// publishShared retries only when the bare ledger advanced and refreshing changed main.
+func (runtime *Runtime) publishShared(ctx context.Context) error {
+	head, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
+	if err != nil {
+		return err
 	}
-	return false
+	for range 3 {
+		_, pushErr := runtime.gitRun(ctx, runtime.shared, "push", "-q", "origin", "main")
+		if pushErr == nil {
+			return nil
+		}
+		if err := runtime.refreshShared(ctx); err != nil {
+			return err
+		}
+		refreshed, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(head, refreshed) {
+			return pushErr
+		}
+		head = refreshed
+	}
+	return errSyncDidNotConverge
 }
 
 func (runtime *Runtime) statePath(peer string) (string, error) {
@@ -491,7 +479,7 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		return "", false, err
 	}
 	ref := "refs/remotes/keys/" + peer.Name
-	if err := runtime.mergeSharedForSync(ctx); err != nil {
+	if err := runtime.refreshShared(ctx); err != nil {
 		return "", false, err
 	}
 	if err := runtime.pullPQStatements(ctx, peer); err != nil {
@@ -516,18 +504,11 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		if err != nil {
 			return "", false, err
 		}
-		if err := runtime.pushSharedForSync(ctx); err != nil {
-			if !localPushRejected(err) {
-				return "", false, err
-			}
-			if attempt == 3 {
+		if err := runtime.publishShared(ctx); err != nil {
+			if errors.Is(err, errSyncDidNotConverge) {
 				break
 			}
-			fmt.Fprintf(runtime.config.Stderr, "  [warn] local bare ledger advanced during sync with %q; retrying (%d/3)\n", peer.Name, attempt)
-			if err := runtime.mergeSharedForSync(ctx); err != nil {
-				return "", false, err
-			}
-			continue
+			return "", false, err
 		}
 		if len(conflicts) != 0 {
 			fmt.Fprintf(runtime.config.Stderr, "  [warn] unresolved credential heads after sync: %s\n", strings.Join(conflicts, " "))
@@ -556,7 +537,7 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		}
 		return strings.TrimSpace(string(headBytes)), pending, nil
 	}
-	return "", false, fmt.Errorf("peer %q kept advancing; sync did not converge after 3 attempts", peer.Name)
+	return "", false, fmt.Errorf("peer %q kept advancing; %w", peer.Name, errSyncDidNotConverge)
 }
 
 func (runtime *Runtime) validateFetched(ctx context.Context, peer domain.CredentialPeer, ref string) error {

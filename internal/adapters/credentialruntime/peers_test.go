@@ -2,6 +2,7 @@ package credentialruntime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/shellquote"
 	"github.com/Subyard/Subyard/internal/testkit"
 )
@@ -202,6 +204,117 @@ exec git "$@"
 `, shellquote.Word("-C "+runtime.shared+" -c core.hooksPath=/dev/null push -q origin main"),
 		shellquote.Word(count), advances, advances, shellquote.Word(writer), strconv.FormatBool(refUpdateRace))), 0o700)
 	return head, count
+}
+
+func testCredentialAction(t *testing.T, runtime *Runtime, action string, args ...string) error {
+	t.Helper()
+	prepared, err := runtime.Prepare(t.Context(), action, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return prepared.Execute(t.Context())
+}
+
+func TestSharedPublishRetriesDuringAdd(t *testing.T) {
+	for _, advances := range []int{1, 3} {
+		t.Run(strconv.Itoa(advances), func(t *testing.T) {
+			runtime, _ := pqLedgerFixture(t)
+			writerHead, count := injectSharedPushAdvances(t, runtime, advances, false, false)
+			source := valueFile(t, "TOKEN=synthetic\n")
+			add := func(label string) error {
+				t.Helper()
+				return testCredentialAction(t, runtime, "", "add", label, "--file", source,
+					"--consumer", "fixture-env", "--zone", label)
+			}
+			err := add("first")
+			if advances == 3 {
+				if !errors.Is(err, errSyncDidNotConverge) {
+					t.Fatalf("add after three advances = %v, want convergence failure", err)
+				}
+				if got := strings.TrimSpace(string(mustRead(t, count))); got != "3" {
+					t.Fatalf("local pushes = %s, want 3", got)
+				}
+				if err := add("second"); err != nil {
+					t.Fatalf("add after exhaustion: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("add after one advance: %v", err)
+			}
+			testLedgerGit(t, runtime, runtime.sharedBare, "merge-base", "--is-ancestor", writerHead, "main")
+			id := credentialByLabel(t, runtime, sharedLedger, "first")
+			head, _ := soleHead(t, runtime, sharedLedger, id)
+			testLedgerGit(t, runtime, runtime.sharedBare, "cat-file", "-e", "main:records/"+id+"/"+head.RevisionID+".json")
+			if advances == 3 {
+				id := credentialByLabel(t, runtime, sharedLedger, "second")
+				head, _ := soleHead(t, runtime, sharedLedger, id)
+				testLedgerGit(t, runtime, runtime.sharedBare, "cat-file", "-e", "main:records/"+id+"/"+head.RevisionID+".json")
+			}
+		})
+	}
+}
+
+func TestSharedPublishRetriesDuringRefresh(t *testing.T) {
+	for _, advances := range []int{1, 3} {
+		t.Run(strconv.Itoa(advances), func(t *testing.T) {
+			runtime, _ := pqLedgerFixture(t)
+			writerHead, count := injectSharedPushAdvances(t, runtime, advances, false, false)
+			testLedgerCommit(t, runtime, runtime.shared, "local history")
+			localHead := ledgerHead(t, runtime)
+			err := testCredentialAction(t, runtime, "_exchange", "refresh")
+			if advances == 3 {
+				if !errors.Is(err, errSyncDidNotConverge) {
+					t.Fatalf("refresh after three advances = %v, want convergence failure", err)
+				}
+				if got := strings.TrimSpace(string(mustRead(t, count))); got != "3" {
+					t.Fatalf("local pushes = %s, want 3", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("refresh after one advance: %v", err)
+			}
+			testLedgerGit(t, runtime, runtime.sharedBare, "merge-base", "--is-ancestor", writerHead, "main")
+			testLedgerGit(t, runtime, runtime.sharedBare, "merge-base", "--is-ancestor", localHead, "main")
+		})
+	}
+}
+
+func TestPeerRefreshPreservesLastObservedHead(t *testing.T) {
+	runtime, _ := pqLedgerFixture(t)
+	peer := pqPeer(t, runtime, "host-beta", true)
+	peerBare := testPeerLedger(t, runtime)
+	peerHead := testLedgerGit(t, runtime, peerBare, "rev-parse", "main")
+	testLedgerGit(t, runtime, peerBare, "push", "-q", runtime.sharedBare, "main")
+	before := domain.CredentialSyncState{Peer: "beta", LastAttempt: 1, LastSuccess: 1, LastHead: peerHead}
+	path, err := runtime.statePath("beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeCredentialFile(t, path, string(payload), 0o600)
+	runKeys(t, runtime, "add", "local", "--file", valueFile(t, "TOKEN=local\n"), "--consumer", "fixture-env", "--zone", "local")
+	if err := testCredentialAction(t, runtime, "_exchange", "refresh", peer.identity.ActorID); err != nil {
+		t.Fatal(err)
+	}
+	after, err := runtime.readState("beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.LastSuccess <= before.LastSuccess {
+		t.Fatalf("refresh left last success at %d", after.LastSuccess)
+	}
+	if head := testLedgerGit(t, runtime, peerBare, "rev-parse", "main"); head != peerHead {
+		t.Fatalf("peer tip changed during local refresh: %s", head)
+	}
+	if err := runtime.syncPeer(t.Context(), "beta"); err != nil {
+		t.Errorf("sync to the previously observed peer head: %v", err)
+	}
+	if after.LastHead != before.LastHead {
+		t.Errorf("refresh recorded head %s, want prior %s", after.LastHead, before.LastHead)
+	}
 }
 
 func TestMergeFetchedAbortsCanceledMerge(t *testing.T) {

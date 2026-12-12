@@ -349,8 +349,7 @@ func (runtime *Runtime) commitRecord(ctx context.Context, scope ledgerScope, met
 		return err
 	}
 	if push && scope == sharedLedger {
-		_, err := runtime.gitRun(ctx, repository, "push", "-q", "origin", "main")
-		return err
+		return runtime.publishShared(ctx)
 	}
 	return nil
 }
