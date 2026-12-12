@@ -34,7 +34,7 @@ func TestRetiredActorCountsUntilItsRetirement(t *testing.T) {
 				t.Helper()
 				writePQValueAt(t, runtime.recordPath(sharedLedger, metadata.CredentialID, metadata.RevisionID), metadata,
 					recipients, removed.key, []byte(value))
-				if err := runtime.commitRecord(ctx, sharedLedger, metadata); err != nil {
+				if err := runtime.commitRecord(ctx, sharedLedger, metadata, true); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -113,7 +113,7 @@ func TestUntrustKeepsAConflictWithTheRemovedActorVisible(t *testing.T) {
 	theirs.ActorID, theirs.ActorCounter, theirs.Parents = removed.identity.ActorID, 1, []string{root.RevisionID}
 	writePQValueAt(t, runtime.recordPath(sharedLedger, theirs.CredentialID, theirs.RevisionID), theirs,
 		[]string{self.identity.AgeRecipient}, removed.key, []byte("TOKEN=theirs\n"))
-	if err := runtime.commitRecord(ctx, sharedLedger, theirs); err != nil {
+	if err := runtime.commitRecord(ctx, sharedLedger, theirs, true); err != nil {
 		t.Fatal(err)
 	}
 	prepared, err := runtime.Prepare(ctx, "", []string{"untrust", "@removed"})
@@ -131,7 +131,7 @@ func TestUntrustKeepsAConflictWithTheRemovedActorVisible(t *testing.T) {
 	late.RevisionID, late.ActorCounter, late.Parents = "host-removed-000000000002-00000002", 2, []string{theirs.RevisionID}
 	writePQValueAt(t, runtime.recordPath(sharedLedger, late.CredentialID, late.RevisionID), late,
 		[]string{self.identity.AgeRecipient}, removed.key, []byte("TOKEN=late\n"))
-	if err := runtime.commitRecord(ctx, sharedLedger, late); err != nil {
+	if err := runtime.commitRecord(ctx, sharedLedger, late, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := runtime.Prepare(ctx, "", []string{"resolve", root.CredentialID, "--choose", late.RevisionID}); err == nil ||
@@ -185,7 +185,7 @@ func TestTrustImportsRetiredActorsOfTheEnrolledPeer(t *testing.T) {
 	retired, other := derivedHost(t), derivedHost(t)
 	old := pqRevision(retired.identity.ActorID, 1, []string{self.identity.ActorID, retired.identity.ActorID})
 	path := writePQRecord(t, runtime, old, compactSorted([]string{self.identity.AgeRecipient, retired.identity.AgeRecipient}), retired.key)
-	if err := runtime.commitRecord(ctx, sharedLedger, old); err != nil {
+	if err := runtime.commitRecord(ctx, sharedLedger, old, true); err != nil {
 		t.Fatal(err)
 	}
 	at := ledgerHead(t, runtime)

@@ -302,7 +302,7 @@ func TestUntrustPreservesSharedHistory(t *testing.T) {
 			old := pqRevision(removed.identity.ActorID, 1, actors, root.RevisionID)
 			old.CredentialID = root.CredentialID
 			writePQRecord(t, runtime, old, compactSorted([]string{self.pq, removed.pq, remaining.pq}), removed.key)
-			if err := runtime.commitRecord(ctx, sharedLedger, old); err != nil {
+			if err := runtime.commitRecord(ctx, sharedLedger, old, true); err != nil {
 				t.Fatal(err)
 			}
 			head, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")

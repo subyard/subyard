@@ -310,25 +310,65 @@ func (runtime *Runtime) resolveTarget(ctx context.Context, name string) (Target,
 	return runtime.config.Resolve(ctx, name)
 }
 
-// refreshShared fast-forwards the checkout to its bare repository, where
-// peers push; commits not yet in the checkout are verified first.
+// refreshShared verifies new bare ledger history before merging it into the checkout.
+// A signed merge preserves unpublished checkout commits when both sides advanced.
 func (runtime *Runtime) refreshShared(ctx context.Context) error {
 	if _, err := runtime.gitRun(ctx, runtime.shared, "fetch", "-q", "origin", "main"); err != nil {
 		return err
 	}
-	pending, err := runtime.gitRun(ctx, runtime.shared, "rev-list", "-n", "1", "origin/main", "--not", "main")
+	fetched, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "--verify", "origin/main^{commit}")
+	if err != nil {
+		return err
+	}
+	// Use the same commit for verification and merge even if the tracking ref advances.
+	tip := strings.TrimSpace(string(fetched))
+	pending, err := runtime.gitRun(ctx, runtime.shared, "rev-list", "-n", "1", tip, "--not", "main")
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(string(pending)) != "" {
-		if err := runtime.validateIncoming(ctx, "the local bare ledger", "origin/main"); err != nil {
+		if err := runtime.validateIncoming(ctx, "the local bare ledger", tip); err != nil {
 			return err
 		}
 	}
-	if _, err := runtime.gitRun(ctx, runtime.shared, "merge", "--ff-only", "-q", "origin/main"); err != nil {
-		return errors.New("shared key checkout diverged from its local bare repository")
+	return runtime.mergeFetched(ctx, tip, false)
+}
+
+var errSyncDidNotConverge = errors.New("sync did not converge after 3 attempts")
+
+// publishShared uses the observed origin/main tip to detect a concurrent bare ledger advance.
+// The checkout can already contain that advance and keep its existing tip after refresh.
+func (runtime *Runtime) publishShared(ctx context.Context, reconcile bool) ([]string, error) {
+	bareTip, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "origin/main")
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	var conflicts []string
+	for range 3 {
+		if reconcile {
+			// A refresh after the previous push can have introduced new credential heads.
+			conflicts, err = runtime.reconcileShared(ctx)
+			if err != nil {
+				return nil, err
+			}
+		}
+		_, pushErr := runtime.gitRun(ctx, runtime.shared, "push", "-q", "origin", "main")
+		if pushErr == nil {
+			return conflicts, nil
+		}
+		if err := runtime.refreshShared(ctx); err != nil {
+			return nil, err
+		}
+		refreshed, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "origin/main")
+		if err != nil {
+			return nil, err
+		}
+		if bytes.Equal(bareTip, refreshed) {
+			return nil, pushErr
+		}
+		bareTip = refreshed
+	}
+	return nil, errSyncDidNotConverge
 }
 
 func (runtime *Runtime) statePath(peer string) (string, error) {
@@ -472,14 +512,14 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		if err := runtime.validateFetched(ctx, peer, ref); err != nil {
 			return "", false, err
 		}
-		if err := runtime.mergeFetched(ctx, ref); err != nil {
+		if err := runtime.mergeFetched(ctx, ref, true); err != nil {
 			return "", false, err
 		}
-		conflicts, err := runtime.reconcileShared(ctx)
+		conflicts, err := runtime.publishShared(ctx, true)
 		if err != nil {
-			return "", false, err
-		}
-		if _, err := runtime.gitRun(ctx, runtime.shared, "push", "-q", "origin", "main"); err != nil {
+			if errors.Is(err, errSyncDidNotConverge) {
+				break
+			}
 			return "", false, err
 		}
 		if len(conflicts) != 0 {
@@ -490,7 +530,7 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 				fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q advanced during sync; retrying (%d/3)\n", peer.Name, attempt)
 				continue
 			}
-			return "", false, fmt.Errorf("peer %q kept advancing; sync did not converge after 3 attempts", peer.Name)
+			break
 		}
 		identity, err := runtime.Identity()
 		if err != nil {
@@ -509,7 +549,7 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		}
 		return strings.TrimSpace(string(headBytes)), pending, nil
 	}
-	return "", false, errors.New("credential sync retry loop ended unexpectedly")
+	return "", false, fmt.Errorf("peer %q kept advancing; %w", peer.Name, errSyncDidNotConverge)
 }
 
 func (runtime *Runtime) validateFetched(ctx context.Context, peer domain.CredentialPeer, ref string) error {
@@ -720,18 +760,37 @@ func (runtime *Runtime) quarantineTree(root string) {
 	})
 }
 
-func (runtime *Runtime) mergeFetched(ctx context.Context, ref string) error {
-	_, relatedErr := runtime.gitRun(ctx, runtime.shared, "merge-base", "main", ref)
+func (runtime *Runtime) mergeFetched(ctx context.Context, ref string, allowUnrelated bool) error {
 	arguments := []string{"merge", "-q", "-S", "--no-edit"}
-	if relatedErr != nil {
-		arguments = append(arguments, "--allow-unrelated-histories")
+	if allowUnrelated {
+		if _, relatedErr := runtime.gitRun(ctx, runtime.shared, "merge-base", "main", ref); relatedErr != nil {
+			arguments = append(arguments, "--allow-unrelated-histories")
+		}
+	} else {
+		arguments = append(arguments, "--ff")
 	}
 	arguments = append(arguments, ref)
 	if _, err := runtime.gitSigned(ctx, runtime.shared, arguments...); err != nil {
-		_, _ = runtime.gitRun(ctx, runtime.shared, "merge", "--abort")
-		return errors.New("append-only ledger merge conflicted")
+		mergeErr := errors.New("append-only ledger merge conflicted")
+		if err := runtime.abortFetchedMerge(ctx); err != nil {
+			return errors.Join(fmt.Errorf("abort ledger merge: %w", err), mergeErr)
+		}
+		return mergeErr
 	}
 	return nil
+}
+
+func (runtime *Runtime) abortFetchedMerge(ctx context.Context) error {
+	if _, err := os.Lstat(filepath.Join(runtime.shared, ".git", "MERGE_HEAD")); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	_, err := runtime.gitRun(cleanupCtx, runtime.shared, "merge", "--abort")
+	return err
 }
 
 type scopedCrypto struct {
@@ -813,7 +872,8 @@ func (runtime *Runtime) reconcileShared(ctx context.Context) ([]string, error) {
 		}
 		spec.RecipientActors = decision.Recipients
 		spec.Exclusive = decision.Exclusive
-		_, err = runtime.publish(ctx, sharedLedger, spec, payload)
+		// The caller pushes the reconciled history after all revisions are committed.
+		_, err = runtime.writeRevision(ctx, sharedLedger, spec, payload, false)
 		clear(payload)
 		if err != nil {
 			return nil, err

@@ -1780,25 +1780,25 @@ func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {
 				runtime.config.Stderr = io.Discard
 				_ = runtime.ensurePQIdentityHeld(ctx)
 				runtime.config.Stderr = stderr
+				if err := runtime.refreshShared(ctx); err != nil {
+					return err
+				}
+				if _, err := runtime.publishShared(ctx, true); err != nil {
+					return err
+				}
 				if sourceActor != "" {
 					if peer, found, err := runtime.peerByActor(sourceActor); err != nil {
 						return err
 					} else if found {
-						head, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
+						// An inbound refresh does not observe the caller's checkout.
+						state, err := runtime.readState(peer.Name)
 						if err != nil {
 							return err
 						}
-						if err := runtime.writeState(peer.Name, true, "", strings.TrimSpace(string(head))); err != nil {
+						if err := runtime.writeState(peer.Name, true, "", state.LastHead); err != nil {
 							return err
 						}
 					}
-				}
-				if err := runtime.refreshShared(ctx); err != nil {
-					return err
-				}
-				_, _ = runtime.reconcileShared(ctx)
-				if _, err := runtime.gitRun(ctx, runtime.shared, "push", "-q", "origin", "main"); err != nil {
-					return err
 				}
 				_ = runtime.materializeAll(ctx, "", true)
 				return nil

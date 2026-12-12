@@ -199,7 +199,7 @@ func TestCommitRecordExcludesInterruptedAndPreStagedFiles(t *testing.T) {
 	if _, err := runtime.gitRun(ctx, runtime.local, "add", "--", "previously-staged"); err != nil {
 		t.Fatal(err)
 	}
-	if err := runtime.commitRecord(ctx, localLedger, metadata); err != nil {
+	if err := runtime.commitRecord(ctx, localLedger, metadata, false); err != nil {
 		t.Fatal(err)
 	}
 	changed, err := runtime.gitRun(ctx, runtime.local, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD")

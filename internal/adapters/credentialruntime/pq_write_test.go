@@ -162,7 +162,7 @@ func TestPostQuantumWritesFollowTheLedgerReadiness(t *testing.T) {
 	old := pqRevision(peer.identity.ActorID, 50, actors, head.RevisionID)
 	old.CredentialID, old.Label, old.Zone, old.Consumer, old.Kind = kept, "kept", "kept", "fixture-env", head.Kind
 	writePQRecord(t, runtime, old, classic, peer.key)
-	if err := runtime.commitRecord(ctx, sharedLedger, old); err != nil {
+	if err := runtime.commitRecord(ctx, sharedLedger, old, true); err != nil {
 		t.Fatal(err)
 	}
 	runKeys(t, runtime, "revoke", kept)
@@ -226,7 +226,7 @@ func TestPostQuantumWritesFollowTheLedgerReadiness(t *testing.T) {
 		revision := pqRevision(peer.identity.ActorID, int64(60+index), actors, base.RevisionID)
 		revision.CredentialID, revision.Label, revision.Zone, revision.Consumer, revision.Kind = split, "split", "split", "fixture-env", base.Kind
 		writePQValueAt(t, runtime.recordPath(sharedLedger, split, revision.RevisionID), revision, classic, peer.key, []byte(value))
-		if err := runtime.commitRecord(ctx, sharedLedger, revision); err != nil {
+		if err := runtime.commitRecord(ctx, sharedLedger, revision, true); err != nil {
 			t.Fatal(err)
 		}
 		concurrent = append(concurrent, revision.RevisionID)
