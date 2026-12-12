@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.38.0
 
 ### Coding agents
 
@@ -26,7 +26,29 @@
 - Removing the last isolated yard removes the host egress rules.
 - `yard security` reports isolation that is off, an unconverged network policy and the host
   services the saved policy allows the yard.
+- `yard network isolation on` and service recreation work on a host that runs in an LXC container.
 - A rollback to 0.37.0 closes saved services.
+
+### Shared credentials
+
+- A credential write or `yard keys sync` that races an inbound sync from another host retries
+  up to three times and converges, instead of failing on a rejected push.
+
+### Developer login rename
+
+- `yard init` renames `DEV_USER` with Herdr selected: it stops Herdr Core and checkout discovery,
+  then starts an enabled Core for the new login. Close live Herdr terminals first. If the rename
+  does not finish, Herdr stays stopped until the next `yard init`.
+
+### Orca
+
+- `yard orca sync` retries a terminal inventory that Orca briefly refuses after closing a terminal,
+  for up to eight attempts within the request deadline.
+
+### Test VMs
+
+- The test-VM broker builds a cold base after an upstream image update that Incus does not yet
+  know, and backs off failed builds per recipe.
 
 ## 0.37.0
 
