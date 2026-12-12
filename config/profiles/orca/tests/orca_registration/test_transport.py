@@ -5,7 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import MagicMock, call, patch
 
 import support  # noqa: F401 - Adds the standalone component directory to the import path.
 
@@ -244,6 +244,65 @@ class TransportTests(unittest.TestCase):
         self.assertEqual([snapshot], catalog.snapshots)
         self.assertIn("Orca cleanup session state changed; retry sync", report["errors"])
         self.assertFalse(any(method == "repo.rm" for method, _ in catalog.calls))
+
+    def test_repo_remove_cleanup_retries_share_write_deadline(self):
+        from reconcile import CatalogRPC, _cleanup_read_set
+
+        for census_time, censuses in ((1.0, 4), (0.9, 5)):
+            with self.subTest(census_time=census_time):
+                now = 100.0
+                sent = []
+                errors = iter([{"code": "terminal_liveness_unavailable"}] * 7 + [None])
+
+                def advance(seconds):
+                    nonlocal now
+                    now += seconds
+
+                def connection(*_):
+                    sock = MagicMock()
+                    sock.__enter__.return_value = sock
+                    request = None
+
+                    def send(data):
+                        nonlocal request
+                        request = json.loads(data)
+                        sent.append((request["method"], now))
+
+                    def receive(_):
+                        method = request["method"]
+                        if method == "repo.list":
+                            return self.frame(request, result={"repos": []})
+                        if method == "session.tabs.listAll":
+                            return self.frame(request, result={"snapshots": []})
+                        self.assertEqual("terminal.list", method)
+                        remaining = sock.settimeout.call_args.args[0]
+                        advance(min(remaining, census_time))
+                        if remaining < census_time:
+                            raise TimeoutError()
+                        error = next(errors)
+                        if error is not None:
+                            return self.frame(request, ok=False, error=error)
+                        return self.frame(request, result={"terminals": [], "totalCount": 0, "truncated": False,
+                            "hostScope": {"hostIds": ["local"], "omittedHostIds": []}})
+
+                    sock.sendall.side_effect = send
+                    sock.recv.side_effect = receive
+                    return sock
+
+                client = self.client(self.metadata, timeout=5, deadline=165)
+                rpc = CatalogRPC(client)
+                with patch("time.monotonic", side_effect=lambda: now), patch("time.sleep", side_effect=advance), \
+                        patch("transport.socket.socket", side_effect=connection):
+                    with self.assertRaises(self.error) as caught:
+                        rpc.call("repo.rm", {"repo": "id:fixture"}, before_send=lambda runtime:
+                                 _cleanup_read_set(rpc, 165, runtime))
+                    self.assertFalse(caught.exception.unknown or caught.exception.rejected)
+                    self.assertEqual(["repo.list", "session.tabs.listAll", "terminal.list"] * censuses,
+                                     [method for method, _ in sent])
+                    self.assertTrue(all(at < 105 for _, at in sent), sent)
+                    self.assertLessEqual(now, 105)
+                    advance(1)
+                    self.assertEqual({"repos": []}, client.call("repo.list"))
 
     def test_global_budget_timeout_preserves_read_timeout_flags(self):
         requests = []

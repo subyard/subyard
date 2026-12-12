@@ -157,6 +157,10 @@ class CatalogRPC:
     def runtime_id(self):
         return self.rpc.runtime_id
 
+    @property
+    def pre_send_deadline(self):
+        return getattr(self.rpc, "pre_send_deadline", math.inf)
+
     def refresh(self):
         self.catalogs.clear()
 
@@ -643,6 +647,7 @@ def _require_cleanup_runtime(actual, expected):
 
 def _cleanup_read_set(rpc, deadline, runtime_id):
     # A rejected census gives up the entire set: a tab or catalog entry can change during backoff.
+    deadline = min(deadline, rpc.pre_send_deadline)
     for attempt in range(1, FRESH_LIVENESS_ATTEMPTS + 1):
         if time.monotonic() >= deadline:
             raise RpcError("Orca registration time budget exhausted")
