@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
@@ -71,7 +72,7 @@ func TestImmutableAdoptionChangesGroupOnOpenRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	testkit.WriteFile(t, path, []byte("replacement"), 0o600)
-	if err := compareImmutable(record, payload, &safefs.Ownership{UID: -1, GID: newGID}, false); err != nil {
+	if err := compareImmutable(record, payload, &safefs.Ownership{UID: -1, GID: newGID}, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	for path, gid := range map[string]int{moved: newGID, path: currentGID} {
@@ -166,6 +167,129 @@ func TestEventRecorderPersistsRedactedImmutableSpoolAndAcknowledges(t *testing.T
 	empty, err := recorder.Export()
 	if err != nil || len(empty.Events) != 0 || len(empty.Incidents) != 0 {
 		t.Fatalf("acknowledged spool = %#v, %v", empty, err)
+	}
+}
+
+func TestBrokerRedactionMirrors(t *testing.T) {
+	payload, err := os.ReadFile("../../../tests/fixtures/broker-redaction.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct{ Name, Input, Want string }
+	if err := json.Unmarshal(payload, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range cases {
+		t.Run(test.Name, func(t *testing.T) {
+			if got := sanitizeBrokerText(test.Input); got != test.Want {
+				t.Errorf("redacted fixture = %q, want %q", got, test.Want)
+			}
+			if got := sanitizeBrokerText(test.Want); got != test.Want {
+				t.Errorf("redaction is not idempotent on fixture: %q", got)
+			}
+		})
+	}
+}
+
+func TestBrokerRedactionTruncatesExpandedTextAtRuneBoundary(t *testing.T) {
+	const want = "token='[redacted]' "
+	const limit = len(want) + 1
+	if got := redactBrokerText("token='x' €", limit); got != want {
+		t.Errorf("bounded redaction = %q, want %q", got, want)
+	}
+}
+
+func TestEventRecorderResanitizesLegacySpoolOnExport(t *testing.T) {
+	recorder := EventRecorder{StateDir: testkit.TempDir(t), Source: "test-yard"}
+	const legacy = `token="fixture value" next=ok`
+	const redacted = `token="[redacted]" next=ok`
+	event, err := recorder.Record(BrokerEvent{Kind: "slot.quarantined", Error: redacted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	incident, err := recorder.SaveIncident(
+		LeaseSlot{SlotID: "slot-001"},
+		&CommandError{Name: "incus", Args: []string{redacted}, Message: redacted},
+		map[string]string{"vm_1_console_log": redacted, "vm_1_info_log": redacted},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate files written when the sanitizer treated quoted values as safe.
+	legacyText, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	redactedText, err := json.Marshal(redacted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyFiles := map[string]string{}
+	for _, path := range []string{
+		filepath.Join(recorder.eventDirectory(), event.EventID+".json"),
+		filepath.Join(recorder.incidentDirectory(), incident.IncidentID+".json"),
+	} {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture := strings.ReplaceAll(string(body),
+			string(redactedText[1:len(redactedText)-1]), string(legacyText[1:len(legacyText)-1]))
+		if fixture == string(body) {
+			t.Fatal("fixture must contain legacy text")
+		}
+		testkit.WriteFile(t, path, []byte(fixture), 0o600)
+		legacyFiles[path] = fixture
+	}
+	batch, err := recorder.Export()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateSpoolBatch(batch); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Events) != 1 || len(batch.Incidents) != 1 {
+		t.Fatal("export must retain both records")
+	}
+	if want := (SpoolBatch{SchemaVersion: BrokerSpoolSchemaVersion, Events: []BrokerEvent{event}, Incidents: []IncidentArtifact{incident}}); !reflect.DeepEqual(batch, want) {
+		t.Fatal("export must redact every legacy text field and preserve record metadata")
+	}
+
+	// Simulate a host that wrote both records before acknowledging them, then
+	// upgraded before the broker retried. Replaying the same IDs must succeed.
+	sink := HostSink{DataHome: testkit.TempDir(t), OperatorGID: -1}
+	root := filepath.Join(sink.DataHome, "logs")
+	for _, file := range []struct{ spool, host string }{
+		{filepath.Join(recorder.eventDirectory(), event.EventID+".json"),
+			filepath.Join(root, ".test-vms-broker-events", event.EventID+".json")},
+		{filepath.Join(recorder.incidentDirectory(), incident.IncidentID+".json"),
+			filepath.Join(root, "test-vms-broker-incidents", incident.IncidentID+".json")},
+	} {
+		if err := os.MkdirAll(filepath.Dir(file.host), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		testkit.WriteFile(t, file.host, []byte(legacyFiles[file.spool]), 0o640)
+	}
+	if err := sink.Ingest(batch); err != nil {
+		t.Fatal(err)
+	}
+	reader := HostBrokerEventReader{Path: filepath.Join(root, HostEventLogName)}
+	events, err := reader.Read(1)
+	if err != nil || len(events) != 1 || events[0].Error != redacted {
+		t.Fatalf("replayed snapshot must contain the re-sanitized event: %v", err)
+	}
+
+	for path, want := range legacyFiles {
+		if body, err := os.ReadFile(path); err != nil || string(body) != want {
+			t.Fatalf("export changed the immutable spool file: %v", err)
+		}
+	}
+	if err := recorder.Ack([]string{event.EventID}, []string{incident.IncidentID}); err != nil {
+		t.Fatal(err)
+	}
+	empty, err := recorder.Export()
+	if err != nil || len(empty.Events) != 0 || len(empty.Incidents) != 0 {
+		t.Fatalf("legacy records remain after acknowledgement: %v", err)
 	}
 }
 

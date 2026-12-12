@@ -97,10 +97,12 @@ func (recorder EventRecorder) readObservationPage(client, cursor string, count i
 	var after uint64
 	if cursor != "-" {
 		body, readErr := readAgentLogRecord(filepath.Join(recorder.agentLogDirectory(client, "events"), cursor+".json"), maxBrokerEventBytes)
-		var event BrokerEvent
-		if readErr == nil && json.Unmarshal(body, &event) == nil && validateBrokerEvent(event) == nil && event.EventID == cursor && recorder.now().Sub(event.Timestamp) < agentLogRetention {
-			after = event.Sequence
-			found = true
+		if readErr == nil {
+			event, err := decodeStoredBrokerEvent(body)
+			if err == nil && event.EventID == cursor && recorder.now().Sub(event.Timestamp) < agentLogRetention {
+				after = event.Sequence
+				found = true
+			}
 		}
 	}
 	page.Gap = !found
@@ -116,11 +118,8 @@ func (recorder EventRecorder) readObservationPage(client, cursor string, count i
 		if readErr != nil {
 			return page, readErr
 		}
-		var event BrokerEvent
-		if err := json.Unmarshal(body, &event); err != nil {
-			return page, err
-		}
-		if err := validateBrokerEvent(event); err != nil {
+		event, err := decodeStoredBrokerEvent(body)
+		if err != nil {
 			return page, err
 		}
 		if event.EventID != id || recorder.now().Sub(event.Timestamp) >= agentLogRetention || event.Sequence <= after {

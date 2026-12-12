@@ -81,11 +81,8 @@ func (recorder EventRecorder) readAgentEvents(clientID, slot string, count int) 
 		if err != nil {
 			return nil, err
 		}
-		var event BrokerEvent
-		if err := json.Unmarshal(payload, &event); err != nil {
-			return nil, err
-		}
-		if err := validateBrokerEvent(event); err != nil {
+		event, err := decodeStoredBrokerEvent(payload)
+		if err != nil {
 			return nil, err
 		}
 		if event.EventID != id || (slot != "-" && slot != event.SlotID) ||
@@ -118,11 +115,8 @@ func (recorder EventRecorder) readAgentIncident(clientID, id string) (*IncidentA
 	if err != nil {
 		return nil, err
 	}
-	var incident IncidentArtifact
-	if err := json.Unmarshal(payload, &incident); err != nil {
-		return nil, err
-	}
-	if err := validateIncidentArtifact(incident); err != nil {
+	incident, err := decodeStoredIncidentArtifact(payload)
+	if err != nil {
 		return nil, err
 	}
 	if incident.IncidentID != id || recorder.now().Sub(incident.CreatedAt) >= agentLogRetention {

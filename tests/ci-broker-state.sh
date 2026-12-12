@@ -60,14 +60,21 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
         (tools / tool).write_text(f"#!/bin/sh\necho {tool} ran\n")
         (tools / tool).chmod(0o700)
     # Journals and errors can quote keys too; stderr is part of the uploaded log.
+    cases = json.loads((root / "tests/fixtures/broker-redaction.json").read_text())
+    journal_input = "".join(f"-- {case['name']} --\n{case['input']}\n" for case in cases)
     (tools / "journalctl").write_text("#!/bin/sh\necho journalctl ran\n"
                                       "echo 'agent key ssh-rsa AAAAB3journal' >&2\n"
                                       "printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\nkeybody\\n"
-                                      "-----END OPENSSH PRIVATE KEY-----\\n'\n")
+                                      "-----END OPENSSH PRIVATE KEY-----\\n'\n"
+                                      "cat <<'BROKER_REDACTION_CASES'\n"
+                                      + journal_input + "BROKER_REDACTION_CASES\n")
     env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", SUBYARD_CI_BROKER_STATE=str(state))
     result = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result
     out = result.stdout
+    expected_journal = "".join(f"-- {case['name']} --\n{case['want']}\n" for case in cases)
+    observed_journal = out.split(f"-- {cases[0]['name']} --\n", 1)[-1].split("\n== Incus operations", 1)[0]
+    assert f"-- {cases[0]['name']} --\n" + observed_journal == expected_journal, "broker redaction cases failed"
     for expected in ("--env WORKER_KEY=ssh-key [redacted] --env x=1: exit status 1", '"state": "quarantined"',
                      '"token":"[redacted]"', "agent key ssh-key [redacted]", "private-key [redacted]",
                      "base_build_failed", "builder-preparation", '"lease.acquire"', '"incident_id": "i-1"',

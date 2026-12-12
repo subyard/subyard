@@ -203,6 +203,13 @@ func (sink *HostSink) fetch(
 	if err := json.Unmarshal(payload, &batch); err != nil {
 		return SpoolBatch{}, fmt.Errorf("decode broker spool: %w", err)
 	}
+	// A running broker can still use the previous redactor during a host upgrade.
+	for i := range batch.Events {
+		batch.Events[i].redactText()
+	}
+	for i := range batch.Incidents {
+		batch.Incidents[i].redactText()
+	}
 	if err := validateSpoolBatch(batch); err != nil {
 		return SpoolBatch{}, err
 	}
@@ -296,7 +303,7 @@ func (sink *HostSink) Ingest(batch SpoolBatch) error {
 				}
 				payload = append(payload, '\n')
 				path := filepath.Join(eventDirectory, event.EventID+".json")
-				if err := writeImmutableOwned(path, payload, 0o640, owner); err != nil {
+				if err := writeImmutableOwned(path, payload, 0o640, owner, equivalentBrokerRecord(event, decodeStoredBrokerEvent)); err != nil {
 					return err
 				}
 			}
@@ -310,7 +317,7 @@ func (sink *HostSink) Ingest(batch SpoolBatch) error {
 					return errors.New("broker incident exceeds the size limit")
 				}
 				path := filepath.Join(incidentDirectory, incident.IncidentID+".json")
-				if err := writeImmutableOwned(path, payload, 0o640, owner); err != nil {
+				if err := writeImmutableOwned(path, payload, 0o640, owner, equivalentBrokerRecord(incident, decodeStoredIncidentArtifact)); err != nil {
 					return err
 				}
 			}
@@ -328,6 +335,23 @@ func (sink *HostSink) Ingest(batch SpoolBatch) error {
 			return sink.materialize(root, events)
 		},
 	)
+}
+
+// A replay after an interrupted acknowledgement can find the legacy bytes at
+// the same record ID. Compare the validated, re-sanitized record in that case.
+func equivalentBrokerRecord[T any](expected T, decode func([]byte) (T, error)) func([]byte) bool {
+	return func(current []byte) bool {
+		record, err := decode(current)
+		if err != nil {
+			return false
+		}
+		actual, err := json.Marshal(record)
+		if err != nil {
+			return false
+		}
+		want, err := json.Marshal(expected)
+		return err == nil && bytes.Equal(actual, want)
+	}
 }
 
 func (sink *HostSink) materialize(root string, events []BrokerEvent) error {
@@ -485,12 +509,9 @@ func (sink *HostSink) rotateEvents(
 		if readErr != nil {
 			return nil, readErr
 		}
-		var incident IncidentArtifact
-		if decodeErr := json.Unmarshal(payload, &incident); decodeErr != nil {
-			return nil, decodeErr
-		}
-		if validateErr := validateIncidentArtifact(incident); validateErr != nil {
-			return nil, validateErr
+		incident, err := decodeStoredIncidentArtifact(payload)
+		if err != nil {
+			return nil, err
 		}
 		retainedIDs[incident.IncidentID] = true
 		retainedGenerations[eventGenerationKey(
@@ -607,11 +628,8 @@ func readEventDirectory(directory string) ([]BrokerEvent, error) {
 		if err != nil {
 			return nil, err
 		}
-		var event BrokerEvent
-		if err := json.Unmarshal(payload, &event); err != nil {
-			return nil, err
-		}
-		if err := validateBrokerEvent(event); err != nil {
+		event, err := decodeStoredBrokerEvent(payload)
+		if err != nil {
 			return nil, err
 		}
 		events = append(events, event)
@@ -664,6 +682,7 @@ func (reader *HostBrokerEventReader) Read(lines int) ([]BrokerEvent, error) {
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
 			return nil, fmt.Errorf("decode broker event log: %w", err)
 		}
+		event.redactText()
 		if err := validateBrokerEvent(event); err != nil {
 			return nil, err
 		}

@@ -194,11 +194,19 @@ import re
 import sys
 
 NAMES = r"capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret"
+# Keep quote delimiters and bound each assignment to its line. Spool records
+# and JSON-rendered fields also contain double quotes escaped by JSON encoding.
+FIELD = (r"(?i)\b((?:" + NAMES + r")[ \t]*=[ \t]*)"
+         r"(?:(?P<single>')(?:\\[^\r\n]|[^'\\\r\n])*['\\]?|"
+         r'(?P<double>")(?:\\[^\r\n]|[^"\\\r\n])*["\\]?|'
+         r'(?P<escaped>\\")(?:\\\\\\[^\r\n]|\\[^"\r\n]|[^"\\\r\n])*(?:\\"|\\?)|'
+         r"""[^\s,"']+)""")
+QUOTE = r"\g<single>\g<double>\g<escaped>"
 # Split characters from bounded reads must not depend on the locale's error handler.
 text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
 for pattern, replacement in (
     (r"\bssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/=]+", "ssh-key [redacted]"),
-    (r"(?i)\b(" + NAMES + r")(\s*=\s*)[^\s,\"']+", r"\1\2[redacted]"),
+    (FIELD, r"\1" + QUOTE + "[redacted]" + QUOTE),
     (r'(?i)("(?:' + NAMES + r')"\s*:\s*)"(?:\\.|[^"\\])*"', r'\1"[redacted]"'),
     (r"(?im)^([ \t]*(?:" + NAMES + r")[ \t]*:[ \t]*).*$", r"\1[redacted]"),
     (r"(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----", "private-key [redacted]"),
