@@ -3,8 +3,6 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
-# shellcheck source=config/profiles/orca/tests/e2e/orca-lane-output.bash
-. "$ROOT/config/profiles/orca/tests/e2e/orca-lane-output.bash"
 # shellcheck source=dev/e2e/lib-incus-file.sh
 . "$ROOT/dev/e2e/lib-incus-file.sh"
 # shellcheck source=dev/e2e/lib-power-upgrade-contracts.sh
@@ -733,9 +731,6 @@ cleanup() {
   set +e
   if declare -F e2e_seed_close >/dev/null; then e2e_seed_close || { rc=3; cleanup_failed=1; }; fi
   [ "$FIXTURE_READY" = 1 ] || exit "$rc"
-  if [ "$original_rc" -ne 0 ] && [ -n "$INSTANCE" ]; then
-    show_orca_runtime_logs "$STATE" guest_root
-  fi
   if [ "$SSH_AGENT" = 1 ]; then
     if declare -F ssh_agent_cleanup >/dev/null; then
       ssh_agent_cleanup || { rc=3; cleanup_failed=1; }

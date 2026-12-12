@@ -32,20 +32,4 @@ done
 [ "$(grep -c . "$tmp/shown")" -le 40 ] || fail 'more than 40 lines were shown'
 show_output "$tmp/missing" 2>"$tmp/missing-shown"
 [ ! -s "$tmp/missing-shown" ] || fail 'a missing file produced output'
-
-guest() {
-  case "$4" in
-    journalctl)
-      [ "$6" = subyard-orca.service ] || return 1
-      printf 'service restarted\nauthToken=JOURNALVALUE7\n' ;;
-    tail)
-      [ "$8" = /srv/agents/orca/config/orca/logs/daemon.log ] || return 1
-      printf 'PTY refresh failed\nserver https://fixture.invalid/URLVALUE7\n' ;;
-    *) return 1 ;;
-  esac
-}
-show_orca_runtime_logs "$tmp" guest 2>"$tmp/runtime-shown"
-grep -Fq 'orca-journal.log: service restarted' "$tmp/runtime-shown" || fail 'service journal was not shown'
-grep -Fq 'orca-daemon.log: PTY refresh failed' "$tmp/runtime-shown" || fail 'daemon log was not shown'
-! grep -Eq 'JOURNALVALUE7|URLVALUE7' "$tmp/runtime-shown" || fail 'a runtime credential value was printed'
 printf 'ok: lane failure output redacts before truncating\n'
