@@ -13,15 +13,36 @@ import time
 import uuid
 
 
+TERMINAL_LIVENESS_UNAVAILABLE = "terminal_liveness_unavailable"
+SAFE_ERROR_CODES = ("forbidden", "invalid_argument", "method_not_found", "runtime_error",
+                    TERMINAL_LIVENESS_UNAVAILABLE)
+
+
 class RpcError(Exception):
     """unknown: a write may have applied. rejected: the request was sent and Orca answered it
     with a definitive refusal (an ok:false frame). Any other error happened before sending, or
     concerns a read, and says nothing about the request's effect."""
-    def __init__(self, message, unknown=False, timed_out=False, rejected=False):
+    def __init__(self, message, unknown=False, timed_out=False, rejected=False, retryable=False):
         super().__init__(message)
         self.unknown = unknown
         self.timed_out = timed_out
         self.rejected = rejected
+        self.retryable = retryable
+
+
+def _rejection(method, error):
+    code = error.get("code")
+    uncoded = code in (None, "")
+    # Only emit fixed protocol strings. Orca reports liveness under its generic runtime_error code.
+    liveness = code == TERMINAL_LIVENESS_UNAVAILABLE or (
+        (uncoded or code == "runtime_error") and error.get("message") == TERMINAL_LIVENESS_UNAVAILABLE)
+    details = [code] if code in SAFE_ERROR_CODES else []
+    if liveness and code != TERMINAL_LIVENESS_UNAVAILABLE:
+        details.append(TERMINAL_LIVENESS_UNAVAILABLE)
+    message = "Orca runtime rejected " + method
+    if details:
+        message += " (" + ": ".join(details) + ")"
+    return RpcError(message, rejected=True, retryable=method == "terminal.list" and (liveness or uncoded))
 
 
 class RuntimeRPC:
@@ -30,11 +51,13 @@ class RuntimeRPC:
         self.timeout = timeout
         self.deadline = deadline
         self.runtime_id = None
+        self.pre_send_deadline = float("inf")
 
     def call(self, method, params=None, before_send=None, on_runtime_mismatch=None):
         """Send one request.
 
         before_send(runtime_id) runs on the connected socket before the request is sent.
+        Nested calls and checks share the enclosing request's deadline during that callback.
         on_runtime_mismatch(runtime_id) runs when the answer of a sent request names another
         runtime, before the call fails, so a caller can record where a write may have applied.
         """
@@ -65,7 +88,8 @@ class RuntimeRPC:
         request = {"id": request_id, "authToken": token, "method": method}
         if params is not None:
             request["params"] = params
-        deadline = min(time.monotonic() + self.timeout, self.deadline or float("inf"))
+        deadline = min(time.monotonic() + self.timeout, self.pre_send_deadline,
+                       self.deadline if self.deadline is not None else float("inf"))
         budget_limited = self.deadline is not None and deadline == self.deadline
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
@@ -75,6 +99,8 @@ class RuntimeRPC:
                 connection.settimeout(remaining)
                 connection.connect(endpoint)
                 if before_send is not None:
+                    enclosing_deadline = self.pre_send_deadline
+                    self.pre_send_deadline = deadline
                     try:
                         before_send(runtime_id)
                     except RpcError as error:
@@ -83,10 +109,13 @@ class RuntimeRPC:
                         # is the caller's statement and is kept.
                         error.rejected = False
                         raise
-                    # Pre-send identity checks consume the same budget; never send late.
-                    if deadline - time.monotonic() <= 0:
-                        raise RpcError("Orca registration time budget exhausted" if budget_limited
-                                       else f"Orca runtime request timed out: {method}", timed_out=True)
+                    finally:
+                        self.pre_send_deadline = enclosing_deadline
+                # Connect and pre-send checks consume the same budget as the request.
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError()
+                connection.settimeout(remaining)
                 # sendall may write part or all of the frame before raising.
                 sent = True
                 connection.sendall(json.dumps(request).encode("utf-8") + b"\n")
@@ -121,8 +150,7 @@ class RuntimeRPC:
                                 on_runtime_mismatch(answered)
                             raise RpcError("Orca runtime response runtime mismatch", unknown=write)
                         if frame.get("ok") is False and isinstance(frame.get("error"), dict):
-                            # Do not echo upstream messages or codes: either can contain secrets.
-                            raise RpcError("Orca runtime rejected " + method, rejected=True)
+                            raise _rejection(method, frame["error"])
                         if frame.get("ok") is not True or not isinstance(frame.get("result"), dict):
                             raise RpcError("Orca runtime returned invalid envelope", unknown=write)
                         return frame["result"]
