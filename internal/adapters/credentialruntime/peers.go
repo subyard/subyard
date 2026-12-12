@@ -316,16 +316,22 @@ func (runtime *Runtime) refreshShared(ctx context.Context) error {
 	if _, err := runtime.gitRun(ctx, runtime.shared, "fetch", "-q", "origin", "main"); err != nil {
 		return err
 	}
-	pending, err := runtime.gitRun(ctx, runtime.shared, "rev-list", "-n", "1", "origin/main", "--not", "main")
+	fetched, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "--verify", "origin/main^{commit}")
+	if err != nil {
+		return err
+	}
+	// Use the same commit for verification and merge even if the tracking ref advances.
+	tip := strings.TrimSpace(string(fetched))
+	pending, err := runtime.gitRun(ctx, runtime.shared, "rev-list", "-n", "1", tip, "--not", "main")
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(string(pending)) != "" {
-		if err := runtime.validateIncoming(ctx, "the local bare ledger", "origin/main"); err != nil {
+		if err := runtime.validateIncoming(ctx, "the local bare ledger", tip); err != nil {
 			return err
 		}
 	}
-	return runtime.mergeFetched(ctx, "origin/main", false)
+	return runtime.mergeFetched(ctx, tip, false)
 }
 
 var errSyncDidNotConverge = errors.New("sync did not converge after 3 attempts")

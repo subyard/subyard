@@ -396,6 +396,42 @@ func TestPeerRefreshPreservesLastObservedHead(t *testing.T) {
 	}
 }
 
+func TestRefreshSharedMergesVerifiedTipWhenTrackingRefChanges(t *testing.T) {
+	runtime, _ := pqLedgerFixture(t)
+	root := testkit.TempDir(t)
+	writer := filepath.Join(root, "writer")
+	testLedgerGit(t, runtime, "", "clone", "-q", runtime.sharedBare, writer)
+	testLedgerCommit(t, runtime, writer, "fetched history")
+	fetched := testLedgerGit(t, runtime, writer, "rev-parse", "main")
+	testLedgerGit(t, runtime, writer, "push", "-q", "origin", "main")
+	testLedgerCommit(t, runtime, writer, "later history")
+	later := testLedgerGit(t, runtime, writer, "rev-parse", "main")
+	testLedgerGit(t, runtime, runtime.shared, "fetch", "-q", writer, "main")
+	testLedgerCommit(t, runtime, runtime.shared, "unpublished local history")
+	local := ledgerHead(t, runtime)
+
+	runtime.git = filepath.Join(root, "git")
+	testkit.WriteFile(t, runtime.git, []byte(`#!/bin/sh
+set -eu
+case "$*" in
+    *" merge -q -S "*)
+        git -C "$2" update-ref refs/remotes/origin/main `+shellquote.Word(later)+`
+        ;;
+esac
+exec git "$@"
+`), 0o700)
+
+	if err := runtime.refreshShared(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if tip := testLedgerGit(t, runtime, runtime.shared, "rev-parse", "origin/main"); tip != later {
+		t.Fatalf("tracking ref = %s, want moved tip %s", tip, later)
+	}
+	if parents := testLedgerGit(t, runtime, runtime.shared, "show", "-s", "--format=%P", "main"); parents != local+" "+fetched {
+		t.Fatalf("merge parents = %s, want local %s and verified %s", parents, local, fetched)
+	}
+}
+
 func TestMergeFetchedAbortsCanceledMerge(t *testing.T) {
 	for _, name := range []string{"restores checkout", "reports abort failure"} {
 		t.Run(name, func(t *testing.T) {
