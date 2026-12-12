@@ -313,6 +313,16 @@ func (runtime *Runtime) resolveTarget(ctx context.Context, name string) (Target,
 // refreshShared fast-forwards the checkout to its bare repository, where
 // peers push; commits not yet in the checkout are verified first.
 func (runtime *Runtime) refreshShared(ctx context.Context) error {
+	if err := runtime.fetchShared(ctx); err != nil {
+		return err
+	}
+	if _, err := runtime.gitRun(ctx, runtime.shared, "merge", "--ff-only", "-q", "origin/main"); err != nil {
+		return errors.New("shared key checkout diverged from its local bare repository")
+	}
+	return nil
+}
+
+func (runtime *Runtime) fetchShared(ctx context.Context) error {
 	if _, err := runtime.gitRun(ctx, runtime.shared, "fetch", "-q", "origin", "main"); err != nil {
 		return err
 	}
@@ -321,14 +331,35 @@ func (runtime *Runtime) refreshShared(ctx context.Context) error {
 		return err
 	}
 	if strings.TrimSpace(string(pending)) != "" {
-		if err := runtime.validateIncoming(ctx, "the local bare ledger", "origin/main"); err != nil {
-			return err
-		}
-	}
-	if _, err := runtime.gitRun(ctx, runtime.shared, "merge", "--ff-only", "-q", "origin/main"); err != nil {
-		return errors.New("shared key checkout diverged from its local bare repository")
+		return runtime.validateIncoming(ctx, "the local bare ledger", "origin/main")
 	}
 	return nil
+}
+
+// A rejected sync push can leave signed peer history in the checkout while
+// another peer advances the bare ledger. Bring both histories into the next attempt.
+func (runtime *Runtime) mergeSharedForSync(ctx context.Context) error {
+	if err := runtime.fetchShared(ctx); err != nil {
+		return err
+	}
+	return runtime.mergeFetched(ctx, "origin/main", false)
+}
+
+func (runtime *Runtime) pushSharedForSync(ctx context.Context) error {
+	// Match Git's rejection reason independently of the caller's locale.
+	args := []string{"-C", runtime.shared, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "main"}
+	_, err := runtime.run(ctx, runtime.git, args, nil, map[string]string{"LC_ALL": "C"})
+	return err
+}
+
+func localPushRejected(err error) bool {
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "! [rejected]") &&
+			(strings.HasSuffix(line, " (fetch first)") || strings.HasSuffix(line, " (non-fast-forward)")) {
+			return true
+		}
+	}
+	return false
 }
 
 func (runtime *Runtime) statePath(peer string) (string, error) {
@@ -454,7 +485,7 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		return "", false, err
 	}
 	ref := "refs/remotes/keys/" + peer.Name
-	if err := runtime.refreshShared(ctx); err != nil {
+	if err := runtime.mergeSharedForSync(ctx); err != nil {
 		return "", false, err
 	}
 	if err := runtime.pullPQStatements(ctx, peer); err != nil {
@@ -472,15 +503,25 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		if err := runtime.validateFetched(ctx, peer, ref); err != nil {
 			return "", false, err
 		}
-		if err := runtime.mergeFetched(ctx, ref); err != nil {
+		if err := runtime.mergeFetched(ctx, ref, true); err != nil {
 			return "", false, err
 		}
 		conflicts, err := runtime.reconcileShared(ctx)
 		if err != nil {
 			return "", false, err
 		}
-		if _, err := runtime.gitRun(ctx, runtime.shared, "push", "-q", "origin", "main"); err != nil {
-			return "", false, err
+		if err := runtime.pushSharedForSync(ctx); err != nil {
+			if !localPushRejected(err) {
+				return "", false, err
+			}
+			if attempt == 3 {
+				break
+			}
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] local bare ledger advanced during sync with %q; retrying (%d/3)\n", peer.Name, attempt)
+			if err := runtime.mergeSharedForSync(ctx); err != nil {
+				return "", false, err
+			}
+			continue
 		}
 		if len(conflicts) != 0 {
 			fmt.Fprintf(runtime.config.Stderr, "  [warn] unresolved credential heads after sync: %s\n", strings.Join(conflicts, " "))
@@ -490,7 +531,7 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 				fmt.Fprintf(runtime.config.Stderr, "  [warn] peer %q advanced during sync; retrying (%d/3)\n", peer.Name, attempt)
 				continue
 			}
-			return "", false, fmt.Errorf("peer %q kept advancing; sync did not converge after 3 attempts", peer.Name)
+			break
 		}
 		identity, err := runtime.Identity()
 		if err != nil {
@@ -509,7 +550,7 @@ func (runtime *Runtime) syncPeerOnce(ctx context.Context, peer domain.Credential
 		}
 		return strings.TrimSpace(string(headBytes)), pending, nil
 	}
-	return "", false, errors.New("credential sync retry loop ended unexpectedly")
+	return "", false, fmt.Errorf("peer %q kept advancing; sync did not converge after 3 attempts", peer.Name)
 }
 
 func (runtime *Runtime) validateFetched(ctx context.Context, peer domain.CredentialPeer, ref string) error {
@@ -720,11 +761,14 @@ func (runtime *Runtime) quarantineTree(root string) {
 	})
 }
 
-func (runtime *Runtime) mergeFetched(ctx context.Context, ref string) error {
-	_, relatedErr := runtime.gitRun(ctx, runtime.shared, "merge-base", "main", ref)
+func (runtime *Runtime) mergeFetched(ctx context.Context, ref string, allowUnrelated bool) error {
 	arguments := []string{"merge", "-q", "-S", "--no-edit"}
-	if relatedErr != nil {
-		arguments = append(arguments, "--allow-unrelated-histories")
+	if allowUnrelated {
+		if _, relatedErr := runtime.gitRun(ctx, runtime.shared, "merge-base", "main", ref); relatedErr != nil {
+			arguments = append(arguments, "--allow-unrelated-histories")
+		}
+	} else {
+		arguments = append(arguments, "--ff")
 	}
 	arguments = append(arguments, ref)
 	if _, err := runtime.gitSigned(ctx, runtime.shared, arguments...); err != nil {
