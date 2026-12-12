@@ -2289,7 +2289,7 @@ host egress rules as root through `sudo` and restarts no yard. A start refuses w
 applied rules lack a saved service, until `yard network reconcile` applies them. Services
 change only Subyard's own nftables table and add no UFW rules: with UFW enabled, its input
 policy still drops a gateway service until the operator allows it. `yard network status`
-then prints the exact command, such as
+and `yard security` then print the exact command, such as
 `ufw allow in on incusbr0 from 10.80.0.10 to 10.80.0.1 port 5432 proto tcp`, to run as root.
 
 A profile mounts a service's route registry with `SERVICE_ROUTES="<service id>"` in its

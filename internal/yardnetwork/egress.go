@@ -89,7 +89,7 @@ func egressAllows(policy Policy, bridge string) []EgressAllow {
 // firewall to the operator: status and the security audit print them.
 func HostFirewallRules(policy Policy, networks map[string]Network) []string {
 	target, err := targetFor(policy, "")
-	if err != nil || target.Bridge == "" || !policy.Isolation {
+	if err != nil || target.Bridge == "" || !egressActive(policy) {
 		return nil
 	}
 	gateway, err := netip.ParsePrefix(networks[target.Bridge].Config["ipv4.address"])
@@ -342,7 +342,12 @@ func (s Service) CheckEgress(ctx context.Context, bridge string) error {
 	if err != nil && !errors.Is(err, ErrPolicyStoreAbsent) {
 		return err
 	}
-	target, err := targetFor(stored.Policy, bridge)
+	return s.CheckEgressOf(ctx, stored.Policy, bridge)
+}
+
+// CheckEgressOf is CheckEgress against a policy the caller read.
+func (s Service) CheckEgressOf(ctx context.Context, policy Policy, bridge string) error {
+	target, err := targetFor(policy, bridge)
 	if err != nil {
 		return err
 	}

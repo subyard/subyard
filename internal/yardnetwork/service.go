@@ -74,6 +74,12 @@ func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	return s.StatusOf(ctx, stored, yards)
+}
+
+// StatusOf is Status of a policy the caller read, so that checks of the same
+// policy agree on its revision.
+func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard) (Status, error) {
 	// With isolation off, pairs restrict nothing and yard init leaves the
 	// declared ones unsaved, so status neither resolves nor reports them.
 	if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation {

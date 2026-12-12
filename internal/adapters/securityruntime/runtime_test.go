@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/netip"
@@ -934,5 +936,120 @@ func TestResourceProxyMissingOwnerMetadataIsVerdict(t *testing.T) {
 	message, _ := refusal.ActivationDiagnostic()
 	if !strings.Contains(message, "sample-relay") || !strings.Contains(message, "missing matching owner-side resource metadata") {
 		t.Fatalf("missing resource identity/reason: %q", message)
+	}
+}
+
+func TestSecurityRuntimeReportsNetworkFindingsWhenLiveStateFails(t *testing.T) {
+	runtime := testRuntime(t)
+	var stderr bytes.Buffer
+	runtime.Stderr = &stderr
+	runtime.Network = func(context.Context) ([]string, []string) {
+		return []string{"yard network policy is not converged"}, []string{"isolation is off"}
+	}
+	failure := errors.New("incus unavailable")
+	runtime.State = func(context.Context, Runtime) (ports.ReconcileState, bool, error) {
+		return ports.ReconcileState{}, false, failure
+	}
+	// The read error is no contract failure: readiness callers return it.
+	if _, err := runtime.CheckSecurity(context.Background(), true, true); !errors.Is(err, failure) || errors.Is(err, ErrContract) {
+		t.Fatalf("err = %v", err)
+	}
+	for _, want := range []string{"[fail] yard network policy is not converged"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, stderr.String())
+		}
+	}
+}
+
+// Without Incus the check is static-only: it skips the network audit, which
+// reads Incus, and passes.
+func TestSecurityRuntimeSkipsNetworkFindingsWithoutIncus(t *testing.T) {
+	for _, skip := range []bool{true, false} {
+		runtime := testRuntime(t)
+		runtime.Stdout, runtime.Stderr = io.Discard, io.Discard
+		if skip {
+			// The skip flag holds even with a client that would answer.
+			runtime.Incus = &testkit.Incus{}
+		} else {
+			delete(runtime.Environment, "SUBYARD_SECURITY_SKIP_LIVE")
+		}
+		audited := false
+		runtime.Network = func(context.Context) ([]string, []string) {
+			audited = true
+			return []string{"yard network policy could not be read: incus unavailable"}, nil
+		}
+		mode, err := runtime.CheckSecurity(context.Background(), false, true)
+		if err != nil || mode != "static-only" || audited {
+			t.Fatalf("skip=%t: mode=%q err=%v audited=%t", skip, mode, err, audited)
+		}
+	}
+}
+
+// An Incus server that answers without the yard's project still holds the
+// host network policy: the audit runs.
+func TestSecurityRuntimeAuditsTheNetworkWithoutTheYardProject(t *testing.T) {
+	runtime := testRuntime(t)
+	runtime.Stdout, runtime.Stderr = io.Discard, io.Discard
+	delete(runtime.Environment, "SUBYARD_SECURITY_SKIP_LIVE")
+	runtime.Incus = &testkit.Incus{}
+	audited := false
+	runtime.Network = func(context.Context) ([]string, []string) {
+		audited = true
+		return []string{"yard network policy could not be read"}, nil
+	}
+	if _, err := runtime.CheckSecurity(context.Background(), false, true); !errors.Is(err, ErrContract) || !audited {
+		t.Fatalf("err=%v audited=%t", err, audited)
+	}
+}
+
+// Only a failed connection makes the check static-only. A server that
+// answered but failed validation is a failed live read, and the network
+// audit still runs.
+func TestSecurityRuntimeTreatsOnlyAFailedConnectionAsUnreachable(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		err         error
+		unreachable bool
+	}{
+		{"absent socket", fmt.Errorf("connect to Incus: %w", os.ErrNotExist), true},
+		{"refused dial", fmt.Errorf("get server: %w", &net.OpError{Op: "dial", Net: "unix", Err: errors.New("connection refused")}), true},
+		{"access denied", fmt.Errorf("connect to Incus: %w", domain.ErrIncusAccessDenied), true},
+		{"busy server", fmt.Errorf("get server: %w", ports.ErrIncusUnavailable), false},
+		{"missing extension", errors.New(`Incus server is missing required API extension "projects"`), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := testRuntime(t)
+			runtime.Stdout, runtime.Stderr = io.Discard, io.Discard
+			delete(runtime.Environment, "SUBYARD_SECURITY_SKIP_LIVE")
+			runtime.Incus = &testkit.Incus{Err: test.err}
+			audited := false
+			runtime.Network = func(context.Context) ([]string, []string) { audited = true; return nil, nil }
+			mode, err := runtime.CheckSecurity(context.Background(), false, true)
+			if test.unreachable && (err != nil || mode != "static-only" || audited) ||
+				!test.unreachable && (!errors.Is(err, test.err) || mode != "FAIL" || !audited) {
+				t.Fatalf("mode=%q err=%v audited=%t", mode, err, audited)
+			}
+		})
+	}
+}
+
+// The missing-project warning claims the network check only when it ran.
+func TestSecurityRuntimeMissingProjectNamesOnlyChecksThatRan(t *testing.T) {
+	for _, network := range []bool{false, true} {
+		runtime := testRuntime(t)
+		var stdout bytes.Buffer
+		runtime.Stdout, runtime.Stderr = &stdout, &stdout
+		delete(runtime.Environment, "SUBYARD_SECURITY_SKIP_LIVE")
+		runtime.Incus = &testkit.Incus{}
+		if network {
+			runtime.Network = func(context.Context) ([]string, []string) { return nil, nil }
+		}
+		if _, err := runtime.CheckSecurity(context.Background(), false, false); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(stdout.String(), `live Incus project "subyard" not found`) ||
+			strings.Contains(stdout.String(), "host network policy was checked") != network {
+			t.Fatalf("network=%t: %q", network, stdout.String())
+		}
 	}
 }

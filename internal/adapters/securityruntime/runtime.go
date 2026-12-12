@@ -41,6 +41,9 @@ type Runtime struct {
 	Integrations         []profile.IntegrationDefinition
 	ResolveOwnerAddress  func(context.Context, string) (string, error)
 	OwnerIPv4OnInterface func(string, string) bool
+	// Network audits the yard network policy of this yard: failures and
+	// warnings. It runs only when Incus is reachable.
+	Network func(context.Context) (failures, warnings []string)
 }
 
 type finding struct {
@@ -55,8 +58,22 @@ func (runtime Runtime) CheckSecurity(
 ) (string, error) {
 	findings := runtime.staticFindings()
 	findings = append(findings, runtime.sshAgentFindings(ctx)...)
-	state, live, err := runtime.liveState(ctx)
+	state, live, reachable, err := runtime.liveState(ctx)
+	// The network audit reads Incus: a static-only check, without Incus,
+	// skips it.
+	audited := runtime.Network != nil && reachable
+	if audited {
+		failures, warnings := runtime.Network(ctx)
+		for _, message := range failures {
+			findings = append(findings, finding{"fail", message})
+		}
+		for _, message := range warnings {
+			findings = append(findings, finding{"warn", message})
+		}
+	}
 	if err != nil {
+		// The findings collected so far do not depend on the live state.
+		render(runtime.Stdout, runtime.Stderr, findings, quiet)
 		return "FAIL", err
 	}
 	if !live {
@@ -64,7 +81,15 @@ func (runtime Runtime) CheckSecurity(
 			findings = append(findings, finding{"fail",
 				fmt.Sprintf("live Incus project %q is not reachable", runtime.Yard.IncusProject)})
 		}
-		findings = append(findings, finding{"warn", "live Incus state unavailable; static contract checked only"})
+		if reachable {
+			message := fmt.Sprintf("live Incus project %q not found; the yard contract was checked statically only", runtime.Yard.IncusProject)
+			if audited {
+				message += "; the host network policy was checked"
+			}
+			findings = append(findings, finding{"warn", message})
+		} else {
+			findings = append(findings, finding{"warn", "live Incus state unavailable; static contract checked only"})
+		}
 	} else {
 		findings = append(findings, runtime.liveFindings(ctx, state, requireLive)...)
 	}
@@ -182,24 +207,42 @@ func (runtime Runtime) keyFindings() []finding {
 	return result
 }
 
-func (runtime Runtime) liveState(ctx context.Context) (ports.ReconcileState, bool, error) {
+// liveState reads the yard's live Incus state. Live reports the yard's
+// project found; reachable reports that the Incus server answered, also when
+// the project is missing or the read failed.
+func (runtime Runtime) liveState(ctx context.Context) (state ports.ReconcileState, live, reachable bool, err error) {
 	if runtime.State != nil {
-		return runtime.State(ctx, runtime)
+		state, live, err = runtime.State(ctx, runtime)
+		return state, live, live || err != nil, err
 	}
 	if runtime.Environment["SUBYARD_SECURITY_SKIP_LIVE"] == "1" || runtime.Incus == nil {
-		return ports.ReconcileState{}, false, nil
+		return ports.ReconcileState{}, false, false, nil
 	}
 	if _, err := runtime.Incus.Server(ctx); err != nil {
-		return ports.ReconcileState{}, false, nil
+		if incusUnreachable(err) {
+			return ports.ReconcileState{}, false, false, nil
+		}
+		// A server that answered but failed validation, such as a missing
+		// API extension, is a failed live read.
+		return ports.ReconcileState{}, false, true, fmt.Errorf("inspect live Incus policy: %w", err)
 	}
 	pool := environmentDefault(runtime.Environment, "SRV_POOL", "default")
 	volume := environmentDefault(runtime.Environment, "SRV_VOLUME", "yard-srv")
-	state, err := runtime.Incus.ReconcileState(ctx, runtime.Yard.IncusProject,
+	state, err = runtime.Incus.ReconcileState(ctx, runtime.Yard.IncusProject,
 		runtime.Yard.YardInstanceName, pool, volume, runtime.Yard.IncusBridge)
 	if err != nil {
-		return ports.ReconcileState{}, false, fmt.Errorf("inspect live Incus policy: %w", err)
+		return ports.ReconcileState{}, false, true, fmt.Errorf("inspect live Incus policy: %w", err)
 	}
-	return state, state.ProjectFound, nil
+	return state, state.ProjectFound, true, nil
+}
+
+// incusUnreachable reports a failed connection to Incus: no socket, no
+// access to it, or a refused or failed dial. A server that answered, even
+// with an error status, is reachable.
+func incusUnreachable(err error) bool {
+	var dial *net.OpError
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, domain.ErrIncusAccessDenied) ||
+		errors.As(err, &dial) && dial.Op == "dial"
 }
 
 func (runtime Runtime) liveFindings(ctx context.Context, state ports.ReconcileState, requireLive bool) []finding {

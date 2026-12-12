@@ -119,6 +119,34 @@ func (cli *CLI) networkService(yards []domain.Context) *yardnetwork.Service {
 	return service
 }
 
+// declarationSources lets the service resolve the pairs and services that
+// profiles declare: network commands save them, and status and the security
+// audit report those not saved yet.
+func (cli *CLI) declarationSources(service *yardnetwork.Service, contexts []domain.Context) {
+	if service.PairSource == nil {
+		loadYard := cli.networkYardLoader(contexts)
+		service.PairSource = func(yard yardnetwork.Yard) ([]yardnetwork.Pair, bool, error) {
+			loaded, found, err := loadYard(yard)
+			if err != nil || !found {
+				return nil, false, err
+			}
+			pairs, err := cli.declaredPairs(yard.Name, loaded)
+			return pairs, err == nil, err
+		}
+	}
+	if service.ServiceSource == nil {
+		loadYard := cli.networkYardLoader(contexts)
+		service.ServiceSource = func(yard yardnetwork.Yard) ([]yardnetwork.HostService, bool, error) {
+			loaded, found, err := loadYard(yard)
+			if err != nil || !found {
+				return nil, false, err
+			}
+			services, err := cli.declaredServices(yard.Name, loaded)
+			return services, err == nil, err
+		}
+	}
+}
+
 // networkYardLoader reads the settings of a network yard; false reports a
 // saved binding that outlived the yard's registration.
 func (cli *CLI) networkYardLoader(yards []domain.Context) func(yardnetwork.Yard) (config.Loaded, bool, error) {
@@ -317,30 +345,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	if service.ApplyEgressAsRoot == nil {
 		service.ApplyEgressAsRoot = prepared.CLI.applyEgressAsRoot
 	}
-	// Network commands save the pairs that profiles declare; their plan
-	// names the targets whose ACL changes and restarts.
-	if service.PairSource == nil {
-		loadYard := prepared.CLI.networkYardLoader(contexts)
-		service.PairSource = func(yard yardnetwork.Yard) ([]yardnetwork.Pair, bool, error) {
-			loaded, found, err := loadYard(yard)
-			if err != nil || !found {
-				return nil, false, err
-			}
-			pairs, err := prepared.CLI.declaredPairs(yard.Name, loaded)
-			return pairs, err == nil, err
-		}
-	}
-	if service.ServiceSource == nil {
-		loadYard := prepared.CLI.networkYardLoader(contexts)
-		service.ServiceSource = func(yard yardnetwork.Yard) ([]yardnetwork.HostService, bool, error) {
-			loaded, found, err := loadYard(yard)
-			if err != nil || !found {
-				return nil, false, err
-			}
-			services, err := prepared.CLI.declaredServices(yard.Name, loaded)
-			return services, err == nil, err
-		}
-	}
+	prepared.CLI.declarationSources(service, contexts)
 	yards := []yardnetwork.Yard{}
 	for _, y := range contexts {
 		yards = append(yards, networkYard(y))
