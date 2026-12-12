@@ -543,6 +543,15 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 	if prepareRuntimeStage {
 		planningStages = stages[:len(stages)-1]
 	}
+	// Under isolation a bridge finding refuses before consent and any local
+	// write, also on reset, when the network-policy stage is conditional or
+	// beside a stage planning error; the stage checks it again when it runs.
+	var bridgeErr error
+	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {
+		if err := runtime.BridgePortRefusal(ctx); err != nil {
+			bridgeErr = fmt.Errorf("check init stage %q: %w", ports.ReconcileStageNetworkPolicy, err)
+		}
+	}
 	if execution.mode == initReset {
 		execution.plan.Steps = make([]application.ReconcileStep, 0, len(stages))
 		for _, stage := range stages {
@@ -556,8 +565,11 @@ func (execution *initExecution) prepareStageObservations(ctx context.Context, st
 		}
 		execution.plan, err = (application.Reconciler{Stages: planningStages, Runner: runner}).Plan(ctx)
 		if err != nil {
-			return err
+			return domain.CollectRefusals(err, bridgeErr)
 		}
+	}
+	if bridgeErr != nil {
+		return bridgeErr
 	}
 	execution.approvedFinalize = application.ReconcilePlan{Steps: []application.ReconcileStep{{Stage: application.FinalizeStage(), Conditional: true}}}
 	if runtime, ok := execution.platform.(reconcileruntime.Runtime); ok {

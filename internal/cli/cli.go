@@ -1573,7 +1573,9 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			if label == "" {
 				label = "local"
 			}
-			cli.printEgressDrift(ctx, loaded, label+"  ")
+			if cli.printEgressDrift(ctx, loaded, label+"  ") {
+				code = 1
+			}
 		}
 	}
 	cli.printNetworkManagerRebootReminder()
@@ -1582,17 +1584,42 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 
 // printEgressDrift names this host's egress rules that differ from its saved
 // network policy, such as a removed service still applied after an
-// interrupted command. It reads only; drift is not a failure. A remote host
-// reports its own drift in its own status.
-func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string) {
+// interrupted command, and the yard bridge findings, from one network read.
+// Drift and findings are not failures; a failed read is one under
+// isolation, which reports it. A remote host reports its own drift in its
+// own status.
+func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string) (failed bool) {
 	service := cli.networkService([]domain.Context{loaded.Context})
 	if service == nil || service.Egress == nil {
-		return
+		return false
 	}
-	err := service.CheckEgress(ctx, "")
-	if errors.Is(err, yardnetwork.ErrEgressNotConverged) || errors.Is(err, yardnetwork.ErrEgressHostNetworksChanged) {
-		fmt.Fprintf(cli.options.Stdout, "%snetwork  host egress rules drift: %v\n", indent, err)
+	assessment := service.Assess(ctx, "", []yardnetwork.Yard{networkYard(loaded.Context)})
+	if assessment.Policy != nil {
+		fmt.Fprintf(cli.options.Stdout, "%snetwork  yard network policy cannot be read: %v\n", indent, assessment.Policy)
 	}
+	if assessment.Read != nil {
+		fmt.Fprintf(cli.options.Stdout, "%snetwork  yard networks cannot be read: %v\n", indent, assessment.Read)
+	}
+	for _, cause := range assessment.Egress {
+		if errors.Is(cause, yardnetwork.ErrEgressNotConverged) || errors.Is(cause, yardnetwork.ErrEgressHostNetworksChanged) {
+			fmt.Fprintf(cli.options.Stdout, "%snetwork  host egress rules drift: %v\n", indent, cause)
+		}
+	}
+	for _, cause := range assessment.Bridges {
+		fmt.Fprintf(cli.options.Stdout, "%snetwork  %v\n", indent, cause)
+	}
+	return assessment.Isolated && (assessment.Policy != nil || assessment.Read != nil)
+}
+
+// refusalList returns the causes of a collected error, or none.
+func refusalList(err error) []error {
+	if many, ok := err.(*domain.Refusals); ok {
+		return many.Unwrap()
+	}
+	if err != nil {
+		return []error{err}
+	}
+	return nil
 }
 
 // sudoStatusLine names the configured DEV_SUDO mode of a local yard.
@@ -1713,7 +1740,10 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 		fmt.Fprintf(cli.options.Stdout, "  security FAIL  (inspect: %s security)\n", cli.yardHint(status.Context))
 	}
 	fmt.Fprintf(cli.options.Stdout, "  space    %s\n", status.Facts.Space)
-	cli.printEgressDrift(ctx, loaded, "  ")
+	code := 0
+	if cli.printEgressDrift(ctx, loaded, "  ") {
+		code = 1
+	}
 	printIgnoredAssignments(cli.options.Stdout, "  ", "", loaded)
 	cli.printCredentialRotationHint(ctx, loaded, "  ")
 	readiness := cli.releaseReadiness(ctx)
@@ -1721,11 +1751,11 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 		fmt.Fprintln(cli.options.Stdout, "  "+gate.releaseLine())
 		cli.printYardAttention(gate, loaded.Context.YardName)
 		cli.printNetworkManagerRebootReminder()
-		return 0
+		return code
 	}
 	cli.printReleaseReadiness(readiness, "")
 	cli.printNetworkManagerRebootReminder()
-	return 0
+	return code
 }
 
 // A migrated NetworkManager guard waits for one host reboot; remind until the boot ID changes.

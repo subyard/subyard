@@ -26,6 +26,10 @@
 - Removing the last isolated yard removes the host egress rules.
 - `yard security` reports isolation that is off, an unconverged network policy and the host
   services the saved policy allows the yard.
+- `yard status`, `yard network status` and `yard security` name a yard bridge port that no Incus instance
+  owns, such as an attached uplink. Under isolation it refuses yard starts, `yard init` and `yard update`
+  until the port is detached, as do bridge ports that Incus does not list or cannot read. A configured
+  uplink that is not attached no longer refuses isolation.
 - A rollback to 0.37.0 closes saved services.
 
 ## 0.37.0

@@ -43,6 +43,13 @@ func (e markerEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 		// Rules rendered for another policy, such as a removed service.
 		return &yardnetwork.EgressRecord{Digest: "stale", BaseDigest: "stale", Bridge: e.bridge}, nil
 	}
+	if strings.TrimSpace(string(content)) == "hostchanged" {
+		// Rules for the policy, applied before the host networks changed.
+		networks := map[string]yardnetwork.Network{e.bridge: {Name: e.bridge, Type: "bridge", Managed: true,
+			Config: map[string]string{"ipv4.address": "10.80.0.1/24"}}}
+		base, err := yardnetwork.RenderEgress(e.bridge, networks, nil)
+		return &yardnetwork.EgressRecord{Digest: "older-host-networks", BaseDigest: yardnetwork.EgressDigest(base), Bridge: e.bridge}, err
+	}
 	if strings.TrimSpace(string(content)) == "removed" {
 		removal, err := yardnetwork.RenderEgress("", nil, nil)
 		digest := yardnetwork.EgressDigest(removal)
@@ -63,10 +70,14 @@ func (markerEgress) ApplyEgress(context.Context, string, yardnetwork.EgressRecor
 
 func TestNetworkIsolationAppliesHostEgressThroughRootHelper(t *testing.T) {
 	for _, test := range []struct {
-		helperApplies, uplink bool
-	}{{true, false}, {false, false}, {false, true}} {
+		helperApplies, uplink, planner bool
+		// prior is "hostchanged" for rules applied before the host networks
+		// changed, or "noproject" for a registered yard without a project.
+		prior string
+	}{{true, false, false, ""}, {false, false, false, ""}, {false, true, false, ""}, {false, true, true, ""},
+		{false, true, false, "hostchanged"}, {false, true, false, "noproject"}} {
 		helperApplies := test.helperApplies
-		t.Run(fmt.Sprintf("applied=%t/uplink=%t", helperApplies, test.uplink), func(t *testing.T) {
+		t.Run(fmt.Sprintf("applied=%t/uplink=%t/planner=%t/%s", helperApplies, test.uplink, test.planner, test.prior), func(t *testing.T) {
 			fixture := newFixture(t, withCommands("sudo", "nft"))
 			marker := filepath.Join(testkit.TempDir(t), "applied")
 			fixture.Exec().On(testkit.Match{Tool: "sudo", Args: []string{"-n", "true"}}, testkit.Reply{})
@@ -95,7 +106,22 @@ func TestNetworkIsolationAppliesHostEgressThroughRootHelper(t *testing.T) {
 					IPv4:           "10.80.0.10", MAC: "00:16:3e:00:00:10", ACL: yardnetwork.ACL{Name: yardnetwork.ACLName(networkYard(loaded.Context))},
 					InstanceFound: true, InstanceInfo: ports.InstanceInfo{Type: domain.YardContainer, Status: "Stopped"}}}}
 			if test.uplink {
-				host.Snapshot.Networks[bridge].Config["bridge.external_interfaces"] = "eth1"
+				network := host.Snapshot.Networks[bridge]
+				network.ForeignPorts = []string{"eth1"}
+				host.Snapshot.Networks[bridge] = network
+			}
+			if test.planner {
+				// The planner refuses the firewall; the uplink is reported with it.
+				host.Snapshot.Firewall = "xtables"
+			}
+			switch test.prior {
+			case "hostchanged":
+				// The uplink is reported beside drift that alone would wait.
+				writeCLIFile(t, marker, "hostchanged", 0o600)
+				host.Stored.Policy = yardnetwork.Policy{Schema: yardnetwork.SchemaVersion, Isolation: true, AppliedIsolation: true, Revision: 1, AppliedRevision: 1,
+					Bindings: []yardnetwork.Binding{{Yard: networkYard(loaded.Context), IPv4: "10.80.0.10"}}}
+			case "noproject":
+				host.Snapshot.Yards = nil
 			}
 			service.Egress = markerEgress{marker: marker, bridge: bridge}
 			definition := command.Definition{Name: "network", Handler: "@network", Remote: command.RemoteLocal,
@@ -104,7 +130,7 @@ func TestNetworkIsolationAppliesHostEgressThroughRootHelper(t *testing.T) {
 				prepareCommandRequest{Loaded: loaded, Definition: definition, Arguments: []string{"isolation", "on"}})
 			if test.uplink {
 				// A bridge with an uplink refuses before any policy write or restart.
-				if err == nil || !strings.Contains(err.Error(), "eth1") || len(host.Events) != 0 {
+				if err == nil || !strings.Contains(err.Error(), "eth1") || test.planner && !strings.Contains(err.Error(), "nftables") || len(host.Events) != 0 {
 					t.Fatalf("isolation of a bridge with an uplink: err=%v events=%v", err, host.Events)
 				}
 				return

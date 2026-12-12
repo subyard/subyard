@@ -49,6 +49,16 @@ func networkYardGuard(yard ObservedYard) string {
 	return planDigest(copy)
 }
 
+// fingerprintedNetworks are the networks without the text of failed reads.
+func fingerprintedNetworks(networks map[string]Network) map[string]Network {
+	kept := maps.Clone(networks)
+	for name, network := range kept {
+		network.PortsError = ""
+		kept[name] = network
+	}
+	return kept
+}
+
 // CheckApproved accepts physical convergence within the approved yard set. It
 // retains native ownership, address-claim and permission validation in Prepare.
 func CheckApproved(approved, fresh Plan) error {
@@ -61,7 +71,7 @@ func CheckApproved(approved, fresh Plan) error {
 	if !slices.Equal(approved.Yards, fresh.Yards) || !reflect.DeepEqual(normalizedDesiredPolicy(approved.Policy), normalizedDesiredPolicy(fresh.Policy)) {
 		return fmt.Errorf("%w: network desired policy or yard set changed", domain.ErrPlanStale)
 	}
-	if approved.Snapshot.Firewall != fresh.Snapshot.Firewall || approved.Snapshot.Clustered != fresh.Snapshot.Clustered || !reflect.DeepEqual(approved.Snapshot.Networks, fresh.Snapshot.Networks) || !reflect.DeepEqual(approved.Snapshot.ReservationClaims, fresh.Snapshot.ReservationClaims) {
+	if approved.Snapshot.Firewall != fresh.Snapshot.Firewall || approved.Snapshot.Clustered != fresh.Snapshot.Clustered || !reflect.DeepEqual(fingerprintedNetworks(approved.Snapshot.Networks), fingerprintedNetworks(fresh.Snapshot.Networks)) || !reflect.DeepEqual(approved.Snapshot.ReservationClaims, fresh.Snapshot.ReservationClaims) {
 		return fmt.Errorf("%w: network infrastructure or address ownership changed", domain.ErrPlanStale)
 	}
 	before := make(map[Yard]ObservedYard)

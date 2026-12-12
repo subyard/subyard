@@ -211,11 +211,24 @@ type CurrentEgress struct{ Host yardnetwork.Host }
 
 func (e CurrentEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	applied := &Egress{}
-	service := yardnetwork.Service{Host: e.Host, Lock: &Lock{}, Egress: applied}
+	service := yardnetwork.Service{Host: portlessHost{e.Host}, Lock: &Lock{}, Egress: applied}
 	if err := service.ApplyEgress(context.Background(), ""); err != nil {
 		return nil, err
 	}
 	return applied.ReadEgress()
+}
+
+// portlessHost hides bridge port findings, which refuse an apply: the
+// current rules were applied before they appeared.
+type portlessHost struct{ yardnetwork.Host }
+
+func (h portlessHost) InspectNetwork(ctx context.Context, yards []yardnetwork.Yard) (yardnetwork.Snapshot, error) {
+	snapshot, err := h.Host.InspectNetwork(ctx, yards)
+	for name, network := range snapshot.Networks {
+		network.ForeignPorts, network.PortsUnknown, network.PortsError = nil, "", ""
+		snapshot.Networks[name] = network
+	}
+	return snapshot, err
 }
 
 func (CurrentEgress) ConnectedPrefixes(string) ([]netip.Prefix, error) { return nil, nil }

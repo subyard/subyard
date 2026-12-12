@@ -196,6 +196,11 @@ func (runtime Runtime) CheckStage(ctx context.Context, stage ports.ReconcileStag
 			return false, errors.New("yard network policy service is required")
 		}
 		err = runtime.NetworkPolicy.Check(ctx, runtime.networkPolicyYard())
+		// A bridge port refusal collected with drift still refuses: applying
+		// the stage cannot detach the port.
+		if errors.Is(err, yardnetwork.ErrForeignBridgePort) {
+			return false, err
+		}
 		// Host egress rules behind the policy are drift that the stage applies.
 		if err != nil && !errors.Is(err, yardnetwork.ErrNotConverged) && !errors.Is(err, yardnetwork.ErrEgressNotConverged) {
 			return false, err
@@ -1895,6 +1900,25 @@ func (runtime Runtime) withNetworkStart(ctx context.Context, start func() error)
 		return errors.New("yard start callback is required")
 	}
 	return runtime.NetworkPolicy.WithStart(ctx, runtime.networkPolicyYard(), start)
+}
+
+// bridgePortAssessor assesses the yard bridges from one network read.
+type bridgePortAssessor interface {
+	Assess(context.Context, string, []yardnetwork.Yard) yardnetwork.HostAssessment
+}
+
+// BridgePortRefusal is the bridge findings of this yard and the host that
+// refuse under isolation, for init admission before any change; the
+// network-policy stage checks them again when it runs.
+func (runtime Runtime) BridgePortRefusal(ctx context.Context) error {
+	if service, ok := runtime.NetworkPolicy.(*yardnetwork.Service); ok && service == nil {
+		return nil
+	}
+	assessor, ok := runtime.NetworkPolicy.(bridgePortAssessor)
+	if !ok {
+		return nil
+	}
+	return assessor.Assess(ctx, "", []yardnetwork.Yard{runtime.networkPolicyYard()}).Refusal()
 }
 
 func (runtime Runtime) networkPolicyYard() yardnetwork.Yard {

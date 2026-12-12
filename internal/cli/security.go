@@ -83,25 +83,36 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 		yards = append(yards, networkYard(c))
 	}
 	yard := networkYard(loaded.Context)
-	// One read of the policy serves every check, so they agree on its revision.
+	// One read of the policy and one of the network serve every check, so
+	// they agree on its revision and on the bridges.
 	stored, err := service.Host.ReadPolicy(ctx)
+	var assessment yardnetwork.HostAssessment
+	var status yardnetwork.Status
 	if err != nil {
 		refusals = append(refusals, fmt.Errorf("yard network policy could not be read: %w", err))
+		assessment = service.AssessPolicy(ctx, stored, err, yards)
+		if assessment.Read != nil {
+			refusals = append(refusals, fmt.Errorf("yard networks could not be read: %w", assessment.Read))
+		}
+	} else {
+		// A failed network read is the status diagnostic.
+		status, assessment = service.StatusAssessment(ctx, stored, yards)
 	}
 	// An absent policy store is no policy: the host egress rules must be gone.
-	if service.Egress != nil && (err == nil || errors.Is(err, yardnetwork.ErrPolicyStoreAbsent)) {
-		failure, warning := egressFinding(service.CheckEgressOf(ctx, stored.Policy, ""))
-		refusals = append(refusals, failure)
-		if warning != "" {
-			warnings = append(warnings, warning)
+	failure, warning := egressFinding(domain.CollectRefusals(assessment.Egress...))
+	refusals = append(refusals, failure)
+	if warning != "" {
+		warnings = append(warnings, warning)
+	}
+	// Without isolation a bridge finding refuses nothing.
+	for _, finding := range assessment.Bridges {
+		if assessment.Isolated {
+			refusals = append(refusals, finding)
+		} else {
+			warnings = append(warnings, finding.Error())
 		}
 	}
 	if err != nil {
-		return refusalMessages(refusals), warnings
-	}
-	status, err := service.StatusOf(ctx, stored, yards)
-	if err != nil {
-		refusals = append(refusals, fmt.Errorf("yard network policy could not be read: %w", err))
 		return refusalMessages(refusals), warnings
 	}
 	// A disable that has not applied yet still isolates: not converged, and

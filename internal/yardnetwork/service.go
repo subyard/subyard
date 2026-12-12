@@ -80,10 +80,22 @@ func (s Service) Status(ctx context.Context, yards []Yard) (Status, error) {
 // StatusOf is Status of a policy the caller read, so that checks of the same
 // policy agree on its revision.
 func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard) (Status, error) {
+	status, _ := s.StatusAssessment(ctx, stored, yards)
+	return status, nil
+}
+
+// StatusAssessment is StatusOf with the assessment of the same network
+// read, for the yards as registered yards.
+func (s Service) StatusAssessment(ctx context.Context, stored StoredPolicy, yards []Yard) (Status, HostAssessment) {
 	// With isolation off, pairs restrict nothing and yard init leaves the
 	// declared ones unsaved, so status neither resolves nor reports them.
 	if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation {
 		s.PairSource, s.ServiceSource = nil, nil
+	}
+	snapshot, err := s.inspectPolicyYards(ctx, stored, yards)
+	assessment := s.assess(stored, nil, snapshot, err, "", yards)
+	if err != nil {
+		return Status{Policy: stored.Policy, Diagnostic: err.Error()}, assessment
 	}
 	// The host firewall commands come from the saved policy alone, so no
 	// planner refusal hides them.
@@ -91,15 +103,13 @@ func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard
 	if s.HostFirewallActive != nil && slices.ContainsFunc(stored.Policy.Services, func(service HostService) bool {
 		return service.Destination == ServiceGateway
 	}) && s.HostFirewallActive() {
-		if snapshot, err := s.Host.InspectNetwork(ctx, nil); err == nil {
-			hostFirewall = HostFirewallRules(stored.Policy, snapshot.Networks)
-		}
+		hostFirewall = HostFirewallRules(stored.Policy, snapshot.Networks)
 	}
-	plan, err := s.prepare(ctx, stored, yards, Change{})
+	plan, err := s.prepareFrom(stored, snapshot, Change{})
 	if err != nil {
 		// A failed declaration does not hide those that resolved unsaved.
 		diagnostics := append([]string{err.Error()}, unsavedDeclarations(stored.Policy, plan.Snapshot)...)
-		return Status{Policy: stored.Policy, Diagnostic: strings.Join(diagnostics, "; "), HostFirewall: hostFirewall}, nil
+		return Status{Policy: stored.Policy, Diagnostic: strings.Join(diagnostics, "; "), HostFirewall: hostFirewall}, assessment
 	}
 	status := Status{Policy: plan.Before.Policy, Converged: !plan.Changed, HostFirewall: hostFirewall}
 	var diagnostics []string
@@ -110,7 +120,7 @@ func (s Service) StatusOf(ctx context.Context, stored StoredPolicy, yards []Yard
 		diagnostics = append(diagnostics, ErrServicesNotSaved.Error())
 	}
 	status.Diagnostic = strings.Join(diagnostics, "; ")
-	return status, nil
+	return status, assessment
 }
 
 // unsavedDeclarations reports the declarations that resolved in snapshot and
@@ -153,14 +163,25 @@ func (s Service) Prepare(ctx context.Context, yards []Yard, change Change) (Plan
 
 // prepare plans the change against the policy the caller read.
 func (s Service) prepare(ctx context.Context, stored StoredPolicy, yards []Yard, change Change) (Plan, error) {
+	snapshot, err := s.inspectPolicyYards(ctx, stored, yards)
+	if err != nil {
+		return Plan{Snapshot: snapshot}, err
+	}
+	return s.prepareFrom(stored, snapshot, change)
+}
+
+// inspectPolicyYards inspects the network with yards and the yards the
+// policy binds.
+func (s Service) inspectPolicyYards(ctx context.Context, stored StoredPolicy, yards []Yard) (Snapshot, error) {
 	yards, err := mergeYards(yards, stored.Policy)
 	if err != nil {
-		return Plan{}, err
+		return Snapshot{}, err
 	}
-	snapshot, err := s.inspectNetwork(ctx, yards)
-	if err != nil {
-		return Plan{}, err
-	}
+	return s.inspectNetwork(ctx, yards)
+}
+
+// prepareFrom plans the change from snapshot.
+func (s Service) prepareFrom(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, error) {
 	// Declarations resolve independently: every failure is reported.
 	var resolveErrs []error
 	if s.PairSource != nil {
@@ -268,7 +289,8 @@ func (s Service) inspectNetwork(ctx context.Context, yards []Yard) (Snapshot, er
 	for i := range snapshot.Yards {
 		contracts, resolveErr := s.ContractSource(snapshot.Yards[i].Yard)
 		if resolveErr != nil {
-			return Snapshot{}, fmt.Errorf("resolve resource contracts for yard %s: %w", snapshot.Yards[i].Name, resolveErr)
+			// The observed bridges stay for the caller's findings.
+			return snapshot, fmt.Errorf("resolve resource contracts for yard %s: %w", snapshot.Yards[i].Name, resolveErr)
 		}
 		snapshot.Yards[i].IngressContracts = contracts
 	}
@@ -534,8 +556,12 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 	if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation && stored.Policy.AppliedRevision == stored.Policy.Revision && len(stored.Policy.PendingStart) == 0 && len(stored.Policy.Removing) == 0 {
 		return nil
 	}
-	plan, err := s.Prepare(ctx, []Yard{y}, Change{})
+	plan, err := s.prepare(ctx, stored, []Yard{y}, Change{})
 	if err != nil {
+		// A planner refusal still observed the bridge under isolation.
+		if egressActive(stored.Policy) {
+			return domain.CollectRefusals(err, ForeignPortRefusal(y.Network, plan.Snapshot.Networks[y.Network]))
+		}
 		return err
 	}
 	var refusals []error
@@ -547,7 +573,8 @@ func (s Service) Check(ctx context.Context, y Yard) error {
 		if err == nil {
 			err = target.drift(s.Egress, plan.Snapshot.Networks, false)
 		}
-		refusals = append(refusals, err)
+		// Without isolation a foreign port is a status finding.
+		refusals = append(refusals, err, ForeignPortRefusal(y.Network, plan.Snapshot.Networks[y.Network]))
 	}
 	// A lone ErrNotConverged keeps its identity for the ACL restore in WithStart.
 	return domain.CollectRefusals(refusals...)

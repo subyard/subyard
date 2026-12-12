@@ -1,6 +1,19 @@
 package domain
 
-import "errors"
+import (
+	"errors"
+	"net"
+	"os"
+)
+
+// IncusUnreachable reports a failed connection to Incus: no socket, no
+// access to it, or a refused or failed dial. A server that answered, even
+// with an error status, is reachable.
+func IncusUnreachable(err error) bool {
+	var dial *net.OpError
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrIncusAccessDenied) ||
+		errors.As(err, &dial) && dial.Op == "dial"
+}
 
 // ErrIncusAccessDenied marks an installed Incus server whose socket this
 // account cannot open: no incus-admin membership, or membership that is not

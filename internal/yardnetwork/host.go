@@ -72,6 +72,15 @@ type Network struct {
 	Type    string
 	Managed bool
 	Config  map[string]string
+	// ForeignPorts are the bridge's ports that are no Incus instance's host
+	// interface, such as an uplink, sorted; nil when there are none.
+	ForeignPorts []string
+	// PortsUnknown is PortsUnreadable or PortsUnlisted when the bridge's
+	// ports are unknown; empty when Incus listed them.
+	PortsUnknown string
+	// PortsError is the failed read's own text. It stays out of plan
+	// fingerprints, so a transient failure cannot make a plan stale.
+	PortsError string `json:"-"`
 }
 
 // ReservationClaim identifies the Incus object claiming a reserved address.

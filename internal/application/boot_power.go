@@ -444,6 +444,10 @@ func filterManagedInstances(instances []ports.InstanceInfo, validate bool) ([]po
 }
 
 func (reconciler BootPowerReconciler) stopRunningFailClosed(ctx context.Context, reason error) error {
+	// A bridge finding refuses transitions only; running yards keep running.
+	if yardnetwork.OnlyBridgePortFindings(reason) {
+		return reason
+	}
 	instances, _, err := reconciler.listManaged(ctx, false)
 	if err != nil {
 		return errors.Join(reason, fmt.Errorf("list yards for fail-closed stop: %w", err))

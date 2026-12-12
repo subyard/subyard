@@ -359,13 +359,17 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		return service.CheckEgress(ctx, "")
 	}
 	if args[0] == "status" {
-		status, err := service.Status(ctx, yards)
+		stored, err := service.Host.ReadPolicy(ctx)
 		if err != nil {
 			return err
 		}
-		if driftErr := egressDrift(ctx); driftErr != nil {
+		// One network read: a failed one is the status diagnostic.
+		status, assessment := service.StatusAssessment(ctx, stored, yards)
+		if len(assessment.Egress) != 0 {
 			status.Converged = false
-			status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+driftErr.Error(), "; ")
+		}
+		for _, finding := range append(assessment.Egress, assessment.Bridges...) {
+			status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+finding.Error(), "; ")
 		}
 		prepared.displayOnly = func() {
 			if jsonOutput {
@@ -421,6 +425,27 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		}
 		return nil
 	}
+	// Enabling isolation checks every prospective bridge in the plan's
+	// snapshot, whether or not the egress rules need an apply: those of the
+	// registered yards, including one without a project yet, of the observed
+	// yards and of the bindings.
+	enabling := change.Isolation != nil && *change.Isolation
+	bridgeFindings := func(p yardnetwork.Plan) []error {
+		if !enabling {
+			return nil
+		}
+		var bridges []string
+		for _, y := range yards {
+			bridges = append(bridges, y.Network)
+		}
+		for _, observed := range p.Snapshot.Yards {
+			bridges = append(bridges, observed.Network)
+		}
+		for _, binding := range append(slices.Clone(p.Before.Policy.Bindings), p.Policy.Bindings...) {
+			bridges = append(bridges, binding.Yard.Network)
+		}
+		return p.Snapshot.BridgeFindings(bridges...)
+	}
 	plan, err := service.Prepare(ctx, yards, change)
 	if err != nil {
 		// Whatever the planner refuses, an unreadable record is drift that
@@ -428,7 +453,11 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		// a recorded table, so a missing nft is reported with it.
 		unreadable, table := recordState()
 		disabling := change.Isolation != nil && !*change.Isolation
-		return domain.CollectRefusals(err, nftRefusal(unreadable || disabling && table))
+		return domain.CollectRefusals(append([]error{err, nftRefusal(unreadable || disabling && table)}, bridgeFindings(plan)...)...)
+	}
+	if findings := bridgeFindings(plan); len(findings) != 0 {
+		// Isolation needs a table and so nft.
+		return domain.CollectRefusals(append(findings, nftRefusal(true))...)
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
 	// Only the root helper applies the host egress rules: the command runs
@@ -596,7 +625,13 @@ var egressStep = domain.OperationStep{ID: "egress", Target: "nftables/inet/" + y
 // rules as root: when they drifted from the policy it leaves. Changed host
 // networks alone are drift only reconcile applies, so a link needs no sudo.
 func egressApplyNeeded(command string, drift error) bool {
-	return drift != nil && (command == "reconcile" || !errors.Is(drift, yardnetwork.ErrEgressHostNetworksChanged))
+	if drift == nil || command == "reconcile" {
+		return drift != nil
+	}
+	// Changed host networks wait for a reconcile only when they are the sole finding.
+	return slices.ContainsFunc(refusalList(drift), func(cause error) bool {
+		return !errors.Is(cause, yardnetwork.ErrEgressHostNetworksChanged)
+	})
 }
 
 // applyEgressAsRoot runs the engine's root egress helper, which re-reads

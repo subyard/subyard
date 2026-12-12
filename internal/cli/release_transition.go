@@ -28,6 +28,7 @@ import (
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/releasetransition"
 	"github.com/Subyard/Subyard/internal/shellquote"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 const releaseTransitionRequestLimit = 1 << 20
@@ -585,10 +586,13 @@ func (cli *CLI) networkGuardActivationReconciler(
 	return &activationStageReconciler{
 		configuration: cli,
 		id:            "host-network-guard", stage: ports.ReconcileStageNetworkGuard,
-		inspectApplicability: func(context.Context) (activationApplicability, error) {
+		inspectApplicability: func(ctx context.Context) (activationApplicability, error) {
 			current, err := hostruntime.NetworkManagerGuardCurrent(hostruntime.NetworkManagerGuardPath)
 			if err != nil {
-				return activationApplicability{}, fmt.Errorf("inspect the NetworkManager guard: %w", err)
+				err = fmt.Errorf("inspect the NetworkManager guard: %w", err)
+			}
+			if err := domain.CollectRefusals(err, cli.updateBridgePortRefusal(ctx, request)); err != nil {
+				return activationApplicability{}, err
 			}
 			// The state stays the same across the rewrite, so the authorized Desired
 			// fingerprint is stable through reconciliation and resume.
@@ -603,6 +607,92 @@ func (cli *CLI) networkGuardActivationReconciler(
 			return []string{"rewrite the released Subyard NetworkManager guard without reloading NetworkManager; reboot the host once afterwards to apply it safely"}
 		},
 	}
+}
+
+// bridgePortRefusal is a yard bridge finding shown as the update's refusal.
+type bridgePortRefusal struct{ error }
+
+func (refusal bridgePortRefusal) Unwrap() error { return refusal.error }
+
+// ActivationDiagnostic publishes the bridge and its finding; the failed
+// read's own text stays in the local diagnostics.
+func (refusal bridgePortRefusal) ActivationDiagnostic() (string, string) {
+	var finding *yardnetwork.BridgePortError
+	if errors.As(refusal.error, &finding) {
+		return yardnetwork.ErrForeignBridgePort.Error() + ": " + finding.Public(), finding.Retry() + ", then rerun yard update"
+	}
+	return "the ports of the isolated yard bridges cannot be read", "run yard status"
+}
+
+// releaseUpdate reports whether request is yard update: an unfinished
+// update journal toward its target, which a resume continues after the link
+// switch too, or the activation of a release other than the active one.
+// Readiness inspections of the active release after a completed journal,
+// which admit yard stop and other commands, and rollbacks are not.
+func releaseUpdate(request releasetransition.ProcessRequest) bool {
+	var journal *releasetransition.JournalRecord
+	if store, err := releasetransition.NewPOSIXV2Store(request.ConfigHome); err == nil {
+		if snapshot, err := store.ReadCurrentJournal(); err == nil && snapshot.Exists {
+			if parsed, err := releasetransition.ParseJournal(snapshot.Payload); err == nil {
+				journal = &parsed
+			}
+		}
+	}
+	var active releasetransition.ReleaseID
+	links, err := releasetransition.NewRuntimeLinkStore(request.RuntimeRoot)
+	if err == nil {
+		var observed releasetransition.ReleaseLinks
+		observed, err = links.Observe()
+		active = observed.Active
+	}
+	return updateAdmission(request, journal, active, err)
+}
+
+// updateAdmission is releaseUpdate from the current journal, if any, and the
+// active release, or the failed link read, which counts as an update.
+func updateAdmission(request releasetransition.ProcessRequest, journal *releasetransition.JournalRecord,
+	active releasetransition.ReleaseID, linksErr error) bool {
+	if request.Direction != releasetransition.DirectionActivateTarget ||
+		request.Mode != releasetransition.ProcessInspect && request.Mode != releasetransition.ProcessConverge {
+		return false
+	}
+	if journal != nil && journal.Checkpoint != releasetransition.JournalComplete &&
+		journal.Goal.Direction == releasetransition.DirectionActivateTarget && journal.Goal.Target == request.Target {
+		return true
+	}
+	return linksErr != nil || active != request.Target
+}
+
+// updateBridgePortRefusal refuses an update of an isolated host while a yard
+// bridge carries a foreign port, its ports are unknown or a read fails. The
+// bridges are those of live yards, saved bindings and local registrations.
+// Without isolation they are status findings.
+func (cli *CLI) updateBridgePortRefusal(ctx context.Context, request releasetransition.ProcessRequest) error {
+	if !releaseUpdate(request) {
+		return nil
+	}
+	service := cli.networkService([]domain.Context{{Paths: domain.RuntimePaths{ConfigHome: request.ConfigHome}}})
+	if service == nil {
+		return nil
+	}
+	// Registrations load from candidate configuration, as for host power; a
+	// registration that does not load is refused by its own owner.
+	operation := *cli
+	operation.baseEnv = cli.freshMigrationEnvironment(cli.baseEnv, cli.options.RepositoryRoot)
+	operation.env = maps.Clone(operation.baseEnv)
+	var registered []yardnetwork.Yard
+	if _, targets, _, err := operation.tolerantActivationTargets(ctx, "default", request.ConfigHome, true, nil, false); err == nil {
+		for _, target := range targets {
+			if target.Loaded.Context.AccessKind != domain.AccessRemote {
+				registered = append(registered, networkYard(target.Loaded.Context))
+			}
+		}
+	}
+	var refusals []error
+	for _, cause := range refusalList(service.Assess(ctx, "", registered).Refusal()) {
+		refusals = append(refusals, bridgePortRefusal{cause})
+	}
+	return domain.CollectRefusals(refusals...)
 }
 
 func (cli *CLI) releaseTransitionPrivilegeAuthorization(ctx context.Context) error {

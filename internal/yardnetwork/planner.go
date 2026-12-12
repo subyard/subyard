@@ -75,6 +75,11 @@ func buildPlan(stored StoredPolicy, snapshot Snapshot, change Change) (Plan, err
 	for i := range captured.Yards {
 		captured.Yards[i].InstanceInfo = captured.Yards[i].InstanceInfo.LifecycleBinding()
 	}
+	// The read error text is not serialized; the refusal still names it.
+	for name, network := range captured.Networks {
+		network.PortsError = snapshot.Networks[name].PortsError
+		captured.Networks[name] = network
+	}
 	plan := Plan{Before: stored, Change: change, Snapshot: captured}
 	known := map[string]bool{}
 	for _, y := range snapshot.Yards {

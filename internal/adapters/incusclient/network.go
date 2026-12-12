@@ -133,6 +133,7 @@ func (client *Client) InspectNetwork(
 	if err != nil {
 		return yardnetwork.Snapshot{}, normalizeError("list projects for network reservations", err)
 	}
+	hostNames := map[string]bool{}
 	for index := range projects {
 		project := projects[index]
 		projectServer := server.UseProject(project.Name)
@@ -152,6 +153,7 @@ func (client *Client) InspectNetwork(
 			return yardnetwork.Snapshot{}, normalizeError(
 				"list instances for network reservations in project "+project.Name, err)
 		}
+		addHostNames(hostNames, instances)
 		for instanceIndex := range instances {
 			if usesDefaultNetworks {
 				addInstanceReservations(snapshot.ReservationClaims, project.Name, &instances[instanceIndex])
@@ -192,6 +194,32 @@ func (client *Client) InspectNetwork(
 			}
 		}
 	}
+	if setForeignPorts(defaultServer, snapshot.Networks, hostNames) {
+		// Incus saves an instance's host interface name just after it
+		// attaches the port, and clears it on stop: read both once more.
+		// A failed read leaves the ports with no owner known, which refuses
+		// under isolation like ports Incus does not list.
+		hostNames = map[string]bool{}
+		var readErr error
+		for index := range projects {
+			instances, err := server.UseProject(projects[index].Name).GetInstances(api.InstanceTypeAny)
+			if err != nil {
+				readErr = normalizeError("list instances for bridge ports in project "+projects[index].Name, err)
+				break
+			}
+			addHostNames(hostNames, instances)
+		}
+		if readErr != nil {
+			for name, network := range snapshot.Networks {
+				if len(network.ForeignPorts) != 0 {
+					network.ForeignPorts, network.PortsUnknown, network.PortsError = nil, yardnetwork.PortsUnreadable, readErr.Error()
+					snapshot.Networks[name] = network
+				}
+			}
+		} else {
+			setForeignPorts(defaultServer, snapshot.Networks, hostNames)
+		}
+	}
 	mergedYards := make([]yardnetwork.Yard, 0, len(yardByName))
 	for _, yard := range yardByName {
 		mergedYards = append(mergedYards, yard)
@@ -214,6 +242,56 @@ func (client *Client) InspectNetwork(
 		}
 	}
 	return snapshot, nil
+}
+
+// addHostNames adds the host interface names that Incus records for the
+// instances' NICs.
+func addHostNames(names map[string]bool, instances []api.Instance) {
+	for index := range instances {
+		for _, config := range []map[string]string{instances[index].Config, instances[index].ExpandedConfig} {
+			for key, value := range config {
+				if value != "" && strings.HasPrefix(key, "volatile.") && strings.HasSuffix(key, ".host_name") {
+					names[value] = true
+				}
+			}
+		}
+	}
+}
+
+// setForeignPorts records, for each managed bridge, its ports that are no
+// instance's host interface, and reports whether any bridge has one. Only
+// these names enter the snapshot: instance ports change on every start and
+// would make every approved network plan stale. A bridge without a kernel
+// interface has no ports. Ports that Incus does not list, as for a bridge
+// that is not a kernel bridge, or cannot read are recorded as unknown, which
+// refuses under isolation.
+func setForeignPorts(server incus.InstanceServer, networks map[string]yardnetwork.Network, hostNames map[string]bool) bool {
+	found := false
+	for name, network := range networks {
+		if network.Type != "bridge" {
+			continue
+		}
+		network.ForeignPorts, network.PortsUnknown, network.PortsError = nil, "", ""
+		state, err := server.GetNetworkState(name)
+		switch {
+		case api.StatusErrorCheck(err, http.StatusNotFound):
+		case err != nil:
+			network.PortsUnknown = yardnetwork.PortsUnreadable
+			network.PortsError = normalizeError("read the network state", err).Error()
+		case state.Bridge == nil || state.Bridge.UpperDevices == nil:
+			network.PortsUnknown = yardnetwork.PortsUnlisted
+		default:
+			for _, port := range state.Bridge.UpperDevices {
+				if !hostNames[port] {
+					network.ForeignPorts = append(network.ForeignPorts, port)
+				}
+			}
+		}
+		slices.Sort(network.ForeignPorts)
+		found = found || len(network.ForeignPorts) != 0
+		networks[name] = network
+	}
+	return found
 }
 
 func addManagedNetworkYard(

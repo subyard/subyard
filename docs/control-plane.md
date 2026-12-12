@@ -2352,8 +2352,12 @@ address space or an ISP-delegated IPv6 `/64`. Prefixes shorter than `/8` (IPv4) 
 (IPv6) are ignored, so a tunnel that carries all traffic never denies the Internet. An
 IPv6 LAN that gives the host only a `/128` through DHCPv6, with its on-link `/64` only in
 the router-advertised route, is covered for that address alone. Traffic between yards on
-the bridge stays governed by the ACLs. Isolation refuses a bridge with `bridge.external_interfaces`: the rules would
-drop the host's own traffic from that uplink, and yards would reach the LAN at layer 2.
+the bridge stays governed by the ACLs. Yards would reach the network of a bridge port that is no Incus
+instance's host interface, such as an attached uplink, at layer 2 past the rules. `yard status`,
+`yard network status` and `yard security` name such a port, and a bridge whose ports Incus does not list
+or cannot read; without isolation `yard security` only warns. Under isolation it also refuses
+`isolation on`, `yard init`, including `--reset`, yard starts, including boot starts, and `yard update`;
+running yards keep running, and `yard stop` and `isolation off` proceed. Detach the port from the bridge.
 `nft` needs root, so only root contexts apply the table: the init network stage, the boot
 reconciler installer that `yard update` runs, the boot reconciler for the bound bridge
 before any power change (a failure starts no yard), and `yard network` commands through

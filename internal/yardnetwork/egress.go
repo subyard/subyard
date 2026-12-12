@@ -27,6 +27,96 @@ var ErrEgressNotConverged = errors.New("yard egress rules are not applied; run y
 // reconcile, never a start refusal.
 var ErrEgressHostNetworksChanged = errors.New("host networks changed; run yard network reconcile")
 
+// ErrForeignBridgePort reports a yard bridge port that is no Incus
+// instance's host interface, such as an uplink, or ports Incus did not list:
+// yards would reach that network at layer 2 past the host egress rules.
+// Under isolation it refuses the transitions that depend on those rules;
+// running yards keep running. Without isolation it is a status finding.
+var ErrForeignBridgePort = errors.New("a yard bridge may carry a port that no Incus instance owns")
+
+// PortsUnreadable and PortsUnlisted are why a bridge's ports are unknown:
+// a read failed, or Incus omitted the list, as it does for a bridge that is
+// not a kernel bridge or whose port directory it cannot read.
+const (
+	PortsUnreadable = "Incus cannot read them"
+	PortsUnlisted   = "Incus did not list them"
+)
+
+// BridgePortError is a yard bridge that carries foreign ports or whose ports
+// are unknown. It is ErrForeignBridgePort.
+type BridgePortError struct {
+	Bridge  string
+	Ports   []string
+	Unknown string
+	// Detail is the failed read's own text, for local diagnostics only.
+	Detail string
+}
+
+func (e *BridgePortError) Unwrap() error { return ErrForeignBridgePort }
+
+func (e *BridgePortError) Error() string {
+	text := ErrForeignBridgePort.Error() + ": " + e.Public()
+	if e.Detail != "" {
+		text += ": " + e.Detail
+	}
+	return text
+}
+
+// Public names the bridge and its finding without the failed read's text.
+func (e *BridgePortError) Public() string {
+	if e.Unknown != "" {
+		return fmt.Sprintf("the ports of bridge %s are unknown: %s", e.Bridge, e.Unknown)
+	}
+	return fmt.Sprintf("%s on bridge %s; detach it from the bridge", strings.Join(e.Ports, ", "), e.Bridge)
+}
+
+// Retry is the step that clears the finding.
+func (e *BridgePortError) Retry() string {
+	switch e.Unknown {
+	case "":
+		return "detach the port from the bridge"
+	case PortsUnreadable:
+		return "check that Incus can read the state of bridge " + e.Bridge
+	default:
+		return "check the state of bridge " + e.Bridge + " and that Incus can read its ports"
+	}
+}
+
+// ForeignPortRefusal refuses bridge when it carries a foreign port or its
+// ports are unknown.
+func ForeignPortRefusal(bridge string, network Network) error {
+	if network.PortsUnknown == "" && len(network.ForeignPorts) == 0 {
+		return nil
+	}
+	return &BridgePortError{Bridge: bridge, Ports: slices.Clone(network.ForeignPorts), Unknown: network.PortsUnknown, Detail: network.PortsError}
+}
+
+// OnlyBridgePortFindings reports whether err consists of bridge findings
+// alone, which refuse transitions but never stop running yards.
+func OnlyBridgePortFindings(err error) bool {
+	switch typed := err.(type) {
+	case *BridgePortError:
+		return true
+	case interface{ Unwrap() []error }:
+		causes := typed.Unwrap()
+		return len(causes) != 0 && !slices.ContainsFunc(causes, func(cause error) bool { return !OnlyBridgePortFindings(cause) })
+	case interface{ Unwrap() error }:
+		return OnlyBridgePortFindings(typed.Unwrap())
+	}
+	return false
+}
+
+// withoutPorts are networks without their port findings, which the egress
+// rules refuse but do not contain: drift compares only the rules.
+func withoutPorts(networks map[string]Network) map[string]Network {
+	cleared := make(map[string]Network, len(networks))
+	for name, network := range networks {
+		network.ForeignPorts, network.PortsUnknown, network.PortsError = nil, "", ""
+		cleared[name] = network
+	}
+	return cleared
+}
+
 // egressDenied are the special-use IPv4 ranges a yard never reaches through the host.
 var egressDenied = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
 	"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16",
@@ -162,8 +252,8 @@ func RenderEgress(bridge string, networks map[string]Network, connected []netip.
 	}
 	// Host traffic bridged from an uplink would match the yard rules, and
 	// yards would reach the LAN at layer 2 past them.
-	if uplink := network.Config["bridge.external_interfaces"]; uplink != "" {
-		return "", fmt.Errorf("yard isolation refuses bridge %s: it bridges external interfaces %s", bridge, uplink)
+	if err := ForeignPortRefusal(bridge, network); err != nil {
+		return "", err
 	}
 	accept := ""
 	dhcp := "255.255.255.255"
@@ -303,6 +393,7 @@ func (t egressTarget) drift(egress EgressHost, networks map[string]Network, with
 	if record == nil || record.Bridge != t.Bridge {
 		return fmt.Errorf("%w: bridge %s has no host egress rules", ErrEgressNotConverged, t.Bridge)
 	}
+	networks = withoutPorts(networks)
 	base, err := t.render(networks, nil)
 	if err != nil {
 		return err
@@ -332,7 +423,7 @@ func (s Service) EgressDrift(policy Policy, networks map[string]Network) error {
 	if err != nil {
 		return err
 	}
-	return target.drift(s.Egress, networks, true)
+	return domain.CollectRefusals(target.drift(s.Egress, networks, true), ForeignPortRefusal(target.Bridge, networks[target.Bridge]))
 }
 
 // CheckEgress reports whether the applied host egress rules match the saved
@@ -359,7 +450,98 @@ func (s Service) CheckEgressOf(ctx context.Context, policy Policy, bridge string
 		}
 		networks = snapshot.Networks
 	}
-	return target.drift(s.Egress, networks, true)
+	return domain.CollectRefusals(target.drift(s.Egress, networks, true), ForeignPortRefusal(target.Bridge, networks[target.Bridge]))
+}
+
+// HostAssessment is what one read of the saved policy and one network
+// inspection show of the host egress rules and the yard bridges.
+type HostAssessment struct {
+	// Isolated says that isolation is active, or that the saved policy
+	// cannot be read while Incus answers; only then do bridge findings refuse.
+	Isolated bool
+	// Policy and Read are the failed policy read and network inspection.
+	Policy, Read error
+	// Egress are the differences of the applied egress rules from the
+	// policy, or why they cannot be compared.
+	Egress []error
+	// Bridges are the BridgePortErrors of the yard bridges.
+	Bridges []error
+}
+
+// Refusal is what the assessment refuses for a transition that depends on
+// the egress rules: under isolation, every bridge finding and every failed
+// read that may hide one.
+func (a HostAssessment) Refusal() error {
+	if !a.Isolated {
+		return nil
+	}
+	return domain.CollectRefusals(append([]error{a.Policy, a.Read}, a.Bridges...)...)
+}
+
+// Assess reads the saved policy and inspects the network once each. The
+// yard bridges are those of the observed yards, the saved bindings, the
+// registered yards and the egress target, which bridge names as for
+// CheckEgress.
+func (s Service) Assess(ctx context.Context, bridge string, registered []Yard) HostAssessment {
+	stored, policyErr := s.Host.ReadPolicy(ctx)
+	snapshot, readErr := s.Host.InspectNetwork(ctx, nil)
+	return s.assess(stored, policyErr, snapshot, readErr, bridge, registered)
+}
+
+// AssessPolicy is Assess of the policy read the caller made.
+func (s Service) AssessPolicy(ctx context.Context, stored StoredPolicy, policyErr error, registered []Yard) HostAssessment {
+	snapshot, readErr := s.Host.InspectNetwork(ctx, nil)
+	return s.assess(stored, policyErr, snapshot, readErr, "", registered)
+}
+
+func (s Service) assess(stored StoredPolicy, policyErr error, snapshot Snapshot, readErr error, bridge string, registered []Yard) HostAssessment {
+	a := HostAssessment{Read: readErr}
+	if policyErr != nil && !errors.Is(policyErr, ErrPolicyStoreAbsent) {
+		// An unreachable Incus runs no yard and has no policy to read.
+		a.Policy, a.Isolated = policyErr, !domain.IncusUnreachable(policyErr)
+		stored = StoredPolicy{}
+	} else {
+		a.Isolated = egressActive(stored.Policy)
+	}
+	target, targetErr := targetFor(stored.Policy, bridge)
+	switch {
+	case s.Egress == nil || a.Policy != nil:
+	case targetErr != nil:
+		a.Egress = []error{targetErr}
+	case readErr == nil || target.Bridge == "":
+		if err := target.drift(s.Egress, snapshot.Networks, true); err != nil {
+			a.Egress = []error{err}
+		}
+	}
+	if readErr != nil {
+		return a
+	}
+	bridges := []string{target.Bridge}
+	for _, observed := range snapshot.Yards {
+		bridges = append(bridges, observed.Network)
+	}
+	for _, binding := range stored.Policy.Bindings {
+		bridges = append(bridges, binding.Yard.Network)
+	}
+	for _, yard := range registered {
+		bridges = append(bridges, yard.Network)
+	}
+	a.Bridges = snapshot.BridgeFindings(bridges...)
+	return a
+}
+
+// BridgeFindings are the BridgePortErrors of the named bridges, one per
+// bridge in name order.
+func (snapshot Snapshot) BridgeFindings(bridges ...string) []error {
+	bridges = slices.Clone(bridges)
+	slices.Sort(bridges)
+	var findings []error
+	for _, name := range slices.Compact(bridges) {
+		if err := ForeignPortRefusal(name, snapshot.Networks[name]); name != "" && err != nil {
+			findings = append(findings, err)
+		}
+	}
+	return findings
 }
 
 // PrepareEgress renders the rules policy needs, so a refusal stops a command
