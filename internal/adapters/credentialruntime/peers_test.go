@@ -173,7 +173,13 @@ func injectSharedPushAdvances(t *testing.T, runtime *Runtime, advances int, unsi
 		testLedgerGit(t, runtime, writer, "branch", fmt.Sprintf("advance-%d", attempt))
 	}
 	head = testLedgerGit(t, runtime, writer, "rev-parse", "main")
-	count = filepath.Join(root, "push-attempts")
+	return head, interceptSharedPushes(t, runtime, writer, advances, refUpdateRace)
+}
+
+func interceptSharedPushes(t *testing.T, runtime *Runtime, writer string, advances int, refUpdateRace bool) string {
+	t.Helper()
+	root := testkit.TempDir(t)
+	count := filepath.Join(root, "push-attempts")
 	runtime.git = filepath.Join(root, "git")
 	testkit.WriteFile(t, runtime.git, []byte(fmt.Sprintf(`#!/bin/sh
 set -eu
@@ -203,7 +209,7 @@ fi
 exec git "$@"
 `, shellquote.Word("-C "+runtime.shared+" -c core.hooksPath=/dev/null push -q origin main"),
 		shellquote.Word(count), advances, advances, shellquote.Word(writer), strconv.FormatBool(refUpdateRace))), 0o700)
-	return head, count
+	return count
 }
 
 func testCredentialAction(t *testing.T, runtime *Runtime, action string, args ...string) error {
@@ -213,6 +219,28 @@ func testCredentialAction(t *testing.T, runtime *Runtime, action string, args ..
 		t.Fatal(err)
 	}
 	return prepared.Execute(t.Context())
+}
+
+func TestSharedPublishRetriesWhenBareAdvancesToLocalAncestor(t *testing.T) {
+	runtime, _ := pqLedgerFixture(t)
+	testLedgerCommit(t, runtime, runtime.shared, "already in checkout")
+	writer := filepath.Join(testkit.TempDir(t), "writer")
+	testLedgerGit(t, runtime, "", "clone", "-q", runtime.shared, writer)
+	testLedgerGit(t, runtime, writer, "remote", "set-url", "origin", runtime.sharedBare)
+	testLedgerGit(t, runtime, writer, "branch", "advance-1")
+	testLedgerCommit(t, runtime, runtime.shared, "local pending commit")
+	checkoutHead := ledgerHead(t, runtime)
+	count := interceptSharedPushes(t, runtime, writer, 1, true)
+
+	if err := testCredentialAction(t, runtime, "_exchange", "refresh"); err != nil {
+		t.Fatalf("publish after the bare ledger advanced to a local ancestor: %v", err)
+	}
+	if got := strings.TrimSpace(string(mustRead(t, count))); got != "2" {
+		t.Fatalf("local pushes = %s, want 2", got)
+	}
+	if head := testLedgerGit(t, runtime, runtime.sharedBare, "rev-parse", "main"); head != checkoutHead {
+		t.Fatalf("bare head = %s, want unchanged checkout head %s", head, checkoutHead)
+	}
 }
 
 func TestSharedPublishRetriesDuringAdd(t *testing.T) {

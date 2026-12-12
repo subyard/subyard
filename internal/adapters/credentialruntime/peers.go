@@ -330,9 +330,10 @@ func (runtime *Runtime) refreshShared(ctx context.Context) error {
 
 var errSyncDidNotConverge = errors.New("sync did not converge after 3 attempts")
 
-// publishShared retries only when the bare ledger advanced and refreshing changed main.
+// publishShared uses the observed origin/main tip to detect a concurrent bare ledger advance.
+// The checkout can already contain that advance and keep its existing tip after refresh.
 func (runtime *Runtime) publishShared(ctx context.Context) error {
-	head, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
+	bareTip, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "origin/main")
 	if err != nil {
 		return err
 	}
@@ -344,14 +345,14 @@ func (runtime *Runtime) publishShared(ctx context.Context) error {
 		if err := runtime.refreshShared(ctx); err != nil {
 			return err
 		}
-		refreshed, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "main")
+		refreshed, err := runtime.gitRun(ctx, runtime.shared, "rev-parse", "origin/main")
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(head, refreshed) {
+		if bytes.Equal(bareTip, refreshed) {
 			return pushErr
 		}
-		head = refreshed
+		bareTip = refreshed
 	}
 	return errSyncDidNotConverge
 }
