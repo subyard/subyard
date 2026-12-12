@@ -888,6 +888,10 @@ var brokerRedactionCases = []struct{ name, input string }{
 	{"escape-glued name", `line one\ntoken=canary`},
 	{"carriage return before equals", "token\r=canary"},
 	{"later key without a value", "incus exec --env TOKEN=x: stderr token:\n canary"},
+	{"key separator on the next masked line", "token=x password\n: canary"},
+	{"SSH key type inside a masked line", "token=x ssh-rsa\ncanary"},
+	{"carriage return inside an SSH key", "ssh-rsa\rcanary"},
+	{"control character inside a key name", "to\x01ken=canary"},
 	{"chained keys without values", "token:\npassword:\n\n canary"},
 	{"SSH key before a secret line", "key ssh-rsa\npassword='canary value'"},
 	{"SSH key", "key ssh-ed25519 AAAAcanary next"},
@@ -909,11 +913,10 @@ func TestBrokerRedactionRule(t *testing.T) {
 	}
 }
 
-// A host still running the previous release validates new records with its
-// redactor; new output must be a fixpoint of those frozen rules.
-func TestBrokerRedactionOutputPassesPreviousValidators(t *testing.T) {
+// previousBrokerRedaction is a frozen copy of the previous release's redaction rules.
+func previousBrokerRedaction(text string) string {
 	names := `capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret`
-	previous := []struct {
+	for _, rule := range []struct {
 		pattern     *regexp.Regexp
 		replacement string
 	}{
@@ -922,25 +925,34 @@ func TestBrokerRedactionOutputPassesPreviousValidators(t *testing.T) {
 		{regexp.MustCompile(`(?i)("(?:` + names + `)"\s*:\s*)"(?:\\.|[^"\\])*"`), `${1}"[redacted]"`},
 		{regexp.MustCompile(`(?im)^([ \t]*(?:` + names + `)[ \t]*:[ \t]*).*$`), "${1}[redacted]"},
 		{regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----`), "private-key [redacted]"},
+	} {
+		text = rule.pattern.ReplaceAllString(text, rule.replacement)
 	}
+	return text
+}
+
+// A host still running the previous release validates new records with its
+// redactor; new output must be a fixpoint of those frozen rules.
+func TestBrokerRedactionOutputPassesPreviousValidators(t *testing.T) {
 	for _, test := range brokerRedactionCases {
 		got := sanitizeBrokerText(test.input + "\nkeep-next")
-		old := got
-		for _, rule := range previous {
-			old = rule.pattern.ReplaceAllString(old, rule.replacement)
-		}
-		if old != got {
+		if old := previousBrokerRedaction(got); old != got {
 			t.Errorf("%s: previous redactor changes %q to %q", test.name, got, old)
 		}
 	}
 }
 
 func TestBrokerRecordsRedactEveryTextFieldAtWrite(t *testing.T) {
-	recorder := EventRecorder{StateDir: testkit.TempDir(t), Source: "test-yard"}
+	recorder := EventRecorder{StateDir: testkit.TempDir(t), Source: "token=canary-source"}
 	client := strings.Repeat("a", 32)
-	if _, err := recorder.Record(BrokerEvent{Kind: "slot.quarantined", agentClientID: client,
+	attribution := &LeaseContext{SchemaVersion: LeaseAttributionSchemaVersion, Yard: "yard", Project: "project",
+		Run: "run", Purpose: "password:canary-purpose"}
+	if _, err := recorder.Record(BrokerEvent{Kind: "slot.quarantined", agentClientID: client, Context: attribution,
 		Error: "native token='canary event' next"}); err != nil {
 		t.Fatal(err)
+	}
+	if attribution.Purpose != "password:canary-purpose" {
+		t.Fatal("redaction changed the caller's attribution")
 	}
 	cause := errors.Join(
 		&readinessFailure{Label: "boot", LastProbe: "password=canary-probe",
@@ -951,10 +963,14 @@ func TestBrokerRecordsRedactEveryTextFieldAtWrite(t *testing.T) {
 	)
 	// The value starts before the 64 KiB tail of a guest log and continues into it.
 	console := "console token=" + strings.Repeat("a", 70<<10) + "canary\nkeep"
-	incident, err := recorder.SaveIncident(LeaseSlot{SlotID: "slot-001", ClientID: client}, cause,
+	incident, err := recorder.SaveIncident(LeaseSlot{SlotID: "slot-001", ClientID: client, Yard: "yard",
+		Project: "project", Run: "run", Purpose: "password:canary-purpose"}, cause,
 		map[string]string{"vm_1_console_log": console, "vm_1_info_log": "capability=canary"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if incident.Context == nil || incident.Context.Purpose != "redacted" {
+		t.Fatalf("incident attribution = %+v", incident.Context)
 	}
 	if !strings.HasSuffix(incident.Diagnostics["vm_1_console_log"], "\nkeep") {
 		t.Fatal("the guest log tail must keep the next line")
@@ -993,9 +1009,15 @@ func TestBrokerRecordsFromPreviousRuleStayReadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Texts the previous writer stored: each is a fixpoint of its rules.
 	event.Error = "token='legacy value' next"
 	incident.FailureReason = "token=[redacted] trailing text"
-	incident.Diagnostics = map[string]string{"vm_1_info_log": "password: legacy\ntoken='legacy'"}
+	incident.Diagnostics = map[string]string{"vm_1_info_log": "info password: legacy\ntoken='legacy'"}
+	for _, text := range []string{event.Error, incident.FailureReason, incident.Diagnostics["vm_1_info_log"]} {
+		if previousBrokerRedaction(text) != text {
+			t.Fatalf("the previous writer could not store %q", text)
+		}
+	}
 	eventFile, err := json.Marshal(event)
 	if err != nil {
 		t.Fatal(err)

@@ -34,7 +34,7 @@ var (
 	brokerRecordID = regexp.MustCompile(`^[0-9]{20}-[0-9a-f]{16}$`)
 	brokerSlotID   = regexp.MustCompile(`^slot-[0-9]{3}$`)
 	sshKeyValue    = regexp.MustCompile(`\bssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/=]+`)
-	// A secret-named key and its = or :. There is no value grammar; see maskSecretKeys.
+	// A secret-named key and its = or :. There is no value grammar; see maskBrokerSecrets.
 	secretKey = regexp.MustCompile(`(?i)(?:capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret)[A-Za-z0-9_]*[\\"']*\s*[=:]`)
 	// An unterminated block, for example in a bounded read, is removed to the end.
 	privateKeyPEM = regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----(?:.*?-----END [^-]*PRIVATE KEY-----|.*)`)
@@ -626,12 +626,36 @@ func errorString(err error) string {
 // redactText is the write choke point for event text: it runs on the complete
 // decoded text before the record is bounded, stored or archived.
 func (event *BrokerEvent) redactText() {
+	event.Source = redactBrokerText(event.Source, 96)
 	event.Error = redactBrokerText(event.Error, 8192)
+	event.Context = redactLeaseContext(event.Context)
+	if event.Allocation != nil {
+		allocation := *event.Allocation
+		allocation.Context = redactLeaseContext(allocation.Context)
+		event.Allocation = &allocation
+	}
+}
+
+// redactLeaseContext copies caller-supplied attribution and replaces each label
+// the redaction rule would change. Labels cannot hold the masked form.
+func redactLeaseContext(context *LeaseContext) *LeaseContext {
+	if context == nil {
+		return nil
+	}
+	redacted := *context
+	for _, label := range []*string{&redacted.Yard, &redacted.Project, &redacted.Checkout, &redacted.Run, &redacted.Purpose} {
+		if *label != "" && sanitizeBrokerText(*label) != *label {
+			*label = "redacted"
+		}
+	}
+	return &redacted
 }
 
 // redactText is the write choke point for incident text, diagnostics assembled
 // from boot captures and guest resets included.
 func (incident *IncidentArtifact) redactText() {
+	incident.Source = redactBrokerText(incident.Source, 96)
+	incident.Context = redactLeaseContext(incident.Context)
 	incident.FailureReason = redactBrokerText(incident.FailureReason, 16<<10)
 	if incident.Command != nil {
 		incident.Command.Command = redactBrokerText(incident.Command.Command, 4096)
@@ -665,6 +689,19 @@ func redactBrokerText(value string, maximum int) string {
 	return value
 }
 
+// redactedTail keeps at most maximum bytes of the end of the redacted value.
+func redactedTail(value string, maximum int) string {
+	value = sanitizeBrokerText(value)
+	if len(value) <= maximum {
+		return value
+	}
+	start := len(value) - maximum
+	for start < len(value) && !utf8.RuneStart(value[start]) {
+		start++
+	}
+	return value[start:]
+}
+
 // consoleTailOmitted starts a log tail that redactBrokerLogTail cut.
 const consoleTailOmitted = "[earlier log omitted]\n"
 
@@ -684,6 +721,9 @@ func redactBrokerLogTail(value string) string {
 }
 
 func sanitizeBrokerText(value string) string {
+	// Control characters can separate an SSH key type from its blob, so match
+	// the original text first and again after they are removed.
+	value = maskBrokerSecrets(value)
 	value = strings.ReplaceAll(value, "\x00", "")
 	value = strings.Map(func(character rune) rune {
 		if character == '\n' || character == '\t' {
@@ -694,39 +734,47 @@ func sanitizeBrokerText(value string) string {
 		}
 		return character
 	}, value)
-	// Keys first, so a key blob cannot swallow the name of the next line's secret.
-	value = privateKeyPEM.ReplaceAllString(value, "private-key [redacted]")
-	value = maskSecretKeys(value)
-	return sshKeyValue.ReplaceAllString(value, "ssh-key [redacted]")
+	return maskBrokerSecrets(value)
 }
 
-// maskSecretKeys removes the rest of the line after each secret-named key, or
-// the next non-blank line when that line is empty. Quoting, escaping and JSON or
-// YAML rendering cannot end the masked span early. A masked line that ends with
-// another key and no value continues onto the next non-blank line.
-func maskSecretKeys(value string) string {
+// maskBrokerSecrets finds every private key, secret-named key value and SSH key
+// in the same text and replaces the union of their spans, so one replacement
+// cannot hide the evidence another rule needs. A key's value is the rest of its
+// line, or the next non-blank line when that line is empty; quoting, escaping
+// and JSON or YAML rendering cannot end it early.
+func maskBrokerSecrets(value string) string {
+	type span struct {
+		start, end int
+		marker     string
+	}
+	var spans []span
+	for _, match := range privateKeyPEM.FindAllStringIndex(value, -1) {
+		spans = append(spans, span{match[0], match[1], "private-key [redacted]"})
+	}
+	for _, match := range sshKeyValue.FindAllStringIndex(value, -1) {
+		spans = append(spans, span{match[0], match[1], "ssh-key [redacted]"})
+	}
+	for _, match := range secretKey.FindAllStringIndex(value, -1) {
+		start := len(value) - len(strings.TrimLeft(value[match[1]:], " \t\n\r\f\v"))
+		end := len(value)
+		if index := strings.IndexByte(value[start:], '\n'); index >= 0 {
+			end = start + index
+		}
+		spans = append(spans, span{match[1], end, "[redacted]"})
+	}
+	if len(spans) == 0 {
+		return value
+	}
+	sort.SliceStable(spans, func(i, j int) bool { return spans[i].start < spans[j].start })
 	var text strings.Builder
 	position := 0
-	for {
-		match := secretKey.FindStringIndex(value[position:])
-		if match == nil {
-			break
+	for index := 0; index < len(spans); {
+		current := spans[index]
+		for index++; index < len(spans) && spans[index].start < current.end; index++ {
+			current.end = max(current.end, spans[index].end)
 		}
-		end := position + match[1]
-		text.WriteString(value[position:end] + "[redacted]")
-		for {
-			end = len(value) - len(strings.TrimLeft(value[end:], " \t\n\r\f\v"))
-			line := value[end:]
-			if index := strings.IndexByte(line, '\n'); index >= 0 {
-				line = line[:index]
-			}
-			end += len(line)
-			keys := secretKey.FindAllStringIndex(line, -1)
-			if len(keys) == 0 || strings.TrimSpace(line[keys[len(keys)-1][1]:]) != "" {
-				break
-			}
-		}
-		position = end
+		text.WriteString(value[position:current.start] + current.marker)
+		position = current.end
 	}
 	return text.String() + value[position:]
 }

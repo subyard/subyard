@@ -1567,10 +1567,11 @@ func (rt *Runtime) captureBuilderGuestLogs(ctx context.Context, vm string, wait 
 }
 
 func (rt *Runtime) readBuilderGuestLogs(ctx context.Context, vm string, diagnostics map[string]string) error {
-	// Each NUL-delimited section fits the hosted incident exporter's field cap.
+	// Each NUL-delimited section keeps a bounded head; the host redacts it whole
+	// before cutting it to the hosted incident exporter's field cap.
 	const script = `section() {
   printf '\000'
-  "$@" 2>&1 | tail -c 3072
+  "$@" 2>&1 | head -c 16384
 }
 probe() {
   timeout -k 0.1 3 "$@" || printf '\n[partial] [exit %s]\n' "$?"
@@ -1601,7 +1602,7 @@ section cloud`
 		return errors.Join(err, errors.New("incomplete builder guest log response"))
 	}
 	for i, value := range sections[1:] {
-		diagnostics[fields[i]] = value
+		diagnostics[fields[i]] = redactedTail(value, 3072)
 	}
 	return err
 }

@@ -59,6 +59,24 @@ func TestBuilderProjectOwnershipCannotBeAdopted(t *testing.T) {
 
 const builderGuestLogFixture = "\x00reboot journal\x00previous boot journal\x00current journal\x00apt term\x00apt history\x00cloud-init"
 
+func TestBuilderGuestLogsRedactBeforeTheirTail(t *testing.T) {
+	long := "token=" + strings.Repeat("a", 4000) + "canary\n"
+	pem := "-----BEGIN OPENSSH PRIVATE KEY-----\n" + strings.Repeat("b", 4000) + "\ncanary"
+	runner := &fakeRunner{handler: func(_ string, _, _ []string, _ io.Reader) ([]byte, []byte, error) {
+		return []byte("\x00" + long + "\x00" + pem + "\x00\x00\x00\x00"), nil, nil
+	}}
+	rt := &Runtime{Config: fixtureConfig(t), Runner: runner}
+	diagnostics := map[string]string{}
+	if err := rt.readBuilderGuestLogs(context.Background(), "e2e-base-1", diagnostics); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range diagnostics {
+		if strings.Contains(value, "canary") || len(value) > 3072 {
+			t.Fatalf("%s keeps a value cut from its key or exceeds the field cap: %d bytes", name, len(value))
+		}
+	}
+}
+
 func TestBuilderAPTNetworkEvidenceRetainsProbeFailure(t *testing.T) {
 	runner := &fakeRunner{handler: func(_ string, _, _ []string, _ io.Reader) ([]byte, []byte, error) {
 		return []byte("partial routes\n" + strings.Repeat("x", 4096)), nil,

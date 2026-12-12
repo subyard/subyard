@@ -192,7 +192,8 @@ PY
 # The broker's own redaction (sanitizeBrokerText in internal/adapters/testvmsruntime/events.go)
 # is the only path to the log. Without it nothing but the withheld line is printed.
 redactor="${SUBYARD_CI_BROKER_REDACTOR:-/usr/local/libexec/subyard/test-vms-inner}"
-if output="$(collect 2>&1 | "$redactor" _test-vms-redact; exit "${PIPESTATUS[1]}")"; then
+# The redactor's own diagnostics could quote its input, so they are discarded too.
+if output="$(collect 2>&1 | "$redactor" _test-vms-redact 2>/dev/null; exit "${PIPESTATUS[1]}")"; then
   # Keep the uploaded log bounded; the newest records come last, so keep the tail.
   printf '%s\n' "$output" | tail -c 1048576
 else

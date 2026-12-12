@@ -182,10 +182,14 @@ with tempfile.TemporaryDirectory(prefix="subyard-ci-broker-state-", dir="/tmp") 
                 assert uploaded.index(value) < uploaded.index("vm_2_state:"), uploaded
 
     # Without the broker redactor no collected byte reaches the log.
-    missing = dict(env, SUBYARD_CI_BROKER_REDACTOR=str(fixture / "missing-engine"))
-    result = subprocess.run(["bash", str(script)], env=missing, capture_output=True, text=True)
-    assert result.returncode == 0 and result.stdout == "broker state withheld: the broker redactor failed\n", result
-    assert "journalctl" not in result.stderr and "state directory" not in result.stderr, result.stderr
+    # A failing redactor's own output can quote its input.
+    (tools / "failing-engine").write_text("#!/bin/sh\ncat >&2\nexit 1\n")
+    (tools / "failing-engine").chmod(0o700)
+    for engine_path in (fixture / "missing-engine", tools / "failing-engine"):
+        result = subprocess.run(["bash", str(script)], env=dict(env, SUBYARD_CI_BROKER_REDACTOR=str(engine_path)),
+                                capture_output=True, text=True)
+        assert result.returncode == 0 and result.stdout == "broker state withheld: the broker redactor failed\n", result
+        assert result.stderr == "", (engine_path, result.stderr[:300])
 
     # Unreadable state still prints the journal and Incus sections.
     for name in ("leases.json", "images.json"):

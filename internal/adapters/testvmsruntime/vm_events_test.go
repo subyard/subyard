@@ -150,6 +150,17 @@ func TestBuilderEventRecordsExplainStop(t *testing.T) {
 		}
 	})
 
+	t.Run("ended stream redacts stderr before its tail", func(t *testing.T) {
+		runner := &streamingRunner{fakeRunner: &fakeRunner{}, end: errors.New("exit status 1"),
+			stderr: "password=" + strings.Repeat("y", 2*vmEventStderrBytes) + "canary\n"}
+		watch := newRuntime(runner).watchVMEvents(context.Background(), eventBuilderVM)
+		<-watch.done
+		events := recordsOf(t, watch.attach(cause))
+		if strings.Contains(events.records, "canary") {
+			t.Fatalf("stderr tail kept a value without its key: %q", events.records)
+		}
+	})
+
 	t.Run("runner without streaming leaves the error unchanged", func(t *testing.T) {
 		if err := newRuntime(&fakeRunner{}).watchVMEvents(context.Background(), eventBuilderVM).attach(cause); err != cause {
 			t.Fatalf("attach changed the error: %v", err)
