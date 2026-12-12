@@ -163,14 +163,17 @@ func TestSystemContainerUplink(t *testing.T) {
 
 	for _, tc := range []struct {
 		dev, kind, detector string
-		safe                bool
+		detectErr           error
+		wantErr             string
 	}{
-		{"eth0", "lxc", "/usr/bin/systemd-detect-virt", true},
-		{"eth0", "lxc", "/bin/systemd-detect-virt", true},
-		{"eth0", "lxc", "", false},
-		{"eth1", "lxc", "/usr/bin/systemd-detect-virt", false},
-		{"eth0", "none", "/usr/bin/systemd-detect-virt", false},
-		{"incusbr0", "lxc", "/usr/bin/systemd-detect-virt", false},
+		{"eth0", "lxc", "/usr/bin/systemd-detect-virt", nil, ""},
+		{"eth0", "lxc", "/bin/systemd-detect-virt", nil, ""},
+		{"eth0", "lxc", "", nil, `unsafe host default route uses veth "eth0"`},
+		{"eth1", "lxc", "/usr/bin/systemd-detect-virt", nil, `unsafe host default route uses veth "eth1"`},
+		{"eth0", "none", "/usr/bin/systemd-detect-virt", nil, `unsafe host default route uses veth "eth0"`},
+		{"eth0", "docker", "/usr/bin/systemd-detect-virt", nil, `unsafe host default route uses veth "eth0"`},
+		{"eth0", "lxc", "/usr/bin/systemd-detect-virt", errors.New("detector failed"), `unsafe host default route uses veth "eth0"`},
+		{"incusbr0", "lxc", "/usr/bin/systemd-detect-virt", nil, `unsafe host default route uses "incusbr0"`},
 	} {
 		const ip = "/usr/sbin/ip"
 		guard := NetworkGuard{
@@ -183,7 +186,7 @@ func TestSystemContainerUplink(t *testing.T) {
 			Run: func(_ context.Context, path string, args ...string) ([]byte, error) {
 				switch {
 				case path == tc.detector && slices.Equal(args, []string{"--container"}):
-					return []byte(tc.kind + "\n"), nil
+					return []byte(tc.kind + "\n"), tc.detectErr
 				case path == ip && slices.Equal(args, []string{"-j", "-4", "route", "show", "default"}):
 					return []byte(`[{"dev":"` + tc.dev + `"}]`), nil
 				case path == ip && slices.Equal(args, []string{"-j", "-d", "link", "show", "dev", tc.dev}):
@@ -195,8 +198,8 @@ func TestSystemContainerUplink(t *testing.T) {
 			},
 		}
 		err := guard.Check(context.Background(), []string{"incusbr0"})
-		if (err == nil) != tc.safe {
-			t.Errorf("device %s, kind %s, detector %q: safe = %t, want %t (error: %v)", tc.dev, tc.kind, tc.detector, err == nil, tc.safe, err)
+		if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+			t.Errorf("device %s, kind %s, detector %q, detector error %v: got %v, want %q", tc.dev, tc.kind, tc.detector, tc.detectErr, err, tc.wantErr)
 		}
 	}
 }
