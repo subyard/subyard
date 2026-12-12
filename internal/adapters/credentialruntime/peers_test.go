@@ -3,6 +3,7 @@ package credentialruntime
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,16 +18,38 @@ func TestSyncLocalPushRejection(t *testing.T) {
 		advances     int
 		pushAttempts int
 		wantError    string
+		reconcile    bool
 	}{
 		{name: "recovers", advances: 1, pushAttempts: 2},
+		{name: "reconciles", advances: 1, pushAttempts: 2, reconcile: true},
 		{name: "exhausts retries", advances: 3, pushAttempts: 3, wantError: "sync did not converge after 3 attempts"},
 		{name: "unrelated error", pushAttempts: 1, wantError: "permission denied"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
-			runtime, _ := pqLedgerFixture(t)
+			runtime, self := pqLedgerFixture(t)
 			pqPeer(t, runtime, "host-beta", true)
+			var credentialID string
+			var parents []string
+			if tt.reconcile {
+				spec := revisionSpec{Label: "fixture", Kind: "token", Zone: "qa", Consumer: "fixture-env",
+					State: "active", RecipientActors: []string{self.identity.ActorID}, Syncable: true}
+				initial, err := runtime.publish(ctx, sharedLedger, spec, []byte("value"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				credentialID = initial.CredentialID
+				spec.CredentialID, spec.Parents = credentialID, []string{initial.RevisionID}
+				for range 2 {
+					head, err := runtime.publish(ctx, sharedLedger, spec, []byte("updated value"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					parents = append(parents, head.RevisionID)
+				}
+				slices.Sort(parents)
+			}
 			root := testkit.TempDir(t)
 			git := func(repo string, args ...string) string {
 				t.Helper()
@@ -109,6 +132,12 @@ exec git "$@"
 			}
 			git(runtime.shared, "merge-base", "--is-ancestor", peerHead, head)
 			git(runtime.shared, "merge-base", "--is-ancestor", writerHead, head)
+			if tt.reconcile {
+				_, reconciled, err := runtime.singleHead(ctx, credentialID)
+				if err != nil || !slices.Equal(reconciled.Parents, parents) {
+					t.Fatalf("reconciled head parents = %v, want %v (error: %v)", reconciled.Parents, parents, err)
+				}
+			}
 		})
 	}
 }

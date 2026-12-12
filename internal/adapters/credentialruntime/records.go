@@ -211,6 +211,10 @@ func (runtime *Runtime) findScope(credentialID string) (ledgerScope, error) {
 }
 
 func (runtime *Runtime) publish(ctx context.Context, scope ledgerScope, spec revisionSpec, payload []byte) (domain.CredentialMetadata, error) {
+	return runtime.writeRevision(ctx, scope, spec, payload, true)
+}
+
+func (runtime *Runtime) writeRevision(ctx context.Context, scope ledgerScope, spec revisionSpec, payload []byte, push bool) (domain.CredentialMetadata, error) {
 	if _, _, err := runtime.consumerPath(spec.Consumer, spec.Zone); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
@@ -315,7 +319,7 @@ func (runtime *Runtime) publish(ctx context.Context, scope ledgerScope, spec rev
 	if err := runtime.signRecord(ctx, destination); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
-	if err := runtime.commitRecord(ctx, scope, metadata); err != nil {
+	if err := runtime.commitRecord(ctx, scope, metadata, push); err != nil {
 		return domain.CredentialMetadata{}, err
 	}
 	if err := runtime.verifyRecord(ctx, runtime.repository(scope), destination); err != nil {
@@ -333,7 +337,7 @@ var execCommandContext = func(ctx context.Context, program string, arguments ...
 	return exec.CommandContext(ctx, program, arguments...)
 }
 
-func (runtime *Runtime) commitRecord(ctx context.Context, scope ledgerScope, metadata domain.CredentialMetadata) error {
+func (runtime *Runtime) commitRecord(ctx context.Context, scope ledgerScope, metadata domain.CredentialMetadata, push bool) error {
 	repository := runtime.repository(scope)
 	revision := filepath.Join("records", metadata.CredentialID, metadata.RevisionID+".json")
 	signature := revision + ".sig"
@@ -344,7 +348,7 @@ func (runtime *Runtime) commitRecord(ctx context.Context, scope ledgerScope, met
 	if _, err := runtime.gitSigned(ctx, repository, "commit", "-S", "-m", message, "--only", "--", revision, signature); err != nil {
 		return err
 	}
-	if scope == sharedLedger {
+	if push && scope == sharedLedger {
 		_, err := runtime.gitRun(ctx, repository, "push", "-q", "origin", "main")
 		return err
 	}

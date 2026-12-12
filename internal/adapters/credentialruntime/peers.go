@@ -857,7 +857,8 @@ func (runtime *Runtime) reconcileShared(ctx context.Context) ([]string, error) {
 		}
 		spec.RecipientActors = decision.Recipients
 		spec.Exclusive = decision.Exclusive
-		_, err = runtime.publish(ctx, sharedLedger, spec, payload)
+		// The caller pushes the reconciled history after all revisions are committed.
+		_, err = runtime.writeRevision(ctx, sharedLedger, spec, payload, false)
 		clear(payload)
 		if err != nil {
 			return nil, err
