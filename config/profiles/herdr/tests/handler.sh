@@ -57,6 +57,7 @@ case "$1" in
           case "$5" in
             check) [ "${HERDR_TEST_DROPIN:-present}" = present ] || [ -e "$HERDR_TEST_DROPIN_PATH" ] ;;
             absent) [ "${HERDR_TEST_DROPIN:-present}" = missing ] && [ ! -e "$HERDR_TEST_DROPIN_PATH" ] ;;
+            owned) [ "${HERDR_TEST_DROPIN:-present}" = present ] || [ -e "$HERDR_TEST_DROPIN_PATH" ] ;;
             ensure)
               printf 'install SSH drop-in\n' >> "$HERDR_TEST_CALLS"
               if [ "${HERDR_TEST_POLICY:-safe}" = overridden ]; then
@@ -534,7 +535,7 @@ if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
   for up in HERDR_TEST_CORE=up HERDR_TEST_CORE_UNIT=enabled HERDR_TEST_TIMER=active HERDR_TEST_DROPIN=present "HERDR_TEST_ROUTE=$HERDR_TEST_ROUTE"; do
     # shellcheck disable=SC2086
     env $down "$up" HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime observe |
-      jq -e --arg empty "$empty" '.state == "stale" and .actual == $empty' >/dev/null
+      jq -e --arg empty "$empty" '.state == "stale" and .actual == $empty and (.consequence | startswith("take Herdr down:"))' >/dev/null
   done
   # shellcheck disable=SC2086
   env $down HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime observe | jq -e '.state == "current"' >/dev/null
@@ -549,6 +550,16 @@ if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
   printf '%s\n' 'config device remove fixture herdr-ssh --project fixture' 'systemctl disable --now --quiet subyard-herdr-discovery.timer' \
     'systemctl stop subyard-herdr-discovery.service' 'systemctl disable --now subyard-herdr-core.service' 'stop Core' 'remove SSH drop-in' |
     cmp - "$test_root/deselect-units"
+  # Foreign ingress, which no deselected command could repair, is left alone.
+  foreign=$(jq -c 'del(.config)' <<< "$HERDR_TEST_ROUTE")
+  : > "$HERDR_TEST_CALLS"
+  # shellcheck disable=SC2086
+  env $down HERDR_TEST_DROPIN=foreign HERDR_TEST_ROUTE="$foreign" HERDR_TEST_ACTUAL="$empty" \
+    "$handler" _runtime apply fixture "$empty" "$deselected" 2>/dev/null | jq -e '.state == "current"' >/dev/null
+  if grep -q -e '^config ' -e '^remove SSH drop-in$' "$HERDR_TEST_CALLS"; then exit 1; fi
+  # shellcheck disable=SC2086
+  env $down HERDR_TEST_DROPIN=foreign HERDR_TEST_ROUTE="$foreign" HERDR_TEST_ACTUAL="$deselected" \
+    "$handler" _runtime observe | jq -e '.state == "current" and (has("consequence") | not)' >/dev/null
   # A rename refresh of a deselected Herdr renders the units without starting them.
   renamed=$(DEV_USER=next "$handler" _runtime observe | jq -r .desired)
   : > "$HERDR_TEST_CALLS"

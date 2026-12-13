@@ -80,20 +80,28 @@ disable_units() {
   fi
   if enabled; then yexec systemctl disable --now "$unit"; fi
 }
+# A deselected Herdr is down once nothing it owns runs or publishes ingress.
 downed() {
-  [ "$(observe 2>/dev/null)" = null ] && ! enabled && ! discovery_enabled && route_absent && guest_ssh absent
+  local route=0
+  owned_route || route=$?
+  [ "$route" = 1 ] && [ "$(observe 2>/dev/null)" = null ] && ! enabled && ! discovery_enabled && ! guest_ssh owned
 }
-# Close ingress first, so no client can start Core again while it stops.
+# Close ingress first, so no client can start Core again while it stops. A
+# deselected Herdr, which no command can repair, leaves foreign ingress alone.
 teardown() {
-  local result
-  remove_route "$(route_state)"
+  local result route=0 deselected="${1:-}"
+  if [ -n "$deselected" ]; then
+    owned_route || route=$?
+    [ "$route" != 2 ] || die 'Herdr proxy state is unavailable'
+  fi
+  if [ "$route" = 0 ]; then remove_route "$(route_state)"; fi
   disable_units
   if yexec test -x "$helper"; then
     as_dev "$helper" stop || die 'Herdr ingress is closed, but Core shutdown could not be verified'
   fi
   result=$(observe) || die 'Herdr ingress is closed, but Core status could not be verified'
   if [ "$result" != null ]; then die 'Herdr Core is still running or was started by another client'; fi
-  guest_ssh remove
+  if [ -z "$deselected" ] || guest_ssh owned; then guest_ssh remove; fi
 }
 core_release() {
   local arch digest
@@ -297,7 +305,7 @@ identity_stop() {
   ' herdr "$discovery_timer" "$discovery_unit" "$unit" "$DEV_UID" "$helper" || true
 }
 runtime() {
-  local mode="${1:-}" state=absent actual='' desired='' installed=false
+  local mode="${1:-}" state=absent actual='' desired='' installed=false consequence=''
   [ "$#" -gt 0 ] || die 'Herdr runtime mode is required'
   shift
   case "$mode" in
@@ -312,7 +320,10 @@ runtime() {
       # A missing or corrupted record is stale: apply reinstalls the assets and rewrites it.
       [[ "$actual" =~ ^[a-f0-9]{64}$ ]] || actual=$(printf '' | sha256sum | cut -d ' ' -f1)
       # A deselected Herdr is current only while it is down.
-      if ! selected && ! downed; then actual=$(printf '' | sha256sum | cut -d ' ' -f1); fi
+      if ! selected && ! downed; then
+        actual=$(printf '' | sha256sum | cut -d ' ' -f1)
+        consequence='take Herdr down: remove its tailnet proxy and SSH drop-in, stop Core and all its terminals'
+      fi
       state=stale
       if [ "$actual" = "$desired" ]; then state=current; fi
     fi
@@ -324,7 +335,7 @@ runtime() {
     install_assets >&2
     if ! selected; then
       # Deselected installed files remain release consumers; Herdr itself goes down.
-      teardown >&2
+      teardown deselected >&2
     elif enabled; then
       # An enabled Herdr keeps discovery and Core across a runtime refresh,
       # including the one after a DEV_USER rename stopped them.
@@ -337,8 +348,9 @@ runtime() {
   elif [ "$mode" != observe ] || [ "$#" -ne 0 ]; then
     die 'invalid Herdr runtime observation arguments'
   fi
-  jq -cn --arg state "$state" --arg actual "$actual" --arg desired "$desired" \
-    '{state:$state} + (if $actual == "" then {} else {actual:$actual,desired:$desired} end)'
+  jq -cn --arg state "$state" --arg actual "$actual" --arg desired "$desired" --arg consequence "$consequence" \
+    '{state:$state} + (if $actual == "" then {} else {actual:$actual,desired:$desired} end) +
+     (if $state == "stale" and $consequence != "" then {consequence:$consequence} else {} end)'
 }
 
 usage() {

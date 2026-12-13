@@ -29,6 +29,15 @@ route_absent() {
   jq -e '.effective == null and .receipt == "" and .saved == ""' <<< "$state" >/dev/null
 }
 
+# Succeeds when Herdr owns a published route, fails with 1 when there is none or
+# it is foreign or inherited, and with 2 when the route state is unavailable.
+owned_route() {
+  local state
+  state=$(route_state) || return 2
+  (validate_route "$state") 2>/dev/null || return 1
+  jq -e '.live != null or .receipt != "" or .saved != ""' <<< "$state" >/dev/null
+}
+
 validate_route() {
   local state="$1" adopt="${2:-}" live saved expected claimed decoded observed
   jq -e '.live == .effective' <<< "$state" >/dev/null || die 'Herdr refuses an inherited proxy device'
