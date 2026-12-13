@@ -29,6 +29,16 @@ type identityNativeExecutor struct {
 	cutDone   bool
 	checks    int
 	checkFail bool
+	// selection answers the applied profile selection read; reads counts it.
+	selection *identitySelectionAnswer
+	reads     int
+	// hit, when set, may interrupt each native identity call before it runs.
+	hit func(seam, name string) error
+}
+
+type identitySelectionAnswer struct {
+	result ports.InstanceExecResult
+	err    error
 }
 
 func (fixture *identityNativeExecutor) Exec(ctx context.Context, _, _ string, request ports.InstanceExecRequest) (ports.InstanceExecResult, error) {
@@ -47,6 +57,18 @@ func (fixture *identityNativeExecutor) Exec(ctx context.Context, _, _ string, re
 			return ports.InstanceExecResult{ExitCode: 1}, &ports.GuestExitError{Code: 1}
 		}
 		return ports.InstanceExecResult{Stdout: output}, err
+	}
+	if len(request.Command) == 4 && strings.Contains(request.Command[3], "subyard_profile_selection_observer") {
+		fixture.reads++
+		if fixture.selection == nil {
+			return ports.InstanceExecResult{ExitCode: 10}, &ports.GuestExitError{Code: 10}
+		}
+		return fixture.selection.result, fixture.selection.err
+	}
+	if fixture.hit != nil {
+		if err := fixture.hit("native", request.Command[4]); err != nil {
+			return ports.InstanceExecResult{}, err
+		}
 	}
 	cut := ""
 	if ((request.Command[4] == "account" && fixture.cut != "listener-restored") || (request.Command[4] == "receipts" && fixture.cut == "listener-restored")) && !fixture.cutDone {

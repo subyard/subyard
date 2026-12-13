@@ -3677,6 +3677,12 @@ authority helper, quiesces at `prepared`, then rebinds at `account-ready`. Owner
 preserve unrelated state and accept only their recorded old or projected new
 artifacts on retry. Core does not rewrite arbitrary profile JSON or branch on
 profile names; an installed owner without this contract refuses identity changes.
+First planning fixes which rebind owners take part and the `ENVIRONMENT_PROFILES` value
+their hooks see, and records both in the approved plan. The selection is the applied
+`selected_profiles` from the guest facts; an unselected owner takes part only while its
+`observe` does not prove nothing is installed (`absent`, or `current` with
+`ownership_absent`). Without a readable applied selection, every rebind owner takes part
+with the desired selection. Recovery reads owners and selection only from the plan.
 Independent owners keep no state that names the developer account beyond the home
 and numeric UID that the transition preserves. Each shipped runtime profile must
 declare a contract; a shipped catalog test enforces it. A rebind recipe can list

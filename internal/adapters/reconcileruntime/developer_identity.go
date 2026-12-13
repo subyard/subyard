@@ -170,6 +170,11 @@ func (runtime Runtime) DeferredIdentityRuntimes() (*ProfileRuntimePlan, error) {
 	return plan, nil
 }
 
+// installedRuntime is false only when an observation proves nothing is installed.
+func installedRuntime(observation ports.RuntimeObservation) bool {
+	return observation.State != ports.RuntimeStateAbsent && !(observation.State == ports.RuntimeStateCurrent && observation.OwnershipAbsent)
+}
+
 // withEnvironmentValue returns this runtime with one environment value replaced.
 func (runtime Runtime) withEnvironmentValue(name, value string) Runtime {
 	environment := slices.DeleteFunc(slices.Clone(runtime.Environment), func(entry string) bool { return strings.HasPrefix(entry, name+"=") })
@@ -358,10 +363,21 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 	if err != nil {
 		return nil, err
 	}
-	// The plan fixes the selection its owner hooks see; recovery never rereads it.
-	profiles := strings.Fields(old.environmentValue("ENVIRONMENT_PROFILES"))
+	// First planning fixes the selection the owner hooks see: the applied one
+	// when the guest records it, otherwise the desired one. Recovery takes it
+	// from the plan and never rereads guest facts.
+	profiles, scoped := strings.Fields(old.environmentValue("ENVIRONMENT_PROFILES")), false
 	if observed.Plan != nil {
 		profiles = observed.Plan.Profiles
+	} else {
+		applied, known, err := runtime.AppliedEnvironmentProfiles(ctx)
+		var unreadable *GuestFactsReadError
+		if err != nil && !errors.As(err, &unreadable) {
+			return nil, err
+		}
+		if err == nil && known {
+			profiles, scoped = applied, true
+		}
 	}
 	owners := old.withEnvironmentValue("ENVIRONMENT_PROFILES", strings.Join(profiles, " "))
 	// Owners observe first: their recipes name the user services they stop
@@ -387,7 +403,7 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 				if err != nil {
 					return err
 				}
-				if contract != "independent" && state.State != ports.RuntimeStateAbsent {
+				if contract != "independent" && installedRuntime(state) {
 					return fmt.Errorf("profile %s has no developer identity transition contract", definition.Name)
 				}
 				return nil
@@ -395,6 +411,15 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 			if observed.Plan != nil {
 				// An approved plan fixes its participants.
 				if _, ok := observed.Plan.Owners[definition.Name]; !ok {
+					return nil
+				}
+			} else if scoped && !slices.Contains(profiles, definition.Name) {
+				// An unselected owner takes part only while its state is installed.
+				state, err := owners.ObserveProfileRuntime(ctx, definition.Runtime.ActivationID)
+				if err != nil {
+					return err
+				}
+				if !installedRuntime(state) {
 					return nil
 				}
 			}
