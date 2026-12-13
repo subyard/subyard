@@ -518,6 +518,9 @@ func (cli *CLI) run(ctx context.Context) int {
 	if name == "_installation" {
 		return cli.runInstallation(ctx, remaining[1:])
 	}
+	if name == yardStateRefreshCommand && len(remaining) == 1 {
+		return cli.runYardStateRefresh(ctx)
+	}
 	if name == "_uninstall-resume" {
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt} // the recovery owns its admission
 		code, noStore := cli.runFullTeardownRecovery(ctx, remaining[1:])
@@ -1615,8 +1618,9 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 		return 1
 	}
 	incusPort, executor := cli.statusPorts()
+	facts, recordYardState := cli.observeYardState(ctx, loaded.Context, cli.localStatusFacts(loaded))
 	service := application.StatusService{
-		Incus: incusPort, Executor: executor, Store: store, Facts: cli.localStatusFacts(loaded),
+		Incus: incusPort, Executor: executor, Store: store, Facts: facts,
 		LocalAddresses: cli.localAddresses,
 	}
 	status, err := service.Read(ctx, loaded.Context)
@@ -1624,6 +1628,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 		cli.errorf("status: %v", err)
 		return 1
 	}
+	recordYardState()
 	label := loaded.Context.YardName
 	if label == "default" {
 		label = "yard"

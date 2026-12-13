@@ -14,6 +14,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/yardstate"
 )
 
 // readinessResources loads synthetic demo resources; each maps its name to
@@ -69,7 +70,9 @@ func TestResourceReadinessAddsDriftRowsWithRepair(t *testing.T) {
 		"gamma": "case \"$1\" in is-up) exit 0 ;; readiness) printf '%s\\n' '{\"state\":\"ready\"}' ;; esac\n",
 		"delta": "[ \"$1\" = is-up ]\n",
 	}, "alpha", "beta", "gamma")
-	runtime := Runtime{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls}, Resources: definitions, Program: "yard -Y demo"}
+	var records []yardstate.Record
+	runtime := Runtime{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls}, Resources: definitions, Program: "yard -Y demo",
+		Observe: func(record yardstate.Record) { records = append(records, record) }}
 	got := runtime.resourceStatus(context.Background(), true)
 	want := []domain.SharedResourceStatus{
 		{Profile: "demo", Name: "alpha", State: "up", Hint: "yard -Y demo alpha down"},
@@ -83,6 +86,17 @@ func TestResourceReadinessAddsDriftRowsWithRepair(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("readiness rows:\n got %+v\nwant %+v", got, want)
+	}
+	// The rows render the records one probe observed, with bare repairs.
+	if want := []yardstate.Record{
+		{Source: "resource/demo.alpha", State: "drift", Findings: []yardstate.Finding{
+			{ID: "core", Reason: "Core is stopped after an identity change", Repair: "init"},
+			{ID: "registration", Reason: "Registration is incomplete", Repair: "alpha sync"},
+			{ID: "timer", Reason: "Discovery timer is inactive", Repair: "alpha up"}}},
+		{Source: "resource/demo.beta", State: "drift", Findings: []yardstate.Finding{{ID: "route", Reason: "Route is unpublished", Repair: "beta up"}}},
+		{Source: "resource/demo.gamma", State: "ready"},
+	}; !reflect.DeepEqual(records, want) {
+		t.Fatalf("records:\n got %+v\nwant %+v", records, want)
 	}
 	// An undeclared resource is never asked; no probe gets operator mode.
 	if calls := readCalls(t, calls); !reflect.DeepEqual(calls, []string{
