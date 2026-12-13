@@ -237,8 +237,10 @@ The `accept` job of `release-publish.yml` runs on a clean runner from the candid
 2. builds the acceptance output from the prepared assets and counts the CI-prepared checks;
 3. counts the hosted results of the dispatched `hosted_request` and its nested retry chain, without
    waiting;
-4. decides the release level and applies the dispatched deferrals;
-5. refuses, in one message, the level refusal and every check that is not passed, then builds the
+4. decides the release level, checks the previous-release upgrade pin and applies the dispatched
+   deferrals, refusing a deferral of a check whose hosted job failed;
+5. refuses, in one message, every invalid input, level, pin and deferral refusal and every check that
+   is not passed, then builds the
    attestation and refuses any PASS that is not `ci-preparation` or `ci-hosted` (`package` comes from
    preparation);
 6. uploads `release-acceptance-ATTEMPT` with `attestation.json`, `acceptance/receipt.json` and the
@@ -275,10 +277,17 @@ dev/release.sh publish --candidate rRUN_ID-aATTEMPT \
 Repeat `--defer` for exact IDs; lane profiles require `profile:NAME/LANE` and external obligations
 `PROFILE:ID`. The reason and authorization are public one-line strings; `publish` refuses every
 malformed input together before any GitHub call. The acceptance job binds each profile deferral to the
-exact candidate, command and its receipt; only checks without a hosted PASS, logs or attempt events
-qualify. Publication reports `not-run` with `operator-deferred` or `external_deferred`. Other gates,
-including CI, packaging, release smoke and other profiles, retain their requirements. A retained
-publication request keeps its inputs: changing a decision for the same candidate is refused.
+exact candidate, command and its receipt; only checks without a hosted PASS, a failed hosted job, logs
+or attempt events qualify. Publication reports `not-run` with `operator-deferred` or
+`external_deferred`. Other gates, including CI, packaging, release smoke and other profiles, retain
+their requirements.
+
+A retained publication request keeps its decisions while its run is unfinished, passed or has
+published. When the run finished without success and neither the `vX.Y.Z` tag nor its release
+exists, `publish` with changed `--level`, `--level-reason` or deferrals prints
+`PUBLICATION-RESTART previous=REQUEST` and dispatches a new request: the acceptance job that refused
+mutated nothing. The local `accept` prints `LEVEL-HINT` from local tags and every open check, so the
+decisions can be chosen before the first `publish`.
 
 ## Publication and recovery
 
@@ -288,7 +297,8 @@ the complete remote inventory and downloaded bytes, publishes, then verifies the
 ref and assets again. Installer/updater discovery sees only the completed published release.
 
 Repeat the same command after interruption or a lost response. Active workflows are watched;
-failed or cancelled ones rerun with their original inputs and workflow SHA. A matching owned ref
+failed or cancelled ones rerun with their original inputs and workflow SHA unless the decisions
+changed, as described in [exceptions](#explicit-publication-exceptions). A matching owned ref
 or draft resumes publication. Uploaded bytes must match. A zero-byte `starter` asset from an HTTP 502
 upload failure may be deleted and retried only on that owned unpublished draft. Foreign state,
 unexpected assets and conflicting bytes are never overwritten. A matching published immutable
@@ -367,7 +377,9 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   and archive SHA-256 values as a `direct` row in
   `dev/e2e/published-upgrade-baselines.tsv`. Add its all-agent published-upgrade check to
   `dev/e2e/release-vm-checks.json` and `CI_HOSTED_CHECKS` in `dev/release-acceptance.py`, so
-  the next release accepts a direct upgrade from the previous published release.
+  the next release accepts a direct upgrade from the previous published release. The acceptance
+  job refuses a candidate that does not pin the highest earlier published release, read from its
+  full clone's tags; `prepare` reports the same check from local tags as an early hint.
   In the same PR, fetch the release tag (`git fetch origin tag vX.Y.Z`), run
   `python3 dev/rpc-contract-revision.py freeze --version X.Y.Z` and commit everything it changes. It records
   the release on its [Yard RPC contract revision](../development.md#yard-rpc-contract-revisions)
@@ -424,7 +436,7 @@ and preserve the reported reserves. Run this worktree preflight before `prepare`
 to avoid an obviously unsuitable attempt. The supplied snapshot is advisory; current native broker
 admission remains authoritative. Use `run --first CHECK` to prioritize the original
 regression after required local gates. Remaining live checks run longest-first using successful
-durations in the current receipt, then earlier candidate receipts already found by release publication.
+durations recorded in the candidate's own receipt.
 Unknown durations and ties retain declaration order. Explicit `--exclude CHECK` leaves the required gate incomplete.
 
 Select available slots using `dev/agent-e2e.sh --status`; each slot runs one controller at a time.
@@ -502,7 +514,7 @@ foreign candidates and differences from the current authoritative receipt result
 without these references remain readable. Package retains its final bundle or CI preparation binding.
 
 A manifest contains exactly `schema_version`, `candidate`, `source_entries` and `environment`.
-`candidate` is the full `transfer_candidate(receipt)` identity; `source_entries` maps every public
+`candidate` is the full `candidate_binding(receipt)` identity; `source_entries` maps every public
 source path to `[regular|executable, SHA256|link:TARGET]`. Validation rebuilds the source fingerprint
 and verifies runtime membership in the complete release asset map. `environment` is the measured
 preparation system/machine/Go identity. An attempt contains exactly `schema_version`, `id`,

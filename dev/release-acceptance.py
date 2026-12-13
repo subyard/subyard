@@ -706,7 +706,7 @@ def core_vm_catalog(root):
     return catalog.get("checks", [])
 
 
-def transfer_target_open(name, result):
+def check_untouched(name, result):
     # load_bound rejects an optional not-run that hides a request, attempt or log,
     # so the exact value is as untouched as pending. Any other not-run stays closed.
     return result["status"] == "pending" or optional_vm_not_run(name, result)
@@ -792,9 +792,7 @@ def commands(root, version, inventory, periodic=False):
 
 
 def update_result(receipt):
-    receipt["coverage"] = {kind: sorted(name for name, item in receipt["checks"].items()
-        if item["status"] == "passed" and bool(item.get("inherited")) == inherited)
-        for kind, inherited in (("executed", False), ("inherited", True))}
+    receipt["coverage"] = {"executed": sorted(name for name, item in receipt["checks"].items() if item["status"] == "passed")}
     receipt["profile_results"] = {}
     for name in receipt.get("profiles", {}):
         family = "profile:" + name
@@ -1089,7 +1087,6 @@ def phase_events(output, name, log, offset, seen, final=False, phases=None):
     return offset, discard
 
 
-LANE_ID = re.compile(r"[0-9a-f]{32}")
 LANE_HEADER = re.compile(rb"E2E_LANE id=([0-9a-f]{32})\n")
 LANE_RECORD = re.compile(rb"run=([0-9a-f]{8}) slot=slot-([0-9]{3}) event=([a-z]{1,8})([^\r\n]{0,160})\n")
 LANE_EVENTS = {event: re.compile(fields) for event, fields in (
@@ -1265,11 +1262,6 @@ def placement_issue(name, environments, tier):
     if name in SMOKE_IMAGES and any(item["tier"] != "vm" or item["image"] != SMOKE_IMAGES[name] for item in environments):
         return f"{name} requires a VM on {SMOKE_IMAGES[name]}"
     return None
-
-
-def require_target_placement(tiers, name, environments):
-    if issue := placement_issue(name, environments, tiers.get(name)):
-        raise ValueError(issue)
 
 
 def pass_counts(directory, name, result, tier=None):
@@ -1867,10 +1859,8 @@ def run_checks(output, slots, only, rerun, first=(), exclude=(), with_vms=False)
         save(output, receipt)
         event(output, "run-start", invocation_id=invocation.id, checks=pending, slots=slots, exclusions=sorted(excluded))
         for name in invocation.reused:
-            origin = "inherited" if receipt["checks"][name].get("inherited") else "direct"
-            print(f"REUSE {name} {origin}: validated command, inputs, environment and complete PASS", flush=True)
-            event(output, "check-reuse", invocation_id=invocation.id, check=name,
-                  origin=origin, reason="validated-applicable-pass")
+            print(f"REUSE {name}: validated command, inputs, environment and complete PASS", flush=True)
+            event(output, "check-reuse", invocation_id=invocation.id, check=name, reason="validated-applicable-pass")
 
         def attempt(name, slot=None):
             # Register only immediately before execute: a stopped queue retains no old PASS.
@@ -2044,10 +2034,6 @@ def is_sha(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
-def public_text(value, limit):
-    return isinstance(value, str) and bool(value.strip()) and len(value) <= limit and not any(ord(c) < 32 for c in value)
-
-
 def validate_candidate_identity(candidate):
     if (not isinstance(candidate, dict) or set(candidate) != {"version", "source_fingerprint", "runtime_file",
         "runtime_sha256", "candidate_bundle_sha256", "release_files", "candidate_sha256"}
@@ -2199,20 +2185,20 @@ def original_attempt(output, receipt, name, result):
     path = output / "attempts" / (reference["id"] + ".json")
     if digest(path) != reference["sha256"]:
         raise ValueError("original attempt record changed")
-    record = read_transfer_json(path)
+    record = read_evidence_json(path)
     if not isinstance(record, dict) or not is_sha(record.get("manifest_sha256")):
         raise ValueError("invalid attempt manifest reference")
     manifest_path = output / "manifests" / (record["manifest_sha256"] + ".json")
     if digest(manifest_path) != record["manifest_sha256"]:
         raise ValueError("original candidate manifest changed")
-    manifest = read_transfer_json(manifest_path)
+    manifest = read_evidence_json(manifest_path)
     validate_attempt(record, manifest, name, result.get("command"), result.get("log_sha256"))
     hosted = result.get("execution") == "ci-hosted"
     if hosted:
-        validate_hosted_binding(name, result, transfer_candidate(receipt), manifest)
+        validate_hosted_binding(name, result, candidate_binding(receipt), manifest)
         if result["ci_hosted"]["head_sha"] != receipt.get("preparation", {}).get("commit"):
             raise ValueError("CI hosted result commit changed")
-    if not hosted and (manifest["candidate"] != transfer_candidate(receipt) or manifest["environment"] != receipt["environment"]):
+    if not hosted and (manifest["candidate"] != candidate_binding(receipt) or manifest["environment"] != receipt["environment"]):
         raise ValueError("current original attempt candidate or environment differs")
     if (record["id"] != reference["id"] or result.get("inherited")
         or record["result"] != {key: result.get(key, [] if key == "environments" else None) for key in ATTEMPT_FIELDS}):
@@ -2222,13 +2208,6 @@ def original_attempt(output, receipt, name, result):
         if not isinstance(log, str) or Path(log).name != log or digest(output / log) != result["log_sha256"]:
             raise ValueError("original attempt log changed")
     return record, manifest
-
-
-def attempt_facts(record):
-    facts = record["result"]
-    return {"actual_command": record["command"] + (["--slot", str(facts["slot"])] if facts["slot"] is not None else []),
-            "duration_seconds": facts["duration_seconds"], "launched_at_utc": None,
-            "execution_environment": facts["execution_environment"], "environments": facts["environments"]}
 
 
 # An ordinary release has no migration or update-contract change since its baseline.
@@ -2246,13 +2225,13 @@ def migration_paths(paths):
     """Product (non-test, non-Markdown) paths of migrations, release transitions or the update contract."""
     return sorted(path for path in paths if not path.endswith(".md") and not TEST_PATH.search(path)
                   and (MIGRATION_PATH.search(path) or UPDATE_CONTRACT_PATH.search(path)))
-def transfer_candidate(receipt):
+def candidate_binding(receipt):
     return {key: receipt[key] for key in ("version", "source_fingerprint", "runtime_file",
         "runtime_sha256", "candidate_bundle_sha256", "release_files")} | {
         "candidate_sha256": deferral_candidate_sha256(receipt)}
 
 
-def read_transfer_json(path):
+def read_evidence_json(path):
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
@@ -2264,7 +2243,7 @@ def read_transfer_json(path):
 
 
 def candidate_manifest(root, receipt, entries=None):
-    manifest = {"schema_version": 1, "candidate": transfer_candidate(receipt),
+    manifest = {"schema_version": 1, "candidate": candidate_binding(receipt),
                 "source_entries": source_entries(root) if entries is None else entries, "environment": receipt["environment"]}
     validate_manifest(manifest)
     return manifest

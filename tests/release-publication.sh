@@ -187,15 +187,16 @@ HOSTED_REQUEST = "0123abcd-0000-4000-8000-0123456789ab"
 
 
 def accept_in_ci(directory, prepared, identity, *, github=None, hosted_request=HOSTED_REQUEST, level="ordinary", level_reason=None,
-                 deferred=(), reason=None, authorization=None, scope=("v1.2.2", []), collected=None):
+                 deferred=(), reason=None, authorization=None, scope=("v1.2.2", []), collected=None, hosted=(), baseline=()):
     """Run the workflow acceptance entrypoint with the candidate's preparation already downloaded."""
     def fetch(github, candidate, destination):
         shutil.copytree(prepared, destination)
         return identity
     with patch.dict(os.environ, GITHUB_ACTIONS="true", GITHUB_WORKFLOW="Release publication"), \
          patch.object(m, "fetch", side_effect=fetch), patch.object(m, "checkout_head", return_value=identity["commit"]), \
-         patch.object(m, "release_scope", return_value=scope), patch.object(m.a, "hosted_checks", return_value=[]), \
-         patch.object(m, "collect_ci", side_effect=collected or (lambda github, directory, identity: set())), \
+         patch.object(m, "release_scope", return_value=scope), patch.object(m.a, "hosted_checks", return_value=list(hosted)), \
+         patch.object(m, "published_upgrade_baseline_refusals", return_value=list(baseline)), \
+         patch.object(m, "collect_ci", side_effect=collected or (lambda github, directory, identity, failed=None: set())), \
          patch.object(m.a, "execution_environment", return_value=FIXTURE_ENVIRONMENT):
         return m.accept_ci(github or FakeGitHub(identity), directory, identity["candidate_id"], hosted_request, level,
                            level_reason, list(deferred), reason, authorization)
@@ -203,7 +204,7 @@ def accept_in_ci(directory, prepared, identity, *, github=None, hosted_request=H
 
 def hosted_passes(external_passed=True, with_vms=True):
     """A collect_ci stand-in: the hosted jobs passed every runnable check."""
-    def collect(github, directory, identity):
+    def collect(github, directory, identity, failed=None):
         pass_checks(directory / "acceptance", identity, external_passed, with_vms)
         return set()
     return collect
@@ -980,7 +981,7 @@ class Contracts(unittest.TestCase):
     def test_release_level_decision_requires_full_for_migration_changes(self):
         clean, changed, unknown = ("v1.2.2", []), ("v1.2.2", ["internal/migration/a.go"]), (None, None)
         self.assertEqual(m.release_level("ordinary", None, clean), ORDINARY_LEVEL)
-        with self.assertRaisesRegex(ValueError, "full release required: .* since v1.2.2: internal/migration/a.go; rerun accept with --level full"):
+        with self.assertRaisesRegex(ValueError, "full release required: .* since v1.2.2: internal/migration/a.go; publish with --level full"):
             m.release_level("ordinary", "Operator says it is fine", changed)
         with self.assertRaisesRegex(ValueError, "cannot determine migration changes"):
             m.release_level("ordinary", None, unknown)
@@ -1086,13 +1087,27 @@ class Contracts(unittest.TestCase):
         self.assertIn("full release required", str(caught.exception))
         self.assertIn("p0-release-smoke is pending", str(caught.exception))
         self.assertIn("ACCEPTANCE reproducible=incomplete", printed.getvalue())
+        self.assertNotIn("Nothing was dispatched", str(caught.exception))
+        # Inputs, the upgrade pin, deferrals and open checks are refused together.
+        def failed_sample(github, directory, identity, failed=None):
+            failed.add("profile:sample")
+            return set()
+        pin = "published release v1.2.2 is missing from direct baselines"
+        with redirect_stdout(io.StringIO()), self.assertRaises(ValueError) as caught:
+            accept_in_ci(self.directory / "everything", prepared, identity, deferred=["profile:sample", "bad name"],
+                         reason="line\nbreak", authorization="operator:fixture", baseline=[pin], collected=failed_sample,
+                         scope=("v1.2.2", ["internal/migration/a.go"]))
+        for expected in ("--deferral-reason must be one nonblank line", "--defer names one exact check ID", pin,
+                         "full release required", "profile:sample: a hosted job of this check failed; it cannot be deferred",
+                         "p0-release-smoke is pending"):
+            self.assertIn(expected, str(caught.exception))
         # Local evidence never counts, even when it is complete.
         with patch.object(m, "ci_only_refusals", CI_ONLY_REFUSALS), redirect_stdout(io.StringIO()), \
              self.assertRaisesRegex(ValueError, "p0-release-smoke: PASS was not produced in CI"):
             accept_in_ci(self.directory / "local", prepared, identity, collected=hosted_passes(external_passed=False))
-        for options in ({"hosted_request": "not-a-uuid"}, {"deferred": ["profile:sample", "profile:sample"]}):
-            with self.subTest(options=options), self.assertRaises(ValueError):
-                accept_in_ci(self.directory / "invalid", prepared, identity, **options)
+        for index, options in enumerate(({"hosted_request": "not-a-uuid"}, {"deferred": ["profile:sample", "profile:sample"]})):
+            with self.subTest(options=options), redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
+                accept_in_ci(self.directory / f"invalid-{index}", prepared, identity, **options)
         with patch.dict(os.environ, GITHUB_WORKFLOW="Release preparation"), \
              self.assertRaisesRegex(ValueError, "only in the Release publication workflow"):
             m.accept_ci(FakeGitHub(identity), self.directory / "elsewhere", identity["candidate_id"], "", "ordinary",
@@ -1332,6 +1347,53 @@ class Contracts(unittest.TestCase):
                 m.main()
             self.assertEqual((candidate / "publication.json").read_bytes(), retained)
         self.assertEqual(len(dispatched), 1)
+
+    def test_refused_publication_restarts_with_new_decisions_only_while_nothing_was_published(self):
+        state_dir = self.directory / "publication"
+        candidate = state_dir / self.identity["candidate_id"]
+        candidate.mkdir(parents=True)
+        shutil.copytree(self.prepared, candidate / "prepared")
+        dispatched, observed = [], {"status": "completed", "conclusion": "failure"}
+        run = {"id": 456, "status": "in_progress", "conclusion": None, "run_attempt": 1, "html_url": "https://fixture/run"}
+        original_api = self.github.api
+        def api(path, method="GET", payload=None, missing=False, **kwargs):
+            if path.endswith("/dispatches"):
+                dispatched.append(copy.deepcopy(payload["inputs"]))
+                return None
+            if path == "actions/runs/456":
+                return {**run, **observed}
+            if path == "releases/tags/v1.2.3":
+                return copy.deepcopy(self.github.release)
+            return original_api(path, method, payload, missing)
+        self.github.api = api
+        argv = ["release-publication", "--state-dir", str(state_dir), "publish", "--candidate", self.identity["candidate_id"]]
+        full = argv + ["--level", "full", "--level-reason", "Migration changes since the previous release"]
+        with patch.object(m, "GitHub", return_value=self.github), patch.object(m, "discover", return_value=run), \
+             redirect_stdout(io.StringIO()) as printed:
+            # The acceptance job refused the ordinary level.
+            with patch.object(sys, "argv", argv), self.assertRaisesRegex(ValueError, "change the publication decisions"):
+                m.main()
+            first = json.loads((candidate / "publication.json").read_text())["request"]
+            # Unfinished, passed or tagged runs keep their decisions.
+            for change, value in (("status", "in_progress"), ("conclusion", "success")):
+                with self.subTest(change=change):
+                    observed[change] = value
+                    with patch.object(sys, "argv", full), self.assertRaisesRegex(ValueError, "repeat the original decisions"):
+                        m.main()
+                    observed.update(status="completed", conclusion="failure")
+            self.github.ref = {"object": {"type": "tag", "sha": "t" * 40}}
+            with patch.object(sys, "argv", full), self.assertRaisesRegex(ValueError, "repeat the original decisions"):
+                m.main()
+            self.github.ref = None
+            self.assertEqual(len(dispatched), 1)
+            # Nothing was published: the new decisions start a new request.
+            with patch.object(sys, "argv", full), self.assertRaisesRegex(ValueError, "workflow failed/cancelled"):
+                m.main()
+        self.assertEqual(len(dispatched), 2)
+        self.assertEqual((dispatched[1]["level"], dispatched[1]["level_reason"]),
+                         ("full", "Migration changes since the previous release"))
+        self.assertNotEqual(dispatched[1]["request"], first)
+        self.assertIn(f"PUBLICATION-RESTART previous={first}", printed.getvalue())
 
     def test_publication_inputs_report_every_refusal_before_dispatch(self):
         argv = ["release-publication", "--state-dir", str(self.directory / "publication"), "publish",
@@ -2206,7 +2268,8 @@ class HostedChecks(unittest.TestCase):
                 artifacts = [*owner.artifacts, *itertools.chain.from_iterable(owner.chain_artifacts.values())]
                 artifact = next((item for item in artifacts if path == f"actions/artifacts/{item['id']}/zip"), None)
                 if artifact:
-                    destination.write_bytes(owner.archive(artifact.get("attempt"), artifact.get("run", 456)))
+                    destination.write_bytes(owner.archive(artifact.get("attempt"), artifact.get("run", 456),
+                                                          artifact.get("check", "profile:sample")))
                     return
                 return super().download(path, destination)
         self.github = HostedGitHub(self.identity)
@@ -2215,10 +2278,10 @@ class HostedChecks(unittest.TestCase):
         self.receipt_mutation = lambda value: None
         self.execution_attempt = 1
 
-    def archive(self, attempt=None, run_id=456):
+    def archive(self, attempt=None, run_id=456, check="profile:sample"):
         receipt = json.loads((self.remote / "receipt.json").read_text())
         self.receipt_mutation(receipt)
-        selected = {"selected": ["profile:sample"], "state": "finished", "capture_status": "recorded", "selected_status": "passed"}
+        selected = {"selected": [check], "state": "finished", "capture_status": "recorded", "selected_status": "passed"}
         raw = (json.dumps(receipt, sort_keys=True) + "\n").encode()
         selected["receipt_sha256"] = hashlib.sha256(raw).hexdigest()
         stream = io.BytesIO()
@@ -2226,7 +2289,7 @@ class HostedChecks(unittest.TestCase):
             archive.writestr("receipt.json", raw)
             archive.writestr("runs/" + "d" * 32 + ".json", json.dumps(selected))
             archive.writestr("ci-execution.json", json.dumps({"run_id": run_id, "run_attempt": attempt or self.execution_attempt,
-                "head_sha": self.identity["commit"], "check": "profile:sample"}))
+                "head_sha": self.identity["commit"], "check": check}))
             for pattern in ("*.log", "attempts/*.json", "manifests/*.json"):
                 for path in self.remote.glob(pattern):
                     archive.write(path, str(path.relative_to(self.remote)))
@@ -2237,6 +2300,53 @@ class HostedChecks(unittest.TestCase):
             m.collect_ci(self.github, self.directory, self.identity)
         _, receipt = m.a.load_bound(self.output)
         return receipt["checks"]["profile:sample"], report.getvalue()
+
+    def test_collection_reports_checks_whose_hosted_job_failed_or_could_not_be_read(self):
+        self.job.update(conclusion="failure")
+        for scenario in ("failed", "unreadable"):
+            failed = set()
+            with self.subTest(scenario=scenario), redirect_stdout(io.StringIO()), \
+                 patch.object(m, "discover_chain", side_effect=ValueError("listing unavailable") if scenario == "unreadable"
+                              else m.discover_chain):
+                m.collect_ci(self.github, self.directory, self.identity, failed)
+                self.assertEqual(failed, {"profile:sample"})
+        self.job.update(conclusion="success")
+        failed = set()
+        with redirect_stdout(io.StringIO()):
+            m.collect_ci(self.github, self.directory, self.identity, failed)
+        self.assertEqual(failed, set())
+
+    def test_ci_results_alone_are_accepted_and_published_under_the_real_rule(self):
+        # The whole path from the acceptance job to publication, with only CI-prepared and hosted results.
+        root, receipt = m.a.load_bound(self.output)
+        prepared_checks = set(m.a.ci_prepared_checks(root, receipt["profiles"]))
+        names = sorted(name for name, command in m.a.commands(root, self.identity["version"], receipt["profiles"]).items()
+                       if command and name not in prepared_checks and name not in ("package", "process-coverage"))
+        self.assertTrue({"verify", "compatibility"} <= prepared_checks and {"p0-release-smoke", "profile:sample"} <= set(names))
+        remote = json.loads((self.remote / "receipt.json").read_text())
+        for name in names:
+            remote["checks"][name]["execution_environment"] = remote["environment"]
+        m.a.save(self.remote, remote)
+        capture_attempts(self.remote, set(names) - {"profile:sample"})
+        self.run["display_title"] = "Subyard " + HOSTED_REQUEST
+        self.attempt_jobs = {1: [{**self.job, "id": 800 + index, "name": name} for index, name in enumerate(names)]}
+        self.artifacts = [{"id": 200 + index, "name": f"ci-hosted-{index}", "expired": False, "size_in_bytes": 10000,
+                           "check": name} for index, name in enumerate(names)]
+        self.github.workflow_blob = CURRENT_POLICY
+        external = sorted(receipt["external_obligations"])
+        collect = m.collect_ci
+        with patch.object(m.a, "CI_HOSTED_CHECKS", frozenset(names)), patch.object(m.a, "hosted_nested_checks", return_value=set()), \
+             patch.object(m, "ci_only_refusals", CI_ONLY_REFUSALS), redirect_stdout(io.StringIO()) as printed:
+            document = accept_in_ci(self.directory / "ci", self.prepared, self.identity, github=self.github, hosted=names,
+                                    collected=collect, deferred=external, reason="External account unavailable",
+                                    authorization="operator:fixture")
+            frozen = m.a.load_bound(self.directory / "ci" / "acceptance")[0]
+            self.assertTrue(m.publish_remote(self.github, self.prepared, document, frozen)["immutable"])
+        executions = {name: result.get("execution") for name, result in document["checks"].items() if result["status"] == "passed"}
+        self.assertEqual({name for name, execution in executions.items() if execution == "ci-hosted"}, set(names))
+        self.assertEqual({name for name, execution in executions.items() if execution == "ci-preparation"}, prepared_checks)
+        self.assertEqual(set(executions) - set(names) - prepared_checks, {"package"})
+        self.assertIn("CI-HOSTED profile:sample run=456", printed.getvalue())
 
     def test_success_preserves_original_attempt_runner_and_exact_candidate(self):
         result, report = self.collect()
