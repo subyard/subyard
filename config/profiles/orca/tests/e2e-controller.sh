@@ -229,6 +229,17 @@ with tempfile.TemporaryDirectory() as temporary, socket.socket(socket.AF_UNIX) a
             raise AssertionError('daemon startup succeeded without an initialize reply')
     assert probes[-2:] == [0.75, 0.1], probes
 print('ok: cold Codex routing waits for a live daemon and an answering control socket')
+
+# A rejected Orca RPC names Orca's refusal, so a lane failure shows its cause.
+sys.path.insert(0, str(Path(sys.argv[1]).parents[2] / 'resources/orca/registration'))
+from transport import _rejection
+refusal = {'refusal': {'code': 'agent_session_identity_required', 'details': {'reason': 'recordMissing'}}}
+line = helper.failure_line(_rejection('agentSession.history', {
+    'code': 'runtime_error', 'message': 'agent_session_identity_required', 'data': refusal}))
+assert line == ('managed-agents: RpcError: Orca runtime rejected agentSession.history (runtime_error) data='
+                + json.dumps(refusal, sort_keys=True)), line
+assert helper.failure_line(AssertionError('finding')) == 'managed-agents: finding'
+print('ok: a rejected Orca RPC in the managed-agents lane reports Orca refusal data')
 PYTEST
 diagnostic=config/profiles/orca/tests/e2e/load-diagnostic.sh
 cp "$ROOT/$diagnostic" "$tmp/$diagnostic"

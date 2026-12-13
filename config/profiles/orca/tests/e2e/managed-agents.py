@@ -939,11 +939,21 @@ def main():
     return arguments.handler(arguments)
 
 
+def failure_line(error):
+    """Name a failure; a rejected Orca RPC also shows Orca's structured error data, such as its refusal."""
+    # All fixture data is synthetic; the text is bounded so a failure can be diagnosed.
+    if isinstance(error, AssertionError):
+        return 'managed-agents: ' + str(error)
+    line = 'managed-agents: %s: %s' % (type(error).__name__, str(error)[:2000])
+    data = getattr(error, 'data', None)
+    if data is not None:
+        line += ' data=' + json.dumps(data, sort_keys=True, default=str)[:2000]
+    return line
+
+
 if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Exception as error:
-        # All fixture data is synthetic; the text is bounded so a failure can be diagnosed.
-        print('managed-agents: ' + (str(error) if isinstance(error, AssertionError)
-                                    else '%s: %s' % (type(error).__name__, str(error)[:2000])), file=sys.stderr)
+        print(failure_line(error), file=sys.stderr)
         raise SystemExit(1)
