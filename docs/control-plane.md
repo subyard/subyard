@@ -1203,6 +1203,9 @@ activation work there and appear in the `yard migrate` plan's pending `yard init
 A successful inspection exits 0 even when work remains; inspect `outcome.status` for
 readiness. Unavailable or unsupported inspection never means ready.
 
+The `security` line of detailed `yard status` is the plain `yard security` check, including its
+network audit: it shows `FAIL` exactly when `yard security` exits 1.
+
 `yard status` also reports installed release readiness for each yard's owner host:
 `release OK (ready)`, `release NOT OK` with the state, reason and next action, or
 `release unknown` when verification is unavailable. This is the same read-only
@@ -2614,6 +2617,7 @@ ENDPOINT_DEFAULTS="tailscale-self 6768" # optional automatic owner endpoint poli
 BOOTSTRAP=profile                 # optional profile selection and init on bring-up
 CONTROLLER_SESSION="view"         # optional session verbs run on the controller for remote yards
 CONTEXT_ENV="SAMPLE_RUN_CONTEXT"   # optional inherited nonsecret metadata for resource apply
+READINESS=v1                      # optional silent readiness verb for detailed status
 ```
 
 `ACTION` is repeatable and is the source of the public verb list. Its assessment and recovery classes
@@ -2660,6 +2664,20 @@ read-only configuration/status calls never allocate a port. See the shipped `.re
 `DASHBOARD` is explicit because a TCP proxy does not imply HTTP. Detailed status publishes its URL
 only while the resource's `is-up` probe succeeds and the referenced host and port settings are
 valid.
+
+`READINESS=v1` declares a silent `readiness` verb that reports what the operator should repair in
+a working resource. Detailed status runs it, with the environment of `is-up`, after `is-up` answers
+in a running yard, whether up or down; every declared probe shares one 30-second budget, and a
+cancelled probe ends with its process group. The handler exits 0 and prints one JSON object of at
+most 4096 bytes: `{"state":"ready"}`, including a resource that is off by intent, or
+`{"state":"drift","findings":[{"id":"...","reason":"...","repair":"..."}]}` with 1 to 16
+findings. `id` is a safe name, `reason` uses the startup-readiness diagnostic grammar and `repair`
+is `init`, `migrate` or `<COMMAND> <declared verb>` of the same resource. Each finding becomes one
+`drift` row whose hint is the reason and the repair command, with the yard selector when status
+runs on the controller that owns the yard. Unknown fields,
+trailing data or one invalid finding refuse the whole response; a failed, slow or invalid probe
+adds one `<resource>-readiness ?` row with the probe diagnostic and is never shown as ready or drift. Handlers
+evaluate every check and skip only one whose read failed. Without the declaration core never asks.
 
 Resource handlers reserve prepare exit status 2 for invalid command-line arguments. The shared
 `svc_usage_error` helper exits with status 2; the dispatcher classifies this as
@@ -2980,6 +2998,7 @@ Capture results outside the public repository and never include credentials or p
   resume coverage. Add shell only for an unavoidable physical operation.
 - Profile resource: keep mechanics below its profile, add a `.res` descriptor and executable
   handler, implement silent `is-up`, and test at least probe plus reverse lifecycle behavior.
+  Declare `READINESS=v1` when status should show conditions the operator must repair.
 
 Choose validation for these changes using the skill's risk-based test-selection policy.
 

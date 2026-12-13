@@ -239,6 +239,8 @@ yard's overrides, live in `yards/<yard>/config.env`; host-wide settings remain i
 `up` publishes only on the selected Tailscale IPv4 address or explicit loopback.
 `status` reports profile selection, project-hook readiness, registered checkouts
 and the owner route without returning a pairing capability.
+Detailed `yard status` shows each of its warnings that a command repairs as a `drift` row
+with that command, for an enabled Orca service.
 
 ## SSH forwarding
 
@@ -402,8 +404,8 @@ during the update, run `yard init` after starting it to refresh the launch integ
 The Orca profile sets Orca's Codex **Command** to this launcher's absolute path,
 `/usr/local/libexec/subyard/orca-codex/codex`, so the developer's `~/.local/bin` on `PATH` cannot
 replace it. `yard orca status` reports a changed Command as launch defaults needing repair, the
-`yard init` and `yard orca up` plans list its repair, and `yard orca up` restores it; plain
-`yard status` does not show it. The launcher passes app-servers and `--version` and `--help` probes
+`yard init` and `yard orca up` plans list its repair, and `yard orca up` restores it; detailed
+`yard status` shows it as a `launch-settings` drift row. The launcher passes app-servers and `--version` and `--help` probes
 to the developer's Codex unchanged. It prepares every other launch, such as an Orca terminal, like
 `codex` in an Orca shell: it removes the stock `--dangerously-bypass-approvals-and-sandbox` argument
 and adds `--no-daemon` under the rules below. Without `~/.local/bin/codex` it fails and names

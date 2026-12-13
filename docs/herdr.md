@@ -96,6 +96,8 @@ handover. `yard herdr update --force` selects Subyard's pinned release. An updat
 leaves Core running as-is when Core already runs the installed selected release. `up`
 repairs a Core below the supported minimum. The startup marker in `status` is a
 hint. Use `yard herdr restart` to refresh Core's login environment.
+Detailed `yard status` shows what an enabled Herdr needs repaired, such as a stopped or outdated
+Core, an inactive discovery timer or the missing startup marker, as `drift` rows with the command.
 
 `yard herdr down` removes the managed listener and SSH drop-in, disables the
 checkout discovery timer, then leaves the yard's SSH configuration to its
@@ -109,7 +111,8 @@ When plain `yard init` applies a `DEV_USER` rename, it stops Core and checkout
 discovery, then installs their units for the new login and starts an enabled Core.
 Close live Herdr terminals before the rename; a terminal opened while init runs
 ends with Core. If the rename does not finish, Herdr stays stopped until the next
-`yard init` starts it again. Use the new login in clients that connect over SSH.
+`yard init` starts it again; detailed `yard status` shows a `core-stopped` drift row that names
+`yard init`. Use the new login in clients that connect over SSH.
 
 ## Project groups in Herdr Desktop
 

@@ -83,7 +83,7 @@ chat_reset_state() {
 }
 case "${1:-}" in
   info) [ ! -e "$state_root/missing-yard" ] ;;
-  list) printf '%s,RUNNING\n' "$2" ;;
+  list) if [ -e "$state_root/yard-stopped" ]; then printf '%s,STOPPED\n' "$2"; else printf '%s,RUNNING\n' "$2"; fi ;;
   file) exit 1 ;;
   config)
     if [ "${2:-}" = get ]; then
@@ -473,6 +473,7 @@ case "${1:-}" in
         [ -f "$service" ]
         ;;
       *' systemctl enable subyard-orca.service '*) rm -f "$state_root/main-disabled" ;;
+      *' systemctl show -p UnitFileState --value subyard-orca.service '*) [ -e "$state_root/service-disabled" ] || printf 'enabled\n' ;;
       *' systemctl enable --now subyard-orca-discovery.timer '*)
         touch "$state_root/discovery-enabled" "$state_root/discovery-active"
         ;;
@@ -1642,6 +1643,50 @@ grep -Fq 'checkouts registered: 2/2' "$TMP/status.out" \
 if grep -Fq 'orca://pair?' "$TMP/status.out"; then
   fail 'status exposed a pairing capability'
 fi
+
+# yard status asks readiness: silent JSON findings, each with a declared repair.
+orca_verbs="$(sed -n 's/^ACTION="[^ ]* \([^ ]*\) .*/\1/p' "$ROOT/config/profiles/orca/resources/orca.res" | sort -u)"
+orca_readiness() { # <expected finding ids> [<id>=<repair>...]
+  local output pair
+  output="$(ORCA_ADVERTISE_HOST=owner.example-tailnet.ts.net ORCA_HOST_PORT=17678 \
+    "$ROOT/config/profiles/orca/resources/orca/handler.sh" readiness 2>"$TMP/readiness.err")" \
+    || fail "readiness failed: $(cat "$TMP/readiness.err")"
+  [ ! -s "$TMP/readiness.err" ] || fail "readiness was not silent: $(cat "$TMP/readiness.err")"
+  [ "$(jq -r '[.findings[]?.id] | join(" ")' <<<"$output")" = "$1" ] || fail "readiness findings: $output"
+  if [ -z "$1" ]; then
+    [ "$output" = '{"state":"ready"}' ] || fail "converged readiness: $output"
+    return
+  fi
+  jq -e '.state == "drift" and (keys == ["findings", "state"]) and all(.findings[]; keys == ["id", "reason", "repair"])' <<<"$output" >/dev/null \
+    || fail "readiness response shape: $output"
+  while IFS= read -r repair; do
+    case "$repair" in
+      init|migrate) ;;
+      'orca '*) grep -Fxq "${repair#orca }" <<<"$orca_verbs" || fail "readiness repair names an undeclared verb: $repair" ;;
+      *) fail "readiness repair is not a resource command: $repair" ;;
+    esac
+  done < <(jq -r '.findings[].repair' <<<"$output")
+  for pair in "${@:2}"; do
+    jq -e --arg id "${pair%%=*}" --arg repair "${pair#*=}" 'any(.findings[]; .id == $id and .repair == $repair)' <<<"$output" >/dev/null \
+      || fail "readiness finding ${pair%%=*} lacks repair ${pair#*=}: $output"
+  done
+}
+orca_readiness ''
+touch "$TMP/codex-defaults-drift" "$TMP/project-counts-drift" "$TMP/missing-dispatcher"
+rm -f "$TMP/discovery-active"
+orca_readiness 'discovery-timer project-dispatcher launch-settings registration'
+touch "$TMP/service-disabled"
+orca_readiness ''
+rm -f "$TMP/service-disabled" "$TMP/codex-defaults-drift" "$TMP/project-counts-drift" "$TMP/missing-dispatcher"
+touch "$TMP/discovery-active"
+cp "$TMP/invocation" "$TMP/chat-dirty"
+orca_readiness 'chat-reset' 'chat-reset=orca restart'
+rm -f "$TMP/chat-dirty"
+touch "$TMP/yard-stopped"
+if "$ROOT/config/profiles/orca/resources/orca/handler.sh" readiness >"$TMP/readiness-stopped.out" 2>&1; then
+  fail 'readiness answered for a stopped yard'
+fi
+rm -f "$TMP/yard-stopped"
 survival_status() { ENVIRONMENT_PROFILES=orca run_orca status >"$TMP/survival.out"; }
 survival_has() { grep -Fq "$1" "$TMP/survival.out" || fail "$2: $(cat "$TMP/survival.out")"; }
 survival_lacks() { if grep -Fq "$1" "$TMP/survival.out"; then fail "$2: $(cat "$TMP/survival.out")"; fi; }

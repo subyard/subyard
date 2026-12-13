@@ -216,6 +216,17 @@ client_alive() { guest sh -eu -s -- check < "$root/scripts/ssh-client-alive.sh";
 verify_ready
 verify_policy
 client_alive
+# Detailed status shows a stopped enabled Core as drift with its repair.
+status_started=$(date +%s%N)
+yard status > "$state/status-ready.log"
+printf 'status-timing: detailed yard status with Herdr readiness took %sms\n' "$(( ($(date +%s%N) - status_started) / 1000000 ))"
+! grep -Eq '^ +herdr +[a-z0-9-]+ +drift ' "$state/status-ready.log" || fail 'converged Herdr reported drift'
+guest_dev /usr/local/libexec/subyard/herdr-profile stop
+yard status > "$state/status-stopped.log"
+grep -Eq '^ +herdr +core-stopped +drift \(Herdr Core is enabled but stopped; run: .*herdr up\)$' "$state/status-stopped.log" ||
+  fail 'detailed status did not show the stopped Core as drift'
+yard herdr up --yes > "$state/up-stopped.log" 2>&1
+verify_ready
 yard init --yes > "$state/reinit.log" 2>&1
 client_alive
 verify_ready

@@ -34,6 +34,9 @@ type StartupReadiness struct {
 
 var startupDiagnostic = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ,;:._()'/-]{0,239}$`)
 
+// ValidDiagnostic reports whether text fits the public profile diagnostic grammar.
+func ValidDiagnostic(text string) bool { return startupDiagnostic.MatchString(text) }
+
 func decodeStartupReadiness(body []byte) (StartupReadiness, error) {
 	var state StartupReadiness
 	decoder := json.NewDecoder(bytes.NewReader(body))

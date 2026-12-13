@@ -14,5 +14,6 @@ ACTION="sync sync bounded-write not-needed"
 ACTION="logs logs read-only not-needed"
 ACTION="down down host-change reversible"
 ACTION="remove remove runtime-destruction recreatable"
+READINESS=v1
 BRINGUP=up
 SHUTDOWN=down

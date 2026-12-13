@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
@@ -35,19 +36,7 @@ func (cli *CLI) runSecurity(
 			return 2
 		}
 	}
-	incusPort, _ := cli.statusPorts()
-	checker := securityruntime.Runtime{
-		RepositoryRoot: cli.options.RepositoryRoot,
-		Environment:    loaded.Environment,
-		Yard:           loaded.Context,
-		Incus:          incusPort,
-		Stdout:         cli.options.Stdout,
-		Stderr:         cli.options.Stderr,
-		ProxyContracts: cli.resources.ProxyContracts(strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])),
-	}
-	checker.Network = func(ctx context.Context) ([]string, []string) {
-		return cli.networkSecurityFindings(ctx, loaded)
-	}
+	checker := cli.securityChecker(loaded, cli.options.Stdout, cli.options.Stderr)
 	if _, err := checker.CheckSecurity(ctx, requireLive, quiet); err != nil {
 		// Quiet output keeps the failures; a failed live read is one.
 		if !quiet || !errors.Is(err, securityruntime.ErrContract) {
@@ -56,6 +45,24 @@ func (cli *CLI) runSecurity(
 		return 1
 	}
 	return 0
+}
+
+// securityChecker is the one security check of this yard, shared by
+// `security` and the status summary, network audit included.
+func (cli *CLI) securityChecker(loaded config.Loaded, stdout, stderr io.Writer) securityruntime.Runtime {
+	incusPort, _ := cli.statusPorts()
+	return securityruntime.Runtime{
+		RepositoryRoot: cli.options.RepositoryRoot,
+		Environment:    loaded.Environment,
+		Yard:           loaded.Context,
+		Incus:          incusPort,
+		Stdout:         stdout,
+		Stderr:         stderr,
+		ProxyContracts: cli.resources.ProxyContracts(strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])),
+		Network: func(ctx context.Context) ([]string, []string) {
+			return cli.networkSecurityFindings(ctx, loaded)
+		},
+	}
 }
 
 // networkSecurityFindings audits the yard network policy as it applies to

@@ -16,5 +16,6 @@ ACTION="update update yard-change recreatable"
 ACTION="restart restart yard-change reversible"
 ACTION="logs logs read-only not-needed"
 ACTION="down down runtime-destruction irreversible"
+READINESS=v1
 BRINGUP=up
 SHUTDOWN=down

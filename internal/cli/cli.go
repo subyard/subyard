@@ -32,7 +32,6 @@ import (
 	"github.com/Subyard/Subyard/internal/adapters/projectruntime"
 	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/releaseruntime"
-	"github.com/Subyard/Subyard/internal/adapters/securityruntime"
 	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
 	"github.com/Subyard/Subyard/internal/adapters/transport"
@@ -1405,7 +1404,14 @@ func (cli *CLI) statusPorts() (reconcileruntime.IncusReader, ports.InstanceExecu
 	return incusPort, executor
 }
 
-func (cli *CLI) statusFacts(loaded config.Loaded) ports.StatusFactsReader {
+// localStatusFacts reads status for this controller: repair hints carry the
+// yard selector. An owner answering a remote status keeps bare hints, since
+// its yard name need not select that yard on the controller.
+func (cli *CLI) localStatusFacts(loaded config.Loaded) ports.StatusFactsReader {
+	return cli.statusFacts(loaded, cli.yardHint(loaded.Context))
+}
+
+func (cli *CLI) statusFacts(loaded config.Loaded, program string) ports.StatusFactsReader {
 	if cli.options.StatusFacts != nil {
 		return cli.options.StatusFacts
 	}
@@ -1425,13 +1431,8 @@ func (cli *CLI) statusFacts(loaded config.Loaded) ports.StatusFactsReader {
 	})
 	incusPort, executor := cli.statusPorts()
 	return statusruntime.Runtime{
-		Environment: environment, Resources: definitions, Integrations: loaded.Catalog.Integrations(), Profiles: loaded.Catalog.Profiles(), Program: cli.options.Program,
-		Incus: incusPort, Executor: executor,
-		Security: securityruntime.Runtime{
-			RepositoryRoot: cli.options.RepositoryRoot, Environment: loaded.Environment,
-			Yard: loaded.Context, Incus: incusPort, Stdout: io.Discard, Stderr: io.Discard,
-			ProxyContracts: cli.resources.ProxyContracts(strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])),
-		},
+		Environment: environment, Resources: definitions, Integrations: loaded.Catalog.Integrations(), Profiles: loaded.Catalog.Profiles(), Program: program,
+		Incus: incusPort, Executor: executor, Security: cli.securityChecker(loaded, io.Discard, io.Discard),
 	}
 }
 
@@ -1615,7 +1616,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 	}
 	incusPort, executor := cli.statusPorts()
 	service := application.StatusService{
-		Incus: incusPort, Executor: executor, Store: store, Facts: cli.statusFacts(loaded),
+		Incus: incusPort, Executor: executor, Store: store, Facts: cli.localStatusFacts(loaded),
 		LocalAddresses: cli.localAddresses,
 	}
 	status, err := service.Read(ctx, loaded.Context)
@@ -5045,7 +5046,7 @@ func (handler *rpcHandler) status(ctx context.Context) (domain.YardStatus, error
 	incusPort, executor := handler.cli.statusPorts()
 	return (application.StatusService{
 		Incus: incusPort, Executor: executor, Store: store,
-		Facts:          handler.cli.statusFacts(handler.loaded),
+		Facts:          handler.cli.statusFacts(handler.loaded, handler.cli.options.Program),
 		LocalAddresses: handler.cli.localAddresses,
 	}).Read(ctx, handler.loaded.Context)
 }

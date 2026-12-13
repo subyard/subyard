@@ -54,10 +54,8 @@ func (runtime Runtime) ReadStatusFacts(
 ) (domain.StatusFacts, error) {
 	security := "FAIL"
 	if runtime.Security != nil {
-		security, _ = runtime.Security.CheckSecurity(ctx, true, true)
-		if security == "FAIL" {
-			security, _ = runtime.Security.CheckSecurity(ctx, false, true)
-		}
+		// The plain security check: its verdict matches `security` exit status.
+		security, _ = runtime.Security.CheckSecurity(ctx, false, true)
 	}
 	result := domain.StatusFacts{
 		Profiles: strings.Fields(runtime.Environment["ENVIRONMENT_PROFILES"]),
@@ -499,14 +497,11 @@ func ageHuman(age time.Duration) string {
 
 func (runtime Runtime) resourceStatus(ctx context.Context, running bool) []domain.SharedResourceStatus {
 	result := make([]domain.SharedResourceStatus, 0, len(runtime.Resources))
-	program := runtime.Program
-	if program == "" {
-		program = "yard"
-	}
-	timeout := runtime.ProbeTimeout
-	if timeout <= 0 {
-		timeout = 2 * time.Second
-	}
+	program := runtime.program()
+	timeout := runtime.probeTimeout()
+	// Every declared readiness probe shares one phase budget.
+	phaseCtx, cancel := context.WithTimeout(ctx, profile.ReadinessTimeout)
+	defer cancel()
 	for _, definition := range runtime.Resources {
 		status := domain.SharedResourceStatus{
 			Profile: definition.Profile, Name: definition.Name, State: "?",
@@ -533,10 +528,57 @@ func (runtime Runtime) resourceStatus(ctx context.Context, running bool) []domai
 				status.State = "down"
 				status.Hint = program + " " + definition.Command + " " + definition.BringUp
 			}
+			result = append(result, status)
+			result = append(result, runtime.resourceReadiness(phaseCtx, definition)...)
+			continue
 		}
 		result = append(result, status)
 	}
 	return result
+}
+
+// resourceReadiness shows each finding of a resource that declares readiness
+// as a drift row with its repair command. A failed, slow or invalid probe is
+// one unknown row; it never shows as ready or drift.
+func (runtime Runtime) resourceReadiness(ctx context.Context, definition resource.Definition) []domain.SharedResourceStatus {
+	if definition.Readiness == "" {
+		return nil
+	}
+	started := time.Now()
+	var stdout boundedReadiness
+	err := ctx.Err()
+	if err == nil {
+		probe := exec.CommandContext(ctx, definition.HandlerPath(), "readiness")
+		probe.Env = append(environment(runtime.Environment), "SUBYARD_PROFILE_SELECTED=1")
+		probe.Stdout = &stdout
+		err = runBounded(probe)
+	}
+	var readiness resource.Readiness
+	if err == nil && ctx.Err() == nil {
+		readiness, err = definition.DecodeReadiness(stdout)
+	}
+	if contextErr := ctx.Err(); err != nil || contextErr != nil {
+		diagnostic := profileCheckDiagnostic(err, contextErr, time.Since(started))
+		return []domain.SharedResourceStatus{{
+			Profile: definition.Profile, Name: definition.Name + "-readiness", State: "?",
+			Hint: strings.TrimSuffix(strings.TrimPrefix(diagnostic, " ("), ")"),
+		}}
+	}
+	var result []domain.SharedResourceStatus
+	for _, finding := range readiness.List() {
+		result = append(result, domain.SharedResourceStatus{
+			Profile: definition.Profile, Name: finding.ID, State: "drift",
+			Hint: finding.Reason + "; run: " + runtime.program() + " " + finding.Repair,
+		})
+	}
+	return result
+}
+
+type boundedReadiness []byte
+
+func (output *boundedReadiness) Write(data []byte) (int, error) {
+	*output = append(*output, data[:min(len(data), resource.ReadinessOutputLimit+1-len(*output))]...)
+	return len(data), nil
 }
 
 var dashboardHostname = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$`)
@@ -642,6 +684,12 @@ func (runtime Runtime) profileCheck(ctx context.Context, definition profile.Defi
 	if stderr != nil {
 		probe.Env, probe.Stderr = append(probe.Env, "SUBYARD_PROFILE_DIAGNOSTICS=1"), stderr
 	}
+	return runBounded(probe)
+}
+
+// runBounded runs a read-only profile probe in its own process group, so its
+// context ends every descendant.
+func runBounded(probe *exec.Cmd) error {
 	probe.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	probe.Cancel = func() error {
 		if probe.Process == nil {

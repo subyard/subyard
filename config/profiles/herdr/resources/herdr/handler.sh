@@ -191,6 +191,55 @@ up_ready() {
     discovery_scheduled && as_dev "$helper" registration-ready 2>/dev/null
 }
 
+# Silent readiness for yard status: one JSON object of findings, each with its
+# repair. A Herdr that is not installed or not enabled has nothing to repair.
+# Every check runs, and a guest read that fails counts as its finding; a yard
+# that is stopped, before or after the checks, or an unreadable unit state is
+# no answer. Checks that need a running Core run only while Core answers.
+readiness() {
+  local core clean state
+  local -a findings=()
+  finding() { findings+=("$(jq -cn --arg id "$1" --arg reason "$2" --arg repair "$3" '{id:$id,reason:$reason,repair:$repair}')"); }
+  yard_running || exit 1
+  if [ "$YARD_KIND" != container ] || [ "$NESTED_E2E_VMS" = 1 ] || ! yexec test -x "$helper"; then
+    printf '{"state":"ready"}\n'
+    return
+  fi
+  state=$(yexec systemctl show -p UnitFileState --value "$unit") || exit 1
+  case "$state" in
+    enabled|enabled-runtime|linked|linked-runtime|alias) ;;
+    *) printf '{"state":"ready"}\n'; return ;;
+  esac
+  core=$(observe 2>/dev/null) || core=unavailable
+  if [ "$core" = null ]; then
+    # After a DEV_USER rename the runtime is stale and init starts Core again.
+    if [ "$(yexec cat "$helper.sha256" 2>/dev/null)" = "$( (digest) 2>/dev/null)" ]; then
+      finding core-stopped 'Herdr Core is enabled but stopped' 'herdr up'
+    else
+      finding core-stopped 'Herdr Core is enabled but stopped and its runtime is stale' init
+    fi
+  fi
+  ( core_release check ) >/dev/null 2>&1 || finding core-release 'Herdr Core is missing or below the supported minimum release' 'herdr up'
+  [ "$(yexec loginctl show-user "$DEV_USER" -p Linger --value 2>/dev/null)" = yes ] ||
+    finding linger 'Lingering is disabled for the developer, so Core stops after the last logout' 'herdr up'
+  discovery_scheduled >/dev/null 2>&1 || finding discovery-timer 'Checkout discovery timer is inactive' 'herdr up'
+  { yexec test -x "$project_hook" && yexec cmp -s - "$project_hook" < "$here/projects-changed.sh"; } >/dev/null 2>&1 ||
+    finding project-hook 'Herdr project hook is missing or stale' 'herdr up'
+  ( route_ready ) >/dev/null 2>&1 || finding route 'Herdr SSH route is unpublished or unreachable' 'herdr up'
+  if [ "$core" != null ] && [ "$core" != unavailable ]; then
+    clean=$(jq -r '.CleanStart // empty' <<< "$core" 2>/dev/null) || clean=''
+    [ "$clean" != absent ] || finding clean-start 'Herdr Core runs without the clean startup marker' 'herdr restart'
+    as_dev "$helper" registration-ready >/dev/null 2>&1 || finding registration 'Herdr project registration is not ready' 'herdr sync'
+  fi
+  # A yard that stopped while the checks ran fails them all: no answer.
+  yard_running || exit 1
+  if [ "${#findings[@]}" -eq 0 ]; then
+    printf '{"state":"ready"}\n'
+  else
+    printf '%s\n' "${findings[@]}" | jq -cs '{state:"drift",findings:.}'
+  fi
+}
+
 # A DEV_USER rename only stops Herdr: the runtime refresh after it reinstalls
 # the units for the new login and starts an enabled Core. Core runs in the
 # developer's user manager, so an installed Herdr claims its executable there.
@@ -281,7 +330,7 @@ if [ "$action" = pair ]; then
   parse_pair "$@"
 else
   case "$action:$#:${1:-}" in
-    update:1:--force|logs:1:--follow|sync:1:--restore|up:0:|status:0:|is-up:0:|sync:0:|update:0:|restart:0:|logs:0:|down:0:) ;;
+    update:1:--force|logs:1:--follow|sync:1:--restore|up:0:|status:0:|is-up:0:|readiness:0:|sync:0:|update:0:|restart:0:|logs:0:|down:0:) ;;
     *) svc_usage_error 'invalid Herdr command or arguments' ;;
   esac
 fi
@@ -417,6 +466,8 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         if [ "$result" != null ]; then die 'Herdr Core is still running or was started by another client'; fi
         guest_ssh remove ;;
     esac ;;
-  '') [ "$action" = is-up ] && yard_running && running && route_ready ;;
+  '')
+    if [ "$action" = readiness ]; then readiness; exit; fi
+    [ "$action" = is-up ] && yard_running && running && route_ready ;;
   *) die 'unsupported Herdr execution mode' ;;
 esac
