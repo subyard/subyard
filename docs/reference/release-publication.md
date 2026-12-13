@@ -145,7 +145,7 @@ results cover Debian 13, Ubuntu 24.04 and Ubuntu 26.04 on the final candidate by
 `publish --level ordinary|full [--level-reason TEXT]` passes the level to the acceptance job, which
 records the level, its reason, the baseline tag and the changed migration paths as `release_level`
 and prints `RELEASE_LEVEL LEVEL reason=REASON`. The baseline is the highest `vX.Y.Z` tag below the
-candidate version that the candidate commit contains, read from the acceptance job's full clone.
+candidate version on any branch, as for the upgrade pin, read from the acceptance job's full clone.
 Migration or update-contract paths name a migration or transition (`migrat` or `transition`) or belong
 to the update contract: `scripts/install-runtime-release.sh`, `dev/bootstrap-runtime.sh`,
 `dev/release-assets.sh`, `internal/cli/update*.go`, `internal/cli/release_*.go` and

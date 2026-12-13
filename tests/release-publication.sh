@@ -950,7 +950,7 @@ class Contracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.validate_attestation(legacy, self.identity, self.output / "source")
 
-    def test_release_scope_uses_previous_merged_tag_and_product_migration_paths(self):
+    def test_release_scope_uses_previous_tag_on_any_branch_and_product_migration_paths(self):
         repository = self.directory / "scope-repository"
         repository.mkdir()
         def git(*arguments):
@@ -983,9 +983,13 @@ class Contracts(unittest.TestCase):
             self.assertEqual(REAL_RELEASE_SCOPE("1.2.3", changed),
                              ("v1.2.2", ["config/identity/transition.py", "internal/releasetransition/plan.go"]))
             self.assertEqual(REAL_RELEASE_SCOPE("1.2.3", "f" * 40), (None, None))
-            git("checkout", "-q", "-b", "side", first)
-            side = commit("scripts/side.sh")
-            self.assertEqual(REAL_RELEASE_SCOPE("1.2.3", side), ("v1.2.1", []))
+            # A release tagged on a release branch that main never merges is still the baseline.
+            git("checkout", "-q", "-b", "release/1.4", changed)
+            commit("docs/release-notes.md")
+            git("tag", "v1.4.0")
+            git("checkout", "-q", "main")
+            later = commit("scripts/later.sh")
+            self.assertEqual(REAL_RELEASE_SCOPE("1.5.0", later), ("v1.4.0", []))
 
     def test_release_level_decision_requires_full_for_migration_changes(self):
         clean, changed, unknown = ("v1.2.2", []), ("v1.2.2", ["internal/migration/a.go"]), (None, None)

@@ -1587,12 +1587,14 @@ def accept_status(github, directory, identity, seconds):
 
 
 def release_scope(version, commit):
-    """Return the previous release tag merged into commit and the migration paths changed since it.
+    """Return the previous release tag and the migration paths changed between it and commit.
 
-    The tag or its diff may be unavailable locally; that returns (None, None), never an empty change list."""
+    The previous release is the highest earlier vX.Y.Z tag on any branch, as for the upgrade pin: releases
+    are tagged on release branches that master does not contain. The tag or its diff may be unavailable
+    locally; that returns (None, None), never an empty change list."""
     target = tuple(int(part) for part in version.split("."))
     try:
-        tags = subprocess.check_output(["git", "tag", "--list", "v[0-9]*", "--merged", commit], cwd=ROOT, text=True,
+        tags = subprocess.check_output(["git", "tag", "--list", "v[0-9]*"], cwd=ROOT, text=True,
                                        stderr=subprocess.DEVNULL).split()
         released = sorted((tuple(int(part) for part in tag[1:].split(".")), tag) for tag in tags
                           if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and tuple(int(part) for part in tag[1:].split(".")) < target)
