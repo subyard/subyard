@@ -188,3 +188,41 @@ func TestYardStateRPCProjectCopyAbortRecordsTheChange(t *testing.T) {
 		t.Fatalf("abort kept the counter %q", before)
 	}
 }
+
+// A prepared local execution records its change under the barrier it holds.
+func TestYardStatePreparedExecuteRecordsTheChange(t *testing.T) {
+	fixture, id, incus := yardStateFixture(t)
+	store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
+	runYardStateCLI(t, fixture, incus, "-Y", "default", "status")
+	before := store.Change(id)
+	program := fixture.New(Options{Program: "yard", Arguments: []string{"config", "set", "DEV_SUDO", "yes", "--scope", "host", "--yes"}, Incus: incus, Executor: incus})
+	program.yardStateRefresh = func(string) bool { return true }
+	if code := program.Run(context.Background()); code != 0 || program.yardStateBumped == 0 || store.Change(id) == before {
+		t.Fatalf("code=%d: the execution did not record its change under the barrier", code)
+	}
+}
+
+// A drift settles only when an observation at least SettleAge later repeats
+// it; a probe diagnostic does not count.
+func TestYardStateSettlesOnlyAfterSettleAge(t *testing.T) {
+	fixture, id, incus := yardStateFixture(t)
+	store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
+	program := fixture.New(Options{Program: "yard", Incus: incus, Executor: incus})
+	inputs := yardstate.Inputs{Engine: Version, Change: "/"}
+	unknown := func(elapsed string) []yardstate.Record {
+		return []yardstate.Record{{Source: "resource/demo.x", State: yardstate.StateUnknown, Diagnostic: "profile check elapsed_ms=" + elapsed}}
+	}
+	start := time.Now()
+	for _, step := range []struct {
+		at      time.Duration
+		elapsed string
+		settled bool
+	}{{0, "1", false}, {time.Minute, "2", false}, {time.Minute + yardstate.SettleAge, "3", true}} {
+		if !program.writeYardState(context.Background(), time.Second, store, id, inputs, start.Add(step.at), unknown(step.elapsed)) {
+			t.Fatal("write failed")
+		}
+		if got := store.Read(id); got == nil || got.Settled != step.settled {
+			t.Fatalf("at %v: %+v, want settled=%v", step.at, got, step.settled)
+		}
+	}
+}

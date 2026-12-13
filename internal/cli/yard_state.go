@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -19,6 +18,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
 	"github.com/Subyard/Subyard/internal/safefs"
+	"github.com/Subyard/Subyard/internal/uninstall"
 	"github.com/Subyard/Subyard/internal/yardstate"
 	"golang.org/x/sys/unix"
 )
@@ -31,9 +31,9 @@ const (
 	yardStateProbeLimit = 60 * time.Second
 	// yardStateWriteWait bounds the worker's wait for the owner write admission.
 	yardStateWriteWait = 2 * time.Second
-	// yardStateChangeWait bounds a detached worker's wait to record a change
-	// that its command could not record without waiting.
-	yardStateChangeWait = 10 * time.Minute
+	// yardStateChangeWait is how often a detached worker waiting to record a
+	// change checks that the installation it waits for remains.
+	yardStateChangeWait = time.Minute
 	yardStatePasses     = 3
 	// yardStateHostChange names the host's counter to the worker.
 	yardStateHostChange = "host"
@@ -74,7 +74,8 @@ func (cli *CLI) yardStateInputs(ctx context.Context, store yardstate.Store, id s
 // writeYardState writes a snapshot observed from observedAt under the owner
 // write admission, waiting at most wait for an owner mutation. A skipped write
 // leaves the previous snapshot, which is not current, to the next refresh. A
-// snapshot that repeats the previous one under the same inputs is settled.
+// snapshot settles when it repeats a settled one, or one observed at least
+// SettleAge before under the same inputs.
 func (cli *CLI) writeYardState(ctx context.Context, wait time.Duration, store yardstate.Store, id string, inputs yardstate.Inputs, observedAt time.Time, records []yardstate.Record) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
 	defer cancel()
@@ -84,7 +85,8 @@ func (cli *CLI) writeYardState(ctx context.Context, wait time.Duration, store ya
 	}
 	defer release()
 	previous := store.Read(id)
-	settled := previous != nil && previous.Inputs == inputs && reflect.DeepEqual(previous.Records, records)
+	settled := previous != nil && previous.Inputs == inputs && yardstate.SameRecords(previous.Records, records) &&
+		(previous.Settled || observedAt.Sub(previous.ObservedAt) >= yardstate.SettleAge)
 	return store.Write(id, yardstate.Snapshot{Schema: yardstate.Schema, Inputs: inputs, ObservedAt: observedAt.UTC(), Settled: settled, Records: records}) == nil
 }
 
@@ -155,18 +157,13 @@ func (cli *CLI) runYardStateRefresh(ctx context.Context, change string) int {
 	if !ok {
 		return 0
 	}
-	if change != "" {
-		if change == yardStateHostChange {
-			change = ""
-		}
-		waitCtx, cancel := context.WithTimeout(ctx, yardStateChangeWait)
-		release, admitted, err := cli.auditWriteAdmission(filepath.Dir(store.Root))(waitCtx)
-		cancel()
-		if err != nil || !admitted {
-			return 0
-		}
-		_ = store.Bump(change)
-		release()
+	if change == yardStateHostChange {
+		change = "" // the host's counter
+	} else if change == "" {
+		change = "-" // no change to record
+	}
+	if change != "-" && !cli.recordDeferredYardStateChange(ctx, store, change) {
+		return 0
 	}
 	probe, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 	release, admitted, err := cli.auditWriteAdmission(filepath.Dir(store.Root))(probe)
@@ -186,6 +183,42 @@ func (cli *CLI) runYardStateRefresh(ctx context.Context, change string) int {
 	for pass := 0; pass < yardStatePasses && cli.refreshYardStates(ctx, store); pass++ {
 	}
 	return 0
+}
+
+// recordDeferredYardStateChange waits for the owner barrier as long as the
+// installation it started in stays, then records the change. Workers for one
+// target coalesce: one that finds another waiting leaves the change to it,
+// which records after the barrier frees, so after this change too. The waiter
+// gives up its lock before it records, so a later change starts a new waiter.
+func (cli *CLI) recordDeferredYardStateChange(ctx context.Context, store yardstate.Store, target string) bool {
+	home := filepath.Dir(store.Root)
+	epoch, err := uninstall.ReadOwnerEpoch(home)
+	if err != nil {
+		return false
+	}
+	unlockTarget, ok := store.LockChange(target)
+	if !ok {
+		return false
+	}
+	admit := cli.auditWriteAdmission(home)
+	for {
+		waitCtx, cancel := context.WithTimeout(ctx, yardStateChangeWait)
+		release, admitted, err := admit(waitCtx)
+		cancel()
+		if err == nil && admitted {
+			unlockTarget()
+			_ = store.Bump(target)
+			release()
+			return true
+		}
+		// A refusal, or a new installation epoch, ends the wait: that
+		// installation has no snapshot this change could outdate.
+		current, epochErr := uninstall.ReadOwnerEpoch(home)
+		if err == nil || ctx.Err() != nil || epochErr != nil || current != epoch {
+			unlockTarget()
+			return false
+		}
+	}
 }
 
 // refreshYardStates runs one pass over the local yards and prunes the
@@ -251,7 +284,9 @@ type yardStateDispatch struct {
 }
 
 // yardStateChangeTarget is the counter a change bumps: the local yard's ID, or
-// the host's ("") for a shared owner change or a yard without an ID.
+// the host's ("") for a shared owner change or a yard without an ID. Init of
+// a new yard has no ID yet when its target is taken, so it bumps the host's
+// counter on purpose: that outdates every snapshot, which is always safe.
 func yardStateChangeTarget(yard domain.Context, host bool) string {
 	if host || yard.AccessKind != domain.AccessLocal || yard.Paths.ConfigHome == "" {
 		return ""

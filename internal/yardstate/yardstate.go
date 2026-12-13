@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -173,6 +174,14 @@ func validRepair(repair string) bool {
 	}
 	command, verb, ok := strings.Cut(repair, " ")
 	return ok && domain.SafeName(command) && domain.SafeName(verb)
+}
+
+// SameRecords compares observations by source, state and findings; a
+// diagnostic such as a probe's elapsed time does not count.
+func SameRecords(a, b []Record) bool {
+	return slices.EqualFunc(a, b, func(x, y Record) bool {
+		return x.Source == y.Source && x.State == y.State && slices.Equal(x.Findings, y.Findings)
+	})
 }
 
 // Drift counts the findings of drifting records; unknown records count apart.
@@ -346,7 +355,7 @@ func (store Store) Prune(keep map[string]bool) error {
 	var failures []error
 	for _, entry := range entries {
 		id, _, _ := strings.Cut(entry.Name(), ".")
-		if domain.YardIDShape(id) && !keep[id] && (entry.Name() == id+".json" || entry.Name() == id+changedSuffix) {
+		if domain.YardIDShape(id) && !keep[id] && slices.Contains([]string{id + ".json", id + changedSuffix, id + changedSuffix + ".lock"}, entry.Name()) {
 			if err := os.Remove(filepath.Join(store.Root, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 				failures = append(failures, err)
 			}
@@ -356,8 +365,22 @@ func (store Store) Prune(keep map[string]bool) error {
 }
 
 // LockRefresh takes the host's single refresh-worker lock without waiting.
-func (store Store) LockRefresh() (release func(), ok bool) {
-	lock, err := safefs.OpenLock(filepath.Join(store.Root, refreshLock), 0o600)
+func (store Store) LockRefresh() (release func(), ok bool) { return store.lock(refreshLock) }
+
+// LockChange takes the lock of a worker waiting to record a change of the
+// yard, or of the host for an empty id, without waiting.
+func (store Store) LockChange(id string) (release func(), ok bool) {
+	if id == "" {
+		return store.lock(hostCounter + ".lock")
+	}
+	if !domain.YardIDShape(id) {
+		return nil, false
+	}
+	return store.lock(id + changedSuffix + ".lock")
+}
+
+func (store Store) lock(name string) (release func(), ok bool) {
+	lock, err := safefs.OpenLock(filepath.Join(store.Root, name), 0o600)
 	if err != nil {
 		return nil, false
 	}

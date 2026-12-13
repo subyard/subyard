@@ -651,7 +651,10 @@ func (prepared *preparedCommand) Execute(ctx context.Context, orchestrator *appl
 		}
 		defer unlock()
 		// Runs before unlock: the change is recorded under the barrier it made.
-		defer prepared.CLI.bumpYardStateHeld(yardStateChangeTarget(prepared.Loaded.Context, sharedOwnerChange(prepared.Definition, prepared.Arguments)))
+		// A full uninstall and its recovery bind the data home and write none.
+		if !recovery {
+			defer prepared.CLI.bumpYardStateHeld(yardStateChangeTarget(prepared.Loaded.Context, sharedOwnerChange(prepared.Definition, prepared.Arguments)))
+		}
 		// The binding gate decision: under the barrier every journal writer
 		// holds, before any effect.
 		if err := prepared.bindGate(ctx); err != nil {
