@@ -32,7 +32,13 @@ cleanup() {
       [ -f "$diagnostic" ] || continue
       printf 'identity diagnostic: %s\n' "${diagnostic##*/}"
       grep -E '^yard:|^Error|^telemetry:|^git-fetch:|identity transition|identity prerequisite|changed since|pending identity|native identity' "$diagnostic" | tail -12
+      printf 'identity diagnostic tail: %s\n' "${diagnostic##*/}"
+      grep -vE '^ *(guard|verify|desired|observed):' "$diagnostic" | tail -25
     done
+    # Owner unit history explains a runtime that turns stale after its apply.
+    guest systemctl show subyard-telemetry.service subyard-telemetry-runs.service --no-pager \
+      -p Id,ActiveState,SubState,UnitFileState,User,MainPID,ActiveEnterTimestamp,InactiveEnterTimestamp,NRestarts || true
+    guest journalctl --no-pager -o short-precise -n 60 -u subyard-telemetry.service -u subyard-telemetry-runs.service || true
     guest python3 - <<'PYG'
 import json,pwd
 from pathlib import Path
