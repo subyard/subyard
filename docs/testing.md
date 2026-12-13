@@ -690,7 +690,7 @@ A new fingerprint alone is not a reason to cancel or repeat an unaffected check.
 gate cannot reuse that evidence, record that specific binding/coverage limit as the rerun reason.
 
 Reassess a rebase or changed candidate by affected contracts. Reuse only supported, still-bound
-results under the [candidate import/transfer limits](reference/release-publication.md#one-release-candidate); supporting diagnostics
+results under the [candidate import/transfer limits](reference/release-publication.md#acceptance-collector); supporting diagnostics
 do not replace required fresh, continuous or full end-to-end gates.
 
 ### Report deviations from the guide
@@ -870,10 +870,10 @@ Known limits:
   carry the old titles, so a full run can cancel them; let them finish or cancel them by hand first.
 
 A red check is a finding to fix early. Periodic E2E
-is separate from [release acceptance](reference/release-publication.md#one-release-candidate).
+is separate from [release acceptance](reference/release-publication.md#acceptance-collector).
 
 `dev/ci/plan-periodic-checks.py` and the release collector share the loader for the
-[core and profile check declarations](reference/release-publication.md#one-release-candidate).
+[core and profile check declarations](reference/release-publication.md#acceptance-collector).
 Published upgrades
 use the TSV's `direct`/`refusal` expectation (`anchor` and `hop` rows are direct) and the catalog's
 exact agent selection; uncatalogued direct rows run agent-free and refusal rows run the refusal

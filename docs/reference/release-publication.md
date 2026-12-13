@@ -3,73 +3,68 @@
 A stable version is reserved only by final publication. Preparation or acceptance failures
 create no `vMAJOR.MINOR.PATCH` ref, so a corrected commit can use the same version.
 
+Every candidate check runs in GitHub Actions on clean runners, and acceptance and publication are
+decided there from those results. The operator's checkout only starts the workflows and watches
+them; its configuration, test-VM broker and caches never affect a release.
+
 ## Operator commands and retained state
 
-Run from the managed development checkout with Python 3, authenticated GitHub CLI and the
-[acceptance prerequisites](#one-release-candidate). The dispatch workflows must exist
-on the default branch; the source commit must contain the release tooling. A
+Run from a development checkout with Python 3 and an authenticated GitHub CLI. The dispatch
+workflows must exist on the default branch; the source commit must contain the release tooling. A
 [compatible workflow ref](#workflow-ref-selection) must have the candidate as its head and run its
 own release workflows. For a candidate behind the default branch, push a release branch at that
 commit before preparation.
-Choose worktree checks using the
-[validation policy](../../.agents/skills/subyard-dev-flow/SKILL.md#choose-checks-by-risk).
 
 ```sh
-python3 dev/release-acceptance.py preflight
-python3 dev/release-acceptance.py prepare --version X.Y.Z --output .build/release-local
-dev/release.sh preflight --output .build/release-local
-```
-
-The publication preflight reads a frozen local collector, including pending checks, and measures
-its full source manifest and existing public evidence. Repeat `--manifest FILE` for real v1
-manifests of planned DIRECT source snapshots. It uploads and reads back a deterministic bounded
-Git blob through the normal encoder/decoder, checking the selected repository's Contents write/read
-access even for small projections. It creates no acceptance, tag, release or workflow dispatch and
-does not alter the collector. Dispatch authorization and future evidence growth are not certified;
-final publication still validates the complete actual attestation. Only sanitized public evidence
-is transported. A failed preflight stops expensive dependent work.
-
-Record the frozen source/build, check commands and owners. Start ready local checks in one
-terminal while preparation CI runs in another:
-
-```sh
-python3 dev/release-acceptance.py run --output .build/release-local
-# In a second terminal, against the same frozen public source:
-dev/release.sh prepare --version X.Y.Z --commit FULL_SHA
-```
-
-After CI, compare actual binaries and consumed runtime inputs/modes and use
-[reviewed evidence transfers](#reviewed-evidence-transfers) for equivalent complete
-original PASS results. Rerun affected or missing checks; `accept` reuses applicable imported results:
-
-```sh
+dev/release.sh prepare --version X.Y.Z --commit FULL_SHA --workflow-ref release/X.Y.Z-SHORT12
 dev/release.sh accept --candidate rRUN_ID-aATTEMPT
-dev/release.sh publish --candidate rRUN_ID-aATTEMPT
+dev/release.sh retry-hosted --candidate rRUN_ID-aATTEMPT   # after a hosted job failed
+dev/release.sh publish --candidate rRUN_ID-aATTEMPT [--level full --level-reason TEXT]
 ```
 
-For a CI-prepared candidate, `verify`, ShellCheck, local adapters and released-caller compatibility
-are counted from the successful preparation jobs and not repeated; `release-acceptance.py run` with
-`--only NAME --rerun` replaces a counted result with a local run. A locally prepared candidate runs them.
+| Command | Effect |
+| --- | --- |
+| `prepare` | Dispatches `release.yml` on the pinned commit, downloads its artifact, then dispatches `release-vm.yml` for every hosted check. Prints `CANDIDATE ID DIRECTORY`. |
+| `accept` | Waits up to six hours for the hosted checks (`--ci-wait-seconds`, `0` for a snapshot, at most 86400), then counts their results and prints `ACCEPTANCE open=CHECK status=STATUS` for each check that blocks acceptance. Exits 0 when every required check passed. Runs no check. |
+| `retry-hosted` | Reruns the failed, cancelled and timed-out jobs of the hosted run once it finished. |
+| `publish` | Dispatches `release-publish.yml`, whose `accept` job decides acceptance from CI results and whose `publish` job tags and publishes. Waits for the run and verifies the published release. |
 
-After downloading the preparation artifact, `prepare` also dispatches `release-vm.yml` asynchronously
-for the 50 exact IDs in `CI_HOSTED_CHECKS`. When this controller prepares an older candidate, its request
-holds only the IDs that both its pinned source and this controller list. Repeating preparation recomputes
-that set and refuses a retained request whose IDs differ. The workflow needs a branch whose head is the candidate
-commit and a reviewed workflow blob in `CI_HOSTED_POLICIES`; otherwise it reports the refusal and
-leaves those checks open. It downloads the exact preparation run/attempt artifact, uses the shared
-hosted pool setup, and runs one fresh collector selection per job (up to 12 jobs at once, each bounded to
-350 minutes; one failed job never cancels the others). Repeating preparation discovers the durable
-request instead of dispatching another. `accept` runs local checks first, waits up to six hours for that
-request, then counts completed successful jobs of every run attempt. Locally it then runs only the
-requested hosted checks whose jobs failed, are missing or were refused; checks whose jobs still run stay
-pending (`CI-HOSTED pending: CHECKS`) and the result stays incomplete. `--ci-wait-seconds 0` collects the
-current snapshot without waiting, with the same split; a nonzero override is bounded to 86400 seconds.
-With a wait of at least ten minutes, a request that still has no discovered run falls back to local runs;
-after a shorter wait, including `0`, its checks stay pending. When GitHub cannot be read or the inventory
-exceeds the reviewed limit, every requested hosted check falls back to a local run. After a local check fails,
-`accept` neither waits nor runs hosted checks locally: it counts finished hosted results and leaves the
-rest pending for a later `accept`. Collection prints `CI-HOSTED CHECK run=RUN job=JOB` or
-`CI-HOSTED-SKIP CHECK: REASON`.
+### Preparation
+
+`prepare` pins a full lowercase 40-character commit SHA and stable version. Release preparation
+runs native ARM64 and host-free verification in parallel after input validation.
+Host-free verification runs core and profile checks, CLI freshness, the profile inventory and every
+declared profile preflight (`release-acceptance.py run-preflights`). Final preparation waits for these
+same-attempt jobs before running local adapters and the complete released-caller compatibility matrix.
+It builds final-version assets once and uploads their source archive, exact inventory and SHA-256
+identity manifest for 90 days. While waiting under `subyard-github run`, the CLI refreshes an expired
+broker token after HTTP 401 and retries the failed API call or download once.
+
+The candidate's acceptance output imports the `package` result from the downloaded assets and records
+`shellcheck`, `verify` and every `profile-preflight:NAME` as passed by `host-free-verify` and
+`local-adapters` and `compatibility` as passed by `prepare` (`execution: ci-preparation`). It counts
+them only when the candidate's own code declares `CI_PREPARED_CHECKS` and its `release.yml` blob is
+listed in `CI_COUNTED_POLICIES`, which every reviewed `release.yml` change must update. Profile
+preflights count only under a blob in `CI_PREFLIGHT_POLICIES`. Publication rechecks the run's policy
+and prints counted results as `ci_counted`. Publication never rebuilds these assets.
+
+Recovery checks the exact same-attempt job inventory against the executed workflow file at the
+native run's immutable `head_sha`. Only explicitly recorded workflow Git-blob identities are accepted.
+Unknown policies fail closed. Workflow edits must register the new reviewed blob identity and retain
+historical policies needed for recovery; the owning workflow contract checks this binding. Job count
+alone never selects a legacy policy.
+
+### Hosted release checks
+
+After downloading the preparation artifact, `prepare` dispatches `release-vm.yml` asynchronously for
+the 50 exact IDs in `CI_HOSTED_CHECKS`, which with the CI-prepared checks cover every release check.
+The request needs a branch whose head is the candidate commit and a candidate `release-vm.yml` blob in
+`CI_HOSTED_NESTED_POLICIES`; otherwise `prepare` prints `CI-HOSTED-SKIP all: REASON` and dispatches
+nothing. Repeating preparation discovers the durable request in `ci-hosted.json` instead of
+dispatching another, and refuses a retained request whose check inventory changed. The workflow
+downloads the exact preparation run/attempt artifact, uses the shared hosted pool setup, and runs one
+fresh collector selection per job (up to 12 jobs at once, each bounded to 350 minutes; one failed job
+never cancels the others).
 
 Hosted jobs lease a VM for every check except those in `CI_HOSTED_RUNNER`, currently
 `profile:android/share`: its job runs `periodic-e2e.sh acceptance` with `SUBYARD_E2E_TIER=runner`
@@ -79,51 +74,40 @@ needs a single nesting level, so `profile:android/share` keeps its runner tier t
 other physical check requires a VM. Hosted jobs with a pool set its vCPU count from
 the candidate check's `lease.cpu` when declared.
 
-Hosted checks that declare `needs: ["nested-vm"]` and resolve to the VM tier at the full
-release level need a supported Intel runner. They go in the `nested` input, which `prepare`
-sends only when the candidate's `release-vm.yml` blob is in
-`CI_HOSTED_NESTED_POLICIES`; with an older blob they stay local. Like the
-[Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each runs as job `CHECK #1` in
-the first run and as `CHECK #1` to `CHECK #3` in each retry; a copy on AMD or on an Intel runner under Hyper-V skips the check and leaves no
-evidence. The `reschedule` job of a run's first attempt dispatches the checks whose copies all
-skipped as `Subyard REQUEST nested attempt N` on the same ref, up to 45 runs, after it verified that
-the ref's head is still the candidate commit. A rerun attempt (`retry-hosted` or Re-run) never
-reschedules. `accept` finds that chain by run title and waits until it is finished: no run is
-incomplete and no dispatch of the last run is younger than ten minutes without its run. Copies count only once
-their whole run attempt completed: a check counts the lowest passing copy of the newest attempt
-that ran it on Intel, once; a copy that ran there and failed fails that attempt, and publication
-refuses a copy whose sibling failed so or has not finished. A nested check of a
-live chain stays pending, also past the wait. An exhausted, cancelled or branch-moved chain, a lost
-dispatch, two runs claiming one attempt (that attempt is refused) or an Intel failure leave the check
-to the local fallback. Rerunning `accept` after an interruption rediscovers the chain from GitHub.
+Hosted checks that declare `needs: ["nested-vm"]` and resolve to the VM tier at the full release
+level, and the release smoke on all three images, need a supported Intel runner and go in the
+`nested` input. Like the [Periodic E2E nested job](../testing.md#periodic-e2e-on-hosted-runners), each
+runs as job `CHECK #1` in the first run and as `CHECK #1` to `CHECK #3` in each retry; a copy on AMD or
+on an Intel runner under Hyper-V skips the check and leaves no evidence. The `reschedule` job of a
+run's first attempt dispatches the checks whose copies all skipped as `Subyard REQUEST nested attempt N`
+on the same ref, up to 45 runs, after it verified that the ref's head is still the candidate commit. A
+rerun attempt (`retry-hosted` or Re-run) never reschedules. Acceptance finds that chain by run title.
+The chain is alive while a run is incomplete or the last run dispatched the next attempt less than
+ten minutes ago; `accept` waits until it is not. Copies count only once their whole run attempt
+completed: a check counts the lowest passing copy of the newest attempt that ran it on Intel, once; a
+copy that ran there and failed fails that attempt, and publication refuses a copy whose sibling failed
+so or has not finished. An exhausted, cancelled or branch-moved chain, a lost dispatch, two runs
+claiming one attempt (that attempt is refused) or an Intel failure leave the check open.
 
-Do not cancel the hosted run when one job fails. Once it finishes, rerun its failed jobs with one command:
-
-```sh
-dev/release.sh retry-hosted --candidate rRUN_ID-aATTEMPT
-```
-
-It reruns every failed, cancelled and timed-out job of the run, once at least one of their checks
-is still open locally, and prints
-`CI-HOSTED-RETRY run=RUN attempt=N checks=...`; a running `accept` then waits for attempt N too.
-GitHub keeps the only state: while the run is in progress the command prints `CI-HOSTED attempt=N running`,
-so repeating it after a lost response is safe. When the outcome of its rerun request stays unknown inside a
-running `accept`, that `accept` keeps open hosted checks pending; repeat `retry-hosted` after it exits. It refuses when the run passed, when no failed job's check
-is still open (use `retry CHECK`), and once a running `accept` has started its local fallback. A failed
-nested check copy reruns with the rest on any runner CPU and the message says so: a rerun never
-reschedules, so its result counts only from Intel once the new attempt completed, and otherwise the
-check falls back to a local run. Evidence
-artifacts are named `ci-hosted-JOB_INDEX-ATTEMPT`, and `ci-hosted-copyCOPY-JOB_INDEX-ATTEMPT` for nested
-copies (older `ci-hosted-JOB_INDEX` names still count); a job GitHub carries into a rerun keeps the evidence
-of the attempt that ran it. A later attempt's PASS does not count for a check already run locally.
+Do not cancel the hosted run when one job fails. Once it finishes, `retry-hosted` reruns every
+failed, cancelled and timed-out job whose check is still open and prints
+`CI-HOSTED-RETRY run=RUN attempt=N checks=...`. GitHub keeps the only state: while the run is in
+progress the command prints `CI-HOSTED attempt=N running`, so repeating it after a lost response is
+safe. It refuses when the run passed or when no failed job's check is still open. A failed nested
+check copy reruns with the rest on any runner CPU and the message says so: a rerun never
+reschedules, so its result counts only from Intel once the new attempt completed. Evidence artifacts
+are named `ci-hosted-JOB_INDEX-ATTEMPT`, and `ci-hosted-copyCOPY-JOB_INDEX-ATTEMPT` for nested copies;
+a job GitHub carries into a rerun keeps the evidence of the attempt that ran it. To rerun a check
+that cannot pass on this candidate, prepare a new candidate.
 
 Hosted evidence is `execution: ci-hosted`, with the original runner environment, manifest, complete
 PASS attempt and recorded cleanup. Candidate ID, commit, source fingerprint, version, runtime and
 all release assets must match exactly. Independently generated transport gzip checksums may differ;
 the original checksum remains in its manifest. Collection imports bounded evidence files, never source
-or release assets. Publication validates that evidence again and rechecks the GitHub run/attempt,
-job success, exact head SHA and reviewed workflow blob, and prints `PUBLICATION ci_hosted=...`.
-Periodic E2E results remain background evidence and cannot count through this path.
+or release assets, and prints `CI-HOSTED CHECK run=RUN job=JOB` or `CI-HOSTED-SKIP CHECK: REASON`.
+Publication validates that evidence again and rechecks the GitHub run/attempt, job success, exact head
+SHA and reviewed workflow blob, and prints `PUBLICATION ci_hosted=...`. Periodic E2E results remain
+background evidence and cannot count through this path.
 
 Failed, timed-out or cancelled hosted checks have a separate seven-day
 `hosted-diagnostics-JOB_INDEX-ATTEMPT` artifact on the Release VM run page, with bounded sanitized
@@ -133,6 +117,16 @@ evidence; only a fully validated PASS with recorded cleanup produces that artifa
 See [hosted check diagnostics](#exact-candidate-hosted-release-checks) for limits,
 Periodic E2E artifact names and interruption caveats.
 
+### Retained state
+
+The default `.build/release-publication/rRUN_ID-aATTEMPT/` directory holds `prepared/`, a copied
+`identity.json`, the status view `acceptance/`, the hosted request `ci-hosted.json` and the
+publication request `publication.json`. Preparation requests persist under
+`.build/release-publication/requests/`. Global `--state-dir DIR` selects another root;
+`--repository OWNER/REPO` selects a fork or fixture. None of it is release evidence: another checkout
+can continue the same candidate after `prepare` printed it, as long as it keeps `ci-hosted.json` and
+`publication.json`, which name the dispatched requests.
+
 ### Release levels
 
 | Level | When | Checks |
@@ -141,106 +135,30 @@ Periodic E2E artifact names and interruption caveats.
 | Ordinary release or hotfix | No product migration or update-contract change since the previous release | CI preparation, released-caller compatibility, every core and shipped-profile release check at its declared tier or stronger, and release smoke on all three VM images |
 | Full release | Product migration or update-contract changes, or an operator request | The same inventory, with every physical check required on a VM except the `CI_HOSTED_RUNNER` checks, which keep their declared runner tier |
 
-The frozen candidate's core catalog selects this policy starting with schema version 2.
-Older candidates keep their original inventory and optional-VM policy. A physical
-check's minimum tier is `system-container`, `runner` or `vm`, in ascending order.
-Each lane-owned grant records the granted type, base fingerprint, guest count,
-OS image and guest architecture. The collector checks those facts against its
-lane log when loading or transferring a result. Publication checks every physical
-result against the attested level. An explicitly authorized deferral keeps the
-original never-run profile result and requires no grant evidence for that check. The three mandatory smoke results cover
-Debian 13, Ubuntu 24.04 and Ubuntu 26.04 on the final candidate bytes.
+A physical check's minimum tier is `system-container`, `runner` or `vm`, in ascending order. Each
+lane-owned grant records the granted type, base fingerprint, guest count, OS image and guest
+architecture. The collector checks those facts against its lane log. Publication checks every
+physical result against the attested level. An explicitly authorized deferral keeps the original
+never-run profile result and requires no grant evidence for that check. The three mandatory smoke
+results cover Debian 13, Ubuntu 24.04 and Ubuntu 26.04 on the final candidate bytes.
 
-`accept --level ordinary|full [--level-reason TEXT]` records the level, its reason, the baseline tag and
-the changed migration paths as `release_level` in the receipt; later runs keep the recorded level unless
-`--level` or `--level-reason` is given, and `publish` refuses a candidate without one and prints it.
-Candidates whose pinned code predates release levels publish without one.
-The baseline is the highest local `vX.Y.Z` tag below the candidate version that the candidate commit
-contains. Changed product paths use the transfer rule in
-[reviewed evidence transfers](#reviewed-evidence-transfers). Ordinary is refused while
-such paths exist; when the baseline or diff is unavailable locally it needs an explicit
-`--level-reason`, and a recorded change list still applies. Full requires a reason unless migration
-changes supply it. A release check needs physical evidence satisfying the frozen tier policy.
-Before a full release, fix a red continuous
-run before freezing the candidate. Release branch pushes provide core CI for standalone candidates.
-`dev/release.sh prepare` runs its own candidate checks through the dispatched release workflow.
-Optional unsupported-source VM checks listed in
-[Periodic E2E](../testing.md#periodic-e2e-on-hosted-runners) are excluded from this requirement
-and never gate a release or PR.
-Use an exact selection to retry an individual physical check. For example,
+`publish --level ordinary|full [--level-reason TEXT]` passes the level to the acceptance job, which
+records the level, its reason, the baseline tag and the changed migration paths as `release_level`
+and prints `RELEASE_LEVEL LEVEL reason=REASON`. The baseline is the highest `vX.Y.Z` tag below the
+candidate version that the candidate commit contains, read from the acceptance job's full clone.
+Migration or update-contract paths name a migration or transition (`migrat` or `transition`) or belong
+to the update contract: `scripts/install-runtime-release.sh`, `dev/bootstrap-runtime.sh`,
+`dev/release-assets.sh`, `internal/cli/update*.go`, `internal/cli/release_*.go` and
+`internal/adapters/releaseruntime/`. Markdown, `tests/`, `testkit/`, `testdata/`, `e2e/`,
+`*_test.go` and `*-test.py`/`.sh` files never count. Ordinary is refused while such paths exist; full
+requires a reason unless migration changes supply it. Before a full release, fix a red continuous run
+before freezing the candidate. Optional unsupported-source VM checks listed in
+[Periodic E2E](../testing.md#periodic-e2e-on-hosted-runners) are excluded from this requirement and
+never gate a release or PR.
 
-```sh
-dev/release.sh accept --candidate rRUN_ID-aATTEMPT --with-vms --slot-count 3
-# Or select one check from an existing frozen collector:
-python3 dev/release-acceptance.py run --output .build/release-local \
-  --only p0-release-smoke --slots slot-1
-```
-
-Without a slot flag, local VM execution uses every slot the broker gives among slots 1–4: each check
-takes the next slot the broker reports available. `--slot-count N` caps that at slots 1 through N.
-Use `--slots slot-2,slot-4` for an exact set only when the operator asks for it. Slot flags alone do not
-request local VM execution.
-
-To rerun one failed, blocked or interrupted lane without stopping the others, run
-`dev/release.sh retry --candidate rRUN_ID-aATTEMPT CHECK` (or `release-acceptance.py retry --output DIR CHECK`).
-A running `accept` or collector queues the lane first, starts it on the next available slot and keeps
-every other result; the command prints `accepted: ...` or `refused: REASON` and exits 1 on refusal: a
-lane that is running or queued, already passed (force a rerun with `run --only CHECK --rerun` once the
-collector finishes), outside the running selection, while no live dispatch is in progress, or still owned
-by a hosted job. With no running collector, `retry` runs that check as a new targeted invocation.
-Checks without counted hosted evidence or an explicit local request remain `not-run` in acceptance
-and publication. Once requested, incomplete or failed checks block the candidate, including after
-interruption or a later default invocation.
-A catalog check's `requires` (the split lanes of `vm:p0-full`) must also pass once that check is requested
-or recorded, imported or transferred; acceptance stays incomplete and publication refuses otherwise,
-including under failure acceptance or profile deferral. `run --only vm:p0-full` runs the full P0:
-`vm:p0-full --split-covered` plus its split checks that have not passed; `accept --only` counts their
-hosted results first.
-
-`prepare` pins a full lowercase 40-character commit SHA and stable version. Release preparation
-runs native ARM64 and host-free verification in parallel after input validation.
-Host-free verification retains core/profile checks, CLI freshness and profile inventory. Final preparation waits
-for these same-attempt jobs before running
-local adapters and the complete released-caller compatibility matrix. It builds final-version assets
-once and uploads their source archive, exact inventory and SHA-256 identity manifest for 90 days.
-While waiting under `subyard-github run`, the CLI refreshes an expired broker token after HTTP 401 and retries the failed API call or download once.
-`CANDIDATE` prints the attempt-specific ID and local directory. Before printing it, `prepare` also creates
-that directory's `acceptance/` output from the downloaded assets: it imports the `package` result,
-records `shellcheck`, `verify` and every `profile-preflight:NAME` as passed by `host-free-verify` and
-`local-adapters` and `compatibility` as passed by `prepare` (`execution: ci-preparation`), leaves every other check pending or optional
-`not-run`, and dispatches the eligible hosted VM checks described above. It counts them only when the candidate's own pinned code declares
-`CI_PREPARED_CHECKS` and its `release.yml` blob is listed in `CI_COUNTED_POLICIES`, which every reviewed
-`release.yml` change must update. Profile preflights count only under a blob in `CI_PREFLIGHT_POLICIES`,
-whose `host-free-verify` runs `release-acceptance.py run-preflights`. Older candidates run them locally, so their own publication
-validator still accepts the attestation. Publication rechecks the run's policy and prints counted
-results as `ci_counted`. Counted results are never a transfer source for another candidate. Evidence can be transferred into it
-before the first `accept`. Before running checks, `accept` reuses profile PASS results from earlier
-local candidates of the same version when the runtime and release assets are identical and the source
-differs only in other profiles' unshared test files; provenance may differ in its timestamp and, between
-two concrete commits, in `sourceRevision`. Publication shows them as inherited evidence transfers. A
-`REUSE-SKIP` line names why an earlier PASS was not reused. Publication never rebuilds these assets.
-The separate `policy:harness-only-v1` also permits profile/VM reuse for release orchestration,
-CI and documentation changes, with identical runtime/assets and the existing migration guards;
-the collector `dev/release-acceptance.py`, local gates and continuous release smoke are excluded.
-For reviewed changes, `prepare-reviews --output NEW --from OLD --request REQUEST.json` prepares
-unsigned batch drafts without transferring evidence; edit the drafts and bind their paths and
-edited hashes as described in [batch transfer preparation](#batch-transfer-preparation-and-application).
-
-Recovery checks the exact same-attempt job inventory against the executed workflow file at the
-native run's immutable `head_sha`. Only explicitly recorded workflow Git-blob identities are accepted:
-the retained five-job policy and the current six-job policy. Unknown policies fail closed. Workflow
-edits must register the new reviewed blob identity and retain historical policies needed for recovery;
-the owning workflow contract checks this binding. Job count alone never selects a legacy policy.
-
-The default `.build/release-publication/rRUN_ID-aATTEMPT/` directory holds:
-
-- `prepared/{source.tar.gz,identity.json,assets/}` and a copied `identity.json`;
-- `acceptance/{source/,candidate-bundle.tar.gz,receipt.json,events.jsonl,*.log}`;
-- `attestation.json` and `publication.json` when generated.
-
-Dispatch requests persist under `.build/release-publication/requests/`. Global `--state-dir DIR`
-selects another root; `--repository OWNER/REPO` selects a fork or fixture. Preserve the whole
-candidate directory when moving evidence between operator machines.
+A catalog check's `requires` (the split lanes of `vm:p0-full`) must also pass once that check is
+recorded; acceptance stays incomplete and publication refuses otherwise, including under profile
+deferral.
 
 ### Workflow ref selection
 
@@ -282,7 +200,7 @@ A different explicit `--workflow-ref` is then refused with the recorded ref's na
 
 Under `subyard-github run`, the broker's token belongs to the App installation of the repository it
 selected, which may come from the working directory's `origin`. Before any GitHub call, local
-`preflight`, `prepare`, `accept`, and `publish` refuse unless the broker selected the release
+`prepare`, `accept`, `retry-hosted` and `publish` refuse unless the broker selected the release
 repository, and name the exact `subyard-github run --repo OWNER/REPO -- dev/release.sh ...` rerun.
 
 Dispatch state records UTC `observed_at` at the first terminal observation for an attempt,
@@ -294,19 +212,6 @@ completion/action fields; resuming the same attempt preserves its first observat
 The CLI polls every 20 seconds while active. Sparse agent status reports do not delay its native
 completion handling, but scheduling, network and unavailable completion metadata limit precision.
 
-`accept` imports the successful preparation into the collector without repackaging. Local gates
-precede any explicitly requested checks on leased disposable VMs. A repeat
-runs only pending checks; SIGINT/SIGTERM drain workers and retain interrupted evidence.
-Unavailable environments and missing required results stay incomplete.
-
-Before allocating, use the [collector preflight](#one-release-candidate) and native
-VM status. Collector selectors can target the downloaded candidate's acceptance directory:
-
-```sh
-python3 dev/release-acceptance.py preflight \
-  --output .build/release-publication/ID/acceptance --with-vms --slot-count 3
-```
-
 Source, asset or tooling changes require a new candidate. Never amend a frozen tree, its policy
 or its assets; the pinned candidate determines available tooling and validation rules.
 
@@ -314,145 +219,66 @@ or its assets; the pinned candidate determines available tooling and validation 
 
 The frozen profile-owned `tests/e2e/external-obligations.json` manifests determine external gates.
 Boolean `required` defaults to `true` when absent. The shipped GitHub App live API, Hermes provider,
-OpenClaw staging gateway and QA broker checks declare `required: false`: they may remain `not-run`
-without real credentials or external staging. No deferral is needed; `accept` exits zero once its
-required gates pass. Acceptance and publication report skipped IDs as `external_optional_not_run`.
+OpenClaw staging gateway and QA broker checks declare `required: false`: they stay `not-run`, need no
+deferral, and acceptance and publication report them as `external_optional_not_run`. Synthetic
+checks do not prove live API/provider behavior or deployed Convex allocation, concurrency and
+exhaustion. A required external check that has not run needs an explicitly authorized deferral,
+passed as `publish --defer PROFILE:ID` with a reason and authorization reference (see
+[exceptions](#explicit-publication-exceptions)); failed, unknown or malformed external results block
+publication. A deferral cannot waive CI or VM gates.
 
-Local/core and shipped-profile host-free checks remain required. VM checks, including OpenClaw's
-synthetic staging safety/lifecycle fixture, run only when requested. Synthetic checks do not prove
-live API/provider behavior or deployed Convex
-allocation, concurrency and exhaustion. Failed, unknown or malformed external results block
-publication; skipped entries cannot carry execution evidence. After an actual same-candidate PASS,
-record `status: passed` and its `evidence_sha256` in the receipt. Keep secrets out of receipts.
+## CI acceptance
 
-Missing required external results remain incomplete. For an explicitly authorized deferral:
+The `accept` job of `release-publish.yml` runs on a clean runner from the candidate's own checkout
+(full history, so release tags decide the level), with `actions: read` and no write permission:
 
-```sh
-python3 dev/release-acceptance.py defer-external \
-  --output .build/release-publication/ID/acceptance \
-  --obligation PROFILE:ID \
-  --reason 'Public reason for postponing this external check' \
-  --authorization-reference 'Public reference to the operator authorization'
-```
+1. downloads and verifies the successful preparation run/attempt and its artifact, and refuses unless
+   the checkout is the candidate commit;
+2. builds the acceptance output from the prepared assets and counts the CI-prepared checks;
+3. counts the hosted results of the dispatched `hosted_request` and its nested retry chain, without
+   waiting;
+4. decides the release level and applies the dispatched deferrals;
+5. refuses, in one message, the level refusal and every check that is not passed, then builds the
+   attestation and refuses any PASS that is not `ci-preparation` or `ci-hosted` (`package` comes from
+   preparation);
+6. uploads `release-acceptance-ATTEMPT` with `attestation.json`, `acceptance/receipt.json` and the
+   job log for 90 days, and writes the result lines to the job summary.
 
-Repeat `--obligation` for checks sharing a public reason and authorization. This candidate-bound
-declaration preserves `not-run`; collector acceptance stays incomplete and exits nonzero.
-Publication permits a valid deferral when all other requirements are met. Unknown IDs, blank
-authorization, failed checks or changed bindings are refused. This cannot waive local or VM gates.
+The `publish` job runs only after `accept` succeeded, in the `release` environment. It downloads that
+artifact and the preparation, checks out the candidate commit and runs its own `publish-ci`, which
+validates the attestation again, applies the same CI-only rule, rechecks the preparation policy and
+every hosted job on GitHub, and only then mutates anything. Repeating `publish` after a failed run
+reruns the whole workflow with the same inputs, so `accept` reads the hosted results again; a hosted
+check that finished after the failed run then counts.
 
-## Acceptance handoff and cross-machine serialization
-
-`publish` verifies the frozen receipt, source, transport, complete inventories, hashes, commands,
-logs and execution environments. It sends a sanitized attestation containing candidate/receipt
-identities, check statuses and evidence hashes, public VM identities and any explicit decisions.
-Raw receipts, logs, credentials and VM payloads stay local.
-
-GitHub validates this statement by the trusted operator; it does not rerun local physical or external
-checks. It separately verifies the successful preparation run/attempt, checks out the pinned commit,
-verifies its source fingerprint and publishes its exact assets. Branch movement cannot change the
-candidate. [Reviewed evidence transfers](#reviewed-evidence-transfers) retain the actual tested
-candidate and distinguish inherited coverage from current execution; affected scenarios need fresh checks.
-
-Attestation v5 carries original completed-attempt evidence without repeating its full candidate
-manifest for each check. It has exactly the v4 top-level fields plus `manifests`; the transfer,
-operator acceptance and profile deferral inventories are always present (including empty lists).
-`manifests` is keyed by SHA-256 of each canonical v1 manifest's exact bytes. Direct checks add
-`original_attempt` (the complete v1 record) and `attempt_sha256`; their record references a manifest
-by hash. Reviewed transfers v2 instead reference `tested_manifest_sha256` and
-`target_manifest_sha256`, and retain the original record in `original_attempt`. Their other exact
-fields are `schema_version`, `check`, `command`, `actual_command`, `origin` (`attempt`), `artifacts`,
-`review`, `preparation_environment`, `execution_environment`, `environments`, `duration_seconds`
-and `launched_at_utc`. `artifacts` has exactly `attempt`, `manifest`, `target_manifest`, `review`
-and `log` digests. These refer to immutable attempt/manifest evidence rather than a mutable
-source receipt. The v2 declaration and v1 sidecar fields are defined in the
-[acceptance contract](#reviewed-evidence-transfers).
-
-All table entries must be referenced, all references must resolve, and every hash and exact-key
-object must validate. A direct record must match the published check's candidate, command,
-status, log and environment facts; a transferred record must match the reviewed original facts.
-Extra, dangling or conflicting references fail before remote mutation. This is deduplication
-inside one attestation, without an external artifact store. Legacy v1 declarations and attestation
-versions 1–4 remain readable; mixed legacy evidence and v2 transfers can coexist in v5.
-
-Attestation v6 is v5 with each distinct manifest `source_entries` stored once. It adds
-`manifest_sources`, keyed by SHA-256 of the canonical inventory; each `manifests` entry has exactly
+The attestation (schema v5, or v6 when the candidate's publisher supports shared manifest sources)
+contains candidate and receipt identities, check statuses, evidence hashes, public VM identities, the
+deferrals and the original completed-attempt record of each hosted check. `manifests` is keyed by
+SHA-256 of each canonical v1 manifest's exact bytes; v6 stores each distinct `source_entries` once in
+`manifest_sources`, keyed by SHA-256 of the canonical inventory, and each `manifests` entry has exactly
 `schema_version`, `candidate`, `environment` and `source_entries_sha256`. The validator rebuilds each
-v1 manifest, rechecks its table hash and applies the v5 rules; every source must be referenced, and
-the rebuilt manifests are bounded to 128 MiB. Remote publication validates with the candidate
-commit's own publisher, so the schema follows the candidate source, not the local checkout or the
-size: v6 for every manifest-carrying attestation of a candidate whose publisher supports it, v5 for
-earlier candidates. An earlier candidate whose v5 attestation exceeds the limits, such as one with
-many hosted checks, cannot be published; prepare a new candidate that contains v6 support.
-A publication state recorded for the equivalent v5 form keeps that form once dispatched; before
-dispatch it is rebound to v6 and the replaced hash is printed.
-Package preparation and explicit publication exceptions retain their existing provenance and gates.
-Batch preparation and atomic application use the same
-[transfer command](#batch-transfer-preparation-and-application). A batch contributes the
-existing per-check v2 references and shared v5 manifest table; it introduces no additional wire
-schema or publication exception. Legacy declarations and standalone evidence may share that batch.
-
-Attestation encoding and schema selection are automatic. Canonical documents are bounded to
-4 MiB and compressed blobs to 2 MiB. Small attestations use inline compressed envelopes; larger
-ones use a same-repository Git-blob pointer with exact size, Git object ID and SHA-256 validation.
-Identical bytes are restored on dispatch/resume because dangling blob retention is not guaranteed;
-the canonical local attestation and durable request remain the evidence. Legacy plain inputs remain
-readable. Complete dispatch inputs must fit GitHub's
-[65,535-character limit](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs).
-Malformed, oversized or hash-mismatched inputs are rejected before remote mutation.
-
-All publication runs share one repository-wide concurrency group with `cancel-in-progress: false`
-and `queue: max`, preserving queued retries across operator machines and versions. Local locks
-protect local state only. Neither workflow reacts to tag pushes.
+v1 manifest, rechecks its table hash and bounds the rebuilt manifests to 128 MiB. All table entries
+must be referenced, all references must resolve, and every hash and exact-key object must validate.
+The canonical attestation is bounded to 4 MiB.
 
 ## Explicit publication exceptions
 
-An operator may accept a known terminal failure of one exact runnable profile check for one
-candidate. This publication-only decision preserves the failed collector result and requires
-a public reason, authorization and repair reference:
+For an explicitly authorized check that has never run, pass a deferral at publication:
 
 ```sh
 dev/release.sh publish --candidate rRUN_ID-aATTEMPT \
-  --operator-acceptance /path/to/exact-candidate-decision.json
-```
-
-The declaration has exactly these fields:
-
-| Field | Required value |
-| --- | --- |
-| `schema_version` | Integer `1` |
-| `check` | Exact runnable `profile:NAME` or `profile:NAME/LANE` from the frozen inventory |
-| `target` | Complete target preparation `identity.json` |
-| `tested` | Original receipt's complete identity from `release_acceptance.transfer_candidate` |
-| `command` | Exact normalized declared command from `release_acceptance.command_identity` |
-| `decision` | Exactly `reason`, `authorization_reference`, `repair_reference`; nonblank public English strings without credentials or private paths |
-| `source` | Exactly local frozen acceptance `output` path and original `receipt_sha256` |
-| `artifacts` | Exactly `native`, `launch`, `timing`, `log`; each with local `path` and original `sha256` |
-
-Paths resolve relative to the declaration. Repeat `--operator-acceptance` for separately authorized
-checks. Keep the original frozen source, runtime, bundle and full asset inventory. Original and target
-commands and versions must match. Evidence must prove a terminal nonzero exit (not a signal or
-timeout such as 124, 130, 137 or 143), complete launch/timing, VM identities, and that every lease
-of the lane ended cleanly under the [lane lease rule](#lane-lease-rule). The launcher and log
-header carry the same lane ID as for standalone evidence, and the cleanup summary lists the cleaned staged VMs. Interrupted, incomplete, changed
-or ambiguous evidence is refused. Only pending/uncollected or matching failed entries qualify;
-passing or inherited entries cannot use this path. Publication reports `native_status=failed` and
-the original exit and log hash without claiming a PASS.
-
-For an explicitly authorized runnable profile check that has never run:
-
-```sh
-dev/release.sh publish --candidate rRUN_ID-aATTEMPT \
-  --defer-profile profile:NAME \
+  --defer profile:NAME --defer PROFILE:OBLIGATION \
   --deferral-reason 'Known profile issue; postpone this check for this release' \
   --deferral-authorization-reference 'Public reference to operator authorization'
 ```
 
-Repeat `--defer-profile` for exact IDs; lane profiles require `profile:NAME/LANE`. Only pristine
-pending entries without logs or attempt events qualify. Receipts stay unchanged and collector
-acceptance remains incomplete; publication reports `not-run` and `operator-deferred`.
-Both exception paths bind the decision to the exact candidate, command and original receipt.
-Other gates, including CI, packaging, core smoke and other profiles, retain their requirements.
-Retry with the same decision and receipt.
+Repeat `--defer` for exact IDs; lane profiles require `profile:NAME/LANE` and external obligations
+`PROFILE:ID`. The reason and authorization are public one-line strings; `publish` refuses every
+malformed input together before any GitHub call. The acceptance job binds each profile deferral to the
+exact candidate, command and its receipt; only checks without a hosted PASS, logs or attempt events
+qualify. Publication reports `not-run` with `operator-deferred` or `external_deferred`. Other gates,
+including CI, packaging, release smoke and other profiles, retain their requirements. A retained
+publication request keeps its inputs: changing a decision for the same candidate is refused.
 
 ## Publication and recovery
 
@@ -515,23 +341,15 @@ file to the published immutable release, so run both.
 Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodin/dev-flow) process and the Subyard parameters in
 [Subyard dev-flow](../../.agents/skills/subyard-dev-flow/SKILL.md) together with these rules.
 
-- Runtime releases include host-free and CI checks, local adapters, the released-caller
-  compatibility check, core release lanes, and shipped-profile release lanes.
-  Use `run --only CHECK` for targeted continuation and `--slot-count` to cap
-  concurrency. All required smoke image results count toward completion.
-  External checks follow [external checks](#external-checks).
-- Release acceptance always has priority on local slots and CI. While a release `accept` or Release VM
-  checks run is active, agents start no new non-release physical lanes or long hosted dispatches such as
-  Periodic E2E; non-release lanes on slots the release needs stop at their next safe point.
-- Release repairs land as reviewed PRs to the release base. Before preparation
-  CI, run the [publication preflight](#operator-commands-and-retained-state)
-  and assign every required local check and explicitly requested VM gate in the existing task plan:
-  frozen local candidate, full command, slot budget and runner owner. Build locally and start ready
-  requested gates alongside CI; a targeted lane does not complete full release smoke. Do not
-  allocate VMs without an explicit request or wait for CI artifacts to begin
-  checks that can use the local build. After CI, compare binaries and consumed runtime inputs/modes,
-  then transfer equivalent complete original PASS evidence through the reviewed workflow.
-  Rerun only affected or missing gates.
+- Every release check runs in CI on the exact candidate: preparation, the hosted release checks and
+  the acceptance job. The agent only starts and watches them: `prepare`, then `accept` (a long
+  blocking wait, best given to an observer), `retry-hosted` for failed hosted jobs and finally
+  `publish`. It runs no release check on the yard and never counts a local or earlier candidate's
+  result; every candidate runs every check. External checks follow [external checks](#external-checks).
+- Release acceptance has priority on CI. While a Release VM checks run is active, agents start no
+  long hosted dispatches such as Periodic E2E.
+- Release repairs land as reviewed PRs to the release base; each repair needs a new candidate, which
+  runs every check again. Diagnose a failed hosted check from its `hosted-diagnostics-*` artifact.
 - Every release is prepared from a release branch at the candidate, also at the default branch
   head: the hosted nested retries run on the dispatch ref and stop once it moves. The agent creates
   and pushes it (`git branch release/X.Y.Z-SHORT12 FULL_SHA`, then
@@ -559,11 +377,14 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   and `deprecated` values and generated Go vocabulary. Open contract PRs then conflict on
   `api/yard-rpc/revisions/revisions.json` and must rerun `python3 dev/rpc-contract-revision.py pin`.
 
-### One release candidate
+### Acceptance collector
 
-The same profile inventory is used by local acceptance and the branch CI inventory step
-(`dev/test-profiles.sh --e2e --list`).
-Check prerequisites before packaging or acquiring a VM, then freeze the final candidate:
+`dev/release-acceptance.py` freezes a candidate and records check results in its receipt. Each hosted
+release job runs one collector selection on the exact prepared candidate, and the acceptance job uses
+it to count CI results. A developer can also run it on leased VMs to test a worktree; such results
+never count for a release. The same profile inventory is used by the collector and the branch CI
+inventory step (`dev/test-profiles.sh --e2e --list`). Outside CI, check prerequisites before
+packaging or acquiring a VM, then freeze the candidate:
 
 ```sh
 python3 dev/release-acceptance.py preflight
@@ -959,15 +780,14 @@ Live P0 acceptance remains a separate check.
 `release-vm.yml` runs the explicit `CI_HOSTED_CHECKS` inventory against a downloaded preparation
 artifact, one fresh collector per job. It shares the Periodic E2E pool setup. Job success requires
 a terminal recorded PASS for that exact selection and recorded cleanup; the collector's aggregate
-receipt stays incomplete while other checks are unrequested. `accept` waits up to six hours (override
-with `--ci-wait-seconds`, including `0`), counts verified successful jobs of every attempt as `ci-hosted`,
-and runs only the remaining requested checks whose hosted jobs no longer run. Wrong SHA, failed jobs, unknown workflow policies, foreign candidates,
-stale attempts and missing cleanup refuse import. Publication rechecks GitHub execution facts.
+receipt stays incomplete while other checks are unrequested. Acceptance counts verified successful jobs
+of every attempt as `ci-hosted`. Wrong SHA, failed jobs, unknown workflow policies, foreign candidates,
+stale attempts and missing cleanup refuse import and leave the check open. Publication rechecks GitHub execution facts.
 Nested-VM checks, `vm:p0-full --split-covered` included, run in the Intel-gated `nested` job and its
-retry chain described in [operator commands](#operator-commands-and-retained-state); the non-nested
+retry chain described in [hosted release checks](#hosted-release-checks); the non-nested
 power-systemd and legacy-continuation lanes of `vm:p0-full` are the hosted `vm:p0-power-systemd` and
-`vm:p0-legacy-continuation` checks, which its `--split-covered` matrix does not repeat. Should
-`vm:p0-full` exceed the 350-minute job limit, removing it from `CI_HOSTED_CHECKS` runs it locally again.
+`vm:p0-legacy-continuation` checks, which its `--split-covered` matrix does not repeat. A check that
+exceeds the 350-minute job limit must be split; it cannot leave `CI_HOSTED_CHECKS` and still gate a release.
 See [release publication](release-publication.md) for identity and policy rules. The local
 contracts are `tests/release-acceptance.sh`, `tests/release-publication.sh` and
 `tests/workflow-real-adapter-gate.sh`; they do not establish native hosted VM acceptance.
@@ -1038,7 +858,7 @@ selected PASS and cleanup; its retention remains 90 days.
 
 `TMPDIR=/tmp bash tests/release-acceptance.sh` and
 `TMPDIR=/tmp bash tests/release-publication.sh` check candidate/evidence binding, optional external
-results, explicit decisions, transport validation and publication recovery with synthetic fixtures.
+results, explicit decisions, CI acceptance and publication recovery with synthetic fixtures.
 They do not dispatch workflows, publish releases or establish physical/external acceptance.
 
 GitHub references: [concurrency](https://docs.github.com/en/actions/concepts/workflows-and-actions/concurrency),

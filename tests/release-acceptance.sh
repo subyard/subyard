@@ -4191,6 +4191,14 @@ class HostedInventory(unittest.TestCase):
         self.assertEqual(status_calls, [])
         self.assertEqual(started, [(name, 1, "runner")])
 
+    def test_every_runnable_release_check_runs_in_ci(self):
+        # Publication counts only CI results, so a release check outside CI could never pass.
+        inventory = m.profile_inventory(root)
+        runnable = {name for name, command in m.commands(root, "0.0.0", inventory).items() if command}
+        in_ci = set(m.hosted_checks(root, "0.0.0", inventory)) | set(m.ci_prepared_checks(root, inventory))
+        # Process coverage is an optional diagnostic that the receipt records as not applicable.
+        self.assertEqual(runnable - in_ci, {"process-coverage"})
+
     def test_hosted_inventory_uses_exact_commands_reviewed_for_controller_and_candidate(self):
         inventory = m.profile_inventory(root)
         nested = m.hosted_nested_checks(root, inventory)
