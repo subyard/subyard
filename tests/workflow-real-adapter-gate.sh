@@ -808,6 +808,11 @@ assert exercise_copy("2", others) == ("run=true\n", "")
 for check in (started, failed):
     ran, summary = exercise_copy("3", [*others, copy_job("p0:release #2", check)])
     assert ran == "run=false\n" and summary == "### p0:release\nNot run on this copy: p0:release #2 runs this check on Intel.\n"
+# GitHub evaluates this job gate before running the dispatch step. Every new run may
+# reschedule on its first execution, including a dispatched Intel retry.
+assert "    if: ${{ !cancelled() && needs.nested.result != 'skipped' && github.run_attempt == 1 }}\n" in periodic_jobs["reschedule"], (
+    "Periodic E2E must only reschedule on the first GitHub attempt of each run"
+)
 reschedule_script = dedent(periodic_jobs["reschedule"].split("        run: |\n", 1)[1])
 fake_actions = r"""
 gh() {
@@ -823,7 +828,7 @@ def nested_job(name, ran):
     return {"name": name, "steps": [{"name": cpu_name, "conclusion": "success"},
                                      {"name": "Run the check", "conclusion": "success" if ran else "skipped"}]}
 
-def exercise_reschedule(jobs, api_exit="", shell=("bash", "-euo", "pipefail", "-c")):
+def exercise_reschedule(jobs, api_exit="", shell=("bash", "-euo", "pipefail", "-c"), attempt="0"):
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         trace, summary = Path(directory) / "trace", Path(directory) / "summary"
         trace.touch()
@@ -831,7 +836,7 @@ def exercise_reschedule(jobs, api_exit="", shell=("bash", "-euo", "pipefail", "-
         result = subprocess.run([*shell, fake_actions + reschedule_script], cwd=root,
                                 env=dict(os.environ, JOBS=json.dumps([{"jobs": jobs}]), TRACE=str(trace), API_EXIT=api_exit,
                                          GH_REPO="owner/repo", RUN_ID="10", RUN_ATTEMPT="1", REF="master",
-                                         ORIGIN="10", ATTEMPT="0", NESTED_ATTEMPTS="30", LEASE_IMAGE=debian,
+                                         ORIGIN="10", ATTEMPT=attempt, NESTED_ATTEMPTS="30", LEASE_IMAGE=debian,
                                          GITHUB_STEP_SUMMARY=str(summary)))
         return result.returncode, trace.read_text().splitlines(), summary.read_text()
 
@@ -839,6 +844,8 @@ def exercise_reschedule(jobs, api_exit="", shell=("bash", "-euo", "pipefail", "-
 code, dispatched, _ = exercise_reschedule([nested_job("p0:real-incus #1", False), nested_job("p0:real-incus #2", False),
                                            nested_job("p0:release #1", True), nested_job("p0:release #2", False)])
 assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0:real-incus -f origin=10 -f attempt=1 -f image={debian}"])
+code, dispatched, _ = exercise_reschedule([nested_job("p0:real-incus #1", False)], attempt="1")
+assert (code, dispatched) == (0, [f"workflow run periodic-e2e.yml --ref master -f checks=p0:real-incus -f origin=10 -f attempt=2 -f image={debian}"])
 code, dispatched, summary = exercise_reschedule([nested_job("p0:release #1", True)])
 assert (code, dispatched) == (0, []) and summary == "Every nested VM check ran on a supported Intel runner.\n"
 # A failed jobs read fails the step without dispatching, also under GitHub's default shell, which

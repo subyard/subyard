@@ -536,7 +536,7 @@ jobs:
   # The only job allowed to start runs. It checks out nothing and runs no repository code.
   reschedule:
     needs: nested
-    if: ${{ !cancelled() && needs.nested.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.nested.result != 'skipped' && github.run_attempt == 1 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
