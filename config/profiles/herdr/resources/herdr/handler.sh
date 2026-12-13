@@ -89,12 +89,15 @@ downed() {
 # Close ingress first, so no client can start Core again while it stops. A
 # deselected Herdr, which no command can repair, leaves foreign ingress alone.
 teardown() {
-  local result route=0 deselected="${1:-}"
+  local result state route=0 deselected="${1:-}"
   if [ -n "$deselected" ]; then
     owned_route || route=$?
     [ "$route" != 2 ] || die 'Herdr proxy state is unavailable'
   fi
-  if [ "$route" = 0 ]; then remove_route "$(route_state)"; fi
+  if [ "$route" = 0 ]; then
+    state=$(route_state)
+    if [ -n "$deselected" ]; then remove_route "$state" "$(route_orphan "$state")"; else remove_route "$state"; fi
+  fi
   disable_units
   if yexec test -x "$helper"; then
     as_dev "$helper" stop || die 'Herdr ingress is closed, but Core shutdown could not be verified'

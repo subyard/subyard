@@ -34,7 +34,7 @@ route_absent() {
 owned_route() {
   local state
   state=$(route_state) || return 2
-  (validate_route "$state") 2>/dev/null || return 1
+  (validate_route "$state" "$(route_orphan "$state")") 2>/dev/null || return 1
   jq -e '.live != null or .receipt != "" or .saved != ""' <<< "$state" >/dev/null
 }
 
@@ -64,9 +64,17 @@ validate_route() {
   fi
 }
 
+# An up interrupted before its receipt leaves a Herdr-shaped device without one.
+route_orphan() {
+  if jq -e '.live != null and .receipt == "" and .saved == ""' <<< "$1" >/dev/null &&
+    route_receipt "$(jq -c .live <<< "$1")" >/dev/null; then
+    jq -cS .live <<< "$1"
+  fi
+}
+
 remove_route() {
   local state="$1"
-  validate_route "$state"
+  validate_route "$state" "${2:-}"
   if jq -e '.saved != ""' <<< "$state" >/dev/null; then
     incus config unset "$YARD_INSTANCE_NAME" "$deferred" "${PROJ[@]}" >/dev/null
   fi

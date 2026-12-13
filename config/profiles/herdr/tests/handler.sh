@@ -551,7 +551,7 @@ if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
     'systemctl stop subyard-herdr-discovery.service' 'systemctl disable --now subyard-herdr-core.service' 'stop Core' 'remove SSH drop-in' |
     cmp - "$test_root/deselect-units"
   # Foreign ingress, which no deselected command could repair, is left alone.
-  foreign=$(jq -c 'del(.config)' <<< "$HERDR_TEST_ROUTE")
+  foreign=$(jq -c 'del(.config) | .devices["herdr-ssh"].connect = "tcp:127.0.0.1:2222"' <<< "$HERDR_TEST_ROUTE")
   : > "$HERDR_TEST_CALLS"
   # shellcheck disable=SC2086
   env $down HERDR_TEST_DROPIN=foreign HERDR_TEST_ROUTE="$foreign" HERDR_TEST_ACTUAL="$empty" \
@@ -560,6 +560,21 @@ if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
   # shellcheck disable=SC2086
   env $down HERDR_TEST_DROPIN=foreign HERDR_TEST_ROUTE="$foreign" HERDR_TEST_ACTUAL="$deselected" \
     "$handler" _runtime observe | jq -e '.state == "current" and (has("consequence") | not)' >/dev/null
+  # A Herdr-shaped device that an interrupted up left without its receipt is Herdr's.
+  orphan=$(jq -c 'del(.config)' <<< "$HERDR_TEST_ROUTE")
+  # shellcheck disable=SC2086
+  env $down HERDR_TEST_ROUTE="$orphan" HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime observe | jq -e '.state == "stale"' >/dev/null
+  : > "$HERDR_TEST_CALLS"
+  # shellcheck disable=SC2086
+  env $down HERDR_TEST_ROUTE="$orphan" HERDR_TEST_ACTUAL="$empty" \
+    "$handler" _runtime apply fixture "$empty" "$deselected" 2>/dev/null | jq -e '.state == "current"' >/dev/null
+  grep -Fxq 'config device remove fixture herdr-ssh --project fixture' "$HERDR_TEST_CALLS"
+  # Unreadable route state stops the takedown before it changes anything.
+  : > "$HERDR_TEST_CALLS"
+  # shellcheck disable=SC2086
+  if env $down HERDR_TEST_ROUTE=unreadable HERDR_TEST_ACTUAL="$empty" \
+    "$handler" _runtime apply fixture "$empty" "$deselected" >/dev/null 2>&1; then exit 1; fi
+  if grep -q -e '^config ' -e 'systemctl \(disable\|stop\) ' "$HERDR_TEST_CALLS"; then exit 1; fi
   # A rename refresh of a deselected Herdr renders the units without starting them.
   renamed=$(DEV_USER=next "$handler" _runtime observe | jq -r .desired)
   : > "$HERDR_TEST_CALLS"
