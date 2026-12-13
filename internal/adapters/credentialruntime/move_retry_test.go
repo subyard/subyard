@@ -249,8 +249,9 @@ func TestMoveRetryRefusesUntrustedPreviousHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@gamma"})
-	if err == nil || !strings.Contains(err.Error(), "host-beta/beta") {
-		t.Fatalf("rerun with the previous host untrusted = %v, want a plan refusal naming it", err)
+	if err == nil || !strings.Contains(err.Error(), "host-beta/beta") ||
+		!strings.Contains(err.Error(), "remove "+fixture.runtime.pendingMovePath(fixture.credentialID)) {
+		t.Fatalf("rerun with the previous host untrusted = %v, want a plan refusal naming it and the record", err)
 	}
 }
 
@@ -601,5 +602,32 @@ func TestMoveRetryRefusesDamagedPendingRecord(t *testing.T) {
 	_, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@gamma"})
 	if err == nil || !strings.Contains(err.Error(), record) {
 		t.Fatalf("rerun over a damaged record = %v, want a refusal naming it", err)
+	}
+}
+
+// A publish that fails after committing the assignment, pushing it to the
+// bare ledger here, already handed off: it says to rerun, and the rerun
+// finishes the move.
+func TestMovePublishFailureAfterCommitGuidesRerun(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	git := fixture.runtime.git
+	fixture.runtime.git = filepath.Join(fixture.root, "git")
+	testkit.WriteFile(t, fixture.runtime.git, []byte(`#!/bin/sh
+case "$*" in
+    *" push -q origin main") echo 'fixture push cut' >&2; exit 1 ;;
+esac
+exec git "$@"
+`), 0o700)
+	err := fixture.move(t, nil)
+	if err == nil || !strings.Contains(err.Error(), "handoff was published") || !strings.Contains(err.Error(), "rerun keys move") {
+		t.Fatalf("move whose push failed after the commit = %v, want published-handoff guidance", err)
+	}
+	fixture.runtime.git = git
+	if err := fixture.move(t, nil); err != nil {
+		t.Fatalf("rerun after the push returned: %v", err)
+	}
+	want := moveSignature{Assignment: "host-gamma/gamma", Epoch: 2, Refreshed: []string{"beta", "gamma"}}
+	if got := fixture.signature(t); !reflect.DeepEqual(got, want) {
+		t.Fatalf("rerun after the push returned left %+v, want %+v", got, want)
 	}
 }

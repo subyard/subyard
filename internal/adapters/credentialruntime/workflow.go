@@ -1479,8 +1479,8 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 			}
 			if role, roleErr := peerRole(peer); !found || roleErr != nil || role != "active" {
 				refusals = append(refusals, fmt.Errorf(
-					"the previous assignment %s is on a host without a trusted active route, so the move cannot confirm that host applied it; trust that host again and rerun keys move, or, if it is gone, rotate the value at its source and move the credential to another yard (docs/keys.md)",
-					plan.previous))
+					"the previous assignment %s is on a host without a trusted active route, so the move cannot confirm that host applied it; trust that host again and rerun keys move, or, if it is gone, rotate the value at its source and move the credential to another yard (docs/keys.md); if that move no longer matters, remove %s and rerun",
+					plan.previous, runtime.pendingMovePath(credentialID)))
 			}
 		}
 	} else if len(refusals) == 0 {
@@ -1703,6 +1703,9 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 			}
 		}
 		if _, err := runtime.publish(ctx, sharedLedger, spec, payload); err != nil {
+			if runtime.committedAssignment(ctx, plan) {
+				return publishedHandoffError("publishing did not finish", err)
+			}
 			return err
 		}
 		if err := runtime.materializeCredential(ctx, sharedLedger, plan.credentialID, true); err != nil {
@@ -1754,6 +1757,17 @@ func (runtime *Runtime) finishMove(ctx context.Context, plan movePlan, previous 
 // noPendingMoveHint explains a rerun that cannot reach the holder an
 // interrupted move replaced.
 const noPendingMoveHint = "this host has no record of the yard this assignment replaced (a move started by an older release, or one already finished), so only the target is synchronized; if an earlier move was interrupted, run yard keys sync --now so the previous host applies the assignment"
+
+// committedAssignment reports whether a publish that failed late, after its
+// commit, left the move's assignment in main, which peers receive.
+func (runtime *Runtime) committedAssignment(ctx context.Context, plan movePlan) bool {
+	_, head, err := runtime.singleHead(ctx, plan.credentialID)
+	if err != nil || head.RevisionID == plan.expectedRevision || head.AssignmentEpoch != plan.nextEpoch {
+		return false
+	}
+	_, err = runtime.gitRun(ctx, runtime.shared, "cat-file", "-e", "main:records/"+plan.credentialID+"/"+head.RevisionID+".json")
+	return err == nil
+}
 
 // publishedHandoffError reports a failure after the new assignment was
 // published, which a rerun of keys move finishes.
