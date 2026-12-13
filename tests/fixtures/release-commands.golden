@@ -81,6 +81,7 @@
 {"command": ["bash", "dev/e2e/staging-reliability.sh"], "id": "staging-reliability", "lease": {"type": "android-test"}, "timeout_seconds": 7200}
 
 [hosted release assignments]
+{"id": "p0-release-smoke", "job": "nested"}
 {"id": "profile:amnezia", "job": "nested"}
 {"id": "profile:android/full", "job": "check"}
 {"id": "profile:android/gradle", "job": "nested"}
@@ -117,6 +118,8 @@
 {"id": "vm:p0-full-uninstall", "job": "check"}
 {"id": "vm:p0-legacy-continuation", "job": "check"}
 {"id": "vm:p0-power-systemd", "job": "check"}
+{"id": "vm:p0-release-smoke/ubuntu-24.04", "job": "nested"}
+{"id": "vm:p0-release-smoke/ubuntu-26.04", "job": "nested"}
 {"id": "vm:p0-yard-maintenance", "job": "nested"}
 {"id": "vm:published-upgrade/0.31.0", "job": "check"}
 {"id": "vm:published-upgrade/0.32.0", "job": "check"}

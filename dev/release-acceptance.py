@@ -457,6 +457,8 @@ CI_HOSTED_CHECKS = frozenset({
     "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
     "vm:staging-reliability", "vm:p0-yard-maintenance",
     "vm:p0-full",
+    # Release smoke on the three VM images; the image IDs derive from p0-release-smoke.
+    "p0-release-smoke", "vm:p0-release-smoke/ubuntu-24.04", "vm:p0-release-smoke/ubuntu-26.04",
 })
 # Runner-tier hosted checks that keep their declared tier, as in Periodic E2E: the job's own
 # ubuntu-24.04 runner is the lease, so the emulator is not nested inside a leased VM. The share
@@ -509,6 +511,9 @@ def hosted_nested_checks(root, inventory):
     entries = check_declarations(root, inventory)
     nested = {name for name, entry in entries.items() if name in CI_HOSTED_CHECKS
               and declarations.needs_nested_hosted_cpu(entry, resolve_tier(entry, "full", name))}
+    if declarations.RELEASE_SMOKE in nested:
+        # Smoke image checks run the declared smoke command on another image.
+        nested |= SMOKE_IMAGES.keys() & CI_HOSTED_CHECKS
     legacy = {name for name in entries.keys() & CI_HOSTED_CHECKS if "cpu" not in entries[name].get("lease", {})}
     if not legacy:
         return nested
