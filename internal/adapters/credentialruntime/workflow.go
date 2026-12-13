@@ -1380,6 +1380,8 @@ type movePlan struct {
 	// previous is the assignment the current one replaced, which a resumed
 	// move synchronizes and refreshes again; "" when there was none.
 	previous string
+	// targetYard identifies the target for every same-yard comparison.
+	targetYard yardRef
 }
 
 func (runtime *Runtime) prepareMove(ctx context.Context, arguments []string) (Prepared, error) {
@@ -1450,29 +1452,24 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 		zone: head.Zone, expectedRevision: head.RevisionID, expectedEpoch: head.AssignmentEpoch,
 		expectedHead: head,
 	}
-	if err := runtime.planMoveTarget(ctx, &plan, head, identity); err != nil {
+	if err := runtime.resolveMoveTarget(ctx, &plan, identity); err != nil {
 		return movePlan{}, domain.CollectRefusals(append(refusals, err)...)
 	}
-	// An assignment to this yard by its name or stable ID is the same
-	// assignment; keys sync keys it by the ID. So is one to the target by
-	// either, when its stable ID is known.
-	currentActor, currentContext, _ := splitAssignment(plan.current)
-	switch {
-	case plan.current == plan.targetAssignment,
-		runtime.ownAssignment(plan.targetAssignment) && runtime.ownAssignment(plan.current),
-		currentActor == plan.targetActor && currentContext == plan.targetContext:
+	refusals = append(refusals, runtime.moveTargetRefusals(&plan, head, identity)...)
+	switch runtime.compareYard(plan.current, plan.targetYard) {
+	case sameYard:
 		plan.resume = true
-	case currentActor == plan.targetActor && plan.assignTo == "" && domain.YardIDShape(currentContext) &&
-		!runtime.ownAssignment(plan.current):
-		refusals = append(refusals, fmt.Errorf(
-			"credential %q is assigned to %s, which may be the target yard by its stable ID, but the target did not report its ID; rerun keys move when the target answers",
-			credentialID, plan.current))
+	case unknownYard:
+		refusals = append(refusals, unknownTargetYard(credentialID, plan.current))
 	}
 	if plan.resume {
-		// Resume keeps the signed assignment, whichever name it uses.
+		// Resume keeps the signed assignment, whichever form names the yard.
 		plan.targetAssignment = plan.current
-		plan.previous = runtime.previousAssignment(revisions, head)
-		if actor, _, err := splitAssignment(plan.previous); err == nil && actor != identity.ActorID {
+		previous, ambiguous := runtime.previousAssignment(revisions, head, plan.targetYard)
+		plan.previous = previous
+		if ambiguous {
+			refusals = append(refusals, unknownTargetYard(credentialID, previous))
+		} else if actor, _, err := splitAssignment(previous); err == nil && actor != identity.ActorID {
 			peer, found, err := runtime.peerByActor(actor)
 			if err != nil {
 				return movePlan{}, domain.CollectRefusals(append(refusals, err)...)
@@ -1480,7 +1477,7 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 			if role, roleErr := peerRole(peer); !found || roleErr != nil || role != "active" {
 				refusals = append(refusals, fmt.Errorf(
 					"the previous assignment %s is on a host without a trusted active route, so the move cannot confirm that host applied it; trust that host again and rerun keys move, or, if it is gone, rotate the value at its source and move the credential to another yard (docs/keys.md)",
-					plan.previous))
+					previous))
 			}
 		}
 	} else if len(refusals) == 0 {
@@ -1496,10 +1493,11 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 	return plan, nil
 }
 
-// planMoveTarget resolves the move target into plan: its actor, yard name,
-// stable ID when it reports one, transport and trusted return route.
-func (runtime *Runtime) planMoveTarget(ctx context.Context, plan *movePlan, head domain.CredentialMetadata, identity Identity) error {
+// resolveMoveTarget resolves the move target into plan: its actor, yard
+// name, stable ID when it reports one, and transport.
+func (runtime *Runtime) resolveMoveTarget(ctx context.Context, plan *movePlan, identity Identity) error {
 	targetName := plan.targetName
+	idKnown := false
 	if peer, err := runtime.peer(targetName); err == nil {
 		assignment, err := peerAssignment(peer)
 		if err != nil {
@@ -1514,6 +1512,8 @@ func (runtime *Runtime) planMoveTarget(ctx context.Context, plan *movePlan, head
 		}
 	} else if targetName == runtime.config.Context {
 		plan.targetActor, plan.targetContext = identity.ActorID, runtime.config.Context
+		// This yard knows its own stable ID, or that it has none.
+		plan.assignTo, idKnown = runtime.config.ContextID, true
 		plan.targetAssignment = runtime.ownKey()
 		target := Target{Name: targetName, Transport: "local"}
 		plan.target = &target
@@ -1541,21 +1541,72 @@ func (runtime *Runtime) planMoveTarget(ctx context.Context, plan *movePlan, head
 		}
 		plan.targetAssignment = plan.targetActor + "/" + firstNonEmpty(plan.assignTo, plan.targetContext)
 	}
-	if plan.targetActor != identity.ActorID {
-		peer, found, err := runtime.peerByActor(plan.targetActor)
-		if err != nil || !found {
-			return firstError(err, fmt.Errorf("target host %q is not trusted", targetName))
-		}
-		role, err := peerRole(peer)
-		if err != nil || role != "active" {
-			return errors.New("target host has no active return route")
-		}
-		if !contains(head.RecipientActors, plan.targetActor) {
-			return errors.New("target host is not an encrypted recipient")
-		}
-		plan.expectedPeer = &peer
-	}
+	plan.targetYard = yardRef{actor: plan.targetActor, name: plan.targetContext, id: plan.assignTo,
+		idKnown: idKnown || plan.assignTo != ""}
 	return nil
+}
+
+// moveTargetRefusals checks that the resolved target can receive the move.
+func (runtime *Runtime) moveTargetRefusals(plan *movePlan, head domain.CredentialMetadata, identity Identity) []error {
+	if plan.targetActor == identity.ActorID {
+		return nil
+	}
+	peer, found, err := runtime.peerByActor(plan.targetActor)
+	if err != nil || !found {
+		return []error{firstError(err, fmt.Errorf("target host %q is not trusted", plan.targetName))}
+	}
+	var refusals []error
+	if role, err := peerRole(peer); err != nil || role != "active" {
+		refusals = append(refusals, errors.New("target host has no active return route"))
+	}
+	if !contains(head.RecipientActors, plan.targetActor) {
+		refusals = append(refusals, errors.New("target host is not an encrypted recipient"))
+	}
+	plan.expectedPeer = &peer
+	return refusals
+}
+
+// yardRef identifies a yard by its host actor, its name and its stable ID.
+// idKnown is false when the yard did not report whether it has an ID.
+type yardRef struct {
+	actor, name, id string
+	idKnown         bool
+}
+
+type yardMatch int
+
+const (
+	otherYard yardMatch = iota
+	sameYard
+	// unknownYard is an assignment that names the yard's host by a stable ID
+	// while the yard's own ID is unknown: it may be that yard.
+	unknownYard
+)
+
+// compareYard decides whether assignment names yard. An assignment may name
+// a yard by its name or by its stable ID, so every same-yard decision of a
+// move goes through here.
+func (runtime *Runtime) compareYard(assignment string, yard yardRef) yardMatch {
+	actor, contextName, err := splitAssignment(assignment)
+	if err != nil || actor != yard.actor {
+		return otherYard
+	}
+	if contextName == yard.name || yard.id != "" && contextName == yard.id {
+		return sameYard
+	}
+	if runtime.ownAssignment(assignment) {
+		// This yard, which is not the compared one.
+		return otherYard
+	}
+	if !yard.idKnown && domain.YardIDShape(contextName) {
+		return unknownYard
+	}
+	return otherYard
+}
+
+func unknownTargetYard(credentialID, assignment string) error {
+	return fmt.Errorf("credential %q names %s, which may be the target yard by its stable ID, but the target did not report its ID; rerun keys move when the target answers",
+		credentialID, assignment)
 }
 
 func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
@@ -1666,21 +1717,18 @@ func publishedHandoffError(step string, cause error) error {
 	return fmt.Errorf("handoff was published, but %s: %w; rerun keys move to finish", step, cause)
 }
 
-// previousAssignment returns the assignment that head's replaced: the
-// ancestor with the highest epoch assigned to another yard, treating this
-// yard's name and stable ID as one. It is "" when no ancestor was assigned
-// elsewhere.
-func (runtime *Runtime) previousAssignment(revisions []domain.CredentialMetadata, head domain.CredentialMetadata) string {
+// previousAssignment returns the assignment that target's replaced: the
+// ancestor of head with the highest epoch assigned to another yard. It also
+// reports when that ancestor may be the target by a stable ID the target did
+// not report. It is "" when no ancestor was assigned elsewhere.
+func (runtime *Runtime) previousAssignment(revisions []domain.CredentialMetadata, head domain.CredentialMetadata, target yardRef) (string, bool) {
 	byID := make(map[string]domain.CredentialMetadata, len(revisions))
 	for _, revision := range revisions {
 		if revision.CredentialID == head.CredentialID {
 			byID[revision.RevisionID] = revision
 		}
 	}
-	same := func(left, right string) bool {
-		return left == right || runtime.ownAssignment(left) && runtime.ownAssignment(right)
-	}
-	previous, epoch := "", int64(-1)
+	previous, epoch, ambiguous := "", int64(-1), false
 	seen := map[string]bool{head.RevisionID: true}
 	queue := slices.Clone(head.Parents)
 	for len(queue) != 0 {
@@ -1691,13 +1739,16 @@ func (runtime *Runtime) previousAssignment(revisions []domain.CredentialMetadata
 			continue
 		}
 		seen[id] = true
-		if ancestor.AssignedYard != "" && !same(ancestor.AssignedYard, head.AssignedYard) &&
-			(ancestor.AssignmentEpoch > epoch || ancestor.AssignmentEpoch == epoch && ancestor.AssignedYard < previous) {
-			previous, epoch = ancestor.AssignedYard, ancestor.AssignmentEpoch
-		}
 		queue = append(queue, ancestor.Parents...)
+		match := runtime.compareYard(ancestor.AssignedYard, target)
+		if ancestor.AssignedYard == "" || match == sameYard {
+			continue
+		}
+		if ancestor.AssignmentEpoch > epoch || ancestor.AssignmentEpoch == epoch && ancestor.AssignedYard < previous {
+			previous, epoch, ambiguous = ancestor.AssignedYard, ancestor.AssignmentEpoch, match == unknownYard
+		}
 	}
-	return previous
+	return previous, ambiguous
 }
 
 func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {

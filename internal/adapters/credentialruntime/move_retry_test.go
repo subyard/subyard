@@ -1,7 +1,9 @@
 package credentialruntime
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -58,7 +60,17 @@ func newMoveFixture(t *testing.T, holder string) moveFixture {
 	fixture.bare["second"] = fixture.bare["beta"]
 	cases += "    'second refresh') git -C " + shellquote.Word(fixture.bare["beta"]) + " rev-parse main >" +
 		shellquote.Word(filepath.Join(fixture.root, "second.refreshed")) + " ;;\n" +
-		"    'gamma yard-id') cat " + shellquote.Word(filepath.Join(fixture.root, "gamma.id")) + " ;;\n"
+		"    'gamma yard-id') cat " + shellquote.Word(filepath.Join(fixture.root, "gamma.id")) + " ;;\n" +
+		"    'work yard-id') cat " + shellquote.Word(filepath.Join(fixture.root, "work.id")) + " ;;\n" +
+		"    'work refresh') git -C " + shellquote.Word(runtime.sharedBare) + " rev-parse main >" +
+		shellquote.Word(filepath.Join(fixture.root, "work.refreshed")) + " ;;\n"
+	// work is a sibling yard on the authority's host.
+	runtime.config.Resolve = func(_ context.Context, name string) (Target, error) {
+		if name != "work" {
+			return Target{}, errors.New("unknown fixture target")
+		}
+		return Target{Name: name, Transport: "local"}, nil
+	}
 	runtime.config.Dispatcher = filepath.Join(fixture.root, "yard")
 	testkit.WriteFile(t, runtime.config.Dispatcher, []byte(`#!/bin/sh
 set -eu
@@ -79,10 +91,15 @@ esac
 // another yard; it first clears the call log.
 func (fixture moveFixture) move(t *testing.T, fault func(string) error) error {
 	t.Helper()
+	return fixture.moveTo(t, "gamma", fault)
+}
+
+func (fixture moveFixture) moveTo(t *testing.T, target string, fault func(string) error) error {
+	t.Helper()
 	if err := os.Remove(filepath.Join(fixture.root, "calls")); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	prepared, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@gamma"})
+	prepared, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@" + target})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,38 +252,92 @@ func TestMoveRetryRefusesUntrustedPreviousHost(t *testing.T) {
 	}
 }
 
+const (
+	ownYardID   = "00000000-0000-4000-8000-000000000001"
+	gammaYardID = "00000000-0000-4000-8000-000000000002"
+	otherYardID = "00000000-0000-4000-8000-000000000003"
+)
+
+func TestCompareYard(t *testing.T) {
+	runtime := credentialFixture(t)
+	installCredentialIdentity(t, runtime)
+	runtime.config.ContextID = ownYardID
+	self := runtime.actorID()
+	known := yardRef{actor: "host-g", name: "gamma", id: gammaYardID, idKnown: true}
+	unknown := yardRef{actor: "host-g", name: "gamma"}
+	sibling := yardRef{actor: self, name: "work"}
+	this := yardRef{actor: self, name: "default", id: ownYardID, idKnown: true}
+	for _, tt := range []struct {
+		assignment string
+		yard       yardRef
+		want       yardMatch
+	}{
+		{"host-g/gamma", known, sameYard},
+		{"host-g/" + gammaYardID, known, sameYard},
+		{"host-g/" + otherYardID, known, otherYard},
+		{"host-g/delta", known, otherYard},
+		{"host-b/gamma", known, otherYard},
+		{"host-g/gamma", unknown, sameYard},
+		{"host-g/" + gammaYardID, unknown, unknownYard},
+		{"host-g/delta", unknown, otherYard},
+		{self + "/" + ownYardID, sibling, otherYard},
+		{self + "/default", sibling, otherYard},
+		{self + "/" + otherYardID, sibling, unknownYard},
+		{self + "/" + ownYardID, this, sameYard},
+		{self + "/default", this, sameYard},
+		{self + "/" + otherYardID, this, otherYard},
+	} {
+		if got := runtime.compareYard(tt.assignment, tt.yard); got != tt.want {
+			t.Errorf("compareYard(%s, %+v) = %d, want %d", tt.assignment, tt.yard, got, tt.want)
+		}
+	}
+}
+
 func TestPreviousAssignment(t *testing.T) {
 	runtime := credentialFixture(t)
 	installCredentialIdentity(t, runtime)
-	runtime.config.ContextID = "yard-0123456789abcdef"
+	runtime.config.ContextID = ownYardID
 	own := runtime.actorID() + "/default"
-	ownID := runtime.actorID() + "/" + runtime.config.ContextID
+	ownID := runtime.actorID() + "/" + ownYardID
 	revision := func(counter int64, assigned string, epoch int64, parents ...string) domain.CredentialMetadata {
 		metadata := credentialMetadata("actor-a-00000000000"+string(rune('0'+counter))+"-aaaaaaaa", "actor-a", counter)
 		metadata.AssignedYard, metadata.AssignmentEpoch, metadata.Parents = assigned, epoch, parents
 		return metadata
 	}
+	gamma := yardRef{actor: "host-g", name: "gamma", id: gammaYardID, idKnown: true}
+	gammaUnknown := yardRef{actor: "host-g", name: "gamma"}
+	this := yardRef{actor: runtime.actorID(), name: "default", id: ownYardID, idKnown: true}
 	first := revision(1, "host-b/beta", 1)
 	toGamma := revision(2, "host-g/gamma", 2, first.RevisionID)
 	toOwn := revision(3, own, 3, toGamma.RevisionID)
-	ownByID := revision(4, ownID, 3, toOwn.RevisionID)
+	ownByID := revision(4, ownID, 4, toOwn.RevisionID)
 	branch := revision(5, "host-d/delta", 4, toGamma.RevisionID)
 	merged := revision(6, "host-g/gamma", 5, ownByID.RevisionID, branch.RevisionID)
-	all := []domain.CredentialMetadata{first, toGamma, toOwn, ownByID, branch, merged}
+	// keys sync re-keyed an interrupted move to gamma by name to its ID.
+	gammaByID := revision(7, "host-g/"+gammaYardID, 3, toGamma.RevisionID)
+	// A later revision names gamma by name again.
+	gammaByName := revision(8, "host-g/gamma", 4, gammaByID.RevisionID)
+	all := []domain.CredentialMetadata{first, toGamma, toOwn, ownByID, branch, merged, gammaByID, gammaByName}
 	for _, tt := range []struct {
-		name string
-		head domain.CredentialMetadata
-		want string
+		name      string
+		head      domain.CredentialMetadata
+		target    yardRef
+		want      string
+		ambiguous bool
 	}{
-		{name: "never moved", head: first, want: ""},
-		{name: "one move", head: toGamma, want: "host-b/beta"},
-		{name: "move to this yard", head: toOwn, want: "host-g/gamma"},
-		{name: "this yard by name then by ID", head: ownByID, want: "host-g/gamma"},
-		{name: "highest epoch across merged branches", head: merged, want: "host-d/delta"},
+		{name: "never moved", head: first, target: yardRef{actor: "host-b", name: "beta"}, want: ""},
+		{name: "one move", head: toGamma, target: gamma, want: "host-b/beta"},
+		{name: "move to this yard", head: toOwn, target: this, want: "host-g/gamma"},
+		{name: "this yard by name then by ID", head: ownByID, target: this, want: "host-g/gamma"},
+		{name: "highest epoch across merged branches", head: merged, target: gamma, want: "host-d/delta"},
+		{name: "target by name then by ID", head: gammaByID, target: gamma, want: "host-b/beta"},
+		{name: "target ID unknown after re-key", head: gammaByName, target: gammaUnknown, want: "host-g/" + gammaYardID, ambiguous: true},
+		{name: "target ID known after re-key", head: gammaByName, target: gamma, want: "host-b/beta"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := runtime.previousAssignment(all, tt.head); got != tt.want {
-				t.Fatalf("previous assignment = %q, want %q", got, tt.want)
+			got, ambiguous := runtime.previousAssignment(all, tt.head, tt.target)
+			if got != tt.want || ambiguous != tt.ambiguous {
+				t.Fatalf("previous assignment = %q ambiguous %v, want %q ambiguous %v", got, ambiguous, tt.want, tt.ambiguous)
 			}
 		})
 	}
@@ -380,5 +451,68 @@ func TestMovePreflightReportsEveryRefusal(t *testing.T) {
 	_, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@gamma"})
 	if err == nil || !strings.Contains(err.Error(), "host-beta/beta") || !strings.Contains(err.Error(), "consumer") {
 		t.Fatalf("preflight = %v, want both the consumer and the previous host refusals", err)
+	}
+}
+
+// keys sync re-keys an assignment by name to the yard's stable ID with a new
+// epoch; a rerun of the interrupted move must still reach the holder before.
+func TestMoveRetryAfterSyncRekeysTheTarget(t *testing.T) {
+	for _, reported := range []bool{true, false} {
+		t.Run(fmt.Sprintf("ID reported %v", reported), func(t *testing.T) {
+			fixture := newMoveFixture(t, "beta")
+			betaDown := func(call string) error {
+				if call == "beta bare-path" {
+					return errors.New("connection refused")
+				}
+				return nil
+			}
+			if err := fixture.moveTo(t, "work", betaDown); err == nil || !strings.Contains(err.Error(), "rerun keys move") {
+				t.Fatalf("move interrupted after publishing = %v, want a failure to rerun", err)
+			}
+			_, head, err := fixture.runtime.singleHead(t.Context(), fixture.credentialID)
+			if err != nil || head.AssignedYard != fixture.runtime.actorID()+"/work" {
+				t.Fatalf("interrupted move left head %+v (error: %v), want it assigned to work by name", head, err)
+			}
+			if err := fixture.runtime.reassign(t.Context(), sharedLedger, head, fixture.runtime.actorID()+"/"+otherYardID); err != nil {
+				t.Fatal(err)
+			}
+			if reported {
+				testkit.WriteFile(t, filepath.Join(fixture.root, "work.id"), []byte(otherYardID+"\n"), 0o600)
+				if err := fixture.moveTo(t, "work", nil); err != nil {
+					t.Fatalf("rerun after the re-key: %v", err)
+				}
+				if got := fixture.signature(t); !slices.Contains(got.Refreshed, "beta") || got.Epoch != 3 {
+					t.Fatalf("rerun after the re-key left %+v, want beta refreshed at epoch 3", got)
+				}
+				return
+			}
+			_, err = fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@work"})
+			if err == nil || !strings.Contains(err.Error(), "did not report its ID") {
+				t.Fatalf("rerun while work hides its ID = %v, want a refusal", err)
+			}
+		})
+	}
+}
+
+// A target that cannot receive the move does not hide the previous host's refusal.
+func TestMovePreflightReportsTargetAndPreviousHostRefusals(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	_, head, err := fixture.runtime.singleHead(t.Context(), fixture.credentialID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := specFromMetadata(head)
+	spec.Parents = []string{head.RevisionID}
+	spec.RecipientActors = slices.DeleteFunc(slices.Clone(head.RecipientActors), func(actor string) bool { return actor == "host-gamma" })
+	spec.AssignedYard, spec.AssignmentEpoch = "host-gamma/gamma", 2
+	if _, err := fixture.runtime.publish(t.Context(), sharedLedger, spec, []byte("TOKEN=synthetic\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.runtime.removePeer("beta"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@gamma"})
+	if err == nil || !strings.Contains(err.Error(), "not an encrypted recipient") || !strings.Contains(err.Error(), "host-beta/beta") {
+		t.Fatalf("preflight = %v, want the target and previous host refusals", err)
 	}
 }
