@@ -1377,6 +1377,13 @@ type movePlan struct {
 	current, zone, expectedRevision string
 	expectedEpoch, nextEpoch        int64
 	resume                          bool
+	// previous is the assignment the current one replaced, which a resumed
+	// move synchronizes and refreshes again, from the pending move record of
+	// pendingEpoch; "" when this host has no such record.
+	previous     string
+	pendingEpoch int64
+	// targetYard identifies the target for every same-yard comparison.
+	targetYard yardRef
 }
 
 func (runtime *Runtime) prepareMove(ctx context.Context, arguments []string) (Prepared, error) {
@@ -1395,6 +1402,11 @@ func (runtime *Runtime) prepareMove(ctx context.Context, arguments []string) (Pr
 		fmt.Sprintf("move exclusive credential %q to %s", plan.credentialID, plan.targetAssignment),
 	}
 	if plan.resume {
+		if plan.previous != "" {
+			consequences = append(consequences, "sync and refresh the previous assignment "+plan.previous+" before reporting success")
+		} else {
+			consequences = append(consequences, noPendingMoveHint)
+		}
 		consequences = append(consequences, "resume ciphertext sync and target materialization without publishing another epoch")
 	} else {
 		consequences = append(consequences,
@@ -1406,42 +1418,93 @@ func (runtime *Runtime) prepareMove(ctx context.Context, arguments []string) (Pr
 	if plan.resume {
 		desiredEpoch = plan.expectedEpoch
 	}
-	return runtime.mutation("keys.move", true, consequences, func(ctx context.Context) error { return runtime.executeMove(ctx, plan) }).withPlan("credential/"+plan.credentialID, "assignment "+plan.current, "assignment "+plan.targetAssignment+" epoch "+strconv.FormatInt(desiredEpoch, 10), "native old-consumer stop, target materialization and assignment checks succeed", []any{plan.expectedHead, plan.expectedPeer, plan.target, plan.targetAssignment, plan.expectedEpoch, plan.nextEpoch, plan.resume}), nil
+	return runtime.mutation("keys.move", true, consequences, func(ctx context.Context) error { return runtime.executeMove(ctx, plan) }).withPlan("credential/"+plan.credentialID, "assignment "+plan.current, "assignment "+plan.targetAssignment+" epoch "+strconv.FormatInt(desiredEpoch, 10), "native old-consumer stop, target materialization and assignment checks succeed", []any{plan.expectedHead, plan.expectedPeer, plan.target, plan.targetAssignment, plan.expectedEpoch, plan.nextEpoch, plan.resume, plan.previous}), nil
 }
 
 func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName string) (movePlan, error) {
 	if !domain.SafeName(targetName) {
 		return movePlan{}, errors.New("invalid move target")
 	}
-	scope, head, err := runtime.singleHead(ctx, credentialID)
-	if err != nil {
-		return movePlan{}, err
-	}
-	if scope != sharedLedger {
-		return movePlan{}, errors.New("local-only credentials cannot move to a peer")
-	}
 	identity, err := runtime.Identity()
 	if err != nil {
 		return movePlan{}, err
 	}
-	if !head.Exclusive {
-		return movePlan{}, fmt.Errorf("credential %q is not exclusive", credentialID)
-	}
-	if _, err := runtime.consumerStopHandler(head.Consumer, head.Zone); err != nil {
+	scope, head, err := runtime.singleHead(ctx, credentialID)
+	if err != nil {
 		return movePlan{}, err
 	}
+	var refusals []error
+	if scope != sharedLedger {
+		refusals = append(refusals, errors.New("local-only credentials cannot move to a peer"))
+	}
+	if !head.Exclusive {
+		refusals = append(refusals, fmt.Errorf("credential %q is not exclusive", credentialID))
+	}
+	if _, err := runtime.consumerStopHandler(head.Consumer, head.Zone); err != nil {
+		refusals = append(refusals, err)
+	}
 	if head.AuthorityHost != identity.ActorID {
-		return movePlan{}, errors.New("only the immutable authority host may move this credential")
+		refusals = append(refusals, errors.New("only the immutable authority host may move this credential"))
 	}
 	plan := movePlan{
 		credentialID: credentialID, targetName: targetName, current: head.AssignedYard,
 		zone: head.Zone, expectedRevision: head.RevisionID, expectedEpoch: head.AssignmentEpoch,
 		expectedHead: head,
 	}
+	if err := runtime.resolveMoveTarget(ctx, &plan, identity); err != nil {
+		return movePlan{}, domain.CollectRefusals(append(refusals, err)...)
+	}
+	refusals = append(refusals, runtime.moveTargetRefusals(&plan, head, identity)...)
+	switch runtime.compareYard(plan.current, plan.targetYard) {
+	case sameYard:
+		plan.resume = true
+	case unknownYard:
+		refusals = append(refusals, runtime.unknownYardRefusal(credentialID, plan.current))
+	}
+	if plan.resume {
+		// Resume keeps the signed assignment, whichever form names the yard.
+		plan.targetAssignment = plan.current
+		// Only the record the first run wrote names the holder it replaced.
+		// A record for a later epoch belongs to a move that never published.
+		pending, found, err := runtime.readPendingMove(credentialID)
+		if err != nil {
+			refusals = append(refusals, fmt.Errorf("%w; remove it to rerun keys move without reaching the previous holder", err))
+		} else if found && pending.Epoch <= head.AssignmentEpoch {
+			plan.previous, plan.pendingEpoch = pending.Previous, pending.Epoch
+		}
+		if actor, _, err := splitAssignment(plan.previous); err == nil && actor != identity.ActorID {
+			peer, found, err := runtime.peerByActor(actor)
+			if err != nil {
+				return movePlan{}, domain.CollectRefusals(append(refusals, err)...)
+			}
+			if role, roleErr := peerRole(peer); !found || roleErr != nil || role != "active" {
+				refusals = append(refusals, fmt.Errorf(
+					"the previous assignment %s is on a host without a trusted active route, so the move cannot confirm that host applied it; trust that host again and rerun keys move, or, if it is gone, rotate the value at its source and move the credential to another yard (docs/keys.md); if that move no longer matters, remove %s and rerun",
+					plan.previous, runtime.pendingMovePath(credentialID)))
+			}
+		}
+	} else if len(refusals) == 0 {
+		moved, err := credential.MoveAssignment(head, identity.ActorID, plan.targetAssignment, head.AssignmentEpoch)
+		if err != nil {
+			return movePlan{}, err
+		}
+		plan.nextEpoch = moved.AssignmentEpoch
+	}
+	if len(refusals) != 0 {
+		return movePlan{}, domain.CollectRefusals(refusals...)
+	}
+	return plan, nil
+}
+
+// resolveMoveTarget resolves the move target into plan: its actor, yard
+// name, stable ID when it reports one, and transport.
+func (runtime *Runtime) resolveMoveTarget(ctx context.Context, plan *movePlan, identity Identity) error {
+	targetName := plan.targetName
+	idKnown := false
 	if peer, err := runtime.peer(targetName); err == nil {
 		assignment, err := peerAssignment(peer)
 		if err != nil {
-			return movePlan{}, err
+			return err
 		}
 		plan.targetActor, plan.targetAssignment = peer.ActorID, assignment
 		plan.targetContext = strings.SplitN(assignment, "/", 2)[1]
@@ -1452,13 +1515,16 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 		}
 	} else if targetName == runtime.config.Context {
 		plan.targetActor, plan.targetContext = identity.ActorID, runtime.config.Context
+		// This yard knows its own stable ID, or that it has none, unless it
+		// could not read it.
+		plan.assignTo, idKnown = runtime.config.ContextID, runtime.config.ContextIDError == nil
 		plan.targetAssignment = runtime.ownKey()
 		target := Target{Name: targetName, Transport: "local"}
 		plan.target = &target
 	} else {
 		target, err := runtime.resolveTarget(ctx, targetName)
 		if err != nil {
-			return movePlan{}, err
+			return err
 		}
 		plan.target = &target
 		if target.Transport == "local" {
@@ -1467,11 +1533,11 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 		} else {
 			identityBytes, err := runtime.callTarget(ctx, target, []string{"_keys-exchange", "identity"}, nil)
 			if err != nil {
-				return movePlan{}, fmt.Errorf("target %q has no initialized credential ledger", targetName)
+				return fmt.Errorf("target %q has no initialized credential ledger", targetName)
 			}
 			targetIdentity, err := decodeIdentity(identityBytes)
 			if err != nil {
-				return movePlan{}, err
+				return err
 			}
 			plan.targetActor = targetIdentity.ActorID
 			plan.targetContext = firstNonEmpty(target.OwnerYardName, "default")
@@ -1479,32 +1545,94 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 		}
 		plan.targetAssignment = plan.targetActor + "/" + firstNonEmpty(plan.assignTo, plan.targetContext)
 	}
-	if plan.targetActor != identity.ActorID {
-		peer, found, err := runtime.peerByActor(plan.targetActor)
-		if err != nil || !found {
-			return movePlan{}, firstError(err, fmt.Errorf("target host %q is not trusted", targetName))
-		}
-		role, err := peerRole(peer)
-		if err != nil || role != "active" {
-			return movePlan{}, errors.New("target host has no active return route")
-		}
-		if !contains(head.RecipientActors, plan.targetActor) {
-			return movePlan{}, errors.New("target host is not an encrypted recipient")
+	plan.targetYard = yardRef{actor: plan.targetActor, name: plan.targetContext, id: plan.assignTo,
+		idKnown: idKnown || plan.assignTo != ""}
+	return nil
+}
+
+// moveTargetRefusals checks that the resolved target can receive the move.
+func (runtime *Runtime) moveTargetRefusals(plan *movePlan, head domain.CredentialMetadata, identity Identity) []error {
+	if plan.targetActor == identity.ActorID {
+		return nil
+	}
+	var refusals []error
+	peer, found, err := runtime.peerByActor(plan.targetActor)
+	if err != nil || !found {
+		refusals = append(refusals, firstError(err, fmt.Errorf("target host %q is not trusted", plan.targetName)))
+	} else {
+		if role, err := peerRole(peer); err != nil || role != "active" {
+			refusals = append(refusals, errors.New("target host has no active return route"))
 		}
 		plan.expectedPeer = &peer
 	}
-	// An assignment to this yard by its name or stable ID is the same
-	// assignment; keys sync keys it by the ID.
-	plan.resume = plan.current == plan.targetAssignment ||
-		runtime.ownAssignment(plan.targetAssignment) && runtime.ownAssignment(plan.current)
-	if !plan.resume {
-		moved, err := credential.MoveAssignment(head, identity.ActorID, plan.targetAssignment, head.AssignmentEpoch)
-		if err != nil {
-			return movePlan{}, err
-		}
-		plan.nextEpoch = moved.AssignmentEpoch
+	if !contains(head.RecipientActors, plan.targetActor) {
+		refusals = append(refusals, errors.New("target host is not an encrypted recipient"))
 	}
-	return plan, nil
+	return refusals
+}
+
+// yardRef identifies a yard by its host actor, its name and its stable ID.
+// idKnown is false when the yard did not report whether it has an ID.
+type yardRef struct {
+	actor, name, id string
+	idKnown         bool
+}
+
+type yardMatch int
+
+const (
+	otherYard yardMatch = iota
+	sameYard
+	// unknownYard is an assignment that names the yard's host by a stable ID
+	// while the yard's own ID is unknown, or that names this host by a stable
+	// ID while this yard could not read its own: it may be that yard, or this
+	// one.
+	unknownYard
+)
+
+// compareYard decides whether assignment names yard. An assignment may name
+// a yard by its name or by its stable ID, so every same-yard decision of a
+// move goes through here.
+func (runtime *Runtime) compareYard(assignment string, yard yardRef) yardMatch {
+	actor, contextName, err := splitAssignment(assignment)
+	if err != nil {
+		return otherYard
+	}
+	if actor == yard.actor && (contextName == yard.name || yard.id != "" && contextName == yard.id) {
+		return sameYard
+	}
+	if runtime.ownIDUnknown(assignment) {
+		return unknownYard
+	}
+	if actor != yard.actor {
+		return otherYard
+	}
+	if runtime.ownAssignment(assignment) {
+		// This yard, which is not the compared one.
+		return otherYard
+	}
+	if !yard.idKnown && domain.YardIDShape(contextName) {
+		return unknownYard
+	}
+	return otherYard
+}
+
+// ownIDUnknown reports an assignment that names this host by a stable yard ID
+// while this yard could not read its own, so it may name this yard.
+func (runtime *Runtime) ownIDUnknown(assignment string) bool {
+	actor, contextName, err := splitAssignment(assignment)
+	return err == nil && runtime.config.ContextIDError != nil && actor == runtime.actorID() && domain.YardIDShape(contextName)
+}
+
+// unknownYardRefusal refuses a move that cannot tell which yard assignment
+// names.
+func (runtime *Runtime) unknownYardRefusal(credentialID, assignment string) error {
+	if runtime.ownIDUnknown(assignment) {
+		return fmt.Errorf("credential %q names %s, which may be this yard by its stable ID, but this yard's stable ID could not be read: %w; repair it with yard migrate and rerun keys move",
+			credentialID, assignment, runtime.config.ContextIDError)
+	}
+	return fmt.Errorf("credential %q names %s, which may be the target yard by its stable ID, but the target did not report its ID; rerun keys move when the target answers",
+		credentialID, assignment)
 }
 
 func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
@@ -1522,19 +1650,26 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 					return fmt.Errorf("%w: move target peer changed while awaiting confirmation", domain.ErrPlanStale)
 				}
 			}
-			return runtime.materializeCredential(ctx, sharedLedger, plan.credentialID, true)
+			// Peers receive main: an assignment revision that an interrupted
+			// publish left outside it would never reach the previous holder.
+			record := "main:records/" + plan.credentialID + "/" + head.RevisionID + ".json"
+			if _, err := runtime.gitRun(ctx, runtime.shared, "cat-file", "-e", record); err != nil {
+				return fmt.Errorf("assignment revision %s of %q is not committed to the credential ledger", head.RevisionID, plan.credentialID)
+			}
+			if err := runtime.materializeCredential(ctx, sharedLedger, plan.credentialID, true); err != nil {
+				return publishedHandoffError("this host could not update its consumer", err)
+			}
+			return nil
 		}); err != nil {
 			return err
 		}
-		if plan.expectedPeer != nil {
-			if err := runtime.syncPreparedPeer(ctx, *plan.expectedPeer); err != nil {
-				return err
-			}
+		if err := runtime.finishMove(ctx, plan, plan.previous); err != nil {
+			return err
 		}
-		if !runtime.ownAssignment(plan.targetAssignment) {
-			if _, err := runtime.callTarget(ctx, *plan.target, []string{"_keys-exchange", "refresh", runtime.actorID()}, nil); err != nil {
-				return err
-			}
+		if plan.previous == "" {
+			fmt.Fprintf(runtime.config.Stderr, "  [warn] %s\n", noPendingMoveHint)
+		} else {
+			runtime.finishPendingMove(ctx, plan.credentialID, plan.pendingEpoch)
 		}
 		fmt.Fprintf(runtime.config.Stderr, "  [ ok ] exclusive credential %q is assigned and synchronized\n", plan.credentialID)
 		return nil
@@ -1559,35 +1694,85 @@ func (runtime *Runtime) executeMove(ctx context.Context, plan movePlan) error {
 		spec := specFromMetadata(head)
 		spec.State, spec.Parents = "active", []string{head.RevisionID}
 		spec.AssignedYard, spec.AssignmentEpoch = plan.targetAssignment, plan.nextEpoch
+		// A rerun learns the holder to revoke only from this record.
+		if plan.current != "" {
+			if err := runtime.writePendingMove(pendingMove{
+				CredentialID: plan.credentialID, Epoch: plan.nextEpoch, Previous: plan.current,
+			}); err != nil {
+				return fmt.Errorf("record the pending move before publishing: %w", err)
+			}
+		}
 		if _, err := runtime.publish(ctx, sharedLedger, spec, payload); err != nil {
+			if runtime.committedAssignment(ctx, plan) {
+				return publishedHandoffError("publishing did not finish", err)
+			}
 			return err
 		}
-		return runtime.materializeCredential(ctx, sharedLedger, plan.credentialID, true)
+		if err := runtime.materializeCredential(ctx, sharedLedger, plan.credentialID, true); err != nil {
+			return publishedHandoffError("this host could not update its consumer", err)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
-	if err := runtime.syncAssignmentHost(ctx, plan.current); err != nil {
-		return errors.New("handoff was published, but the old assigned host did not synchronize")
+	if err := runtime.finishMove(ctx, plan, plan.current); err != nil {
+		return err
 	}
-	currentActor, _, _ := splitAssignment(plan.current)
-	if plan.expectedPeer != nil && currentActor != plan.targetActor {
+	runtime.finishPendingMove(ctx, plan.credentialID, plan.nextEpoch)
+	fmt.Fprintf(runtime.config.Stderr, "  [ ok ] moved exclusive credential %q to %s (epoch %d)\n",
+		plan.credentialID, plan.targetAssignment, plan.nextEpoch)
+	return nil
+}
+
+// finishMove delivers a published assignment: the host of the previous
+// assignment and the target host accept the committed ledger and both yards
+// refresh. It runs without the ledger lock and is idempotent, so a rerun of
+// an interrupted move repeats it whole.
+func (runtime *Runtime) finishMove(ctx context.Context, plan movePlan, previous string) error {
+	previousActor := ""
+	if previous != "" {
+		if err := runtime.syncAssignmentHost(ctx, previous); err != nil {
+			return errors.New("handoff was published, but the old assigned host did not synchronize; rerun keys move to finish")
+		}
+		previousActor, _, _ = splitAssignment(previous)
+	}
+	if plan.expectedPeer != nil && previousActor != plan.targetActor {
 		if err := runtime.syncPreparedPeer(ctx, *plan.expectedPeer); err != nil {
-			return errors.New("handoff was published, but the target host did not synchronize")
+			return errors.New("handoff was published, but the target host did not synchronize; rerun keys move to finish")
 		}
 	}
-	if !runtime.ownAssignment(plan.current) {
-		if err := runtime.refreshAssignment(ctx, plan.current); err != nil {
-			return errors.New("handoff was published, but the old assigned yard did not refresh")
+	if previous != "" && !runtime.ownAssignment(previous) {
+		if err := runtime.refreshAssignment(ctx, previous); err != nil {
+			return errors.New("handoff was published, but the old assigned yard did not refresh; rerun keys move to finish")
 		}
 	}
 	if !runtime.ownAssignment(plan.targetAssignment) {
 		if _, err := runtime.callTarget(ctx, *plan.target, []string{"_keys-exchange", "refresh", runtime.actorID()}, nil); err != nil {
-			return errors.New("handoff was published, but the target yard did not materialize")
+			return errors.New("handoff was published, but the target yard did not materialize; rerun keys move to finish")
 		}
 	}
-	fmt.Fprintf(runtime.config.Stderr, "  [ ok ] moved exclusive credential %q to %s (epoch %d)\n",
-		plan.credentialID, plan.targetAssignment, plan.nextEpoch)
 	return nil
+}
+
+// noPendingMoveHint explains a rerun that cannot reach the holder an
+// interrupted move replaced.
+const noPendingMoveHint = "this host has no record of the yard this assignment replaced (a move started by an older release, or one already finished), so only the target is synchronized; if an earlier move was interrupted, run yard keys sync --now so the previous host applies the assignment"
+
+// committedAssignment reports whether a publish that failed late, after its
+// commit, left the move's assignment in main, which peers receive.
+func (runtime *Runtime) committedAssignment(ctx context.Context, plan movePlan) bool {
+	_, head, err := runtime.singleHead(ctx, plan.credentialID)
+	if err != nil || head.RevisionID == plan.expectedRevision || head.AssignmentEpoch != plan.nextEpoch {
+		return false
+	}
+	_, err = runtime.gitRun(ctx, runtime.shared, "cat-file", "-e", "main:records/"+plan.credentialID+"/"+head.RevisionID+".json")
+	return err == nil
+}
+
+// publishedHandoffError reports a failure after the new assignment was
+// published, which a rerun of keys move finishes.
+func publishedHandoffError(step string, cause error) error {
+	return fmt.Errorf("handoff was published, but %s: %w; rerun keys move to finish", step, cause)
 }
 
 func (runtime *Runtime) prepareExchange(arguments []string) (Prepared, error) {

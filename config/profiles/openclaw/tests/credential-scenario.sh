@@ -147,6 +147,24 @@ fi
 grep -Fq 'authority grant' "$TMP/stale-grant.out" || fail 'stale authority rejection was unclear'
 install -m 0600 "$TMP/two-state-one.json" "$SUBYARD_KEYS_ROOT/two/state/one.json"
 
+# A move away from an unreachable holder publishes, then fails until a rerun reaches that holder.
+mv "$SUBYARD_KEYS_ROOT/two/shared.git" "$SUBYARD_KEYS_ROOT/two/shared.git.holder-offline"
+for attempt in first rerun; do
+  if yard_one keys move "$exclusive_id" @one --yes >"$TMP/holder-offline-$attempt.out" 2>&1; then
+    fail "move away from an offline holder reported success ($attempt)"
+  fi
+  grep -Fq 'rerun keys move' "$TMP/holder-offline-$attempt.out" \
+    || fail "move away from an offline holder gave no rerun guidance ($attempt)"
+done
+mv "$SUBYARD_KEYS_ROOT/two/shared.git.holder-offline" "$SUBYARD_KEYS_ROOT/two/shared.git"
+yard_one keys move "$exclusive_id" @one --yes >/dev/null || fail 'rerun after the holder returned failed'
+if yard_two keys check-exclusive exclusive >"$TMP/revoked-holder.out" 2>&1; then
+  fail 'previous holder passed the start guard after the rerun'
+fi
+[ ! -e "$TMP/consumer-two/staging/exclusive.env" ] || fail 'previous holder kept its exclusive consumer'
+[ "$(cat "$TMP/consumer-one/staging/exclusive.env")" = exclusive-bot-token ] \
+  || fail 'rerun did not materialize the new holder'
+
 # Two yard contexts on one physical host share crypto identity and history but keep distinct
 # assignment/materialization targets; no self-trust record is needed.
 printf 'same-host-exclusive' | yard_one keys add same-host-bot --kind telegram --zone same-host \

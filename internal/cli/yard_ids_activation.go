@@ -352,6 +352,22 @@ func (cli *CLI) initYardID(ctx context.Context, loaded config.Loaded, markers bo
 	return applyYardID(ctx, incus, target, id, false)
 }
 
+// keysYardID is the yard's stable ID for credential assignments, or "" when
+// it has none. It reports an identity record that cannot be read or that
+// another yard records too, since then the yard may still be assigned by an
+// ID it cannot recognize.
+func keysYardID(yard domain.Context) (string, error) {
+	name := firstNonempty(yard.YardName, "default")
+	id, err := config.ReadYardID(yard.Paths.ConfigHome, name)
+	if err != nil {
+		return "", fmt.Errorf("read yard identity: %w", err)
+	}
+	if id != "" && config.YardIDShared(config.YardIDRecords(yard.Paths.ConfigHome), name, id) {
+		return "", errors.New("another yard records the same stable yard ID")
+	}
+	return id, nil
+}
+
 // localYardID is the yard's stable ID for native ownership checks, or "" when
 // it has none, it cannot be read or another yard records it too; the check
 // then compares names only.

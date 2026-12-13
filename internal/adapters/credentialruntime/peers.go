@@ -234,6 +234,15 @@ func (runtime *Runtime) callTarget(
 	if !domain.SafeName(target.Name) {
 		return nil, errors.New("invalid credential target")
 	}
+	if runtime.fault != nil {
+		action := ""
+		if len(arguments) > 1 {
+			action = arguments[1]
+		}
+		if err := runtime.fault(target.Name + " " + action); err != nil {
+			return nil, err
+		}
+	}
 	switch target.Transport {
 	case "local":
 		args := make([]string, 0, len(arguments)+2)
