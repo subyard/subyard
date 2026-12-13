@@ -352,6 +352,11 @@ case "$phase" in
       yard network isolation on --yes
     fi
     yard start --yes
+    # Hosted runners share Docker Hub's anonymous pull limit; the stock app's server
+    # builds pull their base images, and every XRay settings save rebuilds with --pull.
+    # shellcheck source=dev/e2e/lib-docker-mirror.sh
+    . "$root/dev/e2e/lib-docker-mirror.sh"
+    e2e_docker_mirror guest
     verify_resources
     verify_cpu_policy
     # Initialization and the first start publish no VPN route; each opens explicitly.
