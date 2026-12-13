@@ -370,9 +370,12 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 	if observed.Plan != nil {
 		profiles = observed.Plan.Profiles
 	} else {
+		// Any guest refusal to answer, such as corrupt or foreign facts that the
+		// refresh after the rename repairs, leaves the record unknown.
 		applied, known, err := runtime.AppliedEnvironmentProfiles(ctx)
 		var unreadable *GuestFactsReadError
-		if err != nil && !errors.As(err, &unreadable) {
+		var exit *ports.GuestExitError
+		if err != nil && (ctx.Err() != nil || !errors.As(err, &unreadable) && !(errors.As(err, &exit) && exit.Code > 0)) {
 			return nil, err
 		}
 		if err == nil && known {

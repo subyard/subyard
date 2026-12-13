@@ -140,7 +140,7 @@ func TestDeveloperIdentityOwnersFollowAppliedSelection(t *testing.T) {
 			calls: []string{"extra observe sample", "sample identity-observe sample"},
 		},
 		{
-			name: "ownership-absent", desired: "extra", selection: identityAppliedSelection("sample"), observe: map[string]string{"extra": `{"state":"current","actual":"`+strings.Repeat("a", 64)+`","desired":"`+strings.Repeat("a", 64)+`","ownership_absent":true}`},
+			name: "ownership-absent", desired: "extra", selection: identityAppliedSelection("sample"), observe: map[string]string{"extra": `{"state":"current","actual":"` + strings.Repeat("a", 64) + `","desired":"` + strings.Repeat("a", 64) + `","ownership_absent":true}`},
 			owners: []string{"sample"}, profiles: []string{"sample"},
 			calls: []string{"extra observe sample", "sample identity-observe sample"},
 		},
@@ -172,7 +172,13 @@ func TestDeveloperIdentityOwnersFollowAppliedSelection(t *testing.T) {
 			calls: []string{"extra identity-observe extra", "sample identity-observe extra"},
 		},
 		{
-			name: "corrupt-record", desired: "extra", selection: &identitySelectionAnswer{result: ports.InstanceExecResult{Stdout: []byte(`["../x"]`)}},
+			// facts.py exits 1 on a corrupt, foreign or wrong-schema facts file.
+			name: "unreadable-record", desired: "extra", selection: identitySelectionExit(1),
+			owners: []string{"extra", "sample"}, profiles: []string{"extra"},
+			calls: []string{"extra identity-observe extra", "sample identity-observe extra"},
+		},
+		{
+			name: "invalid-selection", desired: "extra", selection: &identitySelectionAnswer{result: ports.InstanceExecResult{Stdout: []byte(`["../x"]`)}},
 			owners: []string{"extra", "sample"}, profiles: []string{"extra"},
 			calls: []string{"extra identity-observe extra", "sample identity-observe extra"},
 		},
