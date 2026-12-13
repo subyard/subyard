@@ -1274,6 +1274,74 @@ report_agent_survival() {
   fi
 }
 
+# Evaluate each operator-actionable check of status once; status and readiness
+# render the same observations. A check whose read fails is unknown, not drift.
+orca_observe() {
+  ORCA_OBS_RELEASE=0 ORCA_OBS_DISCOVERY=0 ORCA_OBS_SERVICE=0 ORCA_OBS_INGRESS=0 ORCA_OBS_ROUTE=0
+  ORCA_OBS_HOOK=dispatcher ORCA_OBS_SETTINGS='' ORCA_OBS_REPORT='' ORCA_OBS_REGISTRATION=unavailable
+  if release_ready; then ORCA_OBS_RELEASE=1; fi
+  if discovery_scheduled; then ORCA_OBS_DISCOVERY=1; fi
+  if service_endpoint_ready; then ORCA_OBS_SERVICE=1; fi
+  if ingress_active; then ORCA_OBS_INGRESS=1; fi
+  if device_exists; then ORCA_OBS_ROUTE=1; fi
+  if automatic_project_hook_ready; then
+    ORCA_OBS_HOOK=ready
+  elif project_dispatcher_ready; then
+    ORCA_OBS_HOOK=hook
+  fi
+  [ "$ORCA_OBS_SERVICE" -eq 1 ] || return 0
+  ORCA_OBS_SETTINGS="$(orca_settings_state)"
+  if ORCA_OBS_REPORT="$(project_registration_report)"; then
+    ORCA_OBS_REGISTRATION="$(jq -r 'if .ready then "ready"
+      elif .settled == true then "settled"
+      elif .registered == .total and (.errors | length) == 0 and (.cleanup | length) > 0 then "cleanup"
+      else "incomplete" end' <<<"$ORCA_OBS_REPORT")"
+  fi
+}
+
+# Print one "<id> TAB <reason> TAB <repair>" line per observed finding.
+orca_findings() {
+  local finding=$'%s\t%s\t%s\n'
+  # shellcheck disable=SC2059 # The format is the fixed finding record.
+  {
+    [ "$ORCA_OBS_RELEASE" -eq 1 ] || printf "$finding" release 'Pinned Orca release is missing or corrupt' 'orca up'
+    [ "$ORCA_OBS_DISCOVERY" -eq 1 ] || printf "$finding" discovery-timer 'Repository discovery timer is inactive' 'orca up'
+    [ "$ORCA_OBS_SERVICE" -eq 1 ] || printf "$finding" service 'Orca service is inactive or not ready' 'orca up'
+    [ "$ORCA_OBS_INGRESS" -eq 1 ] || printf "$finding" ingress-guard 'L1 ingress guard is inactive' 'orca up'
+    [ "$ORCA_OBS_ROUTE" -eq 1 ] || printf "$finding" owner-route 'Owner route is absent' 'orca up'
+    case "$ORCA_OBS_HOOK" in
+      hook) printf "$finding" project-hook 'Orca project hook is missing or stale' 'orca up' ;;
+      dispatcher) printf "$finding" project-dispatcher 'Automatic project dispatcher is missing or stale' init ;;
+    esac
+    case "$ORCA_OBS_SETTINGS" in
+      launch=unready\ *) printf "$finding" launch-settings 'Codex command or agent launch defaults differ from the yard launcher' 'orca up' ;;
+    esac
+    case "$ORCA_OBS_SETTINGS" in
+      *\ reset=restart-pending) printf "$finding" chat-reset 'Saved Claude chats may run Git without approval until Orca restarts' 'orca restart' ;;
+      *\ reset=incomplete|*\ reset=unreadable) printf "$finding" chat-reset 'Saved Claude chat reset from Full access is incomplete' 'orca sync' ;;
+    esac
+    [ "$ORCA_OBS_REGISTRATION" != incomplete ] || printf "$finding" registration 'Checkout registration is incomplete' 'orca sync'
+  }
+}
+
+# Silent readiness for yard status: JSON findings, nothing else. A disabled
+# service has nothing to repair. A yard that is stopped, before or after the
+# checks, or an unreadable unit state is no answer.
+cmd_readiness() {
+  local state findings
+  [ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ] || exit 1
+  state="$(yexec systemctl show -p UnitFileState --value "$ORCA_UNIT")" || exit 1
+  case "$state" in
+    enabled|enabled-runtime|linked|linked-runtime|alias) ;;
+    *) printf '{"state":"ready"}\n'; return 0 ;;
+  esac
+  orca_observe
+  findings="$(orca_findings)"
+  [ "$(power_state "$INCUS_PROJECT" "$YARD_INSTANCE_NAME")" = RUNNING ] || exit 1
+  printf '%s' "$findings" | jq -cRn '[inputs | split("\t") | {id: .[0], reason: .[1], repair: .[2]}] |
+    if length == 0 then {state: "ready"} else {state: "drift", findings: .} end'
+}
+
 cmd_status() {
   local report registered total diagnostic settings_state service_is_ready=0
   select_release
@@ -1283,11 +1351,12 @@ cmd_status() {
   else
     warn "Orca profile is not selected in ENVIRONMENT_PROFILES; yard init will omit it"
   fi
-  if release_ready; then ok "pinned release verified"; else warn "pinned release missing or corrupt"; fi
-  if discovery_scheduled; then ok "periodic repository discovery scheduled"; else warn "repository discovery timer inactive; run 'yard orca up'"; fi
-  if service_endpoint_ready; then service_is_ready=1; ok "service ready"; else warn "service inactive or not ready"; fi
-  if ingress_active; then ok "L1 ingress guard active"; else warn "L1 ingress guard inactive"; fi
-  if device_exists; then
+  orca_observe
+  if [ "$ORCA_OBS_RELEASE" -eq 1 ]; then ok "pinned release verified"; else warn "pinned release missing or corrupt"; fi
+  if [ "$ORCA_OBS_DISCOVERY" -eq 1 ]; then ok "periodic repository discovery scheduled"; else warn "repository discovery timer inactive; run 'yard orca up'"; fi
+  if [ "$ORCA_OBS_SERVICE" -eq 1 ]; then service_is_ready=1; ok "service ready"; else warn "service inactive or not ready"; fi
+  if [ "$ORCA_OBS_INGRESS" -eq 1 ]; then ok "L1 ingress guard active"; else warn "L1 ingress guard inactive"; fi
+  if [ "$ORCA_OBS_ROUTE" -eq 1 ]; then
     ok "owner route: $(device_value listen) -> $(device_value connect)"
   else
     warn "owner route absent"
@@ -1299,15 +1368,13 @@ cmd_status() {
     *) warn "service unit unreadable: whether its update is applied is unknown" ;;
   esac
   report_agent_survival
-  if automatic_project_hook_ready; then
-    ok "automatic project hook ready"
-  elif project_dispatcher_ready; then
-    warn "Orca project hook missing or stale; run '$(yard_cmd_hint) orca up'"
-  else
-    warn "automatic project dispatcher missing or stale; run '$(yard_cmd_hint) init'"
-  fi
+  case "$ORCA_OBS_HOOK" in
+    ready) ok "automatic project hook ready" ;;
+    hook) warn "Orca project hook missing or stale; run '$(yard_cmd_hint) orca up'" ;;
+    *) warn "automatic project dispatcher missing or stale; run '$(yard_cmd_hint) init'" ;;
+  esac
   if [ "$service_is_ready" -eq 1 ]; then
-    settings_state="$(orca_settings_state)"
+    settings_state="$ORCA_OBS_SETTINGS"
     if [ "${settings_state%% *}" = launch=ready ]; then
       ok "Codex and Claude stock YOLO launch defaults disabled; yard config supplies defaults; Codex runs through the yard launcher"
     else
@@ -1321,18 +1388,16 @@ cmd_status() {
         warn "saved Claude chat reset state is unknown; they may still run Git without approval; run '$(yard_cmd_hint) init' or '$(yard_cmd_hint) orca up'" ;;
       *) warn "saved Claude chat reset from Full access is incomplete; they may still run Git without approval; run '$(yard_cmd_hint) orca sync'" ;;
     esac
-    if report="$(project_registration_report)"; then
+    if [ "$ORCA_OBS_REGISTRATION" != unavailable ]; then
+      report="$ORCA_OBS_REPORT"
       registered="$(jq -r '.registered' <<<"$report")"
       total="$(jq -r '.total' <<<"$report")"
-      if jq -e '.ready' <<<"$report" >/dev/null; then
-        ok "checkouts registered: $registered/$total (project groups and kinds verified)"
-      elif jq -e '.settled == true' <<<"$report" >/dev/null; then
-        info "checkouts registered: $registered/$total; protected project cleanup is retained"
-      elif jq -e '.registered == .total and (.errors | length) == 0 and (.cleanup | length) > 0' <<<"$report" >/dev/null; then
-        info "checkouts registered: $registered/$total; project cleanup pending; run '$(yard_cmd_hint) orca sync'"
-      else
-        warn "checkouts registered: $registered/$total; registration incomplete; run '$(yard_cmd_hint) orca sync'"
-      fi
+      case "$ORCA_OBS_REGISTRATION" in
+        ready) ok "checkouts registered: $registered/$total (project groups and kinds verified)" ;;
+        settled) info "checkouts registered: $registered/$total; protected project cleanup is retained" ;;
+        cleanup) info "checkouts registered: $registered/$total; project cleanup pending; run '$(yard_cmd_hint) orca sync'" ;;
+        *) warn "checkouts registered: $registered/$total; registration incomplete; run '$(yard_cmd_hint) orca sync'" ;;
+      esac
       while IFS= read -r diagnostic; do
         warn "$diagnostic"
       done < <(jq -r '.errors[], .warnings[]' <<<"$report")
@@ -2177,6 +2242,7 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
   '')
     case "$sub" in
       is-up) require_no_resource_arguments is-up "$@"; cmd_is_up ;;
+      readiness) require_no_resource_arguments readiness "$@"; cmd_readiness ;;
       -h|--help|help|"")
         printf 'Usage: %s orca <up|is-up|status|pair|restart|sync|logs|down|remove>\n' "${PROG:-yard}"
         printf '  pair [--mobile]  Issue a Desktop or mobile link after a brief service restart\n'

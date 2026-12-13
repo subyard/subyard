@@ -35,7 +35,7 @@ case "$1" in
         elif [[ "$2 $3" == '-x /usr/local/libexec/subyard/herdr-profile' ]]; then
           [ "${HERDR_TEST_HELPER:-installed}" = installed ]
         fi ;;
-      loginctl) printf 'yes\n' ;;
+      loginctl) printf '%s\n' "${HERDR_TEST_LINGER:-yes}" ;;
       getent)
         [ "$2:$3" = passwd:1000 ] && [ -n "${HERDR_TEST_LOGIN-dev}" ] || exit 2
         printf '%s:x:1000:1005::/home/%s:/bin/bash\n' "${HERDR_TEST_LOGIN:-dev}" "${HERDR_TEST_LOGIN:-dev}" ;;
@@ -72,6 +72,9 @@ case "$1" in
         printf '%s\n' "$*" >> "$HERDR_TEST_CALLS"
         case "$2:${4:-}" in
           is-enabled:subyard-herdr-core.service) [ "${HERDR_TEST_CORE_UNIT:-enabled}" = enabled ] ;;
+          show:UnitFileState)
+            [ "${HERDR_TEST_CORE_UNIT:-enabled}" != unreadable ] || exit 1
+            if [ "${HERDR_TEST_CORE_UNIT:-enabled}" = enabled ]; then printf 'enabled\n'; fi ;;
           start:subyard-herdr-core.service) [ "${HERDR_TEST_START:-ok}" = ok ] ;;
           is-enabled:subyard-herdr-discovery.timer) [ "${HERDR_TEST_TIMER:-active}" != disabled ] ;;
           is-active:subyard-herdr-discovery.timer) [ "${HERDR_TEST_TIMER:-active}" = active ] ;;
@@ -86,6 +89,7 @@ case "$1" in
           bash:-s)
             cat >/dev/null
             printf 'core release %s\n' "$7" >> "$HERDR_TEST_CALLS"
+            if [ "$7:${HERDR_TEST_RELEASE:-current}" = check:below ]; then exit 1; fi
             if [ "$7" = minimum ]; then printf 'upstream Core update completed\n'; fi
             if [ "$7" = installed ]; then printf '0.1.21\n'; fi
             if [ "$7" = latest ] || [ "$7" = force ]; then
@@ -105,7 +109,7 @@ case "$1" in
           */herdr-profile:observe)
             if [ "${HERDR_TEST_CORE:-up}" = down ]; then exit 1; fi
             if [ "${HERDR_TEST_CORE:-up}" = stopped ]; then printf 'null\n'; exit 0; fi
-            printf '{"PID":%s,"Live":2,"Version":"%s"}\n' "$(cat "$HERDR_TEST_PID_PATH")" "${HERDR_TEST_VERSION:-0.1.21}" ;;
+            printf '{"PID":%s,"Live":2,"Version":"%s","CleanStart":"%s"}\n' "$(cat "$HERDR_TEST_PID_PATH")" "${HERDR_TEST_VERSION:-0.1.21}" "${HERDR_TEST_CLEAN:-yes}" ;;
           */herdr-profile:stop)
             printf 'stop Core\n' >> "$HERDR_TEST_CALLS"
             [ "${HERDR_TEST_CORE:-up}" = stopped ] ;;
@@ -196,6 +200,43 @@ HERDR_TEST_LISTENER=down "$handler" up | jq -e '.changed == true' >/dev/null
 HERDR_TEST_DROPIN=missing "$handler" up | jq -e '.changed == true' >/dev/null
 if HERDR_TEST_LISTENER=down "$handler" pair --key fixture >/dev/null 2>&1; then exit 1; fi
 if HERDR_TEST_DROPIN=missing "$handler" pair --key fixture >/dev/null 2>&1; then exit 1; fi
+
+# yard status asks readiness: silent JSON findings, each with a declared repair.
+herdr_verbs=$(sed -n 's/^ACTION="[^ ]* \([^ ]*\) .*/\1/p' "$profile/resources/herdr.res" | sort -u)
+readiness() { # <expected finding ids> [<id>=<repair>...]
+  local output expected="$1" pair repair
+  shift
+  output=$(env -u SUBYARD_RESOURCE_MODE "$handler" readiness 2> "$test_root/readiness.err")
+  [ ! -s "$test_root/readiness.err" ]
+  [ "$(jq -r '[.findings[]?.id] | join(" ")' <<< "$output")" = "$expected" ] || {
+    printf 'readiness findings: %s\n' "$output" >&2
+    exit 1
+  }
+  if [ -z "$expected" ]; then [ "$output" = '{"state":"ready"}' ]; return; fi
+  jq -e '.state == "drift" and keys == ["findings","state"] and all(.findings[]; keys == ["id","reason","repair"])' <<< "$output" >/dev/null
+  while IFS= read -r repair; do
+    case "$repair" in
+      init|migrate) ;;
+      'herdr '*) grep -Fxq "${repair#herdr }" <<< "$herdr_verbs" ;;
+      *) exit 1 ;;
+    esac
+  done < <(jq -r '.findings[].repair' <<< "$output")
+  for pair in "$@"; do
+    jq -e --arg id "${pair%%=*}" --arg repair "${pair#*=}" 'any(.findings[]; .id == $id and .repair == $repair)' <<< "$output" >/dev/null
+  done
+}
+readiness ''
+HERDR_TEST_CORE_UNIT=disabled HERDR_TEST_CORE=stopped readiness ''
+HERDR_TEST_HELPER=absent readiness ''
+# Core stopped after a DEV_USER rename: the stale runtime is repaired by init.
+HERDR_TEST_CORE=stopped HERDR_TEST_ACTUAL=stale readiness core-stopped core-stopped=init
+HERDR_TEST_CORE=stopped readiness core-stopped core-stopped='herdr up'
+HERDR_TEST_RELEASE=below HERDR_TEST_LINGER=no HERDR_TEST_TIMER=inactive HERDR_TEST_HOOK=missing \
+  HERDR_TEST_LISTENER=down HERDR_TEST_CLEAN=absent HERDR_TEST_REGISTRATION=missing \
+  readiness 'core-release linger discovery-timer project-hook route clean-start registration' \
+  clean-start='herdr restart' registration='herdr sync' core-release='herdr up'
+if HERDR_TEST_RUNNING=no env -u SUBYARD_RESOURCE_MODE "$handler" readiness >/dev/null 2>&1; then exit 1; fi
+if HERDR_TEST_CORE_UNIT=unreadable env -u SUBYARD_RESOURCE_MODE "$handler" readiness >/dev/null 2>&1; then exit 1; fi
 
 SUBYARD_RESOURCE_MODE=apply SUBYARD_RESOURCE_ACTION=logs SUBYARD_OPERATION_ID=fixture \
   "$handler" logs --follow > "$test_root/journal-argv"

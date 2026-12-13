@@ -35,6 +35,7 @@ type Definition struct {
 	Startup            bool
 	ControllerSessions []string
 	ContextEnvironment []string `json:",omitempty"`
+	Readiness          string   `json:",omitempty"` // ReadinessV1: the handler answers the silent readiness verb.
 	path               string
 	actions            []actionDeclaration
 }
@@ -496,6 +497,10 @@ func parseResource(profile, name string, reader io.Reader, path string) (Resourc
 			return ResourceSpec{}, fmt.Errorf("invalid CONTEXT_ENV name in %s", path)
 		}
 	}
+	readiness := values.singletons["READINESS"]
+	if _, declared := values.singletons["READINESS"]; declared && readiness != ReadinessV1 {
+		return ResourceSpec{}, fmt.Errorf("invalid READINESS record %q in %s", readiness, path)
+	}
 	profileRoot := filepath.Join("/", "profiles", profile)
 	handlerPath := filepath.Clean(filepath.Join(profileRoot, handler))
 	relative, err := filepath.Rel(profileRoot, handlerPath)
@@ -505,7 +510,7 @@ func parseResource(profile, name string, reader io.Reader, path string) (Resourc
 	return ResourceSpec{definition: Definition{
 		Profile: profile, Name: name, Command: command, Handler: handler,
 		BringUp: bringUp, Shutdown: shutdown, Verbs: verbs, Title: title,
-		Proxy: proxy, Dashboard: dashboard, Management: management, Endpoint: endpoint, Bootstrap: bootstrap, Startup: startup != "", ControllerSessions: controllerSessions, ContextEnvironment: contextEnvironment, actions: declarations,
+		Proxy: proxy, Dashboard: dashboard, Management: management, Endpoint: endpoint, Bootstrap: bootstrap, Startup: startup != "", ControllerSessions: controllerSessions, ContextEnvironment: contextEnvironment, Readiness: readiness, actions: declarations,
 	}, actions: actionDefinitions, valid: true}, nil
 }
 
@@ -834,7 +839,7 @@ func recoveryClass(value string) (domain.RecoveryClass, bool) {
 func readDescriptor(reader io.Reader, path string) (descriptorValues, error) {
 	allowed := map[string]struct{}{
 		"COMMAND": {}, "HANDLER": {}, "TITLE": {}, "ACTION": {}, "BRINGUP": {}, "SHUTDOWN": {},
-		"PROXY": {}, "DASHBOARD": {}, "MANAGEMENT": {}, "ENDPOINT_DEFAULTS": {}, "BOOTSTRAP": {}, "STARTUP": {}, "CONTROLLER_SESSION": {}, "CONTEXT_ENV": {},
+		"PROXY": {}, "DASHBOARD": {}, "MANAGEMENT": {}, "ENDPOINT_DEFAULTS": {}, "BOOTSTRAP": {}, "STARTUP": {}, "CONTROLLER_SESSION": {}, "CONTEXT_ENV": {}, "READINESS": {},
 	}
 	values := descriptorValues{singletons: make(map[string]string)}
 	scanner := bufio.NewScanner(reader)

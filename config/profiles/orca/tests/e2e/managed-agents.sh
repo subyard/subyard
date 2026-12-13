@@ -552,6 +552,13 @@ printf 'managed-agents-status: saved-chat resets applied in Orca but not recorde
 yard orca status >"$STATE/saved-chat-status.out" 2>&1 || :
 grep -Fq "$restart_warning" "$STATE/saved-chat-status.out" \
   || die 'Orca status did not warn about the pending restart of an unrecorded reset'
+# Detailed yard status shows the same repair as an Orca drift row.
+status_started="$(date +%s%N)"
+yard -Y default status >"$STATE/saved-chat-yard-status.out" 2>&1 || die 'detailed yard status failed'
+printf 'managed-agents-status: status-timing: detailed yard status with Orca readiness took %sms\n' \
+  "$(( ($(date +%s%N) - status_started) / 1000000 ))"
+grep -Eq '^ +orca +chat-reset +drift \(.*; run: .*orca restart\)$' "$STATE/saved-chat-yard-status.out" \
+  || die "detailed yard status did not show the pending restart as drift: $(cat "$STATE/saved-chat-yard-status.out")"
 yard orca up --yes >"$STATE/saved-chat-up.out" 2>&1 || die 'Orca up failed to restart for saved Claude chats'
 grep -Fq 'Orca restarted; reset Claude chats leave Full access with their next message' "$STATE/saved-chat-up.out" \
   || die 'Orca up did not restart Orca for the reset saved Claude chats'
@@ -563,11 +570,28 @@ flagged="$(flagged_claude_processes)" || die 'cannot inspect the Orca unit proce
 printf 'managed-agents-status: stock-flag Claude processes after the saved-chat restart: %s\n' "$flagged"
 yard orca status >"$STATE/saved-chat-status.out" 2>&1 || :
 ! grep -Fq "$restart_warning" "$STATE/saved-chat-status.out" || die 'Orca status still warns after the restart'
+yard -Y default status >"$STATE/saved-chat-yard-status.out" 2>&1 || die 'detailed yard status failed'
+! grep -Eq '^ +orca +chat-reset +drift ' "$STATE/saved-chat-yard-status.out" || die 'detailed yard status kept the restart drift'
 yard orca sync --yes >/dev/null || die 'Orca sync failed after the saved-chat restart'
 # The unrecorded chats are already in the default mode, so completion needs no second reset.
 guest_root jq -e '.complete == true and .reset == []' "$chat_state" >/dev/null \
   || die 'saved-chat reset did not record completion after the unrecorded reset'
 [ "$(guest_root stat -c '%a %U' "$chat_state")" = '600 dev' ] || die 'saved-chat reset state is not private'
+# A stock YOLO launch default is launch-settings drift in detailed status until orca up repairs it.
+as_dev python3 -B - <<'PY' || die 'could not set a stock Codex launch default'
+import sys
+sys.path.insert(0, "/usr/local/libexec/subyard/orca-registration")
+from transport import RuntimeRPC
+rpc = RuntimeRPC("/srv/agents/orca/config/orca/orca-runtime.json")
+arguments = rpc.call("settings.get")["settings"]["agentDefaultArgs"]
+rpc.call("settings.update", {"agentDefaultArgs": {**arguments, "codex": "--dangerously-bypass-approvals-and-sandbox"}})
+PY
+yard -Y default status >"$STATE/launch-yard-status.out" 2>&1 || die 'detailed yard status failed'
+grep -Eq '^ +orca +launch-settings +drift \(.*; run: .*orca up\)$' "$STATE/launch-yard-status.out" \
+  || die "detailed yard status did not show the launch default as drift: $(cat "$STATE/launch-yard-status.out")"
+yard orca up --yes >"$STATE/launch-up.out" 2>&1 || die 'Orca up did not repair the launch default'
+yard -Y default status >"$STATE/launch-yard-status.out" 2>&1 || die 'detailed yard status failed'
+! grep -Eq '^ +orca +launch-settings +drift ' "$STATE/launch-yard-status.out" || die 'detailed yard status kept the launch drift'
 guest_root sh -c 'printf "%s\n" "git commit --allow-empty -m saved-chat" > /tmp/subyard-managed-command; chmod 0644 /tmp/subyard-managed-command'
 # The reset applies from the chat's next message: its Git turn must ask for approval.
 as_dev python3 -B "$helper" saved-chat verify "$workspace" \

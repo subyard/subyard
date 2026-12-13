@@ -1,5 +1,16 @@
 # Release notes
 
+## Unreleased
+
+### Status
+
+- Detailed `yard status` shows what an Orca or Herdr resource needs repaired as `drift` rows with
+  the repair command, such as a changed Orca Codex Command or a Herdr Core stopped after a
+  `DEV_USER` rename.
+- Repair hints in detailed `yard status` of a local yard include the yard selector.
+- The `security` line of `yard status` includes the network audit and shows `FAIL` exactly when
+  `yard security` fails.
+
 ## 0.38.0
 
 ### Coding agents
