@@ -39,13 +39,20 @@ jobs:
             while IFS=$'\t' read -r id name branch started; do
               [ -n "$id" ] || continue
               found=1
-              printf '::warning title=Cancelled a stale run::%s run %s on %s, %s since %s\n' \
-                "$name" "$id" "$branch" "$status" "$started"
+              url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id"
+              endpoint=cancel
               # A run that ignored an earlier cancel needs the forced one.
               if [ "$(( $(date +%s) - $(date -d "$started" +%s) ))" -gt $((25 * 3600)) ]; then
-                gh api -X POST "repos/$GH_REPO/actions/runs/$id/force-cancel" >/dev/null || failed=1
+                endpoint=force-cancel
+              fi
+              if error=$(gh api --silent -X POST "repos/$GH_REPO/actions/runs/$id/$endpoint" 2>&1); then
+                printf '::warning title=Cancelled a stale run::%s run %s on %s, %s since %s\n' \
+                  "$name" "$id" "$branch" "$status" "$started"
+              elif [[ $error == 'gh: '*' (HTTP 409)' ]]; then
+                printf '::warning title=Could not cancel a stale run::%s returned HTTP 409 (%s)\n' "$name" "$url"
               else
-                gh run cancel "$id" || failed=1
+                printf '%s: %s\n' "$url" "$error" >&2
+                failed=1
               fi
             done < <(gh run list --status "$status" --limit 100 \
               --json databaseId,workflowName,headBranch,createdAt,startedAt \

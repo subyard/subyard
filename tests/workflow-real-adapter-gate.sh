@@ -191,6 +191,37 @@ root = Path(sys.argv[1])
 def workflow_jobs(text):
     return re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", text.split("\njobs:\n", 1)[1])
 
+stale = (root / ".github/workflows/stale-runs.yml").read_text()
+stale_script = re.search(r"(?ms)^        run: \|\n((?:^          [^\n]*\n)+)", stale)[1]
+mock_stale_gh = r'''
+gh() {
+    if [[ $1 == run && $2 == list ]]; then
+        if [[ $4 == queued ]]; then
+            printf '123\tTest workflow\tmaster\t%s\n' "$(date -u -d "$STALE_AGE minutes ago" +%FT%TZ)"
+        fi
+    elif [[ $* == "api --silent -X POST repos/$GH_REPO/actions/runs/123/$ENDPOINT" ]]; then
+        printf 'gh: Cancellation refused. (HTTP %s)\n' "$HTTP_STATUS" >&2
+        return 1
+    else
+        printf 'Unexpected gh command: %s\n' "$*" >&2
+        return 2
+    fi
+}
+'''
+for age, endpoint in (("1470", "cancel"), ("1560", "force-cancel")):
+    for status, expected_rc in (("409", 0), ("500", 1)):
+        env = dict(os.environ, STALE_AGE=age, ENDPOINT=endpoint, HTTP_STATUS=status,
+                   GITHUB_SERVER_URL="https://github.com", GH_REPO="example/repo",
+                   GITHUB_STEP_SUMMARY=os.devnull)
+        result = subprocess.run(["bash", "-e", "-c", mock_stale_gh + stale_script],
+                                env=env, capture_output=True, text=True, check=False)
+        url = "https://github.com/example/repo/actions/runs/123"
+        assert result.returncode == expected_rc, (endpoint, status, result)
+        if status == "409":
+            assert "::warning" in result.stdout and f"HTTP 409 ({url})" in result.stdout, result
+        else:
+            assert "::error" in result.stdout and f"{url}: gh: Cancellation refused. (HTTP 500)" in result.stderr, result
+
 ci = dict(workflow_jobs((root / ".github/workflows/ci.yml").read_text()))
 for lane, command, extra in (
     ("go", "./tests/run.sh --go", ("make lint 2>&1 | tee .build/ci-logs/lint.log", "run: make cli-docs-check", ".build/test-runs/")),
