@@ -244,11 +244,18 @@ func (plan *ProfileRuntimePlan) checkObservations(observations map[string]ports.
 		approved.RootCommand, current.RootCommand = "", ""
 		_, resolved := plan.resolved[id]
 		if (!plan.conditional[id] || resolved) && current != approved && !(approved.State == ports.RuntimeStateStale && current.State == ports.RuntimeStateCurrent && current.Actual == approved.Desired && current.Desired == approved.Desired) {
-			return fmt.Errorf("%w: profile runtime %s assessment changed", domain.ErrPlanStale, id)
+			return fmt.Errorf("%w: profile runtime %s assessment changed (approved %s, observed %s)", domain.ErrPlanStale, id,
+				runtimeAssessment(approved), runtimeAssessment(current))
 		}
 	}
 	plan.current = observations
 	return nil
+}
+
+// runtimeAssessment names an observation by its state and digest prefixes.
+func runtimeAssessment(observation ports.RuntimeObservation) string {
+	short := func(digest string) string { return digest[:min(len(digest), 12)] }
+	return fmt.Sprintf("%s actual %s desired %s", observation.State, short(observation.Actual), short(observation.Desired))
 }
 
 func (plan *ProfileRuntimePlan) OperationSteps(target string) []domain.OperationStep {
