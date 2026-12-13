@@ -111,7 +111,11 @@ Exclusive credentials have an authority host and a `host-id/yard-context` assign
 then syncs and refreshes the old assigned host and syncs/materializes the target. Missing handlers, unreachable owners and failed stop verification
 abort before publishing a new assignment. A move reports success only after the old host accepted the
 new assignment and its yard refreshed. When it stops after publishing, it fails with "rerun keys move";
-a rerun repeats the sync and refresh of the previous assignment and the target. Until the old host
+a rerun repeats the sync and refresh of the previous assignment and the target. The authority host
+names that previous assignment in a private record under `moves/` in its keys root, written before
+publishing and removed once that host applied the move. Without the record (a move started by an
+older release), a rerun synchronizes only the target and says so; `yard keys sync --now` then
+delivers the assignment to peer hosts. Until the old host
 applies the new assignment, its consumer stays stopped and its start guard passes for at most
 `SUBYARD_KEYS_AUTHORITY_MAX_AGE` (1 hour by default) after its last authority exchange.
 A rerun needs a trusted active route to the previous host. When that host is gone for good, rotate the

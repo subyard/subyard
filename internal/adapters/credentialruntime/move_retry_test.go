@@ -1,9 +1,9 @@
 package credentialruntime
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/shellquote"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/testkit/interrupt"
@@ -63,10 +62,13 @@ func newMoveFixture(t *testing.T, holder string) moveFixture {
 		"    'gamma yard-id') cat " + shellquote.Word(filepath.Join(fixture.root, "gamma.id")) + " ;;\n" +
 		"    'work yard-id') cat " + shellquote.Word(filepath.Join(fixture.root, "work.id")) + " ;;\n" +
 		"    'work refresh') git -C " + shellquote.Word(runtime.sharedBare) + " rev-parse main >" +
-		shellquote.Word(filepath.Join(fixture.root, "work.refreshed")) + " ;;\n"
-	// work is a sibling yard on the authority's host.
+		shellquote.Word(filepath.Join(fixture.root, "work.refreshed")) + " ;;\n" +
+		"    'renamed yard-id') cat " + shellquote.Word(filepath.Join(fixture.root, "work.id")) + " ;;\n" +
+		"    'renamed refresh') ;;\n"
+	// work is a sibling yard on the authority's host; renamed is work after a
+	// rename.
 	runtime.config.Resolve = func(_ context.Context, name string) (Target, error) {
-		if name != "work" {
+		if name != "work" && name != "renamed" {
 			return Target{}, errors.New("unknown fixture target")
 		}
 		return Target{Name: name, Transport: "local"}, nil
@@ -293,56 +295,6 @@ func TestCompareYard(t *testing.T) {
 	}
 }
 
-func TestPreviousAssignment(t *testing.T) {
-	runtime := credentialFixture(t)
-	installCredentialIdentity(t, runtime)
-	runtime.config.ContextID = ownYardID
-	own := runtime.actorID() + "/default"
-	ownID := runtime.actorID() + "/" + ownYardID
-	revision := func(counter int64, assigned string, epoch int64, parents ...string) domain.CredentialMetadata {
-		metadata := credentialMetadata("actor-a-00000000000"+string(rune('0'+counter))+"-aaaaaaaa", "actor-a", counter)
-		metadata.AssignedYard, metadata.AssignmentEpoch, metadata.Parents = assigned, epoch, parents
-		return metadata
-	}
-	gamma := yardRef{actor: "host-g", name: "gamma", id: gammaYardID, idKnown: true}
-	gammaUnknown := yardRef{actor: "host-g", name: "gamma"}
-	this := yardRef{actor: runtime.actorID(), name: "default", id: ownYardID, idKnown: true}
-	first := revision(1, "host-b/beta", 1)
-	toGamma := revision(2, "host-g/gamma", 2, first.RevisionID)
-	toOwn := revision(3, own, 3, toGamma.RevisionID)
-	ownByID := revision(4, ownID, 4, toOwn.RevisionID)
-	branch := revision(5, "host-d/delta", 4, toGamma.RevisionID)
-	merged := revision(6, "host-g/gamma", 5, ownByID.RevisionID, branch.RevisionID)
-	// keys sync re-keyed an interrupted move to gamma by name to its ID.
-	gammaByID := revision(7, "host-g/"+gammaYardID, 3, toGamma.RevisionID)
-	// A later revision names gamma by name again.
-	gammaByName := revision(8, "host-g/gamma", 4, gammaByID.RevisionID)
-	all := []domain.CredentialMetadata{first, toGamma, toOwn, ownByID, branch, merged, gammaByID, gammaByName}
-	for _, tt := range []struct {
-		name      string
-		head      domain.CredentialMetadata
-		target    yardRef
-		want      string
-		ambiguous bool
-	}{
-		{name: "never moved", head: first, target: yardRef{actor: "host-b", name: "beta"}, want: ""},
-		{name: "one move", head: toGamma, target: gamma, want: "host-b/beta"},
-		{name: "move to this yard", head: toOwn, target: this, want: "host-g/gamma"},
-		{name: "this yard by name then by ID", head: ownByID, target: this, want: "host-g/gamma"},
-		{name: "highest epoch across merged branches", head: merged, target: gamma, want: "host-d/delta"},
-		{name: "target by name then by ID", head: gammaByID, target: gamma, want: "host-b/beta"},
-		{name: "target ID unknown after re-key", head: gammaByName, target: gammaUnknown, want: "host-g/" + gammaYardID, ambiguous: true},
-		{name: "target ID known after re-key", head: gammaByName, target: gamma, want: "host-b/beta"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			got, ambiguous := runtime.previousAssignment(all, tt.head, tt.target)
-			if got != tt.want || ambiguous != tt.ambiguous {
-				t.Fatalf("previous assignment = %q ambiguous %v, want %q ambiguous %v", got, ambiguous, tt.want, tt.ambiguous)
-			}
-		})
-	}
-}
-
 // interruptAfterPublish runs a move that publishes and then cannot reach
 // beta's host.
 func (fixture moveFixture) interruptAfterPublish(t *testing.T) {
@@ -454,43 +406,14 @@ func TestMovePreflightReportsEveryRefusal(t *testing.T) {
 	}
 }
 
-// keys sync re-keys an assignment by name to the yard's stable ID with a new
-// epoch; a rerun of the interrupted move must still reach the holder before.
-func TestMoveRetryAfterSyncRekeysTheTarget(t *testing.T) {
-	for _, reported := range []bool{true, false} {
-		t.Run(fmt.Sprintf("ID reported %v", reported), func(t *testing.T) {
-			fixture := newMoveFixture(t, "beta")
-			betaDown := func(call string) error {
-				if call == "beta bare-path" {
-					return errors.New("connection refused")
-				}
-				return nil
-			}
-			if err := fixture.moveTo(t, "work", betaDown); err == nil || !strings.Contains(err.Error(), "rerun keys move") {
-				t.Fatalf("move interrupted after publishing = %v, want a failure to rerun", err)
-			}
-			_, head, err := fixture.runtime.singleHead(t.Context(), fixture.credentialID)
-			if err != nil || head.AssignedYard != fixture.runtime.actorID()+"/work" {
-				t.Fatalf("interrupted move left head %+v (error: %v), want it assigned to work by name", head, err)
-			}
-			if err := fixture.runtime.reassign(t.Context(), sharedLedger, head, fixture.runtime.actorID()+"/"+otherYardID); err != nil {
-				t.Fatal(err)
-			}
-			if reported {
-				testkit.WriteFile(t, filepath.Join(fixture.root, "work.id"), []byte(otherYardID+"\n"), 0o600)
-				if err := fixture.moveTo(t, "work", nil); err != nil {
-					t.Fatalf("rerun after the re-key: %v", err)
-				}
-				if got := fixture.signature(t); !slices.Contains(got.Refreshed, "beta") || got.Epoch != 3 {
-					t.Fatalf("rerun after the re-key left %+v, want beta refreshed at epoch 3", got)
-				}
-				return
-			}
-			_, err = fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@work"})
-			if err == nil || !strings.Contains(err.Error(), "did not report its ID") {
-				t.Fatalf("rerun while work hides its ID = %v, want a refusal", err)
-			}
-		})
+// After keys sync re-keyed the target to its stable ID, a rerun refuses
+// while the target does not report that ID.
+func TestMoveRetryRefusesWhileRekeyedTargetHidesItsID(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	fixture.interruptMoveToWork(t)
+	_, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@work"})
+	if err == nil || !strings.Contains(err.Error(), "did not report its ID") {
+		t.Fatalf("rerun while work hides its ID = %v, want a refusal", err)
 	}
 }
 
@@ -505,6 +428,9 @@ func TestMovePreflightReportsTargetAndPreviousHostRefusals(t *testing.T) {
 	spec.Parents = []string{head.RevisionID}
 	spec.RecipientActors = slices.DeleteFunc(slices.Clone(head.RecipientActors), func(actor string) bool { return actor == "host-gamma" })
 	spec.AssignedYard, spec.AssignmentEpoch = "host-gamma/gamma", 2
+	if err := fixture.runtime.writePendingMove(pendingMove{CredentialID: fixture.credentialID, Epoch: 2, Previous: "host-beta/beta"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := fixture.runtime.publish(t.Context(), sharedLedger, spec, []byte("TOKEN=synthetic\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -560,5 +486,120 @@ func TestMoveTargetRefusalsReportTrustAndRecipients(t *testing.T) {
 	got := errors.Join(refusals...)
 	if len(refusals) != 2 || !strings.Contains(got.Error(), "not trusted") || !strings.Contains(got.Error(), "not an encrypted recipient") {
 		t.Fatalf("target refusals = %v, want the trust and recipient refusals", got)
+	}
+}
+
+// interruptMoveToWork publishes a move from beta to the sibling yard work by
+// name, cut before beta's host synchronized, and re-keys it to work's stable
+// ID as keys sync and yard rename do.
+func (fixture moveFixture) interruptMoveToWork(t *testing.T) {
+	t.Helper()
+	if err := fixture.moveTo(t, "work", func(call string) error {
+		if call == "beta bare-path" {
+			return errors.New("connection refused")
+		}
+		return nil
+	}); err == nil || !strings.Contains(err.Error(), "rerun keys move") {
+		t.Fatalf("move interrupted after publishing = %v, want a failure to rerun", err)
+	}
+	_, head, err := fixture.runtime.singleHead(t.Context(), fixture.credentialID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.runtime.reassign(t.Context(), sharedLedger, head, fixture.runtime.actorID()+"/"+otherYardID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The pending move record names the replaced holder: a rerun under the
+// target's new name reaches it, the record stays private to the authority
+// and goes once that holder applied the assignment.
+func TestMoveRetryReachesTheHolderAfterTheTargetIsRenamed(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	fixture.interruptMoveToWork(t)
+	testkit.WriteFile(t, filepath.Join(fixture.root, "work.id"), []byte(otherYardID+"\n"), 0o600)
+	record := fixture.runtime.pendingMovePath(fixture.credentialID)
+	if info, err := os.Lstat(record); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("pending move record = %v, %v; want a 0600 file", info, err)
+	}
+	if output, err := fixture.runtime.gitRun(t.Context(), fixture.runtime.shared, "ls-files"); err != nil ||
+		strings.Contains(string(output), "moves/") {
+		t.Fatalf("ledger tree lists %q (error: %v); want no pending move record", output, err)
+	}
+	if err := fixture.moveTo(t, "renamed", nil); err != nil {
+		t.Fatalf("rerun under the new name: %v", err)
+	}
+	if got := fixture.signature(t); !slices.Contains(got.Refreshed, "beta") || got.Epoch != 3 {
+		t.Fatalf("rerun under the new name left %+v, want beta refreshed at epoch 3", got)
+	}
+	if _, err := os.Lstat(record); !os.IsNotExist(err) {
+		t.Fatalf("pending move record after the holder applied the move: %v, want it removed", err)
+	}
+}
+
+// A re-key after a finished move is no move: its rerun has no holder to
+// reach and does not take the last different yard in history for one.
+func TestMoveRerunAfterReissueDoesNotGuessAHolder(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	if err := fixture.moveTo(t, "work", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, head, err := fixture.runtime.singleHead(t.Context(), fixture.credentialID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.runtime.reassign(t.Context(), sharedLedger, head, fixture.runtime.actorID()+"/"+otherYardID); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(fixture.root, "work.id"), []byte(otherYardID+"\n"), 0o600)
+	stderr := &bytes.Buffer{}
+	fixture.runtime.config.Stderr = stderr
+	if err := fixture.moveTo(t, "work", nil); err != nil {
+		t.Fatalf("rerun after the re-key: %v", err)
+	}
+	calls, err := os.ReadFile(filepath.Join(fixture.root, "calls"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(calls), "beta") {
+		t.Fatalf("rerun after a finished move called beta:\n%s", calls)
+	}
+	if !strings.Contains(stderr.String(), "no record of the yard this assignment replaced") {
+		t.Fatalf("rerun without a pending move record gave no hint: %s", stderr)
+	}
+}
+
+// Without the record, from an older release or lost, a rerun keeps the
+// target-only behavior and says so instead of guessing a holder.
+func TestMoveRetryWithoutPendingRecordHints(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	fixture.interruptAfterPublish(t)
+	if err := os.Remove(fixture.runtime.pendingMovePath(fixture.credentialID)); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@gamma"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(prepared.Consequences, "\n"), "yard keys sync --now") {
+		t.Fatalf("plan without a pending move record = %q, want the sync hint", prepared.Consequences)
+	}
+	if err := fixture.move(t, nil); err != nil {
+		t.Fatalf("rerun without a pending move record: %v", err)
+	}
+	if got := fixture.signature(t); slices.Contains(got.Refreshed, "beta") || !slices.Contains(got.Refreshed, "gamma") {
+		t.Fatalf("rerun without a pending move record left %+v, want only gamma refreshed", got)
+	}
+}
+
+// A damaged record is refused, not read as a holder or ignored.
+func TestMoveRetryRefusesDamagedPendingRecord(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	fixture.interruptAfterPublish(t)
+	record := fixture.runtime.pendingMovePath(fixture.credentialID)
+	testkit.WriteFile(t, record, []byte("{not json\n"), 0o600)
+	_, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@gamma"})
+	if err == nil || !strings.Contains(err.Error(), record) {
+		t.Fatalf("rerun over a damaged record = %v, want a refusal naming it", err)
 	}
 }
