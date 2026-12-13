@@ -155,17 +155,13 @@ resolve_workspace_attribution() {
       .schema == 1 and .projectId == $id and
       (.name | type == "string" and length >= 1 and length <= 50 and
         test("^[A-Za-z0-9._-]+$") and . != "." and . != ".." and
-        (startswith("-") | not)) and
-      ((.yard // "unknown") | type == "string")
+        (startswith("-") | not))
     ' "$metadata" >/dev/null 2>&1 \
       || die "project metadata is malformed or mismatched"
     project="$(jq -r '.name' "$metadata")"
-    yard="$(jq -r '.yard // "unknown"' "$metadata")"
     safe_project_name "$project" || die "project metadata has an unsafe canonical name"
-    safe_attribution_yard "$yard" || die "project metadata has an unsafe yard"
   else
     project="$project_dir"
-    yard=unknown
   fi
   if [ "${SUBYARD_E2E_TEST_MODE:-}" = 1 ] &&
     [ -n "${SUBYARD_E2E_PROJECT_LABEL:-}" ]; then
@@ -176,8 +172,10 @@ resolve_workspace_attribution() {
     [ -n "${SUBYARD_E2E_PROJECT_YARD:-}" ]; then
     yard="$SUBYARD_E2E_PROJECT_YARD"
     safe_attribution_yard "$yard" || die "test yard attribution is unsafe"
+    printf '%s\t%s\n' "$yard" "$project"
+    return
   fi
-  printf '%s\t%s\n' "$yard" "$project"
+  CLIENT_PROJECT="$project" client_attribution
 }
 
 derive_purpose() {
