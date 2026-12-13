@@ -4,7 +4,10 @@
 install
 setup --host IPV4 --ssh-port PORT --user USER --key-file FILE --udp-port PORT
 share --name NAME --output-file FILE
-revoke --name NAME
+revoke --name NAME [--protocol AmneziaWG|XRay]
+xray-install --port PORT
+xray-configure --site HOSTNAME
+xray-share --name NAME --output-file FILE
 discover
 close
 self-check
@@ -50,6 +53,10 @@ UPDATE_PAGE_BUTTONS = ('Update app', 'Downloading update...', 'Install update')
 # PageStart.qml TabBarButtonType names. The bar is hidden while a page is pushed above its tab page.
 MAIN_TABS = ('Home', 'Share', 'Settings', 'Add')
 AWG_FORMAT = 'AmneziaWG native format'
+XRAY_FORMAT = 'XRay native format'
+XRAY_SETTINGS = 'XRay server settings'
+# Stock 5.1.0.6 defaults Reality to hellochrome_120, which Xray 26.10.31 does not authenticate.
+XRAY_FINGERPRINT = 'chrome'
 SCAN_CONTROL = 'Check the server for previously installed Amnezia services'
 UPDATE_PACKAGES = 'Update server packages'
 # Evidence keeps only these fixture-known labels. Other accessible names can hold private values.
@@ -58,7 +65,9 @@ EVIDENCE_LABELS = frozenset(UPDATE_PAGE_BUTTONS + MAIN_TABS + (
     'Install', 'Cancel installation', 'Connect', 'Connection', 'Users', 'Revoke', 'Rename',
     'For the AmneziaVPN app', AWG_FORMAT, 'Copy', 'Show connection settings', 'Save', 'Save AmneziaWG config',
     'Servers', 'Protocols', 'Services', 'Management', SCAN_CONTROL, 'Close application', 'Close', 'Cancel',
-    'Retry', UPDATE_PACKAGES, 'Reboot server', 'Reboot', 'Not now'))
+    'Retry', UPDATE_PACKAGES, 'Reboot server', 'Reboot', 'Not now',
+    'XRay', XRAY_FORMAT, XRAY_SETTINGS, 'Transport', 'Security', 'XHTTP', 'Reality', XRAY_FINGERPRINT,
+    'Copy config string'))
 
 
 class Failure(Exception):
@@ -128,7 +137,8 @@ def guard():
 
 def run(command, timeout=30, capture=False, env=None, input_data=None, operation='external'):
     require(operation in ('external', 'apt-update', 'apt-install', 'installer-help', 'installer-install',
-                          'pointer-click', 'frame-capture', 'clipboard-write', 'clipboard-clear', 'keyboard-input'),
+                          'pointer-click', 'frame-capture', 'clipboard-write', 'clipboard-clear', 'clipboard-read',
+                          'keyboard-input'),
             'invalid external operation label')
     diagnostic = f'external command failed operation={operation}'
     try:
@@ -949,10 +959,22 @@ def share(gui, args):
     gui.back_to_tabs()
 
 
+def select_dropdown(gui, current_names, wanted, description):
+    """Choose a DropDownType value: its button is named after the current value."""
+    button, radio = gui.roles('PUSH_BUTTON'), gui.roles('RADIO_BUTTON')
+    if gui.unique(wanted, button):
+        return
+    gui.click(current_names, description=description + ' selector', roles=button, unique=True)
+    gui.click(wanted, description=description + ' value', roles=radio, unique=True)
+    gui.wait(lambda: gui.unique(wanted, button) and not gui.matching(wanted, radio), 'selected ' + description)
+
+
 def revoke(gui, args):
     button, radio = gui.roles('PUSH_BUTTON'), gui.roles('RADIO_BUTTON')
     gui.tab('Share')
     gui.click('Users', description='native users control', roles=radio, unique=True)
+    # PageShare.qml lists the users of the protocol selected in its protocol DropDownType.
+    select_dropdown(gui, PROTOCOLS, args.protocol, 'native users protocol')
     # PageShare.qml: each client is a ListItemType opening ShareClientInfoSheet.
     gui.click(args.name, seconds=90, description='native named user control', roles=gui.roles('LIST_ITEM'), unique=True)
     gui.click('Revoke', description='native revocation control', roles=button, unique=True)
@@ -966,6 +988,120 @@ def revoke(gui, args):
     # The success notification lasts three seconds; require the durable Users
     # page with the target row removed and its confirmation/details closed.
     gui.wait(removed, 'native revocation completion', 90)
+
+
+PROTOCOLS = ('AmneziaWG', 'XRay')
+
+
+def open_server_protocol(gui, protocol):
+    """Settings, Servers, the one saved server, then its Protocols row for protocol."""
+    item = gui.roles('LIST_ITEM')
+    gui.tab('Settings')
+    gui.wait(lambda: gui.matching('Close application', item), 'Settings page')
+    gui.click('Servers', description='native servers control', roles=item, unique=True)
+    gui.click_saved_server()
+    # PageSettingsServerInfo.qml opens on its Protocols tab: one ListItemType per protocol.
+    gui.click(protocol, description=f'native server {protocol} protocol', roles=item, unique=True)
+
+
+def wait_server_update(gui):
+    """Wait for a server-side apply: its busy page ends without an error snackbar."""
+    def outcome():
+        evidence = gui.installation_evidence()
+        if evidence['error_shown']:
+            return evidence['error_codes'] or ['unavailable']
+        return None if 'progress bar' in evidence['visible_controls'] else 'done'
+    time.sleep(1)
+    result = gui.wait(outcome, 'native server update', 360)
+    require(result == 'done', 'native server update failed ErrorCode=' + ','.join(str(code) for code in result))
+
+
+def xray_install(gui, args):
+    button, item = gui.roles('PUSH_BUTTON'), gui.roles('LIST_ITEM')
+    open_server_protocol(gui, 'XRay')
+    # An uninstalled protocol opens PageSetupWizardProtocolSettings: one port field and Install.
+    gui.wait(lambda: len(gui.fields()) == 1 and gui.unique('Install', button), 'XRay port screen')
+    gui.fill([str(args.port)])
+    gui.click('Install', description='native XRay installation control', roles=button, unique=True)
+    wait_server_update(gui)
+    gui.back_to_tabs()
+    # The installed protocol now opens its settings menu instead of the installer.
+    open_server_protocol(gui, 'XRay')
+    gui.wait(lambda: gui.unique(XRAY_SETTINGS, item), 'installed XRay settings menu')
+    gui.back_to_tabs()
+
+
+def save_server_settings(gui):
+    button = gui.roles('PUSH_BUTTON')
+    gui.click('Save', description='native XRay settings save', roles=button, unique=True)
+    # QuestionDrawer: existing shares stop working until they are shared again.
+    gui.click('Continue', description='native XRay settings confirmation', roles=button, unique=True)
+    wait_server_update(gui)
+
+
+def xray_configure(gui, args):
+    button, radio, item = gui.roles('PUSH_BUTTON'), gui.roles('RADIO_BUTTON'), gui.roles('LIST_ITEM')
+    open_server_protocol(gui, 'XRay')
+    gui.click(XRAY_SETTINGS, description='native XRay settings', roles=item, unique=True)
+    # PageProtocolXraySettings: port field, then Transport, Security and Flow rows.
+    gui.click('Transport', description='native XRay transport', roles=item, unique=True)
+    gui.click('XHTTP', description='native XHTTP transport', roles=radio, unique=True)
+    # XHTTP shows Mode, Host and Path; Host is the first field.
+    fields = gui.wait(lambda: gui.fields() if len(gui.fields()) == 2 else None, 'XHTTP host and path fields')
+    gui.fill_node(fields[0], args.site)
+    save_server_settings(gui)
+    gui.click('Back', description='native XRay settings return', roles=button, unique=True)
+    gui.click('Security', description='native XRay security', roles=item, unique=True)
+    gui.wait(lambda: gui.unique('Reality', radio) and gui.unique('Reality', radio)[0].getState().contains(
+        gui.api.STATE_CHECKED), 'selected Reality security')
+    select_dropdown(gui, ('hellochrome_120', 'chrome', 'firefox', 'safari', 'ios', 'android', 'edge', '360', 'qq', 'random'),
+                    XRAY_FINGERPRINT, 'native Reality fingerprint')
+    # Reality shows one field: the masking site, used as SNI and destination.
+    fields = gui.wait(lambda: gui.fields() if len(gui.fields()) == 1 else None, 'Reality site field')
+    gui.fill_node(fields[0], args.site)
+    save_server_settings(gui)
+    gui.back_to_tabs()
+
+
+def xray_share(gui, args):
+    output = args.output_file.absolute()
+    private_dir(output.parent)
+    require(not output.exists() and not output.is_symlink(), 'refusing to overwrite a client export')
+    require(output.suffix == '.json', 'native XRay export needs a .json filename')
+    button, radio = gui.roles('PUSH_BUTTON'), gui.roles('RADIO_BUTTON')
+    gui.tab('Share')
+    gui.click('Connection', description='native share connection control', roles=radio, unique=True)
+    gui.fill([args.name])
+    select_dropdown(gui, PROTOCOLS, 'XRay', 'native share protocol')
+    select_dropdown(gui, ('For the AmneziaVPN app', XRAY_FORMAT), XRAY_FORMAT, 'native XRay export format')
+    gui.click('Share', description='native client generation control', roles=button, unique=True)
+    gui.wait(lambda: gui.matching('Copy config string', button), 'native XRay client generation', 90)
+    # PageShareConnection: Copy places the native client JSON on the clipboard.
+    run(['xclip', '-selection', 'clipboard'], input_data=b'', operation='clipboard-clear')
+    try:
+        gui.click('Copy', description='native XRay configuration copy', roles=button, unique=True)
+        def copied():
+            try:
+                return run(['xclip', '-o', '-selection', 'clipboard'], capture=True, operation='clipboard-read')
+            except Failure:
+                return None  # xclip exits non-zero while the clipboard has no owner.
+        data = gui.wait(copied, 'copied native XRay configuration')
+    finally:
+        run(['xclip', '-selection', 'clipboard'], input_data=b'', operation='clipboard-clear')
+    require(len(data) <= 262144, 'native XRay export is too large')
+    try:
+        config = json.loads(data)
+        outbound = config['outbounds'][0]
+        stream = outbound['streamSettings']
+        valid = (outbound['protocol'] == 'vless' and stream['network'] == 'xhttp'
+                 and stream['security'] == 'reality'
+                 and stream['realitySettings']['fingerprint'] == XRAY_FINGERPRINT
+                 and any(item.get('protocol') == 'socks' for item in config['inbounds']))
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        valid = False
+    require(valid, 'native XRay export is not a VLESS XHTTP Reality client')
+    write_private(output, data)
+    gui.back_to_tabs()
 
 
 def discovery_snapshot(gui, target=None):
@@ -1206,6 +1342,12 @@ def port(value):
 def name(value):
     if not re.fullmatch(r'[a-zA-Z0-9_-]{1,20}', value):
         raise argparse.ArgumentTypeError('name must contain 1..20 ASCII letters, digits, underscores or hyphens')
+    return value
+
+
+def hostname(value):
+    if not re.fullmatch(r'(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+', value):
+        raise argparse.ArgumentTypeError('site must be a lowercase DNS name')
     return value
 
 
@@ -1786,6 +1928,7 @@ def self_check():
         revocation.roles.side_effect = lambda *names: names
         users = fixture_node(4, 16, 300, 174, 56, checked=scenario != 'wrong tab')
         present = {'Users': [users] * (2 if scenario == 'duplicate users' else 1)} if scenario != 'missing page' else {}
+        present['AmneziaWG'] = [object()]  # The protocol selector already shows the revoked client's protocol.
         for case, label in (('details open', 'Revoke'), ('confirmation open', 'Continue'),
                             ('error open', 'Close'), ('retained row', 'synthetic-private-client')):
             if scenario == case:
@@ -1794,7 +1937,7 @@ def self_check():
         revocation.matching.side_effect = lambda label, roles=None: present.get(label, [])
         revocation.wait.side_effect = gui.wait
         try:
-            revoke(revocation, SimpleNamespace(name='synthetic-private-client'))
+            revoke(revocation, SimpleNamespace(name='synthetic-private-client', protocol='AmneziaWG'))
         except Failure:
             require(scenario != 'removed', 'durable native revocation state was rejected')
         else:
@@ -2040,7 +2183,8 @@ def self_check():
         else:
             raise Failure('failed external command was accepted')
     for operation in ('external', 'apt-update', 'apt-install', 'installer-help', 'installer-install',
-                      'pointer-click', 'frame-capture', 'clipboard-write', 'clipboard-clear', 'keyboard-input'):
+                      'pointer-click', 'frame-capture', 'clipboard-write', 'clipboard-clear', 'clipboard-read',
+                      'keyboard-input'):
         prefix = f'external command failed operation={operation}'
         outcomes = ((subprocess.CompletedProcess(command, -6, b'synthetic-private-stdout', b'synthetic-private-stderr'),
                      prefix + ' status=exit exit_code=-6'),
@@ -2116,6 +2260,14 @@ def main():
     command.add_argument('--output-file', type=Path, required=True)
     command = modes.add_parser('revoke')
     command.add_argument('--name', type=name, required=True)
+    command.add_argument('--protocol', choices=PROTOCOLS, default='AmneziaWG')
+    command = modes.add_parser('xray-install')
+    command.add_argument('--port', type=port, required=True)
+    command = modes.add_parser('xray-configure')
+    command.add_argument('--site', type=hostname, required=True)
+    command = modes.add_parser('xray-share')
+    command.add_argument('--name', type=name, required=True)
+    command.add_argument('--output-file', type=Path, required=True)
     args = parser.parse_args()
     gui = None
     try:
@@ -2141,6 +2293,12 @@ def main():
                 revoke(gui, args)
             elif args.mode == 'update-packages':
                 update_packages(gui, args)
+            elif args.mode == 'xray-install':
+                xray_install(gui, args)
+            elif args.mode == 'xray-configure':
+                xray_configure(gui, args)
+            elif args.mode == 'xray-share':
+                xray_share(gui, args)
             else:
                 discover(gui, args)
         print(f'native_app_mode={args.mode} result=pass')

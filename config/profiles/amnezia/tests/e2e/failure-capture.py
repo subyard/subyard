@@ -22,7 +22,7 @@ PROBES = {
     'cpu': ['incus', 'config', 'get', INSTANCE, 'limits.cpu', '--project', PROJECT],
     'memory': ['incus', 'config', 'get', INSTANCE, 'limits.memory', '--project', PROJECT],
     'secureboot': ['incus', 'config', 'get', INSTANCE, 'security.secureboot', '--project', PROJECT],
-    'startup': ['incus', 'config', 'get', INSTANCE, 'user.subyard.startup.amnezia-vpn', '--project', PROJECT],
+    'xray-ingress': ['incus', 'config', 'get', INSTANCE, 'user.subyard.resource.amnezia-xray', '--project', PROJECT],
     'ingress': ['incus', 'config', 'get', INSTANCE, 'user.subyard.resource.amnezia-vpn', '--project', PROJECT],
     'observe': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'python3',
                 '/usr/local/lib/subyard-amnezia/runtime.py', 'observe'],

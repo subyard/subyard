@@ -11,7 +11,7 @@ VM_COUNT=2
 # The original arguments, for enter_lane_run_temp.
 LANE_ARGS=("$@")
 lane=full
-usage() { printf 'Usage: config/profiles/amnezia/tests/e2e/acceptance.sh --slot N [--lane full|setup|share|resources|maintenance|reboot|recovery|startup|disabled|reconnect]\n'; }
+usage() { printf 'Usage: config/profiles/amnezia/tests/e2e/acceptance.sh --slot N [--lane full|setup|share|xray|resources|maintenance|reboot|recovery|startup|disabled|reconnect]\n'; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --slot)
@@ -20,8 +20,8 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --lane)
-      [ "$#" -ge 2 ] || die '--lane requires full, setup, share, resources, maintenance, reboot, recovery, startup, disabled or reconnect'
-      case "$2" in full|setup|share|resources|maintenance|reboot|recovery|startup|disabled|reconnect) lane="$2" ;; *) die '--lane requires full, setup, share, resources, maintenance, reboot, recovery, startup, disabled or reconnect' ;; esac
+      [ "$#" -ge 2 ] || die '--lane requires full, setup, share, xray, resources, maintenance, reboot, recovery, startup, disabled or reconnect'
+      case "$2" in full|setup|share|xray|resources|maintenance|reboot|recovery|startup|disabled|reconnect) lane="$2" ;; *) die '--lane requires full, setup, share, xray, resources, maintenance, reboot, recovery, startup, disabled or reconnect' ;; esac
       shift 2
       ;;
     -h|--help) usage; exit 0 ;;
@@ -98,6 +98,8 @@ CONTROL_SERVER_CREATED=0
 HTTPS_SERVER_CREATED=0
 # Retired 6to4 relay address on VM2. VM1 routes it through the VPN yard's ordinary egress path.
 HTTPS_PROBE_IP=192.88.99.1
+# Public TLS 1.3 and HTTP/2 site that the XRay server presents as its Reality destination.
+XRAY_SITE=www.example.com
 CONTROL_SERVER_CLEANUP='
 rc=0
 step() {
@@ -301,6 +303,33 @@ native_admin() {
   printf 'amnezia_acceptance_stage=native-%s\n' "$1"
   guest 2 env SUBYARD_E2E_VM=2 bash "${GUEST_DIRS[2]}/src/config/profiles/amnezia/tests/e2e/client.sh" \
     "$1" --owner-ip "${VM_IP[1]}" --owner-port 2226 </dev/null
+}
+
+xray_client() {
+  printf 'amnezia_acceptance_stage=xray-client-%s-%s\n' "$1" "$2"
+  guest 2 env SUBYARD_E2E_VM=2 bash "${GUEST_DIRS[2]}/src/config/profiles/amnezia/tests/e2e/xray-client.sh" \
+    "$1" --client "$2" --owner-ip "${VM_IP[1]}" --owner-port 443 \
+    --https-ip "$HTTPS_PROBE_IP" --https-cert "${GUEST_DIRS[2]}/https-cert.pem" --private-ip "${VM_IP[2]}" </dev/null
+}
+
+# XRay beside AmneziaWG: explicit up, stock-app install and settings, two native
+# exports, revocation, a yard restart and an explicit down.
+xray_scenario() {
+  owner_phase xray-up
+  native_app xray-install --port 443
+  native_app xray-configure --site "$XRAY_SITE"
+  native_app xray-share --name xray-one --output-file /var/tmp/subyard-amnezia-client/xray-one.json
+  native_app xray-share --name xray-two --output-file /var/tmp/subyard-amnezia-client/xray-two.json
+  owner_phase xray-enabled
+  xray_client probe one
+  xray_client probe two
+  native_app revoke --name xray-one --protocol XRay
+  xray_client denied one
+  xray_client probe two
+  owner_phase xray-restart
+  xray_client probe two
+  owner_phase xray-down
+  xray_client denied two
 }
 
 prepare_native_server() {
@@ -565,7 +594,19 @@ if [ "$lane" = share ]; then
   printf 'amnezia_acceptance=result-pass source_bundle_sha256=%s lane=%s\n' "$bundle_hash" "$lane"
   exit 0
 fi
+if [ "$lane" = xray ]; then
+  prepare_native_server
+  prepare_https_listener
+  xray_scenario
+  native_app close
+  printf 'amnezia_acceptance=result-pass source_bundle_sha256=%s lane=%s\n' "$bundle_hash" "$lane"
+  exit 0
+fi
 prepare_native_clients
+if [ "$lane" = full ]; then
+  xray_scenario
+  client_probe
+fi
 if [ "$lane" = maintenance ]; then
   # Stock server maintenance: the host firewall script's raw-table rule beside the
   # profile policy, then the app's package update across Docker and containerd upgrades.

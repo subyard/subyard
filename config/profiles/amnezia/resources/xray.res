@@ -1,0 +1,10 @@
+COMMAND=xray
+HANDLER=resources/xray/handler.sh
+TITLE="AmneziaVPN XRay network"
+PROXY="amnezia-xray RESOURCE_VPN_IPV4 RESOURCE_XRAY_PORT RESOURCE_VPN_INTERFACE tcp:guest:host-port owner-metadata-v1 owner-ipv4-tcp"
+ACTION="up up public-ingress-change reversible"
+ACTION="down down public-ingress-change reversible"
+ACTION="status status read-only not-needed"
+ACTION="is-up is-up read-only not-needed"
+BRINGUP=up
+SHUTDOWN=down

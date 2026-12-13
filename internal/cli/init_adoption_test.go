@@ -1092,7 +1092,8 @@ func TestRegisteredOwnerIngressEntersManagementAsFound(t *testing.T) {
 		}, want: `unsupported instance configuration key "user.subyard.resource.sample-udp"`},
 		"startup-unknown-value": {mutate: func(state fixture) { set(state, startupKey, "unknown") }, want: `unsupported instance configuration key "user.subyard.startup.sample-udp"`},
 		"startup-inherited":     {mutate: func(state fixture) { state.instance.Config[startupKey] = "enabled" }, want: `unsupported instance configuration key "user.subyard.startup.sample-udp"`},
-		"startup-undeclared":    {mutate: func(state fixture) { set(state, "user.subyard.startup."+tcp, "enabled") }, want: `unsupported instance configuration key "user.subyard.startup.sample-tcp"`},
+		// An owner-IPv4 ingress resource without STARTUP keeps a former release's inert startup key.
+		"startup-owner-ingress": {mutate: func(state fixture) { receipts(state); set(state, "user.subyard.startup."+tcp, "enabled") }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			owner, fake, _, contracts := registeredIngressOwner(t)

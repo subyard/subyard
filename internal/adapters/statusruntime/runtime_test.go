@@ -488,6 +488,52 @@ func TestRuntimeNativeManagementStatus(t *testing.T) {
 	}
 }
 
+func TestRuntimeOwnerIngressEndpointStatus(t *testing.T) {
+	root := testkit.TempDir(t)
+	resources := filepath.Join(root, "config", "profiles", "sample", "resources")
+	if err := os.MkdirAll(filepath.Join(resources, "service"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, proxy := range map[string]string{
+		"tcp":     "sample-tcp SERVICE_IPV4 TCP_PORT SERVICE_INTERFACE tcp:guest:host-port owner-metadata-v1 owner-ipv4-tcp",
+		"udp":     "sample-udp SERVICE_IPV4 UDP_PORT SERVICE_INTERFACE udp:guest:host-port owner-metadata-v1 owner-ipv4-udp",
+		"tailnet": "sample-tailnet SERVICE_HOST TCP_PORT tcp:127.0.0.1:22 owner-metadata-v1 tailscale-only",
+	} {
+		testkit.WriteFile(t, filepath.Join(resources, name+".res"), []byte("COMMAND="+name+
+			"\nHANDLER=resources/service/handler.sh\nTITLE=Service\nPROXY=\""+proxy+
+			"\"\nACTION=\"up up public-ingress-change reversible\"\nACTION=\"down down public-ingress-change reversible\"\nBRINGUP=up\nSHUTDOWN=down\n"), 0o600)
+	}
+	testkit.WriteFile(t, filepath.Join(resources, "service", "handler.sh"), []byte("#!/bin/sh\n[ \"$1\" = is-up ] && [ \"$SERVICE_UP\" = yes ]\n"), 0o700)
+	registry, err := resource.Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, address, port, up string
+		want                    map[string]string
+	}{
+		{"up", "203.0.113.5", "443", "yes", map[string]string{"tcp": "203.0.113.5:443/tcp", "udp": "203.0.113.5:51820/udp", "tailnet": ""}},
+		{"down", "203.0.113.5", "443", "no", map[string]string{"tcp": "", "udp": "", "tailnet": ""}},
+		{"unset address", "", "443", "yes", map[string]string{"tcp": "", "udp": "", "tailnet": ""}},
+		{"wildcard address", "0.0.0.0", "443", "yes", map[string]string{"tcp": "", "udp": "", "tailnet": ""}},
+		{"invalid port", "203.0.113.5", "0443", "yes", map[string]string{"tcp": "", "udp": "203.0.113.5:51820/udp", "tailnet": ""}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := Runtime{Resources: registry.Definitions(), Environment: map[string]string{
+				"PATH": "/usr/bin:/bin", "SERVICE_IPV4": test.address, "SERVICE_HOST": "100.64.0.1", "TCP_PORT": test.port,
+				"UDP_PORT": "51820", "SERVICE_UP": test.up,
+			}}
+			got := map[string]string{}
+			for _, status := range runtime.resourceStatus(context.Background(), true) {
+				got[status.Name] = status.Endpoint
+			}
+			if !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("endpoints = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func TestRuntimeReportsSelectedProfilesAndAgentsWithVerifiedDashboard(t *testing.T) {
 	for _, route := range []struct{ host, marker string }{
 		{"127.0.0.1", "v1:18080"},

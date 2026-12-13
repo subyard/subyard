@@ -5,4 +5,4 @@ SCRIPT_DIR="$(cd "$RESOURCE_DIR/../../../../.." && pwd)/scripts"
 # shellcheck source=scripts/lib/engine-context.sh
 . "$SCRIPT_DIR/lib/engine-context.sh"
 subyard_require_engine_context
-exec python3 "$RESOURCE_DIR/../vpn/handler.py" --admin "$@"
+exec python3 "$RESOURCE_DIR/../awg/handler.py" --admin "$@"

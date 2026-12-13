@@ -14,6 +14,7 @@ config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane resources
 config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane maintenance
 config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane setup
 config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane share
+config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane xray
 ```
 
 Live checks use fresh allocated test VMs and the shared `dev/agent-e2e.sh` lease
@@ -64,6 +65,17 @@ retained and revoked client traffic beside the profile's nftables policy. It ste
 **Update server packages** action, declining its reboot question. Afterwards both
 packages must match their repository candidates, the native state signature and
 readiness must hold, and traffic, revocation and one discovery must still pass.
+
+The `full` lane runs the XRay scenario right after the AmneziaWG clients; the `xray`
+lane runs it alone after the stock app's server setup. `yard xray up` opens TCP 443,
+the stock app adds XRay to the existing server, sets XHTTP, the Reality site
+`www.example.com` and the `chrome` fingerprint, and exports two clients in the XRay
+native format. A pinned Xray-core client on VM2 (`xray-client.sh`, version and archive
+digest in the script) downloads 1 MiB from the HTTPS fixture through each export's
+loopback SOCKS inbound, then finds owner management SSH and the private VM2 address, both answering VM2
+directly, unreachable through it; the VM-local bridge gateway and metadata must not answer. The revoked client and,
+after `yard xray down`, the retained client are refused; a yard stop and start restores
+the enabled route and the core status endpoint, and AmneziaWG stays enabled throughout.
 
 The ordinary `admin-down` phase additionally verifies the running VPN afterward;
 public administrative down continues to support stopped or agentless yards.

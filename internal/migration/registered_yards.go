@@ -129,12 +129,7 @@ func (m *RegisteredYardMigration) plans(ctx context.Context) ([]registeredYardPl
 		plan := registeredYardPlan{loaded: loaded, runtime: runtime, instance: instance}
 		profiles := strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])
 		contracts := m.Resources.ProxyContracts(profiles)
-		startupDevices := map[string]bool{}
-		for _, definition := range m.Resources.Definitions() {
-			if definition.Startup && definition.Proxy != nil && slices.Contains(profiles, definition.Profile) {
-				startupDevices[definition.Proxy.Device] = true
-			}
-		}
+		startupDevices := startupIntentDevices(m.Resources, profiles)
 		state, resources, metadata, before, receipts, err := inspectRegisteredYardMigration(ctx, runtime, contracts, startupDevices)
 		refusals = append(refusals, err)
 		plan.instance, plan.metadata, plan.before, plan.receipts = state.Instance, metadata, before, receipts
@@ -161,6 +156,19 @@ func (m *RegisteredYardMigration) plans(ctx context.Context) ([]registeredYardPl
 		plans = append(plans, plan)
 	}
 	return plans, nil
+}
+
+// startupIntentDevices names the selected devices whose startup intent key is
+// recognized. A resource that dropped its STARTUP declaration may keep an inert
+// intent key on its owner IPv4 ingress.
+func startupIntentDevices(resources resource.Registry, profiles []string) map[string]bool {
+	devices := map[string]bool{}
+	for _, definition := range resources.Definitions() {
+		if definition.Proxy != nil && (definition.Startup || definition.Proxy.IsOwnerIPv4Ingress()) && slices.Contains(profiles, definition.Profile) {
+			devices[definition.Proxy.Device] = true
+		}
+	}
+	return devices
 }
 
 // planEndpointSettings imports a working native endpoint only over a shipped default

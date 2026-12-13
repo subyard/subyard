@@ -29,7 +29,7 @@ var pendingResourceReceipt = regexp.MustCompile(`^v1:pending:[0-9a-f]{64}$`)
 // resources. Loopback and Tailscale routes must match their recipe; an owner-IPv4
 // route enters management as found, because its address, interface and guest route
 // belong to ordinary reconciliation. startupDevices names the selected resources
-// that declare a startup intent. The returned projection is an ownership assessment,
+// that declare, or as owner-IPv4 ingress may retain, a startup intent. The returned projection is an ownership assessment,
 // never a substitute for the subsequent ordinary desired-state reconciliation.
 func inspectRegisteredYardMigration(ctx context.Context, runtime reconcileruntime.Runtime, contracts []resource.ProxyContract, startupDevices map[string]bool) (ports.ReconcileState, []ports.TeardownResource, map[string]string, map[string]string, map[string]string, error) {
 	state, err := runtime.Incus.ReconcileState(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName, runtime.SRVPool, runtime.SRVVolume, runtime.Yard.IncusBridge)
