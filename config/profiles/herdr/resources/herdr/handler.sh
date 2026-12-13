@@ -80,6 +80,21 @@ disable_units() {
   fi
   if enabled; then yexec systemctl disable --now "$unit"; fi
 }
+downed() {
+  [ "$(observe 2>/dev/null)" = null ] && ! enabled && ! discovery_enabled && route_absent && guest_ssh absent
+}
+# Close ingress first, so no client can start Core again while it stops.
+teardown() {
+  local result
+  remove_route "$(route_state)"
+  disable_units
+  if yexec test -x "$helper"; then
+    as_dev "$helper" stop || die 'Herdr ingress is closed, but Core shutdown could not be verified'
+  fi
+  result=$(observe) || die 'Herdr ingress is closed, but Core status could not be verified'
+  if [ "$result" != null ]; then die 'Herdr Core is still running or was started by another client'; fi
+  guest_ssh remove
+}
 core_release() {
   local arch digest
   arch=$(yexec uname -m)
@@ -296,8 +311,8 @@ runtime() {
       actual=$(yexec cat "$helper.sha256" 2>/dev/null) || actual=''
       # A missing or corrupted record is stale: apply reinstalls the assets and rewrites it.
       [[ "$actual" =~ ^[a-f0-9]{64}$ ]] || actual=$(printf '' | sha256sum | cut -d ' ' -f1)
-      # A deselected Herdr is current only with Core and discovery disabled.
-      if ! selected && { enabled || discovery_enabled; }; then actual=$(printf '' | sha256sum | cut -d ' ' -f1); fi
+      # A deselected Herdr is current only while it is down.
+      if ! selected && ! downed; then actual=$(printf '' | sha256sum | cut -d ' ' -f1); fi
       state=stale
       if [ "$actual" = "$desired" ]; then state=current; fi
     fi
@@ -308,9 +323,8 @@ runtime() {
     [ "$#" -eq 3 ] && [ "$installed" = true ] && [ "$actual" = "$2" ] && [ "$desired" = "$3" ] || die 'Herdr runtime plan is stale'
     install_assets >&2
     if ! selected; then
-      # Deselected installed files remain release consumers; Core and discovery stop.
-      disable_units >&2
-      as_dev "$helper" stop >&2 || die 'Herdr is deselected, but Core shutdown could not be verified'
+      # Deselected installed files remain release consumers; Herdr itself goes down.
+      teardown >&2
     elif enabled; then
       # An enabled Herdr keeps discovery and Core across a runtime refresh,
       # including the one after a DEV_USER rename stopped them.
@@ -469,15 +483,7 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         old=$(core_pid) || die 'Herdr Core must be running to restart'
         as_dev "$login" server restart --fresh
         wait_core "$old" ;;
-      down)
-        remove_route "$(route_state)"
-        disable_units
-        if yexec test -x "$helper"; then
-          as_dev "$helper" stop || die 'Herdr ingress is closed, but Core shutdown could not be verified'
-        fi
-        result=$(observe) || die 'Herdr ingress is closed, but Core status could not be verified'
-        if [ "$result" != null ]; then die 'Herdr Core is still running or was started by another client'; fi
-        guest_ssh remove ;;
+      down) teardown ;;
     esac ;;
   '')
     if [ "$action" = readiness ]; then readiness; exit; fi

@@ -107,10 +107,9 @@ groups file are retained.
 A local Herdr command or a separately authorized SSH connection can start Core
 again. A guest reboot loses running processes. Kept panes can return as shells.
 
-When `yard init` applies a profile selection without `herdr`, it stops Core and
-disables Core and checkout discovery. The installed files, the listener and the
-SSH drop-in stay until `yard herdr down`; selecting Herdr again and running `yard herdr up`
-starts it.
+When `yard init` applies a profile selection without `herdr`, it takes Herdr down
+as `yard herdr down` does. The installed files remain. Select Herdr again and run
+`yard herdr up` to start it.
 
 When plain `yard init` applies a `DEV_USER` rename, it stops Core and checkout
 discovery, then installs their units for the new login and starts an enabled Core.

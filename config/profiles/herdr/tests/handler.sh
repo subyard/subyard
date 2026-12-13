@@ -523,34 +523,41 @@ DEV_USER=next HERDR_TEST_CORE=stopped HERDR_TEST_CORE_UNIT=disabled \
   "$handler" _runtime apply fixture "$HERDR_TEST_DIGEST" "$renamed" 2>/dev/null | jq -e '.state == "current"' >/dev/null
 if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
 
-# Deselecting Herdr keeps its installed files current, but its refresh stops
-# Core and disables discovery, and no later refresh starts them again.
+# Deselecting Herdr keeps its installed files current, but its refresh takes it
+# down as yard herdr down does, and no later refresh starts it again.
 (
   export ENVIRONMENT_PROFILES=git-fetch
   deselected=$("$handler" _runtime observe | jq -r .desired)
   [ "$deselected" != "$HERDR_TEST_DIGEST" ]
-  # Enabled units leave the deselected runtime stale even with a current record.
-  HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime observe |
-    jq -e --arg empty "$empty" '.state == "stale" and .actual == $empty' >/dev/null
+  # Any part still up leaves the deselected runtime stale even with a current record.
+  down='HERDR_TEST_CORE=stopped HERDR_TEST_CORE_UNIT=disabled HERDR_TEST_TIMER=disabled HERDR_TEST_DROPIN=missing HERDR_TEST_ROUTE={}'
+  for up in HERDR_TEST_CORE=up HERDR_TEST_CORE_UNIT=enabled HERDR_TEST_TIMER=active HERDR_TEST_DROPIN=present "HERDR_TEST_ROUTE=$HERDR_TEST_ROUTE"; do
+    # shellcheck disable=SC2086
+    env $down "$up" HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime observe |
+      jq -e --arg empty "$empty" '.state == "stale" and .actual == $empty' >/dev/null
+  done
+  # shellcheck disable=SC2086
+  env $down HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime observe | jq -e '.state == "current"' >/dev/null
   if HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime apply fixture "$empty" "$deselected" >/dev/null 2> "$test_root/deselect.err"; then exit 1; fi
   grep -Fq 'Core shutdown could not be verified' "$test_root/deselect.err"
   : > "$HERDR_TEST_CALLS"
   HERDR_TEST_CORE=stopped HERDR_TEST_DISCOVERY=loaded "$handler" _runtime apply fixture "$empty" "$deselected" 2>/dev/null |
     jq -e --arg desired "$deselected" '.state == "current" and .actual == $desired' >/dev/null
-  grep -o -e 'systemctl \(disable\|stop\|enable\|start\) .*' -e '^stop Core$' "$HERDR_TEST_CALLS" > "$test_root/deselect-units"
-  printf '%s\n' 'systemctl disable --now --quiet subyard-herdr-discovery.timer' 'systemctl stop subyard-herdr-discovery.service' \
-    'systemctl disable --now subyard-herdr-core.service' 'stop Core' | cmp - "$test_root/deselect-units"
-  grep -Fxq 'systemctl daemon-reload' "$HERDR_TEST_CALLS"
-  export HERDR_TEST_CORE_UNIT=disabled HERDR_TEST_TIMER=disabled HERDR_TEST_ACTUAL="$deselected"
-  "$handler" _runtime observe | jq -e '.state == "current"' >/dev/null
+  # Ingress closes before Core stops; nothing is enabled or started.
+  grep -o -e '^config device remove .*' -e 'systemctl \(disable\|stop\|enable\|start\) .*' -e '^stop Core$' -e '^remove SSH drop-in$' \
+    "$HERDR_TEST_CALLS" > "$test_root/deselect-units"
+  printf '%s\n' 'config device remove fixture herdr-ssh --project fixture' 'systemctl disable --now --quiet subyard-herdr-discovery.timer' \
+    'systemctl stop subyard-herdr-discovery.service' 'systemctl disable --now subyard-herdr-core.service' 'stop Core' 'remove SSH drop-in' |
+    cmp - "$test_root/deselect-units"
   # A rename refresh of a deselected Herdr renders the units without starting them.
   renamed=$(DEV_USER=next "$handler" _runtime observe | jq -r .desired)
   : > "$HERDR_TEST_CALLS"
-  DEV_USER=next HERDR_TEST_CORE=stopped "$handler" _runtime apply fixture "$deselected" "$renamed" 2>/dev/null |
+  # shellcheck disable=SC2086
+  env $down DEV_USER=next HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime apply fixture "$deselected" "$renamed" 2>/dev/null |
     jq -e '.state == "current"' >/dev/null
   if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
-  # Selecting it again makes the runtime stale; its refresh starts an enabled Core.
-  ENVIRONMENT_PROFILES='herdr' "$handler" _runtime observe | jq -e '.state == "stale"' >/dev/null
+  # Selecting it again makes the runtime stale.
+  ENVIRONMENT_PROFILES='herdr' HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime observe | jq -e '.state == "stale"' >/dev/null
 )
 
 # The rename recipe is constant: the same bytes before and after the account
