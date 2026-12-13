@@ -69,7 +69,7 @@ chmod -R a+rX "$RELEASE_ROOT"
 operator_env bash -c 'printf "%s\n" "AGENTS=none" "CODING_TOOL_INTEGRATIONS=" "ENVIRONMENT_PROFILES=" "YARD_IMAGE=subyard-e2e-debian-13-container" "YARD_IMAGE_FALLBACK=subyard-e2e-debian-13-container" "DEV_UID=2000" > "$HOME/.config/subyard/config.env"; chmod 0600 "$HOME/.config/subyard/config.env"'
 read -r creation installer_sha archive_sha _ < <(published_anchor)
 [ -n "$creation" ] || die 'creation baseline missing'
-curl -fsSL --proto '=https' --tlsv1.2 "https://github.com/Subyard/Subyard/releases/download/v$creation/subyard-install.sh" -o "$INSTALLER"
+curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 5 "https://github.com/Subyard/Subyard/releases/download/v$creation/subyard-install.sh" -o "$INSTALLER"
 [ "$(sha256sum "$INSTALLER" | awk '{print $1}')" = "$installer_sha" ] || die 'creation installer changed'
 operator_env env YARD_RELEASE_VERSION="$creation" bash "$INSTALLER" --version "$creation" --yes
 [ "$(operator_env sha256sum "$OPERATOR_HOME/.subyard/releases/$creation/subyard-$creation-linux-amd64.tar.gz" | awk '{print $1}')" = "$archive_sha" ] || die 'creation archive changed'

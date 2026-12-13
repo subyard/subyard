@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 
@@ -633,6 +634,23 @@ def main():
                     server.wait()
 
 
+def download(url, attempts=5):
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            if error.code not in (429, 500, 502, 503, 504) or attempt == attempts:
+                raise
+            retry_after = error.headers.get("Retry-After", "")
+            delay = int(retry_after) if retry_after.isdigit() else 5 * attempt
+        except (urllib.error.URLError, ConnectionError, TimeoutError):
+            if attempt == attempts:
+                raise
+            delay = 5 * attempt
+        time.sleep(min(delay, 60))
+
+
 def baseline_assets(root, directory, version, hashes, arch):
     cache = os.environ.get("SUBYARD_TEST_BASELINE_CACHE")
     baseline = directory.resolve() if directory else (Path(cache).resolve() / version / arch if cache else root / f"baseline-{version}")
@@ -645,8 +663,7 @@ def baseline_assets(root, directory, version, hashes, arch):
             url = f"https://github.com/Subyard/Subyard/releases/download/v{version}/{name}"
             target = baseline / name
             if not target.is_file():
-                with urllib.request.urlopen(url, timeout=60) as response:
-                    payload = response.read()
+                payload = download(url)
                 temporary = target.with_suffix(target.suffix + ".pending")
                 temporary.write_bytes(payload)
                 temporary.replace(target)

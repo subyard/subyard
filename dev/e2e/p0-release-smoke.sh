@@ -195,7 +195,7 @@ prepare_smoke() {
     --release-transition-registry "$RETIRED_REGISTRY" --release-rollback-declaration "$RETIRED_DECLARATION" >/dev/null
   chmod -R a+rX "$RETIRED_RELEASE_ROOT"
   info "installing published baseline $OLD_VERSION"
-  curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 \
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 5 --connect-timeout 15 --max-time 180 \
     "https://github.com/Subyard/Subyard/releases/download/v$OLD_VERSION/subyard-install.sh" \
     -o "$INSTALLER"
   [ "$(sha256sum "$INSTALLER" | awk '{print $1}')" = "$OLD_INSTALLER_SHA256" ] \

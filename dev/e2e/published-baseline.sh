@@ -48,7 +48,7 @@ install_baseline() {
   install -d -m 0755 "$baseline"
   for name in "$archive" "$archive.sha256" "$archive.manifest.json" "$archive.provenance.json" \
     subyard-install-runtime-release.sh subyard-install-runtime-release.sh.sha256 subyard-install.sh; do
-    curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 \
+    curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 5 --connect-timeout 15 --max-time 180 \
       "https://github.com/Subyard/Subyard/releases/download/v$BASELINE_VERSION/$name" -o "$baseline/$name"
   done
   [ "$(sha256sum "$baseline/$archive" | awk '{print $1}')" = "$pin" ] || die 'predecessor runtime checksum mismatch'

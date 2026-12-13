@@ -1128,7 +1128,7 @@ PYBASELINE
   assets="${assets##*$'\n'}"
   installer="$assets/subyard-install.sh"
   for name in subyard-install.sh subyard-install-runtime-release.sh subyard-install-runtime-release.sh.sha256; do
-    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 \
+    curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 5 --retry-delay 5 --connect-timeout 15 --max-time 120 \
       "https://github.com/Subyard/Subyard/releases/download/v$baseline/$name" -o "$assets/$name"
   done
   [ "$(sha256sum "$installer" | cut -d' ' -f1)" = "$installer_sha" ] \
