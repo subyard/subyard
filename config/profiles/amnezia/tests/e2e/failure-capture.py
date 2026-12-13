@@ -33,6 +33,12 @@ PROBES = {
     'container': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'docker', 'inspect',
                   '--format', '{{.State.Status}}|{{.State.Running}}|{{.State.Restarting}}|{{.State.ExitCode}}',
                   'amnezia-awg2'],
+    # Whether a settings apply restarted the native XRay server and rewrote its configuration.
+    'xray': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c',
+             'set -- $(docker inspect --format "{{.State.Status}} {{.State.Running}} {{.State.Restarting}} '
+             '{{.State.ExitCode}} {{.State.StartedAt}}" amnezia-xray); '
+             'printf "%s %s %s %s %s %s %s\\n" "$1" "$2" "$3" "$4" "$(date -d "$5" +%s)" '
+             '"$(docker exec amnezia-xray stat -c %Y /opt/amnezia/xray/server.json)" "$(date +%s)"'],
     # The newest console bytes explain a stall; a long log must not fail the probe.
     'console': ['bash', '-o', 'pipefail', '-c', 'incus console "$1" --project "$2" --show-log | tail -c 60000',
                 'console', INSTANCE, PROJECT],
@@ -227,7 +233,21 @@ def summary(path):
                       if (BOOT.fullmatch(line) if keep is None else keep.search(line))])
             for line in lines[-40:]:
                 print(prefix, ADDRESS.sub('[address]', line)[:400])
+        print(xray_line(archive.extractfile('xray.stdout').read().decode('utf-8', 'replace')))
     return 0
+
+
+XRAY = re.compile(r'([a-z]{1,12}) (true|false) (true|false) (-?[0-9]{1,5}) ([0-9]{1,12}) ([0-9]{1,12}) ([0-9]{1,12})')
+
+
+def xray_line(text):
+    # Fixed fields only: container state and the ages of its start and configuration file.
+    match = XRAY.fullmatch(text.strip())
+    if not match:
+        return 'amnezia_capture_xray unavailable'
+    status, running, restarting, code, started, config, now = match.groups()
+    return (f'amnezia_capture_xray status={status} running={running} restarting={restarting} exit_code={code} '
+            f'started_age_s={int(now) - int(started)} config_age_s={int(now) - int(config)}')
 
 
 def mask():

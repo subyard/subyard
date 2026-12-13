@@ -640,14 +640,13 @@ PYPRIORITY
     yard xray down --yes
     yard xray down --yes
     verify_xray disabled
-    verify_enabled
     ;;
   xray-restart)
-    # An enabled XRay route is restored by start; AmneziaWG stays as it was.
+    # An enabled XRay route is restored by start. The full lane's AmneziaWG client
+    # probe afterwards shows that route kept too; the xray lane has no AmneziaWG baseline.
     yard stop --yes
     yard start --yes
     verify_xray enabled
-    verify_enabled
     ;;
   restart-disabled)
     yard stop --yes
