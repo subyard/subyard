@@ -8,10 +8,30 @@ on:
         description: Immutable preparation rRUN_ID-aATTEMPT
         required: true
         type: string
-      attestation:
-        description: Base64 sanitized trusted operator acceptance attestation
-        required: true
+      hosted_request:
+        description: Request UUID of the candidate's Release VM checks
         type: string
+        default: ''
+      level:
+        description: Release level, ordinary or full
+        type: string
+        default: ordinary
+      level_reason:
+        description: Public one-line reason for the release level
+        type: string
+        default: ''
+      defer:
+        description: Whitespace-separated profile checks or external obligations deferred by the operator
+        type: string
+        default: ''
+      deferral_reason:
+        description: Public reason for the deferrals
+        type: string
+        default: ''
+      deferral_authorization_reference:
+        description: Public reference to the deferral authorization
+        type: string
+        default: ''
       request:
         description: Durable operator dispatch identity
         required: true
@@ -26,10 +46,69 @@ concurrency:
 permissions: {}
 
 jobs:
-  publish:
+  # Acceptance counts only the candidate's CI preparation and hosted check results, read from
+  # GitHub on a clean runner, plus the declared deferrals.
+  accept:
     runs-on: ubuntu-24.04
     permissions:
-      actions: read # Fetch verified preparation artifacts.
+      actions: read # Read preparation and hosted check runs and their artifacts.
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Release tags decide the release level.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install source fingerprint tool
+        run: bash dev/ci/apt-install.sh ripgrep
+      - name: Accept the candidate from its CI results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
+          HOSTED_REQUEST: ${{ inputs.hosted_request }}
+          LEVEL: ${{ inputs.level }}
+          LEVEL_REASON: ${{ inputs.level_reason }}
+          DEFER: ${{ inputs.defer }}
+          DEFERRAL_REASON: ${{ inputs.deferral_reason }}
+          DEFERRAL_AUTHORIZATION: ${{ inputs.deferral_authorization_reference }}
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/accepted"
+          python3 -B dev/release-publication.py accept-ci --candidate "$CANDIDATE" \
+            --hosted-request "$HOSTED_REQUEST" --level "$LEVEL" --level-reason "$LEVEL_REASON" \
+            --defer "$DEFER" --deferral-reason "$DEFERRAL_REASON" \
+            --deferral-authorization-reference "$DEFERRAL_AUTHORIZATION" \
+            --output "$RUNNER_TEMP/accepted" 2>&1 | tee "$RUNNER_TEMP/accepted/acceptance.log"
+      - name: Summarize acceptance
+        if: always()
+        run: |
+          {
+            printf '### Release acceptance\n\n```\n'
+            grep -E '^(ACCEPTANCE|ACCEPTED|CI-HOSTED|RELEASE_LEVEL|release:)' "$RUNNER_TEMP/accepted/acceptance.log" || true
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-acceptance-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/accepted/acceptance.log
+            ${{ runner.temp }}/accepted/attestation.json
+            ${{ runner.temp }}/accepted/acceptance/receipt.json
+          retention-days: 90
+          if-no-files-found: ignore
+
+  publish:
+    needs: accept
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read # Fetch verified preparation and acceptance artifacts.
       contents: write # Publish the verified release and tag.
     # Deployment branches of this environment limit publication to master and release/**.
     environment: release
@@ -40,23 +119,24 @@ jobs:
           persist-credentials: false
       - name: Install source fingerprint tool
         run: bash dev/ci/apt-install.sh ripgrep
-      - name: Download exact successful preparation and operator attestation
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-acceptance-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/accepted
+      - name: Download exact successful preparation
         id: candidate
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE: ${{ inputs.candidate }}
-          ATTESTATION: ${{ inputs.attestation }}
         run: |
           python3 -B - <<'PY'
-          import base64, importlib.util, json, os
+          import importlib.util, os
           from pathlib import Path
           spec = importlib.util.spec_from_file_location("publication", "dev/release-publication.py")
           module = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(module)
           prepared = Path(os.environ["RUNNER_TEMP"]) / "prepared"
           identity = module.fetch(module.GitHub(), os.environ["CANDIDATE"], prepared)
-          attestation = json.loads(base64.b64decode(os.environ["ATTESTATION"], validate=True))
-          module.write_json(Path(os.environ["RUNNER_TEMP"]) / "attestation.json", attestation)
           with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
               stream.write("commit=" + identity["commit"] + "\n")
           PY
@@ -64,9 +144,9 @@ jobs:
         with:
           ref: ${{ steps.candidate.outputs.commit }}
           persist-credentials: false
-      - name: Validate evidence, resume draft, verify bytes and publish immutable release
+      - name: Validate CI evidence, resume draft, verify bytes and publish immutable release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 -B dev/release-publication.py publish-ci \
-            --prepared "$RUNNER_TEMP/prepared" --attestation "$RUNNER_TEMP/attestation.json"
+            --prepared "$RUNNER_TEMP/prepared" --attestation "$RUNNER_TEMP/accepted/attestation.json"

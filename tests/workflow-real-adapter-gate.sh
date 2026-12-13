@@ -458,6 +458,9 @@ p = module("periodic", "dev/ci/plan-periodic-checks.py")
 release_declarations = a.check_declarations(root, a.profile_inventory(root))
 hosted_nested = {name for name, entry in release_declarations.items()
                  if "nested-vm" in entry.get("needs", [])} & a.CI_HOSTED_CHECKS
+# Release smoke on the other images runs the declared smoke command, so it needs nested VMs too.
+assert "p0-release-smoke" in hosted_nested
+hosted_nested |= a.SMOKE_IMAGES.keys()
 assert a.hosted_nested_checks(root, a.profile_inventory(root)) == hosted_nested
 publication = module("publication", "dev/release-publication.py")
 hosted = dict(workflow_jobs((root / ".github/workflows/release-vm.yml").read_text()))

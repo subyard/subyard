@@ -96,9 +96,8 @@ Read by task; links are relative to this skill.
 - For acceptance, check prerequisites and capacity first; ARM runs in GitHub CI only.
   Repair with targeted checks, then freeze the final candidate. Run the original regression
   before the remaining required gates; a blocked check is incomplete, never passed.
-- Release acceptance has priority on local slots and CI: while a release `accept` or Release VM
-  checks run is active, start no new non-release physical lanes or long hosted dispatches such as
-  Periodic E2E, and stop non-release lanes on slots it needs at their next safe point.
+- Release acceptance has priority on CI: while a Release VM checks run is active, start no long
+  hosted dispatches such as Periodic E2E.
 - Keep passed, failed and pending segments in the current task plan with the tested source hash,
   environment/base fingerprint and controller evidence paths. Reassess affected results when those
   identities change; use the testing guide's [evidence handoff](../../../docs/testing.md#evidence-handoff-and-cache-cleanup)
@@ -132,11 +131,10 @@ Read by task; links are relative to this skill.
     [coverage ownership](../../../docs/testing.md#coverage-ownership) assigns to the change, Intel
     retry runs included, with run URLs passed as `--check`. The runner pool is shared: dispatch
     only while no run waits for a runner (`gh run list --status queued` is empty);
-  - planned leased-VM checks for owned lanes with no Periodic E2E entry, after any release acceptance
-    holding the local VMs ends. `python3 dev/ci/plan-periodic-checks.py` lists both default checks and
-    checks marked `manual` that must be named in a dispatch. Release acceptance runs a lane on
-    hosted runners only when `CI_HOSTED_CHECKS` in `dev/release-acceptance.py` names it;
-    otherwise it uses leased VMs;
+  - planned leased-VM checks for owned lanes with no Periodic E2E entry.
+    `python3 dev/ci/plan-periodic-checks.py` lists both default checks and checks marked `manual`
+    that must be named in a dispatch. A new release lane needs an entry in `CI_HOSTED_CHECKS` in
+    `dev/release-acceptance.py`: release acceptance counts only hosted and CI-prepared results;
   - required review.
 - A member's approving review of the current head shows in
   `gh pr view NUMBER --json headRefOid,latestReviews`. After consent, update the statistics, then

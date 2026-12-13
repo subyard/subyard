@@ -2,10 +2,9 @@
 """Freeze a release candidate and run its acceptance checks with local reports."""
 import argparse
 import ast
-import copy
 from collections import deque, namedtuple
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import contextmanager, ExitStack, suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -399,6 +398,8 @@ LIVE_CAPACITY_WAIT = "120m"
 # repeating them locally. Publication rechecks the job and workflow policy.
 CI_PREPARED_CHECKS = {"shellcheck": "host-free-verify", "verify": "host-free-verify",
                       "local-adapters": "prepare", "compatibility": "prepare"}
+# Profile preflights (profile-preflight:NAME) run in this job under CI_PREFLIGHT_POLICIES.
+CI_PREFLIGHT_JOB = "host-free-verify"
 
 
 # release.yml Git-blob policies reviewed to run each CI_PREPARED_CHECKS command in the
@@ -429,6 +430,14 @@ CI_COUNTED_POLICIES = frozenset({
     "71f7ec83f04f6a01b62419b2c95d54dcc1460a98",
     # host-free-verify installs python3-websocket for the real CDP timeout exception test.
     "0ef67f88483eef59ffd15a1801e2be133aecb26f",
+    # host-free-verify also runs every profile preflight (see CI_PREFLIGHT_POLICIES) within 90 minutes.
+    "79380f0e9a349c5581363a98565fa65271cdbf19",
+})
+
+
+# release.yml Git blobs whose host-free-verify job also runs every declared profile preflight.
+CI_PREFLIGHT_POLICIES = frozenset({
+    "79380f0e9a349c5581363a98565fa65271cdbf19",
 })
 
 
@@ -457,6 +466,8 @@ CI_HOSTED_CHECKS = frozenset({
     "profile:test-vms/broker-cold-upgrade", "profile:test-vms/memory-boundary",
     "vm:staging-reliability", "vm:p0-yard-maintenance",
     "vm:p0-full",
+    # Release smoke on the three VM images; the image IDs derive from p0-release-smoke.
+    "p0-release-smoke", "vm:p0-release-smoke/ubuntu-24.04", "vm:p0-release-smoke/ubuntu-26.04",
 })
 # Runner-tier hosted checks that keep their declared tier, as in Periodic E2E: the job's own
 # ubuntu-24.04 runner is the lease, so the emulator is not nested inside a leased VM. The share
@@ -509,6 +520,9 @@ def hosted_nested_checks(root, inventory):
     entries = check_declarations(root, inventory)
     nested = {name for name, entry in entries.items() if name in CI_HOSTED_CHECKS
               and declarations.needs_nested_hosted_cpu(entry, resolve_tier(entry, "full", name))}
+    if declarations.RELEASE_SMOKE in nested:
+        # Smoke image checks run the declared smoke command on another image.
+        nested |= SMOKE_IMAGES.keys() & CI_HOSTED_CHECKS
     legacy = {name for name in entries.keys() & CI_HOSTED_CHECKS if "cpu" not in entries[name].get("lease", {})}
     if not legacy:
         return nested
@@ -572,8 +586,39 @@ def counts_ci_preparation(root):
             and git_blob_sha(workflow.read_bytes()) in CI_COUNTED_POLICIES)
 
 
+def ci_prepared_job(name):
+    """The preparation job that runs a counted check, or None."""
+    return CI_PREFLIGHT_JOB if name.startswith("profile-preflight:") else CI_PREPARED_CHECKS.get(name)
+
+
+def ci_prepared_checks(root, inventory):
+    """Checks the candidate's preparation run counts, mapped to their jobs."""
+    if not counts_ci_preparation(root):
+        return {}
+    counted = dict(CI_PREPARED_CHECKS)
+    if git_blob_sha((root / ".github/workflows/release.yml").read_bytes()) in CI_PREFLIGHT_POLICIES:
+        counted |= {"profile-preflight:" + name: CI_PREFLIGHT_JOB for name, entry in inventory.items() if "preflight" in entry}
+    return counted
+
+
 def ci_prepared_result(name, candidate_id):
-    return ["ci-prepared", candidate_id, CI_PREPARED_CHECKS[name]]
+    return ["ci-prepared", candidate_id, ci_prepared_job(name)]
+
+
+def run_preflights(root):
+    """Run every declared profile preflight from the source root; report each result."""
+    failed = []
+    for name, entry in sorted(profile_inventory(root).items()):
+        if "preflight" not in entry:
+            continue
+        print(f"PREFLIGHT {name}: start", flush=True)
+        status = subprocess.run(entry["preflight"], cwd=root).returncode
+        print(f"PREFLIGHT {name}: exit {status}", flush=True)
+        if status:
+            failed.append(name)
+    if failed:
+        print("PREFLIGHT failed: " + ",".join(failed), file=sys.stderr, flush=True)
+    return 1 if failed else 0
 
 
 def verify_evidence_applies(root, output):
@@ -661,7 +706,7 @@ def core_vm_catalog(root):
     return catalog.get("checks", [])
 
 
-def transfer_target_open(name, result):
+def check_untouched(name, result):
     # load_bound rejects an optional not-run that hides a request, attempt or log,
     # so the exact value is as untouched as pending. Any other not-run stays closed.
     return result["status"] == "pending" or optional_vm_not_run(name, result)
@@ -747,9 +792,7 @@ def commands(root, version, inventory, periodic=False):
 
 
 def update_result(receipt):
-    receipt["coverage"] = {kind: sorted(name for name, item in receipt["checks"].items()
-        if item["status"] == "passed" and bool(item.get("inherited")) == inherited)
-        for kind, inherited in (("executed", False), ("inherited", True))}
+    receipt["coverage"] = {"executed": sorted(name for name, item in receipt["checks"].items() if item["status"] == "passed")}
     receipt["profile_results"] = {}
     for name in receipt.get("profiles", {}):
         family = "profile:" + name
@@ -1044,7 +1087,6 @@ def phase_events(output, name, log, offset, seen, final=False, phases=None):
     return offset, discard
 
 
-LANE_ID = re.compile(r"[0-9a-f]{32}")
 LANE_HEADER = re.compile(rb"E2E_LANE id=([0-9a-f]{32})\n")
 LANE_RECORD = re.compile(rb"run=([0-9a-f]{8}) slot=slot-([0-9]{3}) event=([a-z]{1,8})([^\r\n]{0,160})\n")
 LANE_EVENTS = {event: re.compile(fields) for event, fields in (
@@ -1171,18 +1213,7 @@ def lane_status(result, evidence):
 
 
 def result_slot(result):
-    actual = result.get("evidence_transfer", {}).get("actual_command") if isinstance(result.get("evidence_transfer"), dict) else None
-    if type(result.get("slot")) is int:
-        return result["slot"]
-    if isinstance(actual, list) and actual[-2:-1] == ["--slot"] and isinstance(actual[-1], str) and re.fullmatch(r"[1-9][0-9]{0,2}", actual[-1]):
-        return int(actual[-1])
-    return None
-
-
-def launcher_lane(argv):
-    """The lane ID a standalone launcher assigned, or None."""
-    values = [value.split("=", 1)[1] for value in argv if isinstance(value, str) and value.startswith("SUBYARD_E2E_LANE=")] if isinstance(argv, list) else []
-    return values[0] if len(values) == 1 and LANE_ID.fullmatch(values[0]) else None
+    return result["slot"] if type(result.get("slot")) is int else None
 
 
 def grant_environments(grants):
@@ -1233,18 +1264,13 @@ def placement_issue(name, environments, tier):
     return None
 
 
-def require_target_placement(tiers, name, environments):
-    if issue := placement_issue(name, environments, tiers.get(name)):
-        raise ValueError(issue)
-
-
-def pass_counts(directory, name, result, declared=None, tier=None):
+def pass_counts(directory, name, result, tier=None):
     """Whether a recorded PASS still counts under lane_status: (counts, reason when not, the typed
-    grants' environments of a slot lane or None). declared is a retained launcher's lane ID."""
+    grants' environments of a slot lane or None)."""
     evidence = None
     if is_live(name):
         try:
-            evidence = lane_evidence(Path(directory) / result["log"], result_slot(result), declared)
+            evidence = lane_evidence(Path(directory) / result["log"], result_slot(result))
         except (OSError, ValueError, KeyError, TypeError):
             return False, "lane evidence is unreadable", None
     status, reason = lane_status(result, evidence)
@@ -1338,8 +1364,9 @@ def prepare(output, version, prepared=None):
             stream.write("Imported exact prepared CI assets: " + identity["candidate_id"] + "\n")
         receipt["checks"]["package"] = {"status": "passed", "exit_code": 0,
             "log": log.name, "log_sha256": digest(log), "command": ["ci-prepared", identity["candidate_id"]]}
-        for name, job in (CI_PREPARED_CHECKS.items() if counts_ci_preparation(root) else ()):
-            log = output / (name + "-ci.log")
+        for name, job in ci_prepared_checks(root, inventory).items():
+            # Artifact uploads refuse colons, as in profile-preflight:NAME.
+            log = output / (name.replace(":", "-").replace("/", "-") + "-ci.log")
             with private_file(log) as stream:
                 stream.write(f"Counted successful preparation job {job} of {identity['candidate_id']} for {name}\n")
             receipt["checks"][name] = {"status": "passed", "exit_code": 0, "log": log.name, "log_sha256": digest(log),
@@ -1433,24 +1460,16 @@ def load_bound(output, entries=None, context=None):
             if not log or Path(log).name != log or digest(output / log) != result.get("log_sha256"):
                 raise ValueError("passing result evidence is missing or changed")
             if result.get("execution") == "ci-preparation":
-                if (name not in CI_PREPARED_CHECKS or "preparation" not in receipt or result.get("inherited")
+                if (ci_prepared_job(name) is None or "preparation" not in receipt or result.get("inherited")
                     or result.get("command") != ci_prepared_result(name, receipt["preparation"].get("candidate_id"))):
                     raise ValueError("CI preparation result provenance changed")
                 continue
             if name in required_commands and required_commands[name] is not None and "command" in result:
                 if result["command"] != command_identity(required_commands[name], root):
                     raise ValueError("passing command provenance changed")
-            if result.get("inherited") and result.get("evidence_transfer", {}).get("schema_version") != 2 and (not re.fullmatch(r"[0-9a-f]{64}", result.get("from_receipt_sha256", ""))
-                                            or result.get("from_log_sha256") != result["log_sha256"]):
-                raise ValueError("inherited evidence provenance is incomplete")
-            declared = None
-            if "evidence_transfer" in result:
-                files = transfer_artifacts(output, result)
-                if result["evidence_transfer"].get("origin") == "standalone":
-                    # An intact launcher whose lane ID is absent or differs from the header is rerun.
-                    launch = read_transfer_json(output / files["launch"])
-                    declared = launcher_lane(launch.get("argv") if isinstance(launch, dict) else None) or ""
-            counts, reason, environments = pass_counts(output, name, result, declared, tiers.get(name))
+            if result.get("inherited") or "evidence_transfer" in result:
+                raise ValueError("inherited evidence is not supported; every candidate runs its own checks")
+            counts, reason, environments = pass_counts(output, name, result, tiers.get(name))
             if not counts:
                 # An earlier collector counted this PASS under a weaker rule: rerun it.
                 receipt["checks"][name] = downgraded(result, reason)
@@ -1460,49 +1479,6 @@ def load_bound(output, entries=None, context=None):
             if environments is not None:
                 # Publication reports the environments of the lane's own typed grants.
                 result["environments"] = environments
-            if "evidence_transfer" in result:
-                if not result.get("inherited"):
-                    raise ValueError("reviewed transfer must remain inherited coverage")
-                validate_transferred_result(output, receipt, name, result, required_commands[name], root)
-                continue
-            if result.get("inherited"):
-                binding = result.get("inherited_from", {})
-                if (binding.get("target_source_fingerprint") != receipt["source_fingerprint"]
-                    or not re.fullmatch(r"[0-9a-f]{64}", binding.get("source_fingerprint", ""))):
-                    raise ValueError("inherited source provenance is incomplete")
-                if binding.get("scope") == "exact-source":
-                    if binding["source_fingerprint"] != receipt["source_fingerprint"]:
-                        raise ValueError("inherited exact source differs")
-                elif binding.get("scope") == "other-profile-tests-only" and name.startswith("profile:"):
-                    closure = profile_closure(root, receipt["profiles"], name, entries)
-                    if binding.get("closure_sha256") != closure:
-                        raise ValueError("inherited profile closure changed")
-                else:
-                    raise ValueError("invalid inherited source scope")
-                provenance = binding.get("release_provenance")
-                if provenance is not None:
-                    revised = isinstance(provenance, dict) and provenance.get("scope") == "generated-at-and-revision"
-                    if (not isinstance(provenance, dict) or set(provenance) != {"scope", "files"}
-                        or provenance["scope"] not in ("generated-at-only", "generated-at-and-revision")
-                        or revised and binding.get("scope") != "other-profile-tests-only"
-                        or not isinstance(provenance["files"], dict) or not provenance["files"]):
-                        raise ValueError("invalid inherited release provenance scope")
-                    for filename, metadata in provenance["files"].items():
-                        identity, generated = release_provenance_identity(root, receipt, filename)
-                        expected = {"source_sha256", "target_sha256", "source_generated_at", "target_generated_at", "identity_sha256"}
-                        expected |= {"source_revision", "target_revision"} if revised else set()
-                        if (not isinstance(metadata, dict) or set(metadata) != expected
-                            or any(not isinstance(value, str) for value in metadata.values())
-                            or not re.fullmatch(r"[0-9a-f]{64}", metadata["source_sha256"])
-                            or metadata["source_sha256"] == metadata["target_sha256"]
-                            or metadata["target_sha256"] != receipt["release_files"].get(filename)
-                            or metadata["target_generated_at"] != generated
-                            or not revised and metadata["source_generated_at"] == generated
-                            or revised and (metadata["target_revision"] != identity["sourceRevision"]
-                                            or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", metadata["source_revision"])
-                                            or metadata["source_revision"] == metadata["target_revision"])
-                            or metadata["identity_sha256"] != hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()):
-                            raise ValueError("inherited release provenance changed")
     if digest(root / ".subyard-acceptance/release" / receipt["runtime_file"]) != receipt["runtime_sha256"]:
         raise ValueError("candidate runtime checksum mismatch")
     return root, receipt
@@ -1684,26 +1660,14 @@ def public_broker_status(path):
         return {"status": "unavailable", "reason": "invalid or unreadable public status"}
 
 
-def duration_estimates(receipt, previous):
-    # Advisory ordering only: never discover orphaned attempts or import their evidence.
-    history = [receipt]
-    for output in previous:
-        try:
-            history.append(json.loads((output / "receipt.json").read_text()))
-        except (OSError, ValueError):
-            continue
+def duration_estimates(receipt):
+    # Advisory ordering only, from this candidate's own successful durations.
     durations = {}
-    for candidate in history:
-        checks = candidate.get("checks", {}) if isinstance(candidate, dict) else {}
-        if not isinstance(checks, dict):
-            continue
-        for name, result in checks.items():
-            if not isinstance(result, dict):
-                continue
-            duration = result.get("duration_seconds")
-            if (result.get("status") == "passed" and type(duration) in (int, float)
-                and math.isfinite(duration) and duration >= 0):
-                durations.setdefault(name, duration)
+    for name, result in receipt["checks"].items():
+        duration = result.get("duration_seconds")
+        if (result.get("status") == "passed" and type(duration) in (int, float)
+            and math.isfinite(duration) and duration >= 0):
+            durations[name] = duration
     return durations
 
 
@@ -1841,7 +1805,7 @@ def dispatch_live(live, slots, env, attempt, *, recovery_wait_seconds=None, requ
         raise error
 
 
-def run_checks(output, slots, only, rerun, first=(), exclude=(), with_vms=False, previous=()):
+def run_checks(output, slots, only, rerun, first=(), exclude=(), with_vms=False):
     slots = slots or SLOT_COUNTS
     root, receipt = load_bound(output)
     if receipt.get("superseded"):
@@ -1879,7 +1843,7 @@ def run_checks(output, slots, only, rerun, first=(), exclude=(), with_vms=False,
                and (name != "process-coverage" or receipt["checks"][name] != PROCESS_COVERAGE_DIAGNOSTIC or only or name in prioritized)
                and ((rerun and name not in dependencies) or receipt["checks"][name]["status"] != "passed")]
     live = [name for name in pending if is_live(name)]
-    durations = duration_estimates(receipt, previous)
+    durations = duration_estimates(receipt)
     live.sort(key=lambda name: (name not in prioritized, 0 if name in prioritized else -durations.get(name, 0)))
     try:
         invocation = Invocation(output, receipt, selected, pending, excluded, requested)
@@ -1896,10 +1860,8 @@ def run_checks(output, slots, only, rerun, first=(), exclude=(), with_vms=False,
         save(output, receipt)
         event(output, "run-start", invocation_id=invocation.id, checks=pending, slots=slots, exclusions=sorted(excluded))
         for name in invocation.reused:
-            origin = "inherited" if receipt["checks"][name].get("inherited") else "direct"
-            print(f"REUSE {name} {origin}: validated command, inputs, environment and complete PASS", flush=True)
-            event(output, "check-reuse", invocation_id=invocation.id, check=name,
-                  origin=origin, reason="validated-applicable-pass")
+            print(f"REUSE {name}: validated command, inputs, environment and complete PASS", flush=True)
+            event(output, "check-reuse", invocation_id=invocation.id, check=name, reason="validated-applicable-pass")
 
         def attempt(name, slot=None):
             # Register only immediately before execute: a stopped queue retains no old PASS.
@@ -2073,10 +2035,6 @@ def is_sha(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
-def public_text(value, limit):
-    return isinstance(value, str) and bool(value.strip()) and len(value) <= limit and not any(ord(c) < 32 for c in value)
-
-
 def validate_candidate_identity(candidate):
     if (not isinstance(candidate, dict) or set(candidate) != {"version", "source_fingerprint", "runtime_file",
         "runtime_sha256", "candidate_bundle_sha256", "release_files", "candidate_sha256"}
@@ -2228,20 +2186,20 @@ def original_attempt(output, receipt, name, result):
     path = output / "attempts" / (reference["id"] + ".json")
     if digest(path) != reference["sha256"]:
         raise ValueError("original attempt record changed")
-    record = read_transfer_json(path)
+    record = read_evidence_json(path)
     if not isinstance(record, dict) or not is_sha(record.get("manifest_sha256")):
         raise ValueError("invalid attempt manifest reference")
     manifest_path = output / "manifests" / (record["manifest_sha256"] + ".json")
     if digest(manifest_path) != record["manifest_sha256"]:
         raise ValueError("original candidate manifest changed")
-    manifest = read_transfer_json(manifest_path)
+    manifest = read_evidence_json(manifest_path)
     validate_attempt(record, manifest, name, result.get("command"), result.get("log_sha256"))
     hosted = result.get("execution") == "ci-hosted"
     if hosted:
-        validate_hosted_binding(name, result, transfer_candidate(receipt), manifest)
+        validate_hosted_binding(name, result, candidate_binding(receipt), manifest)
         if result["ci_hosted"]["head_sha"] != receipt.get("preparation", {}).get("commit"):
             raise ValueError("CI hosted result commit changed")
-    if not hosted and (manifest["candidate"] != transfer_candidate(receipt) or manifest["environment"] != receipt["environment"]):
+    if not hosted and (manifest["candidate"] != candidate_binding(receipt) or manifest["environment"] != receipt["environment"]):
         raise ValueError("current original attempt candidate or environment differs")
     if (record["id"] != reference["id"] or result.get("inherited")
         or record["result"] != {key: result.get(key, [] if key == "environments" else None) for key in ATTEMPT_FIELDS}):
@@ -2253,88 +2211,7 @@ def original_attempt(output, receipt, name, result):
     return record, manifest
 
 
-def attempt_facts(record):
-    facts = record["result"]
-    return {"actual_command": record["command"] + (["--slot", str(facts["slot"])] if facts["slot"] is not None else []),
-            "duration_seconds": facts["duration_seconds"], "launched_at_utc": None,
-            "execution_environment": facts["execution_environment"], "environments": facts["environments"]}
-
-
-# A transfer authorized by this policy needs no human review: the validator recomputes
-# its scope from both manifests and the target source.
-ISOLATED_TESTS_POLICY = "policy:isolated-other-profile-tests-v1"
-HARNESS_ONLY_POLICY = "policy:harness-only-v1"
-PROFILE_TESTS_REFERENCE = re.compile(rb"profiles/([a-z0-9][a-z0-9-]*)/tests(?![A-Za-z0-9_.-])")
-_shared_profile_tests = {}
-
-
-def shared_profile_tests(root, entries):
-    """Profiles whose tests are named by any non-Markdown file outside that profile."""
-    key = (str(Path(root).resolve()), evidence_hash(entries))
-    if key not in _shared_profile_tests:
-        shared = set()
-        for path, (_, value) in entries.items():
-            if path.endswith(".md"):
-                continue
-            data = os.fsencode(value[5:]) if value.startswith("link:") else (Path(root) / path).read_bytes()
-            for match in PROFILE_TESTS_REFERENCE.finditer(data):
-                profile = match.group(1).decode()
-                if not path.startswith("config/profiles/" + profile + "/"):
-                    shared.add(profile)
-        _shared_profile_tests[key] = frozenset(shared)
-    return _shared_profile_tests[key]
-
-
-def isolated_test_changes(root, name, tested, target):
-    """Changed paths when a profile check's product is identical and every change is another
-    profile's test file that nothing outside that profile uses; otherwise None."""
-    if not name.startswith("profile:"):
-        return None
-    owner = name.split(":", 1)[1].split("/", 1)[0]
-    old, new = tested["candidate"], target["candidate"]
-    if (any(old[key] != new[key] for key in ("version", "runtime_file", "runtime_sha256"))
-        or set(old["release_files"]) != set(new["release_files"])
-        or any(old["release_files"][file] != new["release_files"][file]
-               for file in new["release_files"] if not file.endswith(".provenance.json"))):
-        return None
-    left, right = tested["source_entries"], target["source_entries"]
-    changed = sorted(path for path in left.keys() | right.keys() if left.get(path) != right.get(path))
-    for path in changed:
-        match = re.fullmatch(r"config/profiles/([a-z0-9][a-z0-9-]*)/tests/.+", path)
-        if not match or match[1] == owner or match[1] in shared_profile_tests(root, right):
-            return None
-    return changed
-
-
-def harness_only_changes(root, name, tested, target):
-    """Harness changes, optionally mixed with a profile's isolated test changes."""
-    if not name.startswith(("profile:", "vm:")) or name in FINAL_BYTES_CHECKS:
-        return None
-    old, new = tested["candidate"], target["candidate"]
-    if (any(old[key] != new[key] for key in ("version", "runtime_file", "runtime_sha256"))
-        or set(old["release_files"]) != set(new["release_files"])
-        or any(old["release_files"][file] != new["release_files"][file]
-               for file in new["release_files"] if not file.endswith(".provenance.json"))):
-        return None
-    left, right = tested["source_entries"], target["source_entries"]
-    changed = sorted(path for path in left.keys() | right.keys() if left.get(path) != right.get(path))
-    harness = [path for path in changed if path in ("dev/release-publication.py", "dev/release.sh")
-               or path.startswith(("dev/ci/", ".github/", "docs/")) or "/" not in path and path.endswith(".md")]
-    if not harness:
-        return None
-    # Keep the full target inventory for the existing shared-test reference scan.
-    remaining = {path: value for path, value in left.items() if path not in harness}
-    remaining.update({path: right[path] for path in harness if path in right})
-    if name.startswith("profile:"):
-        if isolated_test_changes(root, name, {**tested, "source_entries": remaining}, target) is None:
-            return None
-    elif any(path not in harness for path in changed):
-        return None
-    return changed
-
-
-# Transferred evidence never crosses a migration or update-contract change, and these
-# checks always describe the exact published bytes.
+# An ordinary release has no migration or update-contract change since its baseline.
 MIGRATION_PATH = re.compile(r"migrat|transition", re.IGNORECASE)
 TEST_PATH = re.compile(r"(^|/)(tests?|testkit|testdata|e2e)/|_test\.go$|[-_]tests?\.(py|sh)$")
 
@@ -2349,196 +2226,13 @@ def migration_paths(paths):
     """Product (non-test, non-Markdown) paths of migrations, release transitions or the update contract."""
     return sorted(path for path in paths if not path.endswith(".md") and not TEST_PATH.search(path)
                   and (MIGRATION_PATH.search(path) or UPDATE_CONTRACT_PATH.search(path)))
-FINAL_BYTES_CHECKS = ("verify", *SMOKE_IMAGES)
-
-
-def transfer_scope_refusals(name, tested_fingerprint, target_fingerprint, tested_entries=None, target_entries=None):
-    refusals = []
-    if name in FINAL_BYTES_CHECKS and tested_fingerprint != target_fingerprint:
-        refusals.append(name + " must run on the final candidate bytes; rerun it on this candidate")
-    if tested_entries is not None:
-        changed = migration_paths(path for path in tested_entries.keys() | target_entries.keys()
-                                  if tested_entries.get(path) != target_entries.get(path))
-        if changed:
-            refusals.append("evidence cannot cross migration or update-contract changes (" + ", ".join(changed[:5])
-                            + (f" and {len(changed) - 5} more" if len(changed) > 5 else "") + "); rerun " + name + " on this candidate")
-    return refusals
-
-
-def isolated_tests_review(changed):
-    listed, shown = "", 0
-    for shown, path in enumerate(changed, 1):
-        candidate = listed + (", " if listed else "") + path
-        if len(candidate) > 1800:
-            listed += f" and {len(changed) - shown + 1} more"
-            break
-        listed = candidate
-    return {"unchanged_scope": "Identical runtime and release assets; the source differs only in other profiles' unshared test files: " + (listed or "none"),
-            "reason": "Automatic reuse: none of the changed files is an input of this check.",
-            "authorization_reference": ISOLATED_TESTS_POLICY}
-
-
-def harness_only_review(changed):
-    review = isolated_tests_review(changed)
-    review["unchanged_scope"] = review["unchanged_scope"].replace(
-        "other profiles' unshared test files:", "harness files and permitted other-profile tests:")
-    review["authorization_reference"] = HARNESS_ONLY_POLICY
-    return review
-
-
-def profile_closure(root, profiles, name, entries=None):
-    owner = name.split(":", 1)[1].split("/", 1)[0]
-    other_prefixes = tuple("config/profiles/" + profile + "/tests/" for profile in profiles if profile != owner)
-    closure = {path: value for path, value in (source_entries(root) if entries is None else entries).items() if not path.startswith(other_prefixes)}
-    return hashlib.sha256(json.dumps(closure, sort_keys=True).encode()).hexdigest()
-
-
-def release_provenance_identity(root, receipt, name):
-    artifact = name.removesuffix(".provenance.json")
-    recognized = re.fullmatch(r"(?:yard-" + re.escape(receipt["version"]) + r"-linux-(?:amd64|arm64)|subyard-" +
-                              re.escape(receipt["version"]) + r"-linux-(?:amd64|arm64)\.tar\.gz)", artifact)
-    if not name.endswith(".provenance.json") or not recognized or artifact not in receipt["release_files"]:
-        raise ValueError("unrecognized release provenance artifact")
-    def unique_fields(pairs):
-        document = dict(pairs)
-        if len(document) != len(pairs):
-            raise ValueError("duplicate release provenance fields")
-        return document
-    path = root / ".subyard-acceptance/release" / name
-    if path.stat().st_size > 4096:
-        raise ValueError("release provenance is too large")
-    document = json.loads(path.read_text(), object_pairs_hook=unique_fields)
-    keys = {"schemaVersion", "artifact", "sha256", "version", "sourceRepository", "canonicalRepository", "sourceRevision", "generatedAt"}
-    if (not isinstance(document, dict) or set(document) != keys or type(document["schemaVersion"]) is not int
-        or document["schemaVersion"] != 1 or any(not isinstance(document[key], str) for key in keys - {"schemaVersion"})
-        or document["artifact"] != artifact or document["version"] != receipt["version"]
-        or document["sha256"] != receipt["release_files"][artifact]
-        or document["sourceRepository"] != "github.com/Dmitry-Borodin/Subyard"
-        or document["canonicalRepository"] != "github.com/Subyard/Subyard"
-        or not re.fullmatch(r"unknown|[0-9a-f]{40}|[0-9a-f]{64}", document["sourceRevision"])
-        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", document["generatedAt"])):
-        raise ValueError("invalid release provenance identity")
-    try:
-        datetime.strptime(document["generatedAt"], "%Y-%m-%dT%H:%M:%SZ")
-    except ValueError:
-        raise ValueError("invalid release provenance timestamp") from None
-    generated = document.pop("generatedAt")
-    return document, generated
-
-
-def release_import_binding(root, receipt, source_root, source, revisions=False):
-    """Bind release assets that differ only in provenance metadata. With revisions, an
-    isolated other-profile-tests scope may also differ in sourceRevision between two
-    concrete commits: CI candidates of different commits always record different ones."""
-    if set(receipt["release_files"]) != set(source["release_files"]):
-        raise ValueError("evidence import release inventory differs")
-    metadata, revised = {}, False
-    for name, target_hash in receipt["release_files"].items():
-        source_hash = source["release_files"][name]
-        if not name.endswith(".provenance.json"):
-            if target_hash != source_hash:
-                raise ValueError("evidence import candidate identity differs")
-            continue
-        target_identity, target_time = release_provenance_identity(root, receipt, name)
-        source_identity, source_time = release_provenance_identity(source_root, source, name)
-        target_revision, source_revision = target_identity["sourceRevision"], source_identity["sourceRevision"]
-        if (target_revision != source_revision and revisions and "unknown" not in (target_revision, source_revision)
-                and {**target_identity, "sourceRevision": ""} == {**source_identity, "sourceRevision": ""}):
-            revised = True
-        elif target_identity != source_identity:
-            raise ValueError("evidence import release provenance identity differs")
-        if target_hash != source_hash:
-            if target_time == source_time and target_revision == source_revision:
-                raise ValueError("evidence import release metadata differs beyond timestamp")
-            metadata[name] = {"source_sha256": source_hash, "target_sha256": target_hash,
-                              "source_generated_at": source_time, "target_generated_at": target_time,
-                              "identity_sha256": hashlib.sha256(json.dumps(target_identity, sort_keys=True).encode()).hexdigest()}
-            if revised:
-                metadata[name].update(source_revision=source_revision, target_revision=target_revision)
-    if revised:
-        return {"scope": "generated-at-and-revision", "files": metadata}
-    return {"scope": "generated-at-only", "files": metadata} if metadata else None
-
-
-def import_evidence(output, source_output, names, allow_other_profile_tests=False):
-    root, receipt = load_bound(output)
-    source_root, source = load_bound(source_output)
-    if receipt.get("superseded") or source.get("superseded"):
-        raise ValueError("superseded candidates cannot import evidence")
-    if output == source_output:
-        raise ValueError("evidence import requires a different receipt")
-    if not names or len(set(names)) != len(names):
-        raise ValueError("evidence import requires unique named checks")
-    identity_keys = ("version", "runtime_file", "runtime_sha256", "profiles")
-    if any(receipt[key] != source[key] for key in identity_keys):
-        raise ValueError("evidence import candidate identity differs")
-    release_binding = release_import_binding(root, receipt, source_root, source, revisions=allow_other_profile_tests
-                                             and source["source_fingerprint"] != receipt["source_fingerprint"])
-    source_hash = digest(source_output / "receipt.json")
-    check_commands = commands(root, receipt["version"], receipt["profiles"])
-    incoming = []
-    tiers = receipt_tiers(root, receipt)
-    for name in names:
-        if name not in check_commands or check_commands[name] is None:
-            raise ValueError("evidence import requires an exact executable check name")
-        result = source["checks"][name]
-        if result.get("execution") == "ci-hosted":
-            raise ValueError("CI hosted results cannot be transfer sources")
-        if "evidence_transfer" in result:
-            raise ValueError("ordinary import cannot chain reviewed evidence transfers")
-        if result.get("inherited"):
-            raise ValueError("ordinary import cannot chain inherited evidence")
-        expected_command = command_identity(check_commands[name], root)
-        if result["status"] != "passed" or result.get("command") != expected_command:
-            raise ValueError("evidence import requires passing command-bound evidence")
-        # Never replace a target attempt, such as a fresh failure, with older evidence.
-        if not transfer_target_open(name, receipt["checks"][name]) and receipt["checks"][name] != PROCESS_COVERAGE_DIAGNOSTIC:
-            raise ValueError("evidence import target check was already attempted")
-        if not is_live(name) and (receipt.get("environment") != source.get("environment")
-                                 or result.get("execution_environment") != receipt.get("environment")):
-            raise ValueError("evidence import local execution environment differs")
-        binding = {"source_fingerprint": source["source_fingerprint"],
-                   "target_source_fingerprint": receipt["source_fingerprint"]}
-        if release_binding:
-            binding["release_provenance"] = release_binding
-        if source["source_fingerprint"] != receipt["source_fingerprint"]:
-            if not allow_other_profile_tests or not name.startswith("profile:"):
-                raise ValueError("evidence import source identity differs")
-            changes = isolated_test_changes(root, name, candidate_manifest(source_root, source), candidate_manifest(root, receipt))
-            if not changes:
-                raise ValueError("evidence import changes owning profile or shared inputs")
-            binding["closure_sha256"] = profile_closure(root, receipt["profiles"], name)
-            binding["scope"] = "other-profile-tests-only"
-        else:
-            binding["scope"] = "exact-source"
-        require_target_placement(tiers, name, result.get("environments"))
-        incoming.append((name, result, binding))
-    # Validate the entire requested import before copying evidence or updating state.
-    for name, result, binding in incoming:
-        log = output / ("import-" + uuid.uuid4().hex + ".log")
-        with (source_output / result["log"]).open("rb") as original, private_file(log, "wb") as copied:
-            shutil.copyfileobj(original, copied)
-            copied.flush()
-            os.fsync(copied.fileno())
-        if digest(log) != result["log_sha256"]:
-            raise ValueError("imported evidence changed during copy")
-        receipt["checks"][name] = {**{key: value for key, value in result.items() if key != "original_attempt"}, "log": log.name, "inherited": True,
-                                   "from_receipt_sha256": source_hash,
-                                   "from_log_sha256": result["log_sha256"],
-                                   "inherited_from": binding}
-        event(output, "evidence-import", check=name, from_receipt_sha256=source_hash,
-              from_log_sha256=result["log_sha256"], inherited_from=binding)
-    save(output, receipt)
-    return 0
-
-
-def transfer_candidate(receipt):
+def candidate_binding(receipt):
     return {key: receipt[key] for key in ("version", "source_fingerprint", "runtime_file",
         "runtime_sha256", "candidate_bundle_sha256", "release_files")} | {
         "candidate_sha256": deferral_candidate_sha256(receipt)}
 
 
-def read_transfer_json(path):
+def read_evidence_json(path):
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):
@@ -2549,865 +2243,14 @@ def read_transfer_json(path):
     return json.loads(path.read_text(), object_pairs_hook=unique)
 
 
-def validate_evidence_transfer(document, name, command, target, log_sha256, manifests=None, root=None, _attempt=False):
-    """Validate the public provenance shared by local receipts and remote publication.
-    A policy transfer also needs the target source root to recompute its scope."""
-    if isinstance(document, dict) and document.get("schema_version") == 2:
-        keys = {"schema_version", "check", "tested_manifest_sha256", "target_manifest_sha256", "original_attempt",
-                "command", "actual_command", "origin", "artifacts", "review", "preparation_environment",
-                "execution_environment", "environments", "duration_seconds", "launched_at_utc"}
-        if set(document) != keys or type(document["schema_version"]) is not int or document["origin"] != "attempt":
-            raise ValueError("invalid original attempt transfer")
-        if (not isinstance(document["artifacts"], dict) or not isinstance(manifests, dict)
-            or any(not is_sha(document[key]) or document[key] not in manifests for key in ("tested_manifest_sha256", "target_manifest_sha256"))):
-            raise ValueError("dangling transfer manifest reference")
-        tested, destination = (manifests[document[key]] for key in ("tested_manifest_sha256", "target_manifest_sha256"))
-        for key, manifest in (("tested_manifest_sha256", tested), ("target_manifest_sha256", destination)):
-            validate_manifest(manifest)
-            if evidence_hash(manifest) != document[key]:
-                raise ValueError("transfer manifest hash mismatch")
-        refusals = transfer_scope_refusals(name, tested["candidate"]["source_fingerprint"], destination["candidate"]["source_fingerprint"],
-                                           tested["source_entries"], destination["source_entries"])
-        if refusals:
-            raise ValueError("; ".join(refusals))
-        review = document["review"]
-        if isinstance(review, dict) and review.get("authorization_reference") == ISOLATED_TESTS_POLICY:
-            changed = None if root is None else isolated_test_changes(root, name, tested, destination)
-            if changed is None or review != isolated_tests_review(changed):
-                raise ValueError("policy transfer scope is not limited to other profiles' unshared tests")
-        if isinstance(review, dict) and review.get("authorization_reference") == HARNESS_ONLY_POLICY:
-            changed = None if root is None else harness_only_changes(root, name, tested, destination)
-            if changed is None or review != harness_only_review(changed):
-                raise ValueError("policy transfer scope is not limited to harness-only changes")
-        record = document["original_attempt"]
-        validate_attempt(record, tested, name, command, log_sha256)
-        if (record["result"]["status"] != "passed" or record["result"]["exit_code"] != 0
-            or record["result"]["capture_status"] != "recorded"
-            or record["result"]["execution_environment"] is None
-            or record["result"]["duration_seconds"] is None
-            or is_live(name) and record["result"]["environment_evidence"] != "recorded"
-            or document["preparation_environment"] != tested["environment"]
-            or any(document[key] != value for key, value in attempt_facts(record).items())
-            or document["artifacts"] != {"attempt": evidence_hash(record), "manifest": document["tested_manifest_sha256"],
-                "target_manifest": document["target_manifest_sha256"], "log": log_sha256, "review": document["artifacts"].get("review")}):
-            raise ValueError("transfer original attempt facts changed or incomplete")
-        legacy = {key: value for key, value in document.items() if key not in
-                  ("tested_manifest_sha256", "target_manifest_sha256", "original_attempt")}
-        legacy.update(schema_version=1, origin="receipt", tested=tested["candidate"], target=destination["candidate"],
-                      artifacts={"receipt": document["artifacts"]["attempt"], "review": document["artifacts"]["review"], "log": log_sha256})
-        validate_evidence_transfer(legacy, name, command, target, log_sha256, _attempt=True)
-        return
-    keys = {"schema_version", "check", "tested", "target", "command", "actual_command", "origin",
-            "artifacts", "review", "preparation_environment", "execution_environment", "environments",
-            "duration_seconds", "launched_at_utc"}
-    if (not isinstance(document, dict) or set(document) != keys or type(document["schema_version"]) is not int
-        or document["schema_version"] != 1 or name == "package" or document["check"] != name or document["command"] != command
-        or document["origin"] not in ("receipt", "standalone")):
-        raise ValueError("invalid reviewed evidence transfer")
-    for candidate in (document["tested"], document["target"]):
-        validate_candidate_identity(candidate)
-        if (not public_text(candidate["version"], 64) or not public_text(candidate["runtime_file"], 128)
-            or any(not public_text(filename, 128) for filename in candidate["release_files"])):
-            raise ValueError("invalid transferred candidate identity")
-    if (any(document["target"].get(key) != value for key, value in target.items())
-        or document["tested"]["version"] != document["target"]["version"]):
-        raise ValueError("reviewed transfer target changed")
-    refusals = transfer_scope_refusals(name, document["tested"]["source_fingerprint"], document["target"]["source_fingerprint"])
-    if refusals:
-        raise ValueError("; ".join(refusals))
-    review = document["review"]
-    if isinstance(review, dict) and review.get("authorization_reference") in (ISOLATED_TESTS_POLICY, HARNESS_ONLY_POLICY) and not _attempt:
-        raise ValueError("policy transfer requires original attempt manifests")
-    if (not isinstance(review, dict) or set(review) != {"unchanged_scope", "reason", "authorization_reference"}
-        or any(not public_text(review[key], limit) for key, limit in
-               (("unchanged_scope", 2048), ("reason", 1024), ("authorization_reference", 256)))):
-        raise ValueError("reviewed transfer requires scope, reason and authorization")
-    roles = {"receipt", "review", "log"} | ({"native", "launch"} if document["origin"] == "standalone" else set())
-    if (not isinstance(document["artifacts"], dict) or set(document["artifacts"]) != roles
-        or any(not is_sha(value) for value in document["artifacts"].values())
-        or document["artifacts"]["log"] != log_sha256):
-        raise ValueError("reviewed transfer original evidence missing")
-    for key in ("preparation_environment", "execution_environment"):
-        environment = document[key]
-        if environment is None and key == "execution_environment" and document["origin"] == "standalone":
-            continue
-        if (not isinstance(environment, dict) or set(environment) != {"system", "machine", "go"}
-            or any(not public_text(value, 256) for value in environment.values())):
-            raise ValueError("transferred execution provenance missing")
-    actual = document["actual_command"]
-    if not isinstance(actual, list) or not actual or any(not public_text(value, 4096) for value in actual):
-        raise ValueError("transferred actual command missing")
-    actual_prefix = (["timeout", "--signal=TERM", "--kill-after=300s", "90m", "env", "TMPDIR=/tmp",
-        "SUBYARD_E2E_CONTROLLER_WORKSPACE=${CONTROLLER_WORKSPACE}", "SUBYARD_E2E_CANDIDATE_BUNDLE=${TESTED_BUNDLE}",
-        "SUBYARD_E2E_CANDIDATE_SHA256=" + document["tested"]["candidate_bundle_sha256"]]
-        if document["origin"] == "standalone" else [])
-    base = actual_prefix + command
-    if (actual[:len(base)] != base or (actual != base and
-        (len(actual) != len(base) + 2 or actual[-2] != "--slot" or not re.fullmatch(r"[1-9][0-9]{0,2}", actual[-1])))
-        or document["origin"] == "standalone" and (actual == base or document["duration_seconds"] is not None
-                                                    or document["execution_environment"] is not None)):
-        raise ValueError("transferred actual check command differs")
-    environments = document["environments"]
-    if not isinstance(environments, list) or (is_live(name) and not environments):
-        raise ValueError("transferred physical environment missing")
-    for item in environments:
-        if not valid_environment(item):
-            raise ValueError("invalid transferred physical environment")
-    duration = document["duration_seconds"]
-    if duration is not None and (type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0):
-        raise ValueError("invalid transferred duration")
-    launched = document["launched_at_utc"]
-    if launched is not None:
-        try:
-            if not public_text(launched, 64) or datetime.fromisoformat(launched).utcoffset() is None:
-                raise ValueError()
-        except (TypeError, ValueError):
-            raise ValueError("invalid transferred launch time") from None
-
-
-def validate_standalone_bundle(root, receipt, entries=None):
-    """Bind an older raw launcher to the original frozen source and runtime bytes."""
-    if entries is None:
-        bound_root, bound = load_bound(root.parent)
-        if bound_root != root or transfer_candidate(bound) != transfer_candidate(receipt):
-            raise ValueError("standalone original frozen candidate changed")
-        entries = source_entries(root)
-    paths = sorted(map(os.fsencode, entries))
-    extras = {".subyard-acceptance/candidate.json": digest(root / ".subyard-acceptance/candidate.json"),
-              **{".subyard-acceptance/release/" + name: sha for name, sha in receipt["release_files"].items()}}
-    expected = set(map(os.fsdecode, paths)) | set(extras)
-    directories = {str(parent) for name in expected for parent in Path(name).parents if parent != Path(".")}
-    try:
-        with tarfile.open(root.parent / "candidate-bundle.tar.gz", "r:gz") as archive:
-            members = {}
-            # Iterate headers and reject before retaining any unowned member;
-            # both our inventory and tarfile's header cache stay bounded.
-            for member in archive:
-                name = member.name.removeprefix("./")
-                alias = member.issym() and name == ".claude/skills" and member.linkname == "../.agents/skills"
-                if (name.startswith("/") or ".." in Path(name).parts or name in members
-                    or not ((member.isfile() or alias) and name in expected or member.isdir() and name in directories)):
-                    raise ValueError("unsafe standalone tested bundle member")
-                members[name] = member
-            if {name for name, member in members.items() if member.isfile() or member.issym()} != expected:
-                raise ValueError("standalone tested bundle inventory differs")
-            fingerprint = hashlib.sha256()
-            for raw in paths:
-                member = members[os.fsdecode(raw)]
-                fingerprint.update(raw + b"\0")
-                fingerprint.update(f"{0o755 if member.mode & 0o111 else 0o644:o}\0".encode())
-                if member.issym():
-                    fingerprint.update(b"link\0" + os.fsencode(member.linkname))
-                    continue
-                with archive.extractfile(member) as stream:
-                    fingerprint.update(bytes.fromhex(hashlib.file_digest(stream, "sha256").hexdigest()))
-            if fingerprint.hexdigest() != receipt["source_fingerprint"]:
-                raise ValueError("standalone tested bundle source differs")
-            for name, sha in extras.items():
-                with archive.extractfile(members[name]) as stream:
-                    if hashlib.file_digest(stream, "sha256").hexdigest() != sha:
-                        raise ValueError("standalone tested bundle runtime or metadata differs")
-    except tarfile.TarError:
-        raise ValueError("invalid standalone tested bundle archive") from None
-
-
-def standalone_result(root, receipt, name, command, files, verify_source=True, entries=None):
-    """Verify existing bounded controller evidence, without inventing collector timing."""
-    native = read_transfer_json(files["native"])
-    if (type(native.get("exit_code")) is not int or native["exit_code"] != 0 or native.get("session_id") is not None
-        or not isinstance(native.get("chunk_id"), str) or not isinstance(native.get("output"), str)
-        or type(native.get("wall_time_seconds")) not in (int, float)
-        or not math.isfinite(native["wall_time_seconds"]) or native["wall_time_seconds"] < 0):
-        raise ValueError("standalone native execution is not a complete PASS")
-    launch = read_transfer_json(files["launch"])
-    if not is_live(name) or launch.get("cwd") != str(root):
-        raise ValueError("standalone launcher candidate differs")
-    bindings = {"source_fingerprint", "runtime_sha256", "bundle_sha256", "acceptance_script_sha256"}
-    raw = not (bindings & set(launch))
-    if not raw and (not bindings <= set(launch)
-        or launch["source_fingerprint"] != receipt["source_fingerprint"]
-        or launch["runtime_sha256"] != receipt["runtime_sha256"]
-        or launch["bundle_sha256"] != receipt["candidate_bundle_sha256"]):
-        raise ValueError("standalone launcher candidate differs")
-    argv = launch.get("argv")
-    if not isinstance(argv, list) or any(not isinstance(value, str) for value in argv):
-        raise ValueError("standalone launcher command missing")
-    # Manual controller launches use this finite outer timeout and only the public
-    # transport and lane assignments. Never accept an arbitrary shell wrapper.
-    prefix = ["timeout", "--signal=TERM", "--kill-after=300s", "90m", "env", "TMPDIR=/tmp"]
-    if argv[:len(prefix)] != prefix or len(argv) < len(prefix) + 4:
-        raise ValueError("standalone launcher wrapper differs")
-    assignments = argv[len(prefix):len(prefix) + 4]
-    env = dict(value.split("=", 1) for value in assignments if "=" in value)
-    if not launcher_lane(assignments):
-        raise ValueError("standalone launcher assigns no SUBYARD_E2E_LANE; evidence without lane records never counts")
-    if (set(env) != {"SUBYARD_E2E_CONTROLLER_WORKSPACE", "SUBYARD_E2E_CANDIDATE_BUNDLE", "SUBYARD_E2E_CANDIDATE_SHA256", "SUBYARD_E2E_LANE"}
-        or env["SUBYARD_E2E_CANDIDATE_BUNDLE"] != str(root.parent / "candidate-bundle.tar.gz")
-        or env["SUBYARD_E2E_CANDIDATE_SHA256"] != receipt["candidate_bundle_sha256"]):
-        raise ValueError("standalone launcher transport differs")
-    actual = argv[len(prefix) + 4:]
-    if (actual[:len(command)] != command or len(actual) != len(command) + 2
-        or actual[-2] != "--slot" or not re.fullmatch(r"[1-9][0-9]{0,2}", actual[-1])):
-        raise ValueError("standalone actual check command differs")
-    if not raw and command[:1] == ["bash"] and (not isinstance(launch["acceptance_script_sha256"], str)
-        or not re.fullmatch(r"[0-9a-f]{64}", launch["acceptance_script_sha256"])
-        or verify_source and launch["acceptance_script_sha256"] != digest(root / command[1])):
-        raise ValueError("standalone launcher script changed")
-    if "started_monotonic" in launch and (type(launch["started_monotonic"]) not in (int, float)
-        or not math.isfinite(launch["started_monotonic"]) or launch["started_monotonic"] < 0):
-        raise ValueError("invalid standalone launch time")
-    launched = launch.get("launched_at_utc", launch.get("started_at"))
-    if raw or launched is not None:
-        try:
-            if not isinstance(launched, str) or not launched or len(launched) > 64 or any(ord(c) < 32 for c in launched):
-                raise ValueError()
-            parsed = datetime.fromisoformat(launched)
-            if parsed.utcoffset() is None:
-                raise ValueError()
-            if "started_at" in launch and datetime.fromisoformat(launch["started_at"]) != parsed:
-                raise ValueError()
-        except (TypeError, ValueError):
-            raise ValueError("invalid standalone launch time") from None
-        if raw:
-            launched = parsed.astimezone(timezone.utc).isoformat()
-    if raw and verify_source:
-        validate_standalone_bundle(root, receipt, entries)
-    # The bound source and exact launcher select a checksum-verified bundle.
-    # Direct controllers need not use run_guest's transport/guest timing wrapper.
-    evidence = lane_evidence(files["log"], actual[-1], launcher_lane(assignments))
-    status, issue = lane_status({"exit_code": native["exit_code"]}, evidence)
-    if status != "passed":
-        raise ValueError(f"standalone controller evidence incomplete: {issue}")
-    environments = dict.fromkeys(evidence.environments)
-    sanitized = prefix + ["SUBYARD_E2E_CONTROLLER_WORKSPACE=${CONTROLLER_WORKSPACE}",
-        "SUBYARD_E2E_CANDIDATE_BUNDLE=${TESTED_BUNDLE}", "SUBYARD_E2E_CANDIDATE_SHA256=" + receipt["candidate_bundle_sha256"]] + command_identity(actual, root)
-    return {"actual_command": sanitized, "duration_seconds": None, "launched_at_utc": launched,
-            "execution_environment": None, "environments": grant_environments(environments)}
-
-
-def transfer_artifacts(output, result):
-    """The transfer's retained files, each still matching its bound hash: a changed one is a
-    provenance error, never a PASS to rerun."""
-    transfer, files = result["evidence_transfer"], result.get("evidence_files")
-    current = transfer.get("schema_version") == 2
-    if not isinstance(files, dict) or set(files) != set(transfer["artifacts"]):
-        raise ValueError("original attempt transfer artifacts missing" if current else "reviewed transfer receipt provenance changed")
-    for role, filename in files.items():
-        if not isinstance(filename, str) or Path(filename).name != filename or digest(output / filename) != transfer["artifacts"][role]:
-            raise ValueError("original attempt transfer artifact changed" if current else "reviewed transfer original artifact changed")
-    return files
-
-
-def validate_transferred_result(output, receipt, name, result, command, root):
-    transfer = result["evidence_transfer"]
-    if transfer.get("schema_version") == 2:
-        files = transfer_artifacts(output, result)
-        record = read_transfer_json(output / files["attempt"])
-        manifests = {transfer[key]: read_transfer_json(output / files[role]) for key, role in
-                     (("tested_manifest_sha256", "manifest"), ("target_manifest_sha256", "target_manifest"))}
-        validate_evidence_transfer(transfer, name, command_identity(command, root), transfer_candidate(receipt), result["log_sha256"], manifests, root)
-        review = read_transfer_json(output / files["review"])
-        expected_review = {"schema_version": 2, "check": name, "tested_manifest_sha256": transfer["tested_manifest_sha256"],
-            "target_manifest_sha256": transfer["target_manifest_sha256"],
-            "original_attempt": {"id": record["id"], "sha256": transfer["artifacts"]["attempt"]}, "review": transfer["review"], "standalone": None}
-        if (record != transfer["original_attempt"] or review != expected_review or result.get("execution") != "inherited"
-            or type(result.get("exit_code")) is not int or result["exit_code"] != 0
-            or result.get("from_attempt_sha256") != transfer["artifacts"]["attempt"]
-            or any(result.get(key, []) != transfer[key] for key in ("execution_environment", "environments", "duration_seconds"))):
-            raise ValueError("original attempt transfer provenance changed")
-        return
-    validate_evidence_transfer(transfer, name, command_identity(command, root), transfer_candidate(receipt), result["log_sha256"])
-    files = result.get("evidence_files")
-    if (not isinstance(files, dict) or set(files) != set(transfer["artifacts"])
-        or result.get("execution") != "inherited" or type(result.get("exit_code")) is not int or result["exit_code"] != 0
-        or result.get("from_receipt_sha256") != transfer["artifacts"]["receipt"]
-        or result.get("execution_environment") != transfer["execution_environment"]
-        or result.get("environments", []) != transfer["environments"]):
-        raise ValueError("reviewed transfer receipt provenance changed")
-    transfer_artifacts(output, result)
-    original = json.loads((output / files["receipt"]).read_text())
-    review = read_transfer_json(output / files["review"])
-    if (transfer_candidate(original) != transfer["tested"] or original["environment"] != transfer["preparation_environment"]
-        or review != {"schema_version": 1, "check": name, "tested": transfer["tested"], "target": transfer["target"],
-                      "source_receipt_sha256": transfer["artifacts"]["receipt"], "review": transfer["review"],
-                      "standalone": review.get("standalone")}):
-        raise ValueError("reviewed transfer original identity changed")
-    if transfer["origin"] == "receipt":
-        original_result = original["checks"][name]
-        if (original_result.get("status") != "passed" or type(original_result.get("exit_code")) is not int
-            or original_result["exit_code"] != 0 or original_result.get("inherited")
-            or original_result.get("command") != transfer["command"]
-            or original_result.get("log_sha256") != transfer["artifacts"]["log"]):
-            raise ValueError("reviewed transfer original check changed")
-        facts = {"actual_command": original_result["command"] + (["--slot", str(original_result["slot"])] if "slot" in original_result else []),
-                 "duration_seconds": original_result.get("duration_seconds"), "launched_at_utc": None,
-                 "execution_environment": original_result.get("execution_environment"), "environments": original_result.get("environments", [])}
-    else:
-        if original["checks"][name]["status"] != "pending":
-            raise ValueError("standalone original check was already attempted")
-        paths = {role: output / filename for role, filename in files.items()}
-        launch = read_transfer_json(paths["launch"])
-        facts = standalone_result(Path(launch["cwd"]), original, name, transfer["command"], paths, verify_source=False)
-        if any(review["standalone"][role]["sha256"] != transfer["artifacts"][role] for role in ("native", "launch", "log")):
-            raise ValueError("standalone original declaration changed")
-    if any(transfer[key] != value for key, value in facts.items()):
-        raise ValueError("reviewed transfer original execution provenance changed")
-
-
-
 def candidate_manifest(root, receipt, entries=None):
-    manifest = {"schema_version": 1, "candidate": transfer_candidate(receipt),
+    manifest = {"schema_version": 1, "candidate": candidate_binding(receipt),
                 "source_entries": source_entries(root) if entries is None else entries, "environment": receipt["environment"]}
     validate_manifest(manifest)
     return manifest
 
 
-class EvidenceCandidate:
-    def __init__(self, output):
-        self.output = output
-        self.entries = source_entries(output / "source")
-        self.context = {}
-        self.root, self.receipt = load_bound(output, entries=self.entries, context=self.context)
-        self.manifest = candidate_manifest(self.root, self.receipt, self.entries)
-
-
-def prepare_attempt_transfer(target, source, name, review_path, review):
-    receipt, original = target.receipt, source.receipt["checks"][name]
-    if original.get("execution") == "ci-hosted":
-        raise ValueError("CI hosted results cannot be transfer sources")
-    expected = command_identity(target.context["commands"][name], target.root)
-    if original.get("status") != "passed":
-        raise ValueError("reviewed transfer requires an original attempt that still counts as PASS")
-    if name not in source.context["attempts"]:
-        raise ValueError("invalid original attempt reference")
-    record, manifest = source.context["attempts"][name]
-    target_manifest, source_output = target.manifest, source.output
-    tested_sha, target_sha = evidence_hash(manifest), evidence_hash(target_manifest)
-    reference = {"id": record["id"], "sha256": evidence_hash(record)}
-    if (set(review) != {"schema_version", "check", "tested_manifest_sha256", "target_manifest_sha256", "original_attempt", "review", "standalone"}
-        or type(review["schema_version"]) is not int or review["check"] != name or review["standalone"] is not None
-        or review["tested_manifest_sha256"] != tested_sha or review["target_manifest_sha256"] != target_sha
-        or review["original_attempt"] != reference):
-        raise ValueError("review declaration original attempt binding differs")
-    files = {"attempt": source_output / "attempts" / (record["id"] + ".json"),
-             "manifest": source_output / "manifests" / (tested_sha + ".json"),
-             "target_manifest": evidence_bytes(target_manifest), "review": review_path, "log": source_output / original["log"]}
-    hashes = {role: hashlib.sha256(path).hexdigest() if isinstance(path, bytes) else digest(path) for role, path in files.items()}
-    transfer = {"schema_version": 2, "check": name, "tested_manifest_sha256": tested_sha, "target_manifest_sha256": target_sha,
-        "original_attempt": record, "command": expected, "origin": "attempt", "artifacts": hashes,
-        "review": review["review"], "preparation_environment": manifest["environment"], **attempt_facts(record)}
-    validate_evidence_transfer(transfer, name, expected, transfer_candidate(receipt), hashes["log"], {tested_sha: manifest, target_sha: target_manifest}, target.root)
-    return transfer, files
-
-
-def prepare_transfer(target_candidate, source_candidate, name, review_path, review):
-    root, receipt = target_candidate.root, target_candidate.receipt
-    source_root, source = source_candidate.root, source_candidate.receipt
-    required, old_commands = target_candidate.context["commands"], source_candidate.context["commands"]
-    if target_candidate.output == source_candidate.output or receipt.get("superseded") or source.get("superseded"):
-        raise ValueError("reviewed transfer requires distinct active candidates")
-    if name not in required or not required[name] or name not in old_commands or not old_commands[name]:
-        raise ValueError("reviewed transfer requires an exact executable check")
-    if source["checks"][name].get("execution") == "ci-hosted":
-        raise ValueError("CI hosted results cannot be transfer sources")
-    expected = command_identity(required[name], root)
-    if expected != command_identity(old_commands[name], source_root) or not transfer_target_open(name, receipt["checks"][name]):
-        raise ValueError("reviewed transfer command differs or target is already attempted")
-    refusals = transfer_scope_refusals(name, source["source_fingerprint"], receipt["source_fingerprint"],
-                                       source_candidate.entries, target_candidate.entries)
-    if refusals:
-        raise ValueError("; ".join(refusals))
-    source_output = source_candidate.output
-    tested, target = transfer_candidate(source), transfer_candidate(receipt)
-    if isinstance(review, dict) and review.get("schema_version") == 2:
-        return prepare_attempt_transfer(target_candidate, source_candidate, name, review_path, review)
-    if (not isinstance(review, dict) or set(review) != {"schema_version", "check", "tested", "target", "source_receipt_sha256", "review", "standalone"}
-        or type(review["schema_version"]) is not int or review["schema_version"] != 1 or review["check"] != name or review["tested"] != tested
-        or review["target"] != target or review["source_receipt_sha256"] != digest(source_output / "receipt.json")):
-        raise ValueError("review declaration candidate binding differs")
-    files = {"receipt": source_output / "receipt.json", "review": review_path}
-    original = source["checks"][name]
-    if review["standalone"] is None:
-        if (original.get("status") != "passed" or type(original.get("exit_code")) is not int or original["exit_code"] != 0
-            or original.get("command") != expected or original.get("inherited")):
-            raise ValueError("reviewed transfer requires original passing command-bound evidence")
-        files["log"] = source_output / original["log"]
-        facts = {"actual_command": expected + (["--slot", str(original["slot"])] if "slot" in original else []),
-                 "duration_seconds": original.get("duration_seconds"), "launched_at_utc": None,
-                 "execution_environment": original.get("execution_environment"), "environments": original.get("environments", [])}
-        origin = "receipt"
-    else:
-        if original["status"] != "pending" or not isinstance(review["standalone"], dict) or set(review["standalone"]) != {"native", "launch", "log"}:
-            raise ValueError("standalone transfer requires uncollected original evidence")
-        for role, descriptor in review["standalone"].items():
-            if not isinstance(descriptor, dict) or set(descriptor) != {"path", "sha256"} or not isinstance(descriptor["path"], str):
-                raise ValueError("invalid standalone artifact declaration")
-            files[role] = (review_path.parent / descriptor["path"]).resolve()
-            if digest(files[role]) != descriptor["sha256"]:
-                raise ValueError("standalone original artifact changed")
-        facts = standalone_result(source_root, source, name, old_commands[name], files, entries=source_candidate.entries)
-        origin = "standalone"
-    hashes = {role: hashlib.sha256(path).hexdigest() if isinstance(path, bytes) else digest(path) for role, path in files.items()}
-    transfer = {"schema_version": 1, "check": name, "tested": tested, "target": target, "command": expected,
-                "origin": origin, "artifacts": hashes, "review": review["review"], "preparation_environment": source["environment"], **facts}
-    validate_evidence_transfer(transfer, name, expected, target, hashes["log"])
-    return transfer, files
-
-
-def transfer_evidence(output, source_output, name, review_path):
-    target, source = EvidenceCandidate(output), EvidenceCandidate(source_output)
-    transfer, files = prepare_transfer(target, source, name, review_path, read_transfer_json(review_path))
-    return apply_transfers(target, [(name, target.context["commands"][name], transfer, files)])
-
-
-
-BATCH_BYTE_LIMIT = 1 << 20
-
-
-def bounded_batch(value):
-    if len(evidence_bytes(value)) > BATCH_BYTE_LIMIT:
-        raise ValueError("batch preparation exceeds 1 MiB byte limit")
-    return value
-
-
-def batch_request(path):
-    if path.stat().st_size > BATCH_BYTE_LIMIT:
-        raise ValueError("batch request exceeds 1 MiB byte limit")
-    document = read_transfer_json(path)
-    if (not isinstance(document, dict) or set(document) != {"schema_version", "target", "checks"}
-        or type(document["schema_version"]) is not int or document["schema_version"] != 1
-        or not isinstance(document["checks"], list) or not document["checks"] or len(document["checks"]) > 1000):
-        raise ValueError("invalid batch transfer request")
-    validate_candidate_identity(document["target"])
-    names, items = set(), []
-    for item in document["checks"]:
-        if (not isinstance(item, dict) or set(item) != {"check", "source", "attempt", "review"}
-            or not isinstance(item["check"], str) or item["check"] in names
-            or not isinstance(item["source"], str) or not item["source"]):
-            raise ValueError("invalid or duplicate batch check")
-        names.add(item["check"])
-        attempt = item["attempt"]
-        if attempt is not None and (not isinstance(attempt, dict) or set(attempt) != {"id", "sha256"}
-            or not isinstance(attempt["id"], str) or not re.fullmatch(r"[0-9a-f]{32}", attempt["id"]) or not is_sha(attempt["sha256"])):
-            raise ValueError("invalid batch original attempt reference")
-        review = item["review"]
-        if review is not None and (not isinstance(review, dict) or set(review) != {"path", "sha256"}
-            or not isinstance(review["path"], str) or not review["path"] or not is_sha(review["sha256"])):
-            raise ValueError("invalid batch review reference")
-        items.append({**item, "source": (path.parent / item["source"]).resolve(),
-                      "review": None if review is None else {**review, "path": (path.parent / review["path"]).resolve()}})
-    return document, items
-
-
-def batch_guard(root, receipt, source_root, source, name, target_context, source_context):
-    required, previous = target_context["commands"], source_context["commands"]
-    if (receipt.get("superseded") or source.get("superseded") or receipt["version"] != source["version"]
-        or receipt["profiles"] != source["profiles"]
-        or {key: command_identity(value, root) if value else value for key, value in required.items()} !=
-           {key: command_identity(value, source_root) if value else value for key, value in previous.items()}
-        or target_context["external"] != source_context["external"]):
-        raise ValueError("batch requires active candidates with matching complete inventories")
-    if name not in required or not required[name] or name == "package" or not transfer_target_open(name, receipt["checks"][name]):
-        raise ValueError("batch requires an exact pending or untouched optional executable target check")
-    original = source["checks"][name]
-    if original.get("execution") == "ci-hosted":
-        raise ValueError("CI hosted results cannot be transfer sources")
-    if original.get("inherited") or "evidence_transfer" in original:
-        raise ValueError("batch cannot chain inherited evidence")
-    if receipt["environment"] != source["environment"]:
-        raise ValueError("batch execution environment differs")
-    return required[name], original
-
-
-def batch_diff(source_manifest, target_manifest, source_root, source, root, receipt):
-    left, right = source_manifest["source_entries"], target_manifest["source_entries"]
-    paths = {name: {"tested": left.get(name), "target": right.get(name)}
-             for name in sorted(left.keys() | right.keys()) if left.get(name) != right.get(name)}
-    assets = {name: {"tested": source["release_files"].get(name), "target": receipt["release_files"].get(name)}
-              for name in sorted(source["release_files"].keys() | receipt["release_files"].keys())
-              if source["release_files"].get(name) != receipt["release_files"].get(name)}
-    try:
-        release_scope = "generated-at-only" if release_import_binding(root, receipt, source_root, source) else "identical"
-    except ValueError:
-        release_scope = "review-required"
-    return {"source_changes": paths, "asset_changes": assets, "release_scope": release_scope,
-            "runtime_equal": source["runtime_sha256"] == receipt["runtime_sha256"]}
-
-
-def batch_review_draft(name, original, source_output, source_manifest, target_manifest, standalone=None):
-    review = {"unchanged_scope": "", "reason": "", "authorization_reference": ""}
-    if "original_attempt" in original:
-        return {"schema_version": 2, "check": name, "tested_manifest_sha256": evidence_hash(source_manifest),
-            "target_manifest_sha256": evidence_hash(target_manifest), "original_attempt": original["original_attempt"],
-            "review": review, "standalone": None}
-    return {"schema_version": 1, "check": name, "tested": source_manifest["candidate"], "target": target_manifest["candidate"],
-            "source_receipt_sha256": digest(source_output / "receipt.json"), "review": review, "standalone": standalone}
-
-
-def complete_direct_pass(name, original, command, environment):
-    return (original.get("status") == "passed" and type(original.get("exit_code")) is int
-            and original["exit_code"] == 0 and original.get("command") == command
-            and not original.get("inherited") and "evidence_transfer" not in original
-            and original.get("execution") != "ci-hosted"
-            and original.get("execution_environment") == environment
-            and original.get("duration_seconds") is not None
-            and ("original_attempt" not in original or original.get("capture_status") == "recorded")
-            and (not is_live(name) or bool(original.get("environments"))
-                 and ("original_attempt" not in original or original.get("environment_evidence") == "recorded")))
-
-
-def prepare_reviews(output, sources, request_path):
-    """Write unsigned batch review inputs without transferring any evidence."""
-    output, request_path = output.resolve(), request_path.resolve()
-    drafts_path = request_path.with_name(request_path.stem + "-reviews")
-    if request_path.exists() or drafts_path.exists():
-        raise ValueError("review preparation requires new request and draft paths")
-    with acceptance_lock(output), ExitStack() as stack:
-        target = EvidenceCandidate(output)
-        candidates, unavailable = [], []
-        for path in dict.fromkeys(Path(path).resolve() for path in sources):
-            if path == output:
-                unavailable.append(f"{path}: source and target must be distinct")
-                continue
-            try:
-                stack.enter_context(acceptance_lock(path, shared=True))
-                candidates.append(EvidenceCandidate(path))
-            except (ValueError, OSError, KeyError) as error:
-                unavailable.append(f"{path}: {error}")
-        items, drafts, pairs = [], [], {}
-        for name, command in sorted(target.context["commands"].items()):
-            if not command or not transfer_target_open(name, target.receipt["checks"][name]):
-                continue
-            skipped = list(unavailable)
-            for source in candidates:
-                try:
-                    command, original = batch_guard(target.root, target.receipt, source.root, source.receipt, name,
-                                                    target.context, source.context)
-                    refusals = transfer_scope_refusals(name, source.receipt["source_fingerprint"],
-                        target.receipt["source_fingerprint"], source.entries, target.entries)
-                    if refusals:
-                        raise ValueError("; ".join(refusals))
-                    if not complete_direct_pass(name, original, command_identity(command, target.root), source.receipt["environment"]):
-                        raise ValueError("no complete original direct PASS")
-                except (ValueError, KeyError) as error:
-                    skipped.append(f"{source.output}: {error}")
-                    continue
-                if source.output not in pairs:
-                    pairs[source.output] = batch_diff(source.manifest, target.manifest, source.root, source.receipt,
-                                                     target.root, target.receipt)
-                diff = pairs[source.output]
-                draft = batch_review_draft(name, original, source.output, source.manifest, target.manifest)
-                draft["review"]["unchanged_scope"] = "Review required: " + json.dumps({
-                    "source_changes": list(diff["source_changes"]), "asset_changes": diff["asset_changes"]}, sort_keys=True)
-                items.append({"check": name, "source": str(source.output), "attempt": original.get("original_attempt"), "review": None})
-                drafts.append(bounded_batch(draft))
-                break
-            else:
-                print(f"REVIEW-SKIP {name}: " + ("; ".join(skipped) or "no source candidates"), flush=True)
-        if not items:
-            return None
-        request = bounded_batch({"schema_version": 1, "target": transfer_candidate(target.receipt), "checks": items})
-        drafts_path.mkdir(mode=0o700)
-        drafts_path.chmod(0o700)
-        artifacts = [(drafts_path / f"{index:04d}.json", draft) for index, draft in enumerate(drafts, 1)]
-        for path, document in [*artifacts, (request_path, request)]:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w") as stream:
-                json.dump(document, stream, sort_keys=True, indent=2)
-        for path, draft in artifacts:
-            print(f"REVIEW-DRAFT {draft['check']} path={path}", flush=True)
-        print(f"REVIEW-REQUEST path={request_path} checks={len(items)}", flush=True)
-        return request
-
-
-def transfer_result(transfer, copied, batch_id):
-    hashes = transfer["artifacts"]
-    return {"status": "passed", "exit_code": 0, "command": transfer["command"], "log": copied["log"],
-        "log_sha256": hashes["log"], "inherited": True, "execution": "inherited", "from_log_sha256": hashes["log"],
-        ("from_attempt_sha256" if transfer["schema_version"] == 2 else "from_receipt_sha256"):
-            hashes["attempt" if transfer["schema_version"] == 2 else "receipt"],
-        "evidence_transfer": transfer, "evidence_files": copied,
-        **({"transfer_batch_sha256": batch_id} if batch_id is not None else {}),
-        **{key: transfer[key] for key in ("execution_environment", "environments", "duration_seconds")}}
-
-
-def batch_committed(receipt, names, batch_id):
-    return all(receipt["checks"].get(name, {}).get("transfer_batch_sha256") == batch_id
-               and receipt["checks"][name].get("status") == "passed" for name in names)
-
-
 @contextmanager
-def batch_locks(output, sources, names, batch_id):
-    try:
-        with ExitStack() as stack:
-            for path in sorted(sources | {output}, key=str):
-                stack.enter_context(acceptance_lock(path, shared=path != output))
-            yield
-    except Exception as error:
-        # A retry may encounter a subsequently rerun/busy source. Its earlier commit is still a fact.
-        try:
-            committed = batch_committed(read_transfer_json(output / "receipt.json"), names, batch_id)
-        except (ValueError, OSError, KeyError):
-            committed = False
-        if committed and "committed" not in str(error):
-            print(f"BATCH state=committed retry_validation=failed batch={batch_id}", flush=True)
-            raise ValueError("batch already committed; retry validation could not complete") from error
-        raise
-
-
-def transfer_batch(output, request_path, plan=False):
-    """Validate once under ordered locks, then publish one receipt replacement."""
-    output, request_path = output.resolve(), request_path.resolve()
-    request_sha = digest(request_path)
-    document, items = batch_request(request_path)
-    sources = {item["source"] for item in items}
-    if output in sources:
-        raise ValueError("batch source and target must be distinct")
-    # Review bytes, rather than mutable carrier receipts, identify new-attempt retries.
-    identities, reviews = [], {}
-    for item in items:
-        descriptor = item["review"]
-        if descriptor is not None:
-            if digest(descriptor["path"]) != descriptor["sha256"]:
-                raise ValueError("batch review changed")
-            reviews[item["check"]] = read_transfer_json(descriptor["path"])
-        elif not plan:
-            raise ValueError("batch apply requires bound authorized reviews")
-        identities.append({"check": item["check"], "source": str(item["source"]), "attempt": item["attempt"],
-                           "review_sha256": None if descriptor is None else descriptor["sha256"]})
-    batch_id = evidence_hash({"target": document["target"], "checks": sorted(identities, key=lambda value: value["check"])})
-    names = [item["check"] for item in items]
-    with batch_locks(output, sources, names, batch_id):
-        snapshots = {}
-        for path in sorted(sources | {output}, key=str):
-            snapshots[path] = EvidenceCandidate(path)
-            bounded_batch(snapshots[path].manifest)
-        target = snapshots[output]
-        root, receipt, target_manifest, target_context = target.root, target.receipt, target.manifest, target.context
-        if document["target"] != transfer_candidate(receipt):
-            raise ValueError("batch target candidate binding changed")
-        if not plan and batch_committed(receipt, names, batch_id):
-            if digest(request_path) != request_sha:
-                raise ValueError("batch request changed during validation")
-            print(f"BATCH state=committed retry=true batch={batch_id} receipt={output / 'receipt.json'}", flush=True)
-            return 0
-        if any(receipt["checks"].get(name, {}).get("transfer_batch_sha256") for name in names):
-            raise ValueError("batch conflicts with committed transfer references")
-        table = {evidence_hash(target_manifest): target_manifest}
-        pairs, decisions, prepared = {}, [], []
-        for item in items:
-            name, source_output = item["check"], item["source"]
-            source_candidate = snapshots[source_output]
-            source_root, source = source_candidate.root, source_candidate.receipt
-            entries, manifest, source_context = source_candidate.entries, source_candidate.manifest, source_candidate.context
-            command, original = batch_guard(root, receipt, source_root, source, name, target_context, source_context)
-            if item["attempt"] != original.get("original_attempt"):
-                raise ValueError("batch current original attempt reference changed")
-            if "original_attempt" in original:
-                if is_live(name) and original.get("environment_evidence") != "recorded":
-                    raise ValueError("batch physical attempt lacks recorded environment")
-            source_sha = evidence_hash(manifest)
-            table[source_sha] = manifest
-            if source_output not in pairs:
-                pairs[source_output] = batch_diff(manifest, target_manifest, source_root, source, root, receipt)
-            review = reviews.get(name)
-            standalone = review.get("standalone") if isinstance(review, dict) else None
-            if plan:
-                if standalone is not None:
-                    if not isinstance(standalone, dict) or set(standalone) != {"native", "launch", "log"} or original["status"] != "pending":
-                        raise ValueError("invalid standalone batch planning evidence")
-                    files = {}
-                    for role, descriptor in standalone.items():
-                        if not isinstance(descriptor, dict) or set(descriptor) != {"path", "sha256"} or not isinstance(descriptor["path"], str):
-                            raise ValueError("invalid standalone artifact declaration")
-                        files[role] = (item["review"]["path"].parent / descriptor["path"]).resolve()
-                        if digest(files[role]) != descriptor["sha256"]:
-                            raise ValueError("standalone original artifact changed")
-                    standalone_result(source_root, source, name, command, files, entries=entries)
-                elif (original["status"] != "passed" or type(original.get("exit_code")) is not int
-                      or original["exit_code"] != 0 or original.get("command") != command_identity(command, root)
-                      or original.get("execution_environment") != source["environment"]
-                      or is_live(name) and not original.get("environments")):
-                    raise ValueError("batch plan requires an original direct PASS")
-                draft = batch_review_draft(name, original, source_output, manifest, target_manifest, standalone)
-                decisions.append({"check": name, "source": str(source_output), "tested_manifest_sha256": source_sha,
-                                  "attempt": item["attempt"], "review_draft": draft})
-            else:
-                transfer, files = prepare_transfer(target, source_candidate, name, item["review"]["path"], review)
-                if transfer["artifacts"]["review"] != item["review"]["sha256"]:
-                    raise ValueError("batch review changed during validation")
-                prepared.append((name, command, transfer, files))
-        report = bounded_batch({"schema_version": 1, "target_manifest_sha256": evidence_hash(target_manifest),
-            "manifests": table, "pairs": [{"source": str(path), "tested_manifest_sha256": evidence_hash(snapshots[path].manifest),
-                "target_manifest_sha256": evidence_hash(target_manifest), **value} for path, value in pairs.items()], "checks": decisions})
-        if digest(request_path) != request_sha or any(item["review"] is not None and
-            digest(item["review"]["path"]) != item["review"]["sha256"] for item in items):
-            raise ValueError("batch request or review changed during validation")
-        if plan:
-            print(json.dumps(report, sort_keys=True), flush=True)
-            return report
-        def verify_inputs():
-            if digest(request_path) != request_sha or any(digest(item["review"]["path"]) != item["review"]["sha256"] for item in items):
-                raise ValueError("batch request or review changed during copy")
-        return apply_transfers(target, prepared, batch_id, verify_inputs)
-
-
-def reuse_isolated_tests(output, sources):
-    """Reuse original profile/VM PASS results under the isolated-tests or harness policy."""
-    output = output.resolve()
-    with acceptance_lock(output), ExitStack() as stack:
-        target = EvidenceCandidate(output)
-        receipt, required = target.receipt, target.context["commands"]
-        if receipt.get("superseded"):
-            return []
-        open_checks = [name for name in sorted(required) if required[name] and name.startswith(("profile:", "vm:"))
-                       and transfer_target_open(name, receipt["checks"][name])]
-        candidates = []
-        for path in dict.fromkeys(Path(path).resolve() for path in sources):
-            if path == output or not open_checks:
-                continue
-            try:
-                stack.enter_context(acceptance_lock(path, shared=True))
-                candidate = EvidenceCandidate(path)
-            except (ValueError, OSError, KeyError) as error:
-                print(f"REUSE-SKIP candidate {path.parent.name if path.name == 'acceptance' else path.name}: {error}", flush=True)
-                continue
-            if not candidate.receipt.get("superseded"):
-                candidates.append(candidate)
-        reviews = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".reuse-", dir=output)))
-        prepared, reused = [], []
-        tiers = receipt_tiers(target.root, receipt)
-        for name in open_checks:
-            skipped = []
-            for source in candidates:
-                original = source.receipt["checks"].get(name, {})
-                label = source.output.parent.name if source.output.name == "acceptance" else source.output.name
-                if original.get("status") != "passed":
-                    continue  # Nothing to reuse; not a diagnostic.
-                try:
-                    require_target_placement(tiers, name, original.get("environments"))
-                    command, _ = batch_guard(target.root, receipt, source.root, source.receipt, name, target.context, source.context)
-                    refusals = transfer_scope_refusals(name, source.receipt["source_fingerprint"], receipt["source_fingerprint"],
-                                                       source.entries, target.entries)
-                    if refusals:
-                        raise ValueError("; ".join(refusals))
-                    if source.receipt["release_files"] != receipt["release_files"]:
-                        release_import_binding(target.root, receipt, source.root, source.receipt, revisions=True)
-                except (ValueError, KeyError) as error:
-                    skipped.append(f"{label}: {error}")
-                    continue
-                if ("original_attempt" not in original or not complete_direct_pass(
-                        name, original, command_identity(command, target.root), source.receipt["environment"])):
-                    skipped.append(f"{label}: no complete original direct PASS")
-                    continue
-                changed = isolated_test_changes(target.root, name, source.manifest, target.manifest)
-                policy_review = isolated_tests_review
-                if changed is None:
-                    changed = harness_only_changes(target.root, name, source.manifest, target.manifest)
-                    policy_review = harness_only_review
-                if changed is None:
-                    skipped.append(f"{label}: changes reach this check's inputs")
-                    continue
-                review = {"schema_version": 2, "check": name, "tested_manifest_sha256": evidence_hash(source.manifest),
-                          "target_manifest_sha256": evidence_hash(target.manifest),
-                          "original_attempt": original["original_attempt"], "review": policy_review(changed), "standalone": None}
-                review_path = reviews / (uuid.uuid4().hex + ".json")
-                with private_file(review_path, "w") as stream:
-                    stream.write(json.dumps(review, sort_keys=True))
-                transfer, files = prepare_attempt_transfer(target, source, name, review_path, review)
-                prepared.append((name, command, transfer, files))
-                reused.append((name, str(source.output), len(changed)))
-                break
-            else:
-                if skipped:
-                    print(f"REUSE-SKIP {name}: " + "; ".join(skipped), flush=True)
-        if prepared:
-            policies = {name: transfer["review"]["authorization_reference"] for name, _, transfer, _ in prepared}
-            batch_id = evidence_hash({"policy": ISOLATED_TESTS_POLICY if set(policies.values()) == {ISOLATED_TESTS_POLICY} else policies,
-                                      "target": transfer_candidate(receipt),
-                                      "checks": [[name, transfer["artifacts"]["attempt"]] for name, _, transfer, _ in prepared]})
-            apply_transfers(target, prepared, batch_id)
-            for name, source, count in reused:
-                print(f"REUSE {name} from={source} policy={policies[name]} changed_files={count}", flush=True)
-        return reused
-
-
-def apply_transfers(target, prepared, batch_id=None, verify_inputs=None):
-    """Stage, rehash and validate all evidence, then publish exactly one receipt."""
-    output, root, receipt = target.output, target.root, target.receipt
-    tiers = receipt_tiers(root, receipt)
-    names = [name for name, _, _, _ in prepared]
-    staging = Path(tempfile.mkdtemp(prefix=".transfer-", dir=output))
-    staging.chmod(0o700)
-    promoted, committed = [], False
-    incoming, copied_cache = copy.deepcopy(receipt), {}
-    try:
-        for name, command, transfer, files in prepared:
-            copied = {}
-            for role, path in files.items():
-                sha = transfer["artifacts"][role]
-                key = (role, sha)
-                if key not in copied_cache:
-                    destination = staging / ("transfer-" + uuid.uuid4().hex + "-" + role)
-                    with private_file(destination, "wb") as stream:
-                        if isinstance(path, bytes):
-                            stream.write(path)
-                        else:
-                            with path.open("rb") as original_file:
-                                shutil.copyfileobj(original_file, stream)
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    if digest(destination) != sha:
-                        raise ValueError("transfer evidence changed during copy")
-                    copied_cache[key] = destination.name
-                copied[role] = copied_cache[key]
-            result = transfer_result(transfer, copied, batch_id)
-            validate_transferred_result(staging, receipt, name, result, command, root)
-            counts, reason, _ = pass_counts(staging, name, result, tier=tiers.get(name))
-            if not counts:
-                raise ValueError(f"{name}: transferred evidence is not a complete PASS: {reason}")
-            incoming["checks"][name] = result
-        if verify_inputs is not None:
-            verify_inputs()
-        for path in staging.iterdir():
-            destination = output / path.name
-            os.link(path, destination)  # Exclusive publication; never overwrite another invocation's artifact.
-            promoted.append(destination)
-        sync_directory(output)
-        try:
-            save(output, incoming)
-            committed = True
-        except Exception:
-            # replace may have succeeded before directory fsync raised. Preserve all referenced bytes.
-            try:
-                saved = read_transfer_json(output / "receipt.json")
-                committed = all(saved["checks"].get(name) == incoming["checks"][name] for name in names)
-            except (OSError, ValueError, KeyError):
-                committed = None  # Unknown replacement outcome must preserve potentially referenced artifacts.
-            raise
-        if batch_id is not None:
-            event(output, "evidence-transfer-batch", batch_sha256=batch_id, checks=sorted(names), state="committed")
-            print(f"BATCH state=committed retry=false batch={batch_id} receipt={output / 'receipt.json'}", flush=True)
-        else:
-            name, _, transfer, _ = prepared[0]
-            event(output, "evidence-transfer", check=name, execution="inherited", evidence_transfer=transfer)
-            print(f"TRANSFERRED {name} execution=inherited receipt={output / 'receipt.json'}", flush=True)
-        return 0
-    except Exception as error:
-        if committed is not False:
-            state = "committed" if committed else "unknown"
-            kind = "BATCH" if batch_id is not None else "TRANSFER"
-            print(f"{kind} state={state} capture=failed receipt={output / 'receipt.json'}", flush=True)
-            raise ValueError(f"transfer commit state {state}; artifacts preserved after capture or durability failure") from error
-        for path in promoted:
-            path.unlink()
-        sync_directory(output)
-        raise
-    finally:
-        shutil.rmtree(staging)  # Only this invocation's newly-created directory.
-
-
 def supersede(output):
     _, receipt = load_bound(output)
     receipt["superseded"] = True
@@ -3427,6 +2270,7 @@ def main():
     launch.add_argument("check")
     launch.add_argument("--slot", required=True, action=SlotSelection)
     launch.add_argument("--image", choices=declarations.IMAGES)
+    sub.add_parser("run-preflights", help="run every declared profile preflight of this checkout")
     hosted_tier = sub.add_parser("hosted-tier", help="print the lease tier of a hosted release job: runner or vm")
     hosted_tier.add_argument("check")
     hosted_tier.add_argument("--with-cpu", action="store_true", help="append the declared vCPU count when set")
@@ -3451,25 +2295,6 @@ def main():
     pre.add_argument("--external-readiness", type=Path, help="JSON obligation IDs mapped to available/unavailable/unknown")
     add_slot_arguments(pre)
     pre.add_argument("--types", nargs="+", default=[], help="environment types being considered; planning inputs only")
-    imp = sub.add_parser("import", help="explicitly inherit named passing evidence between bound candidates")
-    imp.add_argument("--output", type=Path, required=True)
-    imp.add_argument("--from", dest="source_output", type=Path, required=True)
-    imp.add_argument("--check", action="append", required=True)
-    imp.add_argument("--allow-other-profile-tests", action="store_true", help="allow only changes to other shipped profiles' test files")
-    transferred = sub.add_parser("transfer", help="accept one reviewed, target-bound original PASS as inherited coverage")
-    transferred.add_argument("--output", type=Path, required=True)
-    transferred.add_argument("--from", dest="source_output", type=Path)
-    transferred.add_argument("--check", help="one exact declared executable check")
-    transferred.add_argument("--review", type=Path, help="target-bound public review declaration JSON")
-    transferred.add_argument("--batch", type=Path, help="bound batch request JSON; exclusive with single-check flags")
-    transferred.add_argument("--plan", action="store_true", help="print shared manifests, diffs and unsigned review drafts for --batch")
-    reviews = sub.add_parser("prepare-reviews", help="draft unsigned batch requests for open checks with original PASS evidence")
-    reviews.add_argument("--output", type=Path, required=True)
-    reviews.add_argument("--from", dest="sources", type=Path, action="append", required=True, help="earlier candidate; first match wins")
-    reviews.add_argument("--request", type=Path, required=True, help="new request JSON path; drafts go beside it")
-    reuse = sub.add_parser("reuse", help="transfer profile/VM PASS results under isolated-test or harness-only policies")
-    reuse.add_argument("--output", type=Path, required=True)
-    reuse.add_argument("--from", dest="sources", type=Path, action="append", required=True, help="earlier candidate; first match wins")
     retry = sub.add_parser("retry", help="rerun one failed check; a running collector queues it beside its other lanes")
     retry.add_argument("--output", type=Path, required=True)
     add_slot_arguments(retry)
@@ -3482,6 +2307,8 @@ def main():
     deferred.add_argument("--reason", required=True, help="public reason for deferring these external checks")
     deferred.add_argument("--authorization-reference", required=True, help="public reference to explicit operator authorization")
     args = parser.parse_args()
+    if args.action == "run-preflights":
+        return run_preflights(ROOT)
     if args.action == "hosted-tier":
         # A hosted job places its check at the full-level tier, the one source of the runner exception.
         declaration = check_declarations(ROOT, profile_inventory(ROOT)).get(args.check, {})
@@ -3524,25 +2351,6 @@ def main():
         if not args.version or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-" for c in args.version):
             parser.error("unsafe version")
         prepare(output, args.version, args.prepared.resolve() if args.prepared else None)
-        return 0
-    if args.action == "import":
-        with acceptance_lock(output), acceptance_lock(args.source_output.resolve(), shared=True):
-            return import_evidence(output, args.source_output.resolve(), args.check, args.allow_other_profile_tests)
-    if args.action == "transfer":
-        if args.batch:
-            if args.source_output or args.check or args.review:
-                parser.error("--batch is mutually exclusive with --from, --check and --review")
-            result = transfer_batch(output, args.batch, args.plan)
-            return 0 if args.plan else result
-        if args.plan or not all((args.source_output, args.check, args.review)):
-            parser.error("transfer requires --batch or all of --from, --check and --review; --plan requires --batch")
-        with acceptance_lock(output), acceptance_lock(args.source_output.resolve(), shared=True):
-            return transfer_evidence(output, args.source_output.resolve(), args.check, args.review.resolve())
-    if args.action == "reuse":
-        reuse_isolated_tests(output, args.sources)
-        return 0
-    if args.action == "prepare-reviews":
-        prepare_reviews(output, args.sources, args.request)
         return 0
     if args.action == "supersede":
         with acceptance_lock(output):

@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
-"""Prepare exact CI assets, collect local acceptance, publish through serialized Actions."""
+"""Prepare exact CI assets, start the hosted release checks, accept and publish through serialized Actions."""
 import argparse
-import base64
-from contextlib import nullcontext
 import copy
 from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -18,12 +15,10 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.parse
 import uuid
 import zipfile
-import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("release_acceptance", ROOT / "dev/release-acceptance.py")
@@ -32,11 +27,8 @@ spec.loader.exec_module(a)
 REPOSITORY = os.environ.get("GITHUB_REPOSITORY", "Subyard/Subyard")
 DISPATCH_INPUT_LIMIT = 65535
 ATTESTATION_BYTE_LIMIT = 4 << 20
-ATTESTATION_BLOB_BYTE_LIMIT = 2 << 20
 # v6 stores each distinct manifest source inventory once; bound the CPU spent re-hashing expanded manifests.
 ATTESTATION_EXPANDED_MANIFEST_BYTE_LIMIT = 128 << 20
-ATTESTATION_TRANSPORT = "subyard-attestation-zlib-v1"
-ATTESTATION_BLOB_TRANSPORT = "subyard-attestation-git-blob-v1"
 PREPARATION_JOBS = frozenset({"validate", "host-free-verify", "native-engine-arm64", "prepare"})
 # Git blob identities of reviewed release.yml policies. Retain historical entries
 # so the first publication checkout can recover earlier successful candidates.
@@ -64,6 +56,8 @@ PREPARATION_WORKFLOW_POLICIES = {
     "71f7ec83f04f6a01b62419b2c95d54dcc1460a98": PREPARATION_JOBS,
     # host-free-verify installs python3-websocket; preparation jobs and commands are unchanged.
     "0ef67f88483eef59ffd15a1801e2be133aecb26f": PREPARATION_JOBS,
+    # host-free-verify also runs every profile preflight within 90 minutes; preparation jobs are unchanged.
+    "79380f0e9a349c5581363a98565fa65271cdbf19": PREPARATION_JOBS,
 }
 
 
@@ -111,85 +105,6 @@ def broker_repository_guard(repository, argv, environ=os.environ):
                      "; nothing was sent to GitHub. Rerun with the release repository:\n    " + command)
 
 
-def git_blob_sha(payload):
-    return hashlib.sha1(b"blob " + str(len(payload)).encode() + b"\0" + payload).hexdigest()
-
-
-def encode_attestation(document, github=None, request="", *, force_blob=False):
-    original = canonical(document).encode()
-    if len(original) > ATTESTATION_BYTE_LIMIT:
-        raise ValueError("acceptance attestation exceeds uncompressed byte limit")
-    compressed = zlib.compress(original)
-    if len(compressed) > ATTESTATION_BLOB_BYTE_LIMIT:
-        raise ValueError("compressed acceptance attestation exceeds blob byte limit")
-    envelope = {"transport": ATTESTATION_TRANSPORT, "uncompressed_bytes": len(original),
-                "sha256": identity_hash(document), "payload": base64.b64encode(compressed).decode()}
-    encoded = base64.b64encode(canonical(envelope).encode()).decode()
-    if not force_blob and len(canonical({"candidate": document.get("candidate_id", ""), "attestation": encoded, "request": request})) <= DISPATCH_INPUT_LIMIT:
-        return encoded
-    if github is None:
-        raise ValueError("large acceptance attestation requires GitHub blob transport")
-    sha = git_blob_sha(compressed)
-    # A dangling blob is temporary transport. Restore identical bytes on every
-    # dispatch/resume; the local attestation and durable request remain the evidence.
-    uploaded = github.api("git/blobs", "POST", {"content": base64.b64encode(compressed).decode(), "encoding": "base64"})
-    if uploaded.get("sha") != sha or github.attestation_blob(sha, len(compressed)) != compressed:
-        raise ValueError("uploaded acceptance attestation blob mismatch")
-    pointer = {"transport": ATTESTATION_BLOB_TRANSPORT, "repository": github.repository,
-               "blob_sha": sha, "compressed_bytes": len(compressed),
-               "uncompressed_bytes": len(original), "sha256": identity_hash(document)}
-    return base64.b64encode(canonical(pointer).encode()).decode()
-
-
-def decode_attestation(document, github=None):
-    if not isinstance(document, dict):
-        raise ValueError("acceptance attestation must be a JSON object")
-    if "transport" not in document:
-        if len(canonical(document).encode()) > ATTESTATION_BYTE_LIMIT:
-            raise ValueError("acceptance attestation exceeds uncompressed byte limit")
-        return document  # Existing plain JSON workflow inputs remain valid.
-    blob = document.get("transport") == ATTESTATION_BLOB_TRANSPORT
-    keys = {"transport", "uncompressed_bytes", "sha256"} | (
-        {"repository", "blob_sha", "compressed_bytes"} if blob else {"payload"})
-    if (set(document) != keys or document["transport"] not in (ATTESTATION_TRANSPORT, ATTESTATION_BLOB_TRANSPORT)
-        or type(document.get("uncompressed_bytes")) is not int
-        or not 0 < document["uncompressed_bytes"] <= ATTESTATION_BYTE_LIMIT
-        or not isinstance(document["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", document["sha256"])
-        or len(base64.b64encode(canonical(document).encode())) > DISPATCH_INPUT_LIMIT):
-        raise ValueError("invalid acceptance attestation envelope")
-    if blob:
-        if (github is None or not same_repository(document["repository"], github.repository)
-            or not isinstance(document["blob_sha"], str) or not re.fullmatch(r"[0-9a-f]{40}", document["blob_sha"])
-            or type(document["compressed_bytes"]) is not int
-            or not 0 < document["compressed_bytes"] <= ATTESTATION_BLOB_BYTE_LIMIT):
-            raise ValueError("invalid acceptance attestation blob pointer")
-        compressed = github.attestation_blob(document["blob_sha"], document["compressed_bytes"])
-        if len(compressed) != document["compressed_bytes"] or git_blob_sha(compressed) != document["blob_sha"]:
-            raise ValueError("acceptance attestation blob size or hash mismatch")
-    else:
-        if not isinstance(document["payload"], str):
-            raise ValueError("invalid acceptance attestation envelope")
-        try:
-            compressed = base64.b64decode(document["payload"], validate=True)
-        except ValueError as error:
-            raise ValueError("invalid compressed acceptance attestation") from error
-    if len(compressed) > ATTESTATION_BLOB_BYTE_LIMIT:
-        raise ValueError("compressed acceptance attestation exceeds blob byte limit")
-    try:
-        decoder = zlib.decompressobj()
-        original = decoder.decompress(compressed, document["uncompressed_bytes"] + 1)
-    except (ValueError, zlib.error) as error:
-        raise ValueError("invalid compressed acceptance attestation") from error
-    if (len(original) != document["uncompressed_bytes"] or not decoder.eof
-        or decoder.unconsumed_tail or decoder.unused_data
-        or hashlib.sha256(original).hexdigest() != document["sha256"]):
-        raise ValueError("acceptance attestation envelope size, stream or hash mismatch")
-    decoded = json.loads(original)
-    if not isinstance(decoded, dict) or canonical(decoded).encode() != original:
-        raise ValueError("acceptance attestation envelope must contain canonical JSON object")
-    return decoded
-
-
 def supports_manifest_sources(root):
     """Whether the pinned candidate publisher, which validates remote publication, accepts v6."""
     return a.source_declares(root, "dev/release-publication.py", "expand_manifests")
@@ -232,70 +147,12 @@ def expand_manifests(compact, sources):
     return manifests
 
 
-def v5_attestation(document):
-    """The v5 form of a v6 attestation, for publication state recorded before v6 existed."""
-    expanded = {key: value for key, value in document.items() if key != "manifest_sources"}
-    return {**expanded, "schema_version": 5, "manifests": expand_manifests(document["manifests"], document["manifest_sources"])}
-
-
-def resumed_attestation(state, document):
-    """Resume publication state that an earlier publisher recorded for the equivalent v5 form."""
-    if (document["schema_version"] != 6 or state["attestation_sha256"] == identity_hash(document)
-        or state["attestation_sha256"] != identity_hash(v5_attestation(document))):
-        return document
-    if state.get("dispatch_started"):
-        return v5_attestation(document)  # The remote request may carry v5; keep it.
-    # An undispatched request was never sent, so it moves to the deduplicated form.
-    print("PUBLICATION attestation_schema=6 replaces_undispatched_v5=" + state["attestation_sha256"], flush=True)
-    state["attestation_sha256"] = identity_hash(document)
-    return document
-
-
 def read_attestation(path):
     with path.open("rb") as stream:
         raw = stream.read(ATTESTATION_BYTE_LIMIT + 1)
     if len(raw) > ATTESTATION_BYTE_LIMIT:
         raise ValueError("acceptance attestation file exceeds byte limit")
     return json.loads(raw)
-
-
-def publication_preflight(output, manifest_paths, github):
-    root, receipt = a.load_bound(output)
-    manifest = a.candidate_manifest(root, receipt)
-    manifests = {a.evidence_hash(manifest): manifest}
-    checks = {}
-    for name, result in receipt["checks"].items():
-        checks[name] = {key: result[key] for key in ("status", "exit_code", "log_sha256", "environments", "evidence_transfer") if key in result}
-        if result.get("execution") == "ci-preparation":
-            checks[name].update(execution="ci-preparation", ci_job=a.CI_PREPARED_CHECKS[name])
-        if result.get("execution") == "ci-hosted":
-            checks[name].update(execution="ci-hosted", ci_hosted=result["ci_hosted"],
-                                execution_environment=result["execution_environment"])
-        if "original_attempt" in result:
-            record, original = a.original_attempt(output, receipt, name, result)
-            checks[name]["original_attempt"] = record
-            manifests[record["manifest_sha256"]] = original
-        if result.get("evidence_transfer", {}).get("schema_version") == 2:
-            for role in ("manifest", "target_manifest"):
-                original = a.read_transfer_json(output / result["evidence_files"][role])
-                manifests[a.evidence_hash(original)] = original
-    for path in manifest_paths:
-        original = a.read_transfer_json(path)
-        a.validate_manifest(original)
-        manifests[a.evidence_hash(original)] = original
-    document = {"diagnostic": "publication-preflight-v1", "candidate_id": "diagnostic-local",
-                "manifests": manifests, "checks": checks,
-                "external_obligations": {name: {"status": item["status"]} for name, item in receipt["external_obligations"].items()}}
-    if supports_manifest_sources(root):
-        document["manifests"], document["manifest_sources"] = compact_manifests(manifests)
-    encoded = encode_attestation(document, github, force_blob=True)
-    envelope = json.loads(base64.b64decode(encoded, validate=True))
-    if decode_attestation(envelope, github) != document:
-        raise ValueError("publication preflight transport roundtrip mismatch")
-    return {"diagnostic": True, "acceptance": False, "source_fingerprint": receipt["source_fingerprint"],
-            "manifest_count": len(manifests), "canonical_bytes": len(canonical(document).encode()),
-            "compressed_bytes": len(zlib.compress(canonical(document).encode())), "transport": envelope["transport"],
-            "dispatch_characters": len(canonical({"candidate": document["candidate_id"], "attestation": encoded, "request": ""}))}
 
 
 def write_json(path, value):
@@ -395,21 +252,6 @@ class GitHub:
             if len(items) < 100:
                 return rows
         raise ValueError("GitHub inventory exceeded pagination limit")
-
-    def attestation_blob(self, sha, size):
-        if (not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
-            or type(size) is not int or not 0 < size <= ATTESTATION_BLOB_BYTE_LIMIT):
-            raise ValueError("invalid acceptance attestation blob request")
-        with subprocess.Popen(["gh", "api", self.prefix + "git/blobs/" + sha,
-                               "-H", "Accept: application/vnd.github.raw+json"],
-                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
-            payload = process.stdout.read(size + 1)
-            if len(payload) > size:
-                process.kill()
-            status = process.wait()
-        if status or len(payload) != size:
-            raise ValueError("acceptance attestation blob unavailable or size mismatch; restore identical blob and retry")
-        return payload
 
     def download(self, path, destination):
         accept = "application/json" if re.fullmatch(r"actions/artifacts/[0-9]+/zip", path) else "application/octet-stream"
@@ -554,163 +396,6 @@ def export_candidate(output, version, commit, candidate, repository):
     checked_identity(output)
 
 
-def validate_operator_acceptance(document, name, command, identity):
-    def sha(value):
-        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
-    def text(value, limit):
-        return isinstance(value, str) and bool(value.strip()) and len(value) <= limit and not any(ord(c) < 32 for c in value)
-    keys = {"schema_version", "check", "target", "tested", "command", "actual_command", "decision", "artifacts",
-            "source_status", "target_status", "native_status", "exit_code", "duration_seconds", "launched_at_utc",
-            "ended_at_utc", "environments", "cleanup"}
-    if (not isinstance(document, dict) or set(document) != keys or type(document["schema_version"]) is not int
-        or document["schema_version"] != 1 or not name.startswith("profile:") or document["check"] != name
-        or canonical(document["target"]) != canonical(identity) or document["command"] != command
-        or document["source_status"] not in ("pending", "failed") or document["target_status"] not in ("pending", "failed")
-        or document["native_status"] != "failed" or type(document["exit_code"]) is not int
-        or not 1 <= document["exit_code"] <= 255 or a.termination(document["exit_code"]) != "exit"):
-        raise ValueError("invalid exact-candidate operator acceptance")
-    tested = document["tested"]
-    if (not isinstance(tested, dict) or set(tested) != {"version", "source_fingerprint", "runtime_file", "runtime_sha256",
-        "candidate_bundle_sha256", "release_files", "candidate_sha256"} or tested["version"] != identity["version"]
-        or not text(tested["runtime_file"], 128) or Path(tested["runtime_file"]).name != tested["runtime_file"]
-        or any(not sha(tested[key]) for key in ("source_fingerprint", "runtime_sha256", "candidate_bundle_sha256", "candidate_sha256"))
-        or not isinstance(tested["release_files"], dict) or not tested["release_files"]
-        or any(not text(filename, 128) or Path(filename).name != filename or not sha(value)
-               for filename, value in tested["release_files"].items())
-        or tested["release_files"].get(tested["runtime_file"]) != tested["runtime_sha256"]):
-        raise ValueError("operator acceptance tested candidate identity missing")
-    decision = document["decision"]
-    if (not isinstance(decision, dict) or set(decision) != {"reason", "authorization_reference", "repair_reference"}
-        or any(not text(decision[key], limit) for key, limit in
-               (("reason", 1024), ("authorization_reference", 256), ("repair_reference", 256)))):
-        raise ValueError("operator acceptance requires public reason, authorization and repair reference")
-    if (not isinstance(document["artifacts"], dict)
-        or set(document["artifacts"]) != {"receipt", "declaration", "native", "launch", "timing", "log"}
-        or any(not sha(value) for value in document["artifacts"].values())):
-        raise ValueError("operator acceptance original evidence hashes missing")
-    actual = document["actual_command"]
-    prefix = ["timeout", "--signal=TERM", "--kill-after=300s", "90m", "env", "TMPDIR=/tmp",
-              "SUBYARD_E2E_CONTROLLER_WORKSPACE=${CONTROLLER_WORKSPACE}",
-              "SUBYARD_E2E_CANDIDATE_BUNDLE=${TESTED_BUNDLE}",
-              "SUBYARD_E2E_CANDIDATE_SHA256=" + tested["candidate_bundle_sha256"]]
-    if (not isinstance(actual, list) or actual[:-2] != prefix + command or actual[-2:-1] != ["--slot"]
-        or not isinstance(actual[-1], str) or not re.fullmatch(r"[1-9][0-9]{0,2}", actual[-1])):
-        raise ValueError("operator acceptance original command differs")
-    duration = document["duration_seconds"]
-    try:
-        started, ended = (datetime.fromisoformat(document[key]) for key in ("launched_at_utc", "ended_at_utc"))
-        if (started.utcoffset() is None or ended.utcoffset() is None or ended < started
-            or type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0):
-            raise ValueError()
-    except (TypeError, ValueError):
-        raise ValueError("operator acceptance complete timing missing") from None
-    environments = document["environments"]
-    if not isinstance(environments, list) or not environments:
-        raise ValueError("operator acceptance physical environment missing")
-    counts = set()
-    for item in environments:
-        if not a.valid_environment(item):
-            raise ValueError("invalid operator acceptance physical environment")
-        counts.add(item["vm_count"])
-    # Guest cleanup lists the VMs that were cleaned; a VM without a staged run directory needs none.
-    cleaned = document["cleanup"].get("guest_cleanup") if isinstance(document["cleanup"], dict) else None
-    vms = [item.get("vm") for item in cleaned] if isinstance(cleaned, list) and all(isinstance(item, dict) for item in cleaned) else None
-    if (vms is None or any(type(vm) is not int or not 1 <= vm <= max(counts) for vm in vms) or vms != sorted(set(vms))
-        or canonical(document["cleanup"]) != canonical({"guest_cleanup": [{"vm": vm, "exit_code": 0} for vm in vms],
-                                                        "release_exit_code": 0, "lease_released": True})):
-        raise ValueError("operator acceptance cleanup or release unconfirmed")
-
-
-def operator_acceptances(paths, identity, root, receipt):
-    accepted = {}
-    required = a.commands(root, identity["version"], receipt["profiles"])
-    for path in paths:
-        declaration = a.read_transfer_json(path)
-        if (not isinstance(declaration, dict) or set(declaration) != {"schema_version", "check", "target", "tested",
-            "command", "decision", "source", "artifacts"} or type(declaration["schema_version"]) is not int
-            or declaration["schema_version"] != 1):
-            raise ValueError("invalid operator acceptance declaration")
-        name = declaration["check"]
-        if not isinstance(name, str) or not name.startswith("profile:") or name not in required or required[name] is None or name in accepted:
-            raise ValueError("operator acceptance requires one exact declared runnable profile check")
-        command = a.command_identity(required[name], root)
-        source = declaration["source"]
-        if not isinstance(source, dict) or set(source) != {"output", "receipt_sha256"} or not isinstance(source["output"], str):
-            raise ValueError("operator acceptance source declaration missing")
-        source_output = (path.parent / source["output"]).resolve()
-        source_root, original = a.load_bound(source_output)
-        old_commands = a.commands(source_root, original["version"], original["profiles"])
-        if (name not in old_commands or old_commands[name] is None
-            or a.command_identity(old_commands[name], source_root) != command
-            or declaration["command"] != command or canonical(declaration["target"]) != canonical(identity)
-            or declaration["tested"] != a.transfer_candidate(original)
-            or source["receipt_sha256"] != a.digest(source_output / "receipt.json")):
-            raise ValueError("operator acceptance original or target candidate binding changed")
-        descriptors = declaration["artifacts"]
-        if not isinstance(descriptors, dict) or set(descriptors) != {"native", "launch", "timing", "log"}:
-            raise ValueError("operator acceptance original artifact declarations missing")
-        files, hashes = {}, {"receipt": source["receipt_sha256"], "declaration": a.digest(path)}
-        for role, descriptor in descriptors.items():
-            if not isinstance(descriptor, dict) or set(descriptor) != {"path", "sha256"} or not isinstance(descriptor["path"], str):
-                raise ValueError("invalid operator acceptance artifact declaration")
-            files[role] = (path.parent / descriptor["path"]).resolve()
-            hashes[role] = a.digest(files[role])
-            if hashes[role] != descriptor["sha256"]:
-                raise ValueError("operator acceptance original artifact changed")
-        native, launch, timing = (a.read_transfer_json(files[role]) for role in ("native", "launch", "timing"))
-        if (type(native.get("exit_code")) is not int or not 1 <= native["exit_code"] <= 255
-            or a.termination(native["exit_code"]) != "exit" or native.get("session_id") is not None
-            or not isinstance(native.get("chunk_id"), str) or not native["chunk_id"] or not isinstance(native.get("output"), str)
-            or type(native.get("wall_time_seconds")) not in (int, float) or not math.isfinite(native["wall_time_seconds"])
-            or native["wall_time_seconds"] < 0):
-            raise ValueError("operator acceptance requires complete original native failure")
-        prefix = ["timeout", "--signal=TERM", "--kill-after=300s", "90m", "env", "TMPDIR=/tmp"]
-        argv = launch.get("argv")
-        if (launch.get("cwd") != str(source_root) or not isinstance(argv, list) or not all(isinstance(value, str) for value in argv)
-            or argv[:6] != prefix or len(argv) != len(prefix) + 4 + len(command) + 2):
-            raise ValueError("operator acceptance original launcher differs")
-        # The launcher's lane ID must equal the log header that selects the lane's own records.
-        lane = a.launcher_lane(argv[6:10])
-        assignments = dict(value.split("=", 1) for value in argv[6:10] if "=" in value)
-        if (not lane or set(assignments) != {"SUBYARD_E2E_CONTROLLER_WORKSPACE", "SUBYARD_E2E_CANDIDATE_BUNDLE",
-                                            "SUBYARD_E2E_CANDIDATE_SHA256", "SUBYARD_E2E_LANE"}
-            or assignments["SUBYARD_E2E_CANDIDATE_BUNDLE"] != str(source_output / "candidate-bundle.tar.gz")
-            or assignments["SUBYARD_E2E_CANDIDATE_SHA256"] != original["candidate_bundle_sha256"]
-            or a.command_identity(argv[10:-2], source_root) != command or argv[-2] != "--slot"
-            or not re.fullmatch(r"[1-9][0-9]{0,2}", argv[-1])):
-            raise ValueError("operator acceptance original transport or command differs")
-        duration = timing.get("whole_duration_seconds")
-        clocks = [timing.get(key) for key in ("started_monotonic", "ended_monotonic")]
-        if (any(timing.get(key) != launch.get(key) for key in ("cwd", "argv", "started_at", "started_monotonic"))
-            or type(timing.get("exit_code")) is not int or timing["exit_code"] != native["exit_code"]
-            or type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0
-            or any(type(value) not in (int, float) or not math.isfinite(value) for value in clocks)
-            or not math.isclose(clocks[1] - clocks[0], duration, rel_tol=1e-9, abs_tol=1e-6)):
-            raise ValueError("operator acceptance original complete timing differs")
-        evidence = a.lane_evidence(files["log"], argv[-1], lane)
-        if issue := a.lease_issue(evidence):
-            raise ValueError("operator acceptance original cleanup or release unconfirmed: " + issue)
-        environments = set(evidence.environments)
-        for original_result in (original["checks"][name], receipt["checks"][name]):
-            if (original_result.get("status") not in ("pending", "failed") or original_result.get("inherited")
-                or "evidence_transfer" in original_result or original_result.get("status") == "failed" and
-                (original_result.get("exit_code") != native["exit_code"] or original_result.get("log_sha256") != hashes["log"]
-                 or original_result.get("command") != command)):
-                raise ValueError("operator acceptance collector status or original failure differs")
-        public = {"schema_version": 1, "check": name, "target": identity, "tested": declaration["tested"], "command": command,
-                  "actual_command": prefix + ["SUBYARD_E2E_CONTROLLER_WORKSPACE=${CONTROLLER_WORKSPACE}",
-                      "SUBYARD_E2E_CANDIDATE_BUNDLE=${TESTED_BUNDLE}", "SUBYARD_E2E_CANDIDATE_SHA256=" + original["candidate_bundle_sha256"]] + command + argv[-2:],
-                  "decision": declaration["decision"], "artifacts": hashes, "source_status": original["checks"][name]["status"],
-                  "target_status": receipt["checks"][name]["status"], "native_status": "failed", "exit_code": native["exit_code"],
-                  "duration_seconds": duration, "launched_at_utc": launch.get("started_at"), "ended_at_utc": timing.get("ended_at"),
-                  "environments": a.grant_environments(sorted(environments)),
-                  "cleanup": {"guest_cleanup": [{"vm": vm, "exit_code": 0} for vm in evidence.cleaned],
-                              "release_exit_code": 0, "lease_released": True}}
-        validate_operator_acceptance(public, name, command, identity)
-        accepted[name] = public
-    return accepted
-
-
 def validate_profile_deferral(document, name, command, identity, receipt_sha256):
     keys = {"schema_version", "check", "target", "command", "decision", "receipt_sha256", "original_status"}
     if (not isinstance(document, dict) or set(document) != keys or type(document["schema_version"]) is not int
@@ -772,25 +457,20 @@ def validate_placements(root, inventory, commands, checks, level, deferred):
             issue = a.placement_issue(name, checks[name].get("environments"), tiers[name])
             if issue:
                 refusals.append(issue)
-    refuse(refusals)
+    refuse_ci(refusals)
 
 
-def attestation(output, identity, operator_acceptance_paths=(), profile_deferral_checks=(),
-                deferral_reason=None, deferral_authorization_reference=None):
+def attestation(output, identity, profile_deferral_checks=(), deferral_reason=None, deferral_authorization_reference=None):
     root, receipt = a.load_bound(output)
     a.update_result(receipt)
-    accepted = operator_acceptances(operator_acceptance_paths, identity, root, receipt)
     deferred_profiles = profile_deferrals(output, profile_deferral_checks, deferral_reason,
                                          deferral_authorization_reference, identity, root, receipt)
-    if set(accepted) & set(deferred_profiles):
-        raise ValueError("a profile check cannot have both failure acceptance and deferral")
     if a.tiered_catalog(root):
         if receipt.get("release_level", {}).get("level") not in ("ordinary", "full"):
             raise ValueError("missing or invalid release level in candidate receipt")
-        checks = receipt["checks"] | accepted
         validate_placements(root, receipt["profiles"], a.commands(root, receipt["version"], receipt["profiles"]),
-                            checks, receipt["release_level"]["level"], deferred_profiles)
-    if ((receipt["reproducible_result"] != "passed" and not accepted and not deferred_profiles) or receipt.get("superseded") or receipt.get("preparation") != identity
+                            receipt["checks"], receipt["release_level"]["level"], deferred_profiles)
+    if ((receipt["reproducible_result"] != "passed" and not deferred_profiles) or receipt.get("superseded") or receipt.get("preparation") != identity
         or receipt["source_fingerprint"] != identity["source_fingerprint"]
         or receipt["release_files"] != identity["release_files"]):
         raise ValueError("complete passing acceptance of this exact candidate is required")
@@ -803,18 +483,13 @@ def attestation(output, identity, operator_acceptance_paths=(), profile_deferral
         if name in deferred_profiles:
             checks[name] = {"status": "not-run", "execution": "operator-deferred", "profile_deferral": deferred_profiles[name]}
             continue
-        if name in accepted:
-            decision = accepted[name]
-            checks[name] = {"status": "failed", "exit_code": decision["exit_code"], "log_sha256": decision["artifacts"]["log"],
-                            "execution": "operator-accepted", "environments": decision["environments"], "operator_acceptance": decision}
-            continue
         if a.optional_vm_not_run(name, result):
             checks[name] = result.copy()
             continue
         if result["status"] == "passed":
             if result.get("exit_code") != 0 or not re.fullmatch(r"[0-9a-f]{64}", result.get("log_sha256", "")):
                 raise ValueError("passing check lacks evidence")
-            if not a.is_live(name) and "evidence_transfer" not in result and result.get("execution_environment") != receipt["environment"]:
+            if not a.is_live(name) and result.get("execution_environment") != receipt["environment"]:
                 raise ValueError("passing local check execution environment differs")
             if result.get("execution") == "ci-preparation":
                 if result.get("command") != a.ci_prepared_result(name, identity["candidate_id"]):
@@ -826,17 +501,10 @@ def attestation(output, identity, operator_acceptance_paths=(), profile_deferral
         if a.is_live(name) and result["status"] == "passed":
             checks[name]["environments"] = result.get("environments", [])
         if result.get("execution") == "ci-preparation":
-            checks[name].update(execution="ci-preparation", ci_job=a.CI_PREPARED_CHECKS[name])
+            checks[name].update(execution="ci-preparation", ci_job=a.ci_prepared_job(name))
         if result.get("execution") == "ci-hosted":
             checks[name].update(execution="ci-hosted", ci_hosted=result["ci_hosted"],
                                 execution_environment=result["execution_environment"])
-        if "evidence_transfer" in result:
-            checks[name]["execution"] = "inherited"
-            checks[name]["evidence_transfer"] = result["evidence_transfer"]
-            transfer = result["evidence_transfer"]
-            if transfer["schema_version"] == 2:
-                for key, role in (("tested_manifest_sha256", "manifest"), ("target_manifest_sha256", "target_manifest")):
-                    manifests[transfer[key]] = a.read_transfer_json(output / result["evidence_files"][role])
         if "original_attempt" in result:
             record, manifest = a.original_attempt(output, receipt, name, result)
             checks[name]["original_attempt"] = record
@@ -853,12 +521,11 @@ def attestation(output, identity, operator_acceptance_paths=(), profile_deferral
             if result["status"] != "passed" or not re.fullmatch(r"[0-9a-f]{64}", result.get("evidence_sha256", "")):
                 raise ValueError("external obligation lacks actual evidence SHA-256 or authorized deferral")
             external[name] = {"status": "passed", "evidence_sha256": result["evidence_sha256"]}
-    transfers = sorted(name for name, result in checks.items() if "evidence_transfer" in result)
-    document = {"schema_version": 5 if manifests else 4 if deferred_profiles else 3 if accepted else 2 if transfers else 1, "candidate_id": identity["candidate_id"], "identity_sha256": identity_hash(identity),
+    document = {"schema_version": 5 if manifests else 4 if deferred_profiles else 1, "candidate_id": identity["candidate_id"], "identity_sha256": identity_hash(identity),
             "receipt_sha256": a.digest(output / "receipt.json"), "environment": receipt["environment"],
             "checks": checks, "external_obligations": external,
-            **({"reviewed_transfers": transfers} if transfers or accepted or deferred_profiles or manifests else {}),
-            **({"operator_acceptances": sorted(accepted)} if accepted or deferred_profiles or manifests else {}),
+            # Schemas v2 and v3 named reviewed transfers and operator-accepted failures; both stay empty.
+            **({"reviewed_transfers": [], "operator_acceptances": []} if deferred_profiles or manifests else {}),
             **({"profile_deferrals": sorted(deferred_profiles)} if deferred_profiles or manifests else {}),
             **({"manifests": manifests} if manifests else {})}
     if a.tiered_catalog(root):
@@ -897,14 +564,12 @@ def validate_attestation(document, identity, root):
         or document["identity_sha256"] != identity_hash(identity)
         or not re.fullmatch(r"[0-9a-f]{64}", document["receipt_sha256"])):
         raise ValueError("acceptance attestation identity mismatch")
-    transfers = sorted(name for name, result in document["checks"].items() if "evidence_transfer" in result)
-    if (version == 1 and transfers or version in (2, 3, 4, 5, 6) and
-        (version == 2 and not transfers or document["reviewed_transfers"] != transfers)):
-        raise ValueError("reviewed transfer attestation inventory mismatch")
-    accepted = sorted(name for name, result in document["checks"].items() if "operator_acceptance" in result)
-    if (version not in (3, 4, 5, 6) and accepted or version in (3, 4, 5, 6) and
-        (version == 3 and not accepted or document["operator_acceptances"] != accepted)):
-        raise ValueError("operator acceptance attestation inventory mismatch")
+    if (version in (2, 3) or any("evidence_transfer" in result for result in document["checks"].values())
+        or version in (4, 5, 6) and document["reviewed_transfers"] != []):
+        raise ValueError("inherited evidence is not supported")
+    if (version == 3 or any("operator_acceptance" in result for result in document["checks"].values())
+        or version in (4, 5, 6) and document["operator_acceptances"] != []):
+        raise ValueError("operator failure acceptance is not supported")
     deferred_profiles = sorted(name for name, result in document["checks"].items() if "profile_deferral" in result)
     if (version not in (4, 5, 6) and deferred_profiles or version in (4, 5, 6) and
         (version == 4 and not deferred_profiles or document["profile_deferrals"] != deferred_profiles)):
@@ -957,47 +622,23 @@ def validate_attestation(document, identity, root):
                     or result["execution"] != "operator-deferred"):
                     raise ValueError("profile deferral must retain not-run execution")
                 continue
-            if name in accepted:
-                decision = result["operator_acceptance"]
-                validate_operator_acceptance(decision, name, a.command_identity(command, root), identity)
-                if (set(result) != {"status", "exit_code", "log_sha256", "execution", "environments", "operator_acceptance"}
-                    or result["status"] != "failed" or type(result["exit_code"]) is not int or result["exit_code"] != decision["exit_code"]
-                    or result["log_sha256"] != decision["artifacts"]["log"] or result["execution"] != "operator-accepted"
-                    or result["environments"] != decision["environments"]):
-                    raise ValueError("operator acceptance original failure changed")
-                continue
             keys = {"status", "log_sha256", "exit_code"} | ({"environments"} if a.is_live(name) else set())
             if result.get("execution") == "ci-preparation":
-                if name not in a.CI_PREPARED_CHECKS or result.get("ci_job") != a.CI_PREPARED_CHECKS[name]:
+                if a.ci_prepared_job(name) is None or result.get("ci_job") != a.ci_prepared_job(name):
                     raise ValueError("CI preparation result names a different job")
                 keys |= {"execution", "ci_job"}
             if result.get("execution") == "ci-hosted":
                 keys |= {"execution", "ci_hosted", "execution_environment"}
                 if "original_attempt" not in result:
                     raise ValueError("hosted attestation lacks original attempt")
-            if "evidence_transfer" in result:
-                keys |= {"execution", "evidence_transfer"}
             if "original_attempt" in result:
                 keys |= {"original_attempt", "attempt_sha256"}
             if (set(result) != keys or result["status"] != "passed" or type(result["exit_code"]) is not int or result["exit_code"] != 0
                 or not re.fullmatch(r"[0-9a-f]{64}", result["log_sha256"])):
                 raise ValueError("missing passing acceptance evidence")
-            if "evidence_transfer" in result:
-                target = {"candidate_sha256": identity_hash(identity), "version": identity["version"],
-                          "source_fingerprint": identity["source_fingerprint"], "release_files": identity["release_files"]}
-                transfer = result["evidence_transfer"]
-                if transfer.get("schema_version") == 2:
-                    if version not in (5, 6):
-                        raise ValueError("original attempt transfer requires v5 attestation")
-                    referenced.update(transfer[key] for key in ("tested_manifest_sha256", "target_manifest_sha256"))
-                a.validate_evidence_transfer(transfer, name, a.command_identity(command, root), target, result["log_sha256"], manifests, root)
-                if transfer.get("schema_version") == 2:
-                    bind_attempt(transfer["original_attempt"])
-                if result["execution"] != "inherited" or result.get("environments", []) != result["evidence_transfer"]["environments"]:
-                    raise ValueError("reviewed transfer execution provenance changed")
             if "original_attempt" in result:
                 record = result["original_attempt"]
-                if version not in (5, 6) or "evidence_transfer" in result or not isinstance(record, dict) or record.get("manifest_sha256") not in manifests:
+                if version not in (5, 6) or not isinstance(record, dict) or record.get("manifest_sha256") not in manifests:
                     raise ValueError("dangling or conflicting original attempt reference")
                 manifest_sha = record["manifest_sha256"]
                 referenced.add(manifest_sha)
@@ -1203,6 +844,12 @@ def refuse(refusals):
         raise ValueError("\n".join(refusals) + "\nNothing was dispatched.")
 
 
+def refuse_ci(refusals):
+    """Refuse inside a release workflow job, which dispatches nothing."""
+    if refusals:
+        raise ValueError("\n".join(refusals))
+
+
 def verify_owned_ref(github, tag, marker, commit, ref=None):
     ref = ref if ref is not None else github.api("git/ref/tags/" + tag)
     if ref["object"]["type"] != "tag":
@@ -1212,13 +859,6 @@ def verify_owned_ref(github, tag, marker, commit, ref=None):
         or obj["object"].get("sha") != commit):
         raise ValueError("stable tag belongs to another candidate")
     return ref
-
-
-def report_inherited_checks(document):
-    for name, result in sorted(document["checks"].items()):
-        if "evidence_transfer" in result:
-            review = result["evidence_transfer"]["review"]
-            print(f"PUBLICATION inherited={name} authorization={review['authorization_reference']} reason={review['reason']}", flush=True)
 
 
 def report_ci_checks(document):
@@ -1246,25 +886,25 @@ def report_unrun_checks(document, root):
 
 
 def publish_remote(github, prepared, document, root):
-    document = decode_attestation(document, github)
     identity = checked_identity(prepared)
     if not same_repository(identity["repository"], github.repository) or a.source_fingerprint(root) != identity["source_fingerprint"]:
         raise ValueError("publication source/repository mismatch")
     run = verify_run(github, identity["candidate_id"])
     validate_attestation(document, identity, root)
+    refuse_ci(ci_only_refusals(document))
     counted = sorted(name for name, result in document["checks"].items() if result.get("execution") == "ci-preparation")
     if counted and run["preparation_policy"] not in CI_COUNTED_POLICIES:
         raise ValueError("preparation workflow policy does not run the counted checks: " + ",".join(counted))
+    preflights = [name for name in counted if name.startswith("profile-preflight:")]
+    if preflights and run["preparation_policy"] not in a.CI_PREFLIGHT_POLICIES:
+        raise ValueError("preparation workflow policy does not run the counted checks: " + ",".join(preflights))
     hosted = {name: result for name, result in document["checks"].items() if result.get("execution") == "ci-hosted"}
     if hosted:
         nested = a.hosted_nested_checks(root, a.profile_inventory(root))
         for name, result in hosted.items():
             hosted_run_job(github, identity, name, result["ci_hosted"], nested)
     report_unrun_checks(document, root)
-    report_inherited_checks(document)
     report_ci_checks(document)
-    for name in document.get("operator_acceptances", []):
-        print(f"PUBLICATION operator_accepted={name} native_status=failed exit_code={document['checks'][name]['exit_code']}", flush=True)
     deferred = [name for name, item in document["external_obligations"].items() if "deferral" in item]
     if deferred:
         print("PUBLICATION external_deferred=" + ",".join(deferred) + " execution=not-run", flush=True)
@@ -1407,7 +1047,9 @@ def dispatch(github, workflow, inputs, state, path, asynchronous=False):
                         state["status"] = "passed" if run["conclusion"] == "success" else run["conclusion"]
                         write_json(path, state)
                         if run["conclusion"] != "success":
-                            raise ValueError("workflow failed/cancelled; repeat command resumes the same request")
+                            raise ValueError("workflow failed/cancelled; repeat the same command to rerun it"
+                                             + (", or change the publication decisions to start a new request"
+                                                if workflow == "release-publish.yml" else ""))
                         return run
                     if time.monotonic() - last_report >= 60:
                         print(f"WAIT run={run['id']} attempt={run['run_attempt']} status={run['status']}", flush=True)
@@ -1474,53 +1116,34 @@ def hosted_run_job(github, identity, name, metadata, nested):
 
 
 def start_ci_hosted(github, directory, identity, workflow_ref=None):
-    output = directory / "acceptance"
-    root, receipt = a.load_bound(output)
-    names = a.hosted_checks(root, identity["version"], receipt["profiles"])
+    root, receipt = a.load_bound(directory / "acceptance")
     path = directory / "ci-hosted.json"
     if path.exists():
         state = json.loads(path.read_text())
-        if state.get("identity_sha256") != identity_hash(identity) or state.get("inventory", state.get("checks")) != names:
+        expected = hosted_state(root, receipt, identity, state["request"])
+        if any(state.get(key) != expected[key] for key in ("identity_sha256", "checks", "nested")):
             raise ValueError("retained hosted request candidate or check inventory changed")
     else:
-        if not names:
+        state = hosted_state(root, receipt, identity, str(uuid.uuid4()))
+        if not state["checks"]:
             return
         policy = workflow_file_blob(github, ".github/workflows/release-vm.yml", identity["commit"])
-        if policy not in a.CI_HOSTED_POLICIES:
-            for name in names:
-                print(f"CI-HOSTED-SKIP {name}: unknown hosted workflow policy", flush=True)
-            return
-        nested = a.hosted_nested_checks(root, receipt["profiles"])
-        dispatched = names
         if policy not in a.CI_HOSTED_NESTED_POLICIES:
-            # Without the Intel gate a nested check cannot finish on hosted runners: it runs locally.
-            dispatched = [name for name in names if name not in nested]
-            for name in sorted(set(names) - set(dispatched)):
-                print(f"CI-HOSTED-SKIP {name}: hosted workflow policy runs no nested VM checks", flush=True)
-            if not dispatched:
-                return
+            print("CI-HOSTED-SKIP all: the candidate's release-vm.yml is not a reviewed hosted workflow policy", flush=True)
+            return
         heads = github.api("commits/" + identity["commit"] + "/branches-where-head")
         # Nested retries run on this ref and stop once it moves: prefer the preparation's release branch.
         refs = sorted((item["name"] for item in heads if item.get("commit", {}).get("sha") == identity["commit"]),
                       key=lambda ref: (ref != workflow_ref, not ref.startswith("release/"), ref))
         if not refs:
-            for name in names:
-                print(f"CI-HOSTED-SKIP {name}: no branch at candidate commit", flush=True)
+            print("CI-HOSTED-SKIP all: no branch at candidate commit", flush=True)
             return
-        state = {"request": str(uuid.uuid4()), "workflow_ref": refs[0], "checks": dispatched,
-                 "identity_sha256": identity_hash(identity)}
-        if dispatched != names:
-            state["inventory"] = names
-        if policy in a.CI_HOSTED_NESTED_POLICIES:
-            state["nested"] = [name for name in names if name in nested]
+        state["workflow_ref"] = refs[0]
         write_json(path, state)
     run_id, attempt = candidate_parts(identity["candidate_id"])
-    nested = state.get("nested")
     inputs = {"candidate_run": str(run_id), "candidate_attempt": str(attempt), "commit": identity["commit"],
-              "version": identity["version"], "checks": canonical([name for name in state["checks"] if name not in (nested or ())])}
-    if nested is not None:
-        # Only a reviewed workflow blob that declares the input receives it; older ones refuse unknown inputs.
-        inputs["nested"] = canonical(nested)
+              "version": identity["version"], "nested": canonical(state["nested"]),
+              "checks": canonical([name for name in state["checks"] if name not in state["nested"]])}
     # Shared durable intent/discovery, without waiting for jobs or automatically rerunning failures.
     run = dispatch(github, "release-vm.yml", inputs, state, path, asynchronous=True)
     if run:
@@ -1547,92 +1170,6 @@ def hosted_artifact(github, artifact, destination):
                 raise ValueError("hosted evidence exceeds total byte limit")
         zipped.extractall(destination)
     archive.unlink()
-
-
-def hosted_open(directory, output):
-    """Hosted checks of a dispatched request that are not yet passed in the local receipt."""
-    path = directory / "ci-hosted.json"
-    if not path.exists():
-        return []
-    requested = json.loads(path.read_text())["checks"]
-    checks = json.loads((output / "receipt.json").read_text())["checks"]
-    return sorted(name for name in a.CI_HOSTED_CHECKS.intersection(requested) if name in checks and checks[name].get("status") != "passed")
-
-
-def accept_checks(github, directory, identity, slots, only, with_vms, previous, wait_seconds):
-    """Run local checks while hosted jobs are still going; only then wait, count the hosted
-    results and run the hosted checks that did not pass there."""
-    output = directory / "acceptance"
-    # Only checks this invocation would run anyway; ordinary acceptance leaves optional VM checks not run.
-    hosted = hosted_open(directory, output) if with_vms or only else []
-    wanted = None
-    if only:
-        # The selection also runs required checks, so their hosted results count here too.
-        receipt = json.loads((output / "receipt.json").read_text())
-        wanted = a.select_checks(receipt["checks"], only)
-        wanted |= a.selected_requirements(receipt, wanted)
-        hosted = [name for name in hosted if name in wanted]
-    control = {"phase": "local", "retry": False, "unknown": False, "lock": threading.Lock()}
-
-    def retry(request):
-        with control["lock"]:
-            if control["phase"] == "fallback":
-                return False, "refused: hosted checks already fall back to local runs; use retry CHECK"
-            try:
-                accepted, reason = retry_hosted(github, directory, identity)
-            except (ValueError, OSError) as error:
-                # A rerun may have started: never run its checks locally in this accept.
-                control["retry"] = control["unknown"] = True
-                return False, f"refused: {error}; this accept keeps open hosted checks pending, so repeat retry-hosted after it exits"
-            control["retry"] = control["retry"] or accepted
-            return accepted, reason
-
-    a.CONTROL["retry-hosted"] = retry  # Served until the command exits.
-    if hosted:
-        with a.acceptance_lock(output):
-            first = a.run_checks(output, slots, only, False, exclude=hosted, with_vms=with_vms, previous=previous)
-            # Only failures of checks this pass selected stop the hosted fallback; unselected
-            # or hosted checks may fail in the receipt without blocking a targeted retry.
-            checks = json.loads((output / "receipt.json").read_text())["checks"]
-            failed = first and any(checks[name].get("status") == "failed" for name in checks
-                                   if (wanted is None or name in wanted) and name not in hosted)
-        if failed:
-            # Hosted jobs may still run: never duplicate them locally. Count those already finished;
-            # the rest stay pending for a later accept, and the receipt keeps the local failure.
-            print("CI-HOSTED-SKIP all: a local check failed; not waiting for hosted jobs or running them locally", flush=True)
-            with a.acceptance_lock(output):
-                collect_ci(github, directory, identity)
-            return first
-        deadline = time.monotonic() + wait_seconds
-        while True:
-            with a.acceptance_lock(output):
-                lost = wait_ci_hosted(github, directory, identity, max(0, math.ceil(deadline - time.monotonic())))
-                owned = collect_ci(github, directory, identity)
-            with control["lock"]:
-                # A retry-hosted request during this wait started a new attempt: wait for it too.
-                retried, control["retry"] = control["retry"] and not lost and not a.STOP.is_set(), False
-                if retried and time.monotonic() < deadline:
-                    continue
-                control["phase"] = "fallback"
-            if retried:
-                # Past the deadline the new attempt still owns its checks: never run them locally too.
-                with a.acceptance_lock(output):
-                    owned = collect_ci(github, directory, identity)
-            break
-        # Running hosted jobs keep their checks pending; only the rest fall back to local runs.
-        owned = set() if lost else owned.intersection(hosted)
-        if control["unknown"]:
-            print("CI-HOSTED-RETRY outcome unknown: open hosted checks stay pending; repeat retry-hosted after this accept exits", flush=True)
-            owned = set(hosted).intersection(hosted_open(directory, output))
-        if owned:
-            print("CI-HOSTED pending: " + ", ".join(sorted(owned)), flush=True)
-        # Local failures of the first pass are not repeated; the receipt result covers every check.
-        only = [name for name in hosted if name not in owned]
-        if not only:
-            a.print_acceptance_summary(output, json.loads((output / "receipt.json").read_text()))
-            return 1
-    with a.acceptance_lock(output):
-        return a.run_checks(output, slots, only, False, with_vms=with_vms, previous=previous)
 
 
 DISCOVERY_SECONDS = 600
@@ -1679,8 +1216,7 @@ def chain_alive(github, chain, broken):
 
 
 def wait_ci_hosted(github, directory, identity, seconds):
-    """Wait for the hosted run and its nested retries; True when the request was given up and
-    hosted checks fall back locally."""
+    """Wait for the hosted run and its nested retries; True when the request was given up."""
     path = directory / "ci-hosted.json"
     if not path.exists() or seconds == 0:
         return
@@ -1715,11 +1251,15 @@ def wait_ci_hosted(github, directory, identity, seconds):
 HOSTED_ARTIFACT = re.compile(r"ci-hosted-(?:copy([0-9]+)-)?[0-9]+(?:-([0-9]+))?")
 
 
-def collect_ci(github, directory, identity):
+def collect_ci(github, directory, identity, failed_checks=None):
     """Bounded read of finished successful jobs of every attempt of the hosted run and its nested
-    retries; every refusal leaves local work open. Returns the checks whose hosted jobs are still
-    running or not yet discovered, and the nested checks a live retry chain still owns."""
+    retries; every refusal leaves the check open. Returns the checks whose hosted jobs are still
+    running or not yet discovered, and the nested checks a live retry chain still owns.
+
+    failed_checks, when given, receives every requested check with a hosted job that ended without
+    success in any attempt of the chain, and every requested check when the chain could not be read."""
     output, state_path = directory / "acceptance", directory / "ci-hosted.json"
+    failed_checks = set() if failed_checks is None else failed_checks
     if not state_path.exists():
         return set()
     state = json.loads(state_path.read_text())
@@ -1756,6 +1296,9 @@ def collect_ci(github, directory, identity):
                         decided.add((name, index, attempt))
                         if job.get("conclusion") != "success":
                             failed.add((name, index, attempt))
+                            failed_checks.add(name)
+                    elif job.get("status") == "completed" and job.get("conclusion") not in ("success", "skipped"):
+                        failed_checks.add(name)
                     if job.get("status") == "completed" and job.get("conclusion") == "success":
                         succeeded.setdefault(name, {}).setdefault((index, attempt), []).append(job)
             found = [{**item, "run": run_id, "index": index, "latest": latest}
@@ -1767,10 +1310,13 @@ def collect_ci(github, directory, identity):
         if chain and nested and chain_alive(github, chain, broken):
             owned |= nested - {item[0] for item in decided}
     except (ValueError, OSError, KeyError, TypeError) as error:
+        failed_checks.update(state["checks"])
         for name in state["checks"]:
             print(f"CI-HOSTED-SKIP {name}: {error}", flush=True)
         return set()
+    failed_checks.intersection_update(state["checks"])
     if not chain:
+        failed_checks.update(state["checks"])
         for name in state["checks"]:
             print(f"CI-HOSTED-SKIP {name}: dispatch not discovered", flush=True)
         return set(state["checks"])
@@ -1785,7 +1331,7 @@ def collect_ci(github, directory, identity):
         if name not in a.CI_HOSTED_CHECKS or name not in commands:
             print(f"CI-HOSTED-SKIP {name}: unknown check", flush=True)
             continue
-        if not a.transfer_target_open(name, receipt["checks"][name]):
+        if not a.check_untouched(name, receipt["checks"][name]):
             continue
         try:
             candidates = succeeded.get(name, {})
@@ -1861,7 +1407,7 @@ def collect_ci(github, directory, identity):
             record, manifest = a.original_attempt(cached, incoming, name, result)
             a.validate_attempt(record, manifest, name, a.command_identity(commands[name], root), result.get("log_sha256"))
             result.update(execution="ci-hosted", ci_hosted=metadata)
-            a.validate_hosted_binding(name, result, a.transfer_candidate(receipt), manifest)
+            a.validate_hosted_binding(name, result, a.candidate_binding(receipt), manifest)
             counts, reason, environments = a.pass_counts(cached, name, result, tier=tiers.get(name))
             if not counts:
                 raise ValueError("hosted evidence is not a complete PASS: " + reason)
@@ -1907,16 +1453,16 @@ def retry_hosted(github, directory, identity):
     jobs = [job for job in github.pages(f"actions/runs/{run['id']}/attempts/{attempt}/jobs", "jobs")
             if job.get("conclusion") in ("failure", "cancelled", "timed_out")]
     # GitHub reruns a failed nested copy on any runner CPU and a rerun attempt never reschedules:
-    # its result counts only from Intel once the new attempt completed, otherwise it falls back locally.
+    # its result counts only from Intel once the new attempt completed, otherwise it stays open.
     copies = sorted({name for name, copy_number in map(hosted_job_check, jobs) if copy_number is not None
-                     and name in state.get("nested", ()) and name in checks and a.transfer_target_open(name, checks[name])})
+                     and name in state.get("nested", ()) and name in checks and a.check_untouched(name, checks[name])})
     failed = sorted(job["name"] for job in jobs if job.get("name") in state["checks"]
-                    and job["name"] in checks and a.transfer_target_open(job["name"], checks[job["name"]]))
+                    and job["name"] in checks and a.check_untouched(job["name"], checks[job["name"]]))
     note = ("; nested copies " + ",".join(copies) + " rerun on any CPU, a result counts only from Intel, "
-            "otherwise they fall back to local runs") if copies else ""
+            "otherwise they stay open") if copies else ""
     failed = sorted([*failed, *copies])
     if not failed:
-        return False, "refused: no failed hosted job of a check still open here; use retry CHECK"
+        return False, "refused: no failed hosted job of a check still open here"
     github.api(f"actions/runs/{run['id']}/rerun-failed-jobs", "POST")
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
@@ -1926,28 +1472,129 @@ def retry_hosted(github, directory, identity):
     raise ValueError("rerun outcome unknown; repeat retry-hosted to discover the new attempt")
 
 
-def earlier_candidates(state_dir, directory, identity):
-    """Other local candidates of the same repository and version, newest attempt first."""
-    found = []
-    for path in state_dir.iterdir():
+CI_EXECUTIONS = ("ci-preparation", "ci-hosted")
+REQUEST_PATTERN = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+PUBLICATION_WORKFLOW = "Release publication"
+
+
+def ci_only_refusals(document):
+    """Publication counts a PASS only from CI preparation or hosted jobs; package comes from preparation."""
+    return [f"{name}: PASS was not produced in CI" for name, result in sorted(document["checks"].items())
+            if result.get("status") == "passed" and name != "package" and result.get("execution") not in CI_EXECUTIONS]
+
+
+def hosted_state(root, receipt, identity, request):
+    """The hosted request of a candidate whose own release-vm.yml runs every hosted check."""
+    names = a.hosted_checks(root, identity["version"], receipt["profiles"])
+    nested = a.hosted_nested_checks(root, receipt["profiles"])
+    return {"request": request, "checks": names, "nested": [name for name in names if name in nested],
+            "identity_sha256": identity_hash(identity)}
+
+
+def checkout_head():
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+
+def accept_ci(github, directory, candidate, hosted_request, level, level_reason, deferred, reason, authorization):
+    """Accept a candidate on a clean runner from its CI results and declared exceptions only.
+
+    Reports every refusal it can determine in one message; only a failed candidate download or
+    checkout mismatch stops before the candidate's own checks."""
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_WORKFLOW") != PUBLICATION_WORKFLOW:
+        raise ValueError("acceptance runs only in the Release publication workflow")
+    inputs = argparse.Namespace(level_reason=level_reason, defer=list(deferred), deferral_reason=reason,
+                                deferral_authorization_reference=authorization)
+    refusals = publication_input_refusals(inputs)
+    if hosted_request and not REQUEST_PATTERN.fullmatch(hosted_request):
+        refusals.append("hosted request must be a request UUID")
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        prepared = directory / "prepared"
+        identity = fetch(github, candidate, prepared)
+        if checkout_head() != identity["commit"]:
+            raise ValueError("acceptance must run the candidate's own tooling")
+        output = ensure_acceptance(directory, identity, prepared)
+        root, receipt = a.load_bound(output)
+    except ValueError as error:
+        refuse_ci(refusals + [str(error)])
+    failed_hosted = set()
+    if hosted_request and "hosted request must be a request UUID" not in refusals:
+        write_json(directory / "ci-hosted.json", hosted_state(root, receipt, identity, hosted_request))
+        pending = collect_ci(github, directory, identity, failed_hosted)
+        if pending:
+            print("CI-HOSTED pending: " + ", ".join(sorted(pending)), flush=True)
+    else:
+        print("CI-HOSTED-SKIP all: no hosted request", flush=True)
+    try:
+        decided = release_level(level, level_reason, release_scope(identity["version"], identity["commit"]))
+        record_release_level(output, decided)
+        print(f"RELEASE_LEVEL {decided['level']} reason={decided['reason']}", flush=True)
+    except ValueError as error:
+        refusals.append(str(error))
+    refusals += published_upgrade_baseline_refusals(identity["version"], identity["commit"])
+    external = [name for name in deferred if not name.startswith("profile:")]
+    profiles = [name for name in deferred if name.startswith("profile:")]
+    refusals += [f"{name}: a hosted job of this check failed; it cannot be deferred" for name in profiles if name in failed_hosted]
+    if external:
         try:
-            parts = candidate_parts(path.name)
-            other = json.loads((path / "identity.json").read_text())
-        except (ValueError, OSError):
-            continue
-        if (path != directory and (path / "acceptance/receipt.json").is_file() and other.get("version") == identity["version"]
-            and same_repository(other.get("repository", ""), identity["repository"])):
-            found.append((parts, path / "acceptance"))
-    return [path for _, path in sorted(found, reverse=True)]
+            a.defer_external(output, external, reason, authorization)
+        except ValueError as error:
+            refusals.append(str(error))
+    root, receipt = a.load_bound(output)
+    if profiles:
+        try:
+            profile_deferrals(output, profiles, reason, authorization, identity, root, receipt)
+        except ValueError as error:
+            refusals.append(str(error))
+    a.update_result(receipt)
+    a.print_acceptance_summary(output, receipt)
+    refusals += [f"{name} is {status}" for name, status in open_checks(receipt) if name not in profiles]
+    refuse_ci(refusals)
+    document = attestation(output, identity, profile_deferral_checks=profiles, deferral_reason=reason if profiles else None,
+                           deferral_authorization_reference=authorization if profiles else None)
+    refuse_ci(ci_only_refusals(document))
+    report_unrun_checks(document, root)
+    report_ci_checks(document)
+    return document
+
+
+def open_checks(receipt):
+    """Checks that still block acceptance, with their status."""
+    return [(name, item.get("status")) for name, item in sorted(receipt["checks"].items())
+            if item.get("status") not in ("passed", "not-applicable") and not a.optional_vm_not_run(name, item)]
+
+
+def accept_status(github, directory, identity, seconds):
+    """Collect the candidate's hosted results into the local acceptance directory and report them."""
+    output = directory / "acceptance"
+    with a.acceptance_lock(output):
+        wait_ci_hosted(github, directory, identity, seconds)
+        pending = collect_ci(github, directory, identity)
+    if pending:
+        print("CI-HOSTED pending: " + ", ".join(sorted(pending)), flush=True)
+    receipt = json.loads((output / "receipt.json").read_text())
+    a.update_result(receipt)
+    for name, status in open_checks(receipt):
+        print(f"ACCEPTANCE open={name} status={status}", flush=True)
+    a.print_acceptance_summary(output, receipt)
+    # A hint from local tags; the publication's acceptance job decides from its own full clone.
+    try:
+        decided = release_level("ordinary", None, release_scope(identity["version"], identity["commit"]))
+        print(f"LEVEL-HINT ordinary: {decided['reason']}", flush=True)
+    except ValueError as error:
+        print(f"LEVEL-HINT {error}", flush=True)
+    return 0 if receipt["reproducible_result"] == "passed" else 1
 
 
 def release_scope(version, commit):
-    """Return the previous release tag merged into commit and the migration paths changed since it.
+    """Return the previous release tag and the migration paths changed between it and commit.
 
-    The tag or its diff may be unavailable locally; that returns (None, None), never an empty change list."""
+    The previous release is the highest earlier vX.Y.Z tag on any branch, as for the upgrade pin: releases
+    are tagged on release branches that master does not contain. The tag or its diff may be unavailable
+    locally; that returns (None, None), never an empty change list."""
     target = tuple(int(part) for part in version.split("."))
     try:
-        tags = subprocess.check_output(["git", "tag", "--list", "v[0-9]*", "--merged", commit], cwd=ROOT, text=True,
+        tags = subprocess.check_output(["git", "tag", "--list", "v[0-9]*"], cwd=ROOT, text=True,
                                        stderr=subprocess.DEVNULL).split()
         released = sorted((tuple(int(part) for part in tag[1:].split(".")), tag) for tag in tags
                           if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag) and tuple(int(part) for part in tag[1:].split(".")) < target)
@@ -1975,9 +1622,9 @@ def release_level(requested, reason, scope, recorded=None):
     if requested == "ordinary":
         if changed:
             refusals.append(f"full release required: migration or update-contract changes since {baseline}: {listed}; "
-                            "rerun accept with --level full")
+                            "publish with --level full")
         elif changed is None and reason is None:
-            refusals.append("cannot determine migration changes since the previous release from local tags; "
+            refusals.append("cannot determine migration changes since the previous release from the available release tags; "
                             "use --level full, or --level-reason to record why an ordinary release is safe")
         reason = reason or f"no migration or update-contract changes since {baseline}"
     elif reason is None:
@@ -2002,7 +1649,7 @@ def published_upgrade_baseline_refusals(version, commit):
     except (subprocess.CalledProcessError, OSError):
         baseline = None
     if baseline is None:
-        return ["cannot determine the previous published release from local tags; fetch release tags before preparing a release"]
+        return ["cannot determine the previous published release: no earlier vX.Y.Z tag is available in this checkout"]
     path = "dev/e2e/published-upgrade-baselines.tsv"
     try:
         payload = subprocess.check_output(["git", "show", f"{commit}:{path}"], cwd=ROOT, text=True,
@@ -2025,6 +1672,54 @@ def record_release_level(output, level):
             a.save(output, receipt)
 
 
+def publication_restartable(github, state, identity):
+    """A finished unsuccessful publication run whose stable tag and release do not exist published
+    nothing; its acceptance job mutates nothing, so new decisions may start a new request."""
+    if not state.get("run_id"):
+        return False
+    run = github.api(f"actions/runs/{state['run_id']}")
+    tag = "v" + identity["version"]
+    # A requested rerun that has not shown up yet may still publish.
+    return (run.get("status") == "completed" and run.get("conclusion") != "success"
+            and state.get("rerun_attempt", 0) <= run.get("run_attempt", 0)
+            and github.api("git/ref/tags/" + tag, missing=True) is None
+            and github.api("releases/tags/" + tag, missing=True) is None)
+
+
+def candidate_identity(github, directory, candidate):
+    """Download the candidate's preparation once and return its checked identity."""
+    prepared = directory / "prepared"
+    if not prepared.exists():
+        with tempfile.TemporaryDirectory(prefix=".download-", dir=directory) as temporary:
+            staging = Path(temporary) / "prepared"
+            fetch(github, candidate, staging)
+            staging.rename(prepared)
+    identity = checked_identity(prepared)
+    if identity["candidate_id"] != candidate or not same_repository(identity["repository"], github.repository):
+        raise ValueError("local state belongs to another candidate/repository")
+    write_json(directory / "identity.json", identity)
+    return identity
+
+
+def publication_input_refusals(args):
+    """Every refusal of the public publication inputs; CI validates the decisions against the candidate."""
+    refusals = []
+    texts = (("--level-reason", args.level_reason, 500), ("--deferral-reason", args.deferral_reason, 1024),
+             ("--deferral-authorization-reference", args.deferral_authorization_reference, 256))
+    for flag, value, limit in texts:
+        if value is not None and (not value.strip() or len(value) > limit or any(ord(c) < 32 for c in value)):
+            refusals.append(f"{flag} must be one nonblank line of at most {limit} characters")
+    if any(not re.fullmatch(r"[A-Za-z0-9:/._-]{1,200}", name) for name in args.defer):
+        refusals.append("--defer names one exact check ID")
+    if len(set(args.defer)) != len(args.defer):
+        refusals.append("duplicate --defer check")
+    if args.defer and (args.deferral_reason is None or args.deferral_authorization_reference is None):
+        refusals.append("--defer requires --deferral-reason and --deferral-authorization-reference")
+    if not args.defer and (args.deferral_reason is not None or args.deferral_authorization_reference is not None):
+        refusals.append("deferral reason and authorization require --defer")
+    return refusals
+
+
 def ensure_acceptance(directory, identity, prepared):
     """Create the candidate's acceptance output once; it imports only prepared assets and runs no check."""
     output = directory / "acceptance"
@@ -2041,63 +1736,64 @@ def main():
     parser.add_argument("--state-dir", type=Path, default=ROOT / ".build/release-publication")
     parser.add_argument("--repository", default=REPOSITORY)
     sub = parser.add_subparsers(dest="action", required=True)
-    preflight = sub.add_parser("preflight", help="diagnose publication transport from a frozen local collector; never accept or publish")
-    preflight.add_argument("--output", type=Path, required=True, help="frozen local collector directory; checks may be pending")
-    preflight.add_argument("--manifest", type=Path, action="append", default=[], help="additional real planned DIRECT v1 manifest; repeat as needed")
-    prepare = sub.add_parser("prepare", help="dispatch all preparation gates on a pinned commit; create no stable tag")
+    prepare = sub.add_parser("prepare", help="dispatch all preparation gates on a pinned commit and the hosted release checks; create no stable tag")
     prepare.add_argument("--version", required=True)
     prepare.add_argument("--commit", required=True)
     prepare.add_argument("--workflow-ref", help="dispatch branch at the candidate commit: the release/X.Y.Z-SHORT12 branch, on which hosted nested retries run; without it the default branch is tried first")
-    retry = sub.add_parser("retry", help="rerun one failed check; a running accept queues it beside its other lanes")
-    retry.add_argument("--candidate", required=True)
-    a.add_slot_arguments(retry)
-    retry.add_argument("check")
-    retry.set_defaults(ci_wait_seconds=21600, with_vms=False, level=None, level_reason=None)
-    hosted = sub.add_parser("retry-hosted", help="rerun failed jobs of the candidate's hosted run; accept waits for the new attempt")
+    hosted = sub.add_parser("retry-hosted", help="rerun failed jobs of the candidate's hosted run")
     hosted.add_argument("--candidate", required=True)
-    for action in ("accept", "publish"):
-        command = sub.add_parser(action)
-        command.add_argument("--candidate", required=True)
-        if action == "accept":
-            a.add_slot_arguments(command)
-            command.add_argument("--ci-wait-seconds", type=int, default=21600,
-                                 help="bounded hosted-check wait (default six hours); 0 collects finished jobs immediately")
-            command.add_argument("--with-vms", action="store_true", help="also run optional VM smoke and profile checks")
-            command.add_argument("--only", action="append", default=[], help="run one exact check or check family; repeat as needed")
-            command.add_argument("--level", choices=("ordinary", "full"),
-                                 help="release level; default: the recorded level, else ordinary; full runs every VM check")
-            command.add_argument("--level-reason", help="public one-line reason recorded with the release level")
-        else:
-            command.add_argument("--workflow-ref", help="dispatch branch at the candidate commit: the release/X.Y.Z-SHORT12 branch it was prepared from; without it the default branch is tried first")
-            command.add_argument("--operator-acceptance", type=Path, action="append", default=[],
-                                 help="explicit exact-candidate profile failure declaration; repeat for each authorized check")
-            command.add_argument("--defer-profile", action="append", default=[], metavar="CHECK",
-                                 help="explicitly defer one exact unrun live profile check; repeat for each authorized check")
-            command.add_argument("--deferral-reason", help="public reason for the named profile deferrals")
-            command.add_argument("--deferral-authorization-reference", help="public reference to the profile deferral authorization")
+    accept = sub.add_parser("accept", help="wait for the candidate's CI checks and report their results; runs no check")
+    accept.add_argument("--candidate", required=True)
+    accept.add_argument("--ci-wait-seconds", type=int, default=21600,
+                        help="bounded hosted-check wait (default six hours); 0 reports finished jobs immediately")
+    publish = sub.add_parser("publish", help="dispatch acceptance and publication of the candidate in CI")
+    publish.add_argument("--candidate", required=True)
+    publish.add_argument("--workflow-ref", help="dispatch branch at the candidate commit: the release/X.Y.Z-SHORT12 branch it was prepared from; without it the default branch is tried first")
+    publish.add_argument("--level", choices=("ordinary", "full"), default="ordinary",
+                         help="release level; full requires every physical check on a VM")
+    publish.add_argument("--level-reason", help="public one-line reason recorded with the release level")
+    publish.add_argument("--defer", action="append", default=[], metavar="CHECK",
+                         help="explicitly defer one exact unrun profile check or external obligation; repeat for each authorized check")
+    publish.add_argument("--deferral-reason", help="public reason for the named deferrals")
+    publish.add_argument("--deferral-authorization-reference", help="public reference to the deferral authorization")
     export = sub.add_parser("export-ci", help="internal CI asset freezing entrypoint")
     for name in ("version", "commit", "candidate"):
         export.add_argument("--" + name, required=True)
     export.add_argument("--output", type=Path, required=True)
+    accepted = sub.add_parser("accept-ci", help="internal workflow acceptance entrypoint")
+    accepted.add_argument("--candidate", required=True)
+    accepted.add_argument("--hosted-request", default="")
+    accepted.add_argument("--level", choices=("ordinary", "full"), required=True)
+    accepted.add_argument("--level-reason", default="")
+    accepted.add_argument("--defer", default="", help="whitespace-separated deferred checks")
+    accepted.add_argument("--deferral-reason", default="")
+    accepted.add_argument("--deferral-authorization-reference", default="")
+    accepted.add_argument("--output", type=Path, required=True)
     remote = sub.add_parser("publish-ci", help="internal serialized workflow publication entrypoint")
     remote.add_argument("--prepared", type=Path, required=True)
     remote.add_argument("--attestation", type=Path, required=True)
     args = parser.parse_args()
-    if args.action not in ("export-ci", "publish-ci"):
+    if args.action == "publish":
+        refuse(publication_input_refusals(args))
+    if args.action not in ("export-ci", "accept-ci", "publish-ci"):
         broker_repository_guard(args.repository, sys.argv[1:])
     def interrupted(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupted)
     github = GitHub(args.repository)
-    if args.action == "preflight":
-        print(canonical(publication_preflight(args.output.resolve(), args.manifest, github)))
-        return 0
     if args.action == "export-ci":
         export_candidate(args.output.resolve(), args.version, args.commit, args.candidate, args.repository)
         return 0
+    if args.action == "accept-ci":
+        output = args.output.resolve()
+        document = accept_ci(github, output, args.candidate, args.hosted_request, args.level, args.level_reason or None,
+                             args.defer.split(), args.deferral_reason or None, args.deferral_authorization_reference or None)
+        write_json(output / "attestation.json", document)
+        print(f"ACCEPTED {args.candidate} release_level={document.get('release_level', 'none')}", flush=True)
+        return 0
     if args.action == "publish-ci":
         # Mutation entrypoint belongs only to the single native concurrency workflow.
-        if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_WORKFLOW") != "Release publication":
+        if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_WORKFLOW") != PUBLICATION_WORKFLOW:
             raise ValueError("publication must run in the serialized Release publication workflow")
         actual = publish_remote(github, args.prepared.resolve(), read_attestation(args.attestation), ROOT)
         print("PUBLISHED " + actual["html_url"])
@@ -2136,97 +1832,49 @@ def main():
             candidate = f"r{run['id']}-a{run['run_attempt']}"
             directory = state_dir / candidate
             directory.mkdir(exist_ok=True)
-            prepared = directory / "prepared"
-            if not prepared.exists():
-                with tempfile.TemporaryDirectory(prefix=".download-", dir=directory) as temporary:
-                    staging = Path(temporary) / "prepared"
-                    identity = fetch(github, candidate, staging)
-                    if identity["version"] != args.version or identity["commit"] != args.commit:
-                        raise ValueError("preparation inputs mismatch")
-                    staging.rename(prepared)
-            identity = checked_identity(prepared)
-            if (identity["candidate_id"] != candidate or not same_repository(identity["repository"], github.repository)
-                or identity["version"] != args.version or identity["commit"] != args.commit):
+            identity = candidate_identity(github, directory, candidate)
+            if identity["version"] != args.version or identity["commit"] != args.commit:
                 raise ValueError("local preparation state mismatch")
-            write_json(directory / "identity.json", identity)
             with a.acceptance_lock(directory):
-                ensure_acceptance(directory, identity, prepared)
+                ensure_acceptance(directory, identity, directory / "prepared")
                 start_ci_hosted(github, directory, identity, state["workflow_ref"])
             print("CANDIDATE " + candidate + " " + str(directory))
             return 0
     candidate_parts(args.candidate)
     directory = state_dir / args.candidate
-    if args.action in ("retry", "retry-hosted"):
-        # A running accept owns the candidate: hand it the request instead of waiting for its lock.
-        reply = a.control_request(directory / "acceptance", {"action": "retry", "check": args.check}
-                                  if args.action == "retry" else {"action": "retry-hosted"})
-        if reply is not None:
-            print(reply["reason"], flush=True)
-            return 0 if reply["accepted"] else 1
     directory.mkdir(exist_ok=True)
     directory.chmod(0o700)
-    # accept serves retry and retry-hosted requests for the whole command.
-    with a.acceptance_lock(directory), (a.control(directory / "acceptance") if args.action in ("accept", "retry") else nullcontext()):
-        prepared = directory / "prepared"
-        if not prepared.exists():
-            with tempfile.TemporaryDirectory(prefix=".download-", dir=directory) as temporary:
-                staging = Path(temporary) / "prepared"
-                fetch(github, args.candidate, staging)
-                staging.rename(prepared)
-        identity = checked_identity(prepared)
-        if identity["candidate_id"] != args.candidate or not same_repository(identity["repository"], github.repository):
-            raise ValueError("local state belongs to another candidate/repository")
-        write_json(directory / "identity.json", identity)
-        output = directory / "acceptance"
+    with a.acceptance_lock(directory):
+        identity = candidate_identity(github, directory, args.candidate)
         if args.action == "retry-hosted":
             accepted, reason = retry_hosted(github, directory, identity)
             print(reason, flush=True)
             return 0 if accepted else 1
-        if args.action in ("accept", "retry"):
+        if args.action == "accept":
             for signum in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(signum, lambda signum, frame: a.STOP.set())
-            ensure_acceptance(directory, identity, prepared)
-            if args.action == "retry":
-                args.only = [args.check]
             if not 0 <= args.ci_wait_seconds <= 86400:
                 raise ValueError("--ci-wait-seconds must be from 0 to 86400")
-            with a.acceptance_lock(output):
-                collect_ci(github, directory, identity)
-            recorded = json.loads((output / "receipt.json").read_text()).get("release_level", {})
-            requested = args.level or recorded.get("level", "ordinary")
-            level = (recorded if args.level is None and args.level_reason is None and recorded
-                     else release_level(requested, args.level_reason, release_scope(identity["version"], identity["commit"]), recorded))
-            record_release_level(output, level)
-            print(f"RELEASE_LEVEL {level['level']} reason={level['reason']}", flush=True)
-            previous = earlier_candidates(state_dir, directory, identity)
-            a.reuse_isolated_tests(output, previous)
-            result = accept_checks(github, directory, identity, a.selected_slots(args), args.only,
-                                   args.with_vms or level["level"] == "full" or a.tiered_catalog(output / "source"), previous, args.ci_wait_seconds)
-            if result == 0:
-                write_json(directory / "attestation.json", attestation(output, identity))
-            return result
-        with a.acceptance_lock(output, shared=True):
-            level = json.loads((output / "receipt.json").read_text()).get("release_level")
-            if not level and a.source_declares(output / "source", "dev/release-publication.py", "release_level"):
-                raise ValueError("release level is not recorded; run accept for this candidate first")
-            document = attestation(output, identity, [path.resolve() for path in args.operator_acceptance], args.defer_profile,
-                                   args.deferral_reason, args.deferral_authorization_reference)
-            validate_attestation(document, identity, output / "source")
-        if level:
-            print(f"PUBLICATION release_level={level['level']} reason={level['reason']}", flush=True)
-        report_unrun_checks(document, output / "source")
-        report_inherited_checks(document)
-        report_ci_checks(document)
-        deferred = [name for name, item in document["external_obligations"].items() if "deferral" in item]
-        if deferred:
-            print("PUBLICATION external_deferred=" + ",".join(deferred) + " execution=not-run", flush=True)
+            ensure_acceptance(directory, identity, directory / "prepared")
+            return accept_status(github, directory, identity, args.ci_wait_seconds)
+        hosted_path = directory / "ci-hosted.json"
+        inputs = {"candidate": args.candidate,
+                  "hosted_request": json.loads(hosted_path.read_text())["request"] if hosted_path.exists() else "",
+                  "level": args.level, "level_reason": args.level_reason or "", "defer": " ".join(args.defer),
+                  "deferral_reason": args.deferral_reason or "",
+                  "deferral_authorization_reference": args.deferral_authorization_reference or ""}
         path = directory / "publication.json"
+        if path.exists() and json.loads(path.read_text()).get("inputs") != inputs:
+            state = json.loads(path.read_text())
+            if state.get("dispatch_started") and not publication_restartable(github, state, identity):
+                refuse(["publication inputs changed while the retained run is unfinished, passed or already "
+                        "published; repeat the original decisions"])
+            # The acceptance job refused and nothing was published: start a request with the new decisions.
+            print(f"PUBLICATION-RESTART previous={state['request']}", flush=True)
+            path.unlink()
         if path.exists():
             state = json.loads(path.read_text())
-            document = resumed_attestation(state, document)
-            refuse((["publication attestation changed; preserve original unfinished state"]
-                    if state["attestation_sha256"] != identity_hash(document) else [])
-                   + retained_workflow_ref(state, args.workflow_ref))
+            refuse(retained_workflow_ref(state, args.workflow_ref))
             if not state.get("dispatch_started"):
                 workflow_ref, refusals = select_workflow_ref(github, identity["version"], identity["commit"],
                                                              args.workflow_ref or state["workflow_ref"])
@@ -2235,14 +1883,12 @@ def main():
         else:
             workflow_ref, refusals = select_workflow_ref(github, identity["version"], identity["commit"], args.workflow_ref)
             refuse(refusals)
-            state = {"request": str(uuid.uuid4()), "workflow_ref": workflow_ref, "attestation_sha256": identity_hash(document)}
-        write_json(directory / "attestation.json", document)
+            state = {"request": str(uuid.uuid4()), "workflow_ref": workflow_ref, "inputs": inputs}
         write_json(path, state)
-        encoded = encode_attestation(document, github, state["request"])
-        run = dispatch(github, "release-publish.yml", {"candidate": args.candidate, "attestation": encoded}, state, path)
+        run = dispatch(github, "release-publish.yml", inputs, state, path)
         state.setdefault("next_action_at", utc_now())
         write_json(path, state)
-        # A failed/cancelled run can be rerun natively; no second publication request is needed.
+        # A failed/cancelled run with unchanged decisions is rerun natively under the same request.
         release = github.api("releases/tags/v" + identity["version"])
         marker = "Subyard candidate " + args.candidate + " identity " + identity_hash(identity)
         if (release.get("draft") or release.get("immutable") is not True or release.get("body", "").strip() != marker):
@@ -2263,5 +1909,5 @@ if __name__ == "__main__":
         sys.exit(130)
     except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as error:
         message = str(error) if isinstance(error, (ValueError, KeyError)) else type(error).__name__
-        print("release: " + message, file=sys.stderr)
+        print("\n".join("release: " + line for line in message.splitlines() or [""]), file=sys.stderr)
         sys.exit(2)

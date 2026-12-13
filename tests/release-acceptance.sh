@@ -637,14 +637,6 @@ exit "$COLLECTOR_EXIT"
                 "log": log.name, "log_sha256": m.digest(log), "execution_environment": receipt["environment"]}
             m.save(output, receipt)
             m.load_bound(output)
-            original = (output / "receipt.json").read_bytes()
-            target = directory / "imported"
-            prepare_fixture(checkout, target)
-            m.import_evidence(target, output, ["process-coverage"])
-            imported = m.load_bound(target)[1]["checks"]["process-coverage"]
-            self.assertEqual(imported["status"], "passed")
-            self.assertTrue(imported["inherited"])
-            self.assertEqual((output / "receipt.json").read_bytes(), original)
             receipt["checks"]["process-coverage"]["command"] = ["true"]
             m.save(output, receipt)
             with self.assertRaisesRegex(ValueError, "command provenance"):
@@ -674,47 +666,6 @@ exit "$COLLECTOR_EXIT"
                 self.assertEqual(calls, ["p0-release-smoke"])
                 self.assertEqual(m.run_checks(output, [], ["process-coverage"], False), 0)
                 self.assertEqual(calls, ["p0-release-smoke", "process-coverage"])
-
-    def transfer_fixture(self, directory, standalone=False):
-        checkout = fixture_checkout(directory)
-        first, second = directory / "old", directory / "new"
-        adapter = checkout / "tests/real-host/adapter-contracts.sh"
-        adapter.parent.mkdir(parents=True, exist_ok=True)
-        adapter.write_text("#!/bin/bash\nexit 0\n")
-        old_root, old = prepare_fixture(checkout, first)
-        # verify and p0-release-smoke transfer only between identical sources.
-        name = "profile:sample/one" if standalone else "local-adapters"
-        command = m.commands(old_root, "test", old["profiles"])[name]
-        artifacts = None
-        if standalone:
-            log, native, launch = directory / "original.log", directory / "native.json", directory / "launch.json"
-            log.write_text(LANE_HEADER + clean_lease()
-                + "  [ ok ] worktree bundle ready (sha256=" + old["candidate_bundle_sha256"] + ")\n"
-                + "".join(f"E2E_PHASE phase={phase} state=end duration_seconds=1 exit_code=0 vm=1\n"
-                          for phase in ("transport", "guest", "guest-cleanup"))
-                + "E2E_PHASE phase=cleanup/release state=end duration_seconds=1 exit_code=0\n")
-            native.write_text(json.dumps({"chunk_id": "original", "exit_code": 0, "output": "", "wall_time_seconds": 1.5}))
-            launch.write_text(json.dumps({"cwd": str(old_root), "source_fingerprint": old["source_fingerprint"],
-                "runtime_sha256": old["runtime_sha256"], "bundle_sha256": old["candidate_bundle_sha256"],
-                "acceptance_script_sha256": m.digest(old_root / command[1]), "launched_at_utc": "2026-01-01T00:00:00+00:00",
-                "argv": ["timeout", "--signal=TERM", "--kill-after=300s", "90m", "env", "TMPDIR=/tmp",
-                    "SUBYARD_E2E_CONTROLLER_WORKSPACE=/fixture/workspace", "SUBYARD_E2E_CANDIDATE_BUNDLE=" + str(first / "candidate-bundle.tar.gz"),
-                    "SUBYARD_E2E_CANDIDATE_SHA256=" + old["candidate_bundle_sha256"], "SUBYARD_E2E_LANE=" + FIXTURE_LANE,
-                    *command, "--slot", "2"]}))
-            artifacts = {role: {"path": str(path), "sha256": m.digest(path)} for role, path in (("log", log), ("native", native), ("launch", launch))}
-        else:
-            old["checks"][name] = m.execute(name, command, old_root, first, m.clean_environment())
-            old["checks"][name]["execution_environment"] = old["environment"]
-            m.save(first, old)
-        package = checkout / "dev/package-engine.sh"
-        package.write_text(package.read_text().replace("packaged candidate", "changed reviewed runtime"))
-        _, new = prepare_fixture(checkout, second)
-        review = {"schema_version": 1, "check": name, "tested": m.transfer_candidate(old), "target": m.transfer_candidate(new),
-            "source_receipt_sha256": m.digest(first / "receipt.json"), "review": {"unchanged_scope": "Synthetic check behavior is unchanged",
-            "reason": "Reviewed unrelated fixture runtime change", "authorization_reference": "operator-confirmation:fixture"}, "standalone": artifacts}
-        declaration = directory / "review.json"
-        declaration.write_text(json.dumps(review))
-        return first, second, name, declaration, review
 
     def test_source_fingerprint_preserves_raw_path_mode_and_link_order(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
@@ -770,7 +721,6 @@ exit "$COLLECTOR_EXIT"
             self.assertEqual(receipt["source_fingerprint"], m.source_fingerprint(checkout))
             self.assertTrue((frozen / ".claude/skills").is_symlink())
             self.assertEqual((frozen / ".claude/skills/SKILL.md").read_bytes(), (skills / "SKILL.md").read_bytes())
-            m.validate_standalone_bundle(frozen, receipt)
             original = m.source_fingerprint(checkout)
             private = checkout / "private"
             private.mkdir()
@@ -811,129 +761,6 @@ exit "$COLLECTOR_EXIT"
                         m.prepare(directory / "refused", "test")
                     execute.assert_not_called()
 
-    def test_single_transfer_uses_shared_writer_without_batch_admission_guards(self):
-        for version in (1, 2):
-            with self.subTest(version=version), tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-                directory = Path(temporary)
-                fixture = self.transfer_fixture if version == 1 else self.immutable_transfer_fixture
-                source, _, name, declaration, review = fixture(directory)
-                checkout = directory / "checkout"
-                lanes = checkout / "config/profiles/peer/tests/e2e/acceptance-lanes.json"
-                lanes.write_text(json.dumps({"schema_version": 1, "lanes": [{"id": "new", "arguments": ["--lane", "new"]}]}))
-                target = directory / "third"
-                target_root, receipt = prepare_fixture(checkout, target)
-                receipt["environment"]["go"] = "go version another valid preparation"
-                m.save(target, receipt)
-                if version == 1:
-                    review["target"] = m.transfer_candidate(receipt)
-                else:
-                    review["target_manifest_sha256"] = m.evidence_hash(m.candidate_manifest(target_root, receipt))
-                declaration.write_text(json.dumps(review))
-                before = (target / "receipt.json").read_bytes()
-                with patch.object(m.shutil, "copyfileobj", side_effect=OSError("copy interrupted")):
-                    with self.assertRaises(OSError):
-                        m.transfer_evidence(target, source, name, declaration)
-                self.assertEqual((target / "receipt.json").read_bytes(), before)
-                self.assertEqual(list(target.glob("transfer-*")), [])
-                self.assertEqual(list(target.glob(".transfer-*")), [])
-                captured = io.StringIO()
-                with patch.object(m, "event", side_effect=OSError("event capture unavailable")), redirect_stdout(captured):
-                    with self.assertRaisesRegex(ValueError, "commit state committed"):
-                        m.transfer_evidence(target, source, name, declaration)
-                self.assertIn("TRANSFER state=committed", captured.getvalue())
-                _, committed = m.load_bound(target)
-                self.assertEqual(committed["checks"][name]["status"], "passed")
-                self.assertNotIn("transfer_batch_sha256", committed["checks"][name])
-                self.assertTrue(all((target / path).exists() for path in committed["checks"][name]["evidence_files"].values()))
-
-    def batch_fixture(self, directory):
-        checkout = fixture_checkout(directory)
-        adapter = checkout / "tests/real-host/adapter-contracts.sh"
-        adapter.parent.mkdir(parents=True)
-        adapter.write_text("#!/bin/bash\nexit 0\n")
-        (checkout / "dev/verify-release-upgrades.py").write_text("raise SystemExit(0)\n")
-        source, target = directory / "source-candidate", directory / "target-candidate"
-        source_root, old = prepare_fixture(checkout, source)
-        names = ("compatibility", "local-adapters")
-        for name in names:
-            old["checks"][name] = m.execute(name, m.commands(source_root, "test", old["profiles"])[name], source_root, source, m.clean_environment())
-            result = old["checks"][name]
-            result["execution_environment"] = old["environment"]
-            result["original_attempt"] = m.completed_attempt(source, source_root, old, name, result)
-        m.save(source, old)
-        (checkout / "reviewed-document.txt").write_text("Unrelated reviewed fixture documentation\n")
-        with patch.dict(os.environ, {"SUBYARD_FIXTURE_GENERATED_AT": "2026-01-02T00:00:00Z"}):
-            _, current = prepare_fixture(checkout, target)
-        request = {"schema_version": 1, "target": m.transfer_candidate(current), "checks": [
-            {"check": name, "source": str(source), "attempt": old["checks"][name]["original_attempt"], "review": None} for name in names]}
-        path = directory / "batch.json"
-        path.write_text(json.dumps(request))
-        with redirect_stdout(io.StringIO()):
-            report = m.transfer_batch(target, path, plan=True)
-        for item, decision in zip(request["checks"], report["checks"]):
-            review = decision["review_draft"]
-            review["review"] = {"unchanged_scope": "Only synthetic documentation changed", "reason": "Reviewed fixture delta",
-                                "authorization_reference": "operator:batch-fixture"}
-            review_path = directory / (item["check"] + "-review.json")
-            review_path.write_text(json.dumps(review))
-            item["review"] = {"path": str(review_path), "sha256": m.digest(review_path)}
-        path.write_text(json.dumps(request))
-        return source, target, path, request
-
-    def test_batch_transfers_to_untouched_optional_vm_check_only(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            checkout = fixture_checkout(directory, optional_vms=True)
-            # r5: the lane prints no cleanup measurement; its own records decide, here as on every path.
-            (checkout / "config/profiles/sample/tests/e2e/acceptance.sh").write_text(
-                LANE_CONTROLLER.replace("printf 'E2E_PHASE phase=cleanup/release state=end duration_seconds=1 exit_code=0\\n'\n", ""))
-            source, target = directory / "source-candidate", directory / "target-candidate"
-            source_root, old = prepare_fixture(checkout, source)
-            name = "profile:sample/one"
-            old["checks"][name] = m.execute(name, m.commands(source_root, "test", old["profiles"])[name], source_root, source, m.clean_environment(), slot=1)
-            result = old["checks"][name]
-            self.assertEqual((result["status"], result["cleanup_status"]), ("passed", "unknown"))
-            self.assertNotIn("cleanup", result)
-            result["execution_environment"] = old["environment"]
-            result["original_attempt"] = m.completed_attempt(source, source_root, old, name, result)
-            m.save(source, old)
-            (checkout / "reviewed-document.txt").write_text("Unrelated reviewed fixture documentation\n")
-            with patch.dict(os.environ, {"SUBYARD_FIXTURE_GENERATED_AT": "2026-01-02T00:00:00Z"}):
-                _, current = prepare_fixture(checkout, target)
-            self.assertEqual(current["checks"][name], m.OPTIONAL_VM_NOT_RUN)
-            request = {"schema_version": 1, "target": m.transfer_candidate(current), "checks": [
-                {"check": name, "source": str(source), "attempt": result["original_attempt"], "review": None}]}
-            path = directory / "batch.json"
-            path.write_text(json.dumps(request))
-            with redirect_stdout(io.StringIO()):
-                review = m.transfer_batch(target, path, plan=True)["checks"][0]["review_draft"]
-            review["review"] = {"unchanged_scope": "Only synthetic documentation changed", "reason": "Reviewed fixture delta",
-                                "authorization_reference": "operator:batch-fixture"}
-            review_path = directory / "review.json"
-            review_path.write_text(json.dumps(review))
-            request["checks"][0]["review"] = {"path": str(review_path), "sha256": m.digest(review_path)}
-            path.write_text(json.dumps(request))
-            receipt_path = target / "receipt.json"
-            pristine = receipt_path.read_bytes()
-            for closed in ({"status": "not-run", "reason": "operator skipped"}, {"status": "failed", "exit_code": 23}):
-                refused = json.loads(pristine)
-                refused["checks"][name] = closed
-                m.save(target, refused)
-                before = receipt_path.read_bytes()
-                with self.subTest(closed=closed["status"]), redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
-                    m.transfer_batch(target, path)
-                self.assertEqual(receipt_path.read_bytes(), before)
-            receipt_path.write_bytes(pristine)
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(m.transfer_batch(target, path), 0)
-            _, receipt = m.load_bound(target)
-            self.assertEqual(receipt["checks"][name]["status"], "passed")
-            self.assertTrue(receipt["checks"][name]["inherited"])
-            applied = receipt_path.read_bytes()
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(m.transfer_batch(target, path), 0)
-            self.assertEqual(receipt_path.read_bytes(), applied)
-
     def live_profile_candidates(self, directory, change, shared_reference=False, revisions=None, extra_checks=(), content=None):
         checkout = fixture_checkout(directory, optional_vms=True)
         controller = (
@@ -968,147 +795,6 @@ exit "$COLLECTOR_EXIT"
             prepare_fixture(checkout, target)
         return source, target, name
 
-    def test_reuse_transfers_only_when_other_profiles_unshared_tests_changed(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            source, target, name = self.live_profile_candidates(Path(temporary), "config/profiles/peer/tests/e2e/acceptance.sh")
-            with redirect_stdout(io.StringIO()) as printed:
-                self.assertEqual(m.reuse_isolated_tests(target, [source]), [(name, str(source), 1)])
-            self.assertIn("REUSE " + name, printed.getvalue())
-            root, receipt = m.load_bound(target)
-            result = receipt["checks"][name]
-            self.assertEqual((result["status"], result["execution"]), ("passed", "inherited"))
-            transfer = result["evidence_transfer"]
-            self.assertEqual(transfer["review"], m.isolated_tests_review(["config/profiles/peer/tests/e2e/acceptance.sh"]))
-            manifests = {transfer[key]: m.read_transfer_json(target / result["evidence_files"][role])
-                         for key, role in (("tested_manifest_sha256", "manifest"), ("target_manifest_sha256", "target_manifest"))}
-            arguments = (transfer, name, transfer["command"], m.transfer_candidate(receipt), result["log_sha256"], manifests)
-            m.validate_evidence_transfer(*arguments, root)
-            with self.assertRaisesRegex(ValueError, "policy transfer"):
-                m.validate_evidence_transfer(*arguments)
-            forged = copy.deepcopy(transfer)
-            forged["review"]["unchanged_scope"] += " and nothing else"
-            with self.assertRaisesRegex(ValueError, "policy transfer"):
-                m.validate_evidence_transfer(forged, *arguments[1:], root)
-            before = (target / "receipt.json").read_bytes()
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(m.reuse_isolated_tests(target, [source]), [])
-            self.assertEqual((target / "receipt.json").read_bytes(), before)
-
-    def test_harness_reuse_profiles_and_vms_but_never_final_or_local_gates(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            source, target, name = self.live_profile_candidates(Path(temporary), "docs/review.md",
-                extra_checks=("vm:fixture", "p0-release-smoke", "verify"), revisions=("a" * 40, "b" * 40))
-            before = m.read_transfer_json(target / "receipt.json")
-            with redirect_stdout(io.StringIO()) as printed:
-                self.assertEqual([item[0] for item in m.reuse_isolated_tests(target, [source])], [name, "vm:fixture"])
-            self.assertIn("policy=" + m.HARNESS_ONLY_POLICY, printed.getvalue())
-            target_root, receipt = m.load_bound(target)
-            for check in ("p0-release-smoke", "verify"):
-                self.assertEqual(receipt["checks"][check], before["checks"][check])
-            for check in (name, "vm:fixture"):
-                result = receipt["checks"][check]
-                transfer = result["evidence_transfer"]
-                self.assertEqual(transfer["review"], m.harness_only_review(["docs/review.md"]))
-                manifests = {transfer[key]: m.read_transfer_json(target / result["evidence_files"][role])
-                             for key, role in (("tested_manifest_sha256", "manifest"), ("target_manifest_sha256", "target_manifest"))}
-                arguments = (check, transfer["command"], m.transfer_candidate(receipt), result["log_sha256"], manifests)
-                m.validate_evidence_transfer(transfer, *arguments, target_root)
-                forged = copy.deepcopy(transfer)
-                forged["review"]["unchanged_scope"] += " tampered"
-                with self.assertRaisesRegex(ValueError, "policy transfer"):
-                    m.validate_evidence_transfer(forged, *arguments, target_root)
-                with self.assertRaisesRegex(ValueError, "policy transfer"):
-                    m.validate_evidence_transfer(transfer, *arguments)
-            tested, destination = m.EvidenceCandidate(source).manifest, m.EvidenceCandidate(target).manifest
-            for path in ("dev/release-publication.py", "dev/release.sh", "dev/ci/check.sh", ".github/workflows/ci.yml", "README.md"):
-                altered = copy.deepcopy(destination)
-                altered["source_entries"][path] = ["regular", "a" * 64]
-                self.assertIn(path, m.harness_only_changes(target_root, "vm:fixture", tested, altered))
-            peer_path = "config/profiles/peer/tests/e2e/acceptance.sh"
-            destination["source_entries"][peer_path][1] = "a" * 64
-            self.assertEqual(m.harness_only_changes(target_root, name, tested, destination), [peer_path, "docs/review.md"])
-            self.assertIsNone(m.harness_only_changes(target_root, "vm:fixture", tested, destination))
-
-    def test_harness_reuse_refuses_collector_lane_and_migration_changes(self):
-        cases = (("dev/release-acceptance.py", (root / "dev/release-acceptance.py").read_text() + "\n# changed\n"),
-                 ("dev/e2e/release-vm-check.sh", None), ("dev/ci/migration.py", None),
-                 ("config/profiles/sample/tests/e2e/acceptance-lanes.json", json.dumps({"schema_version": 1,
-                     "lanes": [{"id": lane, "arguments": ["--lane", lane, "--changed"]} for lane in ("one", "two")]})))
-        for change, content in cases:
-            with self.subTest(change=change), tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-                source, target, _ = self.live_profile_candidates(Path(temporary), change, extra_checks=("vm:fixture",), content=content)
-                before = (target / "receipt.json").read_bytes()
-                with redirect_stdout(io.StringIO()) as printed:
-                    self.assertEqual(m.reuse_isolated_tests(target, [source]), [])
-                self.assertIn("REUSE-SKIP", printed.getvalue())
-                self.assertEqual((target / "receipt.json").read_bytes(), before)
-
-    def test_prepare_reviews_writes_unsigned_drafts_and_explains_skips(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            source, target, name = self.live_profile_candidates(directory, "dev/release-acceptance.py",
-                extra_checks=("vm:fixture", "p0-release-smoke", "verify"),
-                content=(root / "dev/release-acceptance.py").read_text() + "\n# reviewed change\n")
-            before = {path: (path / "receipt.json").read_bytes() for path in (source, target)}
-            request_path = directory / "REQUEST.json"
-            with redirect_stdout(io.StringIO()) as printed:
-                request = m.prepare_reviews(target, [target, source, source], request_path)
-            self.assertEqual([item["check"] for item in request["checks"]], [name, "vm:fixture"])
-            self.assertTrue(all(item["review"] is None for item in request["checks"]))
-            self.assertIn("REVIEW-SKIP p0-release-smoke:", printed.getvalue())
-            self.assertIn("must run on the final candidate bytes", printed.getvalue())
-            self.assertIn("REVIEW-SKIP profile:sample/two:", printed.getvalue())
-            self.assertIn("no complete original direct PASS", printed.getvalue())
-            m.batch_request(request_path)
-            for item, path in zip(request["checks"], sorted((directory / "REQUEST-reviews").glob("*.json"))):
-                draft = m.read_transfer_json(path)
-                self.assertEqual(draft["check"], item["check"])
-                self.assertEqual(draft["review"]["reason"], "")
-                self.assertEqual(draft["review"]["authorization_reference"], "")
-                self.assertIn("dev/release-acceptance.py", draft["review"]["unchanged_scope"])
-                self.assertIn(".provenance.json", draft["review"]["unchanged_scope"])
-                draft["review"] = {"unchanged_scope": "Reviewed collector-only change", "reason": "Fixture scope review",
-                                   "authorization_reference": "operator:fixture"}
-                path.write_text(json.dumps(draft))
-                item["review"] = {"path": str(path), "sha256": m.digest(path)}
-            for path, contents in before.items():
-                self.assertEqual((path / "receipt.json").read_bytes(), contents)
-            request_path.write_text(json.dumps(request))
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(m.transfer_batch(target, request_path), 0)
-
-    def test_reuse_and_import_accept_distinct_commit_provenance_only_for_isolated_tests(self):
-        # CI candidates of different commits record different sourceRevision values.
-        for operation in ("reuse", "import"):
-            with self.subTest(operation=operation), tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-                source, target, name = self.live_profile_candidates(
-                    Path(temporary), "config/profiles/peer/tests/e2e/acceptance.sh", revisions=("a" * 40, "b" * 40))
-                with redirect_stdout(io.StringIO()):
-                    if operation == "reuse":
-                        self.assertEqual(len(m.reuse_isolated_tests(target, [source])), 1)
-                    else:
-                        self.assertEqual(m.import_evidence(target, source, [name], True), 0)
-                _, receipt = m.load_bound(target)
-                self.assertEqual(receipt["checks"][name]["status"], "passed")
-                if operation == "import":
-                    provenance = receipt["checks"][name]["inherited_from"]["release_provenance"]
-                    self.assertEqual(provenance["scope"], "generated-at-and-revision")
-                    self.assertEqual({(item["source_revision"], item["target_revision"]) for item in provenance["files"].values()},
-                                     {("a" * 40, "b" * 40)})
-                    for change in ({"target_revision": "c" * 40}, {"source_revision": "b" * 40}):
-                        forged = copy.deepcopy(receipt)
-                        next(iter(forged["checks"][name]["inherited_from"]["release_provenance"]["files"].values())).update(change)
-                        m.save(target, forged)
-                        with self.assertRaisesRegex(ValueError, "inherited release provenance changed"):
-                            m.load_bound(target)
-                    m.save(target, receipt)
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            source, target, name = self.live_profile_candidates(
-                Path(temporary), "config/profiles/peer/tests/e2e/acceptance.sh", revisions=("unknown", "b" * 40))
-            with redirect_stdout(io.StringIO()) as printed:
-                self.assertEqual(m.reuse_isolated_tests(target, [source]), [])
-            self.assertIn("REUSE-SKIP " + name + ": source-candidate: evidence import release provenance identity differs", printed.getvalue())
-
     def test_update_contract_and_migration_paths_exclude_tests(self):
         self.assertEqual(m.migration_paths([
             "scripts/install-runtime-release.sh", "internal/cli/update.go", "internal/cli/release_transition.go",
@@ -1117,750 +803,6 @@ exit "$COLLECTOR_EXIT"
             "dev/e2e/release-transition.sh", "tests/fixtures/migrations/a.json", "internal/cli/status.go", "dev/package-engine.sh"]),
             ["config/migrations.json", "dev/bootstrap-runtime.sh", "dev/release-assets.sh", "internal/adapters/releaseruntime/retained.go",
              "internal/cli/release_transition.go", "internal/cli/update.go", "internal/migration/step.go", "scripts/install-runtime-release.sh"])
-
-    def test_reuse_and_import_refuse_owner_product_and_shared_test_changes(self):
-        for change, shared in (("config/profiles/sample/tests/e2e/helper.sh", False),
-                               ("scripts/product.sh", False),
-                               ("config/profiles/peer/tests/e2e/acceptance.sh", True)):
-            with self.subTest(change=change), tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-                source, target, name = self.live_profile_candidates(Path(temporary), change, shared)
-                before = (target / "receipt.json").read_bytes()
-                with redirect_stdout(io.StringIO()) as printed:
-                    self.assertEqual(m.reuse_isolated_tests(target, [source]), [])
-                self.assertIn("REUSE-SKIP " + name + ": source-candidate: ", printed.getvalue())
-                self.assertEqual((target / "receipt.json").read_bytes(), before)
-                with self.assertRaisesRegex(ValueError, "(source identity|owning profile or shared inputs|candidate identity)"):
-                    m.import_evidence(target, source, [name], True)
-                self.assertEqual((target / "receipt.json").read_bytes(), before)
-
-    def test_transfer_never_crosses_migration_changes_or_final_bytes_checks(self):
-        same, other = "a" * 64, "b" * 64
-        old = {"internal/cli/update.go": ["regular", "1" * 64], "docs/migration.md": ["regular", "2" * 64]}
-        docs = {**old, "docs/migration.md": ["regular", "3" * 64]}
-        migration = {**old, "internal/releasetransition/plan.go": ["regular", "4" * 64], "config/identity/transition.py": ["regular", "5" * 64]}
-        self.assertEqual(m.transfer_scope_refusals("local-adapters", same, other, old, docs), [])
-        self.assertEqual(m.transfer_scope_refusals("verify", same, same, old, old), [])
-        refusals = m.transfer_scope_refusals("verify", same, other, old, migration)
-        self.assertEqual(len(refusals), 2)
-        self.assertIn("verify must run on the final candidate bytes", refusals[0])
-        self.assertIn("config/identity/transition.py, internal/releasetransition/plan.go", refusals[1])
-        self.assertEqual(m.transfer_scope_refusals("p0-release-smoke", same, other), [
-            "p0-release-smoke must run on the final candidate bytes; rerun it on this candidate"])
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            first, _, name, declaration, review = self.transfer_fixture(directory)
-            checkout = directory / "checkout"
-            (checkout / "internal/migration").mkdir(parents=True)
-            (checkout / "internal/migration/step.go").write_text("package migration\n")
-            third = directory / "third"
-            _, receipt = prepare_fixture(checkout, third)
-            review["target"] = m.transfer_candidate(receipt)
-            declaration.write_text(json.dumps(review))
-            before = (third / "receipt.json").read_bytes()
-            with self.assertRaisesRegex(ValueError, "migration or update-contract changes .*internal/migration/step.go"):
-                m.transfer_evidence(third, first, name, declaration)
-            self.assertEqual((third / "receipt.json").read_bytes(), before)
-
-    def test_batch_plan_scans_unique_candidates_once_and_does_not_mutate_evidence(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            source, target, path, request = self.batch_fixture(Path(temporary))
-            before = (target / "receipt.json").read_bytes()
-            inventory = sorted(str(item.relative_to(target)) for item in target.rglob("*"))
-            with patch.object(m, "source_entries", wraps=m.source_entries) as scans, \
-                 patch.object(m, "source_fingerprint", side_effect=AssertionError("redundant source fingerprint scan")), \
-                 redirect_stdout(io.StringIO()):
-                report = m.transfer_batch(target, path, plan=True)
-            self.assertEqual(scans.call_count, 2)
-            self.assertEqual({call.args[0] for call in scans.call_args_list}, {source / "source", target / "source"})
-            self.assertEqual((target / "receipt.json").read_bytes(), before)
-            self.assertEqual(sorted(str(item.relative_to(target)) for item in target.rglob("*")), inventory)
-            self.assertEqual(len(report["manifests"]), 2)
-            self.assertEqual(len(report["pairs"]), 1)
-            self.assertEqual(set(report["pairs"][0]["source_changes"]), {"reviewed-document.txt"})
-            self.assertEqual(report["pairs"][0]["release_scope"], "generated-at-only")
-            for decision in report["checks"]:
-                self.assertNotIn("source_entries", decision)
-                self.assertTrue(all(value == "" for value in decision["review_draft"]["review"].values()))
-            shared_bytes = len(m.evidence_bytes(report))
-            repeated_bytes = sum(len(m.evidence_bytes(report["manifests"])) for _ in report["checks"])
-            self.assertLess(shared_bytes, repeated_bytes)
-            print(f"MEASURE batch_checks=2 unique_scans=2 shared_plan_bytes={shared_bytes} repeated_manifest_bytes={repeated_bytes}")
-            with self.assertRaisesRegex(ValueError, "1 MiB"):
-                m.bounded_batch({"padding": "x" * (1 << 20)})
-            invalid = copy.deepcopy(request)
-            invalid["checks"].append(copy.deepcopy(invalid["checks"][0]))
-            path.write_text(json.dumps(invalid))
-            with self.assertRaisesRegex(ValueError, "duplicate"):
-                m.transfer_batch(target, path, plan=True)
-
-    def test_batch_atomic_application_ordered_locks_and_idempotent_retry(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            source, target, path, request = self.batch_fixture(directory)
-            alias = directory / "source-alias"
-            alias.symlink_to(source, target_is_directory=True)
-            request["checks"][1]["source"] = str(alias)
-            path.write_text(json.dumps(request))
-            acquired, native_lock = [], m.acceptance_lock
-            @m.contextmanager
-            def lock(output, shared=False):
-                acquired.append((output, shared))
-                with native_lock(output, shared):
-                    yield
-            with patch.object(m, "acceptance_lock", side_effect=lock), patch.object(m, "save", wraps=m.save) as saved, \
-                 patch.object(m, "source_entries", wraps=m.source_entries) as scans:
-                self.assertEqual(m.transfer_batch(target, path), 0)
-            self.assertEqual(saved.call_count, 1)
-            self.assertEqual(scans.call_count, 2)
-            self.assertEqual(acquired, [(candidate, candidate != target) for candidate in sorted((source, target), key=str)])
-            _, receipt = m.load_bound(target)
-            self.assertTrue(all(receipt["checks"][item["check"]]["inherited"] for item in request["checks"]))
-            # Shared canonical target/source manifests are copied once for the whole transaction.
-            self.assertEqual(len({receipt["checks"][item["check"]]["evidence_files"]["manifest"] for item in request["checks"]}), 1)
-            before = (target / "receipt.json").read_bytes()
-            with patch.object(m, "save", side_effect=AssertionError("retry rewrote receipt")), \
-                 patch.object(m.shutil, "copyfileobj", side_effect=AssertionError("retry copied evidence")):
-                self.assertEqual(m.transfer_batch(target, path), 0)
-            self.assertEqual((target / "receipt.json").read_bytes(), before)
-            # A later terminal failure supersedes the source attempt, but cannot erase the committed target fact.
-            source_root, old = m.load_bound(source)
-            name = request["checks"][0]["check"]
-            result = copy.deepcopy(old["checks"][name])
-            result.pop("original_attempt")
-            result.update(status="failed", exit_code=23)
-            old["checks"][name] = result
-            result["original_attempt"] = m.completed_attempt(source, source_root, old, name, result)
-            m.save(source, old)
-            self.assertEqual(m.transfer_batch(target, path), 0)
-            invalid = copy.deepcopy(request)
-            invalid["checks"][0]["attempt"] = result["original_attempt"]
-            path.write_text(json.dumps(invalid))
-            with self.assertRaisesRegex(ValueError, "conflicts"):
-                m.transfer_batch(target, path)
-
-    def test_batch_precommit_failures_preserve_receipt_and_foreign_staging(self):
-        for failure in ("authorization", "copy", "save", "failed-target", "self-source", "review-mutation", "request-mutation", "chain", "stale-attempt"):
-            with self.subTest(failure=failure), tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-                source, target, path, request = self.batch_fixture(Path(temporary))
-                foreign = target / ".transfer-unowned"
-                foreign.mkdir()
-                (foreign / "keep").write_text("unowned orphan staging is never applied\n")
-                if failure == "authorization":
-                    descriptor = request["checks"][1]["review"]
-                    review_path = Path(descriptor["path"])
-                    review = json.loads(review_path.read_text())
-                    review["review"]["authorization_reference"] = ""
-                    review_path.write_text(json.dumps(review))
-                    descriptor["sha256"] = m.digest(review_path)
-                if failure == "self-source":
-                    request["checks"][1]["source"] = str(target)
-                if failure == "chain":
-                    _, original = m.load_bound(source)
-                    result = original["checks"]["local-adapters"]
-                    result.pop("original_attempt")
-                    result.update(inherited=True, from_receipt_sha256="a" * 64, from_log_sha256=result["log_sha256"],
-                                  inherited_from={"scope": "exact-source", "source_fingerprint": original["source_fingerprint"],
-                                                  "target_source_fingerprint": original["source_fingerprint"]})
-                    request["checks"][1]["attempt"] = None
-                    m.save(source, original)
-                if failure == "stale-attempt":
-                    request["checks"][1]["attempt"]["id"] = "f" * 32
-                if failure == "failed-target":
-                    _, receipt = m.load_bound(target)
-                    receipt["checks"]["local-adapters"] = {"status": "failed", "exit_code": 23}
-                    m.save(target, receipt)
-                path.write_text(json.dumps(request))
-                before = (target / "receipt.json").read_bytes()
-                native_copy = m.shutil.copyfileobj
-                mutated = []
-                def copyfile(original, destination, *args):
-                    if not mutated:
-                        mutated.append(True)
-                        if failure == "copy":
-                            with Path(original.name).open("ab") as stream:
-                                stream.write(b"tamper during copy")
-                        if failure == "review-mutation":
-                            with Path(request["checks"][0]["review"]["path"]).open("ab") as stream:
-                                stream.write(b" ")
-                        if failure == "request-mutation":
-                            with path.open("ab") as stream:
-                                stream.write(b" ")
-                    return native_copy(original, destination, *args)
-                with patch.object(m.shutil, "copyfileobj", side_effect=copyfile):
-                    if failure == "save":
-                        with patch.object(m, "save", side_effect=OSError("precommit write failed")), self.assertRaises(OSError):
-                            m.transfer_batch(target, path)
-                    else:
-                        with self.assertRaises(ValueError):
-                            m.transfer_batch(target, path)
-                self.assertEqual((target / "receipt.json").read_bytes(), before)
-                self.assertTrue((foreign / "keep").exists())
-                self.assertEqual(list(target.glob("transfer-*")), [])
-                self.assertEqual(list(target.glob(".transfer-*")), [foreign])
-
-    def test_batch_postcommit_failures_preserve_references_and_report_committed(self):
-        for failure in ("event", "after-replace", "unknown-replace"):
-            with self.subTest(failure=failure), tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-                _, target, path, request = self.batch_fixture(Path(temporary))
-                native_save, native_read = m.save, m.read_transfer_json
-                replaced = []
-                def save(output, receipt):
-                    native_save(output, receipt)
-                    replaced.append(True)
-                    if failure != "event":
-                        raise OSError("directory durability confirmation unavailable")
-                def read(filename):
-                    if failure == "unknown-replace" and replaced and filename == target / "receipt.json":
-                        raise OSError("receipt read unavailable")
-                    return native_read(filename)
-                capture = io.StringIO()
-                with patch.object(m, "save", side_effect=save), patch.object(m, "read_transfer_json", side_effect=read), \
-                     patch.object(m, "event", side_effect=OSError("event sink unavailable")), redirect_stdout(capture):
-                    with self.assertRaisesRegex(ValueError, "commit state"):
-                        m.transfer_batch(target, path)
-                self.assertIn("state=" + ("unknown" if failure == "unknown-replace" else "committed"), capture.getvalue())
-                _, receipt = m.load_bound(target)
-                for item in request["checks"]:
-                    result = receipt["checks"][item["check"]]
-                    for filename in result["evidence_files"].values():
-                        self.assertTrue((target / filename).is_file())
-                self.assertEqual(m.transfer_batch(target, path), 0)
-
-    def test_batch_cli_flags_and_nonblocking_lock_refusal(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            source, target, path, _ = self.batch_fixture(Path(temporary))
-            before = (target / "receipt.json").read_bytes()
-            with m.acceptance_lock(source):
-                with self.assertRaisesRegex(ValueError, "already in use"):
-                    m.transfer_batch(target, path)
-            self.assertEqual((target / "receipt.json").read_bytes(), before)
-            for flags in (("--batch", str(path), "--check", "verify"), ("--plan",), ("--from", str(source), "--check", "verify")):
-                with patch.object(sys, "argv", ["release-acceptance", "transfer", "--output", str(target), *flags]), \
-                     redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
-                    m.main()
-                self.assertEqual(result.exception.code, 2)
-
-    def immutable_transfer_fixture(self, directory):
-        first, second, name, declaration, review = self.transfer_fixture(directory)
-        source_root, source = m.load_bound(first)
-        result = source["checks"][name]
-        result["original_attempt"] = m.completed_attempt(first, source_root, source, name, result)
-        m.save(first, source)
-        record, manifest = m.original_attempt(first, source, name, result)
-        target_root, target = m.load_bound(second)
-        review = {"schema_version": 2, "check": name, "tested_manifest_sha256": m.evidence_hash(manifest),
-            "target_manifest_sha256": m.evidence_hash(m.candidate_manifest(target_root, target)),
-            "original_attempt": result["original_attempt"], "review": review["review"], "standalone": None}
-        declaration.write_text(json.dumps(review))
-        return first, second, name, declaration, review
-
-    def test_immutable_transfer_survives_unrelated_receipt_updates_and_rejects_tampering(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            first, second, name, declaration, review = self.immutable_transfer_fixture(Path(temporary))
-            source_root, source = m.load_bound(first)
-            record, manifest = m.original_attempt(first, source, name, source["checks"][name])
-            for path in (first / "attempts" / (record["id"] + ".json"), first / source["checks"][name]["log"],
-                         first / "manifests" / (record["manifest_sha256"] + ".json")):
-                contents = path.read_bytes()
-                path.write_bytes(contents + b" ")
-                with self.assertRaises(ValueError):
-                    m.transfer_evidence(second, first, name, declaration)
-                path.write_bytes(contents)
-            for mutate in (lambda item: item.update(extra=True),
-                           lambda item: item["original_attempt"].update(id="c" * 32),
-                           lambda item: item.update(target_manifest_sha256="d" * 64)):
-                invalid = copy.deepcopy(review)
-                mutate(invalid)
-                declaration.write_text(json.dumps(invalid))
-                with self.assertRaises(ValueError):
-                    m.transfer_evidence(second, first, name, declaration)
-            declaration.write_text(json.dumps(review))
-            old_digest = m.digest(first / "receipt.json")
-            source["unrelated_note"] = "another check continued"
-            m.save(first, source)
-            self.assertNotEqual(m.digest(first / "receipt.json"), old_digest)
-            self.assertEqual(m.transfer_evidence(second, first, name, declaration), 0)
-            _, target = m.load_bound(second)
-            self.assertEqual(target["checks"][name]["evidence_transfer"]["schema_version"], 2)
-            self.assertNotIn("from_receipt_sha256", target["checks"][name])
-            self.assertNotIn("original_attempt", target["checks"][name])
-            m.supersede(first)
-            with self.assertRaises(ValueError):
-                m.transfer_evidence(second, first, name, declaration)
-
-    def test_current_attempt_crash_failure_and_orphan_never_restore_old_pass(self):
-        for crash in ("execute", "aggregate", "failed", "interrupted"):
-            with self.subTest(crash=crash), tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-                first, second, name, declaration, _ = self.immutable_transfer_fixture(Path(temporary))
-                _, before = m.load_bound(first)
-                old_reference = before["checks"][name]["original_attempt"]
-                terminal_execute = m.execute
-                def execute(check, command, root, output, env, slot=None):
-                    persisted = json.loads((output / "receipt.json").read_text())["checks"][check]
-                    self.assertEqual(persisted["status"], "running")
-                    self.assertNotIn("original_attempt", persisted)
-                    if crash == "execute":
-                        raise OSError("controller crashed")
-                    result = terminal_execute(check, command, root, output, env, slot)
-                    if crash in ("failed", "interrupted"):
-                        result.update(status=crash, exit_code=23 if crash == "failed" else -15,
-                                      termination="exit" if crash == "failed" else "signal")
-                    return result
-                save, count = m.save, []
-                def save_until_terminal(output, receipt):
-                    count.append(True)
-                    if crash == "aggregate" and len(count) == 3:
-                        raise OSError("aggregate commit failed")
-                    save(output, receipt)
-                with patch.object(m, "execute", side_effect=execute), patch.object(m, "save", side_effect=save_until_terminal), \
-                     patch.object(m, "execution_environment", return_value=before["environment"]):
-                    if crash in ("execute", "aggregate"):
-                        with self.assertRaises(OSError):
-                            m.run_checks(first, [], [name], True)
-                    else:
-                        self.assertEqual(m.run_checks(first, [], [name], True), 1)
-                _, after = m.load_bound(first)
-                current = after["checks"][name]
-                self.assertEqual(current["status"], "running" if crash in ("execute", "aggregate") else crash)
-                self.assertNotEqual(current.get("original_attempt"), old_reference)
-                attempts = list((first / "attempts").glob("*.json"))
-                self.assertEqual(len(attempts), 1 if crash == "execute" else 2)
-                with self.assertRaises(ValueError):
-                    m.transfer_evidence(second, first, name, declaration)
-                # The historical PASS remains intact, including after an unindexed terminal record.
-                self.assertEqual(json.loads((first / "attempts" / (old_reference["id"] + ".json")).read_text())["result"]["status"], "passed")
-
-    def test_immutable_creation_exact_modes_and_incomplete_foreign_records(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            first, _, name, _, _ = self.immutable_transfer_fixture(Path(temporary))
-            _, source = m.load_bound(first)
-            result = source["checks"][name]
-            record, manifest = m.original_attempt(first, source, name, result)
-            legacy = {"schema_version": 1, "check": name, "tested": manifest["candidate"], "target": manifest["candidate"],
-                "command": record["command"], "origin": "receipt", "preparation_environment": manifest["environment"],
-                "artifacts": {"receipt": m.digest(first / "receipt.json"), "review": "a" * 64, "log": result["log_sha256"]},
-                "review": {"unchanged_scope": "Synthetic scope", "reason": "Fixture review", "authorization_reference": "fixture"},
-                **m.attempt_facts(record)}
-            m.validate_evidence_transfer(legacy, name, result["command"], manifest["candidate"], result["log_sha256"])
-            # Immutable v1 manifests retain their original accepted text; transfer declarations have narrower public bounds.
-            for field, value in (("version", "v" * 65), ("version", " "), ("version", "test\nversion"),
-                                 ("runtime_file", "r" * 129), ("runtime_file", "runtime\nfile"), ("asset", "a" * 129)):
-                with self.subTest(field=field, value=value):
-                    compatible = copy.deepcopy(manifest)
-                    candidate = compatible["candidate"]
-                    if field == "runtime_file":
-                        candidate["release_files"][value] = candidate["release_files"].pop(candidate["runtime_file"])
-                    if field == "asset":
-                        candidate["release_files"][value] = "b" * 64
-                    else:
-                        candidate[field] = value
-                    m.validate_manifest(compatible)
-                    transfer = {**legacy, "tested": candidate, "target": candidate}
-                    with self.assertRaisesRegex(ValueError, "transferred candidate"):
-                        m.validate_evidence_transfer(transfer, name, result["command"], candidate, result["log_sha256"])
-            for field, value in (("version", ""), ("version", None), ("runtime_file", "../foreign"), ("runtime_sha256", "c" * 64)):
-                invalid = copy.deepcopy(manifest)
-                invalid["candidate"][field] = value
-                with self.assertRaises(ValueError):
-                    m.validate_manifest(invalid)
-            path = first / "attempts" / (record["id"] + ".json")
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
-            original = path.read_bytes()
-            with self.assertRaises(FileExistsError):
-                m.immutable_json(path, {"replacement": True})
-            self.assertEqual(path.read_bytes(), original)
-            for mutate in (lambda item: item["result"].update(capture_status=None),
-                           lambda item: item["result"].update(duration_seconds=None),
-                           lambda item: item["result"].update(execution_environment=None),
-                           lambda item: item.update(manifest_sha256="f" * 64),
-                           lambda item: item["result"].update(extra=True)):
-                invalid = copy.deepcopy(record)
-                mutate(invalid)
-                with self.assertRaises(ValueError):
-                    m.validate_attempt(invalid, manifest, name, result["command"], result["log_sha256"])
-            # Every terminal state is checked against its candidate, reference and log.
-            result.update(status="failed", exit_code=23)
-            result["original_attempt"] = m.completed_attempt(first, first / "source", source, name, result)
-            m.save(first, source)
-            path = first / "attempts" / (result["original_attempt"]["id"] + ".json")
-            path.write_bytes(path.read_bytes() + b" ")
-            with self.assertRaises(ValueError):
-                m.load_bound(first)
-
-    def test_reviewed_receipt_transfer_retains_old_identity_and_strict_import(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            first, second, name, declaration, review = self.transfer_fixture(Path(temporary))
-            old_receipt = (first / "receipt.json").read_bytes()
-            with self.assertRaises(ValueError):
-                m.import_evidence(second, first, [name])
-            self.assertEqual(m.transfer_evidence(second, first, name, declaration), 0)
-            _, target = m.load_bound(second)
-            result = target["checks"][name]
-            self.assertNotEqual(result["evidence_transfer"]["tested"]["runtime_sha256"], target["runtime_sha256"])
-            self.assertEqual(result["evidence_transfer"]["target"], review["target"])
-            self.assertEqual(result["execution"], "inherited")
-            self.assertEqual(target["coverage"]["inherited"], [name])
-            self.assertNotIn(name, target["coverage"]["executed"])
-            self.assertEqual(target["checks"]["compatibility"]["status"], "pending")
-            self.assertEqual((first / "receipt.json").read_bytes(), old_receipt)
-            for filename in result["evidence_files"].values():
-                self.assertEqual((second / filename).stat().st_mode & 0o777, 0o600)
-            result["evidence_transfer"]["actual_command"] = ["wrong-command"]
-            m.save(second, target)
-            with self.assertRaises(ValueError):
-                m.load_bound(second)
-
-    def test_ordinary_import_rejects_reviewed_transfer_before_batch_writes(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            first, second, name, declaration, _ = self.transfer_fixture(directory)
-            self.assertEqual(m.transfer_evidence(second, first, name, declaration), 0)
-            source_root, source = m.load_bound(second)
-            executed = "profile:sample/two"
-            command = m.commands(source_root, "test", source["profiles"])[executed]
-            source["checks"][executed] = m.execute(executed, command, source_root, second, m.clean_environment(), 1)
-            m.save(second, source)
-            third = directory / "third"
-            prepare_fixture(directory / "checkout", third)
-            before = {path.name: path.read_bytes() for path in third.iterdir() if path.is_file()}
-            with self.assertRaisesRegex(ValueError, "cannot chain reviewed evidence transfers"):
-                m.import_evidence(third, second, [executed, name])
-            self.assertEqual({path.name: path.read_bytes() for path in third.iterdir() if path.is_file()}, before)
-            _, target = m.load_bound(third)
-            self.assertEqual(target["checks"][name]["status"], "pending")
-            self.assertEqual(target["checks"][executed]["status"], "pending")
-            self.assertEqual(m.import_evidence(third, second, [executed]), 0)
-            _, target = m.load_bound(third)
-            self.assertEqual(target["checks"][executed]["status"], "passed")
-
-    def test_reviewed_transfer_rejects_missing_authorization_binding_and_original_pass(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            first, second, name, declaration, review = self.transfer_fixture(Path(temporary))
-            before = (second / "receipt.json").read_bytes()
-            for change in (lambda r: r["review"].update(authorization_reference=""),
-                           lambda r: r.update(schema_version=True),
-                           lambda r: r["review"].update(unchanged_scope=""),
-                           lambda r: r["target"].update(runtime_sha256="f" * 64),
-                           lambda r: r.update(check="compatibility")):
-                invalid = copy.deepcopy(review)
-                change(invalid)
-                declaration.write_text(json.dumps(invalid))
-                with self.assertRaises(ValueError):
-                    m.transfer_evidence(second, first, name, declaration)
-                self.assertEqual((second / "receipt.json").read_bytes(), before)
-            _, old = m.load_bound(first)
-            declaration.write_text(json.dumps(review)[:-1] + ', "check": "verify"}')
-            with self.assertRaisesRegex(ValueError, "duplicate"):
-                m.transfer_evidence(second, first, name, declaration)
-            original = copy.deepcopy(old["checks"][name])
-            for status, code in (("failed", 1), ("interrupted", -15), ("pending", None), ("passed", 1), ("passed", True)):
-                old["checks"][name] = {**original, "status": status, "exit_code": code}
-                m.save(first, old)
-                review["source_receipt_sha256"] = m.digest(first / "receipt.json")
-                declaration.write_text(json.dumps(review))
-                with self.assertRaises(ValueError):
-                    m.transfer_evidence(second, first, name, declaration)
-                self.assertEqual((second / "receipt.json").read_bytes(), before)
-
-    def test_standalone_transfer_requires_original_complete_native_and_controller_evidence(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            first, second, name, declaration, review = self.transfer_fixture(Path(temporary), standalone=True)
-            before = (second / "receipt.json").read_bytes()
-            for role, mutate in (("native", lambda r: r.update(exit_code=1)),
-                                 ("native", lambda r: r.update(session_id=123)),
-                                 ("launch", lambda r: r["argv"].__setitem__(-4, "foreign.sh"))):
-                path = Path(review["standalone"][role]["path"])
-                original = path.read_bytes()
-                invalid = json.loads(original)
-                mutate(invalid)
-                path.write_text(json.dumps(invalid))
-                review["standalone"][role]["sha256"] = m.digest(path)
-                declaration.write_text(json.dumps(review))
-                with self.assertRaises(ValueError):
-                    m.transfer_evidence(second, first, name, declaration)
-                self.assertEqual((second / "receipt.json").read_bytes(), before)
-                path.write_bytes(original)
-                review["standalone"][role]["sha256"] = m.digest(path)
-            log = Path(review["standalone"]["log"]["path"])
-            original_log = log.read_bytes()
-            log.write_text("incomplete controller\n")
-            review["standalone"]["log"]["sha256"] = m.digest(log)
-            declaration.write_text(json.dumps(review))
-            with self.assertRaises(ValueError):
-                m.transfer_evidence(second, first, name, declaration)
-            log.write_bytes(original_log.replace(b"cleaned vm=1 exit_code=0", b"cleaned vm=1 exit_code=1"))
-            review["standalone"]["log"]["sha256"] = m.digest(log)
-            declaration.write_text(json.dumps(review))
-            with self.assertRaises(ValueError):
-                m.transfer_evidence(second, first, name, declaration)
-            log.write_bytes(original_log)
-            review["standalone"]["log"]["sha256"] = m.digest(log)
-            declaration.write_text(json.dumps(review))
-            self.assertEqual(m.transfer_evidence(second, first, name, declaration), 0)
-            _, target = m.load_bound(second)
-            result = target["checks"][name]
-            self.assertIsNone(result["duration_seconds"])
-            self.assertIsNone(result["execution_environment"])
-            self.assertEqual(result["evidence_transfer"]["launched_at_utc"], "2026-01-01T00:00:00+00:00")
-            self.assertEqual(result["environments"][0]["base_fingerprint"], "a" * 64)
-            self.assertEqual(json.loads((first / "receipt.json").read_text())["checks"][name]["status"], "pending")
-            (second / result["evidence_files"]["native"]).write_text("tampered")
-            with self.assertRaises(ValueError):
-                m.load_bound(second)
-
-    def test_standalone_direct_controller_keeps_optional_phases_unknown(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            first, second, name, declaration, review = self.transfer_fixture(Path(temporary), standalone=True)
-            old_receipt = (first / "receipt.json").read_bytes()
-            before = (second / "receipt.json").read_bytes()
-            log, launch = Path(review["standalone"]["log"]["path"]), Path(review["standalone"]["launch"]["path"])
-            record = partial(lease_record, slot=2)
-            nested = "E2E lease: yard=nested project=p run=fedcba98 purpose=t slot=slot-003 type=android-test vms=1 base=" + "b" * 64 + "\n"
-            direct = (clean_lease(vms=2, staged=(1, 2)).replace(record("cleaned vm=1 exit_code=0"), nested + record("cleaned vm=1 exit_code=0"))
-                + "sample_source_bundle_sha256=" + review["tested"]["candidate_bundle_sha256"] + " base_fingerprint=" + "a" * 64 + " lane=one\n")
-            second_lease = clean_lease(run="0123abce").replace(record("cleaned vm=1 exit_code=0", run="0123abce"), "")
-            def write(text, argv=None):
-                log.write_text(text)
-                review["standalone"]["log"]["sha256"] = m.digest(log)
-                if argv is not None:
-                    launch.write_text(json.dumps(dict(json.loads(launch.read_text()), argv=argv)))
-                    review["standalone"]["launch"]["sha256"] = m.digest(launch)
-                declaration.write_text(json.dumps(review))
-            argv = json.loads(launch.read_text())["argv"]
-            for label, invalid, launcher, reason in (
-                    ("staged VM without cleanup", LANE_HEADER + direct.replace(record("cleaned vm=2 exit_code=0"), ""), argv, "staged VM2 has no confirmed"),
-                    ("failed guest cleanup", LANE_HEADER + direct.replace("cleaned vm=2 exit_code=0", "cleaned vm=2 exit_code=3"), argv, "guest cleanup of VM2 exited 3"),
-                    ("no release", LANE_HEADER + direct.replace(record("release exit_code=0"), ""), argv, "no confirmed release"),
-                    ("final typed refusal", LANE_HEADER + direct + record("request", run="0123abce") + record("refused resource=memory", run="0123abce"), argv, "refused for memory"),
-                    ("release for another slot", LANE_HEADER + direct.replace(record("release exit_code=0"), lease_record("release exit_code=0", slot=3)), argv, "not the lane slot"),
-                    ("second lease without cleanup", LANE_HEADER + direct + second_lease, argv, "staged VM1 has no confirmed"),
-                    ("records of another lane", LANE_HEADER + direct.replace(FIXTURE_LANE, "f" * 32), argv, "completed no lease"),
-                    # r4: the header is required and must name the launcher's lane.
-                    ("log without a lane header", direct, argv, "no lane header"),
-                    ("header of another lane", LANE_HEADER.replace(FIXTURE_LANE, "f" * 32) + direct, argv, "differs from the log header"),
-                    ("launcher without a lane ID", LANE_HEADER + direct, [value for value in argv if not value.startswith("SUBYARD_E2E_LANE=")], "assigns no SUBYARD_E2E_LANE")):
-                with self.subTest(label):
-                    write(invalid, launcher)
-                    with self.assertRaisesRegex(ValueError, reason):
-                        m.transfer_evidence(second, first, name, declaration)
-                    self.assertEqual((second / "receipt.json").read_bytes(), before)
-            # r4: untagged phase output never changes the verdict: P0's expected guest exit 23, a guest's
-            # own failed cleanup, failed fixture phases and markers, and no cleanup/release end.
-            noise = ("E2E_PHASE phase=guest state=end duration_seconds=1 exit_code=23 vm=1\n"
-                     "E2E_PHASE phase=guest-cleanup state=end duration_seconds=1 exit_code=1 vm=2\n"
-                     "E2E_PHASE phase=guest-cleanup state=end duration_seconds=1 exit_code=3\n"
-                     "E2E_PHASE phase=fixture/sample state=end duration_seconds=1 exit_code=1\n  [fail] phase=sample\n")
-            # A typed capacity refusal before the lease is recovered, as it is for a collected result.
-            write(LANE_HEADER + "E2E_PHASE phase=allocation state=end duration_seconds=1 exit_code=4\n" + record("request", run="0123abce")
-                  + record("refused resource=memory", run="0123abce") + direct.replace(nested, nested + noise), argv)
-            self.assertEqual(m.transfer_evidence(second, first, name, declaration), 0)
-            _, target = m.load_bound(second)
-            result = target["checks"][name]
-            self.assertEqual(result["execution"], "inherited")
-            # The nested guest client's grant is not an environment of this lane.
-            self.assertEqual(result["environments"], [{"type": "subyard-pair", "vm_count": 2, "base_fingerprint": "a" * 64}])
-            self.assertIsNone(result["duration_seconds"])
-            self.assertNotIn("phases", result)
-            self.assertEqual((first / "receipt.json").read_bytes(), old_receipt)
-            # r4: a changed hash-bound artifact is a provenance error, never a PASS to rerun.
-            copied = second / result["evidence_files"]["launch"]
-            copied.write_text("{}")
-            with self.assertRaisesRegex(ValueError, "artifact changed"):
-                m.load_bound(second, context={})
-
-    def test_retained_launcher_with_another_lane_id_is_rerun(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            first, second, name, declaration, review = self.transfer_fixture(Path(temporary), standalone=True)
-            launch = Path(review["standalone"]["launch"]["path"])
-            argv = [("SUBYARD_E2E_LANE=" + "f" * 32 if value.startswith("SUBYARD_E2E_LANE=") else value)
-                    for value in json.loads(launch.read_text())["argv"]]
-            launch.write_text(json.dumps(dict(json.loads(launch.read_text()), argv=argv)))
-            review["standalone"]["launch"]["sha256"] = m.digest(launch)
-            declaration.write_text(json.dumps(review))
-            # r5: an earlier collector committed this transfer without comparing launcher and header.
-            reader = m.lane_evidence
-            with patch.object(m, "lane_evidence", side_effect=lambda log, slot, declared=None: reader(log, slot)):
-                self.assertEqual(m.transfer_evidence(second, first, name, declaration), 0)
-            _, loaded = m.load_bound(second, context={"attempts": {}})
-            self.assertEqual((loaded["checks"][name]["status"], loaded["checks"][name]["reason"]),
-                             ("failed", "the launcher lane ID differs from the log header"))
-
-    def raw_standalone_fixture(self, directory):
-        first, second, name, declaration, review = self.transfer_fixture(directory, standalone=True)
-        launch_path = Path(review["standalone"]["launch"]["path"])
-        launch = json.loads(launch_path.read_text())
-        launch = {"cwd": launch["cwd"], "argv": launch["argv"],
-                  "started_at": "2026-01-01T00:00:00+00:00", "started_monotonic": 123.5}
-        launch_path.write_text(json.dumps(launch))
-        review["standalone"]["launch"]["sha256"] = m.digest(launch_path)
-        declaration.write_text(json.dumps(review))
-        return first, second, name, declaration, review
-
-    def test_raw_standalone_launch_binds_original_bundle_without_rewriting_evidence(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            first, second, name, declaration, review = self.raw_standalone_fixture(directory)
-            originals = {role: Path(item["path"]).read_bytes() for role, item in review["standalone"].items()}
-            receipt = (first / "receipt.json").read_bytes()
-            self.assertEqual(m.transfer_evidence(second, first, name, declaration), 0)
-            _, target = m.load_bound(second)
-            result = target["checks"][name]
-            self.assertEqual((result["status"], result["exit_code"], result["execution"]), ("passed", 0, "inherited"))
-            self.assertIsNone(result["duration_seconds"])
-            self.assertIsNone(result["execution_environment"])
-            self.assertEqual(result["evidence_transfer"]["launched_at_utc"], "2026-01-01T00:00:00+00:00")
-            self.assertEqual((first / "receipt.json").read_bytes(), receipt)
-            for role, original in originals.items():
-                self.assertEqual(Path(review["standalone"][role]["path"]).read_bytes(), original)
-                self.assertEqual((second / result["evidence_files"][role]).read_bytes(), original)
-            first.rename(directory / "retired-original")
-            self.assertEqual(m.load_bound(second)[1]["checks"][name], result)
-            copied = second / result["evidence_files"]["launch"]
-            data = json.loads(copied.read_text())
-            data["started_at"] = "not-a-time"
-            copied.write_text(json.dumps(data))
-            with self.assertRaises(ValueError):
-                m.load_bound(second)
-
-    def test_raw_standalone_launch_rejects_malformed_binding_time_transport_and_native(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            first, second, name, declaration, review = self.raw_standalone_fixture(Path(temporary))
-            files = {role: Path(item["path"]) for role, item in review["standalone"].items()}
-            launch = json.loads(files["launch"].read_text())
-            native = json.loads(files["native"].read_text())
-            before = (second / "receipt.json").read_bytes()
-            for change in ("partial-rich", "bad-source", "bad-runtime", "bad-bundle", "bad-script", "cwd", "wrapper", "hash", "path", "env", "command", "slot", "lane", "missing-time", "bad-time", "naive-time", "clock", "contradictory-time", "failed", "nonterminal"):
-                invalid_launch, invalid_native = copy.deepcopy(launch), copy.deepcopy(native)
-                if change in ("partial-rich", "bad-source", "bad-runtime", "bad-bundle", "bad-script"):
-                    if change == "partial-rich":
-                        invalid_launch["source_fingerprint"] = review["tested"]["source_fingerprint"]
-                    else:
-                        invalid_launch.update(source_fingerprint=review["tested"]["source_fingerprint"],
-                            runtime_sha256=review["tested"]["runtime_sha256"], bundle_sha256=review["tested"]["candidate_bundle_sha256"],
-                            acceptance_script_sha256=m.digest(first / "source" / launch["argv"][11]))
-                        key = {"bad-source": "source_fingerprint", "bad-runtime": "runtime_sha256", "bad-bundle": "bundle_sha256", "bad-script": "acceptance_script_sha256"}[change]
-                        invalid_launch[key] = None
-                elif change == "cwd":
-                    invalid_launch["cwd"] = str(second / "source")
-                elif change in ("wrapper", "hash", "path", "env", "command", "slot", "lane"):
-                    index, value = {"wrapper": (0, "sh"), "hash": (8, "SUBYARD_E2E_CANDIDATE_SHA256=" + "f" * 64),
-                        "path": (7, "SUBYARD_E2E_CANDIDATE_BUNDLE=/wrong/bundle"), "env": (6, "OTHER=/wrong"),
-                        "command": (11, "foreign.sh"), "slot": (-1, "0"), "lane": (9, "SUBYARD_E2E_LANE=short")}[change]
-                    invalid_launch["argv"][index] = value
-                elif change == "missing-time":
-                    del invalid_launch["started_at"]
-                elif change in ("bad-time", "naive-time", "clock", "contradictory-time"):
-                    key, value = {"bad-time": ("started_at", "not-a-time"), "naive-time": ("started_at", "2026-01-01T00:00:00"),
-                        "clock": ("started_monotonic", "unknown"), "contradictory-time": ("launched_at_utc", "2026-01-02T00:00:00+00:00")}[change]
-                    invalid_launch[key] = value
-                else:
-                    invalid_native.update({"exit_code": 1} if change == "failed" else {"session_id": 123})
-                files["launch"].write_text(json.dumps(invalid_launch))
-                files["native"].write_text(json.dumps(invalid_native))
-                for role in ("launch", "native"):
-                    review["standalone"][role]["sha256"] = m.digest(files[role])
-                declaration.write_text(json.dumps(review))
-                with self.subTest(change=change), self.assertRaises(ValueError):
-                    m.transfer_evidence(second, first, name, declaration)
-                self.assertEqual((second / "receipt.json").read_bytes(), before)
-
-    def test_raw_standalone_launch_refuses_checksum_consistent_but_different_bundle(self):
-        for change in ("source", "mode", "runtime", "metadata", "extra"):
-            with self.subTest(change=change), tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-                directory = Path(temporary)
-                first, second, name, declaration, review = self.raw_standalone_fixture(directory)
-                _, receipt = m.load_bound(first)
-                bundle = first / "candidate-bundle.tar.gz"
-                replacement = directory / "changed-bundle.tar.gz"
-                selected = {"source": "config/profiles/sample/tests/e2e/acceptance.sh", "mode": "config/profiles/sample/tests/e2e/acceptance.sh",
-                    "runtime": ".subyard-acceptance/release/" + receipt["runtime_file"], "metadata": ".subyard-acceptance/candidate.json"}.get(change)
-                with tarfile.open(bundle, "r:gz") as original, tarfile.open(replacement, "w:gz") as changed:
-                    for member in original.getmembers():
-                        data = original.extractfile(member).read()
-                        member = copy.copy(member)
-                        if member.name == selected:
-                            if change == "mode":
-                                member.mode ^= 0o111
-                            else:
-                                data += b"tampered"
-                                member.size = len(data)
-                        changed.addfile(member, io.BytesIO(data))
-                    if change == "extra":
-                        member = tarfile.TarInfo("unbound-source.txt")
-                        member.mode, member.size = 0o644, 4
-                        changed.addfile(member, io.BytesIO(b"oops"))
-                replacement.replace(bundle)
-                receipt["candidate_bundle_sha256"] = m.digest(bundle)
-                m.save(first, receipt)
-                review["tested"] = m.transfer_candidate(receipt)
-                review["source_receipt_sha256"] = m.digest(first / "receipt.json")
-                launch_path = Path(review["standalone"]["launch"]["path"])
-                launch = json.loads(launch_path.read_text())
-                launch["argv"][8] = "SUBYARD_E2E_CANDIDATE_SHA256=" + receipt["candidate_bundle_sha256"]
-                launch_path.write_text(json.dumps(launch))
-                review["standalone"]["launch"]["sha256"] = m.digest(launch_path)
-                declaration.write_text(json.dumps(review))
-                before = (second / "receipt.json").read_bytes()
-                with self.assertRaisesRegex(ValueError, "tested bundle"):
-                    m.transfer_evidence(second, first, name, declaration)
-                self.assertEqual((second / "receipt.json").read_bytes(), before)
-
-    def test_raw_standalone_bundle_bounds_directory_members(self):
-        for change in ("ancestor", "unowned", "duplicate"):
-            with self.subTest(change=change), tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-                directory = Path(temporary)
-                first, second, name, declaration, review = self.raw_standalone_fixture(directory)
-                _, receipt = m.load_bound(first)
-                bundle, replacement = first / "candidate-bundle.tar.gz", directory / "changed-bundle.tar.gz"
-                directories = (["config"] if change == "ancestor" else ["config", "config"]
-                               if change == "duplicate" else [f"unowned-directory-{i}" for i in range(32)])
-                with tarfile.open(bundle, "r:gz") as original, tarfile.open(replacement, "w:gz") as changed:
-                    for path in directories:
-                        member = tarfile.TarInfo(path)
-                        member.type = tarfile.DIRTYPE
-                        changed.addfile(member)
-                    for member in original:
-                        changed.addfile(member, original.extractfile(member))
-                replacement.replace(bundle)
-                receipt["candidate_bundle_sha256"] = m.digest(bundle)
-                m.save(first, receipt)
-                review["tested"] = m.transfer_candidate(receipt)
-                review["source_receipt_sha256"] = m.digest(first / "receipt.json")
-                launch_path = Path(review["standalone"]["launch"]["path"])
-                launch = json.loads(launch_path.read_text())
-                launch["argv"][8] = "SUBYARD_E2E_CANDIDATE_SHA256=" + receipt["candidate_bundle_sha256"]
-                launch_path.write_text(json.dumps(launch))
-                review["standalone"]["launch"]["sha256"] = m.digest(launch_path)
-                declaration.write_text(json.dumps(review))
-                before = (second / "receipt.json").read_bytes()
-                with patch.object(m.tarfile.TarFile, "getmembers", side_effect=AssertionError("eager archive loading")):
-                    if change == "ancestor":
-                        self.assertEqual(m.transfer_evidence(second, first, name, declaration), 0)
-                    else:
-                        with self.assertRaisesRegex(ValueError, "unsafe standalone tested bundle member"):
-                            m.transfer_evidence(second, first, name, declaration)
-                        self.assertEqual((second / "receipt.json").read_bytes(), before)
-
-    def test_rich_standalone_clock_validation_without_optional_timestamp(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            first, second, name, declaration, review = self.transfer_fixture(Path(temporary), standalone=True)
-            source, receipt = m.load_bound(first)
-            files = {role: Path(item["path"]) for role, item in review["standalone"].items()}
-            launch = json.loads(files["launch"].read_text())
-            del launch["launched_at_utc"]
-            command = m.commands(source, "test", receipt["profiles"])[name]
-            before = (second / "receipt.json").read_bytes()
-            for clock in ("unknown", None, True, -1, float("inf"), float("nan")):
-                files["launch"].write_text(json.dumps({**launch, "started_monotonic": clock}))
-                review["standalone"]["launch"]["sha256"] = m.digest(files["launch"])
-                declaration.write_text(json.dumps(review))
-                with self.subTest(clock=clock), self.assertRaisesRegex(ValueError, "invalid standalone launch time"):
-                    m.transfer_evidence(second, first, name, declaration)
-                self.assertEqual((second / "receipt.json").read_bytes(), before)
-            for valid in (launch, {**launch, "started_monotonic": 0}, {**launch, "started_monotonic": 123.5}):
-                files["launch"].write_text(json.dumps(valid))
-                self.assertIsNone(m.standalone_result(source, receipt, name, command, files)["launched_at_utc"])
 
     def test_prepare_uses_plain_sources_and_retains_only_needed_artifacts(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -2243,16 +1185,9 @@ printf 'packaged candidate\\n' > "$2/subyard-$4-linux-ARCH.tar.gz"
             receipt = {"version": "test", "profiles": {}, "source_fingerprint": "a" * 64,
                        "candidate_bundle_sha256": "b" * 64, "external_obligations": {},
                        "checks": {name: {"status": "pending"} for name in names}}
-            receipt["checks"]["vm:fast"] = {"status": "passed", "duration_seconds": 80}
-            previous = [output / name for name in ("newer", "older")]
-            for directory, durations in zip(previous, (
-                {"p0-release-smoke": 10, "vm:slow": 600, "vm:fast": 8000, "profile:sample/one": 300,
-                 "profile:sample/two": 1, "profile:sample/tie": 10, "profile:sample/excluded": 9000},
-                {"vm:fast": 9000, "profile:sample/tie": 1000},
-            )):
-                directory.mkdir()
-                (directory / "receipt.json").write_text(json.dumps({"checks": {
-                    name: {"status": "passed", "duration_seconds": duration} for name, duration in durations.items()}}))
+            for name, duration in {"p0-release-smoke": 10, "vm:slow": 600, "vm:fast": 80, "profile:sample/one": 300,
+                                   "profile:sample/two": 1, "profile:sample/tie": 10, "profile:sample/excluded": 9000}.items():
+                receipt["checks"][name] = {"status": "passed", "duration_seconds": duration}
             started = []
             def execute(name, *args):
                 started.append(name)
@@ -2263,22 +1198,17 @@ printf 'packaged candidate\\n' > "$2/subyard-$4-linux-ARCH.tar.gz"
                  patch.object(m, "execute", side_effect=execute):
                 self.assertEqual(m.run_checks(output, [1], [], True,
                     first=["profile:sample/two", "profile:sample/one"], exclude=["profile:sample/excluded"],
-                    with_vms=True, previous=previous), 1)
+                    with_vms=True), 1)
             self.assertEqual(started, ["verify", "profile:sample/two", "profile:sample/one", "vm:slow", "vm:fast",
                                        "p0-release-smoke", "profile:sample/tie", "vm:unknown"])
 
-    def test_duration_hints_ignore_incomplete_invalid_and_unreadable_history(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            output = Path(temporary)
-            for value in ({"checks": {"vm:one": {"status": "passed", "duration_seconds": 7}}},
-                          {"checks": []}, [], "invalid json"):
-                (output / "receipt.json").write_text(value if isinstance(value, str) else json.dumps(value))
-                for status, duration in (("blocked", 1800), ("failed", 9000), ("interrupted", 2000),
-                                         ("passed", None), ("passed", True), ("passed", -1),
-                                         ("passed", float("inf")), ("passed", float("nan"))):
-                    receipt = {"checks": {"vm:one": {"status": status, "duration_seconds": duration}}}
-                    expected = {"vm:one": 7} if isinstance(value, dict) and isinstance(value["checks"], dict) else {}
-                    self.assertEqual(m.duration_estimates(receipt, [output / "missing", output]), expected)
+    def test_duration_hints_ignore_incomplete_and_invalid_durations(self):
+        for status, duration in (("blocked", 1800), ("failed", 9000), ("interrupted", 2000),
+                                 ("passed", None), ("passed", True), ("passed", -1),
+                                 ("passed", float("inf")), ("passed", float("nan"))):
+            receipt = {"checks": {"vm:one": {"status": status, "duration_seconds": duration},
+                                  "vm:two": {"status": "passed", "duration_seconds": 7}}}
+            self.assertEqual(m.duration_estimates(receipt), {"vm:two": 7})
 
     def test_first_order_dynamic_dispatch_resume_and_exclusions(self):
         # This scheduler/reporting fixture supplies synthetic receipts; immutable evidence has separate real fixtures.
@@ -2600,146 +1530,6 @@ printf 'packaged candidate\\n' > "$2/subyard-$4-linux-ARCH.tar.gz"
             result = m.execute("profile:test-vms-client", ["bash", str(script)], output, output, m.clean_environment(), 1)
             self.assertEqual(result["cleanup"]["lease-release"], {"exit_code": 1, "duration_seconds": 2})
 
-    def test_recorded_pass_without_lane_records_is_rerun_and_never_moved(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            checkout = fixture_checkout(directory)
-            source = directory / "source"
-            root, receipt = prepare_fixture(checkout, source)
-            name = "profile:sample/one"
-            result = m.execute(name, m.commands(root, "test", receipt["profiles"])[name], root, source, m.clean_environment(), 1)
-            self.assertEqual(result["status"], "passed")
-            # The attempt record of a PASS keeps untagged cleanup phases without judging them.
-            m.completed_attempt(source, root, receipt, name, dict(result, execution_environment=receipt["environment"],
-                cleanup={**result.get("cleanup", {}), "guest-cleanup/vm2": {"exit_code": 1, "duration_seconds": 1}}))
-            # r5: a check without a slot fails on its own cleanup, in its attempt record as in lane_status.
-            local = m.execute("verify", ["bash", "-c", "printf 'E2E_PHASE phase=cleanup/release state=end duration_seconds=1 exit_code=3\\n'"],
-                              root, source, m.clean_environment())
-            self.assertEqual((local["status"], local["reason"]), ("failed", "cleanup/release exited 3"))
-            with self.assertRaisesRegex(ValueError, "invalid or incomplete original attempt PASS"):
-                m.completed_attempt(source, root, receipt, "verify", dict(local, status="passed", execution_environment=receipt["environment"]))
-            # An older collector wrote no lane header and still counted the PASS.
-            log = source / result["log"]
-            log.write_text(log.read_text().split("\n", 1)[1])
-            result.update(log_sha256=m.digest(log), execution_environment=receipt["environment"])
-            result["original_attempt"] = m.completed_attempt(source, root, receipt, name, result)
-            receipt["checks"][name] = result
-            m.save(source, receipt)
-            saved = (source / "receipt.json").read_bytes()
-            context = {}
-            _, loaded = m.load_bound(source, context=context)
-            reason = m.lane_evidence(log, 1).issue
-            self.assertEqual(loaded["checks"][name], {"status": "failed", "reason": reason,
-                **{key: result[key] for key in ("command", "log", "log_sha256", "exit_code", "slot")}})
-            self.assertNotIn(name, context["attempts"])
-            self.assertEqual((source / "receipt.json").read_bytes(), saved)
-            with redirect_stdout(io.StringIO()):
-                self.assertIn(name, m.preflight(source)["pending"])
-            target = directory / "target"
-            prepare_fixture(checkout, target)
-            with self.assertRaisesRegex(ValueError, "passing command-bound"):
-                m.import_evidence(target, source, [name])
-            source_candidate, target_candidate = m.EvidenceCandidate(source), m.EvidenceCandidate(target)
-            review = {"schema_version": 2, "check": name, "tested_manifest_sha256": m.evidence_hash(source_candidate.manifest),
-                      "target_manifest_sha256": m.evidence_hash(target_candidate.manifest),
-                      "original_attempt": result["original_attempt"], "review": {}, "standalone": None}
-            with self.assertRaisesRegex(ValueError, "still counts as PASS"):
-                m.prepare_transfer(target_candidate, source_candidate, name, directory / "review.json", review)
-            # Every transfer consults the same rule on its staged copy before the receipt is written.
-            before = (target / "receipt.json").read_bytes()
-            prepared = [(name, None, {"artifacts": {"log": result["log_sha256"]}}, {"log": log})]
-            with patch.object(m, "transfer_result", return_value=dict(result, inherited=True)), \
-                 patch.object(m, "validate_transferred_result"), \
-                 self.assertRaisesRegex(ValueError, "transferred evidence is not a complete PASS"):
-                m.apply_transfers(target_candidate, prepared)
-            self.assertEqual((target / "receipt.json").read_bytes(), before)
-
-    def test_explicit_import_identity_closure_and_tamper_guards(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            checkout = fixture_checkout(directory)
-            first = checkout / ".build/first"
-            source_root, source = prepare_fixture(checkout, first)
-            name = "profile:sample/one"
-            source["checks"][name] = m.execute(name, m.commands(source_root, "test", source["profiles"])[name],
-                                              source_root, first, m.clean_environment(), 1)
-            source["checks"]["verify"] = m.execute("verify", ["make", "verify"], source_root, first, m.clean_environment())
-            source["checks"]["verify"]["execution_environment"] = source["environment"]
-            m.save(first, source)
-            second = checkout / ".build/second"
-            target_root, target = prepare_fixture(checkout, second)
-            fresh = checkout / ".build/fresh"
-            _, failed = prepare_fixture(checkout, fresh)
-            failed["checks"][name] = {"status": "failed", "exit_code": 23}
-            m.save(fresh, failed)
-            with self.assertRaisesRegex(ValueError, "already attempted"):
-                m.import_evidence(fresh, first, [name])
-            self.assertEqual(m.load_bound(fresh)[1]["checks"][name], {"status": "failed", "exit_code": 23})
-            self.assertEqual(m.import_evidence(second, first, [name]), 0)
-            _, target = m.load_bound(second)
-            self.assertTrue(target["checks"][name]["inherited"])
-            self.assertEqual(target["checks"][name]["from_receipt_sha256"], m.digest(first / "receipt.json"))
-            self.assertEqual(target["checks"]["profile:sample/two"]["status"], "pending")
-            direct_name = "profile:sample/two"
-            target["checks"][direct_name] = m.execute(direct_name,
-                m.commands(target_root, "test", target["profiles"])[direct_name],
-                target_root, second, m.clean_environment(), 1)
-            m.save(second, target)
-            chained = checkout / ".build/chained"
-            prepare_fixture(checkout, chained)
-            before = {path: path.read_bytes() for output in (first, second, chained)
-                      for path in output.iterdir() if path.is_file()}
-            with self.assertRaisesRegex(ValueError, "cannot chain inherited evidence"):
-                # Validate the whole batch before copying even the direct result.
-                m.import_evidence(chained, second, [direct_name, name])
-            after = {path: path.read_bytes() for output in (first, second, chained)
-                     for path in output.iterdir() if path.is_file()}
-            self.assertEqual(after, before)
-            with redirect_stdout(io.StringIO()):
-                frozen_report = m.preflight(second)
-            self.assertEqual(frozen_report["candidate"], "frozen")
-            self.assertNotIn(name, frozen_report["pending"])
-            with self.assertRaisesRegex(ValueError, "passing command-bound"):
-                m.import_evidence(second, first, ["profile:sample/two"])
-            (checkout / "config/profiles/peer/tests/e2e/acceptance.sh").write_text("#!/bin/bash\n# independent peer change\nexit 0\n")
-            third = checkout / ".build/third"
-            prepare_fixture(checkout, third)
-            with self.assertRaisesRegex(ValueError, "source identity differs"):
-                m.import_evidence(third, first, [name])
-            self.assertEqual(m.import_evidence(third, first, [name], True), 0)
-            _, inherited = m.load_bound(third)
-            self.assertEqual(inherited["checks"][name]["inherited_from"]["scope"], "other-profile-tests-only")
-            self.assertEqual(len(inherited["checks"][name]["inherited_from"]["closure_sha256"]), 64)
-            (checkout / "config/profiles/sample/tests/e2e/acceptance.sh").write_text("#!/bin/bash\n# own input change\nexit 0\n")
-            fourth = checkout / ".build/fourth"
-            prepare_fixture(checkout, fourth)
-            with self.assertRaisesRegex(ValueError, "owning profile or shared"):
-                m.import_evidence(fourth, first, [name], True)
-            with self.assertRaisesRegex(ValueError, "source identity differs"):
-                m.import_evidence(third, first, ["verify"], True)
-            (checkout / "config/profiles/sample/tests/e2e/acceptance.sh").write_text("#!/bin/bash\nexit 0\n")
-            (checkout / "shared-input.txt").write_text("shared input change\n")
-            fifth = checkout / ".build/fifth"
-            prepare_fixture(checkout, fifth)
-            with self.assertRaisesRegex(ValueError, "owning profile or shared"):
-                m.import_evidence(fifth, first, [name], True)
-            package = checkout / "dev/package-engine.sh"
-            package.write_text(package.read_text().replace("packaged candidate", "different runtime"))
-            sixth = checkout / ".build/sixth"
-            prepare_fixture(checkout, sixth)
-            with self.assertRaisesRegex(ValueError, "candidate identity differs"):
-                m.import_evidence(sixth, first, [name], True)
-            (third / inherited["checks"][name]["log"]).write_text("tampered\n")
-            with self.assertRaisesRegex(ValueError, "passing result evidence"):
-                m.load_bound(third)
-            m.supersede(second)
-            _, target = m.load_bound(second)
-            self.assertTrue(target["superseded"])
-            self.assertEqual(target["result"], "incomplete")
-            self.assertEqual(target["checks"][name]["status"], "passed")
-            with self.assertRaisesRegex(ValueError, "superseded"):
-                m.run_checks(second, [1], [], False)
-
     def test_own_group_drain_waits_for_child_cleanup_and_kills_term_ignored_child(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary)
@@ -2817,62 +1607,6 @@ while True: time.sleep(1)
                  patch.object(m, "execute", side_effect=AssertionError("check executed")):
                 with self.assertRaisesRegex(ValueError, "environment changed"):
                     m.run_checks(output, [1], [], False, with_vms=True)
-
-    def test_provenance_generation_time_only_reuse_preserves_raw_identities(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            checkout = fixture_checkout(Path(temporary))
-            first = checkout / ".build/provenance-first"
-            source_root, source = prepare_fixture(checkout, first)
-            name = "profile:sample/one"
-            source["checks"][name] = m.execute(name, m.commands(source_root, "test", source["profiles"])[name],
-                                              source_root, first, m.clean_environment(), 1)
-            m.save(first, source)
-            second = checkout / ".build/provenance-second"
-            with patch.dict(os.environ, {"SUBYARD_FIXTURE_GENERATED_AT": "2026-01-02T00:00:00Z"}):
-                _, target = prepare_fixture(checkout, second)
-            self.assertEqual(source["source_fingerprint"], target["source_fingerprint"])
-            self.assertEqual(source["runtime_sha256"], target["runtime_sha256"])
-            self.assertNotEqual(source["release_files"], target["release_files"])
-            self.assertEqual(m.import_evidence(second, first, [name]), 0)
-            target_root, inherited = m.load_bound(second)
-            binding = inherited["checks"][name]["inherited_from"]["release_provenance"]
-            self.assertEqual(binding["scope"], "generated-at-only")
-            self.assertEqual(len(binding["files"]), 2)
-            for filename, evidence in binding["files"].items():
-                self.assertEqual(evidence["source_sha256"], source["release_files"][filename])
-                self.assertEqual(evidence["target_sha256"], target["release_files"][filename])
-                self.assertEqual(evidence["source_generated_at"], "2026-01-01T00:00:00Z")
-                self.assertEqual(evidence["target_generated_at"], "2026-01-02T00:00:00Z")
-            (checkout / "config/profiles/peer/tests/e2e/acceptance.sh").write_text("#!/bin/bash\n# other profile test change\nexit 0\n")
-            third = checkout / ".build/provenance-third"
-            with patch.dict(os.environ, {"SUBYARD_FIXTURE_GENERATED_AT": "2026-01-03T00:00:00Z"}):
-                prepare_fixture(checkout, third)
-            self.assertEqual(m.import_evidence(third, first, [name], True), 0)
-            _, combined = m.load_bound(third)
-            self.assertEqual(combined["checks"][name]["inherited_from"]["scope"], "other-profile-tests-only")
-            self.assertEqual(combined["checks"][name]["inherited_from"]["release_provenance"]["scope"], "generated-at-only")
-            for index, overrides in enumerate(({"sourceRevision": "a" * 40}, {"sha256": "b" * 64},
-                {"version": "different"}, {"canonicalRepository": "different"}, {"unknownField": "unknown"},
-                {"generatedAt": "malformed"})):
-                with self.subTest(overrides=overrides), patch.dict(os.environ, {
-                    "SUBYARD_FIXTURE_GENERATED_AT": "2026-01-04T00:00:00Z",
-                    "SUBYARD_FIXTURE_PROVENANCE_OVERRIDES": json.dumps(overrides)}):
-                    invalid = checkout / f".build/provenance-invalid-{index}"
-                    prepare_fixture(checkout, invalid)
-                    with self.assertRaisesRegex(ValueError, "provenance"):
-                        m.import_evidence(invalid, first, [name], True)
-            filename = next(iter(binding["files"]))
-            metadata = target_root / ".subyard-acceptance/release" / filename
-            original = metadata.read_text()
-            for malformed in ("{", "{}", original[:-2] + ',"schemaVersion":1}\n'):
-                metadata.write_text(malformed)
-                with self.assertRaises(ValueError):
-                    m.release_provenance_identity(target_root, target, filename)
-            metadata.write_text(original)
-            inherited["checks"][name]["inherited_from"]["release_provenance"]["files"][filename]["target_sha256"] = "c" * 64
-            m.save(second, inherited)
-            with self.assertRaisesRegex(ValueError, "inherited release provenance changed"):
-                m.load_bound(second)
 
     def test_broker_headroom_subtracts_reservations_reserves_and_builder(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -3751,15 +2485,6 @@ def split_catalog_checkout(directory):
     return checkout
 
 
-def run_live(output, root, receipt, name):
-    result = m.execute(name, m.commands(root, "test", receipt["profiles"])[name], root, output, m.clean_environment(), slot=1)
-    assert result["status"] == "passed", result
-    result["execution_environment"] = receipt["environment"]
-    result["original_attempt"] = m.completed_attempt(output, root, receipt, name, result)
-    receipt["checks"][name] = result
-    m.save(output, receipt)
-
-
 class FullSplitRequirement(unittest.TestCase):
     def assert_requires_split(self, receipt, owner="vm:p0-full", split=("vm:p0-split",)):
         # Every other check passes: the aggregate then depends only on the split checks.
@@ -3902,51 +2627,6 @@ class FullSplitRequirement(unittest.TestCase):
                     self.assertEqual(receipt["checks"]["vm:p0-split"]["status"], "pending")
                     self.assertEqual(receipt["operator_exclusions"], ["vm:p0-split"])
 
-    def test_imported_full_requires_split_checks(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            checkout = split_catalog_checkout(directory)
-            source, target = directory / "source", directory / "target"
-            source_root, old = prepare_fixture(checkout, source)
-            run_live(source, source_root, old, "vm:p0-full")
-            prepare_fixture(checkout, target)
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(m.import_evidence(target, source, ["vm:p0-full"]), 0)
-            _, receipt = m.load_bound(target)
-            self.assertTrue(receipt["checks"]["vm:p0-full"]["inherited"])
-            self.assertEqual(receipt["checks"]["vm:p0-split"], m.OPTIONAL_VM_NOT_RUN)
-            self.assert_requires_split(receipt)
-
-    def test_transferred_full_requires_split_checks(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            checkout = split_catalog_checkout(directory)
-            source, target, name = directory / "source", directory / "target", "vm:p0-full"
-            source_root, old = prepare_fixture(checkout, source)
-            run_live(source, source_root, old, name)
-            (checkout / "reviewed-document.txt").write_text("Unrelated reviewed fixture documentation\n")
-            with patch.dict(os.environ, {"SUBYARD_FIXTURE_GENERATED_AT": "2026-01-02T00:00:00Z"}):
-                _, current = prepare_fixture(checkout, target)
-            request = {"schema_version": 1, "target": m.transfer_candidate(current), "checks": [
-                {"check": name, "source": str(source), "attempt": old["checks"][name]["original_attempt"], "review": None}]}
-            path = directory / "batch.json"
-            path.write_text(json.dumps(request))
-            with redirect_stdout(io.StringIO()):
-                review = m.transfer_batch(target, path, plan=True)["checks"][0]["review_draft"]
-            review["review"] = {"unchanged_scope": "Only synthetic documentation changed", "reason": "Reviewed fixture delta",
-                                "authorization_reference": "operator:batch-fixture"}
-            review_path = directory / "review.json"
-            review_path.write_text(json.dumps(review))
-            request["checks"][0]["review"] = {"path": str(review_path), "sha256": m.digest(review_path)}
-            path.write_text(json.dumps(request))
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(m.transfer_batch(target, path), 0)
-            _, receipt = m.load_bound(target)
-            self.assertTrue(receipt["checks"][name]["inherited"])
-            self.assertEqual(receipt["checks"]["vm:p0-split"], m.OPTIONAL_VM_NOT_RUN)
-            self.assert_requires_split(receipt)
-
-
 class LiveRetry(unittest.TestCase):
     def retry(self, output, check):
         return subprocess.run([sys.executable, "-B", str(root / "dev/release-acceptance.py"), "retry", "--output", str(output), check],
@@ -4039,6 +2719,38 @@ class LiveRetry(unittest.TestCase):
                 self.assertEqual(m.main(), 0)
             self.assertEqual(started[-1], (killed, 1))
             self.assertEqual(receipt["checks"][long]["status"], "passed")
+
+
+class PreparationCounting(unittest.TestCase):
+    def test_profile_preflights_count_only_under_a_preflight_policy(self):
+        inventory = {"declared": {"kind": "runner", "preflight": ["true"]}, "plain": {"kind": "runner"}}
+        with tempfile.TemporaryDirectory() as temporary:
+            frozen = Path(temporary)
+            (frozen / "dev").mkdir()
+            (frozen / "dev/release-acceptance.py").write_text("CI_PREPARED_CHECKS = {}\n")
+            (frozen / ".github/workflows").mkdir(parents=True)
+            workflow = frozen / ".github/workflows/release.yml"
+            shutil.copyfile(root / ".github/workflows/release.yml", workflow)
+            self.assertIn(m.git_blob_sha(workflow.read_bytes()), m.CI_PREFLIGHT_POLICIES)
+            self.assertEqual(m.ci_prepared_checks(frozen, inventory),
+                             {**m.CI_PREPARED_CHECKS, "profile-preflight:declared": "host-free-verify"})
+            self.assertEqual(m.ci_prepared_result("profile-preflight:declared", "r1-a1"), ["ci-prepared", "r1-a1", "host-free-verify"])
+            # An earlier counted policy runs no preflights: they stay pending for the collector.
+            with patch.object(m, "CI_PREFLIGHT_POLICIES", frozenset()):
+                self.assertEqual(m.ci_prepared_checks(frozen, inventory), m.CI_PREPARED_CHECKS)
+            with patch.object(m, "CI_COUNTED_POLICIES", frozenset()):
+                self.assertEqual(m.ci_prepared_checks(frozen, inventory), {})
+        self.assertIsNone(m.ci_prepared_job("profile:declared"))
+
+    def test_run_preflights_reports_every_failure(self):
+        inventory = {"a": {"kind": "runner", "preflight": ["false"]}, "b": {"kind": "runner", "preflight": ["true"]},
+                     "c": {"kind": "runner", "preflight": ["false"]}, "d": {"kind": "runner"}}
+        with patch.object(m, "profile_inventory", return_value=inventory), \
+             redirect_stdout(io.StringIO()) as printed, redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(m.run_preflights(root), 1)
+        self.assertEqual([line for line in printed.getvalue().splitlines() if "exit" in line],
+                         ["PREFLIGHT a: exit 1", "PREFLIGHT b: exit 0", "PREFLIGHT c: exit 1"])
+        self.assertEqual(errors.getvalue(), "PREFLIGHT failed: a,c\n")
 
 
 class HostedInventory(unittest.TestCase):
@@ -4159,6 +2871,14 @@ class HostedInventory(unittest.TestCase):
         self.assertEqual(status_calls, [])
         self.assertEqual(started, [(name, 1, "runner")])
 
+    def test_every_runnable_release_check_runs_in_ci(self):
+        # Publication counts only CI results, so a release check outside CI could never pass.
+        inventory = m.profile_inventory(root)
+        runnable = {name for name, command in m.commands(root, "0.0.0", inventory).items() if command}
+        in_ci = set(m.hosted_checks(root, "0.0.0", inventory)) | set(m.ci_prepared_checks(root, inventory))
+        # Process coverage is an optional diagnostic that the receipt records as not applicable.
+        self.assertEqual(runnable - in_ci, {"process-coverage"})
+
     def test_hosted_inventory_uses_exact_commands_reviewed_for_controller_and_candidate(self):
         inventory = m.profile_inventory(root)
         nested = m.hosted_nested_checks(root, inventory)
@@ -4169,7 +2889,7 @@ class HostedInventory(unittest.TestCase):
         }
         current = set(m.hosted_checks(root, "0.0.0", inventory))
         self.assertEqual(current, m.CI_HOSTED_CHECKS)
-        self.assertEqual(len(current), 47)
+        self.assertEqual(len(current), 50)
         self.assertTrue(added <= current)
 
         # The same controller can prepare or resume a frozen 25-job candidate.

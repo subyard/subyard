@@ -685,14 +685,11 @@ freezing a new candidate when needed. Before an expensive retry, verify the chan
 with its existing check and consult installed CLI help when invocation/compatibility is uncertain.
 Record the concrete rerun reason in the current task, using existing evidence pointers.
 
-Before cancelling an active check or repeating a passed one after a candidate change, identify
-its affected runtime, fixture or shared inputs and check supported evidence import/transfer.
-A new fingerprint alone is not a reason to cancel or repeat an unaffected check. If a required
-gate cannot reuse that evidence, record that specific binding/coverage limit as the rerun reason.
-
-Reassess a rebase or changed candidate by affected contracts. Reuse only supported, still-bound
-results under the [candidate import/transfer limits](reference/release-publication.md#one-release-candidate); supporting diagnostics
-do not replace required fresh, continuous or full end-to-end gates.
+During development, before cancelling an active check or repeating a passed one after a change,
+identify its affected runtime, fixture or shared inputs; a new fingerprint alone is not a reason to
+repeat an unaffected development check. A release candidate runs every release check itself:
+[results never move between candidates](reference/release-publication.md#acceptance-collector).
+Supporting diagnostics do not replace required fresh, continuous or full end-to-end gates.
 
 ### Report deviations from the guide
 
@@ -871,10 +868,10 @@ Known limits:
   carry the old titles, so a full run can cancel them; let them finish or cancel them by hand first.
 
 A red check is a finding to fix early. Periodic E2E
-is separate from [release acceptance](reference/release-publication.md#one-release-candidate).
+is separate from [release acceptance](reference/release-publication.md#acceptance-collector).
 
 `dev/ci/plan-periodic-checks.py` and the release collector share the loader for the
-[core and profile check declarations](reference/release-publication.md#one-release-candidate).
+[core and profile check declarations](reference/release-publication.md#acceptance-collector).
 Published upgrades
 use the TSV's `direct`/`refusal` expectation (`anchor` and `hop` rows are direct) and the catalog's
 exact agent selection; uncatalogued direct rows run agent-free and refusal rows run the refusal
