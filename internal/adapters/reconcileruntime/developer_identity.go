@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -56,6 +57,7 @@ type developerIdentityCore struct {
 	Accounts json.RawMessage            `json:"accounts"`
 	Receipts json.RawMessage            `json:"receipts"`
 	Owners   map[string]json.RawMessage `json:"owners,omitempty"`
+	Profiles []string                   `json:"profiles,omitempty"`
 	Settings map[string]string          `json:"settings"`
 	Sudo     bool                       `json:"sudo"`
 	Listener map[string]bool            `json:"listener"`
@@ -123,6 +125,8 @@ type DeveloperIdentityPlan struct {
 	pending         bool
 	phase           string
 	old             Runtime
+	// owners runs every owner hook with the selection the plan recorded.
+	owners Runtime
 }
 
 func (plan *DeveloperIdentityPlan) Binding() string {
@@ -164,6 +168,13 @@ func (runtime Runtime) DeferredIdentityRuntimes() (*ProfileRuntimePlan, error) {
 		plan.current[definition.Runtime.ActivationID] = observation
 	}
 	return plan, nil
+}
+
+// withEnvironmentValue returns this runtime with one environment value replaced.
+func (runtime Runtime) withEnvironmentValue(name, value string) Runtime {
+	environment := slices.DeleteFunc(slices.Clone(runtime.Environment), func(entry string) bool { return strings.HasPrefix(entry, name+"=") })
+	runtime.Environment = append(environment, name+"="+value)
+	return runtime
 }
 
 func (runtime Runtime) identityNative(ctx context.Context, mode string, request any) (developerIdentityObservation, error) {
@@ -347,6 +358,12 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 	if err != nil {
 		return nil, err
 	}
+	// The plan fixes the selection its owner hooks see; recovery never rereads it.
+	profiles := strings.Fields(old.environmentValue("ENVIRONMENT_PROFILES"))
+	if observed.Plan != nil {
+		profiles = observed.Plan.Profiles
+	}
+	owners := old.withEnvironmentValue("ENVIRONMENT_PROFILES", strings.Join(profiles, " "))
 	// Owners observe first: their recipes name the user services they stop
 	// before the account changes, which the native observation exempts.
 	var refusals []error
@@ -361,15 +378,10 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 				return err
 			}
 			if contract != "rebind" {
-				observer := old
+				observer := owners
 				if observed.Pending && observed.CurrentUser != "" && observed.CurrentUser != old.Yard.DevUser {
+					observer = observer.withEnvironmentValue("DEV_USER", observed.CurrentUser)
 					observer.Yard.DevUser = observed.CurrentUser
-					values := runtimeEnvironment(observer.Environment)
-					values["DEV_USER"] = observed.CurrentUser
-					observer.Environment = nil
-					for name, value := range values {
-						observer.Environment = append(observer.Environment, name+"="+value)
-					}
 				}
 				state, err := observer.ObserveProfileRuntime(ctx, definition.Runtime.ActivationID)
 				if err != nil {
@@ -380,7 +392,13 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 				}
 				return nil
 			}
-			output, err := old.runIdentityOwner(ctx, definition, "identity-observe", runtime.devUser(), source)
+			if observed.Plan != nil {
+				// An approved plan fixes its participants.
+				if _, ok := observed.Plan.Owners[definition.Name]; !ok {
+					return nil
+				}
+			}
+			output, err := owners.runIdentityOwner(ctx, definition, "identity-observe", runtime.devUser(), source)
 			if err != nil {
 				return err
 			}
@@ -399,15 +417,15 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 	if observed.Plan == nil {
 		scope, scopeErr := runtime.identityScope(ctx)
 		if scopeErr != nil {
-			return nil, errors.Join(append(refusals, scopeErr)...)
+			return nil, domain.CollectOrderedRefusals(append(refusals, scopeErr)...)
 		}
 		observed, err = runtime.identityNative(ctx, "observe", map[string]any{"source": source, "yard": scope, "old_user": user, "new_user": runtime.devUser(), "uid": uid, "packages": packages, "owners": recipes})
 		if err != nil {
-			return nil, errors.Join(append(refusals, err)...)
+			return nil, domain.CollectOrderedRefusals(append(refusals, err)...)
 		}
 	}
 	if len(refusals) != 0 {
-		return nil, errors.Join(refusals...)
+		return nil, domain.CollectOrderedRefusals(refusals...)
 	}
 	if observed.Plan == nil || observed.Plan.Old.User != user || observed.Plan.New.User != runtime.devUser() || observed.Plan.Old.UID != uid || observed.Plan.New.UID != uid || observed.Plan.Old.GID != observed.Plan.New.GID || observed.Plan.Source != source {
 		return nil, errors.New("developer identity scope changed")
@@ -415,13 +433,14 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 	if installedRuntimeDigest(observed.Plan.Packages) != installedRuntimeDigest(packages) {
 		return nil, errors.New("developer package identity source changed")
 	}
-	plan := &DeveloperIdentityPlan{core: *observed.Plan, baseFingerprint: observed.Fingerprint, source: source, pending: observed.Pending, phase: observed.Phase, old: old}
+	plan := &DeveloperIdentityPlan{core: *observed.Plan, baseFingerprint: observed.Fingerprint, source: source, pending: observed.Pending, phase: observed.Phase, old: old, owners: owners}
 	plan.core.Settings = maps.Clone(applied.Settings)
 	if plan.phase == "ready" || observed.hostRecovery {
 		return plan, nil
 	}
 	if !plan.pending {
 		plan.core.Owners = map[string]json.RawMessage{}
+		plan.core.Profiles = profiles
 	}
 	for _, definition := range definitions {
 		output, ok := recipes[definition.Name]
@@ -441,7 +460,7 @@ func (runtime Runtime) prepareDeveloperIdentity(ctx context.Context, source stri
 		}
 	}
 	if len(refusals) != 0 {
-		return nil, errors.Join(refusals...)
+		return nil, domain.CollectOrderedRefusals(refusals...)
 	}
 
 	return plan, nil
@@ -503,7 +522,7 @@ func (runtime Runtime) AdvanceDeveloperIdentity(ctx context.Context, plan *Devel
 		if _, ok := plan.core.Owners[definition.Name]; !ok {
 			continue
 		}
-		output, err := plan.old.runIdentityOwner(ctx, definition, "identity-observe", plan.core.New.User, plan.source)
+		output, err := plan.owners.runIdentityOwner(ctx, definition, "identity-observe", plan.core.New.User, plan.source)
 		if err != nil {
 			return err
 		}
@@ -520,7 +539,7 @@ func (runtime Runtime) AdvanceDeveloperIdentity(ctx context.Context, plan *Devel
 			if _, ok := plan.core.Owners[definition.Name]; !ok {
 				continue
 			}
-			if _, err := plan.old.runIdentityOwner(ctx, definition, "identity-apply", plan.source); err != nil {
+			if _, err := plan.owners.runIdentityOwner(ctx, definition, "identity-apply", plan.source); err != nil {
 				return err
 			}
 		}
@@ -549,7 +568,7 @@ func (runtime Runtime) AdvanceDeveloperIdentity(ctx context.Context, plan *Devel
 		if _, ok := plan.core.Owners[definition.Name]; !ok {
 			continue
 		}
-		if _, err := plan.old.runIdentityOwner(ctx, definition, "identity-apply", plan.source); err != nil {
+		if _, err := plan.owners.runIdentityOwner(ctx, definition, "identity-apply", plan.source); err != nil {
 			return err
 		}
 	}

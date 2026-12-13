@@ -134,190 +134,8 @@ func TestDeveloperIdentityDeferredProfileAndHookFactsPassOperationPolicy(t *test
 func TestDeveloperIdentityNativePlanAndBeginTransport(t *testing.T) {
 	for _, scenario := range []string{"owner-refusals", "begin", "changed-source", "foreign-home", "advance", "package-receipt", "package-legacy-prompt", "package-hash", "package-pending", "package-source", "package-check-fails", "host-boot-cut", "cut-reboot-home", "cut-home", "cut-account", "cut-subuid", "cut-listener-restored", "owner-failure"} {
 		t.Run(scenario, func(t *testing.T) {
-			base := testkit.TempDir(t)
-			repository, guest := filepath.Join(base, "repository"), filepath.Join(base, "guest")
-			for _, path := range []string{filepath.Join(repository, "config/identity"), filepath.Join(guest, "etc"), filepath.Join(guest, "proc/self"), filepath.Join(guest, "proc/sys/kernel/random"), filepath.Join(guest, "home/dev"), filepath.Join(guest, "var/lib/subyard/integrations")} {
-				if err := os.MkdirAll(path, 0o700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			program, err := os.ReadFile("../../../config/identity/transition.py")
-			if err != nil {
-				t.Fatal(err)
-			}
-			module, err := os.ReadFile("../../../config/identity/subids.py")
-			if err != nil {
-				t.Fatal(err)
-			}
-			testkit.WriteFile(t, filepath.Join(repository, "config/identity/subids.py"), module, 0o600)
-			accounts, err := os.ReadFile("../../../config/identity/accounts.py")
-			if err != nil {
-				t.Fatal(err)
-			}
-			testkit.WriteFile(t, filepath.Join(repository, "config/identity/accounts.py"), accounts, 0o600)
-			authority, err := os.ReadFile("../../../config/identity/authority.py")
-			if err != nil {
-				t.Fatal(err)
-			}
-			testkit.WriteFile(t, filepath.Join(repository, "config/identity/authority.py"), authority, 0o600)
-			sourcePath := filepath.Join(repository, developerIdentitySource)
-			testkit.WriteFile(t, sourcePath, program, 0o600)
-			uid, gid := os.Getuid(), os.Getgid()
-			if uid == 0 {
-				uid = 12345
-			}
-			if gid == 0 {
-				gid = 12345
-			}
-			if err := os.Chown(filepath.Join(guest, "home/dev"), uid, gid); err != nil {
-				t.Fatal(err)
-			}
-			write := func(name, content string, mode os.FileMode) {
-				testkit.WriteFile(t, filepath.Join(guest, name), []byte(content), mode)
-			}
-			write("etc/passwd", fmt.Sprintf("dev:x:%d:%d:private:/home/dev:/bin/bash\n", uid, gid), 0o644)
-			write("etc/group", fmt.Sprintf("dev:x:%d:\n", gid), 0o644)
-			write("etc/machine-id", strings.Repeat("a", 32), 0o644)
-			write("proc/self/mountinfo", "", 0o644)
-			write("proc/sys/kernel/random/boot_id", "11111111-1111-1111-1111-111111111111", 0444)
-			write("listener.json", `{"ssh.service":true,"ssh.socket":false}`, 0o600)
-			write("etc/subuid", "dev:100000:65536\n", 0o644)
-			write("etc/subgid", "dev:100000:65536\n", 0o644)
-			write("var/lib/subyard/integrations/inventory.json", fmt.Sprintf(`{"schema":1,"entries":[],"applied_settings":{"DEV_USER":"dev","DEV_UID":"%d","DEV_SUDO":"no","AGENT_claude_COMMAND":"old-command"}}`, uid), 0o600)
-			write("home/dev/data", "preserved", 0o600)
-			runtime := Runtime{RepositoryRoot: repository, Executor: &identityNativeExecutor{root: guest}, Profiles: []profile.Definition{}, Environment: []string{"DEV_USER=next", fmt.Sprintf("DEV_UID=%d", uid)}, Yard: domain.Context{YardName: "sample", IncusProject: "sample-project", YardInstanceName: "sample-yard", DevUser: "next", DevUID: uid}}
-			var wantedPackage integrationArtifact
-			if strings.HasPrefix(scenario, "package-") {
-				if err := os.Chown(filepath.Join(guest, "home/dev/data"), -1, uid); err != nil {
-					t.Fatal(err)
-				}
-				runtime.Integrations = []profile.IntegrationDefinition{}
-				runtime.Environment = append(runtime.Environment, "CODING_TOOL_INTEGRATIONS=sample", "AGENT_sample_CHECK=identity-package-check")
-				original := runtime
-				original.Yard.DevUser = "dev"
-				if scenario == "package-legacy-prompt" {
-					if err := os.Mkdir(filepath.Join(guest, "var/lib/subyard/agent-skills"), 0o700); err != nil {
-						t.Fatal(err)
-					}
-					write("var/lib/subyard/agent-skills/core.json", `{"schema":1,"home":"/home/dev","extra":false,"skills":{"sample":"installed"}}`, 0o600)
-					provision := filepath.Join(repository, "config/provision.sh")
-					testkit.WriteFile(t, provision, []byte("#!/bin/sh\nexit 0\n"), 0o700)
-					runtime.Environment = append(runtime.Environment, "AGENT_sample_PROVISION="+provision)
-					original.Environment = append(slices.Clone(runtime.Environment), "CODING_TOOL_GIT_APPROVAL=prompt")
-				}
-				before, err := original.integrationPackageArtifacts("inspect", nil)
-				if err != nil || len(before) != 1 {
-					t.Fatalf("package baseline: %v", err)
-				}
-				after, err := runtime.integrationPackageArtifacts("inspect", nil)
-				if err != nil || len(after) != 1 || before[0].Digest == after[0].Digest {
-					t.Fatalf("identity package source: %v", err)
-				}
-				wantedPackage = after[0]
-				entries := []integrationArtifact{before[0], {ID: "sample", Kind: "file", Path: "/home/dev/data", Digest: fmt.Sprintf("%x", sha256.Sum256([]byte("preserved"))), Mode: 0600}}
-				inventory := map[string]any{"schema": 1, "entries": entries}
-				if scenario != "package-legacy-prompt" {
-					inventory["applied_settings"] = map[string]string{"DEV_USER": "dev", "DEV_UID": strconv.Itoa(uid), "DEV_SUDO": "no", "AGENT_claude_COMMAND": "old-command"}
-				}
-				payload, _ := json.Marshal(inventory)
-				write("var/lib/subyard/integrations/inventory.json", string(payload), 0600)
-				if scenario == "package-hash" || scenario == "package-pending" || scenario == "package-source" {
-					var inventory map[string]any
-					json.Unmarshal(payload, &inventory)
-					entry := inventory["entries"].([]any)[0].(map[string]any)
-					if scenario == "package-pending" {
-						entry["pending_digest"] = entry["digest"]
-					} else if scenario == "package-hash" {
-						entry["digest"] = wantedPackage.Digest
-					} else {
-						entry["digest"] = strings.Repeat("e", 64)
-					}
-					data, _ := json.Marshal(inventory)
-					write("var/lib/subyard/integrations/inventory.json", string(data), 0600)
-				}
-
-			}
-			profileRoot := filepath.Join(repository, "config/profiles/sample")
-			if err := os.MkdirAll(profileRoot, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			ownerFile := filepath.Join(guest, "etc/sample-owner")
-			ownerState := filepath.Join(guest, "etc/sample-owner-state.json")
-			write("etc/sample-owner", "user=dev\nhome=/home/dev\n", 0o644)
-			write("etc/sample-owner-state.json", `{"active":true}`, 0o600)
-			cgroup := fmt.Sprintf("sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice/sample.service/cgroup.procs", uid, uid)
-			if scenario == "advance" {
-				for _, dir := range []string{"var/lib/systemd/linger", "proc/4242", filepath.Dir(cgroup)} {
-					if err := os.MkdirAll(filepath.Join(guest, dir), 0o700); err != nil {
-						t.Fatal(err)
-					}
-				}
-				write("var/lib/systemd/linger/dev", "", 0o644)
-				write("proc/4242/status", fmt.Sprintf("Uid:\t%d\n", uid), 0o644)
-				if err := os.Symlink("/home/dev/bin/sample", filepath.Join(guest, "proc/4242/exe")); err != nil {
-					t.Fatal(err)
-				}
-				write(cgroup, "4242\n", 0o644)
-			}
-			handler := fmt.Sprintf(`#!/usr/bin/python3
-import json,os,sys
-from pathlib import Path
-sys.path.insert(0,%q)
-import authority
-root=Path(%q)
-path=Path(%q)
-state=Path(%q)
-members=root/%q
-old=b'user=dev\nhome=/home/dev\n'
-new=b'user=next\nhome=/home/next\n'
-recipe=json.loads(%q)
-action=sys.argv[1]
-source=sys.argv[-1]
-assert os.environ['DEV_USER']=='dev'
-journal=root/'var/lib/subyard/developer-identity/transition.json'
-if journal.exists():
-    saved,recipe=authority.load(source,'sample',path=journal,machine=root/'etc/machine-id',owner=os.getuid(),root=root)
-    phase=saved['phase']
-else:
-    assert action=='identity-observe' and path.read_bytes()==old
-    recipe['active']=json.loads(state.read_text())['active']
-    if members.exists(): recipe['user_service_executables']=['/home/dev/bin/sample']
-    phase=None
-assert path.read_bytes() in ([old,new] if phase=='account-ready' else [old])
-if action=='identity-observe':
-    print(json.dumps(recipe))
-elif phase in ('prepared','quiesced','home','account'):
-    assert not any(json.loads((root/'listener.json').read_text()).values())
-    state.write_text(json.dumps({'active':False}))
-    if members.exists():
-        members.write_text('')
-        (root/'proc/4242/status').unlink(missing_ok=True)
-elif phase=='account-ready':
-    assert json.loads((root/'listener.json').read_text())=={'ssh.service':True,'ssh.socket':False}
-    assert json.loads((root/'var/lib/subyard/integrations/inventory.json').read_text())['applied_settings']['DEV_USER']=='dev'
-    if (root/'fail-owner').exists():
-        (root/'fail-owner').unlink()
-        raise ValueError('injected owner restoration failure')
-    path.write_bytes(new)
-    state.write_text(json.dumps({'active':recipe['active']}))
-else: raise ValueError('unexpected owner phase')
-`, filepath.Join(repository, "config/identity"), guest, ownerFile, ownerState, cgroup, fmt.Sprintf(`{"schema":1,"source":"%s","original":{"user":"dev","uid":%d,"gid":%d,"home":"/home/dev","group":"dev"},"target":{"user":"next","uid":%d,"gid":%d,"home":"/home/next","group":"next"},"marker":"synthetic"}`, strings.Repeat("f", 64), uid, gid, uid, gid))
-			testkit.WriteFile(t, filepath.Join(profileRoot, "runtime.sh"), []byte(handler), 0o700)
-			testkit.WriteFile(t, filepath.Join(profileRoot, "developer-identity.json"), []byte(`{"schema":1,"mode":"rebind"}`), 0o600)
-			runtime.Profiles = []profile.Definition{{Name: "sample", Root: profileRoot, Runtime: &profile.RuntimeHook{ActivationID: "sample-runtime", Handler: "runtime.sh"}}}
-			if scenario == "owner-refusals" {
-				testkit.WriteFile(t, filepath.Join(profileRoot, "runtime.sh"), []byte("#!/bin/sh\nexit 64\n"), 0o700)
-				// Native refusals join the owner refusals instead of hiding behind them.
-				if err := os.MkdirAll(filepath.Join(guest, "home/next"), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				// A non-object recipe refuses for its owner without reaching native observe.
-				testkit.WriteFile(t, filepath.Join(profileRoot, "second.sh"), []byte("#!/bin/sh\necho null\n"), 0o700)
-				second := runtime.Profiles[0]
-				second.Name = "second"
-				second.Runtime = &profile.RuntimeHook{ActivationID: "second-runtime", Handler: "second.sh"}
-				runtime.Profiles = append(runtime.Profiles, second)
-			}
+			f := newIdentityFixture(t, scenario)
+			runtime, guest, uid, write, sourcePath, program, ownerFile, wantedPackage := f.runtime, f.guest, f.uid, f.write, f.sourcePath, f.program, f.ownerFile, f.wantedPackage
 			source, err := runtime.developerIdentityInputs()
 			if err != nil {
 				t.Fatal(err)
@@ -364,6 +182,11 @@ else: raise ValueError('unexpected owner phase')
 					write("fail-owner", "fixture", 0o600)
 				}
 				initialProof := plan.CompletionProof()
+				if !slices.Equal(plan.core.Profiles, []string{"sample"}) {
+					t.Fatalf("plan did not record the selection its hooks see: %q", plan.core.Profiles)
+				}
+				// Recovery takes the selection from the plan, never from later settings.
+				runtime = runtime.withEnvironmentValue("ENVIRONMENT_PROFILES", "drifted")
 				if scenario == "host-boot-cut" {
 					before := plan.Binding()
 					if err := os.Remove(filepath.Join(guest, "proc/sys/kernel/random/boot_id")); err != nil {
@@ -435,6 +258,9 @@ else: raise ValueError('unexpected owner phase')
 				}
 				if plan.phase != "ready" {
 					t.Fatal("account prerequisite did not complete")
+				}
+				if selections := identityHookSelections(t, guest); !slices.Equal(selections, []string{"sample"}) {
+					t.Fatalf("owner hooks saw selections %q, want only the planned one", selections)
 				}
 				if data, err := os.ReadFile(filepath.Join(guest, "home/next/data")); err != nil || string(data) != "preserved" {
 					t.Fatal("account prerequisite lost data")
@@ -578,6 +404,233 @@ def actual_metadata(entry):return _original_metadata(_physical(entry))
 			}
 		})
 	}
+}
+
+// identityFixture is a disposable guest and repository with one synthetic
+// rebind owner, sample, driven through the actual native identity program.
+type identityFixture struct {
+	runtime                                          Runtime
+	repository, guest, sourcePath, ownerFile, cgroup string
+	program                                          []byte
+	uid, gid                                         int
+	wantedPackage                                    integrationArtifact
+	write                                            func(name, content string, mode os.FileMode)
+}
+
+func newIdentityFixture(t *testing.T, scenario string) identityFixture {
+	base := testkit.TempDir(t)
+	repository, guest := filepath.Join(base, "repository"), filepath.Join(base, "guest")
+	for _, path := range []string{filepath.Join(repository, "config/identity"), filepath.Join(guest, "etc"), filepath.Join(guest, "proc/self"), filepath.Join(guest, "proc/sys/kernel/random"), filepath.Join(guest, "home/dev"), filepath.Join(guest, "var/lib/subyard/integrations")} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	program, err := os.ReadFile("../../../config/identity/transition.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err := os.ReadFile("../../../config/identity/subids.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(repository, "config/identity/subids.py"), module, 0o600)
+	accounts, err := os.ReadFile("../../../config/identity/accounts.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(repository, "config/identity/accounts.py"), accounts, 0o600)
+	authority, err := os.ReadFile("../../../config/identity/authority.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, filepath.Join(repository, "config/identity/authority.py"), authority, 0o600)
+	sourcePath := filepath.Join(repository, developerIdentitySource)
+	testkit.WriteFile(t, sourcePath, program, 0o600)
+	uid, gid := os.Getuid(), os.Getgid()
+	if uid == 0 {
+		uid = 12345
+	}
+	if gid == 0 {
+		gid = 12345
+	}
+	if err := os.Chown(filepath.Join(guest, "home/dev"), uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, content string, mode os.FileMode) {
+		testkit.WriteFile(t, filepath.Join(guest, name), []byte(content), mode)
+	}
+	write("etc/passwd", fmt.Sprintf("dev:x:%d:%d:private:/home/dev:/bin/bash\n", uid, gid), 0o644)
+	write("etc/group", fmt.Sprintf("dev:x:%d:\n", gid), 0o644)
+	write("etc/machine-id", strings.Repeat("a", 32), 0o644)
+	write("proc/self/mountinfo", "", 0o644)
+	write("proc/sys/kernel/random/boot_id", "11111111-1111-1111-1111-111111111111", 0444)
+	write("listener.json", `{"ssh.service":true,"ssh.socket":false}`, 0o600)
+	write("etc/subuid", "dev:100000:65536\n", 0o644)
+	write("etc/subgid", "dev:100000:65536\n", 0o644)
+	write("var/lib/subyard/integrations/inventory.json", fmt.Sprintf(`{"schema":1,"entries":[],"applied_settings":{"DEV_USER":"dev","DEV_UID":"%d","DEV_SUDO":"no","AGENT_claude_COMMAND":"old-command"}}`, uid), 0o600)
+	write("home/dev/data", "preserved", 0o600)
+	runtime := Runtime{RepositoryRoot: repository, Executor: &identityNativeExecutor{root: guest}, Profiles: []profile.Definition{}, Environment: []string{"DEV_USER=next", fmt.Sprintf("DEV_UID=%d", uid), "ENVIRONMENT_PROFILES=sample"}, Yard: domain.Context{YardName: "sample", IncusProject: "sample-project", YardInstanceName: "sample-yard", DevUser: "next", DevUID: uid}}
+	var wantedPackage integrationArtifact
+	if strings.HasPrefix(scenario, "package-") {
+		if err := os.Chown(filepath.Join(guest, "home/dev/data"), -1, uid); err != nil {
+			t.Fatal(err)
+		}
+		runtime.Integrations = []profile.IntegrationDefinition{}
+		runtime.Environment = append(runtime.Environment, "CODING_TOOL_INTEGRATIONS=sample", "AGENT_sample_CHECK=identity-package-check")
+		original := runtime
+		original.Yard.DevUser = "dev"
+		if scenario == "package-legacy-prompt" {
+			if err := os.Mkdir(filepath.Join(guest, "var/lib/subyard/agent-skills"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			write("var/lib/subyard/agent-skills/core.json", `{"schema":1,"home":"/home/dev","extra":false,"skills":{"sample":"installed"}}`, 0o600)
+			provision := filepath.Join(repository, "config/provision.sh")
+			testkit.WriteFile(t, provision, []byte("#!/bin/sh\nexit 0\n"), 0o700)
+			runtime.Environment = append(runtime.Environment, "AGENT_sample_PROVISION="+provision)
+			original.Environment = append(slices.Clone(runtime.Environment), "CODING_TOOL_GIT_APPROVAL=prompt")
+		}
+		before, err := original.integrationPackageArtifacts("inspect", nil)
+		if err != nil || len(before) != 1 {
+			t.Fatalf("package baseline: %v", err)
+		}
+		after, err := runtime.integrationPackageArtifacts("inspect", nil)
+		if err != nil || len(after) != 1 || before[0].Digest == after[0].Digest {
+			t.Fatalf("identity package source: %v", err)
+		}
+		wantedPackage = after[0]
+		entries := []integrationArtifact{before[0], {ID: "sample", Kind: "file", Path: "/home/dev/data", Digest: fmt.Sprintf("%x", sha256.Sum256([]byte("preserved"))), Mode: 0600}}
+		inventory := map[string]any{"schema": 1, "entries": entries}
+		if scenario != "package-legacy-prompt" {
+			inventory["applied_settings"] = map[string]string{"DEV_USER": "dev", "DEV_UID": strconv.Itoa(uid), "DEV_SUDO": "no", "AGENT_claude_COMMAND": "old-command"}
+		}
+		payload, _ := json.Marshal(inventory)
+		write("var/lib/subyard/integrations/inventory.json", string(payload), 0600)
+		if scenario == "package-hash" || scenario == "package-pending" || scenario == "package-source" {
+			var inventory map[string]any
+			json.Unmarshal(payload, &inventory)
+			entry := inventory["entries"].([]any)[0].(map[string]any)
+			if scenario == "package-pending" {
+				entry["pending_digest"] = entry["digest"]
+			} else if scenario == "package-hash" {
+				entry["digest"] = wantedPackage.Digest
+			} else {
+				entry["digest"] = strings.Repeat("e", 64)
+			}
+			data, _ := json.Marshal(inventory)
+			write("var/lib/subyard/integrations/inventory.json", string(data), 0600)
+		}
+
+	}
+	profileRoot := filepath.Join(repository, "config/profiles/sample")
+	if err := os.MkdirAll(profileRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ownerFile := filepath.Join(guest, "etc/sample-owner")
+	write("etc/sample-owner", "user=dev\nhome=/home/dev\n", 0o644)
+	write("etc/sample-owner-state.json", `{"active":true}`, 0o600)
+	cgroup := fmt.Sprintf("sys/fs/cgroup/user.slice/user-%d.slice/user@%d.service/app.slice/sample.service/cgroup.procs", uid, uid)
+	if scenario == "advance" {
+		for _, dir := range []string{"var/lib/systemd/linger", "proc/4242", filepath.Dir(cgroup)} {
+			if err := os.MkdirAll(filepath.Join(guest, dir), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("var/lib/systemd/linger/dev", "", 0o644)
+		write("proc/4242/status", fmt.Sprintf("Uid:\t%d\n", uid), 0o644)
+		if err := os.Symlink("/home/dev/bin/sample", filepath.Join(guest, "proc/4242/exe")); err != nil {
+			t.Fatal(err)
+		}
+		write(cgroup, "4242\n", 0o644)
+	}
+	handler := identityOwnerHandler(repository, guest, "sample", cgroup, uid, gid)
+	testkit.WriteFile(t, filepath.Join(profileRoot, "runtime.sh"), []byte(handler), 0o700)
+	testkit.WriteFile(t, filepath.Join(profileRoot, "developer-identity.json"), []byte(`{"schema":1,"mode":"rebind"}`), 0o600)
+	runtime.Profiles = []profile.Definition{{Name: "sample", Root: profileRoot, Runtime: &profile.RuntimeHook{ActivationID: "sample-runtime", Handler: "runtime.sh"}}}
+	if scenario == "owner-refusals" {
+		testkit.WriteFile(t, filepath.Join(profileRoot, "runtime.sh"), []byte("#!/bin/sh\nexit 64\n"), 0o700)
+		// Native refusals join the owner refusals instead of hiding behind them.
+		if err := os.MkdirAll(filepath.Join(guest, "home/next"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// A non-object recipe refuses for its owner without reaching native observe.
+		testkit.WriteFile(t, filepath.Join(profileRoot, "second.sh"), []byte("#!/bin/sh\necho null\n"), 0o700)
+		second := runtime.Profiles[0]
+		second.Name = "second"
+		second.Runtime = &profile.RuntimeHook{ActivationID: "second-runtime", Handler: "second.sh"}
+		runtime.Profiles = append(runtime.Profiles, second)
+	}
+	return identityFixture{runtime: runtime, repository: repository, guest: guest, sourcePath: sourcePath, ownerFile: ownerFile, cgroup: cgroup, program: program, uid: uid, gid: gid, wantedPackage: wantedPackage, write: write}
+}
+
+// identityHookSelections lists the distinct selections the owner hooks saw.
+func identityHookSelections(t *testing.T, guest string) []string {
+	t.Helper()
+	payload, err := os.ReadFile(filepath.Join(guest, "hooks.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var selections []string
+	for _, line := range strings.Split(strings.TrimSpace(string(payload)), "\n") {
+		fields := strings.SplitN(line, " ", 3)
+		if len(fields) == 3 && !slices.Contains(selections, fields[2]) {
+			selections = append(selections, fields[2])
+		}
+	}
+	return selections
+}
+
+// identityOwnerHandler is a synthetic rebind owner. It logs each call with the
+// selection it saw and answers observe from <name>-observe.json when present.
+func identityOwnerHandler(repository, guest, name, cgroup string, uid, gid int) []byte {
+	return []byte(fmt.Sprintf(`#!/usr/bin/python3
+import json,os,sys
+from pathlib import Path
+sys.path.insert(0,%q)
+import authority
+root=Path(%q)
+name=%q
+path=root/'etc'/(name+'-owner')
+state=root/'etc'/(name+'-owner-state.json')
+members=root/%q
+old=b'user=dev\nhome=/home/dev\n'
+new=b'user=next\nhome=/home/next\n'
+recipe=json.loads(%q)
+action=sys.argv[1]
+with (root/'hooks.log').open('a') as stream:stream.write(f"{name} {action} {os.environ.get('ENVIRONMENT_PROFILES','<unset>')}\n")
+if action=='observe':
+    observation=root/(name+'-observe.json')
+    print(observation.read_text() if observation.exists() else json.dumps({'state':'current','actual':'a'*64,'desired':'a'*64}))
+    sys.exit(0)
+source=sys.argv[-1]
+assert os.environ['DEV_USER']=='dev'
+journal=root/'var/lib/subyard/developer-identity/transition.json'
+if journal.exists():
+    saved,recipe=authority.load(source,name,path=journal,machine=root/'etc/machine-id',owner=os.getuid(),root=root)
+    phase=saved['phase']
+else:
+    assert action=='identity-observe' and path.read_bytes()==old
+    recipe['active']=json.loads(state.read_text())['active']
+    if members.exists(): recipe['user_service_executables']=['/home/dev/bin/sample']
+    phase=None
+assert path.read_bytes() in ([old,new] if phase=='account-ready' else [old])
+if action=='identity-observe':
+    print(json.dumps(recipe))
+elif phase in ('prepared','quiesced','home','account'):
+    assert not any(json.loads((root/'listener.json').read_text()).values())
+    state.write_text(json.dumps({'active':False}))
+    if members.exists():
+        members.write_text('')
+        (root/'proc/4242/status').unlink(missing_ok=True)
+elif phase=='account-ready':
+    assert json.loads((root/'listener.json').read_text())=={'ssh.service':True,'ssh.socket':False}
+    assert json.loads((root/'var/lib/subyard/integrations/inventory.json').read_text())['applied_settings']['DEV_USER']=='dev'
+    if (root/'fail-owner').exists():
+        (root/'fail-owner').unlink()
+        raise ValueError('injected owner restoration failure')
+    path.write_bytes(new)
+    state.write_text(json.dumps({'active':recipe['active']}))
+else: raise ValueError('unexpected owner phase')
+`, filepath.Join(repository, "config/identity"), guest, name, cgroup, fmt.Sprintf(`{"schema":1,"source":"%s","original":{"user":"dev","uid":%d,"gid":%d,"home":"/home/dev","group":"dev"},"target":{"user":"next","uid":%d,"gid":%d,"home":"/home/next","group":"next"},"marker":"synthetic"}`, strings.Repeat("f", 64), uid, gid, uid, gid)))
 }
 
 func TestDeveloperIdentityNativeRefusalsSurviveExecutorExitError(t *testing.T) {
