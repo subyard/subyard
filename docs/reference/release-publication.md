@@ -557,6 +557,7 @@ Agents preparing a release apply the [dev-flow](https://github.com/Dmitry-Borodi
   the contract after the tag, the freeze opens the next revision and updates its `since`
   and `deprecated` values and generated Go vocabulary. Open contract PRs then conflict on
   `api/yard-rpc/revisions/revisions.json` and must rerun `python3 dev/rpc-contract-revision.py pin`.
+  The agent merges this pin PR without asking for the operator's OK once its CI checks pass.
 
 ### One release candidate
 
