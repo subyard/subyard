@@ -344,6 +344,16 @@ class TransportTests(unittest.TestCase):
         self.assertFalse(caught.exception.timed_out)
         self.assertNotIn("fixture-token-one", str(caught.exception))
 
+    def test_rejection_keeps_orca_error_data_outside_the_message(self):
+        refusal = {"refusal": {"code": "agent_session_identity_required", "details": {"reason": "recordMissing"}}}
+        self.server(lambda request, _: self.frame(request, ok=False, error={
+            "code": "runtime_error", "message": "agent_session_identity_required", "data": refusal}))
+        with self.assertRaises(self.error) as caught:
+            self.client(self.metadata).call("agentSession.history", {"sessionId": "s", "direction": "tail"})
+        self.assertTrue(caught.exception.rejected)
+        self.assertEqual(refusal, caught.exception.data)
+        self.assertEqual("Orca runtime rejected agentSession.history (runtime_error)", str(caught.exception))
+
     def test_bad_metadata_has_sanitized_failure(self):
         self.metadata.write_text('{"authToken":"fixture-token-one", invalid')
         with self.assertRaises(self.error) as caught:
