@@ -633,9 +633,10 @@ class GUI:
         require(name in MAIN_TABS, 'unknown main tab')
         self.click(name, description=f'main {name} tab', roles=self.roles('PAGE_TAB'), unique=True)
 
-    def back_to_tabs(self):
-        # NavigationBarType's Back closes one pushed page. The fixture opens at most three.
-        for _ in range(3):
+    def back_to_tabs(self, pages=3):
+        # NavigationBarType's Back closes one pushed page. Most fixture paths open at most three;
+        # the XRay settings path opens five: Servers, server, protocol, settings and one setting.
+        for _ in range(pages):
             if self.unique('Settings', self.roles('PAGE_TAB')):
                 return
             back = self.wait(lambda: self.unique('Back', self.roles('PUSH_BUTTON')), 'page back control')[0]
@@ -995,13 +996,22 @@ PROTOCOLS = ('AmneziaWG', 'XRay')
 
 def open_server_protocol(gui, protocol):
     """Settings, Servers, the one saved server, then its Protocols row for protocol."""
-    item = gui.roles('LIST_ITEM')
+    item, tab = gui.roles('LIST_ITEM'), gui.roles('PAGE_TAB')
+    stage('server-protocol')
     gui.tab('Settings')
     gui.wait(lambda: gui.matching('Close application', item), 'Settings page')
     gui.click('Servers', description='native servers control', roles=item, unique=True)
     gui.click_saved_server()
     # PageSettingsServerInfo.qml opens on its Protocols tab: one ListItemType per protocol.
+    # A click during its StackView push can miss the moving row, so let the push settle first.
+    gui.wait(lambda: gui.unique('Protocols', tab), 'server Protocols tab')
+    time.sleep(0.35)
     gui.click(protocol, description=f'native server {protocol} protocol', roles=item, unique=True)
+
+
+def stage(name):
+    # Fixed step names only: they locate a failure without exposing UI text or values.
+    print(f'native_app_stage={name}', file=sys.stderr, flush=True)
 
 
 def wait_server_update(gui):
@@ -1023,19 +1033,27 @@ def xray_install(gui, args):
     gui.wait(lambda: len(gui.fields()) == 1 and gui.unique('Install', button), 'XRay port screen')
     gui.fill([str(args.port)])
     gui.click('Install', description='native XRay installation control', roles=button, unique=True)
+    stage('install-update')
     wait_server_update(gui)
     gui.back_to_tabs()
     # The installed protocol now opens its settings menu instead of the installer.
     open_server_protocol(gui, 'XRay')
     gui.wait(lambda: gui.unique(XRAY_SETTINGS, item), 'installed XRay settings menu')
-    gui.back_to_tabs()
+    gui.back_to_tabs(5)
 
 
 def save_server_settings(gui):
     button = gui.roles('PUSH_BUTTON')
     gui.click('Save', description='native XRay settings save', roles=button, unique=True)
-    # QuestionDrawer: existing shares stop working until they are shared again.
-    gui.click('Continue', description='native XRay settings confirmation', roles=button, unique=True)
+    # QuestionDrawer: existing shares stop working until they are shared again. Saving
+    # unchanged settings asks nothing and changes nothing on the server.
+    try:
+        confirm = gui.wait(lambda: gui.unique('Continue', button), 'native XRay settings confirmation', 10)
+    except Failure:
+        stage('settings-unchanged')
+        return
+    gui.click_node(confirm[0])
+    stage('settings-update')
     wait_server_update(gui)
 
 
@@ -1044,6 +1062,7 @@ def xray_configure(gui, args):
     open_server_protocol(gui, 'XRay')
     gui.click(XRAY_SETTINGS, description='native XRay settings', roles=item, unique=True)
     # PageProtocolXraySettings: port field, then Transport, Security and Flow rows.
+    stage('transport')
     gui.click('Transport', description='native XRay transport', roles=item, unique=True)
     gui.click('XHTTP', description='native XHTTP transport', roles=radio, unique=True)
     # XHTTP shows Mode, Host and Path; Host is the first field.
@@ -1051,6 +1070,7 @@ def xray_configure(gui, args):
     gui.fill_node(fields[0], args.site)
     save_server_settings(gui)
     gui.click('Back', description='native XRay settings return', roles=button, unique=True)
+    stage('security')
     gui.click('Security', description='native XRay security', roles=item, unique=True)
     gui.wait(lambda: gui.unique('Reality', radio) and gui.unique('Reality', radio)[0].getState().contains(
         gui.api.STATE_CHECKED), 'selected Reality security')
@@ -1060,7 +1080,7 @@ def xray_configure(gui, args):
     fields = gui.wait(lambda: gui.fields() if len(gui.fields()) == 1 else None, 'Reality site field')
     gui.fill_node(fields[0], args.site)
     save_server_settings(gui)
-    gui.back_to_tabs()
+    gui.back_to_tabs(5)
 
 
 def xray_share(gui, args):
