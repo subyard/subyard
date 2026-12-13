@@ -1516,12 +1516,13 @@ func safeLeaseText(value string, maximum int) bool {
 }
 
 func boundedReason(value string) string {
+	// Redact before removing newlines: the key rule masks to the end of a line.
 	value = strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f {
 			return -1
 		}
 		return r
-	}, value)
+	}, sanitizeBrokerText(value))
 	if len(value) > 240 {
 		value = value[:240]
 	}

@@ -150,6 +150,33 @@ func TestBuilderEventRecordsExplainStop(t *testing.T) {
 		}
 	})
 
+	t.Run("ended stream redacts stderr before its tail", func(t *testing.T) {
+		runner := &streamingRunner{fakeRunner: &fakeRunner{}, end: errors.New("exit status 1"),
+			stderr: "password=" + strings.Repeat("y", 2*vmEventStderrBytes) + "canary\n"}
+		watch := newRuntime(runner).watchVMEvents(context.Background(), eventBuilderVM)
+		<-watch.done
+		events := recordsOf(t, watch.attach(cause))
+		if strings.Contains(events.records, "canary") {
+			t.Fatalf("stderr tail kept a value without its key: %q", events.records)
+		}
+	})
+
+	t.Run("ended stream keeps the newest stderr", func(t *testing.T) {
+		for _, stderr := range []string{
+			strings.Repeat("ordinary stderr line\n", 5000) + "final failure\n",
+			// The raw window starts inside this line, so its value lost its key.
+			"password=" + strings.Repeat("y", 2*vmEventStderrReadBytes) + "canary\nfinal failure\n",
+		} {
+			runner := &streamingRunner{fakeRunner: &fakeRunner{}, end: errors.New("exit status 1"), stderr: stderr}
+			watch := newRuntime(runner).watchVMEvents(context.Background(), eventBuilderVM)
+			<-watch.done
+			events := recordsOf(t, watch.attach(cause))
+			if !strings.HasSuffix(events.records, "final failure") || strings.Contains(events.records, "canary") {
+				t.Fatalf("stderr tail = %q", events.records[max(0, len(events.records)-200):])
+			}
+		}
+	})
+
 	t.Run("runner without streaming leaves the error unchanged", func(t *testing.T) {
 		if err := newRuntime(&fakeRunner{}).watchVMEvents(context.Background(), eventBuilderVM).attach(cause); err != cause {
 			t.Fatalf("attach changed the error: %v", err)

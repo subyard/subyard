@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,10 +35,10 @@ var (
 	brokerRecordID = regexp.MustCompile(`^[0-9]{20}-[0-9a-f]{16}$`)
 	brokerSlotID   = regexp.MustCompile(`^slot-[0-9]{3}$`)
 	sshKeyValue    = regexp.MustCompile(`\bssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/=]+`)
-	secretField    = regexp.MustCompile(`(?i)\b(capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret)(\s*=\s*)[^\s,"']+`)
-	secretJSON     = regexp.MustCompile(`(?i)("(?:capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret)"\s*:\s*)"(?:\\.|[^"\\])*"`)
-	secretYAML     = regexp.MustCompile(`(?im)^([ \t]*(?:capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret)[ \t]*:[ \t]*).*$`)
-	privateKeyPEM  = regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----`)
+	// A secret-named key and its = or :. There is no value grammar; see maskBrokerSecrets.
+	secretKey = regexp.MustCompile(`(?i)(?:capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret)[A-Za-z0-9_]*[\\"']*\s*[=:]`)
+	// An unterminated block, for example in a bounded read, is removed to the end.
+	privateKeyPEM = regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----(?:.*?-----END [^-]*PRIVATE KEY-----|.*)`)
 )
 
 type BrokerEvent struct {
@@ -144,7 +145,7 @@ func (recorder EventRecorder) Record(event BrokerEvent) (BrokerEvent, error) {
 			return BrokerEvent{}, err
 		}
 	}
-	event.Error = redactBrokerText(event.Error, 8192)
+	event.redactText()
 	if event.Context != nil {
 		current := *event.Context
 		if err := validateLeaseContext(current); err != nil {
@@ -225,31 +226,27 @@ func (recorder EventRecorder) SaveIncident(
 		SlotID:             slot.SlotID,
 		ResourceGeneration: slot.ResourceGeneration,
 		LeaseEpoch:         slot.LeaseEpoch,
-		FailureReason:      redactBrokerText(errorString(cause), 16<<10),
+		FailureReason:      errorString(cause),
 		Context:            leaseContextFromSlot(slot),
 		Diagnostics:        make(map[string]string),
 	}
 	var commandError *CommandError
 	if errors.As(cause, &commandError) {
 		artifact.Command = &CommandEvidence{
-			Command:    redactBrokerText(commandError.Command(), 4096),
+			Command:    commandError.Command(),
 			ExitCode:   commandError.ExitCode,
 			DurationMS: commandError.Duration.Milliseconds(),
-			Error:      redactBrokerText(commandError.Message, 8192),
+			Error:      commandError.Message,
 		}
 	}
 	for name, value := range diagnostics {
 		if !safeIncidentSection(name) {
 			continue
 		}
-		if guestLogTailSection(name) {
-			artifact.Diagnostics[name] = redactBrokerLogTail(value)
-		} else {
-			artifact.Diagnostics[name] = redactBrokerText(value, 256<<10)
-		}
+		artifact.Diagnostics[name] = value
 	}
 	if events := (*vmEventsError)(nil); errors.As(cause, &events) {
-		artifact.Diagnostics[builderEventsSection] = redactBrokerText(events.records, 256<<10)
+		artifact.Diagnostics[builderEventsSection] = events.records
 	}
 	if failure := (*readinessFailure)(nil); errors.As(cause, &failure) {
 		for name, value := range failure.bootDiagnostics {
@@ -259,6 +256,7 @@ func (recorder EventRecorder) SaveIncident(
 	for name, value := range guestResetSections(cause) {
 		artifact.Diagnostics[name] = value
 	}
+	artifact.redactText()
 	if err := validateIncidentArtifact(artifact); err != nil {
 		return IncidentArtifact{}, err
 	}
@@ -455,8 +453,10 @@ func validateBrokerEvent(event BrokerEvent) error {
 			}
 		}
 	}
-	if event.Error != redactBrokerText(event.Error, 8192) {
-		return errors.New("unredacted broker event error")
+	// The writer redacts; readers check only bounds, so records written under an
+	// earlier rule stay readable until they expire.
+	if !boundedBrokerText(event.Error, 8192) {
+		return errors.New("invalid broker event error")
 	}
 	return nil
 }
@@ -469,20 +469,19 @@ func validateIncidentArtifact(artifact IncidentArtifact) error {
 		return errors.New("invalid broker incident identity")
 	}
 	if !safeLeaseText(artifact.Source, 96) ||
-		artifact.FailureReason != redactBrokerText(artifact.FailureReason, 16<<10) {
+		!boundedBrokerText(artifact.FailureReason, 16<<10) {
 		return errors.New("invalid broker incident fields")
 	}
 	if artifact.Context != nil && validateLeaseContext(*artifact.Context) != nil {
 		return errors.New("invalid broker incident attribution")
 	}
 	if artifact.Command != nil {
-		if artifact.Command.Command != redactBrokerText(artifact.Command.Command, 4096) ||
-			artifact.Command.Error != redactBrokerText(artifact.Command.Error, 8192) {
-			return errors.New("unredacted broker command evidence")
+		if !boundedBrokerText(artifact.Command.Command, 4096) || !boundedBrokerText(artifact.Command.Error, 8192) {
+			return errors.New("invalid broker command evidence")
 		}
 	}
 	for name, value := range artifact.Diagnostics {
-		if !safeIncidentSection(name) || value != redactBrokerText(value, 256<<10) {
+		if !safeIncidentSection(name) || !boundedBrokerText(value, 256<<10) {
 			return errors.New("invalid broker incident diagnostics")
 		}
 	}
@@ -625,12 +624,114 @@ func errorString(err error) string {
 	return err.Error()
 }
 
+// redactText is the write choke point for event text: it runs on the complete
+// decoded text before the record is bounded, stored or archived.
+func (event *BrokerEvent) redactText() {
+	event.Source = redactBrokerText(event.Source, 96)
+	event.Error = redactBrokerText(event.Error, 8192)
+	event.Context = redactLeaseContext(event.Context)
+	event.FromState, event.ToState = SlotState(redactLabel(string(event.FromState))), SlotState(redactLabel(string(event.ToState)))
+	if event.Allocation != nil {
+		allocation := *event.Allocation
+		allocation.State = SlotState(redactLabel(string(allocation.State)))
+		allocation.Context = redactLeaseContext(allocation.Context)
+		event.Allocation = &allocation
+	}
+	if event.Observations != nil {
+		observations := slices.Clone(event.Observations)
+		for index := range observations {
+			sample := &observations[index]
+			sample.State = SlotState(redactLabel(string(sample.State)))
+			sample.BootID, sample.CounterGeneration = redactLabel(sample.BootID), redactLabel(sample.CounterGeneration)
+		}
+		event.Observations = observations
+	}
+}
+
+// redactLabel replaces a caller-supplied label the redaction rule would change;
+// labels cannot hold the masked form.
+func redactLabel(value string) string {
+	if value != "" && sanitizeBrokerText(value) != value {
+		return "redacted"
+	}
+	return value
+}
+
+// redactLeaseContext copies caller-supplied attribution and redacts each label.
+func redactLeaseContext(context *LeaseContext) *LeaseContext {
+	if context == nil {
+		return nil
+	}
+	redacted := *context
+	for _, label := range []*string{&redacted.Yard, &redacted.Project, &redacted.Checkout, &redacted.Run, &redacted.Purpose} {
+		*label = redactLabel(*label)
+	}
+	return &redacted
+}
+
+// redactText is the write choke point for incident text, diagnostics assembled
+// from boot captures and guest resets included.
+func (incident *IncidentArtifact) redactText() {
+	incident.Source = redactBrokerText(incident.Source, 96)
+	incident.Context = redactLeaseContext(incident.Context)
+	incident.FailureReason = redactBrokerText(incident.FailureReason, 16<<10)
+	if incident.Command != nil {
+		incident.Command.Command = redactBrokerText(incident.Command.Command, 4096)
+		incident.Command.Error = redactBrokerText(incident.Command.Error, 8192)
+	}
+	for name, value := range incident.Diagnostics {
+		if guestLogTailSection(name) {
+			incident.Diagnostics[name] = redactBrokerLogTail(value)
+		} else {
+			incident.Diagnostics[name] = redactBrokerText(value, 256<<10)
+		}
+	}
+}
+
+// boundedBrokerText reports whether stored text fits its limit and carries no
+// control characters other than newline and tab.
+func boundedBrokerText(value string, maximum int) bool {
+	return len(value) <= maximum && !strings.ContainsFunc(value, func(character rune) bool {
+		return character != '\n' && character != '\t' && (character < 0x20 || character == 0x7f)
+	})
+}
+
 func redactBrokerText(value string, maximum int) string {
 	value = sanitizeBrokerText(value)
 	if len(value) > maximum {
+		for maximum > 0 && !utf8.RuneStart(value[maximum]) {
+			maximum--
+		}
 		value = value[:maximum]
 	}
 	return value
+}
+
+// lineAlignedTail drops the first line of a raw tail that was cut, so a value
+// whose key was cut off is not kept. A key on an earlier line whose value
+// continues on the next line, or a private key whose header was cut, is outside
+// this guarantee; see sanitizeBrokerText.
+func lineAlignedTail(value string, cut bool) string {
+	if !cut {
+		return value
+	}
+	if index := strings.IndexByte(value, '\n'); index >= 0 {
+		return value[index+1:]
+	}
+	return ""
+}
+
+// redactedTail keeps at most maximum bytes of the end of the redacted value.
+func redactedTail(value string, maximum int) string {
+	value = sanitizeBrokerText(value)
+	if len(value) <= maximum {
+		return value
+	}
+	start := len(value) - maximum
+	for start < len(value) && !utf8.RuneStart(value[start]) {
+		start++
+	}
+	return value[start:]
 }
 
 // consoleTailOmitted starts a log tail that redactBrokerLogTail cut.
@@ -651,7 +752,18 @@ func redactBrokerLogTail(value string) string {
 	return omitted + value[start:]
 }
 
+// sanitizeBrokerText removes secrets that reach broker diagnostics by accident:
+// private-key blocks, the value after a secret-named key and SSH key blobs.
+// Its records are readable only by the operator (0600/0640 files) and, in CI,
+// by the disposable test yard's diagnostics artifact. Outside its guarantee:
+// values cut from their key by a line-aligned cut before redaction (the guest
+// log script's tail -n and tail -c, the newest monitor stderr window), contrived
+// control-character or NUL input between a key and its value, and overlapping
+// SSH key matches such as "ssh-rsa ssh-ed25519 <blob>".
 func sanitizeBrokerText(value string) string {
+	// Control characters can separate an SSH key type from its blob, so match
+	// the original text first and again after they are removed.
+	value = maskBrokerSecrets(value)
 	value = strings.ReplaceAll(value, "\x00", "")
 	value = strings.Map(func(character rune) rune {
 		if character == '\n' || character == '\t' {
@@ -662,12 +774,84 @@ func sanitizeBrokerText(value string) string {
 		}
 		return character
 	}, value)
-	value = sshKeyValue.ReplaceAllString(value, "ssh-key [redacted]")
-	value = secretField.ReplaceAllString(value, "${1}${2}[redacted]")
-	value = secretJSON.ReplaceAllString(value, `${1}"[redacted]"`)
-	value = secretYAML.ReplaceAllString(value, "${1}[redacted]")
-	value = privateKeyPEM.ReplaceAllString(value, "private-key [redacted]")
-	return value
+	return maskBrokerSecrets(value)
+}
+
+// maskBrokerSecrets finds every private key, secret-named key value and SSH key
+// in the same text and replaces the union of their spans, so one replacement
+// cannot hide the evidence another rule needs. A key's value is the rest of its
+// line, or the next non-blank line when that line is empty; quoting, escaping
+// and JSON or YAML rendering cannot end it early.
+func maskBrokerSecrets(value string) string {
+	type span struct {
+		start, end int
+		marker     string
+	}
+	// Each rule's matches are already ordered by start; merge the three lists
+	// instead of sorting, preferring the earlier rule at an equal start.
+	rules := make([][]span, 3)
+	for _, match := range privateKeyPEM.FindAllStringIndex(value, -1) {
+		rules[0] = append(rules[0], span{match[0], match[1], "private-key [redacted]"})
+	}
+	for _, match := range sshKeyValue.FindAllStringIndex(value, -1) {
+		rules[1] = append(rules[1], span{match[0], match[1], "ssh-key [redacted]"})
+	}
+	// Values start in increasing order and the blank runs before them do not
+	// overlap, so reusing the last line end keeps one scan per line.
+	lineEnd := -1
+	for _, match := range secretKey.FindAllStringIndex(value, -1) {
+		start := len(value) - len(strings.TrimLeft(value[match[1]:], " \t\n\r\f\v"))
+		if start > lineEnd {
+			lineEnd = len(value)
+			if index := strings.IndexByte(value[start:], '\n'); index >= 0 {
+				lineEnd = start + index
+			}
+		}
+		rules[2] = append(rules[2], span{match[1], lineEnd, "[redacted]"})
+	}
+	spans := make([]span, 0, len(rules[0])+len(rules[1])+len(rules[2]))
+	for {
+		next := -1
+		for rule := range rules {
+			if len(rules[rule]) != 0 && (next < 0 || rules[rule][0].start < rules[next][0].start) {
+				next = rule
+			}
+		}
+		if next < 0 {
+			break
+		}
+		spans, rules[next] = append(spans, rules[next][0]), rules[next][1:]
+	}
+	if len(spans) == 0 {
+		return value
+	}
+	var text strings.Builder
+	position := 0
+	for index := 0; index < len(spans); {
+		current := spans[index]
+		for index++; index < len(spans) && spans[index].start < current.end; index++ {
+			current.end = max(current.end, spans[index].end)
+		}
+		text.WriteString(value[position:current.start] + current.marker)
+		position = current.end
+	}
+	return text.String() + value[position:]
+}
+
+// maxRedactStreamBytes bounds the CI diagnostics the redact verb reads.
+const maxRedactStreamBytes = 64 << 20
+
+// RunRedactStream writes the broker redaction of its whole input. It writes
+// nothing and fails when the input cannot be read completely.
+func RunRedactStream(input io.Reader, output io.Writer) int {
+	payload, err := io.ReadAll(io.LimitReader(input, maxRedactStreamBytes+1))
+	if err != nil || len(payload) > maxRedactStreamBytes {
+		return 1
+	}
+	if _, err := io.WriteString(output, sanitizeBrokerText(string(payload))); err != nil {
+		return 1
+	}
+	return 0
 }
 
 func writeImmutableDurable(path string, payload []byte, mode os.FileMode) error {

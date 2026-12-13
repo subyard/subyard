@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -871,5 +872,252 @@ func TestHostSinkRealSlotBuilderSurvivesSlotRecoveryUntilExactCleanup(t *testing
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("exact builder cleanup did not close evidence: %v", err)
+	}
+}
+
+// brokerRedactionCases hold a canary that must not survive and a following line that must.
+var brokerRedactionCases = []struct{ name, input string }{
+	{"unquoted", "start token=canary-value, next=ok"},
+	{"double quoted", `start password="canary value" next=ok`},
+	{"single quoted with escape", `start secret='one\'canary' next=ok`},
+	{"JSON-escaped quotes", `{"error":"start token=\"one\\\"canary\" next"}`},
+	{"JSON key", `{"kind":"x","github_token": "canary"}`},
+	{"newline after colon", "{\"token\":\n  \"canary\""},
+	{"YAML", "  private_key: canary value"},
+	{"identifier suffix and prefix", "GITHUB_TOKEN=canary capability_hash=canary"},
+	{"escape-glued name", `line one\ntoken=canary`},
+	{"carriage return before equals", "token\r=canary"},
+	{"later key without a value", "incus exec --env TOKEN=x: stderr token:\n canary"},
+	{"key separator on the next masked line", "token=x password\n: canary"},
+	{"SSH key type inside a masked line", "token=x ssh-rsa\ncanary"},
+	{"carriage return inside an SSH key", "ssh-rsa\rcanary"},
+	{"control character inside a key name", "to\x01ken=canary"},
+	{"chained keys without values", "token:\npassword:\n\n canary"},
+	{"SSH key before a secret line", "key ssh-rsa\npassword='canary value'"},
+	{"SSH key", "key ssh-ed25519 AAAAcanary next"},
+	{"private key", "-----BEGIN OPENSSH PRIVATE KEY-----\ncanary\n-----END OPENSSH PRIVATE KEY-----"},
+	{"unterminated private key", "-----BEGIN RSA PRIVATE KEY-----\ncanary\nkeep-next"},
+}
+
+func TestBrokerRedactionRule(t *testing.T) {
+	for _, test := range brokerRedactionCases {
+		t.Run(test.name, func(t *testing.T) {
+			got := sanitizeBrokerText(test.input + "\nkeep-next")
+			if strings.Contains(strings.ToLower(got), "canary") {
+				t.Fatalf("redacted text keeps the canary: %q", got)
+			}
+			if !strings.HasSuffix(got, "\nkeep-next") && !strings.Contains(test.input, "BEGIN RSA") {
+				t.Fatalf("redaction removed the next line: %q", got)
+			}
+		})
+	}
+}
+
+// previousBrokerRedaction is a frozen copy of the previous release's redaction rules.
+func previousBrokerRedaction(text string) string {
+	names := `capability(?:_hash)?|private_key|controller_fingerprint|token|password|secret`
+	for _, rule := range []struct {
+		pattern     *regexp.Regexp
+		replacement string
+	}{
+		{regexp.MustCompile(`\bssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/=]+`), "ssh-key [redacted]"},
+		{regexp.MustCompile(`(?i)\b(` + names + `)(\s*=\s*)[^\s,"']+`), "${1}${2}[redacted]"},
+		{regexp.MustCompile(`(?i)("(?:` + names + `)"\s*:\s*)"(?:\\.|[^"\\])*"`), `${1}"[redacted]"`},
+		{regexp.MustCompile(`(?im)^([ \t]*(?:` + names + `)[ \t]*:[ \t]*).*$`), "${1}[redacted]"},
+		{regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----`), "private-key [redacted]"},
+	} {
+		text = rule.pattern.ReplaceAllString(text, rule.replacement)
+	}
+	return text
+}
+
+// A host still running the previous release validates new records with its
+// redactor; new output must be a fixpoint of those frozen rules.
+func TestBrokerRedactionOutputPassesPreviousValidators(t *testing.T) {
+	for _, test := range brokerRedactionCases {
+		got := sanitizeBrokerText(test.input + "\nkeep-next")
+		if old := previousBrokerRedaction(got); old != got {
+			t.Errorf("%s: previous redactor changes %q to %q", test.name, got, old)
+		}
+	}
+}
+
+func TestBrokerRecordsRedactEveryTextFieldAtWrite(t *testing.T) {
+	recorder := EventRecorder{StateDir: testkit.TempDir(t), Source: "token=canary-source"}
+	client := strings.Repeat("a", 32)
+	attribution := &LeaseContext{SchemaVersion: LeaseAttributionSchemaVersion, Yard: "yard", Project: "project",
+		Run: "run", Purpose: "password:canary-purpose"}
+	if _, err := recorder.Record(BrokerEvent{Kind: "slot.quarantined", agentClientID: client, Context: attribution,
+		Error: "native token='canary event' next"}); err != nil {
+		t.Fatal(err)
+	}
+	if attribution.Purpose != "password:canary-purpose" {
+		t.Fatal("redaction changed the caller's attribution")
+	}
+	samples := []ResourceObservation{{SlotID: "slot-001", SourceTime: time.Now(), Selector: "1", Phase: "baseline",
+		State: "token=canary-state", BootID: "token=canary-boot", CounterGeneration: "password:canary-generation"}}
+	if _, err := recorder.Record(BrokerEvent{Kind: "slot.resources", SlotID: "slot-001", agentClientID: client,
+		FromState: "secret=canary-from", ToState: "secret=canary-to", Observations: samples}); err != nil {
+		t.Fatal(err)
+	}
+	if samples[0].BootID != "token=canary-boot" {
+		t.Fatal("redaction changed the caller's observations")
+	}
+	cause := errors.Join(
+		&readinessFailure{Label: "boot", LastProbe: "password=canary-probe",
+			bootDiagnostics: map[string]string{"boot_console_log": "secret: canary boot"}},
+		&guestResetEvidence{vm: "e2e-vm-1", reset: 1, sections: map[string]string{"guest_reset_1_log_read": "token=\"canary reset\""}},
+		&vmEventsError{vm: "e2e-vm-1", records: "event private_key='canary events'", count: 1},
+		&CommandError{Name: "incus", Args: []string{"exec", "--env", "TOKEN=canary-argv"}, Message: "stderr token:\n canary"},
+	)
+	// The value starts before the 64 KiB tail of a guest log and continues into it.
+	console := "console token=" + strings.Repeat("a", 70<<10) + "canary\nkeep"
+	incident, err := recorder.SaveIncident(LeaseSlot{SlotID: "slot-001", ClientID: client, Yard: "yard",
+		Project: "project", Run: "run", Purpose: "password:canary-purpose"}, cause,
+		map[string]string{"vm_1_console_log": console, "vm_1_info_log": "capability=canary"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if incident.Context == nil || incident.Context.Purpose != "redacted" {
+		t.Fatalf("incident attribution = %+v", incident.Context)
+	}
+	if !strings.HasSuffix(incident.Diagnostics["vm_1_console_log"], "\nkeep") {
+		t.Fatal("the guest log tail must keep the next line")
+	}
+	for _, name := range []string{"boot_console_log", "guest_reset_1_log_read", builderEventsSection} {
+		if _, ok := incident.Diagnostics[name]; !ok {
+			t.Fatalf("incident lacks section %s", name)
+		}
+	}
+	err = filepath.WalkDir(recorder.StateDir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		payload, err := os.ReadFile(path)
+		for _, line := range strings.Split(string(payload), "\n") {
+			if strings.Contains(strings.ToLower(line), "canary") {
+				t.Errorf("%s keeps a canary: %.200s", filepath.Base(path), line)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Records written under the previous rule keep their bytes and stay readable.
+func TestBrokerRecordsFromPreviousRuleStayReadable(t *testing.T) {
+	recorder := EventRecorder{StateDir: testkit.TempDir(t), Source: "test-yard"}
+	client := strings.Repeat("b", 32)
+	event, err := recorder.Record(BrokerEvent{Kind: "slot.quarantined", agentClientID: client, Error: "placeholder"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	incident, err := recorder.SaveIncident(LeaseSlot{SlotID: "slot-001"}, errors.New("placeholder"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Texts the previous writer stored: each is a fixpoint of its rules.
+	event.Error = "token='legacy value' next"
+	incident.FailureReason = "token=[redacted] trailing text"
+	incident.Diagnostics = map[string]string{"vm_1_info_log": "info password: legacy\ntoken='legacy'"}
+	for _, text := range []string{event.Error, incident.FailureReason, incident.Diagnostics["vm_1_info_log"]} {
+		if previousBrokerRedaction(text) != text {
+			t.Fatalf("the previous writer could not store %q", text)
+		}
+	}
+	eventFile, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventFile = append(eventFile, '\n')
+	incidentFile, err := json.MarshalIndent(incident, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	incidentFile = append(incidentFile, '\n')
+	files := map[string][]byte{
+		filepath.Join(recorder.eventDirectory(), event.EventID+".json"):                    eventFile,
+		filepath.Join(recorder.agentLogDirectory(client, "events"), event.EventID+".json"): eventFile,
+		filepath.Join(recorder.incidentDirectory(), incident.IncidentID+".json"):           incidentFile,
+	}
+	for path, payload := range files {
+		testkit.WriteFile(t, path, payload, 0o600)
+	}
+	batch, err := recorder.Export()
+	if err != nil || len(batch.Events) != 1 || len(batch.Incidents) != 1 ||
+		batch.Events[0].Error != event.Error || batch.Incidents[0].FailureReason != incident.FailureReason {
+		t.Fatalf("export must return previous records unchanged: %v", err)
+	}
+	if events, err := recorder.readAgentEvents(client, "-", 10); err != nil || len(events) != 1 {
+		t.Fatalf("agent archive must read the previous record: %v", err)
+	}
+	sink := HostSink{DataHome: testkit.TempDir(t), OperatorGID: -1}
+	for range 2 { // The replay after an interrupted acknowledgement is byte-identical.
+		if err := sink.Ingest(batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := filepath.Join(sink.DataHome, "logs")
+	files[filepath.Join(root, ".test-vms-broker-events", event.EventID+".json")] = eventFile
+	files[filepath.Join(root, "test-vms-broker-incidents", incident.IncidentID+".json")] = incidentFile
+	for path, want := range files {
+		if body, err := os.ReadFile(path); err != nil || string(body) != string(want) {
+			t.Fatalf("%s changed: %v", path, err)
+		}
+	}
+	reader := HostBrokerEventReader{Path: filepath.Join(root, HostEventLogName)}
+	if events, err := reader.Read(1); err != nil || len(events) != 1 || events[0].Error != event.Error {
+		t.Fatalf("host reader must read the previous record: %v", err)
+	}
+
+	// Readers still bound text and refuse control characters.
+	for _, text := range []string{strings.Repeat("x", 8193), "bad\x01text"} {
+		event.Error = text
+		payload, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sink.Ingest(SpoolBatch{SchemaVersion: BrokerSpoolSchemaVersion, Events: []BrokerEvent{event}}); err == nil {
+			t.Fatalf("ingest accepted invalid text %q", text[:5])
+		}
+		testkit.WriteFile(t, filepath.Join(recorder.eventDirectory(), event.EventID+".json"), payload, 0o600)
+		if _, err := recorder.Export(); err == nil {
+			t.Fatalf("export accepted invalid text %q", text[:5])
+		}
+	}
+}
+
+func TestRunRedactStream(t *testing.T) {
+	var output strings.Builder
+	if code := RunRedactStream(strings.NewReader("journal token=\"canary\"\nkeep\n"), &output); code != 0 ||
+		output.String() != "journal token=[redacted]\nkeep\n" {
+		t.Fatalf("redact stream = %d %q", code, output.String())
+	}
+}
+
+// A line with many secret-named keys is redacted in one pass over the line.
+func TestBrokerRedactionIsLinearInKeysPerLine(t *testing.T) {
+	if raceDetector {
+		t.Skip("the race detector slows the single scan past the bound")
+	}
+	line := strings.Repeat("token=a ", 1_000_000)
+	started := time.Now()
+	if got := sanitizeBrokerText(line + "\nkeep"); got != "token=[redacted]\nkeep" {
+		t.Fatalf("redacted line = %.80q", got)
+	}
+	// One scan takes about a second here; rescanning the line per key takes over half a minute.
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Fatalf("redaction took %s", elapsed)
+	}
+	// Alternating SSH-key and secret-assignment lines interleave two rules' matches.
+	lines := strings.Repeat("ssh-rsa AAAA\ntoken=a\n", 250_000)
+	started = time.Now()
+	if got := sanitizeBrokerText(lines); got != strings.Repeat("ssh-key [redacted]\ntoken=[redacted]\n", 250_000) {
+		t.Fatalf("redacted lines = %.80q", got)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Fatalf("redaction of alternating lines took %s", elapsed)
 	}
 }

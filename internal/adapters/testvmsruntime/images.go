@@ -1566,13 +1566,26 @@ func (rt *Runtime) captureBuilderGuestLogs(ctx context.Context, vm string, wait 
 	delete(diagnostics, status)
 }
 
-func (rt *Runtime) readBuilderGuestLogs(ctx context.Context, vm string, diagnostics map[string]string) error {
-	// Each NUL-delimited section fits the hosted incident exporter's field cap.
-	const script = `section() {
+// builderGuestLogSection prints one NUL-delimited section: the newest
+// builderGuestLogWindow bytes of a command's output and one more, so the host can
+// tell an exact fit from a cut. The host drops a cut first line, redacts the rest
+// and keeps the hosted incident exporter's field cap.
+const (
+	builderGuestLogWindow  = 32 << 10
+	builderGuestLogSection = `section() {
   printf '\000'
-  "$@" 2>&1 | tail -c 3072
+  "$@" 2>&1 | tail -c 32769
 }
-probe() {
+`
+)
+
+// builderGuestLogValue keeps the newest redacted part of one section.
+func builderGuestLogValue(section string) string {
+	return redactedTail(lineAlignedTail(section, len(section) > builderGuestLogWindow), 3072)
+}
+
+func (rt *Runtime) readBuilderGuestLogs(ctx context.Context, vm string, diagnostics map[string]string) error {
+	const script = builderGuestLogSection + `probe() {
   timeout -k 0.1 3 "$@" || printf '\n[partial] [exit %s]\n' "$?"
 }
 section probe journalctl -b -1 -g 'reboot|shutdown|power|kexec|panic|watchdog|unattended|needrestart|logind' -n 30 --no-pager
@@ -1601,7 +1614,7 @@ section cloud`
 		return errors.Join(err, errors.New("incomplete builder guest log response"))
 	}
 	for i, value := range sections[1:] {
-		diagnostics[fields[i]] = value
+		diagnostics[fields[i]] = builderGuestLogValue(value)
 	}
 	return err
 }

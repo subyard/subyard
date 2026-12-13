@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -58,6 +59,46 @@ func TestBuilderProjectOwnershipCannotBeAdopted(t *testing.T) {
 }
 
 const builderGuestLogFixture = "\x00reboot journal\x00previous boot journal\x00current journal\x00apt term\x00apt history\x00cloud-init"
+
+func TestBuilderGuestLogSectionKeepsNewestRedactedOutput(t *testing.T) {
+	directory := testkit.TempDir(t)
+	for name, log := range map[string]string{
+		"long": strings.Repeat("ordinary journal line\n", 4000) + "newest line\n",
+		// The guest window starts inside this line, so its value lost its key.
+		"cut": "password=" + strings.Repeat("y", 2*builderGuestLogWindow) + "canary\nnewest line\n",
+		// A complete log of exactly the window size is not cut.
+		"exact": strings.Repeat("z", builderGuestLogWindow-len("newest line\n")) + "newest line\n",
+	} {
+		path := filepath.Join(directory, name)
+		testkit.WriteFile(t, path, []byte(log), 0o600)
+		output, err := exec.Command("sh", "-c", builderGuestLogSection+`section cat "$1"`, "sh", path).Output()
+		if err != nil || !strings.HasPrefix(string(output), "\x00") {
+			t.Fatalf("%s: section output %q: %v", name, output[:min(len(output), 20)], err)
+		}
+		value := builderGuestLogValue(string(output[1:]))
+		if !strings.HasSuffix(value, "newest line\n") || strings.Contains(value, "canary") || len(value) > 3072 {
+			t.Fatalf("%s: section value keeps %d bytes ending %q", name, len(value), value[max(0, len(value)-40):])
+		}
+	}
+}
+
+func TestBuilderGuestLogsRedactBeforeTheirTail(t *testing.T) {
+	long := "token=" + strings.Repeat("a", 4000) + "canary\n"
+	pem := "-----BEGIN OPENSSH PRIVATE KEY-----\n" + strings.Repeat("b", 4000) + "\ncanary"
+	runner := &fakeRunner{handler: func(_ string, _, _ []string, _ io.Reader) ([]byte, []byte, error) {
+		return []byte("\x00" + long + "\x00" + pem + "\x00\x00\x00\x00"), nil, nil
+	}}
+	rt := &Runtime{Config: fixtureConfig(t), Runner: runner}
+	diagnostics := map[string]string{}
+	if err := rt.readBuilderGuestLogs(context.Background(), "e2e-base-1", diagnostics); err != nil {
+		t.Fatal(err)
+	}
+	for name, value := range diagnostics {
+		if strings.Contains(value, "canary") || len(value) > 3072 {
+			t.Fatalf("%s keeps a value cut from its key or exceeds the field cap: %d bytes", name, len(value))
+		}
+	}
+}
 
 func TestBuilderAPTNetworkEvidenceRetainsProbeFailure(t *testing.T) {
 	runner := &fakeRunner{handler: func(_ string, _, _ []string, _ io.Reader) ([]byte, []byte, error) {
