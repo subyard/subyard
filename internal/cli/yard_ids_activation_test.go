@@ -508,3 +508,25 @@ func TestHardCleanupRequiresTheInstancesOwnNameMarker(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// keys reports a yard identity it cannot rely on, so a move refuses an
+// assignment that may name the yard by that ID.
+func TestKeysYardIDReportsAnUnreliableIdentity(t *testing.T) {
+	home := testkit.TempDir(t)
+	work := domain.Context{YardName: "work", Paths: domain.RuntimePaths{ConfigHome: home}}
+	if id, err := keysYardID(work); id != "" || err != nil {
+		t.Fatalf("yard without a record = %q, %v; want no ID", id, err)
+	}
+	writeConfigCommandFile(t, config.YardIdentityPath(home, "work"), `{"schema":1,"id":"`+yardIDOne+`"}`+"\n")
+	if id, err := keysYardID(work); id != yardIDOne || err != nil {
+		t.Fatalf("yard with its record = %q, %v; want %s", id, err, yardIDOne)
+	}
+	writeConfigCommandFile(t, config.YardIdentityPath(home, "copy"), `{"schema":1,"id":"`+yardIDOne+`"}`+"\n")
+	if id, err := keysYardID(work); id != "" || err == nil {
+		t.Fatalf("yard whose ID another yard records = %q, %v; want an error", id, err)
+	}
+	writeConfigCommandFile(t, config.YardIdentityPath(home, "work"), "{not json\n")
+	if id, err := keysYardID(work); id != "" || err == nil {
+		t.Fatalf("yard with an unreadable record = %q, %v; want an error", id, err)
+	}
+}

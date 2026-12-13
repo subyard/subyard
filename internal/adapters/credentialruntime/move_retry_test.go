@@ -516,3 +516,30 @@ func TestMovePreflightReportsTargetAndPreviousHostRefusals(t *testing.T) {
 		t.Fatalf("preflight = %v, want the target and previous host refusals", err)
 	}
 }
+
+// A rerun of a move to this yard, which the move assigned by its stable ID,
+// refuses while this yard cannot read its ID instead of starting a new move.
+func TestMoveRetryRefusesWhileOwnYardIDIsUnreadable(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	fixture.runtime.config.ContextID = ownYardID
+	betaDown := func(call string) error {
+		if call == "beta bare-path" {
+			return errors.New("connection refused")
+		}
+		return nil
+	}
+	if err := fixture.moveTo(t, "default", betaDown); err == nil || !strings.Contains(err.Error(), "rerun keys move") {
+		t.Fatalf("move interrupted after publishing = %v, want a failure to rerun", err)
+	}
+	fixture.runtime.config.ContextID, fixture.runtime.config.ContextIDError = "", errors.New("yard identity record is unreadable")
+	_, err := fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@default"})
+	if err == nil || !strings.Contains(err.Error(), "this yard's stable ID could not be read") {
+		t.Fatalf("rerun while this yard's ID is unreadable = %v, want a refusal", err)
+	}
+	// A move to another yard cannot tell either whether this yard holds it.
+	testkit.WriteFile(t, filepath.Join(fixture.root, "work.id"), []byte(otherYardID+"\n"), 0o600)
+	_, err = fixture.runtime.Prepare(t.Context(), "", []string{"move", fixture.credentialID, "@work"})
+	if err == nil || !strings.Contains(err.Error(), "this yard's stable ID could not be read") {
+		t.Fatalf("move to a sibling while this yard's ID is unreadable = %v, want a refusal", err)
+	}
+}

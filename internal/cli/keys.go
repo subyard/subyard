@@ -60,6 +60,7 @@ func (cli *CLI) credentialRuntimeWithStreams(
 	if consumerRoot == "" {
 		consumerRoot = filepath.Join(loaded.Context.Paths.ConfigHome, "generated")
 	}
+	yardID, yardIDErr := keysYardID(loaded.Context)
 	return credentialruntime.New(credentialruntime.Config{
 		RepositoryRoot:    cli.options.RepositoryRoot,
 		Root:              credentialKeysRoot(loaded),
@@ -68,7 +69,8 @@ func (cli *CLI) credentialRuntimeWithStreams(
 		HostBase:          loaded.Context.Paths.HostBase,
 		Context:           loaded.Context.YardName,
 		Program:           cli.options.Program,
-		ContextID:         localYardID(loaded.Context),
+		ContextID:         yardID,
+		ContextIDError:    yardIDErr,
 		Dispatcher:        cli.options.DispatcherPath,
 		Environment:       environmentList(cli.env, loaded.Environment),
 		TargetEnvironment: environmentList(cli.baseEnv, nil),

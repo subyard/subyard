@@ -1460,7 +1460,7 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 	case sameYard:
 		plan.resume = true
 	case unknownYard:
-		refusals = append(refusals, unknownTargetYard(credentialID, plan.current))
+		refusals = append(refusals, runtime.unknownYardRefusal(credentialID, plan.current))
 	}
 	if plan.resume {
 		// Resume keeps the signed assignment, whichever form names the yard.
@@ -1468,7 +1468,7 @@ func (runtime *Runtime) planMove(ctx context.Context, credentialID, targetName s
 		previous, ambiguous := runtime.previousAssignment(revisions, head, plan.targetYard)
 		plan.previous = previous
 		if ambiguous {
-			refusals = append(refusals, unknownTargetYard(credentialID, previous))
+			refusals = append(refusals, runtime.unknownYardRefusal(credentialID, previous))
 		} else if actor, _, err := splitAssignment(previous); err == nil && actor != identity.ActorID {
 			peer, found, err := runtime.peerByActor(actor)
 			if err != nil {
@@ -1512,8 +1512,9 @@ func (runtime *Runtime) resolveMoveTarget(ctx context.Context, plan *movePlan, i
 		}
 	} else if targetName == runtime.config.Context {
 		plan.targetActor, plan.targetContext = identity.ActorID, runtime.config.Context
-		// This yard knows its own stable ID, or that it has none.
-		plan.assignTo, idKnown = runtime.config.ContextID, true
+		// This yard knows its own stable ID, or that it has none, unless it
+		// could not read it.
+		plan.assignTo, idKnown = runtime.config.ContextID, runtime.config.ContextIDError == nil
 		plan.targetAssignment = runtime.ownKey()
 		target := Target{Name: targetName, Transport: "local"}
 		plan.target = &target
@@ -1579,7 +1580,9 @@ const (
 	otherYard yardMatch = iota
 	sameYard
 	// unknownYard is an assignment that names the yard's host by a stable ID
-	// while the yard's own ID is unknown: it may be that yard.
+	// while the yard's own ID is unknown, or that names this host by a stable
+	// ID while this yard could not read its own: it may be that yard, or this
+	// one.
 	unknownYard
 )
 
@@ -1588,11 +1591,17 @@ const (
 // move goes through here.
 func (runtime *Runtime) compareYard(assignment string, yard yardRef) yardMatch {
 	actor, contextName, err := splitAssignment(assignment)
-	if err != nil || actor != yard.actor {
+	if err != nil {
 		return otherYard
 	}
-	if contextName == yard.name || yard.id != "" && contextName == yard.id {
+	if actor == yard.actor && (contextName == yard.name || yard.id != "" && contextName == yard.id) {
 		return sameYard
+	}
+	if runtime.ownIDUnknown(assignment) {
+		return unknownYard
+	}
+	if actor != yard.actor {
+		return otherYard
 	}
 	if runtime.ownAssignment(assignment) {
 		// This yard, which is not the compared one.
@@ -1604,7 +1613,20 @@ func (runtime *Runtime) compareYard(assignment string, yard yardRef) yardMatch {
 	return otherYard
 }
 
-func unknownTargetYard(credentialID, assignment string) error {
+// ownIDUnknown reports an assignment that names this host by a stable yard ID
+// while this yard could not read its own, so it may name this yard.
+func (runtime *Runtime) ownIDUnknown(assignment string) bool {
+	actor, contextName, err := splitAssignment(assignment)
+	return err == nil && runtime.config.ContextIDError != nil && actor == runtime.actorID() && domain.YardIDShape(contextName)
+}
+
+// unknownYardRefusal refuses a move that cannot tell which yard assignment
+// names.
+func (runtime *Runtime) unknownYardRefusal(credentialID, assignment string) error {
+	if runtime.ownIDUnknown(assignment) {
+		return fmt.Errorf("credential %q names %s, which may be this yard by its stable ID, but this yard's stable ID could not be read: %w; repair it with yard migrate and rerun keys move",
+			credentialID, assignment, runtime.config.ContextIDError)
+	}
 	return fmt.Errorf("credential %q names %s, which may be the target yard by its stable ID, but the target did not report its ID; rerun keys move when the target answers",
 		credentialID, assignment)
 }
