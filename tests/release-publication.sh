@@ -1011,7 +1011,7 @@ class Contracts(unittest.TestCase):
         git("init", "-q", "-b", "main")
         git("commit", "-q", "--allow-empty", "-m", "fixture")
         with patch.object(m, "ROOT", repository), patch.object(m, "release_scope", side_effect=REAL_RELEASE_SCOPE):
-            self.assertIn("fetch release tags", REAL_BASELINE_REFUSALS("1.2.3", "HEAD")[0])
+            self.assertIn("no earlier vX.Y.Z tag", REAL_BASELINE_REFUSALS("1.2.3", "HEAD")[0])
             git("tag", "v1.2.2")
             self.assertIn("cannot read", REAL_BASELINE_REFUSALS("1.2.3", "HEAD")[0])
             pins = repository / "dev/e2e/published-upgrade-baselines.tsv"
@@ -1385,6 +1385,13 @@ class Contracts(unittest.TestCase):
             with patch.object(sys, "argv", full), self.assertRaisesRegex(ValueError, "repeat the original decisions"):
                 m.main()
             self.github.ref = None
+            # A requested rerun that has not shown up yet keeps the decisions too.
+            path = candidate / "publication.json"
+            retained = json.loads(path.read_text())
+            m.write_json(path, {**retained, "rerun_attempt": 2})
+            with patch.object(sys, "argv", full), self.assertRaisesRegex(ValueError, "repeat the original decisions"):
+                m.main()
+            m.write_json(path, retained)
             self.assertEqual(len(dispatched), 1)
             # Nothing was published: the new decisions start a new request.
             with patch.object(sys, "argv", full), self.assertRaisesRegex(ValueError, "workflow failed/cancelled"):

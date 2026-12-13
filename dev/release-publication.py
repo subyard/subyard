@@ -1622,7 +1622,7 @@ def release_level(requested, reason, scope, recorded=None):
             refusals.append(f"full release required: migration or update-contract changes since {baseline}: {listed}; "
                             "publish with --level full")
         elif changed is None and reason is None:
-            refusals.append("cannot determine migration changes since the previous release from local tags; "
+            refusals.append("cannot determine migration changes since the previous release from the available release tags; "
                             "use --level full, or --level-reason to record why an ordinary release is safe")
         reason = reason or f"no migration or update-contract changes since {baseline}"
     elif reason is None:
@@ -1647,7 +1647,7 @@ def published_upgrade_baseline_refusals(version, commit):
     except (subprocess.CalledProcessError, OSError):
         baseline = None
     if baseline is None:
-        return ["cannot determine the previous published release from local tags; fetch release tags before preparing a release"]
+        return ["cannot determine the previous published release: no earlier vX.Y.Z tag is available in this checkout"]
     path = "dev/e2e/published-upgrade-baselines.tsv"
     try:
         payload = subprocess.check_output(["git", "show", f"{commit}:{path}"], cwd=ROOT, text=True,
@@ -1677,7 +1677,9 @@ def publication_restartable(github, state, identity):
         return False
     run = github.api(f"actions/runs/{state['run_id']}")
     tag = "v" + identity["version"]
+    # A requested rerun that has not shown up yet may still publish.
     return (run.get("status") == "completed" and run.get("conclusion") != "success"
+            and state.get("rerun_attempt", 0) <= run.get("run_attempt", 0)
             and github.api("git/ref/tags/" + tag, missing=True) is None
             and github.api("releases/tags/" + tag, missing=True) is None)
 
