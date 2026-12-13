@@ -753,7 +753,7 @@ finally:
 PY
 stage authentic-published-predecessor
 install -m 0600 "$ROOT/.subyard-acceptance/published-release.json" "$STATE/published-release.json"
-curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 \
+curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 5 --retry-delay 5 --connect-timeout 15 --max-time 120 \
   "https://github.com/Subyard/Subyard/releases/download/v$BASELINE/subyard-install.sh" > "$STATE/baseline-install.sh"
 [ "$(hash "$STATE/baseline-install.sh")" = "$BASELINE_INSTALLER_SHA" ] || die 'published installer pin differs'
 bash "$STATE/baseline-install.sh" --version "$BASELINE" --yes > "$STATE/baseline-install.log" 2>&1

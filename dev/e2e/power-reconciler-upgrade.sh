@@ -623,7 +623,7 @@ prepare_candidate() {
 
   info 'installing exact published anchor runtime'
   prepare_compatible_release
-  curl -fsSL --proto '=https' --tlsv1.2 \
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 5 --retry-delay 5 \
     "https://github.com/Subyard/Subyard/releases/download/v$OLD_VERSION/subyard-install.sh" \
     -o "$INSTALLER"
   [ "$(sha256sum "$INSTALLER" | awk '{print $1}')" = "$OLD_INSTALLER_SHA256" ] \
