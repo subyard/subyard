@@ -64,6 +64,8 @@ PREPARATION_WORKFLOW_POLICIES = {
     "71f7ec83f04f6a01b62419b2c95d54dcc1460a98": PREPARATION_JOBS,
     # host-free-verify installs python3-websocket; preparation jobs and commands are unchanged.
     "0ef67f88483eef59ffd15a1801e2be133aecb26f": PREPARATION_JOBS,
+    # host-free-verify also runs every profile preflight; preparation jobs are unchanged.
+    "a6229a476a8f5857ab00f435dc260a08db0ca888": PREPARATION_JOBS,
 }
 
 
@@ -267,7 +269,7 @@ def publication_preflight(output, manifest_paths, github):
     for name, result in receipt["checks"].items():
         checks[name] = {key: result[key] for key in ("status", "exit_code", "log_sha256", "environments", "evidence_transfer") if key in result}
         if result.get("execution") == "ci-preparation":
-            checks[name].update(execution="ci-preparation", ci_job=a.CI_PREPARED_CHECKS[name])
+            checks[name].update(execution="ci-preparation", ci_job=a.ci_prepared_job(name))
         if result.get("execution") == "ci-hosted":
             checks[name].update(execution="ci-hosted", ci_hosted=result["ci_hosted"],
                                 execution_environment=result["execution_environment"])
@@ -826,7 +828,7 @@ def attestation(output, identity, operator_acceptance_paths=(), profile_deferral
         if a.is_live(name) and result["status"] == "passed":
             checks[name]["environments"] = result.get("environments", [])
         if result.get("execution") == "ci-preparation":
-            checks[name].update(execution="ci-preparation", ci_job=a.CI_PREPARED_CHECKS[name])
+            checks[name].update(execution="ci-preparation", ci_job=a.ci_prepared_job(name))
         if result.get("execution") == "ci-hosted":
             checks[name].update(execution="ci-hosted", ci_hosted=result["ci_hosted"],
                                 execution_environment=result["execution_environment"])
@@ -968,7 +970,7 @@ def validate_attestation(document, identity, root):
                 continue
             keys = {"status", "log_sha256", "exit_code"} | ({"environments"} if a.is_live(name) else set())
             if result.get("execution") == "ci-preparation":
-                if name not in a.CI_PREPARED_CHECKS or result.get("ci_job") != a.CI_PREPARED_CHECKS[name]:
+                if a.ci_prepared_job(name) is None or result.get("ci_job") != a.ci_prepared_job(name):
                     raise ValueError("CI preparation result names a different job")
                 keys |= {"execution", "ci_job"}
             if result.get("execution") == "ci-hosted":
@@ -1255,6 +1257,9 @@ def publish_remote(github, prepared, document, root):
     counted = sorted(name for name, result in document["checks"].items() if result.get("execution") == "ci-preparation")
     if counted and run["preparation_policy"] not in CI_COUNTED_POLICIES:
         raise ValueError("preparation workflow policy does not run the counted checks: " + ",".join(counted))
+    preflights = [name for name in counted if name.startswith("profile-preflight:")]
+    if preflights and run["preparation_policy"] not in a.CI_PREFLIGHT_POLICIES:
+        raise ValueError("preparation workflow policy does not run the counted checks: " + ",".join(preflights))
     hosted = {name: result for name, result in document["checks"].items() if result.get("execution") == "ci-hosted"}
     if hosted:
         nested = a.hosted_nested_checks(root, a.profile_inventory(root))

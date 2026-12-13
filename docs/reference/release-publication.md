@@ -206,11 +206,12 @@ once and uploads their source archive, exact inventory and SHA-256 identity mani
 While waiting under `subyard-github run`, the CLI refreshes an expired broker token after HTTP 401 and retries the failed API call or download once.
 `CANDIDATE` prints the attempt-specific ID and local directory. Before printing it, `prepare` also creates
 that directory's `acceptance/` output from the downloaded assets: it imports the `package` result,
-records `shellcheck` and `verify` as passed by `host-free-verify` and `local-adapters` and `compatibility`
-as passed by `prepare` (`execution: ci-preparation`), leaves every other check pending or optional
+records `shellcheck`, `verify` and every `profile-preflight:NAME` as passed by `host-free-verify` and
+`local-adapters` and `compatibility` as passed by `prepare` (`execution: ci-preparation`), leaves every other check pending or optional
 `not-run`, and dispatches the eligible hosted VM checks described above. It counts them only when the candidate's own pinned code declares
 `CI_PREPARED_CHECKS` and its `release.yml` blob is listed in `CI_COUNTED_POLICIES`, which every reviewed
-`release.yml` change must update; older candidates run them locally, so their own publication
+`release.yml` change must update. Profile preflights count only under a blob in `CI_PREFLIGHT_POLICIES`,
+whose `host-free-verify` runs `release-acceptance.py run-preflights`. Older candidates run them locally, so their own publication
 validator still accepts the attestation. Publication rechecks the run's policy and prints counted
 results as `ci_counted`. Counted results are never a transfer source for another candidate. Evidence can be transferred into it
 before the first `accept`. Before running checks, `accept` reuses profile PASS results from earlier

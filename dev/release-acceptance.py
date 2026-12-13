@@ -399,6 +399,8 @@ LIVE_CAPACITY_WAIT = "120m"
 # repeating them locally. Publication rechecks the job and workflow policy.
 CI_PREPARED_CHECKS = {"shellcheck": "host-free-verify", "verify": "host-free-verify",
                       "local-adapters": "prepare", "compatibility": "prepare"}
+# Profile preflights (profile-preflight:NAME) run in this job under CI_PREFLIGHT_POLICIES.
+CI_PREFLIGHT_JOB = "host-free-verify"
 
 
 # release.yml Git-blob policies reviewed to run each CI_PREPARED_CHECKS command in the
@@ -429,6 +431,14 @@ CI_COUNTED_POLICIES = frozenset({
     "71f7ec83f04f6a01b62419b2c95d54dcc1460a98",
     # host-free-verify installs python3-websocket for the real CDP timeout exception test.
     "0ef67f88483eef59ffd15a1801e2be133aecb26f",
+    # host-free-verify also runs every profile preflight, see CI_PREFLIGHT_POLICIES.
+    "a6229a476a8f5857ab00f435dc260a08db0ca888",
+})
+
+
+# release.yml Git blobs whose host-free-verify job also runs every declared profile preflight.
+CI_PREFLIGHT_POLICIES = frozenset({
+    "a6229a476a8f5857ab00f435dc260a08db0ca888",
 })
 
 
@@ -577,8 +587,39 @@ def counts_ci_preparation(root):
             and git_blob_sha(workflow.read_bytes()) in CI_COUNTED_POLICIES)
 
 
+def ci_prepared_job(name):
+    """The preparation job that runs a counted check, or None."""
+    return CI_PREFLIGHT_JOB if name.startswith("profile-preflight:") else CI_PREPARED_CHECKS.get(name)
+
+
+def ci_prepared_checks(root, inventory):
+    """Checks the candidate's preparation run counts, mapped to their jobs."""
+    if not counts_ci_preparation(root):
+        return {}
+    counted = dict(CI_PREPARED_CHECKS)
+    if git_blob_sha((root / ".github/workflows/release.yml").read_bytes()) in CI_PREFLIGHT_POLICIES:
+        counted |= {"profile-preflight:" + name: CI_PREFLIGHT_JOB for name, entry in inventory.items() if "preflight" in entry}
+    return counted
+
+
 def ci_prepared_result(name, candidate_id):
-    return ["ci-prepared", candidate_id, CI_PREPARED_CHECKS[name]]
+    return ["ci-prepared", candidate_id, ci_prepared_job(name)]
+
+
+def run_preflights(root):
+    """Run every declared profile preflight from the source root; report each result."""
+    failed = []
+    for name, entry in sorted(profile_inventory(root).items()):
+        if "preflight" not in entry:
+            continue
+        print(f"PREFLIGHT {name}: start", flush=True)
+        status = subprocess.run(entry["preflight"], cwd=root).returncode
+        print(f"PREFLIGHT {name}: exit {status}", flush=True)
+        if status:
+            failed.append(name)
+    if failed:
+        print("PREFLIGHT failed: " + ",".join(failed), file=sys.stderr, flush=True)
+    return 1 if failed else 0
 
 
 def verify_evidence_applies(root, output):
@@ -1343,7 +1384,7 @@ def prepare(output, version, prepared=None):
             stream.write("Imported exact prepared CI assets: " + identity["candidate_id"] + "\n")
         receipt["checks"]["package"] = {"status": "passed", "exit_code": 0,
             "log": log.name, "log_sha256": digest(log), "command": ["ci-prepared", identity["candidate_id"]]}
-        for name, job in (CI_PREPARED_CHECKS.items() if counts_ci_preparation(root) else ()):
+        for name, job in ci_prepared_checks(root, inventory).items():
             log = output / (name + "-ci.log")
             with private_file(log) as stream:
                 stream.write(f"Counted successful preparation job {job} of {identity['candidate_id']} for {name}\n")
@@ -1438,7 +1479,7 @@ def load_bound(output, entries=None, context=None):
             if not log or Path(log).name != log or digest(output / log) != result.get("log_sha256"):
                 raise ValueError("passing result evidence is missing or changed")
             if result.get("execution") == "ci-preparation":
-                if (name not in CI_PREPARED_CHECKS or "preparation" not in receipt or result.get("inherited")
+                if (ci_prepared_job(name) is None or "preparation" not in receipt or result.get("inherited")
                     or result.get("command") != ci_prepared_result(name, receipt["preparation"].get("candidate_id"))):
                     raise ValueError("CI preparation result provenance changed")
                 continue
@@ -3432,6 +3473,7 @@ def main():
     launch.add_argument("check")
     launch.add_argument("--slot", required=True, action=SlotSelection)
     launch.add_argument("--image", choices=declarations.IMAGES)
+    sub.add_parser("run-preflights", help="run every declared profile preflight of this checkout")
     hosted_tier = sub.add_parser("hosted-tier", help="print the lease tier of a hosted release job: runner or vm")
     hosted_tier.add_argument("check")
     hosted_tier.add_argument("--with-cpu", action="store_true", help="append the declared vCPU count when set")
@@ -3487,6 +3529,8 @@ def main():
     deferred.add_argument("--reason", required=True, help="public reason for deferring these external checks")
     deferred.add_argument("--authorization-reference", required=True, help="public reference to explicit operator authorization")
     args = parser.parse_args()
+    if args.action == "run-preflights":
+        return run_preflights(ROOT)
     if args.action == "hosted-tier":
         # A hosted job places its check at the full-level tier, the one source of the runner exception.
         declaration = check_declarations(ROOT, profile_inventory(ROOT)).get(args.check, {})

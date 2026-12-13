@@ -4041,6 +4041,38 @@ class LiveRetry(unittest.TestCase):
             self.assertEqual(receipt["checks"][long]["status"], "passed")
 
 
+class PreparationCounting(unittest.TestCase):
+    def test_profile_preflights_count_only_under_a_preflight_policy(self):
+        inventory = {"declared": {"kind": "runner", "preflight": ["true"]}, "plain": {"kind": "runner"}}
+        with tempfile.TemporaryDirectory() as temporary:
+            frozen = Path(temporary)
+            (frozen / "dev").mkdir()
+            (frozen / "dev/release-acceptance.py").write_text("CI_PREPARED_CHECKS = {}\n")
+            (frozen / ".github/workflows").mkdir(parents=True)
+            workflow = frozen / ".github/workflows/release.yml"
+            shutil.copyfile(root / ".github/workflows/release.yml", workflow)
+            self.assertIn(m.git_blob_sha(workflow.read_bytes()), m.CI_PREFLIGHT_POLICIES)
+            self.assertEqual(m.ci_prepared_checks(frozen, inventory),
+                             {**m.CI_PREPARED_CHECKS, "profile-preflight:declared": "host-free-verify"})
+            self.assertEqual(m.ci_prepared_result("profile-preflight:declared", "r1-a1"), ["ci-prepared", "r1-a1", "host-free-verify"])
+            # An earlier counted policy runs no preflights: they stay pending for the collector.
+            with patch.object(m, "CI_PREFLIGHT_POLICIES", frozenset()):
+                self.assertEqual(m.ci_prepared_checks(frozen, inventory), m.CI_PREPARED_CHECKS)
+            with patch.object(m, "CI_COUNTED_POLICIES", frozenset()):
+                self.assertEqual(m.ci_prepared_checks(frozen, inventory), {})
+        self.assertIsNone(m.ci_prepared_job("profile:declared"))
+
+    def test_run_preflights_reports_every_failure(self):
+        inventory = {"a": {"kind": "runner", "preflight": ["false"]}, "b": {"kind": "runner", "preflight": ["true"]},
+                     "c": {"kind": "runner", "preflight": ["false"]}, "d": {"kind": "runner"}}
+        with patch.object(m, "profile_inventory", return_value=inventory), \
+             redirect_stdout(io.StringIO()) as printed, redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(m.run_preflights(root), 1)
+        self.assertEqual([line for line in printed.getvalue().splitlines() if "exit" in line],
+                         ["PREFLIGHT a: exit 1", "PREFLIGHT b: exit 0", "PREFLIGHT c: exit 1"])
+        self.assertEqual(errors.getvalue(), "PREFLIGHT failed: a,c\n")
+
+
 class HostedInventory(unittest.TestCase):
     def test_nested_cpu_placement_follows_candidate_declarations(self):
         name = "profile:fixture"
