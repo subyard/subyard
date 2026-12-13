@@ -554,7 +554,7 @@ and runner then print `E2E_LEASE lane=ID run=RUN slot=slot-NNN event=EVENT` with
 directory was staged), `cleaned vm=N exit_code=N` and `release exit_code=N`. Records go to stderr as
 single complete lines; a controller must not discard or redirect its stderr away from the lane log.
 One rule (`lane_status`) decides PASS and capacity blocks for collection, reuse of a recorded PASS,
-import, transfer, standalone evidence, hosted collection and operator acceptance. It reads the
+import, transfer, standalone evidence and hosted collection. It reads the
 header, then only records with the lane's ID, and the native exit; other phase output does not
 change the verdict, and environments come only from typed grants. A slot lane passes with exit 0 when:
 

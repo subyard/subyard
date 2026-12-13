@@ -822,7 +822,7 @@ class Contracts(unittest.TestCase):
             (output / receipt["checks"][name]["log"]).unlink()
             receipt["checks"][name] = {"status": "pending"}
             m.a.save(output, receipt)
-            document = m.attestation(output, identity, (), [name], "Unrun fixture", "operator:fixture")
+            document = m.attestation(output, identity, [name], "Unrun fixture", "operator:fixture")
             m.validate_attestation(document, identity, root)
             self.assertEqual(document["checks"][name]["execution"], "operator-deferred")
             self.assertNotIn("environments", document["checks"][name])
@@ -864,7 +864,7 @@ class Contracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "complete passing"):
                 m.attestation(output, identity)
             with self.assertRaisesRegex(ValueError, "vm:p0-split is required by vm:p0-full but was not run"):
-                m.attestation(output, identity, (), ["profile:sample"], "Known fixture issue", "operator:fixture")
+                m.attestation(output, identity, ["profile:sample"], "Known fixture issue", "operator:fixture")
 
     def test_v5_preserves_legacy_transfer_and_profile_deferral(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
@@ -889,7 +889,7 @@ class Contracts(unittest.TestCase):
             path.write_text(json.dumps(review))
             self.assertEqual(m.a.transfer_evidence(target, source, "verify", path), 0)
             capture_attempts(target)
-            document = m.attestation(target, identity, (), ["profile:sample"], "Known fixture issue", "operator:fixture")
+            document = m.attestation(target, identity, ["profile:sample"], "Known fixture issue", "operator:fixture")
             self.assertEqual(document["schema_version"], 5)
             self.assertEqual(document["checks"]["verify"]["evidence_transfer"]["schema_version"], 1)
             self.assertEqual(document["profile_deferrals"], ["profile:sample"])
@@ -1429,43 +1429,6 @@ class Contracts(unittest.TestCase):
         self.assertEqual(self.document["schema_version"], 1)
         m.validate_attestation(self.document, self.identity, self.frozen)
 
-    def operator_failure(self, name="profile:sample", lanes=()):
-        source_output = self.directory / "original-failure"
-        _, prepared, identity = fixture(source_output, lanes)
-        identity["candidate_id"] = "r122-a1"
-        m.write_json(prepared / "identity.json", identity)
-        original_output, original_root, _ = accepted(source_output, prepared, identity)
-        _, original = m.a.load_bound(original_output)
-        original["checks"][name] = {"status": "pending"}
-        m.a.save(original_output, original)
-        _, target = m.a.load_bound(self.output)
-        target["checks"][name] = {"status": "pending"}
-        m.a.save(self.output, target)
-        command = m.a.command_identity(m.a.commands(original_root, identity["version"], original["profiles"])[name], original_root)
-        argv = ["timeout", "--signal=TERM", "--kill-after=300s", "90m", "env", "TMPDIR=/tmp",
-                "SUBYARD_E2E_CONTROLLER_WORKSPACE=" + str(self.directory / "controller"),
-                "SUBYARD_E2E_CANDIDATE_BUNDLE=" + str(original_output / "candidate-bundle.tar.gz"),
-                "SUBYARD_E2E_CANDIDATE_SHA256=" + original["candidate_bundle_sha256"], "SUBYARD_E2E_LANE=" + FIXTURE_LANE,
-                *command, "--slot", "2"]
-        launch = {"argv": argv, "cwd": str(original_root), "started_at": "2026-10-12T00:00:00+00:00", "started_monotonic": 1000.0}
-        timing = {**launch, "ended_at": "2026-10-12T00:02:03.500000+00:00", "ended_monotonic": 1123.5,
-                  "whole_duration_seconds": 123.5, "exit_code": 1}
-        native = {"exit_code": 1, "chunk_id": "fixture", "wall_time_seconds": 0.1, "output": "native failure"}
-        files = {role: self.directory / ("failure-" + role + ".json") for role in ("native", "launch", "timing")}
-        for role, data in (("native", native), ("launch", launch), ("timing", timing)):
-            m.write_json(files[role], data)
-        files["log"] = self.directory / "failure.log"
-        files["log"].write_text(LANE_HEADER + clean_lease(middle="  [fail] phase=fixture/init\n")
-            + "E2E_PHASE phase=cleanup/release state=end duration_seconds=12 exit_code=0\n")
-        declaration = {"schema_version": 1, "check": name, "target": self.identity, "tested": m.a.transfer_candidate(original),
-            "command": command, "decision": {"reason": "Accept this known failure for this exact release",
-                "authorization_reference": "operator-decision:fixture", "repair_reference": "p0-repair:fixture"},
-            "source": {"output": str(original_output), "receipt_sha256": m.a.digest(original_output / "receipt.json")},
-            "artifacts": {role: {"path": str(path), "sha256": m.a.digest(path)} for role, path in files.items()}}
-        path = self.directory / "operator-acceptance.json"
-        m.write_json(path, declaration)
-        return path, files, original_output
-
     def unrun_profile(self, name="profile:sample"):
         _, receipt = m.a.load_bound(self.output)
         # Construct unrun fixture state; no real execution evidence is erased.
@@ -1474,8 +1437,19 @@ class Contracts(unittest.TestCase):
         m.a.save(self.output, receipt)
         return receipt
 
-    def profile_deferral_attestation(self, names=("profile:sample",), paths=()):
-        return m.attestation(self.output, self.identity, paths, names, "Known profile issue; postpone this check", "operator:fixture")
+    def profile_deferral_attestation(self, names=("profile:sample",)):
+        return m.attestation(self.output, self.identity, names, "Known profile issue; postpone this check", "operator:fixture")
+
+    def test_attestations_carry_no_operator_failure_acceptance(self):
+        self.unrun_profile()
+        document = self.profile_deferral_attestation()
+        self.assertEqual(document["operator_acceptances"], [])
+        for mutate in (lambda d: d.update(operator_acceptances=["profile:sample"]), lambda d: d.update(schema_version=3),
+                       lambda d: d["checks"]["verify"].update(operator_acceptance={})):
+            invalid = copy.deepcopy(document)
+            mutate(invalid)
+            with self.subTest(invalid=invalid.get("schema_version")), self.assertRaises(ValueError):
+                m.validate_attestation(invalid, self.identity, self.frozen)
 
     def test_profile_deferral_cli_publication_dispatches_public_inputs_and_exact_retry(self):
         state_dir = self.directory / "publication"
@@ -1569,7 +1543,7 @@ class Contracts(unittest.TestCase):
             with self.subTest(names=names), self.assertRaises(ValueError):
                 self.profile_deferral_attestation(names)
         with self.assertRaises(ValueError):
-            m.attestation(self.output, self.identity, (), ["profile:sample"], "reason", " ")
+            m.attestation(self.output, self.identity, ["profile:sample"], "reason", " ")
         for status in ("failed", "interrupted", "blocked", "passed", "not-applicable"):
             invalid = copy.deepcopy(receipt)
             invalid["checks"]["profile:sample"] = {"status": status}
@@ -1599,22 +1573,22 @@ class Contracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "previously attempted"):
             self.profile_deferral_attestation()
 
-    def test_profile_deferral_coexists_with_transfers_failures_and_external_deferrals(self):
+    def test_profile_deferral_coexists_with_transfers_and_external_deferrals(self):
         mixed = self.directory / "mixed"
         lanes = ("one", "two", "three")
         self.root, self.prepared, self.identity = fixture(mixed, lanes)
         self.output, self.frozen, _ = accepted(mixed, self.prepared, self.identity)
         self.github = FakeGitHub(self.identity)
-        failure, _, original_output = self.operator_failure("profile:sample/one", lanes)
+        original_output = self.directory / "original"
+        _, prepared, identity = fixture(original_output, lanes)
+        identity["candidate_id"] = "r122-a1"
+        m.write_json(prepared / "identity.json", identity)
+        original_output, _, _ = accepted(original_output, prepared, identity)
         self.unrun_profile("profile:sample/three")
         original_root, original = m.a.load_bound(original_output)
         original["checks"]["profile:sample/two"] = {"status": "pending"}
         m.a.save(original_output, original)
         _, original = capture_attempts(original_output, ["local-adapters"])
-        # The operator declaration binds this synthetic source receipt's final evidence inventory.
-        decision = json.loads(failure.read_text())
-        decision["source"]["receipt_sha256"] = m.a.digest(original_output / "receipt.json")
-        m.write_json(failure, decision)
         _, receipt = m.a.load_bound(self.output)
         for name in ("verify", "local-adapters", "profile:sample/two"):
             receipt["checks"][name] = {"status": "pending"}
@@ -1663,144 +1637,15 @@ class Contracts(unittest.TestCase):
         m.a.load_bound(self.output)
         m.a.defer_external(self.output, ["sample:fixture-external"], "External account unavailable", "operator:fixture")
         before = (self.output / "receipt.json").read_bytes()
-        document = self.profile_deferral_attestation(["profile:sample/three"], [failure])
+        document = self.profile_deferral_attestation(["profile:sample/three"])
         self.assertEqual(document["schema_version"], 5)
         self.assertEqual((document["reviewed_transfers"], document["operator_acceptances"], document["profile_deferrals"]),
-                         (["local-adapters", "profile:sample/two", "verify"], ["profile:sample/one"], ["profile:sample/three"]))
+                         (["local-adapters", "profile:sample/two", "verify"], [], ["profile:sample/three"]))
         self.assertEqual(document["checks"]["profile:sample/two"]["evidence_transfer"]["origin"], "standalone")
-        self.assertEqual(document["checks"]["profile:sample/one"]["status"], "failed")
         self.assertEqual(document["external_obligations"]["sample:fixture-external"]["status"], "not-run")
         self.assertTrue(m.publish_remote(self.github, self.prepared, document, self.frozen)["immutable"])
         print(f"MEASURE batch_checks=3 unique_scans=2 attestation_bytes={len(m.canonical(document).encode())}")
         self.assertEqual(before, (self.output / "receipt.json").read_bytes())
-
-    def test_explicit_profile_failure_decision_preserves_native_failure_and_receipts(self):
-        path, files, original_output = self.operator_failure()
-        before = [(output / "receipt.json").read_bytes() for output in (self.output, original_output)]
-        document = m.attestation(self.output, self.identity, [path])
-        self.assertEqual(document["schema_version"], 3)
-        self.assertEqual(document["operator_acceptances"], ["profile:sample"])
-        self.assertEqual(document["reviewed_transfers"], [])
-        result = document["checks"]["profile:sample"]
-        self.assertEqual((result["status"], result["exit_code"], result["execution"]), ("failed", 1, "operator-accepted"))
-        decision = result["operator_acceptance"]
-        self.assertEqual(decision["duration_seconds"], 123.5)
-        self.assertEqual(decision["native_status"], "failed")
-        self.assertEqual(decision["target"], self.identity)
-        self.assertEqual(decision["source_status"], "pending")
-        self.assertEqual(decision["target_status"], "pending")
-        self.assertEqual(decision["artifacts"]["native"], m.a.digest(files["native"]))
-        self.assertNotIn(str(self.directory), json.dumps(document))
-        self.assertTrue(m.publish_remote(self.github, self.prepared, document, self.frozen)["immutable"])
-        self.assertEqual(before, [(output / "receipt.json").read_bytes() for output in (self.output, original_output)])
-        with self.assertRaisesRegex(ValueError, "complete passing"):
-            m.attestation(self.output, self.identity)
-
-    def test_operator_declaration_unknown_core_wrong_candidate_version_command_and_tamper_refuse(self):
-        path, files, _ = self.operator_failure()
-        declaration = json.loads(path.read_text())
-        for change in ("unknown", "core", "candidate", "version", "typed-target", "tested", "command", "authorization", "repair", "artifact", "extra"):
-            invalid = copy.deepcopy(declaration)
-            if change == "unknown":
-                invalid["check"] = "profile:unknown"
-            elif change == "core":
-                invalid["check"] = "verify"
-            elif change == "candidate":
-                invalid["target"]["candidate_id"] = "r124-a1"
-            elif change == "version":
-                invalid["target"]["version"] = "1.2.4"
-            elif change == "typed-target":
-                invalid["target"]["schema_version"] = True
-            elif change == "tested":
-                invalid["tested"]["runtime_sha256"] = "f" * 64
-            elif change == "command":
-                invalid["command"] = ["true"]
-            elif change in ("authorization", "repair"):
-                invalid["decision"][change + "_reference"] = ""
-            elif change == "artifact":
-                invalid["artifacts"]["log"]["sha256"] = "f" * 64
-            else:
-                invalid["automatic"] = True
-            m.write_json(path, invalid)
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                m.attestation(self.output, self.identity, [path])
-        m.write_json(path, declaration)
-        files["log"].write_text("tampered original failure\n")
-        with self.assertRaisesRegex(ValueError, "artifact changed"):
-            m.attestation(self.output, self.identity, [path])
-
-    def test_operator_acceptance_nonterminal_pass_signal_bad_timing_and_cleanup_refuse(self):
-        path, files, _ = self.operator_failure()
-        declaration = json.loads(path.read_text())
-        originals = {role: file.read_bytes() for role, file in files.items()}
-        for change in ("nonterminal", "pass", "signal", "timeout", "kill", "timing", "transport", "cleanup", "release", "second", "second-cleanup",
-                       "no-header", "other-header"):
-            for role, content in originals.items():
-                files[role].write_bytes(content)
-            if change in ("nonterminal", "pass", "signal", "timeout", "kill"):
-                data = json.loads(files["native"].read_text())
-                data.update({"session_id": 99} if change == "nonterminal" else
-                            {"exit_code": {"pass": 0, "signal": 143, "timeout": 124, "kill": 137}[change]})
-                m.write_json(files["native"], data)
-            elif change in ("timing", "transport"):
-                role = "timing" if change == "timing" else "launch"
-                data = json.loads(files[role].read_text())
-                if role == "timing":
-                    data["whole_duration_seconds"] = 0.1
-                else:
-                    data["argv"][8] = "SUBYARD_E2E_CANDIDATE_SHA256=" + "f" * 64
-                m.write_json(files[role], data)
-            else:
-                content = originals["log"].decode()
-                if change == "cleanup":
-                    content = content.replace("cleaned vm=2 exit_code=0", "cleaned vm=2 exit_code=1")
-                elif change == "release":
-                    content = content.replace(lease_record("release exit_code=0"), "")
-                elif change in ("no-header", "other-header"):
-                    # r4: the log header must name the launcher's lane.
-                    content = content.replace(LANE_HEADER, "" if change == "no-header" else LANE_HEADER.replace(FIXTURE_LANE, "f" * 32))
-                elif change == "second":
-                    # A later lease of the same lane that was never released.
-                    content += lease_record("request", "5ec0d000") + lease_record("grant type=subyard-pair vms=1 base=" + "c" * 64, "5ec0d000")
-                else:
-                    content += clean_lease("5ec0d000", staged=(1,)).replace(lease_record("cleaned vm=1 exit_code=0", "5ec0d000"), "")
-                files["log"].write_text(content)
-            declaration["artifacts"] = {role: {"path": str(file), "sha256": m.a.digest(file)} for role, file in files.items()}
-            m.write_json(path, declaration)
-            reason = {"no-header": "no lane header", "other-header": "differs from the log header"}.get(change, "")
-            with self.subTest(change=change), self.assertRaisesRegex(ValueError, reason):
-                m.attestation(self.output, self.identity, [path])
-
-    def test_operator_acceptance_counts_every_lease_and_accepts_two_clean_ones(self):
-        path, files, _ = self.operator_failure()
-        declaration = json.loads(path.read_text())
-        log = files["log"].read_text()
-        nested = "fedcba9876543210" * 2
-        # The second lease's staged VM is cleaned before its release; a nested client's lease belongs to another lane.
-        second = clean_lease("5ec0d000", staged=(1,), base="c" * 64, middle=(
-            "E2E lease: yard=y project=p run=0e57ed00 purpose=t slot=slot-001 type=subyard-pair vms=1 base=" + "d" * 64 + "\n"
-            + f"E2E_LEASE lane={nested} run=0e57ed00 slot=slot-001 event=grant type=subyard-pair vms=1 base=" + "d" * 64 + "\n"))
-        files["log"].write_text(log + second)
-        declaration["artifacts"]["log"]["sha256"] = m.a.digest(files["log"])
-        m.write_json(path, declaration)
-        decision = m.attestation(self.output, self.identity, [path])["checks"]["profile:sample"]["operator_acceptance"]
-        self.assertEqual(sorted((item["vm_count"], item["base_fingerprint"][0]) for item in decision["environments"]), [(2, "b"), (2, "c")])
-        self.assertEqual(decision["cleanup"]["guest_cleanup"], [{"vm": 1, "exit_code": 0}, {"vm": 2, "exit_code": 0}])
-        for code in (124, 137):
-            with self.subTest(code=code), self.assertRaises(ValueError):
-                m.validate_operator_acceptance(dict(decision, exit_code=code), "profile:sample", decision["command"], self.identity)
-        # The summary names only cleaned VMs, in order, within the leased VM count.
-        for cleaned in ([{"vm": 2, "exit_code": 0}, {"vm": 1, "exit_code": 0}], [{"vm": 3, "exit_code": 0}],
-                        [{"vm": 1, "exit_code": 1}], [{"vm": 1, "exit_code": 0}, {"vm": 1, "exit_code": 0}], ["vm1"]):
-            invalid = dict(decision, cleanup=dict(decision["cleanup"], guest_cleanup=cleaned))
-            with self.subTest(cleaned=cleaned), self.assertRaises(ValueError):
-                m.validate_operator_acceptance(invalid, "profile:sample", decision["command"], self.identity)
-        # A VM without staged work has no cleanup to claim.
-        files["log"].write_text(LANE_HEADER + clean_lease(staged=(1,)) + "E2E_PHASE phase=cleanup/release state=end duration_seconds=12 exit_code=0\n")
-        declaration["artifacts"]["log"]["sha256"] = m.a.digest(files["log"])
-        m.write_json(path, declaration)
-        decision = m.attestation(self.output, self.identity, [path])["checks"]["profile:sample"]["operator_acceptance"]
-        self.assertEqual(decision["cleanup"]["guest_cleanup"], [{"vm": 1, "exit_code": 0}])
 
     def test_attestation_reports_the_environment_of_the_typed_grant(self):
         # r5: a stored environment that contradicts the lane's typed grant is never published.
@@ -1810,50 +1655,6 @@ class Contracts(unittest.TestCase):
         document = m.attestation(self.output, self.identity)
         self.assertEqual(document["checks"]["profile:sample"]["environments"],
                          [{"type": "subyard-pair", "vm_count": 2, "base_fingerprint": "b" * 64}])
-
-    def test_operator_acceptance_cannot_waive_other_gates_or_remote_binding(self):
-        path, _, _ = self.operator_failure()
-        document = m.attestation(self.output, self.identity, [path])
-        _, receipt = m.a.load_bound(self.output)
-        for name in ("verify", "p0-release-smoke"):
-            invalid = copy.deepcopy(receipt)
-            invalid["checks"][name]["status"] = "failed"
-            m.a.save(self.output, invalid)
-            with self.subTest(other_gate=name), self.assertRaises(ValueError):
-                m.attestation(self.output, self.identity, [path])
-        m.a.save(self.output, receipt)
-        for change in ("candidate", "version", "typed-target", "inventory", "core", "pass", "zero", "inherited", "cleanup", "repair", "downgrade", "other-gate"):
-            invalid = copy.deepcopy(document)
-            result = invalid["checks"]["profile:sample"]
-            decision = result["operator_acceptance"]
-            if change in ("candidate", "version"):
-                decision["target"]["candidate_id" if change == "candidate" else "version"] = "r124-a1" if change == "candidate" else "1.2.4"
-            elif change == "typed-target":
-                decision["target"]["schema_version"] = True
-            elif change == "inventory":
-                invalid["operator_acceptances"] = []
-            elif change == "core":
-                invalid["checks"]["verify"] = result
-                del invalid["checks"]["profile:sample"]
-            elif change == "pass":
-                result["status"] = "passed"
-            elif change == "zero":
-                result["exit_code"] = decision["exit_code"] = 0
-            elif change == "inherited":
-                result["execution"] = "inherited"
-            elif change == "cleanup":
-                decision["cleanup"]["release_exit_code"] = 1
-            elif change == "repair":
-                decision["decision"]["repair_reference"] = ""
-            elif change == "downgrade":
-                invalid["schema_version"] = 2
-                del invalid["operator_acceptances"]
-            else:
-                invalid["checks"]["verify"]["status"] = "failed"
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                m.publish_remote(self.github, self.prepared, invalid, self.frozen)
-            self.assertIsNone(self.github.ref)
-            self.assertFalse(any(method != "GET" for _, method in self.github.calls))
 
     def deferred(self):
         receipt = json.loads((self.output / "receipt.json").read_text())

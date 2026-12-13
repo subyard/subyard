@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -397,163 +396,6 @@ def export_candidate(output, version, commit, candidate, repository):
     checked_identity(output)
 
 
-def validate_operator_acceptance(document, name, command, identity):
-    def sha(value):
-        return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
-    def text(value, limit):
-        return isinstance(value, str) and bool(value.strip()) and len(value) <= limit and not any(ord(c) < 32 for c in value)
-    keys = {"schema_version", "check", "target", "tested", "command", "actual_command", "decision", "artifacts",
-            "source_status", "target_status", "native_status", "exit_code", "duration_seconds", "launched_at_utc",
-            "ended_at_utc", "environments", "cleanup"}
-    if (not isinstance(document, dict) or set(document) != keys or type(document["schema_version"]) is not int
-        or document["schema_version"] != 1 or not name.startswith("profile:") or document["check"] != name
-        or canonical(document["target"]) != canonical(identity) or document["command"] != command
-        or document["source_status"] not in ("pending", "failed") or document["target_status"] not in ("pending", "failed")
-        or document["native_status"] != "failed" or type(document["exit_code"]) is not int
-        or not 1 <= document["exit_code"] <= 255 or a.termination(document["exit_code"]) != "exit"):
-        raise ValueError("invalid exact-candidate operator acceptance")
-    tested = document["tested"]
-    if (not isinstance(tested, dict) or set(tested) != {"version", "source_fingerprint", "runtime_file", "runtime_sha256",
-        "candidate_bundle_sha256", "release_files", "candidate_sha256"} or tested["version"] != identity["version"]
-        or not text(tested["runtime_file"], 128) or Path(tested["runtime_file"]).name != tested["runtime_file"]
-        or any(not sha(tested[key]) for key in ("source_fingerprint", "runtime_sha256", "candidate_bundle_sha256", "candidate_sha256"))
-        or not isinstance(tested["release_files"], dict) or not tested["release_files"]
-        or any(not text(filename, 128) or Path(filename).name != filename or not sha(value)
-               for filename, value in tested["release_files"].items())
-        or tested["release_files"].get(tested["runtime_file"]) != tested["runtime_sha256"]):
-        raise ValueError("operator acceptance tested candidate identity missing")
-    decision = document["decision"]
-    if (not isinstance(decision, dict) or set(decision) != {"reason", "authorization_reference", "repair_reference"}
-        or any(not text(decision[key], limit) for key, limit in
-               (("reason", 1024), ("authorization_reference", 256), ("repair_reference", 256)))):
-        raise ValueError("operator acceptance requires public reason, authorization and repair reference")
-    if (not isinstance(document["artifacts"], dict)
-        or set(document["artifacts"]) != {"receipt", "declaration", "native", "launch", "timing", "log"}
-        or any(not sha(value) for value in document["artifacts"].values())):
-        raise ValueError("operator acceptance original evidence hashes missing")
-    actual = document["actual_command"]
-    prefix = ["timeout", "--signal=TERM", "--kill-after=300s", "90m", "env", "TMPDIR=/tmp",
-              "SUBYARD_E2E_CONTROLLER_WORKSPACE=${CONTROLLER_WORKSPACE}",
-              "SUBYARD_E2E_CANDIDATE_BUNDLE=${TESTED_BUNDLE}",
-              "SUBYARD_E2E_CANDIDATE_SHA256=" + tested["candidate_bundle_sha256"]]
-    if (not isinstance(actual, list) or actual[:-2] != prefix + command or actual[-2:-1] != ["--slot"]
-        or not isinstance(actual[-1], str) or not re.fullmatch(r"[1-9][0-9]{0,2}", actual[-1])):
-        raise ValueError("operator acceptance original command differs")
-    duration = document["duration_seconds"]
-    try:
-        started, ended = (datetime.fromisoformat(document[key]) for key in ("launched_at_utc", "ended_at_utc"))
-        if (started.utcoffset() is None or ended.utcoffset() is None or ended < started
-            or type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0):
-            raise ValueError()
-    except (TypeError, ValueError):
-        raise ValueError("operator acceptance complete timing missing") from None
-    environments = document["environments"]
-    if not isinstance(environments, list) or not environments:
-        raise ValueError("operator acceptance physical environment missing")
-    counts = set()
-    for item in environments:
-        if not a.valid_environment(item):
-            raise ValueError("invalid operator acceptance physical environment")
-        counts.add(item["vm_count"])
-    # Guest cleanup lists the VMs that were cleaned; a VM without a staged run directory needs none.
-    cleaned = document["cleanup"].get("guest_cleanup") if isinstance(document["cleanup"], dict) else None
-    vms = [item.get("vm") for item in cleaned] if isinstance(cleaned, list) and all(isinstance(item, dict) for item in cleaned) else None
-    if (vms is None or any(type(vm) is not int or not 1 <= vm <= max(counts) for vm in vms) or vms != sorted(set(vms))
-        or canonical(document["cleanup"]) != canonical({"guest_cleanup": [{"vm": vm, "exit_code": 0} for vm in vms],
-                                                        "release_exit_code": 0, "lease_released": True})):
-        raise ValueError("operator acceptance cleanup or release unconfirmed")
-
-
-def operator_acceptances(paths, identity, root, receipt):
-    accepted = {}
-    required = a.commands(root, identity["version"], receipt["profiles"])
-    for path in paths:
-        declaration = a.read_transfer_json(path)
-        if (not isinstance(declaration, dict) or set(declaration) != {"schema_version", "check", "target", "tested",
-            "command", "decision", "source", "artifacts"} or type(declaration["schema_version"]) is not int
-            or declaration["schema_version"] != 1):
-            raise ValueError("invalid operator acceptance declaration")
-        name = declaration["check"]
-        if not isinstance(name, str) or not name.startswith("profile:") or name not in required or required[name] is None or name in accepted:
-            raise ValueError("operator acceptance requires one exact declared runnable profile check")
-        command = a.command_identity(required[name], root)
-        source = declaration["source"]
-        if not isinstance(source, dict) or set(source) != {"output", "receipt_sha256"} or not isinstance(source["output"], str):
-            raise ValueError("operator acceptance source declaration missing")
-        source_output = (path.parent / source["output"]).resolve()
-        source_root, original = a.load_bound(source_output)
-        old_commands = a.commands(source_root, original["version"], original["profiles"])
-        if (name not in old_commands or old_commands[name] is None
-            or a.command_identity(old_commands[name], source_root) != command
-            or declaration["command"] != command or canonical(declaration["target"]) != canonical(identity)
-            or declaration["tested"] != a.transfer_candidate(original)
-            or source["receipt_sha256"] != a.digest(source_output / "receipt.json")):
-            raise ValueError("operator acceptance original or target candidate binding changed")
-        descriptors = declaration["artifacts"]
-        if not isinstance(descriptors, dict) or set(descriptors) != {"native", "launch", "timing", "log"}:
-            raise ValueError("operator acceptance original artifact declarations missing")
-        files, hashes = {}, {"receipt": source["receipt_sha256"], "declaration": a.digest(path)}
-        for role, descriptor in descriptors.items():
-            if not isinstance(descriptor, dict) or set(descriptor) != {"path", "sha256"} or not isinstance(descriptor["path"], str):
-                raise ValueError("invalid operator acceptance artifact declaration")
-            files[role] = (path.parent / descriptor["path"]).resolve()
-            hashes[role] = a.digest(files[role])
-            if hashes[role] != descriptor["sha256"]:
-                raise ValueError("operator acceptance original artifact changed")
-        native, launch, timing = (a.read_transfer_json(files[role]) for role in ("native", "launch", "timing"))
-        if (type(native.get("exit_code")) is not int or not 1 <= native["exit_code"] <= 255
-            or a.termination(native["exit_code"]) != "exit" or native.get("session_id") is not None
-            or not isinstance(native.get("chunk_id"), str) or not native["chunk_id"] or not isinstance(native.get("output"), str)
-            or type(native.get("wall_time_seconds")) not in (int, float) or not math.isfinite(native["wall_time_seconds"])
-            or native["wall_time_seconds"] < 0):
-            raise ValueError("operator acceptance requires complete original native failure")
-        prefix = ["timeout", "--signal=TERM", "--kill-after=300s", "90m", "env", "TMPDIR=/tmp"]
-        argv = launch.get("argv")
-        if (launch.get("cwd") != str(source_root) or not isinstance(argv, list) or not all(isinstance(value, str) for value in argv)
-            or argv[:6] != prefix or len(argv) != len(prefix) + 4 + len(command) + 2):
-            raise ValueError("operator acceptance original launcher differs")
-        # The launcher's lane ID must equal the log header that selects the lane's own records.
-        lane = a.launcher_lane(argv[6:10])
-        assignments = dict(value.split("=", 1) for value in argv[6:10] if "=" in value)
-        if (not lane or set(assignments) != {"SUBYARD_E2E_CONTROLLER_WORKSPACE", "SUBYARD_E2E_CANDIDATE_BUNDLE",
-                                            "SUBYARD_E2E_CANDIDATE_SHA256", "SUBYARD_E2E_LANE"}
-            or assignments["SUBYARD_E2E_CANDIDATE_BUNDLE"] != str(source_output / "candidate-bundle.tar.gz")
-            or assignments["SUBYARD_E2E_CANDIDATE_SHA256"] != original["candidate_bundle_sha256"]
-            or a.command_identity(argv[10:-2], source_root) != command or argv[-2] != "--slot"
-            or not re.fullmatch(r"[1-9][0-9]{0,2}", argv[-1])):
-            raise ValueError("operator acceptance original transport or command differs")
-        duration = timing.get("whole_duration_seconds")
-        clocks = [timing.get(key) for key in ("started_monotonic", "ended_monotonic")]
-        if (any(timing.get(key) != launch.get(key) for key in ("cwd", "argv", "started_at", "started_monotonic"))
-            or type(timing.get("exit_code")) is not int or timing["exit_code"] != native["exit_code"]
-            or type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0
-            or any(type(value) not in (int, float) or not math.isfinite(value) for value in clocks)
-            or not math.isclose(clocks[1] - clocks[0], duration, rel_tol=1e-9, abs_tol=1e-6)):
-            raise ValueError("operator acceptance original complete timing differs")
-        evidence = a.lane_evidence(files["log"], argv[-1], lane)
-        if issue := a.lease_issue(evidence):
-            raise ValueError("operator acceptance original cleanup or release unconfirmed: " + issue)
-        environments = set(evidence.environments)
-        for original_result in (original["checks"][name], receipt["checks"][name]):
-            if (original_result.get("status") not in ("pending", "failed") or original_result.get("inherited")
-                or "evidence_transfer" in original_result or original_result.get("status") == "failed" and
-                (original_result.get("exit_code") != native["exit_code"] or original_result.get("log_sha256") != hashes["log"]
-                 or original_result.get("command") != command)):
-                raise ValueError("operator acceptance collector status or original failure differs")
-        public = {"schema_version": 1, "check": name, "target": identity, "tested": declaration["tested"], "command": command,
-                  "actual_command": prefix + ["SUBYARD_E2E_CONTROLLER_WORKSPACE=${CONTROLLER_WORKSPACE}",
-                      "SUBYARD_E2E_CANDIDATE_BUNDLE=${TESTED_BUNDLE}", "SUBYARD_E2E_CANDIDATE_SHA256=" + original["candidate_bundle_sha256"]] + command + argv[-2:],
-                  "decision": declaration["decision"], "artifacts": hashes, "source_status": original["checks"][name]["status"],
-                  "target_status": receipt["checks"][name]["status"], "native_status": "failed", "exit_code": native["exit_code"],
-                  "duration_seconds": duration, "launched_at_utc": launch.get("started_at"), "ended_at_utc": timing.get("ended_at"),
-                  "environments": a.grant_environments(sorted(environments)),
-                  "cleanup": {"guest_cleanup": [{"vm": vm, "exit_code": 0} for vm in evidence.cleaned],
-                              "release_exit_code": 0, "lease_released": True}}
-        validate_operator_acceptance(public, name, command, identity)
-        accepted[name] = public
-    return accepted
-
-
 def validate_profile_deferral(document, name, command, identity, receipt_sha256):
     keys = {"schema_version", "check", "target", "command", "decision", "receipt_sha256", "original_status"}
     if (not isinstance(document, dict) or set(document) != keys or type(document["schema_version"]) is not int
@@ -618,22 +460,17 @@ def validate_placements(root, inventory, commands, checks, level, deferred):
     refuse(refusals)
 
 
-def attestation(output, identity, operator_acceptance_paths=(), profile_deferral_checks=(),
-                deferral_reason=None, deferral_authorization_reference=None):
+def attestation(output, identity, profile_deferral_checks=(), deferral_reason=None, deferral_authorization_reference=None):
     root, receipt = a.load_bound(output)
     a.update_result(receipt)
-    accepted = operator_acceptances(operator_acceptance_paths, identity, root, receipt)
     deferred_profiles = profile_deferrals(output, profile_deferral_checks, deferral_reason,
                                          deferral_authorization_reference, identity, root, receipt)
-    if set(accepted) & set(deferred_profiles):
-        raise ValueError("a profile check cannot have both failure acceptance and deferral")
     if a.tiered_catalog(root):
         if receipt.get("release_level", {}).get("level") not in ("ordinary", "full"):
             raise ValueError("missing or invalid release level in candidate receipt")
-        checks = receipt["checks"] | accepted
         validate_placements(root, receipt["profiles"], a.commands(root, receipt["version"], receipt["profiles"]),
-                            checks, receipt["release_level"]["level"], deferred_profiles)
-    if ((receipt["reproducible_result"] != "passed" and not accepted and not deferred_profiles) or receipt.get("superseded") or receipt.get("preparation") != identity
+                            receipt["checks"], receipt["release_level"]["level"], deferred_profiles)
+    if ((receipt["reproducible_result"] != "passed" and not deferred_profiles) or receipt.get("superseded") or receipt.get("preparation") != identity
         or receipt["source_fingerprint"] != identity["source_fingerprint"]
         or receipt["release_files"] != identity["release_files"]):
         raise ValueError("complete passing acceptance of this exact candidate is required")
@@ -645,11 +482,6 @@ def attestation(output, identity, operator_acceptance_paths=(), profile_deferral
     for name, result in receipt["checks"].items():
         if name in deferred_profiles:
             checks[name] = {"status": "not-run", "execution": "operator-deferred", "profile_deferral": deferred_profiles[name]}
-            continue
-        if name in accepted:
-            decision = accepted[name]
-            checks[name] = {"status": "failed", "exit_code": decision["exit_code"], "log_sha256": decision["artifacts"]["log"],
-                            "execution": "operator-accepted", "environments": decision["environments"], "operator_acceptance": decision}
             continue
         if a.optional_vm_not_run(name, result):
             checks[name] = result.copy()
@@ -697,11 +529,12 @@ def attestation(output, identity, operator_acceptance_paths=(), profile_deferral
                 raise ValueError("external obligation lacks actual evidence SHA-256 or authorized deferral")
             external[name] = {"status": "passed", "evidence_sha256": result["evidence_sha256"]}
     transfers = sorted(name for name, result in checks.items() if "evidence_transfer" in result)
-    document = {"schema_version": 5 if manifests else 4 if deferred_profiles else 3 if accepted else 2 if transfers else 1, "candidate_id": identity["candidate_id"], "identity_sha256": identity_hash(identity),
+    document = {"schema_version": 5 if manifests else 4 if deferred_profiles else 2 if transfers else 1, "candidate_id": identity["candidate_id"], "identity_sha256": identity_hash(identity),
             "receipt_sha256": a.digest(output / "receipt.json"), "environment": receipt["environment"],
             "checks": checks, "external_obligations": external,
-            **({"reviewed_transfers": transfers} if transfers or accepted or deferred_profiles or manifests else {}),
-            **({"operator_acceptances": sorted(accepted)} if accepted or deferred_profiles or manifests else {}),
+            **({"reviewed_transfers": transfers} if transfers or deferred_profiles or manifests else {}),
+            # Schema v3 named operator-accepted failures; the field stays as an empty list.
+            **({"operator_acceptances": []} if deferred_profiles or manifests else {}),
             **({"profile_deferrals": sorted(deferred_profiles)} if deferred_profiles or manifests else {}),
             **({"manifests": manifests} if manifests else {})}
     if a.tiered_catalog(root):
@@ -744,10 +577,9 @@ def validate_attestation(document, identity, root):
     if (version == 1 and transfers or version in (2, 3, 4, 5, 6) and
         (version == 2 and not transfers or document["reviewed_transfers"] != transfers)):
         raise ValueError("reviewed transfer attestation inventory mismatch")
-    accepted = sorted(name for name, result in document["checks"].items() if "operator_acceptance" in result)
-    if (version not in (3, 4, 5, 6) and accepted or version in (3, 4, 5, 6) and
-        (version == 3 and not accepted or document["operator_acceptances"] != accepted)):
-        raise ValueError("operator acceptance attestation inventory mismatch")
+    if (version == 3 or any("operator_acceptance" in result for result in document["checks"].values())
+        or version in (4, 5, 6) and document["operator_acceptances"] != []):
+        raise ValueError("operator failure acceptance is not supported")
     deferred_profiles = sorted(name for name, result in document["checks"].items() if "profile_deferral" in result)
     if (version not in (4, 5, 6) and deferred_profiles or version in (4, 5, 6) and
         (version == 4 and not deferred_profiles or document["profile_deferrals"] != deferred_profiles)):
@@ -799,15 +631,6 @@ def validate_attestation(document, identity, root):
                 if (set(result) != {"status", "execution", "profile_deferral"} or result["status"] != "not-run"
                     or result["execution"] != "operator-deferred"):
                     raise ValueError("profile deferral must retain not-run execution")
-                continue
-            if name in accepted:
-                decision = result["operator_acceptance"]
-                validate_operator_acceptance(decision, name, a.command_identity(command, root), identity)
-                if (set(result) != {"status", "exit_code", "log_sha256", "execution", "environments", "operator_acceptance"}
-                    or result["status"] != "failed" or type(result["exit_code"]) is not int or result["exit_code"] != decision["exit_code"]
-                    or result["log_sha256"] != decision["artifacts"]["log"] or result["execution"] != "operator-accepted"
-                    or result["environments"] != decision["environments"]):
-                    raise ValueError("operator acceptance original failure changed")
                 continue
             keys = {"status", "log_sha256", "exit_code"} | ({"environments"} if a.is_live(name) else set())
             if result.get("execution") == "ci-preparation":
@@ -1109,8 +932,6 @@ def publish_remote(github, prepared, document, root):
     report_unrun_checks(document, root)
     report_inherited_checks(document)
     report_ci_checks(document)
-    for name in document.get("operator_acceptances", []):
-        print(f"PUBLICATION operator_accepted={name} native_status=failed exit_code={document['checks'][name]['exit_code']}", flush=True)
     deferred = [name for name, item in document["external_obligations"].items() if "deferral" in item]
     if deferred:
         print("PUBLICATION external_deferred=" + ",".join(deferred) + " execution=not-run", flush=True)
