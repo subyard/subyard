@@ -736,6 +736,7 @@ LEASE_REQUESTED_SLOT=''
 
 export SUBYARD_E2E_TEST_MODE=1
 export SUBYARD_E2E_WORKSPACES_ROOT="$TMP/workspaces"
+export SUBYARD_E2E_GUEST_FACTS="$TMP/guest-runtime.json"
 fixture="$SUBYARD_E2E_WORKSPACES_ROOT/Subyard-2-05398f45/src"
 mkdir -p "$fixture/private" "$fixture/temp"
 git -C "$fixture" init -q
@@ -755,13 +756,31 @@ rm "$fixture/removed.txt"
 fallback_context="$(resolve_workspace_attribution "$fixture")"
 [ "$fallback_context" = $'unknown\tSubyard-2-05398f45' ] \
   || fail "safe legacy workspace fallback changed: $fallback_context"
+printf '%s\n' '{"target":{"yard":{"name":"work-yard"}}}' > "$SUBYARD_E2E_GUEST_FACTS"
+printf '%s\n' \
+  '{"schema":1,"projectId":"Subyard-2-05398f45","name":"Subyard-2","mode":"sync"}' \
+  > "$SUBYARD_E2E_WORKSPACES_ROOT/Subyard-2-05398f45/.subyard-meta.json"
+run_a="$(new_run_id)"
+run_b="$(new_run_id)"
+[[ "$run_a" =~ ^[0-9a-f]{8}$ && "$run_b" =~ ^[0-9a-f]{8}$ && "$run_a" != "$run_b" ]] \
+  || fail "per-acquire run identities are invalid or reused"
+legacy_context="$(SUBYARD_E2E_CONTROLLER_WORKSPACE="$fixture" lease_attribution)"
+IFS=$'\t' read -r LEASE_YARD LEASE_PROJECT <<< "$legacy_context"
+LEASE_RUN="$run_a"
+LEASE_PURPOSE='contract-tests'
+LEASE_GENERATION=7
+LEASE_REQUESTED_SLOT='slot-002'
+exact_request="$(lease_acquire_request client SHA256:key ssh-ed25519 keyblob)"
+[ "$exact_request" = \
+    "acquire-v3 subyard-pair client SHA256:key work-yard Subyard-2 $run_a contract-tests ssh-ed25519 keyblob slot-002" ] \
+  || fail "lease request for legacy workspace metadata did not use the guest yard"
 printf '%s\n' \
   '{"schema":1,"projectId":"Subyard-2-05398f45","name":"Subyard-2","yard":"default","mode":"sync"}' \
   > "$SUBYARD_E2E_WORKSPACES_ROOT/Subyard-2-05398f45/.subyard-meta.json"
-[ "$(resolve_workspace_attribution "$fixture")" = $'default\tSubyard-2' ] \
-  || fail "runner did not use canonical workspace metadata"
+[ "$(resolve_workspace_attribution "$fixture")" = $'work-yard\tSubyard-2' ] \
+  || fail "runner did not use the guest yard with a different yard in workspace metadata"
 export SUBYARD_E2E_CONTROLLER_WORKSPACE="$fixture"
-[ "$(resolve_workspace_attribution "$TMP/frozen/source")" = $'default\tSubyard-2' ] \
+[ "$(resolve_workspace_attribution "$TMP/frozen/source")" = $'work-yard\tSubyard-2' ] \
   || fail "controller workspace override did not preserve managed attribution"
 unset SUBYARD_E2E_CONTROLLER_WORKSPACE
 unmanaged="$TMP/unmanaged/src"
@@ -780,29 +799,11 @@ if (resolve_workspace_attribution "$fixture") >/dev/null 2>&1; then
   fail "runner accepted mismatched project metadata"
 fi
 mv "$TMP/valid-meta" "$SUBYARD_E2E_WORKSPACES_ROOT/Subyard-2-05398f45/.subyard-meta.json"
-run_a="$(new_run_id)"
-run_b="$(new_run_id)"
-[[ "$run_a" =~ ^[0-9a-f]{8}$ && "$run_b" =~ ^[0-9a-f]{8}$ && "$run_a" != "$run_b" ]] \
-  || fail "per-acquire run identities are invalid or reused"
 [ "$(derive_purpose run '' bash dev/e2e/full-uninstall.sh preflight 123)" = \
     full-uninstall ] \
   || fail "runner did not derive a bounded script purpose"
 [ "$(derive_purpose ssh 'manual diagnostic')" = manual-diagnostic ] \
   || fail "explicit purpose was not normalized"
-LEASE_YARD=default
-LEASE_PROJECT=Subyard-2
-LEASE_RUN="$run_a"
-LEASE_PURPOSE='contract-tests'
-LEASE_GENERATION=7
-LEASE_REQUESTED_SLOT='slot-002'
-lease_request="$(lease_acquire_request client SHA256:key ssh-ed25519 keyblob)"
-[ "$lease_request" = \
-    "acquire-v3 subyard-pair client SHA256:key default Subyard-2 $run_a contract-tests ssh-ed25519 keyblob slot-002" ] \
-  || fail "runner did not carry canonical attribution through acquire-v3"
-exact_request="$(lease_acquire_request client SHA256:key ssh-ed25519 keyblob)"
-[ "$exact_request" = \
-  "acquire-v3 subyard-pair client SHA256:key default Subyard-2 $run_a contract-tests ssh-ed25519 keyblob slot-002" ] \
-  || fail "runner did not retain the existing exact-slot acquire protocol"
 (
   VM_COUNT_REQUESTED=1
   resolve_vm_count
