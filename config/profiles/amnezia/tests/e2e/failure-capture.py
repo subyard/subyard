@@ -16,6 +16,22 @@ import time
 INSTANCE = 'yard-vpn-e2e'
 PROJECT = 'subyard-vpn-e2e'
 LIMIT = 65536
+# Each XRay settings save removes the container and image and rebuilds them with
+# `docker build --no-cache --pull`, so a stalled apply shows as an absent container
+# beside a long-running build.
+XRAY_PROBE = r"""
+now=$(date +%s)
+if state=$(docker inspect --format '{{.State.Status}} {{.State.Running}} {{.State.Restarting}} {{.State.ExitCode}} {{.State.StartedAt}}' amnezia-xray 2>/dev/null); then
+  set -- $state
+  config=$(docker exec amnezia-xray stat -c %Y /opt/amnezia/xray/server.json 2>/dev/null || echo "$now")
+  container="$1 $2 $3 $4 $(date -d "$5" +%s) $config"
+else
+  container="absent false false 0 $now $now"
+fi
+builds=$(ps -eo etimes=,args= | awk '$2 == "docker" && $3 == "build" { n++; if ($1 > age) age = $1 } END { printf "%d %d", n, age }')
+if docker image inspect amnezia-xray >/dev/null 2>&1; then image=present; else image=absent; fi
+printf '%s %s %s %s\n' "$container" "$now" "$builds" "$image"
+"""
 PROBES = {
     'managed': ['incus', 'config', 'get', INSTANCE, 'user.subyard.managed', '--project', PROJECT],
     'state': ['incus', 'query', f'/1.0/instances/{INSTANCE}/state?project={PROJECT}'],
@@ -34,11 +50,7 @@ PROBES = {
                   '--format', '{{.State.Status}}|{{.State.Running}}|{{.State.Restarting}}|{{.State.ExitCode}}',
                   'amnezia-awg2'],
     # Whether a settings apply restarted the native XRay server and rewrote its configuration.
-    'xray': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c',
-             'set -- $(docker inspect --format "{{.State.Status}} {{.State.Running}} {{.State.Restarting}} '
-             '{{.State.ExitCode}} {{.State.StartedAt}}" amnezia-xray); '
-             'printf "%s %s %s %s %s %s %s\\n" "$1" "$2" "$3" "$4" "$(date -d "$5" +%s)" '
-             '"$(docker exec amnezia-xray stat -c %Y /opt/amnezia/xray/server.json)" "$(date +%s)"'],
+    'xray': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c', XRAY_PROBE],
     # The newest console bytes explain a stall; a long log must not fail the probe.
     'console': ['bash', '-o', 'pipefail', '-c', 'incus console "$1" --project "$2" --show-log | tail -c 60000',
                 'console', INSTANCE, PROJECT],
@@ -237,17 +249,20 @@ def summary(path):
     return 0
 
 
-XRAY = re.compile(r'([a-z]{1,12}) (true|false) (true|false) (-?[0-9]{1,5}) ([0-9]{1,12}) ([0-9]{1,12}) ([0-9]{1,12})')
+XRAY = re.compile(r'([a-z]{1,12}) (true|false) (true|false) (-?[0-9]{1,5}) ([0-9]{1,12}) ([0-9]{1,12}) ([0-9]{1,12})'
+                  r' ([0-9]{1,3}) ([0-9]{1,9}) (present|absent)')
 
 
 def xray_line(text):
-    # Fixed fields only: container state and the ages of its start and configuration file.
+    # Fixed fields only: container state, the ages of its start and configuration file,
+    # running image builds and whether the image exists.
     match = XRAY.fullmatch(text.strip())
     if not match:
         return 'amnezia_capture_xray unavailable'
-    status, running, restarting, code, started, config, now = match.groups()
+    status, running, restarting, code, started, config, now, builds, build_age, image = match.groups()
     return (f'amnezia_capture_xray status={status} running={running} restarting={restarting} exit_code={code} '
-            f'started_age_s={int(now) - int(started)} config_age_s={int(now) - int(config)}')
+            f'started_age_s={int(now) - int(started)} config_age_s={int(now) - int(config)} '
+            f'builds={builds} build_age_s={build_age} image={image}')
 
 
 def mask():
