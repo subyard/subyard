@@ -59,12 +59,6 @@ TWO_GRANTS_LOG = LANE_HEADER + "".join(lease_record(event, run, 1) for run, base
 TWO_GRANTS = [{"type": "subyard-pair", "vm_count": 2, "base_fingerprint": base * 64} for base in ("d", "b")]
 
 
-def clean_lease(run="0f1c7e00", staged=(1, 2), base="b" * 64, middle=""):
-    """A standalone controller's own lease on slot 2 with every staged VM cleaned before release."""
-    return (lease_record("request", run) + lease_record(f"grant type=subyard-pair vms=2 base={base}", run) + "".join(lease_record(f"work vm={vm}", run) for vm in staged) + middle
-            + "".join(lease_record(f"cleaned vm={vm} exit_code=0", run) for vm in staged) + lease_record("release exit_code=0", run))
-
-
 def fixture(directory, lanes=(), external_required=None, inventory_entries=0, optional_vms=False, current_contract=True,
             manifest_sources=False, split_catalog=False, tiered=False):
     root = directory / "source"
@@ -213,7 +207,6 @@ def hosted_passes(external_passed=True, with_vms=True):
         pass_checks(directory / "acceptance", identity, external_passed, with_vms)
         return set()
     return collect
-
 
 
 def capture_attempts(output, names=None):
@@ -595,16 +588,6 @@ class Contracts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.a.load_bound(output)
         m.a.save(output, receipt)
-        # Counted CI results are not command-bound local evidence for any other candidate.
-        _, other = m.a.load_bound(self.output)
-        other["checks"]["local-adapters"] = {"status": "pending"}
-        m.a.save(self.output, other)
-        review = self.directory / "ci-review.json"
-        review.write_text(json.dumps({"schema_version": 1, "check": "local-adapters", "tested": m.a.transfer_candidate(receipt),
-            "target": m.a.transfer_candidate(other), "source_receipt_sha256": m.a.digest(output / "receipt.json"),
-            "review": {"unchanged_scope": "Same inputs", "reason": "Fixture", "authorization_reference": "fixture"}, "standalone": None}))
-        with self.assertRaisesRegex(ValueError, "original passing command-bound evidence"):
-            m.a.transfer_evidence(self.output, output, "local-adapters", review)
 
     def test_historical_candidate_code_keeps_local_checks_and_needs_no_release_level(self):
         for name, mutate in (("old-code", None), ("unreviewed-policy", "edit")):
@@ -865,132 +848,6 @@ class Contracts(unittest.TestCase):
                 m.attestation(output, identity)
             with self.assertRaisesRegex(ValueError, "vm:p0-split is required by vm:p0-full but was not run"):
                 m.attestation(output, identity, ["profile:sample"], "Known fixture issue", "operator:fixture")
-
-    def test_v5_preserves_legacy_transfer_and_profile_deferral(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            _, prepared, identity = fixture(directory)
-            source, _, _ = accepted(directory, prepared, identity)
-            _, old = m.a.load_bound(source)
-            target_dir = directory / "target"
-            target_dir.mkdir()
-            target, root, _ = accepted(target_dir, prepared, identity)
-            _, current = m.a.load_bound(target)
-            for name in ("verify", "profile:sample"):
-                if name == "profile:sample":
-                    (target / current["checks"][name]["log"]).unlink()  # Remove only the synthetic fixture's unrun log.
-                current["checks"][name] = {"status": "pending"}
-            m.a.save(target, current)
-            review = {"schema_version": 1, "check": "verify", "tested": m.a.transfer_candidate(old),
-                "target": m.a.transfer_candidate(current), "source_receipt_sha256": m.a.digest(source / "receipt.json"),
-                "review": {"unchanged_scope": "Exact synthetic check", "reason": "Same inputs", "authorization_reference": "fixture-review"},
-                "standalone": None}
-            path = directory / "review-v1.json"
-            path.write_text(json.dumps(review))
-            self.assertEqual(m.a.transfer_evidence(target, source, "verify", path), 0)
-            capture_attempts(target)
-            document = m.attestation(target, identity, ["profile:sample"], "Known fixture issue", "operator:fixture")
-            self.assertEqual(document["schema_version"], 5)
-            self.assertEqual(document["checks"]["verify"]["evidence_transfer"]["schema_version"], 1)
-            self.assertEqual(document["profile_deferrals"], ["profile:sample"])
-            self.assertEqual(document["checks"]["profile:sample"]["status"], "not-run")
-            m.validate_attestation(document, identity, root)
-
-    def test_policy_reuse_publishes_as_inherited_and_is_rechecked_from_source(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            _, prepared, identity = fixture(directory)
-            source, _, _ = accepted(directory, prepared, identity)
-            capture_attempts(source)
-            target_dir = directory / "target"
-            target_dir.mkdir()
-            target, root, _ = accepted(target_dir, prepared, identity)
-            _, current = m.a.load_bound(target)
-            current["checks"]["profile:sample"] = {"status": "pending"}
-            m.a.save(target, current)
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(m.a.reuse_isolated_tests(target, [source]), [("profile:sample", str(source.resolve()), 0)])
-            capture_attempts(target)
-            document = m.attestation(target, identity)
-            result = document["checks"]["profile:sample"]
-            self.assertEqual((document["schema_version"], result["execution"]), (5, "inherited"))
-            self.assertEqual(result["evidence_transfer"]["review"]["authorization_reference"], m.a.ISOLATED_TESTS_POLICY)
-            m.validate_attestation(document, identity, root)
-            with redirect_stdout(io.StringIO()) as printed:
-                m.report_inherited_checks(document)
-            self.assertEqual(printed.getvalue(), "PUBLICATION inherited=profile:sample authorization=" + m.a.ISOLATED_TESTS_POLICY
-                             + " reason=Automatic reuse: none of the changed files is an input of this check.\n")
-            forged = copy.deepcopy(document)
-            forged["checks"]["profile:sample"]["evidence_transfer"]["review"]["reason"] = "Reviewed elsewhere"
-            with self.assertRaisesRegex(ValueError, "policy transfer"):
-                m.validate_attestation(forged, identity, root)
-
-    def test_v2_attempt_transfer_publishes_with_shared_v5_manifests(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            _, prepared, identity = fixture(directory)
-            source, _, _ = accepted(directory, prepared, identity)
-            _, old = capture_attempts(source)
-            target_dir = directory / "target"
-            target_dir.mkdir()
-            target, root, _ = accepted(target_dir, prepared, identity)
-            _, current = m.a.load_bound(target)
-            current["checks"]["verify"] = {"status": "pending"}
-            m.a.save(target, current)
-            record, source_manifest = m.a.original_attempt(source, old, "verify", old["checks"]["verify"])
-            target_manifest = m.a.candidate_manifest(root, current)
-            review = {"schema_version": 2, "check": "verify", "tested_manifest_sha256": m.a.evidence_hash(source_manifest),
-                "target_manifest_sha256": m.a.evidence_hash(target_manifest), "original_attempt": old["checks"]["verify"]["original_attempt"],
-                "review": {"unchanged_scope": "Exact synthetic check", "reason": "Same inputs", "authorization_reference": "fixture-review"},
-                "standalone": None}
-            path = directory / "review-v2.json"
-            path.write_text(json.dumps(review))
-            self.assertEqual(m.a.transfer_evidence(target, source, "verify", path), 0)
-            capture_attempts(target)
-            document = m.attestation(target, identity)
-            self.assertEqual(document["schema_version"], 5)
-            self.assertEqual(document["reviewed_transfers"], ["verify"])
-            # Each transport-bound identity appears once even when many checks share it.
-            self.assertEqual(set(document["manifests"]), {review["tested_manifest_sha256"], review["target_manifest_sha256"]})
-            m.validate_attestation(document, identity, root)
-            github = FakeGitHub(identity)
-            self.assertEqual(m.publish_remote(github, prepared, document, root)["html_url"], "https://fixture/release")
-            invalid = copy.deepcopy(document)
-            invalid["checks"]["verify"]["evidence_transfer"]["original_attempt"]["id"] = "d" * 32
-            with self.assertRaises(ValueError):
-                m.validate_attestation(invalid, identity, root)
-
-    def test_v2_attempt_transfer_of_a_lane_without_cleanup_measurements(self):
-        # r5: a slot lane's original attempt transfers on its lane records, without untagged cleanup phases.
-        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
-            directory = Path(temporary)
-            _, prepared, identity = fixture(directory)
-            source, _, _ = accepted(directory, prepared, identity)
-            name = "profile:sample"
-            root, old = m.a.load_bound(source)
-            result = old["checks"][name]
-            (source / result["log"]).write_text(TWO_GRANTS_LOG)
-            result.update(termination="exit", capture_status="recorded", duration_seconds=1, environment_evidence="recorded",
-                          log_sha256=m.a.digest(source / result["log"]), environments=TWO_GRANTS)
-            result["original_attempt"] = m.a.completed_attempt(source, root, old, name, result)
-            m.a.save(source, old)
-            target_dir = directory / "target"
-            target_dir.mkdir()
-            target, root, _ = accepted(target_dir, prepared, identity)
-            _, current = m.a.load_bound(target)
-            current["checks"][name] = {"status": "pending"}
-            m.a.save(target, current)
-            _, source_manifest = m.a.original_attempt(source, old, name, result)
-            review = {"schema_version": 2, "check": name, "tested_manifest_sha256": m.a.evidence_hash(source_manifest),
-                "target_manifest_sha256": m.a.evidence_hash(m.a.candidate_manifest(root, current)), "original_attempt": result["original_attempt"],
-                "review": {"unchanged_scope": "Exact synthetic check", "reason": "Same inputs", "authorization_reference": "fixture-review"},
-                "standalone": None}
-            path = directory / "review-v2.json"
-            path.write_text(json.dumps(review))
-            self.assertEqual(m.a.transfer_evidence(target, source, name, path), 0)
-            # The reload keeps the grant order D, B that the immutable attempt records.
-            reloaded = m.a.load_bound(target)[1]["checks"][name]
-            self.assertEqual((reloaded["status"], reloaded["environments"]), ("passed", TWO_GRANTS))
 
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="subyard-publication-", dir="/tmp")
@@ -1383,52 +1240,6 @@ class Contracts(unittest.TestCase):
             with self.subTest(result=result), self.assertRaises(ValueError):
                 m.attestation(self.output, self.identity)
 
-    def test_reviewed_transfer_survives_attestation_and_rejects_remote_provenance_drift(self):
-        target = self.directory / "transferred"
-        with patch.object(m.a, "execution_environment", return_value=self.document["environment"]):
-            m.a.prepare(target, self.identity["version"], self.prepared)
-        target_root, receipt = m.a.load_bound(target)
-        source_root, source = m.a.load_bound(self.output)
-        name = "verify"
-        receipt["checks"][name] = {"status": "pending"}  # A rerun replaced the counted CI result.
-        m.a.save(target, receipt)
-        review = {"schema_version": 1, "check": name, "tested": m.a.transfer_candidate(source),
-            "target": m.a.transfer_candidate(receipt), "source_receipt_sha256": m.a.digest(self.output / "receipt.json"),
-            "review": {"unchanged_scope": "Exact unchanged verification scope", "reason": "Original native PASS reviewed",
-                       "authorization_reference": "operator-confirmation:fixture"}, "standalone": None}
-        declaration = self.directory / "review.json"
-        declaration.write_text(json.dumps(review))
-        m.a.transfer_evidence(target, self.output, name, declaration)
-        _, receipt = m.a.load_bound(target)
-        for check, result in source["checks"].items():
-            if check in ("package", name):
-                continue
-            receipt["checks"][check] = copy.deepcopy(result)
-            shutil.copyfile(self.output / result["log"], target / result["log"])
-        receipt["external_obligations"] = copy.deepcopy(source["external_obligations"])
-        m.a.save(target, receipt)
-        document = m.attestation(target, self.identity)
-        self.assertEqual(document["schema_version"], 2)
-        self.assertEqual(document["reviewed_transfers"], [name])
-        transferred = document["checks"][name]
-        self.assertEqual(transferred["execution"], "inherited")
-        self.assertEqual(transferred["evidence_transfer"]["artifacts"]["receipt"], review["source_receipt_sha256"])
-        self.assertNotIn("evidence_files", transferred)
-        self.assertNotIn(str(self.directory), json.dumps(document))
-        m.validate_attestation(document, self.identity, target_root)
-        for mutate in (lambda d: d["checks"][name]["evidence_transfer"]["review"].update(authorization_reference=""),
-                       lambda d: d["checks"][name]["evidence_transfer"]["target"].update(source_fingerprint="f" * 64),
-                       lambda d: d["checks"][name]["evidence_transfer"].update(actual_command=["foreign-command"]),
-                       lambda d: d["checks"][name].pop("evidence_transfer"),
-                       lambda d: d.update(schema_version=1),
-                       lambda d: d.update(reviewed_transfers=[])):
-            invalid = copy.deepcopy(document)
-            mutate(invalid)
-            with self.assertRaises(ValueError):
-                m.validate_attestation(invalid, self.identity, target_root)
-        self.assertEqual(self.document["schema_version"], 1)
-        m.validate_attestation(self.document, self.identity, self.frozen)
-
     def unrun_profile(self, name="profile:sample"):
         _, receipt = m.a.load_bound(self.output)
         # Construct unrun fixture state; no real execution evidence is erased.
@@ -1573,79 +1384,31 @@ class Contracts(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "previously attempted"):
             self.profile_deferral_attestation()
 
-    def test_profile_deferral_coexists_with_transfers_and_external_deferrals(self):
-        mixed = self.directory / "mixed"
-        lanes = ("one", "two", "three")
-        self.root, self.prepared, self.identity = fixture(mixed, lanes)
-        self.output, self.frozen, _ = accepted(mixed, self.prepared, self.identity)
-        self.github = FakeGitHub(self.identity)
-        original_output = self.directory / "original"
-        _, prepared, identity = fixture(original_output, lanes)
-        identity["candidate_id"] = "r122-a1"
-        m.write_json(prepared / "identity.json", identity)
-        original_output, _, _ = accepted(original_output, prepared, identity)
-        self.unrun_profile("profile:sample/three")
-        original_root, original = m.a.load_bound(original_output)
-        original["checks"]["profile:sample/two"] = {"status": "pending"}
-        m.a.save(original_output, original)
-        _, original = capture_attempts(original_output, ["local-adapters"])
+    def test_profile_deferral_coexists_with_external_deferrals(self):
+        self.unrun_profile()
         _, receipt = m.a.load_bound(self.output)
-        for name in ("verify", "local-adapters", "profile:sample/two"):
-            receipt["checks"][name] = {"status": "pending"}
         external = receipt["external_obligations"]["sample:fixture-external"]
         external["status"] = "not-run"
         del external["evidence_sha256"]
         m.a.save(self.output, receipt)
-        target_manifest = m.a.candidate_manifest(self.frozen, receipt)
-        source_manifest = m.a.candidate_manifest(original_root, original)
-        review_text = {"unchanged_scope": "Exact synthetic fixture behavior", "reason": "Reviewed complete candidate delta",
-                       "authorization_reference": "operator:batch-fixture"}
-        native, launch, log = (self.directory / ("standalone-" + role) for role in ("native", "launch", "log"))
-        native.write_text(json.dumps({"exit_code": 0, "chunk_id": "original", "output": "", "wall_time_seconds": 1}))
-        command = m.a.commands(original_root, self.identity["version"], original["profiles"])["profile:sample/two"]
-        launch.write_text(json.dumps({"cwd": str(original_root), "source_fingerprint": original["source_fingerprint"],
-            "runtime_sha256": original["runtime_sha256"], "bundle_sha256": original["candidate_bundle_sha256"],
-            "acceptance_script_sha256": m.a.digest(original_root / command[1]),
-            "argv": ["timeout", "--signal=TERM", "--kill-after=300s", "90m", "env", "TMPDIR=/tmp",
-                "SUBYARD_E2E_CONTROLLER_WORKSPACE=/fixture/controller",
-                "SUBYARD_E2E_CANDIDATE_BUNDLE=" + str(original_output / "candidate-bundle.tar.gz"),
-                "SUBYARD_E2E_CANDIDATE_SHA256=" + original["candidate_bundle_sha256"], "SUBYARD_E2E_LANE=" + FIXTURE_LANE,
-                *command, "--slot", "2"]}))
-        log.write_text(LANE_HEADER + clean_lease() + "E2E_PHASE phase=cleanup/release state=end duration_seconds=1 exit_code=0\n")
-        standalone = {role: {"path": str(path), "sha256": m.a.digest(path)} for role, path in
-                      (("native", native), ("launch", launch), ("log", log))}
-        request = {"schema_version": 1, "target": m.a.transfer_candidate(receipt), "checks": []}
-        for name in ("verify", "local-adapters", "profile:sample/two"):
-            reference = original["checks"][name].get("original_attempt")
-            if reference:
-                review = {"schema_version": 2, "check": name, "tested_manifest_sha256": m.a.evidence_hash(source_manifest),
-                    "target_manifest_sha256": m.a.evidence_hash(target_manifest), "original_attempt": reference,
-                    "review": review_text, "standalone": None}
-            else:
-                review = {"schema_version": 1, "check": name, "tested": m.a.transfer_candidate(original),
-                    "target": m.a.transfer_candidate(receipt), "source_receipt_sha256": m.a.digest(original_output / "receipt.json"),
-                    "review": review_text, "standalone": standalone if name == "profile:sample/two" else None}
-            path = self.directory / (name.replace(":", "-").replace("/", "-") + "-batch-review.json")
-            m.write_json(path, review)
-            request["checks"].append({"check": name, "source": str(original_output), "attempt": reference,
-                                      "review": {"path": str(path), "sha256": m.a.digest(path)}})
-        request_path = self.directory / "batch-request.json"
-        m.write_json(request_path, request)
-        with patch.object(m.a, "source_entries", wraps=m.a.source_entries) as scans, patch.object(m.a, "save", wraps=m.a.save) as saved:
-            self.assertEqual(m.a.transfer_batch(self.output, request_path), 0)
-        self.assertEqual((scans.call_count, saved.call_count), (2, 1))
-        m.a.load_bound(self.output)
         m.a.defer_external(self.output, ["sample:fixture-external"], "External account unavailable", "operator:fixture")
         before = (self.output / "receipt.json").read_bytes()
-        document = self.profile_deferral_attestation(["profile:sample/three"])
-        self.assertEqual(document["schema_version"], 5)
+        document = self.profile_deferral_attestation()
         self.assertEqual((document["reviewed_transfers"], document["operator_acceptances"], document["profile_deferrals"]),
-                         (["local-adapters", "profile:sample/two", "verify"], [], ["profile:sample/three"]))
-        self.assertEqual(document["checks"]["profile:sample/two"]["evidence_transfer"]["origin"], "standalone")
+                         ([], [], ["profile:sample"]))
         self.assertEqual(document["external_obligations"]["sample:fixture-external"]["status"], "not-run")
         self.assertTrue(m.publish_remote(self.github, self.prepared, document, self.frozen)["immutable"])
-        print(f"MEASURE batch_checks=3 unique_scans=2 attestation_bytes={len(m.canonical(document).encode())}")
         self.assertEqual(before, (self.output / "receipt.json").read_bytes())
+
+    def test_attestations_carry_no_inherited_evidence(self):
+        self.unrun_profile()
+        document = self.profile_deferral_attestation()
+        for mutate in (lambda d: d.update(reviewed_transfers=["verify"]), lambda d: d.update(schema_version=2),
+                       lambda d: d["checks"]["verify"].update(evidence_transfer={}, execution="inherited")):
+            invalid = copy.deepcopy(document)
+            mutate(invalid)
+            with self.subTest(invalid=invalid.get("schema_version")), self.assertRaises(ValueError):
+                m.validate_attestation(invalid, self.identity, self.frozen)
 
     def test_attestation_reports_the_environment_of_the_typed_grant(self):
         # r5: a stored environment that contradicts the lane's typed grant is never published.
@@ -2514,9 +2277,9 @@ class HostedChecks(unittest.TestCase):
 
     def test_hosted_pass_that_fails_the_lane_rule_stays_open(self):
         counts = m.a.pass_counts
-        def hosted(directory, name, result, declared=None, tier=None):
+        def hosted(directory, name, result, tier=None):
             return ((False, "granted lease has no confirmed release", None) if result.get("execution") == "ci-hosted"
-                    else counts(directory, name, result, declared, tier))
+                    else counts(directory, name, result, tier))
         with patch.object(m.a, "pass_counts", side_effect=hosted) as counted:
             result, report = self.collect()
         self.assertEqual(result, {"status": "pending"})
@@ -2643,23 +2406,6 @@ class HostedChecks(unittest.TestCase):
         self.assertEqual(result, {"status": "pending"})
         self.assertIn("unsafe hosted artifact member", report)
         self.assertFalse(any((self.directory / "ci-hosted-downloads").rglob("foreign.txt")))
-
-    def test_counted_hosted_evidence_cannot_be_transferred(self):
-        self.collect()
-        source = m.a.EvidenceCandidate(self.output)
-        target_dir = self.directory / "transfer-target"
-        target_dir.mkdir()
-        target_output, _, _ = accepted(target_dir, self.prepared, self.identity)
-        _, receipt = m.a.load_bound(target_output)
-        receipt["checks"]["profile:sample"] = {"status": "pending"}
-        m.a.save(target_output, receipt)
-        target = m.a.EvidenceCandidate(target_output)
-        with self.assertRaisesRegex(ValueError, "cannot be transfer sources"):
-            m.a.batch_guard(target.root, target.receipt, source.root, source.receipt, "profile:sample", target.context, source.context)
-        with self.assertRaisesRegex(ValueError, "cannot be transfer sources"):
-            m.a.prepare_transfer(target, source, "profile:sample", self.directory / "unused", {})
-        self.assertFalse(m.a.complete_direct_pass("profile:sample", source.receipt["checks"]["profile:sample"],
-            source.context["commands"]["profile:sample"], source.receipt["environment"]))
 
     def test_start_requires_candidate_head_branch_and_resumes_one_request(self):
         (self.directory / "ci-hosted.json").unlink()

@@ -553,8 +553,8 @@ and runner then print `E2E_LEASE lane=ID run=RUN slot=slot-NNN event=EVENT` with
 `refused resource=slot state=provisioning|held|draining|recovering`, `work vm=N` (a run
 directory was staged), `cleaned vm=N exit_code=N` and `release exit_code=N`. Records go to stderr as
 single complete lines; a controller must not discard or redirect its stderr away from the lane log.
-One rule (`lane_status`) decides PASS and capacity blocks for collection, reuse of a recorded PASS,
-import, transfer, standalone evidence and hosted collection. It reads the
+One rule (`lane_status`) decides PASS and capacity blocks for collection, reuse of a recorded PASS
+of the same candidate and hosted collection. It reads the
 header, then only records with the lane's ID, and the native exit; other phase output does not
 change the verdict, and environments come only from typed grants. A slot lane passes with exit 0 when:
 
@@ -568,194 +568,20 @@ Exit 4 with a final typed refusal and no other issue is `blocked/capacity_memory
 the result is `failed` with the rule's reason. A log without the `E2E_LANE` header, or whose
 header differs from a declared launcher ID, never counts:
 a recorded PASS from an earlier collector reads as `failed` and runs again (its immutable attempt
-record is kept), and such evidence is refused as an import or transfer source.
+record is kept).
 
-Explicit `import --output NEW --from OLD --check CHECK` copies passing command-bound evidence
-between bound candidates with matching source and release assets, retaining inherited provenance.
-The target check must be untouched: import never replaces an attempt, such as a fresh failure.
-Only provenance generation timestamps may differ; artifact identities and original metadata hashes remain bound.
-Local evidence also requires its recorded execution environment to match.
-The current run prints `REUSE` with direct/inherited origin and its validation reason for applicable
-PASS results. A new or changed input requires the affected fresh check; failure/incomplete results
-remain recorded and cannot be promoted by a passing subset or an equal executable.
-`--allow-other-profile-tests` permits a profile check to survive changes confined to other shipped
-profiles' unshared test directories. Its runtime, assets, inventory, own profile and shared inputs must
-remain identical. A profile's tests are shared when any non-Markdown file outside that profile names
-`profiles/NAME/tests`; a change there invalidates every profile check. This exception never applies
-to local gates or continuous release smoke.
-
-`reuse --output NEW --from OLD [--from OLDER ...]` applies the same rule automatically to every open
-profile check and records each match as an original-attempt evidence transfer under
-`policy:isolated-other-profile-tests-v1`, taking the first listed candidate that qualifies. The
-original PASS must be a complete direct attempt; physical attempts also need recorded environment
-and cleanup. The review text is generated from the changed paths, and validators, including
-publication, recompute the scope from both manifests and the target source. Busy, superseded or
-different candidates are skipped and each skip of an existing PASS prints a `REUSE-SKIP` reason.
-Shared-test detection matches literal `profiles/NAME/tests` references; a reference built from a
-variable or glob must also name the path literally. The release `accept` command runs it before any check against
-earlier local candidates of the same repository and version, newest attempt first.
-The separate `policy:harness-only-v1` also reuses profile and `vm:*` checks when changes are confined
-to `dev/release-publication.py`, `dev/release.sh`, `dev/ci/`, `.github/`, `docs/` or top-level Markdown
-files (plus other profiles' unshared tests for profile checks); local gates, final-byte checks and
-`dev/release-acceptance.py` are excluded, and migration/update-contract refusals still apply.
-
-#### Reviewed evidence transfers
-
-After reviewing changed inputs, transfer per-check evidence as inherited coverage:
-
-```sh
-python3 dev/release-acceptance.py transfer --output NEW --from OLD --check CHECK --review REVIEW.json
-```
-
-Both directories must be valid frozen candidates. The target check must still be pending, or an
-optional VM profile check with the exact untouched default `not-run` result; no `--exclude` is needed
-first. Failed, blocked, interrupted, already passed, otherwise not-run, or previously requested target
-checks cannot be overwritten.
-A transfer may cover a reviewed product change only when no product migration or update-contract
-path changed; otherwise rerun the check. Such paths name a migration or transition (`migrat` or
-`transition`) or belong to the update contract: `scripts/install-runtime-release.sh`,
-`dev/bootstrap-runtime.sh`, `dev/release-assets.sh`, `internal/cli/update*.go`,
-`internal/cli/release_*.go` and `internal/adapters/releaseruntime/`. Markdown, `tests/`, `testkit/`,
-`testdata/`, `e2e/`, `*_test.go` and `*-test.py`/`.sh` files never count. Validation of legacy
-schema-1 transfers has no source inventories, so this rule applies to them only when they are made. `verify` and
-the release smoke checks transfer only between identical sources, so they always describe the final bytes.
-Every refusal that applies is reported together. Publication prints each inherited check with its
-authorization and reason.
-For a new original attempt, `REVIEW.json` has exactly `schema_version: 2`, `check`,
-`tested_manifest_sha256`, `target_manifest_sha256`, `original_attempt`, `review` and `standalone`.
-`original_attempt` is the source check's current `{id, sha256}` reference; `standalone` must be null.
-The tested manifest is the one referenced by that record. Obtain the target manifest hash with
-`evidence_hash(candidate_manifest(target_root, target_receipt))`; these helpers do not authorize
-reuse. `review` retains the scope/reason/authorization fields below. The source must be active and
-its current direct attempt must still be a complete PASS. A later FAIL, interruption or running
-rerun prevents selecting an older attempt. An unrelated source receipt update does not invalidate
-this declaration. The transfer copies and rehashes the original record, both manifests, review and
-log, with no dependency on a digest of the mutable carrier receipt. Physical attempt transfer also
-requires recorded environment and successful cleanup evidence.
-
-Legacy receipt and standalone declarations remain supported unchanged.
-Their `REVIEW.json` has exactly `schema_version: 1`, `check`, `tested`, `target`,
-`source_receipt_sha256`, `review` and `standalone`. Each candidate identity contains
-`version`, `source_fingerprint`, `runtime_file`, `runtime_sha256`,
-`candidate_bundle_sha256`, the complete `release_files` hash map and `candidate_sha256`.
-The latter is the preparation identity hash for CI candidates, otherwise the collector's
-version/source/assets/transport identity hash. Generate these identities with the tooling's
-`transfer_candidate(receipt)` helper; no field may be omitted. `review` contains public,
-nonblank `unchanged_scope`, `reason` and `authorization_reference` strings identifying the
-review and release task. The scope must explain why this exact check remains valid despite
-the recorded source/runtime/asset differences. New or affected scenarios require fresh execution.
-The tool checks bindings and evidence; the review establishes the unchanged scope and
-records its reference.
-
-For an original collector PASS, `standalone` is `null`. The original exit must be zero,
-the exact command must match, and the original receipt/log and execution environment are
-retained. Already inherited results cannot be transferred again. `package` and external
-obligations cannot use this path; current preparation and external rules remain authoritative.
-
-An uncollected physical controller PASS may instead supply `standalone` with exactly
-`native`, `launch` and `log`, each containing `path` and `sha256` for ORIGINAL evidence.
-Relative paths resolve beside the review declaration. The original collector entry stays
-pending. The native terminal object must have a final integer exit zero, and the complete
-controller log must start with the launcher's lane header and pass the
-[lane lease rule](#lane-lease-rule); its typed grants are the VM bases.
-The frozen source, release assets and exact launcher bind the checksum-verified tested bundle;
-native exit zero proves controller completion. Transport and guest phase timing may be absent
-for direct controllers and stays unknown.
-Rich launch records contain `cwd`, `argv`, `source_fingerprint`, `runtime_sha256`, `bundle_sha256`,
-`acceptance_script_sha256` and optional `launched_at_utc`. Original raw records with `cwd`, `argv`
-and timezone-aware `started_at` are also supported. Their checksum-bound bundle must exactly match
-the frozen source, executable modes, candidate metadata and complete release inventory; do not
-add hashes to original records. Contradictory bindings or malformed timestamps/clocks are refused.
-The command must be the exact check plus `--slot N`, in the supported
-`timeout --signal=TERM --kill-after=300s 90m env` wrapper with only `TMPDIR`, the three
-controller/transport assignments and `SUBYARD_E2E_LANE=ID`, a fresh random 32-hex ID per launch.
-The log starts with the matching header, for example
-`lane="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"; printf 'E2E_LANE id=%s\n' "$lane" >"$LOG"`
-before the launcher appends stdout and stderr with `SUBYARD_E2E_LANE="$lane"`. A launcher or log
-without it, as before lane records, never counts. Unmeasured duration and execution environment stay unknown;
-preparation environment and final-poll duration cannot substitute for them.
-
-Single and batch transfers stage and validate evidence before replacing the receipt. A copy failure
-leaves the receipt unchanged; a later capture failure reports the commit state and preserves evidence.
-Transfer retains and revalidates the review, original evidence and exact target. Receipts distinguish
-`coverage.executed` from `coverage.inherited`; pending gates stay pending. Publication sends only
-sanitized identities, hashes, command/environment provenance and authorization.
-
-#### Batch transfer preparation and application
-
-Use the same transfer command for a batch of independently reviewed checks:
-
-```sh
-python3 dev/release-acceptance.py prepare-reviews --output NEW --from OLD --request REQUEST.json
-python3 dev/release-acceptance.py transfer --output NEW --batch REQUEST.json --plan > PLAN.json
-python3 dev/release-acceptance.py transfer --output NEW --batch REQUEST.json
-```
-
-`prepare-reviews` takes repeatable `--from` sources, selects the first qualifying complete direct PASS
-for each open executable check, prints skipped checks with reasons, and writes `REQUEST.json` plus
-unsigned drafts in `REQUEST-reviews/` with source and asset changes; it applies no transfers.
-Edit each draft's scope, reason and authorization reference, then replace that check's `review: null`
-with `{ "path": "REQUEST-reviews/0001.json", "sha256": "<SHA-256 of the edited file>" }` before applying;
-paths must be new, and no request is written when no check qualifies.
-
-`--batch` excludes `--from`, `--check` and `--review`; `--plan` requires `--batch`.
-The exact-key request schema is `schema_version: 1`, `target` and `checks`. `target` is the
-complete `transfer_candidate(target_receipt)` identity. Each check has exactly `check`, `source`,
-`attempt` and `review`. `source` names its original candidate output directory. `attempt` is its
-current `{id, sha256}` original-attempt reference, or null for legacy receipt/standalone evidence.
-`review` is `{path, sha256}` for the exact declaration bytes, or null during planning. Paths resolve
-relative to the request file. Duplicate checks and source paths resolving to the target are refused.
-
-Planning returns JSON with `schema_version: 1`, `target_manifest_sha256`, a shared hash-keyed
-`manifests` table, one `pairs` source/target diff per unique source and per-check `checks` decisions.
-Diffs retain changed source paths with their actual normalized modes and hashes, changed release
-assets, runtime equality and the validated `identical`, `generated-at-only` or `review-required`
-release scope. Each decision refers to the shared manifest and original attempt and includes an
-unsigned `review_draft`. Fill its public scope, reason and authorization reference in a separate
-review declaration, then bind its path and exact hash in the request. Planning never supplies
-an authorization. Legacy draft declarations retain their required v1 candidate identity fields;
-new v2 drafts use manifest references. To plan standalone evidence, supply a bound v1 review
-containing its original artifact descriptors; its decision strings may still be blank.
-Planning preserves receipts and evidence; existing collector-lock bookkeeping still applies.
-Request and preparation JSON are bounded to 1 MiB.
-
-Apply is a separate invocation and revalidates current identities, inventories, commands,
-environments, original attempts and reviews. Equal runtime bytes alone never establish unchanged
-behavior. The ordinary generated-at-only provenance rule remains available in the shared diff;
-semantic differences still require explicit review. New physical attempts require recorded base
-and successful cleanup evidence. Standalone evidence retains the original launcher, bundle,
-terminal-result and cleanup checks; unknown timings remain unknown. Inherited evidence cannot
-be chained, active sources must remain current, and only pending or untouched optional VM target
-checks can be replaced.
-
-Canonical paths are deduplicated and existing nonblocking locks are acquired in sorted order:
-exclusive for the target, shared for every source. Each unique snapshot builds its public source
-manifest once, and each source/target pair computes one diff. Mandatory artifact copying still
-rehashes the bytes. All checks are validated before copying into an invocation-owned staging
-directory; shared artifacts are copied once by role/hash. The collector validates every staged
-result, publishes its artifacts and performs one atomic receipt replacement for the whole batch.
-Any precommit failure preserves the receipt and removes only that invocation's staging/artifacts.
-Unrelated or orphan staging is never applied or removed.
-
-Committed checks retain `transfer_batch_sha256`, derived from the target and canonical
-source/check/attempt/review references. Retrying those exact references returns `state=committed`
-without copying or rewriting the receipt. New-attempt retry identity excludes the mutable source
-receipt digest. A later source rerun cannot make a completed target transfer appear untouched;
-conflicting references are rejected. A postcommit event/capture or durability-confirmation error
-reports the reached commit state and preserves referenced artifacts. If replacement cannot be
-observed, the state is `unknown` and potentially referenced artifacts are preserved for a safe retry.
-There is no separate transaction database. Publication uses the existing v2 transfer/v5 attestation
-schemas, including mixed legacy receipt/standalone evidence and explicit publication exceptions.
+A repeated run prints `REUSE` for each applicable PASS of the same candidate. A new or changed input
+requires a new candidate; failure/incomplete results remain recorded and cannot be promoted by a
+passing subset. Results never move between candidates: the collector refuses an inherited result.
 
 #### External checks and publication
 
 The [external-check contract](release-publication.md#external-checks) defines profile-owned
 requirements, optional `not-run` results, actual PASS evidence and explicit required-check deferrals.
-These do not replace required local or VM gates.
+These do not replace required CI or VM gates.
 
 Keep receipts/logs local and follow the [cleanup policy](../testing.md#evidence-handoff-and-cache-cleanup) before
-removing them. For publication, use the [release flow](release-publication.md), which
-imports exact CI assets and submits bound acceptance without repackaging.
+removing them. Releases use the [release flow](release-publication.md), which counts only CI results.
 
 The required `verify` job aggregates three core CI jobs.
 `verify-go` runs lint, Go checks and CLI reference freshness. `verify-shell` runs

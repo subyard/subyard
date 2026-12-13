@@ -489,7 +489,7 @@ def attestation(output, identity, profile_deferral_checks=(), deferral_reason=No
         if result["status"] == "passed":
             if result.get("exit_code") != 0 or not re.fullmatch(r"[0-9a-f]{64}", result.get("log_sha256", "")):
                 raise ValueError("passing check lacks evidence")
-            if not a.is_live(name) and "evidence_transfer" not in result and result.get("execution_environment") != receipt["environment"]:
+            if not a.is_live(name) and result.get("execution_environment") != receipt["environment"]:
                 raise ValueError("passing local check execution environment differs")
             if result.get("execution") == "ci-preparation":
                 if result.get("command") != a.ci_prepared_result(name, identity["candidate_id"]):
@@ -505,13 +505,6 @@ def attestation(output, identity, profile_deferral_checks=(), deferral_reason=No
         if result.get("execution") == "ci-hosted":
             checks[name].update(execution="ci-hosted", ci_hosted=result["ci_hosted"],
                                 execution_environment=result["execution_environment"])
-        if "evidence_transfer" in result:
-            checks[name]["execution"] = "inherited"
-            checks[name]["evidence_transfer"] = result["evidence_transfer"]
-            transfer = result["evidence_transfer"]
-            if transfer["schema_version"] == 2:
-                for key, role in (("tested_manifest_sha256", "manifest"), ("target_manifest_sha256", "target_manifest")):
-                    manifests[transfer[key]] = a.read_transfer_json(output / result["evidence_files"][role])
         if "original_attempt" in result:
             record, manifest = a.original_attempt(output, receipt, name, result)
             checks[name]["original_attempt"] = record
@@ -528,13 +521,11 @@ def attestation(output, identity, profile_deferral_checks=(), deferral_reason=No
             if result["status"] != "passed" or not re.fullmatch(r"[0-9a-f]{64}", result.get("evidence_sha256", "")):
                 raise ValueError("external obligation lacks actual evidence SHA-256 or authorized deferral")
             external[name] = {"status": "passed", "evidence_sha256": result["evidence_sha256"]}
-    transfers = sorted(name for name, result in checks.items() if "evidence_transfer" in result)
-    document = {"schema_version": 5 if manifests else 4 if deferred_profiles else 2 if transfers else 1, "candidate_id": identity["candidate_id"], "identity_sha256": identity_hash(identity),
+    document = {"schema_version": 5 if manifests else 4 if deferred_profiles else 1, "candidate_id": identity["candidate_id"], "identity_sha256": identity_hash(identity),
             "receipt_sha256": a.digest(output / "receipt.json"), "environment": receipt["environment"],
             "checks": checks, "external_obligations": external,
-            **({"reviewed_transfers": transfers} if transfers or deferred_profiles or manifests else {}),
-            # Schema v3 named operator-accepted failures; the field stays as an empty list.
-            **({"operator_acceptances": []} if deferred_profiles or manifests else {}),
+            # Schemas v2 and v3 named reviewed transfers and operator-accepted failures; both stay empty.
+            **({"reviewed_transfers": [], "operator_acceptances": []} if deferred_profiles or manifests else {}),
             **({"profile_deferrals": sorted(deferred_profiles)} if deferred_profiles or manifests else {}),
             **({"manifests": manifests} if manifests else {})}
     if a.tiered_catalog(root):
@@ -573,10 +564,9 @@ def validate_attestation(document, identity, root):
         or document["identity_sha256"] != identity_hash(identity)
         or not re.fullmatch(r"[0-9a-f]{64}", document["receipt_sha256"])):
         raise ValueError("acceptance attestation identity mismatch")
-    transfers = sorted(name for name, result in document["checks"].items() if "evidence_transfer" in result)
-    if (version == 1 and transfers or version in (2, 3, 4, 5, 6) and
-        (version == 2 and not transfers or document["reviewed_transfers"] != transfers)):
-        raise ValueError("reviewed transfer attestation inventory mismatch")
+    if (version in (2, 3) or any("evidence_transfer" in result for result in document["checks"].values())
+        or version in (4, 5, 6) and document["reviewed_transfers"] != []):
+        raise ValueError("inherited evidence is not supported")
     if (version == 3 or any("operator_acceptance" in result for result in document["checks"].values())
         or version in (4, 5, 6) and document["operator_acceptances"] != []):
         raise ValueError("operator failure acceptance is not supported")
@@ -641,29 +631,14 @@ def validate_attestation(document, identity, root):
                 keys |= {"execution", "ci_hosted", "execution_environment"}
                 if "original_attempt" not in result:
                     raise ValueError("hosted attestation lacks original attempt")
-            if "evidence_transfer" in result:
-                keys |= {"execution", "evidence_transfer"}
             if "original_attempt" in result:
                 keys |= {"original_attempt", "attempt_sha256"}
             if (set(result) != keys or result["status"] != "passed" or type(result["exit_code"]) is not int or result["exit_code"] != 0
                 or not re.fullmatch(r"[0-9a-f]{64}", result["log_sha256"])):
                 raise ValueError("missing passing acceptance evidence")
-            if "evidence_transfer" in result:
-                target = {"candidate_sha256": identity_hash(identity), "version": identity["version"],
-                          "source_fingerprint": identity["source_fingerprint"], "release_files": identity["release_files"]}
-                transfer = result["evidence_transfer"]
-                if transfer.get("schema_version") == 2:
-                    if version not in (5, 6):
-                        raise ValueError("original attempt transfer requires v5 attestation")
-                    referenced.update(transfer[key] for key in ("tested_manifest_sha256", "target_manifest_sha256"))
-                a.validate_evidence_transfer(transfer, name, a.command_identity(command, root), target, result["log_sha256"], manifests, root)
-                if transfer.get("schema_version") == 2:
-                    bind_attempt(transfer["original_attempt"])
-                if result["execution"] != "inherited" or result.get("environments", []) != result["evidence_transfer"]["environments"]:
-                    raise ValueError("reviewed transfer execution provenance changed")
             if "original_attempt" in result:
                 record = result["original_attempt"]
-                if version not in (5, 6) or "evidence_transfer" in result or not isinstance(record, dict) or record.get("manifest_sha256") not in manifests:
+                if version not in (5, 6) or not isinstance(record, dict) or record.get("manifest_sha256") not in manifests:
                     raise ValueError("dangling or conflicting original attempt reference")
                 manifest_sha = record["manifest_sha256"]
                 referenced.add(manifest_sha)
@@ -880,13 +855,6 @@ def verify_owned_ref(github, tag, marker, commit, ref=None):
     return ref
 
 
-def report_inherited_checks(document):
-    for name, result in sorted(document["checks"].items()):
-        if "evidence_transfer" in result:
-            review = result["evidence_transfer"]["review"]
-            print(f"PUBLICATION inherited={name} authorization={review['authorization_reference']} reason={review['reason']}", flush=True)
-
-
 def report_ci_checks(document):
     counted = sorted(name for name, result in document["checks"].items() if result.get("execution") == "ci-preparation")
     if counted:
@@ -930,7 +898,6 @@ def publish_remote(github, prepared, document, root):
         for name, result in hosted.items():
             hosted_run_job(github, identity, name, result["ci_hosted"], nested)
     report_unrun_checks(document, root)
-    report_inherited_checks(document)
     report_ci_checks(document)
     deferred = [name for name, item in document["external_obligations"].items() if "deferral" in item]
     if deferred:
