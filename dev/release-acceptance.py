@@ -430,14 +430,14 @@ CI_COUNTED_POLICIES = frozenset({
     "71f7ec83f04f6a01b62419b2c95d54dcc1460a98",
     # host-free-verify installs python3-websocket for the real CDP timeout exception test.
     "0ef67f88483eef59ffd15a1801e2be133aecb26f",
-    # host-free-verify also runs every profile preflight, see CI_PREFLIGHT_POLICIES.
-    "a6229a476a8f5857ab00f435dc260a08db0ca888",
+    # host-free-verify also runs every profile preflight (see CI_PREFLIGHT_POLICIES) within 90 minutes.
+    "79380f0e9a349c5581363a98565fa65271cdbf19",
 })
 
 
 # release.yml Git blobs whose host-free-verify job also runs every declared profile preflight.
 CI_PREFLIGHT_POLICIES = frozenset({
-    "a6229a476a8f5857ab00f435dc260a08db0ca888",
+    "79380f0e9a349c5581363a98565fa65271cdbf19",
 })
 
 

@@ -56,8 +56,8 @@ PREPARATION_WORKFLOW_POLICIES = {
     "71f7ec83f04f6a01b62419b2c95d54dcc1460a98": PREPARATION_JOBS,
     # host-free-verify installs python3-websocket; preparation jobs and commands are unchanged.
     "0ef67f88483eef59ffd15a1801e2be133aecb26f": PREPARATION_JOBS,
-    # host-free-verify also runs every profile preflight; preparation jobs are unchanged.
-    "a6229a476a8f5857ab00f435dc260a08db0ca888": PREPARATION_JOBS,
+    # host-free-verify also runs every profile preflight within 90 minutes; preparation jobs are unchanged.
+    "79380f0e9a349c5581363a98565fa65271cdbf19": PREPARATION_JOBS,
 }
 
 
