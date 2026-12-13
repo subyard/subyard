@@ -1552,18 +1552,19 @@ func (runtime *Runtime) moveTargetRefusals(plan *movePlan, head domain.Credentia
 	if plan.targetActor == identity.ActorID {
 		return nil
 	}
+	var refusals []error
 	peer, found, err := runtime.peerByActor(plan.targetActor)
 	if err != nil || !found {
-		return []error{firstError(err, fmt.Errorf("target host %q is not trusted", plan.targetName))}
-	}
-	var refusals []error
-	if role, err := peerRole(peer); err != nil || role != "active" {
-		refusals = append(refusals, errors.New("target host has no active return route"))
+		refusals = append(refusals, firstError(err, fmt.Errorf("target host %q is not trusted", plan.targetName)))
+	} else {
+		if role, err := peerRole(peer); err != nil || role != "active" {
+			refusals = append(refusals, errors.New("target host has no active return route"))
+		}
+		plan.expectedPeer = &peer
 	}
 	if !contains(head.RecipientActors, plan.targetActor) {
 		refusals = append(refusals, errors.New("target host is not an encrypted recipient"))
 	}
-	plan.expectedPeer = &peer
 	return refusals
 }
 

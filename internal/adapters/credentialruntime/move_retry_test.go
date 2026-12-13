@@ -543,3 +543,22 @@ func TestMoveRetryRefusesWhileOwnYardIDIsUnreadable(t *testing.T) {
 		t.Fatalf("move to a sibling while this yard's ID is unreadable = %v, want a refusal", err)
 	}
 }
+
+// An untrusted target still reports whether it is an encrypted recipient.
+func TestMoveTargetRefusalsReportTrustAndRecipients(t *testing.T) {
+	fixture := newMoveFixture(t, "beta")
+	_, head, err := fixture.runtime.singleHead(t.Context(), fixture.credentialID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fixture.runtime.Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := movePlan{targetName: "delta", targetActor: "host-delta"}
+	refusals := fixture.runtime.moveTargetRefusals(&plan, head, identity)
+	got := errors.Join(refusals...)
+	if len(refusals) != 2 || !strings.Contains(got.Error(), "not trusted") || !strings.Contains(got.Error(), "not an encrypted recipient") {
+		t.Fatalf("target refusals = %v, want the trust and recipient refusals", got)
+	}
+}
