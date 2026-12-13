@@ -537,6 +537,15 @@ class Downloads(unittest.TestCase):
 
 
 class Contracts(unittest.TestCase):
+    def test_prepared_candidate_logs_have_names_artifact_uploads_accept(self):
+        output = self.directory / "ci-counted"
+        with patch.object(m.a, "execution_environment", return_value=self.document["environment"]), \
+             patch.object(m.a, "ci_prepared_checks", return_value={"profile-preflight:sample": m.a.CI_PREFLIGHT_JOB}):
+            m.a.prepare(output, self.identity["version"], self.prepared)
+        receipt = json.loads((output / "receipt.json").read_text())
+        self.assertEqual(receipt["checks"]["profile-preflight:sample"]["log"], "profile-preflight-sample-ci.log")
+        self.assertEqual([path.name for path in output.rglob("*") if set(path.name) & set('":<>|*?\r\n')], [])
+
     def test_prepared_candidate_counts_ci_preparation_jobs_and_publication_rechecks_policy(self):
         # Changing release.yml requires reviewing that its jobs still run these commands.
         self.assertIn(CURRENT_POLICY, m.CI_COUNTED_POLICIES)

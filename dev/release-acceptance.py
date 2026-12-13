@@ -1365,7 +1365,8 @@ def prepare(output, version, prepared=None):
         receipt["checks"]["package"] = {"status": "passed", "exit_code": 0,
             "log": log.name, "log_sha256": digest(log), "command": ["ci-prepared", identity["candidate_id"]]}
         for name, job in ci_prepared_checks(root, inventory).items():
-            log = output / (name + "-ci.log")
+            # Artifact uploads refuse colons, as in profile-preflight:NAME.
+            log = output / (name.replace(":", "-").replace("/", "-") + "-ci.log")
             with private_file(log) as stream:
                 stream.write(f"Counted successful preparation job {job} of {identity['candidate_id']} for {name}\n")
             receipt["checks"][name] = {"status": "passed", "exit_code": 0, "log": log.name, "log_sha256": digest(log),
