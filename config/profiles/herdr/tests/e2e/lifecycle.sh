@@ -488,4 +488,16 @@ for unit in subyard-herdr-core.service subyard-herdr-discovery.service; do
 done
 guest systemctl is-active --quiet subyard-herdr-discovery.timer
 ssh "${ssh_options[@]}" -o BatchMode=yes -i "$state/a" "herdrnext@$address" true </dev/null
+
+stage 'deselect Herdr: init stops Core and later refreshes keep it stopped'
+yard config set ENVIRONMENT_PROFILES '' --scope yard --yes > "$state/deselect-config.log" 2>&1
+for attempt in first repeat; do
+  yard init --yes > "$state/deselect-$attempt.log" 2>&1
+  for unit in subyard-herdr-core.service subyard-herdr-discovery.timer; do
+    if guest systemctl is-enabled --quiet "$unit"; then fail "$unit is enabled after deselection"; fi
+  done
+  if guest systemctl is-active --quiet subyard-herdr-discovery.timer; then fail 'discovery runs after deselection'; fi
+  [ "$(guest runuser -u herdrnext -- /usr/local/libexec/subyard/herdr-profile observe)" = null ] ||
+    fail 'Core runs after deselection'
+done
 stage 'PASS profile:herdr/lifecycle'

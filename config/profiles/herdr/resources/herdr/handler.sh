@@ -66,9 +66,20 @@ running() {
   jq -e '. != null' <<< "$result" >/dev/null
 }
 enabled() { yexec systemctl is-enabled --quiet "$unit"; }
+selected() {
+  case " $(printf '%s' "${ENVIRONMENT_PROFILES:-}" | tr '[:space:]' ' ') " in *' herdr '*) ;; *) return 1 ;; esac
+}
 discovery_enabled() { yexec systemctl is-enabled --quiet "$discovery_timer"; }
 discovery_scheduled() { discovery_enabled && yexec systemctl is-active --quiet "$discovery_timer"; }
 schedule_discovery() { yexec systemctl enable --now --quiet "$discovery_timer"; }
+disable_units() {
+  if discovery_enabled; then yexec systemctl disable --now --quiet "$discovery_timer"; fi
+  # A running oneshot is activating, not active; stop it whenever the unit is loaded.
+  if [ "$(yexec systemctl show -p LoadState --value "$discovery_unit")" = loaded ]; then
+    yexec systemctl stop "$discovery_unit"
+  fi
+  if enabled; then yexec systemctl disable --now "$unit"; fi
+}
 core_release() {
   local arch digest
   arch=$(yexec uname -m)
@@ -87,7 +98,8 @@ digest() {
   sums=$(sha256sum "$native" "$here/login.sh" "$here/handler.sh" "$here/install-core.sh" \
     "$here/projects-changed.sh" "$profile/release.env" "$profile/guest-ssh.sh" \
     "${library_files[@]/#/$library/}" | awk '{print $1}') || die 'Herdr runtime assets are unreadable'
-  printf '%s\nDEV_USER=%s\n' "$sums" "$DEV_USER" | sha256sum | cut -d ' ' -f1
+  # Deselected installed files stay current with their units disabled.
+  { printf '%s\nDEV_USER=%s\n' "$sums" "$DEV_USER"; selected || printf 'deselected\n'; } | sha256sum | cut -d ' ' -f1
 }
 guest_file() {
   yexec sh -eu -c '
@@ -284,6 +296,8 @@ runtime() {
       actual=$(yexec cat "$helper.sha256" 2>/dev/null) || actual=''
       # A missing or corrupted record is stale: apply reinstalls the assets and rewrites it.
       [[ "$actual" =~ ^[a-f0-9]{64}$ ]] || actual=$(printf '' | sha256sum | cut -d ' ' -f1)
+      # A deselected Herdr is current only with Core and discovery disabled.
+      if ! selected && { enabled || discovery_enabled; }; then actual=$(printf '' | sha256sum | cut -d ' ' -f1); fi
       state=stale
       if [ "$actual" = "$desired" ]; then state=current; fi
     fi
@@ -293,9 +307,13 @@ runtime() {
   if [ "$mode" = apply ]; then
     [ "$#" -eq 3 ] && [ "$installed" = true ] && [ "$actual" = "$2" ] && [ "$desired" = "$3" ] || die 'Herdr runtime plan is stale'
     install_assets >&2
-    # An enabled Herdr keeps discovery and Core across a runtime refresh,
-    # including the one after a DEV_USER rename stopped them.
-    if enabled; then
+    if ! selected; then
+      # Deselected installed files remain release consumers; Core and discovery stop.
+      disable_units >&2
+      as_dev "$helper" stop >&2 || die 'Herdr is deselected, but Core shutdown could not be verified'
+    elif enabled; then
+      # An enabled Herdr keeps discovery and Core across a runtime refresh,
+      # including the one after a DEV_USER rename stopped them.
       schedule_discovery >&2
       running || yexec systemctl start --no-block "$unit" >&2 || true
     fi
@@ -453,12 +471,7 @@ case "${SUBYARD_RESOURCE_MODE:-}" in
         wait_core "$old" ;;
       down)
         remove_route "$(route_state)"
-        if discovery_enabled; then yexec systemctl disable --now --quiet "$discovery_timer"; fi
-        # A running oneshot is activating, not active; stop it whenever the unit is loaded.
-        if [ "$(yexec systemctl show -p LoadState --value "$discovery_unit")" = loaded ]; then
-          yexec systemctl stop "$discovery_unit"
-        fi
-        if enabled; then yexec systemctl disable --now "$unit"; fi
+        disable_units
         if yexec test -x "$helper"; then
           as_dev "$helper" stop || die 'Herdr ingress is closed, but Core shutdown could not be verified'
         fi

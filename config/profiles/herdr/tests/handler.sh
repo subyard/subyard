@@ -167,6 +167,7 @@ done
 export SUBYARD_ENGINE_CONTEXT=1 SUBYARD_ENGINE_CONTEXT_SCHEMA=1 SUBYARD_RESOURCE_MODE=prepare
 export ACCESS_KIND=local YARD_INSTANCE_NAME=fixture INCUS_PROJECT=fixture SSH_HOST=fixture
 export DEV_USER=dev DEV_UID=1000 DEV_SUDO=no FORWARD_SSH_AGENT=0 NESTED_E2E_VMS=0 YARD_KIND=container
+export ENVIRONMENT_PROFILES='git-fetch herdr'
 handler="$test_root/fixture/config/profiles/herdr/resources/herdr/handler.sh"
 "$handler" status | jq -e '.action == "status" and .changed == false' >/dev/null
 "$handler" up | jq -e '.action == "up" and .changed and .steps[0].decision == "conditional"' >/dev/null
@@ -521,6 +522,36 @@ done
 DEV_USER=next HERDR_TEST_CORE=stopped HERDR_TEST_CORE_UNIT=disabled \
   "$handler" _runtime apply fixture "$HERDR_TEST_DIGEST" "$renamed" 2>/dev/null | jq -e '.state == "current"' >/dev/null
 if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
+
+# Deselecting Herdr keeps its installed files current, but its refresh stops
+# Core and disables discovery, and no later refresh starts them again.
+(
+  export ENVIRONMENT_PROFILES=git-fetch
+  deselected=$("$handler" _runtime observe | jq -r .desired)
+  [ "$deselected" != "$HERDR_TEST_DIGEST" ]
+  # Enabled units leave the deselected runtime stale even with a current record.
+  HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime observe |
+    jq -e --arg empty "$empty" '.state == "stale" and .actual == $empty' >/dev/null
+  if HERDR_TEST_ACTUAL="$deselected" "$handler" _runtime apply fixture "$empty" "$deselected" >/dev/null 2> "$test_root/deselect.err"; then exit 1; fi
+  grep -Fq 'Core shutdown could not be verified' "$test_root/deselect.err"
+  : > "$HERDR_TEST_CALLS"
+  HERDR_TEST_CORE=stopped HERDR_TEST_DISCOVERY=loaded "$handler" _runtime apply fixture "$empty" "$deselected" 2>/dev/null |
+    jq -e --arg desired "$deselected" '.state == "current" and .actual == $desired' >/dev/null
+  grep -o -e 'systemctl \(disable\|stop\|enable\|start\) .*' -e '^stop Core$' "$HERDR_TEST_CALLS" > "$test_root/deselect-units"
+  printf '%s\n' 'systemctl disable --now --quiet subyard-herdr-discovery.timer' 'systemctl stop subyard-herdr-discovery.service' \
+    'systemctl disable --now subyard-herdr-core.service' 'stop Core' | cmp - "$test_root/deselect-units"
+  grep -Fxq 'systemctl daemon-reload' "$HERDR_TEST_CALLS"
+  export HERDR_TEST_CORE_UNIT=disabled HERDR_TEST_TIMER=disabled HERDR_TEST_ACTUAL="$deselected"
+  "$handler" _runtime observe | jq -e '.state == "current"' >/dev/null
+  # A rename refresh of a deselected Herdr renders the units without starting them.
+  renamed=$(DEV_USER=next "$handler" _runtime observe | jq -r .desired)
+  : > "$HERDR_TEST_CALLS"
+  DEV_USER=next HERDR_TEST_CORE=stopped "$handler" _runtime apply fixture "$deselected" "$renamed" 2>/dev/null |
+    jq -e '.state == "current"' >/dev/null
+  if grep -q 'systemctl \(start\|enable\)' "$HERDR_TEST_CALLS"; then exit 1; fi
+  # Selecting it again makes the runtime stale; its refresh starts an enabled Core.
+  ENVIRONMENT_PROFILES='herdr' "$handler" _runtime observe | jq -e '.state == "stale"' >/dev/null
+)
 
 # The rename recipe is constant: the same bytes before and after the account
 # moves. Observing it changes nothing.
