@@ -57,17 +57,24 @@ func TestAssessFreshness(t *testing.T) {
 	snapshot := &Snapshot{Schema: Schema, Inputs: inputs, ObservedAt: observed}
 	changed := inputs
 	changed.Change = "c/b"
+	// Drift seen once is trusted only until it settles; a repeat is trusted.
+	unsettled := &Snapshot{Schema: Schema, Inputs: inputs, ObservedAt: observed, Records: []Record{driftRecord()}}
+	settled := *unsettled
+	settled.Settled = true
 	for name, test := range map[string]struct {
 		snapshot *Snapshot
 		inputs   Inputs
 		now      time.Time
 		want     Freshness
 	}{
-		"absent":   {nil, inputs, observed, Absent},
-		"current":  {snapshot, inputs, observed.Add(RefreshPeriod), Current},
-		"stale":    {snapshot, inputs, observed.Add(RefreshPeriod + time.Second), Stale},
-		"future":   {snapshot, inputs, observed.Add(-2 * time.Minute), Stale},
-		"outdated": {snapshot, changed, observed, Outdated},
+		"absent":    {nil, inputs, observed, Absent},
+		"current":   {snapshot, inputs, observed.Add(RefreshPeriod), Current},
+		"stale":     {snapshot, inputs, observed.Add(RefreshPeriod + time.Second), Stale},
+		"future":    {snapshot, inputs, observed.Add(-2 * time.Minute), Stale},
+		"outdated":  {snapshot, changed, observed, Outdated},
+		"settling":  {unsettled, inputs, observed.Add(SettleAge), Current},
+		"unsettled": {unsettled, inputs, observed.Add(SettleAge + time.Second), Stale},
+		"settled":   {&settled, inputs, observed.Add(RefreshPeriod), Current},
 	} {
 		if got := Assess(test.snapshot, test.inputs, test.now); got != test.want {
 			t.Errorf("%s: got %d, want %d", name, got, test.want)

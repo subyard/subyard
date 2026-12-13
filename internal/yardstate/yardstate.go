@@ -32,6 +32,11 @@ const Schema = 1
 // the background refresh.
 const RefreshPeriod = 6 * time.Hour
 
+// SettleAge is how long a snapshot with drift or unknown records stays fresh
+// until a second observation repeats it: a guest still settling after a start
+// or boot is not trusted for the full period.
+const SettleAge = 5 * time.Minute
+
 // Directory is the store's name below the owner data home.
 const Directory = "yard-state"
 
@@ -81,7 +86,10 @@ type Snapshot struct {
 	Schema     int       `json:"schema"`
 	Inputs     Inputs    `json:"inputs"`
 	ObservedAt time.Time `json:"observedAt"`
-	Records    []Record  `json:"records"`
+	// Settled marks a snapshot that repeats the previous observation under
+	// the same inputs.
+	Settled bool     `json:"settled,omitempty"`
+	Records []Record `json:"records"`
 }
 
 var (
@@ -180,6 +188,15 @@ func (snapshot Snapshot) Drift() (findings, unknown int) {
 	return findings, unknown
 }
 
+func (snapshot Snapshot) ready() bool {
+	for _, record := range snapshot.Records {
+		if record.State != StateReady {
+			return false
+		}
+	}
+	return true
+}
+
 // Freshness is a reader's view of a snapshot; it is derived and never stored.
 type Freshness int
 
@@ -200,6 +217,8 @@ func Assess(snapshot *Snapshot, inputs Inputs, now time.Time) Freshness {
 	case snapshot.Inputs != inputs:
 		return Outdated
 	case now.Sub(snapshot.ObservedAt) > RefreshPeriod || snapshot.ObservedAt.After(now.Add(time.Minute)):
+		return Stale
+	case !snapshot.Settled && now.Sub(snapshot.ObservedAt) > SettleAge && !snapshot.ready():
 		return Stale
 	}
 	return Current

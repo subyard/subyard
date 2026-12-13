@@ -55,6 +55,10 @@ trap cleanup EXIT
 install -d -m 0700 "$FIXTURE" "$HOME_DIR" "$CONFIG_HOME/yards" "$DATA_HOME"
 printf '%s\n' "$RUN_ID" >"$FIXTURE/.subyard-status-fixture"
 printf 'SSH_PORT=32223\n' >"$CONFIG_HOME/yards/demo.env"
+# A stable ID gives the default yard a yard state snapshot.
+YARD_ID="$(cat /proc/sys/kernel/random/uuid)"
+install -d -m 0700 "$CONFIG_HOME/yards/default"
+(umask 077; printf '{"schema":1,"id":"%s"}\n' "$YARD_ID" >"$CONFIG_HOME/yards/default/identity.json")
 
 if ! incus storage show default >/dev/null 2>&1; then
   incus storage create default dir >/dev/null
@@ -137,6 +141,16 @@ grep -Fq 'status-owner/demo' <<<"$summary" || fail "summary omitted named yard"
 grep -Fq 'instance yard (container)' <<<"$summary" || fail "summary omitted container kind"
 grep -Fq 'instance yard-demo (container)' <<<"$summary" || fail "summary omitted named container"
 ! grep -Fq '  desired  ' <<<"$summary" || fail "summary ran detailed status"
+grep -Fq 'checks   pending  (refresh started)' <<<"$summary" \
+  || fail "summary did not start the yard state refresh"
+snapshot="$DATA_HOME/yard-state/$YARD_ID.json"
+for _ in $(seq 1 600); do
+  [ -s "$snapshot" ] && break
+  sleep 0.1
+done
+[ -s "$snapshot" ] || fail "the detached refresh worker wrote no yard state snapshot"
+[ "$(stat -c %a "$snapshot")" = 600 ] || fail "yard state snapshot mode is not 0600"
+printf 'summary started the detached refresh; snapshot written\n'
 
 check_detail() {
   local name="$1" cache="$2" label="$3" output started elapsed

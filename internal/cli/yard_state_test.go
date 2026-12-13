@@ -11,6 +11,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/rpc"
 	"github.com/Subyard/Subyard/internal/testkit"
 	"github.com/Subyard/Subyard/internal/yardstate"
 )
@@ -38,7 +39,7 @@ func runYardStateCLI(t *testing.T, fixture *cliFixture, incus *testkit.Incus, ar
 	var stdout, stderr bytes.Buffer
 	program := fixture.New(Options{Program: "yard", Arguments: arguments, Incus: incus, Executor: incus, Stdout: &stdout, Stderr: &stderr})
 	requests := 0
-	program.yardStateRefresh = func() bool { requests++; return true }
+	program.yardStateRefresh = func(string) bool { requests++; return true }
 	program.Run(context.Background())
 	return stdout.String(), requests
 }
@@ -137,5 +138,53 @@ func TestYardStateChangeAfterDispatch(t *testing.T) {
 	}
 	if _, requests := runYardStateCLI(t, fixture, incus, "-Y", "default", "config", "show", "YARD_INSTANCE_NAME"); requests != 1 {
 		t.Fatalf("a read of an outdated snapshot requested %d refreshes", requests)
+	}
+}
+
+// A change that meets another mutation's barrier never waits: a detached
+// engine records it once the barrier is free.
+func TestYardStateChangeUnderContentionGoesToTheWorker(t *testing.T) {
+	fixture, id, incus := yardStateFixture(t)
+	store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
+	runYardStateCLI(t, fixture, incus, "-Y", "default", "status")
+	before := store.Change(id)
+	calls := filepath.Join(testkit.TempDir(t), "calls")
+	engine := filepath.Join(testkit.TempDir(t), "engine")
+	testkit.WriteFile(t, engine, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" > "+calls+".tmp && mv "+calls+".tmp "+calls+"\n"), 0o700)
+	program := fixture.New(Options{Program: "yard", YardStateWorker: engine, Incus: incus, Executor: incus})
+	busy := func(context.Context) (func(), bool, error) { return func() {}, false, nil }
+	program.recordYardStateChange(context.Background(), store, "", busy)
+	var call []byte
+	for deadline := time.Now().Add(10 * time.Second); call == nil && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		call, _ = os.ReadFile(calls)
+	}
+	if string(call) != yardStateRefreshCommand+" --changed host\n" || store.Change(id) != before {
+		t.Fatalf("engine call %q; counter %q -> %q", call, before, store.Change(id))
+	}
+	runYardStateCLI(t, fixture, incus, yardStateRefreshCommand, "--changed", yardStateHostChange)
+	if store.Change(id) == before {
+		t.Fatal("the worker did not record the change")
+	}
+}
+
+// Aborting a project copy over RPC records its yard's change.
+func TestYardStateRPCProjectCopyAbortRecordsTheChange(t *testing.T) {
+	fixture, id, incus := yardStateFixture(t)
+	store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
+	runYardStateCLI(t, fixture, incus, "-Y", "default", "status")
+	before := store.Change(id)
+	program := fixture.New(Options{Program: "yard", Incus: incus, Executor: incus})
+	program.yardStateRefresh = func(string) bool { return true }
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &rpcHandler{cli: program, loaded: loaded, activeProjectCopies: map[string]activeProjectCopy{
+		"op": {prepared: &preparedCommand{CLI: program, Loaded: loaded}}}}
+	if _, err := handler.Handle(context.Background(), rpc.Call{ID: "1", OperationID: "op", Method: rpc.MethodProjectCopyAbort, Params: []byte("{}")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if store.Change(id) == before {
+		t.Fatalf("abort kept the counter %q", before)
 	}
 }

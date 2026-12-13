@@ -1374,6 +1374,9 @@ Yard network pairs have no declared boundary. With isolation enabled and saved p
 `yard network isolation off` (or remove the operator pairs and deselect the profiles that declare
 pairs); after rolling back, run `yard network reconcile`.
 
+The yard state store `~/.subyard/yard-state` has no declared boundary: an older release never reads
+it, and its full uninstall leaves the directory in place. Remove it by hand after such an uninstall.
+
 `TestPublishedRollbackGate` compares the current source to the latest version in
 `dev/e2e/published-upgrade-baselines.tsv`. Its checked-in snapshot keeps this check offline and
 usable in shallow checkouts. After adding a published baseline, fetch its release tag and run
@@ -2447,18 +2450,25 @@ source: the security verdict and the readiness of each running resource that dec
 a disposable cache: a record that does not validate is absent, and no command fails because of it.
 
 A snapshot carries the inputs it was observed against: the engine version, the host boot ID, the
-instance UUID, its running state and the yard's and host's change counters. A reader derives
-freshness: *current* while its inputs are equal and the snapshot is at most six hours old, *stale*
-when older, *outdated* when an input changed. Every invocation that is not read-only gives its
-yard's counter, or the host's for shared owner commands and an unknown yard, a fresh value after
-dispatch; executed RPC operations do the same for their yard. Inputs are read before probing, so a
-change during a refresh leaves the snapshot outdated.
+instance UUID, its running state and the yard's and host's change counters, read before probing,
+and the probe start as `observedAt`. A reader derives freshness: *current* while its inputs are
+equal and the snapshot is at most six hours old, *stale* when older, *outdated* when an input
+changed. A snapshot with drift or unknown records is trusted for five minutes until a second
+observation under the same inputs repeats it and marks it settled, so a guest still settling after
+a start or boot is checked again.
+
+A prepared execution, from the CLI or RPC `operation.execute`, gives its yard's counter, or the
+host's for shared owner commands and a yard without an ID, a fresh value before it releases the
+owner barrier. Any other mutating invocation, and an RPC project copy finalize or abort, records
+its change after dispatch when the barrier is free, and otherwise hands it to a detached worker
+that waits for the barrier; a command never waits.
 
 After dispatch, any invocation whose yard has no current snapshot, judged from the files alone,
-starts the hidden detached `_yard-state-refresh` worker and does not wait for it. One worker runs per
-host under a lock in the store, at low priority, with a 60-second probe limit per yard. It yields to
-an owner mutation in progress, writes under the owner write admission, and prunes snapshots of
-removed yards. Detailed status probes live and writes its records through.
+starts the hidden detached `_yard-state-refresh` worker and does not wait for it. A full uninstall
+starts none. One worker runs per host under a lock in the store, at low priority, with a 60-second
+probe limit per yard. It yields to an owner mutation in progress, writes under the owner write
+admission, and prunes snapshots of yards whose identity record is gone. Detailed status probes
+live and writes its records through when the barrier is free.
 
 The status summary renders snapshots without probing. A local yard gets one row only for drift, a
 security failure, or stale or pending data: `drift    2 findings, security FAIL  (as of 14:05; details:

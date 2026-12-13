@@ -114,9 +114,12 @@ type CLI struct {
 	serviceSelection     *serviceSelection
 
 	// yardStateRefresh replaces the detached refresh worker start in tests.
-	yardStateRefresh   func() bool
+	yardStateRefresh   func(change string) bool
 	yardStateRequested bool
 	yardStateDispatch  *yardStateDispatch
+	// yardStateBumped: an execution recorded its change under the barrier.
+	// It is set atomically, since RPC requests may execute concurrently.
+	yardStateBumped int32
 
 	registeredInitMigrated       bool
 	catalog                      config.Catalog
@@ -529,7 +532,11 @@ func (cli *CLI) run(ctx context.Context) int {
 		return cli.runInstallation(ctx, remaining[1:])
 	}
 	if name == yardStateRefreshCommand && len(remaining) == 1 {
-		return cli.runYardStateRefresh(ctx)
+		return cli.runYardStateRefresh(ctx, "")
+	}
+	if name == yardStateRefreshCommand && len(remaining) == 3 && remaining[1] == "--changed" &&
+		(remaining[2] == yardStateHostChange || domain.YardIDShape(remaining[2])) {
+		return cli.runYardStateRefresh(ctx, remaining[2])
 	}
 	if name == "_uninstall-resume" {
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt} // the recovery owns its admission
@@ -563,9 +570,12 @@ func (cli *CLI) run(ctx context.Context) int {
 	}
 	admission := cli.admission(definition, core, resourceDefinition, profileResource, commandArguments, explicit)
 	readOnlyInvocation := admission.readOnly
-	sharedOwnerChange := slices.Contains([]string{"@update", "@current-migration", "@host", "@config"}, definition.Handler) || definition.Handler == "@teardown" && slices.Contains(commandArguments, "--full")
-	if !commandHelpRequested(commandArguments) && admission.early != earlyRPC {
-		cli.yardStateDispatch = &yardStateDispatch{readOnly: readOnlyInvocation, host: sharedOwnerChange}
+	sharedChange := sharedOwnerChange(definition, commandArguments)
+	// A full uninstall binds the data home: it starts no refresh that could
+	// write there.
+	fullUninstall := definition.Handler == "@teardown" && slices.Contains(commandArguments, "--full")
+	if !commandHelpRequested(commandArguments) && admission.early != earlyRPC && !fullUninstall {
+		cli.yardStateDispatch = &yardStateDispatch{readOnly: readOnlyInvocation, host: sharedChange}
 	}
 	identityRecovery := false
 	// Schema validation only reads configuration and reports its own root refusals.
@@ -580,7 +590,7 @@ func (cli *CLI) run(ctx context.Context) int {
 			return 1
 		}
 	}
-	if !readOnlyInvocation && !commandHelpRequested(commandArguments) && sharedOwnerChange {
+	if !readOnlyInvocation && !commandHelpRequested(commandArguments) && sharedChange {
 		home := firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard"))
 		pending, err := hardCleanupJournalPaths(home)
 		if err != nil || len(pending) > 0 {
@@ -4226,12 +4236,8 @@ func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) i
 	if !ownerServicesOnly {
 		session = loaded.Context
 	}
-	hostErrors, yardState := cli.hostErrorsPublisher(), cli.yardStateChangePublisher()
 	recorder, closeRecorder := startRPCErrorRecorder(handler,
-		audit.RPCErrorLog{Home: home, BeforeWrite: cli.sessionLogAdmission(home)}, session, func(ctx context.Context, yard domain.Context) {
-			hostErrors(ctx, yard)
-			yardState(ctx, yard)
-		})
+		audit.RPCErrorLog{Home: home, BeforeWrite: cli.sessionLogAdmission(home)}, session, cli.hostErrorsPublisher())
 	// Runs after Serve has joined the handlers and session writer.
 	defer closeRecorder()
 	served := rpc.Session{Handler: recorder,
@@ -4772,6 +4778,10 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, operationRPCError(rpc.CodeConfirmationFailed, err)
 		}
 		result, err := planned.Execute(ctx, orchestrator, planned.CLI.options.Stderr)
+		if store, ok := handler.cli.yardStateStore(); ok {
+			// Execute recorded the change under the barrier; refresh in the background.
+			handler.cli.requestYardStateRefresh(store, "")
+		}
 		if err != nil {
 			var pending *activationRepairRequiredError
 			if errors.As(err, &pending) {
@@ -4828,6 +4838,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, &rpc.Error{Code: rpc.CodePlanBindingInvalid, Message: "project copy digest does not match the stored plan"}
 		}
 		result, err := copy.prepared.CLI.finalizeOwnerProjectTransfer(ctx, copy.prepared)
+		handler.yardStateChanged(ctx, copy.prepared.Loaded.Context)
 		if err != nil {
 			return nil, operationRPCError(rpc.CodeProjectCopyFailed, err)
 		}
@@ -4848,7 +4859,11 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if !exists {
 			return nil, &rpc.Error{Code: rpc.CodePlanNotFound, Message: call.OperationID}
 		}
-		if err := prepared.Close(); err != nil {
+		err := prepared.Close()
+		if call.Method == rpc.MethodProjectCopyAbort {
+			handler.yardStateChanged(ctx, prepared.Loaded.Context)
+		}
+		if err != nil {
 			return nil, operationRPCError(rpc.CodePlanCleanupFailed, err)
 		}
 		return map[string]any{"operationId": call.OperationID, "discarded": true}, nil

@@ -6,11 +6,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/adapters/statusruntime"
+	"github.com/Subyard/Subyard/internal/command"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -25,9 +29,14 @@ const yardStateRefreshCommand = "_yard-state-refresh"
 const (
 	// yardStateProbeLimit bounds the probes of one yard in the worker.
 	yardStateProbeLimit = 60 * time.Second
-	// yardStateWriteWait bounds the wait for the owner write admission.
+	// yardStateWriteWait bounds the worker's wait for the owner write admission.
 	yardStateWriteWait = 2 * time.Second
-	yardStatePasses    = 3
+	// yardStateChangeWait bounds a detached worker's wait to record a change
+	// that its command could not record without waiting.
+	yardStateChangeWait = 10 * time.Minute
+	yardStatePasses     = 3
+	// yardStateHostChange names the host's counter to the worker.
+	yardStateHostChange = "host"
 )
 
 // yardStateStore is the owner's yard state store; there is none without an
@@ -62,19 +71,21 @@ func (cli *CLI) yardStateInputs(ctx context.Context, store yardstate.Store, id s
 	}, true
 }
 
-// writeYardState writes a snapshot under the owner write admission. It waits
-// for an owner mutation only briefly; a skipped write leaves the previous
-// snapshot, which is not current, to the next refresh.
-func (cli *CLI) writeYardState(ctx context.Context, store yardstate.Store, id string, inputs yardstate.Inputs, records []yardstate.Record) {
-	observedAt := cli.yardStateNow().UTC()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), yardStateWriteWait)
+// writeYardState writes a snapshot observed from observedAt under the owner
+// write admission, waiting at most wait for an owner mutation. A skipped write
+// leaves the previous snapshot, which is not current, to the next refresh. A
+// snapshot that repeats the previous one under the same inputs is settled.
+func (cli *CLI) writeYardState(ctx context.Context, wait time.Duration, store yardstate.Store, id string, inputs yardstate.Inputs, observedAt time.Time, records []yardstate.Record) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wait)
 	defer cancel()
 	release, admitted, err := cli.auditWriteAdmission(filepath.Dir(store.Root))(ctx)
 	if err != nil || !admitted {
-		return
+		return false
 	}
 	defer release()
-	_ = store.Write(id, yardstate.Snapshot{Schema: yardstate.Schema, Inputs: inputs, ObservedAt: observedAt, Records: records})
+	previous := store.Read(id)
+	settled := previous != nil && previous.Inputs == inputs && reflect.DeepEqual(previous.Records, records)
+	return store.Write(id, yardstate.Snapshot{Schema: yardstate.Schema, Inputs: inputs, ObservedAt: observedAt.UTC(), Settled: settled, Records: records}) == nil
 }
 
 // observeYardState makes a detailed status read write its records through to
@@ -92,30 +103,38 @@ func (cli *CLI) observeYardState(ctx context.Context, yard domain.Context, facts
 		return facts, func() {}
 	}
 	var records []yardstate.Record
+	observedAt := cli.yardStateNow()
 	runtime.Observe = func(record yardstate.Record) { records = append(records, record) }
 	return runtime, func() {
+		// Status never waits for an owner mutation to record what it showed.
 		if ctx.Err() == nil {
-			cli.writeYardState(ctx, store, id, inputs, records)
+			cli.writeYardState(ctx, 10*time.Millisecond, store, id, inputs, observedAt, records)
 		}
 	}
 }
 
 // requestYardStateRefresh starts the detached refresh worker unless one
-// already runs, and never waits for it.
-func (cli *CLI) requestYardStateRefresh(store yardstate.Store) bool {
+// already runs, and never waits for it. A worker given a change to record
+// always starts: it waits for the owner barrier, records the change, then
+// refreshes unless another worker runs.
+func (cli *CLI) requestYardStateRefresh(store yardstate.Store, change string) bool {
 	if _, err := os.Lstat(filepath.Dir(store.Root)); err != nil {
 		return false
 	}
 	if cli.yardStateRefresh != nil {
-		return cli.yardStateRefresh()
+		return cli.yardStateRefresh(change)
 	}
-	if store.Refreshing() {
+	if change == "" && store.Refreshing() {
 		return true
 	}
 	if !filepath.IsAbs(cli.options.YardStateWorker) {
 		return false
 	}
-	worker := exec.Command(cli.options.YardStateWorker, yardStateRefreshCommand)
+	arguments := []string{yardStateRefreshCommand}
+	if change != "" {
+		arguments = append(arguments, "--changed", change)
+	}
+	worker := exec.Command(cli.options.YardStateWorker, arguments...)
 	worker.Env = environmentList(cli.baseEnv, nil)
 	worker.Dir = "/"
 	worker.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -131,10 +150,23 @@ func (cli *CLI) requestYardStateRefresh(store yardstate.Store) bool {
 // runYardStateRefresh is the detached refresh worker. It observes every local
 // yard whose snapshot is not current and writes it, repeating while a change
 // arrives during a pass. One worker runs per host, and it yields to an owner mutation in progress, whose own change starts the next.
-func (cli *CLI) runYardStateRefresh(ctx context.Context) int {
+func (cli *CLI) runYardStateRefresh(ctx context.Context, change string) int {
 	store, ok := cli.yardStateStore()
 	if !ok {
 		return 0
+	}
+	if change != "" {
+		if change == yardStateHostChange {
+			change = ""
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, yardStateChangeWait)
+		release, admitted, err := cli.auditWriteAdmission(filepath.Dir(store.Root))(waitCtx)
+		cancel()
+		if err != nil || !admitted {
+			return 0
+		}
+		_ = store.Bump(change)
+		release()
 	}
 	probe, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
 	release, admitted, err := cli.auditWriteAdmission(filepath.Dir(store.Root))(probe)
@@ -168,14 +200,13 @@ func (cli *CLI) refreshYardStates(ctx context.Context, store yardstate.Store) bo
 		return false
 	}
 	probed := false
-	keep := map[string]bool{}
 	for _, name := range names {
 		loaded, err := cli.loadInventoryLoaded(name, base)
 		id := localYardID(loaded.Context)
 		if err != nil || loaded.Context.AccessKind != domain.AccessLocal || id == "" {
 			continue
 		}
-		keep[id] = true
+		observedAt := cli.yardStateNow()
 		inputs, ok := cli.yardStateInputs(ctx, store, id, loaded.Context)
 		if !ok || yardstate.Assess(store.Read(id), inputs, cli.yardStateNow()) == yardstate.Current {
 			continue
@@ -190,8 +221,17 @@ func (cli *CLI) refreshYardStates(ctx context.Context, store yardstate.Store) bo
 		if ctx.Err() != nil {
 			return false
 		}
-		cli.writeYardState(ctx, store, id, inputs, records)
-		probed = true
+		probed = cli.writeYardState(ctx, yardStateWriteWait, store, id, inputs, observedAt, records) || probed
+	}
+	// Only a yard whose identity record is gone is pruned; an unreadable
+	// record keeps every snapshot.
+	ids, err := config.LocalYardIDs(base.Context.Paths.ConfigHome)
+	if err != nil {
+		return probed
+	}
+	keep := map[string]bool{}
+	for _, id := range ids {
+		keep[id] = true
 	}
 	admission, cancel := context.WithTimeout(ctx, yardStateWriteWait)
 	defer cancel()
@@ -210,29 +250,74 @@ type yardStateDispatch struct {
 	yard *domain.Context
 }
 
-// afterDispatchYardState runs after every invocation. A mutating one gives
-// its yard's change counter, or the host's, a fresh value. Any invocation
-// whose yard has no current snapshot, judged from files alone, starts the
-// detached refresh. It never waits for the refresh.
+// yardStateChangeTarget is the counter a change bumps: the local yard's ID, or
+// the host's ("") for a shared owner change or a yard without an ID.
+func yardStateChangeTarget(yard domain.Context, host bool) string {
+	if host || yard.AccessKind != domain.AccessLocal || yard.Paths.ConfigHome == "" {
+		return ""
+	}
+	return localYardID(yard)
+}
+
+// bumpYardStateHeld records a change while the caller holds the owner
+// barrier, before the mutation releases it.
+func (cli *CLI) bumpYardStateHeld(target string) {
+	if store, ok := cli.yardStateStore(); ok && store.Bump(target) == nil {
+		atomic.StoreInt32(&cli.yardStateBumped, 1)
+	}
+}
+
+// recordYardStateChange records a change after the mutation released the
+// owner barrier: at once when the barrier is free, otherwise through a
+// detached worker that waits for it. It never waits.
+func (cli *CLI) recordYardStateChange(ctx context.Context, store yardstate.Store, target string, admit func(context.Context) (func(), bool, error)) {
+	if _, err := os.Lstat(store.Root); err != nil {
+		// No snapshot exists to outdate; the refresh writes the first ones.
+		cli.requestYardStateRefresh(store, "")
+		return
+	}
+	tryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Millisecond)
+	release, admitted, err := admit(tryCtx)
+	cancel()
+	if err != nil || !admitted {
+		if target == "" {
+			target = yardStateHostChange
+		}
+		cli.requestYardStateRefresh(store, target)
+		return
+	}
+	_ = store.Bump(target)
+	release()
+	cli.requestYardStateRefresh(store, "")
+}
+
+// afterDispatchYardState runs after every invocation. A mutating one whose
+// execution did not record its change under the owner barrier records it now.
+// Any invocation whose yard has no current snapshot, judged from files alone,
+// starts the detached refresh. It never waits for the refresh.
 func (cli *CLI) afterDispatchYardState(ctx context.Context) {
 	dispatch := cli.yardStateDispatch
 	store, ok := cli.yardStateStore()
 	if dispatch == nil || !ok || cli.releaseTransitionChild || cli.yardStateRequested {
 		return
 	}
-	id := ""
+	yard := domain.Context{}
 	if dispatch.yard != nil {
 		// The owner of a remote yard keeps its own snapshots.
 		if dispatch.yard.AccessKind == domain.AccessRemote {
 			return
 		}
-		id = localYardID(*dispatch.yard)
+		yard = *dispatch.yard
 	}
 	if !dispatch.readOnly {
-		cli.bumpYardState(ctx, store, id, dispatch.host, cli.auditWriteAdmission(filepath.Dir(store.Root)))
-		cli.requestYardStateRefresh(store)
+		if atomic.LoadInt32(&cli.yardStateBumped) != 0 {
+			cli.requestYardStateRefresh(store, "")
+		} else {
+			cli.recordYardStateChange(ctx, store, yardStateChangeTarget(yard, dispatch.host), cli.auditWriteAdmission(filepath.Dir(store.Root)))
+		}
 		return
 	}
+	id := yardStateChangeTarget(yard, false)
 	if id == "" {
 		return
 	}
@@ -243,43 +328,7 @@ func (cli *CLI) afterDispatchYardState(ctx context.Context) {
 		inputs.Instance, inputs.Running = snapshot.Inputs.Instance, snapshot.Inputs.Running
 	}
 	if yardstate.Assess(snapshot, inputs, cli.yardStateNow()) != yardstate.Current {
-		cli.requestYardStateRefresh(store)
-	}
-}
-
-// bumpYardState outdates the yard's snapshot, or every snapshot when the yard
-// is unknown or the change is the host's, under the owner write admission.
-func (cli *CLI) bumpYardState(ctx context.Context, store yardstate.Store, id string, host bool, admit func(context.Context) (func(), bool, error)) {
-	if _, err := os.Lstat(store.Root); err != nil {
-		return
-	}
-	if host {
-		id = ""
-	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), yardStateWriteWait)
-	defer cancel()
-	if release, admitted, err := admit(ctx); err == nil && admitted {
-		_ = store.Bump(id)
-		release()
-	}
-}
-
-// yardStateChangePublisher is the RPC session's change hook: an executed
-// operation outdates its yard's snapshot and starts the refresh. It keeps no
-// writer state, so the session's publisher may call it.
-func (cli *CLI) yardStateChangePublisher() func(context.Context, domain.Context) {
-	store, ok := cli.yardStateStore()
-	if !ok {
-		return func(context.Context, domain.Context) {}
-	}
-	admit := cli.sessionLogAdmission(filepath.Dir(store.Root))
-	return func(ctx context.Context, yard domain.Context) {
-		id := ""
-		if yard.Paths.ConfigHome != "" && yard.AccessKind == domain.AccessLocal {
-			id = localYardID(yard)
-		}
-		cli.bumpYardState(ctx, store, id, id == "", admit)
-		cli.requestYardStateRefresh(store)
+		cli.requestYardStateRefresh(store, "")
 	}
 }
 
@@ -303,7 +352,7 @@ func (cli *CLI) printYardStateSummary(ctx context.Context, yard domain.Context) 
 	refresh := ""
 	if freshness != yardstate.Current {
 		if !cli.yardStateRequested {
-			cli.yardStateRequested = cli.requestYardStateRefresh(store)
+			cli.yardStateRequested = cli.requestYardStateRefresh(store, "")
 		}
 		refresh = "refresh unavailable"
 		if cli.yardStateRequested {
@@ -365,4 +414,20 @@ func yardStateTime(observed, now time.Time) string {
 		return observed.Local().Format("2006-01-02 15:04")
 	}
 	return observed.Local().Format("15:04")
+}
+
+// sharedOwnerChange reports a command that changes shared owner configuration
+// or runtime, which outdates every yard's snapshot.
+func sharedOwnerChange(definition command.Definition, arguments []string) bool {
+	return slices.Contains([]string{"@update", "@current-migration", "@host", "@config"}, definition.Handler) ||
+		definition.Handler == "@teardown" && slices.Contains(arguments, "--full")
+}
+
+// yardStateChanged records an RPC request's change of its yard: the session
+// may serve concurrent requests, so it uses the session's stateless admission.
+func (handler *rpcHandler) yardStateChanged(ctx context.Context, yard domain.Context) {
+	cli := handler.cli
+	if store, ok := cli.yardStateStore(); ok {
+		cli.recordYardStateChange(ctx, store, yardStateChangeTarget(yard, false), cli.sessionLogAdmission(filepath.Dir(store.Root)))
+	}
 }
