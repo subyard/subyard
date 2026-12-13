@@ -99,6 +99,9 @@ type Options struct {
 	Audit                ports.AuditSink
 	ClientProjects       func(context.Context, string, clientprojects.Export, string) (clientprojects.Plan, error)
 	ClientYardProbe      func(context.Context, domain.Context, domain.OwnerYard) error
+	// YardStateWorker is the engine executable that runs the detached yard
+	// state refresh; empty starts none.
+	YardStateWorker string
 	// yardRenameInterrupt cuts a yard rename at a named step in tests.
 	yardRenameInterrupt func(string) error
 }
@@ -109,6 +112,11 @@ type CLI struct {
 	serviceExpectedOwner string
 	serviceRemote        *config.Loaded
 	serviceSelection     *serviceSelection
+
+	// yardStateRefresh replaces the detached refresh worker start in tests.
+	yardStateRefresh   func() bool
+	yardStateRequested bool
+	yardStateDispatch  *yardStateDispatch
 
 	registeredInitMigrated       bool
 	catalog                      config.Catalog
@@ -478,7 +486,9 @@ func New(options Options) (*CLI, error) {
 }
 
 func (cli *CLI) Run(ctx context.Context) int {
-	return cli.run(ctx)
+	code := cli.run(ctx)
+	cli.afterDispatchYardState(ctx)
+	return code
 }
 
 func (cli *CLI) run(ctx context.Context) int {
@@ -553,6 +563,10 @@ func (cli *CLI) run(ctx context.Context) int {
 	}
 	admission := cli.admission(definition, core, resourceDefinition, profileResource, commandArguments, explicit)
 	readOnlyInvocation := admission.readOnly
+	sharedOwnerChange := slices.Contains([]string{"@update", "@current-migration", "@host", "@config"}, definition.Handler) || definition.Handler == "@teardown" && slices.Contains(commandArguments, "--full")
+	if !commandHelpRequested(commandArguments) && admission.early != earlyRPC {
+		cli.yardStateDispatch = &yardStateDispatch{readOnly: readOnlyInvocation, host: sharedOwnerChange}
+	}
 	identityRecovery := false
 	// Schema validation only reads configuration and reports its own root refusals.
 	if !readOnlyInvocation && definition.Handler != "@release-transition" && admission.early != earlyConfigValidate {
@@ -566,7 +580,7 @@ func (cli *CLI) run(ctx context.Context) int {
 			return 1
 		}
 	}
-	if !readOnlyInvocation && !commandHelpRequested(commandArguments) && (slices.Contains([]string{"@update", "@current-migration", "@host", "@config"}, definition.Handler) || definition.Handler == "@teardown" && slices.Contains(commandArguments, "--full")) {
+	if !readOnlyInvocation && !commandHelpRequested(commandArguments) && sharedOwnerChange {
 		home := firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard"))
 		pending, err := hardCleanupJournalPaths(home)
 		if err != nil || len(pending) > 0 {
@@ -895,6 +909,9 @@ func (cli *CLI) run(ctx context.Context) int {
 		}
 	}
 	loadedContext := loaded.Context
+	if cli.yardStateDispatch != nil {
+		cli.yardStateDispatch.yard = &loadedContext
+	}
 	if admission.teardownScope {
 		commandArguments, err = cli.chooseTeardownScope(loaded.Context, commandArguments)
 		if err != nil {
@@ -1563,6 +1580,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			} else if local, err := cli.loadInventoryLoaded(yard.Name, loaded); err == nil {
 				fmt.Fprintln(cli.options.Stdout, sudoStatusLine(local.Environment["DEV_SUDO"]))
 				printIgnoredAssignments(cli.options.Stdout, "  ", "", local)
+				cli.printYardStateSummary(ctx, local.Context)
 			}
 			if index == 0 && yardScoped {
 				cli.printYardAttention(localGate, yard.Name)
@@ -4208,8 +4226,12 @@ func (cli *CLI) serveRPC(ctx context.Context, yard string, arguments []string) i
 	if !ownerServicesOnly {
 		session = loaded.Context
 	}
+	hostErrors, yardState := cli.hostErrorsPublisher(), cli.yardStateChangePublisher()
 	recorder, closeRecorder := startRPCErrorRecorder(handler,
-		audit.RPCErrorLog{Home: home, BeforeWrite: cli.sessionLogAdmission(home)}, session, cli.hostErrorsPublisher())
+		audit.RPCErrorLog{Home: home, BeforeWrite: cli.sessionLogAdmission(home)}, session, func(ctx context.Context, yard domain.Context) {
+			hostErrors(ctx, yard)
+			yardState(ctx, yard)
+		})
 	// Runs after Serve has joined the handlers and session writer.
 	defer closeRecorder()
 	served := rpc.Session{Handler: recorder,

@@ -2438,6 +2438,34 @@ still reach account and service repair. An explicit start also waits for an alre
 yard. Undeclared profiles, infrastructure, external accounts and background workloads retain
 their existing behavior.
 
+### Yard state snapshots
+
+The owner keeps the last observed state of each local yard with a stable ID in
+`$SUBYARD_HOME/yard-state/<yard-id>.json` (directory `0700`, file `0600`). A snapshot holds one record per
+source: the security verdict and the readiness of each running resource that declares it. A record is
+`ready`, `drift` with its findings and bare repairs, or `unknown` with the probe diagnostic. The store is
+a disposable cache: a record that does not validate is absent, and no command fails because of it.
+
+A snapshot carries the inputs it was observed against: the engine version, the host boot ID, the
+instance UUID, its running state and the yard's and host's change counters. A reader derives
+freshness: *current* while its inputs are equal and the snapshot is at most six hours old, *stale*
+when older, *outdated* when an input changed. Every invocation that is not read-only gives its
+yard's counter, or the host's for shared owner commands and an unknown yard, a fresh value after
+dispatch; executed RPC operations do the same for their yard. Inputs are read before probing, so a
+change during a refresh leaves the snapshot outdated.
+
+After dispatch, any invocation whose yard has no current snapshot, judged from the files alone,
+starts the hidden detached `_yard-state-refresh` worker and does not wait for it. One worker runs per
+host under a lock in the store, at low priority, with a 60-second probe limit per yard. It yields to
+an owner mutation in progress, writes under the owner write admission, and prunes snapshots of
+removed yards. Detailed status probes live and writes its records through.
+
+The status summary renders snapshots without probing. A local yard gets one row only for drift, a
+security failure, or stale or pending data: `drift    2 findings, security FAIL  (as of 14:05; details:
+yard -Y NAME status)`, `checks   ready  (as of ..., stale, refresh started)`, `recheck pending after
+a change` or `checks   pending`. The time carries its date once the data is older than a day.
+Unknown records appear only in detailed status.
+
 ### Boot address readiness
 
 The boot power reconciler inspects effective Incus devices before starting an initialized,
@@ -2666,7 +2694,7 @@ only while the resource's `is-up` probe succeeds and the referenced host and por
 valid.
 
 `READINESS=v1` declares a silent `readiness` verb that reports what the operator should repair in
-a working resource. Detailed status runs it, with the environment of `is-up`, after `is-up` answers
+a working resource. Detailed status and the [yard state](#yard-state-snapshots) refresh run it, with the environment of `is-up`, after `is-up` answers
 in a running yard, whether up or down; every declared probe shares one 30-second budget, and a
 cancelled probe ends with its process group. The handler exits 0 and prints one JSON object of at
 most 4096 bytes: `{"state":"ready"}`, including a resource that is off by intent, or

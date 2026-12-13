@@ -5,7 +5,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
@@ -17,7 +19,7 @@ import (
 // and one stopped instance.
 func yardStateFixture(t *testing.T) (*cliFixture, string, *testkit.Incus) {
 	t.Helper()
-	fixture := newFixture(t)
+	fixture := newFixture(t, withCheckoutConfig())
 	id := writeTestYardID(t, fixture.ConfigHome, "default")
 	if err := os.MkdirAll(fixture.DataHome, 0o700); err != nil {
 		t.Fatal(err)
@@ -29,12 +31,16 @@ func yardStateFixture(t *testing.T) (*cliFixture, string, *testkit.Incus) {
 	return fixture, id, incus
 }
 
-func runYardStateCLI(t *testing.T, fixture *cliFixture, incus *testkit.Incus, arguments ...string) string {
+// runYardStateCLI runs one invocation and returns its output and how many
+// refreshes it requested.
+func runYardStateCLI(t *testing.T, fixture *cliFixture, incus *testkit.Incus, arguments ...string) (string, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
 	program := fixture.New(Options{Program: "yard", Arguments: arguments, Incus: incus, Executor: incus, Stdout: &stdout, Stderr: &stderr})
+	requests := 0
+	program.yardStateRefresh = func() bool { requests++; return true }
 	program.Run(context.Background())
-	return stdout.String()
+	return stdout.String(), requests
 }
 
 // Detailed status writes the records it observed through to the snapshot.
@@ -42,7 +48,9 @@ func runYardStateCLI(t *testing.T, fixture *cliFixture, incus *testkit.Incus, ar
 func TestYardStateWriteThroughAndRefreshWorker(t *testing.T) {
 	fixture, id, incus := yardStateFixture(t)
 	store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
-	runYardStateCLI(t, fixture, incus, "-Y", "default", "status")
+	if _, requests := runYardStateCLI(t, fixture, incus, "-Y", "default", "status"); requests != 0 {
+		t.Fatalf("detailed status requested %d refreshes after writing through", requests)
+	}
 	written := store.Read(id)
 	if written == nil || written.Inputs.Instance != "uuid-1" || written.Inputs.Running || written.Inputs.Engine != Version ||
 		len(written.Records) != 1 || written.Records[0].Source != yardstate.SourceSecurity {
@@ -58,5 +66,76 @@ func TestYardStateWriteThroughAndRefreshWorker(t *testing.T) {
 	runYardStateCLI(t, fixture, incus, yardStateRefreshCommand)
 	if refreshed := store.Read(id); refreshed == nil || refreshed.Inputs.Instance != "uuid-2" {
 		t.Fatalf("the worker kept an outdated snapshot: %+v", refreshed)
+	}
+}
+
+// The summary renders the snapshot without probing: a row only for drift, a
+// security failure, or stale or pending data, and one refresh request.
+func TestYardStateSummaryRow(t *testing.T) {
+	now := time.Now()
+	drift := []yardstate.Record{
+		{Source: "resource/orca.orca", State: yardstate.StateDrift, Findings: []yardstate.Finding{
+			{ID: "launch", Reason: "Launch settings differ", Repair: "orca up"}, {ID: "core", Reason: "Core is stopped", Repair: "init"}}},
+		{Source: yardstate.SourceSecurity, State: yardstate.StateDrift, Findings: []yardstate.Finding{{ID: "check", Reason: "The security check fails", Repair: "security"}}},
+		{Source: "resource/demo.x", State: yardstate.StateUnknown, Diagnostic: "profile check reason=deadline"},
+	}
+	clean := []yardstate.Record{{Source: yardstate.SourceSecurity, State: yardstate.StateReady}}
+	for name, test := range map[string]struct {
+		records  []yardstate.Record
+		age      time.Duration
+		outdated bool
+		absent   bool
+		row      string
+		requests int
+	}{
+		"clean current": {records: clean, age: time.Minute},
+		"drift current": {records: drift, age: time.Minute,
+			row: "  drift    2 findings, security FAIL  (as of " + yardStateTime(now.Add(-time.Minute), now) + "; details: yard -Y default status)\n"},
+		"clean stale": {records: clean, age: 25 * time.Hour, requests: 1,
+			row: "  checks   ready  (as of " + now.Add(-25*time.Hour).Local().Format("2006-01-02 15:04") + ", stale, refresh started)\n"},
+		"drift outdated": {records: drift, age: time.Minute, outdated: true, requests: 1, row: "  drift    recheck pending after a change  (refresh started)\n"},
+		"absent":         {absent: true, requests: 1, row: "  checks   pending  (refresh started)\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture, id, incus := yardStateFixture(t)
+			store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
+			if !test.absent {
+				inputs := yardstate.Inputs{Engine: Version, Boot: yardstate.BootID(), Instance: "uuid-1", Change: store.Change(id)}
+				if test.outdated {
+					inputs.Change = "0123456789abcdef/"
+				}
+				if err := store.Write(id, yardstate.Snapshot{Schema: yardstate.Schema, Inputs: inputs, ObservedAt: now.Add(-test.age), Records: test.records}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stdout, requests := runYardStateCLI(t, fixture, incus, "status")
+			row := ""
+			for _, line := range strings.SplitAfter(stdout, "\n") {
+				if strings.HasPrefix(line, "  drift ") || strings.HasPrefix(line, "  checks ") {
+					row += line
+				}
+			}
+			if row != test.row || requests != test.requests {
+				t.Fatalf("row %q with %d refresh requests; want %q\n%s", row, requests, test.row, stdout)
+			}
+		})
+	}
+}
+
+// A read invocation keeps a current snapshot; a mutating one, even refused,
+// outdates it and starts the refresh.
+func TestYardStateChangeAfterDispatch(t *testing.T) {
+	fixture, id, incus := yardStateFixture(t)
+	store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
+	runYardStateCLI(t, fixture, incus, "-Y", "default", "status")
+	before := store.Change(id)
+	if stdout, requests := runYardStateCLI(t, fixture, incus, "-Y", "default", "config", "show", "YARD_INSTANCE_NAME"); requests != 0 || store.Change(id) != before || !strings.Contains(stdout, "effective: yard") {
+		t.Fatalf("a read changed the counter or requested %d refreshes: %s", requests, stdout)
+	}
+	if _, requests := runYardStateCLI(t, fixture, incus, "config", "set", "SSH_PORT", "nope", "--scope", "host", "--yes"); requests != 1 || store.Change(id) == before {
+		t.Fatalf("a change kept the counter %q or requested %d refreshes", before, requests)
+	}
+	if _, requests := runYardStateCLI(t, fixture, incus, "-Y", "default", "config", "show", "YARD_INSTANCE_NAME"); requests != 1 {
+		t.Fatalf("a read of an outdated snapshot requested %d refreshes", requests)
 	}
 }

@@ -153,7 +153,11 @@ not-created runtime. Unreachable owners yield stale snapshots with age or unavai
 expected unavailability does not make an aggregate report fail. Identity/integrity violations
 do. Explicit selection scopes detailed status; RPC status remains one context. Size uses
 cache-first bounded stale-while-refresh because Incus disk state is not consistently
-authoritative for managed volumes.
+authoritative for managed volumes. Profile readiness and the security verdict reach the summary from per-yard
+snapshots keyed by yard ID: a snapshot is current only while the inputs it was observed against
+(engine, boot, instance, power and change counters) still hold, and any command starts one detached
+refresh when its yard's snapshot is not current. Triggers only speed up the refresh; they never make
+a snapshot current.
 
 <a id="host-safety-and-lifecycle"></a>
 

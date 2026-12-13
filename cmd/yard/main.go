@@ -512,6 +512,8 @@ func main() {
 		Stdin:          os.Stdin,
 		Stdout:         os.Stdout,
 		Stderr:         os.Stderr,
+		// The engine itself runs the detached yard state refresh.
+		YardStateWorker: dispatcherPath,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "yard: initialize engine: %v\n", err)
