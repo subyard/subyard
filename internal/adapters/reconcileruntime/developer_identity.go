@@ -102,7 +102,7 @@ func (runtime Runtime) runIdentityOwner(ctx context.Context, definition profile.
 		if refusal := identityOwnerRefusal.Find(stderr); refusal != nil {
 			return nil, fmt.Errorf("%s: %w", refusal, err)
 		}
-		return nil, err
+		return nil, fmt.Errorf("developer identity owner %s: %w", definition.Name, err)
 	}
 	return output, nil
 }
