@@ -187,9 +187,10 @@ func (cli *CLI) runYardStateRefresh(ctx context.Context, change string) int {
 
 // recordDeferredYardStateChange waits for the owner barrier as long as the
 // installation it started in stays, then records the change. Workers for one
-// target coalesce: one that finds another waiting leaves the change to it,
-// which records after the barrier frees, so after this change too. The waiter
-// gives up its lock before it records, so a later change starts a new waiter.
+// target coalesce on the target's counter: one that finds another waiting
+// leaves the change to it, which records after the barrier frees, so after
+// this change too. The waiter gives up its lock before it records, and the
+// record replaces the counter, so a later change starts a new waiter.
 func (cli *CLI) recordDeferredYardStateChange(ctx context.Context, store yardstate.Store, target string) bool {
 	home := filepath.Dir(store.Root)
 	epoch, err := uninstall.ReadOwnerEpoch(home)

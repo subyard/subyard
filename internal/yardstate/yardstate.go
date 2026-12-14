@@ -355,7 +355,7 @@ func (store Store) Prune(keep map[string]bool) error {
 	var failures []error
 	for _, entry := range entries {
 		id, _, _ := strings.Cut(entry.Name(), ".")
-		if domain.YardIDShape(id) && !keep[id] && slices.Contains([]string{id + ".json", id + changedSuffix, id + changedSuffix + ".lock"}, entry.Name()) {
+		if domain.YardIDShape(id) && !keep[id] && (entry.Name() == id+".json" || entry.Name() == id+changedSuffix) {
 			if err := os.Remove(filepath.Join(store.Root, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
 				failures = append(failures, err)
 			}
@@ -367,16 +367,30 @@ func (store Store) Prune(keep map[string]bool) error {
 // LockRefresh takes the host's single refresh-worker lock without waiting.
 func (store Store) LockRefresh() (release func(), ok bool) { return store.lock(refreshLock) }
 
-// LockChange takes the lock of a worker waiting to record a change of the
-// yard, or of the host for an empty id, without waiting.
+// LockChange takes, without waiting, the lock of a worker waiting to record a
+// change of the yard, or of the host for an empty id. The lock is the counter
+// file itself, so it creates nothing outside the owner admission; before the
+// first change there is no counter and the worker runs alone.
 func (store Store) LockChange(id string) (release func(), ok bool) {
-	if id == "" {
-		return store.lock(hostCounter + ".lock")
+	name := hostCounter
+	if id != "" {
+		if !domain.YardIDShape(id) {
+			return nil, false
+		}
+		name = id + changedSuffix
 	}
-	if !domain.YardIDShape(id) {
+	file, err := os.OpenFile(filepath.Join(store.Root, name), os.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return func() {}, true
+	}
+	if err != nil {
 		return nil, false
 	}
-	return store.lock(id + changedSuffix + ".lock")
+	if unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB) != nil {
+		file.Close()
+		return nil, false
+	}
+	return func() { file.Close() }, true
 }
 
 func (store Store) lock(name string) (release func(), ok bool) {
