@@ -83,6 +83,7 @@ if [ -n "\${SUBYARD_PROJECT_HOOK_BINDING:-}" ]; then
 fi
 launch_status=0
 $launch_command || launch_status=1
+/usr/bin/python3 -B $ORCA_REGISTRATION/claude_copy.py || true
 # main.py exits with strict readiness; the hook succeeds from the validated settlement.
 report="\$(/usr/bin/python3 -B $ORCA_REGISTRATION/main.py $mode --host-name '$host_name' --deadline "\$registration_deadline")" || true
 if ! jq -e '(.ready | type == "boolean") and (.settled | type == "boolean") and (.errors | type == "array") and (.warnings | type == "array")' <<<"\$report" >/dev/null; then
@@ -159,6 +160,29 @@ exec /usr/bin/python3 -B $ORCA_REGISTRATION/codex_appserver.py "\$codex" "\$@"
 CODEX_BIN
 }
 
+# Orca's Claude command: the developer's own Claude, which updates itself in place, runs with the
+# developer's data and state homes, so it keeps one copy and one update lock. The Orca service uses
+# those homes too; the launcher drops every data home under /srv/agents/orca: the ones earlier
+# service units set and the per-account homes that belong to OpenCode and Devin, not Claude.
+# Without the developer's Claude, the claude that PATH finds runs unchanged, unless it is this
+# launcher, which a shell opened before the upgrade still puts first on PATH.
+render_claude_bin() {
+  cat <<CLAUDE_BIN
+#!/bin/sh
+claude="\${HOME:?}/.local/bin/claude"
+if [ -x "\$claude" ]; then
+  case "\${XDG_DATA_HOME-}" in /srv/agents/orca/*) unset XDG_DATA_HOME ;; esac
+  case "\${XDG_STATE_HOME-}" in /srv/agents/orca/*) unset XDG_STATE_HOME ;; esac
+  exec "\$claude" "\$@"
+fi
+if [ "\$(command -v claude)" = $ORCA_CLAUDE_BIN ]; then
+  printf 'Claude is not installed at %s; run yard init\n' "\$claude" >&2
+  exit 127
+fi
+exec claude "\$@"
+CLAUDE_BIN
+}
+
 registration_desired_digest() {
   local version
   version="$(registration_contract_version)" || return 1
@@ -183,6 +207,8 @@ registration_desired_digest() {
     render_codex_profile | sha256sum | awk '{print $1}'
     printf '755 0:0 codex-bin '
     render_codex_bin | sha256sum | awk '{print $1}'
+    printf '755 0:0 claude-bin '
+    render_claude_bin | sha256sum | awk '{print $1}'
     printf 'enabled discovery-timer\n'
     printf '644 0:0 lock\n'
     printf '644 0:0 marker %s\n' "$version"

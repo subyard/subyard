@@ -833,12 +833,13 @@ baseline. Invalid foreign documents, unsafe metadata and changed ownership
 evidence still require explicit inspection or moving the foreign file aside.
 
 Orca's agent-view command (`claude --plugin-dir …/orca-agent-view`) uses the same
-developer command as its terminal and native chat. Custom absolute executable paths retain their
-explicit meaning.
+developer command as its terminal and native chat. The Orca profile replaces a custom Claude
+Command with its launcher; see [Orca projects and lifecycle](orca.md#projects-and-lifecycle).
 
 When Claude is not selected, `yard integration status claude` and detailed
 `yard -Y NAME status`
-report an Orca-installed copy as **unmanaged**. It remains self-updating and receives
+report the Claude that Orca runs as **unmanaged**: the developer's `~/.local/bin/claude` or an
+Orca-installed copy. It remains self-updating and receives
 no managed commit gate, persist links or instructions. This is informational state,
 without a readiness refusal or warning. Orca does not depend on or automatically
 enable the Claude integration.

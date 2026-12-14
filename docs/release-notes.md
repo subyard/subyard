@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Orca
+
+- Orca runs the developer's Claude in `~/.local/bin` through a yard launcher set as Orca's Claude
+  Command, and the Orca service and its terminals use the developer's `XDG_DATA_HOME` and
+  `XDG_STATE_HOME`, as in an SSH shell, so Claude keeps one copy. The Orca profile replaces a
+  custom Claude Command. Orca's separate copy in `/srv/agents/orca/data/claude` (about 430 MB) is
+  removed once no Claude runs from it.
+- Data that tools started from Orca kept in `/srv/agents/orca/data` and `/srv/agents/orca/state`,
+  such as OpenCode sessions, stays there; Orca no longer lists those sessions.
+- Without the Claude integration, the developer's `~/.local/bin/claude` that Orca runs is reported
+  as unmanaged.
+- A rollback keeps Orca's Claude Command and launcher, but `claude` run in an Orca terminal uses
+  Orca's data directory again and can install a new separate copy.
+
 ### Status
 
 - Detailed `yard status` shows what an Orca or Herdr resource needs repaired as `drift` rows with

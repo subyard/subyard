@@ -3,7 +3,7 @@ desired="$1"; hook="$2"; directory="$3"; marker="$4"; lock="$5"; unit="$7"
 # The package launcher argument ($6) stays in the fixed transport, but the kept
 # orca-ide package alone is not an installed Orca contract.
 discovery_service="$8"; discovery_timer="$9"; shift 9
-codex_profile="$1"; codex_bin="$2"; shift 2
+codex_profile="$1"; codex_bin="$2"; claude_bin="$3"; shift 3
 # The profile's one fixed-path list, then the registration component names.
 count="$1"; shift
 fixed=("${@:1:$count}"); shift "$count"
@@ -15,7 +15,7 @@ for artifact in "${fixed[@]}" "$directory"/*.py; do
   if [ -L "$artifact" ]; then unsafe+="unsafe-symbolic-link $artifact"$'\n'; present=1; fi
 done
 for artifact in "$unit" "$hook" "$directory" "$marker" "$lock" \
-  "$discovery_service" "$discovery_timer" "$codex_profile" "$codex_bin" "$directory"/*.py; do
+  "$discovery_service" "$discovery_timer" "$codex_profile" "$codex_bin" "$claude_bin" "$directory"/*.py; do
   [ ! -e "$artifact" ] && [ ! -L "$artifact" ] || present=1
 done
 if [ -n "$unsafe" ]; then
@@ -52,13 +52,14 @@ actual="$({
       *) printf 'unexpected %s\n' "${installed##*/}" ;;
     esac
   done
-  for artifact in "$directory/discover" "$discovery_service" "$discovery_timer" "$codex_profile" "$codex_bin"; do
+  for artifact in "$directory/discover" "$discovery_service" "$discovery_timer" "$codex_profile" "$codex_bin" "$claude_bin"; do
     case "$artifact" in
       "$directory/discover") label=discover ;;
       "$discovery_service") label=discovery-service ;;
       "$discovery_timer") label=discovery-timer ;;
       "$codex_profile") label=codex-profile ;;
-      *) label=codex-bin ;;
+      "$codex_bin") label=codex-bin ;;
+      *) label=claude-bin ;;
     esac
     if [ -f "$artifact" ]; then
       printf '%s %s:%s %s ' "$(stat -c %a "$artifact")" "$(stat -c %u "$artifact")" "$(stat -c %g "$artifact")" "$label"

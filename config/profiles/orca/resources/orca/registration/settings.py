@@ -23,6 +23,10 @@ STOCK = {"codex": YOLO, "claude": "--dangerously-skip-permissions"}
 # Orca runs Codex, in native chat and terminals, through the yard's launcher. A command
 # found through PATH could be the developer's own Codex, which bypasses the launcher.
 CODEX_LAUNCHER = "/usr/local/libexec/subyard/orca-codex/codex"
+# Orca runs Claude through the yard's launcher, which runs the developer's own Claude with the
+# developer's data home, so Orca's XDG_DATA_HOME gets no second, self-updating copy.
+CLAUDE_LAUNCHER = "/usr/local/libexec/subyard/orca-claude/claude"
+LAUNCHERS = {"codex": CODEX_LAUNCHER, "claude": CLAUDE_LAUNCHER}
 # Orca saves a chat's permission mode when the chat is created, so chats created under
 # the stock Claude flag keep Full access after the repair. Each such chat is reset to
 # Orca's default mode at most once. A process that started with Full access keeps it
@@ -76,24 +80,27 @@ def launch_defaults(rpc, apply=False):
     return True
 
 
-def codex_command(rpc, apply=False):
-    """Keep Orca's Codex command on the yard launcher; other agents' commands stay."""
+def agent_commands(rpc, apply=False):
+    """Keep Orca's Codex and Claude commands on the yard launchers; other agents' commands stay."""
     overrides = _setting(rpc, "agentCmdOverrides")
-    if overrides.get("codex") == CODEX_LAUNCHER:
+    differing = [agent for agent, launcher in LAUNCHERS.items() if overrides.get(agent) != launcher]
+    if not differing:
         return True
     if not apply:
         return False
-    # settings.update does not accept command overrides; the launch mutation changes only Codex's.
-    rpc.call("settings.mutateAgentLaunch", {"type": "command", "agent": "codex", "value": CODEX_LAUNCHER})
-    if _setting(rpc, "agentCmdOverrides").get("codex") != CODEX_LAUNCHER:
-        raise RpcError("Orca Codex command did not converge")
+    # settings.update does not accept command overrides; each launch mutation changes one agent's.
+    for agent in differing:
+        rpc.call("settings.mutateAgentLaunch", {"type": "command", "agent": agent, "value": LAUNCHERS[agent]})
+    overrides = _setting(rpc, "agentCmdOverrides")
+    if any(overrides.get(agent) != launcher for agent, launcher in LAUNCHERS.items()):
+        raise RpcError("Orca agent commands did not converge")
     return True
 
 
 def launch_settings(rpc, apply=False):
     # Both are assessed and applied: neither result decides whether the other runs.
     defaults = launch_defaults(rpc, apply)
-    return codex_command(rpc, apply) and defaults
+    return agent_commands(rpc, apply) and defaults
 
 
 def claude_chats(rpc):

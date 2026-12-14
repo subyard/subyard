@@ -30,8 +30,19 @@ as_dev() { guest_root runuser -u dev -- env HOME=/home/dev PATH=/home/dev/.local
 login_dev() { guest_root runuser -l dev -c "$1"; }
 
 orca_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
-orca_xdg="$(guest_root sh -c "tr '\\0' '\\n' < /proc/$orca_pid/environ | sed -n 's/^XDG_DATA_HOME=//p'")"
-[ -n "$orca_xdg" ] || die 'Orca server exposes no XDG_DATA_HOME to its agents'
+# Earlier Orca units gave Orca's agents this data home; the server now uses the developer's homes.
+orca_xdg=/srv/agents/orca/data
+if guest_root sh -c "tr '\\0' '\\n' < /proc/$orca_pid/environ" | grep -E '^XDG_(DATA|STATE)_HOME=' >/dev/null; then
+  die "Orca server replaces the developer's data or state home"
+fi
+# The adoption fixture installed the developer's Claude with Orca's data home, so the developer's
+# command leads into Orca's copy. Discovery passes ran since then and kept that copy.
+if [ "$CLAUDE_ADOPTION" = 1 ]; then
+  case "$(guest_root readlink -e /home/dev/.local/bin/claude)" in
+    "$orca_xdg/claude/versions/"*) ;;
+    *) die "Orca's copy that the developer's command leads into was not kept" ;;
+  esac
+fi
 
 # Claude and Codex are the developer's own self-updating commands in ~/.local/bin.
 assert_developer_agents() { # phase
@@ -124,8 +135,9 @@ guest_root test ! -e "$daemon_home/daemon.pid" || codex_routing_fail 'the routin
 guest_root rm -rf "$daemon_package" "$daemon_home" "$daemon_control"
 
 stage 'launching agents under the Orca server environment'
-as_dev python3 -B "$helper" launch --cli /home/dev/.local/bin/claude --xdg "$orca_xdg" \
-  || die 'Claude launch under Orca XDG failed'
+# Orca's Claude command runs the developer's Claude with the developer's data home.
+as_dev python3 -B "$helper" launch --cli /usr/local/libexec/subyard/orca-claude/claude --xdg "$orca_xdg" \
+  || die 'Claude launch through the Orca Claude launcher failed'
 status=0
 as_dev env XDG_DATA_HOME="$orca_xdg" timeout 15 /home/dev/.local/bin/codex exec --skip-git-repo-check \
   -c 'model_provider="fixture"' \
@@ -418,7 +430,8 @@ assert_managed_settings orca-service-restart
 repo_id="$(jq -er --arg path "$workspace" \
   '.result.repos | map(select(.path == $path)) | select(length == 1) | .[0].id' \
   "$STATE/managed-repos.json")" || die 'paired Orca did not register the managed agents workspace'
-orca_terminal_open 'claude --dangerously-skip-permissions' subyard-managed-claude-launch
+# A program's claude in an Orca terminal runs the developer's Claude with the developer's data home.
+orca_terminal_open "bash -c 'claude --dangerously-skip-permissions'" subyard-managed-claude-launch
 as_dev python3 -B "$helper" terminal-exe --agent claude --seconds 30 "$workspace" \
   || terminal_fail 'Orca terminal ran another Claude executable'
 sleep 5
@@ -463,6 +476,22 @@ printf 'ok: Orca Codex terminal and chat ran the managed runtime and did not sta
 stage 'running Git prompts in stock Orca native Claude chat'
 as_dev python3 -B "$helper" chat "$workspace" \
   || die 'stock Orca native Claude chat approvals failed'
+
+stage "checking that Orca's Claude launches kept one Claude"
+guest_root test ! -e /srv/agents/orca/config/orca/agent-runtimes/claude \
+  || die 'Orca downloaded its own Claude runtime'
+# Provisioning above reinstalled the developer's Claude in the developer's home, so Orca's copy
+# goes once no Claude runs from it or with Orca's data home; discovery runs every 15 s.
+case "$(guest_root readlink -e /home/dev/.local/bin/claude)" in
+  /home/dev/.local/share/claude/versions/*) ;;
+  *) die "the developer's Claude is not in the developer's home" ;;
+esac
+deadline=$((SECONDS + 60))
+while guest_root test -e "$orca_xdg/claude"; do
+  ((SECONDS < deadline)) || die "Orca's earlier Claude copy was not removed"
+  sleep 2
+done
+printf "ok: Orca runs the developer's Claude and removed its earlier copy\n"
 
 stage 'running Git prompts in a stock-argument Claude launched by a paired Orca terminal'
 guest_root sh -c "setsid runuser -u dev -- env HOME=/home/dev PATH=/usr/local/bin:/usr/bin:/bin sh -c 'echo \$\$ > $serve_pid_file; exec python3 -B $helper serve --port-file /tmp/subyard-managed-model.port --command-file /tmp/subyard-managed-command' >/dev/null 2>&1 </dev/null &"

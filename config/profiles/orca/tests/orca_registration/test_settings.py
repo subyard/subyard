@@ -14,7 +14,7 @@ from unittest import mock
 
 import support  # noqa: F401 - Adds the standalone component directory to the import path.
 import settings
-from settings import (CHAT_LOCK, CHAT_STATE, CODEX_LAUNCHER, STOCK, YOLO, codex_command, launch_defaults,
+from settings import (CHAT_LOCK, CHAT_STATE, LAUNCHERS, STOCK, YOLO, agent_commands, launch_defaults,
                       reset_chat_permissions)
 from transport import RpcError
 
@@ -114,35 +114,35 @@ class SettingsTests(unittest.TestCase):
             launch_defaults(rpc, apply=True)
 
 
-class CodexCommandTests(unittest.TestCase):
-    def test_orca_runs_codex_through_the_yard_launcher_and_keeps_other_commands(self):
-        for overrides in ({}, {"codex": "codex"}, {"codex": "/home/dev/.local/bin/codex", "claude": "/opt/claude"}):
+class AgentCommandTests(unittest.TestCase):
+    def test_orca_runs_codex_and_claude_through_the_yard_launchers_and_keeps_other_commands(self):
+        for overrides in ({}, {"codex": "codex", "claude": LAUNCHERS["claude"]},
+                          {"codex": "/home/dev/.local/bin/codex", "claude": "/opt/claude", "gemini": "/opt/gemini"}):
             with self.subTest(overrides=overrides):
                 original = {"agentDefaultArgs": {"codex": "", "claude": ""}, "agentCmdOverrides": overrides,
                             "theme": "dark"}
                 rpc = SettingsRPC(original)
-                self.assertFalse(codex_command(rpc))
+                self.assertFalse(agent_commands(rpc))
                 self.assertFalse(settings.launch_settings(rpc))
                 self.assertEqual([], rpc.writes, "assessment must be read-only")
                 self.assertTrue(settings.launch_settings(rpc, apply=True))
-                expected = {**overrides, "codex": CODEX_LAUNCHER}
-                self.assertEqual([{"type": "command", "agent": "codex", "value": CODEX_LAUNCHER}], rpc.writes)
-                self.assertEqual({**original, "agentCmdOverrides": expected}, rpc.settings)
+                self.assertEqual({**original, "agentCmdOverrides": {**overrides, **LAUNCHERS}}, rpc.settings)
+                writes = len(rpc.writes)
                 self.assertTrue(settings.launch_settings(rpc, apply=True))
-                self.assertEqual(1, len(rpc.writes), "repeat apply must be a no-op")
+                self.assertEqual(writes, len(rpc.writes), "repeat apply must be a no-op")
 
     def test_stock_arguments_and_command_converge_together(self):
         rpc = SettingsRPC({})
         self.assertTrue(settings.launch_settings(rpc, apply=True))
         self.assertEqual({"agentDefaultArgs": {"codex": "", "claude": ""},
-                          "agentCmdOverrides": {"codex": CODEX_LAUNCHER}}, rpc.settings)
+                          "agentCmdOverrides": LAUNCHERS}, rpc.settings)
 
     def test_invalid_or_unconverged_command_fails(self):
         for value in ({"agentCmdOverrides": None}, {"agentCmdOverrides": {"codex": 1}}):
             with self.subTest(value=value):
                 rpc = SettingsRPC(value)
                 with self.assertRaises(RpcError):
-                    codex_command(rpc, apply=True)
+                    agent_commands(rpc, apply=True)
                 self.assertEqual([], rpc.writes)
 
         class Ignoring(SettingsRPC):
@@ -152,11 +152,12 @@ class CodexCommandTests(unittest.TestCase):
                     return {}
                 return super().call(method, params)
         with self.assertRaises(RpcError):
-            codex_command(Ignoring({}), apply=True)
+            agent_commands(Ignoring({}), apply=True)
 
-    def test_launcher_path_is_the_profile_launcher(self):
+    def test_launcher_paths_are_the_profile_launchers(self):
         handler = (support.SOURCE.parent / "handler.sh").read_text()
-        self.assertIn(f"ORCA_CODEX_BIN={CODEX_LAUNCHER}\n", handler)
+        self.assertIn(f"ORCA_CODEX_BIN={LAUNCHERS['codex']}\n", handler)
+        self.assertIn(f"ORCA_CLAUDE_BIN={LAUNCHERS['claude']}\n", handler)
 
 
 class Crash(BaseException):
@@ -185,7 +186,7 @@ class ChatRPC:
         self.stall = 0
         self.runtime_id = "runtime-1"
         self.settings = {"agentDefaultArgs": {"codex": "", "claude": ""},
-                         "agentCmdOverrides": {"codex": CODEX_LAUNCHER}}
+                         "agentCmdOverrides": dict(LAUNCHERS)}
         self.before = None  # Runs before each call, e.g. to restart Orca or interleave a pass.
         self.state = None  # Directory whose saved state each write observes.
         self.dirty_at_write = []

@@ -1,7 +1,7 @@
 # The fixed guest paths this profile installs, one per line: "unit" for the
 # three Orca unit files (discovery timer, discovery service, main service, in
 # this order), "unit-helper" for the files the main unit runs, "path" for every
-# other helper, hook, marker, lock and Codex path. The observer's link check,
+# other helper, hook, marker, lock, Codex and Claude path. The observer's link check,
 # the apply's link refusal and `orca remove` all read this one list.
 unit /etc/systemd/system/subyard-orca-discovery.timer
 unit /etc/systemd/system/subyard-orca-discovery.service
@@ -17,3 +17,5 @@ path /usr/local/libexec/subyard/orca-registration.lock
 path /etc/profile.d/subyard-orca-codex.sh
 path /usr/local/libexec/subyard/orca-codex/codex
 path /usr/local/libexec/subyard/orca-codex
+path /usr/local/libexec/subyard/orca-claude/claude
+path /usr/local/libexec/subyard/orca-claude

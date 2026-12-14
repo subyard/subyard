@@ -266,12 +266,21 @@ Desktop as described above.
 ## Projects and lifecycle
 
 With the Claude integration selected, Orca terminals, native Claude chat and
-agent view use the developer's self-updating Claude in `~/.local/bin`. Agent view
-appends its `--plugin-dir` argument to the existing launch command, so normal PATH
-resolution still applies. Claude keeps its versions under `XDG_DATA_HOME`, so a Claude
-that Orca launches installs and updates its own copy in Orca's data directory,
-`/srv/agents/orca/data/claude/versions` (about 430 MB), separate from the developer's
-`~/.local/bin/claude`. Both copies use the yard's managed Claude settings. Orca's hook installation preserves the managed settings. See [Claude configuration and adoption](configuration.md#coding-agent-compatibility).
+agent view use the developer's self-updating Claude in `~/.local/bin`. The Orca profile sets
+Orca's Claude **Command** to the launcher `/usr/local/libexec/subyard/orca-claude/claude` and
+replaces a custom Claude Command. The Orca service, its terminals and SSH sessions share the
+developer's `XDG_DATA_HOME` and `XDG_STATE_HOME`, so Claude started by Orca or by a script,
+`make` or Codex in an Orca terminal keeps one copy in the developer's home and updates it there.
+Orca keeps its own data in `ORCA_USER_DATA_PATH`, and Orca's per-account data directories still
+reach the agents they belong to. The launcher also runs `~/.local/bin/claude` without the
+`/srv/agents/orca` data directories that earlier Orca units set.
+Without `~/.local/bin/claude`, the launcher runs the `claude`
+on `PATH` with Orca's environment. `yard orca status` reports a changed Command as launch defaults
+needing repair, and `yard orca up` restores it. Agent view appends its `--plugin-dir` argument to
+the launch command. Earlier releases let Orca's Claude install a separate copy in
+`/srv/agents/orca/data/claude`; Orca's project helper removes it and its update locks in
+`/srv/agents/orca/state/claude` once no Claude runs from it or may run with Orca's data directory,
+and `~/.local/bin/claude` no longer leads into it. Orca's hook installation preserves the managed settings. See [Claude configuration and adoption](configuration.md#coding-agent-compatibility).
 
 Orca's stock Claude launch default is `--dangerously-skip-permissions`. In a native
 Claude chat launched with that argument, Orca answers every permission prompt itself,
@@ -326,8 +335,9 @@ reset chat: the next `orca up` or `yard orca restart` completes the recovery wit
 and no manual step. Chats that were already reset before the file was lost may then be reset
 once more.
 
-Without the Claude integration, an Orca-installed Claude copy, either from Claude's native
-installer under `/srv/agents/orca/data/claude/versions` or Orca's own copy under
+Without the Claude integration, the Claude that Orca runs, either the developer's
+`~/.local/bin/claude` that Orca's launcher runs, a copy from Claude's native installer under
+`/srv/agents/orca/data/claude/versions` or Orca's own copy under
 `/srv/agents/orca/config/orca/agent-runtimes/claude`, is reported as
 **unmanaged** by `yard integration status claude` and detailed `yard -Y NAME status`: self-updating,
 without Subyard's commit approval, persistence or instructions. Enabling Orca never
@@ -598,8 +608,6 @@ profile, replacing `PROJECT_ID` and `SETUP_ID` with the inspected native identit
 ```sh
 yard shell
 export XDG_CONFIG_HOME=/srv/agents/orca/config
-export XDG_DATA_HOME=/srv/agents/orca/data
-export XDG_STATE_HOME=/srv/agents/orca/state
 /usr/bin/orca-ide repo list --json
 /usr/bin/orca-ide project setups --project PROJECT_ID --host local --json
 # Recheck the exact ID, path, locality and absence of sessions before removing it.
