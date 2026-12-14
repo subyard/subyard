@@ -30,6 +30,8 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 [ -n "$LEASE_REQUESTED_SLOT" ] || die '--slot N is required'
+# Stock AmneziaVPN 5.1.0.6 needs at least 3 client CPUs; CI and manual runs request the same 4.
+CPU_REQUESTED="${CPU_REQUESTED:-4}"
 
 enter_lane_run_temp "${LANE_ARGS[@]}"
 LOCAL_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-agent-e2e.XXXXXX")"

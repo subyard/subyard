@@ -179,8 +179,9 @@ Open **Settings** → **Servers** → the server → **XRay** → **XRay server 
 
 Choose a site that serves TLS 1.3 and HTTP/2 on port 443 and that both the server and the clients'
 networks reach, for example a large public website unrelated to you. Saving re-creates the
-server's settings: share clients again afterwards. Each save also rebuilds the XRay container
-from Docker Hub and GitHub, so the VPN yard needs egress to both. Acceptance verifies native-format exports
+server's settings: share clients again afterwards. In 5.1.0.6 each save also rebuilds the XRay
+container from Docker Hub and GitHub, because the app's expected Xray-core version differs from
+the one its image installs; the VPN yard needs egress to both. Acceptance verifies native-format exports
 with these settings and a direct Xray-core client.
 
 ## Share and revoke clients

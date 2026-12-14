@@ -19,6 +19,8 @@ config/profiles/amnezia/tests/e2e/acceptance.sh --slot N --lane xray
 
 Live checks use fresh allocated test VMs and the shared `dev/agent-e2e.sh` lease
 API. Follow [the VM guide](../../../../docs/test-vms.md) before running them.
+Each lane leases two VMs with 4 vCPUs each; `--cpu N` requests another count per VM.
+The stock app needs at least 3 client CPUs, and the GUI driver refuses fewer.
 The fixture turns off the stock app's own "Check for updates automatically" setting
 before every launch, so upstream publication cannot replace its pages; a visible update
 page fails immediately with that reason. A GUI failure after the app registers for

@@ -309,25 +309,52 @@ def process_evidence():
     # the app's TCP sockets by state and remote port, and each thread's name, state and
     # kernel wait point. No addresses, arguments or UI text leave the process.
     report = dict(processes=0, sockets={}, threads={})
-    for proc in Path('/proc').iterdir():
+
+    def count(table, key):
+        report[table][key] = report[table].get(key, 0) + 1
+
+    def read(path):
         try:
-            if not proc.name.isdigit() or (proc / 'comm').read_text().strip() != 'AmneziaVPN':
-                continue
-            inodes = {os.readlink(fd)[8:-1] for fd in (proc / 'fd').iterdir()
-                      if os.readlink(fd).startswith('socket:[')}
-            for table in ('tcp', 'tcp6'):
-                for line in (proc / 'net' / table).read_text().splitlines()[1:]:
-                    fields = line.split()
-                    if fields[9] in inodes:
-                        key = f"{TCP_STATES.get(fields[3], fields[3])}:{int(fields[2].rsplit(':', 1)[1], 16)}"
-                        report['sockets'][key] = report['sockets'].get(key, 0) + 1
-            for task in (proc / 'task').iterdir():
-                state = (task / 'stat').read_text().rsplit(')', 1)[1].split()[0]
-                key = '|'.join(((task / 'comm').read_text().strip()[:16], state, (task / 'wchan').read_text().strip()[:40]))
-                report['threads'][key] = report['threads'].get(key, 0) + 1
-            report['processes'] += 1
-        except (OSError, IndexError, ValueError):
+            return path.read_text().strip()
+        except OSError:
+            return None
+
+    for proc in Path('/proc').iterdir():
+        # A process, descriptor or thread that ends during the scan is skipped on its own.
+        if not proc.name.isdigit() or read(proc / 'comm') != 'AmneziaVPN':
             continue
+        try:
+            descriptors = list((proc / 'fd').iterdir())
+        except OSError:
+            continue
+        report['processes'] += 1
+        inodes = set()
+        for fd in descriptors:
+            try:
+                link = os.readlink(fd)
+            except OSError:
+                continue
+            if link.startswith('socket:['):
+                inodes.add(link[8:-1])
+        for table in ('tcp', 'tcp6'):
+            for line in (read(proc / 'net' / table) or '').splitlines()[1:]:
+                fields = line.split()
+                try:
+                    if fields[9] in inodes:
+                        count('sockets', f"{TCP_STATES.get(fields[3], fields[3])}:{int(fields[2].rsplit(':', 1)[1], 16)}")
+                except (IndexError, ValueError):
+                    continue
+        try:
+            tasks = list((proc / 'task').iterdir())
+        except OSError:
+            tasks = []
+        for task in tasks:
+            stat, comm, wchan = read(task / 'stat'), read(task / 'comm'), read(task / 'wchan')
+            if stat is None or comm is None or wchan is None or ')' not in stat:
+                continue
+            fields = stat.rsplit(')', 1)[1].split()
+            if fields:
+                count('threads', '|'.join((comm[:16], fields[0], wchan[:40])))
     return report
 
 
