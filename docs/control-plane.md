@@ -2472,10 +2472,12 @@ admission, and prunes snapshots of yards whose identity record is gone.
 
 Detailed status reuses its security audit's host egress check for the egress drift line, so it
 reads the rules once. Detailed status of a local yard renders each running resource's readiness
-from a current snapshot at most 15 minutes old without its probe and prints `checks   readiness as of 14:05  (recheck: yard -Y NAME status
---refresh)`. An `unknown` record, a resource without a record and the security check probe live; a
-live result that differs from the snapshot starts the worker; security findings compare by ID.
-Without such a snapshot, or with `--refresh`, detailed status probes live and writes its records through when the barrier is free.
+from a current snapshot at most 15 minutes old without its probe and prints
+`checks   readiness as of 14:05  (recheck: yard -Y NAME status --refresh)`. An `unknown` record,
+a resource without a record and the security check probe live; a live result that differs from
+the snapshot starts the worker. Security findings compare by ID, a hash of the failure message
+without its figures. Without such a snapshot, or with `--refresh`, detailed status probes live
+and writes its records through when the barrier is free.
 
 The status summary renders snapshots without probing. A local yard gets one row only for drift, a
 security failure, or stale or pending data: `drift    2 findings, security FAIL  (as of 14:05; details:

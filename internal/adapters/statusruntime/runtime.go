@@ -2,6 +2,8 @@ package statusruntime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -98,6 +100,15 @@ func (runtime Runtime) security(ctx context.Context) string {
 	return verdict
 }
 
+// securityFindingID names a failure by its message without figures, so a
+// changed count keeps the ID and a different failure gets another.
+func securityFindingID(message string) string {
+	digest := sha256.Sum256([]byte(securityFigures.ReplaceAllString(message, "#")))
+	return "failure-" + hex.EncodeToString(digest[:4])
+}
+
+var securityFigures = regexp.MustCompile(`[0-9]+`)
+
 // securityFindings makes each failure a finding, its message the reason when
 // it is a valid diagnostic. A check that failed without a reported failure,
 // such as an unreadable live state, is one finding; past the record's limit
@@ -107,6 +118,7 @@ func securityFindings(failures []string) []yardstate.Finding {
 		return []yardstate.Finding{{ID: "check", Reason: "The security check fails", Repair: "security"}}
 	}
 	var result []yardstate.Finding
+	seen := map[string]int{}
 	for index, message := range failures {
 		if index == yardstate.FindingLimit-1 && len(failures) > yardstate.FindingLimit {
 			result = append(result, yardstate.Finding{ID: "failure-more", Repair: "security",
@@ -117,7 +129,11 @@ func securityFindings(failures []string) []yardstate.Finding {
 		if !profile.ValidDiagnostic(reason) {
 			reason = "A security check fails"
 		}
-		result = append(result, yardstate.Finding{ID: fmt.Sprintf("failure-%d", index+1), Reason: reason, Repair: "security"})
+		id := securityFindingID(message)
+		if seen[id]++; seen[id] > 1 {
+			id = fmt.Sprintf("%s-%d", id, seen[id])
+		}
+		result = append(result, yardstate.Finding{ID: id, Reason: reason, Repair: "security"})
 	}
 	return result
 }

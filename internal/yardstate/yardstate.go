@@ -188,14 +188,14 @@ func validRepair(repair string) bool {
 // carry changing figures.
 func SameRecords(a, b []Record) bool {
 	return slices.EqualFunc(a, b, func(x, y Record) bool {
-		x, y = comparable(x), comparable(y)
+		x, y = comparableRecord(x), comparableRecord(y)
 		return x.Source == y.Source && x.State == y.State && slices.Equal(x.Findings, y.Findings)
 	})
 }
 
-// comparable is a record without what does not count as a change: its
+// comparableRecord is a record without what does not count as a change: its
 // diagnostic and the reasons of security findings.
-func comparable(record Record) Record {
+func comparableRecord(record Record) Record {
 	result := Record{Source: record.Source, State: record.State, Findings: record.Findings}
 	if record.Source == SourceSecurity {
 		result.Findings = make([]Finding, len(record.Findings))
@@ -237,7 +237,7 @@ func Summary(snapshot *Snapshot, freshness Freshness) domain.OwnerYardReadiness 
 		case record.State == StateDrift:
 			result.Findings += len(record.Findings)
 		}
-		findings = append(findings, comparable(record))
+		findings = append(findings, comparableRecord(record))
 	}
 	payload, _ := json.Marshal(findings)
 	result.Digest = fmt.Sprintf("%x", sha256.Sum256(payload))

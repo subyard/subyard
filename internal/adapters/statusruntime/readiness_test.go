@@ -227,9 +227,14 @@ func TestSecurityRecordListsEachFailure(t *testing.T) {
 		t.Fatalf("records %+v", records)
 	}
 	findings := records[0].Findings
-	if len(findings) != yardstate.FindingLimit || findings[0] != (yardstate.Finding{ID: "failure-1", Reason: failures[0], Repair: "security"}) ||
+	if len(findings) != yardstate.FindingLimit || findings[0] != (yardstate.Finding{ID: securityFindingID(failures[0]), Reason: failures[0], Repair: "security"}) ||
 		findings[1].Reason != "A security check fails" || findings[15] != (yardstate.Finding{ID: "failure-more", Reason: "5 more security failures", Repair: "security"}) ||
 		(yardstate.Snapshot{Schema: yardstate.Schema, ObservedAt: time.Now(), Records: records}).Validate() != nil {
 		t.Fatalf("findings %+v", findings)
+	}
+	// Figures do not change an ID; another failure does.
+	if securityFindingID("2 rules drift") != securityFindingID("3 rules drift") || securityFindingID("a") == securityFindingID("b") ||
+		findings[2].ID == findings[3].ID {
+		t.Fatal("security finding IDs are not stable per failure")
 	}
 }
