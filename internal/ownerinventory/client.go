@@ -132,6 +132,12 @@ func (client Client) fetch(ctx context.Context) (domain.OwnerInventory, error) {
 			inventory.Yards[index].ID = ""
 		}
 	}
+	// A readiness member counts only under yard-readiness-v1.
+	if !slices.Contains(capabilities, rpc.CapabilityYardReadinessV1) {
+		for index := range inventory.Yards {
+			inventory.Yards[index].Readiness = nil
+		}
+	}
 	if err := inventory.Validate(); err != nil {
 		return inventory, fmt.Errorf("%w: %v", ErrIntegrity, err)
 	}

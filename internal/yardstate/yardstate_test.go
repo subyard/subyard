@@ -27,9 +27,6 @@ func TestSnapshotValidation(t *testing.T) {
 	if err := valid.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if findings, unknown := valid.Drift(); findings != 1 || unknown != 1 {
-		t.Fatalf("drift counts %d %d", findings, unknown)
-	}
 	for name, mutate := range map[string]func(*Snapshot){
 		"schema":         func(s *Snapshot) { s.Schema = 2 },
 		"no time":        func(s *Snapshot) { s.ObservedAt = time.Time{} },
@@ -143,5 +140,26 @@ func TestStoreRoundTripCountersAndPrune(t *testing.T) {
 	release()
 	if store.Refreshing() {
 		t.Fatal("released lock still reports a worker")
+	}
+}
+
+func TestSummaryCountsAndDigestIgnoreDiagnostics(t *testing.T) {
+	snapshot := &Snapshot{ObservedAt: observed, Records: []Record{driftRecord(),
+		{Source: SourceSecurity, State: StateDrift, Findings: []Finding{{ID: "check", Reason: "The security check fails", Repair: "security"}}},
+		{Source: "resource/demo.x", State: StateUnknown, Diagnostic: "elapsed_ms=1"}}}
+	summary := Summary(snapshot, Stale)
+	if summary.Freshness != "stale" || summary.Findings != 1 || summary.Unknown != 1 || !summary.SecurityFail || summary.Validate() != nil {
+		t.Fatalf("summary %+v", summary)
+	}
+	snapshot.Records[2].Diagnostic = "elapsed_ms=2"
+	if Summary(snapshot, Stale).Digest != summary.Digest {
+		t.Fatal("a diagnostic changed the digest")
+	}
+	snapshot.Records[0].Findings[0].Repair = "orca sync"
+	if Summary(snapshot, Stale).Digest == summary.Digest {
+		t.Fatal("a changed finding kept the digest")
+	}
+	if absent := Summary(nil, Absent); absent.Freshness != "absent" || absent.Validate() != nil {
+		t.Fatalf("absent summary %+v", absent)
 	}
 }

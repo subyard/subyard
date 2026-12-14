@@ -65,10 +65,26 @@ func (cli *CLI) yardStateInputs(ctx context.Context, store yardstate.Store, id s
 	if err != nil {
 		return yardstate.Inputs{}, false
 	}
+	return yardStateInstanceInputs(store, id, instance), true
+}
+
+func yardStateInstanceInputs(store yardstate.Store, id string, instance ports.InstanceInfo) yardstate.Inputs {
 	return yardstate.Inputs{
 		Engine: Version, Boot: yardstate.BootID(), Change: store.Change(id),
 		Instance: instance.Config["volatile.uuid"], Running: strings.EqualFold(instance.Status, "running"),
-	}, true
+	}
+}
+
+// servedYardReadiness is a local yard's condensed check for a controller's
+// inventory; nil for a yard without a stable ID or a store.
+func (cli *CLI) servedYardReadiness(yard domain.Context, instance ports.InstanceInfo) *domain.OwnerYardReadiness {
+	store, ok := cli.yardStateStore()
+	id := localYardID(yard)
+	if !ok || id == "" {
+		return nil
+	}
+	readiness := cli.yardStateReadiness(store, id, yardStateInstanceInputs(store, id, instance))
+	return &readiness
 }
 
 // writeYardState writes a snapshot observed from observedAt under the owner
@@ -416,63 +432,61 @@ func (cli *CLI) printYardStateSummary(ctx context.Context, yard domain.Context) 
 	if !ok {
 		return
 	}
-	now := cli.yardStateNow()
-	snapshot := store.Read(id)
-	freshness := yardstate.Assess(snapshot, inputs, now)
-	refresh := ""
-	if freshness != yardstate.Current {
-		if !cli.yardStateRequested {
-			cli.yardStateRequested = cli.requestYardStateRefresh(store, "")
-		}
-		refresh = "refresh unavailable"
-		if cli.yardStateRequested {
-			refresh = "refresh started"
-		}
+	readiness := cli.yardStateReadiness(store, id, inputs)
+	refresh := "refresh unavailable"
+	if cli.yardStateRequested {
+		refresh = "refresh started"
 	}
-	if freshness == yardstate.Absent {
+	cli.printYardReadinessRow(readiness, refresh, cli.options.Program+" -Y "+yard.YardName+" status")
+}
+
+// yardStateReadiness condenses a local yard's snapshot under the current
+// inputs, and requests the refresh once per invocation when it is not current.
+func (cli *CLI) yardStateReadiness(store yardstate.Store, id string, inputs yardstate.Inputs) domain.OwnerYardReadiness {
+	snapshot := store.Read(id)
+	freshness := yardstate.Assess(snapshot, inputs, cli.yardStateNow())
+	if freshness != yardstate.Current && !cli.yardStateRequested {
+		cli.yardStateRequested = cli.requestYardStateRefresh(store, "")
+	}
+	return yardstate.Summary(snapshot, freshness)
+}
+
+// printYardReadinessRow prints a yard's summary row from its condensed check:
+// only drift, a security failure, or stale or pending data print.
+func (cli *CLI) printYardReadinessRow(readiness domain.OwnerYardReadiness, refresh, details string) {
+	if readiness.Freshness == domain.ReadinessAbsent || readiness.ObservedAt == nil {
 		fmt.Fprintf(cli.options.Stdout, "  checks   pending  (%s)\n", refresh)
 		return
 	}
-	findings, security := 0, false
-	for _, record := range snapshot.Records {
-		if record.State != yardstate.StateDrift {
-			continue
-		}
-		if record.Source == yardstate.SourceSecurity {
-			security = true
-		} else {
-			findings += len(record.Findings)
-		}
-	}
 	label := "checks"
-	if findings != 0 || security {
+	if readiness.Findings != 0 || readiness.SecurityFail {
 		label = "drift"
 	}
-	if freshness == yardstate.Outdated {
+	if readiness.Freshness == domain.ReadinessOutdated {
 		fmt.Fprintf(cli.options.Stdout, "  %-8s recheck pending after a change  (%s)\n", label, refresh)
 		return
 	}
-	if label == "checks" && freshness == yardstate.Current {
+	if label == "checks" && readiness.Freshness == domain.ReadinessCurrent {
 		return
 	}
 	var summary []string
-	if findings == 1 {
+	if readiness.Findings == 1 {
 		summary = append(summary, "1 finding")
-	} else if findings > 1 {
-		summary = append(summary, fmt.Sprintf("%d findings", findings))
+	} else if readiness.Findings > 1 {
+		summary = append(summary, fmt.Sprintf("%d findings", readiness.Findings))
 	}
-	if security {
+	if readiness.SecurityFail {
 		summary = append(summary, "security FAIL")
 	}
 	if len(summary) == 0 {
 		summary = append(summary, "ready")
 	}
-	detail := "as of " + yardStateTime(snapshot.ObservedAt, now)
-	if freshness == yardstate.Stale {
+	detail := "as of " + yardStateTime(*readiness.ObservedAt, cli.yardStateNow())
+	if readiness.Freshness == domain.ReadinessStale {
 		detail += ", stale, " + refresh
 	}
 	if label == "drift" {
-		detail += "; details: " + cli.options.Program + " -Y " + yard.YardName + " status"
+		detail += "; details: " + details
 	}
 	fmt.Fprintf(cli.options.Stdout, "  %-8s %s  (%s)\n", label, strings.Join(summary, ", "), detail)
 }

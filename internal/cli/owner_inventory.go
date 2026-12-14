@@ -31,6 +31,8 @@ type cliOwnerSource struct {
 	loaded   config.Loaded
 	readOnly bool
 	selected *domain.Context
+	// served adds each yard's condensed check for a controller.
+	served bool
 }
 
 func canonicalYardIdentity(loaded config.Loaded) (string, error) {
@@ -154,7 +156,11 @@ func (source cliOwnerSource) runtime(
 	if roleErr != nil {
 		return application.OwnerYardRuntime{}, roleErr
 	}
-	return application.OwnerYardRuntime{Role: role, Service: service, Pool: pool, State: instance.Status,
+	var readiness *domain.OwnerYardReadiness
+	if source.served {
+		readiness = source.cli.servedYardReadiness(yard, instance)
+	}
+	return application.OwnerYardRuntime{Role: role, Service: service, Pool: pool, State: instance.Status, Readiness: readiness,
 		ResolvedYardImage: domain.ResolvedYardImage(instance.Config["volatile.base_image"]),
 		StartState:        startState, WaitingForAddresses: waiting,
 		DeferredPublications: ownerpublication.Deferred(instance)}, nil
@@ -174,10 +180,10 @@ func (cli *CLI) ownerInventoryReadOnly(ctx context.Context, loaded config.Loaded
 
 // ownerInventoryServed is the read-only inventory a controller requests, with
 // the stable ID of each locally registered yard, so a controller can follow a
-// later rename.
+// later rename, and its last check.
 func (cli *CLI) ownerInventoryServed(ctx context.Context, loaded config.Loaded) (domain.OwnerInventory, error) {
 	return (application.OwnerInventoryBuilder{
-		Source: cliOwnerSource{cli: cli, loaded: loaded, readOnly: true}, Clock: cli.options.Clock,
+		Source: cliOwnerSource{cli: cli, loaded: loaded, readOnly: true, served: true}, Clock: cli.options.Clock,
 	}).Read(ctx)
 }
 

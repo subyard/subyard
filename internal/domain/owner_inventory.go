@@ -39,6 +39,47 @@ type OwnerYard struct {
 	YardImageRef         YardImageRef      `json:"yardImageRef,omitempty"`
 	ResolvedYardImage    ResolvedYardImage `json:"resolvedYardImage,omitempty"`
 	Projects             []OwnerProject    `json:"projects"`
+	// Readiness is the owner's last check of the yard, served under
+	// capability yard-readiness-v1; reasons stay in the yard's own status.
+	Readiness *OwnerYardReadiness `json:"readiness,omitempty"`
+}
+
+// OwnerYardReadiness counts what the owner's last check of a yard found. Its
+// freshness is the owner's view; the digest changes when the findings do.
+type OwnerYardReadiness struct {
+	Freshness    string     `json:"freshness"`
+	ObservedAt   *time.Time `json:"observedAt,omitempty"`
+	Findings     int        `json:"findings"`
+	Unknown      int        `json:"unknown"`
+	SecurityFail bool       `json:"securityFail,omitempty"`
+	Digest       string     `json:"digest,omitempty"`
+}
+
+// Freshness values of an owner's yard check.
+const (
+	ReadinessAbsent   = "absent"
+	ReadinessOutdated = "outdated"
+	ReadinessStale    = "stale"
+	ReadinessCurrent  = "current"
+)
+
+// Validate checks the shape a controller trusts.
+func (readiness OwnerYardReadiness) Validate() error {
+	checked := readiness.ObservedAt != nil && !readiness.ObservedAt.IsZero() && len(readiness.Digest) == 64 &&
+		strings.Trim(readiness.Digest, "0123456789abcdef") == ""
+	switch {
+	case readiness.Findings < 0 || readiness.Findings > 1<<16 || readiness.Unknown < 0 || readiness.Unknown > 1<<16:
+		return errors.New("readiness counts are out of range")
+	case readiness.Freshness == ReadinessAbsent:
+		if readiness != (OwnerYardReadiness{Freshness: ReadinessAbsent}) {
+			return errors.New("an absent check carries no results")
+		}
+	case readiness.Freshness != ReadinessOutdated && readiness.Freshness != ReadinessStale && readiness.Freshness != ReadinessCurrent:
+		return fmt.Errorf("unknown readiness freshness %q", readiness.Freshness)
+	case !checked:
+		return errors.New("a readiness check needs observedAt and a digest")
+	}
+	return nil
 }
 
 type OwnerInventory struct {
@@ -87,6 +128,11 @@ func (inventory OwnerInventory) Validate() error {
 		yards[yard.Name] = struct{}{}
 		if yard.ID != "" && !OwnerYardIDShape(yard.ID) {
 			return fmt.Errorf("invalid ID for owner yard %q", yard.Name)
+		}
+		if yard.Readiness != nil {
+			if err := yard.Readiness.Validate(); err != nil {
+				return fmt.Errorf("invalid readiness for owner yard %q: %w", yard.Name, err)
+			}
 		}
 		if yard.Kind != string(YardContainer) && yard.Kind != string(YardVM) {
 			return fmt.Errorf("invalid kind for owner yard %q", yard.Name)

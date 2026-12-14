@@ -2481,6 +2481,13 @@ yard -Y NAME status)`, `checks   ready  (as of ..., stale, refresh started)`, `r
 a change` or `checks   pending`. The time carries its date once the data is older than a day.
 Unknown records appear only in detailed status.
 
+Owner inventory carries each checked yard's `readiness` under capability `yard-readiness-v1`: the
+owner's freshness of the snapshot, `observedAt`, the resource finding and unknown counts, a
+security failure and a digest of the findings. Reasons stay in the yard's detailed status. Serving
+a snapshot that is not current starts the owner's worker. A controller learns of a change on its
+next inventory refresh and prints the same summary row for the remote yard, with `yard -Y
+HOST/YARD status` for details.
+
 ### Boot address readiness
 
 The boot power reconciler inspects effective Incus devices before starting an initialized,

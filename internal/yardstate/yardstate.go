@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -184,19 +185,6 @@ func SameRecords(a, b []Record) bool {
 	})
 }
 
-// Drift counts the findings of drifting records; unknown records count apart.
-func (snapshot Snapshot) Drift() (findings, unknown int) {
-	for _, record := range snapshot.Records {
-		switch record.State {
-		case StateDrift:
-			findings += len(record.Findings)
-		case StateUnknown:
-			unknown++
-		}
-	}
-	return findings, unknown
-}
-
 func (snapshot Snapshot) ready() bool {
 	for _, record := range snapshot.Records {
 		if record.State != StateReady {
@@ -204,6 +192,35 @@ func (snapshot Snapshot) ready() bool {
 		}
 	}
 	return true
+}
+
+// Summary condenses a snapshot under a reader's freshness into the counts the
+// status summary and neighbours show: resource findings, unknown records and
+// a security failure, with a digest of the findings without diagnostics.
+func Summary(snapshot *Snapshot, freshness Freshness) domain.OwnerYardReadiness {
+	if snapshot == nil || freshness == Absent {
+		return domain.OwnerYardReadiness{Freshness: domain.ReadinessAbsent}
+	}
+	observedAt := snapshot.ObservedAt
+	result := domain.OwnerYardReadiness{
+		Freshness:  [...]string{domain.ReadinessAbsent, domain.ReadinessOutdated, domain.ReadinessStale, domain.ReadinessCurrent}[freshness],
+		ObservedAt: &observedAt,
+	}
+	findings := make([]Record, 0, len(snapshot.Records))
+	for _, record := range snapshot.Records {
+		switch {
+		case record.State == StateUnknown:
+			result.Unknown++
+		case record.State == StateDrift && record.Source == SourceSecurity:
+			result.SecurityFail = true
+		case record.State == StateDrift:
+			result.Findings += len(record.Findings)
+		}
+		findings = append(findings, Record{Source: record.Source, State: record.State, Findings: record.Findings})
+	}
+	payload, _ := json.Marshal(findings)
+	result.Digest = fmt.Sprintf("%x", sha256.Sum256(payload))
+	return result
 }
 
 // Freshness is a reader's view of a snapshot; it is derived and never stored.

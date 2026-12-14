@@ -1590,6 +1590,10 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			owner := ""
 			if index != 0 {
 				owner = result.inventory.HostID
+				if yard.Readiness != nil {
+					cli.printYardReadinessRow(*yard.Readiness, "refresh on the owner",
+						cli.options.Program+" -Y "+owner+"/"+yard.Name+" status")
+				}
 			} else if local, err := cli.loadInventoryLoaded(yard.Name, loaded); err == nil {
 				fmt.Fprintln(cli.options.Stdout, sudoStatusLine(local.Environment["DEV_SUDO"]))
 				printIgnoredAssignments(cli.options.Stdout, "  ", "", local)

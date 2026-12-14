@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -252,5 +253,33 @@ func TestYardStateDetailedStatusReadsCurrentSnapshot(t *testing.T) {
 	runYardStateCLI(t, fixture, incus, "-Y", "default", "status", "--refresh")
 	if refreshed := store.Read(id); refreshed.ObservedAt.Equal(written.ObservedAt) || !yardstate.SameRecords(refreshed.Records, written.Records) {
 		t.Fatalf("--refresh did not recheck: %+v", refreshed)
+	}
+}
+
+// The owner serves each yard's condensed check to controllers, and a
+// controller prints a remote yard's drift row from it.
+func TestYardStateServedToNeighbours(t *testing.T) {
+	fixture, id, incus := yardStateFixture(t)
+	store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
+	runYardStateCLI(t, fixture, incus, "-Y", "default", "status")
+	var stdout bytes.Buffer
+	program := fixture.New(Options{Program: "yard", Incus: incus, Executor: incus, Stdout: &stdout})
+	requests := 0
+	program.yardStateRefresh = func(string) bool { requests++; return true }
+	loaded, err := program.loadContext("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inventory, err := program.ownerInventoryServed(context.Background(), loaded)
+	want := yardstate.Summary(store.Read(id), yardstate.Current)
+	if err != nil || len(inventory.Yards) != 1 || inventory.Yards[0].Readiness == nil ||
+		!reflect.DeepEqual(*inventory.Yards[0].Readiness, want) || requests != 0 || inventory.Validate() != nil {
+		t.Fatalf("served %+v (%d refreshes), want %+v: %v", inventory.Yards, requests, want, err)
+	}
+	observed := time.Now().Add(-time.Minute)
+	program.printYardReadinessRow(domain.OwnerYardReadiness{Freshness: domain.ReadinessCurrent, ObservedAt: &observed, Findings: 2},
+		"refresh on the owner", "yard -Y owner-b/build status")
+	if got := stdout.String(); got != "  drift    2 findings  (as of "+yardStateTime(observed, time.Now())+"; details: yard -Y owner-b/build status)\n" {
+		t.Fatalf("remote row %q", got)
 	}
 }
