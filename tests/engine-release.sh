@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Host-free release artifact, checksum, atomic upgrade and rollback contract.
 set -euo pipefail
+# Installed runtimes here must not arm yard state timers in the developer's user manager.
+unset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE_ROOT="$ROOT"

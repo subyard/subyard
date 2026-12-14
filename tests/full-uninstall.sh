@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Actual installed-runtime cold uninstall with Incus absent from the tool path.
 set -euo pipefail
+# Installed runtimes here must not arm yard state timers in the developer's user manager.
+unset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fixture="$(mktemp -d "${TMPDIR:-/tmp}/subyard-full-uninstall.XXXXXX")"
 trap '/bin/rm -rf -- "$fixture"' EXIT

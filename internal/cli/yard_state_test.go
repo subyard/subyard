@@ -214,7 +214,7 @@ func TestYardStateSettlesOnlyAfterSettleAge(t *testing.T) {
 	unknown := func(elapsed string) []yardstate.Record {
 		return []yardstate.Record{{Source: "resource/demo.x", State: yardstate.StateUnknown, Diagnostic: "profile check elapsed_ms=" + elapsed}}
 	}
-	start := time.Now()
+	start := time.Now().Add(-time.Hour)
 	for _, step := range []struct {
 		at      time.Duration
 		elapsed string
@@ -232,6 +232,11 @@ func TestYardStateSettlesOnlyAfterSettleAge(t *testing.T) {
 	program.writeYardState(context.Background(), time.Second, store, id, inputs, start, unknown("4"))
 	if !store.Read(id).ObservedAt.Equal(newest) {
 		t.Fatal("an older observation replaced a newer one")
+	}
+	// One stamped in the future, as after a clock step back, is replaced.
+	program.writeYardState(context.Background(), time.Second, store, id, inputs, time.Now().Add(time.Hour), unknown("5"))
+	if program.writeYardState(context.Background(), time.Second, store, id, inputs, time.Now(), unknown("6")); store.Read(id).ObservedAt.After(time.Now()) {
+		t.Fatal("a future-stamped snapshot stayed")
 	}
 }
 

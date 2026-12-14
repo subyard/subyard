@@ -110,8 +110,11 @@ func (cli *CLI) writeYardState(ctx context.Context, wait time.Duration, store ya
 	}
 	defer release()
 	previous := store.Read(id)
-	if previous != nil && previous.Inputs == inputs && previous.ObservedAt.After(observedAt) {
-		return true // a newer observation under the same inputs stays
+	// A newer observation under the same inputs stays, unless it is from the
+	// future, as after a clock step back; Assess treats that one as stale.
+	if previous != nil && previous.Inputs == inputs && previous.ObservedAt.After(observedAt) &&
+		!previous.ObservedAt.After(cli.yardStateNow().Add(time.Minute)) {
+		return true
 	}
 	settled := previous != nil && previous.Inputs == inputs && yardstate.SameRecords(previous.Records, records) &&
 		(previous.Settled || observedAt.Sub(previous.ObservedAt) >= yardstate.SettleAge)

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # A release refresh preserves an inactive timer and never starts sync or a manager.
 set -euo pipefail
+# Installed runtimes here must not arm yard state timers in the developer's user manager.
+unset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 export TMPDIR="${SUBYARD_RUN_TEMP:-/tmp}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/subyard-runtime-refresh.XXXXXX")"
