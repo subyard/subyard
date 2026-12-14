@@ -132,9 +132,11 @@ func (client Client) fetch(ctx context.Context) (domain.OwnerInventory, error) {
 			inventory.Yards[index].ID = ""
 		}
 	}
-	// A readiness member counts only under yard-readiness-v1.
-	if !slices.Contains(capabilities, rpc.CapabilityYardReadinessV1) {
-		for index := range inventory.Yards {
+	// A readiness member counts only under yard-readiness-v1; a malformed one
+	// is dropped and leaves the rest of the inventory.
+	readiness := slices.Contains(capabilities, rpc.CapabilityYardReadinessV1)
+	for index, yard := range inventory.Yards {
+		if yard.Readiness != nil && (!readiness || yard.Readiness.Validate() != nil) {
 			inventory.Yards[index].Readiness = nil
 		}
 	}

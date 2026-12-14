@@ -83,7 +83,13 @@ func (cli *CLI) servedYardReadiness(yard domain.Context, instance ports.Instance
 	if !ok || id == "" {
 		return nil
 	}
-	readiness := cli.yardStateReadiness(store, id, yardStateInstanceInputs(store, id, instance))
+	snapshot := store.Read(id)
+	freshness := yardstate.Assess(snapshot, yardStateInstanceInputs(store, id, instance), cli.yardStateNow())
+	if freshness != yardstate.Current {
+		// The worker's lock coalesces requests from concurrent RPC reads.
+		cli.requestYardStateRefresh(store, "")
+	}
+	readiness := yardstate.Summary(snapshot, freshness)
 	return &readiness
 }
 
@@ -125,7 +131,8 @@ func (cli *CLI) observeYardState(ctx context.Context, yard domain.Context, facts
 		return facts, func() time.Time { return time.Time{} }
 	}
 	observedAt := cli.yardStateNow()
-	if snapshot := store.Read(id); !refresh && yardstate.Assess(snapshot, inputs, observedAt) == yardstate.Current {
+	if snapshot := store.Read(id); !refresh && yardstate.Assess(snapshot, inputs, observedAt) == yardstate.Current &&
+		observedAt.Sub(snapshot.ObservedAt) < yardstate.DetailReuseAge {
 		// An unknown record still probes live: the probe may answer now.
 		previous, rendered := map[string]yardstate.Record{}, map[string]yardstate.Record{}
 		for _, record := range snapshot.Records {

@@ -402,9 +402,10 @@ func TestYardStatusReportsHostEgressDrift(t *testing.T) {
 	var audited bytes.Buffer
 	program, loaded := networkProgram()
 	program.options.Stdout = &audited
-	program.networkSecurityFindings(context.Background(), loaded)
-	program.printEgressDrift(context.Background(), loaded, "  ")
-	if reads != 1 || strings.Count(audited.String(), "host egress rules drift") != 1 || program.auditedEgress != nil {
+	var egress egressAudit
+	program.auditNetworkSecurity(context.Background(), loaded, &egress)
+	program.printEgressDrift(context.Background(), loaded, "  ", &egress)
+	if reads != 1 || strings.Count(audited.String(), "host egress rules drift") != 1 {
 		t.Fatalf("audit and status line read the rules %d times: %q", reads, audited.String())
 	}
 	service.Egress = markerEgress{marker: marker, bridge: bridge}

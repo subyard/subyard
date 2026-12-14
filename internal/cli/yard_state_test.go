@@ -254,6 +254,16 @@ func TestYardStateDetailedStatusReadsCurrentSnapshot(t *testing.T) {
 	if refreshed := store.Read(id); refreshed.ObservedAt.Equal(written.ObservedAt) || !yardstate.SameRecords(refreshed.Records, written.Records) {
 		t.Fatalf("--refresh did not recheck: %+v", refreshed)
 	}
+	// Past DetailReuseAge a settled current snapshot is probed again.
+	aged := *written
+	aged.ObservedAt, aged.Settled = time.Now().Add(-yardstate.DetailReuseAge-time.Minute), true
+	if err := store.Write(id, aged); err != nil {
+		t.Fatal(err)
+	}
+	runYardStateCLI(t, fixture, incus, "-Y", "default", "status")
+	if again := store.Read(id); !again.ObservedAt.After(aged.ObservedAt.Add(time.Minute)) {
+		t.Fatalf("an aged snapshot was shown without a probe: %+v", again)
+	}
 }
 
 // The owner serves each yard's condensed check to controllers, and a

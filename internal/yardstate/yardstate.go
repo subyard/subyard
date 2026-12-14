@@ -39,6 +39,11 @@ const RefreshPeriod = 6 * time.Hour
 // or boot is not trusted for the full period.
 const SettleAge = 5 * time.Minute
 
+// DetailReuseAge is how long detailed status shows recorded readiness instead
+// of probing: a change made inside the guest without a yard command shows
+// there after at most this long. The summary and neighbours keep RefreshPeriod.
+const DetailReuseAge = 15 * time.Minute
+
 // Directory is the store's name below the owner data home.
 const Directory = "yard-state"
 
@@ -179,10 +184,26 @@ func validRepair(repair string) bool {
 
 // SameRecords compares observations by source, state and findings; a
 // diagnostic such as a probe's elapsed time does not count.
+// Security findings compare by ID: their reasons are check messages that may
+// carry changing figures.
 func SameRecords(a, b []Record) bool {
 	return slices.EqualFunc(a, b, func(x, y Record) bool {
+		x, y = comparable(x), comparable(y)
 		return x.Source == y.Source && x.State == y.State && slices.Equal(x.Findings, y.Findings)
 	})
+}
+
+// comparable is a record without what does not count as a change: its
+// diagnostic and the reasons of security findings.
+func comparable(record Record) Record {
+	result := Record{Source: record.Source, State: record.State, Findings: record.Findings}
+	if record.Source == SourceSecurity {
+		result.Findings = make([]Finding, len(record.Findings))
+		for index, finding := range record.Findings {
+			result.Findings[index] = Finding{ID: finding.ID, Repair: finding.Repair}
+		}
+	}
+	return result
 }
 
 func (snapshot Snapshot) ready() bool {
@@ -216,7 +237,7 @@ func Summary(snapshot *Snapshot, freshness Freshness) domain.OwnerYardReadiness 
 		case record.State == StateDrift:
 			result.Findings += len(record.Findings)
 		}
-		findings = append(findings, Record{Source: record.Source, State: record.State, Findings: record.Findings})
+		findings = append(findings, comparable(record))
 	}
 	payload, _ := json.Marshal(findings)
 	result.Digest = fmt.Sprintf("%x", sha256.Sum256(payload))

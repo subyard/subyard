@@ -16,8 +16,8 @@
   starts a background check.
 - The `yard status` summary shows the same `drift` row for a remote yard whose owner runs this
   release.
-- Detailed `yard status` shows resource readiness from the last check when nothing changed since,
-  with its time; `yard status --refresh` checks again.
+- Detailed `yard status` shows resource readiness from a check of the last 15 minutes when nothing
+  changed since, with its time; `yard status --refresh` checks again.
 - After a rollback to an earlier release, its full uninstall leaves `~/.subyard/yard-state`;
   remove that directory by hand.
 

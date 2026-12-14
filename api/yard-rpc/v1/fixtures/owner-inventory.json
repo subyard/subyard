@@ -25,7 +25,15 @@
         ],
         "deferredPublications": [
           "tcp:192.0.2.12:8080"
-        ]
+        ],
+        "readiness": {
+          "freshness": "current",
+          "observedAt": "2026-01-01T00:00:00Z",
+          "findings": 2,
+          "unknown": 0,
+          "securityFail": true,
+          "digest": "3f1c2b7d9e8a6f5c4b3a291807f6e5d4c3b2a1908f7e6d5c4b3a291807f6e5d4"
+        }
       }
     ]
   }

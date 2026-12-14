@@ -450,10 +450,10 @@ func TestClientKeepsYardIDsAndReadinessOnlyFromAnOwnerThatDeclaresThem(t *testin
 			t.Fatalf("capabilities %v: yard %+v, want ID %q readiness %v: %v", test.capabilities, result.Yards[0], test.id, test.readiness, err)
 		}
 	}
-	// A malformed member fails the inventory's integrity.
+	// A malformed member is dropped; the inventory stays.
 	inventory.Yards[0].Readiness.Digest = "short"
 	transport := &responseTransport{payload: framedResponses(t, []string{Capability, rpc.CapabilityYardReadinessV1}, inventory)}
-	if _, err := (Client{Transport: transport}).Fetch(context.Background(), "owner-a"); !errors.Is(err, ErrIntegrity) {
-		t.Fatalf("malformed readiness: %v", err)
+	if result, err := (Client{Transport: transport}).Fetch(context.Background(), "owner-a"); err != nil || result.Yards[0].Readiness != nil {
+		t.Fatalf("malformed readiness: %+v %v", result.Yards, err)
 	}
 }

@@ -50,6 +50,16 @@ func (cli *CLI) runSecurity(
 // securityChecker is the one security check of this yard, shared by
 // `security` and the status summary, network audit included.
 func (cli *CLI) securityChecker(loaded config.Loaded, stdout, stderr io.Writer) securityruntime.Runtime {
+	return cli.auditedSecurityChecker(loaded, stdout, stderr, nil)
+}
+
+// egressAudit keeps one read's host egress check from its security audit.
+type egressAudit struct {
+	checked bool
+	err     error
+}
+
+func (cli *CLI) auditedSecurityChecker(loaded config.Loaded, stdout, stderr io.Writer, egress *egressAudit) securityruntime.Runtime {
 	incusPort, _ := cli.statusPorts()
 	return securityruntime.Runtime{
 		RepositoryRoot: cli.options.RepositoryRoot,
@@ -60,7 +70,7 @@ func (cli *CLI) securityChecker(loaded config.Loaded, stdout, stderr io.Writer) 
 		Stderr:         stderr,
 		ProxyContracts: cli.resources.ProxyContracts(strings.Fields(loaded.Environment["ENVIRONMENT_PROFILES"])),
 		Network: func(ctx context.Context) ([]string, []string) {
-			return cli.networkSecurityFindings(ctx, loaded)
+			return cli.auditNetworkSecurity(ctx, loaded, egress)
 		},
 	}
 }
@@ -71,6 +81,12 @@ func (cli *CLI) securityChecker(loaded config.Loaded, stdout, stderr io.Writer) 
 // services the saved policy allows the yard. It collects every failure it
 // can determine; one that needs a failed read is skipped.
 func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loaded) (failures, warnings []string) {
+	return cli.auditNetworkSecurity(ctx, loaded, nil)
+}
+
+// auditNetworkSecurity is networkSecurityFindings that also keeps its host
+// egress check in egress, when given.
+func (cli *CLI) auditNetworkSecurity(ctx context.Context, loaded config.Loaded, egress *egressAudit) (failures, warnings []string) {
 	if loaded.Context.AccessKind != domain.AccessLocal {
 		return nil, nil
 	}
@@ -97,9 +113,11 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 	}
 	// An absent policy store is no policy: the host egress rules must be gone.
 	if service.Egress != nil && (err == nil || errors.Is(err, yardnetwork.ErrPolicyStoreAbsent)) {
-		egress := service.CheckEgressOf(ctx, stored.Policy, "")
-		cli.auditedEgress = &egress
-		failure, warning := egressFinding(egress)
+		checked := service.CheckEgressOf(ctx, stored.Policy, "")
+		if egress != nil {
+			*egress = egressAudit{checked: true, err: checked}
+		}
+		failure, warning := egressFinding(checked)
 		refusals = append(refusals, failure)
 		if warning != "" {
 			warnings = append(warnings, warning)

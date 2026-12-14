@@ -2471,11 +2471,11 @@ probe limit per yard. It yields to an owner mutation in progress, writes under t
 admission, and prunes snapshots of yards whose identity record is gone.
 
 Detailed status reuses its security audit's host egress check for the egress drift line, so it
-reads the rules once. Detailed status of a local yard renders each running resource's readiness from a current snapshot
-without its probe and prints `checks   readiness as of 14:05  (recheck: yard -Y NAME status
+reads the rules once. Detailed status of a local yard renders each running resource's readiness
+from a current snapshot at most 15 minutes old without its probe and prints `checks   readiness as of 14:05  (recheck: yard -Y NAME status
 --refresh)`. An `unknown` record, a resource without a record and the security check probe live; a
-live result that differs from the snapshot starts the worker. Without a current snapshot, or with
-`--refresh`, detailed status probes live and writes its records through when the barrier is free.
+live result that differs from the snapshot starts the worker; security findings compare by ID.
+Without such a snapshot, or with `--refresh`, detailed status probes live and writes its records through when the barrier is free.
 
 The status summary renders snapshots without probing. A local yard gets one row only for drift, a
 security failure, or stale or pending data: `drift    2 findings, security FAIL  (as of 14:05; details:
@@ -2485,7 +2485,8 @@ Unknown records appear only in detailed status.
 
 Owner inventory carries each checked yard's `readiness` under capability `yard-readiness-v1`: the
 owner's freshness of the snapshot, `observedAt`, the resource finding and unknown counts, a
-security failure and a digest of the findings. Reasons stay in the yard's detailed status. Serving
+security failure and a digest of the findings. Reasons stay in the yard's detailed status; a
+controller drops a malformed member and keeps the rest of the inventory. Serving
 a snapshot that is not current starts the owner's worker. A controller learns of a change on its
 next inventory refresh and prints the same summary row for the remote yard, with `yard -Y
 HOST/YARD status` for details.

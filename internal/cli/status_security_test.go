@@ -42,7 +42,7 @@ func TestStatusSecurityMatchesSecurityCommand(t *testing.T) {
 			if code := program.runSecurity(context.Background(), loaded, []string{"--quiet"}); code != test.exitCode {
 				t.Fatalf("security exit=%d stderr=%q", code, stderr.String())
 			}
-			facts, err := program.localStatusFacts(loaded).ReadStatusFacts(context.Background(), loaded.Context, false)
+			facts, err := program.localStatusFacts(loaded, nil).ReadStatusFacts(context.Background(), loaded.Context, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -63,7 +63,7 @@ func TestStatusRepairHintsCarryTheYardSelector(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		runtime, ok := program.localStatusFacts(loaded).(statusruntime.Runtime)
+		runtime, ok := program.localStatusFacts(loaded, nil).(statusruntime.Runtime)
 		if !ok || runtime.Program != want {
 			t.Fatalf("yard %s status hints use %q, want %q", yard, runtime.Program, want)
 		}

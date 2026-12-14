@@ -159,6 +159,12 @@ func TestSummaryCountsAndDigestIgnoreDiagnostics(t *testing.T) {
 	if Summary(snapshot, Stale).Digest == summary.Digest {
 		t.Fatal("a changed finding kept the digest")
 	}
+	// Security findings compare by ID, not by their message.
+	security := snapshot.Records[1]
+	security.Findings = []Finding{{ID: "check", Reason: "3 failures", Repair: "security"}}
+	if !SameRecords([]Record{snapshot.Records[1]}, []Record{security}) {
+		t.Fatal("a changed security message counted as a change")
+	}
 	if absent := Summary(nil, Absent); absent.Freshness != "absent" || absent.Validate() != nil {
 		t.Fatalf("absent summary %+v", absent)
 	}

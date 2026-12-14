@@ -120,9 +120,6 @@ type CLI struct {
 	// yardStateBumped: an execution recorded its change under the barrier.
 	// It is set atomically, since RPC requests may execute concurrently.
 	yardStateBumped int32
-	// auditedEgress is the host egress check of this status read's security
-	// audit, so the status line does not check the rules again.
-	auditedEgress *error
 
 	registeredInitMigrated       bool
 	catalog                      config.Catalog
@@ -1440,11 +1437,17 @@ func (cli *CLI) statusPorts() (reconcileruntime.IncusReader, ports.InstanceExecu
 // localStatusFacts reads status for this controller: repair hints carry the
 // yard selector. An owner answering a remote status keeps bare hints, since
 // its yard name need not select that yard on the controller.
-func (cli *CLI) localStatusFacts(loaded config.Loaded) ports.StatusFactsReader {
-	return cli.statusFacts(loaded, cli.yardHint(loaded.Context))
+func (cli *CLI) localStatusFacts(loaded config.Loaded, egress *egressAudit) ports.StatusFactsReader {
+	return cli.auditedStatusFacts(loaded, cli.yardHint(loaded.Context), egress)
 }
 
 func (cli *CLI) statusFacts(loaded config.Loaded, program string) ports.StatusFactsReader {
+	return cli.auditedStatusFacts(loaded, program, nil)
+}
+
+// auditedStatusFacts also keeps the security audit's host egress check in
+// egress, when given, for the read's egress drift line.
+func (cli *CLI) auditedStatusFacts(loaded config.Loaded, program string, egress *egressAudit) ports.StatusFactsReader {
 	if cli.options.StatusFacts != nil {
 		return cli.options.StatusFacts
 	}
@@ -1465,7 +1468,7 @@ func (cli *CLI) statusFacts(loaded config.Loaded, program string) ports.StatusFa
 	incusPort, executor := cli.statusPorts()
 	return statusruntime.Runtime{
 		Environment: environment, Resources: definitions, Integrations: loaded.Catalog.Integrations(), Profiles: loaded.Catalog.Profiles(), Program: program,
-		Incus: incusPort, Executor: executor, Security: cli.securityChecker(loaded, io.Discard, io.Discard),
+		Incus: incusPort, Executor: executor, Security: cli.auditedSecurityChecker(loaded, io.Discard, io.Discard, egress),
 	}
 }
 
@@ -1615,7 +1618,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			if label == "" {
 				label = "local"
 			}
-			cli.printEgressDrift(ctx, loaded, label+"  ")
+			cli.printEgressDrift(ctx, loaded, label+"  ", nil)
 		}
 	}
 	cli.printNetworkManagerRebootReminder()
@@ -1626,13 +1629,11 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 // network policy, such as a removed service still applied after an
 // interrupted command. It reads only; drift is not a failure. A remote host
 // reports its own drift in its own status. A security audit earlier in the
-// same status read already checked the rules; its result is used once.
-func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string) {
-	audited := cli.auditedEgress
-	cli.auditedEgress = nil
+// same status read may have checked the rules already; audited holds that.
+func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string, audited *egressAudit) {
 	var err error
-	if audited != nil {
-		err = *audited
+	if audited != nil && audited.checked {
+		err = audited.err
 	} else {
 		service := cli.networkService([]domain.Context{loaded.Context})
 		if service == nil || service.Egress == nil {
@@ -1664,8 +1665,8 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refre
 		return 1
 	}
 	incusPort, executor := cli.statusPorts()
-	cli.auditedEgress = nil
-	facts, recordYardState := cli.observeYardState(ctx, loaded.Context, cli.localStatusFacts(loaded), refresh)
+	var egress egressAudit
+	facts, recordYardState := cli.observeYardState(ctx, loaded.Context, cli.localStatusFacts(loaded, &egress), refresh)
 	service := application.StatusService{
 		Incus: incusPort, Executor: executor, Store: store, Facts: facts,
 		LocalAddresses: cli.localAddresses,
@@ -1770,7 +1771,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refre
 		fmt.Fprintf(cli.options.Stdout, "  security FAIL  (inspect: %s security)\n", cli.yardHint(status.Context))
 	}
 	fmt.Fprintf(cli.options.Stdout, "  space    %s\n", status.Facts.Space)
-	cli.printEgressDrift(ctx, loaded, "  ")
+	cli.printEgressDrift(ctx, loaded, "  ", &egress)
 	printIgnoredAssignments(cli.options.Stdout, "  ", "", loaded)
 	cli.printCredentialRotationHint(ctx, loaded, "  ")
 	readiness := cli.releaseReadiness(ctx)
