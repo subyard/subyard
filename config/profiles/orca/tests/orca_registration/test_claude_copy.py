@@ -84,9 +84,13 @@ class ClaudeCopyTests(unittest.TestCase):
     def test_copy_stays_while_a_claude_with_orca_data_home_can_update_into_it(self):
         self.running(self.developer)  # The developer's own sessions do not hold the copy.
         runtime = self.orca / 'config/orca/agent-runtimes/claude/2.1.300'
-        runtime.mkdir(parents=True)
+        downloads = self.home / '.claude/downloads'
+        for directory in (runtime, downloads):
+            directory.mkdir(parents=True)
         shutil.copy2(self.developer, runtime / 'claude')
-        for executable in (self.developer, runtime / 'claude'):
+        # The native installer's downloaded binary, while it writes a release into Orca's data home.
+        shutil.copy2(self.developer, downloads / 'claude-2.1.300-linux-x64')
+        for executable in (self.developer, runtime / 'claude', downloads / 'claude-2.1.300-linux-x64'):
             with self.subTest(executable=executable):
                 process = self.running(executable, self.data)
                 self.assert_kept_until(lambda: self.stopped(process))

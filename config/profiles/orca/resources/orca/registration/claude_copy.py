@@ -16,12 +16,12 @@ TRASH = '.claude.subyard-removing'
 
 
 def _claude(executable):
-    # Claude's native install runs each release as .../claude/versions/X.Y.Z, and Orca's own
-    # runtime as .../agent-runtimes/claude/X.Y.Z/claude.
+    # Claude's native install runs each release as .../claude/versions/X.Y.Z; its installer runs a
+    # downloaded claude-X.Y.Z-<platform> that writes the release into $XDG_DATA_HOME/claude, and
+    # Orca's own runtime runs as .../agent-runtimes/claude/X.Y.Z/claude.
     path = Path(executable)
     return ((path.parent.name == 'versions' and path.parent.parent.name == 'claude')
-            or (path.name == 'claude' and path.parent.parent.name == 'claude'
-                and path.parent.parent.parent.name == 'agent-runtimes'))
+            or path.name == 'claude' or path.name.startswith('claude-'))
 
 
 def _orca_data_home(pid, data):

@@ -32,6 +32,12 @@ login_dev() { guest_root runuser -l dev -c "$1"; }
 orca_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
 orca_xdg="$(guest_root sh -c "tr '\\0' '\\n' < /proc/$orca_pid/environ | sed -n 's/^XDG_DATA_HOME=//p'")"
 [ -n "$orca_xdg" ] || die 'Orca server exposes no XDG_DATA_HOME to its agents'
+# The adoption fixture installed the developer's Claude with Orca's data home, so the developer's
+# command leads into Orca's copy. Discovery passes ran since then and kept that copy.
+case "$(guest_root readlink -e /home/dev/.local/bin/claude)" in
+  "$orca_xdg/claude/versions/"*) ;;
+  *) die "Orca's copy that the developer's command leads into was not kept" ;;
+esac
 
 # Claude and Codex are the developer's own self-updating commands in ~/.local/bin.
 assert_developer_agents() { # phase
@@ -466,12 +472,14 @@ as_dev python3 -B "$helper" chat "$workspace" \
   || die 'stock Orca native Claude chat approvals failed'
 
 stage "checking that Orca's Claude launches kept one Claude"
-# Neither Claude's installer under Orca's data home nor Orca's own runtime download made a copy.
-for copy in "$orca_xdg/claude" /srv/agents/orca/config/orca/agent-runtimes/claude; do
-  guest_root test ! -e "$copy" || die "Orca's Claude launches created a second Claude in $copy"
-done
-# A copy left by an earlier release goes once no Claude runs from it; discovery runs every 15 s.
-guest_root runuser -u dev -- sh -c "mkdir -p '$orca_xdg/claude/versions' && cp /bin/true '$orca_xdg/claude/versions/2.1.0'"
+guest_root test ! -e /srv/agents/orca/config/orca/agent-runtimes/claude \
+  || die 'Orca downloaded its own Claude runtime'
+# Provisioning above reinstalled the developer's Claude in the developer's home, so Orca's copy
+# goes once no Claude runs from it or with Orca's data home; discovery runs every 15 s.
+case "$(guest_root readlink -e /home/dev/.local/bin/claude)" in
+  /home/dev/.local/share/claude/versions/*) ;;
+  *) die "the developer's Claude is not in the developer's home" ;;
+esac
 deadline=$((SECONDS + 60))
 while guest_root test -e "$orca_xdg/claude"; do
   ((SECONDS < deadline)) || die "Orca's earlier Claude copy was not removed"

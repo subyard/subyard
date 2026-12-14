@@ -218,7 +218,6 @@ def launch(arguments):
     print(json.dumps(result), flush=True)
     # The command itself, or the developer's Claude that the Orca launcher runs.
     assert executable in (os.path.realpath(arguments.cli), RUNTIME), 'Claude ran another executable'
-    assert not os.path.exists(os.path.join(arguments.xdg, 'claude')), 'Claude installed a copy under Orca XDG'
     assert result['model_requests'] > 0, 'Claude session did not reach the fixture model'
     return 0
 
@@ -245,6 +244,11 @@ def terminal_exe(arguments):
     print('orca-terminal-executables: ' + arguments.agent + ' ' + json.dumps(found, sort_keys=True), flush=True)
     assert found, 'no agent process is running in the Orca terminal workspace'
     assert set(found.values()) == {runtime}, 'Orca terminal ran another agent executable'
+    if arguments.agent == 'claude':
+        # Orca's launcher runs Claude with the developer's data home, so Claude keeps one copy.
+        environments = [Path('/proc', str(pid), 'environ').read_bytes().split(b'\0') for pid in found]
+        assert not any(entry.startswith(b'XDG_DATA_HOME=/srv/agents/orca/') for environment in environments
+                       for entry in environment), 'Orca terminal ran Claude with Orca XDG'
     if arguments.plugin_dir:
         command_lines = [Path('/proc', str(pid), 'cmdline').read_bytes().split(b'\0') for pid in found]
         expected = [b'--plugin-dir', arguments.plugin_dir.encode()]
