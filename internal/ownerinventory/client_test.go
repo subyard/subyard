@@ -456,4 +456,8 @@ func TestClientKeepsYardIDsAndReadinessOnlyFromAnOwnerThatDeclaresThem(t *testin
 	if result, err := (Client{Transport: transport}).Fetch(context.Background(), "owner-a"); err != nil || result.Yards[0].Readiness != nil {
 		t.Fatalf("malformed readiness: %+v %v", result.Yards, err)
 	}
+	// Recovery journals keep no readiness; the snapshot itself keeps it.
+	if journaled := (Snapshot{Inventory: inventory}).journaled(); journaled.Inventory.Yards[0].Readiness != nil || inventory.Yards[0].Readiness == nil {
+		t.Fatal("a journaled snapshot kept readiness, or clearing it changed the source")
+	}
 }

@@ -111,7 +111,7 @@ func (store Connections) AdoptHostID(proof IdentityProof, snapshot Snapshot) err
 	}
 	journal := hostIDAdoptionJournal{
 		SchemaVersion: hostIDAdoptionSchema, OldConnection: old,
-		NewConnection: updated, Snapshot: &snapshot, RoutingWasPresent: routingWasPresent,
+		NewConnection: updated, Snapshot: snapshot.journaled(), RoutingWasPresent: routingWasPresent,
 	}
 	if err := store.writeHostIDAdoptionJournal(journal); err != nil {
 		return err
