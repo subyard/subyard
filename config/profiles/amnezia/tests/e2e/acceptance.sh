@@ -11,7 +11,7 @@ VM_COUNT=2
 # The original arguments, for enter_lane_run_temp.
 LANE_ARGS=("$@")
 lane=full
-usage() { printf 'Usage: config/profiles/amnezia/tests/e2e/acceptance.sh --slot N [--lane full|setup|share|xray|resources|maintenance|reboot|recovery|startup|disabled|reconnect]\n'; }
+usage() { printf 'Usage: config/profiles/amnezia/tests/e2e/acceptance.sh --slot N [--cpu N] [--lane full|setup|share|xray|resources|maintenance|reboot|recovery|startup|disabled|reconnect]\n'; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --slot)
@@ -19,6 +19,7 @@ while [ "$#" -gt 0 ]; do
       set_requested_slot "$2" --slot
       shift 2
       ;;
+    --cpu) allocation_option "$@"; shift 2 ;;
     --lane)
       [ "$#" -ge 2 ] || die '--lane requires full, setup, share, xray, resources, maintenance, reboot, recovery, startup, disabled or reconnect'
       case "$2" in full|setup|share|xray|resources|maintenance|reboot|recovery|startup|disabled|reconnect) lane="$2" ;; *) die '--lane requires full, setup, share, xray, resources, maintenance, reboot, recovery, startup, disabled or reconnect' ;; esac
