@@ -1,5 +1,6 @@
 """Read-only classification of Orca's native Claude installation."""
 import json
+import os
 import re
 import stat
 import sys
@@ -47,10 +48,16 @@ def _orca_runtime_copy(user_data, uid):
     return False
 
 
+def _developer_command(home, uid):
+    # Orca's Claude launcher runs ~/.local/bin/claude; without the selected integration nothing
+    # manages it. Its native link is read, never executed.
+    return _private_executable(Path(os.path.realpath(home / '.local/bin/claude')), uid)
+
+
 def installed(home, uid, data=Path('/srv/agents/orca/data'),
               user_data=Path('/srv/agents/orca/config/orca')):
-    # Do not execute an unselected program or follow an arbitrary native link.
-    for probe, root in ((_native_copy, data), (_orca_runtime_copy, user_data)):
+    # Do not execute an unselected program.
+    for probe, root in ((_developer_command, home), (_native_copy, data), (_orca_runtime_copy, user_data)):
         try:
             if probe(root, uid):
                 return True

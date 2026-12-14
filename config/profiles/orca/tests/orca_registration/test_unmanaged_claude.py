@@ -82,6 +82,24 @@ class UnmanagedClaudeTest(unittest.TestCase):
             self.assertFalse(classified())
             self.assertEqual((unknown / 'claude').read_text(), 'keep\n')
 
+    def test_developer_command_that_orca_runs_is_unmanaged_without_the_integration(self):
+        with tempfile.TemporaryDirectory(dir='/tmp') as root:
+            home = Path(root) / 'home'
+            (home / '.local/bin').mkdir(parents=True)
+
+            def classified():
+                return module.installed(home, os.getuid(), Path(root) / 'data', Path(root) / 'orca')
+
+            self.assertFalse(classified())
+            release = home / '.local/share/claude/versions/2.1.319'
+            release.parent.mkdir(parents=True)
+            release.write_text('fixture binary\n')
+            release.chmod(0o755)
+            (home / '.local/bin/claude').symlink_to(release)
+            self.assertTrue(classified())
+            release.chmod(0o777)
+            self.assertFalse(classified())
+
 
 if __name__ == '__main__':
     unittest.main()

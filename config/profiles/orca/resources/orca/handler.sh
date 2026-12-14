@@ -51,6 +51,7 @@ ORCA_SYNC=/usr/local/libexec/subyard/projects-changed.d/orca
 ORCA_REGISTRATION=/usr/local/libexec/subyard/orca-registration
 ORCA_CODEX_PROFILE=/etc/profile.d/subyard-orca-codex.sh
 ORCA_CODEX_BIN=/usr/local/libexec/subyard/orca-codex/codex
+ORCA_CLAUDE_BIN=/usr/local/libexec/subyard/orca-claude/claude
 ORCA_CONTRACT_DIGEST=/usr/local/libexec/subyard/orca-contract.sha256
 ORCA_REGISTRATION_DIGEST=/usr/local/libexec/subyard/orca-registration.sha256
 ORCA_REGISTRATION_LOCK=/usr/local/libexec/subyard/orca-registration.lock
@@ -379,7 +380,7 @@ observe_registration_contract() {
   yexec bash -se -- "$desired" "$ORCA_SYNC" "$ORCA_REGISTRATION" \
     "$ORCA_REGISTRATION_DIGEST" "$ORCA_REGISTRATION_LOCK" "$ORCA_EXEC" \
     "/etc/systemd/system/$ORCA_UNIT" "/etc/systemd/system/$ORCA_DISCOVERY_UNIT" \
-    "/etc/systemd/system/$ORCA_DISCOVERY_TIMER" "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" \
+    "/etc/systemd/system/$ORCA_DISCOVERY_TIMER" "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "$ORCA_CLAUDE_BIN" \
     "${#ORCA_FIXED_PATHS[@]}" "${ORCA_FIXED_PATHS[@]}" "${names[@]}" < "$RESOURCE_DIR/registration-observer.bash"
 }
 
@@ -393,6 +394,7 @@ stage_registration_contract() {
   render_discovery_timer >"$ORCA_TMP_DIR/$ORCA_DISCOVERY_TIMER"
   render_codex_profile >"$ORCA_TMP_DIR/orca-codex-profile"
   render_codex_bin >"$ORCA_TMP_DIR/orca-codex-bin"
+  render_claude_bin >"$ORCA_TMP_DIR/orca-claude-bin"
   chmod 0755 "$sync"
   desired="$(registration_desired_digest)" || die "Orca registration helper contract unavailable"
   version="$(registration_contract_version)" || die "Orca registration helper contract unavailable"
@@ -409,18 +411,18 @@ stage_registration_contract() {
     svc_install_file "$source" "$ORCA_GUEST_TMP_DIR/${source##*/}" 0644 >/dev/null
   done
   for source in "$ORCA_TMP_DIR/discover" "$ORCA_TMP_DIR/$ORCA_DISCOVERY_UNIT" "$ORCA_TMP_DIR/$ORCA_DISCOVERY_TIMER" \
-    "$ORCA_TMP_DIR/orca-codex-profile" "$ORCA_TMP_DIR/orca-codex-bin"; do
+    "$ORCA_TMP_DIR/orca-codex-profile" "$ORCA_TMP_DIR/orca-codex-bin" "$ORCA_TMP_DIR/orca-claude-bin"; do
     svc_install_file "$source" "$ORCA_GUEST_TMP_DIR/${source##*/}" 0644 >/dev/null
   done
   yard_local_begin
   yexec bash -se -- "$ORCA_GUEST_TMP_DIR" "$ORCA_SYNC" "$ORCA_REGISTRATION" \
     "$ORCA_REGISTRATION_DIGEST" "$ORCA_REGISTRATION_LOCK" "$version" \
     "/etc/systemd/system/$ORCA_DISCOVERY_UNIT" "/etc/systemd/system/$ORCA_DISCOVERY_TIMER" \
-    "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" <<'YARD'
+    "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "$ORCA_CLAUDE_BIN" <<'YARD'
 set -euo pipefail
 stage="$1"; hook="$2"; directory="$3"; marker="$4"; lock="$5"; version="$6"
 discovery_service="$7"; discovery_timer="$8"
-codex_profile="$9"; codex_bin="${10}"
+codex_profile="$9"; codex_bin="${10}"; claude_bin="${11}"
 install -d -m 0755 "$(dirname "$lock")"
 touch "$lock"
 chmod 0644 "$lock"
@@ -428,7 +430,7 @@ chown 0:0 "$lock"
 exec 9>"$lock"
 flock -x 9
 install -d -m 0755 "$directory" "$(dirname "$hook")" "$(dirname "$discovery_service")" \
-  "$(dirname "$codex_profile")" "$(dirname "$codex_bin")"
+  "$(dirname "$codex_profile")" "$(dirname "$codex_bin")" "$(dirname "$claude_bin")"
 rm -f -- "$marker"
 for installed in "$directory"/*.py; do
   [ -e "$installed" ] || continue
@@ -441,6 +443,7 @@ install -m 0644 "$stage/${discovery_service##*/}" "$discovery_service"
 install -m 0644 "$stage/${discovery_timer##*/}" "$discovery_timer"
 install -m 0644 "$stage/orca-codex-profile" "$codex_profile"
 install -m 0755 "$stage/orca-codex-bin" "$codex_bin"
+install -m 0755 "$stage/orca-claude-bin" "$claude_bin"
 temporary="$marker.$$"
 printf '%s\n' "$version" >"$temporary"
 chmod 0644 "$temporary"
@@ -576,7 +579,7 @@ CAPTURE
   yexec install -m 0755 "$guest_capture" "$ORCA_CAPTURE"
   yexec install -m 0644 "$guest_unit" "/etc/systemd/system/$ORCA_UNIT"
   yexec bash -se -- "$ORCA_CONTRACT_DIGEST" "$contract_version" \
-    "$ORCA_INGRESS" "$ORCA_CAPTURE" "$ORCA_SYNC" "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "/etc/systemd/system/$ORCA_UNIT" "${helpers[@]}" <<'YARD'
+    "$ORCA_INGRESS" "$ORCA_CAPTURE" "$ORCA_SYNC" "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "$ORCA_CLAUDE_BIN" "/etc/systemd/system/$ORCA_UNIT" "${helpers[@]}" <<'YARD'
 set -euo pipefail
 marker="$1"; version="$2"; shift 2
 digest="$(sha256sum "$@" | sha256sum | awk '{print $1}')"
@@ -932,7 +935,7 @@ runtime_contract_ready() {
   mapfile -t helpers < <(registration_files)
   contract_version="$(registration_contract_version)" || return 1
   if ! yexec bash -se -- "$ORCA_CONTRACT_DIGEST" "$contract_version" \
-    "$ORCA_INGRESS" "$ORCA_CAPTURE" "$ORCA_SYNC" "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "/etc/systemd/system/$ORCA_UNIT" "${helpers[@]}" <<'YARD'
+    "$ORCA_INGRESS" "$ORCA_CAPTURE" "$ORCA_SYNC" "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "$ORCA_CLAUDE_BIN" "/etc/systemd/system/$ORCA_UNIT" "${helpers[@]}" <<'YARD'
 set -euo pipefail
 marker="$1"; version="$2"; shift 2
 [ -r "$marker" ]
@@ -1314,7 +1317,7 @@ orca_findings() {
       dispatcher) printf "$finding" project-dispatcher 'Automatic project dispatcher is missing or stale' init ;;
     esac
     case "$ORCA_OBS_SETTINGS" in
-      launch=unready\ *) printf "$finding" launch-settings 'Codex command or agent launch defaults differ from the yard launcher' 'orca up' ;;
+      launch=unready\ *) printf "$finding" launch-settings 'Codex or Claude command or agent launch defaults differ from the yard launchers' 'orca up' ;;
     esac
     case "$ORCA_OBS_SETTINGS" in
       *\ reset=restart-pending) printf "$finding" chat-reset 'Saved Claude chats may run Git without approval until Orca restarts' 'orca restart' ;;
@@ -1376,7 +1379,7 @@ cmd_status() {
   if [ "$service_is_ready" -eq 1 ]; then
     settings_state="$ORCA_OBS_SETTINGS"
     if [ "${settings_state%% *}" = launch=ready ]; then
-      ok "Codex and Claude stock YOLO launch defaults disabled; yard config supplies defaults; Codex runs through the yard launcher"
+      ok "Codex and Claude stock YOLO launch defaults disabled; yard config supplies defaults; Codex and Claude run through the yard launchers"
     else
       warn "Orca agent launch defaults need repair; run '$(yard_cmd_hint) orca up'"
     fi
@@ -2109,9 +2112,9 @@ identity_contract() {
   ORCA_HOST_PORT="${ORCA_HOST_PORT:-0}"; ORCA_ADVERTISE_HOST="${ORCA_ADVERTISE_HOST:-127.0.0.1}"
   mapfile -t helpers < <(registration_files)
   if [ "$full" = true ]; then
-    files=("$ORCA_INGRESS" "$ORCA_CAPTURE" "$ORCA_SYNC" "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "/etc/systemd/system/$ORCA_UNIT" "${helpers[@]}")
+    files=("$ORCA_INGRESS" "$ORCA_CAPTURE" "$ORCA_SYNC" "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "$ORCA_CLAUDE_BIN" "/etc/systemd/system/$ORCA_UNIT" "${helpers[@]}")
   else
-    files=("$ORCA_SYNC" "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "${helpers[@]}" "$ORCA_REGISTRATION/discover" "$ORCA_REGISTRATION_DIGEST" "/etc/systemd/system/$ORCA_DISCOVERY_TIMER")
+    files=("$ORCA_SYNC" "$ORCA_CODEX_PROFILE" "$ORCA_CODEX_BIN" "$ORCA_CLAUDE_BIN" "${helpers[@]}" "$ORCA_REGISTRATION/discover" "$ORCA_REGISTRATION_DIGEST" "/etc/systemd/system/$ORCA_DISCOVERY_TIMER")
   fi
   manifest="$(jq -n --arg oldMain "$(render_runtime_service "$guest_uid")" --arg oldDiscovery "$(render_discovery_service)" \
     --arg newMain "$(DEV_USER="$target" render_runtime_service "$guest_uid")" --arg newDiscovery "$(DEV_USER="$target" render_discovery_service)" \

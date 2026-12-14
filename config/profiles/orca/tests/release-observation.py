@@ -56,6 +56,7 @@ ORCA_DISCOVERY_UNIT=subyard-orca-discovery.service
 ORCA_DISCOVERY_TIMER=subyard-orca-discovery.timer
 ORCA_CODEX_PROFILE=/etc/profile.d/subyard-orca-codex.sh
 ORCA_CODEX_BIN=/usr/local/libexec/subyard/orca-codex/codex
+ORCA_CLAUDE_BIN=/usr/local/libexec/subyard/orca-claude/claude
 . "$2"
 registration_desired_digest
 '''
@@ -72,6 +73,7 @@ registration_desired_digest
                '/etc/systemd/system/subyard-orca-discovery.service',
                '/etc/systemd/system/subyard-orca-discovery.timer',
                '/etc/profile.d/subyard-orca-codex.sh', '/usr/local/libexec/subyard/orca-codex/codex',
+               '/usr/local/libexec/subyard/orca-claude/claude',
                *fixed_paths(resource), *names]
     return [(command, observer.read_bytes(), '{"state":"absent","actual":"","desired":""}\n', 0,
              ['bash', '-c', script, 'orca-observation', str(resource), str(contract)])]

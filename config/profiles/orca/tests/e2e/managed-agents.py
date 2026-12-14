@@ -216,12 +216,9 @@ def launch(arguments):
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     print(json.dumps(result), flush=True)
-    # Claude installs and updates its own copy under the data home it runs with, so a Claude
-    # launched with Orca's XDG_DATA_HOME may run from Orca's versions directory.
-    allowed = os.path.realpath(arguments.cli)
-    versions = os.path.realpath(os.path.join(arguments.xdg, 'claude/versions'))
-    assert executable == allowed or os.path.dirname(executable or '') == versions, \
-        'Claude ran another executable'
+    # The command itself, or the developer's Claude that the Orca launcher runs.
+    assert executable in (os.path.realpath(arguments.cli), RUNTIME), 'Claude ran another executable'
+    assert not os.path.exists(os.path.join(arguments.xdg, 'claude')), 'Claude installed a copy under Orca XDG'
     assert result['model_requests'] > 0, 'Claude session did not reach the fixture model'
     return 0
 

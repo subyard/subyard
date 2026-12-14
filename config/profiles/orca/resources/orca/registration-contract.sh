@@ -83,6 +83,7 @@ if [ -n "\${SUBYARD_PROJECT_HOOK_BINDING:-}" ]; then
 fi
 launch_status=0
 $launch_command || launch_status=1
+/usr/bin/python3 -B $ORCA_REGISTRATION/claude_copy.py || true
 # main.py exits with strict readiness; the hook succeeds from the validated settlement.
 report="\$(/usr/bin/python3 -B $ORCA_REGISTRATION/main.py $mode --host-name '$host_name' --deadline "\$registration_deadline")" || true
 if ! jq -e '(.ready | type == "boolean") and (.settled | type == "boolean") and (.errors | type == "array") and (.warnings | type == "array")' <<<"\$report" >/dev/null; then
@@ -139,8 +140,10 @@ UNIT
 render_codex_profile() {
   cat <<CODEX_PROFILE
 if [ "\${SUBYARD_ORCA_CODEX_CONFIG:-}" = 1 ]; then
-  export PATH=${ORCA_CODEX_BIN%/*}:\$PATH
+  export PATH=${ORCA_CODEX_BIN%/*}:${ORCA_CLAUDE_BIN%/*}:\$PATH
   codex() { /usr/bin/python3 -B $ORCA_REGISTRATION/codex_launch.py "\$@"; }
+  # A stock ~/.profile puts ~/.local/bin first afterwards; the function keeps typed claude here.
+  claude() { $ORCA_CLAUDE_BIN "\$@"; }
 fi
 CODEX_PROFILE
 }
@@ -157,6 +160,26 @@ if [ ! -x "\$codex" ]; then
 fi
 exec /usr/bin/python3 -B $ORCA_REGISTRATION/codex_appserver.py "\$codex" "\$@"
 CODEX_BIN
+}
+
+# Orca's Claude command: the developer's own Claude, which updates itself in place, runs with the
+# developer's data and state homes, so it keeps one copy and one update lock. Claude's tools inherit
+# those homes, like in an SSH shell; Orca's CLI finds Orca through ORCA_USER_DATA_PATH, which stays.
+# Without the developer's Claude, the claude that PATH finds after this launcher runs unchanged.
+render_claude_bin() {
+  cat <<CLAUDE_BIN
+#!/bin/sh
+claude="\${HOME:?}/.local/bin/claude"
+if [ -x "\$claude" ]; then
+  exec env -u XDG_DATA_HOME -u XDG_STATE_HOME "\$claude" "\$@"
+fi
+rest="\$PATH:" PATH=
+while [ -n "\$rest" ]; do
+  entry="\${rest%%:*}" rest="\${rest#*:}"
+  [ "\$entry" = ${ORCA_CLAUDE_BIN%/*} ] || PATH="\${PATH:+\$PATH:}\$entry"
+done
+exec claude "\$@"
+CLAUDE_BIN
 }
 
 registration_desired_digest() {
@@ -183,6 +206,8 @@ registration_desired_digest() {
     render_codex_profile | sha256sum | awk '{print $1}'
     printf '755 0:0 codex-bin '
     render_codex_bin | sha256sum | awk '{print $1}'
+    printf '755 0:0 claude-bin '
+    render_claude_bin | sha256sum | awk '{print $1}'
     printf 'enabled discovery-timer\n'
     printf '644 0:0 lock\n'
     printf '644 0:0 marker %s\n' "$version"

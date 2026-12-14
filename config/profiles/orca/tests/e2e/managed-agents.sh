@@ -124,8 +124,9 @@ guest_root test ! -e "$daemon_home/daemon.pid" || codex_routing_fail 'the routin
 guest_root rm -rf "$daemon_package" "$daemon_home" "$daemon_control"
 
 stage 'launching agents under the Orca server environment'
-as_dev python3 -B "$helper" launch --cli /home/dev/.local/bin/claude --xdg "$orca_xdg" \
-  || die 'Claude launch under Orca XDG failed'
+# Orca's Claude command runs the developer's Claude with the developer's data home.
+as_dev python3 -B "$helper" launch --cli /usr/local/libexec/subyard/orca-claude/claude --xdg "$orca_xdg" \
+  || die 'Claude launch through the Orca Claude launcher failed'
 status=0
 as_dev env XDG_DATA_HOME="$orca_xdg" timeout 15 /home/dev/.local/bin/codex exec --skip-git-repo-check \
   -c 'model_provider="fixture"' \
@@ -463,6 +464,20 @@ printf 'ok: Orca Codex terminal and chat ran the managed runtime and did not sta
 stage 'running Git prompts in stock Orca native Claude chat'
 as_dev python3 -B "$helper" chat "$workspace" \
   || die 'stock Orca native Claude chat approvals failed'
+
+stage "checking that Orca's Claude launches kept one Claude"
+# Neither Claude's installer under Orca's data home nor Orca's own runtime download made a copy.
+for copy in "$orca_xdg/claude" /srv/agents/orca/config/orca/agent-runtimes/claude; do
+  guest_root test ! -e "$copy" || die "Orca's Claude launches created a second Claude in $copy"
+done
+# A copy left by an earlier release goes once no Claude runs from it; discovery runs every 15 s.
+guest_root runuser -u dev -- sh -c "mkdir -p '$orca_xdg/claude/versions' && cp /bin/true '$orca_xdg/claude/versions/2.1.0'"
+deadline=$((SECONDS + 60))
+while guest_root test -e "$orca_xdg/claude"; do
+  ((SECONDS < deadline)) || die "Orca's earlier Claude copy was not removed"
+  sleep 2
+done
+printf "ok: Orca runs the developer's Claude and removed its earlier copy\n"
 
 stage 'running Git prompts in a stock-argument Claude launched by a paired Orca terminal'
 guest_root sh -c "setsid runuser -u dev -- env HOME=/home/dev PATH=/usr/local/bin:/usr/bin:/bin sh -c 'echo \$\$ > $serve_pid_file; exec python3 -B $helper serve --port-file /tmp/subyard-managed-model.port --command-file /tmp/subyard-managed-command' >/dev/null 2>&1 </dev/null &"
