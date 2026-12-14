@@ -2,11 +2,14 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -239,7 +242,61 @@ func (cli *CLI) runYardStateRefresh(ctx context.Context, change string) int {
 	defer unlock()
 	for pass := 0; pass < yardStatePasses && cli.refreshYardStates(ctx, store); pass++ {
 	}
+	cli.scheduleYardStateRefresh(ctx, store)
 	return 0
+}
+
+// yardStateTimerEnvironment is what the next run needs to find this
+// installation; nothing else of the command's environment enters the unit.
+var yardStateTimerEnvironment = []string{"HOME", "PATH", "XDG_CONFIG_HOME", "SUBYARD_HOME", "SUBYARD_CONFIG_HOME", "SUBYARD_OPERATOR_HOME"}
+
+// yardStateUnitVariable names the transient unit a timer run started in.
+const yardStateUnitVariable = "SUBYARD_YARD_STATE_UNIT"
+
+// scheduleYardStateRefresh arms the next refresh RefreshPeriod from now with
+// a transient user timer, so a host where no yard command runs still gets
+// checked. Two fixed unit names per installation alternate: a run started by
+// one arms the other, and arming one stops the other's timer, so at most one
+// is pending. No unit file is written; without a user manager, or on any
+// error, nothing is armed and readers' refresh requests remain.
+func (cli *CLI) scheduleYardStateRefresh(ctx context.Context, store yardstate.Store) {
+	if !filepath.IsAbs(cli.options.YardStateWorker) {
+		return
+	}
+	run := cli.yardStateSystemd
+	if run == nil {
+		run = func(ctx context.Context, arguments ...string) error {
+			command := exec.CommandContext(ctx, arguments[0], arguments[1:]...)
+			command.Env, command.Dir = environmentList(cli.baseEnv, nil), "/"
+			return command.Run()
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	digest := sha256.Sum256([]byte(store.Root))
+	base := "subyard-yard-state-" + hex.EncodeToString(digest[:4])
+	own := cli.env[yardStateUnitVariable]
+	slots := []string{base + "-a", base + "-b"}
+	for index, unit := range slots {
+		if unit == own {
+			continue
+		}
+		_ = run(ctx, "systemctl", "--user", "stop", unit+".timer")
+		arguments := []string{"systemd-run", "--user", "--quiet", "--collect", "--unit=" + unit,
+			"--on-active=" + strconv.Itoa(int(yardstate.RefreshPeriod.Seconds())), "--nice=10",
+			"--setenv=" + yardStateUnitVariable + "=" + unit}
+		for _, name := range yardStateTimerEnvironment {
+			if value := cli.env[name]; value != "" {
+				arguments = append(arguments, "--setenv="+name+"="+value)
+			}
+		}
+		if run(ctx, append(arguments, cli.options.YardStateWorker, yardStateRefreshCommand)...) == nil {
+			if other := slots[1-index]; other != own {
+				_ = run(ctx, "systemctl", "--user", "stop", other+".timer")
+			}
+			return
+		}
+	}
 }
 
 // recordDeferredYardStateChange waits for the owner barrier as long as the

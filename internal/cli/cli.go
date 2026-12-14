@@ -114,7 +114,10 @@ type CLI struct {
 	serviceSelection     *serviceSelection
 
 	// yardStateRefresh replaces the detached refresh worker start in tests.
-	yardStateRefresh   func(change string) bool
+	yardStateRefresh func(change string) bool
+	// yardStateSystemd, when set, runs the user-manager commands that arm the
+	// next refresh.
+	yardStateSystemd   func(ctx context.Context, arguments ...string) error
 	yardStateRequested bool
 	yardStateDispatch  *yardStateDispatch
 	// yardStateBumped: an execution recorded its change under the barrier.

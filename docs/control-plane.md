@@ -2468,7 +2468,10 @@ After dispatch, any invocation whose yard has no current snapshot, judged from t
 starts the hidden detached `_yard-state-refresh` worker and does not wait for it. A full uninstall
 starts none. One worker runs per host under a lock in the store, at low priority, with a 60-second
 probe limit per yard. It yields to an owner mutation in progress, writes under the owner write
-admission, and prunes snapshots of yards whose identity record is gone.
+admission, and prunes snapshots of yards whose identity record is gone. At the end of a run it
+arms the next one six hours later with a transient `systemd-run --user` timer under one of two
+fixed unit names per installation, replacing the pending one; it writes no unit file, and without
+a user manager it arms nothing.
 
 Detailed status reuses its security audit's host egress check for the egress drift line, so it
 reads the rules once. Detailed status of a local yard renders each running resource's readiness

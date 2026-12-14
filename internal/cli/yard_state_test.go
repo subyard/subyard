@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -291,5 +292,38 @@ func TestYardStateServedToNeighbours(t *testing.T) {
 		"refresh on the owner", "yard -Y owner-b/build status")
 	if got := stdout.String(); got != "  drift    2 findings  (as of "+yardStateTime(observed, time.Now())+"; details: yard -Y owner-b/build status)\n" {
 		t.Fatalf("remote row %q", got)
+	}
+}
+
+// A refresh run arms the next one with a transient user timer, never the
+// slot it runs in, and keeps the command's other environment out of it.
+func TestYardStateRefreshArmsTheNextRun(t *testing.T) {
+	fixture, _, incus := yardStateFixture(t)
+	environment := append(slices.Clone(fixture.Environment), "SECRET_TOKEN=hidden")
+	var armed []string
+	for _, own := range []string{"", "a"} {
+		program := fixture.New(Options{Program: "yard", Arguments: []string{yardStateRefreshCommand}, Incus: incus, Executor: incus,
+			YardStateWorker: "/engine/yard", Environment: environment})
+		program.yardStateRefresh = func(string) bool { return true }
+		if own != "" {
+			program.env[yardStateUnitVariable] = strings.TrimSuffix(armed[len(armed)-1], "a") + own
+		}
+		program.yardStateSystemd = func(_ context.Context, arguments ...string) error {
+			if arguments[0] == "systemd-run" {
+				unit := strings.TrimPrefix(arguments[4], "--unit=")
+				if arguments[5] != "--on-active=21600" || arguments[len(arguments)-1] != yardStateRefreshCommand ||
+					arguments[len(arguments)-2] != "/engine/yard" || strings.Contains(strings.Join(arguments, " "), "hidden") {
+					t.Fatalf("timer %v", arguments)
+				}
+				armed = append(armed, unit)
+			}
+			return nil
+		}
+		if code := program.Run(context.Background()); code != 0 || len(armed) == 0 {
+			t.Fatalf("code=%d armed=%v", code, armed)
+		}
+	}
+	if len(armed) != 2 || !strings.HasSuffix(armed[0], "-a") || !strings.HasSuffix(armed[1], "-b") {
+		t.Fatalf("a run did not arm the other slot: %v", armed)
 	}
 }
