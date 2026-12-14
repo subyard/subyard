@@ -142,9 +142,6 @@ render_codex_profile() {
 if [ "\${SUBYARD_ORCA_CODEX_CONFIG:-}" = 1 ]; then
   export PATH=${ORCA_CODEX_BIN%/*}:\$PATH
   codex() { /usr/bin/python3 -B $ORCA_REGISTRATION/codex_launch.py "\$@"; }
-  # Programs here use the developer's data and state homes, as in an SSH shell, so a claude they
-  # start keeps no copy in Orca's. The Orca CLI finds Orca through ORCA_USER_DATA_PATH.
-  unset XDG_DATA_HOME XDG_STATE_HOME
 fi
 CODEX_PROFILE
 }
@@ -164,8 +161,9 @@ CODEX_BIN
 }
 
 # Orca's Claude command: the developer's own Claude, which updates itself in place, runs with the
-# developer's data and state homes, so it keeps one copy and one update lock. Claude's tools inherit
-# those homes, like in an SSH shell; Orca's CLI finds Orca through ORCA_USER_DATA_PATH, which stays.
+# developer's data and state homes, so it keeps one copy and one update lock. The Orca service uses
+# those homes too; the launcher drops only the Orca data homes that earlier service units set, so
+# Orca's per-account homes still reach Claude.
 # Without the developer's Claude, the claude that PATH finds runs unchanged, unless it is this
 # launcher, which a shell opened before the upgrade still puts first on PATH.
 render_claude_bin() {
@@ -173,7 +171,9 @@ render_claude_bin() {
 #!/bin/sh
 claude="\${HOME:?}/.local/bin/claude"
 if [ -x "\$claude" ]; then
-  exec env -u XDG_DATA_HOME -u XDG_STATE_HOME "\$claude" "\$@"
+  case "\${XDG_DATA_HOME-}" in /srv/agents/orca/*) unset XDG_DATA_HOME ;; esac
+  case "\${XDG_STATE_HOME-}" in /srv/agents/orca/*) unset XDG_STATE_HOME ;; esac
+  exec "\$claude" "\$@"
 fi
 if [ "\$(command -v claude)" = $ORCA_CLAUDE_BIN ]; then
   printf 'Claude is not installed at %s; run yard init\n' "\$claude" >&2

@@ -8,9 +8,8 @@ set -Eeuo pipefail
   || die 'Claude adoption needs the marked disposable Orca fixture'
 
 stage 'seeding Claude data created before integration selection'
-adoption_orca_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
-adoption_xdg="$(guest_root sh -c "tr '\\0' '\\n' < /proc/$adoption_orca_pid/environ | sed -n 's/^XDG_DATA_HOME=//p'")"
-[ -n "$adoption_xdg" ] || die 'Orca data home is unavailable'
+# Earlier Orca units gave Orca's Claude this data home.
+adoption_xdg=/srv/agents/orca/data
 guest_root curl -fsSL --max-time 120 https://claude.ai/install.sh -o /tmp/claude-native-install.sh
 guest_root runuser -u dev -- env HOME=/home/dev XDG_DATA_HOME="$adoption_xdg" \
   bash /tmp/claude-native-install.sh stable

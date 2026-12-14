@@ -470,8 +470,6 @@ Environment=HOME=/home/${DEV_USER:-dev}
 Environment=SSH_AUTH_SOCK=/home/${DEV_USER:-dev}/.ssh/subyard-agent.sock
 Environment=XDG_CONFIG_HOME=/home/${DEV_USER:-dev}/.config
 Environment=ORCA_USER_DATA_PATH=$ORCA_STATE/config/orca
-Environment=XDG_DATA_HOME=$ORCA_STATE/data
-Environment=XDG_STATE_HOME=$ORCA_STATE/state
 Environment=LIBGL_ALWAYS_SOFTWARE=1
 Environment=SUBYARD_ORCA_CODEX_CONFIG=1
 WorkingDirectory=/srv/workspaces

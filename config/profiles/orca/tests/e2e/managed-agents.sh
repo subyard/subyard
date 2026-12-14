@@ -30,8 +30,11 @@ as_dev() { guest_root runuser -u dev -- env HOME=/home/dev PATH=/home/dev/.local
 login_dev() { guest_root runuser -l dev -c "$1"; }
 
 orca_pid="$(guest_root systemctl show -p MainPID --value subyard-orca.service)"
-orca_xdg="$(guest_root sh -c "tr '\\0' '\\n' < /proc/$orca_pid/environ | sed -n 's/^XDG_DATA_HOME=//p'")"
-[ -n "$orca_xdg" ] || die 'Orca server exposes no XDG_DATA_HOME to its agents'
+# Earlier Orca units gave Orca's agents this data home; the server now uses the developer's homes.
+orca_xdg=/srv/agents/orca/data
+if guest_root sh -c "tr '\\0' '\\n' < /proc/$orca_pid/environ" | grep -E '^XDG_(DATA|STATE)_HOME=' >/dev/null; then
+  die "Orca server replaces the developer's data or state home"
+fi
 # The adoption fixture installed the developer's Claude with Orca's data home, so the developer's
 # command leads into Orca's copy. Discovery passes ran since then and kept that copy.
 if [ "$CLAUDE_ADOPTION" = 1 ]; then

@@ -268,12 +268,13 @@ Desktop as described above.
 With the Claude integration selected, Orca terminals, native Claude chat and
 agent view use the developer's self-updating Claude in `~/.local/bin`. The Orca profile sets
 Orca's Claude **Command** to the launcher `/usr/local/libexec/subyard/orca-claude/claude` and
-replaces a custom Claude Command. The launcher runs `~/.local/bin/claude` without Orca's
-`XDG_DATA_HOME` and `XDG_STATE_HOME`, and Orca's Bash shells unset both, so Claude started by
-Orca or by a script, `make` or Codex in an Orca Bash shell keeps one copy in the developer's
-home and updates it there. Programs in Orca's Bash shells and Claude's tools use the
-developer's data directories, as in an SSH shell; the Orca CLI still finds Orca through
-`ORCA_USER_DATA_PATH`. Without `~/.local/bin/claude`, the launcher runs the `claude`
+replaces a custom Claude Command. The Orca service, its terminals and SSH sessions share the
+developer's `XDG_DATA_HOME` and `XDG_STATE_HOME`, so Claude started by Orca or by a script,
+`make` or Codex in an Orca terminal keeps one copy in the developer's home and updates it there.
+Orca keeps its own data in `ORCA_USER_DATA_PATH`, and Orca's per-account data directories still
+reach the agents they belong to. The launcher also runs `~/.local/bin/claude` without the
+`/srv/agents/orca` data directories that earlier Orca units set.
+Without `~/.local/bin/claude`, the launcher runs the `claude`
 on `PATH` with Orca's environment. `yard orca status` reports a changed Command as launch defaults
 needing repair, and `yard orca up` restores it. Agent view appends its `--plugin-dir` argument to
 the launch command. Earlier releases let Orca's Claude install a separate copy in
@@ -607,8 +608,6 @@ profile, replacing `PROJECT_ID` and `SETUP_ID` with the inspected native identit
 ```sh
 yard shell
 export XDG_CONFIG_HOME=/srv/agents/orca/config
-export XDG_DATA_HOME=/srv/agents/orca/data
-export XDG_STATE_HOME=/srv/agents/orca/state
 /usr/bin/orca-ide repo list --json
 /usr/bin/orca-ide project setups --project PROJECT_ID --host local --json
 # Recheck the exact ID, path, locality and absence of sessions before removing it.
