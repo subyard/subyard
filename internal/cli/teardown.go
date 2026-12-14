@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/shelladapter"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/application"
@@ -29,14 +30,17 @@ import (
 type teardownExecution struct {
 	uninstall.RecoveryPlan
 	full, holdShared, keepData, resetConfig, completedReset bool
-	configSnapshot                                          *teardownConfigSnapshot
-	changed, physicalChanged, revokeAgent                   bool
-	liveSnapshot                                            *teardownSnapshot
-	activeYard                                              *uninstall.RecoveryYard
-	RecoveryBinding                                         *uninstall.Tree
-	Assessed, resumed                                       bool
-	assumeYes                                               bool
-	ManagedRoots, PreservedRoots, MutableRoots              []string
+	// bound is whether the saved network policy bound a reset yard before
+	// its teardown, which then keeps the shared bridge.
+	bound                                      bool
+	configSnapshot                             *teardownConfigSnapshot
+	changed, physicalChanged, revokeAgent      bool
+	liveSnapshot                               *teardownSnapshot
+	activeYard                                 *uninstall.RecoveryYard
+	RecoveryBinding                            *uninstall.Tree
+	Assessed, resumed                          bool
+	assumeYes                                  bool
+	ManagedRoots, PreservedRoots, MutableRoots []string
 }
 
 type fullTeardown = teardownExecution
@@ -82,6 +86,15 @@ func (cli *CLI) prepareResetTeardownBaseline(ctx context.Context, loaded config.
 	execution := &teardownExecution{}
 	if err := cli.observeTeardownExecution(ctx, loaded, execution); err != nil {
 		return nil, err
+	}
+	// Read before the reset, as the reset reads it: the yard's ID record the
+	// policy keys on need not survive it.
+	if service := cli.networkService([]domain.Context{loaded.Context}); service != nil {
+		bound, err := service.BindsYard(ctx, loaded.Context.YardName)
+		if err != nil {
+			return nil, err
+		}
+		execution.bound = bound
 	}
 	return &resetTeardownBaseline{loaded: loaded, execution: execution}, nil
 }
@@ -365,7 +378,7 @@ func (cli *CLI) observeTeardownYard(ctx context.Context, loaded config.Loaded, e
 				execution.changed = true
 			}
 		}
-		managedNeighbor := hasOtherRegisteredLocalYard(loaded.Context.YardName, snapshot.Registered)
+		managedNeighbor := reconcileruntime.HasOtherRegisteredLocalYard(loaded.Context.YardName, snapshot.Registered)
 		for _, instance := range others {
 			managedNeighbor = managedNeighbor || instance.Project != loaded.Context.IncusProject && instance.Config["user.subyard.managed"] == "true"
 		}
@@ -495,6 +508,21 @@ func (cli *CLI) prepareTeardownPrivileges(ctx context.Context, execution *teardo
 	return nil
 }
 
+// teardownNetworkContexts are the yards whose network policy a teardown
+// changes. Full removal runs from its retained runtime copy, so their
+// contracts load from there.
+func (cli *CLI) teardownNetworkContexts(execution *teardownExecution) []domain.Context {
+	if !execution.full {
+		return execution.snapshot().Registered
+	}
+	contexts := make([]domain.Context, 0, len(execution.Yards))
+	for _, yard := range execution.Yards {
+		contexts = append(contexts, cli.teardownLoaded(yard).Context)
+	}
+	sort.Slice(contexts, func(i, j int) bool { return contexts[i].YardName < contexts[j].YardName })
+	return contexts
+}
+
 func (execution *teardownExecution) contexts() []domain.Context {
 	contexts := make([]domain.Context, 0, len(execution.Yards))
 	for _, yard := range execution.Yards {
@@ -588,11 +616,7 @@ func (cli *CLI) executeTeardownYards(ctx context.Context, orchestrator *applicat
 			err = after()
 		}
 	} else {
-		contexts := execution.contexts()
-		if !execution.full {
-			contexts = execution.snapshot().Registered
-		}
-		service := cli.networkService(contexts)
+		service := cli.networkService(cli.teardownNetworkContexts(execution))
 		if service == nil {
 			return result, errors.New("prepared network cleanup is required for teardown")
 		}
@@ -682,7 +706,7 @@ func (cli *CLI) applyTeardownYard(
 	}
 	yards := execution.snapshot().Registered
 	contextValues["SUBYARD_TEARDOWN_KEEP_SHARED"] = "0"
-	if !execution.full && hasOtherRegisteredLocalYard(loaded.Context.YardName, yards) {
+	if !execution.full && reconcileruntime.HasOtherRegisteredLocalYard(loaded.Context.YardName, yards) {
 		contextValues["SUBYARD_TEARDOWN_KEEP_SHARED"] = "1"
 	}
 	if execution.holdShared {
@@ -725,16 +749,6 @@ func (cli *CLI) retireTornDownActivationPending(loaded config.Loaded) error {
 		return fmt.Errorf("retire pending activation records of the removed yard: %w", err)
 	}
 	return nil
-}
-
-func hasOtherRegisteredLocalYard(current string, yards []domain.Context) bool {
-	for _, yard := range yards {
-		if yard.AccessKind == domain.AccessLocal &&
-			yard.YardName != "default" && yard.YardName != current {
-			return true
-		}
-	}
-	return false
 }
 
 // warnOnEgressFailure applies the host egress rules after a removal. The

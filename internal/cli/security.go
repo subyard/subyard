@@ -113,11 +113,16 @@ func (cli *CLI) auditNetworkSecurity(ctx context.Context, loaded config.Loaded, 
 	}
 	// An absent policy store is no policy: the host egress rules must be gone.
 	if service.Egress != nil && (err == nil || errors.Is(err, yardnetwork.ErrPolicyStoreAbsent)) {
-		checked := service.CheckEgressOf(ctx, stored.Policy, "")
+		egressErr := service.CheckEgressOf(ctx, stored.Policy, yard.Network)
 		if egress != nil {
-			*egress = egressAudit{checked: true, err: checked}
+			*egress = egressAudit{checked: true, err: egressErr}
 		}
-		failure, warning := egressFinding(checked)
+		// Without isolation a foreign bridge port refuses nothing.
+		var finding *yardnetwork.BridgePortError
+		if !stored.Policy.Isolation && !stored.Policy.AppliedIsolation && errors.As(egressErr, &finding) && egressErr == error(finding) {
+			warnings, egressErr = append(warnings, finding.Error()), nil
+		}
+		failure, warning := egressFinding(egressErr)
 		refusals = append(refusals, failure)
 		if warning != "" {
 			warnings = append(warnings, warning)

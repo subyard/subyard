@@ -35,6 +35,21 @@
 - After a rollback to an earlier release, its full uninstall leaves `~/.subyard/yard-state`;
   remove that directory by hand.
 
+### Yard network isolation
+
+- Isolation is on by default on a new host, one without a saved network policy or any Incus
+  instance in any project: its first `yard init` enables it before creating the yard, as
+  `yard network isolation on` does, and its plan says so. `yard init --reset` and
+  `yard cleanup --hard` of the host's only yard make it new again only when no saved network
+  policy survives, so an explicit `isolation off` is kept. An updated host keeps its isolation.
+  Run `yard network isolation off` after that init to disable it; on a new host that cannot
+  isolate, such as one whose yard bridge has a foreign or unknown port or that lacks `nft`, init
+  refuses, and `yard network isolation off` lets it continue.
+- `yard status`, `yard network status` and `yard security` name a yard bridge port that no Incus instance
+  owns, such as an attached uplink. Under isolation it refuses yard starts, `yard init` and `yard update`
+  until the port is detached, as do bridge ports that Incus does not list or cannot read. A configured
+  uplink that is not attached no longer refuses isolation.
+
 ## 0.38.0
 
 ### Coding agents

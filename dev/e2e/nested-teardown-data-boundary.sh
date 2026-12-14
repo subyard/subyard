@@ -502,8 +502,9 @@ assert_outer_vm_ssh_address() {
   foreign="$(incus exec "$OUTER_INSTANCE" --project "$OUTER_PROJECT" -- \
     ip -4 -o address show dev aaa0 scope global \
     | awk 'NR == 1 { split($4, address, "/"); print address[1] }')"
-  pinned="$(incus config device get "$OUTER_INSTANCE" eth0 ipv4.address \
-    --project "$OUTER_PROJECT")"
+  # Under isolation the project profile pins eth0, so read the effective device.
+  pinned="$(incus query "/1.0/instances/$OUTER_INSTANCE?project=$OUTER_PROJECT" \
+    | jq -r '(.expanded_devices // .devices).eth0["ipv4.address"] // ""')"
   [ -n "$eth0" ] || die "$stage: outer VM eth0 has no global IPv4"
   [ -n "$foreign" ] || die "$stage: foreign IPv4 fixture is missing"
   [ "$eth0" != "$foreign" ] || die "$stage: primary and foreign interfaces share an IPv4"

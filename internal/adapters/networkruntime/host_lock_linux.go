@@ -38,6 +38,10 @@ func (HostLock) Acquire(ctx context.Context) (func(), error) {
 	return release, nil
 }
 
+// Ready checks the initialized host lock, as CheckHostLock does; an absent
+// lock reports os.ErrNotExist.
+func (HostLock) Ready() error { return CheckHostLock() }
+
 // EnsureHostLock initializes the fixed host lock during root-owned provisioning.
 func EnsureHostLock() error {
 	if os.Geteuid() != 0 {

@@ -27,6 +27,44 @@ var ErrEgressNotConverged = errors.New("yard egress rules are not applied; run y
 // reconcile, never a start refusal.
 var ErrEgressHostNetworksChanged = errors.New("host networks changed; run yard network reconcile")
 
+// ErrForeignBridgePort reports a yard bridge port that is no Incus instance's
+// host interface, such as an uplink, or ports Incus did not list: yards would
+// reach that network at layer 2 past the host egress rules. Under isolation it
+// refuses the transitions that depend on those rules; otherwise it is a finding.
+var ErrForeignBridgePort = errors.New("a yard bridge may carry a port that no Incus instance owns")
+
+// BridgePortError is a yard bridge with foreign or unknown ports.
+type BridgePortError struct {
+	Bridge  string
+	Ports   []string
+	Unknown bool
+}
+
+func (e *BridgePortError) Unwrap() error { return ErrForeignBridgePort }
+
+func (e *BridgePortError) Error() string {
+	message, next := e.ActivationDiagnostic()
+	return message + "; " + next
+}
+
+// ActivationDiagnostic names the bridge, its finding and the step that clears it.
+func (e *BridgePortError) ActivationDiagnostic() (string, string) {
+	if e.Unknown {
+		return fmt.Sprintf("%v: Incus did not list the ports of bridge %s", ErrForeignBridgePort, e.Bridge),
+			"check that Incus can read the state of bridge " + e.Bridge
+	}
+	return fmt.Sprintf("%v: %s on bridge %s", ErrForeignBridgePort, strings.Join(e.Ports, ", "), e.Bridge),
+		"detach it from the bridge"
+}
+
+// bridgeFinding is the BridgePortError of a managed bridge, if any.
+func bridgeFinding(bridge string, network Network) error {
+	if network.Type != "bridge" || !network.PortsUnknown && len(network.ForeignPorts) == 0 {
+		return nil
+	}
+	return &BridgePortError{Bridge: bridge, Ports: slices.Clone(network.ForeignPorts), Unknown: network.PortsUnknown}
+}
+
 // egressDenied are the special-use IPv4 ranges a yard never reaches through the host.
 var egressDenied = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
 	"169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16",
@@ -162,8 +200,8 @@ func RenderEgress(bridge string, networks map[string]Network, connected []netip.
 	}
 	// Host traffic bridged from an uplink would match the yard rules, and
 	// yards would reach the LAN at layer 2 past them.
-	if uplink := network.Config["bridge.external_interfaces"]; uplink != "" {
-		return "", fmt.Errorf("yard isolation refuses bridge %s: it bridges external interfaces %s", bridge, uplink)
+	if err := bridgeFinding(bridge, network); err != nil {
+		return "", err
 	}
 	accept := ""
 	dhcp := "255.255.255.255"
@@ -252,9 +290,8 @@ func targetFor(policy Policy, requested string) (egressTarget, error) {
 	if bound != "" && requested != "" && requested != bound {
 		return egressTarget{}, fmt.Errorf("yard isolation covers bridge %s, not %s", bound, requested)
 	}
-	if bound == "" {
-		bound = requested
-	}
+	// Rules follow bound yards: while none is bound there are none to apply,
+	// to check or to report as drift.
 	if bound == "" {
 		return egressTarget{}, nil
 	}
@@ -300,12 +337,13 @@ func (t egressTarget) drift(egress EgressHost, networks map[string]Network, with
 		}
 		return nil
 	}
-	if record == nil || record.Bridge != t.Bridge {
-		return fmt.Errorf("%w: bridge %s has no host egress rules", ErrEgressNotConverged, t.Bridge)
-	}
+	// Rendering first reports a bridge the rules cannot cover, applied or not.
 	base, err := t.render(networks, nil)
 	if err != nil {
 		return err
+	}
+	if record == nil || record.Bridge != t.Bridge {
+		return fmt.Errorf("%w: bridge %s has no host egress rules", ErrEgressNotConverged, t.Bridge)
 	}
 	if EgressDigest(base) != record.BaseDigest {
 		return fmt.Errorf("%w: host egress rules differ from the current bridge settings and saved services", ErrEgressNotConverged)
@@ -336,7 +374,8 @@ func (s Service) EgressDrift(policy Policy, networks map[string]Network) error {
 }
 
 // CheckEgress reports whether the applied host egress rules match the saved
-// policy for bridge, or for the bound bridge when bridge is empty.
+// policy. Without an isolated bridge it also reports foreign ports on bridge,
+// the caller's yard bridge, if any: a finding that refuses nothing.
 func (s Service) CheckEgress(ctx context.Context, bridge string) error {
 	stored, err := s.Host.ReadPolicy(ctx)
 	if err != nil && !errors.Is(err, ErrPolicyStoreAbsent) {
@@ -347,30 +386,42 @@ func (s Service) CheckEgress(ctx context.Context, bridge string) error {
 
 // CheckEgressOf is CheckEgress against a policy the caller read.
 func (s Service) CheckEgressOf(ctx context.Context, policy Policy, bridge string) error {
-	target, err := targetFor(policy, bridge)
+	target, err := targetFor(policy, "")
 	if err != nil {
 		return err
 	}
 	var networks map[string]Network
-	if target.Bridge != "" {
+	if target.Bridge != "" || bridge != "" {
 		snapshot, err := s.Host.InspectNetwork(ctx, nil)
 		if err != nil {
 			return err
 		}
 		networks = snapshot.Networks
 	}
-	return target.drift(s.Egress, networks, true)
+	err = target.drift(s.Egress, networks, true)
+	if target.Bridge == "" && bridge != "" {
+		err = domain.CollectRefusals(err, bridgeFinding(bridge, networks[bridge]))
+	}
+	return err
 }
 
 // PrepareEgress renders the rules policy needs, so a refusal stops a command
 // before it changes anything, and reports whether they need a table and so
-// nft. The host prefixes cannot refuse.
-func PrepareEgress(policy Policy, networks map[string]Network) (bool, error) {
+// nft. While no yard is bound, active isolation only refuses a foreign port
+// on bridge, the caller's yard bridge. The host prefixes cannot refuse.
+func PrepareEgress(policy Policy, bridge string, networks map[string]Network) (bool, error) {
 	target, err := targetFor(policy, "")
-	if err == nil {
-		_, err = target.render(networks, nil)
+	if err != nil {
+		return false, err
 	}
-	return target.Bridge != "", err
+	if target.Bridge == "" {
+		if egressActive(policy) && bridge != "" {
+			return false, bridgeFinding(bridge, networks[bridge])
+		}
+		return false, nil
+	}
+	_, err = target.render(networks, nil)
+	return true, err
 }
 
 // ApplyEgress replaces the host egress rules from the policy. Only root

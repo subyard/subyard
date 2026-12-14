@@ -249,27 +249,40 @@ func TestNetworkPolicyStageMapsDriftAndUsesResolvedYard(t *testing.T) {
 	}
 }
 
-type pairedNetworkPolicyFixture struct {
+type stagedNetworkPolicyFixture struct {
 	networkPolicyFixture
-	added []yardnetwork.Pair
+	stage yardnetwork.StagePlan
 }
 
-func (fixture *pairedNetworkPolicyFixture) PairChanges(context.Context, yardnetwork.Yard) ([]yardnetwork.Pair, []yardnetwork.Pair, error) {
-	return fixture.added, nil, nil
+func (fixture *stagedNetworkPolicyFixture) PlanStage(context.Context, yardnetwork.Yard) (yardnetwork.StagePlan, error) {
+	return fixture.stage, nil
 }
 
-// Unsaved declared pairs of the yard keep the network-policy stage pending,
-// so init plans the pairs it saves.
-func TestNetworkPolicyStageIsPendingWhileDeclaredPairsAreUnsaved(t *testing.T) {
-	policy := &pairedNetworkPolicyFixture{added: []yardnetwork.Pair{{From: "demo", To: "broker", Protocol: "tcp", Port: 22, Profile: "client"}}}
+func (fixture *stagedNetworkPolicyFixture) EnsureInit(ctx context.Context, yard yardnetwork.Yard) error {
+	return fixture.Ensure(ctx, yard)
+}
+
+// The stage plan decides the network-policy stage: unsaved declared pairs
+// keep it pending, so init plans the pairs it saves, and its refusals refuse.
+func TestNetworkPolicyStageFollowsItsPlan(t *testing.T) {
+	policy := &stagedNetworkPolicyFixture{stage: yardnetwork.StagePlan{Work: true,
+		Pairs: [2][]yardnetwork.Pair{{{From: "demo", To: "broker", Protocol: "tcp", Port: 22, Profile: "client"}}}}}
 	runtime := Runtime{Yard: domain.Context{YardName: "demo", IncusProject: "subyard-demo", YardInstanceName: "yard-demo", IncusBridge: "incusbr0"},
 		NetworkPolicy: policy, Incus: &testkit.Incus{}}
 	if converged, err := runtime.CheckStage(context.Background(), ports.ReconcileStageNetworkPolicy); err != nil || converged {
 		t.Fatalf("unsaved pair: converged %v, err %v", converged, err)
 	}
-	policy.added = nil
+	refusal := errors.New("planner refusal")
+	policy.stage = yardnetwork.StagePlan{Refusal: refusal}
+	if converged, err := runtime.CheckStage(context.Background(), ports.ReconcileStageNetworkPolicy); err != refusal || converged {
+		t.Fatalf("refusal: converged %v, err %v", converged, err)
+	}
+	policy.stage = yardnetwork.StagePlan{}
 	if converged, err := runtime.CheckStage(context.Background(), ports.ReconcileStageNetworkPolicy); err != nil || !converged {
 		t.Fatalf("saved pairs: converged %v, err %v", converged, err)
+	}
+	if err := runtime.ApplyStage(context.Background(), ports.ReconcileStageNetworkPolicy); err != nil || len(policy.ensured) != 1 {
+		t.Fatalf("apply = %v, ensured %v", err, policy.ensured)
 	}
 }
 
@@ -2890,5 +2903,58 @@ exit "$INCUS_RC"
 	runtime.Environment[len(runtime.Environment)-1] = "INCUS_RC=1"
 	if _, err := runtime.StageEngineChanged(context.Background(), ports.ReconcileStageTestVMs); err == nil {
 		t.Fatal("an unreadable broker engine was treated as observed")
+	}
+}
+
+// boundPolicyFixture is a network policy that binds the yard, or fails to
+// read the saved policy.
+type boundPolicyFixture struct {
+	*networkPolicyFixture
+	bound   bool
+	readErr error
+}
+
+func (fixture boundPolicyFixture) BindsYard(context.Context, string) (bool, error) {
+	return fixture.bound, fixture.readErr
+}
+
+// A reset of the host's only yard keeps the shared bridge and pool when the
+// saved policy binds the yard, and the teardown verifies that retention; a
+// failed policy read refuses before the script runs.
+func TestResetOfTheOnlyBoundYardKeepsTheSharedBridge(t *testing.T) {
+	network := ports.TeardownResource{Kind: "network", Name: "incusbr0", Binding: "network-original", UsedBy: []string{"/1.0/profiles/default"}}
+	pool := ports.TeardownResource{Kind: "pool", Name: "default", Binding: "pool-original"}
+	for _, test := range []struct {
+		name    string
+		bound   bool
+		readErr error
+		want    string
+	}{{name: "bound", bound: true, want: "1"}, {name: "unbound", want: "0"}, {name: "unreadable", readErr: errors.New("policy unreadable")}} {
+		t.Run(test.name, func(t *testing.T) {
+			root := testkit.TempDir(t)
+			marker := filepath.Join(root, "keep-shared")
+			if err := os.Mkdir(filepath.Join(root, "scripts"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			testkit.WriteFile(t, filepath.Join(root, "scripts", "teardown-physical.sh"),
+				[]byte("#!/bin/sh\nprintf %s \"$SUBYARD_TEARDOWN_KEEP_SHARED\" > \"$KEEP_MARKER\"\n"), 0700)
+			approved := []ports.TeardownResource{network, pool, {Kind: "project", Name: "subyard", Binding: "project-original"}}
+			remaining := []ports.TeardownResource{network, pool}
+			incus := &resetSharedInventoryFixture{Incus: &testkit.Incus{}, before: approved, after: remaining}
+			policy := boundPolicyFixture{networkPolicyFixture: &networkPolicyFixture{}, bound: test.bound, readErr: test.readErr}
+			runtime := Runtime{RepositoryRoot: root, Incus: incus, NetworkPolicy: policy, Environment: []string{"KEEP_MARKER=" + marker},
+				TeardownResources: approved, TeardownArtifacts: []ports.TeardownArtifact{},
+				Yard: domain.Context{YardName: "default", IncusProject: "subyard", YardInstanceName: "yard", IncusBridge: "incusbr0"}}
+			err := runtime.Teardown(context.Background())
+			keep, _ := os.ReadFile(marker)
+			switch {
+			case test.readErr != nil:
+				if !errors.Is(err, test.readErr) || len(keep) != 0 {
+					t.Fatalf("unreadable policy: err=%v keep=%q", err, keep)
+				}
+			case string(keep) != test.want || (err == nil) != test.bound:
+				t.Fatalf("keep=%q err=%v", keep, err)
+			}
+		})
 	}
 }

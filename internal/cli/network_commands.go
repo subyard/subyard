@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Subyard/Subyard/internal/adapters/hostruntime"
@@ -41,7 +43,8 @@ Links are bidirectional and apply only to yards on this host.
 With --port, the first yard may connect to that port of the second yard only;
 environment profiles may declare such pairs, which reconcile saves.
 Isolation requires all yards to share one managed Incus bridge.
-Isolation is disabled until explicitly enabled; saved links survive either mode.
+The first yard init on a new host, one without a saved network policy or any Incus
+instance, enables isolation; elsewhere it stays as set. Saved links survive either mode.
 Applying isolation or links while isolation is enabled briefly restarts affected running yards
 and closes their active connections.
 While isolation is enabled, yards on the bridge reach the internet, the gateway's DNS/DHCP
@@ -178,6 +181,11 @@ func (cli *CLI) networkYardLoader(yards []domain.Context) func(yardnetwork.Yard)
 			return config.Loaded{}, false, fmt.Errorf("network yard %q is not registered", yard.Name)
 		}
 		loaded, err := cli.loadInventoryLoaded(yard.Name, config.Loaded{Context: context})
+		// A yard removed by registration, such as one teardown recovers from
+		// its project alone, declares nothing.
+		if errors.Is(err, config.ErrUnknownYard) {
+			return config.Loaded{}, false, nil
+		}
 		if err != nil {
 			return config.Loaded{}, false, err
 		}
@@ -356,7 +364,7 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		if service.Egress == nil {
 			return nil
 		}
-		return service.CheckEgress(ctx, "")
+		return service.CheckEgress(ctx, prepared.Loaded.Context.IncusBridge)
 	}
 	if args[0] == "status" {
 		status, err := service.Status(ctx, yards)
@@ -364,7 +372,11 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			return err
 		}
 		if driftErr := egressDrift(ctx); driftErr != nil {
-			status.Converged = false
+			// Without isolation a foreign bridge port is a finding, not drift.
+			var finding *yardnetwork.BridgePortError
+			if !errors.As(driftErr, &finding) || driftErr != error(finding) || status.Isolation || status.AppliedIsolation {
+				status.Converged = false
+			}
 			status.Diagnostic = strings.TrimPrefix(status.Diagnostic+"; "+driftErr.Error(), "; ")
 		}
 		prepared.displayOnly = func() {
@@ -428,7 +440,15 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		// a recorded table, so a missing nft is reported with it.
 		unreadable, table := recordState()
 		disabling := change.Isolation != nil && !*change.Isolation
-		return domain.CollectRefusals(err, nftRefusal(unreadable || disabling && table))
+		// Nor does it hide a foreign port on the bridge isolation would cover.
+		var bridgeErr error
+		if change.Isolation != nil && *change.Isolation {
+			_, bridgeErr = yardnetwork.PrepareEgress(yardnetwork.Policy{Isolation: true}, prepared.Loaded.Context.IncusBridge, plan.Snapshot.Networks)
+		}
+		if !errors.Is(bridgeErr, yardnetwork.ErrForeignBridgePort) {
+			bridgeErr = nil
+		}
+		return domain.CollectRefusals(err, nftRefusal(unreadable || disabling && table), bridgeErr)
 	}
 	prepared.setGateSubject(networkGateSubject(plan, endpoints))
 	// Only the root helper applies the host egress rules: the command runs
@@ -437,12 +457,17 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 		return service.Egress != nil && egressApplyNeeded(args[0], service.EgressDrift(p.FinalPolicy(), p.Snapshot.Networks))
 	}
 	egressPlanned := egressWork(plan)
-	if egressPlanned {
-		// Refuse before any yard restarts when the rules cannot be applied.
-		needsTable, prepareErr := yardnetwork.PrepareEgress(plan.FinalPolicy(), plan.Snapshot.Networks)
-		if err := domain.CollectRefusals(nftRefusal(needsTable || recordedTable()), prepareErr); err != nil {
-			return err
-		}
+	// yard network isolation off works before yard init created the host
+	// lock, as after a new host refused to isolate: it creates the lock.
+	lock, checked := service.Lock.(interface{ Ready() error })
+	// A missing lock is itself work: the opt-out leaves the host lock in place.
+	lockPlanned := change.Isolation != nil && !*change.Isolation &&
+		checked && errors.Is(lock.Ready(), os.ErrNotExist)
+	// Refuse before any yard restarts when the rules cannot be applied: to
+	// the bound bridge, or else to the selected yard's.
+	needsTable, prepareErr := yardnetwork.PrepareEgress(plan.FinalPolicy(), prepared.Loaded.Context.IncusBridge, plan.Snapshot.Networks)
+	if err := domain.CollectRefusals(nftRefusal(egressPlanned && (needsTable || recordedTable())), prepareErr); err != nil {
+		return err
 	}
 	actionDelta := func(p yardnetwork.Plan, egress bool) (domain.ActionID, domain.ActionDelta, error) {
 		action := domain.ActionID("yard.network.save")
@@ -470,7 +495,11 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 			action = "yard.network.apply"
 			consequences = append(consequences, egressStep.Consequence)
 		}
-		return action, domain.ActionDelta{Changed: p.Changed || egress, Consequences: consequences}, nil
+		if lockPlanned {
+			action = "yard.network.apply"
+			consequences = append([]string{networkLockStep.Consequence}, consequences...)
+		}
+		return action, domain.ActionDelta{Changed: p.Changed || egress || lockPlanned, Consequences: consequences}, nil
 	}
 	prepared.assess = func(context.Context) (domain.ActionID, domain.ActionDelta, error) {
 		return actionDelta(plan, egressPlanned)
@@ -480,6 +509,9 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 	current := plan
 	prepared.steps = func() []domain.OperationStep {
 		steps := plan.OperationSteps(current)
+		if lockPlanned {
+			steps = append([]domain.OperationStep{networkLockStep}, steps...)
+		}
 		if egressPlanned {
 			steps = append(steps, egressStep)
 		}
@@ -515,8 +547,13 @@ func (prepared *preparedCommand) prepareNetwork(ctx context.Context, _ *initBoot
 				break
 			}
 		}
-		if egressPlanned {
+		if egressPlanned || lockPlanned {
 			if err := prepared.CLI.prepareSudoPrivileges(ctx, diagnostics, prepared.CLI.effectiveUID(), "network"); err != nil {
+				return domain.AdapterResult{}, err
+			}
+		}
+		if lockPlanned {
+			if err := prepared.CLI.ensureNetworkLockAsRoot(ctx); err != nil {
 				return domain.AdapterResult{}, err
 			}
 		}
@@ -591,6 +628,27 @@ var egressStep = domain.OperationStep{ID: "egress", Target: "nftables/inet/" + y
 	Consequence: "replace host egress rules (nftables table inet " + yardnetwork.EgressTable +
 		") as root without restarting yards: while isolation is enabled, yards on the bridge reach the internet, " +
 		"the gateway's DNS/DHCP and the host and LAN services their profiles declare, but not the rest of the host or LAN and special-use addresses"}
+
+var networkLockStep = domain.OperationStep{ID: "network-lock", Target: "host network policy lock",
+	Observed: "absent", Desired: "present", Decision: domain.StepApply, Verify: "the lock has its required ownership and mode",
+	Consequence: "create the host network policy lock as root, as yard init does"}
+
+// ensureNetworkLockAsRoot creates the host network policy lock through the
+// engine's root helper, granting it to the operator as yard init does.
+func (cli *CLI) ensureNetworkLockAsRoot(ctx context.Context) error {
+	engine := hostruntime.HelperEnginePath(cli.options.DispatcherPath)
+	arguments := []string{"_network-lock", "ensure"}
+	command := exec.CommandContext(ctx, engine, arguments...)
+	if uid := cli.effectiveUID(); uid != 0 {
+		arguments = append(arguments, strconv.Itoa(uid))
+		command = exec.CommandContext(ctx, "sudo", append([]string{"-n", "--", engine}, arguments...)...)
+	}
+	output, err := command.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("create the host network policy lock as root: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
 
 // egressApplyNeeded reports whether a network command applies the host egress
 // rules as root: when they drifted from the policy it leaves. Changed host

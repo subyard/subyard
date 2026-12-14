@@ -8,8 +8,8 @@ import (
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 
+	"github.com/Subyard/Subyard/internal/adapters/reconcileruntime"
 	"github.com/Subyard/Subyard/internal/adapters/sshagentruntime"
 	"github.com/Subyard/Subyard/internal/config"
 	"github.com/Subyard/Subyard/internal/domain"
@@ -200,14 +200,8 @@ func (cli *CLI) verifyTeardown(ctx context.Context, loaded config.Loaded, execut
 	if err != nil {
 		return err
 	}
-	retainShared := execution.holdShared || hasOtherRegisteredLocalYard(loaded.Context.YardName, execution.snapshot().Registered) || len(survivors) != 0
-	for _, resource := range shared {
-		for _, consumer := range resource.UsedBy {
-			if !strings.HasPrefix(consumer, "/1.0/profiles/default") {
-				retainShared = true
-			}
-		}
-	}
+	retainShared := execution.holdShared ||
+		reconcileruntime.RetainsShared(loaded.Context.YardName, execution.snapshot().Registered, execution.bound, len(survivors), shared)
 	for _, original := range execution.snapshot().Resources {
 		current, exists := remaining[original.Kind+"/"+original.Pool+"/"+original.Name]
 		preserve := execution.keepData && original.Kind != "instance"

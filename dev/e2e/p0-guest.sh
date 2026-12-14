@@ -1697,6 +1697,31 @@ capacity_preflight() {
   recover_stale_real_incus_fixture
   recover_stale_test_default_pool
   p0_capacity_preflight
+  record_network_baseline
+}
+
+# The release smoke clears only yard network policy this run created: before
+# the run's first phase, record whether the host had any. A read that fails
+# records unknown, which owns nothing.
+record_network_baseline() {
+  local baseline="$P0_CAPACITY_STATE_ROOT/network-baseline" key value tables state=new
+  [ ! -e "$baseline" ] || return 0
+  if command -v incus >/dev/null 2>&1; then
+    for key in network_policy network_pairs network_services; do
+      value="$(timeout "${P0_E2E_INCUS_QUERY_TIMEOUT:-120}" incus project get default "user.subyard.$key")" \
+        || { state=unknown; break; }
+      [ -z "$value" ] || state=retained
+    done
+  fi
+  if [ "$state" = new ]; then
+    if tables="$(sudo -n nft list tables inet)"; then
+      ! grep -Fxq 'table inet subyard_egress' <<<"$tables" || state=retained
+    else
+      state=unknown
+    fi
+  fi
+  printf '%s\n' "$state" > "$baseline"
+  printf '  [ ok ] VM%s network baseline=%s\n' "$SUBYARD_E2E_VM" "$state"
 }
 
 dependency_verify() {
@@ -1778,6 +1803,12 @@ dependency_bootstrap() (
 capacity_verify_cleanup() {
   local path project leftover sidecar
   restore_p0_incus_apparmor_default
+  # The run's last consumer of its network baseline has finished.
+  if [ -f "$P0_CAPACITY_STATE_ROOT/network-baseline" ]; then
+    p0_capacity_assert_root_marker
+    find "$P0_CAPACITY_STATE_ROOT/network-baseline" -maxdepth 0 -type f -delete
+    p0_capacity_remove_root_if_empty
+  fi
   [ ! -e "$P0_CAPACITY_STATE_ROOT.subyard-p0-cleanup" ] \
     && [ ! -L "$P0_CAPACITY_STATE_ROOT.subyard-p0-cleanup" ] \
     || die "P0 cleanup receipt remains: $P0_CAPACITY_STATE_ROOT.subyard-p0-cleanup"

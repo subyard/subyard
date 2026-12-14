@@ -72,6 +72,11 @@ type Network struct {
 	Type    string
 	Managed bool
 	Config  map[string]string
+	// ForeignPorts are the bridge's ports that are no Incus instance's host
+	// interface, such as an uplink, sorted.
+	ForeignPorts []string `json:",omitempty"`
+	// PortsUnknown says that Incus did not list or could not read the ports.
+	PortsUnknown bool `json:",omitempty"`
 }
 
 // ReservationClaim identifies the Incus object claiming a reserved address.
@@ -99,6 +104,9 @@ type Snapshot struct {
 	// DeclaredServices maps each yard whose profiles a service source
 	// resolved to the host and LAN services they declare.
 	DeclaredServices map[string][]HostService `json:",omitempty"`
+	// Instances counts the Incus instances in every project. It stays out of
+	// plan fingerprints: instances outside the policy come and go.
+	Instances int `json:"-"`
 }
 
 type Locker interface {

@@ -39,7 +39,8 @@ Links are bidirectional and apply only to yards on this host.
 With --port, the first yard may connect to that port of the second yard only;
 environment profiles may declare such pairs, which reconcile saves.
 Isolation requires all yards to share one managed Incus bridge.
-Isolation is disabled until explicitly enabled; saved links survive either mode.
+The first yard init on a new host, one without a saved network policy or any Incus
+instance, enables isolation; elsewhere it stays as set. Saved links survive either mode.
 Applying isolation or links while isolation is enabled briefly restarts affected running yards
 and closes their active connections.
 While isolation is enabled, yards on the bridge reach the internet, the gateway's DNS/DHCP

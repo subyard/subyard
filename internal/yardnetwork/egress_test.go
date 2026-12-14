@@ -61,9 +61,18 @@ func TestRenderEgressDeniesHostAndSpecialUseFromTheBridge(t *testing.T) {
 		}
 	}
 	external := egressNetworks()
-	external["incusbr0"].Config["bridge.external_interfaces"] = "eth1"
-	if _, err := RenderEgress("incusbr0", external, nil); err == nil || !strings.Contains(err.Error(), "eth1") {
+	uplinked := external["incusbr0"]
+	uplinked.ForeignPorts = []string{"eth1"}
+	external["incusbr0"] = uplinked
+	if _, err := RenderEgress("incusbr0", external, nil); !errors.Is(err, ErrForeignBridgePort) || !strings.Contains(err.Error(), "eth1") {
 		t.Fatalf("rendered rules for a bridge with an uplink: %v", err)
+	}
+	// A configured uplink refuses only once it is a port.
+	external["incusbr0"].Config["bridge.external_interfaces"] = "eth1"
+	uplinked.ForeignPorts = nil
+	external["incusbr0"] = uplinked
+	if _, err := RenderEgress("incusbr0", external, nil); err != nil {
+		t.Fatalf("an absent configured uplink refused: %v", err)
 	}
 }
 

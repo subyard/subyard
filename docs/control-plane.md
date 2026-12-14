@@ -2264,8 +2264,17 @@ and physical postconditions still require runtime checks and behavioral tests.
 `yard network status`, `link A B`, `unlink A B`, `isolation on|off`, and `reconcile`
 manage one physical host. Bare names and selectors qualified with the local HostID are
 accepted; cross-host links require a separate transport and are not supported.
-Isolation is opt-in and is never enabled by installation or upgrade. Links remain saved
-when isolation is disabled. Each link permits traffic in both directions; the graph
+The first `yard init` on a new host, one without a saved network policy or any Incus instance
+in any project, enables isolation in its network-policy stage, before the yard instance exists:
+it applies the plan `yard network isolation on` applies, so it restarts no yard. `yard init
+--reset` and `yard cleanup --hard` of a host's only yard make the host new again only when no
+saved network policy survives; a saved policy, such as an explicit `isolation off`, is kept.
+The init plan discloses the change, and the `cleanup --hard` plan discloses it before deleting
+the yard. A host that cannot isolate, such as one whose yard bridge has a foreign or unknown
+port or that lacks `nft`, refuses the stage with every reason. Run
+`yard network isolation off` after that init to disable isolation, or to let init continue on a
+host that cannot isolate; it creates the host network policy lock when it is missing.
+Installation, upgrade and release-owned service reinstalls never enable isolation. Links remain saved when isolation is disabled. Each link permits traffic in both directions; the graph
 does not add transitive permissions. While isolation is off, links do not restrict traffic.
 
 `link A B --port tcp/PORT` (or `udp/PORT`) saves a directed pair instead: A may open
@@ -2358,8 +2367,12 @@ address space or an ISP-delegated IPv6 `/64`. Prefixes shorter than `/8` (IPv4) 
 (IPv6) are ignored, so a tunnel that carries all traffic never denies the Internet. An
 IPv6 LAN that gives the host only a `/128` through DHCPv6, with its on-link `/64` only in
 the router-advertised route, is covered for that address alone. Traffic between yards on
-the bridge stays governed by the ACLs. Isolation refuses a bridge with `bridge.external_interfaces`: the rules would
-drop the host's own traffic from that uplink, and yards would reach the LAN at layer 2.
+the bridge stays governed by the ACLs. Yards would reach the network of a bridge port that is no Incus
+instance's host interface, such as an attached uplink, at layer 2 past the rules. `yard status`,
+`yard network status` and `yard security` name such a port, and a bridge whose ports Incus does not list
+or cannot read; without isolation `yard security` only warns. Under isolation it also refuses
+`isolation on`, `yard init`, including `--reset`, yard starts, including boot starts, and `yard update`;
+running yards keep running, and `yard stop` and `isolation off` proceed. Detach the port from the bridge.
 `nft` needs root, so only root contexts apply the table: the init network stage, the boot
 reconciler installer that `yard update` runs, the boot reconciler for the bound bridge
 before any power change (a failure starts no yard), and `yard network` commands through

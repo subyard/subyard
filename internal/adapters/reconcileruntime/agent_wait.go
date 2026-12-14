@@ -9,6 +9,7 @@ import (
 
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/ports"
+	"github.com/Subyard/Subyard/internal/yardnetwork"
 )
 
 const (
@@ -19,7 +20,13 @@ const (
 )
 
 func (runtime Runtime) ensureNetworkPolicy(ctx context.Context) error {
-	if err := runtime.NetworkPolicy.Ensure(ctx, runtime.networkPolicyYard()); err != nil || runtime.Yard.YardKind != domain.YardVM {
+	return runtime.ensureNetworkPolicyWith(ctx, runtime.NetworkPolicy.Ensure)
+}
+
+// ensureNetworkPolicyWith applies the network policy with ensure and waits
+// for the agent of a running VM yard that it may have restarted.
+func (runtime Runtime) ensureNetworkPolicyWith(ctx context.Context, ensure func(context.Context, yardnetwork.Yard) error) error {
+	if err := ensure(ctx, runtime.networkPolicyYard()); err != nil || runtime.Yard.YardKind != domain.YardVM {
 		return err
 	}
 	instance, err := runtime.Incus.Instance(ctx, runtime.Yard.IncusProject, runtime.Yard.YardInstanceName)

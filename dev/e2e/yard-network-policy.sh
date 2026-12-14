@@ -416,7 +416,7 @@ host_policy_empty() {
 cleanup() {
   local rc=$? name project_name instance_name project_marker instance_marker
   local inventory mutation_armed=0 has_instance=0 cleanup_failed=0
-  local project_marker_ok=0 instance_marker_ok=0 config_owned=0
+  local project_marker_ok=0 instance_marker_ok=0 config_owned=0 key value
   trap - EXIT INT TERM
   if [ "$rc" = 0 ] && [ "$PRESERVE_SUCCESS" = 1 ] && [ "$WORK_COMPLETE" = 1 ]; then
     exit 0
@@ -522,6 +522,14 @@ cleanup() {
     done
   fi
   host_policy_empty || cleanup_failed=1
+  # Restore the new-host baseline this lane found, so a rerun on a retained
+  # VM starts from it again: the saved policy is the lane's own.
+  if [ "$mutation_armed" = 1 ] && [ "$cleanup_failed" = 0 ] && [ -f "$STATE/.new-host" ]; then
+    for key in network_policy network_pairs network_services; do
+      value="$(incus project get default "user.subyard.$key" 2>/dev/null)" || { cleanup_failed=1; continue; }
+      [ -z "$value" ] || incus project unset default "user.subyard.$key" >/dev/null 2>&1 || cleanup_failed=1
+    done
+  fi
   incus network acl list --project default --format json 2>/dev/null | jq -e '
     [.[] | select(.config["user.subyard.managed"] == "true")] | length == 0
   ' >/dev/null 2>&1 || cleanup_failed=1
@@ -1033,11 +1041,39 @@ for name in "${YARDS[@]}"; do
   ! incus project show "$(project "$name")" >/dev/null 2>&1 \
     || die "retained VM already has project $(project "$name")"
 done
+# A new host has no saved network policy and no Incus instance in any
+# project: only there does the first yard init enable isolation, which this
+# lane checks. It needs a fresh VM, owns the saved policy it then creates
+# and removes it again on cleanup.
+for key in network_policy network_pairs network_services; do
+  value="$(incus project get default "user.subyard.$key")" || die "read user.subyard.$key"
+  [ -z "$value" ] || die "the host has a saved user.subyard.$key; this lane needs a fresh VM"
+done
+instances="$(incus list --all-projects --format csv -c n)" || die 'list Incus instances'
+[ -z "$instances" ] || die 'the host has Incus instances; this lane needs a fresh VM'
+tables="$(sudo -n nft list tables inet)" || die 'list the host nft tables'
+! grep -Fxq 'table inet subyard_egress' <<<"$tables" \
+  || die 'the host has yard egress rules; this lane needs a fresh VM'
+printf '1\n' > "$STATE/.new-host"
 printf '%s\n' "$MARKER" > "$STATE/.armed"
 chmod 0600 "$STATE/.armed"
 
 for name in "${YARDS[@]:0:2}"; do
   yard "$name" init --yes
+  if [ "$name" = "${YARDS[0]}" ]; then
+    # The first yard init on this new host enabled isolation, as isolation
+    # on does, binding the yard it created.
+    status_json | jq -e --arg a "$name" '
+      .isolation == true and .appliedIsolation == true and .converged == true and
+      ([.bindings[].yard.name] == [$a])
+    ' >/dev/null || die 'the first yard init on a new host did not enable isolation'
+    sudo -n nft list table inet subyard_egress >/dev/null \
+      || die 'the first yard init on a new host did not apply the host egress table'
+    # This lane enables isolation explicitly later, so it opts out first.
+    network isolation off --yes
+    status_json | jq -e '.isolation == false and .converged == true and ((.bindings // []) | length == 0)' >/dev/null \
+      || die 'isolation off after the first init did not disable isolation'
+  fi
   yard "$name" start --yes
   mark_yard "$name"
 done

@@ -124,7 +124,7 @@ func TestInitReadyStageObserverKeepsColdAndStoppedTailSerial(t *testing.T) {
 			incus := &testkit.Incus{Reconcile: ports.ReconcileState{InstanceFound: status != "absent"}, Instances: map[string]ports.InstanceInfo{"subyard/yard": {Status: status}}}
 			runtime := reconcileruntime.Runtime{RepositoryRoot: root, Incus: incus, Yard: domain.Context{IncusProject: "subyard", YardInstanceName: "yard"}, Environment: []string{"PATH=/usr/bin:/bin", "CANARY=" + canary}}
 			stages := []application.ReconcileStage{{ID: ports.ReconcileStageMounts, Label: "mounts"}, {ID: ports.ReconcileStageProfileServices, Label: "services"}}
-			runner := initReadyStageObserver(context.Background(), runtime, stages)
+			runner := initReadyStageObserver(context.Background(), runtime, stages, nil)
 			if _, err := os.Stat(canary); !os.IsNotExist(err) {
 				t.Fatalf("cold/stopped planning eagerly observed a tail stage: %v", err)
 			}
@@ -184,12 +184,12 @@ func TestInitStageBatchRefreshObservesLaterNativeDriftWithoutConsumingInput(t *t
 	incus := &testkit.Incus{Reconcile: ports.ReconcileState{InstanceFound: true}, Instances: map[string]ports.InstanceInfo{"subyard/yard": {Status: "running"}}}
 	runtime := reconcileruntime.Runtime{RepositoryRoot: root, Incus: incus, Stdin: input, Yard: domain.Context{IncusProject: "subyard", YardInstanceName: "yard"}, Environment: []string{"PATH=/usr/bin:/bin", "STATE=" + state, "CALLS=" + calls}}
 	stages := []application.ReconcileStage{{ID: ports.ReconcileStageMounts, Label: "mounts"}, {ID: ports.ReconcileStageProfileServices, Label: "services"}}
-	approved, err := (application.Reconciler{Stages: stages, Runner: initReadyStageObserver(context.Background(), runtime, stages)}).Plan(context.Background())
+	approved, err := (application.Reconciler{Stages: stages, Runner: initReadyStageObserver(context.Background(), runtime, stages, nil)}).Plan(context.Background())
 	if err != nil || approved.Pending() != 0 || input.Len() != len("operator payload\n") {
 		t.Fatalf("initial read consumed input or required work: plan=%+v err=%v remaining=%d", approved, err, input.Len())
 	}
 	testkit.WriteFile(t, state, []byte("drift"), 0o600)
-	_, err = (application.Reconciler{Stages: stages, Runner: initReadyStageObserver(context.Background(), runtime, stages)}).RefreshApproved(context.Background(), approved)
+	_, err = (application.Reconciler{Stages: stages, Runner: initReadyStageObserver(context.Background(), runtime, stages, nil)}).RefreshApproved(context.Background(), approved)
 	if !errors.Is(err, domain.ErrPlanStale) || !strings.Contains(err.Error(), `init stage "profile-services" now requires work (owner=sample native-exit=1)`) || input.Len() != len("operator payload\n") {
 		t.Fatalf("fresh batch accepted drift or consumed operator input: %v", err)
 	}

@@ -38,7 +38,11 @@ type Host struct {
 	FailACL bool
 	// FailPolicyAfterStart fails the next policy write that follows a start.
 	FailPolicyAfterStart bool
-	version              int
+	// FailInspect fails every network inspection.
+	FailInspect error
+	// Inspections counts the network inspections.
+	Inspections int
+	version     int
 }
 
 // NewHost returns a host with an empty policy and the snapshot.
@@ -78,7 +82,13 @@ func (h *Host) WritePolicy(_ context.Context, old yardnetwork.StoredPolicy, p ya
 }
 
 func (h *Host) InspectNetwork(context.Context, []yardnetwork.Yard) (yardnetwork.Snapshot, error) {
-	return Clone(h.Snapshot), nil
+	h.Inspections++
+	if h.FailInspect != nil {
+		return yardnetwork.Snapshot{}, h.FailInspect
+	}
+	snapshot := Clone(h.Snapshot)
+	snapshot.Instances = h.Snapshot.Instances
+	return snapshot, nil
 }
 
 // Index returns the snapshot index of yard y.
@@ -211,11 +221,24 @@ type CurrentEgress struct{ Host yardnetwork.Host }
 
 func (e CurrentEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
 	applied := &Egress{}
-	service := yardnetwork.Service{Host: e.Host, Lock: &Lock{}, Egress: applied}
+	service := yardnetwork.Service{Host: portlessHost{e.Host}, Lock: &Lock{}, Egress: applied}
 	if err := service.ApplyEgress(context.Background(), ""); err != nil {
 		return nil, err
 	}
 	return applied.ReadEgress()
+}
+
+// portlessHost hides bridge port findings, which refuse an apply: the
+// current rules were applied before they appeared.
+type portlessHost struct{ yardnetwork.Host }
+
+func (h portlessHost) InspectNetwork(ctx context.Context, yards []yardnetwork.Yard) (yardnetwork.Snapshot, error) {
+	snapshot, err := h.Host.InspectNetwork(ctx, yards)
+	for name, network := range snapshot.Networks {
+		network.ForeignPorts, network.PortsUnknown = nil, false
+		snapshot.Networks[name] = network
+	}
+	return snapshot, err
 }
 
 func (CurrentEgress) ConnectedPrefixes(string) ([]netip.Prefix, error) { return nil, nil }

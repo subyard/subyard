@@ -146,6 +146,9 @@ type CLI struct {
 	retainedAdapterCompatibility bool
 	updateProgress               io.Writer
 	releaseTransitionChild       bool
+	// initDefaultIsolation lets yard init, as the operator runs it, turn
+	// isolation on for a new host.
+	initDefaultIsolation bool
 	// migrationOperatorInput is the descriptor of the operator terminal a
 	// release engine receives with its grant, for the live work question only.
 	migrationOperatorInput int
@@ -1630,9 +1633,10 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 
 // printEgressDrift names this host's egress rules that differ from its saved
 // network policy, such as a removed service still applied after an
-// interrupted command. It reads only; drift is not a failure. A remote host
-// reports its own drift in its own status. A security audit earlier in the
-// same status read may have checked the rules already; audited holds that.
+// interrupted command, and a foreign port on the yard's bridge. It reads
+// only; neither is a failure. A remote host reports its own drift in its own
+// status. A security audit earlier in the same status read may have checked
+// the rules already; audited holds that.
 func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string, audited *egressAudit) {
 	var err error
 	if audited != nil && audited.checked {
@@ -1642,7 +1646,10 @@ func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, inde
 		if service == nil || service.Egress == nil {
 			return
 		}
-		err = service.CheckEgress(ctx, "")
+		err = service.CheckEgress(ctx, loaded.Context.IncusBridge)
+	}
+	if finding := (*yardnetwork.BridgePortError)(nil); errors.As(err, &finding) {
+		fmt.Fprintf(cli.options.Stdout, "%snetwork  %v\n", indent, finding)
 	}
 	if errors.Is(err, yardnetwork.ErrEgressNotConverged) || errors.Is(err, yardnetwork.ErrEgressHostNetworksChanged) {
 		fmt.Fprintf(cli.options.Stdout, "%snetwork  host egress rules drift: %v\n", indent, err)

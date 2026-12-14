@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -404,5 +405,25 @@ func TestCleanupPredeleteFailuresKeepOriginalAndCheckpoint(t *testing.T) {
 				t.Fatal("independent completed backup lost")
 			}
 		})
+	}
+}
+
+// cleanup --hard discloses on its reset step, in the consequences its
+// operation plan shows before it deletes the yard, that recreating the
+// host's only yard can enable isolation, as yard init does on a new host.
+func TestHardCleanupDisclosesConditionalIsolation(t *testing.T) {
+	steps := hardCleanupSteps(domain.Context{IncusProject: "subyard", YardInstanceName: "yard"})
+	if err := domain.ValidateOperationSteps(steps); err != nil {
+		t.Fatal(err)
+	}
+	reset := slices.IndexFunc(steps, func(step domain.OperationStep) bool { return step.ID == "cleanup.hard.reset" })
+	disclosed := func(text string) bool {
+		return strings.Contains(text, "without a saved network policy or any Incus instance") && strings.Contains(text, "enable yard network isolation")
+	}
+	if reset >= 0 && !strings.Contains(steps[reset].Consequence, "until yard network isolation off lets it continue") {
+		t.Fatalf("reset step = %q", steps[reset].Consequence)
+	}
+	if reset < 0 || !disclosed(steps[reset].Consequence) || !slices.ContainsFunc(domain.OperationStepConsequences(steps), disclosed) {
+		t.Fatalf("steps = %+v", steps)
 	}
 }

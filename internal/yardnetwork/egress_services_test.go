@@ -58,9 +58,9 @@ func TestSavingAServiceAppliesTheHostRulesAsRoot(t *testing.T) {
 		}
 		return nil, true, nil
 	}
-	added, removed, err := s.ServiceChanges(ctx, fixtureYards(h)[0])
-	if err != nil || len(added) != 1 || added[0] != declared || len(removed) != 0 {
-		t.Fatalf("changes = %+v %+v %v", added, removed, err)
+	stage, err := s.PlanStage(ctx, fixtureYards(h)[0])
+	if err != nil || len(stage.Services[0]) != 1 || stage.Services[0][0] != declared || len(stage.Services[1]) != 0 {
+		t.Fatalf("changes = %+v %v", stage.Services, err)
 	}
 	rootCalls := 0
 	s.ApplyEgressAsRoot = func(context.Context) error { rootCalls++; return nil }

@@ -348,8 +348,12 @@ case "$phase" in
     yard config set RESOURCE_VPN_IPV4 "$address" --scope yard --yes
     yard config set RESOURCE_VPN_INTERFACE "$interface" --scope yard --yes
     yard config set RESOURCE_AWG_PORT 51820 --scope yard --yes
+    # The first init on this fresh host enabled isolation; the plain init
+    # phase starts without it, so the isolation phase can turn it on.
     if [ "$phase" = init-isolated ]; then
       yard network isolation on --yes
+    else
+      yard network isolation off --yes
     fi
     yard start --yes
     # Hosted runners share Docker Hub's anonymous pull limit; the stock app's server

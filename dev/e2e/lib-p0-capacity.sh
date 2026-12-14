@@ -534,7 +534,7 @@ p0_capacity_preflight() {
   p0_capacity_recover_stale_roots || return
   p0_capacity_reset_build_cache || return
   stale="$(find "$P0_CAPACITY_STATE_ROOT" -mindepth 1 -maxdepth 1 \
-    ! -name .subyard-p0-marker ! -name go-build -print -quit)"
+    ! -name .subyard-p0-marker ! -name go-build ! -name network-baseline -print -quit)"
   [ -z "$stale" ] \
     || p0_capacity_die "stale P0 state remains before the lane: $stale" || return
   install -d -m 0755 "$P0_CAPACITY_MODULE_CACHE"

@@ -181,6 +181,11 @@ func (execution *initExecution) operationSteps() []domain.OperationStep {
 		}
 		consequence := desired
 		if native.Stage.ID == ports.ReconcileStageNetworkPolicy {
+			if execution.networkDefault {
+				consequence = "enable yard network isolation on this new host, as yard network isolation on does; yard network isolation off disables it"
+			} else if execution.networkMayDefault {
+				consequence += "; " + defaultIsolationConsequence
+			}
 			consequence = networkPolicyConsequence(consequence, execution.networkPairs, execution.networkServices)
 		}
 		if detach := execution.extrasDetach; native.Stage.ID == ports.ReconcileStageExtras && detach.Unverified {
@@ -306,8 +311,9 @@ func (execution *initExecution) stateBinding() string {
 		Hooks     string
 		Pairs     [2][]yardnetwork.Pair
 		Services  [2][]yardnetwork.HostService
+		Default   [2]bool
 	}{
-		execution.legacyContinuation.binding(), bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.stateBinding(), execution.runtimePlan.Binding(), execution.hookPlan.Binding(), execution.networkPairs, execution.networkServices})
+		execution.legacyContinuation.binding(), bootstrap, integration, setups, execution.powerPaths, execution.hostID, slices.Clone(execution.powerYards), execution.approvedPlan, execution.teardownResources, execution.resetBinding(), execution.profileProvision.stateBinding(), execution.runtimePlan.Binding(), execution.hookPlan.Binding(), execution.networkPairs, execution.networkServices, [2]bool{execution.networkDefault, execution.networkMayDefault}})
 }
 
 func (execution *initExecution) resetBinding() string {
@@ -441,31 +447,47 @@ func (execution *initExecution) bridgeConversionConsequence() string {
 	return ""
 }
 
-// assessNetworkPairs records the pairs that the pending network-policy stage
-// saves for this yard under isolation, so the plan names each target it
-// restarts before confirmation. Without Incus no policy is saved yet, so
-// there is no isolation and nothing to assess.
-func (execution *initExecution) assessNetworkPairs(ctx context.Context, runtime reconcileruntime.Runtime) error {
+// defaultIsolationConsequence is the network-policy stage on a host that
+// init cannot read before the stage runs.
+const defaultIsolationConsequence = "if the host is then without a saved network policy or any Incus instance, " +
+	"enable yard network isolation, as yard init does on a new host"
+
+// recordNetworkStage records what the pending network-policy stage saves
+// and whether it turns isolation on, from its plan. On reset, or without a
+// plan, it records the yard's declarations: the stage may save them and,
+// with DefaultOn, enable isolation. A conditional stage under isolation, or
+// one that enables it, reports the declarations it cannot resolve, as the
+// plan does not refuse them.
+func (execution *initExecution) recordNetworkStage(runtime reconcileruntime.Runtime) error {
 	execution.networkPairs = [2][]yardnetwork.Pair{}
 	execution.networkServices = [2][]yardnetwork.HostService{}
-	if execution.mode == initReset || runtime.Incus == nil || !slices.ContainsFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
+	execution.networkDefault, execution.networkMayDefault = false, false
+	service, _ := runtime.NetworkPolicy.(*yardnetwork.Service)
+	index := slices.IndexFunc(execution.plan.Steps, func(step application.ReconcileStep) bool {
 		return step.Stage.ID == ports.ReconcileStageNetworkPolicy && !step.Converged
-	}) {
+	})
+	if service == nil || index < 0 {
 		return nil
 	}
-	if _, err := runtime.Incus.Server(ctx); err != nil {
-		return ctx.Err()
+	planned := execution.mode != initReset && execution.networkStageErr == nil
+	if planned {
+		stage := execution.networkStage
+		execution.networkPairs, execution.networkServices, execution.networkDefault = stage.Pairs, stage.Services, stage.Default
+		// Without isolation, now or by default, the stage saves nothing a
+		// declaration could refuse.
+		saved := stage.Plan.Before.Policy
+		if !execution.plan.Steps[index].Conditional || !stage.Default && !saved.Isolation && !saved.AppliedIsolation {
+			return nil
+		}
 	}
-	added, removed, err := runtime.NetworkPairChanges(ctx)
+	pairs, services, err := service.Declarations(networkYard(execution.loaded.Context))
 	if err != nil {
 		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageNetworkPolicy, err)
 	}
-	execution.networkPairs = [2][]yardnetwork.Pair{added, removed}
-	addedServices, removedServices, err := runtime.NetworkServiceChanges(ctx)
-	if err != nil {
-		return fmt.Errorf("check init stage %q: %w", ports.ReconcileStageNetworkPolicy, err)
+	if !planned {
+		execution.networkMayDefault = service.DefaultOn
+		execution.networkPairs[0], execution.networkServices[0] = pairs, services
 	}
-	execution.networkServices = [2][]yardnetwork.HostService{addedServices, removedServices}
 	return nil
 }
 

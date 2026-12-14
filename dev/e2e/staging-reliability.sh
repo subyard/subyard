@@ -1296,6 +1296,9 @@ PYBASELINE
   incus project set "$PROJECT" "user.subyard-e2e.image-cache=$MARKER"
   verify_broker_installation || die 'activated broker differs from candidate'
   assert_broker_bridge_filter_disabled
+  # The update keeps the isolation the published release left: off.
+  runtime_yard network status --json | jq -e '.isolation == false and ((.bindings // []) | length == 0)' >/dev/null \
+    || die 'the update changed the isolation of the updated host'
   [ "$(sha256sum "$candidate_engine" | cut -d' ' -f1)" = "$(sha256sum "$SUBYARD_HOME/runtime/current/bin/yard-engine" | cut -d' ' -f1)" ] \
     || die 'installed engine differs from frozen candidate'
   # A new release recreates the registered broker: a new runtime with no
