@@ -37,7 +37,7 @@ cleanup() {
     done
     # Owner unit history explains a runtime that turns stale after its apply.
     guest systemctl show subyard-telemetry.service subyard-telemetry-runs.service --no-pager \
-      -p Id,ActiveState,SubState,UnitFileState,User,MainPID,ActiveEnterTimestamp,InactiveEnterTimestamp,NRestarts || true
+      -p Id,ActiveState,SubState,UnitFileState,User,MainPID,ExecStart,ActiveEnterTimestamp,InactiveEnterTimestamp,NRestarts || true
     guest journalctl --no-pager -o short-precise -n 60 -u subyard-telemetry.service -u subyard-telemetry-runs.service || true
     guest python3 - <<'PYG'
 import json,pwd

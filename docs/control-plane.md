@@ -3283,7 +3283,8 @@ and profiles with host owner or infrastructure services cannot declare it.
 The hook accepts `observe`, or `apply OPERATION_ID ACTUAL_SHA256 DESIRED_SHA256`, and emits only a
 bounded JSON object with `state`, `actual`, `desired`, optional `hook_binding` and optional
 `ownership_absent`. States are `absent`, `deferred`, `current` and `stale`. Installed states
-carry lowercase SHA-256 fingerprints. Observe must not mutate state.
+carry lowercase SHA-256 fingerprints. Observe must not mutate state. Fingerprints must not depend
+on process state such as a main PID or exec status, which a manager reload or restart changes.
 A `stale` observation may add one `consequence`: a short sentence of at most 200 bytes from a
 plain-text alphabet, such as a service restart that apply performs. Update, migrate and `yard init`
 plans disclose it before their single confirmation; release plans name the yards once per distinct
