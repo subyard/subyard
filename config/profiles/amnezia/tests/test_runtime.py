@@ -1027,6 +1027,7 @@ case "$*" in
   *user.subyard.managed*) echo true ;;
   *list-boots*) printf '%s' '{boot}' ;;
   console*) printf '%s' '{console}' ;;
+  *unattended-upgrades*) printf 'recent 42 apt-get\nlock apt-get\nunit apt-daily.service active\nprivate-native-canary 7\n' ;;
   *) echo private-native-canary; exit {0 if ran else 255} ;;
 esac
 ''')
@@ -1089,6 +1090,9 @@ esac
                 self.assertIn('amnezia_capture_vpn_boot   0 fedcba9876543210fedcba9876543210 Sun 2026-11-29 15:27:50 UTC '
                               'Sun 2026-11-29 15:28:44 UTC', lines)
                 self.assertEqual(sum(line.startswith('amnezia_capture_vpn_boot') for line in lines), 5)
+                self.assertEqual([line for line in lines if line.startswith('amnezia_capture_vpn_process')],
+                                 ['amnezia_capture_vpn_process recent 42 apt-get', 'amnezia_capture_vpn_process lock apt-get',
+                                  'amnezia_capture_vpn_process unit apt-daily.service active'])
                 self.assertIn('amnezia_capture_owner_kernel [ 21.000000] vsock: peer [address] [address] [address] timed out', lines)
                 self.assertNotRegex(summary.stdout, r'[0-9]{1,3}(\.[0-9]{1,3}){3}')
                 for private in ('private-boot-canary', 'private-native-canary', 'private-kernel-canary',

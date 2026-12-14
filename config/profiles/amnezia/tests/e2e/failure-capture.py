@@ -32,6 +32,20 @@ builds=$(ps -eo etimes=,args= | awk '$2 == "docker" && $3 == "build" { n++; if (
 if docker image inspect amnezia-xray >/dev/null 2>&1; then image=present; else image=absent; fi
 printf '%s %s %s %s\n' "$container" "$now" "$builds" "$image"
 """
+# Processes the native app's session started on the server, by name and age only (no
+# arguments), plus package-lock holders and periodic apt units, to explain a stalled apply.
+PROCESS_PROBE = r"""
+ps -eo etimes=,ppid=,comm= | awk '$1 < 900 && $2 != 2 { printf "recent %d %s\n", $1, $3 }'
+for fd in /proc/[0-9]*/fd/*; do
+  case "$(readlink "$fd" 2>/dev/null)" in
+    /var/lib/dpkg/lock | /var/lib/dpkg/lock-frontend | /var/lib/apt/lists/lock | /var/cache/apt/archives/lock)
+      pid=${fd#/proc/}; pid=${pid%%/*}; printf 'lock %s\n' "$(cat "/proc/$pid/comm" 2>/dev/null)" ;;
+  esac
+done
+for unit in apt-daily.service apt-daily-upgrade.service unattended-upgrades.service; do
+  printf 'unit %s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null)"
+done
+"""
 PROBES = {
     'managed': ['incus', 'config', 'get', INSTANCE, 'user.subyard.managed', '--project', PROJECT],
     'state': ['incus', 'query', f'/1.0/instances/{INSTANCE}/state?project={PROJECT}'],
@@ -51,6 +65,7 @@ PROBES = {
                   'amnezia-awg2'],
     # Whether a settings apply restarted the native XRay server and rewrote its configuration.
     'xray': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c', XRAY_PROBE],
+    'processes': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c', PROCESS_PROBE],
     # The newest console bytes explain a stall; a long log must not fail the probe.
     'console': ['bash', '-o', 'pipefail', '-c', 'incus console "$1" --project "$2" --show-log | tail -c 60000',
                 'console', INSTANCE, PROJECT],
@@ -246,11 +261,18 @@ def summary(path):
             for line in lines[-40:]:
                 print(prefix, ADDRESS.sub('[address]', line)[:400])
         print(xray_line(archive.extractfile('xray.stdout').read().decode('utf-8', 'replace')))
+        text = archive.extractfile('processes.stdout').read().decode('utf-8', 'replace')
+        for line in [line for line in text.splitlines() if PROCESS.fullmatch(line)][-60:]:
+            print('amnezia_capture_vpn_process', line)
     return 0
 
 
 XRAY = re.compile(r'([a-z]{1,12}) (true|false) (true|false) (-?[0-9]{1,5}) ([0-9]{1,12}) ([0-9]{1,12}) ([0-9]{1,12})'
                   r' ([0-9]{1,3}) ([0-9]{1,9}) (present|absent)')
+
+
+PROCESS = re.compile(r'recent [0-9]{1,9} [A-Za-z0-9_.:/()+@-]{1,16}|lock [A-Za-z0-9_.:/()+@-]{0,16}'
+                     r'|unit [a-z-]{1,32}\.service [a-z-]{0,16}')
 
 
 def xray_line(text):
