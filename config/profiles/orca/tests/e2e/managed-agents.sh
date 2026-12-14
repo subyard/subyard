@@ -34,10 +34,12 @@ orca_xdg="$(guest_root sh -c "tr '\\0' '\\n' < /proc/$orca_pid/environ | sed -n 
 [ -n "$orca_xdg" ] || die 'Orca server exposes no XDG_DATA_HOME to its agents'
 # The adoption fixture installed the developer's Claude with Orca's data home, so the developer's
 # command leads into Orca's copy. Discovery passes ran since then and kept that copy.
-case "$(guest_root readlink -e /home/dev/.local/bin/claude)" in
-  "$orca_xdg/claude/versions/"*) ;;
-  *) die "Orca's copy that the developer's command leads into was not kept" ;;
-esac
+if [ "$CLAUDE_ADOPTION" = 1 ]; then
+  case "$(guest_root readlink -e /home/dev/.local/bin/claude)" in
+    "$orca_xdg/claude/versions/"*) ;;
+    *) die "Orca's copy that the developer's command leads into was not kept" ;;
+  esac
+fi
 
 # Claude and Codex are the developer's own self-updating commands in ~/.local/bin.
 assert_developer_agents() { # phase
