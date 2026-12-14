@@ -76,11 +76,12 @@ Usage: yard start
 summarize all yards or show one selected yard in detail.
 
 ```text
-Usage: yard status [--all]
+Usage: yard status [--all] [--refresh]
 
 Without a yard selector, show the owner-inventory summary for all known yards.
 With -Y/--yard or @<yard>, show detailed status for that one yard.
 --all explicitly requests the summary and overrides a yard selector.
+--refresh rechecks a local yard's readiness instead of showing recorded checks.
 ```
 
 ## space

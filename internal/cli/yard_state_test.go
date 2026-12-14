@@ -226,3 +226,31 @@ func TestYardStateSettlesOnlyAfterSettleAge(t *testing.T) {
 		}
 	}
 }
+
+// Detailed status reads a current snapshot instead of rewriting it, asks for a
+// refresh when a live check disagrees, and rechecks on --refresh.
+func TestYardStateDetailedStatusReadsCurrentSnapshot(t *testing.T) {
+	fixture, id, incus := yardStateFixture(t)
+	store := yardstate.Store{Root: filepath.Join(fixture.DataHome, yardstate.Directory)}
+	runYardStateCLI(t, fixture, incus, "-Y", "default", "status")
+	written := store.Read(id)
+	if _, requests := runYardStateCLI(t, fixture, incus, "-Y", "default", "status"); requests != 0 || !store.Read(id).ObservedAt.Equal(written.ObservedAt) {
+		t.Fatalf("a current snapshot was probed again or refreshed (%d requests)", requests)
+	}
+	disagreeing := *written
+	disagreeing.Records = []yardstate.Record{{Source: yardstate.SourceSecurity, State: yardstate.StateReady}}
+	if written.Records[0].State == yardstate.StateReady {
+		disagreeing.Records[0] = yardstate.Record{Source: yardstate.SourceSecurity, State: yardstate.StateDrift,
+			Findings: []yardstate.Finding{{ID: "check", Reason: "The security check fails", Repair: "security"}}}
+	}
+	if err := store.Write(id, disagreeing); err != nil {
+		t.Fatal(err)
+	}
+	if _, requests := runYardStateCLI(t, fixture, incus, "-Y", "default", "status"); requests != 1 {
+		t.Fatalf("a live check that disagrees with the record requested %d refreshes", requests)
+	}
+	runYardStateCLI(t, fixture, incus, "-Y", "default", "status", "--refresh")
+	if refreshed := store.Read(id); refreshed.ObservedAt.Equal(written.ObservedAt) || !yardstate.SameRecords(refreshed.Records, written.Records) {
+		t.Fatalf("--refresh did not recheck: %+v", refreshed)
+	}
+}

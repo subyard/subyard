@@ -90,28 +90,62 @@ func (cli *CLI) writeYardState(ctx context.Context, wait time.Duration, store ya
 	return store.Write(id, yardstate.Snapshot{Schema: yardstate.Schema, Inputs: inputs, ObservedAt: observedAt.UTC(), Settled: settled, Records: records}) == nil
 }
 
-// observeYardState makes a detailed status read write its records through to
-// the yard's snapshot. It returns the reader to use and the write to run after
-// the read; a yard without a stable ID keeps no snapshot.
-func (cli *CLI) observeYardState(ctx context.Context, yard domain.Context, facts ports.StatusFactsReader) (ports.StatusFactsReader, func()) {
+// observeYardState serves a detailed status read from the yard's current
+// snapshot, or probes live and writes the records through. From a current
+// snapshot, each running resource renders its recorded readiness; one without
+// a record probes live, and that, or a live security verdict that disagrees
+// with the record, requests a refresh. The returned func runs after the read
+// and reports when the reused records were observed: zero when none was.
+// A yard without a stable ID keeps no snapshot.
+func (cli *CLI) observeYardState(ctx context.Context, yard domain.Context, facts ports.StatusFactsReader, refresh bool) (ports.StatusFactsReader, func() time.Time) {
 	runtime, ok := facts.(statusruntime.Runtime)
 	store, stored := cli.yardStateStore()
 	id := localYardID(yard)
 	if !ok || !stored || id == "" || yard.AccessKind != domain.AccessLocal {
-		return facts, func() {}
+		return facts, func() time.Time { return time.Time{} }
 	}
 	inputs, ok := cli.yardStateInputs(ctx, store, id, yard)
 	if !ok {
-		return facts, func() {}
+		return facts, func() time.Time { return time.Time{} }
+	}
+	observedAt := cli.yardStateNow()
+	if snapshot := store.Read(id); !refresh && yardstate.Assess(snapshot, inputs, observedAt) == yardstate.Current {
+		// An unknown record still probes live: the probe may answer now.
+		previous, rendered := map[string]yardstate.Record{}, map[string]yardstate.Record{}
+		for _, record := range snapshot.Records {
+			previous[record.Source] = record
+			if record.State != yardstate.StateUnknown {
+				rendered[record.Source] = record
+			}
+		}
+		reused, missed := false, false
+		runtime.Recorded = func(source string) (yardstate.Record, bool) {
+			record, ok := rendered[source]
+			reused = reused || ok
+			return record, ok
+		}
+		runtime.Observe = func(record yardstate.Record) {
+			recorded, ok := previous[record.Source]
+			missed = missed || !ok || !yardstate.SameRecords([]yardstate.Record{recorded}, []yardstate.Record{record})
+		}
+		return runtime, func() time.Time {
+			if missed {
+				cli.requestYardStateRefresh(store, "")
+			}
+			if !reused {
+				return time.Time{}
+			}
+			return snapshot.ObservedAt
+		}
 	}
 	var records []yardstate.Record
-	observedAt := cli.yardStateNow()
 	runtime.Observe = func(record yardstate.Record) { records = append(records, record) }
-	return runtime, func() {
+	return runtime, func() time.Time {
 		// Status never waits for an owner mutation to record what it showed.
 		if ctx.Err() == nil {
 			cli.writeYardState(ctx, 10*time.Millisecond, store, id, inputs, observedAt, records)
 		}
+		return time.Time{}
 	}
 }
 

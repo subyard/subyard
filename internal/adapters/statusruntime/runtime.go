@@ -43,6 +43,9 @@ type Runtime struct {
 	ProbeTimeout time.Duration
 	// Observe, when set, receives each state record a read observes.
 	Observe func(yardstate.Record)
+	// Recorded, when set, returns a current record by source; a resource
+	// with one renders it instead of running its readiness probe.
+	Recorded func(source string) (yardstate.Record, bool)
 }
 
 type SpaceMeasurement struct {
@@ -575,8 +578,15 @@ func (runtime Runtime) resourceReadiness(ctx context.Context, definition resourc
 	if definition.Readiness == "" {
 		return nil
 	}
-	record := runtime.readinessRecord(ctx, definition)
-	runtime.observe(record)
+	var record yardstate.Record
+	recorded := false
+	if runtime.Recorded != nil {
+		record, recorded = runtime.Recorded(yardstate.ResourcePrefix + definition.Profile + "." + definition.Name)
+	}
+	if !recorded {
+		record = runtime.readinessRecord(ctx, definition)
+		runtime.observe(record)
+	}
 	if record.State == yardstate.StateUnknown {
 		return []domain.SharedResourceStatus{{
 			Profile: definition.Profile, Name: definition.Name + "-readiness", State: "?", Hint: record.Diagnostic,

@@ -14,6 +14,8 @@
   security failure, with the time of the last check and the command for details. It reads the last
   check and never probes; a `yard` command whose yard was not checked since a change or for six hours
   starts a background check.
+- Detailed `yard status` shows resource readiness from the last check when nothing changed since,
+  with its time; `yard status --refresh` checks again.
 - After a rollback to an earlier release, its full uninstall leaves `~/.subyard/yard-state`;
   remove that directory by hand.
 

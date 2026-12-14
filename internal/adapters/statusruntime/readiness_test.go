@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -103,6 +104,18 @@ func TestResourceReadinessAddsDriftRowsWithRepair(t *testing.T) {
 		"alpha_is-up", "alpha_readiness", "beta_is-up", "beta_readiness", "delta_is-up", "gamma_is-up", "gamma_readiness",
 	}) {
 		t.Fatalf("probe calls: %v", calls)
+	}
+	// Current records render the same rows without a readiness probe.
+	if err := os.Remove(calls); err != nil {
+		t.Fatal(err)
+	}
+	runtime.Recorded = func(source string) (yardstate.Record, bool) {
+		index := slices.IndexFunc(records, func(record yardstate.Record) bool { return record.Source == source })
+		return records[max(index, 0)], index >= 0
+	}
+	if again := runtime.resourceStatus(context.Background(), true); !reflect.DeepEqual(again, want) ||
+		!reflect.DeepEqual(readCalls(t, calls), []string{"alpha_is-up", "beta_is-up", "delta_is-up", "gamma_is-up"}) {
+		t.Fatalf("recorded rows %+v after calls %v", again, readCalls(t, calls))
 	}
 }
 

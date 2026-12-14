@@ -1472,17 +1472,20 @@ func (cli *CLI) runStatus(
 	explicit bool,
 	arguments []string,
 ) int {
-	all := !cli.yardSelectionExplicit(loaded, explicit)
+	all, refresh := !cli.yardSelectionExplicit(loaded, explicit), false
 	for _, argument := range arguments {
 		switch argument {
 		case "--all":
 			all = true
+		case "--refresh":
+			refresh = true
 		case "-h", "--help":
-			fmt.Fprintf(cli.options.Stdout, `Usage: %s status [--all]
+			fmt.Fprintf(cli.options.Stdout, `Usage: %s status [--all] [--refresh]
 
 Without a yard selector, show the owner-inventory summary for all known yards.
 With -Y/--yard or @<yard>, show detailed status for that one yard.
 --all explicitly requests the summary and overrides a yard selector.
+--refresh rechecks a local yard's readiness instead of showing recorded checks.
 `, cli.options.Program)
 			return 0
 		case "--yes":
@@ -1512,7 +1515,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 					cli.errorf("status: %v", loadErr)
 					return 1
 				}
-				return cli.printYardStatus(ctx, local)
+				return cli.printYardStatus(ctx, local, refresh)
 			}
 			status, ownerEndpoint, statusErr := cli.remoteOwnerYardStatus(ctx, loaded, hostID, yard.Name)
 			if statusErr != nil {
@@ -1550,7 +1553,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			cli.printReleaseReadiness(cli.remoteReleaseReadiness(ctx, loaded.Context.OwnerEndpoint), loaded.Context.OwnerEndpoint)
 			return 0
 		}
-		return cli.printYardStatus(ctx, loaded)
+		return cli.printYardStatus(ctx, loaded, refresh)
 	}
 	results := cli.allOwnerInventoriesForStatus(ctx, loaded)
 	releases := cli.summaryReleaseReadiness(ctx, loaded, results)
@@ -1639,14 +1642,14 @@ func sudoStatusLine(mode string) string {
 	}
 }
 
-func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
+func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refresh bool) int {
 	store, err := openProjectStoreReadOnly(loaded.Context.Paths.StateDir)
 	if err != nil {
 		cli.errorf("open project state: %v", err)
 		return 1
 	}
 	incusPort, executor := cli.statusPorts()
-	facts, recordYardState := cli.observeYardState(ctx, loaded.Context, cli.localStatusFacts(loaded))
+	facts, recordYardState := cli.observeYardState(ctx, loaded.Context, cli.localStatusFacts(loaded), refresh)
 	service := application.StatusService{
 		Incus: incusPort, Executor: executor, Store: store, Facts: facts,
 		LocalAddresses: cli.localAddresses,
@@ -1656,7 +1659,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 		cli.errorf("status: %v", err)
 		return 1
 	}
-	recordYardState()
+	recordedAt := recordYardState()
 	label := loaded.Context.YardName
 	if label == "default" {
 		label = "yard"
@@ -1737,6 +1740,10 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 			fmt.Fprintf(cli.options.Stdout, "    %-9s %-16s %-5s (%s)\n",
 				shared.Profile, shared.Name, shared.State, detail)
 		}
+	}
+	if !recordedAt.IsZero() {
+		fmt.Fprintf(cli.options.Stdout, "  checks   readiness as of %s  (recheck: %s status --refresh)\n",
+			yardStateTime(recordedAt, cli.yardStateNow()), cli.yardHint(status.Context))
 	}
 	switch status.Facts.Security {
 	case "live":

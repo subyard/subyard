@@ -2467,8 +2467,13 @@ After dispatch, any invocation whose yard has no current snapshot, judged from t
 starts the hidden detached `_yard-state-refresh` worker and does not wait for it. A full uninstall
 starts none. One worker runs per host under a lock in the store, at low priority, with a 60-second
 probe limit per yard. It yields to an owner mutation in progress, writes under the owner write
-admission, and prunes snapshots of yards whose identity record is gone. Detailed status probes
-live and writes its records through when the barrier is free.
+admission, and prunes snapshots of yards whose identity record is gone.
+
+Detailed status of a local yard renders each running resource's readiness from a current snapshot
+without its probe and prints `checks   readiness as of 14:05  (recheck: yard -Y NAME status
+--refresh)`. An `unknown` record, a resource without a record and the security check probe live; a
+live result that differs from the snapshot starts the worker. Without a current snapshot, or with
+`--refresh`, detailed status probes live and writes its records through when the barrier is free.
 
 The status summary renders snapshots without probing. A local yard gets one row only for drift, a
 security failure, or stale or pending data: `drift    2 findings, security FAIL  (as of 14:05; details:
