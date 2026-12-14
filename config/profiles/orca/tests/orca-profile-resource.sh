@@ -1493,6 +1493,16 @@ orca_claude() {
 rm -f "$TMP/launcher-home/.local/bin/claude"
 [ "$(orca_claude)" = "$TMP/claude-path/claude --flag two words data=/srv/agents/orca/data state=/srv/agents/orca/state" ] \
   || fail 'Orca Claude launcher without the developer Claude does not run the stock PATH lookup'
+# A shell opened before the upgrade keeps the launcher first on PATH; the launcher must not run itself.
+mkdir -p "$TMP/orca-claude"
+ORCA_CLAUDE_BIN="$TMP/orca-claude/claude" bash -c '. "$1"; render_claude_bin' _ \
+  "$ROOT/config/profiles/orca/resources/orca/registration-contract.sh" >"$TMP/orca-claude/claude"
+chmod 0755 "$TMP/orca-claude/claude"
+status=0
+HOME="$TMP/launcher-home" PATH="$TMP/orca-claude:$TMP/claude-path:/usr/bin:/bin" timeout 10 \
+  sh "$TMP/orca-claude/claude" x >/dev/null 2>"$TMP/orca-claude.err" || status=$?
+[ "$status" = 127 ] && grep -Fxq "Claude is not installed at $TMP/launcher-home/.local/bin/claude; run yard init" \
+  "$TMP/orca-claude.err" || fail 'Orca Claude launcher ran itself from PATH'
 touch "$TMP/codex-defaults-drift"
 ORCA_ADVERTISE_HOST=owner.example-tailnet.ts.net ORCA_HOST_PORT=17678 SUBYARD_RESOURCE_MODE=prepare \
   "$ROOT/config/profiles/orca/resources/orca/handler.sh" up >"$TMP/codex-plan.json"

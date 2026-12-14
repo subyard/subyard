@@ -269,9 +269,9 @@ With the Claude integration selected, Orca terminals, native Claude chat and
 agent view use the developer's self-updating Claude in `~/.local/bin`. The Orca profile sets
 Orca's Claude **Command** to the launcher `/usr/local/libexec/subyard/orca-claude/claude` and
 replaces a custom Claude Command. The launcher runs `~/.local/bin/claude` without Orca's
-`XDG_DATA_HOME` and `XDG_STATE_HOME`, and Orca shells unset both, so every Claude started from
-Orca, including one run by a script, `make` or Codex in an Orca terminal, keeps one copy in the
-developer's home and updates it there. Programs in Orca terminals and Claude's tools use the
+`XDG_DATA_HOME` and `XDG_STATE_HOME`, and Orca's Bash shells unset both, so Claude started by
+Orca or by a script, `make` or Codex in an Orca Bash shell keeps one copy in the developer's
+home and updates it there. Programs in Orca's Bash shells and Claude's tools use the
 developer's data directories, as in an SSH shell; the Orca CLI still finds Orca through
 `ORCA_USER_DATA_PATH`. Without `~/.local/bin/claude`, the launcher runs the `claude`
 on `PATH` with Orca's environment. `yard orca status` reports a changed Command as launch defaults

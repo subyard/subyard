@@ -166,13 +166,18 @@ CODEX_BIN
 # Orca's Claude command: the developer's own Claude, which updates itself in place, runs with the
 # developer's data and state homes, so it keeps one copy and one update lock. Claude's tools inherit
 # those homes, like in an SSH shell; Orca's CLI finds Orca through ORCA_USER_DATA_PATH, which stays.
-# Without the developer's Claude, the claude that PATH finds runs unchanged.
+# Without the developer's Claude, the claude that PATH finds runs unchanged, unless it is this
+# launcher, which a shell opened before the upgrade still puts first on PATH.
 render_claude_bin() {
   cat <<CLAUDE_BIN
 #!/bin/sh
 claude="\${HOME:?}/.local/bin/claude"
 if [ -x "\$claude" ]; then
   exec env -u XDG_DATA_HOME -u XDG_STATE_HOME "\$claude" "\$@"
+fi
+if [ "\$(command -v claude)" = $ORCA_CLAUDE_BIN ]; then
+  printf 'Claude is not installed at %s; run yard init\n' "\$claude" >&2
+  exit 127
 fi
 exec claude "\$@"
 CLAUDE_BIN
