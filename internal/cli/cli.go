@@ -4805,7 +4805,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, operationRPCError(rpc.CodeConfirmationFailed, err)
 		}
 		result, err := planned.Execute(ctx, orchestrator, planned.CLI.options.Stderr)
-		if store, ok := handler.cli.yardStateStore(); ok {
+		if store, ok := handler.cli.yardStateStore(); ok && yardStateStoreExists(store) {
 			// Execute recorded the change under the barrier; refresh in the background.
 			handler.cli.requestYardStateRefresh(store, "")
 		}

@@ -181,6 +181,14 @@ func (cli *CLI) observeYardState(ctx context.Context, yard domain.Context, facts
 	}
 }
 
+// yardStateStoreExists reports a store with snapshots a change could
+// outdate. A change never creates the store, so a declined or failed command
+// leaves the data home as it was; the first read does.
+func yardStateStoreExists(store yardstate.Store) bool {
+	_, err := os.Lstat(store.Root)
+	return err == nil
+}
+
 // requestYardStateRefresh starts the detached refresh worker unless one
 // already runs, and never waits for it. A worker given a change to record
 // always starts: it waits for the owner barrier, records the change, then
@@ -445,9 +453,7 @@ func (cli *CLI) bumpYardStateHeld(target string) {
 // owner barrier: at once when the barrier is free, otherwise through a
 // detached worker that waits for it. It never waits.
 func (cli *CLI) recordYardStateChange(ctx context.Context, store yardstate.Store, target string, admit func(context.Context) (func(), bool, error)) {
-	if _, err := os.Lstat(store.Root); err != nil {
-		// No snapshot exists to outdate; the refresh writes the first ones.
-		cli.requestYardStateRefresh(store, "")
+	if !yardStateStoreExists(store) {
 		return
 	}
 	tryCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Millisecond)
@@ -485,7 +491,9 @@ func (cli *CLI) afterDispatchYardState(ctx context.Context) {
 	}
 	if !dispatch.readOnly {
 		if atomic.LoadInt32(&cli.yardStateBumped) != 0 {
-			cli.requestYardStateRefresh(store, "")
+			if yardStateStoreExists(store) {
+				cli.requestYardStateRefresh(store, "")
+			}
 		} else {
 			cli.recordYardStateChange(ctx, store, yardStateChangeTarget(yard, dispatch.host), cli.auditWriteAdmission(filepath.Dir(store.Root)))
 		}
