@@ -97,7 +97,9 @@ func (cli *CLI) networkSecurityFindings(ctx context.Context, loaded config.Loade
 	}
 	// An absent policy store is no policy: the host egress rules must be gone.
 	if service.Egress != nil && (err == nil || errors.Is(err, yardnetwork.ErrPolicyStoreAbsent)) {
-		failure, warning := egressFinding(service.CheckEgressOf(ctx, stored.Policy, ""))
+		egress := service.CheckEgressOf(ctx, stored.Policy, "")
+		cli.auditedEgress = &egress
+		failure, warning := egressFinding(egress)
 		refusals = append(refusals, failure)
 		if warning != "" {
 			warnings = append(warnings, warning)

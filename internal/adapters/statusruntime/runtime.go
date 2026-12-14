@@ -84,16 +84,42 @@ func (runtime Runtime) ReadStateRecords(ctx context.Context, running bool) []yar
 // exit status.
 func (runtime Runtime) security(ctx context.Context) string {
 	verdict := "FAIL"
-	if runtime.Security != nil {
+	var failures []string
+	if checker, ok := runtime.Security.(ports.SecurityFailureChecker); ok {
+		verdict, failures, _ = checker.CheckSecurityFailures(ctx, false, true)
+	} else if runtime.Security != nil {
 		verdict, _ = runtime.Security.CheckSecurity(ctx, false, true)
 	}
 	record := yardstate.Record{Source: yardstate.SourceSecurity, State: yardstate.StateReady}
 	if verdict == "FAIL" {
-		record.State = yardstate.StateDrift
-		record.Findings = []yardstate.Finding{{ID: "check", Reason: "The security check fails", Repair: "security"}}
+		record.State, record.Findings = yardstate.StateDrift, securityFindings(failures)
 	}
 	runtime.observe(record)
 	return verdict
+}
+
+// securityFindings makes each failure a finding, its message the reason when
+// it is a valid diagnostic. A check that failed without a reported failure,
+// such as an unreadable live state, is one finding; past the record's limit
+// the rest are counted in the last one.
+func securityFindings(failures []string) []yardstate.Finding {
+	if len(failures) == 0 {
+		return []yardstate.Finding{{ID: "check", Reason: "The security check fails", Repair: "security"}}
+	}
+	var result []yardstate.Finding
+	for index, message := range failures {
+		if index == yardstate.FindingLimit-1 && len(failures) > yardstate.FindingLimit {
+			result = append(result, yardstate.Finding{ID: "failure-more", Repair: "security",
+				Reason: fmt.Sprintf("%d more security failures", len(failures)-index)})
+			break
+		}
+		reason := message
+		if !profile.ValidDiagnostic(reason) {
+			reason = "A security check fails"
+		}
+		result = append(result, yardstate.Finding{ID: fmt.Sprintf("failure-%d", index+1), Reason: reason, Repair: "security"})
+	}
+	return result
 }
 
 func (runtime Runtime) observe(record yardstate.Record) {

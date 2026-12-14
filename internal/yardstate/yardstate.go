@@ -55,7 +55,7 @@ const (
 const (
 	snapshotLimit = 256 << 10
 	recordLimit   = 256
-	findingLimit  = 16
+	FindingLimit  = 16
 )
 
 // Inputs are the facts a snapshot was observed against. A snapshot is current
@@ -143,7 +143,7 @@ func (record Record) validate() error {
 			return errors.New("an unknown record needs only a diagnostic")
 		}
 	case StateDrift:
-		if len(record.Findings) == 0 || len(record.Findings) > findingLimit || record.Diagnostic != "" {
+		if len(record.Findings) == 0 || len(record.Findings) > FindingLimit || record.Diagnostic != "" {
 			return errors.New("drift needs 1 to 16 findings")
 		}
 		for _, finding := range record.Findings {

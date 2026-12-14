@@ -2445,7 +2445,8 @@ their existing behavior.
 
 The owner keeps the last observed state of each local yard with a stable ID in
 `$SUBYARD_HOME/yard-state/<yard-id>.json` (directory `0700`, file `0600`). A snapshot holds one record per
-source: the security verdict and the readiness of each running resource that declares it. A record is
+source: the security check, with one finding per failure (at most 16, the last counting the rest),
+and the readiness of each running resource that declares it. A record is
 `ready`, `drift` with its findings and bare repairs, or `unknown` with the probe diagnostic. The store is
 a disposable cache: a record that does not validate is absent, and no command fails because of it.
 
@@ -2469,7 +2470,8 @@ starts none. One worker runs per host under a lock in the store, at low priority
 probe limit per yard. It yields to an owner mutation in progress, writes under the owner write
 admission, and prunes snapshots of yards whose identity record is gone.
 
-Detailed status of a local yard renders each running resource's readiness from a current snapshot
+Detailed status reuses its security audit's host egress check for the egress drift line, so it
+reads the rules once. Detailed status of a local yard renders each running resource's readiness from a current snapshot
 without its probe and prints `checks   readiness as of 14:05  (recheck: yard -Y NAME status
 --refresh)`. An `unknown` record, a resource without a record and the security check probe live; a
 live result that differs from the snapshot starts the worker. Without a current snapshot, or with

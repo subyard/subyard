@@ -120,6 +120,9 @@ type CLI struct {
 	// yardStateBumped: an execution recorded its change under the barrier.
 	// It is set atomically, since RPC requests may execute concurrently.
 	yardStateBumped int32
+	// auditedEgress is the host egress check of this status read's security
+	// audit, so the status line does not check the rules again.
+	auditedEgress *error
 
 	registeredInitMigrated       bool
 	catalog                      config.Catalog
@@ -1622,13 +1625,21 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 // printEgressDrift names this host's egress rules that differ from its saved
 // network policy, such as a removed service still applied after an
 // interrupted command. It reads only; drift is not a failure. A remote host
-// reports its own drift in its own status.
+// reports its own drift in its own status. A security audit earlier in the
+// same status read already checked the rules; its result is used once.
 func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string) {
-	service := cli.networkService([]domain.Context{loaded.Context})
-	if service == nil || service.Egress == nil {
-		return
+	audited := cli.auditedEgress
+	cli.auditedEgress = nil
+	var err error
+	if audited != nil {
+		err = *audited
+	} else {
+		service := cli.networkService([]domain.Context{loaded.Context})
+		if service == nil || service.Egress == nil {
+			return
+		}
+		err = service.CheckEgress(ctx, "")
 	}
-	err := service.CheckEgress(ctx, "")
 	if errors.Is(err, yardnetwork.ErrEgressNotConverged) || errors.Is(err, yardnetwork.ErrEgressHostNetworksChanged) {
 		fmt.Fprintf(cli.options.Stdout, "%snetwork  host egress rules drift: %v\n", indent, err)
 	}
@@ -1653,6 +1664,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refre
 		return 1
 	}
 	incusPort, executor := cli.statusPorts()
+	cli.auditedEgress = nil
 	facts, recordYardState := cli.observeYardState(ctx, loaded.Context, cli.localStatusFacts(loaded), refresh)
 	service := application.StatusService{
 		Incus: incusPort, Executor: executor, Store: store, Facts: facts,

@@ -204,3 +204,32 @@ func TestResourceReadinessSharesBudgetAndKillsDescendants(t *testing.T) {
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 	t.Fatal("readiness descendant survived its budget")
 }
+
+type failingSecurity []string
+
+func (failures failingSecurity) CheckSecurity(context.Context, bool, bool) (string, error) {
+	return "FAIL", nil
+}
+
+func (failures failingSecurity) CheckSecurityFailures(context.Context, bool, bool) (string, []string, error) {
+	return "FAIL", failures, nil
+}
+
+// Each security failure is a finding, within the record's limit.
+func TestSecurityRecordListsEachFailure(t *testing.T) {
+	failures := []string{"HOST_MOUNTS /etc is writable", "control\x01character"}
+	for len(failures) < 20 {
+		failures = append(failures, "failure "+strconv.Itoa(len(failures)))
+	}
+	var records []yardstate.Record
+	runtime := Runtime{Security: failingSecurity(failures), Observe: func(record yardstate.Record) { records = append(records, record) }}
+	if runtime.security(context.Background()) != "FAIL" || len(records) != 1 {
+		t.Fatalf("records %+v", records)
+	}
+	findings := records[0].Findings
+	if len(findings) != yardstate.FindingLimit || findings[0] != (yardstate.Finding{ID: "failure-1", Reason: failures[0], Repair: "security"}) ||
+		findings[1].Reason != "A security check fails" || findings[15] != (yardstate.Finding{ID: "failure-more", Reason: "5 more security failures", Repair: "security"}) ||
+		(yardstate.Snapshot{Schema: yardstate.Schema, ObservedAt: time.Now(), Records: records}).Validate() != nil {
+		t.Fatalf("findings %+v", findings)
+	}
+}

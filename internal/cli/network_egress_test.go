@@ -26,6 +26,16 @@ import (
 // markerEgress reports the host egress rules a root helper applied: the
 // fake helper creates the marker, and the record then covers the bridge;
 // a marker that says removed records the removal.
+type countingEgress struct {
+	markerEgress
+	reads *int
+}
+
+func (e countingEgress) ReadEgress() (*yardnetwork.EgressRecord, error) {
+	*e.reads++
+	return e.markerEgress.ReadEgress()
+}
+
 type markerEgress struct {
 	marker string
 	bridge string
@@ -386,6 +396,18 @@ func TestYardStatusReportsHostEgressDrift(t *testing.T) {
 	if reported := drifting(); !slices.Equal(reported, []int{1, 1, 1}) {
 		t.Fatalf("status views %v do not all report the drift: %v", views, reported)
 	}
+	// Detailed status reuses its security audit's egress check once.
+	reads := 0
+	service.Egress = countingEgress{markerEgress{marker: marker, bridge: bridge}, &reads}
+	var audited bytes.Buffer
+	program, loaded := networkProgram()
+	program.options.Stdout = &audited
+	program.networkSecurityFindings(context.Background(), loaded)
+	program.printEgressDrift(context.Background(), loaded, "  ")
+	if reads != 1 || strings.Count(audited.String(), "host egress rules drift") != 1 || program.auditedEgress != nil {
+		t.Fatalf("audit and status line read the rules %d times: %q", reads, audited.String())
+	}
+	service.Egress = markerEgress{marker: marker, bridge: bridge}
 	// A failed inventory refresh does not hide the independently read drift.
 	broken := filepath.Join(fixture.ConfigHome, "yards", "broken.env")
 	nested := filepath.Join(fixture.ConfigHome, "yards", "broken", "config.env")
