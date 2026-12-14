@@ -287,6 +287,37 @@ def failure_evidence(gui, mode):
     return report
 
 
+TCP_STATES = {'01': 'established', '02': 'syn-sent', '04': 'fin-wait1', '05': 'fin-wait2', '06': 'time-wait',
+              '07': 'close', '08': 'close-wait', '09': 'last-ack', '0A': 'listen', '0B': 'closing'}
+
+
+def process_evidence():
+    # Whether a stalled server apply is waiting on its SSH connection or inside the app:
+    # the app's TCP sockets by state and remote port, its thread states and the main
+    # thread's kernel wait point. No addresses, arguments or names leave the process.
+    report = dict(processes=0, sockets={}, threads={}, main_wait=[])
+    for proc in Path('/proc').iterdir():
+        try:
+            if not proc.name.isdigit() or (proc / 'comm').read_text().strip() != 'AmneziaVPN':
+                continue
+            inodes = {os.readlink(fd)[8:-1] for fd in (proc / 'fd').iterdir()
+                      if os.readlink(fd).startswith('socket:[')}
+            for table in ('tcp', 'tcp6'):
+                for line in (proc / 'net' / table).read_text().splitlines()[1:]:
+                    fields = line.split()
+                    if fields[9] in inodes:
+                        key = f"{TCP_STATES.get(fields[3], fields[3])}:{int(fields[2].rsplit(':', 1)[1], 16)}"
+                        report['sockets'][key] = report['sockets'].get(key, 0) + 1
+            for task in (proc / 'task').iterdir():
+                state = (task / 'stat').read_text().rsplit(')', 1)[1].split()[0]
+                report['threads'][state] = report['threads'].get(state, 0) + 1
+            report['main_wait'].append((proc / 'wchan').read_text().strip()[:40])
+            report['processes'] += 1
+        except (OSError, IndexError, ValueError):
+            continue
+    return report
+
+
 def process_identity(pid):
     try:
         return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
@@ -2336,6 +2367,7 @@ def main():
                 pass
             try:
                 print('native_app_visible_role_counts=' + json.dumps(gui.diagnostics(), sort_keys=True), file=sys.stderr)
+                print('native_app_process_evidence=' + json.dumps(process_evidence(), sort_keys=True), file=sys.stderr)
                 if args.mode == 'setup':
                     print('native_app_installation_evidence=' + json.dumps(gui.installation_evidence(), sort_keys=True),
                           file=sys.stderr)
