@@ -156,7 +156,7 @@ func (store Connections) ApplyRepair(plan RepairPlan) error {
 		_, routeErr := os.Lstat(store.routingPath(plan.OldHostID))
 		journal := hostIDAdoptionJournal{
 			SchemaVersion: hostIDAdoptionSchema, OldConnection: plan.oldConnection,
-			NewConnection: plan.newConnection, Snapshot: &plan.snapshot,
+			NewConnection: plan.newConnection, Snapshot: plan.snapshot.journaled(),
 			RoutingWasPresent: routeErr == nil,
 		}
 		if routeErr != nil && !errors.Is(routeErr, os.ErrNotExist) {
@@ -169,7 +169,7 @@ func (store Connections) ApplyRepair(plan RepairPlan) error {
 	}
 	journal := connectionRepairJournal{
 		SchemaVersion: connectionRepairSchema, OldConnection: plan.oldConnection,
-		NewConnection: plan.newConnection, Snapshot: plan.snapshot,
+		NewConnection: plan.newConnection, Snapshot: *plan.snapshot.journaled(),
 	}
 	payload, err := json.MarshalIndent(journal, "", "  ")
 	if err != nil {

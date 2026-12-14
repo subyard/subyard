@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/Subyard/Subyard/internal/domain"
@@ -14,6 +15,17 @@ import (
 type Snapshot struct {
 	FetchedAt time.Time             `json:"fetchedAt"`
 	Inventory domain.OwnerInventory `json:"inventory"`
+}
+
+// journaled is the snapshot a recovery journal keeps: without the yards'
+// readiness, which earlier releases do not decode in their strict journals.
+// The next inventory refresh brings it back.
+func (snapshot Snapshot) journaled() *Snapshot {
+	snapshot.Inventory.Yards = slices.Clone(snapshot.Inventory.Yards)
+	for index := range snapshot.Inventory.Yards {
+		snapshot.Inventory.Yards[index].Readiness = nil
+	}
+	return &snapshot
 }
 
 type Cache struct {

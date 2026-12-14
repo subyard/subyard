@@ -56,6 +56,17 @@ func (runtime Runtime) CheckSecurity(
 	requireLive bool,
 	quiet bool,
 ) (string, error) {
+	verdict, _, err := runtime.CheckSecurityFailures(ctx, requireLive, quiet)
+	return verdict, err
+}
+
+// CheckSecurityFailures runs CheckSecurity and also returns the message of
+// each failure it reported.
+func (runtime Runtime) CheckSecurityFailures(
+	ctx context.Context,
+	requireLive bool,
+	quiet bool,
+) (string, []string, error) {
 	findings := runtime.staticFindings()
 	findings = append(findings, runtime.sshAgentFindings(ctx)...)
 	state, live, reachable, err := runtime.liveState(ctx)
@@ -74,7 +85,7 @@ func (runtime Runtime) CheckSecurity(
 	if err != nil {
 		// The findings collected so far do not depend on the live state.
 		render(runtime.Stdout, runtime.Stderr, findings, quiet)
-		return "FAIL", err
+		return "FAIL", failureMessages(findings), err
 	}
 	if !live {
 		if requireLive {
@@ -95,16 +106,26 @@ func (runtime Runtime) CheckSecurity(
 	}
 	failures, warnings := render(runtime.Stdout, runtime.Stderr, findings, quiet)
 	if failures != 0 {
-		return "FAIL", fmt.Errorf("%w: %d failure(s), %d warning(s)",
+		return "FAIL", failureMessages(findings), fmt.Errorf("%w: %d failure(s), %d warning(s)",
 			ErrContract, failures, warnings)
 	}
 	if !quiet {
 		fmt.Fprintf(writer(runtime.Stdout), "Subyard security contract passed (%d warning(s))\n", warnings)
 	}
 	if live {
-		return "live", nil
+		return "live", nil, nil
 	}
-	return "static-only", nil
+	return "static-only", nil, nil
+}
+
+func failureMessages(findings []finding) []string {
+	var result []string
+	for _, item := range findings {
+		if item.level == "fail" {
+			result = append(result, item.message)
+		}
+	}
+	return result
 }
 
 func (runtime Runtime) staticFindings() []finding {

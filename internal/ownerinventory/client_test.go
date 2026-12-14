@@ -429,20 +429,35 @@ func TestPipelinedNegotiationUsesServerCapabilityGate(t *testing.T) {
 	}
 }
 
-func TestClientKeepsYardIDsOnlyFromAnOwnerThatDeclaresThem(t *testing.T) {
+func TestClientKeepsYardIDsAndReadinessOnlyFromAnOwnerThatDeclaresThem(t *testing.T) {
 	inventory := fixtureInventory("owner-a", time.Now())
 	inventory.Yards[0].ID = "0f2b6c1e-6f5a-4b8e-9a51-0c3d2e1f4a5b"
+	observed := time.Now().UTC()
+	inventory.Yards[0].Readiness = &domain.OwnerYardReadiness{Freshness: domain.ReadinessCurrent, ObservedAt: &observed,
+		Findings: 2, Digest: strings.Repeat("ab", 32)}
 	for _, test := range []struct {
 		capabilities []string
 		id           string
+		readiness    bool
 	}{
-		{[]string{Capability}, ""},
-		{[]string{Capability, rpc.CapabilityYardIdentityV1}, inventory.Yards[0].ID},
+		{[]string{Capability}, "", false},
+		{[]string{Capability, rpc.CapabilityYardIdentityV1}, inventory.Yards[0].ID, false},
+		{[]string{Capability, rpc.CapabilityYardReadinessV1}, "", true},
 	} {
 		transport := &responseTransport{payload: framedResponses(t, test.capabilities, inventory)}
 		result, err := (Client{Transport: transport}).Fetch(context.Background(), "owner-a")
-		if err != nil || result.Yards[0].ID != test.id {
-			t.Fatalf("capabilities %v: yard ID %q, want %q: %v", test.capabilities, result.Yards[0].ID, test.id, err)
+		if err != nil || result.Yards[0].ID != test.id || (result.Yards[0].Readiness != nil) != test.readiness {
+			t.Fatalf("capabilities %v: yard %+v, want ID %q readiness %v: %v", test.capabilities, result.Yards[0], test.id, test.readiness, err)
 		}
+	}
+	// A malformed member is dropped; the inventory stays.
+	inventory.Yards[0].Readiness.Digest = "short"
+	transport := &responseTransport{payload: framedResponses(t, []string{Capability, rpc.CapabilityYardReadinessV1}, inventory)}
+	if result, err := (Client{Transport: transport}).Fetch(context.Background(), "owner-a"); err != nil || result.Yards[0].Readiness != nil {
+		t.Fatalf("malformed readiness: %+v %v", result.Yards, err)
+	}
+	// Recovery journals keep no readiness; the snapshot itself keeps it.
+	if journaled := (Snapshot{Inventory: inventory}).journaled(); journaled.Inventory.Yards[0].Readiness != nil || inventory.Yards[0].Readiness == nil {
+		t.Fatal("a journaled snapshot kept readiness, or clearing it changed the source")
 	}
 }

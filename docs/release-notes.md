@@ -24,6 +24,16 @@
 - Repair hints in detailed `yard status` of a local yard include the yard selector.
 - The `security` line of `yard status` includes the network audit and shows `FAIL` exactly when
   `yard security` fails.
+- The `yard status` summary shows a `drift` row for a local yard with resource findings or a
+  security failure, with the time of the last check and the command for details. It reads the last
+  check and never probes; a `yard` command whose yard was not checked since a change or for six hours
+  starts a background check.
+- The `yard status` summary shows the same `drift` row for a remote yard whose owner runs this
+  release.
+- Detailed `yard status` shows resource readiness from a check of the last 15 minutes when nothing
+  changed since, with its time; `yard status --refresh` checks again.
+- After a rollback to an earlier release, its full uninstall leaves `~/.subyard/yard-state`;
+  remove that directory by hand.
 
 ## 0.38.0
 

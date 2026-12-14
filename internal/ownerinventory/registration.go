@@ -210,7 +210,7 @@ func (store Connections) RegisterLegacy(connection Connection, snapshot Snapshot
 
 func (store Connections) registerLocked(connection Connection, snapshot Snapshot) error {
 	journal := registrationJournal{
-		SchemaVersion: registrationSchema, Connection: connection, Snapshot: snapshot,
+		SchemaVersion: registrationSchema, Connection: connection, Snapshot: *snapshot.journaled(),
 	}
 	payload, err := json.MarshalIndent(journal, "", "  ")
 	if err != nil {

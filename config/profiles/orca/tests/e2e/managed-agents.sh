@@ -581,9 +581,10 @@ printf 'managed-agents-status: saved-chat resets applied in Orca but not recorde
 yard orca status >"$STATE/saved-chat-status.out" 2>&1 || :
 grep -Fq "$restart_warning" "$STATE/saved-chat-status.out" \
   || die 'Orca status did not warn about the pending restart of an unrecorded reset'
-# Detailed yard status shows the same repair as an Orca drift row.
+# Detailed yard status shows the same repair as an Orca drift row. The change
+# bypassed yard, so the recorded readiness stays current until a recheck.
 status_started="$(date +%s%N)"
-yard -Y default status >"$STATE/saved-chat-yard-status.out" 2>&1 || die 'detailed yard status failed'
+yard -Y default status --refresh >"$STATE/saved-chat-yard-status.out" 2>&1 || die 'detailed yard status failed'
 printf 'managed-agents-status: status-timing: detailed yard status with Orca readiness took %sms\n' \
   "$(( ($(date +%s%N) - status_started) / 1000000 ))"
 grep -Eq '^ +orca +chat-reset +drift \(.*; run: .*orca restart\)$' "$STATE/saved-chat-yard-status.out" \
@@ -615,7 +616,7 @@ rpc = RuntimeRPC("/srv/agents/orca/config/orca/orca-runtime.json")
 arguments = rpc.call("settings.get")["settings"]["agentDefaultArgs"]
 rpc.call("settings.update", {"agentDefaultArgs": {**arguments, "codex": "--dangerously-bypass-approvals-and-sandbox"}})
 PY
-yard -Y default status >"$STATE/launch-yard-status.out" 2>&1 || die 'detailed yard status failed'
+yard -Y default status --refresh >"$STATE/launch-yard-status.out" 2>&1 || die 'detailed yard status failed'
 grep -Eq '^ +orca +launch-settings +drift \(.*; run: .*orca up\)$' "$STATE/launch-yard-status.out" \
   || die "detailed yard status did not show the launch default as drift: $(cat "$STATE/launch-yard-status.out")"
 yard orca up --yes >"$STATE/launch-up.out" 2>&1 || die 'Orca up did not repair the launch default'

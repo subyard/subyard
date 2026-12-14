@@ -169,6 +169,12 @@ type SecurityChecker interface {
 	CheckSecurity(context.Context, bool, bool) (string, error)
 }
 
+// SecurityFailureChecker is a SecurityChecker that also returns the message
+// of each failure the check found, in its report order.
+type SecurityFailureChecker interface {
+	CheckSecurityFailures(context.Context, bool, bool) (string, []string, error)
+}
+
 type CredentialMetadataReader interface {
 	ListMetadata(context.Context) ([]domain.CredentialMetadata, error)
 }

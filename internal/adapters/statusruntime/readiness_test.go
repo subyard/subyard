@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -14,6 +15,7 @@ import (
 	"github.com/Subyard/Subyard/internal/domain"
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/testkit"
+	"github.com/Subyard/Subyard/internal/yardstate"
 )
 
 // readinessResources loads synthetic demo resources; each maps its name to
@@ -69,7 +71,9 @@ func TestResourceReadinessAddsDriftRowsWithRepair(t *testing.T) {
 		"gamma": "case \"$1\" in is-up) exit 0 ;; readiness) printf '%s\\n' '{\"state\":\"ready\"}' ;; esac\n",
 		"delta": "[ \"$1\" = is-up ]\n",
 	}, "alpha", "beta", "gamma")
-	runtime := Runtime{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls}, Resources: definitions, Program: "yard -Y demo"}
+	var records []yardstate.Record
+	runtime := Runtime{Environment: map[string]string{"PATH": "/usr/bin:/bin", "CALLS": calls}, Resources: definitions, Program: "yard -Y demo",
+		Observe: func(record yardstate.Record) { records = append(records, record) }}
 	got := runtime.resourceStatus(context.Background(), true)
 	want := []domain.SharedResourceStatus{
 		{Profile: "demo", Name: "alpha", State: "up", Hint: "yard -Y demo alpha down"},
@@ -84,11 +88,34 @@ func TestResourceReadinessAddsDriftRowsWithRepair(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("readiness rows:\n got %+v\nwant %+v", got, want)
 	}
+	// The rows render the records one probe observed, with bare repairs.
+	if want := []yardstate.Record{
+		{Source: "resource/demo.alpha", State: "drift", Findings: []yardstate.Finding{
+			{ID: "core", Reason: "Core is stopped after an identity change", Repair: "init"},
+			{ID: "registration", Reason: "Registration is incomplete", Repair: "alpha sync"},
+			{ID: "timer", Reason: "Discovery timer is inactive", Repair: "alpha up"}}},
+		{Source: "resource/demo.beta", State: "drift", Findings: []yardstate.Finding{{ID: "route", Reason: "Route is unpublished", Repair: "beta up"}}},
+		{Source: "resource/demo.gamma", State: "ready"},
+	}; !reflect.DeepEqual(records, want) {
+		t.Fatalf("records:\n got %+v\nwant %+v", records, want)
+	}
 	// An undeclared resource is never asked; no probe gets operator mode.
 	if calls := readCalls(t, calls); !reflect.DeepEqual(calls, []string{
 		"alpha_is-up", "alpha_readiness", "beta_is-up", "beta_readiness", "delta_is-up", "gamma_is-up", "gamma_readiness",
 	}) {
 		t.Fatalf("probe calls: %v", calls)
+	}
+	// Current records render the same rows without a readiness probe.
+	if err := os.Remove(calls); err != nil {
+		t.Fatal(err)
+	}
+	runtime.Recorded = func(source string) (yardstate.Record, bool) {
+		index := slices.IndexFunc(records, func(record yardstate.Record) bool { return record.Source == source })
+		return records[max(index, 0)], index >= 0
+	}
+	if again := runtime.resourceStatus(context.Background(), true); !reflect.DeepEqual(again, want) ||
+		!reflect.DeepEqual(readCalls(t, calls), []string{"alpha_is-up", "beta_is-up", "delta_is-up", "gamma_is-up"}) {
+		t.Fatalf("recorded rows %+v after calls %v", again, readCalls(t, calls))
 	}
 }
 
@@ -176,4 +203,38 @@ func TestResourceReadinessSharesBudgetAndKillsDescendants(t *testing.T) {
 	}
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 	t.Fatal("readiness descendant survived its budget")
+}
+
+type failingSecurity []string
+
+func (failures failingSecurity) CheckSecurity(context.Context, bool, bool) (string, error) {
+	return "FAIL", nil
+}
+
+func (failures failingSecurity) CheckSecurityFailures(context.Context, bool, bool) (string, []string, error) {
+	return "FAIL", failures, nil
+}
+
+// Each security failure is a finding, within the record's limit.
+func TestSecurityRecordListsEachFailure(t *testing.T) {
+	failures := []string{"HOST_MOUNTS /etc is writable", "control\x01character"}
+	for len(failures) < 20 {
+		failures = append(failures, "failure "+strconv.Itoa(len(failures)))
+	}
+	var records []yardstate.Record
+	runtime := Runtime{Security: failingSecurity(failures), Observe: func(record yardstate.Record) { records = append(records, record) }}
+	if runtime.security(context.Background()) != "FAIL" || len(records) != 1 {
+		t.Fatalf("records %+v", records)
+	}
+	findings := records[0].Findings
+	if len(findings) != yardstate.FindingLimit || findings[0] != (yardstate.Finding{ID: securityFindingID(failures[0]), Reason: failures[0], Repair: "security"}) ||
+		findings[1].Reason != "A security check fails" || findings[15] != (yardstate.Finding{ID: "failure-more", Reason: "5 more security failures", Repair: "security"}) ||
+		(yardstate.Snapshot{Schema: yardstate.Schema, ObservedAt: time.Now(), Records: records}).Validate() != nil {
+		t.Fatalf("findings %+v", findings)
+	}
+	// Figures do not change an ID; another failure does.
+	if securityFindingID("2 rules drift") != securityFindingID("3 rules drift") || securityFindingID("a") == securityFindingID("b") ||
+		findings[2].ID == findings[3].ID {
+		t.Fatal("security finding IDs are not stable per failure")
+	}
 }

@@ -1374,6 +1374,9 @@ Yard network pairs have no declared boundary. With isolation enabled and saved p
 `yard network isolation off` (or remove the operator pairs and deselect the profiles that declare
 pairs); after rolling back, run `yard network reconcile`.
 
+The yard state store `~/.subyard/yard-state` has no declared boundary: an older release never reads
+it, and its full uninstall leaves the directory in place. Remove it by hand after such an uninstall.
+
 `TestPublishedRollbackGate` compares the current source to the latest version in
 `dev/e2e/published-upgrade-baselines.tsv`. Its checked-in snapshot keeps this check offline and
 usable in shallow checkouts. After adding a published baseline, fetch its release tag and run
@@ -2438,6 +2441,64 @@ still reach account and service repair. An explicit start also waits for an alre
 yard. Undeclared profiles, infrastructure, external accounts and background workloads retain
 their existing behavior.
 
+### Yard state snapshots
+
+The owner keeps the last observed state of each local yard with a stable ID in
+`$SUBYARD_HOME/yard-state/<yard-id>.json` (directory `0700`, file `0600`). A snapshot holds one record per
+source: the security check, with one finding per failure (at most 16, the last counting the rest),
+and the readiness of each running resource that declares it. A record is
+`ready`, `drift` with its findings and bare repairs, or `unknown` with the probe diagnostic. The store is
+a disposable cache: a record that does not validate is absent, and no command fails because of it.
+
+A snapshot carries the inputs it was observed against: the engine version, the host boot ID, the
+instance UUID, its running state and the yard's and host's change counters, read before probing,
+and the probe start as `observedAt`. A reader derives freshness: *current* while its inputs are
+equal and the snapshot is at most six hours old, *stale* when older, *outdated* when an input
+changed. A snapshot with drift or unknown records is trusted for five minutes until a second
+observation under the same inputs repeats it and marks it settled, so a guest still settling after
+a start or boot is checked again.
+
+A prepared execution, from the CLI or RPC `operation.execute`, gives its yard's counter, or the
+host's for shared owner commands and a yard without an ID, a fresh value before it releases the
+owner barrier. Any other mutating invocation, and an RPC project copy finalize or abort, records
+its change after dispatch when the barrier is free, and otherwise hands it to a detached worker
+that waits for the barrier; a command never waits.
+
+After dispatch, any invocation whose yard has no current snapshot, judged from the files alone,
+starts the hidden detached `_yard-state-refresh` worker and does not wait for it. A full uninstall
+starts none. One worker runs per host under a lock in the store, at low priority, with a 60-second
+probe limit per yard. It yields to an owner mutation in progress, writes under the owner write
+admission, and prunes snapshots of yards whose identity record is gone. At the end of a run it
+arms the next one six hours later with a transient `systemd-run --user` timer under one of two
+fixed unit names per installation, replacing the pending one. It arms the installation's
+`current/bin/yard` launcher, and only when it runs as an installed release, so a rollback to a
+release without the worker ends the chain and a development build arms nothing. It writes no
+unit file, and without a user manager it arms nothing. A transient timer is lost at reboot and,
+without linger, at logout; commands still refresh the snapshot in those cases.
+
+Detailed status reuses its security audit's host egress check for the egress drift line, so it
+reads the rules once. Detailed status of a local yard renders each running resource's readiness
+from a current snapshot at most 15 minutes old without its probe and prints
+`checks   readiness as of 14:05  (recheck: yard -Y NAME status --refresh)`. An `unknown` record,
+a resource without a record and the security check probe live; a live result that differs from
+the snapshot starts the worker. Security findings compare by ID, a hash of the failure message
+without its figures. Without such a snapshot, or with `--refresh`, detailed status probes live
+and writes its records through when the barrier is free.
+
+The status summary renders snapshots without probing. A local yard gets one row only for drift, a
+security failure, or stale or pending data: `drift    2 findings, security FAIL  (as of 14:05; details:
+yard -Y NAME status)`, `checks   ready  (as of ..., stale, refresh started)`, `recheck pending after
+a change` or `checks   pending`. The time carries its date once the data is older than a day.
+Unknown records appear only in detailed status.
+
+Owner inventory carries each checked yard's `readiness` under capability `yard-readiness-v1`: the
+owner's freshness of the snapshot, `observedAt`, the resource finding and unknown counts, a
+security failure and a digest of the findings. Reasons stay in the yard's detailed status; a
+controller drops a malformed member and keeps the rest of the inventory. Serving
+a snapshot that is not current starts the owner's worker. A controller learns of a change on its
+next inventory refresh and prints the same summary row for the remote yard, with `yard -Y
+HOST/YARD status` for details.
+
 ### Boot address readiness
 
 The boot power reconciler inspects effective Incus devices before starting an initialized,
@@ -2668,7 +2729,7 @@ endpoint as `IPV4:PORT/PROTOCOL` (JSON `endpoint`) while `is-up` succeeds and th
 settings are valid.
 
 `READINESS=v1` declares a silent `readiness` verb that reports what the operator should repair in
-a working resource. Detailed status runs it, with the environment of `is-up`, after `is-up` answers
+a working resource. Detailed status and the [yard state](#yard-state-snapshots) refresh run it, with the environment of `is-up`, after `is-up` answers
 in a running yard, whether up or down; every declared probe shares one 30-second budget, and a
 cancelled probe ends with its process group. The handler exits 0 and prints one JSON object of at
 most 4096 bytes: `{"state":"ready"}`, including a resource that is off by intent, or

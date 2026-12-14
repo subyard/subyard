@@ -10,7 +10,7 @@ security||@security||forward|read|never|public|lifecycle|simple|security|validat
 network||@network||local|mutate|dynamic|public|lifecycle|simple|network <command>|manage explicit network links and port pairs between local yards|--json --yes --port --help|status link unlink isolation reconcile
 init|setup|@init||forward|mutate|dynamic|public|lifecycle|simple|init|install or reconcile Incus, the yard and its core configuration|--configs --reset --profile --continue-legacy --adopt --yes --help|
 start||@lifecycle||forward|mutate|never|public|lifecycle|simple|start|start the yard|--yes --help|
-status||@status||local|read|never|public|lifecycle|status|status|summarize all yards or show one selected yard in detail|--all --yes --help|
+status||@status||local|read|never|public|lifecycle|status|status|summarize all yards or show one selected yard in detail|--all --refresh --yes --help|
 space||@space||local|read|never|public|lifecycle|simple|space|show disk usage for local yards|--refresh --help|
 cleanup||@cleanup||forward|mutate|dynamic|public|lifecycle|simple|cleanup [--soft] [--hard] [--yes]|clear declared disposable caches or recreate the yard from an independent project backup|--soft --hard --yes --help|
 logs||@logs||forward|read|never|public|lifecycle|simple|logs|tail yard runtime logs or show host update/audit/RPC error history|-f -n --updates --audit --rpc --yes --help|

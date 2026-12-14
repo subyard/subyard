@@ -99,6 +99,9 @@ type Options struct {
 	Audit                ports.AuditSink
 	ClientProjects       func(context.Context, string, clientprojects.Export, string) (clientprojects.Plan, error)
 	ClientYardProbe      func(context.Context, domain.Context, domain.OwnerYard) error
+	// YardStateWorker is the engine executable that runs the detached yard
+	// state refresh; empty starts none.
+	YardStateWorker string
 	// yardRenameInterrupt cuts a yard rename at a named step in tests.
 	yardRenameInterrupt func(string) error
 }
@@ -109,6 +112,17 @@ type CLI struct {
 	serviceExpectedOwner string
 	serviceRemote        *config.Loaded
 	serviceSelection     *serviceSelection
+
+	// yardStateRefresh replaces the detached refresh worker start in tests.
+	yardStateRefresh func(change string) bool
+	// yardStateSystemd, when set, runs the user-manager commands that arm the
+	// next refresh.
+	yardStateSystemd   func(ctx context.Context, arguments ...string) error
+	yardStateRequested bool
+	yardStateDispatch  *yardStateDispatch
+	// yardStateBumped: an execution recorded its change under the barrier.
+	// It is set atomically, since RPC requests may execute concurrently.
+	yardStateBumped int32
 
 	registeredInitMigrated       bool
 	catalog                      config.Catalog
@@ -478,7 +492,9 @@ func New(options Options) (*CLI, error) {
 }
 
 func (cli *CLI) Run(ctx context.Context) int {
-	return cli.run(ctx)
+	code := cli.run(ctx)
+	cli.afterDispatchYardState(ctx)
+	return code
 }
 
 func (cli *CLI) run(ctx context.Context) int {
@@ -518,6 +534,13 @@ func (cli *CLI) run(ctx context.Context) int {
 	if name == "_installation" {
 		return cli.runInstallation(ctx, remaining[1:])
 	}
+	if name == yardStateRefreshCommand && len(remaining) == 1 {
+		return cli.runYardStateRefresh(ctx, "")
+	}
+	if name == yardStateRefreshCommand && len(remaining) == 3 && remaining[1] == "--changed" &&
+		(remaining[2] == yardStateHostChange || domain.YardIDShape(remaining[2])) {
+		return cli.runYardStateRefresh(ctx, remaining[2])
+	}
 	if name == "_uninstall-resume" {
 		cli.gateAdmitted = &gateAdmission{kind: admissionExempt} // the recovery owns its admission
 		code, noStore := cli.runFullTeardownRecovery(ctx, remaining[1:])
@@ -550,6 +573,13 @@ func (cli *CLI) run(ctx context.Context) int {
 	}
 	admission := cli.admission(definition, core, resourceDefinition, profileResource, commandArguments, explicit)
 	readOnlyInvocation := admission.readOnly
+	sharedChange := sharedOwnerChange(definition, commandArguments)
+	// A full uninstall binds the data home: it starts no refresh that could
+	// write there.
+	fullUninstall := definition.Handler == "@teardown" && slices.Contains(commandArguments, "--full")
+	if !commandHelpRequested(commandArguments) && admission.early != earlyRPC && !fullUninstall {
+		cli.yardStateDispatch = &yardStateDispatch{readOnly: readOnlyInvocation, host: sharedChange}
+	}
 	identityRecovery := false
 	// Schema validation only reads configuration and reports its own root refusals.
 	if !readOnlyInvocation && definition.Handler != "@release-transition" && admission.early != earlyConfigValidate {
@@ -563,7 +593,7 @@ func (cli *CLI) run(ctx context.Context) int {
 			return 1
 		}
 	}
-	if !readOnlyInvocation && !commandHelpRequested(commandArguments) && (slices.Contains([]string{"@update", "@current-migration", "@host", "@config"}, definition.Handler) || definition.Handler == "@teardown" && slices.Contains(commandArguments, "--full")) {
+	if !readOnlyInvocation && !commandHelpRequested(commandArguments) && sharedChange {
 		home := firstNonempty(cli.env["SUBYARD_HOME"], filepath.Join(firstNonempty(cli.env["SUBYARD_OPERATOR_HOME"], cli.env["HOME"]), ".subyard"))
 		pending, err := hardCleanupJournalPaths(home)
 		if err != nil || len(pending) > 0 {
@@ -892,6 +922,9 @@ func (cli *CLI) run(ctx context.Context) int {
 		}
 	}
 	loadedContext := loaded.Context
+	if cli.yardStateDispatch != nil {
+		cli.yardStateDispatch.yard = &loadedContext
+	}
 	if admission.teardownScope {
 		commandArguments, err = cli.chooseTeardownScope(loaded.Context, commandArguments)
 		if err != nil {
@@ -1407,11 +1440,17 @@ func (cli *CLI) statusPorts() (reconcileruntime.IncusReader, ports.InstanceExecu
 // localStatusFacts reads status for this controller: repair hints carry the
 // yard selector. An owner answering a remote status keeps bare hints, since
 // its yard name need not select that yard on the controller.
-func (cli *CLI) localStatusFacts(loaded config.Loaded) ports.StatusFactsReader {
-	return cli.statusFacts(loaded, cli.yardHint(loaded.Context))
+func (cli *CLI) localStatusFacts(loaded config.Loaded, egress *egressAudit) ports.StatusFactsReader {
+	return cli.auditedStatusFacts(loaded, cli.yardHint(loaded.Context), egress)
 }
 
 func (cli *CLI) statusFacts(loaded config.Loaded, program string) ports.StatusFactsReader {
+	return cli.auditedStatusFacts(loaded, program, nil)
+}
+
+// auditedStatusFacts also keeps the security audit's host egress check in
+// egress, when given, for the read's egress drift line.
+func (cli *CLI) auditedStatusFacts(loaded config.Loaded, program string, egress *egressAudit) ports.StatusFactsReader {
 	if cli.options.StatusFacts != nil {
 		return cli.options.StatusFacts
 	}
@@ -1432,7 +1471,7 @@ func (cli *CLI) statusFacts(loaded config.Loaded, program string) ports.StatusFa
 	incusPort, executor := cli.statusPorts()
 	return statusruntime.Runtime{
 		Environment: environment, Resources: definitions, Integrations: loaded.Catalog.Integrations(), Profiles: loaded.Catalog.Profiles(), Program: program,
-		Incus: incusPort, Executor: executor, Security: cli.securityChecker(loaded, io.Discard, io.Discard),
+		Incus: incusPort, Executor: executor, Security: cli.auditedSecurityChecker(loaded, io.Discard, io.Discard, egress),
 	}
 }
 
@@ -1442,17 +1481,20 @@ func (cli *CLI) runStatus(
 	explicit bool,
 	arguments []string,
 ) int {
-	all := !cli.yardSelectionExplicit(loaded, explicit)
+	all, refresh := !cli.yardSelectionExplicit(loaded, explicit), false
 	for _, argument := range arguments {
 		switch argument {
 		case "--all":
 			all = true
+		case "--refresh":
+			refresh = true
 		case "-h", "--help":
-			fmt.Fprintf(cli.options.Stdout, `Usage: %s status [--all]
+			fmt.Fprintf(cli.options.Stdout, `Usage: %s status [--all] [--refresh]
 
 Without a yard selector, show the owner-inventory summary for all known yards.
 With -Y/--yard or @<yard>, show detailed status for that one yard.
 --all explicitly requests the summary and overrides a yard selector.
+--refresh rechecks a local yard's readiness instead of showing recorded checks.
 `, cli.options.Program)
 			return 0
 		case "--yes":
@@ -1482,7 +1524,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 					cli.errorf("status: %v", loadErr)
 					return 1
 				}
-				return cli.printYardStatus(ctx, local)
+				return cli.printYardStatus(ctx, local, refresh)
 			}
 			status, ownerEndpoint, statusErr := cli.remoteOwnerYardStatus(ctx, loaded, hostID, yard.Name)
 			if statusErr != nil {
@@ -1520,7 +1562,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			cli.printReleaseReadiness(cli.remoteReleaseReadiness(ctx, loaded.Context.OwnerEndpoint), loaded.Context.OwnerEndpoint)
 			return 0
 		}
-		return cli.printYardStatus(ctx, loaded)
+		return cli.printYardStatus(ctx, loaded, refresh)
 	}
 	results := cli.allOwnerInventoriesForStatus(ctx, loaded)
 	releases := cli.summaryReleaseReadiness(ctx, loaded, results)
@@ -1557,9 +1599,14 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			owner := ""
 			if index != 0 {
 				owner = result.inventory.HostID
+				if yard.Readiness != nil {
+					cli.printYardReadinessRow(*yard.Readiness, "refresh on the owner",
+						cli.options.Program+" -Y "+owner+"/"+yard.Name+" status")
+				}
 			} else if local, err := cli.loadInventoryLoaded(yard.Name, loaded); err == nil {
 				fmt.Fprintln(cli.options.Stdout, sudoStatusLine(local.Environment["DEV_SUDO"]))
 				printIgnoredAssignments(cli.options.Stdout, "  ", "", local)
+				cli.printYardStateSummary(ctx, local.Context)
 			}
 			if index == 0 && yardScoped {
 				cli.printYardAttention(localGate, yard.Name)
@@ -1574,7 +1621,7 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 			if label == "" {
 				label = "local"
 			}
-			cli.printEgressDrift(ctx, loaded, label+"  ")
+			cli.printEgressDrift(ctx, loaded, label+"  ", nil)
 		}
 	}
 	cli.printNetworkManagerRebootReminder()
@@ -1584,13 +1631,19 @@ With -Y/--yard or @<yard>, show detailed status for that one yard.
 // printEgressDrift names this host's egress rules that differ from its saved
 // network policy, such as a removed service still applied after an
 // interrupted command. It reads only; drift is not a failure. A remote host
-// reports its own drift in its own status.
-func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string) {
-	service := cli.networkService([]domain.Context{loaded.Context})
-	if service == nil || service.Egress == nil {
-		return
+// reports its own drift in its own status. A security audit earlier in the
+// same status read may have checked the rules already; audited holds that.
+func (cli *CLI) printEgressDrift(ctx context.Context, loaded config.Loaded, indent string, audited *egressAudit) {
+	var err error
+	if audited != nil && audited.checked {
+		err = audited.err
+	} else {
+		service := cli.networkService([]domain.Context{loaded.Context})
+		if service == nil || service.Egress == nil {
+			return
+		}
+		err = service.CheckEgress(ctx, "")
 	}
-	err := service.CheckEgress(ctx, "")
 	if errors.Is(err, yardnetwork.ErrEgressNotConverged) || errors.Is(err, yardnetwork.ErrEgressHostNetworksChanged) {
 		fmt.Fprintf(cli.options.Stdout, "%snetwork  host egress rules drift: %v\n", indent, err)
 	}
@@ -1608,15 +1661,17 @@ func sudoStatusLine(mode string) string {
 	}
 }
 
-func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
+func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded, refresh bool) int {
 	store, err := openProjectStoreReadOnly(loaded.Context.Paths.StateDir)
 	if err != nil {
 		cli.errorf("open project state: %v", err)
 		return 1
 	}
 	incusPort, executor := cli.statusPorts()
+	var egress egressAudit
+	facts, recordYardState := cli.observeYardState(ctx, loaded.Context, cli.localStatusFacts(loaded, &egress), refresh)
 	service := application.StatusService{
-		Incus: incusPort, Executor: executor, Store: store, Facts: cli.localStatusFacts(loaded),
+		Incus: incusPort, Executor: executor, Store: store, Facts: facts,
 		LocalAddresses: cli.localAddresses,
 	}
 	status, err := service.Read(ctx, loaded.Context)
@@ -1624,6 +1679,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 		cli.errorf("status: %v", err)
 		return 1
 	}
+	recordedAt := recordYardState()
 	label := loaded.Context.YardName
 	if label == "default" {
 		label = "yard"
@@ -1700,6 +1756,10 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 			cli.printSharedStatus(shared, detail)
 		}
 	}
+	if !recordedAt.IsZero() {
+		fmt.Fprintf(cli.options.Stdout, "  checks   readiness as of %s  (recheck: %s status --refresh)\n",
+			yardStateTime(recordedAt, cli.yardStateNow()), cli.yardHint(status.Context))
+	}
 	switch status.Facts.Security {
 	case "live":
 		fmt.Fprintln(cli.options.Stdout, "  security ok (live)")
@@ -1709,7 +1769,7 @@ func (cli *CLI) printYardStatus(ctx context.Context, loaded config.Loaded) int {
 		fmt.Fprintf(cli.options.Stdout, "  security FAIL  (inspect: %s security)\n", cli.yardHint(status.Context))
 	}
 	fmt.Fprintf(cli.options.Stdout, "  space    %s\n", status.Facts.Space)
-	cli.printEgressDrift(ctx, loaded, "  ")
+	cli.printEgressDrift(ctx, loaded, "  ", &egress)
 	printIgnoredAssignments(cli.options.Stdout, "  ", "", loaded)
 	cli.printCredentialRotationHint(ctx, loaded, "  ")
 	readiness := cli.releaseReadiness(ctx)
@@ -4749,6 +4809,10 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, operationRPCError(rpc.CodeConfirmationFailed, err)
 		}
 		result, err := planned.Execute(ctx, orchestrator, planned.CLI.options.Stderr)
+		if store, ok := handler.cli.yardStateStore(); ok && yardStateStoreExists(store) {
+			// Execute recorded the change under the barrier; refresh in the background.
+			handler.cli.requestYardStateRefresh(store, "")
+		}
 		if err != nil {
 			var pending *activationRepairRequiredError
 			if errors.As(err, &pending) {
@@ -4805,6 +4869,7 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 			return nil, &rpc.Error{Code: rpc.CodePlanBindingInvalid, Message: "project copy digest does not match the stored plan"}
 		}
 		result, err := copy.prepared.CLI.finalizeOwnerProjectTransfer(ctx, copy.prepared)
+		handler.yardStateChanged(ctx, copy.prepared.Loaded.Context)
 		if err != nil {
 			return nil, operationRPCError(rpc.CodeProjectCopyFailed, err)
 		}
@@ -4825,7 +4890,11 @@ func (handler *rpcHandler) Handle(ctx context.Context, call rpc.Call, emit rpc.E
 		if !exists {
 			return nil, &rpc.Error{Code: rpc.CodePlanNotFound, Message: call.OperationID}
 		}
-		if err := prepared.Close(); err != nil {
+		err := prepared.Close()
+		if call.Method == rpc.MethodProjectCopyAbort {
+			handler.yardStateChanged(ctx, prepared.Loaded.Context)
+		}
+		if err != nil {
 			return nil, operationRPCError(rpc.CodePlanCleanupFailed, err)
 		}
 		return map[string]any{"operationId": call.OperationID, "discarded": true}, nil

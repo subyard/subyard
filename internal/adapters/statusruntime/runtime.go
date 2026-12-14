@@ -2,6 +2,8 @@ package statusruntime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +30,7 @@ import (
 	"github.com/Subyard/Subyard/internal/resource"
 	"github.com/Subyard/Subyard/internal/safefs"
 	"github.com/Subyard/Subyard/internal/uninstall"
+	"github.com/Subyard/Subyard/internal/yardstate"
 )
 
 type Runtime struct {
@@ -41,6 +44,11 @@ type Runtime struct {
 	Executor     ports.InstanceExecutor
 	Now          func() time.Time
 	ProbeTimeout time.Duration
+	// Observe, when set, receives each state record a read observes.
+	Observe func(yardstate.Record)
+	// Recorded, when set, returns a current record by source; a resource
+	// with one renders it instead of running its readiness probe.
+	Recorded func(source string) (yardstate.Record, bool)
 }
 
 type SpaceMeasurement struct {
@@ -53,14 +61,9 @@ func (runtime Runtime) ReadStatusFacts(
 	yard domain.Context,
 	running bool,
 ) (domain.StatusFacts, error) {
-	security := "FAIL"
-	if runtime.Security != nil {
-		// The plain security check: its verdict matches `security` exit status.
-		security, _ = runtime.Security.CheckSecurity(ctx, false, true)
-	}
 	result := domain.StatusFacts{
 		Profiles: strings.Fields(runtime.Environment["ENVIRONMENT_PROFILES"]),
-		Security: security,
+		Security: runtime.security(ctx),
 		Space:    runtime.space(ctx, yard, running),
 	}
 	result.Agents = runtime.agentStatus(ctx, yard, running)
@@ -68,6 +71,78 @@ func (runtime Runtime) ReadStatusFacts(
 	result.Shared = append(result.Shared, runtime.profileDashboardStatus(ctx, yard, running)...)
 	result.Shared = append(result.Shared, runtime.profileAdvisoryStatus(ctx, yard, running)...)
 	return result, nil
+}
+
+// ReadStateRecords runs only the probes that yield state records: the
+// security check and each running resource's readiness.
+func (runtime Runtime) ReadStateRecords(ctx context.Context, running bool) []yardstate.Record {
+	var records []yardstate.Record
+	runtime.Observe = func(record yardstate.Record) { records = append(records, record) }
+	runtime.security(ctx)
+	runtime.resourceStatus(ctx, running)
+	return records
+}
+
+// security runs the plain security check: its verdict matches `security`
+// exit status.
+func (runtime Runtime) security(ctx context.Context) string {
+	verdict := "FAIL"
+	var failures []string
+	if checker, ok := runtime.Security.(ports.SecurityFailureChecker); ok {
+		verdict, failures, _ = checker.CheckSecurityFailures(ctx, false, true)
+	} else if runtime.Security != nil {
+		verdict, _ = runtime.Security.CheckSecurity(ctx, false, true)
+	}
+	record := yardstate.Record{Source: yardstate.SourceSecurity, State: yardstate.StateReady}
+	if verdict == "FAIL" {
+		record.State, record.Findings = yardstate.StateDrift, securityFindings(failures)
+	}
+	runtime.observe(record)
+	return verdict
+}
+
+// securityFindingID names a failure by its message without figures, so a
+// changed count keeps the ID and a different failure gets another.
+func securityFindingID(message string) string {
+	digest := sha256.Sum256([]byte(securityFigures.ReplaceAllString(message, "#")))
+	return "failure-" + hex.EncodeToString(digest[:4])
+}
+
+var securityFigures = regexp.MustCompile(`[0-9]+`)
+
+// securityFindings makes each failure a finding, its message the reason when
+// it is a valid diagnostic. A check that failed without a reported failure,
+// such as an unreadable live state, is one finding; past the record's limit
+// the rest are counted in the last one.
+func securityFindings(failures []string) []yardstate.Finding {
+	if len(failures) == 0 {
+		return []yardstate.Finding{{ID: "check", Reason: "The security check fails", Repair: "security"}}
+	}
+	var result []yardstate.Finding
+	seen := map[string]int{}
+	for index, message := range failures {
+		if index == yardstate.FindingLimit-1 && len(failures) > yardstate.FindingLimit {
+			result = append(result, yardstate.Finding{ID: "failure-more", Repair: "security",
+				Reason: fmt.Sprintf("%d more security failures", len(failures)-index)})
+			break
+		}
+		reason := message
+		if !profile.ValidDiagnostic(reason) {
+			reason = "A security check fails"
+		}
+		id := securityFindingID(message)
+		if seen[id]++; seen[id] > 1 {
+			id = fmt.Sprintf("%s-%d", id, seen[id])
+		}
+		result = append(result, yardstate.Finding{ID: id, Reason: reason, Repair: "security"})
+	}
+	return result
+}
+
+func (runtime Runtime) observe(record yardstate.Record) {
+	if runtime.Observe != nil {
+		runtime.Observe(record)
+	}
 }
 
 func (runtime Runtime) agentStatus(
@@ -541,11 +616,38 @@ func (runtime Runtime) resourceStatus(ctx context.Context, running bool) []domai
 
 // resourceReadiness shows each finding of a resource that declares readiness
 // as a drift row with its repair command. A failed, slow or invalid probe is
-// one unknown row; it never shows as ready or drift.
+// one unknown row; it never shows as ready or drift. The rows render the
+// observed record.
 func (runtime Runtime) resourceReadiness(ctx context.Context, definition resource.Definition) []domain.SharedResourceStatus {
 	if definition.Readiness == "" {
 		return nil
 	}
+	var record yardstate.Record
+	recorded := false
+	if runtime.Recorded != nil {
+		record, recorded = runtime.Recorded(yardstate.ResourcePrefix + definition.Profile + "." + definition.Name)
+	}
+	if !recorded {
+		record = runtime.readinessRecord(ctx, definition)
+		runtime.observe(record)
+	}
+	if record.State == yardstate.StateUnknown {
+		return []domain.SharedResourceStatus{{
+			Profile: definition.Profile, Name: definition.Name + "-readiness", State: "?", Hint: record.Diagnostic,
+		}}
+	}
+	var result []domain.SharedResourceStatus
+	for _, finding := range record.Findings {
+		result = append(result, domain.SharedResourceStatus{
+			Profile: definition.Profile, Name: finding.ID, State: "drift",
+			Hint: finding.Reason + "; run: " + runtime.program() + " " + finding.Repair,
+		})
+	}
+	return result
+}
+
+func (runtime Runtime) readinessRecord(ctx context.Context, definition resource.Definition) yardstate.Record {
+	record := yardstate.Record{Source: yardstate.ResourcePrefix + definition.Profile + "." + definition.Name, State: yardstate.StateReady}
 	started := time.Now()
 	var stdout boundedReadiness
 	err := ctx.Err()
@@ -561,19 +663,14 @@ func (runtime Runtime) resourceReadiness(ctx context.Context, definition resourc
 	}
 	if contextErr := ctx.Err(); err != nil || contextErr != nil {
 		diagnostic := profileCheckDiagnostic(err, contextErr, time.Since(started))
-		return []domain.SharedResourceStatus{{
-			Profile: definition.Profile, Name: definition.Name + "-readiness", State: "?",
-			Hint: strings.TrimSuffix(strings.TrimPrefix(diagnostic, " ("), ")"),
-		}}
+		record.State, record.Diagnostic = yardstate.StateUnknown, strings.TrimSuffix(strings.TrimPrefix(diagnostic, " ("), ")")
+		return record
 	}
-	var result []domain.SharedResourceStatus
 	for _, finding := range readiness.List() {
-		result = append(result, domain.SharedResourceStatus{
-			Profile: definition.Profile, Name: finding.ID, State: "drift",
-			Hint: finding.Reason + "; run: " + runtime.program() + " " + finding.Repair,
-		})
+		record.State = yardstate.StateDrift
+		record.Findings = append(record.Findings, yardstate.Finding(finding))
 	}
-	return result
+	return record
 }
 
 type boundedReadiness []byte
