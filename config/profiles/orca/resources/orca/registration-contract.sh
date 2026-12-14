@@ -162,8 +162,8 @@ CODEX_BIN
 
 # Orca's Claude command: the developer's own Claude, which updates itself in place, runs with the
 # developer's data and state homes, so it keeps one copy and one update lock. The Orca service uses
-# those homes too; the launcher drops only the Orca data homes that earlier service units set, so
-# Orca's per-account homes still reach Claude.
+# those homes too; the launcher drops every data home under /srv/agents/orca: the ones earlier
+# service units set and the per-account homes that belong to OpenCode and Devin, not Claude.
 # Without the developer's Claude, the claude that PATH finds runs unchanged, unless it is this
 # launcher, which a shell opened before the upgrade still puts first on PATH.
 render_claude_bin() {

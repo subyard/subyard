@@ -1476,15 +1476,10 @@ SUBYARD_ORCA_CODEX_CONFIG=1 HOME="$TMP/launcher-home" bash --noprofile --norc -c
   '. "$1"; . "$HOME/.profile"; [ "$(sh "$2" app-server --flag | tr "\n" " ")" = "$HOME/.local/bin/codex app-server --flag " ]' \
   _ "$ORCA_TEST_GUEST/etc/profile.d/subyard-orca-codex.sh" "$TMP/codex-launcher" \
   || fail "Orca Codex launcher does not run the developer's Codex from a shadowing login environment"
-# Orca's Claude command runs the developer's Claude without the Orca data homes of earlier units,
+# Orca's Claude command runs the developer's Claude without data homes under /srv/agents/orca,
 # so Claude keeps one copy; without it, the launcher runs PATH's claude unchanged.
 launcher=/usr/local/libexec/subyard/orca-claude/claude
 [ "$(stat -c %a "$ORCA_TEST_GUEST$launcher")" = 755 ] || fail 'Orca Claude launcher is not executable'
-# Orca's per-account data homes reach the agent through the terminal environment.
-SUBYARD_ORCA_CODEX_CONFIG=1 XDG_DATA_HOME=/account/data XDG_STATE_HOME=/account/state \
-  bash --noprofile --norc -c '. "$1"; [ "$XDG_DATA_HOME $XDG_STATE_HOME" = "/account/data /account/state" ]' \
-  _ "$ORCA_TEST_GUEST/etc/profile.d/subyard-orca-codex.sh" \
-  || fail "an Orca shell replaced the terminal's data or state home"
 mkdir -p "$TMP/claude-path"
 printf '#!/bin/sh\nprintf "%%s %%s data=%%s state=%%s\\n" "$0" "$*" "${XDG_DATA_HOME-unset}" "${XDG_STATE_HOME-unset}"\n' \
   | tee "$TMP/claude-path/claude" > "$TMP/launcher-home/.local/bin/claude"
@@ -1495,9 +1490,6 @@ orca_claude() {
 }
 [ "$(orca_claude)" = "$TMP/launcher-home/.local/bin/claude --flag two words data=unset state=unset" ] \
   || fail "Orca Claude launcher does not run the developer's Claude with the developer's data home"
-[ "$(XDG_DATA_HOME=/account/data XDG_STATE_HOME=/account/state HOME="$TMP/launcher-home" \
-  sh "$ORCA_TEST_GUEST$launcher" x)" = "$TMP/launcher-home/.local/bin/claude x data=/account/data state=/account/state" ] \
-  || fail "Orca Claude launcher dropped an account's data home"
 rm -f "$TMP/launcher-home/.local/bin/claude"
 [ "$(orca_claude)" = "$TMP/claude-path/claude --flag two words data=/srv/agents/orca/data state=/srv/agents/orca/state" ] \
   || fail 'Orca Claude launcher without the developer Claude does not run the stock PATH lookup'
