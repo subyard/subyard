@@ -110,6 +110,9 @@ func (cli *CLI) writeYardState(ctx context.Context, wait time.Duration, store ya
 	}
 	defer release()
 	previous := store.Read(id)
+	if previous != nil && previous.Inputs == inputs && previous.ObservedAt.After(observedAt) {
+		return true // a newer observation under the same inputs stays
+	}
 	settled := previous != nil && previous.Inputs == inputs && yardstate.SameRecords(previous.Records, records) &&
 		(previous.Settled || observedAt.Sub(previous.ObservedAt) >= yardstate.SettleAge)
 	return store.Write(id, yardstate.Snapshot{Schema: yardstate.Schema, Inputs: inputs, ObservedAt: observedAt.UTC(), Settled: settled, Records: records}) == nil
@@ -246,6 +249,23 @@ func (cli *CLI) runYardStateRefresh(ctx context.Context, change string) int {
 	return 0
 }
 
+// yardStateLauncher is the installation's stable launcher when this engine
+// runs as an installed release: the timer follows the current release, so a
+// rollback to a release without the refresh ends the chain. A development or
+// test engine arms no timer.
+func (cli *CLI) yardStateLauncher() (string, bool) {
+	releases := filepath.Dir(filepath.Clean(cli.options.RepositoryRoot))
+	if !filepath.IsAbs(cli.options.YardStateWorker) || filepath.Base(releases) != "releases" {
+		return "", false
+	}
+	launcher := filepath.Join(filepath.Dir(releases), "current", "bin", "yard")
+	info, err := os.Stat(launcher)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return "", false
+	}
+	return launcher, true
+}
+
 // yardStateTimerEnvironment is what the next run needs to find this
 // installation; nothing else of the command's environment enters the unit.
 var yardStateTimerEnvironment = []string{"HOME", "PATH", "XDG_CONFIG_HOME", "SUBYARD_HOME", "SUBYARD_CONFIG_HOME", "SUBYARD_OPERATOR_HOME"}
@@ -260,7 +280,8 @@ const yardStateUnitVariable = "SUBYARD_YARD_STATE_UNIT"
 // is pending. No unit file is written; without a user manager, or on any
 // error, nothing is armed and readers' refresh requests remain.
 func (cli *CLI) scheduleYardStateRefresh(ctx context.Context, store yardstate.Store) {
-	if !filepath.IsAbs(cli.options.YardStateWorker) {
+	launcher, ok := cli.yardStateLauncher()
+	if !ok {
 		return
 	}
 	run := cli.yardStateSystemd
@@ -290,7 +311,7 @@ func (cli *CLI) scheduleYardStateRefresh(ctx context.Context, store yardstate.St
 				arguments = append(arguments, "--setenv="+name+"="+value)
 			}
 		}
-		if run(ctx, append(arguments, cli.options.YardStateWorker, yardStateRefreshCommand)...) == nil {
+		if run(ctx, append(arguments, launcher, yardStateRefreshCommand)...) == nil {
 			if other := slots[1-index]; other != own {
 				_ = run(ctx, "systemctl", "--user", "stop", other+".timer")
 			}

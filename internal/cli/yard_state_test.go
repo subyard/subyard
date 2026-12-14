@@ -227,6 +227,12 @@ func TestYardStateSettlesOnlyAfterSettleAge(t *testing.T) {
 			t.Fatalf("at %v: %+v, want settled=%v", step.at, got, step.settled)
 		}
 	}
+	// An older observation under the same inputs leaves the newer one.
+	newest := store.Read(id).ObservedAt
+	program.writeYardState(context.Background(), time.Second, store, id, inputs, start, unknown("4"))
+	if !store.Read(id).ObservedAt.Equal(newest) {
+		t.Fatal("an older observation replaced a newer one")
+	}
 }
 
 // Detailed status reads a current snapshot instead of rewriting it, asks for a
@@ -295,35 +301,54 @@ func TestYardStateServedToNeighbours(t *testing.T) {
 	}
 }
 
-// A refresh run arms the next one with a transient user timer, never the
-// slot it runs in, and keeps the command's other environment out of it.
+// An installed release's refresh run arms the next one through the stable
+// launcher with a transient user timer, never in the slot it runs in, and
+// keeps the command's other environment out of it. A development engine
+// arms nothing.
 func TestYardStateRefreshArmsTheNextRun(t *testing.T) {
 	fixture, _, incus := yardStateFixture(t)
+	runtime := filepath.Join(testkit.TempDir(t), "runtime")
+	release := filepath.Join(runtime, "releases", "0.39.0")
+	launcher := filepath.Join(runtime, "current", "bin", "yard")
+	for _, directory := range []string{filepath.Dir(release), filepath.Dir(launcher)} {
+		if err := os.MkdirAll(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(fixture.Root, release); err != nil {
+		t.Fatal(err)
+	}
+	testkit.WriteFile(t, launcher, []byte("#!/bin/sh\n"), 0o700)
 	environment := append(slices.Clone(fixture.Environment), "SECRET_TOKEN=hidden")
 	var armed []string
-	for _, own := range []string{"", "a"} {
+	for _, run := range []struct{ root, own string }{{fixture.Root, ""}, {release, ""}, {release, "a"}} {
 		program := fixture.New(Options{Program: "yard", Arguments: []string{yardStateRefreshCommand}, Incus: incus, Executor: incus,
-			YardStateWorker: "/engine/yard", Environment: environment})
+			YardStateWorker: "/engine/yard", Environment: environment, RepositoryRoot: run.root})
 		program.yardStateRefresh = func(string) bool { return true }
-		if own != "" {
-			program.env[yardStateUnitVariable] = strings.TrimSuffix(armed[len(armed)-1], "a") + own
+		if run.own != "" {
+			program.env[yardStateUnitVariable] = strings.TrimSuffix(armed[len(armed)-1], "a") + run.own
 		}
 		program.yardStateSystemd = func(_ context.Context, arguments ...string) error {
-			if arguments[0] == "systemd-run" {
-				unit := strings.TrimPrefix(arguments[4], "--unit=")
-				if arguments[5] != "--on-active=21600" || arguments[len(arguments)-1] != yardStateRefreshCommand ||
-					arguments[len(arguments)-2] != "/engine/yard" || strings.Contains(strings.Join(arguments, " "), "hidden") {
-					t.Fatalf("timer %v", arguments)
+			if arguments[0] != "systemd-run" {
+				return nil
+			}
+			command := strings.Join(arguments, " ")
+			if !slices.Contains(arguments, "--on-active=21600") || !strings.HasSuffix(command, " "+launcher+" "+yardStateRefreshCommand) ||
+				strings.Contains(command, "hidden") {
+				t.Fatalf("timer %v", arguments)
+			}
+			for _, argument := range arguments {
+				if unit, ok := strings.CutPrefix(argument, "--unit="); ok {
+					armed = append(armed, unit)
 				}
-				armed = append(armed, unit)
 			}
 			return nil
 		}
-		if code := program.Run(context.Background()); code != 0 || len(armed) == 0 {
-			t.Fatalf("code=%d armed=%v", code, armed)
+		if code := program.Run(context.Background()); code != 0 {
+			t.Fatalf("code=%d", code)
 		}
 	}
 	if len(armed) != 2 || !strings.HasSuffix(armed[0], "-a") || !strings.HasSuffix(armed[1], "-b") {
-		t.Fatalf("a run did not arm the other slot: %v", armed)
+		t.Fatalf("armed %v, want one run per release run in alternating slots", armed)
 	}
 }

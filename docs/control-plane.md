@@ -2470,8 +2470,11 @@ starts none. One worker runs per host under a lock in the store, at low priority
 probe limit per yard. It yields to an owner mutation in progress, writes under the owner write
 admission, and prunes snapshots of yards whose identity record is gone. At the end of a run it
 arms the next one six hours later with a transient `systemd-run --user` timer under one of two
-fixed unit names per installation, replacing the pending one; it writes no unit file, and without
-a user manager it arms nothing.
+fixed unit names per installation, replacing the pending one. It arms the installation's
+`current/bin/yard` launcher, and only when it runs as an installed release, so a rollback to a
+release without the worker ends the chain and a development build arms nothing. It writes no
+unit file, and without a user manager it arms nothing. A transient timer is lost at reboot and,
+without linger, at logout; commands still refresh the snapshot in those cases.
 
 Detailed status reuses its security audit's host egress check for the egress drift line, so it
 reads the rules once. Detailed status of a local yard renders each running resource's readiness
