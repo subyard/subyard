@@ -136,7 +136,8 @@ Subyard generates an ED25519 key, supported by the
 When entering it in the app, include the complete key with its BEGIN and END lines.
 
 Use the stock [AmneziaVPN app](https://github.com/amnezia-vpn/amnezia-client/releases/tag/5.1.0.6),
-with 5.1.0.6 as this profile's acceptance reference:
+with 5.1.0.6 as this profile's acceptance reference. Run it on a computer with at least 3 logical
+CPUs: with fewer, 5.1.0.6 can stop without an error while applying server settings.
 
 1. Add a **Self-hosted VPN** connection.
 2. Enter the owner's advertised IPv4 and administration port, for example `203.0.113.10:2226`,
@@ -178,7 +179,8 @@ Open **Settings** → **Servers** → the server → **XRay** → **XRay server 
 
 Choose a site that serves TLS 1.3 and HTTP/2 on port 443 and that both the server and the clients'
 networks reach, for example a large public website unrelated to you. Saving re-creates the
-server's settings: share clients again afterwards. Acceptance verifies native-format exports
+server's settings: share clients again afterwards. Each save also rebuilds the XRay container
+from Docker Hub and GitHub, so the VPN yard needs egress to both. Acceptance verifies native-format exports
 with these settings and a direct Xray-core client.
 
 ## Share and revoke clients

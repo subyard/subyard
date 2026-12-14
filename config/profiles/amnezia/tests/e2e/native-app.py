@@ -118,6 +118,19 @@ def write_private(path, data):
             os.unlink(name)
 
 
+# Stock AmneziaVPN 5.1.0.6 runs a server apply on Qt's global thread pool, sized to the CPU
+# count, and each SSH step blocks a pool thread on a nested pool task. An XRay settings save
+# holds three pool threads at once, so on fewer CPUs it waits forever without an error.
+MIN_CLIENT_CPUS = 3
+
+
+def require_client_cpus():
+    count = len(os.sched_getaffinity(0))
+    require(count >= MIN_CLIENT_CPUS,
+            f'the stock AmneziaVPN client needs at least {MIN_CLIENT_CPUS} logical CPUs; this VM has {count}: '
+            'with fewer its server applies deadlock on the Qt global thread pool')
+
+
 def guard():
     lease = Path('/run/subyard-e2e-lease.json')
     require(os.geteuid() == 0 and os.environ.get('SUBYARD_E2E_VM') == '2'
@@ -293,9 +306,9 @@ TCP_STATES = {'01': 'established', '02': 'syn-sent', '04': 'fin-wait1', '05': 'f
 
 def process_evidence():
     # Whether a stalled server apply is waiting on its SSH connection or inside the app:
-    # the app's TCP sockets by state and remote port, its thread states and the main
-    # thread's kernel wait point. No addresses, arguments or names leave the process.
-    report = dict(processes=0, sockets={}, threads={}, main_wait=[])
+    # the app's TCP sockets by state and remote port, and each thread's name, state and
+    # kernel wait point. No addresses, arguments or UI text leave the process.
+    report = dict(processes=0, sockets={}, threads={})
     for proc in Path('/proc').iterdir():
         try:
             if not proc.name.isdigit() or (proc / 'comm').read_text().strip() != 'AmneziaVPN':
@@ -310,8 +323,8 @@ def process_evidence():
                         report['sockets'][key] = report['sockets'].get(key, 0) + 1
             for task in (proc / 'task').iterdir():
                 state = (task / 'stat').read_text().rsplit(')', 1)[1].split()[0]
-                report['threads'][state] = report['threads'].get(state, 0) + 1
-            report['main_wait'].append((proc / 'wchan').read_text().strip()[:40])
+                key = '|'.join(((task / 'comm').read_text().strip()[:16], state, (task / 'wchan').read_text().strip()[:40]))
+                report['threads'][key] = report['threads'].get(key, 0) + 1
             report['processes'] += 1
         except (OSError, IndexError, ValueError):
             continue
@@ -1748,6 +1761,14 @@ def self_check():
     discovery_self_check()
     from unittest import mock
     from types import SimpleNamespace
+    for cpus, allowed in (({0, 1}, False), ({0, 1, 2}, True)):
+        with mock.patch.object(os, 'sched_getaffinity', return_value=cpus):
+            try:
+                require_client_cpus()
+                accepted = True
+            except Failure:
+                accepted = False
+        require(accepted == allowed, 'the client CPU precondition changed')
     dialog = SimpleNamespace(name='', getRoleName=lambda: 'dialog', parent=None)
     frame = SimpleNamespace(name='', getRoleName=lambda: 'frame', parent=None)
     def message(value, parent=dialog, role='text'):
@@ -2333,6 +2354,7 @@ def main():
         elif args.mode == 'close':
             close()
         else:
+            require_client_cpus()
             session(reopen=args.mode in ('discover', 'update-packages'))
             gui = GUI()
             require_update_check_off(started=True)

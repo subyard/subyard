@@ -66,6 +66,10 @@ PROBES = {
     # Whether a settings apply restarted the native XRay server and rewrote its configuration.
     'xray': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c', XRAY_PROBE],
     'processes': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c', PROCESS_PROBE],
+    # sshd's accept, timeout and disconnect history: its keepalive policy closes a stalled
+    # client's session long before the capture runs.
+    'sshd': ['incus', 'exec', INSTANCE, '--project', PROJECT, '--', 'sh', '-c',
+             'date +%s; journalctl -b -t sshd -t sshd-session -o short-unix --no-pager | tail -n 400'],
     # The newest console bytes explain a stall; a long log must not fail the probe.
     'console': ['bash', '-o', 'pipefail', '-c', 'incus console "$1" --project "$2" --show-log | tail -c 60000',
                 'console', INSTANCE, PROJECT],
@@ -261,6 +265,8 @@ def summary(path):
             for line in lines[-40:]:
                 print(prefix, ADDRESS.sub('[address]', line)[:400])
         print(xray_line(archive.extractfile('xray.stdout').read().decode('utf-8', 'replace')))
+        for line in sshd_lines(archive.extractfile('sshd.stdout').read().decode('utf-8', 'replace'))[-60:]:
+            print('amnezia_capture_vpn_sshd', line)
         text = archive.extractfile('processes.stdout').read().decode('utf-8', 'replace')
         for line in [line for line in text.splitlines() if PROCESS.fullmatch(line)][-60:]:
             print('amnezia_capture_vpn_process', line)
@@ -269,6 +275,31 @@ def summary(path):
 
 XRAY = re.compile(r'([a-z]{1,12}) (true|false) (true|false) (-?[0-9]{1,5}) ([0-9]{1,12}) ([0-9]{1,12}) ([0-9]{1,12})'
                   r' ([0-9]{1,3}) ([0-9]{1,9}) (present|absent)')
+
+
+SSHD_EVENTS = (('Accepted publickey', 'accepted'), ('session opened', 'session-opened'),
+               ('session closed', 'session-closed'), ('Timeout, client not responding', 'timeout'),
+               ('Received disconnect', 'disconnect'), ('Disconnected from', 'disconnected'),
+               ('Connection closed', 'closed'), ('Connection reset', 'reset'))
+
+
+def sshd_lines(text):
+    # Fixed event names with their age at capture time; users, addresses and keys stay out.
+    lines = text.splitlines()
+    try:
+        now = int(lines[0])
+    except (IndexError, ValueError):
+        return []
+    result = []
+    for line in lines[1:]:
+        stamp = line.split(' ', 1)[0]
+        event = next((name for phrase, name in SSHD_EVENTS if phrase in line), None)
+        try:
+            if event:
+                result.append(f'age_s={now - int(float(stamp))} event={event}')
+        except ValueError:
+            continue
+    return result
 
 
 PROCESS = re.compile(r'recent [0-9]{1,9} [A-Za-z0-9_.:/()+@-]{1,16}|lock [A-Za-z0-9_.:/()+@-]{0,16}'
